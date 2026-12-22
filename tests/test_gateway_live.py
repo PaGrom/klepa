@@ -1380,10 +1380,16 @@ def own_server(fake_tg):
     return before_start
 
 
-def channel_stand(stand_args, fake_model, *, one_bot=False):
-    base = channel_base(stand_args[2])
+def channel_stand(stand_args, fake_model, *, one_bot=False, seed=None):
+    base, server = channel_base(stand_args[2]), own_server(stand_args[2])
+
+    def before_start(cfg):
+        server(cfg)
+        if seed is not None:
+            seed(cfg)
+
     return live_stand(
-        *stand_args, model=fake_model, extra=CHANNEL, base=base, before_start=own_server(stand_args[2]), one_bot=one_bot
+        *stand_args, model=fake_model, extra=CHANNEL, base=base, before_start=before_start, one_bot=one_bot
     )
 
 
@@ -2585,7 +2591,7 @@ async def test_channel_no_model_request_holds_a_members_id_last_name_or_username
     fake_model.script = script
     who = {"id": MEMBER, "is_bot": False, "first_name": "Zorka", "last_name": "Quaxley", "username": "wombatuser"}
     stand_args[2].chats[MEMBER] = {"id": MEMBER, "type": "private", **{k: v for k, v in who.items() if k != "id"}}
-    async with channel_stand(stand_args, fake_model, before_start=left) as live:
+    async with channel_stand(stand_args, fake_model, seed=left) as live:
         await channel_open(live)
         asked = len(fake_model.raw)
         live.telegram.add_text(MEMBER, "a note from Quaxley to Vexworth, @olafv, 987654321", **{"from": who})
