@@ -472,6 +472,20 @@ async def test_a_text_blocked_by_a_long_pause_is_replayed_after_resume(stand):
     assert [row["message_id"] for row in stand.replay().due()] == [11]
 
 
+async def test_a_file_turn_that_just_failed_is_started_again_before_anybody_hears_lost(stand):
+    replay = stand.replay()
+    stand.ledger.owes = replay.owes
+    row_id = await stand.photo()
+    await stand.files.tick()
+    stand.ledger.sweep()
+    stand.later(MISS_SECONDS - 5)  # it waited behind a long turn
+    stand.end(row_id)
+    stand.later(ENDED_GRACE_SECONDS + 1)
+    assert stand.ledger.sweep() == 0
+    await stand.files.tick()
+    assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{row_id}", f"replay-{row_id}-again"]
+
+
 async def test_a_text_held_for_its_file_goes_with_it_after_a_sleep_of_the_mac(stand, monkeypatch):
     """The hold is counted while the gateway runs: after a night the file's turn has not had its time yet."""
     replay = stand.replay()
