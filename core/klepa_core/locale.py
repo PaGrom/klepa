@@ -404,6 +404,7 @@ class Locale:
     command: str = GENERIC_COMMAND  # this install's `klepa` command, quoted (#242); load_config fills it in
     config_path: str = "<config>"  # its config, quoted
     months: Mapping[int, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #429: words that back a date
+    common: tuple[str, ...] = ()  # #653: words that name no thing
 
     def text(self, key: str) -> str:
         return self.texts[key]
@@ -454,6 +455,12 @@ def month_words() -> dict[str, int]:
                 if words.setdefault(name, number) != number:
                     clashes.add(name)
     return {word: number for word, number in words.items() if word not in clashes}
+
+
+@functools.cache
+def common_words() -> frozenset[str]:
+    """#653: every locale's words that name no thing (as `month_words`: a family speaks more than one language)."""
+    return frozenset(word for code in available_locales() for word in load_locale(code).common)
 
 
 def load_locale(code: str, directory: Path | None = None) -> Locale:
@@ -509,6 +516,9 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
             raise fail(f"months.{number} must be a non-empty list of lower-case words")
         if any("." in name or not name.isalpha() for name in names):
             raise fail(f"months.{number}: a month word is letters only, without its dot")
+    common = (raw.get("common") or {}).get("words") or []  # a locale without them leaves it to the others'
+    if not isinstance(common, list) or not all(is_text(word) and word == word.lower() for word in common):
+        raise fail("common.words must be a list of lower-case words")
     progress = raw.get("progress") or {}
     for key, fields in PROGRESS_FIELDS.items():
         template = progress.get(key)
@@ -551,4 +561,5 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         progress_texts={key: progress[key] for key in PROGRESS_FIELDS},
         progress_units={unit: {c: progress[unit][c] for c in PLURAL_RULES[rule][0]} for unit in PROGRESS_UNITS},
         months={int(number): tuple(names) for number, names in months.items()},
+        common=tuple(common),
     )
