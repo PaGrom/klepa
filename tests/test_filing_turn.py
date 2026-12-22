@@ -121,6 +121,23 @@ def test_a_filing_of_a_personal_record_writes_nothing_into_a_family_thing(fb):
         with pytest.raises(ToolRefused, match=r"^a filing's items go in its record's space$"):
             fcall(fb, "matter", {"id": f"m{shared}"} | words)
     assert tuple(conn.execute("SELECT title, notes FROM matter").fetchone()) == ("Flat", "")
+    item = matters.new_item(conn, space_id="shared", created_by="owner", text="rent", on_date=date(2027, 1, 20),
+                            rule=None, todo=True, fact=None, kind="due", now=NOW)  # fmt: skip
+    matters.update_item(conn, item, NOW, matter_id=shared)
+    with pytest.raises(ToolRefused, match=r"^a filing's items go in its record's space$"):
+        fcall(fb, "plan", {"id": f"i{item}", "text": "receipt: a kite"})
+    assert conn.execute("SELECT text FROM item").fetchone()[0] == "rent"
+    assert fcall(fb, "plan", {"id": f"i{item}", "text": "rent", "date": "2027-01-21"})["status"] == "changed"
+
+
+def test_a_filing_makes_a_family_thing_whatever_private_one_the_sender_has(fb):
+    conn = fb[0].conn
+    store(conn, "r1", "member", "visit.pdf")
+    filing_run(conn, "r1")
+    for person in ("owner", "member"):
+        matters.new_matter(conn, space_id=f"personal:{person}", title="Flat", notes="", created_by=person, now=NOW)
+    made = fcall(fb, "matter", {"title": "Flat"})
+    assert (made["status"], made["seen_by"], "private_one" in made) == ("made", "the whole family", False)
 
 
 def test_a_filing_reminder_by_time_is_refused(fb):

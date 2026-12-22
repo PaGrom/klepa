@@ -416,6 +416,34 @@ def test_who_gets_the_reminders_of_a_private_item_is_named(box):  # noqa: F811
     assert call(box, "plan", {"text": "a flute", "private": True} | both)["seen_by"] == told  # already there
 
 
+@pytest.mark.parametrize("remind", [[{}], []])
+def test_one_taken_off_a_private_item_who_still_sees_it_is_named(box, remind):  # noqa: F811
+    """Never "only you" while another member reads it."""
+    owner(box)
+    call(box, "plan", {"text": "a cake", "private": True, "date": "2027-01-20", "remind": [{"for": "both"}]})
+    changed = call(box, "plan", {"id": "i1", "text": "a surprise", "private": True, "remind": remind})
+    member(box)
+    seen = [item["text"] for item in call(box, "matters", {}, run_id="run-2")["loose"]]
+    assert (seen, changed["seen_by"]) == (["a surprise"], "the person who writes to you, and Member too")
+
+
+def test_the_author_of_an_item_who_no_longer_sees_it_is_not_named(box):  # noqa: F811
+    member(box)
+    call(box, "matter", {"title": "Birthday"}, run_id="run-2")
+    call(box, "plan", {"text": "a kite", "matter": "m1"}, run_id="run-2")
+    owner(box)
+    call(box, "matter", {"title": "Gift ideas", "private": True})
+    assert call(box, "plan", {"id": "i1", "matter": "m2"})["seen_by"] == ALONE
+
+
+def test_a_household_bill_is_not_made_private_in_silence(box):  # noqa: F811
+    owner(box)
+    call(box, "plan", {"text": "water", "date": "2027-01-20"})
+    box[0].conn.execute("UPDATE item SET nudge = 1, source = 'document'")
+    with pytest.raises(ToolRefused, match="the whole family sees that thing"):
+        call(box, "plan", {"id": "i1", "text": "a surprise", "private": True})
+
+
 def test_who_would_get_a_reminder_that_waits_for_its_button_is_named(box):  # noqa: F811
     after_a_letter(box)
     planned = call(box, "plan", {"text": "a kite", "private": True, "date": "2027-01-20", "remind": [{"for": "both"}]})

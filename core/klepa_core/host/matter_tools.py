@@ -481,14 +481,13 @@ def _seen_by(space: str) -> str:
 
 
 def _item_seen_by(box: ToolBox, caller: Caller, item: int) -> str:
-    """Who reads an item: its family thing's readers, else the person and whoever its reminders go to (#736)."""
-    row = box.conn.execute(
-        "SELECT i.*, m.space_id AS thing FROM item i LEFT JOIN matter m ON m.id = i.matter_id WHERE i.id = ?", (item,)
-    ).fetchone()
-    if row["thing"] == "shared" or matters.household_bill(row):
+    """Who reads an item: its family thing's readers, else the person, every member `matters` shows it to, and whoever
+    its reminders go to or would once a button is pressed (#736)."""
+    row = box.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
+    if _in_family(box, row):
         return FAMILY
     reminders = _reminders(box)
-    people = {str(row["created_by"])}
+    people = {person for person in reminders.members if matters.item_visible(box.conn, person, row)}
     for reminder in reminders.on_item(item, ("active",)):
         people.update(json.loads(reminder["recipients"]))
     for asked in reminders.waiting(item):
@@ -498,19 +497,15 @@ def _item_seen_by(box: ToolBox, caller: Caller, item: int) -> str:
 
 
 def _in_family(box: ToolBox, item: sqlite3.Row) -> bool:
+    """The whole family reads it: an item of a family thing, or a household bill."""
     thing = box.conn.execute("SELECT space_id FROM matter WHERE id = ?", (item["matter_id"],)).fetchone()
-    return thing is not None and bool(thing["space_id"] == "shared")
+    return matters.household_bill(item) if thing is None else bool(thing["space_id"] == "shared")
 
 
-def _keeps_private(box: ToolBox, caller: Caller, params: dict[str, Any], matter: sqlite3.Row | int | None) -> None:
+def _keeps_private(caller: Caller, params: dict[str, Any], family: bool) -> None:
     """What is asked to be private never lands where the family reads it (#736). A filing's flag is ignored: its record
     says whose it is."""
-    if caller.filing is not None or not params.get("private") or matter is None:
-        return
-    thing = matter
-    if isinstance(matter, int):  # an item's own
-        thing = box.conn.execute("SELECT space_id FROM matter WHERE id = ?", (matter,)).fetchone()
-    if isinstance(thing, sqlite3.Row) and thing["space_id"] == "shared":
+    if caller.filing is None and params.get("private") and family:
         raise ToolRefused(FAMILY_SEES)
 
 
@@ -526,7 +521,7 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     with transaction(box.conn):
         if "id" in params:
             row = _matter_row(box, caller, params["id"])
-            _keeps_private(box, caller, params, row)
+            _keeps_private(caller, params, row["space_id"] == "shared")
             written = title not in (None, row["title"]) or notes not in (None, row["notes"])
             if caller.filing is not None and row["space_id"] == "shared" and written:
                 _filing_space(caller, row)  # a personal record's words stay out of what the family reads
@@ -979,7 +974,7 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     clock = _clock(params)
     private = bool(params.get("private", False))
     matter = None if params.get("matter") is None else _open_matter(box, caller, params["matter"])
-    _keeps_private(box, caller, params, matter)
+    _keeps_private(caller, params, matter is not None and matter["space_id"] == "shared")
     space = str(matter["space_id"]) if matter is not None else (f"personal:{caller.person_id}" if private else "shared")
     if caller.filing is not None:
         space = _filing_space(caller, matter)
@@ -1137,7 +1132,9 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     clock = _clock(params)
     item_clock = clock or (None if row["at_time"] is None else (time.fromisoformat(str(row["at_time"])), True))
     matter = None if params.get("matter") is None else _open_matter(box, caller, params["matter"])
-    _keeps_private(box, caller, params, row["matter_id"] if matter is None else matter)
+    _keeps_private(caller, params, _in_family(box, row) if matter is None else matter["space_id"] == "shared")
+    if caller.filing is not None and text != row["text"] and row["space_id"] == "shared":
+        _filing_space(caller, row)  # a personal record's words stay out of what the family reads (#736)
     if caller.filing is not None and matter is not None:
         _filing_space(caller, matter)
     fact = _deadline_fact(box, caller, params["fact"]) if "fact" in params else None
