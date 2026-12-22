@@ -479,6 +479,15 @@ async def test_openclaws_daily_reset_carries_the_last_messages_over(stand_args, 
         read = "SELECT current_session_id FROM session_nodes WHERE session_key = ?"
         with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as conn:
             before = conn.execute(read, (key,)).fetchone()[0]
+
+        def closed():  # else the restarted gateway may run the first message again, and that would carry the word
+            with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as conn:
+                ended = "SELECT status, json_extract(entry_json, '$.endedAt') FROM session_nodes WHERE session_key = ?"
+                status, at = conn.execute(ended, (key,)).fetchone()
+            return status == "done" or at is not None
+
+        await wait_until(closed, timeout=60)
+        asked = len(fake_model.requests)
         os.kill(live.agent().process.pid, signal.SIGKILL)  # it keeps the session's row in memory
         started = int((time.time() - 2 * 86_400) * 1000)
         with contextlib.closing(sqlite3.connect(store, timeout=30)) as conn, conn:
@@ -489,12 +498,13 @@ async def test_openclaws_daily_reset_carries_the_last_messages_over(stand_args, 
             ).rowcount
         assert moved == 1
         await wait_until(lambda: events(live.cfg).count("channel_opened") >= 2, timeout=240)
-        asked = len(fake_model.requests)
         live.telegram.add_text(MEMBER, "what is new?")
         await wait_until(lambda: live.sent().count("OK") == 2, timeout=120)
         with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as conn:
             assert conn.execute(read, (key,)).fetchone()[0] != before  # OpenClaw did begin a new session
-        assert any("ZEBRA42" in request.body for request in fake_model.requests[asked:])
+        carried = [request.body for request in fake_model.requests[asked:] if "ZEBRA42" in request.body]
+        assert carried
+        assert all("what is new?" in body for body in carried)  # not the first message run again
 
 
 async def test_openclaws_first_run_ritual_and_persona_never_reach_the_model(stand_args, fake_model):
