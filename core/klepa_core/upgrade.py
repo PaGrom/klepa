@@ -224,9 +224,25 @@ def runtime_folders(python: Path, run: Runner) -> set[str]:
 
 
 def _made(path: Path) -> float:
-    """When a folder was made here; its mtime may be the archive's."""
+    """When an OpenClaw folder was made here. A Node folder cannot be asked: unpacking gives it its archive's date, and
+    on macOS that becomes its birth too."""
     stat = path.lstat()
     return float(getattr(stat, "st_birthtime", stat.st_ctime))
+
+
+def _to_come(path: Path, current: Sequence[Path]) -> bool:
+    """A folder of a version after the one that runs: live tests of a version to come build here too. The same
+    OpenClaw with another lockfile goes by when it was made."""
+    kind, version = _version(path)
+    [now] = [each for each in current if _version(each)[0] == kind]
+    running = _version(now)[1]
+    return version > running or (version == running and _made(path) > _made(now))
+
+
+def _version(path: Path) -> tuple[str, list[int]]:
+    """node-v24.24.0 -> node, [24, 24, 0]; openclaw-2026.12.16-<hash> -> openclaw, [2026, 12, 16]."""
+    kind, version = path.name.split("-")[:2]
+    return kind, [int(part) for part in version.removeprefix("v").split(".")]
 
 
 def _shared_runtime(cfg: Config, folder: Path, agents: Path) -> bool:
@@ -256,14 +272,15 @@ def prune_runtimes(cfg: Config, root: Path, agents: Path, old_py: Path, new_py: 
     if _shared_runtime(cfg, folder, agents):
         return []
     current, before = runtime_folders(new_py, run), runtime_folders(old_py, run)
-    if not all((folder / name).is_dir() for name in current) or len(current) != 2 or len(before) != 2:
+    if not all((folder / name).is_dir() and RUNTIME.fullmatch(name) for name in current):
+        return []
+    if len(current) != 2 or len(before) != 2:
         return []
     for half in folder.glob(f"*{REMOVING}"):
         if RUNTIME.fullmatch(half.name.removesuffix(REMOVING)) and half.is_dir() and not half.is_symlink():
             shutil.rmtree(half)
     wrapper = folder / "bin" / "klepa-openclaw"
     named = wrapper.read_text() if wrapper.is_file() else ""
-    newest = min(_made(folder / name) for name in current)
     going = [
         path
         for path in sorted(folder.iterdir())
@@ -272,7 +289,7 @@ def prune_runtimes(cfg: Config, root: Path, agents: Path, old_py: Path, new_py: 
         and not path.is_symlink()
         and path.name not in current | before
         and path.name not in named
-        and _made(path) <= newest  # a newer one: live tests of a version to come build here too
+        and not _to_come(path, [folder / name for name in current])
     ]
     if not going:
         return []
@@ -493,6 +510,7 @@ class _Switch:
         steps("stopping Core")
         stopped_at = self.clock()
         aside: Path | None = None
+        passed = False
         try:
             if not self._stop():
                 steps("Core did not stop; starting it again as it was")
@@ -509,12 +527,15 @@ class _Switch:
                                  sleep=self.sleep, started=self.clock()):  # fmt: skip
                     steps(f"Klepa {self.to} passed its start gate")
                     self.owner.tell("upgrade_done", version=self.to)
-                    self._prune()
-                    return Outcome.UPGRADED
-                steps(f"Klepa {self.to} did not pass its start gate")
+                    passed = True
+                else:
+                    steps(f"Klepa {self.to} did not pass its start gate")
         except BaseException as exc:  # anything at all: Core must not stay down
             steps(f"the upgrade stopped: {type(exc).__name__}: {exc}")
-        return self._roll_back(aside, stopped_at)
+        if not passed:
+            return self._roll_back(aside, stopped_at)
+        self._prune()  # outside the try: nothing here may take back an upgrade the owner was told is done
+        return Outcome.UPGRADED
 
     def _prune(self) -> None:
         """What no kept version needs goes. The owner was told the upgrade is done: a failure here is only logged."""
@@ -529,7 +550,8 @@ class _Switch:
                 for path in part():
                     self.steps(f"removed {path}")
             except Exception as exc:
-                self.steps(f"some old files stay: {type(exc).__name__}: {exc}")
+                with contextlib.suppress(Exception):  # a full disk refuses the log too
+                    self.steps(f"some old files stay: {type(exc).__name__}: {exc}")
 
     def _roll_back(self, aside: Path | None, stopped_at: float) -> Outcome:
         steps = self.steps

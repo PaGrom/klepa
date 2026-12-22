@@ -705,12 +705,38 @@ def test_no_runtime_goes_while_an_older_one_is_in_use(runtimes, ps):
     assert _left(w) == ALL
 
 
-def test_a_runtime_newer_than_the_installed_one_stays(runtimes):
-    """Live tests of a coming version build into the test install's folder."""
+@pytest.mark.parametrize("name", ["openclaw-2027.1.5-a544ab5eb58b", "node-v25.0.1", "node-v24.100.0"])
+def test_a_runtime_of_a_version_to_come_stays(runtimes, name):
+    """Live tests of a coming version build into the test install's folder; it may be older than the last release."""
     w = runtimes()
-    w.made[CLAWS[0]] = w.made[CLAWS[2]] + 1
+    (w.folder / name).mkdir()
+    w.made[name] = SINCE - 86400
     w.go()
-    assert _left(w) == {*NODES[1:], *CLAWS}
+    assert _left(w) == {*NODES[1:], *CLAWS[1:], name}
+
+
+@pytest.mark.parametrize(("days", "stays"), [(-1, False), (1, True)])
+def test_the_same_openclaw_with_another_lockfile_goes_by_when_it_was_made(runtimes, days, stays):
+    w = runtimes()
+    name = "openclaw-2026.12.16-000000000000"
+    (w.folder / name).mkdir()
+    w.made[name] = w.made[CLAWS[2]] + days * 86400
+    w.go()
+    assert (w.folder / name).exists() is stays
+
+
+def test_an_old_openclaw_goes_when_the_node_stays_the_same(world):
+    """The usual upgrade. The folder of a Node carries its archive's date, on macOS as the day it was made too, so the
+    current Node looks older than every OpenClaw here."""
+    w = world(own_gateway=True)
+    folder = w.root / "openclaw"
+    w.cfg = dataclasses.replace(w.cfg, host=dataclasses.replace(w.cfg.host, runtime_dir=folder))
+    for name in (NODES[2], *CLAWS):
+        (folder / name).mkdir(parents=True)
+    os.utime(folder / NODES[2], (SINCE - 90 * 86400,) * 2)
+    w.folders, w.folder = ([NODES[2], CLAWS[1]], [NODES[2], CLAWS[2]]), folder
+    assert w.go() is upgrade.Outcome.UPGRADED
+    assert _left(w) == {NODES[2], *CLAWS[1:]}
 
 
 def test_a_version_that_cannot_name_its_folders_keeps_them_all(runtimes):
@@ -791,6 +817,22 @@ def test_a_removal_that_fails_never_undoes_the_upgrade(runtimes, monkeypatch):
 
     monkeypatch.setattr(upgrade.shutil, "rmtree", refused)
     (w.root / "venv-0.1.0").mkdir()
+    assert w.go() is upgrade.Outcome.UPGRADED
+    assert [text for _, _, text in w.sent] == [w.cfg.locale.service_text("upgrade_done", version=NEW)]
+
+
+def test_a_log_that_cannot_be_written_never_undoes_the_upgrade(runtimes, monkeypatch):
+    """The review of #115: the line about a failed removal failed too, and a finished upgrade was rolled back."""
+    w = runtimes()
+    (w.root / "venv-0.1.0").mkdir()
+    write = upgrade._Steps.__call__
+
+    def full(self, line):
+        if line.startswith(("removed", "some old files stay")):
+            raise OSError(28, "No space left on device")
+        write(self, line)
+
+    monkeypatch.setattr(upgrade._Steps, "__call__", full)
     assert w.go() is upgrade.Outcome.UPGRADED
     assert [text for _, _, text in w.sent] == [w.cfg.locale.service_text("upgrade_done", version=NEW)]
 

@@ -302,7 +302,8 @@ def test_two_runs_at_once_build_once(home):
 
 
 def test_an_upgrade_that_ended_while_this_one_asked_is_not_done_again(home):
-    """The version is read again under the lock: another run may have ended just before."""
+    """The version is read again under the lock: another run may have ended just before. Setup asks a person, so it
+    must not hold the lock meanwhile."""
     installed_at(home, "family", "0.1.0")
     python = installed_at(home, "family", __version__)  # the agent names it once the other run has switched
     old = python.parents[2] / "venv-0.1.0" / "bin" / "python"
@@ -310,6 +311,9 @@ def test_an_upgrade_that_ended_while_this_one_asked_is_not_done_again(home):
     switch = f"""
 eval "$(declare -f hold_upgrades | sed '1s/hold_upgrades/really_hold/')"
 hold_upgrades() {{ really_hold "$@"; sed -i.bak 's/venv-0.1.0/venv-{__version__}/' "$PLIST"; }}
+run_setup() {{
+    "{sys.executable}" -c '{LOCK_FREE}' "$HOME/data of family/upgrade.lock" && echo "setup $*" >> "$HOME/calls"
+}}
 main --instance family"""
     plist = home / "Library" / "LaunchAgents" / "klepa.family.core.plist"
     out = bash(home, MAIN_STUBS + switch, stubs=MAC, env={"PLIST": str(plist)})

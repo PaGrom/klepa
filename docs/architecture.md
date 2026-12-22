@@ -1083,7 +1083,9 @@ a newer release (the installer design, section 6).
   `PROGRAMS_HOME`, nothing but `venv` and `venv-<d>.<d>.<d>` is touched. Instance names have no dots, so an
   instance's folder never matches. A failure here is only logged: the owner was told the upgrade is done.
 - **Old runtimes (#115).** The gateway's Node and OpenClaw folders of versions before the two kept ones go too, about
-  800 MB per change of OpenClaw (`prune_runtimes`). A running gateway loads parts of its OpenClaw late, so this comes
+  600 MB per change of OpenClaw (`prune_runtimes`). A folder of a version after the running one stays: live tests of a
+  version to come build into the test install's folder. The same OpenClaw with another lockfile goes by when it was
+  made. A running gateway loads parts of its OpenClaw late, so this comes
   only after the gate, and in doubt nothing goes until the next upgrade:
 
 ```mermaid
@@ -1092,7 +1094,7 @@ flowchart TD
     D -->|no, or a config cannot be read| K[all stay]
     D -->|yes| N{both kept versions name their folders?}
     N -->|no| K
-    N -->|yes| C["candidates: node-v&lt;d.d.d&gt; and openclaw-&lt;d.d.d&gt;-&lt;12 hex&gt;, real folders only;<br/>not a kept version's, not named by the klepa-openclaw wrapper,<br/>not made after the current one"]
+    N -->|yes| C["candidates: node-v&lt;d.d.d&gt; and openclaw-&lt;d.d.d&gt;-&lt;12 hex&gt;, real folders only;<br/>not a kept version's, not named by the klepa-openclaw wrapper,<br/>not of a version after the current one"]
     C --> P{does any process on the Mac name a candidate,<br/>or can ps not tell?}
     P -->|yes| K
     P -->|no| R[each renamed to *.removing, then removed]
