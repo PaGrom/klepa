@@ -269,11 +269,12 @@ It is signed with HMAC-SHA256 over canonical JSON. A card without a valid signat
 - Retention counts good snapshots only: the latest of each of the last 14 days and the first of each of the last 12 months. A snapshot that failed its integrity check stays two weeks for diagnosis and is never copied.
 - `privacy_journal_head` is the privacy journal's head when the snapshot was taken (below).
 - **What each member's agent noted** goes with it (`klepa_core/notes.py`; #494 part E): OpenClaw's memory files of each
-  current member's agent, `MEMORY.md` and `memory/*.md`, as a table (`agent_note`) of the copy of `core.db`. So the notes
+  member's agent, `MEMORY.md` and `memory/*.md`, as a table (`agent_note`) of the copy of `core.db`. So the notes
   are always those of the `core.db` they lie in, under its checksum and signature, and are kept, copied and removed with
   it; no file of theirs lies in the documents folder to be opened by itself. The live `core.db` never has the table. Only
   plain files are read, never a link. A note that cannot be read is passed over and the owner is told
-  (`notes_not_saved`): it holds back neither the others nor the snapshot. A member who left takes their notes out.
+  (`notes_not_saved`): it holds back neither the others nor the snapshot. The notes of a member who left stay in, as
+  everything of theirs stays (#703).
   Nothing else of OpenClaw's is taken: its stores hold the model's sign-in, the search index is built again from the
   notes, and the sessions are not needed.
 - The host's messages that wait to be sent are blanked in the copy, and `core.db` keeps no message's text. What a

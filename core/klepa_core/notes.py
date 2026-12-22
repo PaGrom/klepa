@@ -38,8 +38,8 @@ class Taken:
 
 
 def _agents(conn: sqlite3.Connection) -> set[str]:
-    """The agents of the members Klepa has now: a member who left takes their notes out of the snapshots."""
-    return {f"m{int(row[0])}" for row in conn.execute("SELECT k FROM member_mask WHERE retired_at IS NULL")}
+    """The agents of everyone who is or was a member: the notes of one who left stay (#703, the owner's decision)."""
+    return {f"m{int(row[0])}" for row in conn.execute("SELECT k FROM member_mask")}
 
 
 def _folder(path: Path) -> bool:
