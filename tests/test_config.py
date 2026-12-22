@@ -607,3 +607,48 @@ def test_the_example_config_loads(short_dir):
     cfg = load_config(path)
     assert cfg.host is not None
     assert cfg.bot_api == "local"
+
+
+SEARCH_HOST = (  # #63
+    CHANNEL + 'provider = "anthropic"\negress_allow = ["api.anthropic.com:443"]\nsocket = "/nonexistent/adapter.sock"\n'
+)
+
+
+def searching(make_config, people, *, key="not-a-key"):
+    """#63: a config that names `people` for web search, with the key file as given (None: no file)."""
+    keys = make_config().keys_dir
+    keys.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if key is not None:
+        (keys / "brave.key").write_text(key)
+        (keys / "brave.key").chmod(0o600)
+    host = SEARCH_HOST
+    return make_config(text=f"{LOCAL}{host}\n[web_search]\npeople = {people}\n")
+
+
+def test_nobody_searches_the_web_unless_named(make_config):
+    cfg = make_config(text=LOCAL + SEARCH_HOST)
+    assert (cfg.web_search, cfg.searchers) == ((), ())
+    assert cfg.gateway_egress == cfg.host.egress_allow == (("api.anthropic.com", 443),)
+
+
+def test_the_people_named_search_the_web_once_there_is_a_key(make_config):
+    cfg = searching(make_config, '["member"]')
+    assert cfg.web_search == cfg.searchers == ("member",)
+    assert cfg.brave_key_path == cfg.keys_dir / "brave.key"
+    assert cfg.host.egress_allow == (("api.anthropic.com", 443),)
+    assert cfg.gateway_egress == (("api.anthropic.com", 443), ("api.search.brave.com", 443))
+    cfg.brave_key_path.unlink()  # one reading, at the start: what Core built on it stays consistent
+    assert cfg.searchers == ("member",)
+
+
+@pytest.mark.parametrize("key", [None, "", " \n"])
+def test_without_a_key_nobody_searches_and_core_still_starts(make_config, key):
+    cfg = searching(make_config, '["member"]', key=key)
+    assert (cfg.web_search, cfg.searchers) == (("member",), ())
+    assert cfg.gateway_egress == cfg.host.egress_allow
+
+
+@pytest.mark.parametrize("people", ['["stranger"]', '["member", "member"]', '"member"', "[1]"])
+def test_a_wrong_list_of_searchers_is_refused(make_config, people):
+    with pytest.raises(ConfigError, match=r"web_search\.people"):
+        searching(make_config, people)
