@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from ..aio import sleep_or_stop
+from ..alerts import Alerts
 from ..config import Member
 from ..events import EventLog
 from ..telegram.client import BadRequest
@@ -32,6 +33,7 @@ log = logging.getLogger(__name__)
 REFRESH_SECONDS = 3600.0
 RETRY_SECONDS = 30.0  # while a member was never read
 CALL_SECONDS = 10.0
+UNREAD_ALERT_AFTER = 4  # rounds, half a minute apart: a start that is slow is no news to the owner
 
 
 class ChatReader(Protocol):
@@ -49,6 +51,7 @@ class Masks:
         api: ChatReader,
         events: EventLog,
         *,
+        alerts: Alerts | None = None,
         conn: sqlite3.Connection | None = None,
         roots: tuple[Path, ...] = (),
     ) -> None:
@@ -58,6 +61,8 @@ class Masks:
         self.members = sorted(members, key=lambda member: member.telegram_id)
         self.api = api
         self.events = events
+        self.alerts = alerts
+        self._unread = 0  # rounds in a row with a member's chat not read
         self.conn = conn
         self.roots = roots
         self.read: dict[int, tuple[str, str]] = {}  # telegram id -> (last name, username)
@@ -84,8 +89,11 @@ class Masks:
             self.read[member.telegram_id] = (_text(chat.get("last_name")), _text(chat.get("username")))
             if self.conn is not None:
                 standins.see(self.conn, member.person_id, *self.read[member.telegram_id], time.time())
-        if unread:
+        self._unread = self._unread + 1 if unread else 0
+        if self._unread == 1:
             self.events.log("names_unread", None)
+        if self._unread >= UNREAD_ALERT_AFTER and not self.complete() and self.alerts is not None:
+            self.alerts.raise_("names_unread")  # no table: every turn is refused until it comes (#349)
         if self.conn is not None:
             self.indexes = standins.assign(self.conn, self.members, taken=standins.taken_on_disk(*self.roots))
             self.past = standins.forms(self.conn)

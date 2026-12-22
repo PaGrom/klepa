@@ -251,6 +251,7 @@ alert_host_silent = "⚠️ The host's adapter has been silent for three minutes
 alert_host_exited = "⚠️ The host's gateway stopped by itself. Core starts it again; until it passes its check, new messages wait and are answered after."
 alert_host_turn_failed = "⚠️ A person's message got no answer: the model failed ({reason}). If the reason is auth, the model's token stopped working: run\n{klepa} host login --config {config}\nIf it is billing, check the model account's credit and limits."
 alert_host_turn_refused = "⚠️ A person's message was refused before it reached the model ({reason}): they were asked to try again later, and the message got no answer."
+alert_names_unread = "⚠️ Telegram does not tell me the names of everyone in the family, and the model may not see last names, so nobody gets an answer until I know which to hide. I ask again every half minute. If this goes on, restart me\n{klepa} service restart --config {config}"
 alert_service_peek_full = "⚠️ The gateway is down, and a hundred messages or more wait for it at Telegram, so I may not see what you press or write here. Check it on the Mac\n{klepa} host status --config {config}"
 alert_spool_held = "⚠️ A message the family bot kept while Core was away could not be taken. Its sender was asked to send it again. The entry is kept in {folder} as a .held file."
 alert_host_update_unread = "⚠️ The host handed over something Core could not read ({shape}), so nobody answered it. A gateway update may have changed how it names chats."

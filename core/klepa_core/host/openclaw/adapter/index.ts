@@ -1230,6 +1230,17 @@ const EDGE_AFTER = "(?![\\p{L}\\p{N}_])";
 const STEM_FROM = 5; // a last name this long or longer is matched by its stem, which Russian declension keeps
 const ENDING = "\\p{L}{0,3}";
 
+const PATTERNS = new Map<string, RegExp>();
+
+/** A pattern made once: the masks look through every text of every request (#349). */
+function pattern(source: string, flags: string): RegExp {
+  const key = `${flags}/${source}`;
+  const known = PATTERNS.get(key) ?? new RegExp(source, flags);
+  PATTERNS.set(key, known);
+  known.lastIndex = 0;
+  return known;
+}
+
 function escaped(literal: string): string {
   return literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -1265,7 +1276,7 @@ function lastNames(row: MaskRow): string[] {
 /** A last name's pattern: its stem and a declined ending when it is long enough, else the whole name. */
 function lastNamePattern(last: string): RegExp {
   const stem = [...last].length >= STEM_FROM ? escaped([...last].slice(0, -1).join("")) + ENDING : escaped(last);
-  return new RegExp(EDGE_BEFORE + stem + EDGE_AFTER, "giu");
+  return pattern(EDGE_BEFORE + stem + EDGE_AFTER, "giu");
 }
 
 /** Masks members' Telegram ids, usernames and last names in every model request, and maps them back on the way out
@@ -1305,7 +1316,7 @@ export class Masker {
     const rows = this.rows ?? [];
     let next = value;
     for (const [name, klepa] of [...this.names].sort((a, b) => b[0].length - a[0].length)) {
-      next = next.replace(new RegExp(EDGE_BEFORE + escaped(name) + EDGE_AFTER, "gu"), klepa);
+      next = next.replace(pattern(EDGE_BEFORE + escaped(name) + EDGE_AFTER, "gu"), klepa);
     }
     // every member's current last name first, then the ones read before; a past one that would take another
     // member's current name is left out (review of #507: a daughter's maiden name is her mother's name)
@@ -1313,9 +1324,8 @@ export class Masker {
     for (const row of rows) if (row.last_name.trim() !== "") next = next.replace(lastNamePattern(row.last_name.trim()), surnameOf(row));
     for (const row of rows) {
       for (const last of (row.last_names ?? []).map((name) => name.trim())) {
-        const pattern = lastNamePattern(last);
-        if (last === "" || current.some((name) => name.match(pattern) !== null)) continue;
-        next = next.replace(pattern, surnameOf(row));
+        if (last === "" || current.some((name) => name.match(lastNamePattern(last)) !== null)) continue;
+        next = next.replace(lastNamePattern(last), surnameOf(row));
       }
     }
     // usernames: what message_received saw, then past ones, then current ones, each later one winning
@@ -1333,11 +1343,12 @@ export class Masker {
       // after an @ anywhere; bare only as a username field (OpenClaw's sender JSON, escaped or not): a username may
       // be an everyday word (final review, finding 4)
       const name = escaped(username);
-      next = next.replace(new RegExp("(?<![\\p{L}\\p{N}_@.])@" + name + EDGE_AFTER, "giu"), `@${standIn}`);
+      next = next.replace(pattern("(?<![\\p{L}\\p{N}_@.])@" + name + EDGE_AFTER, "giu"), `@${standIn}`);
+      next = next.replace(pattern("(?<=\\b(?:t|telegram)\\.me/)" + name + EDGE_AFTER, "giu"), standIn); // a link to them
       const field = '(username(?:\\\\)*"\\s*:\\s*(?:\\\\)*")' + name + '(?=(?:\\\\)*")';
-      next = next.replace(new RegExp(field, "giu"), `$1${standIn}`);
+      next = next.replace(pattern(field, "giu"), `$1${standIn}`);
     }
-    for (const row of rows) next = next.replace(new RegExp(`(?<!\\d)${row.id}(?!\\d)`, "g"), row.stand_in);
+    for (const row of rows) next = next.replace(pattern(`(?<!\\d)${row.id}(?!\\d)`, "g"), row.stand_in);
     return next;
   }
 
@@ -1353,15 +1364,17 @@ export class Masker {
 
   private unmasked(value: string, reply: boolean): string {
     let next = value;
+    // the model may decline a stand-in as it would the name ("Surname1" and an ending): a person reads the name (#349)
+    const after = (reply ? ENDING : "") + EDGE_AFTER;
     for (const row of this.rows ?? []) {
       // replaced by functions: a name holding `$&` or `$1` comes back as written
       const standIn = reply ? row.name : row.id;
-      next = next.replace(new RegExp(EDGE_BEFORE + row.stand_in + EDGE_AFTER, "gu"), () => standIn);
+      next = next.replace(pattern(EDGE_BEFORE + row.stand_in + after, "gu"), () => standIn);
       const last = lastNames(row)[0];
-      if (last !== undefined) next = next.replace(new RegExp(EDGE_BEFORE + surnameOf(row) + EDGE_AFTER, "gu"), () => last);
+      if (last !== undefined) next = next.replace(pattern(EDGE_BEFORE + surnameOf(row) + after, "gu"), () => last);
       const username =
         row.username.trim() || this.liveUsername(row) || (row.usernames ?? []).find((name) => name.trim() !== "")?.trim() || "";
-      if (username !== "") next = next.replace(new RegExp(EDGE_BEFORE + userOf(row) + EDGE_AFTER, "gu"), () => username);
+      if (username !== "") next = next.replace(pattern(EDGE_BEFORE + userOf(row) + EDGE_AFTER, "gu"), () => username);
     }
     return next;
   }
@@ -1404,6 +1417,11 @@ const LIVE = new RegExp(
   `(?:https?|tg|ftp)://|www\\.|(?<![${W}@/])@[a-z0-9_]{4,32}|[${L}-]\\.\\p{L}{2,63}(?![${W}])|\\d{1,3}(?:\\.\\d{1,3}){3}`,
   "iu",
 );
+// a file's own name (report.pdf) is no address, though it is shaped as a host's: none of these endings is a top-level
+// domain, so Telegram links none (#356). Not zip, mov, md, py or sh, which are. A name of two dots stays an address
+const FILE_NAME = "[\\p{L}\\p{N}\\p{M}_-]{1,63}\\.(?:pdf|docx?|xlsx?|pptx?|rtf|od[ts]|txt|csv|jpe?g|png|gif|heic|webp|tiff?|bmp|svg|og[ga]|wav|flac|avi|mkv|webm|xml|json|html?|ics|eml|epub|log)";
+const FILE = new RegExp(`^${FILE_NAME}$`, "iu");
+const FILES = new RegExp(`(?<![${L}.@/-])${FILE_NAME}(?![${L}@/-])(?![.:][${L}-])`, "giu");
 const LINK_LABEL = "((?:[^\\[\\]\\n]|\\[[^\\[\\]\\n]{0,200}\\]){0,500})"; // one level of brackets inside
 const LINK_DEST = "(?:<([^<>\\n]{1,2048})>|((?:[^()\\s<>]|\\([^()\\s<>]{0,200}\\)){1,2048}))";
 const LINK_TITLE = `(?:\\s{1,10}(?:"[^"\\n]{0,200}"|'[^'\\n]{0,200}'|\\([^()\\n]{0,200}\\)))?`;
@@ -1428,8 +1446,19 @@ const RECORD_ID = / ?\([^()\n]{0,40}?\bev[0-9a-f]{20}\)| ?\bev[0-9a-f]{20}\b/g;
 /** OpenClaw's Markdown to Telegram's HTML, as its Telegram channel sends a reply. */
 export type Render = (markdown: string, options?: { tableMode?: string }) => string;
 // OpenClaw renders a table by its channel's configured mode: the check renders in every one
-const TABLE_MODES = ["code", "bullets", "off", "block"];
+const TABLE_MODES = ["code", "bullets", "off"]; // its "block" renders as "code"
 const RENDER_LIMIT = 30_000; // a longer reply is not rendered for the check (its time is OpenClaw's): it goes flat
+
+/** Whether anything in the text may be live. */
+function live(value: string): boolean {
+  return LIVE.test(value.replace(FILES, " "));
+}
+
+/** Whether the text holds an address that a code span has to hold inactive. */
+function hasAddress(value: string): boolean {
+  for (const [address] of value.matchAll(ADDRESS)) if (!FILE.test(address)) return true;
+  return false;
+}
 
 function decoded(value: string): string {
   let text = value;
@@ -1524,7 +1553,7 @@ function coded(address: string): string {
 }
 
 function addressesCoded(words: string): string {
-  return words.replace(ADDRESS, (address) => coded(address));
+  return words.replace(ADDRESS, (address) => (FILE.test(address) ? address : coded(address)));
 }
 
 function shown(words: unknown, address: unknown): string {
@@ -1542,7 +1571,7 @@ function defusedPart(part: string): string {
     const isAddress = (word: string) => {
       ADDRESS.lastIndex = 0;
       const whole = ADDRESS.exec(word);
-      return whole !== null && whole.index === 0 && whole[0].length === word.length;
+      return whole !== null && whole.index === 0 && whole[0].length === word.length && !FILE.test(word);
     };
     // the word without the punctuation around it: (@user_name), "evil.example".
     const lead = /^[(\["'«“]+/u.exec(token)?.[0] ?? "";
@@ -1562,14 +1591,13 @@ function defusedPart(part: string): string {
       return edges.includes("_") ? lead + unwrapped + rest.slice(bare.length) : token;
     }
     const plain = token.replace(EMPHASIS, "");
-    ADDRESS.lastIndex = 0;
-    return ADDRESS.test(plain) ? plain : token;
+    return hasAddress(plain) ? plain : token;
   });
   const linked = joined.replace(DEFUSE, (_all, href, anchor, label, angled, url, auto, bare) => {
     if (href !== undefined) return shown(anchor, href);
     if (angled !== undefined || url !== undefined) return shown(label, angled ?? url);
     if (auto !== undefined) return coded(String(auto).replace(/^mailto:/i, ""));
-    return coded(String(bare));
+    return FILE.test(String(bare)) ? String(bare) : coded(String(bare));
   });
   return linked.replace(TAG, ""); // OpenClaw passes <b>, <i>, <u> through: an empty pair could split an address
 }
@@ -1581,7 +1609,7 @@ function leaks(value: string): boolean {
     if (/\]\(|\]\[|^ {0,3}\[[^\]\n]{0,200}\]:/mu.test(part)) return true; // a link or a reference left
     TAG.lastIndex = 0;
     if (TAG.test(part) || /<(?:https?|ftp|tg|mailto):/iu.test(part)) return true; // a tag, an autolink
-    return LIVE.test(part.replace(EMPHASIS, ""));
+    return live(part.replace(EMPHASIS, ""));
   });
 }
 
@@ -1599,7 +1627,7 @@ function htmlLive(html: string): boolean {
     .replaceAll("&gt;", ">")
     .replaceAll("&quot;", '"')
     .replaceAll("&amp;", "&");
-  return LIVE.test(text);
+  return live(text);
 }
 
 /** The fail-closed form: no formatting at all, every word that may be live in code. */
@@ -1611,7 +1639,7 @@ function flattened(value: string): string {
     .replaceAll("]", ")")
     .replaceAll("<", "‹")
     .replaceAll(">", "›");
-  return plain.replace(/\S+/gu, (token) => (LIVE.test(token) ? coded(token) : token));
+  return plain.replace(/\S+/gu, (token) => (live(token) ? coded(token) : token));
 }
 
 /** The reply's text with every address inactive and no record id; formatting and the model's own code kept.
@@ -1625,8 +1653,7 @@ export function defuse(value: string, render?: Render | null): string {
     .map((part, index) => (index % 2 === 1 ? part : defusedPart(part)))
     .join("");
   try {
-    const live = (text: string) => leaks(text) || (render !== undefined && rendersLive(text, render));
-    if (!live(out)) return out;
+    if (!leaks(out) && (render === undefined || !rendersLive(out, render))) return out;
     const flat = flattened(normal);
     // a word the flat form left plain but OpenClaw still links: every word with a dot, an @ or a colon in code
     if (render === undefined || !rendersLive(flat, render)) return flat;
@@ -2266,6 +2293,12 @@ export function hookHandlers(
       // 1b-7a, F1: a model's reply leaves with no live address and no record id
       const written = typeof payload.text === "string" ? payload.text : undefined;
       const defused = passed && !failed && blocked === null && written !== undefined ? defuse(written, render) : written;
+      if (runId !== undefined && defused !== written && defused?.trim() === "") {
+        // nothing but a record's id: OpenClaw would send nothing, and the person would wait. The message is open
+        // again, and its replay answers it (#357)
+        void retries.send(link, "turn_sent", { run_id: runId, success: false });
+        return cancelled("empty", chatOf(ctx));
+      }
       // What the person is sent, as message_sent will carry it: a failed send that names no run is matched to it (#313)
       const sent = failed ? failure : blocked !== null ? blocked[1] : defused;
       const chat = chatOf(ctx);

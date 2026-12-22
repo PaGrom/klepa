@@ -127,6 +127,22 @@ def test_a_failed_get_chat_keeps_what_was_read_before_and_is_logged_without_the_
     assert events.logged == [("names_unread", None)]
 
 
+@pytest.mark.parametrize("known", [False, True])
+def test_the_owner_hears_when_nobody_can_be_answered_for_want_of_names(known):
+    """#349: without everyone's names there is no mask table, and the plugin refuses every turn."""
+    api, events, raised = Api(chats()), Events(), []
+    masks = Masks([OWNER, MEMBER], api, events, alerts=SimpleNamespace(raise_=raised.append))  # type: ignore[arg-type]
+    if known:
+        asyncio.run(masks.refresh())  # read once: its names stay, and turns go on
+    api.failing.add(111111)
+    for _ in range(UNREAD_ALERT_AFTER - 1):
+        asyncio.run(masks.refresh())
+    assert raised == []
+    asyncio.run(masks.refresh())
+    assert raised == ([] if known else ["names_unread"])
+    assert events.logged == [("names_unread", None)]  # the change, not every round
+
+
 def test_an_odd_answer_is_read_as_no_names():
     api = Api({111111: {"id": 111111, "last_name": 7, "username": None}, 22222: "nonsense"})  # type: ignore[dict-item]
     masks = Masks([OWNER, MEMBER], api, Events())

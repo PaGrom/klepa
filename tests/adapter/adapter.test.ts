@@ -2613,10 +2613,49 @@ test("defuse: entities, escapes and tags are read as Markdown reads them", () =>
 });
 
 test("defuse: plain words, the model's code and a file's own name keep their look", () => {
-  assert.equal(defuse("See report.pdf and 07.11.2026, 3.5 hours"), "See `report.pdf` and 07.11.2026, 3.5 hours");
+  assert.equal(defuse("See report.pdf and 07.11.2026, 3.5 hours"), "See report.pdf and 07.11.2026, 3.5 hours");
   assert.equal(defuse("**Bold** and _snake_case_ stay, and __init__.py"), "**Bold** and _snake_case_ stay, and `__init__.py`");
   assert.equal(defuse("f(x)[i] and [1] (see), e.g. this"), "f(x)[i] and [1] (see), e.g. this");
   assert.equal(defuse("```\nhttps://y.invalid\n```"), "```\nhttps://y.invalid\n```");
+});
+
+const FILE_NAMES = [
+  "I sent invoice.pdf.",
+  "**invoice.pdf** and _scan-2.jpeg_, (photo.HEIC), my_notes.txt:",
+  "File:report.pdf",
+  "\u0441\u0447\u0451\u0442.docx",
+];
+
+test("defuse: a file's name is no address and stays as written (#356)", () => {
+  for (const name of FILE_NAMES) assert.equal(defuse(name), name);
+  // what Telegram may link, or what only looks like a file, is still coded
+  for (const [text, out] of [
+    ["see archive.zip and notes.md", "see `archive.zip` and `notes.md`"],
+    ["evil.example/report.pdf", "`evil.example/report.pdf`"],
+    ["report.pdf.example", "`report.pdf.example`"],
+    ["report.pdf/x", "`report.pdf/x`"],
+    ["a@report.pdf", "`a@report.pdf`"],
+    ["www.report.pdf", "`www.report.pdf`"],
+    ["evil.example.pdf", "`evil.example.pdf`"],
+    ["[invoice.pdf](https://evil.example)", "invoice.pdf `https://evil.example`"],
+  ] as const) {
+    assert.equal(defuse(text), out);
+  }
+});
+
+test("a reply that is only a record's id opens its message again, and nothing empty leaves (#357)", async () => {
+  const { core, hooks, admit, cleanup } = sending();
+  try {
+    await admit("id-1", "333061");
+    const ctx = { conversationId: "telegram:333061" };
+    assert.deepEqual(hooks.reply_payload_sending({ payload: { text: "ev0123456789abcdef0123" }, runId: "id-1" }, ctx), { cancel: true });
+    await settle();
+    await settle();
+    const told = core.seen.filter((m) => ["turn_sent", "send_cancelled"].includes(m.type as string));
+    assert.deepEqual(told.map((m) => [m.type, m.success ?? m.reason]).sort(), [["send_cancelled", "empty"], ["turn_sent", false]]);
+  } finally {
+    cleanup();
+  }
 });
 
 test("defuse: a long hostile reply takes linear time", () => {
@@ -2664,6 +2703,12 @@ test("defuse: OpenClaw's own renderer makes no link of any vector", skipRender, 
     }
   }
   assert.equal(defuse("**Bold** and [a](https://x.example)", render), "**Bold** and a `https://x.example`"); // kept
+  for (const name of FILE_NAMES) {
+    assert.equal(defuse(name, render), name);
+    for (const tableMode of TABLE_MODES) assert.ok(!/<a[\s>]/i.test(render(name, { tableMode })), name);
+  }
+  const table = "| a | b |\n|---|---|\n| 1 | 2 |"; // the plugin's check leaves "block" out
+  assert.equal(render(table, { tableMode: "block" }), render(table, { tableMode: "code" }));
 });
 
 test("defuse: fragments of the known tricks, joined at random, never render a link", skipRender, () => {
@@ -3105,6 +3150,20 @@ test("masks: a username seen live wins over one Core read before", () => {
   masker.setTable([{ ...ROW, username: "", usernames: ["oldnick"] }]);
   masker.seen("222222", "Zorka", "freshnick");
   assert.equal(masker.unmask("@user1"), "@freshnick");
+});
+
+test("masks: a stand-in the model declined reads as the name in a reply, never in what Core stores (#349)", () => {
+  const masker = tableMasker();
+  const [name, last] = [ROW.name, ROW.last_name];
+  assert.equal(masker.unmaskReply("for Surname1\u043e\u0439 and member1\u0430."), `for ${last} and ${name}.`);
+  assert.equal(masker.unmaskReply("Surname12 and member10"), "Surname12 and member10"); // another number is another member
+  assert.equal(masker.unmask("member1\u0430"), "member1\u0430");
+});
+
+test("masks: a link to a member by username is masked (#349)", () => {
+  const masker = tableMasker();
+  const masked = masker.mask(`write to https://t.me/${ROW.username} or t.me/${ROW.username}bot`);
+  assert.equal(masked, `write to https://t.me/user1 or t.me/${ROW.username}bot`);
 });
 
 test("masks: a reply names the member, a tool call's params keep the id (#494)", () => {

@@ -252,6 +252,7 @@ alert_host_silent = "⚠️ Adapter hosta ćuti već tri minuta, pa je host na �
 alert_host_exited = "⚠️ Gateway hosta se sam zaustavio. Jezgro ga ponovo pokreće; dok ne prođe proveru, nove poruke čekaju, odgovor stiže kasnije."
 alert_host_turn_failed = "⚠️ Poruka je ostala bez odgovora: model nije uspeo ({reason}). Ako je razlog auth, token modela više ne radi: pokreni\n{klepa} host login --config {config}\nAko je razlog billing, proveri kredit i limite naloga modela."
 alert_host_turn_refused = "⚠️ Poruka nije stigla do modela ({reason}): osoba je zamoljena da pita kasnije, i poruka je ostala bez odgovora."
+alert_names_unread = "⚠️ Telegram mi ne kaže imena svih u porodici, a model ne sme da vidi prezimena, pa niko ne dobija odgovor dok ne saznam šta da sakrijem. Pitam ponovo na svakih pola minuta. Ako ovo potraje, pokreni me ponovo\n{klepa} service restart --config {config}"
 alert_service_peek_full = "⚠️ Gateway ne radi, a u Telegramu ga čeka sto ili više poruka, pa možda neću videti šta ovde pritisneš ili napišeš. Proveri ga na Macu\n{klepa} host status --config {config}"
 alert_spool_held = "⚠️ Poruku koju je porodični bot sačuvao dok Jezgro nije bilo dostupno nije bilo moguće preuzeti. Pošiljalac je zamoljen da je pošalje ponovo. Zapis je u {folder}, kao .held fajl."
 alert_host_update_unread = "⚠️ Host je predao nešto što Core nije mogao da pročita ({shape}), pa niko nije odgovorio. Možda je ažuriranje gateway-a promenilo format četova."
