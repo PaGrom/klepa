@@ -25,6 +25,24 @@ HOOKS = [
     "reply_payload_sending",
     "message_sending",
 ]
+# what else the real plugin lists once OpenClaw took it all (adapter/index.ts, `register`)
+CHANNEL_REGISTRATIONS = [
+    "message_received",
+    "llm_input",
+    "agent_end",
+    "message_sent",
+    "tool_result_persist",
+    "before_message_write",
+    "interactive:klepa",
+    "render:telegram",
+    "transforms:files",
+]
+
+
+HEARTBEAT_SECONDS = 5.0  # REQUEST_TIMEOUT_MS of the real plugin; aiohttp alone would wait 300 s (#566)
+
+
+HEARTBEAT_SECONDS = 5.0  # REQUEST_TIMEOUT_MS of the real plugin; aiohttp alone would wait 300 s (#566)
 
 
 HEARTBEAT_SECONDS = 5.0  # REQUEST_TIMEOUT_MS of the real plugin; aiohttp alone would wait 300 s (#566)
@@ -70,6 +88,8 @@ class FakeAdapter:
             ) as resp,
         ):
             raw = await resp.read()
+            if resp.status == 500:  # Core failed on it: aiohttp's own answer, unsigned, which the plugin takes for none
+                return 500, {}
             assert resp.headers[SIGNATURE_HEADER] == sign_body(self.key, raw)  # every answer of Core is signed
             return resp.status, json.loads(raw)
 
@@ -121,6 +141,7 @@ class FakeAdapter:
         while not stop.is_set():
             if self.beating:
                 with contextlib.suppress(OSError, aiohttp.ClientError):
-                    await self.heartbeat()
+                    status, _ = await self.heartbeat()
+                    assert status != 500, "Core failed on a heartbeat"
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(stop.wait(), every)

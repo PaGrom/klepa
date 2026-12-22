@@ -145,8 +145,6 @@ async def settled(live: Any, model: Any) -> bool:
             quiet_since = loop.time()
         await asyncio.sleep(0.1)
     runtime, layout = rt.Runtime(live.cfg.host.runtime_dir), reference.layout_of(live.cfg)
-    if os.environ.get("KLEPA_TRIAL_NO_WIPE"):
-        return True
     argv = [str(runtime.node), str(FORGET), str(runtime.openclaw_entry.parent)]
     env = rt.gateway_env(runtime, layout) | {"OPENCLAW_PROFILE": rt.PROFILE}
     result = await asyncio.to_thread(rt._run, argv, env=env, timeout=60)

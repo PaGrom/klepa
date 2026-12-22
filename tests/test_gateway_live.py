@@ -634,7 +634,7 @@ async def test_channel_a_senders_avatar_never_reaches_the_model(stand_args, fake
         assert kept, "OpenClaw's conversation never named the avatar: the canary proves nothing"
         for request in fake_model.requests:
             assert request.images == []
-            assert path.stem.split("---")[-1] not in json.dumps(request.messages) + json.dumps(request.tools)
+            assert path.stem.split("---")[-1] not in request.body
         assert query(live.cfg, "SELECT COUNT(*) AS n FROM evidence")[0]["n"] == 0
 
 

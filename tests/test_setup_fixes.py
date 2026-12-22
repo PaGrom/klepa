@@ -63,13 +63,14 @@ def _plist(agents: Path, name: str) -> None:
     (agents / f"klepa.{name}.core.plist").write_bytes(plistlib.dumps(plist))
 
 
-def test_the_default_name_is_the_setup_this_mac_already_has(tmp_path) -> None:
+def test_the_default_name_is_the_setup_this_mac_already_has(tmp_path, monkeypatch) -> None:
     """I2: a re-run without --instance finds its own finished setup, never starts family2."""
     agents = tmp_path / "agents"
     agents.mkdir()
     _plist(agents, "family")
     (tmp_path / "programs" / "family").mkdir(parents=True)
     (tmp_path / "programs" / "family" / "setup.json").write_text("{}")
+    monkeypatch.delenv("KLEPA_INSTANCE", raising=False)
     chosen = setup.choose_instance(ui.Scripted({}, {}), texts.Texts("en"), agents, tmp_path / "programs")
     assert chosen == "family"
 

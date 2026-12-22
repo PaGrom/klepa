@@ -975,19 +975,33 @@ the names it always had.
 **The `klepa` command** (#242; written by `install.sh`'s `write_command`). Each install's program folder holds a small
 `sh` script, `klepa`. install.sh writes it on a first install, on an upgrade's `--build-venv` (which gets no
 `--instance`: the script finds its install itself) and on a rerun of the same version. At run time it takes its
-install from its own folder (`…/Klepa` is the unnamed install, `…/Klepa/<name>` the named one), reads the Python
+install from its own folder (`…/Klepa` is the unnamed install, `…/Klepa/<name>` the named one, also when that folder
+is a link), says which it is in `KLEPA_INSTANCE` (#501: the agent's Python may lie in another install's folder; a program folder
+outside `…/Klepa` says nothing), reads the Python
 Core's agent runs from the agent's plist (awk, as install.sh does), else takes the newest `venv-*` (then the legacy
 `venv`) whose Python imports `klepa_core`, and `exec`s `python -m klepa_core "$@"`. So it always runs the version
 the agent runs, across upgrades and rollbacks (a rolled-back upgrade removes the venv that failed). Core's alerts name it in full: `Locale.command` and
 `Locale.config_path`, filled by `load_config` (`instance.command`, `shlex.quote`), go into every text that tells a
-person to run something, on its own line; setup's texts get it once the install is chosen. `klepa` is a reserved
-instance name.
+person to run something, on its own line; setup's texts get it once the install is chosen. An error's text for the
+Terminal or the log uses `Locale.run`, the same command whole; `tests/test_command_texts.py` finds a bare `klepa <word>`
+in Core's messages, and a command given without its program. `klepa` is a reserved instance name.
+
+**From anywhere** (#464; `write_dispatcher`). `~/.local/bin/klepa`, one for the Mac, `exec`s an install's own `klepa`:
+the one named by a leading `--instance NAME` (dropped) or by the command's own `--instance` (kept), else the only one,
+else the family's. install.sh writes it on every run for an install, an upgrade's `--build-venv` included (only for a
+program folder under `…/Klepa`), and never over a link or a file without its mark. A failure to write it stops
+nothing. The mark carries a number, so an older release's installer leaves a newer file alone. An install's command
+is for that install only: Core refuses a config whose `instance` is not `KLEPA_INSTANCE` (`__main__._own_install`),
+and setup refuses another name (`choose_instance`), since the agents would get this install's Python, which its next
+upgrade removes; `service status|restart|uninstall --config` only name launchd agents and stay allowed. Core's
+messages keep the full path: Core does not know the PATH of a person's Terminal.
 
 ```mermaid
 flowchart LR
+    D["~/.local/bin/klepa"] -->|"--instance, the only one, or family"| K
     K["…/Klepa/&lt;name&gt;/klepa"] --> F{"its folder"}
-    F -->|"…/Klepa"| L0["label klepa.core"]
-    F -->|"…/Klepa/name"| L1["label klepa.name.core"]
+    F -->|"…/Klepa"| L0["KLEPA_INSTANCE empty<br/>label klepa.core"]
+    F -->|"…/Klepa/name"| L1["KLEPA_INSTANCE=name<br/>label klepa.name.core"]
     L0 --> P{"agent plist's Python runs?"}
     L1 --> P
     P -->|yes| X["exec python -m klepa_core …"]
@@ -1015,9 +1029,9 @@ flowchart LR
 - Core's and the watchdog's agents are written by `service install`; the watchdog gets Core's label as `--label`
   (an agent written before instances has none and watches `klepa.core`).
 - The gateway's agent lives in the data folder and is named by `HostLayout.label`.
-- `service restart|status|uninstall` act on `--config`'s instance; without it, on the install whose program folder
-  holds the running Python, so an install's own command acts on its own install (#488); from any other Python, on the
-  unnamed install. They name the install they act on.
+- `service restart|status|uninstall` act on `--config`'s instance; without it, on the install whose command was typed
+  (`KLEPA_INSTANCE`, #501; for a command written before that, the install whose program folder holds the running
+  Python, #488); from any other Python, on the unnamed install. They name the install they act on.
 - Ports, bots and folders are each config's own. The setup run (below) picks ports no other install's config names
   and refuses a bot token another install or the old Klepa uses.
 
@@ -1029,7 +1043,7 @@ source tarball (`git archive`), `install.sh` and `SHA256SUMS` over both, also in
 refuses a tag whose version differs from `pyproject.toml`, `klepa_core.__version__` or `install.sh`'s
 `KLEPA_VERSION`, so a script from release X installs X. `install.sh` (bash 3.2, no `sudo`) gets a pinned uv into
 `Klepa/uv/<version>/` (its SHA-256 is in the script), the tarball of its own `v$KLEPA_VERSION` (checked against that
-release's `SHA256SUMS`), makes the instance's Python (`--no-bin`: nothing in `~/.local/bin`) and venv, installs `uv
+release's `SHA256SUMS`), makes the instance's Python (`--no-bin`: no `python3.13` in `~/.local/bin`) and venv, installs `uv
 export --frozen` with hashes, builds Core's wheel with the hash-pinned `build-requirements.txt` in a throwaway venv,
 and runs `setup` on the terminal's own device (`/dev/ttys003`, from `ps -o tty=`; not `/dev/tty`, which the question library's event loop on macOS reads as ended). Each version gets its own venv, `<instance>/venv-<version>`. A name whose Core agent
 exists is never reinstalled under it. The installed version is asked of the python that agent runs. With this
@@ -1076,7 +1090,7 @@ Code: `klepa_core/upgrade.py`, `releases.py`, `upgrade_job.py`, `servicebot.py`.
   "button expired". A version offered once is not offered again, even after a rollback: the Mac command (README:
   Upgrading) is the way then, or the next release.
 
-At the Mac, `klepa upgrade (--config C | --instance NAME) [--to X]` does the same. It moves an installed Klepa to
+At the Mac, that Klepa's own `klepa upgrade (--config C | --instance NAME) [--to X]` does the same. It moves an installed Klepa to
 a newer release (the installer design, section 6).
 - **Building.** The new version goes into a venv of its own beside the current one. That release's `install.sh
   --build-venv` builds it, with the uv and build tools that release pins. The script is run only after its SHA-256
@@ -1911,23 +1925,33 @@ sequenceDiagram
 Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What OpenClaw lost, Core answers once:
 
 - **Nothing Core must hear is dropped.** The plugin signs a run's `turn_reply`, `turn_end` and `turn_sent` once and
-  sends the same bytes again every 2 s until Core answers 200, or 409 `repeat` for that seq, which means Core has it
-  (409 `stale`, too far behind or of a replaced boot, was never taken). It keeps
-  at most 100, each for 10 minutes; after that the ledger tells the person.
+  sends the same bytes again every 2 s until Core answers 200, or 409 `repeat` for that seq, which means Core has it.
+  A message Core failed on (a signed 500) is no repeat, so its resend is taken (#312). 409 `stale` is a message too far
+  behind, or of a replaced boot, which Core cannot have taken as far as it still knows: the plugin signs it once more
+  under a new seq, and drops it if that is stale too (#303). Taken twice, a report changes nothing the second time; a
+  failed send opens its message once. The plugin keeps at most 100, each for 10 minutes; after that the ledger tells
+  the person. The gateway's log says how many of which were dropped (#296).
 - **The spool.** A `dispatch` Core does not answer (down, crashed, too slow) is written to
   `data/spool/<chat>-<message id>.json` (0600, a temporary name, then a rename), one file per message. The gate then
-  refuses the turn, because Core has no row for it. The plugin pushes up to 10 entries as `spooled` after every call
-  that goes through, the heartbeat included. Core also reads the folder every 5 s. Either way the entry goes through
+  refuses the turn, because Core has no row for it. The plugin pushes up to 10 entries as `spooled`, in the order the
+  messages came (#308), after every call that goes through, the heartbeat included; one Core refuses stays and holds no
+  other. Core also reads the folder every 5 s. A temporary copy a minute old was left by a gateway that died before the
+  rename: whole and of the last day, it is taken as the entry it is; else it is removed (#311), as OpenClaw, which
+  died inside the dispatch, still has the message and dispatches it again. A message the spool could not keep (a full
+  disk) is not claimed, with files or without: its turn goes on to the gate, which refuses it and tells the person. Either way the entry goes through
   the channel intake like any message and is deleted, so one message is one row. A row a run already claimed is left
   to that run. An entry Core cannot take holds no other (#307): the drain goes on with the next one. One the intake
   raises on is tried again on the next reads, and is put aside only after three tries over a minute, so a busy
   database loses nothing; one that is not a message is put aside at once. Put aside, it is renamed
   `<chat>-<message id>.held` (kept for a look, never read again), its person gets the ledger's `message_lost` ("send
   it again", in its topic, with the ledger's key `lost:<chat>:<message id>`, so never both notes), and the owner the
-  `spool_held` alert, at most once an hour (#371). An entry the plugin's push took meanwhile is Core's: nobody is told.
+  `spool_held` alert, at most once an hour (#371). It holds a person's words, so it goes after 30 days (#447). An entry the plugin's push took meanwhile is Core's: nobody is told.
 - **What the person reads of a spooled message (#293, #297).** For each message the spool kept (one it could not name
   is not kept, and gets no mark), the plugin marks its session, once per message id, for ten minutes. Each of that
-  session's next turns takes one mark and says `spooled: true`. A turn refused for want of its row
+  session's next turns takes one mark and says `spooled: true`, with the messages of all the marks and whether one of
+  them is still in the spool. A mark is left over when its message got no turn of its own (OpenClaw joined two into one
+  run, or ran one as a command), so Core promises an answer only while one of those messages waits, in the spool or as
+  an open row (#373). A turn refused for want of its row
   (`no_issued_message`, `prompt_unmatched`, `no_prompt_build`) then gets Core's `spooled` text ("I saved your message
   and will answer as soon as I can"), not `turn_failed`, and raises no alert: the replay answers it. Any other
   refusal of it gets the failure text. With Core down at the turn, the plugin shows the `spooled_text` of Core's last heartbeat answer instead
@@ -3581,33 +3605,60 @@ flowchart LR
     hooks --> asserts[the scenario's asserts]
 ```
 
+- **A kept gateway** (#478, `tests/keptgateway.py`). Starting OpenClaw and passing the gate took about a minute of each
+  live test, and most of the suite's CPU (#359). A test that asks for `kept=True` takes the gateway the last such test
+  on its worker left:
+  - *What is each test's own:* Core, started afresh and through the whole gate; `core.db`, the journal, the documents;
+    the fake Telegram and the model, on the ports the gateway knows; a config of its own, for Core restarts the gateway
+    itself when what it gives the gateway changed.
+  - *What stays:* OpenClaw's process, its config and its state, without the sessions and the saved media. Telegram's ids
+    and Core's message numbers go on from the last test's, for OpenClaw takes neither a second time.
+  - *When it is kept:* only after a test that passed, once no model request, turn or job is under way. After any other it
+    is stopped, and the next test starts its own, so a fault is never handed on.
+  - *Who does not ask for it:* a test of the start, the gate, a sign-in, a crash, a restore or a member's memory. It has
+    a gateway of its own, and the kept one goes first: each takes some 700 MB.
+  - The state that `host install` and `host login` leave is made once a worker and copied into each new stand.
+
+```mermaid
+flowchart TB
+    ask{"kept=True?"} -- no --> drop["the kept gateway stops"] --> new["a new gateway:<br/>the prepared state, launchd, the gate"]
+    ask -- yes --> have{"is one kept?"}
+    have -- no --> new
+    have -- yes --> move["empty core.db, documents, sessions;<br/>Telegram and the model on its ports"] --> core["a new Core takes it<br/>through the gate"]
+    new --> run[the test]
+    core --> run
+    run --> good{"passed, kept=True,<br/>nothing under way?"}
+    good -- yes --> keep["its sessions deleted: kept"]
+    good -- no --> stop[stopped]
+```
+
 - **Fake Telegram.** `tests/faketg.py` is a fake Telegram Bot API server with failure injection:
   - HTTP errors;
   - dropped connections;
   - truncated and stalled downloads;
   - redelivered updates.
 - **The plain suite's seams.** The plain suite runs without OpenClaw, Node or a model, through these seams:
-  - **The channel feed** (`tests/channelfeed.py`): `build_feed` makes the channel intake on a `core.db` as `app.py`
-    does, and hands it what the plugin's `before_dispatch` would, built from fake-Telegram updates: the gatekeeper,
-    the file loop and the replay run on their own path, with no run around them.
+  - **The channel feed** (`tests/channelfeed.py`) builds, from fake-Telegram updates, the facts the plugin's hooks
+    send Core; a test holds their names to `index.ts`.
   - **The launchd host seam** (`tests/channelcore.py`): `ChannelCore` runs the real `run_service` with the factories
     that reach OpenClaw stubbed (`_gateway`, `_channel`, `_agent_rpc`, `_agent_probes`, `_raw_updates`, the forgets);
-    the fake adapter plugin connects over the real signed socket and beats. `channel_run_until` and `channel_kill_at`
-    are the run-level helpers; `model_turns` and `file_turns` read what went to the model from the ledger.
+    the fake adapter plugin connects over the real signed socket and beats. The gate holds it to the reference table,
+    as it holds the real one (#564). A Core that broke down, a hand-over without a 200, a heartbeat Core failed on,
+    or a call that would have reached OpenClaw's command line fails the test at its end. `channel_run_until` and `channel_kill_at` are the
+    run-level helpers; `model_turns` and `file_turns` read what went to the model from the ledger.
   - **The scripted plugin**: with `relay` on, `ChannelCore` plays OpenClaw's poll of the fake Telegram (members'
     private messages and presses only, an album's parts in one dispatch, a redelivery again), so a scenario written
-    against Telegram runs unchanged. A restore's hold runs first with no socket (`start_running=False`): its own poller
-    reads the fake Telegram, as Core's does on a family.
+    against Telegram runs unchanged. With `open_door` it lets the messages of strangers and groups through, and Core's
+    own refusal is what is tested. It hands over again after a restart, which is harder than production: OpenClaw
+    keeps its offset. A restore's hold runs first with no socket (`start_running=False`): its own poller reads the fake
+    Telegram, as Core's does on a family.
 
 ```mermaid
 flowchart LR
-    subgraph feed["tests/channelfeed.py"]
-        tg1["fake Telegram<br/>updates (never served)"] --> facts["the plugin's<br/>before_dispatch facts"]
-        facts --> intake["ChannelIntake<br/>gatekeeper · files · replay"]
-    end
     subgraph run["tests/channelcore.py"]
         tg2["fake Telegram<br/>(served)"] --> poll["scripted plugin:<br/>OpenClaw's poll"]
-        poll --> sock["signed socket<br/>(fake adapter)"]
+        poll --> facts["tests/channelfeed.py:<br/>the hooks' facts"]
+        facts --> sock["signed socket<br/>(fake adapter)"]
         sock --> rs["run_service<br/>(real)"]
         stubs["stubbed factories:<br/>_gateway · _channel · _agent_rpc<br/>_agent_probes · _raw_updates"] --> rs
         tg2 -. "restore hold only:<br/>Core's own poller" .-> rs
