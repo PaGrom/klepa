@@ -37,6 +37,10 @@ _ISO_DATE = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})")
 _YEARLESS = re.compile(r"--(\d{2})-(\d{2})")  # #429: a date that comes every year, "--03-15"
 _MONTHLY = re.compile(r"---(\d{2})")  # and one that comes every month, "---05"
 _PARTS = re.compile(r"\d+|[^\W\d_]+")  # "15marta" is a number and a word (#472)
+_ALSO_WORDS = frozenset(  # months that are a name or a verb too
+    ("may", "jan", "april", "june", "marta", "maja")
+)
+_PARTICLES = frozenset(("of", "the"))
 _BESIDE = 2  # how many words may stand between a day and its month: "the 15th day of March"
 # #624: one number as people write it: an IBAN or a card by fours; an amount with its thousands apart (by a space or an
 # apostrophe; by a point or a comma only with cents after it or twice, for "1.234" may be a decimal); one with cents
@@ -185,34 +189,62 @@ def _date_numbers(value: str | None) -> set[str]:
     return set() if value is None else _numbers(value)
 
 
-def _months_beside(quote: str, day: int) -> set[int]:
-    """#472: the months the quote writes beside this day: a month's word at most `_BESIDE` words from it, or a number
-    right by it ("15.03"). A comma parts them only next to the month's word ("March, 15", never "Jan Novak, 15")."""
-    text, words = quote.lower(), month_words()
+def _month_words(parts: Sequence[re.Match[str]], text: str) -> dict[int, int]:
+    """The month words among a quote's parts, by their place. One that is a name or a verb too ("may", "marta") only
+    with a number right by it, but for "th", "of" and "the" ("15th of May", never "you may pay")."""
+    words, found = month_words(), {}
+    for at, part in enumerate(parts):
+        number = words.get(part[0])
+        if number is None:
+            continue
+        if part[0] in _ALSO_WORDS:
+            before, after = at - 1, at + 1
+            while before > 0 and (parts[before][0] in _PARTICLES or _ending(parts, before, text)):
+                before -= 1
+            while after < len(parts) and parts[after][0] in _PARTICLES:
+                after += 1
+            if not ((before >= 0 and parts[before][0].isdigit()) or (after < len(parts) and parts[after][0].isdigit())):
+                continue
+        found[at] = number
+    return found
+
+
+def _ending(parts: Sequence[re.Match[str]], at: int, text: str) -> bool:
+    """An ending written with the number before it is no word of its own ("15th", "15-go")."""
+    before = parts[at - 1] if at > 0 else None
+    return (
+        before is not None
+        and before[0].isdigit()
+        and not parts[at][0].isdigit()
+        and text[before.end() : parts[at].start()] in ("", "-")
+    )
+
+
+def _months_of(quote: str, day: int) -> tuple[set[int], set[int]]:
+    """#472: the months the quote writes beside this day (a month's word at most `_BESIDE` words from it, or a number
+    right by it, "15.03"), and every month it names in words. A comma parts a day and its month only next to the
+    month's word ("March, 15", never "April bill, 15")."""
+    text = quote.lower()
     parts = list(_PARTS.finditer(text))
-    found: set[int] = set()
+    named = _month_words(parts, text)
+    beside: set[int] = set()
     for at, part in enumerate(parts):
         if not part[0].isdigit() or int(part[0]) != day:
             continue
         for step in (-1, 1):
-            crossed, parted, last = 0, False, at
-            for index in range(at + step, len(parts) if step > 0 else -1, step):
+            crossed, parted, last, index = 0, False, at, at + step
+            while 0 <= index < len(parts) and crossed <= _BESIDE and not parted:
                 near, far = sorted((last, index))
                 gap, word = text[parts[near].end() : parts[far].start()], parts[index][0]
-                if parted:
-                    break
-                if word in words:
-                    found.add(words[word])
+                if index in named:
+                    beside.add(named[index])
                     break
                 if last == at and word.isdigit() and 1 <= int(word) <= 12 and gap.strip(" ") in ("", ".", "/", "-"):
-                    found.add(int(word))
+                    beside.add(int(word))
                 parted = any(mark in gap for mark in ",;:!?\n")
-                # an ending written with the number is no word of its own ("15th")
-                crossed += 0 if last == at and step > 0 and gap in ("", "-") and not word.isdigit() else 1
-                if crossed > _BESIDE:
-                    break
-                last = index
-    return found
+                crossed += 0 if step > 0 and _ending(parts, index, text) else 1
+                last, index = index, index + step
+    return beside, set(named.values())
 
 
 def _backs(quote: str, kind: str | None, value: str) -> bool:
@@ -227,7 +259,8 @@ def _backs(quote: str, kind: str | None, value: str) -> bool:
         # the month beside the day must be the value's (#472); with none there, any month in numbers (the final
         # review's M1), and one in a word Core does not know is not checked
         months = {number for number in held - {year, day} if 1 <= int(number) <= 12}
-        if beside := _months_beside(quote, int(day)):
+        beside, _ = _months_of(quote, int(day))
+        if beside:
             return month in {str(number) for number in beside}
         return not months or month in months or (month == day and day in held)
     if base == "date" and value.strip().startswith("--") and date_parts(value.strip()) is None:
@@ -242,7 +275,8 @@ def _backs(quote: str, kind: str | None, value: str) -> bool:
         written = {int(number) for number in held - {str(day)} if 1 <= int(number) <= 12}
         if month == day and quote.count(str(day)) > 1:  # "11.11."
             written.add(day)
-        return month in (_months_beside(quote, day) or written)
+        beside, named = _months_of(quote, day)
+        return month in (beside or written | named)  # "the 5th, 15th and 25th of March"
     if _numbers(value):
         return numbers_held(value, quote)
     return normalize(value) in normalize(quote)

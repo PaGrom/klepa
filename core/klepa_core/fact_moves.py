@@ -17,7 +17,7 @@ from .db import transaction
 from .events import EventLog
 from .gatekeeper.outbox import Outbox
 from .locale import Locale
-from .recurrence import Rule, anchored, date_parts, first_with, month_day, next_occurrence
+from .recurrence import Rule, anchored, date_parts, first_with, month_day, next_occurrence, occurrence_for
 from .reminders import ReminderRefused, Reminders
 
 ACTION = "fact_back:"
@@ -43,7 +43,7 @@ class FactMoves:
         """The fact's new date: each open item bound to an older version moves by the gap and binds to the new one; its
         creator is told once. A date standing in conflict with a person's word moves nothing. The items moved."""
         fact = self.conn.execute(
-            "SELECT conflict_with, field_value FROM fact WHERE key = ? AND version = ?", (new_key, new_version)
+            "SELECT conflict_with, field_value, repeat FROM fact WHERE key = ? AND version = ?", (new_key, new_version)
         ).fetchone()
         if fact is not None and fact["conflict_with"] is not None:
             return 0
@@ -52,6 +52,8 @@ class FactMoves:
         parts = date_parts(value)
         # the 31st, where `new_date` is 28 February (#469); None for that very date, which names no other day
         day = None if parts is None or value == new_date else parts[2]
+        whole = parts is not None and parts[0] is not None and fact is not None and fact["repeat"] is not None
+        written = date.fromisoformat(value) if whole else None  # one date of a repeat: an invoice's
         moved = 0
         items = self.conn.execute(
             "SELECT * FROM item WHERE fact_key = ? AND fact_version <= ? AND state = 'open' ORDER BY id",
@@ -59,19 +61,25 @@ class FactMoves:
         ).fetchall()
         for row in items:
             try:  # the fact is kept already: one item's failure is no failure of the model's call (#599)
-                moved += self._follow(row, new, day, new_key, new_version)
+                moved += self._follow(row, new, day, written, new_key, new_version)
             except Exception as exc:
                 self.events.log("fact_move_failed", {"item": int(row["id"]), "error": type(exc).__name__})
         return moved
 
-    def _follow(self, row: sqlite3.Row, new: date, day: int | None, new_key: str, new_version: int) -> int:
+    def _follow(
+        self, row: sqlite3.Row, new: date, day: int | None, written: date | None, new_key: str, new_version: int
+    ) -> int:
         old = self._shown(row)
         if old is None:
             return 0
-        lines = self._shift(row, old, new, day)
+        # February's invoice of a bill due on the 31st says the 28th: its own day, whenever it is read
+        own = written is not None and self._own_day(row, written)
+        lines = None if own else self._shift(row, old, new, day)
         matters.update_item(self.conn, int(row["id"]), self.clock(), fact_key=new_key, fact_version=new_version)
         if lines is not None:
-            self._tell(row, old, new, f"fact_moved:{row['id']}:{new_key}:{new_version}", lines)
+            self._tell(
+                row, old, self._first_new(row, old, new), f"fact_moved:{row['id']}:{new_key}:{new_version}", lines
+            )
         self.events.log("fact_moved", {"item": int(row["id"]), "days": (new - old).days})
         return 1
 
@@ -142,6 +150,25 @@ class FactMoves:
             return None
         return month_day(Rule.from_json(str(row["rule"])), date.fromisoformat(str(row["on_date"])))
 
+    def _own_day(self, row: sqlite3.Row, day: date) -> bool:
+        """Whether a date is one of the days of the item's repeat by the month as they are now."""
+        if self._month_day(row) is None:
+            return False
+        start = date.fromisoformat(str(row["on_date"]))
+        rule = Rule.from_json(str(row["rule"]))
+        return occurrence_for(rule, start if rule.kind == "months" else day, 0, day) == day
+
+    def _first_new(self, row: sqlite3.Row, old: date, new: date) -> date:
+        """The first of the item's days that a move changed: `new`, or, when that is the date it stood on (the 28th
+        and the 31st in February), the next one."""
+        if old != new:
+            return new
+        after = datetime.combine(new, time(23, 59), self.reminders.zone)
+        moved = self.conn.execute("SELECT rule, on_date FROM item WHERE id = ?", (row["id"],)).fetchone()
+        rule, start = Rule.from_json(str(moved["rule"])), date.fromisoformat(str(moved["on_date"]))
+        found = next_occurrence(rule, start, time(0), self.reminders.zone, after)
+        return new if found is None else found.date()
+
     def _shift(self, row: sqlite3.Row, old: date, target: date, day: int | None) -> list[str] | None:
         """The item from the day it stands on (`old`) to `target`: a one-off and its reminders by the gap, each
         keeping its lead; a repeat on the new day itself, its rule anchored there and each reminder its lead before it
@@ -173,6 +200,9 @@ class FactMoves:
                 start = first - timedelta(days=lead)
                 own = Rule.from_json(str(reminder["rule"]))
                 own = anchored(own, target, day) if own.kind in ("monthly", "yearly") else None
+                if old == target:  # the days after it alone are new: this one, paid or reminded of, stays as it is
+                    self.reminders.reanchor(int(reminder["id"]), start, own)
+                    continue
             else:
                 start = date.fromisoformat(str(reminder["start_date"])) + (target - old)
             try:
@@ -199,7 +229,7 @@ class FactMoves:
         text = self.locale.text("fact_moved").format(text=row["text"], date=new.strftime("%d.%m.%Y"))
         text = "\n".join([text, *lines])
         day = self._month_day(row)
-        action = f"{ACTION}{row['id']}:{old.isoformat()}" + ("" if day in (None, old.day) else f":{day}")
+        action = f"{ACTION}{row['id']}:{old.isoformat()}" + ("" if day is None else f":{day}")
         markup = {"inline_keyboard": [[{"text": label, "callback_data": callback_data(token)}]]}
         with transaction(self.conn):
             if not self.outbox.enqueue_text(key, creator.telegram_id, text, reply_markup=markup):

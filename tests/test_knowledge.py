@@ -644,6 +644,7 @@ def test_a_monthly_day_is_backed_by_its_number():
         ("Rent 12 EUR due 15 March 2027", "2027-12-15"),
         ("You may pay by the 15th", "--05-15"),
         ("Jan Novak, 15", "--01-15"),
+        ("Marta was born on the 15th", "--03-15"),
         ("Due on the 45th", "---45"),
         ("Due on 30 February", "--02-30"),
         ("Due on 15 March 2027", "2027-00-15"),
@@ -669,6 +670,18 @@ def test_a_date_the_quote_does_not_say_is_refused(quote, value):
         ("Jan Novak 15 03 2027", "2027-03-15"),
         ("15mar2027", "2027-03-15"),
         ("11.11.", "--11-11"),
+        # the review of #472: a list shares its month, a form names its parts, a sentence stands between
+        ("the 5th, 15th and 25th of March", "--03-05"),
+        ("between the 1st and the 15th of March", "--03-01"),
+        ("March 5, 15 and 25", "--03-25"),
+        ("March birthdays: Anna 15, Petar 20", "--03-20"),
+        ("Tax is due every March no later than the 15th", "--03-15"),
+        ("in March 2027 on the 15th", "--03-15"),
+        ("Month: March, day: 15", "--03-15"),
+        ("the 5th and the 15th of May", "--05-05"),
+        ("15th of May", "--05-15"),
+        ("May the 15th", "--05-15"),
+        ("Marta was born on 15 June", "--06-15"),
     ],
 )
 def test_a_date_the_quote_says_is_backed_whatever_stands_beside_it(quote, value):
