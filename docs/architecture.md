@@ -1866,7 +1866,10 @@ OpenClaw reads the message, and Core learns of it only from the plugin's `before
   in its tab (`message_lost`, which quotes none of it), and marked `missed_at`. No run claims it after that, and a
   replay of it is handled. Rows older than a day, or whose run finished, are never told. The owner hears of it from the silence alert. Time with the
   gateway down or the Mac asleep does not count. A replayed row has ten minutes more from its replay. The mark and the
-  note are written together, so a stop in between leaves nobody untold.
+  note are written together, so a stop in between leaves nobody untold. Nobody is told lost while an answer is still to
+  come (`Replay.owes`): the replay is due or asked for again, or the chat's live turn is before it. The ten minutes go
+  on through a run or a failing replay, so a gateway that takes no replay puts the note off by a minute or two, not for
+  ever.
 
 ```mermaid
 sequenceDiagram
@@ -1968,15 +1971,18 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   happens only while the gateway runs with its channel open, for an open text row of the last day that the ledger has
   not told lost, with no live run of the current gateway. Its age does not matter: the ledger counts only the
   gateway's running time, so after a night's sleep of the Mac or a long repair the message is still answered (#323).
-  A file turn's second start goes by the same rule. A row is due when:
+  The model is told when a message it gets five minutes or more late was written: its "tomorrow" counts from then,
+  and the gateway dates a turn by its own start. A file turn's second start goes by the same rules. A row is due when:
   - a run of it ended without an answer the person got (blocked, or its reply never sent);
   - it came back from the spool and no run of it came within 15 s, and no run of that chat is live or ended in the
     last 15 s (OpenClaw queues a person's next run behind their running one);
   - its run died with an older gateway, and two minutes have passed since this gateway was ready, OpenClaw's own
-    resume window.
+    resume window. Not a run of more than ten minutes before Core itself started: it may have answered while Core was
+    away, longer than the plugin repeats what it has to tell, and nobody is to be answered twice.
 
-  A call that failed is made again every 30 s while the row is open, under the same key, which the gateway runs once;
-  if its run came after all, that run is the row's one replay (#309). So is a replay Core was stopped in the middle of.
+  A call that failed is made again after 30 s, three times in all, under the same key, which the gateway runs once
+  (#309). Its run stays registered meanwhile: the gateway may have taken the call, and then that run is the row's one
+  replay. So is a replay Core was stopped in the middle of. Later messages of the chat wait their turn.
 
   A row with no run that was never spooled is never replayed. OpenClaw may still hold it behind the same person's
   long turn, and a second run of it would show a refusal. A run whose prompt is no row's text, and no longer than
@@ -2063,10 +2069,10 @@ never reaches the model:
 - **Pause keeps the channel open.** The channel is open while the plugin's heartbeat is fresh and the gateway is
   RUNNING or paused by the owner, so Resume reaches Core through it. Paused, a member's text gets its ledger row and
   the hold reply, starts no turn, and is marked spooled. Resume stamps such rows again, and the replay answers them:
-  its ten minutes run from when Core got a message back (the spool, or Resume), not from the message.
+  its ten minutes run from Resume, for the ledger counts only the time the gateway runs unpaused.
   A turn the pause itself blocked, a text's or a batch's, does not lose the time the pause took (`ledger.after_pause`,
   #345). Still within its ten minutes when Pause was pressed (`paused_at` in `host_setting`), it is started once more
-  after Resume: a batch has what was left of them, a text ten from Resume. One already past them is not started.
+  after Resume. One the ledger told lost before is not.
 - **The System tab has two walls.** The intake takes a message's topic from the plugin, or, for a topic Klepa made,
   from OpenClaw's session key when the plugin lost it, so the gatekeeper routes the tab's text to the service part.
   Behind it, the gate refuses a run on the session of any topic Klepa made for something but the conversation
@@ -2317,8 +2323,8 @@ sequenceDiagram
   batch), or in a batch not yet issued (`ChannelIntake.waits_for_files`). Core answers its dispatch `handled`, so
   OpenClaw runs no turn on it, and marks the row spooled. `FileTurns` joins such texts to the batch just before it
   starts the turn, and the model reads them after the files, in the messages' order, in one answer. The replay and the
-  ledger pass a held text over while it waits. It waits at most five minutes (`FILE_HOLD_SECONDS`), well inside the
-  ledger's ten. A batch that was cancelled, or is gone, lets it go on alone, through the replay. A text that went on
+  ledger pass a held text over while it waits. It waits at most five minutes (`FILE_HOLD_SECONDS`) of the gateway's running
+  time, well inside the ledger's ten. A batch that was cancelled, or is gone, lets it go on alone, through the replay. A text that went on
   alone reaches the model as not the person's own words, as every replay does when no model saw it first. A text
   joined to a file turn is that turn's: a dispatch of it again is answered handled.
 - **A reply is not its quote** (#550, seen live 2026-12-20). OpenClaw 2026.12 appends the quoted message's media
