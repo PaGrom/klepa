@@ -1757,7 +1757,8 @@ OpenClaw reads the message, and Core learns of it only from the plugin's `before
   read-only), which keeps it until the dispatch ends, and journals the two with the message. So a forwarded cancel word
   cancels nothing (#363), a forward that joins a file's turn is marked (#561), and in one-bot mode without tabs the
   owner's reply to a message of the service part goes to it (#558). Without the raw message (one spooled while Core was
-  away, or a table Core cannot read) the text goes on as the hooks told it.
+  away, texts OpenClaw joined into one, or a table Core cannot read within a second) the text goes on as the hooks told
+  it. Core keeps that a text was forwarded, never from whom.
 - **The gatekeeper.** Core rebuilds the update Telegram sent, journals it, and runs its own gatekeeper on it, so
   members, strangers, commands, unknown topics and the cancel word keep their rules. Core answers what it handles
   itself, and `before_dispatch` then claims the message: no run starts. A message with files is Core's (1b-5,

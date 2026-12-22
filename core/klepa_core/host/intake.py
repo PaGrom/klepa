@@ -38,6 +38,7 @@ SYNTHETIC_BASE = 2**62
 # i > 0 has this id plus i strides, above any Telegram message id, and part 0 the real one that the answer replies to.
 log = logging.getLogger(__name__)
 
+RAW_SECONDS = 1.0  # for the raw message at a dispatch, which OpenClaw waits for only 5 s
 FILE_TICK_SECONDS = 5.0  # the file loop looks again for a file whose keep waits for its retry
 ORPHAN_SECONDS = 24 * 3600.0  # a file Core took and never journaled: its message's spooled copy came long ago
 # #342: the most a text waits for its sender's file before it goes on alone, through the replay: well under the
@@ -264,7 +265,7 @@ class ChannelIntake:
         if self.updates is None or update_id is None:
             return None
         try:
-            raw = await self.updates(update_id)
+            raw = await asyncio.wait_for(self.updates(update_id), RAW_SECONDS)
         except Exception:  # OpenClaw's table, not a contract: the message goes on as before
             log.warning("OpenClaw's raw update could not be read")
             return None
@@ -589,7 +590,11 @@ class ChannelIntake:
 
 def _as_sent(raw: dict[str, Any]) -> dict[str, Any]:
     """What the hooks do not tell of a message, from Telegram's own copy of it, and that it was read there."""
-    return {key: raw[key] for key in _CHAIN_KEYS if key in raw} | {"as_sent": True}
+    kept = {key: raw[key] for key in _CHAIN_KEYS if key in raw} | {"as_sent": True}
+    if "forward_origin" in kept:  # that it is a forward, never whose words they were
+        origin = kept["forward_origin"]
+        kept["forward_origin"] = {"type": origin.get("type")} if isinstance(origin, dict) else {}
+    return kept
 
 
 _SHAPE_TOKENS = frozenset({"telegram", "tg", "group", "topic", "direct", "thread"})

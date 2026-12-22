@@ -4,6 +4,7 @@ A message Core did not take while it was down comes back from the plugin's spool
 reply was never sent, or whose run died with the gateway is replayed once through the gateway's agent RPC.
 """
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -710,3 +711,23 @@ async def test_an_empty_text_gets_no_turn_of_the_note_alone(stand):
     stand.later(SPOOL_GRACE_SECONDS)
     await stand.replay.tick()
     assert stand.calls == []
+
+
+async def test_a_raw_message_that_does_not_come_in_time_holds_no_dispatch(stand, monkeypatch):
+    async def never(_update_id):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr("klepa_core.host.intake.RAW_SECONDS", 0.01)
+    stand.intake.updates = never
+    assert await stand.intake.dispatch(facts("hello")) is False
+    assert stand.row()["forwarded"] == 0
+
+
+async def test_the_journal_never_keeps_whom_a_forward_came_from(stand):
+    async def updates(_update_id):
+        origin = {"type": "user", "date": 1, "sender_user": {"id": 5, "first_name": "Somebody"}}
+        return {"message_id": 10, "chat": {"id": MEMBER}, "text": "hello", "forward_origin": origin}
+
+    stand.intake.updates = updates
+    await stand.intake.dispatch(facts("hello"))
+    assert stand.journal.get(5010)["message"]["forward_origin"] == {"type": "user"}
