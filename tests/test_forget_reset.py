@@ -735,10 +735,13 @@ async def test_a_returned_members_question_goes_with_its_file(core_db, tmp_path)
         made.conn, made.intake, made.turns, made.journal, made.rpc, made.events, lambda: True, lambda: made.boot,
         clock=made.clock, mono=made.mono,
     )  # fmt: skip
+    made.intake.running_time = replay.running_time
     stand.release, stand.keep = replay.release, replay.keep
     returned(made, stand)
     await made.photo()
     await made.text("what is on it?", message_id=11)
+    made.later(SPOOL_GRACE_SECONDS + 1)
+    await replay.tick()  # the text's wait for its file counts from the first look at it
     made.later(3600)
     await stand.reset.tick()
     assert (made.calls, stand.reset.holds(MEMBER)) == ([], False)
