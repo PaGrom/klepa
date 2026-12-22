@@ -29,7 +29,7 @@ from ..recurrence import (
     quiet_end,
     smallest_gap,
 )
-from ..reminders import EVERY, MAX_REPEATS, QuietHours, ReminderRefused, Reminders, past_end
+from ..reminders import EVERY, MAX_REPEATS, QuietHours, ReminderRefused, Reminders, item_end, past_end
 from .messages import session_start
 from .tools import REPEAT_SCHEMA, Caller, Tool, ToolBox, ToolRefused, _record
 
@@ -295,12 +295,13 @@ def item_view(box: ToolBox, item: sqlite3.Row) -> dict[str, Any]:
     if following is not None and rule.kind != "once" and item["end_date"] is not None:
         following = None if following > date.fromisoformat(str(item["end_date"])) else following  # #586
     shown = []
-    end = None if item["end_date"] is None else date.fromisoformat(str(item["end_date"]))
+    end = item_end(box.conn, item["id"])
     for row in box.conn.execute(
         "SELECT * FROM reminder WHERE item_id = ? AND state = 'active' ORDER BY days_before DESC, id", (item["id"],)
     ):
         due = None if row["next_due"] is None else reminders._local(float(row["next_due"]))
-        if due is not None and end is not None and past_end(due, int(row["days_before"]), end, reminders.zone):
+        soon = row["first_at"] is not None and row["next_due"] == row["first_at"]  # it comes, for a day in its lead
+        if due and end and not soon and past_end(due, int(row["days_before"]), end, reminders.zone):
             due = None  # it ends there instead (#586, #588)
         shown.append(
             {
@@ -570,8 +571,14 @@ def _checked(
         entry.night_ok = entry.night_key is not None
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
-    first = entry.first_at or entry.first
-    if until is not None and first is not None and past_end(first, entry.days_before, until, reminders.zone):
+    if until is None or rule.kind == "once" or entry.first is None:
+        return
+    lead, today = entry.days_before, reminders.zone_now().date()
+    if entry.first_at is not None:  # it comes soon, for the day whose lead today is in (#265)
+        over = occurrence_for(rule, entry.start, lead, today) > until
+    else:
+        over = past_end(entry.first, lead, until, reminders.zone)
+    if over:
         raise ToolRefused(f"that comes after its last day, {until}: give a time still ahead, or a later until")
 
 
@@ -1308,9 +1315,9 @@ def _drop(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 DONE_TOOL = Tool(
     "done",
     'Mark an item done (its id) when a file or the person\'s words show it (a receipt, "paid", "I renewed it"). A '
-    "repeat: its latest day up to today, else its next; date names another of its days, row one of its periods (p12) "
-    "instead; evidence is the record that shows it. A day already done answers already done. undo opens Klepa's own "
-    "mark again.",
+    "repeat: the day its last reminder was for, else its latest day, else its next; date names another day, row one "
+    "of its periods (p12); evidence: the record that shows it. undo opens "
+    "Klepa's own mark again.",
     {
         "id": {"type": "string"},
         "date": {"type": "string"},

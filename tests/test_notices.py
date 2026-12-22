@@ -598,6 +598,14 @@ def test_no_cut_short_after_the_drop_spends_every_copy_on_the_next_press(scene):
     assert scene.notices.no_pressed(button(scene, OWNER, NO_ACTION), "owner")
     retired = scene.conn.execute("SELECT chat_id FROM outbound WHERE method = 'editMessageReplyMarkup'").fetchall()
     assert {row[0] for row in retired} == {OWNER, MEMBER}
+    ticked = {
+        chat
+        for chat, payload in scene.conn.execute(
+            "SELECT chat_id, payload FROM outbound WHERE method = 'editMessageReplyMarkup'"
+        )
+        if "\u2713" in json.dumps(json.loads(payload), ensure_ascii=False)
+    }
+    assert ticked == {OWNER}  # the member pressed nothing
 
 
 def test_no_cut_short_before_the_drop_leaves_a_button_that_still_answers(scene, monkeypatch):
