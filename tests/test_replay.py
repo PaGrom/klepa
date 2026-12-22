@@ -327,7 +327,7 @@ async def test_a_replay_whose_call_failed_is_asked_for_again_under_the_same_key(
     logged = stand.conn.execute("SELECT data FROM event_log WHERE kind = 'replay_failed'").fetchone()
     assert "hello" not in (logged[0] or "")
     stand.fail = False
-    stand.later(RETRY_SECONDS - 1)
+    stand.later(RETRY_SECONDS[0] - 1)
     await stand.replay.tick()
     assert stand.calls == []
     stand.later(1)
@@ -346,7 +346,7 @@ async def test_a_run_that_comes_though_its_call_failed_is_admitted_and_the_one_r
     run_id = f"replay-{row_id}"
     stand.turns.prompt_built(run_id, BOOT, MEMBER, MEMBER)  # the gateway took it
     assert stand.turns.start(run_id, BOOT, MEMBER, MEMBER, SESSION).registered
-    stand.later(RETRY_SECONDS)
+    stand.later(RETRY_SECONDS[0])
     await stand.replay.tick()
     assert stand.calls == []
 
@@ -368,8 +368,26 @@ async def test_a_replay_core_was_stopped_in_is_asked_for_again_and_its_run_stays
     assert stand.turns.replay_person(f"replay-{row_id}", None) == (MEMBER, MEMBER)
     await again.tick()
     assert stand.calls == []
-    stand.later(RETRY_SECONDS)
+    stand.later(RETRY_SECONDS[0])
     await again.tick()
+    assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{row_id}"]
+
+
+async def test_a_replay_is_not_asked_for_again_beside_openclaws_own_resume(stand):
+    """The gateway died during the call, and the new one resumed the cut turn: that run has the message."""
+    row_id = await stand.message()
+    stand.run("run-1", row_id, ended=True)
+    stand.later(10)
+    stand.fail = True
+    await stand.replay.tick()
+    stand.fail = False
+    stand.boot = "boot-newer-2"
+    stand.run("resumed", row_id, boot=stand.boot)
+    stand.later(RETRY_SECONDS[0])
+    await stand.replay.tick()
+    assert stand.calls == []
+    stand.turns.ended("resumed")  # its reply never left
+    await stand.replay.tick()
     assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{row_id}"]
 
 
@@ -383,7 +401,7 @@ async def test_a_later_message_waits_for_the_one_before_it_to_be_asked_for_again
     stand.later(10)
     await stand.replay.tick()
     assert stand.calls == []
-    stand.later(RETRY_SECONDS)
+    stand.later(RETRY_SECONDS[0])
     await stand.replay.tick()
     await stand.replay.tick()
     first, second = (int(stand.row(message_id)["id"]) for message_id in (10, 11))
@@ -439,7 +457,7 @@ async def test_nobody_hears_lost_while_their_replay_is_asked_for(stand, core_db)
     stand.fail = True
     await stand.replay.tick()
     assert ledger.sweep() == 0
-    stand.later(RETRY_SECONDS)
+    stand.later(RETRY_SECONDS[0])
     assert ledger.sweep() == 0
 
 
@@ -481,7 +499,8 @@ async def test_a_message_brought_back_late_says_when_it_was_written(stand):
     stand.later(9 * 3600)
     await stand.replay.tick()
     written = datetime.fromtimestamp(NOW, ZoneInfo("Europe/Belgrade")).strftime("%Y-%m-%d %H:%M")
-    assert stand.calls[0]["message"].startswith(f"[written {written}, and only now received")
+    now = datetime.fromtimestamp(stand.clock(), ZoneInfo("Europe/Belgrade")).strftime("%Y-%m-%d %H:%M")
+    assert stand.calls[0]["message"].startswith(f"[written {written}, received only now, {now}: ")
     assert "remind me tomorrow at 9" in stand.calls[0]["message"]
 
 

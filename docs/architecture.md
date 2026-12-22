@@ -1868,8 +1868,8 @@ OpenClaw reads the message, and Core learns of it only from the plugin's `before
   gateway down or the Mac asleep does not count. A replayed row has ten minutes more from its replay. The mark and the
   note are written together, so a stop in between leaves nobody untold. Nobody is told lost while an answer is still to
   come (`Replay.owes`): the replay is due or asked for again, or the chat's live turn is before it. The ten minutes go
-  on through a run or a failing replay, so a gateway that takes no replay puts the note off by a minute or two, not for
-  ever.
+  on through a run or a failing replay, so a gateway that takes no replay does not put the note off for ever; of
+  several waiting messages of a chat, each waits for the one before it.
 
 ```mermaid
 sequenceDiagram
@@ -1971,8 +1971,8 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   happens only while the gateway runs with its channel open, for an open text row of the last day that the ledger has
   not told lost, with no live run of the current gateway. Its age does not matter: the ledger counts only the
   gateway's running time, so after a night's sleep of the Mac or a long repair the message is still answered (#323).
-  The model is told when a message it gets five minutes or more late was written: its "tomorrow" counts from then,
-  and the gateway dates a turn by its own start. A file turn's second start goes by the same rules. A row is due when:
+  The model is told when a message it gets five minutes or more late was written, and the time now: its "tomorrow"
+  counts from then. A file turn's second start goes by the same rules. A row is due when:
   - a run of it ended without an answer the person got (blocked, or its reply never sent);
   - it came back from the spool and no run of it came within 15 s, and no run of that chat is live or ended in the
     last 15 s (OpenClaw queues a person's next run behind their running one);
@@ -1980,7 +1980,7 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
     resume window. Not a run of more than ten minutes before Core itself started: it may have answered while Core was
     away, longer than the plugin repeats what it has to tell, and nobody is to be answered twice.
 
-  A call that failed is made again after 30 s, three times in all, under the same key, which the gateway runs once
+  A call that failed is made again after 30 s, then 2 and 4 minutes, under the same key, which the gateway runs once
   (#309). Its run stays registered meanwhile: the gateway may have taken the call, and then that run is the row's one
   replay. So is a replay Core was stopped in the middle of. Later messages of the chat wait their turn.
 
