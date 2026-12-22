@@ -63,7 +63,8 @@ flowchart TD
   Status button come to a "System" tab in the owner's chat with the family bot: no second token, no code. Only the
   owner's chat gets tabs ("Klepa" and "System"); every other member's chat stays a plain chat. Its price:
   a broken family bot (a revoked token, another program polling it) cannot say so itself. With two bots, a second bot
-  from @BotFather carries them, and the owner connects its chat with a code.
+  from @BotFather carries them, and the owner connects its chat with a code; each bot tells the owner when the other
+  one fails.
 - Channel mode only (#442, #536). OpenClaw talks to Telegram for the family bot, on Klepa's own Telegram Bot API
   server: the config's `[host]` says `mode = "channel"` and `[telegram]` says `bot_api = "local"`. Setup always writes
   both, since channel mode needs the own server in the same file. A config without them is refused with what to set.
@@ -141,6 +142,31 @@ flowchart TD
     F --> G[start]
     U -. setup --from model .-> A
 ```
+
+## Web search
+
+Klepa can look things up on the internet for the people you choose. It is off until you turn it on, at the Mac:
+
+1. Make an account at [Brave Search API](https://brave.com/search/api/) and create a key. Set a monthly spending limit
+   there: Klepa stops at 30 searches a day for each person, and the limit at Brave is the one that holds for money.
+2. Store the key. It is not shown as you paste it; never send it in a chat.
+
+   ```bash
+   klepa web-search key --config PATH
+   ```
+3. Turn search on for a person, by their `person_id` in the config, and restart Klepa.
+
+   ```bash
+   klepa web-search on --person ID --config PATH
+   ```
+   ```bash
+   klepa service restart --config PATH
+   ```
+
+`klepa web-search status` says who has it and how many searches they made today; `klepa web-search off --person ID`
+turns it off. A query goes to Brave with your Mac's address. Klepa refuses one with a Telegram id, username or last name
+of the family, an e-mail address or a long number, and tells the model to leave names out; a first name, or something
+private said in plain words, it cannot tell by its form ([architecture](architecture.md#web-search)).
 
 ## Without a terminal
 

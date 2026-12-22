@@ -89,6 +89,7 @@ class ChannelCore:
         mp.setattr(app, "_agent_probes", lambda cfg: (self._probe, self._forget))
         mp.setattr(app, "_agent_rpc", lambda cfg: self._agent_rpc)
         mp.setattr(app, "_raw_updates", lambda cfg: self._raw)
+        mp.setattr(app, "_raw_album", lambda cfg: self._raw_album)
         mp.setattr(app, "_memory_search", lambda cfg, alerts: True)
         mp.setattr(app, "_main_prune", lambda *a, **k: None)
         mp.setattr(app, "_job_reset", lambda cfg: self._yes)
@@ -139,6 +140,11 @@ class ChannelCore:
 
     async def _raw(self, update_id: int) -> dict[str, Any] | None:
         return self.raw.get(update_id)
+
+    async def _raw_album(self, chat: int, group: str) -> list[dict[str, Any]]:
+        """The parts of the album OpenClaw is dispatching: it drops an update's payload once its dispatch ends."""
+        parts = [m for m in self.raw.values() if m["chat"]["id"] == chat and m.get("media_group_id") == group]
+        return sorted(parts, key=lambda message: int(message["message_id"]))
 
     # ---- the run ------------------------------------------------------------------------------------------------
     async def __aenter__(self) -> ChannelCore:
@@ -246,7 +252,11 @@ class ChannelCore:
         last = parts[-1]["message"]
         facts = album_facts(parts, inbound=self._inbound(), files=self.tg.files)
         facts["session_key"] = self.session_key(int(last["chat"]["id"]), last.get("message_thread_id"))
-        return await self.plugin.send("dispatch", **facts)
+        try:
+            return await self.plugin.send("dispatch", **facts)
+        finally:
+            for part in parts:
+                self.raw.pop(int(part["update_id"]), None)
 
     # ---- what a test asks ---------------------------------------------------------------------------------------
     def state(self) -> str | None:
@@ -274,7 +284,10 @@ class ChannelCore:
         inbound = self._inbound()
         facts = facts_of(update, inbound=inbound, files=self.tg.files)
         facts["session_key"] = self.session_key(int(message["chat"]["id"]), message.get("message_thread_id"))
-        return await self.plugin.send("dispatch", **facts)
+        try:
+            return await self.plugin.send("dispatch", **facts)
+        finally:
+            self.raw.pop(int(update["update_id"]), None)
 
     def _inbound(self) -> Path:
         from klepa_core.host import reference

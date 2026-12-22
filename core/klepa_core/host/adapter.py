@@ -7,7 +7,8 @@ security (spec 4.5).
 
 Messages: `heartbeat` every 5 s; `dispatch` from before_dispatch, `press` from a button, `spooled` for what Core
 missed; `prompt_built` from before_prompt_build; `turn_start` from before_agent_run; `turn_reply`, `turn_end` and
-`turn_sent` for how the turn went; `send_cancelled` for a text the plugin kept from leaving.
+`turn_sent` for how the turn went; `send_cancelled` for a text the plugin kept from leaving; `web_search` before a
+query leaves (#63).
 """
 
 from __future__ import annotations
@@ -56,6 +57,7 @@ from .instruction import (
     nudge_instruction,
     reader_instruction,
     reminder_instruction,
+    web_search_part,
     week_instruction,
 )
 from .queue import HostQueue
@@ -64,6 +66,7 @@ from .served import clean
 from .supervisor import PROBE_BLOCK, Supervisor
 from .tools import ANSWER_MAX, Picture, ToolBox, ToolRefused, parse_call
 from .turns import JOB_PREFIX, REPLAY_PREFIX, Prompt, Turn, TurnRegistry
+from .websearch import REASONS, WEB_SEARCH, WebSearches
 
 SIGNATURE_HEADER = "X-Klepa-Signature"
 MAX_MESSAGE_BYTES = 64 * 1024
@@ -73,6 +76,8 @@ HABITS_MAX = 400  # the writing person's habits after Core's instruction (stage 
 _BOOT_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 _RUN_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 INTERNAL_KEEP = 200  # internal runs Core remembers until their end (#494 part C)
+SEARCH_KEEP = 200  # and the runs that may search the web (#63)
+CALL_ID_MAX = 256
 # #577: Core's runs of a person's message (a quick answer pressed, a message no run answered, a file batch, a quoted
 # text) go through the gateway's agent RPC, which shows its operator as the sender and drops any prompt it is given;
 # this says whose it is
@@ -180,6 +185,9 @@ class AdapterServer:
         self.voice: Any = None  # reminders in the model's words (2026-12-18): their turns run beside the reader's
         self._model_probe_runs: dict[str, int] = {}  # the gate's model probe, by its run id
         self._internal_runs: dict[str, tuple[str, str]] = {}  # #494 part C: a flush's or review's kind and agent
+        self.searches: WebSearches | None = None  # #63: the check and the log of every web search
+        self.searchers: frozenset[str] = frozenset()  # the people it is on for
+        self._search_runs: dict[str, str] = {}  # the runs Core offered it to, and whose they are
         # 1b-8 (#350): OpenClaw sent the answer to (chat, the person's message) as this Telegram message
         self.answer_sent: Callable[[int, int, int | None], object] | None = None
         self.run_ended: Callable[[int, int], object] | None = None  # #548: well, perhaps with no answer to send
@@ -261,6 +269,7 @@ class AdapterServer:
             "spooled": self._spooled,
             "press": self._press,
             "send_cancelled": self._send_cancelled,
+            WEB_SEARCH: self._web_search,
         }.get(kind if isinstance(kind, str) else "")
         if (
             handler is None
@@ -385,6 +394,7 @@ class AdapterServer:
         run_id = message.get("run_id")
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": False}
+        self._search_runs.pop(run_id, None)
         if self._gate_probe(message) is not None:  # the gate's probes need no tool and no chat
             return {"ok": True, "instruction": self.instruction, "tools_allow": [], "failure": ""}
         run = self._kind(run_id, message)
@@ -436,12 +446,38 @@ class AdapterServer:
             }
         recent = self.recent.block(sender_id) if self.recent is not None else ""  # 1b-6
         replayed = REPLAYED_SENDER if run_id.startswith(REPLAY_PREFIX) else ""  # #577
+        searching = ""
+        if run is RunKind.MEMBER and self._offer_search(run_id, sender_id, message):
+            searching = web_search_part()
+            extra.append(WEB_SEARCH)
         return {
             "ok": True,
-            "instruction": self.instruction + self._habits(sender_id) + recent + replayed + memory,
+            "instruction": self.instruction + searching + self._habits(sender_id) + recent + replayed + memory,
             "tools_allow": [*TOOLS, *extra],
             "failure": self._failure_text(sender_id),  # what a person reads instead of OpenClaw's error
         }
+
+    def _offer_search(self, run_id: str, sender_id: int | None, message: dict[str, Any]) -> bool:
+        """Whether this turn of a person may search the web (#63); if so, whose run it is, for its searches. Never a
+        background job, some of which run on a member's agent (a reminder's words), and only on the person's own."""
+        member = None if sender_id is None else self.queue.members.get(sender_id)
+        if self.searches is None or member is None or member.person_id not in self.searchers:
+            return False
+        if run_id.startswith(JOB_PREFIX) or agent_of(message.get("session_key")) != self.turns.agents.of(sender_id):
+            return False
+        self._search_runs[run_id] = member.person_id
+        while len(self._search_runs) > SEARCH_KEEP:
+            self._search_runs.pop(next(iter(self._search_runs)))
+        return True
+
+    def _web_search(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
+        """Whether one query may leave (#63): only of a live run Core offered search to, for that run's person."""
+        run_id, call = message.get("run_id"), message.get("tool_call_id")
+        person = self._search_runs.get(run_id) if isinstance(run_id, str) else None
+        if self.searches is None or person is None or not isinstance(call, str) or not 0 < len(call) <= CALL_ID_MAX:
+            return {"ok": True, "allow": False, "reason": REASONS["off"]}
+        refused = self.searches.ask(person, str(run_id), call, message.get("query"))
+        return {"ok": True, "allow": refused is None, "reason": "" if refused is None else REASONS[refused]}
 
     def _turn_reply(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         run_id, ok = message.get("run_id"), message.get("error") is False
@@ -482,6 +518,7 @@ class AdapterServer:
         run_id = message.get("run_id")
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": True}
+        self._search_runs.pop(run_id, None)
         internal = self._internal_runs.pop(run_id, None)
         if internal is not None:  # #494 part C: a flush's or review's end, for the heartbeat and the System tab
             kind, agent = internal

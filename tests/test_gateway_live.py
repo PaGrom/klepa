@@ -1869,9 +1869,11 @@ async def test_channel_a_press_during_a_slow_turn_is_answered_at_once(stand_args
 
 
 # ---- channel mode (v3 phase 1b-4): background units are agent-RPC jobs on their own sessions ----
-def channel_readers_stand(stand_args, fake_model, tmp_path, more=""):
+def channel_readers_stand(stand_args, fake_model, tmp_path, more="", album_quiet=0.3):
     readers = processing_section(processing_config(tmp_path / "readers"))
     base = channel_base(stand_args[2])
+    assert "album_quiet_seconds = 0.3" in base
+    base = base.replace("album_quiet_seconds = 0.3", f"album_quiet_seconds = {album_quiet}")
     return live_stand(
         *stand_args, model=fake_model, extra=CHANNEL + readers + more, base=base, before_start=own_server(stand_args[2])
     )
@@ -2499,6 +2501,29 @@ async def test_channel_a_shuffled_and_repeated_album_is_one_turn(stand_args, fak
         assert file_answers(live) == ["FILE TURN 1"]
         assert len(query(live.cfg, "SELECT id FROM evidence WHERE kind = 'photo'")) == 3
         assert media_left(live) == []
+
+
+async def test_channel_an_albums_files_keep_their_names_and_a_later_part_joins_it(stand_args, fake_model, tmp_path):
+    """#388, #560: OpenClaw keeps each part's raw update until the album's dispatch ends, so Core reads the names the
+    person gave and Telegram's own key of the album; a part that comes after OpenClaw handed the album over is still
+    of it, and its private caption is the whole album's."""
+    fake_model.script = file_turns_script([])
+    names = ["Passport scan.pdf", "Visa (new) 2.pdf"]
+    async with channel_readers_stand(stand_args, fake_model, tmp_path, album_quiet=3600) as live:
+        await channel_open(live)
+        for i, name in enumerate(names):
+            live.telegram.add_document(MEMBER, name, b"%%PDF-1.4 file %d" % i, media_group_id="77001")
+        rows = "SELECT original_name, space_id, media_group_id FROM evidence ORDER BY message_id"
+        await wait_until(lambda: len(query(live.cfg, rows)) == 2, timeout=60)
+        assert [row["original_name"] for row in query(live.cfg, rows)] == names
+        live.telegram.add_document(MEMBER, "The last page.pdf", b"%PDF-1.4 late", media_group_id="77001",
+                                   caption="just for me")  # fmt: skip
+        await wait_until(lambda: len(query(live.cfg, rows)) == 3, timeout=60)
+        kept = query(live.cfg, rows)
+        assert {row["original_name"] for row in kept} == {*names, "The last page.pdf"}
+        assert {row["media_group_id"] for row in kept} == {"77001"}
+        assert {row["space_id"].split(":")[0] for row in kept} == {"personal"}
+        no_failure_texts(live)
 
 
 HOSTILE = [
