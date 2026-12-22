@@ -49,7 +49,7 @@ def group(conn: sqlite3.Connection, clock: Callable[[], float]) -> int:
                     f"(SELECT p.evidence_id FROM import_group_page p WHERE p.group_id IN ({_marks(old)})))",
                     (space, *(row["id"] for row in run), *old),
                 )
-                pages.sort(key=lambda row: int(row["message_date"]))  # the twin may be another person's
+                pages = _in_order(conn, pages, old)
             chunks = [
                 [str(row["id"]) for row in pages[start : start + MAX_PAGES]]  # a run longer than a document takes
                 for start in range(0, len(pages), MAX_PAGES)
@@ -64,7 +64,7 @@ def group(conn: sqlite3.Connection, clock: Callable[[], float]) -> int:
                 _dissolve(conn, old, clock())
                 made -= old
                 dates[space, person] = [entry for entry in dates[space, person] if entry[1] not in old]
-            sent = {str(row["id"]): int(row["message_date"]) for row in pages}
+            sent = {str(row["id"]): int(row["message_date"]) for row in pages if row["channel"] == "vault"}
             for chunk in chunks:
                 cursor = conn.execute(
                     "INSERT INTO import_group(space_id, person_id, state, queued_at) VALUES (?, ?, 'queued', ?)",
@@ -76,7 +76,7 @@ def group(conn: sqlite3.Connection, clock: Callable[[], float]) -> int:
                     [(group_id, n, record) for n, record in enumerate(chunk, 1)],
                 )
                 made.add(group_id)
-                for record in chunk:
+                for record in sent.keys() & set(chunk):
                     insort(dates[space, person], (sent[record], group_id))
     return len(made)
 
@@ -111,22 +111,40 @@ def _runs(rows: list[sqlite3.Row]) -> list[list[sqlite3.Row]]:
 
 def _grouped_dates(conn: sqlite3.Connection) -> defaultdict[tuple[str, str], list[tuple[int, int]]]:
     """When each grouped photo was sent, and its group, in order, by the space it is in and its group's person: read
-    once, for an archive has thousands of photos, and each run asks for its neighbours."""
+    once, for an archive has thousands of photos, and each run asks for its neighbours. A chat's record a photo was
+    merged into has its own date, which says nothing of the group."""
     dates: defaultdict[tuple[str, str], list[tuple[int, int]]] = defaultdict(list)
     for row in conn.execute(
         "SELECT e.space_id, g.person_id, e.message_date, p.group_id FROM import_group_page p "
         "JOIN import_group g ON g.id = p.group_id JOIN evidence e ON e.id = p.evidence_id "
-        "WHERE e.message_date IS NOT NULL ORDER BY e.message_date, p.group_id"
+        "WHERE e.channel = 'vault' AND e.message_date IS NOT NULL ORDER BY e.message_date, p.group_id"
     ):
         dates[str(row[0]), str(row[1])].append((int(row[2]), int(row[3])))
     return dates
 
 
-def _groups_near(dates: list[tuple[int, int]], run: list[sqlite3.Row]) -> set[int]:
-    """The groups with a photo sent within GROUP_SECONDS of this run (a later import)."""
-    first, last = int(run[0]["message_date"]), int(run[-1]["message_date"])
-    start = bisect_left(dates, (first - GROUP_SECONDS, 0))
-    return {group_id for _, group_id in dates[start : bisect_left(dates, (last + GROUP_SECONDS + 1, 0))]}
+def _groups_near(dates: list[tuple[int, int]], pages: list[sqlite3.Row]) -> set[int]:
+    """The groups with a photo sent within GROUP_SECONDS of one of these (a later import)."""
+    near: set[int] = set()
+    for sent in {int(row["message_date"]) for row in pages if row["channel"] == "vault"}:
+        start = bisect_left(dates, (sent - GROUP_SECONDS, 0))
+        near |= {group_id for _, group_id in dates[start : bisect_left(dates, (sent + GROUP_SECONDS + 1, 0))]}
+    return near
+
+
+def _in_order(conn: sqlite3.Connection, pages: list[sqlite3.Row], groups: Collection[int]) -> list[sqlite3.Row]:
+    """The pages in the order sent; a chat's record a photo was merged into stays after the page it followed."""
+    sent = {str(row["id"]): int(row["message_date"]) for row in pages if row["channel"] == "vault"}
+    place = {record: (at, 0) for record, at in sent.items()}
+    for group_id in groups:
+        held = records(conn, group_id)
+        at = next((sent[record] - 1 for record in held if record in sent), 0)
+        for n, record in enumerate(held, 1):
+            if record in sent:
+                at = sent[record]
+            else:
+                place[record] = (at, n)
+    return sorted(pages, key=lambda row: place[str(row["id"])])
 
 
 def _made_document(conn: sqlite3.Connection, photos: list[str]) -> bool:
@@ -191,7 +209,7 @@ def settle_space(conn: sqlite3.Connection, group_id: int, now: float) -> bool:
     }
     space = str(conn.execute("SELECT space_id FROM import_group WHERE id = ?", (group_id,)).fetchone()[0])
     held = Counter(spaces.values())
-    if held[space] < MIN_PAGES:
+    if held and held[space] < MIN_PAGES:  # with no page at all (each merged into another group's) it is over
         space = max(held, key=lambda name: (held[name], name))
     left = [record for record, now_in in spaces.items() if now_in == space]
     with transaction(conn):

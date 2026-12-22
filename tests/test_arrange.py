@@ -173,14 +173,25 @@ def test_a_photo_a_restore_brought_back_with_no_date_is_grouped_by_when_it_came(
     assert conn.execute("SELECT message_date FROM evidence WHERE id = 'b'").fetchone()[0] == 1714557601
 
 
-def test_a_page_merged_into_a_chats_record_stays_when_its_group_is_made_anew(conn):
+@pytest.mark.parametrize("sent", [5, 50_002])  # the chat's record is far older, or as new as another group
+@pytest.mark.parametrize("merged", ["a", "b"])
+def test_a_page_merged_into_a_chats_record_keeps_its_place_when_its_group_is_made_anew(conn, merged, sent):
     vault_photo(conn, "a", 1000)
     vault_photo(conn, "b", 1001)
+    for n in (20_000, 50_000):  # other groups: never drawn in
+        vault_photo(conn, f"x{n}", n)
+        vault_photo(conn, f"y{n}", n + 1)
     arrange.group(conn, lambda: NOW)
-    conn.execute("UPDATE evidence SET channel = 'telegram', authenticated_subject = 'member' WHERE id = 'b'")
+    conn.execute(
+        "UPDATE evidence SET channel = 'telegram', authenticated_subject = 'member', message_date = ? WHERE id = ?",
+        (sent, merged),
+    )
     vault_photo(conn, "late", 1002)
     assert arrange.group(conn, lambda: NOW) == 1
-    assert groups(conn) == [("shared", "owner", "queued", ("a", "b", "late"))]
+    assert [group[3] for group in groups(conn)] == [("x20000", "y20000"), ("x50000", "y50000"), ("a", "b", "late")]
+    vault_photo(conn, "later", 1003)
+    assert arrange.group(conn, lambda: NOW) == 1
+    assert groups(conn)[-1][3] == ("a", "b", "late", "later")
 
 
 def test_an_import_does_not_look_through_the_archive_for_each_photo(conn):
@@ -239,6 +250,16 @@ def test_a_group_with_no_two_photos_in_one_space_is_over(worker):
     reader.recover()  # it stays so
     assert groups(conn) == [("shared", "owner", "cancelled", ("a", "b"))]
     assert reader.current_kind(reader_of("shared")) != "arrange"
+
+
+def test_a_group_whose_every_page_was_merged_away_is_over(worker):
+    reader, conn, _ = worker
+    vault_photo(conn, "a", 1000, text="a")
+    vault_photo(conn, "b", 1001, text="b")
+    arrange.group(conn, lambda: NOW)
+    conn.execute("DELETE FROM import_group_page")
+    asyncio.run(reader.step())
+    assert groups(conn) == [("shared", "owner", "cancelled", ())]
 
 
 # ---- readiness and the turn's text ----------------------------------------------------------------------------------
