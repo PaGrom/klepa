@@ -204,7 +204,20 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "restore_done_button": (),  # stage 4c part 4B: the HOLD of restore
     "restore_left": (),
     "restore_none": (),
-    "move_report": ("minutes", "reminders", "skipped", "changed", "habits", "facts", "left_out"),  # stage 6
+    "move_report": (  # stage 6; what was imported (#457)
+        "minutes",
+        "reminders",
+        "skipped",
+        "changed",
+        "habits",
+        "facts",
+        "left_out",
+        "documents",
+        "documents_new",
+        "notes",
+        "notes_new",
+        "not_imported",
+    ),
     "restore_rollback": (),
     "restore_report": (
         "generation",

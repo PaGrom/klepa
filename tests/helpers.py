@@ -310,7 +310,7 @@ def at_schema_30(path):
         setattr(module, name, ())
     try:
         with (
-            mock.patch("klepa_core.matters.migrate_reminders", return_value=None),
+            mock.patch("klepa_core.migrations.v31.migrate_reminders", return_value=None),
             mock.patch("klepa_core.db._v46_data", return_value=None),
         ):
             module.migrate(conn)

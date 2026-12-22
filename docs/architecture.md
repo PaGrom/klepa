@@ -1198,12 +1198,14 @@ Code: `klepa_core/move/`; docs/move.md; design `2026-12-17-klepa-stage6-move-des
 - `mapping.py` turns a job into a reminder by fixed rules, or a skip with its reason, or `unmapped` for a hand. Its recipient is whom the old Klepa delivers it to (`delivery.to`), else the chat it was made in (`sessionKey`, or `owner.sessionKey`, #397): one person may have asked it for another (#405).
 - `movefile.py` drafts, loads and checks `<data_dir>/move.json` (0600) and settles it against the jobs as they are
   at the cut-over. Its messages name jobs and items, never their text; a hand edit of the wrong shape is a listed
-  problem, not a crash (#397).
+  problem, not a crash (#397). Whatever it passes, `apply` takes, since that runs with the old Klepa stopped: a test
+  puts many wrong values into every place of a finished file and applies each one the check lets through (#449).
 - `apply.py` makes the reminders, habits and facts once: a reminder carries `move:<job id>` as its run id, a habit is
   found by its person, kind, value and file, a fact already known is "the same"; `move_applied` records what was made.
 - `cutover.py` runs the steps (login, preflight, stop_old, archive, apply, token, topics, botapi, start, report;
   the sign-in first, while the old Klepa still answers, #406)
-  with a journal a rerun goes on from, and `--back`. The report is an outbound row of the service bot, which Core's
+  with a journal a rerun goes on from, and `--back`. The report (the reminders, habits and facts moved, what was
+  not, and how many documents and notes this run read from the old workspace, #457) is an outbound row of the service bot, which Core's
   service outbox sends into the owner's System tab.
 
 ```mermaid
@@ -3605,7 +3607,9 @@ flowchart LR
   tests make one. `tests/conftest.py` migrates an in-memory template once per worker and copies it into each fresh
   database (`sqlite3` backup), which cut the plain suite from about 9 minutes to 3.5 on four workers. A database that
   is not empty, or a migration step a test held back (an old schema's fixture patches `SCHEMA_V<n>`, `_v<n>` or
-  `matters.migrate_reminders`), takes the real path, so the migration tests still migrate.
+  `migrations.v31.migrate_reminders`), takes the real path, so the migration tests still migrate. The data steps of a
+  migration live in `klepa_core/migrations/` and import nothing of Klepa's own (`tests/test_db.py` holds them to it),
+  so a later change elsewhere never changes what an install that upgrades late gets (#262).
 - **A member's memory, live** (#494 part C). The scripted model reports the prompt tokens a test sets
   (`FakeModel.prompt_tokens`): an answer at 25,000 of its 32,000 puts the session near compaction, so OpenClaw flushes
   before the next turn, and one past 31,000 compacts. A flush by transcript size (`forceFlushTranscriptBytes`) aborts

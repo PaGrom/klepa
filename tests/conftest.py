@@ -112,10 +112,10 @@ _TEMPLATE_LOCK = threading.Lock()
 
 def _migration_steps() -> dict[str, object]:
     """Everything db.migrate runs: a test that holds a step back (an old schema's fixture) patches one of these."""
-    import klepa_core.matters as matters  # here, not at import: matters' own imports form a cycle from conftest
+    from klepa_core.migrations import v31
 
     steps = {name: getattr(db, name) for name in dir(db) if name.startswith(("SCHEMA_V", "_v"))}
-    steps["matters.migrate_reminders"] = matters.migrate_reminders
+    steps["v31.migrate_reminders"] = v31.migrate_reminders
     import klepa_core.merge as merge
 
     steps["latin_copy"], steps["merge.merge_all"] = db.latin_copy, merge.merge_all  # what V11 and V12 call
