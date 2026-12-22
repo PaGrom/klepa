@@ -285,7 +285,9 @@ class TurnRegistry:
         now = self.clock()
         self.conn.execute(
             "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, host_message_id, registered_at, expires_at) "
-            "SELECT ?, ?, chat_id, sender_id, id, ?, ? FROM host_message WHERE id = ?",
+            "SELECT ?, ?, chat_id, sender_id, id, ?, ? FROM host_message WHERE id = ? "
+            "ON CONFLICT(run_id) DO UPDATE SET boot_id = excluded.boot_id, expires_at = excluded.expires_at, "
+            "ended_at = NULL, succeeded = NULL",  # asked for again, its first call failed
             (run_id, boot_id, now, now + TURN_TTL_SECONDS, host_message_id),
         )
 
@@ -402,9 +404,9 @@ class TurnRegistry:
         return row is not None
 
     def owed(self, chat_id: int | None) -> bool:
-        """A text of the chat still waits for its answer, which a run or the replay brings."""
+        """A message of the chat still waits for its answer, which a run, the replay or the file turns bring."""
         row = self.conn.execute(
-            "SELECT 1 FROM host_message WHERE chat_id = ? AND kind = 'text' AND answered_at IS NULL "
+            "SELECT 1 FROM host_message WHERE chat_id = ? AND kind IN ('text', 'attachment') AND answered_at IS NULL "
             "AND missed_at IS NULL AND cancelled_at IS NULL LIMIT 1",
             (chat_id,),
         ).fetchone()
