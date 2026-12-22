@@ -391,7 +391,7 @@ def at_schema_22(path):
         setattr(module, name, ())
     try:
         with (
-            mock.patch("klepa_core.matters.migrate_reminders", return_value=None),
+            mock.patch("klepa_core.migrations.v31.migrate_reminders", return_value=None),
             mock.patch("klepa_core.db._v46_data", return_value=None),
         ):
             db.migrate(conn)
@@ -608,3 +608,20 @@ def test_schema_49_holds_the_nudges(tmp_path):
     assert db.migrate(conn) == 50
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"bill_nudge", "bill_nudge_line"} <= tables
+
+
+def test_a_migrations_data_steps_import_nothing_of_klepas_own():
+    """#262: an edit elsewhere would silently change what an install that upgrades late gets."""
+    import ast
+    from pathlib import Path
+
+    folder = Path(db.__file__).parent / "migrations"
+    modules = sorted(folder.glob("v*.py"))
+    assert [path.name for path in modules] == ["v31.py", "v46.py"]
+    for path in modules:
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            names = [alias.name for alias in node.names] if isinstance(node, ast.Import) else []
+            if isinstance(node, ast.ImportFrom):
+                assert node.level == 0, path.name
+                names = [str(node.module)]
+            assert not [name for name in names if name.split(".")[0] == "klepa_core"], path.name

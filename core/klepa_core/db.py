@@ -1175,7 +1175,7 @@ def _often(rule: str | None) -> bool:
 def _v46_data(conn: sqlite3.Connection) -> None:
     """The backfill of `kind`, by structure only, never by words (design R2.1), and the declined deadline offers kept
     as cancelled items, so nothing sets them again (R2.9)."""
-    from . import matters
+    from .migrations.v46 import carry_declined_offers
 
     for row in conn.execute("SELECT id, todo, fact_key, rule FROM item").fetchall():
         if not row["todo"]:
@@ -1187,7 +1187,7 @@ def _v46_data(conn: sqlite3.Connection) -> None:
         else:
             kind = "due"
         conn.execute("UPDATE item SET kind = ? WHERE id = ?", (kind, row["id"]))
-    matters.carry_declined_offers(conn)
+    carry_declined_offers(conn)
 
 
 # Bills PR 2b: a person's bill nudge of a morning, driven by the reader like a week summary, and the rows each of its
@@ -1467,7 +1467,7 @@ def migrate(conn: sqlite3.Connection) -> int:
             conn.execute("INSERT INTO schema_version(version) VALUES (30)")
         current = 30
     if current < 31:
-        from .matters import migrate_reminders
+        from .migrations.v31 import migrate_reminders
 
         with transaction(conn):
             for statement in SCHEMA_V31:

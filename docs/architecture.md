@@ -3408,7 +3408,9 @@ flowchart LR
   tests make one. `tests/conftest.py` migrates an in-memory template once per worker and copies it into each fresh
   database (`sqlite3` backup), which cut the plain suite from about 9 minutes to 3.5 on four workers. A database that
   is not empty, or a migration step a test held back (an old schema's fixture patches `SCHEMA_V<n>`, `_v<n>` or
-  `matters.migrate_reminders`), takes the real path, so the migration tests still migrate.
+  `migrations.v31.migrate_reminders`), takes the real path, so the migration tests still migrate. The data steps of a
+  migration live in `klepa_core/migrations/` and import nothing of Klepa's own (`tests/test_db.py` holds them to it),
+  so a later change elsewhere never changes what an install that upgrades late gets (#262).
 - **A member's memory, live** (#494 part C). The scripted model reports the prompt tokens a test sets
   (`FakeModel.prompt_tokens`): an answer at 25,000 of its 32,000 puts the session near compaction, so OpenClaw flushes
   before the next turn, and one past 31,000 compacts. A flush by transcript size (`forceFlushTranscriptBytes`) aborts
