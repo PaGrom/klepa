@@ -191,7 +191,8 @@ class Tool:
     # a call that takes something off a list (the owner, 2026-12-04): one a turn, the rest one by one with the person
     removes: Callable[[Mapping[str, Any]], bool] | None = None
     # what the call takes off, in words: named in the person's own message, it goes with others (the owner, 2026-12-22)
-    named: Callable[[ToolBox, dict[str, Any]], str | None] | None = None
+    # with its list as it stands: a word that many of it share is a kind of thing, no name
+    named: Callable[[ToolBox, Caller, dict[str, Any]], tuple[str, list[str]] | None] | None = None
 
     def spec(self) -> dict[str, Any]:
         schema = {
@@ -460,15 +461,16 @@ class ToolBox:
 
     def _named(self, tool: Tool, caller: Caller, params: dict[str, Any]) -> bool:
         """A removal after the turn's first: the person's own message (not a forwarded one, not a file) holds a word of
-        what goes, and few have gone yet."""
-        what = None if tool.named is None else tool.named(self, params)
-        if what is None or self._removed(caller.run_id) >= NAMED_REMOVALS:
+        what goes, one that few on its list hold, and few have gone yet."""
+        found = None if tool.named is None else tool.named(self, caller, params)
+        if found is None or self._removed(caller.run_id) >= NAMED_REMOVALS:
             return False
+        what, listed = found
         try:
             said = _own_message(self, caller, {}).text
         except ToolRefused:
             return False
-        return names(said, what)
+        return any(sum(bool(names(word, text)) for text in listed) <= NAMED_REMOVALS for word in names(said, what))
 
     def _remembered(self, run_id: str) -> int:
         return int(
@@ -987,30 +989,34 @@ def _plain(text: str) -> list[str]:
 
 
 def _beginning(word: str) -> str:
-    """What a word's other forms share: all but its last two letters, four at least; a shorter word is itself."""
-    return word if len(word) <= 4 else word[: max(4, len(word) - 2)]
+    """What a word's other forms share: all but its last two letters, four at least."""
+    return word[: max(4, len(word) - 2)]
 
 
 @functools.cache
-def _common_beginnings() -> frozenset[str]:
-    return frozenset(_beginning(word) for entry in common_words() for word in _plain(entry))
+def _common() -> tuple[frozenset[str], tuple[str, ...]]:
+    """The words that name nothing, and the beginnings of the long ones, whose other forms name nothing either."""
+    words = frozenset(word for entry in common_words() for word in _plain(entry))
+    return words, tuple({_beginning(word) for word in words if len(word) >= 7})
 
 
-def names(said: str, what: str) -> bool:
-    """What was said holds a word of `what`: a word of five letters or more in any of its forms, a shorter one as it
-    is, one of two only as an acronym. Words that name nothing (glue, "every", "reminder", "bill": the locales'
-    `common`) do not count, so "cancel all I have" names no item (the review of #655)."""
+def names(said: str, what: str) -> set[str]:
+    """The words of `what` that name it in what was said: one of five letters or more in any of its forms, one of four
+    as it is, a shorter one only as an acronym. Glue, days, and what every item is about ("reminder", "bill": the
+    locales' `common`) name nothing, so "cancel all I have" names no item (the review of #655)."""
+    words, beginnings = _common()
     spoken = {word.casefold() for word in _plain(said)}
+    found = set()
     for original in _plain(what):
         word = original.casefold()
-        if word.isdigit() or _beginning(word) in _common_beginnings():
+        if word.isdigit() or word in words or (len(word) >= 7 and word.startswith(beginnings)):
             continue
         if len(word) >= 5:
             if any(other.startswith(_beginning(word)) for other in spoken):
-                return True
-        elif word in spoken and (len(word) >= 3 or (len(word) == 2 and original.isupper())):
-            return True
-    return False
+                found.add(word)
+        elif word in spoken and (len(word) == 4 or (len(word) >= 2 and original.isupper())):
+            found.add(word)
+    return found
 
 
 ONE_AT_A_TIME = (

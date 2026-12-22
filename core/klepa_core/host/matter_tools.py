@@ -1330,9 +1330,15 @@ def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     return answer
 
 
-def _item_named(box: ToolBox, params: dict[str, Any]) -> str | None:
-    row = box.conn.execute("SELECT text FROM item WHERE id = ?", (_ident(params["id"], "i"),)).fetchone()
-    return None if row is None else str(row["text"])
+def _item_named(box: ToolBox, caller: Caller, params: dict[str, Any]) -> tuple[str, list[str]] | None:
+    """The item's text, with those of every open item the person sees."""
+    ident = _ident(params["id"], "i")
+    seen = {
+        int(row["id"]): str(row["text"])
+        for row in box.conn.execute("SELECT * FROM item WHERE state = 'open'")
+        if matters.item_visible(box.conn, caller.person_id, row)
+    }
+    return (seen[ident], list(seen.values())) if ident in seen else None
 
 
 def _drop(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:

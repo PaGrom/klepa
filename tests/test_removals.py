@@ -61,6 +61,10 @@ def test_at_most_five_named_items_go_in_one_message(box):  # noqa: F811
         ("cancel all reminders, call it off", "call the bank"),
         ("remove the band practice", "call the bank"),
         ("remove 2 of them", "buy 2 lamps"),
+        ("cancel all my reminders", "Call all clients"),
+        ("remove the gym and the vet", "Bread and milk"),
+        ("remove all my payments", "Monthly payments to the club"),
+        ("cancel everything on Monday", "Monday meeting"),
     ],
 )
 def test_a_vague_request_names_no_item(said, what):
@@ -71,7 +75,8 @@ def test_a_vague_request_names_no_item(said, what):
 @pytest.mark.parametrize(
     ("said", "what"),
     [
-        ("drop the gym and the vet", "Go to the gym"),
+        ("clean and leaves", "Clean the oven"),
+        ("the EPS one", "Pay EPS"),
         ("the vitamin ones", "Take vitamins"),
         ("not the bank any more", "call the bank"),
         ("remove the water bill and the gas bill", "Pay the water bill"),
@@ -79,6 +84,17 @@ def test_a_vague_request_names_no_item(said, what):
 )
 def test_a_thing_said_by_its_word_is_named(said, what):
     assert names(said, what)
+
+
+def test_a_word_many_items_share_is_a_kind_of_thing_and_no_name(box):  # noqa: F811
+    """ "Remove all birthdays" is as vague as "remove all": six of them go one by one, two go at once."""
+    turn(box, OWNER, "run-1", "remove all birthdays and the swimming", 10)
+    ids = items(box, *(f"Birthday of {who}" for who in ("Ann", "Bob", "Kim", "Lee", "Max", "Zoe", "Tom")))
+    swims = items(box, "Swimming lesson", "Pay for swimming")
+    call(box, "drop", {"id": ids[0]})
+    with pytest.raises(ToolRefused, match="One removal per message"):
+        call(box, "drop", {"id": ids[1]})
+    assert [call(box, "drop", {"id": item})["status"] for item in swims] == ["dropped"] * 2
 
 
 def test_forwarded_words_name_nothing(box):  # noqa: F811
