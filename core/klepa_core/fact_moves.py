@@ -234,7 +234,6 @@ class FactMoves:
                 self.events.log("fact_move_reminder_kept", {"reminder": int(reminder["id"]), "dropped": dropped})
         if repeat:
             periods.reanchored(self.conn, item, self._today(), zone, self.clock())
-        self.reminders.settle_lines(item)
         lines = ["fact_reminder_dropped"] if dropped else []
         if self.reminders.forget_asked(None, item):  # #614: a press would set a reminder on the old day
             lines.append("fact_button_off")

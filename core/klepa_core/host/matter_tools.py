@@ -1165,6 +1165,10 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             touched += [reminder] if answers[-1]["status"] == "changed" else []
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
+    if wanted is not None:  # one named anew that came its last time: nothing more is to come of it
+        named = {answer.get("reminder") for answer in answers}
+        ended += [reminder for reminder in reminders.on_item(item, ("done",))
+                  if int(reminder["id"]) not in named and Rule.from_json(reminder["rule"]).kind != "once"]  # fmt: skip
     answers += [{"status": "ended", "reminder": int(reminder["id"])} for reminder in ended]
     if new_rule is not None and row["state"] == "done":  # it repeats now: it is to come again
         matters.set_state(box.conn, item, "open", now)
@@ -1174,8 +1178,6 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     ]
     if caller.filing is None:  # a filing's change is told by its own notice
         reminders.tell_authors(row, caller.person_id, touched)
-    else:
-        reminders.settle_lines(item)
     changed: dict[str, Any] = {
         "status": "changed", "id": f"i{item}", "reminders": answers,
         "matter": None if row["matter_id"] is None and matter is None

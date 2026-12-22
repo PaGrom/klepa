@@ -51,8 +51,6 @@ LATE_MARK_SECONDS = 5 * 60.0  # later than this, the reminder says how late it i
 TICK_SECONDS = 1.0
 # stage 4b, part 1 (the owner, 2026-12-04): a reminder comes again until someone marks it done
 SAME_SOON_SECONDS = 60  # two that come soon for one day, worked out in one call: one message
-CHANGED_KEY = "reminder_changed:"  # + the item, its reminders' author, who changed it
-CHANGED_WAIT_SECONDS = 60  # another call of the same turn may change it again: its author hears of the last
 # what of a changed reminder its author is told
 SAID_OF = ("start_date", "at_time", "exact", "rule", "days_before", "recipients", "state", "until_done", "again_every",
            "again_times")  # fmt: skip
@@ -657,8 +655,6 @@ class Reminders:
                 for reminder in taken:
                     self._cancelled(reminder, True)
                 matters.set_state(self.conn, item, "cancelled", now.timestamp())
-                for line in self._waiting_lines(item).values():  # what they say is over
-                    self._take_back(line)
                 for reminder in _one_each(taken):
                     self._tell_author(reminder, person, "reminder_cancelled_by", "cancelled")
                 if tell_bill:
@@ -759,43 +755,32 @@ class Reminders:
 
     def tell_authors(self, before: sqlite3.Row, person: str, touched: Sequence[sqlite3.Row]) -> None:
         """Someone else changed an item's reminders: each author of those is told once, whatever the number (#266):
-        when the next one comes, that they changed, or that theirs are gone. A line still waiting is put right, whoever
-        changed it since, and taken back when its reader did. `before` and `touched`: the item
-        and its reminders as they were. Nothing of an item the author did not see; of one they no longer see, only that
-        their reminder is gone, by its old name."""
+        when the next one comes, that they changed, or that theirs are gone. At once, so it is true when it is sent.
+        `before` and `touched`: the item and its reminders as they were. Nothing of an item the author did not see; of one
+        they no longer see, only that their reminder is gone, by its old name."""
         item = int(before["id"])
         after = self.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
-        waiting = self._waiting_lines(item)
-        for author in dict.fromkeys([*(str(row["created_by"]) for row in touched), *waiting]):
+        for author in dict.fromkeys(str(row["created_by"]) for row in touched):
             member = self.members.get(author)
-            if author == person:
-                self._take_back(waiting.get(author))
-                continue
-            if member is None or not matters.item_visible(self.conn, author, before):
+            if member is None or author == person or not matters.item_visible(self.conn, author, before):
                 continue
             theirs = [
                 (row, self.conn.execute("SELECT * FROM reminder WHERE id = ?", (row["id"],)).fetchone())
                 for row in touched
                 if row["created_by"] == author
             ]
-            changed = any(old[name] != new[name] for old, new in theirs for name in SAID_OF)
-            if not changed and author not in waiting:
+            if not any(old[name] != new[name] for old, new in theirs for name in SAID_OF):
                 continue
             gone = [old for old, new in theirs if new["state"] == "cancelled"]
             seen = matters.item_visible(self.conn, author, after)
             if not (seen or gone):
-                self._take_back(waiting.get(author))
                 continue
             still = [
                 float(row["next_due"])
                 for row in self.on_item(item, ("active",))
                 if row["next_due"] is not None and author in (row["created_by"], *json.loads(row["recipients"]))
             ]
-            if not changed and not still:
-                continue  # it says that already
-            by = person if changed else waiting[author][0]
-            who = self._name(by)
-            self._take_back(waiting.get(author))
+            who = self._name(person)
             if seen and still:
                 text = self.locale.text("reminder_changed_by").format(
                     who=who, text=after["text"], when=self.when(self._local(min(still)))
@@ -804,33 +789,9 @@ class Reminders:
                 text = self.locale.text("reminder_cancelled_by").format(who=who, text=gone[0]["text"])
             else:
                 text = self.locale.text("reminder_changed_now").format(who=who, text=after["text"])
-            self._tell_later(f"{CHANGED_KEY}{item}:{author}:{by}:", member.telegram_id, text)
-
-    def settle_lines(self, item: int) -> None:
-        """The item was changed by a document (a filing, a moved fact), which tells of it itself: a line still waiting
-        for its author says what holds now."""
-        self.tell_authors(self.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone(), "", ())
-
-    def _waiting_lines(self, item: int) -> dict[str, tuple[str, str]]:
-        """The lines about the item's changes not sent yet: by author, who changed it and the line's key."""
-        key = f"{CHANGED_KEY}{item}:"
-        rows = self.conn.execute(
-            "SELECT idempotency_key FROM outbound WHERE substr(idempotency_key, 1, ?) = ? "
-            "AND state IN ('PENDING', 'RETRY_WAIT') ORDER BY id",
-            (len(key), key),
-        ).fetchall()
-        parts = [str(row[0]).split(":") for row in rows]
-        return {author: (by, ":".join(whole)) for whole in parts for author, by in [(whole[2], whole[3])]}
-
-    def _take_back(self, line: tuple[str, str] | None) -> None:
-        if line is not None:
-            self.outbox.withdraw(line[1])
-
-    def _tell_later(self, key: str, chat_id: int, text: str) -> None:
-        """A minute later, so another call of the turn can still put it right; in the quiet hours, after them."""
-        now = self._now() + timedelta(seconds=CHANGED_WAIT_SECONDS)
-        moment = quiet_end(now, self.quiet, self.zone) if in_quiet_hours(now, self.quiet, self.zone) else now
-        self.outbox.enqueue_text(f"{key}{secrets.token_hex(4)}", chat_id, text, not_before=moment.timestamp())
+            self.outbox.enqueue_text(
+                f"reminder_changed:{item}:{author}:{secrets.token_hex(4)}", member.telegram_id, text
+            )
 
     def _tell_author(self, row: sqlite3.Row, person: str, key: str, what: str) -> None:
         """Someone else cancelled or brought back the author's reminder: Core tells the author (the owner,
@@ -1353,6 +1314,7 @@ class Reminders:
         if self._told_with(row, occurrence, latest.timestamp(), soon):
             with transaction(self.conn):  # one that came soon beside another of that day: one message, not two
                 self._advance(int(row["id"]), now, following)
+                self._end_repeats(int(row["id"]), 0)  # its own earlier ones, as if it had come
             self.events.log("reminder_skipped_same", {"reminder": int(row["id"]), "occurrence": occurrence})
             return 0
         late = (now - latest).total_seconds()
