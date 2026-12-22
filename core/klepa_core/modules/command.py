@@ -36,7 +36,7 @@ def run(cfg: Config, args: argparse.Namespace) -> int:
         if args.person not in known:
             raise ConfigError(f"no member {args.person!r} in the config; it has: {', '.join(known)}")
         what["person"] = args.person
-    desk.leave_request(_root(cfg), what)
+    desk.leave_request(cfg.modules_dir, what)
     print("klepa: Core does it within seconds while it runs, and says so in your service chat")
     return 0
 
@@ -59,7 +59,7 @@ def _check(cfg: Config, word: str) -> int:
 def _install(cfg: Config, word: str) -> int:
     folder, source = _find(word)
     bundle = read_bundle(folder, forbidden_hosts=desk.forbidden_hosts(cfg))
-    desk.leave_request(_root(cfg), {"action": "install", "modules": [bundle.id], "source": source}, [bundle])
+    desk.leave_request(cfg.modules_dir, {"action": "install", "modules": [bundle.id], "source": source}, [bundle])
     print(f"klepa: {bundle.id} {bundle.version} waits for you: Core sends a card to your service chat while it runs.")
     print("Nothing is installed before you press Allow there.")
     return 0
@@ -85,10 +85,6 @@ def _find(word: str) -> tuple[Path, str]:
     return folder, desk.source_name(folder)
 
 
-def _root(cfg: Config) -> Path:
-    return cfg.data_dir / "modules"
-
-
 @contextlib.contextmanager
 def _store(cfg: Config) -> Iterator[ModuleStore | None]:
     """What is installed, read only; None before Core ever ran with modules."""
@@ -99,7 +95,7 @@ def _store(cfg: Config) -> Iterator[ModuleStore | None]:
         return
     with contextlib.closing(conn):
         conn.row_factory = sqlite3.Row
-        store = ModuleStore(conn, _root(cfg))
+        store = ModuleStore(conn, cfg.modules_dir)
         try:
             store.all()
         except sqlite3.OperationalError:  # a database from before modules

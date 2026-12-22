@@ -291,6 +291,7 @@ class ModuleHub:
 
     async def run(self, stop: asyncio.Event) -> None:
         """Looks after what runs until Core stops, and then stops all of it."""
+        self._closed = False
         try:
             await self._guarded(self._first_look)
             while not stop.is_set():

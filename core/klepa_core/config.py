@@ -179,6 +179,11 @@ class Config:
         return self.data_dir / "jobs"
 
     @property
+    def modules_dir(self) -> Path:
+        """What the owner installed (#635): each module's files, and what it keeps for each person."""
+        return self.data_dir / "modules"
+
+    @property
     def journal_path(self) -> Path:
         return self.data_dir / "inbound-journal" / "inbound.db"
 
