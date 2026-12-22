@@ -230,6 +230,11 @@ _DUE = (
 
 # the day a row waits for: a second bill's cycle is only a free day near its due day
 _DAY = "CASE WHEN extra THEN due_on ELSE cycle END"
+# the day it is over by: a bill reminds by its due day, which its last paper may set before the rule's own (#760)
+_FIRST_DAY = (
+    "CASE WHEN extra THEN due_on WHEN (SELECT nudge FROM item WHERE id = item_id) THEN MIN(cycle, due_on) "
+    "ELSE cycle END"
+)
 
 
 def _settle(conn: sqlite3.Connection, today: date, now: float) -> None:
@@ -238,7 +243,8 @@ def _settle(conn: sqlite3.Connection, today: date, now: float) -> None:
     gone = f"SELECT i.id FROM item i LEFT JOIN matter m ON m.id = i.matter_id WHERE i.state = 'open' AND NOT ({_DUE})"
     conn.execute(
         f"UPDATE due_period SET state = 'dropped', updated_at = ? WHERE state = 'open' AND ("
-        f"({_DAY} > ? AND item_id IN ({gone})) OR {_DAY} > (SELECT end_date FROM item WHERE id = item_id))",
+        f"({_FIRST_DAY} > ? AND item_id IN ({gone})) "
+        f"OR {_FIRST_DAY} > (SELECT end_date FROM item WHERE id = item_id))",
         (now, today.isoformat(), today.isoformat()),
     )
     conn.execute(
@@ -269,11 +275,12 @@ def _ensure_item(
             continue
         add_row(conn, int(item["id"]), cycle, cycle, None, "rule", now)
         made += 1
-    conn.execute(  # a second bill is no day of the rule, so it comes back here
+    conn.execute(  # a second bill, and a last one whose day of the rule is past the end, come back here
         "UPDATE due_period SET state = CASE WHEN EXISTS (SELECT 1 FROM item_done d WHERE d.item_id = "
         "due_period.item_id AND d.occurrence = due_period.cycle) THEN 'done' ELSE 'open' END, updated_at = ? "
-        "WHERE item_id = ? AND state = 'dropped' AND extra AND due_on >= ? AND due_on <= COALESCE(?, due_on)",
-        (now, item["id"], today.isoformat(), item["end_date"]),
+        "WHERE item_id = ? AND state = 'dropped' AND (extra OR (? AND cycle > ?)) AND due_on >= ? "
+        "AND due_on <= COALESCE(?, due_on)",
+        (now, item["id"], item["nudge"], item["end_date"], today.isoformat(), item["end_date"]),
     )
     if not item["nudge"]:
         latest = conn.execute(

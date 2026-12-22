@@ -683,3 +683,57 @@ def test_a_bill_paid_while_its_item_was_dropped_comes_back_paid(conn):
     matters.close(conn, item, "2027-02-10", "owner", NOW)
     matters.set_state(conn, item, "open", NOW)
     assert [row[:3] for row in rows(conn, item)] == [("2027-02-10", "2027-02-10", "done")]
+
+
+# ---- the last bill before an end (#760) -----------------------------------------------------------------------------
+
+
+def last_bill(conn, *, nudge=1, due_on=date(2027, 2, 8), day=10, end="2027-02-09"):
+    """A bill until 9 February whose last paper is due before that and before the rule's own day."""
+    item = monthly_due(conn, day=day, on=date(2027, 1, day), matter_state="open")
+    matters.update_item(conn, item, NOW, nudge=nudge, end_date=end)
+    status, _ = periods.place_period(conn, item, due_on, None, ZONE, NOW, new=False)
+    assert status == "added"
+    return item, conn.execute("SELECT matter_id FROM item WHERE id = ?", (item,)).fetchone()[0]
+
+
+@pytest.mark.parametrize("today", [date(2027, 1, 20), date(2027, 2, 9), date(2027, 2, 11), date(2027, 3, 1)])
+@pytest.mark.parametrize("day", [10, 20])
+def test_the_last_bill_due_before_the_end_waits_until_paid(conn, today, day):
+    """The rule's own day is after the end; it was dropped, and the bill never reminded of."""
+    item, _ = last_bill(conn, day=day)
+    periods.ensure_rows(conn, today, ZONE, NOW)
+    assert rows(conn, item)[-1] == (f"2027-02-{day}", "2027-02-08", "open", "filing")
+
+
+def test_the_last_bill_comes_back_with_its_thing(conn):
+    item, matter = last_bill(conn)
+    matters.update_matter(conn, matter, state="closed", now=NOW)
+    periods.ensure_rows(conn, date(2027, 1, 20), ZONE, NOW)
+    assert rows(conn, item)[-1][2] == "dropped"
+    matters.update_matter(conn, matter, state="open", now=NOW)
+    periods.ensure_rows(conn, date(2027, 1, 21), ZONE, NOW)
+    assert rows(conn, item)[-1] == ("2027-02-10", "2027-02-08", "open", "filing")
+
+
+@pytest.mark.parametrize(
+    ("nudge", "due_on"),
+    [
+        (0, date(2027, 2, 8)),  # its reminders go by the rule's day
+        (1, date(2027, 2, 10)),  # due after the end too
+    ],
+)
+def test_a_bill_past_the_end_goes(conn, nudge, due_on):
+    item, _ = last_bill(conn, nudge=nudge, due_on=due_on)
+    periods.ensure_rows(conn, date(2027, 1, 20), ZONE, NOW)
+    periods.ensure_rows(conn, date(2027, 1, 21), ZONE, NOW)
+    assert rows(conn, item)[-1] == ("2027-02-10", due_on.isoformat(), "dropped", "filing")
+
+
+def test_a_bill_of_a_day_before_the_end_due_after_it_stays_in_sight(conn):
+    item = monthly_due(conn, day=10, on=date(2027, 1, 10))
+    matters.update_item(conn, item, NOW, nudge=1, end_date="2027-01-15")
+    periods.ensure_rows(conn, TODAY, ZONE, NOW)
+    periods.place_period(conn, item, date(2027, 1, 18), None, ZONE, NOW, new=False)
+    periods.ensure_rows(conn, date(2027, 1, 9), ZONE, NOW)
+    assert rows(conn, item) == [("2027-01-10", "2027-01-18", "open", "filing")]
