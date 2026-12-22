@@ -447,7 +447,7 @@ class AdapterServer:
         recent = self.recent.block(sender_id) if self.recent is not None else ""  # 1b-6
         replayed = REPLAYED_SENDER if run_id.startswith(REPLAY_PREFIX) else ""  # #577
         searching = ""
-        if run is RunKind.MEMBER and self._offer_search(run_id, sender_id):
+        if run is RunKind.MEMBER and self._offer_search(run_id, sender_id, message):
             searching = web_search_part()
             extra.append(WEB_SEARCH)
         return {
@@ -457,10 +457,13 @@ class AdapterServer:
             "failure": self._failure_text(sender_id),  # what a person reads instead of OpenClaw's error
         }
 
-    def _offer_search(self, run_id: str, sender_id: int | None) -> bool:
-        """Whether this turn of a person may search the web (#63); if so, whose run it is, for its searches."""
+    def _offer_search(self, run_id: str, sender_id: int | None, message: dict[str, Any]) -> bool:
+        """Whether this turn of a person may search the web (#63); if so, whose run it is, for its searches. Never a
+        background job, some of which run on a member's agent (a reminder's words), and only on the person's own."""
         member = None if sender_id is None else self.queue.members.get(sender_id)
         if self.searches is None or member is None or member.person_id not in self.searchers:
+            return False
+        if run_id.startswith(JOB_PREFIX) or agent_of(message.get("session_key")) != self.turns.agents.of(sender_id):
             return False
         self._search_runs[run_id] = member.person_id
         while len(self._search_runs) > SEARCH_KEEP:

@@ -145,6 +145,7 @@ FIXED: dict[str, Any] = {
     "tools.sessions.visibility": "self",
     "tools.agentToAgent.enabled": False,  # #494: a member's agent never reaches another's sessions
     "tools.fs.workspaceOnly": True,
+    "tools.web.search.openaiCodex.enabled": False,  # #617: ChatGPT's hosted search, whatever _web_search turns on
     "tools.media.image.enabled": False,
     "tools.media.audio.enabled": False,
     "tools.media.video.enabled": False,

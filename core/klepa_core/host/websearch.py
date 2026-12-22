@@ -39,7 +39,7 @@ REASONS = {
     "off": "Web search is not available in this turn.",
 }
 
-_STAND_IN = re.compile(r"(?<!\w)(?:member|surname|user)\d+(?!\w)", re.IGNORECASE)  # host/standins.py's three forms
+_STAND_IN = re.compile(r"(?<![^\W_])(?:member|surname|user)\d+(?![^\W_])", re.IGNORECASE)  # standins.py's three forms
 _EMAIL = re.compile(r"\S@\S")
 _BETWEEN = r"(?:[\s.\-\u2010-\u2015\u2212()/+_:'\u2019\u00b7]|,(?=\d))"  # what may stand between a number's digits
 _NUMBER = re.compile(rf"\d(?:{_BETWEEN}*\d)*")
@@ -50,6 +50,7 @@ _MONTHDAY = r"(?:0?[1-9]|[12]\d|3[01])"
 _DATE = re.compile(
     rf"(?<!\d)(?:{_MONTHDAY}[.\-/ ]{_MONTH}[.\-/ ]{_YEAR}|{_YEAR}[.\-/ ]{_MONTH}(?:[.\-/ ]{_MONTHDAY})?)(?!\d)"
 )
+_CLOCK = re.compile(r"(?<![\d:])(?:[01]?\d|2[0-3]):[0-5]\d(?![\d:])")
 _YEARS = re.compile(rf"(?<!\d){_YEAR}(?!\d)")
 
 
@@ -58,12 +59,13 @@ def _digits(text: str) -> int:
 
 
 def _long_number(text: str) -> bool:
-    """A number of 7 digits or more, however it is spaced. Dates and years beside it are not counted, unless it
-    starts like a phone number (0 or +): there a group that looks like a year is part of it."""
+    """A number of 7 digits or more, however it is spaced. Dates, times of day and years beside it are not counted,
+    unless it starts like a phone number (+, or a 0 of no date or time): there a group like a year is part of it."""
     for found in _NUMBER.finditer(text):
         number = found.group()
-        left = _digits(_YEARS.sub(" ", _DATE.sub(" ", number)))
-        if left and (number[0] == "0" or _PLUS.search(text[: found.start()])):
+        undated = _CLOCK.sub(" ", _DATE.sub(" ", number)).strip()
+        left = _digits(_YEARS.sub(" ", undated))
+        if left and (undated.startswith("0") or _PLUS.search(text[: found.start()])):
             left = _digits(number)
         if left > MAX_DIGITS:
             return True

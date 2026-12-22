@@ -364,6 +364,7 @@
             "tools.sessions.visibility",
             "tools.toolSearch",
             "tools.web.search.enabled",
+            "tools.web.search.openaiCodex.enabled",
             "update.auto.enabled",
             "update.checkOnStart"
           ],
@@ -491,7 +492,10 @@
     "toolSearch": false,
     "web": {
       "search": {
-        "enabled": false
+        "enabled": false,
+        "openaiCodex": {
+          "enabled": false
+        }
       }
     }
   },

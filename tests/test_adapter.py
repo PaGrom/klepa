@@ -1527,10 +1527,14 @@ async def test_nobody_else_is_offered_search(channel):
         built = (await adapter.send("prompt_built", run_id=f"job-{message}", **ids))[1]
         assert offered(built) == (False, False), kind
     adapter_server.voice = SimpleNamespace(is_turn=lambda host_message_id: host_message_id == message)
-    ids = {"session_key": f"agent:main:klepa-say:{message}"}
+    ids = {**MEMBER_IDS, "session_key": f"agent:m1:klepa-say:{message}"}  # a reminder's words, on their own agent
     built = (await adapter.send("prompt_built", run_id=f"job-{message}", **ids))[1]
-    assert built["tools_allow"] == ["klepa__say_reminder"]
+    assert "klepa__say_reminder" in built["tools_allow"]
     assert offered(built) == (False, False)
+    adapter_server.voice = None  # a job Core no longer knows is still no person's turn
+    assert offered((await adapter.send("prompt_built", run_id=f"job-{message}", **ids))[1]) == (False, False)
+    others = {**MEMBER_IDS, "session_key": f"agent:m2:telegram:direct:{MEMBER}"}  # never on another's agent
+    assert offered((await adapter.send("prompt_built", run_id="run-9", **others))[1]) == (False, False)
     adapter_server.supervisor.probe_id, adapter_server.supervisor.probe_key = -1, "agent:m1:klepa-probe:0a1b2c3d4e5f"
     built = (await adapter.send("prompt_built", run_id="probe-1", session_key="agent:m1:klepa-probe:0a1b2c3d4e5f"))[1]
     assert offered(built) == (False, False)
@@ -1566,10 +1570,10 @@ async def test_a_run_core_did_not_offer_search_is_refused(channel, success):
     adapter_server, adapter, conn, _ = channel
     searching(adapter_server, conn, "member")
     await adapter.send("prompt_built", run_id="run-owner", **OWNER_IDS)
-    for run_id in ("job-7", "run-1"):
+    for run_id in ("replay-7", "run-1"):
         await adapter.send("prompt_built", run_id=run_id, **MEMBER_IDS)
         await adapter.send("turn_end", run_id=run_id, session_key=MEMBER_IDS["session_key"], success=success)
-    for run_id in ("unknown", "run-owner", "job-7", "run-1", None):
+    for run_id in ("unknown", "run-owner", "replay-7", "run-1", None):
         answer = await search(adapter, run_id)
         assert (answer["allow"], answer["reason"]) == (False, REASONS["off"]), run_id
     assert logged(conn) == []

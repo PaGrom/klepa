@@ -2677,14 +2677,14 @@ sequenceDiagram
 |---|---|
 | a stand-in (`member1`, `surname2`, `user1`) | the query is about a person of the family |
 | an e-mail address | it identifies someone |
-| a number of 7 digits or more, however it is spaced | a phone, a document, an account. Dates and years beside it are not counted, unless it starts as a phone number does |
+| a number of 7 digits or more, however it is spaced | a phone, a document, an account. Dates, times and years beside it are not counted, unless it starts as a phone number does |
 | more than 200 characters | a query is a few words, not a text |
 | more than 5 searches in one turn, or 30 in a person's day | the outside text in one turn, and the bill, stay bounded |
 
 - **Only what Core said yes to.** The options a search may carry are the count (5 at most), a country and a language of two letters, and a freshness of a day, week, month or year. The plugin clears every other one: free text in it would pass Core's check. No answer from Core within five seconds is a no.
 - **What is kept.** The results go to the model in that turn alone. OpenClaw stores the tool's name in their place, so the next turn searches again, and no outside text stays in the member's session, its memory or its files; OpenClaw's own cache of results is off. The model's answer is kept, as any answer is. `core.db` keeps each query with its person for 30 days (`web_search_log`, schema 51), a refused one without its words; `klepa web-search status` shows counts, never queries.
 - **The key** is a 0600 file, `keys/brave.key`. OpenClaw's config refers to it by path. With people named and no key, search is off, everything else runs, and the owner is told (`web_search_no_key`).
-- **No other way to the web.** With search off OpenClaw's `tools.web.search.enabled` is false, and with it on the provider is pinned: otherwise the model's provider could run a search of its own, past the plugin (#617). OpenClaw's `web_fetch` stays off, so no page is opened.
+- **No other way to the web.** With search off OpenClaw's `tools.web.search.enabled` is false, with it on the provider is pinned, and ChatGPT's hosted search is off either way: otherwise the model's provider could run a search of its own, past the plugin (#617). OpenClaw's `web_fetch` stays off, so no page is opened.
 
 What this does not stop is in the [security model](#security-model).
 
@@ -3445,7 +3445,7 @@ flowchart LR
   - a copy of the original rather than the incoming folder, no core dumps, time and size limits.
 
   A reader broken by a planted file could still put what it may read into the text it returns. That is not the family's data, the keys or anyone's home, but it is the system's and Homebrew's folders (with what Homebrew's services keep in `/opt/homebrew/var` and `/opt/homebrew/etc`) and other processes' command lines and environments (see [Processing](#processing)).
-- **Web search.** Off by default, on for each person apart ([Web search](#web-search)). Core stops identifiers that slip into a query, not meaning: a query can still say something private in plain words ("symptoms of …", a small town's name), and Brave gets it with the Mac's address, under the family's key. The results are text by strangers, and a page may try to instruct the model. It is told that they are data; what it could do on them is what the person's own turn may do, with Core's checks and confirmations.
+- **Web search.** Off by default, on for each person apart ([Web search](#web-search)). Core stops identifiers that slip into a query, not meaning: a query can still say something private in plain words ("symptoms of …", a small town's name, a first name), a number can be split by odd signs, and Brave gets it with the Mac's address, under the family's key. The results are text by strangers, and a page may try to instruct the model. It is told that they are data; what it could do on them is what the person's own turn may do, with Core's checks and confirmations.
 - **Pictures the model saw.** The gateway keeps every picture it was shown, and every text a reading saved, in its session database under `host/` (out of Time Machine and snapshots): a reset or the daily new session marks a boundary but keeps the rows, and OpenClaw prunes them only at its 10 GB session budget. They are the family's photos at the size the model saw them; Core-side pruning is a later task. A background reading never sees another (its session is reset in between, and each space has its own reader peer), and its text goes only into its own record and the PDFs made of it.
 - **Per-call signatures.** Every call of a Core tool is signed by the adapter for exactly its parameters, its run and its call, and the model never sees the key (see [Core's tools](#cores-tools)).
 - **The model's replies.** They leave as text only, with every address inactive; the adapter drops media before OpenClaw would fetch them, and Core sends files itself.

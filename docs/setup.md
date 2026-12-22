@@ -163,8 +163,9 @@ Klepa can look things up on the internet for the people you choose. It is off un
    ```
 
 `klepa web-search status` says who has it and how many searches they made today; `klepa web-search off --person ID`
-turns it off. A query goes to Brave with your Mac's address: Klepa keeps names, e-mail addresses and long numbers out
-of it, but not everything private can be told by its form ([architecture](architecture.md#web-search)).
+turns it off. A query goes to Brave with your Mac's address. Klepa refuses one with a Telegram id, username or last name
+of the family, an e-mail address or a long number, and tells the model to leave names out; a first name, or something
+private said in plain words, it cannot tell by its form ([architecture](architecture.md#web-search)).
 
 ## Without a terminal
 

@@ -327,7 +327,9 @@ def test_no_provider_searches_the_web_by_itself():
     table = ref.table(SETTINGS, LAYOUT)
     assert table["tools.web.search.enabled"] is False
     assert "tools.web.search.enabled" in table["plugins.entries.klepa-adapter.config"]["policy"]
-    assert [key for key in table if key.startswith("tools.web.search.")] == ["tools.web.search.enabled"]
+    assert table["tools.web.search.openaiCodex.enabled"] is False  # with search on too
+    assert "tools.web.search.openaiCodex.enabled" in ref.policy(table)
+    assert "tools.web.search.provider" not in table
     assert "brave" not in table["plugins.allow"]
     assert not [key for key in table if "brave" in key]
 
@@ -343,6 +345,7 @@ def test_search_is_on_for_the_member_named_alone():
     assert table["tools.web.search.provider"] == "brave"
     assert table["tools.web.search.maxResults"] == 5
     assert table["tools.web.search.cacheTtlMinutes"] == 0
+    assert table["tools.web.search.openaiCodex.enabled"] is False
     assert table["plugins.entries.brave.enabled"] is True
     assert table["plugins.entries.brave.config.webSearch.mode"] == "web"
     key = "plugins.entries.brave.config.webSearch.apiKey"

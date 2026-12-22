@@ -34,6 +34,9 @@ DAY = 86400.0
         "surname origin",
         "user manual 2026",
         "c++ 20 2026 2027",
+        "train 09:00 24.12.2026",
+        "events 05.01.2026 18:00",
+        "bus 08:15 09:45 timetable",
     ],
 )
 def test_an_ordinary_query_may_leave(query):
@@ -53,6 +56,9 @@ def test_an_ordinary_query_may_leave(query):
         ("Member12 birthday", "stand_in"),
         ("Surname2 family", "stand_in"),
         ("page of @user3", "stand_in"),
+        ("x_member2 permit", "stand_in"),
+        ("call 064 12:34 2026", "digits"),
+        ("06:41:23:45:67", "digits"),
         ("\uff4dember2", "stand_in"),
         ("member2 555-010-0199", "stand_in"),
         ("mail of a.b@example.org", "email"),
