@@ -71,6 +71,47 @@ def test_no_text_names_klepa_core_as_a_command():
     assert found == []
 
 
+def test_no_message_of_core_names_a_bare_klepa_command():
+    """#466: `klepa host install` without its path is "command not found" for someone who has not put it on PATH."""
+    import ast
+
+    bare = re.compile(r"\bklepa (host|service|setup|move|upgrade|botapi|import-vault|restore|init)\b")
+    allowed = {"Written by klepa setup"}  # a comment in the config: who wrote it, nothing to run
+    found = []
+    for path in sorted((ROOT / "core" / "klepa_core").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        docs = {
+            id(node.body[0].value)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef)
+            and node.body
+            and isinstance(node.body[0], ast.Expr)
+        }
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs:
+                if bare.search(node.value) and not any(word in node.value for word in allowed):
+                    found.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+    assert found == []
+
+
+def test_a_setup_command_is_pasted_whole_and_nothing_more():
+    """#466: a full stop after the command was pasted with it. A command ends its line, or a word follows it."""
+    from klepa_core.setup.texts import Texts
+
+    for code in ("en", "ru", "uk", "sr"):
+        for key, text in Texts(code).raw.items():
+            for line in text.splitlines():
+                if re.search(r"(\{klepa\}|\bsetup) .*--", line):
+                    assert not re.search(r"--[a-z-]+( [^\s]+)?[.,;]( |$)", line), (code, key)
+
+
+def test_a_path_is_quoted_in_a_command_and_plain_in_a_sentence():
+    from klepa_core.setup.texts import Texts
+
+    said = Texts("en").get("other_install", label="klepa.test.core", config="/a b/config.toml")
+    assert "(/a b/config.toml)" in said
+
+
 # ---- setup and the command line (#242, part 3) -----------------------------------------------------------------------
 def test_setup_texts_name_the_instances_command_once_it_is_chosen():
     from klepa_core.setup.texts import Texts

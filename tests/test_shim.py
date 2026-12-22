@@ -53,8 +53,8 @@ def agent(home, label, python_path):
     (home / "Library" / "LaunchAgents" / f"{label}.plist").write_bytes(plistlib.dumps(plist))
 
 
-def run(home, command_path, *args):
-    env = {"HOME": str(home), "PATH": "/usr/bin:/bin"}
+def run(home, command_path, *args, **env):
+    env = {"HOME": str(home), "PATH": "/usr/bin:/bin", **env}
     return subprocess.run([str(command_path), *args], env=env, capture_output=True, text=True, timeout=30)
 
 
@@ -111,3 +111,136 @@ def test_no_usable_venv_exits_1_with_one_line(home):
     assert out.returncode == 1
     assert len(out.stderr.splitlines()) == 1
     assert out.stderr.startswith("klepa: ")
+
+
+@pytest.mark.parametrize(("name", "said"), [("family", "[family]"), (None, "[]")])
+def test_the_command_tells_core_whose_it_is(home, name, said):
+    """#501: an agent may run another folder's Python, so the Python cannot say whose command was typed."""
+    cmd = command(home, name)
+    stub = home / "elsewhere" / "python"
+    stub.parent.mkdir()
+    stub.write_text('#!/bin/sh\necho "[${KLEPA_INSTANCE-not told}]"\n')
+    stub.chmod(0o755)
+    agent(home, "klepa.core" if name is None else f"klepa.{name}.core", stub)
+    assert run(home, cmd, "service", "status", KLEPA_INSTANCE="other").stdout.strip() == said
+
+
+def test_a_linked_program_folder_keeps_the_installs_name(home):
+    """#466: Klepa/family -> /elsewhere/progs was taken for an install named progs."""
+    progs = home / "elsewhere" / "progs"
+    progs.mkdir(parents=True)
+    klepa_dir(home, None).mkdir(parents=True)
+    klepa_dir(home, "family").symlink_to(progs)
+    cmd = command(home)
+    agent(home, "klepa.family.core", python(home / "a" / "bin" / "python", tag="agent"))
+    assert run(home, cmd).stdout.splitlines()[0] == "agent"
+
+
+def test_a_cdpath_does_not_lead_the_command_astray(home):
+    """#466: with CDPATH set, `cd` may go elsewhere, and prints where it went."""
+    cmd = command(home)
+    python(cmd.parent / "venv-0.3.9" / "bin" / "python")
+    trap = home / "trap" / "family"
+    trap.mkdir(parents=True)
+    out = subprocess.run(
+        ["family/klepa"], cwd=cmd.parent.parent, capture_output=True, text=True, timeout=30,
+        env={"HOME": str(home), "PATH": "/usr/bin:/bin", "CDPATH": str(home / "trap")},
+    )  # fmt: skip
+    assert out.stdout.splitlines()[0] == "venv-0.3.9"
+
+
+def test_trying_a_venv_does_not_eat_the_list_of_the_others(home):
+    """#466: the first Python read the rest of the list from its stdin, so the next venv was never tried."""
+    cmd = command(home)
+    python(cmd.parent / "venv-0.3.9" / "bin" / "python")
+    greedy = python(cmd.parent / "venv-0.3.10" / "bin" / "python", works=False)
+    greedy.write_text("#!/bin/sh\ncat >/dev/null\nexit 1\n")
+    assert run(home, cmd).stdout.splitlines()[0] == "venv-0.3.9"
+
+
+# ---- `klepa` from anywhere (#464) ------------------------------------------------------------------------------------
+def dispatcher(home, *, path=None):
+    script = f'set -euo pipefail\nsource "{SCRIPT}"\nwrite_dispatcher\n'
+    env = {"HOME": str(home), "PATH": path or "/usr/bin:/bin", "KLEPA_INSTALL_LIB": "1"}
+    out = subprocess.run(["/bin/bash", "-c", script], env=env, check=True, capture_output=True, text=True, timeout=30)
+    return home / ".local" / "bin" / "klepa", out.stderr
+
+
+def installs(home, *names):
+    for name in names:
+        cmd = command(home, name)
+        cmd.write_text(f'#!/bin/sh\necho "{name}:"\nfor arg in "$@"; do echo "$arg"; done\n')
+
+
+@pytest.mark.parametrize(
+    ("there", "args", "want"),
+    [
+        (["test"], ["service", "status"], ["test:", "service", "status"]),  # the only one
+        ([None], ["service", "status"], ["None:", "service", "status"]),
+        (["family", "test", None], ["service", "status"], ["family:", "service", "status"]),
+        (["family", "test"], ["--instance", "test", "service", "status"], ["test:", "service", "status"]),
+        (["family", "test"], ["--instance=test", "a b"], ["test:", "a b"]),
+        # a command with an --instance of its own keeps it, and is run by that install's own version
+        (["family", "test"], ["upgrade", "--instance", "test"], ["test:", "upgrade", "--instance", "test"]),
+        (["family", "test"], ["upgrade", "--instance=test"], ["test:", "upgrade", "--instance=test"]),
+        (["family"], ["setup", "--instance", "new"], ["family:", "setup", "--instance", "new"]),
+    ],
+)
+def test_klepa_from_anywhere_runs_the_right_install(home, there, args, want):
+    installs(home, *there)
+    path, _ = dispatcher(home)
+    out = run(home, path, *args)
+    assert (out.returncode, out.stderr) == (0, "")
+    assert out.stdout.splitlines() == want
+
+
+@pytest.mark.parametrize(
+    ("there", "args", "says"),
+    [
+        ([], ["service"], "no Klepa is installed"),
+        (["test", "trial"], ["service"], "klepa --instance test"),
+        (["family"], ["--instance", "nobody", "service"], "no Klepa named 'nobody'"),
+        (["family"], ["--instance", "../family", "service"], "no Klepa named '../family'"),
+        (["family"], ["--instance"], "--instance needs a name"),
+    ],
+)
+def test_klepa_from_anywhere_says_what_it_cannot_run(home, there, args, says):
+    installs(home, *there)
+    path, _ = dispatcher(home)
+    out = run(home, path, *args)
+    assert out.returncode == 2
+    assert out.stdout == ""
+    assert says in out.stderr
+
+
+def test_someone_elses_klepa_is_never_replaced(home):
+    path = home / ".local" / "bin" / "klepa"
+    path.parent.mkdir(parents=True)
+    path.write_text("#!/bin/sh\necho mine\n")
+    _, said = dispatcher(home)
+    assert path.read_text() == "#!/bin/sh\necho mine\n"
+    assert "is not Klepa's" in said
+    path.unlink()
+    path.symlink_to(home / "gone")  # a link, even one that leads nowhere, is the person's too
+    dispatcher(home)
+    assert path.is_symlink()
+
+
+def test_the_dispatcher_is_written_anew_and_a_missing_path_is_said_not_changed(home):
+    path, said = dispatcher(home)
+    assert 'export PATH="$HOME/.local/bin:$PATH"' in said
+    assert "~/.zshrc" in said
+    path.write_text(path.read_text() + "# an older version\n")
+    again, said = dispatcher(home, path=f"/usr/bin:/bin:{path.parent}")
+    assert "an older version" not in again.read_text()
+    assert said == ""
+    assert sorted(entry.name for entry in home.iterdir()) == [".local", "Library"]  # no shell file is touched
+    assert [entry.name for entry in path.parent.iterdir()] == ["klepa"]
+
+
+def test_a_folder_that_cannot_be_written_never_stops_the_install(home):
+    (home / ".local").write_text("a file where the folder would be")
+    script = f'set -euo pipefail\nsource "{SCRIPT}"\nwrite_dispatcher\necho went on\n'
+    env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "KLEPA_INSTALL_LIB": "1"}
+    out = subprocess.run(["/bin/bash", "-c", script], env=env, capture_output=True, text=True, timeout=30)
+    assert (out.returncode, out.stdout) == (0, "went on\n")

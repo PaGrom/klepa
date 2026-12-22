@@ -288,6 +288,19 @@ def test_an_installs_own_command_acts_on_its_own_install(monkeypatch, capsys, tm
     assert capsys.readouterr().out == f"{who}: not installed\n"
 
 
+@pytest.mark.parametrize(("told", "name"), [("family", "family"), ("", None), ("Not A Name", "rehearsal")])
+def test_the_commands_own_word_comes_before_the_pythons_folder(monkeypatch, capsys, tmp_path, told, name):
+    """#501: the agent of one install may run a Python of another folder; the command typed knows its install."""
+    monkeypatch.setattr(instance, "PROGRAMS_HOME", tmp_path)
+    (tmp_path / "rehearsal" / "venv-1").mkdir(parents=True)
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / "rehearsal" / "venv-1"))
+    monkeypatch.setenv("KLEPA_INSTANCE", told)
+    monkeypatch.setattr(macos, "_run", lambda argv: subprocess.CompletedProcess(argv, 1))
+    assert cli.main(["service", "status"]) == 0
+    who = "klepa (the unnamed install)" if name is None else f"klepa ({name})"
+    assert capsys.readouterr().out == f"{who}: not installed\n"
+
+
 def test_restore_checks_its_own_instance_core(make_config, install, monkeypatch):
     _named(make_config)
     seen: list[list[str]] = []
