@@ -13,6 +13,7 @@ import contextlib
 import dataclasses
 import hashlib
 import json
+import logging
 import os
 import pwd
 import random
@@ -55,6 +56,7 @@ from klepa_core.host.adapter import AdapterServer
 from klepa_core.host.instruction import BACKGROUND_TOOLS, REMINDER_TOOLS, TOOLS
 from klepa_core.host.served import RUNTIME_CARRIER as CARRIER
 
+log = logging.getLogger(__name__)
 RUNTIME = os.environ.get("KLEPA_TEST_RUNTIME")
 pytestmark = pytest.mark.skipif(not RUNTIME, reason="needs KLEPA_TEST_RUNTIME: an installed host runtime")
 STUB = "STUB: "
@@ -1520,7 +1522,9 @@ async def test_channel_stays_stopped_until_the_gate_then_opens(stand_args, fake_
 # ---- channel mode (v3 phase 1b-2): a person's text is a ledger row; OpenClaw's run of it answers and closes it ----
 async def channel_open(live):
     # four gateways that start at once on a busy Mac took over 90 s (#359); one that Core stopped is not waited for
+    begun = asyncio.get_running_loop().time()
     await wait_until(lambda: "channel_opened" in events(live.cfg) or live.state() == "STOPPED", timeout=240)
+    log.info("the channel opened %.0f s after the test asked", asyncio.get_running_loop().time() - begun)
     assert "channel_opened" in events(live.cfg), live.states()
     await wait_until(lambda: "getUpdates" in live.telegram.calls, timeout=30)
 

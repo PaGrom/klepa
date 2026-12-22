@@ -32,6 +32,7 @@ from typing import Any
 from helpers import query, wait_until
 from klepa_core.host import reference
 from klepa_core.host import runtime as rt
+from klepa_core.host.gateway import NOT_LOADED
 
 log = logging.getLogger(__name__)
 FORGET = Path(__file__).with_name("forget-sessions.mjs")
@@ -90,7 +91,7 @@ async def remove(label: str | None, short_dir: Path | None) -> None:
         if label is None:
             return
         await asyncio.to_thread(rt._run, ["launchctl", "bootout", target])
-        await wait_until(lambda: rt._run(["launchctl", "print", target]).returncode != 0, timeout=30)  # it drains
+        await wait_until(lambda: rt._run(["launchctl", "print", target]).returncode == NOT_LOADED, timeout=30)
     finally:
         if short_dir is not None:
             shutil.rmtree(short_dir, ignore_errors=True)
