@@ -3336,7 +3336,8 @@ def test_a_soon_one_held_by_the_night_has_not_ended(box):
     owner(box)
     at(box, 2027, 1, 17, 17, 30)
     call(box, "plan", {"text": "pills", "date": "2027-01-18", "until": "2027-01-18", "todo": False,
-                       "repeat": {"kind": "weekly", "weekdays": ["mon"]}, "remind": [{"days_before": 1, "part": "morning"}]})  # fmt: skip
+                       "repeat": {"kind": "weekly", "weekdays": ["mon"]},
+                       "remind": [{"days_before": 1, "part": "morning"}]})  # fmt: skip
     fired_at(box, 2027, 1, 17, 23, 10)
     [row] = box[0].reminders.on_item(1, ("active",))
     assert f"{box[0].reminders.to_come(row):%d.%m %H:%M}" == "18.01 08:00"
