@@ -979,12 +979,15 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     ended = [reminder for reminder in ended if int(reminder["id"]) not in going]
     for entry in plan["new"]:
         _checked(reminders, caller, text, rule, entry, until)
-    timed = [*(entry for _, entry in moves), *plan["new"]]
-    if caller.filing is not None and any(entry.quiet for entry in timed):  # nobody answers in the reader's chat (#602)
-        raise ToolRefused("a filing asks no night question: leave the item's time and its reminders as they are")
-    stop = _nights_settled(reminders, caller, timed)
-    if stop is not None:
-        return stop
+    if caller.filing is not None:  # nobody answers in the reader's chat (#602); a night allowed before stays allowed
+        nights = [entry for reminder, entry in moves if entry.quiet and not reminder["night_ok"]]
+        if nights or any(entry.quiet for entry in plan["new"]):
+            raise ToolRefused("a filing asks no night question: a reminder would come at night with this date or time; "
+                              "make the other changes without it")  # fmt: skip
+    else:
+        stop = _nights_settled(reminders, caller, [*(entry for _, entry in moves), *plan["new"]])
+        if stop is not None:
+            return stop
     now = box.clock()
     fields: dict[str, object] = {"text": text, "todo": int(todo), "rule": None if day is None else rule.to_json()}
     fields |= {"on_date": None if day is None else day.isoformat(),

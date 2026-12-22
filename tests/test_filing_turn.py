@@ -411,3 +411,6 @@ def test_a_filing_that_moves_an_item_into_the_night_asks_nobody(fb):
         fcall(fb, "plan", {"id": planned["id"], "time": "05:00"})
     assert conn.execute("SELECT at_time FROM item").fetchone()[0] == "12:00"
     assert conn.execute("SELECT COUNT(*) FROM night_question").fetchone()[0] == 0
+    conn.execute("UPDATE reminder SET at_time = '05:00', night_ok = 1")  # allowed at night before: it follows the day
+    assert fcall(fb, "plan", {"id": planned["id"], "date": "2027-02-02"})["status"] == "changed"
+    assert conn.execute("SELECT start_date, at_time FROM reminder").fetchone()[:] == ("2027-02-02", "05:00")

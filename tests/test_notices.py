@@ -573,8 +573,35 @@ def test_a_persons_own_bill_dropped_by_words_is_told_to_nobody(scene):
     assert messages(scene) == []
 
 
-def test_no_cut_short_leaves_a_button_that_still_answers(scene, monkeypatch):
-    """M7: a stop between the claim and the drop spent every copy and left the bill open."""
+def test_a_bill_made_personal_since_is_told_to_nobody_who_cannot_see_it(scene):
+    """The review's I1: whoever once had its button heard its new private name."""
+    item = both_told(scene)
+    before = len(messages(scene))
+    matters.update_item(scene.conn, item, NOW, space_id="personal:owner", text="a private loan")
+    scene.notices.reminders.drop_item("owner", item, undo=False)
+    scene.notices.reminders.drop_item("owner", item, undo=True)
+    assert messages(scene)[before:] == []
+
+
+def test_a_bill_dropped_before_its_notice_is_told_to_nobody(scene):
+    """The review's M1: the owner heard that a bill they had never heard of was gone."""
+    item, row = bill(scene)
+    effect(scene, filed(scene, "member", ended=NOW - 10), "added", item, row)
+    scene.notices.reminders.drop_item("member", item, undo=False)
+    assert messages(scene) == []
+
+
+def test_no_cut_short_after_the_drop_spends_every_copy_on_the_next_press(scene):
+    """The review's M2: the item is gone and the buttons still there; the other copy's button goes too."""
+    item = both_told(scene)
+    scene.notices.reminders.drop_item("owner", item, undo=False, tell_bill=False)  # and Core stopped here
+    assert scene.notices.no_pressed(button(scene, OWNER, NO_ACTION), "owner")
+    retired = scene.conn.execute("SELECT chat_id FROM outbound WHERE method = 'editMessageReplyMarkup'").fetchall()
+    assert {row[0] for row in retired} == {OWNER, MEMBER}
+
+
+def test_no_cut_short_before_the_drop_leaves_a_button_that_still_answers(scene, monkeypatch):
+    """M7: the buttons were spent first, so a stop left the bill open and nobody able to refuse it."""
     item = both_told(scene)
     drop = scene.notices.reminders.drop_item
 

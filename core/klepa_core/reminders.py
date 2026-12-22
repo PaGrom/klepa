@@ -614,7 +614,8 @@ class Reminders:
 
     def _tell_bill(self, item: sqlite3.Row, person: str, key: str, what: str) -> None:
         """A bill dropped or brought back by words (R5.5, #602): a line to the person it reminds and to whoever was
-        told of it with "Not needed", but not to the one who did it."""
+        told of it with "Not needed", but not to the one who did it, to anybody who does not see it now (it may have
+        become personal since), nor to one whose notice of it has not gone yet: that one leaves it out."""
         if not item["nudge"]:
             return
         owner = next(who for who, member in self.members.items() if member.role == "owner")
@@ -627,9 +628,21 @@ class Reminders:
         payer = matters.bill_person(item, owner)
         text = self.locale.text(key).format(who=self._name(person), text=item["text"])
         for who, member in self.members.items():
-            if who != person and (who == payer or member.telegram_id in chats):
+            if who == person or not (who == payer or member.telegram_id in chats):
+                continue
+            if matters.item_visible(self.conn, who, item) and not self._untold(int(item["id"]), who):
                 stamp = int(self.clock() * 1000)  # dropped and brought back again: told each time
                 self.outbox.enqueue_text(f"bill_{what}:{item['id']}:{who}:{stamp}", member.telegram_id, text)
+
+    def _untold(self, item: int, person: str) -> bool:
+        """A filing added the item and the person's notice of it has not gone."""
+        return bool(
+            self.conn.execute(
+                "SELECT 1 FROM filing_effect e WHERE e.item_id = ? AND e.kind = 'added' AND NOT EXISTS ("
+                "SELECT 1 FROM filing_notice n, json_each(n.effects) j WHERE n.person_id = ? AND j.value = e.id)",
+                (item, person),
+            ).fetchone()
+        )
 
     def _tell_author(self, row: sqlite3.Row, person: str, key: str, what: str) -> None:
         """Someone else cancelled or brought back the author's reminder: Core tells the author (the owner,

@@ -411,15 +411,17 @@ class Notices:
         self.conn.execute(
             "UPDATE button_action SET used_at = ? WHERE action = ? AND used_at IS NULL", (str(self.clock()), action)
         )
+        copies = self.conn.execute("SELECT * FROM button_action WHERE action = ? ORDER BY rowid", (action,)).fetchall()
         if gone:
-            self.outbox.retire_buttons(key, chat, str(button["id"]))
+            for copy in copies:  # the others' too: a stop after the drop left them
+                self.outbox.retire_buttons(str(copy["outbound_key"]), int(copy["chat_id"]), str(copy["id"]))
             self.outbox.enqueue_text(
                 f"filed_already:{button['id']}", chat, self.locale.text("filed_already"),
                 reply_to=self.outbox.message_id(key),
             )  # fmt: skip
             return True
         mark = self.locale.text("filed_dropped_by").format(name=self.members[person].name)
-        for copy in self.conn.execute("SELECT * FROM button_action WHERE action = ? ORDER BY rowid", (action,)):
+        for copy in copies:
             mine = copy["id"] == button["id"]
             self.outbox.retire_buttons(str(copy["outbound_key"]), int(copy["chat_id"]), str(copy["id"]),
                                        None if mine else mark)  # fmt: skip
