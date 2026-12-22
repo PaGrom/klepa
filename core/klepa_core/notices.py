@@ -597,17 +597,16 @@ class Notices:
 
     def _reminds(self, item: sqlite3.Row, today: str, waits: bool, late: bool) -> bool:
         """Something will remind of the bill, by the morning's message or a reminder of its own: before its end, or
-        after it while a period waits; with a period due after its end, which neither names, only of another one."""
+        after it while a period waits or a bill's paper is still to come due; with a period wholly after its end, which
+        neither names, only of another one."""
         end = item["end_date"]
-        if end is not None and end < today and not waits:
+        over = end is not None and end < today
+        if over and not waits and not item["nudge"]:
             return False
-        if (
-            late
-            and not self.conn.execute(
-                f"SELECT 1 FROM due_period WHERE item_id = ? AND state = 'open' AND {end_day('due_period', '?')} <= ?",
-                (item["id"], item["nudge"], end),
-            ).fetchone()
-        ):
+        if (late or over) and not self.conn.execute(
+            f"SELECT 1 FROM due_period WHERE item_id = ? AND state = 'open' AND {end_day('due_period', '?')} <= ?",
+            (item["id"], item["nudge"], end),
+        ).fetchone():
             return False
         return bool(item["nudge"]) or bool(
             self.conn.execute("SELECT 1 FROM reminder WHERE item_id = ? AND state = 'active'", (item["id"],)).fetchone()

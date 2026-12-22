@@ -745,16 +745,47 @@ def test_a_bill_due_later_than_its_day_comes_back_between_the_two(conn):
     assert rows(conn, item)[0] == ("2027-02-10", "2027-02-20", "open", "filing")
 
 
-def test_an_old_rules_dropped_bill_comes_not_back_beside_the_new_ones(conn):
+@pytest.mark.parametrize("day", [5, 20])
+def test_a_papers_day_wins_over_the_moved_rules_when_its_thing_comes_back(conn, day):
+    """As if the thing had never been closed: February's bill is due when its paper says."""
     item, matter = last_bill(conn, end=None)
     matters.update_matter(conn, matter, state="closed", now=NOW)
     periods.ensure_rows(conn, date(2027, 1, 20), ZONE, NOW)
-    moved(conn, item, 5, date(2027, 2, 5), date(2027, 1, 20))
+    moved(conn, item, day, date(2027, 2, day), date(2027, 1, 20))
     matters.update_matter(conn, matter, state="open", now=NOW)
-    for end in (None, "2027-02-09"):
-        matters.update_item(conn, item, NOW, end_date=end)
-        periods.ensure_rows(conn, date(2027, 1, 21), ZONE, NOW)
-        assert [row for row in rows(conn, item) if row[2] == "open"] == [("2027-02-05", "2027-02-05", "open", "rule")]
+    periods.ensure_rows(conn, date(2027, 1, 21), ZONE, NOW)
+    february = [row for row in rows(conn, item) if row[0][:7] == "2027-02" and row[2] == "open"]
+    assert february == [("2027-02-10", "2027-02-08", "open", "filing")]
+
+
+def test_an_old_rules_dropped_bill_comes_not_back_beside_a_paid_one(conn):
+    item, _ = last_bill(conn, end=None)
+    matters.update_item(conn, item, NOW, end_date="2027-01-31")
+    periods.ensure_rows(conn, date(2027, 1, 20), ZONE, NOW)
+    moved(conn, item, 5, date(2027, 2, 5), date(2027, 1, 20))
+    periods.add_row(conn, item, date(2027, 2, 5), date(2027, 2, 5), None, "rule", NOW)
+    matters.close(conn, item, "2027-02-05", "owner", NOW)
+    matters.update_item(conn, item, NOW, end_date="2027-02-09")
+    periods.ensure_rows(conn, date(2027, 1, 21), ZONE, NOW)
+    february = [row for row in rows(conn, item) if row[0][:7] == "2027-02"]
+    assert [row[:3] for row in february] == [
+        ("2027-02-05", "2027-02-05", "done"),
+        ("2027-02-10", "2027-02-08", "dropped"),
+    ]
+
+
+def test_a_bill_still_owed_comes_back_with_its_thing_after_the_items_end(conn):
+    item = monthly_due(conn, day=10, on=date(2027, 1, 10), matter_state="open")
+    matters.update_item(conn, item, NOW, nudge=1, end_date="2027-01-10")
+    matter = conn.execute("SELECT matter_id FROM item WHERE id = ?", (item,)).fetchone()[0]
+    periods.ensure_rows(conn, date(2027, 1, 3), ZONE, NOW)
+    periods.place_period(conn, item, date(2027, 1, 13), None, ZONE, NOW, new=False)
+    matters.update_matter(conn, matter, state="closed", now=NOW)
+    periods.ensure_rows(conn, date(2027, 1, 4), ZONE, NOW)
+    assert [row[2] for row in rows(conn, item)] == ["dropped"]
+    matters.update_matter(conn, matter, state="open", now=NOW)
+    periods.ensure_rows(conn, date(2027, 1, 11), ZONE, NOW)
+    assert rows(conn, item) == [("2027-01-10", "2027-01-13", "open", "filing")]  # and no February
 
 
 def test_a_bill_of_a_day_before_the_end_due_after_it_stays_in_sight(conn):

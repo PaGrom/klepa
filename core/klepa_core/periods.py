@@ -119,7 +119,7 @@ def ensure_rows(conn: sqlite3.Connection, today: date, zone: ZoneInfo, now: floa
 
 def ensure_rows_in(conn: sqlite3.Connection, today: date, zone: ZoneInfo, now: float, horizon: int) -> int:
     """Rows for every cycle due within `horizon` days, up to its last day, of every open repeating `due` item that is
-    not over (not past its end, not in a closed thing), each cycle's row made once (R5.3; a filing's row stands for its
+    not over (not in a closed thing, nor past its end but for a bill's last paper, #760), each cycle's row made once (R5.3; a filing's row stands for its
     cycle wherever its due day moved, #593.6); an open row ahead of an item no longer so goes (`dropped`, and comes
     back with it); for an item not nudged, an open row older than its latest cycle by today lapses (#255, R5.1). How
     many rows were made. In the caller's transaction (#593.3)."""
@@ -221,10 +221,11 @@ def _done_days(conn: sqlite3.Connection, item: int) -> set[str]:
     return {str(row[0]) for row in conn.execute("SELECT occurrence FROM item_done WHERE item_id = ?", (item,))}
 
 
-# an item whose rows are kept: open, due, repeating, not past its end, in no closed thing
+# an item whose rows are kept: open, due, repeating, in no closed thing, not past its end; a bill past it too, whose
+# last paper may still be owed (#760; no new day of the rule comes after the end)
 _DUE = (
     "i.state = 'open' AND i.kind = 'due' AND i.rule IS NOT NULL AND i.on_date IS NOT NULL "
-    "AND (i.end_date IS NULL OR i.end_date >= ?) AND (i.matter_id IS NULL OR m.state = 'open')"
+    "AND (i.end_date IS NULL OR i.end_date >= ? OR i.nudge) AND (i.matter_id IS NULL OR m.state = 'open')"
 )
 
 
@@ -270,18 +271,7 @@ def _ensure_item(
     last = today + timedelta(days=horizon)
     if item["end_date"] is not None:
         last = min(last, date.fromisoformat(str(item["end_date"])))
-    made = 0
-    for cycle in _cycles(rule, anchor, max(today, created, anchor), last, zone):
-        second = conn.execute(
-            "SELECT * FROM due_period WHERE item_id = ? AND cycle = ? AND extra", (item["id"], cycle.isoformat())
-        ).fetchone()
-        if second is not None:  # the rule moved onto its day, which is this month's own bill's
-            _set_aside(conn, second, rule, anchor, zone)
-        if _cycle_kept(conn, int(item["id"]), rule, anchor, cycle, zone):
-            continue
-        add_row(conn, int(item["id"]), cycle, cycle, None, "rule", now)
-        made += 1
-    for row in conn.execute(  # what no day of the rule ahead brings back: a second bill, one due later than its day
+    for row in conn.execute(  # before the rule's days, so a paper's day wins: a second bill, a month's own by its paper
         "SELECT * FROM due_period WHERE item_id = ? AND state = 'dropped' AND due_on >= ? "
         f"AND (extra OR (? AND made_by = 'filing')) AND {_END_DAY} <= COALESCE(?, '9999')",
         (item["id"], today.isoformat(), item["nudge"], item["end_date"]),
@@ -293,6 +283,17 @@ def _ensure_item(
                 "UPDATE due_period SET state = ?, updated_at = ? WHERE id = ?",
                 ("done" if paid else "open", now, row["id"]),
             )
+    made = 0
+    for cycle in _cycles(rule, anchor, max(today, created, anchor), last, zone):
+        second = conn.execute(
+            "SELECT * FROM due_period WHERE item_id = ? AND cycle = ? AND extra", (item["id"], cycle.isoformat())
+        ).fetchone()
+        if second is not None:  # the rule moved onto its day, which is this month's own bill's
+            _set_aside(conn, second, rule, anchor, zone)
+        if _cycle_kept(conn, int(item["id"]), rule, anchor, cycle, zone):
+            continue
+        add_row(conn, int(item["id"]), cycle, cycle, None, "rule", now)
+        made += 1
     if not item["nudge"]:
         latest = conn.execute(
             "SELECT MAX(cycle) FROM due_period WHERE item_id = ? AND cycle <= ? AND NOT extra",
