@@ -841,6 +841,10 @@ def test_what_comes_until_done_comes_again_after_a_restore(scene):
     pills = came(conn, "pills", rule=daily, every="day", times=None, next_due=T0 + 7200)
     # the restore passes over its next occurrence: the open one is over, as when that one comes
     hourly = came(conn, "hourly", rule=daily, every="hour", times=None, next_due=T0)
+    # and one whose last day it passed over has no next: the open one still waits for its mark
+    course = came(conn, "course", rule=daily, every="day", times=None, next_due=T0)
+    conn.execute("UPDATE item SET end_date = '2027-01-15' WHERE id = (SELECT item_id FROM reminder WHERE id = ?)",
+                 (course,))  # fmt: skip
     paid = came(conn, "paid", rule=once, every="day", times=None, state="done")
     conn.execute(
         "INSERT INTO item_done(item_id, occurrence, done_by, done_at) SELECT item_id, '2027-01-14', 'owner', 1 "
@@ -849,6 +853,7 @@ def test_what_comes_until_done_comes_again_after_a_restore(scene):
     conn, _ = restore(scene, snapshot(scene))
     again = dict(conn.execute("SELECT reminder_id, next_repeat_at FROM reminder_firing").fetchall())
     zone = ZoneInfo(scene.cfg.timezone)
+    assert again.pop(course) is not None
     moment = datetime.fromtimestamp(again.pop(bill), zone)
     assert moment.timestamp() > T0 + 3600
     assert moment.timestamp() <= T0 + 3600 + 1.5 * 86400

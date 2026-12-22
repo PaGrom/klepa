@@ -1597,14 +1597,15 @@ def restart_repeats(conn: sqlite3.Connection, zone: ZoneInfo, now: float) -> int
     """After a restore, and after `skip_through`: no occurrence comes again as the snapshot had it (it may have come
     since), but what comes until someone marks it done would stop for good (#204: a bill every day until paid). Such
     a one, open and still coming when the snapshot was taken, comes again at its next time, unless its reminder's own
-    next time is first or was passed over just now: a later occurrence ends an older one (`repeat_due`). One counted
-    (three times, hourly) stays stopped. How many were set again."""
+    next time is first or was passed over just now with another after it: a later occurrence ends an older one
+    (`repeat_due`). One counted (three times, hourly) stays stopped. How many were set again."""
     moment = datetime.fromtimestamp(now, UTC).astimezone(zone)
     rows = conn.execute(
         "SELECT f.id, f.due_at, r.again_every, r.next_due FROM reminder_firing f JOIN reminder r "
         "ON r.id = f.reminder_id JOIN item i ON i.id = r.item_id "
         "WHERE f.next_repeat_at IS NOT NULL AND f.version = r.version AND r.state != 'cancelled' "
-        f"AND i.state = 'open' AND r.until_done = 1 AND r.again_times IS NULL AND r.fired_until < ? AND {FIRING_OPEN}",
+        f"AND i.state = 'open' AND r.until_done = 1 AND r.again_times IS NULL "
+        f"AND (r.fired_until < ? OR r.next_due IS NULL) AND {FIRING_OPEN}",
         (now,),
     ).fetchall()
     conn.execute("UPDATE reminder_firing SET next_repeat_at = NULL")
