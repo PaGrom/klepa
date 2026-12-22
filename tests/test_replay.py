@@ -447,6 +447,112 @@ async def test_a_gateway_that_takes_no_replay_costs_the_person_ten_minutes_not_t
     assert len(calls) == REPLAY_TRIES
 
 
+# ---- the gateway dies under a turn Core runs itself (0.3.77's gate, 2026-12-22) ----
+def came(stand, run_id):
+    """The gateway took the call, and its run reached the prompt."""
+    stand.conn.execute("UPDATE host_run SET prompt_built_at = ? WHERE run_id = ?", (stand.clock(), run_id))
+
+
+async def replayed(stand):
+    await stand.replay.take(facts("hello"))
+    stand.later(SPOOL_GRACE_SECONDS)
+    await stand.replay.tick()
+    return int(stand.row()["id"])
+
+
+@pytest.mark.parametrize("prompted", [True, False], ids=["while the model thinks", "before its prompt"])
+async def test_a_replay_that_died_with_its_gateway_is_run_once_more(stand, core_db, prompted):
+    row_id = await replayed(stand)
+    if prompted:
+        came(stand, f"replay-{row_id}")
+    ledger = ledger_of(stand, core_db[0])
+    stand.boot = "boot-newer-1"
+    await stand.replay.tick()
+    stand.later(RESUME_WINDOW_SECONDS - 1)
+    await stand.replay.tick()
+    assert len(stand.calls) == 1  # OpenClaw may still deliver what the dead gateway left
+    stand.later(1)
+    for _ in range(3):
+        await stand.replay.tick()
+        ledger.sweep()
+    assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{row_id}", f"replay-{row_id}-again"]
+    assert stand.calls[1]["message"] == stand.calls[0]["message"]
+    assert stand.turns.replay_person(f"replay-{row_id}-again", None) == (MEMBER, MEMBER)
+    assert stand.row()["missed_at"] is None
+
+
+async def test_a_turn_core_started_at_once_is_run_once_more_too(stand):
+    """A quick answer, a message in a tab not bound yet, a question held behind a file: all start by `press`."""
+    row_id = await stand.message()
+    assert await stand.replay.press(5010) is True
+    came(stand, f"replay-{row_id}")
+    stand.boot = "boot-newer-1"
+    await stand.replay.tick()
+    assert await stand.replay.press(5010) is True  # handed over again: not before the wait is over
+    assert len(stand.calls) == 1
+    stand.later(RESUME_WINDOW_SECONDS)
+    await stand.replay.tick()
+    assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{row_id}", f"replay-{row_id}-again"]
+
+
+async def test_a_replay_answered_after_its_gateway_died_is_not_run_again(stand):
+    row_id = await replayed(stand)
+    came(stand, f"replay-{row_id}")
+    stand.boot = "boot-newer-1"
+    await stand.replay.tick()
+    stand.turns.close(f"replay-{row_id}")  # what the dead gateway had left went out
+    stand.later(RESUME_WINDOW_SECONDS + 1)
+    await stand.replay.tick()
+    assert len(stand.calls) == 1
+
+
+async def test_a_person_whose_second_replay_died_too_is_told_soon(stand, core_db):
+    """A message that takes the gateway down with it is not run for ever, and its person does not wait ten minutes."""
+    row_id = await replayed(stand)
+    came(stand, f"replay-{row_id}")
+    ledger = ledger_of(stand, core_db[0])
+    ledger.gone = stand.replay.gone
+    for boot, run_id in (("boot-newer-1", f"replay-{row_id}-again"), ("boot-newer-2", None)):
+        stand.boot = boot
+        await stand.replay.tick()
+        ledger.sweep()
+        assert stand.row()["missed_at"] is None
+        stand.later(RESUME_WINDOW_SECONDS)
+        await stand.replay.tick()
+        if run_id is not None:
+            came(stand, run_id)
+    assert len(stand.calls) == 2
+    assert ledger.sweep() == 1
+
+
+async def test_a_second_replay_whose_call_failed_is_asked_for_again_under_its_own_key(stand):
+    row_id = await replayed(stand)
+    came(stand, f"replay-{row_id}")
+    stand.boot = "boot-newer-1"
+    await stand.replay.tick()
+    stand.later(RESUME_WINDOW_SECONDS)
+    stand.fail = True
+    await stand.replay.tick()
+    stand.fail = False
+    stand.later(RETRY_SECONDS[0])
+    await stand.replay.tick()
+    assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{row_id}", f"replay-{row_id}-again"]
+
+
+async def test_a_second_replay_core_was_stopped_in_is_asked_for_again_under_its_own_key(stand):
+    row_id = await replayed(stand)
+    came(stand, f"replay-{row_id}")
+    stand.boot = "boot-newer-1"
+    await stand.replay.tick()
+    stand.later(RESUME_WINDOW_SECONDS)
+    await stand.replay.tick()
+    again = Replay(stand.conn, stand.intake, stand.turns, stand.journal, stand.rpc, stand.events, lambda: True,
+                   lambda: stand.boot, clock=stand.clock, mono=stand.mono)  # fmt: skip
+    stand.later(RETRY_SECONDS[0])
+    await again.tick()
+    assert [call["idempotencyKey"] for call in stand.calls][1:] == [f"replay-{row_id}-again"] * 2
+
+
 async def test_nobody_hears_lost_while_their_replay_is_asked_for(stand, core_db):
     """The message waited ten minutes behind a long turn; the gateway takes its replay, and Core's call times out."""
     row_id = await stand.message()

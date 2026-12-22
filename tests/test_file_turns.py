@@ -269,6 +269,54 @@ async def test_a_file_turn_that_died_with_the_gateway_is_started_again_after_the
     assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{row_id}", f"replay-{row_id}-again"]
 
 
+async def test_a_long_file_turn_whose_gateway_died_is_not_told_lost_before_its_second_start(stand):
+    """The gateway was back before the ledger looked: its ten minutes went on, and were over before the wait was."""
+    replay = stand.replay()
+    stand.ledger.owes, stand.ledger.gone = replay.owes, replay.gone
+    row_id = await stand.photo()
+    await stand.files.tick()
+    stand.ledger.sweep()
+    stand.later(MISS_SECONDS)
+    stand.boot = "boot-newer-1"
+    for _ in range(int(RESUME_WINDOW_SECONDS / 5) + 1):
+        await replay.tick()
+        await stand.files.tick()
+        assert stand.ledger.sweep() == 0
+        stand.later(5)
+    assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{row_id}", f"replay-{row_id}-again"]
+    stand.boot = "boot-newer-2"  # and that one died too: told once the wait is over
+    await replay.tick()
+    assert stand.ledger.sweep() == 0
+    stand.later(RESUME_WINDOW_SECONDS)
+    await replay.tick()
+    await stand.files.tick()
+    assert stand.ledger.sweep() == 1
+    assert len(stand.calls) == 2
+
+
+async def test_a_question_whose_turn_died_with_its_files_starts_again_behind_them(stand):
+    topic_table(stand.journal.conn, (MEMBER, "chat", 77))
+    replay = stand.replay()
+    one_talk(stand, replay)
+    reading = stand.queue.read_ended
+    stand.queue.read_ended = lambda row: False
+    batch = await stand.photo(message_id=10, thread_id="77")
+    await stand.text("what is the number?", message_id=11)
+    stand.queue.read_ended = reading
+    await stand.files.tick()
+    assert len(stand.calls) == 2
+    stand.boot = "boot-newer-1"
+    await replay.tick()
+    await stand.files.tick()
+    stand.later(RESUME_WINDOW_SECONDS)
+    await replay.tick()  # the replay's tick comes first
+    assert len(stand.calls) == 2
+    await stand.files.tick()
+    await replay.tick()
+    question = stand.conn.execute("SELECT id FROM host_message WHERE message_id = 11").fetchone()[0]
+    assert [call["idempotencyKey"] for call in stand.calls][2:] == [f"replay-{batch}-again", f"replay-{question}-again"]
+
+
 async def test_an_answered_file_turn_is_never_started_again(stand):
     row_id = await stand.photo()
     await stand.files.tick()
