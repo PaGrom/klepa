@@ -29,6 +29,7 @@ from ..botapi import LOCAL_MAX_BYTES
 from ..buttons import button_id
 from ..gatekeeper.service import CHANNEL_FILE, OVERSIZE_FILE, UNREAD_ALBUM, Gatekeeper, taken_at_dispatch
 from ..journal import InboundJournal, message_of, thread_of
+from ..locale import pointing_words
 from ..topics import tab_of, topic_purpose
 from .adapter import as_id
 from .agents import Agents
@@ -49,6 +50,11 @@ ORPHAN_SECONDS = 24 * 3600.0  # a file Core took and never journaled: its messag
 # ledger's ten minutes (final review of 1b-7b, I1), and counted, as those are, while the gateway runs
 FILE_HOLD_SECONDS = 300.0
 KEEP_HELD = 1000
+TOGETHER_SECONDS = 5  # a file sent this soon after a text, by Telegram's dates, is what the text is about (#728)
+COMING_SECONDS = 60.0  # a text waits this long for a file OpenClaw still fetches; its dispatch ends the wait before
+LOOK_SECONDS = 2.5  # words that point at something: a file may still come. OpenClaw waits 5 s for the whole dispatch
+LOOK_EVERY = 0.25
+POINTING_MAX = 200  # characters: a longer text says itself what it is about
 SERVED_SECONDS = 3600  # the own Bot API server's copy of a file OpenClaw read: nobody's an hour after it came
 # OpenClaw's envelope stands for the caption of a file sent without one (1b-5 live capture)
 _ENVELOPE = re.compile(r"\A\[Telegram [^\]\n]*\][^\n]*:\s*\Z")
@@ -135,8 +141,22 @@ class ChannelIntake:
         self.updates: Callable[[int], Coroutine[Any, Any, dict[str, Any] | None]] | None = None
         # #388, #560: the raw messages of an album's parts, by its chat and Telegram's media_group_id (read_album)
         self.album: Callable[[int, str], Coroutine[Any, Any, list[dict[str, Any]]]] | None = None
+        # #728: the raw messages of a chat behind one, which OpenClaw has not handed over yet (read_later)
+        self.later: Callable[[int, int], Coroutine[Any, Any, list[dict[str, Any]]]] | None = None
+        # a text's row that waits for a file OpenClaw still fetches: its chat, its message, and until when
+        self._coming: dict[int, tuple[int, int, float]] = {}
+        self.pointing = pointing_words()
+        self.mono: Callable[[], float] = time.monotonic
+        self.sleep: Callable[[float], Coroutine[Any, Any, None]] = asyncio.sleep
 
     async def dispatch(self, facts: dict[str, Any]) -> bool:
+        handled = await self._dispatch(facts)
+        chat, message_id = as_id(facts.get("chat_id")), as_id(facts.get("message_id"))
+        if chat is not None and message_id is not None and (facts.get("media") is True or facts.get("files")):
+            self._file_came(chat, message_id)
+        return handled
+
+    async def _dispatch(self, facts: dict[str, Any]) -> bool:
         """True: handled, no turn (Core answered, or nobody may be); False: the turn goes on to the gate, which admits
         it only with this message's ledger row."""
         sender, chat, message_id = (
@@ -210,6 +230,9 @@ class ChannelIntake:
                 facts = facts | {"oversize": oversize}
         # what a text answers and whether it was forwarded no hook tells (#558, #561): read while OpenClaw has it
         sent_text = _alone(await self._read(facts, chat), message_id) if facts.get("media") is not True else None
+        coming = facts.get("media") is not True and await self._file_behind(
+            chat, sender, message_id, text, sent_text if sent_text is not None else self._sent(facts)
+        )
         async with self._lock:
             if self.journal.get(update_id) is None:
                 update = self._update(update_id, chat, sender, message_id, text, facts)
@@ -230,7 +253,10 @@ class ChannelIntake:
             if row is None or row["joined_to"] is not None:  # joined to a file turn: that turn answers it (I2)
                 return True
             # paused, or a restore's forget waits (1b-7a): no turn; the replay answers it once the hold ends (spec §7).
-            # Or its sender's file of that chat and topic is still read: its words go with the file's turn (#342)
+            # Or its sender's file of that chat and topic is still read, or comes right behind it (#728): its words go
+            # with the file's turn (#342)
+            if coming:
+                self._coming[int(row["id"])] = (chat, message_id, self.mono() + COMING_SECONDS)
             if self.holding() or self.queue.held() or self.waits_for_files(row):
                 self.queue.conn.execute(
                     "UPDATE host_message SET spooled_at = COALESCE(spooled_at, ?) WHERE id = ?",
@@ -282,6 +308,8 @@ class ChannelIntake:
         chat, sender, message_id = int(row["chat_id"]), int(row["sender_id"]), int(row["message_id"])
         if chat in self.starting and not started:
             return True
+        if self._file_after(row):
+            return True
         talk = self._talk(chat, self._thread(row["source_update_id"]))
         for _, update in self.journal.pending():
             message = update.get("message") or {}
@@ -299,6 +327,82 @@ class ChannelIntake:
             ):
                 return True
         return False
+
+    def _file_after(self, row: sqlite3.Row) -> bool:
+        """#728: a comment comes before the files it is about. It waits while OpenClaw fetches one, and then as long as
+        that is not yet the model's."""
+        coming = self._coming.get(int(row["id"]))
+        if coming is not None:
+            if self.mono() < coming[2]:
+                return True
+            del self._coming[int(row["id"])]
+        thread = self._thread(row["source_update_id"])
+        for _, update in self.journal.pending():
+            message = update.get("message") or {}
+            if (
+                taken_at_dispatch(update)
+                and _behind(message, int(row["chat_id"]), int(row["sender_id"]), int(row["message_id"]), row["date"])
+                and thread_of(message) == thread
+            ):
+                return True
+        batches = self.queue.conn.execute(
+            "SELECT m.* FROM host_message m WHERE m.kind = 'attachment' AND m.chat_id = ? AND m.sender_id = ? "
+            "AND m.answered_at IS NULL AND m.cancelled_at IS NULL AND m.missed_at IS NULL AND m.joined_to IS NULL "
+            "AND m.date BETWEEN ? AND ? AND NOT EXISTS (SELECT 1 FROM host_update u WHERE u.host_message_id = m.id)",
+            (row["chat_id"], row["sender_id"], row["date"], int(row["date"]) + TOGETHER_SECONDS),
+        )
+        return any(
+            int(batch["message_id"]) % PART_STRIDE > int(row["message_id"])
+            and self._thread(batch["source_update_id"]) == thread
+            for batch in batches
+        )
+
+    def _file_came(self, chat: int, message_id: int) -> None:
+        """A dispatch brought a file of the chat: from here Core's own rows say whether a text waits for it. One that
+        waited for a file which gets no turn (too large, a kind Core cannot read) is answered now."""
+        waited = [row_id for row_id, (of, text, _) in self._coming.items() if of == chat and text < message_id]
+        for row_id in waited:
+            del self._coming[row_id]
+            row = self.queue.conn.execute("SELECT * FROM host_message WHERE id = ?", (row_id,)).fetchone()
+            if row is not None and not (self.holding() or self.queue.held() or self.waits_for_files(row)):
+                self._replay_now(int(row["source_update_id"]))
+
+    def _sent(self, facts: dict[str, Any]) -> dict[str, Any]:
+        """When and where a text was sent, by the hooks alone: of several OpenClaw joined there is no one message."""
+        return self._update(0, 0, 0, 0, "", facts | {"media": False})["message"]  # type: ignore[no-any-return]
+
+    async def _file_behind(self, chat: int, sender: int, message_id: int, text: str, raw: dict[str, Any]) -> bool:
+        """#728: whether a file its sender sent right after this text is on its way: OpenClaw has it from Telegram, and
+        hands it over next. One look, for a plain question must not wait; words that point at something are worth a
+        short wait. A forwarded text is no comment: OpenClaw joins it with the forwards behind it itself."""
+        if self.later is None or "forward_origin" in raw:
+            return False
+        ends = self.mono() + LOOK_SECONDS if self._points(text, raw) else None
+        while True:
+            try:
+                later = await asyncio.wait_for(self.later(chat, message_id), RAW_SECONDS)
+            except Exception:  # OpenClaw's table, not a contract: the message goes on as before
+                log.warning("OpenClaw's later updates could not be read")
+                return False
+            for message in later:
+                if (
+                    any(key in message for key in OWN_FILE if key != "sticker")
+                    and _behind(message, chat, sender, message_id, raw.get("date"))
+                    and thread_of(message) == thread_of(raw)
+                ):
+                    self.gatekeeper.events.log("text_waits_for_file", None)
+                    return True
+            if ends is None or self.mono() + LOOK_EVERY > ends:
+                return False
+            await self.sleep(LOOK_EVERY)
+
+    def _points(self, text: str, raw: dict[str, Any]) -> bool:
+        """Whether the words point at something that is not there: "add this too". No question, which is answered at
+        once, and no reply, which points at the message it answers."""
+        if len(text) > POINTING_MAX or "?" in text or "reply_to_message" in raw or "external_reply" in raw:
+            return False
+        words = set(re.findall(r"\w+", text.casefold()))
+        return not words.isdisjoint(self.pointing)
 
     def _hold_over(self, row: sqlite3.Row) -> bool:
         """The hold is over by the wall clock and by the gateway's running time: after the Mac's sleep the file's turn
@@ -722,6 +826,15 @@ def _as_sent(raw: dict[str, Any]) -> dict[str, Any]:
         origin = kept["forward_origin"]
         kept["forward_origin"] = {"type": origin.get("type")} if isinstance(origin, dict) else {}
     return kept
+
+
+def _behind(message: dict[str, Any], chat: int, sender: int, message_id: int, date: object) -> bool:
+    """The message was sent by the same person into that chat right after the text of `message_id` and `date`."""
+    mine = (message.get("chat") or {}).get("id") == chat and (message.get("from") or {}).get("id") == sender
+    part, sent = message.get("message_id"), message.get("date")
+    if not mine or not isinstance(part, int) or not isinstance(sent, int) or not isinstance(date, int):
+        return False
+    return part % PART_STRIDE > message_id and 0 <= sent - date <= TOGETHER_SECONDS
 
 
 _SHAPE_TOKENS = frozenset({"telegram", "tg", "group", "topic", "direct", "thread"})

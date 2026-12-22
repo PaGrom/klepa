@@ -328,6 +328,10 @@ words = [
     "четвртак", "четвртка", "један", "једна", "једно", "још", "јуче", "њих",
 ]
 
+# #728: words that point at something: a file may come right behind them, so Klepa looks for one a moment longer
+[pointing]
+words = ["ovo", "ovaj", "ovu", "ove", "evo", "ovde", "ово", "овај", "ову", "ове", "ево", "овде"]
+
 [cancel]
 words = ["otkaži", "otkazi", "откажи", "stop", "стоп", "cancel"]
 

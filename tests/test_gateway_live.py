@@ -1727,6 +1727,34 @@ async def test_channel_a_photo_in_klepas_tab_is_answered_there(stand_args, fake_
         assert not query(live.cfg, "SELECT 1 FROM host_message WHERE kind = 'text'")
 
 
+@pytest.mark.parametrize(
+    ("words", "gap"),
+    [("the new contract", 0.0), ("the new contract", 0.15), ("add this too", 1.5)],
+    ids=["at once", "in the next poll", "words that point at it"],
+)
+async def test_channel_a_comment_and_the_photos_forwarded_with_it_are_one_message(
+    stand_args, fake_model, tmp_path, words, gap
+):
+    """#728: Telegram delivers the comment first. It is answered with the photos, once, not by "I see nothing here"."""
+    turns = []
+    fake_model.script = file_turns_script(turns)
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        live.telegram.add_text(MEMBER, words)
+        if gap:
+            await asyncio.sleep(gap)
+        origin = {"type": "user", "sender_user": {"id": 4242, "is_bot": False, "first_name": "Other"}, "date": 1}
+        for colour in ("red", "blue"):
+            live.telegram.add_photo(MEMBER, page_photo(f"a {colour} page", colour), forward_origin=origin)
+        await wait_until(lambda: turns, timeout=180)
+        await asyncio.sleep(15)  # nothing is answered again
+        assert events(live.cfg).count("text_waits_for_file") == 1
+        [turn] = turns
+        assert turn.human.index(words) < turn.human.index("record ev")
+        assert not [request for request in fake_model.requests if request.human.endswith(words)]
+        assert [text for text in live.sent() if text.startswith(("FILE TURN", "OK"))] == ["FILE TURN 1"]
+
+
 # ---- channel mode (v3 phase 1b-2b): what OpenClaw lost, Core answers once ----
 def answers_to(live, text):
     """The model's answers to a text: the agent RPC's prompt carries the gateway's time stamp before it."""

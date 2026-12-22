@@ -2404,6 +2404,32 @@ sequenceDiagram
   time, well inside the ledger's ten. A batch that was cancelled, or is gone, lets it go on alone, through the replay. A text that went on
   alone reaches the model as not the person's own words, as every replay does when no model saw it first. A text
   joined to a file turn is that turn's: a dispatch of it again is answered handled.
+- **Words before a file** (#728). Telegram delivers a comment before the photos forwarded with it, and it was answered at
+  once with "I see nothing here". OpenClaw writes each update into `channel_ingress_events` as it takes it from
+  Telegram, and holds a text for 0.3 s before it hands it over, so by then what was sent with it is there. Core looks
+  once at each text's dispatch (`ingress.read_later`, `ChannelIntake._file_behind`). When the same person sent a file
+  into the same place within five seconds after the text, by Telegram's dates, the text is held as one written after a
+  file is, and `FileTurns` joins it to the batch, before the files. A plain message costs that one look and no wait.
+  - **Words that point at something** ("add this too": `pointing.words` of each locale) are worth a short wait: Core
+    looks again for up to 2.5 s, of the 5 s OpenClaw waits for a dispatch. Not for a question, a reply or a long text.
+  - **The wait ends** when OpenClaw hands the file over. From there the batch's own rows hold the text. A file that gets
+    no turn (too large, a kind Core cannot read) lets the text go on alone at once, one that never comes after a
+    minute. A restart of Core meanwhile forgets the wait, and the text is answered alone.
+
+```mermaid
+flowchart TD
+  T["a text is handed over"] --> L{"a file of theirs right behind it<br/>in OpenClaw's queue?"}
+  L -->|yes| H["held"]
+  L -->|no| P{"words that point<br/>at something?"}
+  P -->|no| O["OpenClaw's own turn, at once"]
+  P -->|yes: look again, 2.5 s at most| L2{"came?"}
+  L2 -->|no| O
+  L2 -->|yes| H
+  H --> F{"the file is handed over"}
+  F -->|it has a turn| J["one turn: the words, then the files"]
+  F -->|it has none, or a minute passed| R["Core's replay answers the text alone"]
+```
+
 - **A reply is not its quote** (#550, seen live 2026-12-20). OpenClaw 2026.12 appends the quoted message's media
   after a reply's own, and the mark it sets (`source: "quote"`) never reaches a hook. For a reply, Core reads the
   raw Telegram message at dispatch: it has one file of its own, or none. The first file is its own only when the
