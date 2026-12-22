@@ -707,10 +707,11 @@ def test_v46_leaves_reminders_and_states_untouched(v45_seeded):
 
 def test_v46_carries_a_declined_offer_as_a_cancelled_item(v45_seeded):
     from klepa_core import db
+    from klepa_core.migrations.v46 import carry_declined_offers
 
     conn = v45_seeded
     db._v46(conn)  # schema 47 drops the offers right after
-    assert matters.carry_declined_offers(conn) == 0  # twice is once
+    assert carry_declined_offers(conn) == 0  # twice is once
     db.migrate(conn)
     row = conn.execute("SELECT state, kind, source, on_date FROM item WHERE fact_key = 'fact:declined'").fetchone()
     assert tuple(row) == ("cancelled", "due", "document", "2027-02-10")
