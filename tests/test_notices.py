@@ -686,3 +686,188 @@ def test_a_step_that_keeps_failing_is_logged_once_and_when_it_is_well_again(scen
     scene.notices.tick()
     kinds = [row[0] for row in scene.conn.execute("SELECT kind FROM event_log WHERE kind LIKE 'notices_%' ORDER BY id")]
     assert kinds == ["notices_failed", "notices_well"]
+
+
+# ---- #646: what a filing could not finish -----------------------------------------------------------------------------
+def failed(scene, sender="owner", *, at="filing", name="bill.pdf", fresh=1, ended=NOW - 200, received=NOW - 3600,
+           reader="pdf"):  # fmt: skip
+    """A document just sent whose reading, fact finding or filing used up its attempts."""
+    from datetime import UTC, datetime
+
+    scene.n += 1
+    record = f"u{scene.n}"
+    store(scene.conn, record, sender, name, received=datetime.fromtimestamp(received, UTC).isoformat())
+    scene.conn.execute("UPDATE evidence SET message_id = ? WHERE id = ?", (500 + scene.n, record))
+    scene.conn.execute(
+        "INSERT INTO job(evidence_id, kind, state, created_at) VALUES (?, ?, 'done', 1)", (record, reader)
+    )
+    if at == "reading":
+        scene.conn.execute(
+            "INSERT INTO reading(evidence_id, page, space_id, state, queued_at, ended_at) "
+            "VALUES (?, 1, 'shared', 'failed', 1, ?)", (record, ended))  # fmt: skip
+        return record
+    extraction = scene.conn.execute(
+        "INSERT INTO extraction(evidence_id, text_hash, space_id, state, queued_at, ended_at) "
+        "VALUES (?, 'h', 'shared', ?, 1, ?)", (record, "failed" if at == "extraction" else "done", ended),
+    ).lastrowid  # fmt: skip
+    if at == "filing":
+        scene.conn.execute(
+            "INSERT INTO filing(extraction_id, evidence_id, fresh, state, queued_at, ended_at) "
+            "VALUES (?, ?, ?, 'failed', 1, ?)", (extraction, record, fresh, ended))  # fmt: skip
+    return record
+
+
+def unfiled(scene):
+    return [(chat, text) for chat, text, _ in messages(scene)]
+
+
+@pytest.mark.parametrize("at", ["reading", "extraction", "filing"])
+def test_a_document_that_could_not_be_filed_is_told_once(scene, at):
+    failed(scene, at=at)
+    assert scene.notices.unfiled() == 1
+    assert unfiled(scene) == [(OWNER, scene.locale.text("unfiled_named").format(files="«bill.pdf»"))]
+    scene.clock.now += 3600
+    assert scene.notices.unfiled() == 0
+
+
+def test_an_album_that_failed_together_is_one_line_under_its_first_photo(scene):
+    for n in range(10):
+        failed(scene, name=None, reader="image", at="reading", ended=NOW - 400 + n * 10)
+    assert scene.notices.unfiled() == 1
+    assert unfiled(scene) == [(OWNER, scene.locale.text("unfiled"))]
+    payload = json.loads(scene.conn.execute("SELECT payload FROM outbound").fetchone()[0])
+    assert payload["reply_to"] == 501
+    scene.clock.now += 3600
+    assert scene.notices.unfiled() == 0
+
+
+def test_many_failed_files_are_named_up_to_three(scene):
+    for name in ("a.pdf", "b.pdf", "c.pdf", "d.pdf", "e.pdf"):
+        failed(scene, name=name)
+    scene.notices.unfiled()
+    more = scene.locale.text("filed_more").format(n=2)
+    named = f"«a.pdf», «b.pdf», «c.pdf» {more}"
+    assert unfiled(scene) == [(OWNER, scene.locale.text("unfiled_named").format(files=named))]
+
+
+def test_each_sender_hears_of_their_own(scene):
+    failed(scene, "owner")
+    failed(scene, "member")
+    assert scene.notices.unfiled() == 2
+    assert {chat for chat, _ in unfiled(scene)} == {OWNER, MEMBER}
+
+
+def test_a_failure_is_told_when_the_rest_of_what_was_sent_is_done(scene):
+    failed(scene, ended=NOW - 100)
+    assert scene.notices.unfiled() == 0  # another may fail in a moment
+    record = failed(scene, at="extraction", ended=None)
+    scene.conn.execute("UPDATE extraction SET state = 'running' WHERE evidence_id = ?", (record,))
+    scene.clock.now = NOW + 300
+    assert scene.notices.unfiled() == 0
+    scene.clock.now = NOW + 1800  # a long scan holds it no longer
+    assert scene.notices.unfiled() == 1
+    assert len(unfiled(scene)) == 1
+
+
+@pytest.mark.parametrize("step", ["reading", "extraction", "filing", "job"])
+def test_a_document_tried_again_is_no_failure_yet(scene, step):
+    record = failed(scene, at="reading" if step == "job" else step)
+    scene.conn.execute(f"UPDATE {step} SET state = 'queued' WHERE evidence_id = ?", (record,))
+    scene.clock.now = NOW + 7200
+    assert scene.notices.unfiled() == 0
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"fresh": 0},  # the catch-up's, or the weekly retry
+        {"received": NOW - 3 * 86400},  # an old file read again
+        {"received": NOW - 3 * 86400, "at": "extraction"},
+        {"reader": "voice", "at": "extraction"},  # nobody was told that a recording is filed
+        {"ended": NOW - 90000, "received": NOW - 93600},  # yesterday's: too late to be of use
+    ],
+)
+def test_a_silent_or_an_old_failure_is_not_told(scene, fields):
+    failed(scene, **fields)
+    assert scene.notices.unfiled() == 0
+
+
+def test_a_vaults_file_is_not_told(scene):
+    record = failed(scene)
+    scene.conn.execute("UPDATE evidence SET channel = 'vault' WHERE id = ?", (record,))
+    assert scene.notices.unfiled() == 0
+
+
+def test_a_deleted_document_is_not_told(scene):
+    record = failed(scene)
+    scene.conn.execute("UPDATE evidence SET state = 'deleted' WHERE id = ?", (record,))
+    assert scene.notices.unfiled() == 0
+
+
+def test_a_document_filed_though_a_page_failed_is_not_told(scene):
+    record = failed(scene, at="reading")
+    extraction = scene.conn.execute(
+        "INSERT INTO extraction(evidence_id, text_hash, space_id, state, queued_at, ended_at) "
+        "VALUES (?, 'h', 'shared', 'done', 1, ?)", (record, NOW - 250)).lastrowid  # fmt: skip
+    scene.conn.execute(
+        "INSERT INTO filing(extraction_id, evidence_id, fresh, state, queued_at, ended_at) "
+        "VALUES (?, ?, 1, 'done', 1, ?)", (extraction, record, NOW - 200))  # fmt: skip
+    assert scene.notices.unfiled() == 0
+
+
+def test_a_failure_in_the_night_is_told_in_the_morning(scene):
+    from datetime import datetime
+
+    night = datetime(2027, 1, 15, 23, 30, tzinfo=ZONE).timestamp()
+    failed(scene, ended=night, received=datetime(2027, 1, 15, 0, 30, tzinfo=ZONE).timestamp())
+    scene.clock.now = night + 600
+    assert scene.notices.unfiled() == 0
+    scene.clock.now = datetime(2027, 1, 16, 8, 0, 30, tzinfo=ZONE).timestamp()
+    assert scene.notices.unfiled() == 1
+
+
+@pytest.mark.parametrize("link", ["thing", "fact", "turn"])
+def test_a_document_the_person_made_an_item_for_is_not_told(scene, link):
+    record = failed(scene)
+    thing = None
+    if link == "thing":
+        thing = scene.conn.execute(
+            "INSERT INTO matter(space_id, title, state, created_by, created_at, updated_at) "
+            "VALUES ('shared', 'flat', 'open', 'owner', 1, 1)").lastrowid  # fmt: skip
+        scene.conn.execute("INSERT INTO matter_record VALUES (?, ?, 'owner', ?)", (thing, record, NOW))
+    item = matters.new_item(scene.conn, space_id="shared", created_by="owner", text="pay", on_date=date(2027, 1, 20),
+                            rule=Rule("once"), todo=True, kind="due", now=NOW - 100,
+                            source="person")  # fmt: skip
+    scene.conn.execute("UPDATE item SET matter_id = ? WHERE id = ?", (thing, item))
+    if link == "fact":
+        scene.conn.execute(
+            "INSERT INTO fact(key, version, space_id, statement, status, source_kind, source_evidence_id, quote, "
+            "derived_under_external, created_by, created_at) "
+            "VALUES ('fact:x', 1, 'shared', 's', 'extracted', 'record', ?, 'q', 0, 'owner', 1)", (record,))  # fmt: skip
+        scene.conn.execute("UPDATE item SET fact_key = 'fact:x' WHERE id = ?", (item,))
+    if link == "turn":
+        message = scene.conn.execute(
+            "INSERT INTO host_message(chat_id, sender_id, message_id, kind, date, created_at) "
+            "VALUES (?, ?, 501, 'attachment', 1, 1)", (OWNER, OWNER)).lastrowid  # fmt: skip
+        scene.conn.execute(
+            "INSERT INTO host_message_item(host_message_id, position, evidence_id) VALUES (?, 1, ?)", (message, record)
+        )
+        scene.conn.execute("INSERT INTO host_run(run_id, boot_id, host_message_id) VALUES ('run', 'b', ?)", (message,))
+        scene.notices.reminders.create(creator="owner", recipients=("owner",), text="pay", rule=Rule("once"),
+                                       start=date(2027, 1, 20), at=time(9), exact=True, night_ok=False,
+                                       private=False, run_id="run", item=item)  # fmt: skip
+    assert scene.notices.unfiled() == 0
+
+
+def test_what_a_failed_filing_added_itself_silences_nothing(scene):
+    """It stopped halfway: the person was told nothing of what it added, nor what it left."""
+    record = failed(scene)
+    thing = scene.conn.execute(
+        "INSERT INTO matter(space_id, title, state, created_by, created_at, updated_at) "
+        "VALUES ('shared', 'flat', 'open', 'owner', 1, 1)").lastrowid  # fmt: skip
+    scene.conn.execute("INSERT INTO matter_record VALUES (?, ?, 'klepa', ?)", (thing, record, NOW))
+    item, row = bill(scene)
+    scene.conn.execute("UPDATE item SET matter_id = ? WHERE id = ?", (thing, item))
+    filing = scene.conn.execute("SELECT extraction_id FROM filing WHERE evidence_id = ?", (record,)).fetchone()[0]
+    effect(scene, filing, "added", item, row)
+    assert scene.notices.unfiled() == 1

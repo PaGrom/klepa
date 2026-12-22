@@ -19,6 +19,7 @@ FRESH_SECONDS = 86400
 AGAIN_SECONDS = 7 * 86400 - 3600  # a failed filing is taken again a week later, not every day (#602)
 _BACK_DAYS = 62  # before the current month's first day (R3.0.1, the owner's "from the current month")
 _AHEAD_DAYS = 365
+DOCUMENTS = frozenset({"pdf", "image", "document", "sheet", "text"})  # readers whose record a filing takes
 _KEPT = ("stored", "processing", "processed", "failed")  # a record in another state is never filed (as reader.READABLE)
 _DATES = (
     "SELECT field_value, repeat FROM fact WHERE source_evidence_id = ? AND superseded_by IS NULL "

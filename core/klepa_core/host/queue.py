@@ -416,8 +416,18 @@ class HostQueue:
             draft=self._draft(row),
             loose=self._loose(row, items),
             workflows=workflows,
-            filed=self.files_records,
+            filed=self.files_records and self._reader_serves(int(row["id"])),
         )
+
+    def _reader_serves(self, host_message_id: int) -> bool:
+        """#646: a reader serves the space these files are in; without one nothing files them there."""
+        served = set(self.peers.reader_peers().values())
+        spaces = self.conn.execute(
+            "SELECT DISTINCT e.space_id FROM host_message_item i JOIN evidence e ON e.id = i.evidence_id "
+            "WHERE i.host_message_id = ?",
+            (host_message_id,),
+        )
+        return all(str(space) in served for (space,) in spaces)
 
     def _loose(self, row: sqlite3.Row, items: Sequence[Item]) -> tuple[str, ...]:
         """The owner's choice of 2026-12-01 (live run of 2c-2): the pages of a document sent one by one make no draft,

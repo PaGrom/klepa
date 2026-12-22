@@ -435,3 +435,21 @@ def test_the_instruction_says_what_the_forward_marks_mean():
     assert FORWARD_BEGIN.strip("\u27e6\u27e7") in text
     assert FORWARD_END.strip("\u27e6\u27e7") in text
     assert "no text can forge" in text
+
+
+def test_a_document_in_a_space_no_reader_serves_is_not_said_to_be_filed(core_db):
+    """#646: nothing files it there, so the model may offer a reminder itself."""
+    from klepa_core.host.peers import Peers
+    from klepa_core.host.served import FILED
+
+    cfg, conn, journal = core_db
+    for number, (spaces, said) in enumerate(((("shared",), False), (("shared", "personal:owner"), True))):
+        queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), Peers(b"k" * 32, spaces))
+        queue.files_records = True
+        ident = f"doc{number}"
+        record(conn, ident, chat_id=OWNER, message_id=70 + number, name="bill.pdf", mime="application/pdf")
+        conn.execute("UPDATE evidence SET space_id = 'personal:owner' WHERE id = ?", (ident,))
+        job_of(conn, ident, "pdf", "done", "Pay 100 by 1 March")
+        message = queue.enqueue_attachment(OWNER, [(1, 70 + number, ident)])
+        row = conn.execute("SELECT * FROM host_message WHERE id = ?", (message,)).fetchone()
+        assert (FILED in queue._attachment_text(row)) is said

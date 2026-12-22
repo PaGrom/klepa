@@ -24,7 +24,7 @@ from .buttons import callback_data, named_labels
 from .config import Member
 from .db import transaction
 from .events import EventLog
-from .filing import FRESH_SECONDS
+from .filing import _KEPT, DOCUMENTS, FRESH_SECONDS
 from .gatekeeper.outbox import Outbox
 from .locale import Locale
 from .recurrence import in_quiet_hours
@@ -40,7 +40,39 @@ CATCHUP_LINES = 40  # the catch-up's message, capped like the summary (R2.7)
 DOUBLES = 5  # pairs named, then "and N more" (the final review's I8)
 MESSAGE_CHARS = 4000  # under Telegram's 4096
 MORE_ROOM = 40  # kept for the "and N more" line
+UNFILED_NAMED = 3  # failed files named in one line, then "and N more"
 TOLD = ("added", "period", "closed")
+_BUSY = "('queued', 'running')"
+# #646: documents a person sent whose reading, fact finding or filing used up its attempts, nothing of them running or
+# filed; `failed_at`, the last of it. A failed page of one that was filed all the same is not told.
+_UNFILED = f"""
+    SELECT e.*, MAX(COALESCE(r.ended_at, 0), COALESCE(x.ended_at, 0), COALESCE(f.ended_at, 0)) AS failed_at
+    FROM evidence e JOIN job j ON j.evidence_id = e.id
+    LEFT JOIN (SELECT evidence_id, MAX(ended_at) AS ended_at FROM reading WHERE state = 'failed' GROUP BY evidence_id) r
+        ON r.evidence_id = e.id
+    LEFT JOIN extraction x ON x.state = 'failed' AND x.id = (SELECT MAX(id) FROM extraction WHERE evidence_id = e.id)
+    LEFT JOIN filing f ON f.state = 'failed' AND f.fresh = 1
+        AND f.extraction_id = (SELECT MAX(extraction_id) FROM filing WHERE evidence_id = e.id)
+    WHERE e.channel = 'telegram' AND e.state IN ({", ".join(repr(state) for state in _KEPT)})
+    AND j.kind IN ({", ".join(repr(kind) for kind in sorted(DOCUMENTS))}) AND j.state = 'done'
+    AND (r.evidence_id IS NOT NULL OR x.id IS NOT NULL OR f.extraction_id IS NOT NULL)
+    AND NOT EXISTS (SELECT 1 FROM reading WHERE evidence_id = e.id AND state IN {_BUSY})
+    AND NOT EXISTS (SELECT 1 FROM extraction WHERE evidence_id = e.id AND state IN {_BUSY})
+    AND NOT EXISTS (SELECT 1 FROM filing WHERE evidence_id = e.id AND state IN ('queued', 'running', 'done'))
+    AND NOT EXISTS (SELECT 1 FROM filing_notice WHERE outbound_key = 'unfiled:' || e.id)
+    ORDER BY e.received_at, e.message_id
+"""
+# an item made for a record since it came: in a thing the record is in, from a fact of it, or by the turn that answered
+# it; not one the failed filing itself added, which nobody was told of
+_MADE = """
+    SELECT 1 FROM item i WHERE NOT EXISTS (SELECT 1 FROM filing_effect d WHERE d.item_id = i.id AND d.kind = 'added')
+    AND (i.fact_key IN (SELECT key FROM fact WHERE source_evidence_id = :record)
+        OR (i.created_at >= :since AND i.matter_id IN (SELECT matter_id FROM matter_record WHERE evidence_id = :record))
+        OR EXISTS (SELECT 1 FROM reminder m JOIN host_run h ON h.run_id = m.run_id
+            JOIN host_message_item t ON t.host_message_id = h.host_message_id
+            WHERE m.item_id = i.id AND t.evidence_id = :record))
+    LIMIT 1
+"""
 _TOLD_SQL = ", ".join(f"'{kind}'" for kind in TOLD)
 LOOP_SECONDS = 30.0
 
@@ -71,7 +103,7 @@ class Notices:
     def tick(self) -> None:
         """Each step on its own: one that fails holds no other (the final review's M8). A step that keeps failing is
         logged once, and once more when it works again (#602)."""
-        for step in (self.send_due, self.catchup_done, self.lapse):
+        for step in (self.send_due, self.unfiled, self.catchup_done, self.lapse):
             name = step.__name__
             try:
                 step()
@@ -141,6 +173,61 @@ class Notices:
                 (sender, since),
             ).fetchone()
         )
+
+    # ---- what could not be filed (#646) ------------------------------------------------------------------------------
+    def unfiled(self) -> int:
+        """A line to each sender about the documents just sent that Klepa could not finish (the model was told they
+        file themselves, #641): one for all that failed together, once per record, after quiet hours. The lines sent."""
+        now = self.clock()
+        if self._quiet(now):
+            return 0
+        senders: dict[str, list[sqlite3.Row]] = {}
+        for row in self.conn.execute(_UNFILED).fetchall():
+            came, failed_at = datetime.fromisoformat(str(row["received_at"])), float(row["failed_at"])
+            came = came if came.tzinfo is not None else came.replace(tzinfo=UTC)
+            if failed_at - came.timestamp() >= FRESH_SECONDS or now - failed_at >= FRESH_SECONDS:
+                continue
+            if self.conn.execute(_MADE, {"record": row["id"], "since": came.timestamp()}).fetchone() is None:
+                senders.setdefault(str(row["authenticated_subject"]), []).append(row)
+        sent = 0
+        for sender, rows in senders.items():
+            last = max(float(row["failed_at"]) for row in rows)
+            if sender not in self.members or now - last < WAIT_SECONDS:
+                continue
+            if now - last < READING_SECONDS and (self._files(sender) or self._reads(sender, now)):
+                continue  # what else they sent may fail too, and is told with it
+            sent += self._tell_unfiled(sender, rows, now)
+        return sent
+
+    def _files(self, sender: str) -> bool:
+        return bool(
+            self.conn.execute(
+                "SELECT 1 FROM filing f JOIN evidence e ON e.id = f.evidence_id WHERE f.fresh = 1 "
+                f"AND f.state IN {_BUSY} AND e.authenticated_subject = ? LIMIT 1",
+                (sender,),
+            ).fetchone()
+        )
+
+    def _tell_unfiled(self, sender: str, rows: list[sqlite3.Row], now: float) -> bool:
+        """Named when each has a name; photos have none, so the line answers the first of them."""
+        names = [str(row["label"] or row["original_name"] or "") for row in rows]
+        text = self.locale.text("unfiled")
+        if all(names):
+            files = ", ".join(f"«{name}»" for name in names[:UNFILED_NAMED])
+            if len(names) > UNFILED_NAMED:
+                files += " " + self.locale.text("filed_more").format(n=len(names) - UNFILED_NAMED)
+            text = self.locale.text("unfiled_named").format(files=files)
+        with transaction(self.conn):
+            sent = self.outbox.enqueue_text(
+                f"unfiled:{rows[0]['id']}", self.members[sender].telegram_id, text, reply_to=int(rows[0]["message_id"])
+            )
+            self.conn.executemany(
+                "INSERT INTO filing_notice(person_id, mode, effects, outbound_key, state, created_at, sent_at) "
+                "VALUES (?, 'fresh', '[]', ?, 'sent', ?, ?)",
+                [(sender, f"unfiled:{row['id']}", now, now) for row in rows],
+            )
+        self.events.log("unfiled_told", {"person": sender, "records": len(rows)})
+        return sent
 
     def _concerned(self, effect: sqlite3.Row, sender: str) -> set[str]:
         """Who hears of an effect: a question, the person asked; else the sender and the person the item reminds."""
