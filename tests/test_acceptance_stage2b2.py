@@ -3,6 +3,14 @@ interim answer and cancel (spec 6.1 items 4-6; scenarios 1, 6, 34). Core runs in
 stubbed (tests/channelcore.py); the readers are the stand-ins of fakereaders.py in the real sandbox; the real gateway's
 run is in test_gateway_live.py."""
 
+import asyncio
+import json
+import re
+import sqlite3
+from contextlib import closing
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 import pytest
 
 from channelcore import ChannelCore, model_turns
@@ -11,6 +19,7 @@ from helpers import BASE_CONFIG, MEMBER, OWNER, query, wait_until, with_service_
 from klepa_core import db
 from klepa_core.app import init_layout
 from klepa_core.buttons import button_id
+from klepa_core.evidence import EvidenceStore
 from klepa_core.host.served import FILED
 from klepa_core.processing.sandbox import sandbox_available
 
@@ -180,3 +189,47 @@ async def test_a_forwarded_cancel_is_someone_elses_word_and_cancels_nothing(cfg,
         assert both.endswith("cancel\n\u27e6end of forwarded message\u27e7")
         assert not sent(fake_tg, CANCELLED)
         assert not sent(fake_tg, CANCELLED_VOICE)
+
+
+async def test_a_background_job_goes_to_the_agent_rpc_on_a_session_of_its_own(cfg, fake_tg, monkeypatch):
+    """#565: Core's own unit of work, here a queued week summary, is no person's turn: its own session, sent nowhere."""
+    today = datetime.now(ZoneInfo(cfg.timezone)).date().isoformat()
+    items = [{"id": f"e1@{today}", "kind": "event", "day": today, "time": "18:00", "text": "water the plants"}]
+    async with ChannelCore(cfg, monkeypatch, fake_tg) as s:
+        with closing(sqlite3.connect(cfg.core_db_path)) as conn, conn:
+            conn.execute("DELETE FROM week_summary")  # on a Monday Core has queued (or dropped) one itself
+            conn.execute(
+                "INSERT INTO week_summary(person_id, week_start, items, template, state, queued_at) "
+                "VALUES ('member', ?, ?, 'TEMPLATE', 'queued', 1)",
+                (today, json.dumps(items)),
+            )
+        await wait_until(lambda: [step for step, _ in s.calls if step == "job"], timeout=20)
+        [job, *_] = [params for step, params in s.calls if step == "job"]
+        assert re.fullmatch(r"agent:main:klepa-job:\d+", job["sessionKey"])
+        assert job["deliver"] is False
+        assert "water the plants" in job["message"]
+
+
+async def test_a_press_is_answered_while_a_file_is_still_being_kept(cfg, fake_tg, monkeypatch):
+    """#565: keeping a large file takes its time; a person's press does not wait for it."""
+    keeping, done = asyncio.Event(), asyncio.Event()
+    real = EvidenceStore.ingest
+
+    async def slow(self, *args):
+        keeping.set()
+        await done.wait()
+        return await real(self, *args)
+
+    monkeypatch.setattr(EvidenceStore, "ingest", slow)
+    expired = cfg.locale.text("button_expired")
+    async with ChannelCore(cfg, monkeypatch, fake_tg) as core:
+        fake_tg.add_document(OWNER, "large.pdf", b"%PDF-1.4 large")
+        await asyncio.wait_for(keeping.wait(), 10)
+        note = {"message_id": 4242, "date": 1, "chat": {"id": OWNER, "type": "private"}, "text": "a note"}
+        fake_tg.press(OWNER, note, "klepa:" + "a" * 32)
+        try:
+            await wait_until(lambda: expired in core.sent(), timeout=10)
+            assert not query(cfg, "SELECT 1 FROM evidence")  # the file is not kept yet
+        finally:
+            done.set()  # else Core could not stop
+        await wait_until(lambda: query(cfg, "SELECT 1 FROM evidence"), timeout=10)

@@ -1186,23 +1186,190 @@ test("a spool without a folder, or a message without a chat or an id, writes not
   }
 });
 
-test("a resend Core calls stale was never taken: it is not delivered", async () => {
-  let calls = 0;
-  const post: Post = async (_socket, body) => {
-    calls += 1;
-    if (calls === 1) throw new Error("timed out");
-    const message = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
-    const reply = Buffer.from(JSON.stringify({ ok: false, error: "stale", boot_id: message.boot_id, seq: message.seq }));
-    return { status: 409, body: reply, signature: sign(KEY, reply) };
+/** Core's signed refusal of one message. */
+function refusal(body: Buffer, status: number, error: string): Reply {
+  const message = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
+  const reply = Buffer.from(JSON.stringify({ ok: false, error, boot_id: message.boot_id, seq: message.seq }));
+  return { status, body: reply, signature: sign(KEY, reply) };
+}
+
+test("a message Core calls stale goes again under a new seq, once; stale still, it is dropped with a warning (#303)", async () => {
+  for (const again of ["taken", "stale"]) {
+    const seqs: number[] = [];
+    const warned: string[] = [];
+    const core = fakeCore(() => ({ ok: true }));
+    const post: Post = async (socket, body, signature) => {
+      const message = JSON.parse(body.toString("utf8")) as Record<string, unknown>;
+      seqs.push(message.seq as number);
+      if (seqs.length === 1) throw new Error("timed out");
+      if (seqs.length === 2 || again === "stale") return refusal(body, 409, "stale");
+      return core.post(socket, body, signature);
+    };
+    const { link: one, cleanup } = link(post);
+    try {
+      const retries = new Retries((reason) => warned.push(reason), Date.now, false);
+      await retries.send(one, "turn_end", { run_id: "r1", success: true });
+      await retries.flush();
+      assert.equal(retries.size, 0);
+      assert.deepEqual(seqs, [1, 1, 2]);
+      assert.deepEqual(core.seen.map((m) => [m.type, m.run_id]), again === "taken" ? [["turn_end", "r1"]] : []);
+      assert.equal(warned.some((w) => w.startsWith("turn_end (1): dropped")), again === "stale");
+    } finally {
+      cleanup();
+    }
+  }
+});
+
+test("a message the resend queue drops is warned of (#296)", async () => {
+  const down: Post = async () => {
+    throw new Error("connect ENOENT");
+  };
+  const { link: one, cleanup } = link(down);
+  try {
+    let now = 1_000_000;
+    const warned: string[] = [];
+    const retries = new Retries((reason) => warned.push(reason), () => now, false);
+    for (let i = 0; i < 101; i += 1) await retries.send(one, i === 0 ? "turn_reply" : "turn_end", { run_id: `r${i}` });
+    assert.deepEqual(warned.filter((w) => w.includes("dropped")), ["turn_reply (1): dropped, over 100 messages wait for Core"]);
+    now += 600_001;
+    await retries.flush();
+    // one line for them all: the log takes one line a minute of each reason
+    assert.deepEqual(warned.filter((w) => w.includes("10 minutes")), ["turn_end (100): dropped, Core did not take it for 10 minutes"]);
+  } finally {
+    cleanup();
+  }
+});
+
+test("the spool is pushed in the order the messages came (#308)", async () => {
+  const dir = spoolDir();
+  const core = fakeCore(() => ({ ok: true }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const spool = new Spool(dir);
+    for (const id of ["10", "9", "100"]) spool.write({ chat_id: "222222", message_id: id, text: id });
+    await spool.push(one);
+    assert.deepEqual(core.seen.map((m) => (m.facts as Record<string, unknown>).message_id), ["9", "10", "100"]);
+  } finally {
+    cleanup();
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("a spooled message Core refuses stays, and the push goes on with the others (#447)", async () => {
+  const dir = spoolDir();
+  const core = fakeCore(() => ({ ok: true }));
+  const post: Post = async (socket, body, signature) => {
+    const facts = (JSON.parse(body.toString("utf8")) as { facts?: Record<string, unknown> }).facts;
+    return facts?.message_id === "9" ? refusal(body, 500, "failed") : core.post(socket, body, signature);
   };
   const { link: one, cleanup } = link(post);
   try {
-    const retries = new Retries(() => {}, Date.now, false);
-    await retries.send(one, "turn_reply", { run_id: "r1", error: false });
-    await retries.flush();
-    assert.equal(retries.size, 1);
+    const spool = new Spool(dir);
+    for (const id of ["9", "10"]) spool.write({ chat_id: "222222", message_id: id, text: id });
+    await assert.rejects(spool.push(one), /500/); // told, once the others went
+    assert.deepEqual(readdirSync(dir), ["222222-9.json"]);
   } finally {
     cleanup();
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("entries Core refuses do not keep the push from those behind them (#447)", async () => {
+  const dir = spoolDir();
+  const core = fakeCore(() => ({ ok: true }));
+  const post: Post = async (socket, body, signature) => {
+    const facts = (JSON.parse(body.toString("utf8")) as { facts: { message_id: string } }).facts;
+    return Number(facts.message_id) < 20 ? refusal(body, 500, "failed") : core.post(socket, body, signature);
+  };
+  const { link: one, cleanup } = link(post);
+  try {
+    const spool = new Spool(dir);
+    for (let id = 1; id < 40; id += 1) spool.write({ chat_id: "222222", message_id: String(id), text: "x" });
+    await assert.rejects(spool.push(one), /500/);
+    assert.equal(core.seen.length, 10); // what Core takes is bounded as before
+    assert.equal((core.seen[0]?.facts as { message_id: string }).message_id, "20");
+  } finally {
+    cleanup();
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("a turn tells Core of every message its session spooled that is still due (#373)", async () => {
+  const dir = spoolDir();
+  const core = fakeCore((m) =>
+    m.type === "spooled" ? { ok: true } : m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: [] } : { outcome: "block", message: "x" },
+  );
+  const { link: one, cleanup } = link(failingDispatch(core));
+  try {
+    const masker = new Masker();
+    masker.setTable([]);
+    const spool = new Spool(dir);
+    const hooks = hookHandlers(one, () => {}, { spool, masker });
+    const session = "agent:main:telegram:direct:222222:thread:222222:8";
+    const turn = async (runId: string) => {
+      const ctx = { runId, chatId: "222222", senderId: "222222", sessionKey: session };
+      await hooks.before_prompt_build({}, ctx);
+      await hooks.before_agent_run({ prompt: "p" }, ctx);
+    };
+    const say = (id: string) =>
+      hooks.before_dispatch({ messageId: id, senderId: "222222", sessionKey: session, content: id, timestamp: 5 }, { conversationId: "222222" });
+    await say("5501");
+    await say("5502");
+    await turn("j1"); // OpenClaw joined the two into one run
+    await spool.push(one); // Core has them now
+    await say("5503");
+    await turn("j2"); // the third message's own turn finds the second's mark, and its own
+    await turn("j3");
+    assert.deepEqual(
+      core.seen.filter((m) => m.type === "turn_start").map((m) => [m.spooled_messages, m.in_spool]),
+      [[["5501", "5502"], true], [["5502", "5503"], true], [["5503"], true]],
+    );
+  } finally {
+    cleanup();
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("a push stops at a Core that does not answer", async () => {
+  const dir = spoolDir();
+  let calls = 0;
+  const down: Post = async () => {
+    calls += 1;
+    throw new Error("connect ENOENT");
+  };
+  const { link: one, cleanup } = link(down);
+  try {
+    const spool = new Spool(dir);
+    for (const id of ["9", "10"]) spool.write({ chat_id: "222222", message_id: id, text: id });
+    await assert.rejects(spool.push(one), /ENOENT/);
+    assert.equal(calls, 1);
+  } finally {
+    cleanup();
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("a message that could not be spooled is warned of beside why Core missed it (#300)", async () => {
+  const dir = spoolDir();
+  const down: Post = async () => {
+    throw new Error("connect ENOENT");
+  };
+  const { link: one, cleanup } = link(down);
+  try {
+    const warned: string[] = [];
+    const spool = new Spool(join(dir, "gone")); // no such folder: the write fails
+    const hooks = hookHandlers(one, (reason) => warned.push(reason), { spool });
+    const event = { messageId: "6301", senderId: "222222", sessionKey: MEMBER_SESSION, content: "hello", timestamp: 5 };
+    assert.equal(await hooks.before_dispatch(event, { conversationId: "222222" }), undefined);
+    assert.ok(warned.some((w) => w.startsWith("spool: ENOENT")), warned.join());
+    assert.ok(warned.includes("dispatch: connect ENOENT"), warned.join());
+    // one with files too: claimed with nothing kept, it would be lost and nobody told. Its turn goes to the gate, which
+    // lets no run of a message Core does not know reach the model
+    hooks.message_received({ messageId: "6302", media: [{ path: "/in/a.pdf" }] }, { conversationId: "222222" });
+    assert.equal(await hooks.before_dispatch({ ...event, messageId: "6302" }, { conversationId: "222222" }), undefined);
+  } finally {
+    cleanup();
+    rmSync(dir, { recursive: true });
   }
 });
 
@@ -2675,8 +2842,8 @@ test("the turn of a message the plugin spooled tells Core so, and only that turn
       assert.deepEqual(await hooks.before_agent_run({ prompt: "p" }, ctx), { outcome: "block", reason: "klepa", message: "held" });
     }
     assert.deepEqual(
-      core.seen.filter((m) => m.type === "turn_start").map((m) => [m.run_id, m.spooled]),
-      [["run-1", true], ["run-2", undefined]],
+      core.seen.filter((m) => m.type === "turn_start").map((m) => [m.run_id, m.spooled, m.spooled_messages, m.in_spool]),
+      [["run-1", true, ["4242"], true], ["run-2", undefined, undefined, undefined]],
     );
   } finally {
     cleanup();
