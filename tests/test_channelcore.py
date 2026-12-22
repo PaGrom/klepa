@@ -2,21 +2,12 @@
 app's factories and the plugin scripted over the real socket."""
 
 import asyncio
-<<<<<<< HEAD
-=======
 import json
->>>>>>> origin/main
 import re
 from pathlib import Path
 
 import pytest
 
-<<<<<<< HEAD
-import fakeadapter
-from channelcore import ChannelCore
-from helpers import MEMBER, query, wait_until
-from klepa_core.host import openclaw
-=======
 import channelcore
 import fakeadapter
 from channelcore import ChannelCore
@@ -24,7 +15,6 @@ from helpers import MEMBER, query, wait_until
 from klepa_core.gatekeeper.service import Gatekeeper
 from klepa_core.host import openclaw
 from klepa_core.host.adapter import AdapterServer
->>>>>>> origin/main
 from klepa_core.host.supervisor import HostTiming
 
 FAST = HostTiming(tick=0.05, hold_after=1.0, channel_status=0.2, process_check=0.1)
@@ -101,8 +91,6 @@ async def test_the_scripted_plugin_gives_a_heartbeat_up_when_the_real_one_does(s
         assert gave_up
         with pytest.raises(TimeoutError):
             await heartbeat
-<<<<<<< HEAD
-=======
 
 
 async def test_a_plugin_without_the_model_request_guard_keeps_the_channel_stopped(channel_config, monkeypatch, fake_tg):
@@ -178,4 +166,3 @@ async def test_a_hand_over_core_failed_fails_the_test(channel_config, monkeypatc
     await wait_until(lambda: core.failed, timeout=10)
     with pytest.raises(AssertionError, match="500"):
         await core.__aexit__(None, None, None)
->>>>>>> origin/main
