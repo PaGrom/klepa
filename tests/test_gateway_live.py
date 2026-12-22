@@ -11,6 +11,7 @@ proxy lets no model call out; stage 1 blocks every turn before the model anyway.
 import asyncio
 import contextlib
 import dataclasses
+import functools
 import hashlib
 import json
 import os
@@ -282,7 +283,14 @@ async def test_the_model_has_only_cores_tools(stand_args):
         from klepa_core.host import sessions
 
         # review of #513: the forgets find a member's sessions through the gateway's list, so it lists every agent's
-        assert session in await asyncio.to_thread(sessions.listed_keys, core_app._session_call(cfg), layout)
+        listed_now = functools.partial(sessions.listed_keys, core_app._session_call(cfg), layout)
+        assert session in await asyncio.to_thread(listed_now)
+        for _ in range(20):  # the gate's probes leave no session: each is deleted once its probe is over (#749)
+            probes = [key for key in await asyncio.to_thread(listed_now) if "klepa-" in key]
+            if not probes:
+                break
+            await asyncio.sleep(0.5)
+        assert probes == []
         params = json.dumps({"sessionKey": session})
         answer = rt.openclaw_json(runtime, layout, "gateway", "call", "tools.effective", "--params", params)
         assert answer["profile"] == "minimal"
@@ -980,6 +988,27 @@ async def test_the_model_closes_a_draft_of_photos_that_are_no_document(stand_arg
         await asyncio.sleep(3)
         assert (live.telegram.photos, live.telegram.documents) == ([], [])
         assert query(live.cfg, "SELECT state FROM draft")[0]["state"] == "declined"
+
+
+async def test_a_caption_that_is_openclaws_command_resets_nothing(stand_args, fake_model, tmp_path):
+    """#756: a file's turn begins with its caption, and OpenClaw took `/reset ...` there as its own command: the
+    person's conversation was gone. The model hears the caption, with what was said before."""
+
+    def script(request):
+        if reading_of(request):
+            return read_the_page(request)
+        before = "the parrot is green" in json.dumps(request.messages[: request.human_index])
+        return fakemodel.Say(f"HEARD {request.human.count('tell me its colour')}, before: {before}")
+
+    fake_model.script = script
+    readers = processing_section(processing_config(tmp_path / "readers"))
+    async with stand(stand_args, fake_model, extra=readers) as live:
+        await ready(live)
+        live.telegram.add_text(MEMBER, "the parrot is green")
+        await wait_until(lambda: "HEARD 0, before: False" in live.sent(), timeout=60)
+        live.telegram.add_photo(MEMBER, big_photo("teal"), caption="/reset tell me its colour")
+        await wait_until(lambda: len([text for text in live.sent() if text.startswith("HEARD")]) == 2, timeout=90)
+        assert "HEARD 1, before: True" in live.sent()
 
 
 async def test_a_picture_from_view_page_reaches_the_model_as_an_image(stand_args, fake_model, tmp_path):

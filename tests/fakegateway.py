@@ -30,6 +30,8 @@ class FakeGateway:
         self.connects: list[dict[str, Any]] = []  # answers to the next connects: an error each, else hello-ok
         self.scopes: list[str] | None = None  # what hello grants; None: what was asked for
         self.answer: Callable[[web.WebSocketResponse, dict[str, Any]], Awaitable[None]] = self.ok
+        self.goodbyes = 0  # so many connections are closed cleanly before the challenge
+        self.open = 0  # connections now
         self.port = 0
         self._runner: web.AppRunner | None = None
 
@@ -61,6 +63,18 @@ class FakeGateway:
         ws = web.WebSocketResponse(max_msg_size=64 << 20)
         await ws.prepare(request)
         self.headers.append(dict(request.headers))
+        self.open += 1
+        try:
+            await self._speak(ws)
+        finally:
+            self.open -= 1
+        return ws
+
+    async def _speak(self, ws: web.WebSocketResponse) -> None:
+        if self.goodbyes:
+            self.goodbyes -= 1
+            await ws.close()
+            return
         await ws.send_json({"type": "event", "event": "connect.challenge", "payload": {"nonce": "n", "ts": 1}})
         async for message in ws:
             frame = json.loads(message.data)
@@ -73,4 +87,3 @@ class FakeGateway:
             else:
                 granted = frame["params"]["scopes"] if self.scopes is None else self.scopes
                 await self.say(ws, frame, payload={"type": "hello-ok", "protocol": 4, "auth": {"scopes": granted}})
-        return ws

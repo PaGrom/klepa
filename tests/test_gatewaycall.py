@@ -7,14 +7,15 @@ import re
 import pytest
 
 from fakegateway import STARTING, TOKEN, FakeGateway, refusal
-from helpers import BASE_CONFIG, MEMBER, free_port, with_host
+from helpers import BASE_CONFIG, MEMBER, free_port, wait_until, with_host
 from klepa_core import app
 from klepa_core.host import gatewaycall, reference
 from klepa_core.host import runtime as rt
 from klepa_core.host.agents import Agents
 from klepa_core.host.gatewaycall import Gateway, GatewayCallError, call
 from klepa_core.host.replay import turn_params
-from klepa_core.host.supervisor import NOT_ADMITTED
+from klepa_core.host.supervisor import NOT_ADMITTED, GatewayState
+from test_supervisor import FULL, make, running  # noqa: F401 (the supervisor's fixture)
 
 SECRET_WORDS = "the person's private words"
 
@@ -40,6 +41,7 @@ async def test_a_call_shows_the_token_asks_for_the_least_scope_and_gives_the_pay
     assert connect["auth"] == {"token": TOKEN}
     assert (connect["role"], connect["scopes"]) == ("operator", ["operator.read"])
     assert (connect["client"]["id"], connect["client"]["mode"]) == ("cli", "cli")  # else the scopes are emptied
+    assert connect["caps"] == ["ultrafast", "question-form-message", "session-scoped-events"]  # a run's tools by them
     assert "device" not in connect
     assert not {"Origin", "Cookie", "Authorization"} & set(fake.headers[0])
     assert fake.asked == [("channels.status", {"channel": "telegram"})]
@@ -122,6 +124,37 @@ async def test_a_gateway_that_starts_is_asked_again(fake, at):
     assert len(fake.asked) == 1
 
 
+async def test_a_clean_goodbye_before_the_challenge_is_tried_once_more(fake, at):
+    """A gateway that is just coming up, as OpenClaw's client takes it."""
+    fake.goodbyes = 1
+    assert await call(at(fake.port), "agent", {}, seconds=5) == {"done": "agent"}
+    fake.goodbyes, fake.headers = 99, []
+    with pytest.raises(GatewayCallError) as failed:
+        await call(at(fake.port), "agent", {}, seconds=5)
+    assert (failed.value.code, failed.value.sent) == ("CLOSED", False)
+    assert len(fake.headers) == 2
+
+
+async def test_the_gateways_pause_has_a_limit(fake, at, monkeypatch):
+    """Else one large number would cost the call its whole time."""
+    pauses, sleep = [], asyncio.sleep
+
+    async def noted(seconds):
+        pauses.append(seconds)
+        await sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", noted)
+    fake.connects = [STARTING | {"retryAfterMs": 600_000}]
+    answers = [STARTING | {"retryAfterMs": 600_000, "details": {"reason": "startup-sidecars", "method": "agent"}}]
+
+    async def later(ws, frame):
+        await (fake.say(ws, frame, error=answers.pop()) if answers else fake.ok(ws, frame))
+
+    fake.answer = later
+    await call(at(fake.port), "agent", {}, seconds=5)
+    assert pauses == [2.0, 8.0]
+
+
 async def test_a_request_the_starting_gateway_did_not_take_is_sent_again(fake, at):
     answers = [STARTING | {"details": {"reason": "startup-sidecars", "method": "agent"}}]
 
@@ -183,7 +216,7 @@ async def test_a_silent_gateway_costs_the_calls_own_time(fake, at):
 
 async def test_an_answer_counts_however_late_the_close_comes(fake, at, monkeypatch):
     """A launched turn must not be given up because the gateway was slow to say goodbye."""
-    monkeypatch.setattr(gatewaycall, "CLOSE_SECONDS", 0.2)
+    monkeypatch.setattr(gatewaycall, "CLOSE_SECONDS", 1.0)  # longer than the call's own time
     hold = asyncio.Event()
 
     async def answer_then_hang(ws, frame):
@@ -192,7 +225,7 @@ async def test_an_answer_counts_however_late_the_close_comes(fake, at, monkeypat
 
     fake.answer = answer_then_hang
     begun = asyncio.get_running_loop().time()
-    assert await call(at(fake.port), "agent", {}, seconds=0.5) == {"done": "agent"}
+    assert await call(at(fake.port), "agent", {}, seconds=0.4) == {"done": "agent"}
     assert asyncio.get_running_loop().time() - begun < 5
     hold.set()
 
@@ -211,6 +244,24 @@ async def test_a_cancelled_call_ends_at_once(fake, at):
     done, _ = await asyncio.wait({task}, timeout=5)
     assert done
     assert task.cancelled()
+
+
+@pytest.mark.parametrize("ends", ["cancelled", "timeout", "refused", "not_let_in"])
+async def test_no_connection_outlives_its_call(fake, at, ends):
+    async def bad(ws, frame):
+        if ends == "refused":
+            await fake.say(ws, frame, error=refusal("INVALID_REQUEST", "no"))
+
+    fake.answer = bad
+    fake.scopes = [] if ends == "not_let_in" else None
+    task = asyncio.create_task(call(at(fake.port), "agent", {}, seconds=0.3 if ends == "timeout" else 30))
+    if ends == "cancelled":
+        await wait_until(lambda: fake.asked)
+        task.cancel()
+    with pytest.raises((GatewayCallError, asyncio.CancelledError)) as failed:
+        await task
+    await wait_until(lambda: fake.open == 0)
+    assert failed.value is not None  # held until here: its frames keep a session nobody closed alive
 
 
 # ---- what nobody may read ----
@@ -278,6 +329,42 @@ async def test_the_channel_the_launches_and_the_forgets_go_to_cores_own_gateway(
     assert [method for method, _ in fake.asked] == methods
 
 
+async def test_each_kind_of_call_has_its_limit(core_cfg, monkeypatch):
+    limits = {}
+
+    def blocking(gateway, method, params, *, seconds):
+        limits[method] = seconds
+        return {}
+
+    async def awaited(gateway, method, params, *, seconds, expect_final=False):
+        return blocking(gateway, method, params, seconds=seconds)
+
+    monkeypatch.setattr(gatewaycall, "call", awaited)
+    monkeypatch.setattr(gatewaycall, "call_blocking", blocking)
+    await app._channel(core_cfg, Events()).rpc("channels.status", {})  # the supervisor's loop waits for it
+    await app._agent_rpc(core_cfg)({})
+    app._session_call(core_cfg)("sessions.list", {})
+    assert limits == {"channels.status": 10.0, "agent": 30.0, "sessions.list": 30.0}
+    await app._agent_probes(core_cfg, Events())[0]("agent:main:klepa-probe:ab12", 150.0)
+    assert limits["agent"] == 155.0
+
+
+async def test_a_probe_nobody_answers_is_silence_and_no_refusal(make, core_cfg, fake):  # noqa: F811
+    """The gate's own time ends first. The owner reads that the hooks were silent, not that OpenClaw refused."""
+
+    async def silent(ws, frame):
+        if frame["method"] != "agent":
+            await fake.ok(ws, frame)
+
+    fake.answer = silent
+    supervisor, _, _ = make()
+    supervisor.agent_probe, supervisor.forget_session = app._agent_probes(core_cfg, Events())
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED, timeout=10)
+    assert supervisor.reason == "probe"
+
+
 async def test_a_probe_waits_for_the_runs_end_and_keeps_the_gateways_words(core_cfg, fake):
     events = Events()
     probe, _ = app._agent_probes(core_cfg, events)
@@ -301,15 +388,21 @@ async def test_a_gateway_that_does_not_let_core_in_says_why_in_the_log_of_events
     fake.connects = [refusal("INVALID_REQUEST", "no", details={"code": "PROTOCOL_MISMATCH"})]
     with pytest.raises(GatewayCallError):
         await probe("agent:main:klepa-probe:ab12", 5.0)
-    assert events == [("gateway_refused_core", {"code": "PROTOCOL_MISMATCH"})]
+    assert events == [("probe_not_sent", {"code": "PROTOCOL_MISMATCH"})]
 
 
-@pytest.mark.parametrize("words", ["/new passport", "/reset", " /NEW\nphoto"])
+def test_an_event_has_a_failures_kind_and_code_and_never_its_text():
+    failed = GatewayCallError("agent", "INVALID_REQUEST", SECRET_WORDS, sent=True)
+    assert gatewaycall.failure(failed) == {"error": "GatewayCallError", "code": "INVALID_REQUEST"}
+    assert gatewaycall.failure(RuntimeError(SECRET_WORDS)) == {"error": "RuntimeError"}
+
+
+@pytest.mark.parametrize("words", ["/new passport", "/reset", " /NEW\nphoto", "\ufeff/new x", "/new\ufeffx"])
 def test_a_turn_core_starts_never_begins_with_openclaws_command(words):
     """#756: a file's turn begins with its caption, and OpenClaw would reset the person's conversation."""
     row = {"chat_id": MEMBER}
     said = turn_params(row, None, Agents(), words, "replay-1")["message"]
-    assert not re.match(r"\s*/(new|reset)", said, re.IGNORECASE)
+    assert not re.match(r"[\s\ufeff]*/(new|reset)", said, re.IGNORECASE)
     assert said.endswith(words)
     for plain in ("/newspaper", "a /new one", "the lease"):
         assert turn_params(row, None, Agents(), plain, "replay-1")["message"] == plain

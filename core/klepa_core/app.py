@@ -702,6 +702,9 @@ def _offer_models_when_gone(
 CHANNEL_CALL_SECONDS = 10.0  # the supervisor's loop and Core's stop wait for these
 AGENT_CALL_SECONDS = 30.0  # until the gateway has taken the run
 SESSION_CALL_SECONDS = 30.0  # a delete writes the transcript's archive
+# a probe's call outlives the gate's own time for it, and the gate ends it: one that gave up at the same moment would
+# read as OpenClaw's refusal where the hooks were silent
+PROBE_EXTRA_SECONDS = 5.0
 
 
 def _own_gateway(cfg: Config) -> gatewaycall.Gateway:
@@ -886,10 +889,11 @@ def _agent_probes(
         text = MODEL_PROBE_TEXT if ":klepa-modelprobe:" in key else PROBE_TEXT
         params = {"message": text, "sessionKey": key, "deliver": False, "idempotencyKey": key.rsplit(":", 1)[-1]}
         try:
-            return await gatewaycall.call(gateway, "agent", params, seconds=budget, expect_final=True)
+            seconds = budget + PROBE_EXTRA_SECONDS
+            return await gatewaycall.call(gateway, "agent", params, seconds=seconds, expect_final=True)
         except gatewaycall.GatewayCallError as exc:
-            if not exc.sent:  # the gate only sees that no turn came: a refused token or protocol says why here
-                events.log("gateway_refused_core", {"code": exc.code})
+            if not exc.sent:  # the gate only sees that no turn came: a refused token, or no gateway, is told here
+                events.log("probe_not_sent", {"code": exc.code})
             raise
 
     async def forget(key: str) -> bool:  # deleted, not reset: a reset would make the probe's session again

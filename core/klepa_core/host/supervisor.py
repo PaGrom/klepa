@@ -86,7 +86,7 @@ class Expectations:
     version: str | None = None  # the OpenClaw release the adapter was proven with (spec 14.1)
 
 
-PROBE_AGAIN_MOST = 12.0  # each try starts Node, and a gateway that recovers is to be found soon
+PROBE_AGAIN_MOST = 12.0  # a gateway that recovers is to be found soon
 
 
 @dataclass(frozen=True)
@@ -203,9 +203,9 @@ def _refusal(run: asyncio.Task[Any]) -> str | None:
     return "not_admitted" if NOT_ADMITTED in answer["error"] else "other"
 
 
-# The code OpenClaw appends to a failed run's message ("... | 401": its failover status for the provider's refusal),
-# which the CLI prints as JSON, so the message may end in a quote. A string code or none reads as silence (#540)
-_STATUS = re.compile(r"\|\s*(\d{3})\s*(?:\"|$)", re.MULTILINE)
+# The code OpenClaw appends to a failed run's message ("... | 401": its failover status for the provider's refusal).
+# A string code or none reads as silence (#540)
+_STATUS = re.compile(r"\|\s*(\d{3})\s*$", re.MULTILINE)
 # OpenClaw's failover statuses as Core's kinds, as the plugin maps their reasons (index.ts): auth 401, auth_permanent
 # 403 and session_expired 410 are a sign-in; model_not_found 404 the model's own; the rest the provider's error
 _STATUS_KINDS = {"401": "auth", "403": "auth", "410": "auth", "404": "model"}

@@ -1661,12 +1661,17 @@ comes through the plugin.
     replay, which has the run's key, decides. The exception is the starting gateway's own word that it did not take it.
   - *At once.* A gateway that is not there, a wrong token and another protocol fail without a second try, for the
     supervisor's loop and Core's stop wait for these calls. Each call has one limit for all its steps: 10 s for the
-    channel, 30 s for a launch and for a session.
+    channel, 30 s for a launch and for a session. A forget is two calls for each session, a prune or the jobs'
+    cleaning at least one, so a batch may take longer: a stop in the middle of one waits for it, until launchd ends Core
+    after 20 s, and what was left is tried again.
+    The start gate ends its probes itself when their time is over; their calls have 5 s more, so silent hooks are
+    not taken for a refusal.
   - *Nothing private outside it.* The words never stand on a command line, which `ps` shows to every local user (#310,
-    #337); the token is read for each call and goes to the loopback port alone; an error is logged by its kind.
+    #337); the token is read for each call and goes to the loopback port alone; an error is logged by its kind and code.
   - *The same frames as OpenClaw's own client.* `tests/test_gatewaycall_frames.py` runs that client against a fake
     gateway and compares, so an OpenClaw bump shows what changed there.
-  - A connect the gateway refuses to a probe is the event `gateway_refused_core`, with OpenClaw's code.
+  - A probe that never reached the gateway is the event `probe_not_sent`: with OpenClaw's code when it refused the
+    connect, else Core's own (`UNREACHABLE`, `TIMEOUT`, `NO_TOKEN`).
   - *No command of OpenClaw's* (#756): a message that begins with `/new` or `/reset` would reset the session, and a
     file's turn begins with its caption, so Core puts a line of its own before such a text.
   - `host install`, `host login` and the checks before a start still run OpenClaw's command line.
@@ -2275,14 +2280,14 @@ instruction and tools of their own:
 - **The launch.** The reader issues the unit's message (kind `reading`) to the reader peer of its space. Core then
   registers the run `job-<message id>` on the gateway's boot and calls `agent` with the unit's text, the session
   `agent:main:klepa-job:<message id>`, `deliver: false` and that run id as the idempotency key. A refused call ends
-  the run and logs `job_launch_failed` with the error's kind only. Such a failure counts apart from the model's
+  the run and logs `job_launch_failed` with the error's kind and code only. Such a failure counts apart from the model's
   attempts: the reader backs off (1, 5, then 30 minutes), and after five it holds the unit; a held reading alerts.
 - **Whose run it is.** A job's hooks name no chat and no sender. Core takes them from its registration, and only on
   the job's own session: a `job-` run on another session, or one Core never registered, is refused. The run gets
   the unit's instruction and tools; a person's session never gets them.
 - **A gateway that refuses jobs.** After a refused launch every unit waits: 1, 5, then 30 minutes for refusals in a
-  row. On the third the owner gets `jobs_not_starting`. A launch whose call failed though the job ran (the CLI gave
-  up on the answer) is settled by what the job did.
+  row. On the third the owner gets `jobs_not_starting`. A launch whose call failed though the job ran (no answer
+  came in time) is settled by what the job did.
 - **The end.** With `deliver: false` OpenClaw sends nothing, so no reply hook runs. The run's `agent_end` is its
   reply: `turn_end` carries success, or the error's kind (`rate_limit`, `auth`, ...), never its text. OpenClaw's
   `agent_end` says success for a run whose provider call failed, so the plugin reads the failure from the run's last

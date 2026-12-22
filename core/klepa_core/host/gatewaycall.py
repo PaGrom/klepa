@@ -60,6 +60,13 @@ class GatewayCallError(HostRuntimeError):
         self.code, self.sent = code, sent
 
 
+def failure(exc: Exception) -> dict[str, str]:
+    """What an event says of a call that failed: its kind, and the code of a gateway's. Never its text, which may
+    carry a person's words."""
+    kind = {"error": type(exc).__name__}
+    return kind | {"code": exc.code} if isinstance(exc, GatewayCallError) else kind
+
+
 class _Closed(Exception):
     def __init__(self, code: int | None, reason: str) -> None:
         super().__init__()
