@@ -351,6 +351,22 @@ def test_a_reading_out_of_time_while_the_provider_is_asked_again_backs_off(worke
     assert "reading_stuck" not in alerts.raised
 
 
+def test_a_long_page_saved_in_part_after_a_failed_attempt_is_read_again(worker):
+    """The provider was busy once, then the second attempt ran out of time while it saved: a part is not the page."""
+    from klepa_core.host import reader as reader_module
+
+    reader, conn, _, _, _, _, _ = worker
+    photo(conn, "p1", "owner")
+    reader.queue_reading("p1", 1)
+    asyncio.run(reader.step())
+    saved(conn, conn.execute("SELECT id FROM reading").fetchone()[0], "p1")
+    reader.failing = lambda asked: "provider"
+    reader.current.running_seconds = reader_module.READ_SECONDS
+    asyncio.run(reader.step())
+    row = conn.execute("SELECT state, attempts FROM reading").fetchone()
+    assert (row["state"], row["attempts"]) == ("queued", 1)
+
+
 def test_failed_launches_pause_every_unit_and_tell_the_owner_once(worker):
     """Review I2: a gateway that refuses every job is no unit's fault: the reader waits as a whole, and says so."""
     from klepa_core.host import reader as reader_module

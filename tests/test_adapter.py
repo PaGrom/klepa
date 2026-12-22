@@ -818,6 +818,18 @@ async def test_the_sent_text_of_a_hold_answers_nothing(channel, run_id):
     assert not live_run(conn, run_id)  # the replay's, once the hold is over
 
 
+async def test_what_waits_for_an_answer_goes_after_a_failures_text_too(channel):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    told = []
+    adapter_server.answer_sent = lambda *asked: told.append(asked)
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.send("turn_reply", run_id="run-1", error=True, error_kind="other")
+    assert answered(conn, row)
+    await adapter.send("turn_sent", run_id="run-1", success=True, message_id="900")
+    assert told == [(MEMBER, 10, 900)]
+
+
 async def test_a_text_sent_again_after_it_was_lost_gets_its_answer(channel):
     """OpenClaw never ran the first one, so the plugin still takes the next prompt of that text for it."""
     adapter_server, adapter, conn, journal = channel
