@@ -502,10 +502,9 @@ def update_item(conn: sqlite3.Connection, item: int, now: float, **fields: objec
     conn.execute("UPDATE item SET updated_at = ? WHERE id = ?", (now, item))
 
 
-def same_item(conn: sqlite3.Connection, person: str, text: str, on_date: date | None) -> int | None:
-    """An open item the person sees, of the same thing on the same day: asked again, most likely a change."""
+def same_items(conn: sqlite3.Connection, person: str, text: str, on_date: date | None) -> list[int]:
+    """The open items the person sees, of the same thing on the same day, the oldest first: asked again, most likely a
+    change. There may be one for each person (#267 M5)."""
     wanted, day = gist(text), None if on_date is None else on_date.isoformat()
-    for row in conn.execute("SELECT * FROM item WHERE state = 'open' AND on_date IS ? ORDER BY id", (day,)):
-        if gist(str(row["text"])) == wanted and item_visible(conn, person, row):
-            return int(row["id"])
-    return None
+    rows = conn.execute("SELECT * FROM item WHERE state = 'open' AND on_date IS ? ORDER BY id", (day,)).fetchall()
+    return [int(row["id"]) for row in rows if gist(str(row["text"])) == wanted and item_visible(conn, person, row)]

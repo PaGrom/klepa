@@ -58,6 +58,7 @@ DONE = "reminder_done:"
 LATER = "reminder_later:"
 WORDS_SECONDS = 120.0  # a firing's words wait this long for the model, then Core's template goes (2026-12-18)
 NIGHT_DRIFT_SECONDS = 5 * 60.0  # a yes to a night time holds this much later: "in a minute" counted again (#407)
+NIGHT_SLOW_SECONDS = 3600.0  # and, its moment past, for "in a minute" counted from now, this long after the question
 NIGHT_ANSWER_SECONDS = 24 * 3600.0  # a night question nobody answered in a day is gone: a "no" is never seen
 
 
@@ -761,7 +762,7 @@ class Reminders:
         """The model was told to ask the person about a time in their quiet hours, in the turn for this message. Every
         moment asked is kept, since one question may be about several (#571), and in the database, so a restart
         between the question and the yes forgets nothing (#576); one asked again keeps only the newer question, and
-        moments already past are dropped."""
+        moments already past are dropped once no answer can use them."""
         if message_id is None:
             return
         now = datetime.fromtimestamp(self.clock(), moment.tzinfo)
@@ -770,8 +771,9 @@ class Reminders:
             "DELETE FROM night_question WHERE person_id = ? AND chat_id = ? AND asked_at < ?",
             (person, chat_id, self.clock() - NIGHT_ANSWER_SECONDS),
         )
-        for when in self._night_asked(person, chat_id):
-            if datetime.fromisoformat(when) + drift < now:
+        for when, (_, asked_at) in self._night_asked(person, chat_id).items():
+            slow = self.clock() <= asked_at + NIGHT_SLOW_SECONDS  # a slow yes may still answer it (#409)
+            if datetime.fromisoformat(when) + drift < now and not slow:
                 self.night_use(person, chat_id, when)
         self.conn.execute(
             "INSERT INTO night_question(person_id, chat_id, moment, message_id, asked_at) VALUES (?, ?, ?, ?, ?) "
@@ -780,26 +782,42 @@ class Reminders:
             (person, chat_id, moment.isoformat(), message_id, self.clock()),
         )
 
-    def _night_asked(self, person: str, chat_id: int) -> dict[str, int]:
+    def _night_asked(self, person: str, chat_id: int) -> dict[str, tuple[int, float]]:
+        """The moments asked about: the message each question was for, and when it was asked."""
         rows = self.conn.execute(
-            "SELECT moment, message_id FROM night_question WHERE person_id = ? AND chat_id = ? AND asked_at >= ?",
+            "SELECT moment, message_id, asked_at FROM night_question WHERE person_id = ? AND chat_id = ? "
+            "AND asked_at >= ?",
             (person, chat_id, self.clock() - NIGHT_ANSWER_SECONDS),
         ).fetchall()
-        return {str(row["moment"]): int(row["message_id"]) for row in rows}
+        return {str(row["moment"]): (int(row["message_id"]), float(row["asked_at"])) for row in rows}
 
     def night_match(self, person: str, chat_id: int, moment: datetime, message_id: int | None) -> str | None:
         """The asked moment the person's own later message answers for this moment: the latest asked up to a few
-        minutes before it, so the same one when it was asked (the model counts "in a minute" again in each turn).
+        minutes before it, so the same one when it was asked (the model counts "in a minute" again in each turn). An
+        answer that came after that moment, within the hour of the question, covers one as near to now (#409).
         Nothing is used up here: `night_use` does that once the whole call stands."""
         if message_id is None:
             return None
+        now = self.clock()
+
+        def near(when: str, asked_at: float) -> bool:
+            asked = datetime.fromisoformat(when)
+            if 0 <= (moment - asked).total_seconds() <= NIGHT_DRIFT_SECONDS:
+                return True
+            passed = asked.timestamp() <= now <= asked_at + NIGHT_SLOW_SECONDS
+            return passed and 0 <= moment.timestamp() - now <= NIGHT_DRIFT_SECONDS
+
         fits = [
             when
-            for when, question in self._night_asked(person, chat_id).items()
-            if question < message_id
-            and 0 <= (moment - datetime.fromisoformat(when)).total_seconds() <= NIGHT_DRIFT_SECONDS
+            for when, (question, asked_at) in self._night_asked(person, chat_id).items()
+            if question < message_id and near(when, asked_at)
         ]
         return max(fits, key=datetime.fromisoformat, default=None)  # the same moment, when asked
+
+    def night_message(self, person: str, chat_id: int, when: str) -> int | None:
+        """The person's message that an asked moment was about."""
+        asked = self._night_asked(person, chat_id).get(when)
+        return None if asked is None else asked[0]
 
     def night_use(self, person: str, chat_id: int, when: str) -> None:
         """An answered night allows its moment once."""

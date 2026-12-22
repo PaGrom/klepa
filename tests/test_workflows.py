@@ -64,6 +64,14 @@ def test_steps_of_a_document_workflow_are_checked():
         check_steps("date", GOOD, space="shared", members=MEMBERS)
 
 
+def test_a_null_in_a_step_is_as_if_left_out():
+    """#208."""
+    steps = [{"kind": "remind", "to": "owner", "before_days": None}]
+    assert check_steps("document", steps, space="shared", members=MEMBERS)[0]["before_days"] == 0
+    with pytest.raises(WorkflowError, match="MM-DD"):
+        check_steps("document", [{"kind": "summary", "on": None}], space="shared", members=MEMBERS)
+
+
 def test_a_personal_workflow_sends_only_to_its_own_person():
     steps = [{"kind": "send", "to": "member"}]
     assert check_steps("document", steps, space="personal:member", members=MEMBERS)
