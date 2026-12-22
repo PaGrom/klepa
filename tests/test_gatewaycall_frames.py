@@ -1,5 +1,5 @@
-"""#749: Core's own client sends what OpenClaw's sends, frame for frame. OpenClaw's own is run for it, against the fake
-gateway: no gateway starts, and no model or network is needed. After an OpenClaw bump it shows what its client changed."""
+"""#749: Core's own client sends what OpenClaw's sends, frame for frame. OpenClaw's own is run for it against the fake
+gateway: no gateway starts, and it needs no model and no network. After an OpenClaw bump it shows what changed."""
 
 import asyncio
 import json
