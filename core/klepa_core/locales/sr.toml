@@ -266,6 +266,24 @@ alert_botapi_down = "⚠️ Klepin sopstveni Telegram server ne odgovara: poruke
 alert_topics_unavailable = "⚠️ Kartice u četovima sa Klepom nisu uključene: poruke idu bez kartica."
 service_mark = "🔧 Sistem · "
 
+# Words that name no thing: glue, days, and what every request or item is about. A person who says only these named
+# none of their items, so a removal of several does not follow (#653).
+[common]
+words = [
+    "bez", "bila", "bili", "bilo", "bio", "biti", "cele", "celi", "ceo", "daj", "dan", "dana", "danas", "dani",
+    "datum", "dodaj", "doći", "drugi", "dva", "gde", "godina", "godine", "hoću", "hvala", "ili", "ima", "imam",
+    "isto", "izbriši", "jedan", "jedna", "jedno", "još", "juče", "kad", "kada", "kako", "koja", "koje", "koji",
+    "lista", "mene", "meni", "mesec", "mesečno", "mnogo", "mogu", "moj", "moja", "moje", "moji", "molim", "može",
+    "nad", "nam", "nas", "naš", "nedelja", "nedelje", "nedelju", "nego", "nema", "neće", "nešto", "nije", "nikad",
+    "ništa", "njih", "novi", "oba", "obaveza", "obaveze", "obe", "obriši", "odmah", "onda", "opet", "otkaži", "ova",
+    "ovaj", "ove", "ovo", "ovog", "plati", "platiti", "plaćanje", "pod", "podseti", "podsetnici", "podsetnik",
+    "podsetnike", "posle", "poslednji", "pozvati", "pre", "preko", "prvi", "račun", "računa", "račune", "računi",
+    "sada", "sam", "samo", "sat", "sati", "sav", "stvar", "stvari", "sutra", "svaka", "svaki", "svako", "svakog",
+    "svaku", "sve", "svega", "svi", "svih", "taj", "tako", "takođe", "tamo", "tebe", "tri", "ujutru", "ukloni",
+    "uplata", "uveče", "van", "već", "veče", "višak", "vreme", "vrlo", "zadaci", "zadatak", "zajedno", "zato", "zbog",
+    "želim",
+]
+
 [cancel]
 words = ["otkaži", "otkazi", "откажи", "stop", "стоп", "cancel"]
 

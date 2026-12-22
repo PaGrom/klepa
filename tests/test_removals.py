@@ -6,7 +6,7 @@ by one, with quick answers; every removal can be undone. Items the person's own 
 import pytest
 
 from helpers import OWNER
-from klepa_core.host.tools import TOOLS, ToolRefused
+from klepa_core.host.tools import TOOLS, ToolRefused, names
 from test_memory_tools import call, four_facts, mem, turn  # noqa: F401  (mem is a fixture box needs)
 from test_plan_tools import box  # noqa: F401  (a fixture)
 
@@ -37,18 +37,48 @@ def test_the_items_the_person_named_go_together(box):  # noqa: F811
 
 
 def test_a_word_is_known_in_another_form_and_an_acronym_by_itself(box):  # noqa: F811
-    turn(box, OWNER, "run-1", "no more flower or EPS things, the caf\u00e9s neither", 10)
+    turn(box, OWNER, "run-1", "no more flower or EPS things, the caf\u00e9 neither", 10)
     ids = items(box, "Water the flowers", "Pay EPS", "Book a Cafe\u0301")
     assert [call(box, "drop", {"id": item})["status"] for item in ids] == ["dropped"] * 3
 
 
 def test_at_most_five_named_items_go_in_one_message(box):  # noqa: F811
-    turn(box, OWNER, "run-1", "remove all the bills", 10)
-    ids = items(box, *(f"Pay the {what} bill" for what in ("water", "gas", "phone", "heating", "parking", "garage")))
+    turn(box, OWNER, "run-1", "remove everything about the garage", 10)
+    ids = items(box, *(f"{what} the garage" for what in ("Paint", "Sweep", "Lock", "Rent", "Heat", "Sell")))
     for item in ids[:5]:
         call(box, "drop", {"id": item})
     with pytest.raises(ToolRefused, match="One removal per message"):
         call(box, "drop", {"id": ids[5]})
+
+
+@pytest.mark.parametrize(
+    ("said", "what"),
+    [
+        ("cancel them all please, this is too much", "check this week's mail"),
+        ("what is this? remove it", "pay this invoice"),
+        ("remove all the bills", "Pay the water bill"),
+        ("cancel all my reminders for every day", "drink water every day"),
+        ("cancel all reminders, call it off", "call the bank"),
+        ("remove the band practice", "call the bank"),
+        ("remove 2 of them", "buy 2 lamps"),
+    ],
+)
+def test_a_vague_request_names_no_item(said, what):
+    """The review of #655: a common word both sentences hold is no name."""
+    assert not names(said, what)
+
+
+@pytest.mark.parametrize(
+    ("said", "what"),
+    [
+        ("drop the gym and the vet", "Go to the gym"),
+        ("the vitamin ones", "Take vitamins"),
+        ("not the bank any more", "call the bank"),
+        ("remove the water bill and the gas bill", "Pay the water bill"),
+    ],
+)
+def test_a_thing_said_by_its_word_is_named(said, what):
+    assert names(said, what)
 
 
 def test_forwarded_words_name_nothing(box):  # noqa: F811

@@ -8,6 +8,7 @@ the turn answers. A signature copied from the model's history is useless: it fit
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import hmac
 import json
@@ -26,6 +27,7 @@ from ..events import EventLog
 from ..gatekeeper.drafts import DraftRefused
 from ..gatekeeper.outbox import Outbox
 from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused, normalize
+from ..locale import common_words
 from ..merge import reindex, resolve
 from ..nudges import NudgeRefused, Nudges
 from ..originals import READABLE, SENDABLE, original_document, stems
@@ -979,21 +981,34 @@ NAMED_REMOVALS = 5  # in one message, all told: a list is not emptied by one wor
 
 
 def _plain(text: str) -> list[str]:
-    """The words of a text, without case and accents."""
+    """The words of a text, without accents."""
     apart = unicodedata.normalize("NFD", text)
     return re.findall(r"\w+", "".join(ch for ch in apart if not unicodedata.combining(ch)))
 
 
+def _beginning(word: str) -> str:
+    """What a word's other forms share: all but its last two letters, four at least; a shorter word is itself."""
+    return word if len(word) <= 4 else word[: max(4, len(word) - 2)]
+
+
+@functools.cache
+def _common_beginnings() -> frozenset[str]:
+    return frozenset(_beginning(word) for entry in common_words() for word in _plain(entry))
+
+
 def names(said: str, what: str) -> bool:
-    """What was said holds a word of `what`, in any of its forms: a word of four letters or more by its beginning (as
-    `originals.stems`), an acronym whole. Shorter words are mostly in every sentence, so they name nothing."""
-    spoken = [word.casefold() for word in _plain(said)]
-    for word in _plain(what):
-        if len(word) >= 4 and not word.isdigit():
-            beginning = word.casefold()[: max(3, len(word) - 2)]
-            if any(len(other) >= 3 and other.startswith(beginning) for other in spoken):
+    """What was said holds a word of `what`: a word of five letters or more in any of its forms, a shorter one as it
+    is, one of two only as an acronym. Words that name nothing (glue, "every", "reminder", "bill": the locales'
+    `common`) do not count, so "cancel all I have" names no item (the review of #655)."""
+    spoken = {word.casefold() for word in _plain(said)}
+    for original in _plain(what):
+        word = original.casefold()
+        if word.isdigit() or _beginning(word) in _common_beginnings():
+            continue
+        if len(word) >= 5:
+            if any(other.startswith(_beginning(word)) for other in spoken):
                 return True
-        elif len(word) >= 2 and word.isupper() and word.casefold() in spoken:
+        elif word in spoken and (len(word) >= 3 or (len(word) == 2 and original.isupper())):
             return True
     return False
 

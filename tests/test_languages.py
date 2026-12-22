@@ -2,7 +2,7 @@
 
 import pytest
 
-from klepa_core.host.tools import _stems
+from klepa_core.host.tools import _stems, names
 from klepa_core.locale import load_locale
 from klepa_core.search import find, index_names, index_pages
 from klepa_core.spaces import is_private_caption
@@ -371,3 +371,36 @@ def test_a_yearless_date_in_another_month_word_is_refused():
     from klepa_core.knowledge import _backs
 
     assert not _backs("Родился 15 апреля", "date", "--03-15")
+
+
+# ---- what names an item (#653) ------------------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("said", "what"),
+    [
+        ("отмени всё что есть", "есть витамины"),
+        ("удали все мои напоминания на каждый день", "пить воду каждый день"),
+        ("убери все счета", "Оплатить счёт EPS за электричество"),
+        ("убери всё лишнее", "Проверить духовку"),
+        ("не надо ничего оплачивать", "Оплатить взносы"),
+        ("obriši sve račune", "Platiti račun za struju"),
+        ("прибери всі нагадування", "Нагадування про воду"),
+    ],
+)
+def test_a_vague_request_names_no_item_in_any_language(said, what):
+    assert not names(said, what)
+
+
+@pytest.mark.parametrize(
+    ("said", "what"),
+    [
+        ("Убери оба напоминания про духовку и оба про витамины", "Проверить духовку"),
+        ("Убери оба напоминания про духовку и оба про витамины", "Принять витамины"),
+        ("убери счёт EPS и счёт за отопление", "Оплатить счёт EPS за электричество"),
+        ("убери счёт EPS и счёт за отопление", "Оплатить счёт Beogradske elektrane за отопление"),
+        ("убери взносы ИП", "Оплатить взносы ИП"),
+        ("убери кота и чай", "купить чай"),
+        ("obriši struju i vodu", "Platiti račun za struju"),
+    ],
+)
+def test_a_thing_said_by_its_word_is_named_in_any_language(said, what):
+    assert names(said, what)

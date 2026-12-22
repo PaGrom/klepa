@@ -265,6 +265,26 @@ alert_botapi_down = "⚠️ Klepa's own Telegram server does not answer, so mess
 alert_topics_unavailable = "⚠️ Tabs in the chats with Klepa did not turn on: messages go without tabs."
 service_mark = "🔧 System · "
 
+# Words that name no thing: glue, days, and what every request or item is about. A person who says only these named
+# none of their items, so a removal of several does not follow (#653).
+[common]
+words = [
+    "about", "above", "after", "again", "also", "always", "another", "anything", "around", "away", "back", "because",
+    "been", "before", "being", "below", "between", "bill", "bills", "both", "bring", "call", "cancel", "clear",
+    "could", "daily", "date", "dates", "day", "days", "delete", "does", "doing", "done", "down", "drop", "during",
+    "each", "else", "evening", "ever", "every", "everything", "fact", "facts", "family", "few", "first", "from",
+    "give", "going", "good", "have", "help", "here", "into", "item", "items", "just", "keep", "kind", "know", "last",
+    "late", "later", "leave", "like", "list", "look", "made", "make", "many", "matter", "mine", "month", "monthly",
+    "months", "more", "morning", "most", "much", "must", "need", "needed", "needless", "never", "next", "night",
+    "none", "nothing", "notice", "only", "open", "other", "over", "paid", "pay", "paying", "payment", "please",
+    "remind", "reminder", "reminders", "remove", "same", "second", "set", "should", "some", "something", "soon",
+    "start", "stop", "such", "take", "task", "tasks", "than", "thank", "thanks", "that", "the", "their", "them",
+    "then", "there", "these", "they", "thing", "things", "this", "those", "time", "times", "today", "together",
+    "tomorrow", "too", "under", "unneeded", "until", "very", "want", "wants", "was", "week", "weekly", "weeks",
+    "well", "were", "what", "when", "where", "which", "while", "who", "will", "with", "without", "work", "would",
+    "year", "yearly", "years", "yes", "yesterday", "you", "your",
+]
+
 [cancel]
 words = ["cancel", "stop"]
 

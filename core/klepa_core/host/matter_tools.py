@@ -1374,7 +1374,8 @@ DONE_TOOL = Tool(
 )
 DROP_TOOL = Tool(
     "drop",
-    "Remove an item (its id) with its reminders, when the person asks; undo brings it back.",
+    "Remove an item (its id) with its reminders, when the person asks; several in one turn only if their words name "
+    "each; undo brings it back.",
     {"id": {"type": "string"}, "undo": {"type": "boolean"}},
     ("id",),
     _drop,
