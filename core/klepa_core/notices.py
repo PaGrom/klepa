@@ -192,11 +192,16 @@ class Notices:
                 shown = added[:NO_BUTTONS]
                 labels, numbered = named_labels(
                     self.locale.text("filed_no_button"),
-                    self.locale.text("filed_no_alone"),
+                    self.locale.text("filed_no_alone") if sum(row["kind"] in TOLD for row in effects) == 1 else None,
                     [str(item["text"]) for item in shown],
                     MESSAGE_CHARS - MORE_ROOM - len("\n".join(lines)),
                 )
-                lines += numbered
+                for item, line in zip(shown, numbered, strict=False):  # Core's own line takes the number
+                    plain = str(self.locale.text("filed_added").format(text=item["text"]))
+                    if plain in lines:
+                        lines[lines.index(plain)] = f"{line.split(' ', 1)[0]} {plain}"
+                    else:
+                        lines.append(line)
                 for item, label in zip(shown, labels, strict=True):
                     token = secrets.token_hex(16)
                     rows.append([{"text": label, "callback_data": callback_data(token)}])

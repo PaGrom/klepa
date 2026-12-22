@@ -31,7 +31,6 @@ NUDGE_AT = time_of_day(9, 0)  # local: with the week summary, which goes first o
 LEAD_DAYS = 2  # two days before; then from the due day on
 NUDGE_TURN_SECONDS = 600.0  # the model's text, or the template after this
 BUTTON_SECONDS = 24 * 3600.0  # the next morning brings a new message
-MESSAGE_CHARS = 4000  # under Telegram's 4096
 NUDGE_ACTION = "nudge_paid:"
 TEXT_CHARS = 1000
 TEMPLATE_CHARS = 4000  # inside Telegram's 4096 for one message
@@ -247,6 +246,7 @@ class Nudges:
         live = {int(line["id"]): self._live(line) for line in lines}
         kept = [line for line in lines if live[int(line["id"])]]
         whole = all(live[int(line["id"])] == [int(i) for i in json.loads(line["row_ids"])] for line in lines)
+        bills: list[str] = []  # Core's own lines, when they go in place of the written text
         if nudge["state"] == "written" and whole:
             text = str(nudge["text"])
         else:
@@ -257,7 +257,8 @@ class Nudges:
                 ]
                 for line in kept
             }
-            text = self._fitted([self.line(str(line["text"]), rows[int(line["id"])]) for line in kept])
+            bills = [self.line(str(line["text"]), rows[int(line["id"])]) for line in kept]
+            text = self._fitted(bills)
         key = f"nudge:{nudge['person_id']}:{nudge['day']}"
         sent = 0
         with transaction(self.conn):
@@ -267,9 +268,11 @@ class Nudges:
                     self.locale.text("nudge_paid_button"),
                     self.locale.text("nudge_paid_alone"),
                     [str(line["text"]) for line in kept],
-                    MESSAGE_CHARS - len(text) - 2,
+                    TEMPLATE_CHARS - len(text) - 2,
                 )
-                if numbered:
+                if numbered and bills:  # each bill once: its line takes the number
+                    text = self._fitted([f"{n}. {bill.removeprefix('• ')}" for n, bill in enumerate(bills, 1)])
+                elif numbered:
                     text = "\n".join([text, "", *numbered])
                 for line, label in zip(kept, labels, strict=True):
                     token = secrets.token_hex(16)

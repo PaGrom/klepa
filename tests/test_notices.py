@@ -214,6 +214,31 @@ def test_several_names_too_long_are_numbered_in_the_text(scene):
     assert text.splitlines()[-2:] == [f"1. {long}", f"2. {water}"]
 
 
+def test_cores_own_lines_take_the_numbers(scene):
+    long, water = "pay the bill of the Danube company for home internet", "pay water"
+    for name in (long, water):
+        item, row = bill(scene, name)
+        effect(scene, filed(scene, "owner"), "added", item, row)
+    scene.notices.send_due()
+    [(_, text, _)] = messages(scene)
+    added = scene.locale.text("filed_added")
+    assert text.splitlines() == [f"1. {added.format(text=long)}", f"2. {added.format(text=water)}"]
+
+
+def test_a_notice_of_several_things_says_which_one_its_button_removes(scene):
+    """One thing added, another marked paid: a lone "Not needed" would not say of which."""
+    long = "pay the bill of the Danube company for home internet"
+    paid, paid_row = bill(scene, "pay water")
+    item, row = bill(scene, long)
+    record = filed(scene, "owner", said="Marked water paid and added the internet.")
+    effect(scene, record, "closed", paid, paid_row)
+    effect(scene, record, "added", item, row)
+    scene.notices.send_due()
+    [(_, text, buttons)] = messages(scene)
+    assert buttons == [scene.locale.text("filed_no_button").format(text=1)]
+    assert text.splitlines()[-1] == f"1. {long}"
+
+
 def test_the_owner_sends_a_shared_bill_only_the_owner_hears(scene):
     item, row = bill(scene)
     effect(scene, filed(scene, "owner"), "added", item, row)

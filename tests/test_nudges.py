@@ -200,6 +200,16 @@ def test_bills_with_long_names_are_numbered_under_the_nudge(scene):
     assert text.splitlines() == ["Pay electricity and water today", "", f"1. {long}", f"2. {water}"]
 
 
+def test_bills_with_long_names_are_numbered_once_in_cores_own_text(scene):
+    long, water = "pay the bill of the Danube company for home internet", "pay water"
+    for name in (long, water):
+        row(scene, bill(scene, name), "2027-01-17")
+    scene.nudges.queue(TODAY.isoformat())
+    scene.nudges.send_pending()
+    [(_, text, _)] = messages(scene)
+    assert text.splitlines() == [scene.locale.text("nudge_header"), f"1. {long}", f"2. {water}"]
+
+
 def test_a_nudge_not_written_in_ten_minutes_goes_as_its_template(scene):
     two_bills(scene)
     assert scene.nudges.send_pending() == 0  # the turn has its ten minutes
