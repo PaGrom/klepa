@@ -3,10 +3,12 @@ owner's System tab would be deaf. Core peeks at the updates, never confirming on
 System-tab presses and texts; it stops before the channel opens again."""
 
 import asyncio
+import functools
+import json
 
 import pytest
 
-from helpers import MEMBER, OWNER, host_peers
+from helpers import MEMBER, OWNER, Clock, host_peers
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.gatekeeper.receipts import ReceiptBatcher
@@ -221,3 +223,123 @@ async def test_a_full_window_is_logged(stand):
     backlog = [message(MEMBER, None, update_id=1000 + n, message_id=n + 1) for n in range(100)]
     await ServicePeek(Gate(), Api(backlog), intake, OWNER, journal.conn, EventLog(conn)).tick()
     assert "service_peek_full" in EventLog(conn).kinds()
+
+
+# ---- #557: a member who writes while the channel is closed for long hears that Klepa is not here ---------------------
+NOW = 1797320655  # each message's date
+
+
+def telling(stand, updates, *, now, closed=3600):
+    """A peek at these updates `now`, the channel closed for so long, and the texts sent so far as (chat, text)."""
+    intake, journal, _, events, conn = stand
+    clock = Clock(now)
+    intake.queue.clock = clock
+    outbox = Outbox(conn, None, events)
+    peek = ServicePeek(Gate(), Api(updates), intake, OWNER, journal.conn, events, members={OWNER, MEMBER},
+                       tell=functools.partial(intake.queue.closed_reply, outbox, "not here"),
+                       clock=clock, mono=clock)  # fmt: skip
+    peek.closed_at = now - closed
+
+    def sent():
+        rows = conn.execute("SELECT chat_id, payload FROM outbound WHERE method = 'sendMessage' ORDER BY id")
+        return [(row[0], json.loads(row[1])["text"]) for row in rows]
+
+    return peek, clock, sent
+
+
+async def test_a_member_who_wrote_long_ago_hears_it_once(stand):
+    peek, clock, sent = telling(stand, [message(MEMBER, None), message(MEMBER, None, message_id=51, update_id=902)],
+                                now=NOW + 60)  # fmt: skip
+    await peek.tick()
+    assert sent() == []  # a short stop is not worth a word
+    clock.advance(60)
+    await peek.tick()
+    await peek.tick()
+    clock.advance(3600)
+    await peek.tick()
+    assert sent() == [(MEMBER, "not here")]
+    assert stand[1].get(synthetic_update_id(MEMBER, 50)) is None  # nothing is taken: OpenClaw gets it as ever
+
+
+async def test_a_new_message_after_the_notice_is_told_again_but_not_within_ten_minutes(stand):
+    updates = [message(MEMBER, None)]
+    peek, clock, sent = telling(stand, updates, now=NOW + 120)
+    await peek.tick()
+    later = message(MEMBER, None, message_id=52, update_id=903)
+    later["message"]["date"] = NOW + 180
+    updates.append(later)
+    peek.api.updates = updates
+    clock.advance(300)
+    await peek.tick()
+    assert len(sent()) == 1
+    clock.advance(400)
+    await peek.tick()
+    assert len(sent()) == 2
+
+
+async def test_a_voice_message_counts_and_a_stranger_a_group_and_the_system_tab_do_not(stand):
+    voice = message(MEMBER, None)
+    voice["message"].pop("text")
+    voice["message"]["voice"] = {"file_id": "f", "duration": 1}
+    others = [message(999, None, update_id=904), message(MEMBER, None, chat=-5, update_id=905), message(OWNER, SYSTEM)]
+    peek, _, sent = telling(stand, [voice, *others], now=NOW + 300)
+    await peek.tick()
+    assert sent() == [(MEMBER, "not here")]
+
+
+async def test_a_message_openclaw_had_delivered_is_not_told(stand):
+    """Its last batch is confirmed only by its next poll: Telegram gives an answered message again."""
+    stand[1].append_batch([message(MEMBER, None)], "2026-12-15T00:00:00Z")
+    peek, _, sent = telling(stand, [message(MEMBER, None)], now=NOW + 300)
+    await peek.tick()
+    assert sent() == []
+
+
+async def test_what_came_in_the_night_gets_no_word_before_its_answer(stand):
+    """The review's I1: an old message, and a channel closed only since Core's start."""
+    peek, clock, sent = telling(stand, [message(MEMBER, None)], now=NOW + 4 * 3600)
+    peek.closed_at = None
+    await peek.tick()
+    clock.advance(100)
+    await peek.tick()
+    assert sent() == []
+    peek.gate.is_open = True  # it opened, and closed again
+    await peek.tick()
+    peek.gate.is_open = False
+    clock.advance(60)
+    await peek.tick()
+    assert sent() == []
+    clock.advance(120)
+    await peek.tick()
+    assert sent() == [(MEMBER, "not here")]
+
+
+async def test_a_pin_or_a_new_tab_is_nothing_to_answer(stand):
+    """The review's I3."""
+    updates = []
+    for number, extra in enumerate(({"forum_topic_created": {"name": "x"}}, {"pinned_message": {"message_id": 1}})):
+        service = message(MEMBER, None, message_id=60 + number, update_id=910 + number)
+        service["message"].pop("text")
+        service["message"] |= extra
+        updates.append(service)
+    peek, _, sent = telling(stand, updates, now=NOW + 300)
+    await peek.tick()
+    assert sent() == []
+
+
+async def test_the_word_is_a_reply_in_the_messages_own_tab(stand):
+    peek, _, _ = telling(stand, [message(MEMBER, 9)], now=NOW + 300)
+    await peek.tick()
+    payload = json.loads(stand[4].execute("SELECT payload FROM outbound").fetchone()[0])
+    assert (payload["thread"], payload["reply_to"]) == (9, 50)
+
+
+async def test_a_word_that_fails_holds_up_nothing(stand):
+    peek, _, _ = telling(stand, [message(MEMBER, None), press(OWNER, SYSTEM)], now=NOW + 300)
+
+    def broken(*args):
+        raise ValueError
+
+    peek.tell = broken
+    assert await peek.tick() == 1
+    assert stand[4].execute("SELECT COUNT(*) FROM event_log WHERE kind = 'closed_channel_failed'").fetchone()[0] == 1

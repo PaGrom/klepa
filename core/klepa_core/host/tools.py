@@ -329,7 +329,7 @@ class ToolBox:
             ):
                 raise ToolRefused("an extraction may only read its own record and remember from it")
             if name == "remember" and self._remembered(caller.run_id) > EXTRACT_FACTS:
-                raise ToolRefused(f"an extraction remembers at most {EXTRACT_FACTS} facts")
+                raise ToolRefused(f"an extraction remembers at most {EXTRACT_FACTS} facts: that is all, finish")
             result = tool.run(self, caller, checked)
             if name == "remember" and isinstance(result, dict) and isinstance(result.get("fact"), str):
                 # a fact this turn found as it was ("same") is kept, but never one it made (the final review's M1)

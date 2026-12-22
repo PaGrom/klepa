@@ -15,7 +15,18 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from ..config import Config
-from ..knowledge import HABIT_KINDS, HABIT_MAX, QUOTE_MAX, _backs, _date_numbers, _numbers, _plain, normalize
+from ..knowledge import (
+    HABIT_KINDS,
+    HABIT_MAX,
+    QUOTE_MAX,
+    _backs,
+    _date_numbers,
+    _numbers,
+    _plain,
+    normalize,
+    numbers_held,
+    quoted_in,
+)
 from ..recurrence import Rule, next_occurrence
 from ..watchdog import write_private_json
 from .mapping import propose
@@ -179,7 +190,7 @@ def _quote_problem(item: dict[str, Any], sources: dict[str, Any]) -> str | None:
         return "its source is not in the file"
     if not isinstance(quote, str) or not normalize(quote) or len(quote) > QUOTE_MAX:
         return f"a quote of 1 to {QUOTE_MAX} characters is needed"
-    if normalize(quote) not in normalize(source):
+    if not quoted_in(quote, source):
         return "the quote is not in its source"
     return None
 
@@ -212,8 +223,8 @@ def _fact_problem(fact: object, members: set[str], sources: dict[str, Any]) -> s
     quote, kind, value = str(fact["quote"]), fact.get("field_kind"), fact.get("field_value")
     if kind is not None and (not isinstance(value, str) or not value.strip() or not _backs(quote, kind, value)):
         return "the field's value is not in the quote"
-    held = _numbers(quote) | _numbers(value or "") | _date_numbers(value if isinstance(value, str) else None)
-    return None if _numbers(statement) <= held else "the statement holds a number the quote does not"
+    more = _numbers(value or "") | _date_numbers(value if isinstance(value, str) else None)
+    return None if numbers_held(statement, quote, more) else "the statement holds a number the quote does not"
 
 
 MALFORMED = "not in the shape the draft wrote: fix it by hand, or write the draft again"

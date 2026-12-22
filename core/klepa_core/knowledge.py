@@ -37,6 +37,20 @@ _ISO_DATE = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})")
 _YEARLESS = re.compile(r"--(\d{2})-(\d{2})")  # #429: a date that comes every year, "--03-15"
 _MONTHLY = re.compile(r"---(\d{2})")  # and one that comes every month, "---05"
 _WORDS = re.compile(r"\w+")
+# #624: one number as people write it: an IBAN or a card by fours; an amount with its thousands apart (by a space or an
+# apostrophe; by a point or a comma only with cents after it or twice, for "1.234" may be a decimal); one with cents
+_SPACE = "[ \u00a0\u202f'\u2019]"
+_NUMBER = re.compile(
+    r"(?P<code>(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?: \d{4}){2,}(?: \d{1,4})?(?!\w| ?\d)"
+    r"|(?<![\w.,])\d{4}(?: \d{4}){3}(?!\w| ?\d))"
+    rf"|(?<![\w.,])(?<!\w[-/:])(?P<whole>\d{{1,3}}(?:(?:{_SPACE}\d{{3}}(?!\d))++|(?:\.\d{{3}})+(?=,\d{{1,2}}(?![\d.,]*\d))"
+    r"|(?:,\d{3})+(?=\.\d{1,2}(?![\d.,]*\d))|(?:\.\d{3}){2,}|(?:,\d{3}){2,}))"
+    r"(?:[.,](?P<cents>\d{1,2}))?(?![\d]|[.,/:\-]\d)"  # not the tail of a date, a time or a code
+    r"|(?<![\d.,])(?P<units>\d+)[.,](?P<part>\d{1,2})(?![\d]|[.,]\d)"
+    r"|(?P<plain>\d+)"
+)
+_PIECES = re.compile(r"(?<!\S)[-\u2212]?\d+|\d+|[^\W\d_]+")
+_BROKEN = re.compile(r"(?<=[^\W\d_])-[^\S\n]*\n\s*(?=[^\W\d_])")  # a word broken at a line's end
 _WORD = re.compile(r"\w+")
 
 
@@ -106,6 +120,65 @@ def _numbers(text: str) -> set[str]:
     return {run.lstrip("0") or "0" for run in _DIGITS.findall(text)}
 
 
+def _written(number: re.Match[str]) -> str:
+    """One number, however its digits are grouped: its cents kept apart, and left out when they are zeros."""
+    if number["plain"] or number["code"]:
+        return "".join(_DIGITS.findall(number[0]))
+    whole = "".join(_DIGITS.findall(number["whole"] or number["units"]))
+    cents = number["cents"] or number["part"] or ""
+    return f"{whole}.{cents}" if cents.strip("0") else whole
+
+
+def _bare(number: str) -> str:
+    return number.lstrip("0") or "0"
+
+
+def numbers_held(text: str, quote: str, more: Collection[str] = ()) -> bool:
+    """Every number of the text is in the quote, or among `more`: by its groups of digits as they stand, or as the same
+    number grouped another way ("1.234,56" and 1234.56, #624). Never two numbers made one, nor a decimal point lost."""
+    runs = _numbers(quote).union(more)
+    whole = {_bare(_written(number)) for number in _NUMBER.finditer(quote)}
+    return all(_numbers(number[0]) <= runs or _bare(_written(number)) in whole for number in _NUMBER.finditer(text))
+
+
+def _value_key(value: str | None, kind: str | None) -> str:
+    """A field's value for "is it the same": one number however its digits are grouped (#624). A value with more than
+    one number, a date and an address stand as they are written."""
+    text = value or ""
+    found = list(_NUMBER.finditer(text))
+    if len(found) != 1 or (kind or "").partition(":")[0] in ("date", "address"):
+        return normalize(text)
+    one = found[0]
+    if one["code"]:  # an IBAN keeps its letters
+        return normalize(text[: one.start()] + one[0].replace(" ", "") + text[one.end() :])
+    return normalize(text[: one.start()] + _written(one) + text[one.end() :])
+
+
+def quoted_in(quote: str, text: str) -> bool:
+    """The quote is in the text word for word: as it stands, or by its words and numbers in their order, whatever
+    the marks between them, a word broken at a line's end made whole (#624)."""
+    if not normalize(quote):
+        return False
+    if normalize(quote) in normalize(text):
+        return True
+    wanted = _pieces(quote)
+    return bool(wanted) and any(wanted in _pieces(form) for form in (text, _BROKEN.sub("", text)))
+
+
+def _pieces(text: str) -> str:
+    """The words and the numbers of a text in their order; what stands between two numbers is kept, so 1,5 is not 15
+    and "12, 34" not "12 34"."""
+    text = " ".join(fold(text).replace("\u00ad", "").casefold().split())
+    found: list[str] = []
+    last: re.Match[str] | None = None
+    for piece in _PIECES.finditer(text):
+        if last is not None and last[0][-1].isdigit() and piece[0][-1].isdigit():
+            found.append(text[last.end() : piece.start()])
+        found.append(piece[0])
+        last = piece
+    return "\n" + "\n".join(found) + "\n" if found else ""
+
+
 def _date_numbers(value: str | None) -> set[str]:
     """A date's numbers as a statement may write them (7 for 07): its value's own digits, without leading zeros."""
     return set() if value is None else _numbers(value)
@@ -136,9 +209,8 @@ def _backs(quote: str, kind: str | None, value: str) -> bool:
         words = month_words()
         named = {words[word] for word in _WORDS.findall(quote.lower()) if word in words}
         return month in written | named
-    numbers = _numbers(value)
-    if numbers:
-        return numbers <= _numbers(quote)
+    if _numbers(value):
+        return numbers_held(value, quote)
     return normalize(value) in normalize(quote)
 
 
@@ -212,11 +284,14 @@ class Knowledge:
         self._check_quote(quote, source)
         repeat = _repeat_of(field_kind, field_value, repeat)
         if field_kind is not None and not (field_value or "").strip():
-            raise Refused("a field needs its value")  # the final review's I5
+            raise Refused("a field needs its value: give value too, or no field")  # the final review's I5
         if field_value is not None and not _backs(quote, field_kind, field_value):
-            raise Refused("the value is not in the quote")
-        if not _numbers(statement) <= _numbers(quote) | _numbers(field_value or "") | _date_numbers(field_value):
-            raise Refused("the statement holds a number the quote does not")  # the final review's I3
+            as_written = "" if field_kind and field_kind.startswith("date") else ", or give it as they write it"
+            raise Refused(f"the value is not in the quote: quote the words that hold it{as_written}")
+        if not numbers_held(statement, quote, _numbers(field_value or "") | _date_numbers(field_value)):
+            raise Refused(  # the final review's I3
+                "the statement holds a number the quote does not: quote the words with it, or leave it out"
+            )
         status = "extracted" if isinstance(source, RecordSource) else "confirmed"  # moved: as the person said it
         with transaction(self.conn):
             entity_id = None if entity is None else self._entity_id(entity, entity_type, space)
@@ -237,7 +312,7 @@ class Knowledge:
                     (entity_id, field_kind, space),
                 ).fetchone()
             equal = current is not None and (
-                normalize(current["field_value"] or "") == normalize(field_value or "")
+                _value_key(current["field_value"], field_kind) == _value_key(field_value, field_kind)
                 or _same_day(str(current["field_value"] or ""), str(field_value or ""), repeat or current["repeat"])
             )
             if current is not None and repeat is None:
@@ -267,7 +342,7 @@ class Knowledge:
                     (current["id"],),
                 ).fetchall()
                 for row in known:
-                    if normalize(row["field_value"] or "") == normalize(field_value or ""):
+                    if _value_key(row["field_value"], field_kind) == _value_key(field_value, field_kind):
                         return Remembered("same", str(row["key"]), int(row["version"]))
             # rule 13: an older document never replaces a newer one's value (the final review's C2)
             if (
@@ -316,7 +391,7 @@ class Knowledge:
             and current is not None
             and result in ("updated", "conflict")
             and (field_kind or "").startswith("date")
-            and normalize(current["field_value"] or "") != normalize(field_value or "")
+            and _value_key(current["field_value"], field_kind) != _value_key(field_value, field_kind)
             and not equal  # the same day, now with its year: nothing moved (the final review's M3)
             and not _day_kept(str(current["field_value"] or ""), str(field_value or ""), repeat)
             and (moved := self._shown_date(str(field_value or ""), repeat)) is not None
@@ -361,7 +436,7 @@ class Knowledge:
                 field_kind is not None
                 and row["field_kind"] == field_kind
                 and row["entity_id"] == entity_id
-                and normalize(row["field_value"] or "") == normalize(field_value or "")
+                and _value_key(row["field_value"], field_kind) == _value_key(field_value, field_kind)
             )
             if same_field or normalize(row["statement"]) == normalize(statement):
                 found: sqlite3.Row = row
@@ -442,8 +517,8 @@ class Knowledge:
     def _check_quote(quote: str, source: Source) -> None:
         if len(quote) > QUOTE_MAX:
             raise Refused(f"the quote is longer than {QUOTE_MAX} characters")
-        if not normalize(quote) or normalize(quote) not in normalize(source.text):
-            raise Refused("the quote is not in the source")
+        if not quoted_in(quote, source.text):
+            raise Refused("the quote is not in the source: copy one unbroken stretch of it, word for word")
 
     # ---- entities ---------------------------------------------------------------------------------------------------
     def entity_id(self, name: str, type: str, space: str) -> str:

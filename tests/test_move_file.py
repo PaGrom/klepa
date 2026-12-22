@@ -247,3 +247,16 @@ def test_a_malformed_job_is_named_by_its_id(tmp_path, make_config):
     ident = move["jobs"][0]["job_id"]
     move["jobs"][0].pop("name")
     assert any(repr(ident) in problem for problem in movefile.check(move, old, cfg, NOW))
+
+
+def test_a_number_grouped_another_way_passes_and_a_lost_point_does_not():
+    """#624: the move's own check reads numbers as Core's memory does."""
+    from klepa_core.move.movefile import _fact_problem
+
+    fact = {"person": "owner", "space": "shared", "source": "notes", "quote": "Total: 1.234,56 EUR",
+            "field_kind": "number"}  # fmt: skip
+    sources = {"notes": "**Total:** 1.234,56 EUR"}
+    good, bad = "1234.56", "123456"
+    assert _fact_problem(fact | {"statement": f"it is {good}", "field_value": good}, {"owner"}, sources) is None
+    problem = _fact_problem(fact | {"statement": f"it is {bad}", "field_value": bad}, {"owner"}, sources)
+    assert problem == "the field's value is not in the quote"
