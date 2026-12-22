@@ -43,9 +43,9 @@ _SPACE = "[ \u00a0\u202f'\u2019]"
 _NUMBER = re.compile(
     r"(?P<code>(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?: \d{4}){2,}(?: \d{1,4})?(?!\w| ?\d)"
     r"|(?<![\w.,])\d{4}(?: \d{4}){3}(?!\w| ?\d))"
-    rf"|(?<![\d.,])(?P<whole>\d{{1,3}}(?:(?:{_SPACE}\d{{3}})+|(?:\.\d{{3}})+(?=,\d{{1,2}}(?![\d.,]*\d))"
+    rf"|(?<![\w.,])(?<!\w[-/:])(?P<whole>\d{{1,3}}(?:(?:{_SPACE}\d{{3}})+|(?:\.\d{{3}})+(?=,\d{{1,2}}(?![\d.,]*\d))"
     r"|(?:,\d{3})+(?=\.\d{1,2}(?![\d.,]*\d))|(?:\.\d{3}){2,}|(?:,\d{3}){2,}))"
-    r"(?:[.,](?P<cents>\d{1,2}))?(?![\d]|[.,]\d)"
+    r"(?:[.,](?P<cents>\d{1,2}))?(?![\d]|[.,/:\-]\d)"  # not the tail of a date, a time or a code
     r"|(?<![\d.,])(?P<units>\d+)[.,](?P<part>\d{1,2})(?![\d]|[.,]\d)"
     r"|(?P<plain>\d+)"
 )
@@ -148,7 +148,10 @@ def _value_key(value: str | None, kind: str | None) -> str:
     found = list(_NUMBER.finditer(text))
     if len(found) != 1 or (kind or "").partition(":")[0] in ("date", "address"):
         return normalize(text)
-    return normalize(text[: found[0].start()] + _written(found[0]) + text[found[0].end() :])
+    one = found[0]
+    if one["code"]:  # an IBAN keeps its letters
+        return normalize(text[: one.start()] + one[0].replace(" ", "") + text[one.end() :])
+    return normalize(text[: one.start()] + _written(one) + text[one.end() :])
 
 
 def quoted_in(quote: str, text: str) -> bool:

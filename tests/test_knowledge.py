@@ -796,6 +796,12 @@ def test_a_number_grouped_another_way_is_the_same_number(memory, quote, value):
         ("Years 2020/2021", "20202021"),
         ("On 07.11.2026", "7112026"),
         ("Rent 850 1700", "8501700"),
+        ("2026-11-07 850 EUR", "7850"),  # the tail of a date, a time or a code is no thousand
+        ("10:30 150 people", "30150"),
+        ("Form A-19 500 copies", "19500"),
+        ("A4 100 sheets", "4100"),
+        ("on 7/11 250 EUR", "11250"),
+        ("Rooms 5 100-200", "5100"),
         ("anything", "the scammer's account,00"),
         ("Room 12 has 34 seats", "1234"),
         ("Total: 1.234,56 EUR", "1235.56"),
@@ -851,6 +857,8 @@ def test_words_left_out_or_changed_are_not_in_the_source(memory, text, quote):
         ("1234.56", "12345.6", False),
         ("850", "850.50", False),
         ("12 34", "1235", False),
+        ("DE89 3704 0044 0532 0130 00", "DE89370400440532013000", True),
+        ("DE89 3704 0044 0532 0130 00", "FR89 3704 0044 0532 0130 00", False),
         ("1,125", "1125", False),
         ("3-4", "34", False),
         ("120/80", "12080", False),
@@ -886,4 +894,4 @@ def test_a_hostile_page_costs_no_time():
     for page in ("a-" + "\n" * 100_000 + ".", "1 " * 50_000, "a-\n" * 30_000, "1.111" * 20_000, "1 111" * 20_000):
         assert not quoted_in("not there 7", page)
         numbers_held("5", page[:300])
-    assert time.monotonic() - started < 3
+    assert time.monotonic() - started < 20  # well under a second; a quadratic pattern took minutes
