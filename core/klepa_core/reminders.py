@@ -475,7 +475,8 @@ class Reminders:
         return self.soon_in_lead(rule, start, lead, at, item=item, own=self._own_time(item), end=end)
 
     def _told_with(self, row: sqlite3.Row, day: str, since: float) -> bool:
-        """Another reminder of the item told the same people of that day, at `since` or later, coming again the same way."""
+        """Another reminder of the item told the same people of that day, at `since` or later, and comes again
+        the same way."""
         return any(
             set(json.loads(row["recipients"])) <= set(json.loads(other["recipients"]))
             for other in self.conn.execute(
