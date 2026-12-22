@@ -24,7 +24,7 @@ from .buttons import callback_data, named_labels
 from .config import Member
 from .db import transaction
 from .events import EventLog
-from .filing import _KEPT, DOCUMENTS, FRESH_SECONDS
+from .filing import _KEPT, DOCUMENTS, FRESH_SECONDS, _age
 from .gatekeeper.outbox import Outbox
 from .locale import Locale
 from .recurrence import in_quiet_hours
@@ -43,34 +43,46 @@ MORE_ROOM = 40  # kept for the "and N more" line
 UNFILED_NAMED = 3  # failed files named in one line, then "and N more"
 TOLD = ("added", "period", "closed")
 _BUSY = "('queued', 'running')"
-# #646: documents a person sent whose reading, fact finding or filing used up its attempts, nothing of them running or
-# filed; `failed_at`, the last of it. A failed page of one that was filed all the same is not told.
+# #646: documents a person sent lately whose reading, fact finding or filing used up its attempts, nothing of them
+# running or filed, and not one of a message they cancelled. `failed_at`, the last failure; `waiting`, a text no
+# extraction has looked at yet: it is queued within seconds. By the few records of the last days and their indexes, as
+# this runs every 30 s beside an archive of thousands.
+_FILINGS = "FROM filing f WHERE f.extraction_id IN (SELECT id FROM extraction WHERE evidence_id = e.id)"
 _UNFILED = f"""
-    SELECT e.*, MAX(COALESCE(r.ended_at, 0), COALESCE(x.ended_at, 0), COALESCE(f.ended_at, 0)) AS failed_at
-    FROM evidence e JOIN job j ON j.evidence_id = e.id
-    LEFT JOIN (SELECT evidence_id, MAX(ended_at) AS ended_at FROM reading WHERE state = 'failed' GROUP BY evidence_id) r
-        ON r.evidence_id = e.id
-    LEFT JOIN extraction x ON x.state = 'failed' AND x.id = (SELECT MAX(id) FROM extraction WHERE evidence_id = e.id)
-    LEFT JOIN filing f ON f.state = 'failed' AND f.fresh = 1
-        AND f.extraction_id = (SELECT MAX(extraction_id) FROM filing WHERE evidence_id = e.id)
-    WHERE e.channel = 'telegram' AND e.state IN ({", ".join(repr(state) for state in _KEPT)})
-    AND j.kind IN ({", ".join(repr(kind) for kind in sorted(DOCUMENTS))}) AND j.state = 'done'
-    AND (r.evidence_id IS NOT NULL OR x.id IS NOT NULL OR f.extraction_id IS NOT NULL)
-    AND NOT EXISTS (SELECT 1 FROM reading WHERE evidence_id = e.id AND state IN {_BUSY})
-    AND NOT EXISTS (SELECT 1 FROM extraction WHERE evidence_id = e.id AND state IN {_BUSY})
-    AND NOT EXISTS (SELECT 1 FROM filing WHERE evidence_id = e.id AND state IN ('queued', 'running', 'done'))
-    AND NOT EXISTS (SELECT 1 FROM filing_notice WHERE outbound_key = 'unfiled:' || e.id)
-    ORDER BY e.received_at, e.message_id
+    WITH recent AS MATERIALIZED (
+        SELECT e.*,
+            (SELECT MAX(ended_at) FROM reading WHERE evidence_id = e.id AND state = 'failed') AS reading_failed,
+            (SELECT CASE WHEN state = 'failed' THEN ended_at END FROM extraction WHERE evidence_id = e.id
+                ORDER BY id DESC LIMIT 1) AS extraction_failed,
+            (SELECT CASE WHEN f.state = 'failed' AND f.fresh = 1 THEN f.ended_at END {_FILINGS}
+                ORDER BY f.extraction_id DESC LIMIT 1) AS filing_failed,
+            COALESCE((SELECT MAX(created_at) FROM evidence_text WHERE evidence_id = e.id) >
+                COALESCE((SELECT MAX(text_at) FROM extraction WHERE evidence_id = e.id), 0), 0) AS waiting
+        FROM evidence e WHERE e.received_at >= :since AND e.channel = 'telegram'
+        AND e.state IN ({", ".join(repr(state) for state in _KEPT)})
+        AND EXISTS (SELECT 1 FROM job WHERE evidence_id = e.id AND state = 'done'
+            AND kind IN ({", ".join(repr(kind) for kind in sorted(DOCUMENTS))}))
+        AND NOT EXISTS (SELECT 1 FROM reading WHERE evidence_id = e.id AND state IN {_BUSY})
+        AND NOT EXISTS (SELECT 1 FROM extraction WHERE evidence_id = e.id AND state IN {_BUSY})
+        AND NOT EXISTS (SELECT 1 {_FILINGS} AND f.state IN ('queued', 'running', 'done'))
+        AND NOT EXISTS (SELECT 1 FROM host_message_item i JOIN host_message m ON m.id = i.host_message_id
+            WHERE i.evidence_id = e.id AND m.cancelled_at IS NOT NULL)
+    )
+    SELECT *, MAX(COALESCE(reading_failed, 0), COALESCE(extraction_failed, 0), COALESCE(filing_failed, 0)) AS failed_at
+    FROM recent WHERE COALESCE(reading_failed, extraction_failed, filing_failed) IS NOT NULL
+    ORDER BY received_at, message_id
 """
-# an item made for a record since it came: in a thing the record is in, from a fact of it, or by the turn that answered
+# an item made for a record since it came: in a thing the record is in, from a fact of it, or in the turn that answered
 # it; not one the failed filing itself added, which nobody was told of
 _MADE = """
-    SELECT 1 FROM item i WHERE NOT EXISTS (SELECT 1 FROM filing_effect d WHERE d.item_id = i.id AND d.kind = 'added')
+    SELECT 1 FROM item i WHERE i.id NOT IN (SELECT item_id FROM filing_effect WHERE kind = 'added')
     AND (i.fact_key IN (SELECT key FROM fact WHERE source_evidence_id = :record)
         OR (i.created_at >= :since AND i.matter_id IN (SELECT matter_id FROM matter_record WHERE evidence_id = :record))
-        OR EXISTS (SELECT 1 FROM reminder m JOIN host_run h ON h.run_id = m.run_id
-            JOIN host_message_item t ON t.host_message_id = h.host_message_id
-            WHERE m.item_id = i.id AND t.evidence_id = :record))
+        OR i.id IN (SELECT m.item_id FROM host_message_item t JOIN host_run h ON h.host_message_id = t.host_message_id
+            JOIN reminder m ON m.run_id = h.run_id WHERE t.evidence_id = :record)
+        OR (i.created_by = :sender AND EXISTS (SELECT 1 FROM host_message_item t JOIN host_run h
+            ON h.host_message_id = t.host_message_id WHERE t.evidence_id = :record
+            AND i.created_at BETWEEN h.registered_at AND COALESCE(h.ended_at, h.expires_at))))
     LIMIT 1
 """
 _TOLD_SQL = ", ".join(f"'{kind}'" for kind in TOLD)
@@ -182,22 +194,36 @@ class Notices:
         if self._quiet(now):
             return 0
         senders: dict[str, list[sqlite3.Row]] = {}
-        for row in self.conn.execute(_UNFILED).fetchall():
-            came, failed_at = datetime.fromisoformat(str(row["received_at"])), float(row["failed_at"])
-            came = came if came.tzinfo is not None else came.replace(tzinfo=UTC)
-            if failed_at - came.timestamp() >= FRESH_SECONDS or now - failed_at >= FRESH_SECONDS:
+        # failed within a day, of what came within a day before; a day more for a date written in another zone
+        since = datetime.fromtimestamp(now - 3 * FRESH_SECONDS, UTC).isoformat()
+        for row in self.conn.execute(_UNFILED, {"since": since}).fetchall():
+            age, failed_at = _age(row["received_at"], now), float(row["failed_at"])
+            if age is None or failed_at - (now - age) >= FRESH_SECONDS or now - failed_at >= FRESH_SECONDS:
                 continue
-            if self.conn.execute(_MADE, {"record": row["id"], "since": came.timestamp()}).fetchone() is None:
-                senders.setdefault(str(row["authenticated_subject"]), []).append(row)
+            if self._told_unfiled(str(row["id"])):
+                continue
+            sender = str(row["authenticated_subject"])
+            made = {"record": row["id"], "since": now - age, "sender": sender}
+            if self.conn.execute(_MADE, made).fetchone() is None:
+                senders.setdefault(sender, []).append(row)
         sent = 0
         for sender, rows in senders.items():
             last = max(float(row["failed_at"]) for row in rows)
             if sender not in self.members or now - last < WAIT_SECONDS:
                 continue
-            if now - last < READING_SECONDS and (self._files(sender) or self._reads(sender, now)):
+            if now - last < READING_SECONDS and (
+                self._files(sender) or self._reads(sender, now) or any(row["waiting"] for row in rows)
+            ):
                 continue  # what else they sent may fail too, and is told with it
             sent += self._tell_unfiled(sender, rows, now)
         return sent
+
+    def _told_unfiled(self, record: str) -> bool:
+        return bool(
+            self.conn.execute(
+                "SELECT 1 FROM filing_notice WHERE outbound_key = ? LIMIT 1", (f"unfiled:{record}",)
+            ).fetchone()
+        )
 
     def _files(self, sender: str) -> bool:
         return bool(

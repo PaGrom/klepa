@@ -89,8 +89,6 @@ TEXT_KEYS = (
     "filed_already",
     "unfiled",  # #646: what Klepa could not finish filing
     "unfiled_named",
-    "unfiled",  # #646: what Klepa could not finish filing
-    "unfiled_named",
     "pay_yes_button",
     "pay_no_button",
     "catchup_header",

@@ -859,6 +859,59 @@ def test_a_document_the_person_made_an_item_for_is_not_told(scene, link):
     assert scene.notices.unfiled() == 0
 
 
+def answered(scene, record, *, at=NOW - 150, cancelled=None):
+    """The person's message with the document, and the turn that answered it."""
+    message = scene.conn.execute(
+        "INSERT INTO host_message(chat_id, sender_id, message_id, kind, date, created_at, cancelled_at) "
+        "VALUES (?, ?, 501, 'attachment', 1, 1, ?)", (OWNER, OWNER, cancelled)).lastrowid  # fmt: skip
+    scene.conn.execute(
+        "INSERT INTO host_message_item(host_message_id, position, evidence_id) VALUES (?, 1, ?)", (message, record)
+    )
+    scene.conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, host_message_id, registered_at, ended_at) VALUES ('run', 'b', ?, ?, ?)",
+        (message, at, at + 60),
+    )
+
+
+@pytest.mark.parametrize(("made", "told"), [(NOW - 120, 0), (NOW - 50, 1)])
+def test_an_item_with_no_reminder_made_in_the_answering_turn_counts(scene, made, told):
+    """A bill or a plain to-do has none; one waiting for its button, not yet."""
+    answered(scene, failed(scene))
+    matters.new_item(scene.conn, space_id="shared", created_by="owner", text="pay", on_date=date(2027, 1, 20),
+                     rule=Rule("once"), todo=True, kind="due", now=made, source="person")  # fmt: skip
+    assert scene.notices.unfiled() == told
+
+
+def test_a_batch_the_person_cancelled_is_not_told(scene):
+    answered(scene, failed(scene, at="reading"), cancelled=NOW - 190)
+    assert scene.notices.unfiled() == 0
+
+
+def test_a_text_still_to_be_looked_at_holds_the_line(scene):
+    """One page failed, the last one was read a moment ago: its extraction is queued within seconds."""
+    record = failed(scene, at="reading")
+    scene.conn.execute("INSERT INTO evidence_text VALUES (?, 2, 'pay by the 20th', 'model', ?, NULL)", (record, NOW))
+    assert scene.notices.unfiled() == 0
+    scene.clock.now = NOW + 1800  # no extraction came
+    assert scene.notices.unfiled() == 1
+
+
+def test_one_records_odd_date_holds_no_other(scene):
+    odd = failed(scene)
+    scene.conn.execute("UPDATE evidence SET received_at = 't' WHERE id = ?", (odd,))
+    failed(scene, name="b.pdf")
+    assert scene.notices.unfiled() == 1
+
+
+def test_an_old_archive_costs_a_tick_nothing(scene):
+    """The look every 30 s is at what came lately, by index: no step over every filing or reading for each record."""
+    from klepa_core.notices import _UNFILED
+
+    plan = [row[3] for row in scene.conn.execute("EXPLAIN QUERY PLAN " + _UNFILED, {"since": "2027-01-12"})]
+    scans = [step for step in plan if step.startswith("SCAN") and "CONSTANT" not in step]
+    assert scans == ["SCAN e", "SCAN recent"], plan  # the records once, then the few of the last days
+
+
 def test_what_a_failed_filing_added_itself_silences_nothing(scene):
     """It stopped halfway: the person was told nothing of what it added, nor what it left."""
     record = failed(scene)
