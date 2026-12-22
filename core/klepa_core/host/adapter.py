@@ -627,7 +627,7 @@ class AdapterServer:
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": True}  # only the run whose reply failed: never "the chat's last answer" (1b-2b re-review)
         self._between.pop(run_id, None)
-        if message["success"] and self.turns.failed(run_id):
+        if message["success"] and self.turns.failed(run_id) and not self.turns.answered(run_id):
             return {"ok": True}  # the text of a hold, which a gateway sent after its restart: the answer is to come
         if message["success"]:  # 1b-7a (F3): the answer left: a draft's PDF may follow it
             self.turns.reply_sent(run_id)

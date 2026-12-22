@@ -325,7 +325,8 @@ class Reader:
         limit = READ_SECONDS if current.kind == "reading" else JOB_SECONDS
         if current.reply is None and current.running_seconds >= limit:
             failed = self.failing(current.message_id)
-            if failed is not None:  # out of time while OpenClaw asks a busy provider again: that is its end
+            saving = current.kind == "reading" and self._saved(current.reading_id)  # an attempt that works, only long
+            if failed is not None and not saving:  # out of time while OpenClaw asks a busy provider again: its end
                 current.reply = (False, failed)
         reading = self.conn.execute(
             f"SELECT * FROM {current.table} WHERE {current.key} = ?", (current.reading_id,)
