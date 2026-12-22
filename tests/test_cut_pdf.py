@@ -493,3 +493,30 @@ def test_a_cut_of_a_merged_twin_is_the_kept_records(box):
     assert merge_records(box.conn, ["d1", "d2"]) == "d1"
     assert cut(box, {"id": "d1", "pages": "1"}, call="c4")["record"] == of_twin
     assert cut(box, {"id": "d1", "pages": "2"}, call="c5")["record"] == of_kept
+
+
+@pytest.mark.parametrize("pages", [([1], [1]), ([1], [2])])  # the same cut, and another with no slot free
+def test_a_cut_that_waits_too_long_for_others_is_refused_in_time(box, monkeypatch, pages):
+    package(box)
+    readers = armed(box)
+    row = box.conn.execute("SELECT * FROM evidence WHERE id = 'd1'").fetchone()
+    monkeypatch.setattr(cut_module, "CUT_SECONDS", 0.05)
+    box.cutter._slots = asyncio.Semaphore(1)
+    real = readers.cut
+
+    async def slow(*args, **kwargs):
+        await asyncio.sleep(0.2)
+        return await real(*args, **kwargs)
+
+    readers.cut = slow
+
+    async def both():
+        args = {"person_id": "owner", "chat_id": OWNER, "message_id": 1}
+        return await asyncio.gather(*(box.cutter.cut(row, p, "", **args) for p in pages), return_exceptions=True)
+
+    first, second = asyncio.run(both())
+    assert first.pages == 1
+    assert "try again in a moment" in str(second)
+    assert len(made(box)) == 1
+    readers.cut = real
+    assert asyncio.run(box.cutter.cut(row, pages[1], "", person_id="owner", chat_id=OWNER, message_id=1)).pages == 1

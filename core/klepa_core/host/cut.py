@@ -73,6 +73,15 @@ def cut_key(source: str, pages: Sequence[int]) -> str:
     return f"cut:{source}:{','.join(map(str, pages))}"
 
 
+async def _turn(waited: asyncio.Lock | asyncio.Semaphore, deadline: float) -> None:
+    """Take it before the deadline, or refuse the cut."""
+    try:
+        async with asyncio.timeout(deadline - time.monotonic()):
+            await waited.acquire()
+    except TimeoutError:
+        raise CutRefused("other PDFs are being cut: try again in a moment") from None
+
+
 class Cutter:
     def __init__(self, conn: sqlite3.Connection, store: EvidenceStore, pictures: Pictures) -> None:
         self.conn = conn
@@ -96,12 +105,17 @@ class Cutter:
         existing = self.store.by_ingest_key(key)
         if existing is not None and existing["space_id"] not in ("shared", f"personal:{person_id}"):
             key = f"{key}:{person_id}"  # another's, not in the family's space yet: its title is theirs (#470)
-        async with self._making.setdefault(key, asyncio.Lock()):  # kept: a key is a few bytes per cut made
-            return await self._cut(key, source, pages, title, person_id, chat_id, message_id)
+        deadline = time.monotonic() + CUT_SECONDS  # both waits and the cut itself: the shim waits no longer
+        making = self._making.setdefault(key, asyncio.Lock())  # kept: a key is a few bytes per cut made
+        await _turn(making, deadline)
+        try:
+            return await self._cut(key, source, pages, title, person_id, chat_id, message_id, deadline)
+        finally:
+            making.release()
 
     async def _cut(
         self, key: str, source: sqlite3.Row, pages: Sequence[int], title: str, person_id: str, chat_id: int,
-        message_id: int,
+        message_id: int, deadline: float,
     ) -> CutResult:  # fmt: skip
         existing = self.store.by_ingest_key(key)
         if existing is not None:
@@ -109,12 +123,7 @@ class Cutter:
             return CutResult(str(existing["id"]), len(pages), int(existing["size"] or 0), True)
         original = self.store.incoming_dir / str(source["incoming_path"])
         folder = self.pictures.jobs_dir / f"cut-{uuid.uuid4().hex}"
-        deadline = time.monotonic() + CUT_SECONDS
-        try:
-            async with asyncio.timeout(CUT_SECONDS):
-                await self._slots.acquire()
-        except TimeoutError:
-            raise CutRefused("other PDFs are being cut: try again in a moment") from None
+        await _turn(self._slots, deadline)
         try:
             folder.mkdir(mode=0o700, parents=True)
             data = await self.pictures.readers.cut(  # type: ignore[attr-defined]
