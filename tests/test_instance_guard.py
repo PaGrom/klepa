@@ -24,9 +24,10 @@ def test_no_hard_coded_labels_or_roots():
 
 def test_every_service_hint_names_the_config():
     """`service uninstall|restart` without --config acts on the install the running Python comes from (#488): a hint
-    without it, followed with another install's Python, would stop or restart the other Klepa."""
+    without it, followed with another install's Python, would stop or restart the other Klepa. The two words alone in
+    quotes are what `Locale.run` makes a whole command of, --config included."""
     root = Path(klepa_core.__file__).parent
-    hint = re.compile(r"service (uninstall|restart)\b(?!.*--config)")
+    hint = re.compile(r"(?!(?<=[\"'])service \w+[\"'])service (uninstall|restart)\b(?!.*--config)")
     found = [
         f"{path.relative_to(root)}:{number}"
         for path in root.rglob("*.py")
@@ -34,3 +35,8 @@ def test_every_service_hint_names_the_config():
         if hint.search(line) and not line.lstrip().startswith("#")
     ]
     assert found == []
+
+
+def test_a_command_core_makes_names_its_config(make_config):
+    cfg = make_config()
+    assert cfg.locale.run("service restart").endswith(f" service restart --config {cfg.locale.config_path}")
