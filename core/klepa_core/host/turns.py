@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -330,9 +330,12 @@ class TurnRegistry:
 
     def reopen(self, run_id: str) -> int | None:
         """Channel mode: OpenClaw failed to send the run's reply, so the rows its end closed have no answer (1b-2b).
-        The run keeps it, so its reply or end coming later (resent, or read first) closes nothing. The id of the
-        reopened message, or None when the run closed none."""
+        The run keeps it, so its reply or end coming later (resent, or read first) closes nothing; and it opens its
+        message once: told again, or of another part, it may be open no more because its replay answered it. The id of
+        the reopened message, or None when the run closed none."""
         self._given_up.discard(run_id)
+        if self.send_failed(run_id):
+            return None
         self.conn.execute(
             "UPDATE host_run SET send_failed_at = COALESCE(send_failed_at, ?), ended_at = COALESCE(ended_at, ?), "
             "succeeded = 0 WHERE run_id = ?",
@@ -365,6 +368,16 @@ class TurnRegistry:
             (run_id,),
         ).fetchone()
         return None if row is None else (str(row["kind"]), int(row["id"]))
+
+    def waits(self, chat_id: int, message_ids: Collection[int]) -> bool:
+        """One of these messages of the person's is a row still open: a run or the replay brings its answer."""
+        marks = ",".join("?" * len(message_ids))
+        row = self.conn.execute(
+            f"SELECT 1 FROM host_message WHERE chat_id = ? AND message_id IN ({marks}) AND answered_at IS NULL "
+            "AND missed_at IS NULL AND cancelled_at IS NULL LIMIT 1",
+            (chat_id, *message_ids),
+        ).fetchone()
+        return row is not None
 
     def answered(self, run_id: str) -> bool:
         """The message the run claimed is answered already."""
