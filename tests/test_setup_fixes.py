@@ -173,6 +173,10 @@ def test_a_terminal_choice_shows_the_names_it_was_given() -> None:
             return value
 
         @staticmethod
+        def Style(rules):
+            return rules
+
+        @staticmethod
         def select(*args, **kwargs):
             return Question()
 
@@ -181,3 +185,31 @@ def test_a_terminal_choice_shows_the_names_it_was_given() -> None:
     names = {"openai/gpt-5.6-sol": "GPT-5.6 Sol"}
     assert asker.choose("model_id", tuple(names), "openai/gpt-5.6-sol", names=names) == "openai/gpt-5.6-sol"
     assert shown == ["GPT-5.6 Sol"]
+
+
+def test_the_highlight_follows_the_arrow_and_does_not_stay_on_the_default() -> None:
+    """#479: the default kept its reverse video, so two items looked chosen."""
+    import io
+    import re
+
+    from prompt_toolkit.data_structures import Size
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output.vt100 import Vt100_Output
+
+    with create_pipe_input() as keys:
+        todo = ["\x1b[B", "\r"]  # down, then Enter: each once the screen before it is drawn
+
+        class Screen(io.StringIO):
+            def flush(self) -> None:
+                super().flush()
+                if todo and self.getvalue().count("»") > 2 - len(todo):
+                    keys.send_text(todo.pop(0))
+
+        screen = Screen()
+        output = Vt100_Output(screen, lambda: Size(rows=24, columns=80), term="xterm")
+        asker = ui.Terminal(lambda key: key, input=keys, output=output)
+        names = {"en": "First", "ru": "Second", "uk": "Third"}
+        assert asker.choose("locale", tuple(names), "en", names=names) == "ru"
+    runs = re.findall(r"\x1b\[([0-9;]*)m([^\x1b]*)", screen.getvalue())
+    reversed_ = [text.strip() for codes, text in runs if "7" in codes.split(";")]
+    assert reversed_ == ["»", "»"]  # on the default at first, then on the item below: never on a name
