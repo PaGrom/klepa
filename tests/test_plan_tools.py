@@ -3277,6 +3277,41 @@ def test_one_changed_beside_an_ended_one_is_not_kept_too(box):
     ]
 
 
+def held_by_the_night(box, thing, *last):
+    """Klepa was off in the evening and back at 23:10: the evening's reminder waits for 08:00."""
+    owner(box)
+    both = [{"days_before": 1}, {"part": "evening"}]
+    call(box, "plan", {"todo": False, "remind": both} | thing)
+    for day in range(17, last[1]):
+        fired_at(box, 2027, 1, day, 19, 0, 1)
+    fired_at(box, 2027, *last, 23, 10)
+    at(box, 2027, *last, 23, 20)
+    return both
+
+
+def test_the_last_one_held_by_the_night_is_kept_for_the_morning(box):
+    """The last look's: a pill's reminder was said to have ended, and came at 08:00."""
+    both = held_by_the_night(box, {"text": "pills", "date": "2027-01-18", "until": "2027-01-25",
+                                   "repeat": {"kind": "weekly", "weekdays": ["mon"]}}, 1, 25)  # fmt: skip
+    entries = {entry["reminder"]: entry for entry in call(box, "plan", {"id": "i1", "remind": both})["reminders"]}
+    assert entries[1]["status"] == "ended"
+    assert entries[2]["status"] == "kept"
+    assert (entries[2]["when"]["date"], entries[2]["when"]["time"]) == ("2027-01-26", "08:00")
+    before = len(sent_for(box))
+    assert len(fired_at(box, 2027, 1, 26, 8, 0, 1)) == before + 1
+
+
+def test_a_held_one_goes_by_its_own_day_not_the_mornings(box):
+    """The 26th is done early; what waits for 08:00 is the 25th's."""
+    held_by_the_night(box, {"text": "pills", "date": "2027-01-18", "repeat": {"kind": "daily"},
+                            "remind": [{"part": "evening"}]}, 1, 25)  # fmt: skip
+    call(box, "done", {"id": "i1", "date": "2027-01-26"})
+    [row] = box[0].reminders.on_item(1, ("active",))
+    assert f"{box[0].reminders.to_come(row):%d.%m %H:%M}" == "26.01 08:00"
+    call(box, "done", {"id": "i1", "date": "2027-01-25"})
+    assert f"{box[0].reminders.to_come(row):%d.%m %H:%M}" == "27.01 19:00"
+
+
 def test_a_repeat_done_early_has_not_ended(box):
     owner(box)
     call(box, "plan", {"text": "bins", "date": "2027-01-18", "repeat": {"kind": "weekly", "weekdays": ["mon"]},

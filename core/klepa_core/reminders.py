@@ -330,15 +330,22 @@ class Reminders:
         rule, end = Rule.from_json(row["rule"]), item_end(self.conn, row["item_id"])
         start, at = date.fromisoformat(row["start_date"]), time_of_day.fromisoformat(row["at_time"])
         lead = int(row["days_before"])
-        moment: datetime | None = self._local(float(row["next_due"]))
-        soon = row["first_at"] is not None and row["next_due"] == row["first_at"]
-        while moment is not None:
-            if end is not None and not soon and past_end(moment, lead, end, self.zone):
-                return None
-            day = self._local(float(row["fired_until"])) if soon else moment
-            if self._done(int(row["item_id"]), occurrence_for(rule, start, lead, day.date()).isoformat()) is None:
+        after, due = self._local(float(row["fired_until"])), self._local(float(row["next_due"]))
+        first_at = None if row["first_at"] is None else self._local(float(row["first_at"]))
+        # the night may hold it until the morning: its day and its end go by its own moment, not by that one
+        stands = [one for one in occurrences(rule, start, at, self.zone, after, due, lead)
+                  if end is None or not past_end(one, lead, end, self.zone)]  # fmt: skip
+        stands += [first_at] if first_at is not None and after < first_at <= due else []
+        own = max(stands, default=due)
+        moment, soon = due, own == first_at
+        while soon or end is None or not past_end(own, lead, end, self.zone):
+            day = occurrence_for(rule, start, lead, (after if soon else own).date())
+            if self._done(int(row["item_id"]), day.isoformat()) is None:
                 return moment
-            moment, soon = next_occurrence(rule, start, at, self.zone, moment, lead), False
+            following = next_occurrence(rule, start, at, self.zone, moment, lead)
+            if following is None:
+                return None
+            moment, own, soon = following, following, False
         return None
 
     def set_again(self, person: str, reminder: int, every: str, times: int | None) -> str:
