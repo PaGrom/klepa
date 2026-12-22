@@ -83,6 +83,7 @@ export const SPOOL_TRIES = 50; // and those Core refuses among them
 // the last 50 replies of the last 10 minutes, kept in memory only (1b-2b re-review).
 export const REPLIES_KEEP = 50;
 export const REPLIES_FOR_MS = 600_000;
+const REPLAY_PREFIX = "replay-"; // Core's name of a replay (turns.py)
 // OpenClaw's own run after a gateway restart, which resumes an interrupted turn: the source its provenance names
 // (2026.12.16: session-restart-resume-*.mjs; a live test holds the shipped code to it)
 export const RESTART_SOURCE = "restart";
@@ -472,6 +473,7 @@ interface Pending {
   type: string;
   fields: Record<string, Json | undefined>;
   message: Signed;
+  over?: () => boolean; // it is no longer true, and is not sent again
   since: number;
   again?: number; // times it was signed anew, as Core called its seq stale (#303)
 }
@@ -502,14 +504,14 @@ export class Retries {
     return this.pending.length;
   }
 
-  /** Send once now; a message Core did not take waits for the next try. */
-  async send(link: CoreLink, type: string, fields: Record<string, Json | undefined>): Promise<void> {
+  /** Send once now; a message Core did not take waits for the next try, unless it is `stale`: no longer true. */
+  async send(link: CoreLink, type: string, fields: Record<string, Json | undefined>, stale?: () => boolean): Promise<void> {
     const message = link.prepare(type, fields);
     try {
       await link.deliver(message);
     } catch (error) {
       this.warn(`${type}: ${why(error)}, sent again later`);
-      this.pending.push({ link, type, fields, message, since: this.now() });
+      this.pending.push({ link, type, fields, message, over: stale, since: this.now() });
       const over = this.pending.splice(0, Math.max(0, this.pending.length - RETRY_KEEP));
       this.dropped(over, `over ${RETRY_KEEP} messages wait for Core`);
       this.arm();
@@ -528,6 +530,7 @@ export class Retries {
     const kept: Pending[] = [];
     const late: Pending[] = [];
     for (const item of this.pending.splice(0)) {
+      if (item.over?.() === true) continue;
       if (this.now() - item.since > RETRY_FOR_MS) late.push(item);
       else if (!(await this.taken(item))) kept.push(item);
     }
@@ -790,6 +793,7 @@ function takeDispatched(runId: string, sessionKey: unknown, prompt: unknown): st
   const last = (message: Dispatched) => message.content.trim() !== "" && own.trimEnd().endsWith(`\n${message.content.trim()}`);
   const longest = (one: Dispatched | undefined, two: Dispatched) => (one !== undefined && one.content.length >= two.content.length ? one : two);
   const found = waiting.find((message) => plainWords(message.content) === words) ?? waiting.filter(last).reduce<Dispatched | undefined>(longest, undefined);
+  if (runId.startsWith(REPLAY_PREFIX)) return found?.id; // Core knows its message, and this one may be another's
   dispatchedMessages().set(sessionKey, waiting.filter((message) => message !== found));
   if (found === undefined) return undefined;
   answers.set(runId, found.id);
@@ -866,6 +870,7 @@ function failureStore(): Record<symbol, string | undefined> {
 }
 
 const PASSED = Symbol.for("klepa-adapter.passed");
+const HELD_RUNS = Symbol.for("klepa-adapter.held-runs");
 const INSTRUCTED = Symbol.for("klepa-adapter.instructed");
 const KEEP_RUNS = 1000;
 
@@ -887,6 +892,11 @@ function replyTargets(): Map<string, string> {
 /** The runs this process let through to the model: only their errors are the model's. */
 function passedRuns(): Set<string> {
   return runSet(PASSED);
+}
+
+/** The runs whose last attempt never reached the model: what they send is Core's or this plugin's word, no answer. */
+function heldRuns(): Set<string> {
+  return runSet(HELD_RUNS);
 }
 
 /** The runs whose prompt carries Core's instruction: only they may reach the model (spec 10). */
@@ -2137,7 +2147,10 @@ export function hookHandlers(
     async before_agent_run(event: HookFacts | undefined, ctx: HookFacts | undefined) {
       const run = text(ctx?.runId ?? event?.runId);
       const session = text(ctx?.sessionKey ?? event?.sessionKey);
-      if (run !== undefined) passedRuns().delete(run); // an attempt Core blocks is no turn of the model's, whatever went before
+      if (run !== undefined) {
+        passedRuns().delete(run); // an attempt Core blocks is no turn of the model's, whatever went before
+        remember(heldRuns(), run); // until Core passes it
+      }
       const resumed = resumedRun(ctx) || resumedRun(event); // OpenClaw's own, of no message dispatched here
       const answers = resumed || run === undefined ? undefined : takeDispatched(run, session, event?.prompt);
       const spooled = resumed ? [] : takeSpooled(session, answers);
@@ -2173,6 +2186,7 @@ export function hookHandlers(
         internalRuns().delete(facts.run_id);
         if (answer.outcome === "pass") {
           remember(passedRuns(), facts.run_id);
+          heldRuns().delete(facts.run_id);
           approvals.begin(facts.run_id, chatOf(ctx));
           const target = answer.reply_to;
           const targets = replyTargets();
@@ -2412,7 +2426,7 @@ export function hookHandlers(
           error_kind: success ? undefined : failureKind(lastError ?? event?.error),
           // a forward the run made no tool call for is still nobody's own words for the runs after it
           forwarded: runId !== undefined && forwardedRuns().has(runId) ? true : undefined,
-        });
+        }, () => attempt !== undefined && runId !== undefined && (runAttempts().get(runId) ?? 0) > attempt);
       } catch (error) {
         warn(`turn_end: ${why(error)}`);
       }
@@ -2425,7 +2439,7 @@ export function hookHandlers(
         // 1b-7a, F3: Telegram took a run's reply: what waits for the answer (a draft's PDF) may go
         const content = typeof event.content === "string" && event.content.length > 0 ? event.content : undefined;
         const runId = text(event.runId ?? ctx?.runId) ?? replyOf(chatOf(ctx) ?? bare(event.to), content);
-        if (runId !== undefined) {
+        if (runId !== undefined && !heldRuns().has(runId)) {
           // 1b-8 (#350): the answer's Telegram message, which Core puts the model's quick answers on
           const sent = { run_id: runId, success: true, message_id: text(event.messageId) };
           retries.send(link, "turn_sent", sent).catch((e: unknown) => warn(`turn_sent: ${why(e)}`));
@@ -2434,10 +2448,10 @@ export function hookHandlers(
       }
       if (event?.success !== false) return undefined;
       // OpenClaw's Telegram reply path names no run: the run whose reply held the text (1b-2b review I4). A send
-      // that was no run's reply (a hold notice) is told to no one, so no answered message comes back.
+      // that was no run's reply (a hold's text) is told to no one, so no answered message comes back.
       const content = typeof event?.content === "string" && event.content.length > 0 ? event.content : undefined;
       const runId = text(event?.runId ?? ctx?.runId) ?? replyOf(chatOf(ctx) ?? bare(event?.to), content);
-      if (runId === undefined) return undefined;
+      if (runId === undefined || heldRuns().has(runId)) return undefined;
       try {
         await retries.send(link, "turn_sent", { run_id: runId, success: false });
       } catch (error) {
