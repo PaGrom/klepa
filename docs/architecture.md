@@ -3569,6 +3569,11 @@ flowchart LR
   once into the installed runtime (`stand(…, memory_assets=True)` links them): a note is found by a query that shares
   none of its words, and the same run without the files finds nothing; the egress proxy refuses nothing, so the search
   tried nothing outside this Mac; the other member's index holds none of it. `llama-server` takes about 500 MB.
+- **No waits for the disk** (#478). Core flushes every write through the disk's own cache, for a power cut. No plain
+  test can cut the power, and a killed process loses nothing it wrote, so `no_flushes` in `tests/conftest.py` turns the
+  flushes off: SQLite's (`PRAGMA synchronous=OFF`) and `durable.full_fsync`. With the 300 s wait below gone too, the
+  plain suite went from 339 s to 75 on four workers of the Mac (2026-12-22). A test of the flushes themselves carries
+  the mark `flushes` and has the real ones, as have a crash test, a snapshot test and the live suites.
 - **No silent waits** (#566). A plain test that passes only after 150 s fails (`silent_hang` in `tests/helpers.py`): it
   sat out a timeout nobody meant. One did in most CI runs: asyncio forgets a connection it accepts just
   as the server closes, and leaves it open and unanswered, so the scripted plugin's last heartbeat waited 300 s. The

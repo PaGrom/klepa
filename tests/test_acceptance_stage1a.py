@@ -4,6 +4,8 @@ import errno
 import random
 import unicodedata
 
+import pytest
+
 from channelcore import channel_kill_at, channel_run_until, file_turn_sizes, file_turns, model_turns
 from helpers import MEMBER, OWNER, STRANGER, copied_count, evidence_rows, pdf, query
 from klepa_core import evidence as evidence_module
@@ -79,6 +81,7 @@ async def test_s3_core_killed_mid_save_keeps_one_record_each(fake_tg, monkeypatc
     assert len(stored_files(cfg)) == 3
 
 
+@pytest.mark.flushes  # one whole path of Core's with its real flushes (#478)
 async def test_s3_crash_between_the_file_and_its_row_keeps_one_file(fake_tg, monkeypatch, channel_config):
     cfg = channel_config()
     fake_tg.add_document(OWNER, "a.pdf", pdf(1))
