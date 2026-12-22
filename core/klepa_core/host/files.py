@@ -16,10 +16,11 @@ review of 1b-5, C1, and its re-review, N2).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import sqlite3
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, tzinfo
 from typing import Any
 
@@ -90,14 +91,13 @@ class FileTurns:
         for row in self._waiting():
             if self._gone(row):
                 continue  # cancelled while the one before it was started
-            self._join_held(row)
-            self.starting.add(int(row["chat_id"]))
-            message = self.queue.issue(row)
-            if message is None:  # the batch is gone: the texts held for it go on alone (M1)
-                self.starting.discard(int(row["chat_id"]))
-                self.conn.execute("UPDATE host_message SET joined_to = NULL WHERE joined_to = ?", (row["id"],))
-                continue
-            await self._start_all(row, f"{REPLAY_PREFIX}{int(row['id'])}", message, boot)
+            with self._starting(row):
+                self._join_held(row)
+                message = self.queue.issue(row)
+                if message is None:  # the batch is gone: the texts held for it go on alone (M1)
+                    self.conn.execute("UPDATE host_message SET joined_to = NULL WHERE joined_to = ?", (row["id"],))
+                elif await self._start(row, f"{REPLAY_PREFIX}{int(row['id'])}", message, boot):
+                    await self._release_held(row)
         window_over = self.mono() - self._ready_since[1] >= RESUME_WINDOW_SECONDS
         for row in self._unanswered(boot, window_over):
             first = f"{REPLAY_PREFIX}{int(row['id'])}"
@@ -111,12 +111,15 @@ class FileTurns:
                     self.conn.execute("DELETE FROM host_run WHERE run_id = ?", (first,))
                     run_id = first  # under the same key: the gateway runs it once whatever became of the first call
                 elif self.turns.revive(first):  # it did: the run is the turn, live again (re-review of 1b-5, N2)
+                    with self._starting(row):
+                        await self._release_held(row)
                     continue
             self.conn.execute("UPDATE host_message SET replayed_at = ? WHERE id = ?", (self.clock(), row["id"]))
             message = self.queue.message_of(row)
             if message is not None:
-                self.starting.add(int(row["chat_id"]))
-                await self._start_all(row, run_id, message, boot)
+                with self._starting(row):
+                    if await self._start(row, run_id, message, boot):
+                        await self._release_held(row)
 
     def _waiting(self) -> list[sqlite3.Row]:
         """The batches whose turn may start now, oldest first: a chat's later batch waits for its earlier one. Never
@@ -154,13 +157,16 @@ class FileTurns:
         ]
         self.conn.executemany("UPDATE host_message SET joined_to = ? WHERE id = ?", [(batch["id"], i) for i in held])
 
-    async def _start_all(self, batch: sqlite3.Row, run_id: str, message: dict[str, Any], boot: str) -> None:
-        """The files' turn, and right behind it what the person asked meanwhile."""
+    @contextlib.contextmanager
+    def _starting(self, batch: sqlite3.Row) -> Iterator[None]:
+        """The files' turn is being started, and right behind it what the person asked meanwhile: a text of that chat
+        waits until both are done, or failed."""
+        chat = int(batch["chat_id"])
+        self.starting.add(chat)
         try:
-            if await self._start(batch, run_id, message, boot):
-                await self._release_held(batch)
+            yield
         finally:
-            self.starting.discard(int(batch["chat_id"]))
+            self.starting.discard(chat)
 
     def _gone(self, batch: sqlite3.Row) -> bool:
         row = self.conn.execute("SELECT cancelled_at FROM host_message WHERE id = ?", (batch["id"],)).fetchone()

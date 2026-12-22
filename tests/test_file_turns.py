@@ -4,6 +4,7 @@ delivery on, on the person's own session, and v2's served text of the batch is t
 
 import asyncio
 import functools
+import sqlite3
 
 import pytest
 
@@ -461,6 +462,35 @@ async def test_a_question_waits_for_the_files_second_start_when_the_first_failed
     await stand.files.tick()
     assert ["what is the number?" in call["message"] for call in stand.calls] == [False, True]
     assert stand.calls[0]["idempotencyKey"] == f"replay-{row_id}"
+
+
+async def test_a_question_goes_behind_a_start_that_was_taken_though_its_call_failed(stand):
+    topic_table(stand.journal.conn, (MEMBER, "chat", 77))
+    one_talk(stand, stand.replay())
+    stand.queue.read_ended = lambda row: False
+    row_id = await stand.photo(message_id=10, thread_id="77")
+    await stand.text("what is the number?", message_id=11)
+    stand.queue.read_ended = lambda row: True
+    stand.fail = True
+    await stand.files.tick()
+    stand.fail = False
+    stand.turns.prompt_built(f"replay-{row_id}", BOOT, MEMBER, MEMBER)  # the gateway had it all the same
+    stand.later(ENDED_GRACE_SECONDS + 1)
+    await stand.files.tick()
+    [asked] = stand.calls
+    assert "what is the number?" in asked["message"]
+
+
+async def test_a_start_that_breaks_holds_nobodys_texts(stand, monkeypatch):
+    await stand.photo(message_id=10)
+
+    def locked(row):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(stand.queue, "issue", locked)
+    with pytest.raises(sqlite3.OperationalError):
+        await stand.files.tick()
+    assert stand.files.starting == set()
 
 
 async def test_a_question_the_gateway_does_not_take_is_not_overtaken_by_the_next(stand):
