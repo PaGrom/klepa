@@ -1235,7 +1235,7 @@ function refusal(body: Buffer, status: number, error: string): Reply {
   return { status, body: reply, signature: sign(KEY, reply) };
 }
 
-test("a message Core calls stale goes again under a new seq, once; stale still, it is dropped with a warning (#303)", async () => {
+test("a message Core calls stale goes again under a new seq; stale still, it is dropped with a warning (#303)", async () => {
   for (const again of ["taken", "stale"]) {
     const seqs: number[] = [];
     const warned: string[] = [];
@@ -1253,9 +1253,9 @@ test("a message Core calls stale goes again under a new seq, once; stale still, 
       await retries.send(one, "turn_end", { run_id: "r1", success: true });
       await retries.flush();
       assert.equal(retries.size, 0);
-      assert.deepEqual(seqs, [1, 1, 2]);
+      assert.deepEqual(seqs, again === "taken" ? [1, 1, 2] : [1, 1, 2, 3, 4]);
       assert.deepEqual(core.seen.map((m) => [m.type, m.run_id]), again === "taken" ? [["turn_end", "r1"]] : []);
-      assert.equal(warned.some((w) => w.startsWith("turn_end (1): dropped")), again === "stale");
+      assert.equal(warned.some((w) => w.startsWith("turn_end: dropped")), again === "stale");
     } finally {
       cleanup();
     }
@@ -1272,11 +1272,11 @@ test("a message the resend queue drops is warned of (#296)", async () => {
     const warned: string[] = [];
     const retries = new Retries((reason) => warned.push(reason), () => now, false);
     for (let i = 0; i < 101; i += 1) await retries.send(one, i === 0 ? "turn_reply" : "turn_end", { run_id: `r${i}` });
-    assert.deepEqual(warned.filter((w) => w.includes("dropped")), ["turn_reply (1): dropped, over 100 messages wait for Core"]);
+    assert.deepEqual(warned.filter((w) => w.includes("dropped")), ["turn_reply: dropped, over 100 messages wait for Core (1 since the start)"]);
     now += 600_001;
     await retries.flush();
     // one line for them all: the log takes one line a minute of each reason
-    assert.deepEqual(warned.filter((w) => w.includes("10 minutes")), ["turn_end (100): dropped, Core did not take it for 10 minutes"]);
+    assert.deepEqual(warned.filter((w) => w.includes("10 minutes")), ["turn_end: dropped, Core did not take it for 10 minutes (100 since the start)"]);
   } finally {
     cleanup();
   }
@@ -1330,6 +1330,30 @@ test("entries Core refuses do not keep the push from those behind them (#447)", 
     await assert.rejects(spool.push(one), /500/);
     assert.equal(core.seen.length, 10); // what Core takes is bounded as before
     assert.equal((core.seen[0]?.facts as { message_id: string }).message_id, "20");
+  } finally {
+    cleanup();
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("a turn whose message is known is promised nothing by another's mark", async () => {
+  const dir = spoolDir();
+  const core = fakeCore((m) => (m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: [] } : { outcome: "block", message: "x" }));
+  const { link: one, cleanup } = link(failingDispatch(core));
+  try {
+    const masker = new Masker();
+    masker.setTable([]);
+    const hooks = hookHandlers(one, () => {}, { spool: new Spool(dir), masker });
+    const session = "agent:main:telegram:direct:222222:thread:222222:9";
+    const say = (id: string, conversationId = "222222") =>
+      hooks.before_dispatch({ messageId: id, senderId: "222222", sessionKey: session, content: `text ${id}`, timestamp: 5 }, { conversationId });
+    await say("5601");
+    await say("5602", "not-a-chat"); // the spool could not keep it
+    const ctx = { runId: "k1", chatId: "222222", senderId: "222222", sessionKey: session };
+    await hooks.before_prompt_build({}, ctx);
+    await hooks.before_agent_run({ prompt: "text 5602" }, ctx);
+    const start = core.seen.find((m) => m.type === "turn_start");
+    assert.deepEqual([start?.answers, start?.spooled], ["5602", undefined]);
   } finally {
     cleanup();
     rmSync(dir, { recursive: true });
