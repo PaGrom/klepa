@@ -610,7 +610,8 @@ async def test_a_refused_service_token_is_told_by_the_family_bot_once_a_day(
     )
     assert service_tg.sent == []
     now[0] += 24 * 3600
-    await poll_until(bot, lambda: len(waits) > 62)
+    before = len(waits)  # it may have polled past the hour by now
+    await poll_until(bot, lambda: len(waits) > before)
     await bot.family.send_due()
     assert len(fake_tg.sent) == 2  # a day later, again
 
@@ -622,7 +623,8 @@ async def test_another_program_on_the_service_bot_is_told_when_it_goes_on(covere
     await bot.family.send_due()
     assert fake_tg.sent == []  # a poll left from before a restart ends by itself
     service_tg.fail("getUpdates", status=409, description="Conflict: terminated by other getUpdates", times=4)
-    await poll_until(bot, lambda: len(waits) >= 7)
+    before = len(waits)
+    await poll_until(bot, lambda: len(waits) >= before + 4)
     await bot.family.send_due()
     [notice] = fake_tg.sent
     assert notice["params"]["text"] == bot.cfg.locale.service_text("service_bot_taken")
