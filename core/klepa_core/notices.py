@@ -28,9 +28,8 @@ from .filing import FRESH_SECONDS
 from .gatekeeper.outbox import Outbox
 from .locale import Locale
 from .recurrence import in_quiet_hours
-from .reminders import ReminderRefused, Reminders
+from .reminders import NO_ACTION, ReminderRefused, Reminders
 
-NO_ACTION = "filing_no:"
 PAY_ACTION = "pay:"
 WAIT_SECONDS = 180  # after the sender's last fresh filing
 READING_SECONDS = 1800  # and this long at most for a document of theirs still being read
@@ -62,6 +61,7 @@ class Notices:
         self.conn, self.outbox, self.locale, self.members = conn, outbox, locale, members
         self.reminders, self.events, self.clock = reminders, events, clock
         self.owner = next(person for person, member in members.items() if member.role == "owner")
+        self._failing: set[str] = set()  # the steps whose last run failed
 
     async def run(self, stop: asyncio.Event) -> None:
         """Tells what settled and lapses old questions, also after quiet hours."""
@@ -70,12 +70,20 @@ class Notices:
             await sleep_or_stop(stop, LOOP_SECONDS)
 
     def tick(self) -> None:
-        """Each step on its own: one that fails holds no other (the final review's M8)."""
+        """Each step on its own: one that fails holds no other (the final review's M8). A step that keeps failing is
+        logged once, and once more when it works again (#602)."""
         for step in (self.send_due, self.catchup_done, self.lapse):
+            name = step.__name__
             try:
                 step()
             except Exception as exc:
-                self.events.log("notices_failed", {"step": step.__name__, "error": type(exc).__name__})
+                if name not in self._failing:
+                    self._failing.add(name)
+                    self.events.log("notices_failed", {"step": name, "error": type(exc).__name__})
+            else:
+                if name in self._failing:
+                    self._failing.discard(name)
+                    self.events.log("notices_well", {"step": name})
 
     # ---- sending -----------------------------------------------------------------------------------------------------
     def send_due(self) -> int:
@@ -383,22 +391,27 @@ class Notices:
 
     # ---- presses -----------------------------------------------------------------------------------------------------
     def no_pressed(self, button: sqlite3.Row, person: str | None) -> bool:
-        """ "Not needed": the first press drops the item; every copy is spent, the other ones marked with who did."""
+        """ "Not needed": the first press drops the item; every copy is spent, the other ones marked with who did. The
+        item goes first: a stop between the two leaves a button that still answers, not a bill nobody can refuse
+        (#602)."""
         action = str(button["action"])
         tail = action[len(NO_ACTION) :]
         if person is None or person not in self.members or not tail.isdigit():
             return False
-        stamp = str(self.clock())
-        with transaction(self.conn):
-            claimed = self.conn.execute(
-                "UPDATE button_action SET used_at = ? WHERE action = ? AND used_at IS NULL", (stamp, action)
-            ).rowcount
-        if not claimed:
+        if not self.conn.execute(
+            "SELECT 1 FROM button_action WHERE id = ? AND used_at IS NULL", (button["id"],)
+        ).fetchone():
             return False
         key, chat = str(button["outbound_key"]), int(button["chat_id"])
+        gone = False
         try:
-            self.reminders.drop_item(person, int(tail), undo=False)
+            self.reminders.drop_item(person, int(tail), undo=False, tell_bill=False)
         except ReminderRefused:  # gone already, by words or by another way
+            gone = True
+        self.conn.execute(
+            "UPDATE button_action SET used_at = ? WHERE action = ? AND used_at IS NULL", (str(self.clock()), action)
+        )
+        if gone:
             self.outbox.retire_buttons(key, chat, str(button["id"]))
             self.outbox.enqueue_text(
                 f"filed_already:{button['id']}", chat, self.locale.text("filed_already"),

@@ -11,7 +11,7 @@ from klepa_core.host.tools import ToolRefused
 from klepa_core.recurrence import Rule
 from test_memory_tools import call
 from test_plan_tools import ZONE, box, mem  # noqa: F401  (fixtures)
-from test_tools import NOW, store
+from test_tools import NOW, issue, store
 
 BILL = {"text": "pay heating", "date": "2027-01-20", "repeat": {"kind": "monthly", "day": 20}, "kind": "due",
         "nudge": True}  # fmt: skip
@@ -379,3 +379,35 @@ def test_a_persons_own_shared_bill_is_asked_of_its_creator(fb):
     answer = fcall(fb, "ask_payment", {"item": f"i{own}", "date": "2027-01-20", "question": "Loan, January?"})
     assert answer == {"status": "will ask"}
     assert conn.execute("SELECT person_id FROM payment_question").fetchone()[0] == "member"
+
+
+def test_an_item_cut_short_before_its_period_still_has_its_notice(fb, monkeypatch):
+    """#602 M12: the item stood with no notice and no "Not needed" when Core stopped between the two."""
+    from klepa_core.host import matter_tools
+
+    conn = fb[0].conn
+    store(conn, "r1", "member", "bill.pdf")
+    filing_run(conn, "r1")
+
+    def stopped(*args):
+        raise SystemExit
+
+    monkeypatch.setattr(matter_tools, "_period", stopped)
+    with pytest.raises(SystemExit):
+        fcall(fb, "plan", BILL | {"period": {"due_on": "2027-01-20"}})
+    item = conn.execute("SELECT id FROM item").fetchone()[0]
+    assert effects(conn) == [("added", item, None)]
+
+
+def test_a_filing_that_moves_an_item_into_the_night_asks_nobody(fb):
+    """#602 M4: the night question went to the reader's chat, where nobody answers."""
+    conn = fb[0].conn
+    store(conn, "r1", "owner", "visit.pdf")
+    issue(conn, 111111, "owner-turn")
+    planned = call(fb, "plan", {"text": "flight", "date": "2027-02-01", "time": "12:00", "todo": False,
+                                "remind": [{"days_before": 0, "time": "12:00"}]}, run_id="owner-turn")  # fmt: skip
+    filing_run(conn, "r1")
+    with pytest.raises(ToolRefused, match=r"^a filing asks no night question"):
+        fcall(fb, "plan", {"id": planned["id"], "time": "05:00"})
+    assert conn.execute("SELECT at_time FROM item").fetchone()[0] == "12:00"
+    assert conn.execute("SELECT COUNT(*) FROM night_question").fetchone()[0] == 0

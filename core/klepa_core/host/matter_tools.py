@@ -736,13 +736,14 @@ def _owner(box: ToolBox) -> str:
     return next(person for person, member in members.items() if member.role == "owner")
 
 
-def _filed(box: ToolBox, caller: Caller, kind: str, item: int, row: int | None, line: str | None = None) -> None:
+def _filed(box: ToolBox, caller: Caller, kind: str, item: int, row: int | None, line: str | None = None) -> int:
     """What a filing did (bills PR 2a), for its notice and the catch-up's message."""
     assert caller.filing is not None
-    box.conn.execute(
+    made = box.conn.execute(
         "INSERT INTO filing_effect(filing_id, kind, item_id, row_id, line, created_at) VALUES (?, ?, ?, ?, ?, ?)",
         (caller.filing[0], kind, item, row, line, box.clock()),
     )
+    return int(made.lastrowid or 0)
 
 
 def _filing_space(caller: Caller, matter: sqlite3.Row | None) -> str:
@@ -856,16 +857,15 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             matter_id=None if matter is None else int(matter["id"]),
             nudge=int(bool(params.get("nudge", False))), in_summary=int(bool(params.get("in_summary", True))),
         )  # fmt: skip
+        added = None if caller.filing is None else _filed(box, caller, "added", item, None)  # with the item (#602)
     periods.ensure_rows(box.conn, reminders.zone_now().date(), reminders.zone, box.clock())  # schema 46
     answers = [_add(box, caller, item, text, rule, entry, private) for entry in entries] + skipped
     planned: dict[str, Any] = {"status": "planned", "id": f"i{item}", "reminders": answers, "say": SAID_SET,
                                "matter": None if matter is None else f"m{matter['id']}"}  # fmt: skip
     if "period" in params:  # bills PR 2a: the period a document gave
-        planned["period"] = _period(box, caller, item, params["period"])
-    if caller.filing is not None:
-        placed = planned.get("period", {})
-        _filed(box, caller, "added", item, int(placed["row"][1:]) if placed.get("status") in ("adopted", "added")
-               else None)  # fmt: skip
+        placed = planned["period"] = _period(box, caller, item, params["period"])
+        if added is not None and placed.get("status") in ("adopted", "added"):
+            box.conn.execute("UPDATE filing_effect SET row_id = ? WHERE id = ?", (int(placed["row"][1:]), added))
     return planned
 
 
@@ -970,7 +970,10 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     ended = [reminder for reminder in ended if int(reminder["id"]) not in going]
     for entry in plan["new"]:
         _checked(reminders, caller, text, rule, entry)
-    stop = _nights_settled(reminders, caller, [*(entry for _, entry in moves), *plan["new"]])
+    timed = [*(entry for _, entry in moves), *plan["new"]]
+    if caller.filing is not None and any(entry.quiet for entry in timed):  # nobody answers in the reader's chat (#602)
+        raise ToolRefused("a filing asks no night question: leave the item's time and its reminders as they are")
+    stop = _nights_settled(reminders, caller, timed)
     if stop is not None:
         return stop
     now = box.clock()

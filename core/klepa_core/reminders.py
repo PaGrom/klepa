@@ -39,6 +39,7 @@ from .locale import Locale
 from .matters import FIRING_OPEN
 from .recurrence import Rule, in_quiet_hours, next_occurrence, occurrence_for, occurrences, place, quiet_end
 
+NO_ACTION = "filing_no:"  # "Not needed" under what a filing added (bills PR 2a)
 ACTION = "remind:"  # a button that sets a reminder another person's turn could not set alone
 BUTTON_TTL_SECONDS = 24 * 3600.0
 ASK_KEY = "reminder_ask:"
@@ -526,10 +527,11 @@ class Reminders:
         ).fetchone()
         return found
 
-    def drop_item(self, person: str, item: int, *, undo: bool) -> dict[str, Any]:
+    def drop_item(self, person: str, item: int, *, undo: bool, tell_bill: bool = True) -> dict[str, Any]:
         """The item and its reminders gone, its author told once (the owner, 2026-12-04: every removal can be
-        undone). The undo brings back the item and only the reminders the drop took; one whose time has passed is
-        left out and named (`passed`)."""
+        undone); of a bill, which has no reminders, the others concerned are told (`_tell_bill`), unless `tell_bill`
+        is off: "Not needed" marks their copies instead. The undo brings back the item and only the reminders the
+        drop took; one whose time has passed is left out and named (`passed`)."""
         row = self.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
         if row is None:
             raise ReminderRefused("no such item")
@@ -544,6 +546,8 @@ class Reminders:
                 matters.set_state(self.conn, item, "cancelled", now.timestamp())
                 if taken:
                     self._tell_author(taken[0], person, "reminder_cancelled_by", "cancelled")
+                if tell_bill:
+                    self._tell_bill(row, person, "bill_dropped_by", "dropped")
             self.events.log("item_dropped", {"item": item, "reminders": [int(r["id"]) for r in taken]})
             return {"next": None, "passed": []}
         if row["state"] != "cancelled":
@@ -568,6 +572,7 @@ class Reminders:
             restored = [r for r in taken if r["dropped"] and int(r["id"]) not in passed]
             if restored:
                 self._tell_author(restored[0], person, "reminder_restored_by", "restored")
+            self._tell_bill(row, person, "bill_restored_by", "restored")
         self.events.log("item_restored", {"item": item, "passed": passed})
         self.wake.set()
         return {"next": min(firsts) if firsts else None, "passed": passed}
@@ -597,6 +602,25 @@ class Reminders:
             "UPDATE reminder_firing SET version = ?, next_repeat_at = ? WHERE id = ?", (version, again, latest["id"])
         )
         return True
+
+    def _tell_bill(self, item: sqlite3.Row, person: str, key: str, what: str) -> None:
+        """A bill dropped or brought back by words (R5.5, #602): a line to the person it reminds and to whoever was
+        told of it with "Not needed", but not to the one who did it."""
+        if not item["nudge"]:
+            return
+        owner = next(who for who, member in self.members.items() if member.role == "owner")
+        chats = {
+            int(chat)
+            for (chat,) in self.conn.execute(
+                "SELECT chat_id FROM button_action WHERE action = ?", (f"{NO_ACTION}{item['id']}",)
+            )
+        }
+        payer = matters.bill_person(item, owner)
+        text = self.locale.text(key).format(who=self._name(person), text=item["text"])
+        for who, member in self.members.items():
+            if who != person and (who == payer or member.telegram_id in chats):
+                stamp = int(self.clock() * 1000)  # dropped and brought back again: told each time
+                self.outbox.enqueue_text(f"bill_{what}:{item['id']}:{who}:{stamp}", member.telegram_id, text)
 
     def _tell_author(self, row: sqlite3.Row, person: str, key: str, what: str) -> None:
         """Someone else cancelled or brought back the author's reminder: Core tells the author (the owner,
