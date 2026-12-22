@@ -368,12 +368,17 @@ def test_what_is_no_open_deadline_holds_nothing_back(scene, left):
     assert call(scene, "get", {"id": "bill"})["paid"] == PAID
 
 
-def test_a_repeating_thing_that_became_a_one_off_is_named_once(scene):
+def test_a_repeating_thing_that_became_a_one_off_keeps_its_paid_period(scene):
+    """Its item is still open, and its period says what was paid."""
     conn = scene[0].conn
+    store(conn, "bill", "owner", "heating.pdf")
+    fact(conn)
     item, row = bill(conn)
+    filed(conn, "bill", (item, row))
     pay(scene, item, row)
     matters.update_item(conn, item, NOW, rule=Rule("once").to_json())
     assert call(scene, "week", {})["paid"] == PAID
+    assert recalled(scene)["paid"] == PAID
 
 
 def test_a_one_off_counts_for_its_paper_though_the_paper_gives_no_day(scene):
