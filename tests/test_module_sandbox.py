@@ -301,6 +301,16 @@ async def test_stop_ends_it(tmp_path):
         await stop_module(module.process)  # once more does no harm
 
 
+async def test_one_that_ended_by_itself_is_not_signalled(tmp_path, monkeypatch):
+    """Its number may belong to another program by now."""
+    async with running(tmp_path, code="") as module:
+        assert await asyncio.wait_for(module.process.wait(), 20) == 0
+        signalled = []
+        monkeypatch.setattr(os, "killpg", lambda *what: signalled.append(what))
+        await stop_module(module.process)
+        assert signalled == []
+
+
 async def test_stop_ends_one_that_floods(tmp_path):
     code = "import sys\nwhile True: sys.stdout.write('x' * 65536)"
     async with running(tmp_path, code=code) as module:

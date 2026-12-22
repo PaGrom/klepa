@@ -375,8 +375,9 @@ async def start_module(
 async def stop_module(process: asyncio.subprocess.Process) -> None:
     """Ends it whatever it is doing. The caller has stopped reading: what it wrote and nobody read is thrown away here,
     since asyncio calls a process ended only once its output is read to the end."""
-    with contextlib.suppress(ProcessLookupError):
-        os.killpg(process.pid, signal.SIGKILL)
+    if process.returncode is None:  # of one that ended by itself, the number may be another program's by now
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
     if process.stdout is not None:
         while await process.stdout.read(1 << 16):
             pass

@@ -53,11 +53,12 @@ AT = json.dumps({"place": "the harbour"})
 
 class FakeAlerts:
     def __init__(self):
-        self.raised = []
+        self.raised, self.takes = [], True
 
     def raise_(self, name, **fields):
-        self.raised.append((name, fields))
-        return True
+        if self.takes:  # else it raised one of this kind today
+            self.raised.append((name, fields))
+        return self.takes
 
 
 class FakeProcess:
@@ -192,13 +193,33 @@ async def test_a_changed_module_is_not_run(stand, how):
     assert len(stand.made) == started
 
 
-async def test_the_alert_names_every_changed_module(stand):
-    for one in ("demo", "other"):
+async def test_every_changed_module_is_told_once(stand):
+    """An alert of one kind goes out once a day: one found meanwhile is told when the next may go."""
+    for one in ("demo", "other", "third"):
         stand.install("member", id=one)
     stand.listed = []
     await stand.refused(tool="demo_look")
+    stand.alerts.takes = False
     await stand.refused(tool="other_look")
-    assert stand.alerts.raised[-1] == ("module_changed", {"modules": "demo, other"})
+    await stand.refused(tool="third_look")
+    await stand.hub.drop("third")  # removed, or installed anew: nothing to tell any more
+    await stand.hub.look()
+    stand.alerts.takes = True
+    await stand.hub.look()
+    await stand.hub.look()
+    assert stand.alerts.raised == [("module_changed", {"modules": "demo"}), ("module_changed", {"modules": "other"})]
+
+
+async def test_every_emptied_module_is_told_once(stand):
+    stand.install("member")
+    await stand.ask()
+    fill(stand.store.data_dir("demo", "member"), 101 << 20)
+    stand.alerts.takes = False
+    await stand.hub.look()
+    stand.alerts.takes = True
+    await stand.hub.look()
+    await stand.hub.look()
+    assert stand.alerts.raised == [("module_data_emptied", {"modules": "demo"})]
 
 
 async def test_a_changed_module_installed_anew_is_run(stand):
@@ -466,6 +487,42 @@ async def test_what_a_failure_leaves_is_cleaned_before_the_next_start(stand):
     stand.made[0].alive, stand.made[0].stop = False, stop
     await stand.ask()
     assert stopped == [1]
+
+
+async def test_one_that_ended_between_calls_is_cleaned_at_the_next_look(stand):
+    """Else its port and its note stay until somebody asks it again."""
+    stand.install("member")
+    await stand.ask()
+    stopped = []
+
+    async def stop():
+        stopped.append(1)
+
+    stand.made[0].alive, stand.made[0].stop = False, stop
+    await stand.hub.look()
+    await stand.hub.look()
+    assert stopped == [1]
+    await stand.ask()
+    assert len(stand.made) == 2
+
+
+async def test_a_look_leaves_one_that_is_just_starting(stand):
+    stand.install("member")
+    begun, go = asyncio.Event(), asyncio.Event()
+    start = FakeProcess.start
+
+    async def slow(process):
+        begun.set()
+        await go.wait()
+        return await start(process)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(FakeProcess, "start", slow)
+        call = asyncio.create_task(stand.ask())
+        await begun.wait()
+        await stand.hub.look()
+        go.set()
+        assert (await call).text == HEAD + "seen"
 
 
 async def test_an_idle_instance_stops(stand):

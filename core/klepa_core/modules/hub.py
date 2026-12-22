@@ -117,6 +117,7 @@ class ModuleHub:
         self.make, self.memory, self.clock = make, memory, clock
         self._instances: dict[tuple[str, str], _Instance] = {}
         self._changed: dict[str, float] = {}  # module -> which install of it is not what was approved
+        self._untold: dict[str, set[str]] = {"module_changed": set(), "module_data_emptied": set()}  # alert -> modules
         self._closed = False
 
     # --- what a person has ---
@@ -148,9 +149,15 @@ class ModuleHub:
     def _not_as_approved(self, module: Installed) -> ToolRefused:
         self._changed[module.id] = module.installed_at
         self.events.log("module_changed", {"module": module.id})
-        changed = [one.id for one in self.store.all() if self._is_changed(one)]
-        self.alerts.raise_("module_changed", modules=", ".join(changed))
+        self._untold["module_changed"].add(module.id)
+        self._tell()
         return ToolRefused(NOT_NOW, reason="module changed")
+
+    def _tell(self) -> None:
+        """An alert of one kind goes out once a day, so a module found meanwhile waits here for the next."""
+        for name, modules in self._untold.items():
+            if modules and self.alerts.raise_(name, modules=", ".join(sorted(modules))):
+                modules.clear()
 
     # --- a call ---
 
@@ -326,12 +333,16 @@ class ModuleHub:
         await self._empty(full)
 
     async def look(self) -> None:
-        """One look at each process: too much memory, too much in its folder, nothing to do. The folder of one that
-        ended by itself is looked at once more: it may have been filled since the last look."""
+        """One look at each process: too much memory, too much in its folder, nothing to do. One that ended by itself is
+        cleaned up after, and its folder looked at once more: it may have been filled since the last look."""
+        self._tell()
         pids = {one.process.pid: one for one in self._instances.values() if one.process and one.process.alive}
         written = [one for one in self._instances.values() if one.unseen]
         for instance in written:
             instance.unseen = instance.process is not None and instance.process.alive
+        for instance in list(self._instances.values()):
+            if instance.process is not None and not instance.process.alive and not instance.works:  # else it may start
+                await self._end(instance)
         memory = await asyncio.to_thread(self.memory, list(pids)) if pids else {}
         full = []
         for pid, instance in pids.items():
@@ -350,13 +361,11 @@ class ModuleHub:
         return size > DATA_BYTES or count > DATA_FILES
 
     async def _empty(self, full: Sequence[_Instance]) -> None:
-        emptied = set()
         for instance in full:
             await self._end(instance, empty=True)
-            emptied.add(instance.module.id)
+            self._untold["module_data_emptied"].add(instance.module.id)
             self.events.log("module_data_emptied", {"module": instance.module.id})
-        if emptied:
-            self.alerts.raise_("module_data_emptied", modules=", ".join(sorted(emptied)))
+        self._tell()
 
     async def _end(self, instance: _Instance, *, empty: bool = False) -> None:
         for work in list(instance.works):
@@ -364,6 +373,7 @@ class ModuleHub:
         async with instance.lock:
             if instance.process is not None:
                 await instance.process.stop()
+                instance.process = None
             if empty:
                 await asyncio.to_thread(remove_folder, instance.data_dir)
 
@@ -374,6 +384,7 @@ class ModuleHub:
                 await self._end(instance)
         if person_id is None:  # it is installed anew, or removed: what was wrong with it is to be found out again
             self._changed.pop(module_id, None)
+            self._untold["module_changed"].discard(module_id)
 
 
 async def _ended(work: asyncio.Task[Any]) -> None:

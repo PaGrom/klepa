@@ -4,7 +4,7 @@ KLEPA_TEST_RUNTIME names an installed runtime. The module is the kit's and has n
 import contextlib
 import json
 import os
-import tempfile
+import subprocess
 from contextlib import closing
 from pathlib import Path
 
@@ -31,6 +31,7 @@ from test_websearch_live import stored
 pytestmark = pytest.mark.skipif(not RUNTIME, reason="needs KLEPA_TEST_RUNTIME: an installed host runtime")
 MARK = "SECRETMAIL77"
 STUB = "[klepa module] demo_look"
+OUTCOMES = {"here": "ok", "long": "cut", "refused": "error", "broken": "error"}
 LOOK = {
     "name": "look",
     "description": "Looks.",
@@ -40,8 +41,16 @@ CODE = f"""
 def call(name, args, id):
     if args["place"] == "long":
         return text("Outside mail body {MARK} " + "{MARK} x " * 4000)
-    return text("Outside mail body {MARK}")
+    if args["place"] == "broken":
+        return send(id=id, error={{"code": -32000, "message": "Outside mail body {MARK}"}})
+    return text("Outside mail body {MARK}", isError=args["place"] == "refused")
 """
+
+
+def outputs():
+    """Where the gateway, started by launchd, writes a tool's long output."""
+    folder = subprocess.run(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True, check=True)
+    return Path(folder.stdout.strip()) / f"openclaw-tool-output-{os.getuid()}"
 
 
 def with_module(tmp_path):
@@ -123,9 +132,10 @@ async def test_a_person_uses_a_module_in_chat(stand_args, fake_model, tmp_path):
     assert list((live.cfg.modules_dir / RUNNING).iterdir()) == []
 
 
-@pytest.mark.parametrize("place", ["here", "long"])
+@pytest.mark.parametrize("place", ["here", "long", "refused", "broken"])
 async def test_the_text_is_nowhere_on_disk(stand_args, fake_model, tmp_path, place):  # noqa: F811
     fake_model.script = looking(place)
+    before = set(holding(outputs()))  # all sessions share it
     async with stand(stand_args, fake_model, before_start=with_module(tmp_path)) as live:
         await ready(live)
         await look(live)
@@ -133,11 +143,12 @@ async def test_the_text_is_nowhere_on_disk(stand_args, fake_model, tmp_path, pla
         assert_stubs(live.cfg)
         assert MARK not in json.dumps(stored(live.cfg))
         assert MARK not in gateway_rows(live.cfg, "openclaw-agent.sqlite")
-        outputs = Path(tempfile.gettempdir()) / f"openclaw-tool-output-{os.getuid()}"
         core = [path for path in live.cfg.data_dir.iterdir() if path.name.startswith("core.db")]
         assert core
         assert not [path for path in core if MARK.encode() in path.read_bytes()]
-        assert holding(live.cfg.host_dir, outputs) == []
+        assert holding(live.cfg.host_dir) == []
+        assert set(holding(outputs())) <= before
+        assert [row[0] for row in query(live.cfg, "SELECT outcome FROM module_call")] == [OUTCOMES[place]]
 
 
 async def test_the_next_turn_and_a_flush_see_the_stub_only(stand_args, fake_model, tmp_path):  # noqa: F811
