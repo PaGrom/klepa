@@ -288,3 +288,56 @@ def test_an_extra_one_of_an_item_of_every_day_goes_to_the_next_free_day(conn):
     periods.ensure_rows(conn, TODAY, ZONE, NOW, horizon=2)
     assert periods.place_period(conn, item, TODAY, None, ZONE, NOW, new=True)[0] == "added"
     assert [row[:2] for row in rows(conn, item)][-1] == ("2026-12-24", "2026-12-21")
+
+
+@pytest.mark.parametrize("due", [26, 22])
+@pytest.mark.parametrize("again", [0, -1])
+def test_the_extra_bills_paper_with_its_day_or_one_near_is_the_extra_ones(conn, due, again):
+    """The 26th is nearer to February's day: only the very day finds it there."""
+    item, extra = with_extra(conn, date(2027, 1, due), paid=("first", "extra"))
+    assert periods.place_period(conn, item, date(2027, 1, due + again), None, ZONE, NOW, new=False) == ("paid", extra)
+
+
+def test_the_next_months_paper_near_the_extra_ones_day_is_the_next_months(conn):
+    item, extra = with_extra(conn, date(2027, 1, 26), paid=("first", "extra"))
+    periods.ensure_rows(conn, date(2027, 1, 20), ZONE, NOW)
+    status, row = periods.place_period(conn, item, date(2027, 1, 28), None, ZONE, NOW, new=False)
+    assert status == "adopted"
+    assert row != extra
+    assert ("2027-02-10", "2027-01-28", "open", "filing") in rows(conn, item)
+
+
+def test_an_extra_bill_right_between_two_months_hides_neither(conn):
+    """28 days from 02-10 to 03-10: the 24th is half a gap from both."""
+    item = monthly_due(conn, day=10, on=date(2027, 2, 10))
+    matters.update_item(conn, item, NOW, nudge=1)
+    periods.ensure_rows(conn, date(2027, 2, 1), ZONE, NOW, horizon=10)
+    assert periods.place_period(conn, item, date(2027, 2, 24), None, ZONE, NOW, new=True)[0] == "added"
+    periods.ensure_rows(conn, date(2027, 2, 20), ZONE, NOW)
+    assert [row[0] for row in rows(conn, item)] == ["2027-02-10", "2027-02-24", "2027-03-10"]
+
+
+@pytest.mark.parametrize(
+    ("due", "new", "first", "cycle"),
+    [
+        (date(2027, 2, 7), True, True, "2027-02-10"),  # near February's day
+        (date(2027, 1, 27), False, True, "2027-02-10"),  # not said to be another one
+        (date(2027, 1, 27), True, False, "2027-02-10"),  # January has none it could be second to
+        (date(2027, 1, 27), True, True, "2027-01-25"),  # January's second one
+    ],
+)
+def test_whose_month_a_new_bill_between_two_is(conn, due, new, first, cycle):
+    item = monthly_due(conn, day=10, on=date(2027, 1, 10))
+    if first:
+        periods.ensure_rows(conn, TODAY, ZONE, NOW)
+    assert periods.place_period(conn, item, due, None, ZONE, NOW, new=new)[0] == "added"
+    assert cycle in {row[0] for row in rows(conn, item)}
+
+
+def test_many_extra_ones_of_one_week_leave_the_next_week_its_own(conn):
+    item = matters.new_item(conn, space_id="shared", created_by="owner", text="the cleaner", on_date=date(2027, 1, 4),
+                            rule=Rule("weekly", weekdays=(0,)), todo=True, kind="due", now=NOW)  # fmt: skip
+    periods.ensure_rows(conn, date(2027, 1, 4), ZONE, NOW, horizon=0)
+    for _ in range(3):
+        assert periods.place_period(conn, item, date(2027, 1, 9), None, ZONE, NOW, new=True)[0] == "added"
+    assert [row[0] for row in rows(conn, item)] == ["2027-01-04", "2027-01-05", "2027-01-06", "2027-01-07"]

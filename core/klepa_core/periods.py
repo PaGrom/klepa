@@ -147,8 +147,6 @@ def _cycle_kept(conn: sqlite3.Connection, item: int, rule: Rule, anchor: date, c
         str(row[0])
         for row in conn.execute("SELECT cycle FROM due_period WHERE item_id = ? AND state != 'dropped'", (item,))
     }
-    if cycle.isoformat() in taken:
-        return True
     half = half_gap(rule, anchor, cycle, zone)
     return any(
         abs((day - cycle).days) <= half and _extra(rule, anchor, day, taken, zone) is None
