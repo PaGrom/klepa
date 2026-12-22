@@ -1342,6 +1342,18 @@ def test_what_nobody_filed_just_now_is_not_held(scene, fresh):
     assert len(messages(scene)) == before + 1
 
 
+@pytest.mark.parametrize(("kind", "fresh", "made"), [
+    ("period", 1, NOW - 250),  # a thing they knew before
+    ("added", 0, NOW - 250),  # the catch-up over old documents has its own message, much later
+    ("added", 1, NOW - 8 * 86400),  # what a filing did is not told after a week
+])  # fmt: skip
+def test_a_reminder_waits_for_no_filing_but_the_one_that_just_made_its_item(scene, kind, fresh, made):
+    item = item_of(scene, soon(scene))
+    effect(scene, filed(scene, "owner", fresh=bool(fresh), state="running", ended=None), kind, item)
+    scene.conn.execute("UPDATE filing_effect SET created_at = ?", (made,))
+    assert fire(scene, 121) == 1
+
+
 def test_the_mornings_bills_come_after_the_notice_of_a_bill_filed_just_now(scene):
     from klepa_core.nudges import Nudges
 

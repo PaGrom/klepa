@@ -1102,7 +1102,7 @@ class Reminders:
             (now.timestamp(),),
         ).fetchall()
         for row in rows:
-            if row["item_id"] is None or self.before_firing(int(row["item_id"]), float(row["next_due"])):
+            if self.before_firing(int(row["item_id"]), float(row["next_due"])):
                 sent += self._fire(row, now)
         return sent
 
