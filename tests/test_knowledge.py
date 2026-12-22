@@ -637,6 +637,72 @@ def test_a_monthly_day_is_backed_by_its_number():
     assert not _backs("Rent is due monthly", "date", "---05")
 
 
+@pytest.mark.parametrize(
+    ("quote", "value"),
+    [
+        ("Rent 12 EUR due 15 March", "--12-15"),
+        ("Rent 12 EUR due 15 March 2027", "2027-12-15"),
+        ("You may pay by the 15th", "--05-15"),
+        ("Jan Novak, 15", "--01-15"),
+        ("Marta was born on the 15th", "--03-15"),
+        ("Due on the 45th", "---45"),
+        ("Due on 30 February", "--02-30"),
+        ("Due on 15 March 2027", "2027-00-15"),
+    ],
+)
+def test_a_date_the_quote_does_not_say_is_refused(quote, value):
+    """#472: a stray number is no month beside a month word, a name or a verb is none away from the day."""
+    from klepa_core.knowledge import _backs
+
+    assert not _backs(quote, "date", value)
+
+
+@pytest.mark.parametrize(
+    ("quote", "value"),
+    [
+        ("Rent 12 EUR due 15 March", "--03-15"),
+        ("Rent 12 EUR due 15 March 2027", "2027-03-15"),
+        ("Born on the 15th day of March", "--03-15"),
+        ("Every year in March, on the 15th", "--03-15"),
+        ("Open 15-20 March", "--03-15"),
+        ("You may pay by 15.03.", "--03-15"),
+        ("Jan Novak 15.03.2027", "2027-03-15"),
+        ("Jan Novak 15 03 2027", "2027-03-15"),
+        ("15mar2027", "2027-03-15"),
+        ("11.11.", "--11-11"),
+        # the review of #472: a list shares its month, a form names its parts, a sentence stands between
+        ("the 5th, 15th and 25th of March", "--03-05"),
+        ("between the 1st and the 15th of March", "--03-01"),
+        ("March 5, 15 and 25", "--03-25"),
+        ("March birthdays: Anna 15, Petar 20", "--03-20"),
+        ("Tax is due every March no later than the 15th", "--03-15"),
+        ("in March 2027 on the 15th", "--03-15"),
+        ("Month: March, day: 15", "--03-15"),
+        ("the 5th and the 15th of May", "--05-05"),
+        ("15th of May", "--05-15"),
+        ("May the 15th", "--05-15"),
+        ("Marta was born on 15 June", "--06-15"),
+        ("Every year in May, on the 15th", "--05-15"),
+        ("May birthday: 15th", "--05-15"),
+        ("the 15th day of May", "--05-15"),
+        ("renews every may, by the 15th", "--05-15"),
+        ("rent for may is due on the 15th", "--05-15"),
+        ("from may on, the 15th", "--05-15"),
+        ("June: rent is due on the 15th", "--06-15"),
+        ("The 15th of every June", "--06-15"),
+        ("Insurance renews every April, by the 15th", "--04-15"),
+        ("15. dan marta", "--03-15"),
+        ("15. dan maja", "--05-15"),
+        ("sredinom marta, 15.", "--03-15"),
+        ("in Jan on the 15th", "--01-15"),
+    ],
+)
+def test_a_date_the_quote_says_is_backed_whatever_stands_beside_it(quote, value):
+    from klepa_core.knowledge import _backs
+
+    assert _backs(quote, "date", value)
+
+
 def test_every_locale_names_twelve_months():
     from klepa_core.locale import available_locales, load_locale, month_words
 
@@ -896,3 +962,19 @@ def test_a_hostile_page_costs_no_time():
         assert not quoted_in("not there 7", page)
         numbers_held("5", page[:300])
     assert time.monotonic() - started < 20  # well under a second; a quadratic pattern took minutes
+
+
+@pytest.mark.parametrize(
+    ("one", "other", "kept"),
+    [
+        ("2027-02-28", "2027-03-28", False),  # the 31st's own day in February, or the 28th: March's tells
+        ("2027-04-30", "2027-05-30", False),
+        ("2027-03-28", "2027-04-28", True),
+        ("2027-01-31", "2027-03-31", True),
+        ("---28", "2027-03-28", True),
+    ],
+)
+def test_the_last_day_of_a_short_month_keeps_no_day(one, other, kept):
+    from klepa_core.knowledge import _day_kept
+
+    assert _day_kept(one, other, "monthly") is kept

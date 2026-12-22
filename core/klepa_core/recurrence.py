@@ -105,15 +105,45 @@ class Rule:
         return Rule(data["kind"], data["every"], tuple(data["weekdays"]), data["day"], data["month"])
 
 
-def anchored(rule: Rule, day: date) -> Rule:
-    """A repeat moved to a new day takes it as its day: monthly on that day, weekly on that weekday."""
+def anchored(rule: Rule, day: date, month_day: int | None = None) -> Rule:
+    """A repeat moved to a new day takes it as its day: monthly on that day, weekly on that weekday. `month_day`: its
+    true day of the month, when `day` is one a short month cut (#469: the 31st on 28 February)."""
     if rule.kind == "weekly" and len(rule.weekdays) <= 1:
         return Rule("weekly", rule.every, (day.weekday(),))
     if rule.kind == "monthly":
-        return Rule("monthly", day=day.day)
+        return Rule("monthly", day=month_day or day.day)
     if rule.kind == "yearly":
-        return Rule("yearly", day=day.day, month=day.month)
+        return Rule("yearly", day=month_day or day.day, month=day.month)
     return rule
+
+
+def ends_short_month(value: str) -> bool:
+    """A full date that is the last day of a month shorter than 31 days: a repeat on a later day comes on it too."""
+    try:
+        day = date.fromisoformat(value.strip())
+    except ValueError:
+        return False
+    return day.day < 31 and (day + timedelta(days=1)).day == 1
+
+
+def month_day(rule: Rule, start: date) -> int | None:
+    """The day of the month a repeat comes on, whatever a short month makes of it; None for one by days or weeks."""
+    if rule.kind in ("monthly", "yearly"):
+        return rule.day
+    return start.day if rule.kind == "months" else None
+
+
+def first_with(rule: Rule, day: date, wanted: int | None) -> date:
+    """The first date of a repeat that comes on `day`: `day` itself, or for one every N months, which has its day of
+    the month from its first date alone, the latest of its months before that has `wanted` (#469)."""
+    if rule.kind != "months" or wanted is None or wanted == day.day:
+        return day
+    for back in range(1, 49):  # four years: a leap day is among them
+        total = day.year * 12 + day.month - 1 - back * rule.every
+        year, month = total // 12, total % 12 + 1
+        if year >= 1 and calendar.monthrange(year, month)[1] >= wanted:
+            return date(year, month, wanted)
+    return day
 
 
 def place(day: date, at: time, zone: ZoneInfo) -> datetime:
