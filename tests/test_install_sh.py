@@ -1,6 +1,7 @@
 """install.sh, the one start command (installer design, section 4). Its functions are run from a sourced copy
 (KLEPA_INSTALL_LIB=1) under a fake HOME whose path has a space, like Application Support's."""
 
+import fcntl
 import hashlib
 import os
 import plistlib
@@ -8,6 +9,8 @@ import re
 import subprocess
 import sys
 import tarfile
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -98,7 +101,12 @@ def test_bad_instance_names(home, name):
 
 
 def agent_running(home, name, python):
-    plist = {"Label": f"klepa.{name}.core", "ProgramArguments": [str(python), "-m", "klepa_core", "run"]}
+    data = home / f"data of {name}"
+    data.mkdir(exist_ok=True)
+    config = home / f"{name}.toml"
+    config.write_text(f'[paths]\ndata_dir = "{data}"\n')
+    argv = [str(python), "-m", "klepa_core", "run", "--config", str(config)]
+    plist = {"Label": f"klepa.{name}.core", "ProgramArguments": argv}
     (home / "Library" / "LaunchAgents" / f"klepa.{name}.core.plist").write_bytes(plistlib.dumps(plist))
 
 
@@ -223,12 +231,22 @@ def test_main_defaults_to_family_and_refuses_a_bad_name_or_option(home):
     assert "unknown option" in bogus.stderr
 
 
+# what `klepa_core upgrade` does first: it takes the lock, which install.sh must have let go by then
+LOCK_FREE = 'import fcntl, sys; fcntl.flock(open(sys.argv[1], "a"), fcntl.LOCK_EX | fcntl.LOCK_NB)'
+
+
 def installed_at(home, name, version):
     venv = home / "Library" / "Application Support" / "Klepa" / name / f"venv-{version}" / "bin"
     venv.mkdir(parents=True)
     (venv / "python").write_text(
         # only an isolated ask (-I) is answered: a folder holding klepa_core must not answer for the agent's venv
-        f'#!/bin/bash\nif [ "$1 $2" = "-I -c" ]; then echo {version}; else echo "python $*" >> "$HOME/calls"; fi\n'
+        f"""#!/bin/bash
+case "$1 $2 $3" in
+"-I -c import klepa_core"*) echo {version} ;;
+"-I -c "*) exec "{sys.executable}" "$@" ;; # the lock: a real python does it
+*) "{sys.executable}" -c '{LOCK_FREE}' "$HOME/data of family/upgrade.lock" && echo "python $*" >> "$HOME/calls" ;;
+esac
+"""
     )
     (venv / "python").chmod(0o755)
     agent_running(home, name, venv / "python")
@@ -255,6 +273,67 @@ def test_an_older_install_is_handed_to_the_upgrade(home):
     calls = (home / "calls").read_text().splitlines()
     assert calls[0].endswith(f" {venv}")
     assert calls[1:] == [f"python -m klepa_core upgrade --instance family --to {__version__} --venv {venv}"]
+
+
+def test_an_upgrade_that_runs_already_stops_a_second_one_before_it_builds(home):
+    """#190: the owner's press and install.sh at the Mac built into one venv folder at the same time."""
+    installed_at(home, "family", "0.1.0")
+    with (home / "data of family" / "upgrade.lock").open("a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        out = bash(home, MAIN_STUBS + "main --instance family", stubs=MAC)
+    assert out.returncode == 1
+    assert "an upgrade of the Klepa named 'family' is running already" in out.stderr
+    assert not (home / "calls").exists()
+
+
+def test_two_runs_at_once_build_once(home):
+    installed_at(home, "family", "0.1.0")
+    slow = MAIN_STUBS + 'make_venv() { echo "venv $5" >> "$HOME/calls"; sleep 5; exit 3; }\nmain --instance family'
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(bash, home, slow, stubs=MAC)
+        deadline = time.monotonic() + 20
+        while not (home / "calls").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        second = bash(home, slow)
+        assert not first.done()
+    assert second.returncode == 1
+    assert "running already" in second.stderr
+    assert len((home / "calls").read_text().splitlines()) == 1
+
+
+def test_an_upgrade_that_ended_while_this_one_asked_is_not_done_again(home):
+    """The version is read again under the lock: another run may have ended just before."""
+    installed_at(home, "family", "0.1.0")
+    python = installed_at(home, "family", __version__)  # the agent names it once the other run has switched
+    old = python.parents[2] / "venv-0.1.0" / "bin" / "python"
+    agent_running(home, "family", old)
+    switch = f"""
+eval "$(declare -f hold_upgrades | sed '1s/hold_upgrades/really_hold/')"
+hold_upgrades() {{ really_hold "$@"; sed -i.bak 's/venv-0.1.0/venv-{__version__}/' "$PLIST"; }}
+main --instance family"""
+    plist = home / "Library" / "LaunchAgents" / "klepa.family.core.plist"
+    out = bash(home, MAIN_STUBS + switch, stubs=MAC, env={"PLIST": str(plist)})
+    assert out.returncode == 0, out.stderr
+    assert (home / "calls").read_text().splitlines() == [f"setup {python} family"]
+
+
+def test_an_install_whose_data_folder_cannot_be_told_is_left_alone(home):
+    installed_at(home, "family", "0.1.0")
+    (home / "family.toml").unlink()
+    out = bash(home, MAIN_STUBS + "main --instance family", stubs=MAC)
+    assert out.returncode == 1
+    assert "data folder" in out.stderr
+    assert not (home / "calls").exists()
+
+
+def test_the_build_for_cores_own_upgrade_takes_no_lock(home, tmp_path):
+    """Core's upgrade holds the lock while it runs install.sh --build-venv: asking for it again would refuse."""
+    installed_at(home, "family", "0.1.0")
+    with (home / "data of family" / "upgrade.lock").open("a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        root = home / "Library" / "Application Support" / "Klepa" / "family"
+        out = bash(home, MAIN_STUBS + f'main --root "{root}" --build-venv', stubs=MAC)
+    assert out.returncode == 0, out.stderr
 
 
 def test_a_newer_install_is_refused(home):
