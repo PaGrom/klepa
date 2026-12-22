@@ -564,7 +564,7 @@ class Reader:
             "SELECT 1 FROM reading r JOIN evidence e ON e.id = r.evidence_id "
             "WHERE r.state IN ('queued', 'running') AND e.channel != 'vault' UNION ALL "
             "SELECT 1 FROM host_message WHERE kind = 'attachment' AND answered_at IS NULL AND cancelled_at IS NULL "
-            "LIMIT 1"
+            "AND missed_at IS NULL LIMIT 1"  # one told lost gets no answer any more: nothing waits for it
         ).fetchone()
         if busy is not None:
             return False
@@ -612,7 +612,7 @@ class Reader:
             "SELECT 1 FROM extraction WHERE state IN ('queued', 'running') UNION ALL "
             "SELECT 1 FROM import_group WHERE state IN ('queued', 'running') UNION ALL "
             "SELECT 1 FROM host_message WHERE kind = 'attachment' AND answered_at IS NULL AND cancelled_at IS NULL "
-            "LIMIT 1"
+            "AND missed_at IS NULL LIMIT 1"  # one told lost gets no answer any more: nothing waits for it
         ).fetchone()
         if waiting is None and not self.quiet() and self._archive_room():
             self._issue_filing(fresh_only=False)

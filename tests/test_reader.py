@@ -1002,6 +1002,22 @@ def test_no_extraction_starts_while_a_persons_file_is_still_being_read(worker):
     assert extractions(conn)[0] == ("d1", "running")
 
 
+def test_a_file_whose_answer_was_lost_holds_up_no_later_facts(worker):
+    """It is told lost and never answered, so it counted as waiting for ever: no document's facts were found again."""
+    reader, conn, clock, _, _, _, _ = worker
+    document(conn)
+    conn.execute(
+        "INSERT INTO host_message(source_update_id, kind, chat_id, message_id, sender_id, date, created_at) "
+        "VALUES (1, 'attachment', ?, 12, ?, 1, 1)",
+        (OWNER, OWNER),
+    )
+    asyncio.run(reader.step())
+    assert extractions(conn) == [("d1", "queued")]  # people first: its answer is still to come
+    conn.execute("UPDATE host_message SET missed_at = ? WHERE kind = 'attachment'", (clock(),))
+    asyncio.run(reader.step())
+    assert extractions(conn)[0] == ("d1", "running")
+
+
 def _extraction_run(conn, clock):
     conn.execute(
         "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, host_message_id, registered_at, "
