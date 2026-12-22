@@ -1208,23 +1208,20 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             touched += [reminder] if answers[-1]["status"] == "changed" else []
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
-    last: list[sqlite3.Row] = []
-    if wanted is not None:  # one named anew that came its last time: nothing more is to come of it
-        named = {answer.get("reminder") for answer in answers}
-        last = [reminder for reminder in reminders.on_item(item, ("done",))
-                if int(reminder["id"]) not in named and not reminders.still_again(int(reminder["id"]))]  # fmt: skip
-        ended += last
     answers += [{"status": "ended", "reminder": int(reminder["id"])} for reminder in ended]
-    if last:  # "ended" alone would read as if none were left
+    if wanted is not None:  # of those named anew, the ones nothing more comes of; beside them those that still come
+        named = {answer.get("reminder") for answer in answers}
+        comes = {int(reminder["id"]): (reminder, reminders.to_come(reminder))
+                 for reminder in reminders.on_item(item, ("active",)) if int(reminder["id"]) not in named}  # fmt: skip
+        spent = [int(reminder["id"]) for reminder in reminders.on_item(item, ("done",))
+                if int(reminder["id"]) not in named and not reminders.still_again(int(reminder["id"]))]  # fmt: skip
+        spent += [reminder_id for reminder_id, (_, moment) in comes.items() if moment is None]
+        answers += [{"status": "ended", "reminder": reminder_id} for reminder_id in spent]
         answers += [
-            {
-                "status": "kept",
-                "reminder": int(reminder["id"]),
-                "when": reminders.moment(datetime.fromtimestamp(reminder["next_due"], reminders.zone)),
-            }
-            for reminder in reminders.on_item(item, ("active",))
-            if int(reminder["id"]) not in named and reminder["next_due"] is not None
-        ]
+            {"status": "kept", "reminder": reminder_id, "when": reminders.moment(moment),
+             "for": reminders.names(json.loads(reminder["recipients"]))}
+            for reminder_id, (reminder, moment) in comes.items() if spent and moment is not None
+        ]  # fmt: skip
     if new_rule is not None and row["state"] == "done":  # it repeats now: it is to come again
         matters.set_state(box.conn, item, "open", now)
     answers += [

@@ -321,6 +321,26 @@ class Reminders:
             is not None
         )
 
+    def to_come(self, row: sqlite3.Row) -> datetime | None:
+        """When an active reminder is really sent next: none past its item's end, for a day already done, or for a
+        thing that is not open (as `_fire` has it)."""
+        item = self.conn.execute("SELECT state FROM item WHERE id = ?", (row["item_id"],)).fetchone()
+        if row["next_due"] is None or (item is not None and item["state"] != "open"):
+            return None
+        rule, end = Rule.from_json(row["rule"]), item_end(self.conn, row["item_id"])
+        start, at = date.fromisoformat(row["start_date"]), time_of_day.fromisoformat(row["at_time"])
+        lead = int(row["days_before"])
+        moment: datetime | None = self._local(float(row["next_due"]))
+        soon = row["first_at"] is not None and row["next_due"] == row["first_at"]
+        while moment is not None:
+            if end is not None and not soon and past_end(moment, lead, end, self.zone):
+                return None
+            day = self._local(float(row["fired_until"])) if soon else moment
+            if self._done(int(row["item_id"]), occurrence_for(rule, start, lead, day.date()).isoformat()) is None:
+                return moment
+            moment, soon = next_occurrence(rule, start, at, self.zone, moment, lead), False
+        return None
+
     def set_again(self, person: str, reminder: int, every: str, times: int | None) -> str:
         """How the reminder comes again, changed (#200: "the same for the bank ones"): hourly or daily, a number of
         times or until done, or never. Its latest occurrence nobody marked done takes the new way at once, even one

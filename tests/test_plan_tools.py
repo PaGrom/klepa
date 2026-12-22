@@ -3220,8 +3220,80 @@ def test_beside_an_ended_one_what_is_still_to_come_is_named(box):
     at(box, 2027, 1, 18, 8, 30)
     ended, kept = call(box, "plan", {"id": "i1", "remind": both})["reminders"]
     assert ended == {"status": "ended", "reminder": 1}
-    assert (kept["status"], kept["reminder"], kept["when"]["time"]) == ("kept", 2, "09:00")
+    assert (kept["status"], kept["reminder"], kept["when"]["time"], kept["for"]) == ("kept", 2, "09:00", ["Owner"])
     assert call(box, "plan", {"id": "i1", "text": "the visit"})["reminders"] == []
+
+
+def test_one_past_a_nearer_end_has_ended_too(box):
+    """The review of `kept`: it named a Monday after the new last day."""
+    owner(box)
+    both = [{"days_before": 3}, {}]
+    call(box, "plan", {"text": "class", "date": "2027-01-18", "until": "2027-01-27", "todo": False,
+                       "repeat": {"kind": "weekly", "weekdays": ["mon"]}, "remind": both})  # fmt: skip
+    for day in (18, 22):
+        fired_at(box, 2027, 1, day, 9, 0, 1)
+    at(box, 2027, 1, 22, 10, 0)
+    answer = call(box, "plan", {"id": "i1", "until": "2027-01-23", "remind": both})
+    assert [entry["status"] for entry in answer["reminders"]] == ["ended", "ended"]
+
+
+def test_nothing_is_kept_for_a_thing_already_done(box):
+    owner(box)
+    both = [{"days_before": 1}, {}]
+    call(box, "plan", {"text": "pay", "date": "2027-01-18", "remind": both})
+    fired_at(box, 2027, 1, 17, 9, 0, 1)
+    call(box, "done", {"id": "i1"})
+    at(box, 2027, 1, 18, 8, 30)
+    answer = call(box, "plan", {"id": "i1", "remind": both})
+    assert [entry["status"] for entry in answer["reminders"]] == ["ended", "ended"]
+
+
+def bins_with_one_day_left(box):
+    """The early reminder came its last time on the 22nd; the day itself, the 25th, is left."""
+    owner(box)
+    both = [{"days_before": 3}, {}]
+    call(box, "plan", {"text": "bins", "date": "2027-01-18", "until": "2027-01-27",
+                       "repeat": {"kind": "weekly", "weekdays": ["mon"]}, "remind": both})  # fmt: skip
+    for day in (18, 22):
+        fired_at(box, 2027, 1, day, 9, 0, 1)
+        call(box, "done", {"id": "i1", "date": "2027-01-18"} if day == 18 else {"id": "i1"})
+    at(box, 2027, 1, 23, 10, 0)
+    return both
+
+
+def test_a_repeat_whose_last_day_is_done_early_has_ended(box):
+    both = bins_with_one_day_left(box)
+    answer = call(box, "plan", {"id": "i1", "remind": both})
+    assert [entry["status"] for entry in answer["reminders"]] == ["ended", "ended"]
+
+
+def test_one_changed_beside_an_ended_one_is_not_kept_too(box):
+    both = bins_with_one_day_left(box)
+    both[1] = {"comes_again": {"every": "day", "times": 2}}
+    answer = call(box, "plan", {"id": "i1", "remind": both})
+    assert sorted((entry["status"], entry["reminder"]) for entry in answer["reminders"]) == [
+        ("changed", 2),
+        ("ended", 1),
+    ]
+
+
+def test_a_repeat_done_early_has_not_ended(box):
+    owner(box)
+    call(box, "plan", {"text": "bins", "date": "2027-01-18", "repeat": {"kind": "weekly", "weekdays": ["mon"]},
+                       "remind": [{}]})  # fmt: skip
+    call(box, "done", {"id": "i1", "date": "2027-01-18"})
+    assert call(box, "plan", {"id": "i1", "remind": [{}]})["reminders"] == []
+
+
+def test_a_soon_one_still_to_come_has_not_ended(box):
+    """Its moment is after the day its rule would name: it stands for the day it was set for."""
+    owner(box)
+    at(box, 2027, 1, 16, 10, 0)
+    wanted = [{"days_before": 3}]
+    call(box, "plan", {"text": "class", "date": "2027-01-18", "until": "2027-01-20", "todo": False,
+                       "repeat": {"kind": "weekly", "weekdays": ["mon"]}, "remind": wanted})  # fmt: skip
+    assert next_at(box) == "01-16 13:00"
+    assert call(box, "plan", {"id": "i1", "remind": wanted})["reminders"] == []
 
 
 def test_an_ended_one_is_named_once(box):
