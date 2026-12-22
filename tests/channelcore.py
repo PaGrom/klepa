@@ -394,6 +394,7 @@ async def channel_kill_at(
         core.core.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await core.core
+        core.failed.clear()  # the point it died at may be in a hand-over: that failure is the test's own
 
 
 def file_turn_sizes(cfg: Any) -> list[int]:
