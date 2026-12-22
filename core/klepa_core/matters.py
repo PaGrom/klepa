@@ -192,24 +192,47 @@ def _dated(value: object, start: date, rule: Rule, lead: int) -> tuple[date, int
     return start, 0
 
 
-def came_last(conn: sqlite3.Connection, reminder: int, now: float, today: date) -> None:
+def came_last(conn: sqlite3.Connection, reminder: int, now: datetime) -> None:
     """The reminder came its last time: a one-off that never waits for ✅ has nothing left to do, once no other
     reminder of its item is still to come and its day has come (the final review's C1: a flight reminded two evenings
-    before stays open for the second and until its day)."""
+    before stays open for the second and until its day). An event with a time of its own, or of several days, is not
+    over before it (#267 N1): `close_past` closes it."""
     row = conn.execute(
-        "SELECT r.item_id, r.rule, r.until_done, i.on_date FROM reminder r JOIN item i ON i.id = r.item_id "
-        "WHERE r.id = ?",
+        "SELECT r.item_id, r.rule, r.until_done, i.on_date, i.end_date, i.at_time, i.kind FROM reminder r "
+        "JOIN item i ON i.id = r.item_id WHERE r.id = ?",
         (reminder,),
     ).fetchone()
     if row is None or row["until_done"] or Rule.from_json(str(row["rule"])).kind != "once":
         return
-    if row["on_date"] is not None and date.fromisoformat(str(row["on_date"])) > today:
+    first = _iso(row["on_date"])
+    if first is not None and first > now.date():
         return
+    if first is not None and row["kind"] == "event":
+        last = _iso(row["end_date"]) or first
+        clock = str(row["at_time"] or "") if last == first else "24:00"
+        if last > now.date() or (last == now.date() and clock > now.strftime("%H:%M")):
+            return
     others = conn.execute(
         "SELECT 1 FROM reminder WHERE item_id = ? AND id <> ? AND state = 'active'", (row["item_id"], reminder)
     ).fetchone()
     if others is None:
-        set_state(conn, int(row["item_id"]), "done", now)
+        set_state(conn, int(row["item_id"]), "done", now.timestamp())
+
+
+def close_past(conn: sqlite3.Connection, today: date, now: float) -> int:
+    """The one-off events whose last day is before today and that have no reminder still to come are over (#267): no
+    firing closes one reminded only before its day, or brought back after it. Never a to-do, nor one that waits for
+    ✅. How many."""
+    rows = conn.execute(
+        "SELECT i.id, i.rule FROM item i WHERE i.state = 'open' AND i.kind = 'event' AND i.todo = 0 "
+        "AND i.on_date IS NOT NULL AND COALESCE(i.end_date, i.on_date) < ? AND NOT EXISTS (SELECT 1 FROM reminder r "
+        "WHERE r.item_id = i.id AND (r.state = 'active' OR (r.state = 'done' AND r.until_done = 1)))",
+        (today.isoformat(),),
+    ).fetchall()
+    over = [int(row["id"]) for row in rows if row["rule"] is None or Rule.from_json(str(row["rule"])).kind == "once"]
+    for item in over:
+        set_state(conn, item, "done", now)
+    return len(over)
 
 
 def follow_move(conn: sqlite3.Connection, reminder: int) -> None:
