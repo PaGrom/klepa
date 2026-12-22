@@ -463,12 +463,11 @@ class Reminders:
         if lead == 0 or rule.kind == "once":
             return None
         day, seen = occurrence_for(rule, start, lead, now.date()), float(row["fired_until"])
-        due = place(day - timedelta(days=lead), at, self.zone).timestamp()
         told = self.conn.execute(
             "SELECT 1 FROM reminder_firing WHERE reminder_id = ? AND item_occurrence = ? LIMIT 1",
             (row["id"], day.isoformat()),
-        ).fetchone() or self._told_with(row, day.isoformat(), due)
-        # or its first one, still to come then
+        ).fetchone()
+        due = place(day - timedelta(days=lead), at, self.zone).timestamp()  # or its first one, still to come then
         if row["first_at"] is not None and float(row["first_at"]) > seen:
             due = float(row["first_at"])
         if told or due <= seen:  # told, or passed over after a snapshot's restore, as it may have been told
@@ -476,14 +475,14 @@ class Reminders:
         return self.soon_in_lead(rule, start, lead, at, item=item, own=self._own_time(item), end=end)
 
     def _told_with(self, row: sqlite3.Row, day: str, since: float) -> bool:
-        """Another reminder of the item told the same people of that day, at `since` or later, coming again no less."""
+        """Another reminder of the item told the same people of that day, at `since` or later, coming again the same way."""
         return any(
             set(json.loads(row["recipients"])) <= set(json.loads(other["recipients"]))
             for other in self.conn.execute(
                 "SELECT r.recipients FROM reminder_firing f JOIN reminder r ON r.id = f.reminder_id "
                 "WHERE r.item_id = ? AND r.id != ? AND f.item_occurrence = ? AND f.state = 'sent' AND f.due_at >= ? "
-                "AND r.until_done >= ?",
-                (row["item_id"], row["id"], day, since, row["until_done"]),
+                "AND r.until_done = ? AND r.again_every = ? AND r.again_times IS ?",
+                (row["item_id"], row["id"], day, since, row["until_done"], row["again_every"], row["again_times"]),
             )
         )
 
@@ -1251,7 +1250,9 @@ class Reminders:
         following = next_occurrence(rule, start, at, self.zone, now, lead)
         if datetime.fromisoformat(str(payload["first"])) <= now:
             asked = now.timestamp()
-            own = None if item is None or lead == 0 else self._own_time(int(item))
+            own = None if item is None else self._own_time(int(item))
+            if lead == 0 and own == at:  # at the item's own time, and late: still today
+                own = None
             first_at = self.soon_in_lead(rule, start, lead, at, item=item, own=own, end=end)
             near = following is not None and (following.date() - now.date()).days <= 1
             if lead == 0 and (near or in_quiet_hours(now, self.quiet, self.zone)):
