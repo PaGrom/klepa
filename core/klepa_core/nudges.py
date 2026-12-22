@@ -17,7 +17,7 @@ from datetime import time as time_of_day
 
 from . import matters
 from .aio import sleep_or_stop
-from .buttons import callback_data
+from .buttons import callback_data, named_labels
 from .config import Member
 from .db import transaction
 from .events import EventLog
@@ -31,10 +31,10 @@ NUDGE_AT = time_of_day(9, 0)  # local: with the week summary, which goes first o
 LEAD_DAYS = 2  # two days before; then from the due day on
 NUDGE_TURN_SECONDS = 600.0  # the model's text, or the template after this
 BUTTON_SECONDS = 24 * 3600.0  # the next morning brings a new message
+MESSAGE_CHARS = 4000  # under Telegram's 4096
 NUDGE_ACTION = "nudge_paid:"
 TEXT_CHARS = 1000
 TEMPLATE_CHARS = 4000  # inside Telegram's 4096 for one message
-BUTTON_TEXT = 40  # a bill's name on its button
 TICK_SECONDS = 30.0
 KEPT = (  # a bill still nudged and kept: open, its thing open, the period within its end (queue and send alike)
     "r.state = 'open' AND i.state = 'open' AND i.nudge = 1 AND i.kind = 'due' "
@@ -263,9 +263,16 @@ class Nudges:
         with transaction(self.conn):
             if kept and member is not None:
                 markup, buttons = [], []
-                for line in kept:
+                labels, numbered = named_labels(
+                    self.locale.text("nudge_paid_button"),
+                    self.locale.text("nudge_paid_alone"),
+                    [str(line["text"]) for line in kept],
+                    MESSAGE_CHARS - len(text) - 2,
+                )
+                if numbered:
+                    text = "\n".join([text, "", *numbered])
+                for line, label in zip(kept, labels, strict=True):
                     token = secrets.token_hex(16)
-                    label = self.locale.text("nudge_paid_button").format(text=_short(str(line["text"])))
                     markup.append([{"text": label, "callback_data": callback_data(token)}])
                     buttons.append((token, f"{NUDGE_ACTION}{line['id']}"))
                     self.conn.execute(  # a press closes these, no more (R4.5)
@@ -362,7 +369,3 @@ class Nudges:
         while not stop.is_set():
             self.tick()
             await sleep_or_stop(stop, TICK_SECONDS)
-
-
-def _short(text: str) -> str:
-    return text if len(text) <= BUTTON_TEXT else text[: BUTTON_TEXT - 1].rstrip() + "…"

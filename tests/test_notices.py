@@ -191,6 +191,29 @@ def test_two_records_in_a_row_make_one_notice(scene):
     assert buttons == [no.format(text="pay gas"), no.format(text="pay water")]
 
 
+def test_a_name_too_long_for_its_button_is_not_cut(scene):
+    """The owner, 2026-12-22: "Not needed — Pay the bill of ... for home inte…" was cut mid-word. One thing needs no
+    name on its button: the message says it."""
+    item, row = bill(scene, "pay the bill of the Danube company for home internet")
+    effect(scene, filed(scene, "owner"), "added", item, row)
+    scene.notices.send_due()
+    [(_, text, buttons)] = messages(scene)
+    assert buttons == [scene.locale.text("filed_no_alone")]
+    assert "pay the bill of the Danube company for home internet" in text
+
+
+def test_several_names_too_long_are_numbered_in_the_text(scene):
+    long, water = "pay the bill of the Danube company for home internet", "pay water"
+    for name in (long, water):
+        item, row = bill(scene, name)
+        effect(scene, filed(scene, "owner", said=f"Added: {name}."), "added", item, row)
+    scene.notices.send_due()
+    [(_, text, buttons)] = messages(scene)
+    no = scene.locale.text("filed_no_button")
+    assert buttons == [no.format(text=1), no.format(text=2)]
+    assert text.splitlines()[-2:] == [f"1. {long}", f"2. {water}"]
+
+
 def test_the_owner_sends_a_shared_bill_only_the_owner_hears(scene):
     item, row = bill(scene)
     effect(scene, filed(scene, "owner"), "added", item, row)

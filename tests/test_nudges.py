@@ -175,6 +175,31 @@ def test_a_written_nudge_goes_with_a_button_per_bill(scene):
     assert expires == {NOW + 24 * 3600}
 
 
+def long_bills(scene, *names):
+    for name in names:
+        row(scene, bill(scene, name), "2027-01-17")
+    scene.nudges.turns = True
+    scene.nudges.queue(TODAY.isoformat())
+    written(scene)
+    scene.nudges.send_pending()
+    [(_, text, labels)] = messages(scene)
+    return text, labels
+
+
+def test_a_bills_long_name_is_not_cut_on_its_button(scene):
+    text, labels = long_bills(scene, "pay the bill of the Danube company for home internet")
+    assert labels == [scene.locale.text("nudge_paid_alone")]
+    assert text == "Pay electricity and water today"  # the written text, nothing added
+
+
+def test_bills_with_long_names_are_numbered_under_the_nudge(scene):
+    long, water = "pay the bill of the Danube company for home internet", "pay water"
+    text, labels = long_bills(scene, long, water)
+    paid = scene.locale.text("nudge_paid_button")
+    assert labels == [paid.format(text=1), paid.format(text=2)]
+    assert text.splitlines() == ["Pay electricity and water today", "", f"1. {long}", f"2. {water}"]
+
+
 def test_a_nudge_not_written_in_ten_minutes_goes_as_its_template(scene):
     two_bills(scene)
     assert scene.nudges.send_pending() == 0  # the turn has its ten minutes

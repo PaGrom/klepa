@@ -442,6 +442,11 @@ SAME_ITEM = (
     "time: ask whether to change it (plan with its id); a second one only if they say so, then call again with "
     "again: true."
 )
+SAME_ANSWERED = (
+    "Not made yet: the same is there already (its id and reminders above). The person's yes to this night time "
+    "stands, so ask nothing: they wanted both times: call again now as it was, with again: true and night: true; they "
+    "wanted the time changed: plan with its id and night: true."
+)
 NOT_TODO = "comes_again is for something to do (todo): something that just happens is told once"
 
 
@@ -839,15 +844,22 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                                   "say": SAME_ITEM}  # fmt: skip
         if caller.filing is not None:  # nothing set, nothing asked
             return answer
+        allowed = False
         for entry in entries:
             try:
                 reminders.prepare(caller.person_id, entry.recipients, text, rule, entry.start, entry.at, entry.exact,
                                   False)  # fmt: skip
             except QuietHours as exc:  # one question for both: their yes allows the night (the owner, 2026-12-04)
+                if entry.night and reminders.night_match(caller.person_id, caller.chat_id, exc.moment,
+                                                         caller.message_id):  # fmt: skip
+                    allowed = True  # answered already: asking anew would undo their yes (#578's acceptance)
+                    continue
                 reminders.night_question(caller.person_id, caller.chat_id, exc.moment, caller.message_id)
                 answer |= {"quiet_hours": True, "say": SAME_ITEM + SAME_AT_NIGHT}  # every night time asked (#571)
             except ReminderRefused:
                 continue
+        if allowed and "quiet_hours" not in answer:
+            answer["say"] = SAME_ANSWERED
         return answer
     skipped: list[dict[str, Any]] = []
     if caller.filing is not None:
@@ -1181,10 +1193,11 @@ PLAN_TOOL = Tool(
     "must do (pay, renew: ✅, comes again until done), false for an appointment, a visit, a class or a flight (once, "
     "no buttons). remind: the "
     "whole set, each days_before the item at its time, else the item's, else 09:00; with an id it "
-    "replaces the set ([] removes all). Offer one for appointments and deadlines; a record's deadline: remember it, "
-    "offer with offer_answers (Remind me / Both of us / No) when, by sense (a permit a month before, a payment the "
-    "day before), plan it with fact. An extra time besides a repeat: an item of its own, once. Quiet hours: "
-    "ask after not_set, every night time not set in this turn in one question; on the yes, night: true on each.",
+    "replaces the set ([] removes all). Offer one for appointments and deadlines, never for what a file just sent "
+    "says: Klepa files its dates and bills itself and tells them. An older record's deadline: offer_answers (Remind "
+    "me / Both of us / No) when, by sense, plan it with fact. An extra time besides a repeat: an item of its own, "
+    "once. Quiet hours: ask after not_set, every night time not set in this turn in one question; on the yes, night: "
+    "true on each.",
     {
         "id": {"type": "string"},
         "matter": {"type": "string", "description": "Its thing, like m3; none for a lone reminder"},
