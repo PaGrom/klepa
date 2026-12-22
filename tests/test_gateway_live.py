@@ -2217,6 +2217,92 @@ async def test_channel_a_provider_busy_for_a_moment_costs_the_person_nothing(sta
         assert not host_alerts(live)
 
 
+async def test_channel_an_answer_telegram_refuses_is_given_once_more(stand_args, fake_model):
+    """#304: OpenClaw's reply to an ordinary text is sent once, and its failure names no run: the plugin finds the run by
+    the text, long and formatted as it is, Core opens the message again, and its replay answers it."""
+    body = "**Bold** first, then a list:\n\n- one\n- two\n\n" + "word " * 40 + "for {}"
+
+    fake_model.script = lambda request: fakemodel.Say(body.format(request.human[-8:]))
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        live.telegram.fail("sendMessage", status=400, description="Bad Request: refused by the test", times=3)
+        sent = live.telegram.add_text(MEMBER, "a question")["message"]
+        await wait_until(lambda: live.telegram.sent, timeout=120)
+        await asyncio.sleep(15)  # nothing answers it again
+        assert len(live.telegram.sent) == 1, live.sent()
+        assert "turn_reopened" in events(live.cfg)
+        assert events(live.cfg).count("message_replayed") == 1
+        row = query(live.cfg, "SELECT answered_at FROM host_message WHERE message_id = ?", sent["message_id"])[0]
+        assert row["answered_at"] is not None
+
+
+async def test_channel_a_gateway_killed_before_core_has_the_message_brings_it_again(
+    stand_args, fake_model, monkeypatch
+):
+    """OpenClaw keeps an update until its dispatch ends: a gateway that dies inside it hands the message over again, so
+    a cut copy of it in the spool is nobody's loss (review of #691)."""
+    fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
+    hang = {"on": False, "seen": 0}
+    real = AdapterServer._channel_dispatch
+
+    async def hanging(self, message):
+        if hang["on"]:
+            hang["seen"] += 1
+            await asyncio.sleep(3600)
+        return await real(self, message)
+
+    monkeypatch.setattr(AdapterServer, "_channel_dispatch", hanging)
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        hang["on"] = True
+        live.telegram.add_text(MEMBER, "said just before")
+        await wait_until(lambda: hang["seen"], timeout=60)
+        os.kill(live.agent().process.pid, signal.SIGKILL)  # within the plugin's 5 s for Core's answer: nothing spooled
+        hang["on"] = False
+        await wait_until(lambda: answers_to(live, "said just before"), timeout=300)
+        await asyncio.sleep(20)
+        assert len(answers_to(live, "said just before")) == 1
+
+
+async def test_channel_a_text_written_in_a_pause_is_answered_in_its_topic_after_resume(stand_args, fake_model):
+    """#335: the incident's own path: Pause, a text in Klepa's tab, Resume, both buttons in the System tab."""
+    fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
+    stand_args[2].has_topics_enabled = True
+    async with channel_stand(stand_args, fake_model, one_bot=True) as live:
+        await channel_open(live)
+
+        async def press(label):
+            """The button on the newest status line that has it."""
+
+            def found():
+                for line in reversed(status_lines(live)):
+                    for row in line["params"]["reply_markup"]["inline_keyboard"]:
+                        for button in row:
+                            if button["text"] == label:
+                                return line["message"], button["callback_data"]
+                return None
+
+            await wait_until(found, timeout=120)
+            live.telegram.press(OWNER, *found())
+
+        await press(live.cfg.locale.service_text("pause_button"))
+        await wait_until(lambda: live.state() == "HOLD", timeout=60)
+        thread = chat_topic(live) or seed_chat_topic(live)
+        topic = {"message_thread_id": thread, "is_topic_message": True}
+        live.telegram.add_text(MEMBER, "written meanwhile", **topic)
+        hold = live.cfg.locale.text("hold")
+        await wait_until(lambda: hold in live.sent(), timeout=60)
+        assert not answers_to(live, "written meanwhile")
+        await press(live.cfg.locale.service_text("resume_button"))
+        await wait_until(lambda: answers_to(live, "written meanwhile"), timeout=180)
+        await asyncio.sleep(15)
+        answers = [
+            item["params"] for item in live.telegram.sent if "written meanwhile" in item["params"].get("text", "")
+        ]
+        assert len(answers) == 1
+        assert (str(answers[0]["chat_id"]), str(answers[0]["message_thread_id"])) == (str(MEMBER), str(thread))
+
+
 async def test_channel_a_forward_and_a_text_behind_a_running_turn_are_each_answered(stand_args, fake_model):
     """OpenClaw puts a header before a forwarded text, so the run's prompt is not the message's text: the run still
     answers the forward, and the text after it gets its own."""
