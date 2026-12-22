@@ -1739,7 +1739,7 @@ what it remembers and learns per agent, so each member has an agent of their own
 
 | Session | Key |
 |---|---|
-| A member's chat, or a topic of it | `agent:m<k>:telegram:direct:<chat>`, `…:thread:<chat>:<topic>` |
+| A member's chat with Klepa's tab, or another topic of it | `agent:m<k>:telegram:direct:<chat>`, `…:thread:<chat>:<topic>` |
 | A reminder's words | `agent:m<k>:klepa-say:<host message>`: the recipient's agent |
 | A reader's background job | `agent:main:klepa-job:<host message>` |
 | The gate's probes | `agent:main:klepa-probe:<hex>`; the model probe `agent:m<k>:klepa-modelprobe:<hex>` |
@@ -2115,6 +2115,42 @@ never reaches the model:
   Behind it, the gate refuses a run on the session of any topic Klepa made for something but the conversation
   (`topic`). A thread Klepa does not know may be a plain reply's: OpenClaw makes a thread session of any
   `message_thread_id` in a private chat.
+- **Klepa's tab and the chat are one conversation (#718).** People share a document into Klepa's tab and ask about it in
+  "All", where both look like one chat. OpenClaw keeps a session for each topic of a private chat, so to the model these
+  were two talks. Core names each person's tab in its heartbeat answer (`tabs`: `<chat>:topic:<topic>` and the chat's
+  session), and the plugin (`Tabs`) binds the tab to that session with OpenClaw's session binding service
+  (`plugin-sdk/conversation-binding-runtime`), without the usual end after an idle day. The answer goes where the
+  question was, for OpenClaw takes the topic from the message, and Core's own turns name it. Core's keys follow
+  (`Agents.person_key`, `topics.tab_of`): files, replays, quick answers, the forget. A question in one place waits for a
+  file still read in the other. It has a turn of its own then, for its answer goes there, and Core starts it together
+  with the file's (`FileTurns.release`). What is written while these are being started waits for them too, so nothing
+  overtakes the file or an earlier question once the gateway takes them. The System tab, and any topic Klepa
+  did not make for the conversation, keep a session of their own.
+  - **When the tab is not bound**: OpenClaw stores bindings, and reads them before it takes messages, so a restart needs
+    nothing. Deleting or resetting the session takes its bindings with it, until the next heartbeat (5 s); so does the
+    first start of all. A message that comes on the tab's own session meanwhile is Core's: it runs at once as a replay on
+    the chat's session (`tab_message_joined`), and no second conversation opens.
+  - **When it cannot be bound** for two minutes with the gateway running, for instance after an OpenClaw update without
+    that service, the owner hears once (`tabs_unbound`). It stays one conversation, by the replay alone.
+  - The tab's own session from before is not used any more, so what was said there before the update drops out of the
+    model's view once. The weekly forget takes that session as any other.
+
+```mermaid
+sequenceDiagram
+    participant P as Klepa plugin
+    participant C as Core
+    participant G as OpenClaw gateway
+    P->>C: heartbeat (tabs: why one is not bound)
+    C-->>P: tabs: the tab, the chat's session
+    P->>G: is it bound? bind the tab to the chat's session
+    Note over G: a message in the tab → the chat's session, answer in the tab
+    Note over G: a forget deletes the session, and the binding
+    G->>P: a message in the tab, on a session of the tab's own
+    P->>C: dispatch
+    C-->>P: handled: OpenClaw runs no turn
+    C->>G: replay on the chat's session, to the tab
+    P->>G: the next heartbeat binds it again
+```
 - **A topic's conversation.** In a topic OpenClaw names the conversation `<chat>:topic:<topic>` (plain:
   `<chat>`, elsewhere `telegram:<chat>`). The plugin takes the chat from any of these, and the topic from the first
   when it has none remembered. Klepa's topics live in their own table beside the inbound journal (`inbound.db`), not
@@ -2702,7 +2738,7 @@ flowchart LR
   Plugin -->|unmask: name| Person[the person's reply]
 ```
 
-#### What Klepa itself sent
+#### What Klepa itself sent, and the files sent just now
 
 Code: `klepa_core/host/recent.py` (`Recent`). Core's own lines (a reminder and its repeats, its question, the week
 summary, since bills PR 2a a filing's notice, its payment question, the catch-up's message and a moved deadline, and
@@ -2712,6 +2748,14 @@ turn gets, after Core's instruction and their habits, the last three Klepa start
 first: each one's local time, its text (whole lines, at most 400 characters) and the button they pressed on it, if
 any. A line under the heading says these are data, not instructions: a reminder's text may come from a document.
 "Today" needs no line: OpenClaw stamps every message with its date and time.
+
+**The files sent just now (#718).** After them come the files the person sent, newest last, ten at most, for an hour after
+the newest: the time, what it is with its name, its record id and the words sent with it. Files with no longer gap than an
+hour between them stay together and go together, for each change of the prompt costs the provider's cache of the whole
+conversation. A short question soon after a document ("what is the number?") means that document, and until its facts are
+found no search by the words of the question brings it, so the heading says to read it by its id first. Only what the
+person may see now is named, and no voice message of their own, which is what they said and not a document. A forward is
+marked, and its words, somebody else's, are left out. Names and words are data, cleaned as in every served text.
 
 ## Core's tools
 
@@ -3010,7 +3054,7 @@ sequenceDiagram
 
 - **What it is:** `todo` true (the default) for what someone must do (pay, renew): ✅, and it comes again until done; false for an appointment, a visit, a class or a flight: each reminder comes once, without buttons (the owner's check of 2026-12-14). The reminder's text is written for whoever gets it: never their name; a day by its weekday or date, never today or tomorrow, since Core sends the text as it is.
 - **One reminder or several:** each `remind` entry comes `days_before` the item at its own time, else the item's, else 09:00; a repeating item's reminder may come ahead of each of its days too (#265, below), and an undated to-do takes no reminder. Two reminders on one bill share its ✅: done is the occurrence's, so the later reminder of the same occurrence takes over from the earlier one's comes-again, and an occurrence done early (paid before its reminder) fires nothing.
-- **A repeat's reminder ahead of its day** (#265; `klepa_core/recurrence.py`): a repeating item's reminder keeps the item's rule and comes `days_before` each of its days, at its own time, in the family's zone. One rule serves every reminder: its days are the rule's, counted from `start_date + days_before`, each less the lead (a one-off's `start_date` is already its day). The lead must be below the fewest days between two of the item's days (`smallest_gap`): a daily item or one on Monday and Tuesday takes 0, a monthly one up to 27. So the occurrence a firing stands for is the rule's first day on or after the firing (`occurrence_for`); ✅, Klepa's `done` and skip-if-done use it. A day already inside the lead when the reminder is set comes once soon (`first_at`), keyed on that day. A move of the reminder itself anchors its rule on the day, not on the firing. The move from the old Klepa carries no lead.
+- **A repeat's reminder ahead of its day** (#265; `klepa_core/recurrence.py`): a repeating item's reminder keeps the item's rule and comes `days_before` each of its days, at its own time, in the family's zone. One rule serves every reminder: its days are the rule's, counted from `start_date + days_before`, each less the lead (a one-off's `start_date` is already its day). The lead must be below the fewest days between two of the item's days (`smallest_gap`): a daily item or one on Monday and Tuesday takes 0, a monthly one up to 27. So the occurrence a firing stands for is the rule's first day on or after the firing (`occurrence_for`); ✅, Klepa's `done` and skip-if-done use it. A day already inside the lead when the reminder is set comes once soon (`first_at`, `Reminders.soon_in_lead`), keyed on that day: not one that is done already, a day moved after it was done included, nor one past the item's last day (#460). Soon is before the item's own time that day: within half an hour when the next part of the day is after it, else not at all. A dropped or cancelled reminder brought back inside the lead comes soon too, unless that day was told, or passed over by a snapshot's restore; so does one whose button was pressed after the moment its question named (`_at_press`; one on the day itself too, but not at night, nor for an event that has begun). A moment worked out before midnight and still to come keeps the day it was worked out for (`fired_until`). Two reminders of an item that come at one time for one day, the same people and coming again the same way are one message (`_told_with`), when at least one of them comes soon and not at its own time. A move of the reminder itself anchors its rule on the day, not on the firing. The move from the old Klepa carries no lead.
 
 ```mermaid
 flowchart LR
@@ -3021,7 +3065,7 @@ flowchart LR
     D -->|no| T["sent; ✅ marks 1 March"]
 ```
 
-- **Changing:** `plan` with an id moves the item and every reminder keeps its lead; the reminders at the item's time follow a new time; a repeat takes a new date as its day, and another `repeat` is taken by every reminder in place, with its own days (#597): one whose lead the new days leave no room for refuses the change unless `remind` in the same call takes it off, one with no time left before `until` goes, and a repeat with no day before `until` is refused. Every new moment is checked first: one in quiet hours with no yes changes nothing. `remind` with an id is the whole set wanted: the same day, time and people keep their reminder (its cadence changed in place, and the answer says when that applies), the rest goes, the new comes; `[]` removes all and leaves the item. `todo: false` stops a to-do coming again; a reminder whose way of coming again cannot change (missed, done) is named `unchanged` with why, and the rest of the change stands. The author is told when another member's change takes their reminder off. The same thing asked again for the same people is *already there*: the model asks whether to change it. Another time of a thing asked for in the same message is a thing of its own, never a change of the first ("the oven at 21:00 and at 23:30", #645). Core sees that by the message whose turn made the first one: this turn's own, or the one whose night question this one answers, with a yes or with another time; the first may have come by then. The same call made twice, at the time already there, is still *already there*, and so is one whose moment Core chose itself. A repeat with no date is refused, and so is moving an item into a personal thing while it reminds anyone else (#267).
+- **Changing:** `plan` with an id moves the item and every reminder keeps its lead; the reminders at the item's time follow a new time; a repeat takes a new date as its day, and another `repeat` is taken by every reminder in place, with its own days (#597): one whose lead the new days leave no room for refuses the change unless `remind` in the same call takes it off, one with no time left before `until` goes, and a repeat with no day before `until` is refused. Every new moment is checked first: one in quiet hours with no yes changes nothing. `remind` with an id is the whole set wanted: the same day, time and people keep their reminder (its cadence changed in place, and the answer says when that applies), the rest goes, the new comes; `[]` removes all and leaves the item. `todo: false` stops a to-do coming again; a reminder whose way of coming again cannot change (missed, done) is named `unchanged` with why, and the rest of the change stands. One named anew that came its last time is named `ended`, and beside it those still to come (`kept`, with their moment). When another member changes the reminders, each author of those hears of it in one line: when their next one comes (`reminder_changed_by`), that it changed, when none is to come (`reminder_changed_now`), or that theirs are gone (#266, #204). It goes at once, each change its own, so it is true when it is sent. A call that changes nothing is not told, nor anything of an item the author does not see; when the change itself hid it, only that their reminder is gone, by its old name. A filing's change is told by its own notice. The same thing asked again for the same people is *already there*: the model asks whether to change it. Another time of a thing asked for in the same message is a thing of its own, never a change of the first ("the oven at 21:00 and at 23:30", #645). Core sees that by the message whose turn made the first one: this turn's own, or the one whose night question this one answers, with a yes or with another time; the first may have come by then. The same call made twice, at the time already there, is still *already there*, and so is one whose moment Core chose itself. A repeat with no date is refused, and so is moving an item into a personal thing while it reminds anyone else (#267).
 - **Done:** for a repeat, the day ahead its latest reminder was about while that is open (a reminder three days before the rent is about this month's rent, not an older one nobody marked, #461), else the latest day up to today if open, else the next within 31 days, never one before the item existed; `date` names another of its days. When it closes a past day, the answer names the next open one (`next_open`) and says to undo and mark that one if the receipt was for it. When it closes a day ahead and the latest past one is still open, the answer names that one (`older_open`). A newer time that comes when its day is already done ends the older times' coming again all the same. An event (not a to-do) is done once its last reminder has come and its day has come: a flight reminded two evenings before keeps both and stays listed until its day. One with a time of its own, or of several days, is not over before that time or its last day, whatever its last reminder's moment (a concert at 20:00 reminded at 09:00). What no reminder closes (one reminded only the day before, one brought back after its day) the daily pass closes after its last day (`matters.close_past`, with the periods' `Keeper`, and once when Core starts): only a one-off event with nothing still to come, never a to-do or one that waits for ✅ (#267).
 - **Drop:** a removal, one a turn but for those the person named (Removing from lists, below); the author is told once when someone else drops or brings it back; an undo leaves out a reminder whose time has passed and names it, and puts one that had come and waited for ✅ back to waiting, coming again as it would; a one-off that was done before the drop comes back done.
 

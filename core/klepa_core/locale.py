@@ -50,6 +50,8 @@ TEXT_KEYS = (
     "reminder_for_you",
     "reminder_for_both",
     "reminder_cancelled_by",
+    "reminder_changed_by",
+    "reminder_changed_now",
     "reminder_restored_by",
     "bill_dropped_by",
     "bill_restored_by",
@@ -174,6 +176,8 @@ TEXT_KEYS = (
     "workflow_summary_empty",
 )
 TEXT_FIELDS: dict[str, tuple[str, ...]] = {
+    "reminder_changed_by": ("who", "text", "when"),
+    "reminder_changed_now": ("who", "text"),
     "unfiled_named": ("files",),
     "cancelled_named": ("what",),
     "original_failed": ("name",),
@@ -375,6 +379,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_host_turn_refused": ("reason",),
     "alert_spool_held": ("folder",),
     "alert_host_update_unread": ("shape",),
+    "alert_tabs_unbound": (),
     "alert_host_model_auth": ("klepa", "config"),
     "alert_host_model_unavailable": ("reason",),
     "alert_host_silent": (),

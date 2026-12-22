@@ -412,21 +412,24 @@ class Replay:
         row = self.conn.execute("SELECT chat_id FROM host_message WHERE id = ?", (row_id,)).fetchone()
         return None if row is None else int(row[0])
 
-    async def press(self, update_id: int) -> None:
+    async def press(self, update_id: int) -> bool:
         """1b-8 (#350): a quick answer pressed is the person's word, and no run of OpenClaw's ever brings it, so it is
-        replayed at once, without #313's wait for one behind a run of that chat."""
+        replayed at once, without #313's wait for one behind a run of that chat. False when the gateway did not take it:
+        the ticks do then."""
         if not self.ready() or self.boot() is None:
-            return  # the ticks take it once the gateway runs
+            return False  # the ticks take it once the gateway runs
         row = self.conn.execute(
             "SELECT * FROM host_message WHERE source_update_id = ? AND kind = 'text' AND replayed_at IS NULL "
             "AND answered_at IS NULL AND missed_at IS NULL AND cancelled_at IS NULL AND joined_to IS NULL",
             (update_id,),
         ).fetchone()
-        if row is not None:
-            try:
-                await self._replay(row)
-            except Exception:  # it runs in the background: told here, and the ledger tells the row lost in its time
-                log.exception("the replay of a press failed")
+        if row is None:
+            return True
+        try:
+            return await self._replay(row)
+        except Exception:  # it runs in the background: told here, and the ledger tells the row lost in its time
+            log.exception("the replay of a press failed")
+            return False
 
     async def _replay(self, row: sqlite3.Row) -> bool:
         """Ask the gateway to run the row. False when the call failed."""

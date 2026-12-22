@@ -86,7 +86,7 @@ from .servicebot import ServiceBot, tell_dead
 from .silence import Silence
 from .snapshot import SnapshotError, Snapshotter
 from .telegram.client import BotApi
-from .topics import CHAT, SERVICE, Topics
+from .topics import CHAT, SERVICE, Topics, tab_of
 from .week import WEEK_AT, Week
 from .workflow_buttons import WorkflowButtons
 from .workflows import SUMMARY_AT, Runner, Workflows
@@ -569,6 +569,7 @@ def _host(
     layout = reference.layout_of(cfg)  # #494: each member's agent, by the index their stand-in keeps for good
     indexes = standins.assign(conn, cfg.members, taken=standins.taken_on_disk(layout.state_dir, layout.host_dir))
     agents = Agents.of_members(cfg.members, indexes)
+    agents.tab_of = functools.partial(tab_of, journal.conn)  # #718: Klepa's tab and the chat are one conversation
     turns = TurnRegistry(conn, queue, topics=journal.conn, agents=agents)
     hold_text = cfg.locale.text("hold")
     expect, control = _gateway(cfg, indexes=indexes)
@@ -1311,9 +1312,14 @@ async def run_service(
                     host.adapter.replay.held = functools.partial(_spool_held, cfg, outbox, alerts)  # #307, #371
                     host.adapter.intake.pressed = host.adapter.replay.press  # 1b-8 (#350): a quick answer at once
                     host.adapter.intake.running_time = host.adapter.replay.running_time
+                    host.adapter.intake.agents = host.adapter.turns.agents
                     host.adapter.intake.updates = _raw_updates(cfg)  # #353, #364: a file's own name and size
                     host.adapter.intake.album = _raw_album(cfg)  # #388, #560: and an album's parts
                     host.adapter.files = _file_turns(cfg, conn, host, journal, events)  # 1b-5: and its files' turns
+                    host.adapter.files.release = host.adapter.replay.press  # #718: a question asked in the other place
+                    host.adapter.files.waits = functools.partial(host.adapter.intake.waits_for_files, started=True)
+                    host.adapter.intake.starting = host.adapter.files.starting
+                    host.adapter.intake.boot = host.adapter.replay.boot
                     host_layout = reference.layout_of(cfg)
                     host.adapter.masks = Masks(  # 1b-6: what the provider never sees; #494: stable indexes
                         cfg.members, api, events, conn=conn, roots=(host_layout.state_dir, host_layout.host_dir)
