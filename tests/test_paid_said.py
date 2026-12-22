@@ -343,12 +343,46 @@ def test_each_paid_period_has_the_day_it_was_paid_itself(scene):
     conn = scene[0].conn
     item, first = bill(conn, day="2027-01-11")
     second = periods.add_row(conn, item, date(2027, 1, 16), date(2027, 1, 16), None, "rule", NOW)
-    other, only = bill(conn, "water", day="2027-01-12")
-    for each, row in ((item, first), (item, second), (other, only)):
-        pay(scene, each, row)
-    conn.execute("UPDATE item_done SET done_at = ? WHERE occurrence = '2027-01-12'", (NOW - 86400,))
-    assert [each["paid_on"] for each in periods.settled_between(
-        conn, "owner", date(2027, 1, 12), date(2027, 1, 12), ZONE)["paid"]] == ["2027-01-14"]  # fmt: skip
+    for row in (first, second):
+        pay(scene, item, row)
+    conn.execute("UPDATE item_done SET done_at = ? WHERE occurrence = '2027-01-11'", (NOW - 86400,))
+    paid = call(scene, "week", {})["paid"]
+    assert [(each["due_on"], each["paid_on"]) for each in paid] == [
+        ("2027-01-11", "2027-01-14"),
+        ("2027-01-16", "2027-01-15"),
+    ]
+
+
+@pytest.mark.parametrize("left", ["cancelled", "repeating with no period yet"])
+def test_what_is_no_open_deadline_holds_nothing_back(scene, left):
+    conn = scene[0].conn
+    store(conn, "bill", "owner", "heating.pdf")
+    item, row = bill(conn)
+    other = one_off(conn, "water")
+    if left == "cancelled":
+        matters.set_state(conn, other, "cancelled", NOW)
+    else:
+        matters.update_item(conn, other, NOW, rule=Rule("monthly", day=16).to_json())
+    filed(conn, "bill", (item, row), (other, None))
+    pay(scene, item, row)
+    assert call(scene, "get", {"id": "bill"})["paid"] == PAID
+
+
+def test_a_repeating_thing_that_became_a_one_off_is_named_once(scene):
+    conn = scene[0].conn
+    item, row = bill(conn)
+    pay(scene, item, row)
+    matters.update_item(conn, item, NOW, rule=Rule("once").to_json())
+    assert call(scene, "week", {})["paid"] == PAID
+
+
+def test_a_one_off_counts_for_its_paper_though_the_paper_gives_no_day(scene):
+    conn = scene[0].conn
+    store(conn, "bill", "owner", "heating.pdf")
+    item = one_off(conn)
+    filed(conn, "bill", (item, None))
+    call(scene, "done", {"id": f"i{item}"})
+    assert call(scene, "get", {"id": "bill"})["done"][0]["text"] == "invoice"
 
 
 def test_the_week_leaves_out_what_the_summaries_do(scene):
