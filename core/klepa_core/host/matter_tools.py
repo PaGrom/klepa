@@ -1221,8 +1221,8 @@ PLAN_TOOL = Tool(
     "replaces the set ([] removes all). Offer one for appointments and deadlines: offer_answers (Remind me / Both "
     "of us / No), when by sense (a permit a month before); then plan, with fact for a record's. Unasked, none for "
     "a file just sent if a bill or due within a year: Klepa files it. An extra time besides a repeat: an item of its "
-    "own, once. Quiet hours: ask after not_set, every night time not set in this turn in one question; on the yes, night: "
-    "true on each.",
+    "own, once. Quiet hours: ask after not_set, every night time not set in this turn in one question; on the yes, "
+    "night: true on each.",
     {
         "id": {"type": "string"},
         "matter": {"type": "string", "description": "Its thing, like m3; none for a lone reminder"},
