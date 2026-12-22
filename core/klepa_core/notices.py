@@ -45,8 +45,8 @@ TOLD = ("added", "period", "closed")
 _BUSY = "('queued', 'running')"
 # #646: documents a person sent lately whose reading, fact finding or filing used up its attempts, nothing of them
 # running or filed, and not one of a message they cancelled. `failed_at`, the last failure; `text_since`, when a
-# text no extraction has looked at yet came: one is queued within seconds. By the few records of the last days and their indexes, as
-# this runs every 30 s beside an archive of thousands.
+# text no extraction has looked at yet came: one is queued within seconds. By the few records of the last days and
+# their indexes, as this runs every 30 s beside an archive of thousands.
 _FILINGS = "FROM filing f WHERE f.extraction_id IN (SELECT id FROM extraction WHERE evidence_id = e.id)"
 _UNFILED = f"""
     WITH recent AS MATERIALIZED (
