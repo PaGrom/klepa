@@ -8,16 +8,18 @@ from __future__ import annotations
 import logging
 import sqlite3
 import time
-from collections.abc import Callable
-from datetime import date, datetime, timedelta
+from collections.abc import Callable, Sequence
+from datetime import date, datetime, timedelta, tzinfo
 from datetime import time as time_of_day
 from zoneinfo import ZoneInfo
 
 from .db import transaction
-from .matters import close_past, done_row
+from .host.served import clean
+from .matters import close_past, done_row, item_visible
 from .recurrence import Rule, next_occurrence, occurrences, place
 
 _log = logging.getLogger(__name__)
+Settled = dict[str, list[dict[str, str]]]  # what is paid and what is done, each named with its day (#729)
 HORIZON_DAYS = 35  # a month's summary on the 1st sees the whole month; a bill at a month's edge its two days before
 ENSURE_AT = time_of_day(8, 50)  # local: before the 09:00 jobs
 _NOON = time_of_day(12)  # a cycle is a day: noon keeps it clear of clock changes
@@ -263,3 +265,80 @@ class Keeper:
     async def daily(self, day: str) -> None:
         del day  # the clock's own day: the same one, read where the rows are made
         self.run_now()
+
+
+# ---- what is paid or done (#729) ------------------------------------------------------------------------------------
+
+# every deadline kept as an item, one row for each day it stands for: a repeating one's periods, a one-off's own day
+_DEADLINES = (
+    "SELECT * FROM (SELECT r.id AS period, r.cycle AS occurrence, r.due_on, r.label, r.state AS settled, i.* "
+    "FROM due_period r JOIN item i ON i.id = r.item_id WHERE i.kind = 'due' AND r.state IN ('open', 'done') "
+    "UNION ALL SELECT NULL, i.on_date, COALESCE(i.end_date, i.on_date), NULL, i.state, i.* FROM item i "
+    "WHERE i.kind = 'due' AND i.on_date IS NOT NULL AND i.state IN ('open', 'done') "
+    "AND COALESCE(json_extract(i.rule, '$.kind'), 'once') = 'once' "
+    "AND NOT EXISTS (SELECT 1 FROM due_period r WHERE r.item_id = i.id)) d "
+)
+_FILED = "SELECT 1 FROM filing_effect e JOIN filing f ON f.extraction_id = e.filing_id WHERE f.evidence_id = ? "
+
+
+def _settled(conn: sqlite3.Connection, person: str, rows: Sequence[sqlite3.Row], zone: tzinfo) -> Settled:
+    """What of these the person may see and is paid (a bill) or done (any other deadline, for Core guesses no payment
+    from a text): what it is, its day, and when that was."""
+    found: Settled = {}
+    for row in rows:
+        if row["settled"] != "done" or not item_visible(conn, person, row):
+            continue
+        text, word = clean(str(row["text"])), "paid" if row["nudge"] else "done"
+        one = {"text": f"{text} ({clean(str(row['label']))})" if row["label"] else text, "due_on": str(row["due_on"])}
+        done = conn.execute(
+            "SELECT MAX(done_at) FROM item_done WHERE item_id = ? AND (occurrence = ? OR ? IS NULL)",
+            (row["id"], row["occurrence"], row["period"]),
+        ).fetchone()[0]
+        if done is not None:
+            one[f"{word}_on"] = datetime.fromtimestamp(float(done), zone).date().isoformat()
+        found.setdefault(word, []).append(one)
+    return found
+
+
+def _all_settled(conn: sqlite3.Connection, person: str, rows: Sequence[sqlite3.Row], zone: tzinfo) -> Settled:
+    """Nothing while a part is open, whoever's it is: one of a paper's two bills paid is not the paper paid."""
+    return {} if any(row["settled"] == "open" for row in rows) else _settled(conn, person, rows, zone)
+
+
+def settled_between(conn: sqlite3.Connection, person: str, start: date, end: date, zone: tzinfo) -> Settled:
+    """The deadlines from `start` to `end` that are met."""
+    rows = conn.execute(
+        _DEADLINES + "WHERE d.due_on BETWEEN ? AND ? ORDER BY d.due_on, d.id", (start.isoformat(), end.isoformat())
+    ).fetchall()
+    return _settled(conn, person, rows, zone)
+
+
+def settled_of_record(conn: sqlite3.Connection, person: str, record: str, zone: tzinfo) -> Settled:
+    """What a document asks for, once all of it is met. A bill its filing made without naming the period
+    (`filing_effect.row_id`) stands for the bill's first."""
+    rows = conn.execute(
+        _DEADLINES + f"WHERE EXISTS ({_FILED} AND e.item_id = d.id AND (d.period IS NULL OR e.row_id = d.period "
+        "OR (e.row_id IS NULL AND d.occurrence = (SELECT MIN(cycle) FROM due_period WHERE item_id = d.id)))) "
+        "ORDER BY d.due_on, d.id",
+        (record,),
+    ).fetchall()
+    return _all_settled(conn, person, rows, zone)
+
+
+def settled_of_fact(conn: sqlite3.Connection, person: str, key: str, zone: tzinfo) -> Settled:
+    """The same for a fact. A date is about the deadlines of that very day, of the item it is linked to or of those its
+    document's filing touched, so the next period's date is not called paid; any other fact is as its document."""
+    fact = conn.execute(
+        "SELECT source_evidence_id, field_kind, field_value FROM fact WHERE key = ? AND superseded_by IS NULL", (key,)
+    ).fetchone()
+    if fact is None:
+        return {}
+    record = fact["source_evidence_id"]
+    if not str(fact["field_kind"] or "").startswith("date"):
+        return {} if record is None else settled_of_record(conn, person, str(record), zone)
+    rows = conn.execute(
+        _DEADLINES + f"WHERE d.due_on = ? AND (d.fact_key = ? OR EXISTS ({_FILED} AND e.item_id = d.id)) "
+        "ORDER BY d.due_on, d.id",
+        (fact["field_value"], key, record),
+    ).fetchall()
+    return _all_settled(conn, person, rows, zone)
