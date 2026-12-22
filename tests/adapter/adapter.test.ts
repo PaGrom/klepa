@@ -13,6 +13,7 @@ import {
   lazyRenderer,
   loadRenderer,
   RENDER_REGISTRATION,
+  RESTART_SOURCE,
   type Render,
   Masker,
   CHANNEL_HOOKS,
@@ -906,14 +907,14 @@ test("a job whose provider call failed ends as a failure of its kind, whatever a
     await hooks.agent_end(failed("529 busy"), { runId: "job-3" });
     const answered = { success: true, messages: [{ role: "assistant", content: "ok", stopReason: "stop" }] };
     await hooks.agent_end(answered, { runId: "job-4" });
-    // a person's run keeps OpenClaw's word: its failure comes with its reply, which closes its row (re-review R1)
+    // a person's run too: OpenClaw may ask again as the same run, so its message is not answered yet
     await hooks.agent_end(failed("429 slow down"), { runId: "77", sessionKey: MEMBER_SESSION });
     assert.deepEqual(core.seen.map((m) => [m.run_id, m.success, m.error_kind]), [
       ["job-1", false, "auth"],
       ["job-2", false, "rate_limit"],
       ["job-3", false, "provider"],
       ["job-4", true, undefined],
-      ["77", true, undefined],
+      ["77", false, "rate_limit"],
     ]);
     assert.ok(!JSON.stringify(core.seen).includes("words of a record"));
   } finally {
@@ -1008,21 +1009,62 @@ test("a run OpenClaw resumes after a restart says so when its prompt is built an
     masker.setTable([]); // Core's heartbeat answer came (1b-6)
     const hooks = hookHandlers(one, () => {}, { masker });
     const resumed = { runId: "41", chatId: "222222", senderId: "222222", sessionKey: MEMBER_SESSION,
-      inputProvenance: { kind: "internal_system", sourceTool: "main_session_restart_recovery" } };
+      inputProvenance: { kind: "internal_system", sourceTool: RESTART_SOURCE, runId: "run-cut" } };
     const own = { runId: "run-2", chatId: "222222", senderId: "222222", sessionKey: MEMBER_SESSION };
     for (const ctx of [resumed, own]) {
       await hooks.before_prompt_build({}, ctx);
       await hooks.before_agent_run({ prompt: "p" }, ctx);
     }
     assert.deepEqual(
-      core.seen.map((m) => [m.type, m.run_id, m.resumed]),
+      core.seen.map((m) => [m.type, m.run_id, m.resumed, m.resumed_run]),
       [
-        ["prompt_built", "41", true],
-        ["turn_start", "41", true],
-        ["prompt_built", "run-2", undefined],
-        ["turn_start", "run-2", undefined],
+        ["prompt_built", "41", true, "run-cut"],
+        ["turn_start", "41", true, "run-cut"],
+        ["prompt_built", "run-2", undefined, undefined],
+        ["turn_start", "run-2", undefined, undefined],
       ],
     );
+  } finally {
+    cleanup();
+  }
+});
+
+test("a run says which dispatched message its prompt is of, whatever OpenClaw put before it", async () => {
+  const core = fakeCore((m) =>
+    m.type === "dispatch" ? { handled: m.text === "/start" } : m.type === "prompt_built" ? { ok: true, instruction: "I" } : { outcome: "pass" },
+  );
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const masker = new Masker();
+    masker.setTable([]);
+    const hooks = hookHandlers(one, () => {}, { masker });
+    const session = "agent:main:telegram:direct:222222:thread:222222:61";
+    const texts: [string, string][] = [
+      ["7001", "/start"],
+      ["7002", "the plumber comes on Friday"],
+      ["7003", "is   that right,"],
+      ["7004", "ok"],
+      ["7005", "ok"],
+      ["7006", "one\ntwo"],
+    ];
+    for (const [id, content] of texts) {
+      await hooks.before_dispatch({ messageId: id, senderId: "222222", sessionKey: session, content, timestamp: 5 }, { conversationId: "222222" });
+    }
+    const prompts: [string, string | undefined][] = [
+      ["[Forwarded from Other Person at 2026-12-22T10:00:00Z]\nthe plumber comes on Friday", "7002"],
+      ["is @someone that right,", "7003"], // before_dispatch had spaces for the mention
+      ["ok", "7004"],
+      ["an unanswered text before it\nok", "7005"],
+      ["[Forwarded from A]\none\n[Forwarded from B]\ntwo", "7006"],
+      ["ok", undefined], // each is one run's
+      ["/start", undefined], // Core answered it: no run is of it
+    ];
+    for (const [index, [prompt]] of prompts.entries()) {
+      const ctx = { runId: `answers-${index}`, chatId: "222222", senderId: "222222", sessionKey: session };
+      await hooks.before_prompt_build({}, ctx);
+      await hooks.before_agent_run({ prompt }, ctx);
+    }
+    assert.deepEqual(core.seen.filter((m) => m.type === "turn_start").map((m) => m.answers), prompts.map(([, id]) => id));
   } finally {
     cleanup();
   }

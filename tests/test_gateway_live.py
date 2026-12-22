@@ -1338,13 +1338,17 @@ def test_the_adapter_knows_openclaws_restart_notices_word_for_word(stand_args):
     block = adapter[adapter.index("export const NOTICES") : adapter.index("];", adapter.index("export const NOTICES"))]
     # the typographic twin of a notice is a guard of ours: OpenClaw writes the plain apostrophe
     notices = [text for text in _re.findall(r"^  /\^(.*)/,$", block, _re.M) if "\\u2019" not in text]
-    assert len(notices) == 3
+    assert len(notices) == 4
     dist = Path(os.environ["KLEPA_TEST_RUNTIME"]).glob(
         f"openclaw-{rt.OPENCLAW_VERSION}-*/node_modules/openclaw/dist/*.mjs"
     )
     shipped = "".join(path.read_text(encoding="utf-8", errors="replace") for path in dist)
     for notice in notices:
         assert notice in shipped
+    # and a resumed turn by the source its provenance names: 2026.12 changed the name, and no run was known as one
+    source = _re.search(r'export const RESTART_SOURCE = "(\w+)"', adapter)
+    assert source is not None
+    assert _re.search(rf"source:`{source[1]}`[^{{}}]*sourceRunId:", shipped)
 
 
 # ---- channel mode (v3 phase 1b-1): OpenClaw polls the family bot, holding its token only while the gate stands ----

@@ -55,7 +55,6 @@ export const CHANNEL_HOOKS = [
   "before_message_write", // #494 part C: what OpenClaw stores holds stand-ins (spec 6.4)
   "tool_result_persist",
 ] as const;
-const JOB_RUN = "job-"; // Core's background jobs (1b-4): turns.JOB_PREFIX
 // 1b-6: every notice of OpenClaw's own about a restart or a lost delivery, by its shape. They are
 // cancelled before any approval is looked at, so one that lands while a chat is open never reaches the person
 // (OpenClaw 2026.12.16: session-restart-resume-failure-*.mjs, bot-message-*.mjs, agent-runner-run-*.mjs).
@@ -64,6 +63,7 @@ export const NOTICES: readonly RegExp[] = [
   /^I couldn't deliver my reply/,
   /^I couldn\u2019t deliver my reply/,
   /^Follow-up completed, but OpenClaw could not deliver it/,
+  /^Resumed after gateway restart/,
 ];
 export const TOOL_PREFIX = "klepa__"; // OpenClaw names an MCP tool <server>__<tool>
 export const TOOL_DOMAIN = "klepa-tool-call-v1";
@@ -81,8 +81,9 @@ export const SPOOL_PUSH = 10; // spooled messages pushed after each call that we
 // the last 50 replies of the last 10 minutes, kept in memory only (1b-2b re-review).
 export const REPLIES_KEEP = 50;
 export const REPLIES_FOR_MS = 600_000;
-// OpenClaw's own run after a gateway restart, which resumes an interrupted turn (the phase-1b-2b live capture)
-const RESTART_RECOVERY = "main_session_restart_recovery";
+// OpenClaw's own run after a gateway restart, which resumes an interrupted turn: the source its provenance names
+// (2026.12.16: session-restart-resume-*.mjs; a live test holds the shipped code to it)
+export const RESTART_SOURCE = "restart";
 // OpenClaw shows a blocked turn as "Your message could not be sent: <message> (blocked by klepa-adapter)".
 export const UNREACHABLE = "Klepa Core did not answer. Please try again in a few minutes.";
 
@@ -684,13 +685,19 @@ function turnFacts(event: HookFacts | undefined, ctx: HookFacts | undefined): Re
     session_key: text(ctx?.sessionKey ?? event?.sessionKey),
     trigger: text(ctx?.trigger ?? event?.trigger),
     resumed: resumedRun(ctx) || resumedRun(event) ? true : undefined,
+    resumed_run: cutRun(ctx) ?? cutRun(event),
   };
 }
 
 /** OpenClaw's own run that resumes a turn a gateway restart cut (the phase-1b-2b live capture). */
 function resumedRun(facts: HookFacts | undefined): boolean {
   const provenance = facts?.inputProvenance;
-  return isRecord(provenance) && provenance.sourceTool === RESTART_RECOVERY;
+  return isRecord(provenance) && provenance.sourceTool === RESTART_SOURCE;
+}
+
+/** The run a resumed one goes on with, when OpenClaw knows it: the resumed one's own id is new. */
+function cutRun(facts: HookFacts | undefined): string | undefined {
+  return resumedRun(facts) && isRecord(facts?.inputProvenance) ? text(facts.inputProvenance.runId) : undefined;
 }
 
 /** What Core learns of a run's prompt, the text of the message it answers: its digest and its length, never the
@@ -699,6 +706,51 @@ function promptFacts(event: HookFacts | undefined): Record<string, Json | undefi
   const prompt = event?.prompt;
   if (typeof prompt !== "string") return {};
   return { prompt_sha256: createHash("sha256").update(prompt, "utf8").digest("hex"), prompt_units: prompt.length };
+}
+
+// ---- which message a run answers: its prompt is not always the message's text (a forward's header, a mention) ----
+const DISPATCHED = Symbol.for("klepa-adapter.dispatched");
+const KEEP_DISPATCHED = 50; // per session; a run may wait long behind another
+const FORWARD_LINE = /^\[Forwarded from [^\n]*\]$/gm;
+
+interface Dispatched {
+  id: string;
+  content: string;
+}
+
+/** Per session, the messages that went on to a run of OpenClaw's, oldest first, until their runs. */
+function dispatchedMessages(): Map<string, Dispatched[]> {
+  const store = globalThis as unknown as Record<symbol, Map<string, Dispatched[]> | undefined>;
+  store[DISPATCHED] ??= new Map();
+  return store[DISPATCHED];
+}
+
+function noteDispatched(sessionKey: unknown, id: unknown, content: unknown): void {
+  if (typeof sessionKey !== "string" || typeof id !== "string" || typeof content !== "string") return;
+  const sessions = dispatchedMessages();
+  const kept = (sessions.get(sessionKey) ?? []).filter((message) => message.id !== id);
+  sessions.delete(sessionKey);
+  sessions.set(sessionKey, [...kept, { id, content }].slice(-KEEP_DISPATCHED));
+  if (sessions.size > KEEP_RUNS) sessions.delete(sessions.keys().next().value as string);
+}
+
+/** A text as before_dispatch and a run's prompt both hold it: OpenClaw puts spaces for a mention in the first only. */
+function plainWords(value: string): string {
+  return value.replace(/(?<![\p{L}\p{N}_])@[a-z0-9_]+/giu, " ").replace(/\s+/g, " ").trim();
+}
+
+/** The message a run's prompt is of, if it is one this session dispatched: the prompt is its text, without OpenClaw's
+ * headers of forwards, or ends with it on a line of its own. The oldest such one; it is that run's from now on. */
+function takeDispatched(sessionKey: unknown, prompt: unknown): string | undefined {
+  if (typeof sessionKey !== "string" || typeof prompt !== "string") return undefined;
+  const waiting = dispatchedMessages().get(sessionKey) ?? [];
+  const own = prompt.replace(FORWARD_LINE, "");
+  const words = plainWords(own);
+  const same = (message: Dispatched) => plainWords(message.content) === words;
+  const last = (message: Dispatched) => message.content.trim() !== "" && own.trimEnd().endsWith(`\n${message.content.trim()}`);
+  const found = waiting.find(same) ?? waiting.find(last);
+  if (found !== undefined) waiting.splice(waiting.indexOf(found), 1);
+  return found?.id;
 }
 
 const FAILURE = Symbol.for("klepa-adapter.failure");
@@ -1990,7 +2042,10 @@ export function hookHandlers(
           } catch (unwritten) {
             warn(`spool: ${why(unwritten)}`); // beside why Core missed it, which is warned of below (#300)
           }
-          if (kept && !files) noteSpooled(facts.session_key, facts.message_id);
+          if (kept && !files) {
+            noteSpooled(facts.session_key, facts.message_id);
+            noteDispatched(facts.session_key, facts.message_id, facts.text);
+          }
           if (!files) throw error;
           // a message with files is Core's whatever happens (1b-5): a turn of OpenClaw's would show the model the
           // file itself. Core takes the files from the spool, as they still wait in OpenClaw's folder.
@@ -1998,7 +2053,10 @@ export function hookHandlers(
           return { handled: true };
         }
         pushSpool();
-        if (answer.handled !== true) return undefined;
+        if (answer.handled !== true) {
+          noteDispatched(facts.session_key, facts.message_id, facts.text);
+          return undefined;
+        }
         return typeof answer.text === "string" ? { handled: true, text: answer.text } : { handled: true };
       } catch (error) {
         warn(`dispatch: ${why(error)}`);
@@ -2048,7 +2106,8 @@ export function hookHandlers(
           return blockWith("klepa-unreachable", unreachable, chatOf(ctx));
         }
         const mark = spooled === undefined ? {} : { spooled: true, spooled_message: spooled };
-        const answer = await link.send("turn_start", { ...facts, ...promptFacts(event), ...mark });
+        const answers = facts.resumed ? undefined : takeDispatched(facts.session_key, event?.prompt);
+        const answer = await link.send("turn_start", { ...facts, ...promptFacts(event), ...mark, answers });
         if (answer.outcome === "pass" && answer.internal === true) {
           remember(internalRuns(), facts.run_id); // no person's turn: no approval, no reply target, no report
           return { outcome: "pass" };
@@ -2286,11 +2345,11 @@ export function hookHandlers(
       try {
         const runId = text(ctx?.runId ?? event?.runId);
         approvals.end(runId); // agent_end comes before the run's reply payload (1b-6 live capture)
-        // OpenClaw says success for a run whose provider call failed: that error is the last assistant message's
-        // (1b-4 review C1). A job sends nothing (deliver: false), so no reply hook tells Core; its end does, by the
-        // error's kind only, as the error's text may carry what the model read.
-        // only a job's: a person's failed turn ends with its reply, which closes its row (re-review R1)
-        const lastError = runId?.startsWith(JOB_RUN) ? assistantError(event?.messages) : undefined;
+        // OpenClaw runs this hook at the end of each attempt of a run, and says success for one whose provider call
+        // failed: that error is the last assistant message's (1b-4 review C1). It then asks a busy provider again, as
+        // the same run, so Core hears of the failure and waits for what follows: another attempt, or the failure's
+        // reply. The error's kind only, as its text may carry what the model read.
+        const lastError = assistantError(event?.messages);
         const success = event?.success === true && lastError === undefined;
         await retries.send(link, "turn_end", {
           run_id: runId,

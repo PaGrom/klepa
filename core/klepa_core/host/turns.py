@@ -97,16 +97,21 @@ class TurnRegistry:
     def prompt_built(
         self, run_id: str, boot_id: str, chat_id: int | None, sender_id: int | None, *, resumed: bool = False
     ) -> None:
+        """OpenClaw builds a prompt for each attempt of a run. A later attempt is another one for the writes a message
+        makes once (tools.ONCE_PER_MESSAGE, keyed by the run and `registered_at`): what an earlier one did is answered
+        again, not done twice (#301)."""
         if resumed:
-            # OpenClaw names a resumed run by its message's id, which each chat counts on its own: an old run of that
-            # id, of another chat or over, gives it up (1b-2b)
+            # a resumed run's id is its own since OpenClaw 2026.12 (#295); an old run of that id, of another chat or
+            # over, gives it up all the same (1b-2b)
             self.conn.execute(
                 "DELETE FROM host_run WHERE run_id = ? AND (chat_id IS NOT ? OR ended_at IS NOT NULL)",
                 (run_id, chat_id),
             )
         self.conn.execute(
             "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at) VALUES (?, ?, ?, ?, ?) "
-            "ON CONFLICT(run_id) DO UPDATE SET boot_id=excluded.boot_id, prompt_built_at=excluded.prompt_built_at",
+            "ON CONFLICT(run_id) DO UPDATE SET boot_id=excluded.boot_id, prompt_built_at=excluded.prompt_built_at, "
+            "registered_at=CASE WHEN host_run.prompt_built_at IS NOT NULL AND host_run.registered_at IS NOT NULL "
+            "THEN MAX(excluded.prompt_built_at, host_run.registered_at + 0.001) ELSE host_run.registered_at END",
             (run_id, boot_id, chat_id, sender_id, self.clock()),
         )
 
@@ -120,7 +125,11 @@ class TurnRegistry:
         prompt: Prompt | None = None,
         *,
         resumed: bool = False,
+        cut: str | None = None,
+        answers: int | None = None,
     ) -> Turn:
+        """`cut`: the run a resumed one goes on with; `answers`: the Telegram message the plugin saw this prompt come
+        from."""
         job = False
         if sender_id is None or chat_id is None:  # the agent RPC's hooks name no sender, and in a topic no chat either
             person = self.replay_person(run_id, chat_id, sender_id)
@@ -168,12 +177,12 @@ class TurnRegistry:
             }
             waiting = self.queue.unanswered(chat_id, sender_id, exclude=busy)
             if resumed:
-                waiting = self._resumable(waiting, run_id, boot_id)
+                waiting = self._resumable(waiting, cut, boot_id)
                 if not waiting:
                     return Turn(False, "resume_unmatched")
             if not waiting:
                 return Turn(False, "no_issued_message")
-            taken = 0 if resumed else self._taken(waiting, prompt)
+            taken = 0 if resumed else self._taken(waiting, prompt, answers)
             if taken is None:
                 return Turn(False, "prompt_unmatched")
             message = waiting[taken]
@@ -183,13 +192,13 @@ class TurnRegistry:
             )
             return Turn(True, "registered", int(message["id"]))
 
-    def _resumable(self, waiting: list[sqlite3.Row], run_id: str, boot_id: str) -> list[sqlite3.Row]:
-        """The row OpenClaw's resume of a cut turn answers (1b-2b): the one of the message whose id the run has, else
-        the one row of the session whose run died with an older gateway (OpenClaw gives some resumes a new id)."""
+    def _resumable(self, waiting: list[sqlite3.Row], cut: str | None, boot_id: str) -> list[sqlite3.Row]:
+        """The row OpenClaw's resume of a cut turn answers (1b-2b): the cut run's, else, when OpenClaw does not name
+        it, the one row of the session whose run died with an older gateway. Never a message that only waits."""
         texts = [row for row in waiting if row["kind"] == "text"]
-        mine = [row for row in texts if str(row["message_id"]) == run_id]
-        if mine:
-            return mine
+        run = self.conn.execute("SELECT host_message_id FROM host_run WHERE run_id = ?", (cut,)).fetchone()
+        if run is not None and run[0] is not None:
+            return [row for row in texts if row["id"] == run[0]]
         died = [
             row
             for row in texts
@@ -200,19 +209,22 @@ class TurnRegistry:
         ]
         return died if len(died) == 1 else []
 
-    def _taken(self, waiting: list[sqlite3.Row], prompt: Prompt | None) -> int | None:
+    def _taken(self, waiting: list[sqlite3.Row], prompt: Prompt | None, answers: int | None) -> int | None:
         """Which waiting message a turn answers. Nothing serves an open row again, so a run takes the row whose text its
         prompt is, wherever it stands. Never an older row only because Core forgot its digest in a restart (the final
-        review of 1b-2, C1): the digest comes back from the journal. Else the newest, which a prompt OpenClaw joined
-        from several texts most likely answers; but not a prompt no longer than one of the texts, which is another
-        message's (one whose dispatch Core missed), and never a spooled row, which is its own message's or the
-        replay's (1b-2b review)."""
+        review of 1b-2, C1): the digest comes back from the journal. Else the message the plugin knows the prompt by (a
+        forward's has OpenClaw's header before it), and no other when that one does not wait. Else the newest, which a
+        prompt OpenClaw joined from several texts most likely answers; but not a prompt no longer than one of the
+        texts, which is another message's (one whose dispatch Core missed), and never a spooled row, which is its own
+        message's or the replay's (1b-2b review)."""
         longest = 0
         for index, row in enumerate(waiting):
             digests = self.queue.channel_digests(row)
             if prompt is not None and any(sha == prompt.sha256 for sha, _ in digests):
                 return index
             longest = max([longest, *(units for _, units in digests)])
+        if answers is not None:
+            return next((index for index, row in enumerate(waiting) if row["message_id"] == answers), None)
         if prompt is not None and prompt.units <= longest:
             return None
         loose = [index for index, row in enumerate(waiting) if row["spooled_at"] is None]

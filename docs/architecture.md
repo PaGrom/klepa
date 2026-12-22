@@ -1846,16 +1846,22 @@ OpenClaw reads the message, and Core learns of it only from the plugin's `before
   keeps its text's SHA-256. OpenClaw joins texts that come close together into one run. The joined run's message
   id is the last one, so it is one row.
 - **The run.** OpenClaw's session is the sender's own chat or one of its topics. `before_agent_run` passes a run of
-  that session that claims an open row: the one whose text its prompt is, else the newest. After a Core restart the
-  digest of an open row's text comes back from the journal, so a run never takes an older row only because Core
-  forgot it. A person's turn gets all the tools of `instruction.TOOLS`, `offer_answers` too: Core puts its buttons on OpenClaw's sent
+  that session that claims an open row: the one whose text its prompt is. OpenClaw's prompt is not always the text (a
+  forward gets a header, a mention stays where the dispatch has spaces), so the plugin remembers what each session
+  dispatched and names the message a prompt is of (`answers`); such a run takes that row or none. Else the newest.
+  After a Core restart the digest of an open row's text comes back from the journal, so a run never takes an older row
+  only because Core forgot it. A person's turn gets all the tools of `instruction.TOOLS`, `offer_answers` too: Core puts its buttons on OpenClaw's sent
   answer (1b-8, below).
 - **Forwarded text.** The plugin's `llm_input` sees OpenClaw's "forwarded" context. It signs `forwarded` into the
   stamp of the run's tool calls, and Core marks the row forwarded before the tool runs. The plugin also says
   `forwarded` in the run's `turn_reply` and `turn_end`, so a forward the run made no tool call for still counts for
   the runs after it. A forwarded text is never the person's own words.
 - **Closing.** OpenClaw sends the answer itself. Its `turn_reply`, the failure text included, closes the row and the
-  parts joined to it. So does `agent_end` with success and no reply. A blocked run leaves the row open and is ended
+  parts joined to it. So does `agent_end` with success and no reply. OpenClaw runs `agent_end` for each attempt of a
+  run, and calls one a success whose provider was busy: the plugin tells the failure by the last assistant message.
+  Then the run stays live for two minutes (`ATTEMPT_SECONDS`): OpenClaw asks a busy provider again for up to 90 s, as
+  the same run, and only a failure nothing follows ends it. After a refused sign-in, an account's or a missing model's
+  error no attempt follows, so it ends at once. A background job goes by the same rule. A blocked run leaves the row open and is ended
   (`ended_at`), so its row is recovery's. `agent_end` comes *before* the reply is sent, so a send that then fails
   (the plugin's `message_sent` with `success: false`, as `turn_sent`) reopens the rows that run closed. The run keeps
   the failure, so its reply or end coming in later closes nothing and never counts as a success. OpenClaw's Telegram
@@ -1940,10 +1946,12 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   in either order; `turn_closed` is logged once, by the first: `ended` from the end (which cannot know whether a reply
   follows), `replied` or `error` from the reply.
 - **A cut turn.** When the gateway dies mid-turn, OpenClaw resumes the turn itself after its restart. The resumed
-  run's id is the Telegram id of the message, its prompt is OpenClaw's fixed "[System] Your previous turn was
-  interrupted" text, and `inputProvenance.sourceTool` is `main_session_restart_recovery`. The plugin says `resumed`.
-  Core lets such a run claim only the open row of that chat with that message id. OpenClaw gives some resumes a new
-  id; such a run claims the session's one open row whose run died with an older gateway. Any other resume is blocked
+  run has a new id and a prompt of OpenClaw's own ("The Gateway restarted while you were working…"); its
+  `inputProvenance` has `sourceTool: "restart"` and, when OpenClaw knows it, the `runId` it goes on with. The plugin
+  says `resumed` and names that run. (Until 2026.12 the tool was `main_session_restart_recovery` and the run's id the
+  message's; a live test now holds the shipped code to the name.) Core lets such a run claim only the row of the run it
+  goes on with, else the session's one open row whose run died with an older gateway: never a message that only waits
+  behind the cut turn. Any other resume is blocked
   with the hold text while a text of that chat is still owed an answer, since the replay brings it. A resume or a replay
   whose message was answered meanwhile, or told lost, is blocked with no word at all: any would contradict what the
   person already read (#302). The resumed reply often goes out before the channel is
@@ -1952,7 +1960,8 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   the person's own session (with the topic), `deliver: true`, run id and idempotency key `replay-<row id>`. Core
   registers that run on the row first, so nothing else claims the row, and the run is admitted without a sender
   (in a topic the RPC's hooks name no chat either: Core takes both from its registration, and the session must still
-  be that person's). A
+  be that person's). The call names the chat and the topic (`channel`, `to`, `threadId`): the gateway would take them
+  from the session's last message, and refuses the call after a forget, which leaves none. A
   row is marked forwarded first unless Core heard from the model of a run of it (its reply, or a tool call, which
   carry the plugin's forwarded mark; `host_run.reached_model_at`): a run blocked, never run, or killed before saying
   anything leaves its framing unknown, and a forward is never taken for the person's own words. The model is told that
@@ -1986,8 +1995,8 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
 - **Writes happen once per message.** A second run of a message (a resume or a replay) has new run and call ids. When
   it repeats a write tool with the same arguments (`remember`, `plan`, `done`, `drop`, `matter`, `send_original`,
   `make_pdf`, and the rest of `ONCE_PER_MESSAGE`), it gets the first run's answer and nothing is written
-  (`host_tool_effect`, kept a week: `TurnRegistry.prune`, at Core's start and every hour). Within one attempt of a run a call may still undo another and be made again; OpenClaw's
-  retries of a resume, under the same run id, are other attempts.
+  (`host_tool_effect`, kept a week: `TurnRegistry.prune`, at Core's start and every hour). Within one attempt of a run a
+  call may still undo another and be made again; each prompt built for a run is another attempt (#301).
 
 ```mermaid
 sequenceDiagram
@@ -2026,8 +2035,8 @@ sequenceDiagram
     G->>P: a member's turn (run X claims row R)
     Note over G: SIGKILL mid-turn
     L->>G: a new gateway (new plugin boot)
-    G->>P: resumed run "<message id>" (sourceTool: restart recovery)
-    P->>C: prompt_built, turn_start (resumed) → claims R by its message id
+    G->>P: resumed run Y (sourceTool "restart", of run X)
+    P->>C: prompt_built, turn_start (resumed, of X) → claims R, X's row
     G->>P: agent_end, then message_sent success:false (channel not open yet)
     P->>C: turn_end (closes R), turn_sent failed → R reopened
     C->>C: the gate passes, the channel opens

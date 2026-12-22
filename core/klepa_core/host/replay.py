@@ -82,6 +82,21 @@ def _whole(path: Path) -> bool:
         return False
 
 
+def turn_params(row: sqlite3.Row, thread: int | None, agents: Agents, text: str, run_id: str) -> dict[str, Any]:
+    """The agent RPC's call for a turn of a person's message that Core starts itself. The gateway takes the chat an
+    answer goes to from the session's last message, and refuses the call when a forget left none, so Core names it."""
+    chat = int(row["chat_id"])
+    params = {
+        "message": text,
+        "sessionKey": session_key(chat, thread, agents),
+        "deliver": True,
+        "channel": "telegram",
+        "to": str(chat),
+        "idempotencyKey": run_id,  # a retry after a lost answer runs it once
+    }
+    return params if thread is None else params | {"threadId": str(thread)}
+
+
 class Replay:
     def __init__(
         self,
@@ -341,12 +356,7 @@ class Replay:
         if unsure:
             self.conn.execute("UPDATE host_message SET forwarded = 1 WHERE id = ?", (row_id,))
         self.turns.preregister(run_id, boot, row_id)
-        params = {
-            "message": text,
-            "sessionKey": session_key(int(row["chat_id"]), thread_of(message), self.turns.agents),
-            "deliver": True,
-            "idempotencyKey": run_id,
-        }
+        params = turn_params(row, thread_of(message), self.turns.agents, text, run_id)
         try:
             await self.rpc(params)
         except Exception as exc:  # the gateway refused or did not answer: asked again while the row is open (#309)

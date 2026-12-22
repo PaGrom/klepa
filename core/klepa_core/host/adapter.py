@@ -32,6 +32,7 @@ from typing import Any
 
 from aiohttp import web
 
+from ..aio import sleep_or_stop
 from ..alerts import Alerts
 from ..events import EventLog
 from ..keys import ensure_private_dir
@@ -77,6 +78,11 @@ _BOOT_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 _RUN_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 INTERNAL_KEEP = 200  # internal runs Core remembers until their end (#494 part C)
 SEARCH_KEEP = 200  # and the runs that may search the web (#63)
+# An attempt of a run failed: OpenClaw may make another, under the same run id. It asks a busy provider again for at
+# most 90 s, and compacts a conversation in between; past this the run is taken as over
+ATTEMPT_SECONDS = 120.0
+ATTEMPT_CHECK_SECONDS = 5.0
+FINAL_KINDS = frozenset({"auth", "billing", "model"})  # and never after one of these
 CALL_ID_MAX = 256
 # #577: Core's runs of a person's message (a quick answer pressed, a message no run answered, a file batch, a quoted
 # text) go through the gateway's agent RPC, which shows its operator as the sender and drops any prompt it is given;
@@ -214,6 +220,8 @@ class AdapterServer:
         self.mono = mono
         self.boots = BootSequence()
         self._rejected_at: dict[str, float] = {}
+        self._admitted: dict[str, None] = {}  # the runs this Core let through to the model, the newest INTERNAL_KEEP
+        self._between: dict[str, tuple[float, dict[str, Any]]] = {}  # a failed attempt's end: when, and the message
 
     async def serve_forever(self, stop: asyncio.Event) -> None:
         ensure_private_dir(self.path.parent)
@@ -229,7 +237,9 @@ class AdapterServer:
         try:
             await web.UnixSite(runner, str(self.path)).start()
             os.chmod(self.path, 0o600)
-            await stop.wait()
+            while not stop.is_set():
+                self.settle_attempts()
+                await sleep_or_stop(stop, ATTEMPT_CHECK_SECONDS)
         finally:
             await runner.cleanup()
 
@@ -405,6 +415,7 @@ class AdapterServer:
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": False}
         self._search_runs.pop(run_id, None)
+        self._between.pop(run_id, None)  # the run goes on with another attempt
         if self._gate_probe(message) is not None:  # the gate's probes need no tool and no chat
             return {"ok": True, "instruction": self.instruction, "tools_allow": [], "failure": ""}
         run = self._kind(run_id, message)
@@ -494,6 +505,7 @@ class AdapterServer:
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": False}
         reason = _reason(message)
+        self._between.pop(run_id, None)
         if message.get("forwarded") is True:  # signed by the plugin, as every message here
             self.turns.mark_forwarded(run_id)
         probe = self._model_probe_runs.pop(run_id, None)
@@ -522,13 +534,35 @@ class AdapterServer:
         return {"ok": True}
 
     def _turn_end(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
-        """A run is over. One that reached the model and sent nothing (its answer was no reply) closes
-        its row; a run that failed or was blocked does not end with success, and its row waits for recovery. What
-        waited for the answer of one that ended well goes soon (`run_ended`, #548)."""
+        """An attempt of a run is over, and with it the run, unless it failed and OpenClaw makes another
+        (ATTEMPT_SECONDS). A run that reached the model and sent nothing (its answer was no reply) closes its row; a run
+        that failed or was blocked does not end with success, and its row waits for recovery. What waited for the
+        answer of one that ended well goes soon (`run_ended`, #548)."""
         run_id = message.get("run_id")
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": True}
+        self._between.pop(run_id, None)
+        failed = message.get("success") is not True
+        if failed and run_id in self._admitted and _reason(message) not in FINAL_KINDS:
+            self._between[run_id] = (self.mono(), message)
+            if message.get("forwarded") is True:
+                self.turns.mark_forwarded(run_id)
+            return {"ok": True}
+        return self._run_over(run_id, message)
+
+    def settle_attempts(self) -> None:
+        """A failed attempt nothing followed was the run's last."""
+        due = [run_id for run_id, (at, _) in self._between.items() if self.mono() - at >= ATTEMPT_SECONDS]
+        for run_id in due:
+            _, message = self._between.pop(run_id)
+            try:
+                self._run_over(run_id, message)
+            except Exception:  # one run's trouble must not end the link
+                log.exception("settling a run's end failed")
+
+    def _run_over(self, run_id: str, message: dict[str, Any]) -> dict[str, Any]:
         self._search_runs.pop(run_id, None)
+        self._admitted.pop(run_id, None)
         internal = self._internal_runs.pop(run_id, None)
         if internal is not None:  # #494 part C: a flush's or review's end, for the heartbeat and the System tab
             kind, agent = internal
@@ -563,6 +597,7 @@ class AdapterServer:
             return {"ok": True}
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": True}  # only the run whose reply failed: never "the chat's last answer" (1b-2b re-review)
+        self._between.pop(run_id, None)
         if message["success"]:  # 1b-7a (F3): the answer left: a draft's PDF may follow it
             self.turns.reply_sent(run_id)
             asked = self.turns.asked(run_id)
@@ -638,26 +673,36 @@ class AdapterServer:
             if run in INTERNAL_KINDS:
                 return self._internal_start(run_id, run, message)
         chat_id, sender_id = self._member(message.get("chat_id")), self._member(message.get("sender_id"))
+        resumed = False
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             turn = Turn(False, "no_run_id")
         else:
             resumed = message.get("resumed") is True  # OpenClaw's resume after a restart (1b-2b)
+            cut = message.get("resumed_run")
             turn = self.turns.start(
-                run_id, boot_id, chat_id, sender_id, message.get("session_key"), _prompt(message), resumed=resumed
-            )
+                run_id, boot_id, chat_id, sender_id, message.get("session_key"), _prompt(message), resumed=resumed,
+                cut=cut if isinstance(cut, str) else None, answers=as_id(message.get("answers")),
+            )  # fmt: skip
             # Core's own replay, whose hooks name nobody: its failure is told in that person's words (#372)
             chat_id, sender_id = self.turns.replay_person(run_id, chat_id, sender_id) or (chat_id, sender_id)
         self.events.log(
             "turn_registered" if turn.registered else "turn_refused",
             {"reason": turn.reason, "chat_id": chat_id},
         )
-        if turn.reason == "answered" or (turn.reason == "resume_unmatched" and not self.turns.owed(chat_id)):
+        if not turn.registered or self.supervisor.turns_blocked():
+            self._admitted.pop(str(run_id), None)  # blocked: no attempt follows, and its message is recovery's at once
+        late = turn.reason == "answered" and (resumed or str(run_id).startswith(REPLAY_PREFIX))
+        if late or (turn.reason == "resume_unmatched" and not self.turns.owed(chat_id)):
             # its message has its answer, or the person was told it was lost: any word now contradicts that (#302).
             # "internal" makes the plugin let out no text of the run
             return {"outcome": "block", "message": "", "internal": True}
         if self.supervisor.turns_blocked() or turn.reason == "resume_unmatched":
             text = self.locale.text("hold")  # a refused resume: its message is the replay's (1b-2b review I3)
         elif turn.registered:  # its prompt was built with Core's instruction: Core answered prompt_built with it
+            self._admitted.pop(str(run_id), None)
+            self._admitted[str(run_id)] = None
+            while len(self._admitted) > INTERNAL_KEEP:
+                self._admitted.pop(next(iter(self._admitted)))
             target = self.turns.telegram_message(turn.host_message_id)
             # 1b-7a (F2): the answer quotes the message it answers; OpenClaw's replyToMode "first" quotes only a
             # session's first
