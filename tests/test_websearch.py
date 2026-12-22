@@ -1,0 +1,172 @@
+"""Web search (#63): what a query may say, and Core's log of each one."""
+
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from klepa_core.events import EventLog
+from klepa_core.host.websearch import DAY_LIMIT, LOG_DAYS, REASONS, RUN_LIMIT, WebSearches, problem
+from test_tools import NOW
+
+ZONE = ZoneInfo("Europe/Berlin")  # NOW is Fri 2027-01-15 09:00 there
+DAY = 86400.0
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "weather tomorrow",
+        "museum opening hours 26.12.2026",
+        "events 2026-12-24",
+        "tax rates 2026 2027",
+        "iphone 17 price",
+        "flight 123456",
+        "x" * 200,
+        "rtx 5090 2026 price",
+        "python 3.12.7 2026",
+        "events 2026-12-24 18:00",
+        "concert 24.12.2026 19 h",
+        "26 12 2026 concert",
+        "2026-12 2027",
+        "01.02.2026 events",
+        "sizes 38, 40, 42, 44",
+        "surname origin",
+        "user manual 2026",
+        "c++ 20 2026 2027",
+    ],
+)
+def test_an_ordinary_query_may_leave(query):
+    assert problem(query) is None
+
+
+@pytest.mark.parametrize(
+    ("query", "why"),
+    [
+        ("", "empty"),
+        ("   ", "empty"),
+        ("\u200b", "empty"),
+        (None, "empty"),
+        (7, "empty"),
+        ("x" * 201, "long"),
+        ("who is member2", "stand_in"),
+        ("Member12 birthday", "stand_in"),
+        ("Surname2 family", "stand_in"),
+        ("page of @user3", "stand_in"),
+        ("\uff4dember2", "stand_in"),
+        ("member2 555-010-0199", "stand_in"),
+        ("mail of a.b@example.org", "email"),
+        ("parcel 1234567", "digits"),
+        ("call (064) 123-45-67", "digits"),
+        ("+1 555.010.0199", "digits"),
+        ("555\u00a0010\u00a00199", "digits"),
+        ("555\u200b0100199", "digits"),
+        ("\uff15\uff15\uff15\uff10\uff11\uff10\uff10", "digits"),
+        ("GB82 WEST 1234 5698 7654 32", "digits"),
+        ("1990 2026 1234567", "digits"),
+        ("+381 64 2026 1990", "digits"),
+        ("+(381) 64 2026 1990", "digits"),
+        ("call + 381 64 2026 1990", "digits"),
+        ("064 2026 1990", "digits"),
+        ("1234 2026 5678", "digits"),
+        ("555,010,0199", "digits"),
+        ("555:010:0199", "digits"),
+        ("555_010_0199", "digits"),
+        ("555+010+0199", "digits"),
+        ("555\u2212010\u22120199", "digits"),
+        ("555\u00b7010\u00b70199", "digits"),
+        ("555'010'0199", "digits"),
+        ("44.8125,20.4612", "digits"),
+    ],
+)
+def test_what_may_not_leave(query, why):
+    assert problem(query) == why
+    assert REASONS[why].isascii()
+
+
+@pytest.fixture
+def scene(core_db):
+    _, conn, _ = core_db
+    clock = SimpleNamespace(now=NOW)
+    searches = WebSearches(conn, EventLog(conn), zone=ZONE, clock=lambda: clock.now)
+    return SimpleNamespace(conn=conn, searches=searches, clock=clock)
+
+
+def rows(scene):
+    return [dict(row) for row in scene.conn.execute("SELECT * FROM web_search_log ORDER BY id")]
+
+
+def test_an_allowed_search_is_logged_with_its_words(scene):
+    assert scene.searches.ask("member", "run-1", "call-1", "weather tomorrow") is None
+    (row,) = rows(scene)
+    assert (row["person_id"], row["day"], row["query"], row["refused"]) == (
+        "member",
+        "2027-01-15",
+        "weather tomorrow",
+        None,
+    )
+    (event,) = scene.conn.execute("SELECT data FROM event_log WHERE kind = 'web_search'").fetchall()
+    assert event["data"] == '{"person": "member", "refused": null}'
+    assert scene.searches.today("member") == 1
+    assert scene.searches.today("owner") == 0
+
+
+def test_a_refused_search_keeps_no_words(scene):
+    assert scene.searches.ask("member", "run-1", "call-1", "parcel 1234567") == "digits"
+    (row,) = rows(scene)
+    assert (row["query"], row["refused"]) == (None, "digits")
+    (event,) = scene.conn.execute("SELECT data FROM event_log WHERE kind = 'web_search'").fetchall()
+    assert event["data"] == '{"person": "member", "refused": "digits"}'
+    assert scene.searches.today("member") == 0
+
+
+def test_the_same_call_asked_twice_counts_once(scene):
+    for _ in range(2):
+        assert scene.searches.ask("member", "run-1", "call-1", "weather") is None
+    assert len(rows(scene)) == 1
+    assert scene.searches.today("member") == 1
+
+
+def test_the_same_call_with_other_words_is_refused(scene):
+    ask = scene.searches.ask
+    assert ask("member", "run-1", "call-1", "weather") is None
+    assert ask("member", "run-1", "call-1", "parcel 1234567") == "changed"
+    assert ask("member", "run-1", "call-1", "news") == "changed"
+    assert ask("member", "run-1", "call-2", "parcel 1234567") == "digits"
+    assert ask("member", "run-1", "call-2", "weather") == "digits"
+    assert [(row["query"], row["refused"]) for row in rows(scene)] == [("weather", None), (None, "digits")]
+
+
+def test_the_thirty_first_of_a_day_is_refused(scene):
+    ask = scene.searches.ask
+    assert all(ask("member", f"run-{n // 3}", f"call-{n}", "weather") is None for n in range(DAY_LIMIT))
+    assert ask("member", "run-x", "call-x", "weather") == "day_limit"
+    assert ask("owner", "run-y", "call-y", "weather") is None
+    scene.clock.now = NOW + 15 * 3600 - 1  # a second before midnight there
+    assert ask("member", "run-z", "call-z", "weather") == "day_limit"
+    scene.clock.now += 1
+    assert ask("member", "run-z", "call-z2", "weather") is None
+
+
+def test_the_sixth_of_a_run_is_refused(scene):
+    ask = scene.searches.ask
+    assert ask("member", "run-1", "bad", "parcel 1234567") == "digits"  # a refused one takes no place
+    assert all(ask("member", "run-1", f"call-{n}", "weather") is None for n in range(RUN_LIMIT))
+    assert ask("member", "run-1", "call-x", "weather") == "run_limit"
+    assert ask("member", "run-2", "call-x", "weather") is None
+
+
+def test_the_log_is_forgotten_after_thirty_days(scene):
+    scene.searches.ask("member", "run-1", "call-1", "old")
+    scene.clock.now = NOW + DAY
+    scene.searches.ask("member", "run-2", "call-2", "newer")
+    scene.clock.now = NOW + LOG_DAYS * DAY + 1
+    assert scene.searches.forget_old() == 1
+    assert [row["query"] for row in rows(scene)] == ["newer"]
+
+
+def test_every_reason_is_a_line_for_the_model():
+    assert set(REASONS) == {
+        "empty", "long", "stand_in", "email", "digits", "changed", "day_limit", "run_limit", "off",
+    }  # fmt: skip
+    assert all(reason.isascii() and reason.endswith(".") and len(reason) <= 200 for reason in REASONS.values())

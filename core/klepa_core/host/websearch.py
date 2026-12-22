@@ -1,0 +1,139 @@
+"""Web search (#63): what a query may say, and the log of every one.
+
+OpenClaw's own `web_search` runs the search; the adapter asks Core about each query before it leaves. Core refuses one
+that holds a stand-in, an e-mail address or a long number, and keeps to the limits. This stops identifiers that slip
+in, not meaning: a query can still say something private in plain words (docs/architecture.md: Web search).
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+import time
+import unicodedata
+from collections.abc import Callable
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from ..db import transaction
+from ..events import EventLog
+
+WEB_SEARCH = "web_search"
+MAX_QUERY = 200  # characters
+MAX_RESULTS = 5  # of one search
+DAY_LIMIT = 30  # allowed searches a person has in a day of the family's time zone
+RUN_LIMIT = 5  # and in one run: what they bring stays within the outside text one turn may read
+LOG_DAYS = 30
+MAX_DIGITS = 6  # of one number
+
+# Why a search was refused, as the model reads it.
+REASONS = {
+    "empty": "The query is empty. Write what to look up.",
+    "long": f"The query is longer than {MAX_QUERY} characters. Say it shorter.",
+    "stand_in": "The query names a member of the family. Search in general words, without the person.",
+    "email": "The query holds an e-mail address, which may not leave. Search without it.",
+    "digits": "The query holds a long number (7 digits or more), which may not leave. Search without it.",
+    "changed": "This call was already answered for other words. Search again in a new call.",
+    "day_limit": "This person has used up today's searches. Say you can search again tomorrow.",
+    "run_limit": "That is enough searches for one answer. Answer from what you found, or say what is missing.",
+    "off": "Web search is not available in this turn.",
+}
+
+_STAND_IN = re.compile(r"(?<!\w)(?:member|surname|user)\d+(?!\w)", re.IGNORECASE)  # host/standins.py's three forms
+_EMAIL = re.compile(r"\S@\S")
+_BETWEEN = r"(?:[\s.\-\u2010-\u2015\u2212()/+_:'\u2019\u00b7]|,(?=\d))"  # what may stand between a number's digits
+_NUMBER = re.compile(rf"\d(?:{_BETWEEN}*\d)*")
+_PLUS = re.compile(r"(?<![\w+])\+[\s(]*$")  # a phone number's, not the one of "c++"
+_YEAR = r"(?:19|20)\d\d"
+_MONTH = r"(?:0?[1-9]|1[0-2])"
+_MONTHDAY = r"(?:0?[1-9]|[12]\d|3[01])"
+_DATE = re.compile(
+    rf"(?<!\d)(?:{_MONTHDAY}[.\-/ ]{_MONTH}[.\-/ ]{_YEAR}|{_YEAR}[.\-/ ]{_MONTH}(?:[.\-/ ]{_MONTHDAY})?)(?!\d)"
+)
+_YEARS = re.compile(rf"(?<!\d){_YEAR}(?!\d)")
+
+
+def _digits(text: str) -> int:
+    return sum(char.isdigit() for char in text)
+
+
+def _long_number(text: str) -> bool:
+    """A number of 7 digits or more, however it is spaced. Dates and years beside it are not counted, unless it
+    starts like a phone number (0 or +): there a group that looks like a year is part of it."""
+    for found in _NUMBER.finditer(text):
+        number = found.group()
+        left = _digits(_YEARS.sub(" ", _DATE.sub(" ", number)))
+        if left and (number[0] == "0" or _PLUS.search(text[: found.start()])):
+            left = _digits(number)
+        if left > MAX_DIGITS:
+            return True
+    return False
+
+
+def problem(query: object) -> str | None:
+    """Why this query may not leave, as a key of REASONS; None when it may."""
+    if not isinstance(query, str):
+        return "empty"
+    if len(query) > MAX_QUERY:
+        return "long"
+    # full-width letters and digits as plain ones, and no invisible characters: they must not hide a number
+    text = "".join(char for char in unicodedata.normalize("NFKC", query) if unicodedata.category(char) != "Cf")
+    if not text.strip():
+        return "empty"
+    if _STAND_IN.search(text):
+        return "stand_in"
+    if _EMAIL.search(text):
+        return "email"
+    return "digits" if _long_number(text) else None
+
+
+class WebSearches:
+    def __init__(
+        self, conn: sqlite3.Connection, events: EventLog, *, zone: ZoneInfo, clock: Callable[[], float] = time.time
+    ) -> None:
+        self.conn, self.events, self.zone, self.clock = conn, events, zone, clock
+
+    def ask(self, person_id: str, run_id: str, tool_call_id: str, query: object) -> str | None:
+        """Whether this query may leave: None, or a key of REASONS. A yes is for these words only: the same call asked
+        again gets the same answer once, and other words under its id none."""
+        with transaction(self.conn):
+            known = self.conn.execute(
+                "SELECT query, refused FROM web_search_log WHERE run_id = ? AND tool_call_id = ?",
+                (run_id, tool_call_id),
+            ).fetchone()
+            if known is not None:
+                if known["refused"] is not None:
+                    return str(known["refused"])
+                return None if known["query"] == query else "changed"
+            refused = problem(query) or self._over_limit(person_id, run_id)
+            self.conn.execute(
+                "INSERT INTO web_search_log(person_id, at, day, run_id, tool_call_id, query, refused) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (person_id, self.clock(), self._day(), run_id, tool_call_id, None if refused else query, refused),
+            )
+            self.events.log(WEB_SEARCH, {"person": person_id, "refused": refused})
+        return refused
+
+    def today(self, person_id: str) -> int:
+        """The searches this person was allowed today."""
+        row = self.conn.execute(
+            "SELECT COUNT(*) FROM web_search_log WHERE person_id = ? AND day = ? AND refused IS NULL",
+            (person_id, self._day()),
+        ).fetchone()
+        return int(row[0])
+
+    def forget_old(self) -> int:
+        """Drop what is older than LOG_DAYS; how many rows went."""
+        oldest = self.clock() - LOG_DAYS * 86400
+        return self.conn.execute("DELETE FROM web_search_log WHERE at < ?", (oldest,)).rowcount
+
+    def _day(self) -> str:
+        return datetime.fromtimestamp(self.clock(), self.zone).date().isoformat()
+
+    def _over_limit(self, person_id: str, run_id: str) -> str | None:
+        in_run = self.conn.execute(
+            "SELECT COUNT(*) FROM web_search_log WHERE run_id = ? AND refused IS NULL", (run_id,)
+        ).fetchone()
+        if int(in_run[0]) >= RUN_LIMIT:
+            return "run_limit"
+        return "day_limit" if self.today(person_id) >= DAY_LIMIT else None
