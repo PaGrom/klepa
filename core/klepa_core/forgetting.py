@@ -127,10 +127,11 @@ class Forgetting:
             raise Refused("nothing this person asked to forget has this id")
         return self.undo(item)
 
-    def undo(self, item: str) -> int:
+    def undo(self, item: str, *, sure: bool = False) -> int:
         """Bring the thing back: its rows are closed, and its lines go to the end of their files, each only while the
         file holds fewer of them than before, and only once no other forget took it too. A line whose note cannot be
-        written now waits for another undo. In the caller's transaction; how many lines came back."""
+        written now waits for another undo; with `sure`, after a restore, that is an OSError, and so is a note that is
+        not there: nothing of it is made up. In the caller's transaction; how many lines came back."""
         taken = self.conn.execute(
             "SELECT l.*, f.agent FROM note_line l JOIN note_forget f ON f.id = l.forget_id "
             "WHERE f.item = ? AND l.removed_at IS NOT NULL AND l.returned_at IS NULL "
@@ -144,7 +145,7 @@ class Forgetting:
         files: dict[tuple[str, str], list[sqlite3.Row]] = defaultdict(list)
         for row in taken:
             files[(str(row["agent"]), str(row["path"]))].append(row)
-        back = sum(self._put_back(agent, path, rows) for (agent, path), rows in files.items())
+        back = sum(self._put_back(agent, path, rows, sure) for (agent, path), rows in files.items())
         for row in self.conn.execute(
             "SELECT id FROM note_forget WHERE item = ? AND state = 'asked'", (item,)
         ).fetchall():
@@ -155,8 +156,10 @@ class Forgetting:
         )
         return back
 
-    def _put_back(self, agent: str, path: str, rows: Sequence[sqlite3.Row]) -> int:
+    def _put_back(self, agent: str, path: str, rows: Sequence[sqlite3.Row], sure: bool) -> int:
         workspace = self.host_dir / f"workspace-{agent}"
+        if sure and not os.path.lexists(workspace / path):
+            raise OSError("a note is not there")
         added: list[sqlite3.Row] = []
 
         def change(lines: list[str]) -> list[str] | None:
@@ -173,6 +176,8 @@ class Forgetting:
         if notes.is_folder(workspace) and not os.path.lexists(folder):
             folder.mkdir(mode=0o700)
         if not self._rewrite(workspace / path, change):
+            if sure:
+                raise OSError("a note cannot be written")
             log.warning("%d lines wait for another undo: a note of %s cannot be written", len(rows), agent)
             return 0
         for row in rows:  # with the same line kept for another thing, which was undone before
@@ -737,19 +742,19 @@ def after_restore(
 
 
 def _restored_items(conn: sqlite3.Connection, entry: Mapping[str, Any]) -> list[tuple[str, bool]]:
-    """The things of the restored db that a journal entry is about, and whether each is hidden now. None for one newer
-    than the snapshot: nothing there says what it was."""
+    """The things of the restored db that a journal entry is about, and whether it hid them. None for one newer than
+    the snapshot: nothing there says what it was."""
     kind, _, ident = str(entry["item"]).partition(":")
     if kind == "fact":
-        rows = conn.execute("SELECT key, status FROM fact WHERE key = ? AND superseded_by IS NULL", (ident,)).fetchall()
+        rows = conn.execute("SELECT key FROM fact WHERE key = ? AND superseded_by IS NULL", (ident,)).fetchall()
     else:
-        rows = conn.execute("SELECT id, status FROM habit WHERE id = ?", (ident,)).fetchall()
-        if not rows and entry.get("detail"):  # #161: the hide was of a newer version
+        rows = conn.execute("SELECT id FROM habit WHERE id = ?", (ident,)).fetchall()
+        if not rows and entry.get("detail"):  # #161: it was about a newer version
             rows = conn.execute(
-                "SELECT id, status FROM habit WHERE person_id = ? AND kind = ? AND superseded_by IS NULL",
+                "SELECT id FROM habit WHERE person_id = ? AND kind = ? AND superseded_by IS NULL",
                 (entry["person_id"], entry["detail"]),
             ).fetchall()
-    return [(f"{kind}:{row[0]}", row["status"] == "hidden") for row in rows]
+    return [(f"{kind}:{row[0]}", entry["action"] == "hide") for row in rows]
 
 
 def _state(path: Path) -> tuple[int, int, int] | None:

@@ -526,7 +526,7 @@ def _put_back(cfg: Config, shown: Sequence[str], report: Report) -> None:
         for item in shown:
             try:
                 with transaction(conn):
-                    forgetting.undo(item)
+                    forgetting.undo(item, sure=True)
             except (OSError, sqlite3.Error) as exc:
                 why = report.notes.why or type(exc).__name__
                 report.notes = replace(report.notes, failed=report.notes.failed + 1, why=why)

@@ -1072,15 +1072,16 @@ def test_a_members_look_that_asks_or_finds_too_much_does_not_keep_the_notes_off(
     assert (rows(conn, "words:1"), forgetting.notes_off("m1")) == ({"m1": "failed"}, False)
 
 
-@pytest.mark.parametrize("who", ["came back", "is still away"])
-def test_somebody_who_was_away_keeps_their_reset_and_second_look(scene, who):
+@pytest.mark.parametrize(("person", "away"), [("member", 1), ("gone", 1), ("gone", 0)],
+                         ids=["came back", "is still away", "left after the snapshot"])  # fmt: skip
+def test_somebody_who_was_away_keeps_their_reset_and_second_look(scene, person, away):
     """The restore begins the talks of the current members anew, and theirs may be older than that."""
-    person = "member" if who == "came back" else "gone"
     noted(scene, 1)
     scene.conn.execute("INSERT INTO member_mask(person_id, k, assigned_at) VALUES (?, 2, 1)", (person,))
     scene.conn.execute(
         "INSERT INTO note_forget(item, words, asker, agent, state, away, created_at, changed_at) "
-        "VALUES ('fact:1', 'tea', 'owner', 'm2', 'cleaned', 1, 1, 1)"
+        "VALUES ('fact:1', 'tea', 'owner', 'm2', 'cleaned', ?, 1, 1)",
+        (away,),
     )
     conn, _ = restore(scene, snapshot(scene))
     forgetting = forgetting_of(scene, conn)
@@ -1100,3 +1101,52 @@ def test_a_hide_behind_a_break_of_the_journal_is_looked_for_too(scene):
     broken.write_text(json.dumps(json.loads(broken.read_text()) | {"item": "fact:swapped"}))
     conn, _ = restore(scene, folder)
     assert rows(conn, f"fact:{second}") == {"m1": "waiting"}
+
+
+def test_a_newer_habit_hidden_and_shown_again_is_no_forget(scene):
+    """The person's last word was to show it, whatever the restore makes of the older version."""
+    old = habit(scene.conn, "language", "answer in English")
+    folder = noted(scene, 1)
+    new = habit(scene.conn, "language", "answer in Serbian")
+    scene.conn.execute("UPDATE habit SET superseded_by = ? WHERE id = ?", (new, old))
+    scene.knowledge.forget(["personal:owner"], "owner", f"habit:{new}")
+    scene.knowledge.restore(["personal:owner"], "owner", f"habit:{new}")
+    conn, _ = restore(scene, folder)
+    assert (rows(conn, f"habit:{old}"), forgetting_of(scene, conn).notes_off("m1")) == ({}, False)
+
+
+def shown_again(scene):
+    """A done forget whose line is out of the note, in the snapshot; after it the person wanted the thing back."""
+    key = fact(scene, "ev1", "07.11.2026")
+    noted(scene, 1)
+    memory(scene).write_text("valid until 07.11.2026\nthe plumber comes on Friday\n")
+    scene.knowledge.forgetting = Forgetting(scene.conn, scene.cfg.host_dir, ["owner", "member"], clock=lambda: T0)
+    scene.knowledge.forget(["shared"], "owner", f"fact:{key}")
+    look(scene.conn, scene.knowledge.forgetting, "07.11.2026")
+    folder = snapshot(scene)
+    scene.knowledge.forgetting = None
+    scene.knowledge.restore(["shared"], "owner", f"fact:{key}")
+    return key, folder
+
+
+def test_a_note_that_did_not_come_back_is_not_made_of_the_returned_line_alone(scene, monkeypatch):
+    """Else a second restore would find it there and leave the rest of it out for good."""
+    key, folder = shown_again(scene)
+    memory(scene).unlink()
+
+    def broken(*args, **kwargs):
+        raise OSError("not now")
+
+    with monkeypatch.context() as patched:
+        patched.setattr("klepa_core.notes.bring_back", broken)
+        conn, report = restore(scene, folder)
+    assert not memory(scene).exists()
+    assert (rows(conn, f"fact:{key}"), report.notes.failed) == ({"m1": "undone"}, 2)
+
+
+def test_a_line_that_cannot_go_back_into_its_note_is_counted(scene):
+    key, folder = shown_again(scene)
+    memory(scene).write_bytes(b"\xff\xfe not text")
+    conn, report = restore(scene, folder)
+    assert (rows(conn, f"fact:{key}"), report.notes.failed) == ({"m1": "undone"}, 1)
+    assert memory(scene).read_bytes() == b"\xff\xfe not text"

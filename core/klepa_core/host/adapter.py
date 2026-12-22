@@ -468,8 +468,10 @@ class AdapterServer:
             agent = agent_of(message.get("session_key"))
             if agent is None or not self._runs_internal(agent, run):  # refused at its start: no member's memory
                 return {"ok": True, "instruction": self.instruction, "tools_allow": [], "failure": ""}
-            tools = FLUSH_TOOLS if run is RunKind.FLUSH else REVIEW_TOOLS
-            return {"ok": True, "instruction": internal_instruction(run.value, agent), "tools_allow": list(tools),
+            tools = list(FLUSH_TOOLS if run is RunKind.FLUSH else REVIEW_TOOLS)
+            if run is RunKind.FLUSH and self.notes_off(agent):  # only one look comes: nothing read may be noted anew
+                tools.remove("read")
+            return {"ok": True, "instruction": internal_instruction(run.value, agent), "tools_allow": tools,
                     "failure": ""}  # fmt: skip
         sender_id, chat_id = self._member(message.get("sender_id")), self._member(message.get("chat_id"))
         if message.get("resumed") is True:  # refused at its start
