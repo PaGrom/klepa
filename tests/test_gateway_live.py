@@ -2218,8 +2218,8 @@ async def test_channel_a_provider_busy_for_a_moment_costs_the_person_nothing(sta
 
 
 async def test_channel_an_answer_telegram_refuses_is_given_once_more(stand_args, fake_model):
-    """#304: OpenClaw's reply to an ordinary text is sent once, and its failure names no run: the plugin finds the run by
-    the text, long and formatted as it is, Core opens the message again, and its replay answers it."""
+    """#304: OpenClaw's reply to an ordinary text is sent once, and its failure names no run: the plugin finds the run
+    by the text, long and formatted as it is, Core opens the message again, and its replay answers it."""
     body = "**Bold** first, then a list:\n\n- one\n- two\n\n" + "word " * 40 + "for {}"
 
     fake_model.script = lambda request: fakemodel.Say(body.format(request.human[-8:]))
