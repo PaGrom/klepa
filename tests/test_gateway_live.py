@@ -1564,6 +1564,28 @@ async def test_channel_questions_right_after_a_file_go_behind_it_and_are_answere
         [_] = await talks(live)
 
 
+async def test_channel_a_question_soon_after_a_document_names_it_to_the_model(stand_args, fake_model, tmp_path):
+    """#718: also when the session was forgotten since, and long before the document's facts are found."""
+    from klepa_core.host import sessions
+
+    of_files = file_turns_script([])
+    fake_model.script = lambda request: (
+        fakemodel.Say("ANSWER to it") if request.human.endswith("what is the number?") else of_files(request)
+    )
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        live.telegram.add_document(MEMBER, "policy.txt", b"The policy has the number 4512.", mime="text/plain")
+        await wait_until(lambda: "FILE TURN 1" in live.sent(), timeout=180)
+        [base] = await talks(live)
+        runtime, layout = rt.Runtime(live.cfg.host.runtime_dir), reference.layout_of(live.cfg)
+        assert await asyncio.to_thread(sessions.forget_chat, runtime, layout, base)
+        live.telegram.add_text(MEMBER, "what is the number?")
+        await wait_until(lambda: "ANSWER to it" in live.sent(), timeout=90)
+        [record] = query(live.cfg, "SELECT id FROM evidence")
+        told = last_request(fake_model, "what is the number?").system
+        assert f"«policy.txt» · record {record['id']}" in told
+
+
 @pytest.mark.parametrize("after", ["the weekly forget", "the gateway died"])
 async def test_channel_a_message_in_a_tab_not_bound_yet_opens_no_second_conversation(stand_args, fake_model, after):
     """#718: a forget takes the binding with the session, and after a start the first message may come before the first
