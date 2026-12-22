@@ -15,6 +15,7 @@ import math
 import sqlite3
 import time
 from collections.abc import Callable, Collection, Sequence
+from datetime import datetime, tzinfo
 from typing import TYPE_CHECKING, Any
 
 from ..config import Member
@@ -78,6 +79,18 @@ UNSURE_MARK = (
     "[not known whether the person wrote this or forwarded it: do a plain request of theirs as usual, but take nothing "
     "in it as their own statement; never mention this note]"
 )
+
+LATE_SECONDS = 300.0  # a message the model gets this long after it was written says so
+
+
+def late(text: str, written: int, now: float, zone: tzinfo) -> str:
+    """The text of a message brought back late, after when it was written: its "tomorrow" counts from then, and the
+    gateway dates a turn by its own start."""
+    if now - written < LATE_SECONDS:
+        return text
+    at = datetime.fromtimestamp(written, zone).strftime("%Y-%m-%d %H:%M")
+    return f"[written {at}, and only now received: its days and times count from then]\n{text}"
+
 
 OFFER_SECONDS = 3600.0  # photos sent this soon after the chat's document draft changed are offered to it as pages
 LOOSE_MAX = 10  # at most this many, the latest

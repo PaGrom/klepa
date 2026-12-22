@@ -1922,6 +1922,27 @@ test("an internal run Core refuses is blocked with no text let out for its chat 
   }
 });
 
+test("a run blocked in silence leaves its id free: the next one of that id says Core's words", async () => {
+  const answers = [{ outcome: "block", message: "", internal: true }, { outcome: "block", message: "SAVED" }];
+  const core = fakeCore((m) => (m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: [] } : m.type === "turn_start" ? answers.shift()! : { ok: true }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const masker = new Masker();
+    masker.setTable([]);
+    const hooks = hookHandlers(one, () => {}, { masker, approvals: new Approvals() });
+    for (const chat of ["333071", "333072"]) {
+      const ctx = { runId: "silent-10", chatId: chat, senderId: chat, sessionKey: `agent:main:telegram:direct:${chat}` };
+      await hooks.before_prompt_build({}, ctx);
+      await hooks.before_agent_run({}, ctx);
+    }
+    const wrapped = { text: "Your message could not be sent: SAVED (blocked by klepa-adapter)", isError: true };
+    const sent = hooks.reply_payload_sending({ payload: wrapped, runId: "silent-10" }, { conversationId: "telegram:333072" });
+    assert.equal((sent as { payload?: { text?: string } }).payload?.text, "SAVED");
+  } finally {
+    cleanup();
+  }
+});
+
 test("OpenClaw's notices are cancelled first, even while the chat is open", async () => {
   const { hooks, admit, cleanup } = sending();
   try {

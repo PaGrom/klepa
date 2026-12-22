@@ -468,7 +468,25 @@ async def test_a_text_blocked_by_a_long_pause_is_replayed_after_resume(stand):
     stand.turns.ended("run-of-openclaw")
     stand.later(3 * MISS_SECONDS)
     after_pause(stand.conn, pause, stand.clock())
+    assert stand.conn.execute("SELECT spooled_at FROM host_message WHERE id = ?", (row_id,)).fetchone()[0] is not None
     assert [row["message_id"] for row in stand.replay().due()] == [11]
+
+
+async def test_a_text_held_for_its_file_goes_with_it_after_a_sleep_of_the_mac(stand, monkeypatch):
+    """The hold is counted while the gateway runs: after a night the file's turn has not had its time yet."""
+    replay = stand.replay()
+    stand.intake.running_time = replay.running_time
+    await stand.photo(message_id=10)
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: False)
+    assert replay.due() == []  # the gateway runs from now
+    await stand.text(message_id=11)
+    stand.clock.advance(8 * 3600)  # asleep: the monotonic clock stood still
+    assert replay.due() == []
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: True)
+    await stand.files.tick()
+    [call] = stand.calls
+    assert call["message"].startswith("[written ")  # and it says how old it is
+    assert stand.conn.execute("SELECT joined_to FROM host_message WHERE message_id = 11").fetchone()[0] is not None
 
 
 async def test_what_was_told_lost_before_the_pause_is_not_started_after_it(stand):

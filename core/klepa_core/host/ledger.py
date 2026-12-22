@@ -77,6 +77,7 @@ class Ledger:
         boot: Callable[[], str | None] = lambda: None,
         reset: Callable[[str], Awaitable[bool]] | None = None,
         waits: Callable[[sqlite3.Row], bool] = lambda row: False,
+        owes: Callable[[sqlite3.Row], bool] = lambda row: False,
         agents: Agents | None = None,
     ) -> None:
         self.conn = conn
@@ -93,6 +94,7 @@ class Ledger:
         self._first_seen: dict[int, float] = {}  # row id -> monotonic time this Core first saw it open
         self.boot = boot  # the adapter's boot now: a run of another boot died with its gateway
         self.reset = reset  # the gateway's sessions.reset of one session
+        self.owes = owes  # an answer to the row is still to come, from the replay or behind its chat's live turn
         self.waits = waits  # a text held for its sender's file (#342): its ten minutes start once it goes on
 
     def sweep(self) -> int:
@@ -103,12 +105,12 @@ class Ledger:
         now, mono = self.clock(), self.mono()
         rows = self.conn.execute(  # a batch of files counts from Core's start of its turn, never while it is read
             f"SELECT m.id, m.kind, m.chat_id, m.sender_id, m.message_id, m.source_update_id, m.created_at, "
-            f"{SINCE} AS since, m.replayed_at "
+            f"{SINCE} AS since, m.replayed_at, EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id "
+            "AND r.expires_at > ? AND r.ended_at IS NULL) AS live "
             "FROM host_message m WHERE (m.kind = 'text' OR (m.kind = 'attachment' AND EXISTS (SELECT 1 FROM "
             "host_update u WHERE u.host_message_id = m.id))) AND m.answered_at IS NULL AND m.missed_at IS NULL "
-            "AND m.cancelled_at IS NULL AND m.joined_to IS NULL AND NOT EXISTS (SELECT 1 FROM host_run r "
-            "WHERE r.host_message_id = m.id AND ((r.expires_at > ? AND r.ended_at IS NULL) OR r.succeeded = 1)) "
-            f"AND {SINCE} > ?",
+            f"AND m.cancelled_at IS NULL AND m.joined_to IS NULL AND {SINCE} > ? "
+            "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id AND r.succeeded = 1)",
             (now, now - LOOKBACK_SECONDS),
         ).fetchall()
         open_ids = {int(row["id"]) for row in rows}
@@ -123,6 +125,8 @@ class Ledger:
                 continue
             if row["replayed_at"] is not None and now - float(row["replayed_at"]) < self.miss_after:
                 continue  # a replay has its own ten minutes
+            if row["live"] or self.owes(row):  # its time goes on: a replay that keeps failing must not put it off
+                continue
             self._miss(row, now)
             missed += 1
         return missed

@@ -1198,6 +1198,15 @@ async def test_a_refused_resume_is_blocked_with_the_promise_of_an_answer(channel
     assert (turn["outcome"], turn["message"]) == ("block", adapter_server.locale.text("hold"))
 
 
+async def test_a_resume_of_a_cut_file_turn_is_promised_an_answer(channel):
+    """The file turns start it again; meanwhile the person is told so, not left in silence."""
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "one")
+    conn.execute("UPDATE host_message SET kind = 'attachment' WHERE id = ?", (row,))
+    dead_run(conn, "run-cut", row)
+    assert (await resumed_turn(adapter, "run-new", "run-cut"))["message"] == adapter_server.locale.text("hold")
+
+
 @pytest.mark.parametrize("over", ["answered_at", "missed_at"])
 async def test_a_resume_of_a_message_already_settled_says_nothing(channel, over):
     """#302: Core's replay answered it, or the person was told it was lost: "I'll answer later" would be untrue."""
