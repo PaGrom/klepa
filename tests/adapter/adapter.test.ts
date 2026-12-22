@@ -4187,6 +4187,7 @@ const CACHE = Symbol.for("openclaw.telegram.messageCacheBuckets");
 
 /** OpenClaw's own memory of Telegram messages, as its Telegram plugin keeps it (2026.12.16). */
 function messageCache(texts: Record<string, string>) {
+  (globalThis as unknown as Record<symbol, unknown>)[Symbol.for("klepa-adapter.secrets")] = undefined; // another test's
   const messages = new Map(Object.entries(texts).map(([id, said]) => [`scope:default:${id}`, { sourceMessage: { text: said } }]));
   const deleted: string[] = [];
   const persistentStore = { delete: async (key: string) => (deleted.push(key), true) };
@@ -4225,6 +4226,33 @@ test("a secret leaves OpenClaw's own memory of the chat, and nothing else does",
   assert.match(warned.join(), /message cache/);
   assert.ok(!warned.join().includes("abcd"));
   cleanup();
+});
+
+test("a secret's row written just after the sweep goes with the next one, and a quote of it with Core down too", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const dir = spoolDir();
+  const cache = messageCache({ "222222:9001": "abcd efgh" });
+  await waiting(dir, chatWaits(), async ({ say }) => {
+    await say("abcd efgh");
+    assert.deepEqual(cache.deleted, ["scope:default:222222:9001"]);
+    // the words that hold it back quote it, and Telegram gives OpenClaw the quote's text
+    cache.messages.set("scope:default:222222:9002", { sourceMessage: { text: "held", reply_to_message: { message_id: 9001 } } } as never);
+    t.mock.timers.tick(5_000);
+    await settle();
+    assert.deepEqual(cache.left(), []);
+    assert.deepEqual(cache.deleted.slice(1).sort(), ["scope:default:222222:9001", "scope:default:222222:9002"]);
+    t.mock.timers.tick(25_000);
+    await settle();
+    assert.deepEqual(cache.deleted.slice(3), ["scope:default:222222:9002"]); // each twice, and no more
+
+    cache.messages.set("scope:default:222222:9001", { get sourceMessage() { throw new Error("another shape"); } } as never);
+    assert.equal((await say("abcd efgh"))?.handled, true); // nor may a timer's sweep take the gateway down
+    t.mock.timers.tick(30_000);
+    await settle();
+  });
+  delete (globalThis as unknown as Record<symbol, unknown>)[CACHE];
+  rmSync(dir, { recursive: true });
 });
 
 test("a secret held back with Core down leaves OpenClaw's memory too", async () => {

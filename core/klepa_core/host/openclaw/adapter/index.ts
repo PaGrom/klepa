@@ -798,6 +798,18 @@ const MESSAGE_CACHE = Symbol.for("openclaw.telegram.messageCacheBuckets"); // Op
 const SECRETS = Symbol.for("klepa-adapter.secrets");
 const CACHED = /:(-?\d+):(\d+)$/; // the end of a cached message's key: its chat and its id
 
+const SWEEP_AGAIN_MS = [5_000, 30_000];
+
+/** An entry of that cache. */
+interface Cached {
+  chat: string;
+  id: number;
+  key: string;
+  message: Record<string, unknown>;
+  messages: Map<unknown, unknown>;
+  store: { delete(key: string): Promise<unknown> } | undefined;
+}
+
 /**
  * What OpenClaw's Telegram plugin itself remembers of a secret (#635). It keeps the last 3000 messages, in its memory
  * and in its database, and gives them to the model as the chat's context. It has no hook for this, so the entries go
@@ -806,54 +818,59 @@ const CACHED = /:(-?\d+):(\d+)$/; // the end of a cached message's key: its chat
  */
 class ChatMemory {
   private readonly warn: (reason: string) => void;
+  private again: Cached[] = []; // OpenClaw writes a row a moment after its memory: each is deleted once more, later
 
   constructor(warn: (reason: string) => void) {
     this.warn = warn;
   }
 
-  /** Forget the message, and those before it whose text is part of it: OpenClaw joins what is sent in one go. */
+  /** Forget the message, and those before it whose text is part of it: OpenClaw joins what is sent in one go. Never
+   * throws: the message is handled whatever its cache is. */
   async forget(chat: unknown, messageId: unknown, said: unknown): Promise<void> {
     if (typeof chat !== "string" || typeof messageId !== "string") return;
     const secrets = runSet(SECRETS);
     remember(secrets, `${chat}:${messageId}`);
-    const mine = this.cached().filter((one) => one.chat === chat && one.id <= Number(messageId)).sort((a, b) => b.id - a.id);
-    if (mine[0]?.id !== Number(messageId)) this.warn("OpenClaw's message cache does not hold a message Core took as a secret");
-    for (const one of mine) {
-      if (one.id === Number(messageId) || (isRecord(one.message.from) && one.message.from.is_bot === true)) continue;
-      const part = (text(one.message.text) ?? "").trim();
-      if (part === "" || typeof said !== "string" || !said.includes(part)) break;
-      remember(secrets, `${chat}:${one.id}`);
+    try {
+      const mine = this.cached().filter((one) => one.chat === chat && one.id <= Number(messageId)).sort((a, b) => b.id - a.id);
+      if (mine[0]?.id !== Number(messageId)) this.warn("OpenClaw's message cache does not hold a message Core took as a secret");
+      for (const one of mine) {
+        if (one.id === Number(messageId) || (isRecord(one.message.from) && one.message.from.is_bot === true)) continue;
+        const part = (text(one.message.text) ?? "").trim();
+        if (part === "" || typeof said !== "string" || !said.includes(part)) break;
+        remember(secrets, `${chat}:${one.id}`);
+      }
+    } catch (error) {
+      this.failed(error);
     }
+    for (const wait of SWEEP_AGAIN_MS) setTimeout(() => void this.sweep(), wait).unref(); // Core may be down: no answer sweeps
     await this.sweep();
   }
 
+  /** Never throws: a timer calls it too. */
   async sweep(): Promise<void> {
     const secrets = runSet(SECRETS);
     if (secrets.size === 0) return;
-    const gone = this.cached().filter(({ chat, id, message }) => {
-      const quoted = isRecord(message.reply_to_message) ? message.reply_to_message.message_id : undefined;
-      return secrets.has(`${chat}:${id}`) || secrets.has(`${chat}:${String(quoted)}`);
-    });
-    for (const one of gone) one.messages.delete(one.key);
-    for (const one of gone) {
-      try {
-        await one.store?.delete(one.key);
-      } catch (error) {
-        this.warn(`OpenClaw's message cache: ${why(error)}`);
-      }
+    try {
+      const gone = this.cached().filter(({ chat, id, message }) => {
+        const quoted = isRecord(message.reply_to_message) ? message.reply_to_message.message_id : undefined;
+        return secrets.has(`${chat}:${id}`) || secrets.has(`${chat}:${String(quoted)}`);
+      });
+      for (const one of gone) one.messages.delete(one.key);
+      const rows = [...this.again, ...gone];
+      this.again = gone;
+      for (const one of rows) await one.store?.delete(one.key).catch((error: unknown) => this.failed(error));
+    } catch (error) {
+      this.failed(error);
     }
   }
 
-  private cached() {
+  private failed(error: unknown): void {
+    this.warn(`OpenClaw's message cache: ${why(error)}`);
+  }
+
+  private cached(): Cached[] {
     const buckets = (globalThis as unknown as Record<symbol, unknown>)[MESSAGE_CACHE];
-    const found: {
-      chat: string;
-      id: number;
-      key: string;
-      message: Record<string, unknown>;
-      messages: Map<unknown, unknown>;
-      store: { delete(key: string): Promise<unknown> } | undefined;
-    }[] = [];
+    const found: Cached[] = [];
     for (const bucket of buckets instanceof Map ? buckets.values() : []) {
       if (!isRecord(bucket) || !(bucket.messages instanceof Map)) continue;
       const store = bucket.persistentStore as { delete(key: string): Promise<unknown> } | undefined;
@@ -2488,7 +2505,7 @@ export function hookHandlers(
   const waits = keeping.waits ?? new Waits(undefined);
   const memory = new ChatMemory(warn);
   link.heard = (answer) => {
-    memory.sweep().catch((error: unknown) => warn(`message cache: ${why(error)}`));
+    void memory.sweep();
     try {
       waits.keep(answer.waits);
     } catch (error) {
