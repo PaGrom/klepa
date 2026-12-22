@@ -25,6 +25,7 @@ from klepa_core.host.replay import (
     RESUME_WINDOW_SECONDS,
     RETRY_SECONDS,
     SPOOL_GRACE_SECONDS,
+    TEMPORARY_KEEP_SECONDS,
     TEMPORARY_SECONDS,
     Replay,
 )
@@ -186,6 +187,34 @@ async def test_a_temporary_copy_never_replaces_the_entry_itself(stand):
     assert await stand.replay.drain() == 1
     assert list(stand.spool.iterdir()) == []
     assert stand.journal.get(5010)["message"]["text"] == "newer"
+
+
+async def test_a_temporary_copy_of_another_day_is_no_message_to_answer_now(stand):
+    written(stand.spool / f".{MEMBER}-10.aaaaaaaaaaaa.tmp", json.dumps(facts("old")), TEMPORARY_KEEP_SECONDS + 1)
+    assert await stand.replay.drain() == 0
+    assert list(stand.spool.iterdir()) == []
+    assert "spool_copy_removed" in stand.events.kinds()
+
+
+async def test_a_copy_that_cannot_be_read_now_is_looked_at_again(stand, monkeypatch):
+    path = stand.spool / f".{MEMBER}-10.aaaaaaaaaaaa.tmp"
+    written(path, json.dumps(facts("kept")), TEMPORARY_SECONDS + 1)
+
+    def busy(self, encoding=None):
+        raise OSError(24, "Too many open files")
+
+    with monkeypatch.context() as failing:
+        failing.setattr(type(path), "read_text", busy)
+        assert await stand.replay.drain() == 0
+    assert path.exists()
+    assert await stand.replay.drain() == 1
+
+
+async def test_an_old_entry_put_aside_is_kept_its_month_from_then(stand):
+    written(stand.spool / f"{MEMBER}-10.json", "{not json", HELD_SECONDS + 1)
+    await stand.replay.drain()
+    await stand.replay.drain()
+    assert [path.name for path in stand.spool.iterdir()] == [f"{MEMBER}-10.held"]
 
 
 async def test_an_entry_put_aside_goes_after_a_month(stand):

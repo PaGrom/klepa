@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -383,11 +383,21 @@ class TurnRegistry:
         return None if row is None else (str(row["kind"]), int(row["id"]))
 
     def settled(self, chat_id: int, message_id: int) -> bool:
-        """The person's message has its answer, or they were told it was lost: no run and no replay brings it one."""
+        """The person's message has its answer, or they were told it was lost."""
         row = self.conn.execute(
             "SELECT 1 FROM host_message WHERE chat_id = ? AND message_id = ? "
             "AND (answered_at IS NOT NULL OR missed_at IS NOT NULL)",
             (chat_id, message_id),
+        ).fetchone()
+        return row is not None
+
+    def waits(self, chat_id: int, message_ids: Collection[int]) -> bool:
+        """One of these messages of the person's is a row still open: a run or the replay brings its answer."""
+        marks = ",".join("?" * len(message_ids))
+        row = self.conn.execute(
+            f"SELECT 1 FROM host_message WHERE chat_id = ? AND message_id IN ({marks}) AND answered_at IS NULL "
+            "AND missed_at IS NULL AND cancelled_at IS NULL LIMIT 1",
+            (chat_id, *message_ids),
         ).fetchone()
         return row is not None
 
