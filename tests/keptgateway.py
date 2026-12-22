@@ -93,7 +93,9 @@ async def move_in(kept: KeptGateway, install: dict[str, Path], fake_tg: Any, ser
     """The next test moves in: the folders the gateway knows, emptied of the last test's, and its ports."""
     for name in ("data_dir", "documents_dir", "token_file", "service_token_file"):
         install[name] = kept.install[name]
-    for path in [*install["data_dir"].iterdir(), *install["documents_dir"].iterdir()]:
+    inbound = install["data_dir"] / "host" / "state" / "media" / "inbound"  # what OpenClaw saved of the last test's
+    left = [*inbound.iterdir()] if inbound.is_dir() else []
+    for path in [*install["data_dir"].iterdir(), *install["documents_dir"].iterdir(), *left]:
         if path.parent == install["data_dir"] and path.name in STAYS:
             continue
         if path.is_dir() and not path.is_symlink():
