@@ -88,9 +88,9 @@ def test_no_message_of_core_names_a_bare_klepa_command():
             and isinstance(node.body[0], ast.Expr)
         }
         for node in ast.walk(tree):
-            if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docs:
-                if bare.search(node.value) and not any(word in node.value for word in allowed):
-                    found.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+            said = node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else ""
+            if id(node) not in docs and bare.search(said) and not any(word in said for word in allowed):
+                found.append(f"{path.relative_to(ROOT)}:{node.lineno}")
     assert found == []
 
 

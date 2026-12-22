@@ -543,7 +543,7 @@ def test_channel_mode_refuses_a_bot_that_fell_back_to_the_cloud(make_config, sho
             app._host(cfg, conn, journal, None, Outbox(conn, None, events), alerts, events, "123:abc", None, frozenset)
         said = str(refused.value)  # review of #570, M6: a fresh hand install never fell back, and v2 is gone
         assert "the family bot is on the cloud" in said
-        assert "klepa botapi use" in said
+        assert "/klepa' botapi use --config " in said
         assert "fake_api" not in said
         assert "fallback" not in said
     finally:

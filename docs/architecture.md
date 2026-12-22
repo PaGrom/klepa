@@ -954,19 +954,28 @@ the names it always had.
 **The `klepa` command** (#242; written by `install.sh`'s `write_command`). Each install's program folder holds a small
 `sh` script, `klepa`. install.sh writes it on a first install, on an upgrade's `--build-venv` (which gets no
 `--instance`: the script finds its install itself) and on a rerun of the same version. At run time it takes its
-install from its own folder (`…/Klepa` is the unnamed install, `…/Klepa/<name>` the named one), reads the Python
+install from its own folder (`…/Klepa` is the unnamed install, `…/Klepa/<name>` the named one, also when that folder
+is a link), says which it is in `KLEPA_INSTANCE` (#501: the agent's Python may lie in another install's folder), reads the Python
 Core's agent runs from the agent's plist (awk, as install.sh does), else takes the newest `venv-*` (then the legacy
 `venv`) whose Python imports `klepa_core`, and `exec`s `python -m klepa_core "$@"`. So it always runs the version
 the agent runs, across upgrades and rollbacks (a rolled-back upgrade removes the venv that failed). Core's alerts name it in full: `Locale.command` and
 `Locale.config_path`, filled by `load_config` (`instance.command`, `shlex.quote`), go into every text that tells a
-person to run something, on its own line; setup's texts get it once the install is chosen. `klepa` is a reserved
-instance name.
+person to run something, on its own line; setup's texts get it once the install is chosen. An error's text for the
+Terminal or the log uses `Locale.run`, the same command whole; `tests/test_command_texts.py` finds a bare `klepa <word>`
+in Core's messages. `klepa` is a reserved instance name.
+
+**From anywhere** (#464; `write_dispatcher`). `~/.local/bin/klepa`, one for the Mac, `exec`s an install's own `klepa`:
+the one named by a leading `--instance NAME` (dropped) or by the command's own `--instance` (kept), else the only one,
+else the family's. install.sh writes it on every run for an install, an upgrade's `--build-venv` included (only for a
+program folder under `…/Klepa`), and never over a link or a file without its mark. A failure to write it stops
+nothing. Core's messages keep the full path: Core does not know the PATH of a person's Terminal.
 
 ```mermaid
 flowchart LR
+    D["~/.local/bin/klepa"] -->|"--instance, the only one, or family"| K
     K["…/Klepa/&lt;name&gt;/klepa"] --> F{"its folder"}
-    F -->|"…/Klepa"| L0["label klepa.core"]
-    F -->|"…/Klepa/name"| L1["label klepa.name.core"]
+    F -->|"…/Klepa"| L0["KLEPA_INSTANCE empty<br/>label klepa.core"]
+    F -->|"…/Klepa/name"| L1["KLEPA_INSTANCE=name<br/>label klepa.name.core"]
     L0 --> P{"agent plist's Python runs?"}
     L1 --> P
     P -->|yes| X["exec python -m klepa_core …"]
@@ -994,9 +1003,9 @@ flowchart LR
 - Core's and the watchdog's agents are written by `service install`; the watchdog gets Core's label as `--label`
   (an agent written before instances has none and watches `klepa.core`).
 - The gateway's agent lives in the data folder and is named by `HostLayout.label`.
-- `service restart|status|uninstall` act on `--config`'s instance; without it, on the install whose program folder
-  holds the running Python, so an install's own command acts on its own install (#488); from any other Python, on the
-  unnamed install. They name the install they act on.
+- `service restart|status|uninstall` act on `--config`'s instance; without it, on the install whose command was typed
+  (`KLEPA_INSTANCE`, #501; for a command written before that, the install whose program folder holds the running
+  Python, #488); from any other Python, on the unnamed install. They name the install they act on.
 - Ports, bots and folders are each config's own. The setup run (below) picks ports no other install's config names
   and refuses a bot token another install or the old Klepa uses.
 
@@ -1008,7 +1017,7 @@ source tarball (`git archive`), `install.sh` and `SHA256SUMS` over both, also in
 refuses a tag whose version differs from `pyproject.toml`, `klepa_core.__version__` or `install.sh`'s
 `KLEPA_VERSION`, so a script from release X installs X. `install.sh` (bash 3.2, no `sudo`) gets a pinned uv into
 `Klepa/uv/<version>/` (its SHA-256 is in the script), the tarball of its own `v$KLEPA_VERSION` (checked against that
-release's `SHA256SUMS`), makes the instance's Python (`--no-bin`: nothing in `~/.local/bin`) and venv, installs `uv
+release's `SHA256SUMS`), makes the instance's Python (`--no-bin`: no `python3.13` in `~/.local/bin`) and venv, installs `uv
 export --frozen` with hashes, builds Core's wheel with the hash-pinned `build-requirements.txt` in a throwaway venv,
 and runs `setup` on the terminal's own device (`/dev/ttys003`, from `ps -o tty=`; not `/dev/tty`, which the question library's event loop on macOS reads as ended). Each version gets its own venv, `<instance>/venv-<version>`. A name whose Core agent
 exists is never reinstalled under it. The installed version is asked of the python that agent runs. With this

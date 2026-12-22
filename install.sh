@@ -7,8 +7,9 @@
 # SHA256SUMS, makes this Klepa's own Python and a venv for this version under
 # ~/Library/Application Support/Klepa/<instance>, installs the locked dependencies and Core (built with hash-pinned
 # build tools), and starts `klepa_core setup`, which asks the rest. No sudo; nothing outside that folder and a
-# temporary one; the shell's own files are not touched. A run that stopped goes on when run again. A Klepa installed
-# already goes on with its setup when it is this version, and is upgraded (`klepa_core upgrade`) when it is older.
+# temporary one but `~/.local/bin/klepa`, which runs a Klepa's command from anywhere (another program's file of that
+# name is left alone); the shell's own files are not touched. A run that stopped goes on when run again. A Klepa
+# installed already goes on with its setup when it is this version, and is upgraded (`klepa_core upgrade`) when it is older.
 #
 # Options:
 #   --instance NAME   this Klepa's name (default: family)
@@ -43,9 +44,17 @@ write_command() { # root: <root>/klepa, the install's own command (#242); it fin
 #!/bin/sh
 # Klepa's command for the install in this folder (written by install.sh): the Python its agent runs, else the
 # newest venv here that imports klepa_core. Link it nowhere: an alias keeps the folder it is found by.
-dir=$(cd "$(dirname "$0")" && pwd -P) || exit 1
+dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) || exit 1
+real=$(cd "$dir" && pwd -P)
 home=$(cd "$HOME/Library/Application Support/Klepa" 2>/dev/null && pwd -P)
-if [ "$dir" = "$home" ]; then label=klepa.core; else label="klepa.$(basename "$dir").core"; fi
+if [ "$real" = "$home" ]; then
+    KLEPA_INSTANCE="" label=klepa.core
+else # the folder's name in Klepa's folder, even if it is a link that leads elsewhere
+    [ "$(cd "$(dirname "$dir")" && pwd -P)" = "$home" ] || dir=$real
+    KLEPA_INSTANCE=$(basename "$dir")
+    label="klepa.$KLEPA_INSTANCE.core"
+fi
+export KLEPA_INSTANCE # whose command this is: the Python below may lie in another folder
 plist="$HOME/Library/LaunchAgents/$label.plist"
 python=""
 if [ -f "$plist" ]; then # the XML plistlib writes: the first <string> after <key>ProgramArguments</key>
@@ -61,7 +70,7 @@ if [ -z "$python" ]; then
     )
     while IFS= read -r venv; do
         [ -n "$venv" ] || continue
-        if "$venv/bin/python" -I -c 'import klepa_core' >/dev/null 2>&1; then
+        if "$venv/bin/python" -I -c 'import klepa_core' </dev/null >/dev/null 2>&1; then
             python="$venv/bin/python"
             break
         fi
@@ -77,6 +86,71 @@ exec "$python" -m klepa_core "$@"
 KLEPA_COMMAND
     chmod 755 "$root/klepa.new"
     mv -f "$root/klepa.new" "$root/klepa"
+}
+
+write_dispatcher() { # ~/.local/bin/klepa: a Klepa's command from anywhere (#464). It never stops the run
+    local bin="$HOME/.local/bin" path="$HOME/.local/bin/klepa" new
+    if [ -L "$path" ] || { [ -e "$path" ] && ! grep -q '^# Klepa from anywhere' "$path" 2>/dev/null; }; then
+        say "$path is not Klepa's: left as it is"
+        return 0
+    fi
+    new="$path.new.$$"
+    if ! { mkdir -p "$bin" && cat >"$new" && chmod 755 "$new" && mv -f "$new" "$path"; } 2>/dev/null <<'KLEPA_ANYWHERE'
+#!/bin/sh
+# Klepa from anywhere (written by install.sh, and written anew by it): runs the command of the only Klepa on this
+# Mac, or of the one named family when there are several. `klepa --instance NAME ...` runs another's.
+home="$HOME/Library/Application Support/Klepa"
+fail() {
+    echo "klepa: $1" >&2
+    exit 2
+}
+has() { [ -f "$home/$1/klepa" ] && [ -x "$home/$1/klepa" ]; }
+
+name=""
+case "${1:-}" in
+--instance)
+    [ $# -ge 2 ] || fail "--instance needs a name"
+    name=$2
+    shift 2
+    ;;
+--instance=*)
+    name=${1#--instance=}
+    shift
+    ;;
+*) # an --instance further on is the command's own; it stays, and that Klepa's own version runs it
+    last="" own=""
+    for word in "$@"; do
+        case "$word" in --instance=*) last=--instance word=${word#--instance=} ;; esac
+        case "$word" in "" | *[!a-z0-9-]*) ;; *) if [ "$last" = --instance ] && has "$word"; then own=$word; fi ;; esac
+        last=$word
+    done
+    [ -z "$own" ] || exec "$home/$own/klepa" "$@"
+    all="" count=0
+    for path in "$home/klepa" "$home"/*/klepa; do
+        [ -f "$path" ] && [ -x "$path" ] || continue
+        count=$((count + 1)) only=$path
+        [ "$path" = "$home/klepa" ] || all="$all
+  klepa --instance $(basename "$(dirname "$path")") ..."
+    done
+    [ "$count" -gt 0 ] || fail "no Klepa is installed here"
+    [ "$count" -eq 1 ] || ! has family || only="$home/family/klepa"
+    [ "$count" -eq 1 ] || has family || fail "several Klepas are here; say which:$all"
+    exec "$only" "$@"
+    ;;
+esac
+case "$name" in "" | *[!a-z0-9-]*) fail "no Klepa named '$name' is installed here" ;; esac
+has "$name" || fail "no Klepa named '$name' is installed here"
+exec "$home/$name/klepa" "$@"
+KLEPA_ANYWHERE
+    then
+        rm -f "$new" 2>/dev/null || true
+        say "could not write $path; Klepa's command is still in its own folder"
+        return 0
+    fi
+    case ":$PATH:" in *":$bin:"*) return 0 ;; esac
+    [ "${1:-}" != quiet ] || return 0
+    say "To type just klepa, add this line to ~/.zshrc and open a new Terminal window:"
+    say '  export PATH="$HOME/.local/bin:$PATH"'
 }
 
 check_mac() {
@@ -289,6 +363,7 @@ main() {
     if [ "$build" = 1 ]; then
         [ -n "$root" ] || root="$(programs_home)/$instance"
         prepare "$source" "$root"
+        case "$root/" in "$(programs_home)/"*) write_dispatcher quiet ;; esac # nobody reads what it says here
         echo "$VENV/bin/python"
         return
     fi
@@ -299,6 +374,7 @@ letters, digits or '-' (not $RESERVED)"
     if installed "$instance"; then # never reinstalled under a running Core: setup goes on, or the upgrade
         have=$(installed_version "$instance")
         python=$(core_python "$instance")
+        [ -n "$have" ] || [ -x "$root/klepa" ] || write_command "$root" # the hint below names it
         [ -n "$have" ] || die "a Klepa named '$instance' is installed, but this script cannot tell its version; \
 choose another name with --instance, or see $(quote "$root/klepa") service status"
         if older "$have" "$KLEPA_VERSION"; then
@@ -309,6 +385,7 @@ choose another name with --instance, or see $(quote "$root/klepa") service statu
         if [ "$have" = "$KLEPA_VERSION" ]; then
             exec 9>&-
             write_command "$root"
+            write_dispatcher
             run_setup "$python" "$instance"
             return
         fi
@@ -316,12 +393,14 @@ choose another name with --instance, or see $(quote "$root/klepa") service statu
 ($KLEPA_VERSION)"
         say "Upgrading the Klepa named '$instance' from $have to $KLEPA_VERSION"
         prepare "$source" "$root"
+        write_dispatcher
         exec 9>&- # the upgrade takes the lock itself; a run that gets in between finds a whole venv
         "$VENV/bin/python" -m klepa_core upgrade --instance "$instance" --to "$KLEPA_VERSION" --venv "$VENV" \
             </dev/null
         return
     fi
     prepare "$source" "$root"
+    write_dispatcher
     run_setup "$VENV/bin/python" "$instance"
 }
 

@@ -134,7 +134,7 @@ def login(cfg: Config, token: str, *, run: rt.Runner = rt._run) -> str:
     runtime, layout = _parts(cfg)
     token = setup_token(token)
     if not layout.config_path.exists():
-        raise rt.HostRuntimeError("the gateway is not installed: run klepa host install first")
+        raise rt.HostRuntimeError(f"the gateway is not installed; first run:\n{cfg.locale.run('host install')}")
     argv = rt.openclaw_argv(
         runtime, "models", "auth", "paste-token", "--agent", MAIN, "--provider", "anthropic", "--profile-id", PROFILE_ID
     )  # #539: with member agents (#494) OpenClaw stores a token only for a named agent; members read main's
@@ -259,7 +259,7 @@ def login_device(
         raise rt.HostRuntimeError("a Claude model logs in with a setup-token: run host login and paste it")
     runtime, layout = _parts(cfg)
     if not layout.config_path.exists():
-        raise rt.HostRuntimeError("the gateway is not installed: run klepa host install first")
+        raise rt.HostRuntimeError(f"the gateway is not installed; first run:\n{cfg.locale.run('host install')}")
     profile = reference.model_profile("openai")
     env = rt.gateway_env(runtime, layout)
     listing = rt.openclaw_argv(runtime, "models", "auth", "list", "--provider", "openai", "--json")
@@ -448,7 +448,7 @@ def status(cfg: Config, *, run: rt.Runner = rt._run, launchctl: gateway.Runner |
     if openclaw is not None and layout.config_path.exists():
         stored = has_model_access(cfg, run=run)
         access = {True: "stored", None: "not readable while the gateway runs"}.get(
-            stored, "missing: run klepa host login"
+            stored, f"missing; run:\n{cfg.locale.run('host login')}"
         )
         assert cfg.host is not None
         lines.append(f"model token ({reference.model_profile(cfg.host.provider)}): {access}")

@@ -345,6 +345,7 @@ def test_a_newer_install_is_refused(home):
     out = bash(home, MAIN_STUBS + "main --instance family", stubs=MAC)
     assert out.returncode == 1
     assert f"is newer (99.0.0) than this installer ({__version__})" in out.stderr
+    assert not (home / "Library/Application Support/Klepa/family/klepa").exists()  # nor is its command made older
     assert not (home / "calls").exists()
 
 

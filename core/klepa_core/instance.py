@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import shlex
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal
 
@@ -44,6 +45,18 @@ def command(name: str | None) -> str:
 def program_root(name: str | None) -> Path:
     """Where an install keeps its programs (Python, venv, OpenClaw, the Bot API server, tesseract's data)."""
     return PROGRAMS_HOME if name is None else PROGRAMS_HOME / name
+
+
+def told(environ: Mapping[str, str], prefix: Path) -> str | None:
+    """The install a command without --config acts on: the one whose `klepa` was typed (it says so, #501), else the
+    one this Python runs from (a command written before that, or no command at all)."""
+    name = environ.get("KLEPA_INSTANCE")
+    if name == "":
+        return None
+    try:
+        return validate(name)
+    except ValueError:
+        return running_from(prefix)
 
 
 def running_from(prefix: Path) -> str | None:

@@ -211,8 +211,8 @@ def _exclude_keys_from_backups(cfg: Config) -> None:
 
 def _service(action: str, config: Path | None) -> int:
     """The launchd commands that need no config; with one, they act on its instance (instance.py), without one on the
-    install whose folder this Python runs from (#488)."""
-    name = instance.running_from(Path(sys.prefix)) if config is None else load_config(config).instance
+    install whose command was typed (#488, #501)."""
+    name = instance.told(os.environ, Path(sys.prefix)) if config is None else load_config(config).instance
     who = "klepa (the unnamed install)" if name is None else f"klepa ({name})"
     if action == "uninstall":
         macos.uninstall(instance=name)
@@ -443,7 +443,7 @@ def _botapi(cfg: Config, action: str, config_path: Path) -> int:
             print(f"klepa: could not keep the server's folder out of Time Machine: {problem}", file=sys.stderr)
         path = botapi.install_agent(cfg, config_path, Path(sys.executable))
         print(f"klepa: built {program} and installed {path}")
-        print("Then: run klepa botapi use")
+        print(f"Then run:\n{cfg.locale.run('botapi use')}")
         return 0
     if action == "status":
         print(f"klepa: the family bot is on the {botapi.status(cfg)}")
@@ -451,7 +451,7 @@ def _botapi(cfg: Config, action: str, config_path: Path) -> int:
     if action == "leave":  # #442: the move's rollback still sends the bot back itself (move/cutover.py)
         raise botapi.BotApiError(
             "Klepa runs only on its own Bot API server, so the family bot does not go back to the cloud; "
-            "klepa botapi status says where it is, klepa botapi use moves it back"
+            f"where it is:\n{cfg.locale.run('botapi status')}\nand to move it back:\n{cfg.locale.run('botapi use')}"
         )
     return botapi.switch(cfg, action, say=print)
 

@@ -18,7 +18,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .instance import command, program_root
+from .instance import GENERIC_COMMAND, command, program_root
 from .instance import validate as valid_instance
 from .locale import Locale, LocaleError, available_locales, load_locale, private_keywords_of_all
 
@@ -34,12 +34,13 @@ _MAX_SOCKET_PATH_BYTES = 103  # sun_path on macOS holds 104 bytes with the closi
 DEFAULT_EGRESS_PORT = 19202
 DEFAULT_GATEWAY_PORT = 19300  # OpenClaw also takes the next ports (spec 12); 18789 and up is a default install's
 NO_HOST = (
-    "this config has no [host]: Klepa runs only with Core's own gateway in channel mode; run klepa setup "
-    "(docs/setup.md) or add [host] as docs/configuration.md says"
+    "this config has no [host]: Klepa runs only with Core's own gateway in channel mode; run "
+    f"{GENERIC_COMMAND} setup --instance <name> (docs/setup.md) or add [host] as docs/configuration.md says"
 )
 CHANNEL_ONLY = (
     'set host.mode = "channel": Klepa runs only in channel mode, on its own gateway and its own Bot API server. '
-    "An install set up before that: under 0.3.65, klepa setup [--instance <name>] --from botapi writes it and moves "
+    "An install set up before that: under 0.3.65, "
+    f"{GENERIC_COMMAND} setup --instance <name> --from botapi writes it and moves "
     "the family bot; one made by hand: the by-hand steps in docs/configuration.md (README, Upgrading)"
 )
 # The provider is Anthropic's API, or a ChatGPT account (OpenClaw's Codex login), through the proxy (installer design,

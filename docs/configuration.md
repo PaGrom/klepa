@@ -177,8 +177,8 @@ One table per family member. Exactly one member has the role `owner`.
 
 ## Commands
 
-`klepa` is the install's own command (`"$HOME/Library/Application Support/Klepa/<name>/klepa"`, see
-[setup](setup.md)); the `uv run` lines are for a source checkout.
+`klepa` is the install's own command (`"$HOME/Library/Application Support/Klepa/<name>/klepa"`, or just `klepa` once
+`~/.local/bin` is on the PATH, see [setup](setup.md)); the `uv run` lines are for a source checkout.
 
 ```bash
 uv run python -m klepa_core init --config PATH   # create the data layout, the signing key, core.db and the documents folder; keep keys/ out of Time Machine
