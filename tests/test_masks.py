@@ -144,6 +144,16 @@ def test_the_owner_hears_when_nobody_can_be_answered_for_want_of_names(known):
     assert events.logged == [("names_unread", None)]  # the change, not every round
 
 
+def test_a_network_away_at_the_start_is_no_word_to_the_owner():
+    """It would come once the network is back, as the names are read."""
+    api, raised = Api(chats()), []
+    masks = Masks([OWNER, MEMBER], api, Events(), alerts=SimpleNamespace(raise_=raised.append))  # type: ignore[arg-type]
+    api.failing.update((111111, 22222))
+    for _ in range(UNREAD_ALERT_AFTER + 3):
+        asyncio.run(masks.refresh())
+    assert raised == []
+
+
 def test_an_odd_answer_is_read_as_no_names():
     api = Api({111111: {"id": 111111, "last_name": 7, "username": None}, 22222: "nonsense"})  # type: ignore[dict-item]
     masks = Masks([OWNER, MEMBER], api, Events())

@@ -1290,6 +1290,9 @@ const EDGE_BEFORE = "(?<![\\p{L}\\p{N}_])"; // a letter boundary for any script:
 const EDGE_AFTER = "(?![\\p{L}\\p{N}_])";
 const STEM_FROM = 5; // a last name this long or longer is matched by its stem, which Russian declension keeps
 const ENDING = "\\p{L}{0,3}";
+// after a stand-in, which is Latin with a number: a German genitive's s, or a case ending of another script. Not the
+// Russian and Ukrainian words for "not" (U+043D and a vowel): with the space before them lost, they would go unseen
+const DECLINED = `(?:s|(?!\\u043d[\\u0435\\u0438\\u0456]${EDGE_AFTER})(?:(?!\\p{Script=Latin})\\p{L}){0,3})`;
 
 const PATTERNS = new Map<string, RegExp>();
 
@@ -1405,7 +1408,9 @@ export class Masker {
       // be an everyday word (final review, finding 4)
       const name = escaped(username);
       next = next.replace(pattern("(?<![\\p{L}\\p{N}_@.])@" + name + EDGE_AFTER, "giu"), `@${standIn}`);
-      next = next.replace(pattern("(?<=\\b(?:t|telegram)\\.me/)" + name + EDGE_AFTER, "giu"), standIn); // a link to them
+      // a link to them: t.me/<name>, t.me/s/<name>, tg://resolve?domain=<name>, <name>.t.me
+      next = next.replace(pattern("(?<=\\b(?:t|telegram)\\.(?:me|dog)/(?:s/)?|\\bdomain=)" + name + EDGE_AFTER, "giu"), standIn);
+      next = next.replace(pattern(EDGE_BEFORE + name + "(?=\\.t\\.me(?![\\p{L}\\p{N}_]))", "giu"), standIn);
       const field = '(username(?:\\\\)*"\\s*:\\s*(?:\\\\)*")' + name + '(?=(?:\\\\)*")';
       next = next.replace(pattern(field, "giu"), `$1${standIn}`);
     }
@@ -1426,7 +1431,7 @@ export class Masker {
   private unmasked(value: string, reply: boolean): string {
     let next = value;
     // the model may decline a stand-in as it would the name ("Surname1" and an ending): a person reads the name (#349)
-    const after = (reply ? ENDING : "") + EDGE_AFTER;
+    const after = (reply ? DECLINED : "") + EDGE_AFTER;
     for (const row of this.rows ?? []) {
       // replaced by functions: a name holding `$&` or `$1` comes back as written
       const standIn = reply ? row.name : row.id;
@@ -1483,6 +1488,8 @@ const LIVE = new RegExp(
 const FILE_NAME = "[\\p{L}\\p{N}\\p{M}_-]{1,63}\\.(?:pdf|docx?|xlsx?|pptx?|rtf|od[ts]|txt|csv|jpe?g|png|gif|heic|webp|tiff?|bmp|svg|og[ga]|wav|flac|avi|mkv|webm|xml|json|html?|ics|eml|epub|log)";
 const FILE = new RegExp(`^${FILE_NAME}$`, "iu");
 const FILES = new RegExp(`(?<![${L}.@/-])${FILE_NAME}(?![${L}@/-])(?![.:][${L}-])`, "giu");
+// one in angle brackets is no tag, which would go with what is in it: <invoice.pdf>
+const ANGLED_FILE = new RegExp(`<([^<>="'/\\n]{0,100}${FILE_NAME})>`, "giu");
 const LINK_LABEL = "((?:[^\\[\\]\\n]|\\[[^\\[\\]\\n]{0,200}\\]){0,500})"; // one level of brackets inside
 const LINK_DEST = "(?:<([^<>\\n]{1,2048})>|((?:[^()\\s<>]|\\([^()\\s<>]{0,200}\\)){1,2048}))";
 const LINK_TITLE = `(?:\\s{1,10}(?:"[^"\\n]{0,200}"|'[^'\\n]{0,200}'|\\([^()\\n]{0,200}\\)))?`;
@@ -1517,6 +1524,7 @@ function live(value: string): boolean {
 
 /** Whether the text holds an address that a code span has to hold inactive. */
 function hasAddress(value: string): boolean {
+  ADDRESS.lastIndex = 0; // matchAll starts from it, and an exec before leaves it anywhere
   for (const [address] of value.matchAll(ADDRESS)) if (!FILE.test(address)) return true;
   return false;
 }
@@ -1624,7 +1632,11 @@ function shown(words: unknown, address: unknown): string {
 function defusedPart(part: string): string {
   // a backslash left (before a letter) would escape the backtick a code span opens with (the final re-review's C1):
   // doubled, it shows as one
-  const escaped = part.replaceAll("\\", "\\\\");
+  const escaped = part
+    .replaceAll("\\", "\\\\")
+    .replace(ANGLED_FILE, "$1")
+    // Markdown would read a name's own underscores as emphasis: __init__.pdf, _draft_.pdf; not _report.pdf_, which is
+    .replace(FILES, (name, at: number, whole: string) => (/^_|__/.test(name) && whole[at + name.length] !== "_" ? coded(name) : name));
   const defined = escaped.replace(REFERENCE, (_all, words: string, address: string) => shown(words, address));
   // an address split by emphasis (leak.**invalid**/x, _evil.example_) is joined first, or Telegram would see it whole
   const joined = defined.replace(/\S+/g, (token) => {
@@ -1694,6 +1706,7 @@ function htmlLive(html: string): boolean {
 /** The fail-closed form: no formatting at all, every word that may be live in code. */
 function flattened(value: string): string {
   const plain = value
+    .replace(ANGLED_FILE, "$1")
     .replace(TAG, "")
     .replace(/[`*_~|\\]/g, "")
     .replaceAll("[", "(")
@@ -1708,7 +1721,10 @@ function flattened(value: string): string {
  * undefined: this plugin's own reading alone (the unit tests). */
 export function defuse(value: string, render?: Render | null): string {
   const lines = value.replace(/\r\n?/g, "\n"); // Markdown's line ends, which code pairing and fences go by
-  const normal = decoded(lines.replace(RECORD_ID, "")).replace(ESCAPED, "").replace(RECORD_ID, "");
+  const shownText = decoded(lines.replace(RECORD_ID, "")).replace(ESCAPED, "");
+  const normal = shownText.replace(RECORD_ID, "");
+  // an id alone in bold or as a list's one item leaves marks and nothing to read
+  if ((normal !== shownText || lines.search(RECORD_ID) !== -1) && !/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(normal)) return "";
   if (render === null || (render !== undefined && normal.length > RENDER_LIMIT)) return flattened(normal);
   const out = codeParts(normal)
     .map((part, index) => (index % 2 === 1 ? part : defusedPart(part)))
@@ -2369,8 +2385,10 @@ export function hookHandlers(
       const defused = passed && !failed && blocked === null && written !== undefined ? defuse(written, render) : written;
       if (runId !== undefined && defused !== written && defused?.trim() === "") {
         // nothing but a record's id: OpenClaw would send nothing, and the person would wait. The message is open
-        // again, and its replay answers it (#357)
-        void retries.send(link, "turn_sent", { run_id: runId, success: false });
+        // again, and its replay answers it (#357), unless the run said something else already
+        if (!recentReplies().some((reply) => reply.runId === runId)) {
+          void retries.send(link, "turn_sent", { run_id: runId, success: false });
+        }
         return cancelled("empty", chatOf(ctx));
       }
       // What the person is sent, as message_sent will carry it: a failed send that names no run is matched to it (#313)

@@ -25,7 +25,7 @@ from ..aio import sleep_or_stop
 from ..alerts import Alerts
 from ..config import Member
 from ..events import EventLog
-from ..telegram.client import BadRequest
+from ..telegram.client import Ambiguous, BadRequest, NotSent
 from . import standins
 
 log = logging.getLogger(__name__)
@@ -74,17 +74,20 @@ class Masks:
         self.past: dict[str, dict[str, list[str]]] = {}
 
     async def refresh(self) -> None:
-        unread = False
+        unread = reached = False
         for member in self.members:
             try:
                 chat = await self.api.call("getChat", {"chat_id": member.telegram_id}, timeout=CALL_SECONDS)
             except BadRequest:  # a chat Telegram does not know: no names to mask, unless some were read before
                 self.read.setdefault(member.telegram_id, ("", ""))
+                reached = True
                 continue
             except Exception as exc:  # the Bot API is away or refuses: keep what was read before
                 log.warning("getChat failed: %s", type(exc).__name__)
                 unread = True
+                reached = reached or not isinstance(exc, (NotSent, Ambiguous))
                 continue
+            reached = True
             chat = chat if isinstance(chat, dict) else {}
             self.read[member.telegram_id] = (_text(chat.get("last_name")), _text(chat.get("username")))
             if self.conn is not None:
@@ -92,7 +95,8 @@ class Masks:
         self._unread = self._unread + 1 if unread else 0
         if self._unread == 1:
             self.events.log("names_unread", None)
-        if self._unread >= UNREAD_ALERT_AFTER and not self.complete() and self.alerts is not None:
+        # only while Telegram itself is there: a word of a network that was away would come once it is back, and wrong
+        if reached and self._unread >= UNREAD_ALERT_AFTER and not self.complete() and self.alerts is not None:
             self.alerts.raise_("names_unread")  # no table: every turn is refused until it comes (#349)
         if self.conn is not None:
             self.indexes = standins.assign(self.conn, self.members, taken=standins.taken_on_disk(*self.roots))

@@ -2902,9 +2902,32 @@ test("defuse: a file's name is no address and stays as written (#356)", () => {
     ["www.report.pdf", "`www.report.pdf`"],
     ["evil.example.pdf", "`evil.example.pdf`"],
     ["[invoice.pdf](https://evil.example)", "invoice.pdf `https://evil.example`"],
+    ["report.pdf**@evil.com**", "`report.pdf@evil.com`"],
+    // no tag, which would go with its name, and no emphasis of a name's own underscores
+    ["I saved <invoice.pdf> and <my invoice.pdf>", "I saved invoice.pdf and my invoice.pdf"],
+    ["__init__.pdf, _draft_.pdf and __invoice.pdf__", "`__init__.pdf`, `_draft_.pdf` and __invoice.pdf__"],
   ] as const) {
     assert.equal(defuse(text), out);
   }
+});
+
+test("defuse: an address split by emphasis is joined, whatever was looked at before it", () => {
+  for (const [text, out] of [
+    ["evil.co**m**", "`evil.com`"],
+    ["see evil.co**m/steal** now", "see `evil.com/steal` now"],
+    ["http://evil.co**m**", "`http://evil.com`"],
+    ["t.me**/+abc**", "`t.me/+abc`"],
+    ["@some**user**", "`@someuser`"],
+  ] as const) {
+    assert.equal(defuse(text), out);
+  }
+});
+
+test("defuse: marks left around a record's id alone are nothing to read (#357)", () => {
+  const id = "ev0123456789abcdef0123";
+  for (const text of [id, `**${id}**`, `- ${id}`, `${id}.`, `(${id})`]) assert.equal(defuse(text), "", text);
+  assert.equal(defuse(`\u{1F44D} ${id}`).trim(), "\u{1F44D}");
+  assert.equal(defuse("..."), "..."); // no id: as the model wrote it
 });
 
 test("a reply that is only a record's id opens its message again, and nothing empty leaves (#357)", async () => {
@@ -2917,6 +2940,14 @@ test("a reply that is only a record's id opens its message again, and nothing em
     await settle();
     const told = core.seen.filter((m) => ["turn_sent", "send_cancelled"].includes(m.type as string));
     assert.deepEqual(told.map((m) => [m.type, m.success ?? m.reason]).sort(), [["send_cancelled", "empty"], ["turn_sent", false]]);
+    // after an answer of the same run it is dropped alone: the message has its answer
+    await admit("id-2", "333061");
+    core.seen.length = 0;
+    hooks.reply_payload_sending({ payload: { text: "Added the milk." }, runId: "id-2" }, ctx);
+    hooks.reply_payload_sending({ payload: { text: "ev0123456789abcdef0123" }, runId: "id-2" }, ctx);
+    await settle();
+    await settle();
+    assert.ok(!core.seen.some((m) => m.type === "turn_sent"));
   } finally {
     cleanup();
   }
@@ -3422,12 +3453,18 @@ test("masks: a stand-in the model declined reads as the name in a reply, never i
   assert.equal(masker.unmaskReply("for Surname1\u043e\u0439 and member1\u0430."), `for ${last} and ${name}.`);
   assert.equal(masker.unmaskReply("Surname12 and member10"), "Surname12 and member10"); // another number is another member
   assert.equal(masker.unmask("member1\u0430"), "member1\u0430");
+  assert.equal(masker.unmaskReply("member1s Pass"), `${name} Pass`);
+  // a word that lost its space is no ending: "not" least of all
+  for (const word of ["member1\u043d\u0435", "member1and"]) assert.equal(masker.unmaskReply(word), word);
 });
 
 test("masks: a link to a member by username is masked (#349)", () => {
   const masker = tableMasker();
   const masked = masker.mask(`write to https://t.me/${ROW.username} or t.me/${ROW.username}bot`);
   assert.equal(masked, `write to https://t.me/user1 or t.me/${ROW.username}bot`);
+  for (const [before, after] of [["telegram.dog/", ""], ["t.me/s/", ""], ["tg://resolve?domain=", "&x=1"], ["https://", ".t.me"]] as const) {
+    assert.equal(masker.mask(before + ROW.username + after), `${before}user1${after}`);
+  }
 });
 
 test("masks: a reply names the member, a tool call's params keep the id (#494)", () => {
