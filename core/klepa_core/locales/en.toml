@@ -28,6 +28,7 @@ interim_cancelled = "Cancelled. The file is saved."
 cancelled_named = "Cancelled: {what}. The file is saved."
 migrated_by = "{name} (moved over)"  # stage 3c: who sent an original the old Klepa kept
 reminder_fire = "Reminder: {text}"
+reminder_when = "When: {when}"
 reminder_from = "from {name}"
 reminder_late = "(late by {late})"
 reminder_missed = "({count} more were missed while I was off)"
