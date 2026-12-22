@@ -978,6 +978,7 @@ class AgentProbes:
         self.refusals = list(refusals)  # how OpenClaw refuses the next runs, whichever probe's
         self.refusing = asyncio.Event()  # cleared: it takes its time to
         self.refusing.set()
+        self.refused = lambda: None  # called in the moment a refusal is there, before anyone can look
         self.keys = []
         self.forgotten = []
         self.answer = answer
@@ -988,6 +989,7 @@ class AgentProbes:
         self.keys.append(key)
         if self.refusals:
             await self.refusing.wait()
+            self.refused()
             raise HostRuntimeError(self.refusals.pop(0))
         if self.model_error is not None and ":klepa-modelprobe:" in key:
             raise HostRuntimeError(self.model_error)
@@ -1197,8 +1199,8 @@ async def test_a_probe_made_again_near_the_end_gets_its_time_before_it_is_called
         await wait_until(lambda: len(probes.keys) == tries + 1)
         await asyncio.sleep(0.2)
         assert supervisor.state is GatewayState.STARTING
+        probes.refused = lambda: mono.advance(late)  # both at once: the next look finds the answer and the time over
         probes.refusing.set()
-        mono.advance(late)  # both at once: the next look finds the answer and the time over
         await wait_until(lambda: supervisor.state is GatewayState.STOPPED, timeout=5)
     assert supervisor.reason == "probe_refused"
 

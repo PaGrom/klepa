@@ -411,6 +411,25 @@ async def test_a_socket_left_by_a_stopped_core_is_replaced(core_db, short_dir):
     await asyncio.wait_for(task, 5)
 
 
+async def test_a_core_that_goes_down_while_its_socket_opens_leaves_none_behind(core_db, short_dir):
+    """The start was cut half-way: the socket stayed open, and answered with Core's databases closed."""
+    cfg, conn, journal = core_db
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(KEY))
+    events = EventLog(conn)
+    supervisor = supervisor_of(conn, queue, events)
+    path = short_dir / "run" / "adapter.sock"
+    for steps in range(1, 8):  # wherever in its start it is cut
+        server = server_for(path, cfg, conn, queue, TurnRegistry(conn, queue), events, supervisor)
+        task = asyncio.create_task(server.serve_forever(asyncio.Event()))
+        for _ in range(steps):
+            await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        with pytest.raises(OSError):  # noqa: PT011 - no socket, or nobody behind it
+            await FakeAdapter(path, KEY).heartbeat()
+
+
 def test_boot_sequence_takes_each_seq_once_within_a_window():
     boots = BootSequence(keep=2, window=4)
     assert boots.accept("a" * 8, 10)
