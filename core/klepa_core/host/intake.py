@@ -146,6 +146,7 @@ class ChannelIntake:
         self.later: Callable[[int, int], Coroutine[Any, Any, list[dict[str, Any]]]] | None = None
         # a text's row that waits for a file OpenClaw still fetches: its chat, the file's message, and until when
         self._coming: dict[int, tuple[int, int, float]] = {}
+        self._comments: dict[int, None] = {}  # the rows of texts held for a file behind them, not for one before
         self.pointing = pointing_words()
         self.mono: Callable[[], float] = time.monotonic
         self.sleep: Callable[[float], Coroutine[Any, Any, None]] = asyncio.sleep
@@ -265,8 +266,12 @@ class ChannelIntake:
             # paused, or a restore's forget waits (1b-7a): no turn; the replay answers it once the hold ends (spec §7).
             # Or its sender's file of that chat and topic is still read, or comes right behind it (#728): its words go
             # with the file's turn (#342)
-            if coming is not None:
+            # With a file on both sides a question is about the one before it
+            if coming is not None and not ("?" in text and self._file_before(row)):
                 self._coming[int(row["id"])] = (chat, coming, self.mono() + COMING_SECONDS)
+                self._comments[int(row["id"])] = None
+                while len(self._comments) > KEEP_HELD:
+                    del self._comments[next(iter(self._comments))]
             if self.holding() or self.queue.held() or self.waits_for_files(row):
                 self.queue.conn.execute(
                     "UPDATE host_message SET spooled_at = COALESCE(spooled_at, ?) WHERE id = ?",
@@ -315,11 +320,12 @@ class ChannelIntake:
         the files' turn is being started, which takes seconds; `started`: it was."""
         if row["kind"] != "text" or self._hold_over(row):
             return False
+        if int(row["chat_id"]) in self.starting and not started:
+            return True
+        return self.is_comment(row) or self._file_before(row)
+
+    def _file_before(self, row: sqlite3.Row) -> bool:
         chat, sender, message_id = int(row["chat_id"]), int(row["sender_id"]), int(row["message_id"])
-        if chat in self.starting and not started:
-            return True
-        if self.file_after(row):
-            return True
         talk = self._talk(chat, self._thread(row["source_update_id"]))
         for _, update in self.journal.pending():
             message = update.get("message") or {}
@@ -338,9 +344,11 @@ class ChannelIntake:
                 return True
         return False
 
-    def file_after(self, row: sqlite3.Row) -> bool:
-        """#728: a comment comes before the files it is about. It waits while OpenClaw fetches one, and then as long as
-        that is not yet the model's."""
+    def is_comment(self, row: sqlite3.Row) -> bool:
+        """#728: a comment comes before the files it is about. Held for one, it waits while OpenClaw fetches that, and
+        then as long as it is not yet the model's. No turn of a file before it takes it meanwhile (FileTurns)."""
+        if int(row["id"]) not in self._comments:
+            return False
         coming = self._coming.get(int(row["id"]))
         if coming is not None:
             if self.mono() < coming[2]:
@@ -388,6 +396,14 @@ class ChannelIntake:
         long as any text waits for a file (FILE_HOLD_SECONDS). The replay's tick asks."""
         for row_id, (chat, file, until) in list(self._coming.items()):
             if self.later is None or until - self.mono() > COMING_SECONDS / 2:
+                continue
+            row = self.queue.conn.execute(
+                "SELECT 1 FROM host_message WHERE id = ? AND answered_at IS NULL AND missed_at IS NULL "
+                "AND joined_to IS NULL AND replayed_at IS NULL",
+                (row_id,),
+            ).fetchone()
+            if row is None:  # it waits no more
+                del self._coming[row_id]
                 continue
             try:
                 later = await asyncio.wait_for(self.later(chat, file - 1), RAW_SECONDS)

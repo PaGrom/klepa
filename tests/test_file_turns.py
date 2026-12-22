@@ -907,7 +907,7 @@ async def test_only_the_awaited_file_ends_the_wait(stand):
 
 
 async def test_words_before_a_file_do_not_go_with_the_file_before_them(stand):
-    stand.files.behind = stand.intake.file_after
+    stand.files.is_comment = stand.intake.is_comment
     first = await stand.photo(message_id=8, caption="")
     Behind(stand, comes(10, after=1))
     assert await comment(stand, "the new contract") is True
@@ -918,6 +918,40 @@ async def test_words_before_a_file_do_not_go_with_the_file_before_them(stand):
         (f"replay-{first}", False),
         (f"replay-{second}", True),
     ]
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["after the question", "with the question"])
+async def test_a_question_between_two_files_is_about_the_first(stand, known):
+    """The second comes while the first is still read: the answers must not be crossed."""
+    stand.files.is_comment = stand.intake.is_comment
+    reading = stand.queue.read_ended
+    stand.queue.read_ended = lambda row: False
+    first = await stand.photo(message_id=8, caption="")
+    Behind(stand, *([comes(10, after=2)] if known else []))
+    assert await comment(stand, "what is this?") is True
+    second = await stand.photo(message_id=10, caption="")
+    assert await stand.text("and this?", message_id=11) is True
+    stand.queue.read_ended = lambda row: int(row["id"]) == first and reading(row)
+    await stand.files.tick()
+    (call,) = stand.calls
+    assert call["idempotencyKey"] == f"replay-{first}"
+    assert "what is this?" in call["message"]
+    assert second != first
+
+
+async def test_a_question_in_the_other_place_does_not_wait_for_a_later_file(stand):
+    topic_table(stand.journal.conn, (MEMBER, "chat", 77))
+    one_talk(stand, stand.replay())
+    stand.files.is_comment = stand.intake.is_comment
+    reading = stand.queue.read_ended
+    stand.queue.read_ended = lambda row: False
+    first = await stand.photo(message_id=8, caption="", thread_id="77")
+    Behind(stand)
+    assert await comment(stand, "what is this?") is True  # in "All"
+    await stand.photo(message_id=10, caption="")
+    stand.queue.read_ended = lambda row: int(row["id"]) == first and reading(row)
+    await stand.files.tick()
+    assert ["what is this?" in call["message"] for call in stand.calls] == [False, True]  # right behind the first
 
 
 async def test_forwards_that_come_under_the_last_ones_later_date_take_the_comment(stand):

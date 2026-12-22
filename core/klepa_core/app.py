@@ -1312,7 +1312,7 @@ async def run_service(
                     host.adapter.files = _file_turns(cfg, conn, host, journal, events)  # 1b-5: and its files' turns
                     host.adapter.files.release = host.adapter.replay.press  # #718: a question asked in the other place
                     host.adapter.files.waits = functools.partial(host.adapter.intake.waits_for_files, started=True)
-                    host.adapter.files.behind = host.adapter.intake.file_after
+                    host.adapter.files.behind = host.adapter.intake.is_comment
                     host.adapter.intake.starting = host.adapter.files.starting
                     host.adapter.intake.boot = host.adapter.replay.boot
                     host_layout = reference.layout_of(cfg)

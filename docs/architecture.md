@@ -2417,8 +2417,9 @@ sequenceDiagram
     rows hold the text. A file that gets no turn (too large, a kind Core cannot read) lets the text go on alone at
     once. While OpenClaw still fetches a big file, the text waits on (`ChannelIntake.look_again`), for the five minutes
     of any held text at most. One OpenClaw gave up lets the text go on after a minute. A restart of Core meanwhile
-    forgets the wait: the text goes with the file if Core has it by then, else alone.
-  - Words between two files go with the later one, if that is what they were held for.
+    forgets the wait: the text goes with the file if that one's turn starts first, else alone.
+  - **Words between two files.** Only a text held for a file behind it waits for that one, and no turn of the file
+    before it takes it. Any other goes with the file before it, and so does a question with a file on both sides.
 
 ```mermaid
 flowchart TD
