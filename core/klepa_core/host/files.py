@@ -93,13 +93,11 @@ class FileTurns:
                 took = self.conn.execute(
                     "SELECT 1 FROM host_run WHERE run_id = ? AND prompt_built_at IS NOT NULL", (first,)
                 ).fetchone()
-                if took is not None:  # it did: the run is the turn, live again (re-review of 1b-5, N2)
-                    self.conn.execute(
-                        "UPDATE host_run SET ended_at = NULL, succeeded = NULL WHERE run_id = ?", (first,)
-                    )
+                if took is None:
+                    self.conn.execute("DELETE FROM host_run WHERE run_id = ?", (first,))
+                    run_id = first  # under the same key: the gateway runs it once whatever became of the first call
+                elif self.turns.revive(first):  # it did: the run is the turn, live again (re-review of 1b-5, N2)
                     continue
-                self.conn.execute("DELETE FROM host_run WHERE run_id = ?", (first,))
-                run_id = first  # under the same key: the gateway runs it once whatever became of the first call
             self.conn.execute("UPDATE host_message SET replayed_at = ? WHERE id = ?", (self.clock(), row["id"]))
             message = self.queue.message_of(row)
             if message is not None:
@@ -180,7 +178,7 @@ class FileTurns:
             await self.rpc(params)
         except Exception as exc:  # the gateway refused or did not answer: the run is over, and its row is recovery's
             log.warning("a file turn failed to start: %s", type(exc).__name__)  # its text carries a person's files
-            self.turns.ended(run_id)
+            self.turns.give_up(run_id)
             self._refused.add(run_id)
             self.events.log("file_turn_failed", {"error": type(exc).__name__})
             return
