@@ -64,7 +64,7 @@ def _read(path: Path) -> bytes:
 
 def save(host_dir: Path, copy: sqlite3.Connection) -> Taken:
     """Put every member agent's notes into the snapshot's copy of core.db. One that cannot be read is passed over."""
-    copy.execute(f"DROP TABLE IF EXISTS {TABLE}")
+    forget(copy)
     copy.execute(f"CREATE TABLE {TABLE} (path TEXT PRIMARY KEY, data BLOB NOT NULL)")
     done = failed = total = 0
     why = ""
@@ -89,7 +89,8 @@ def save(host_dir: Path, copy: sqlite3.Connection) -> Taken:
 
 
 def forget(conn: sqlite3.Connection) -> None:
-    """The restored core.db is the live one now, which keeps no notes."""
+    """The live core.db keeps no notes: after a restore, and at Core's start, as an older Klepa's restore, or one cut
+    short, leaves the snapshot's table. secure_delete, set outside a transaction, overwrites what goes."""
     conn.execute(f"DROP TABLE IF EXISTS {TABLE}")
 
 

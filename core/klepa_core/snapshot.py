@@ -218,7 +218,8 @@ class Snapshotter:
                 (digest, size, integrity, generation),
             )
             EventLog(conn).log(
-                "snapshot_taken", {"generation": generation, "integrity": integrity, "notes": noted.done}
+                "snapshot_taken",
+                {"generation": generation, "integrity": integrity, "notes": noted.done, "notes_failed": noted.why},
             )
         if integrity != "ok":
             raise SnapshotError(f"generation {generation} fails the integrity check")
@@ -227,8 +228,10 @@ class Snapshotter:
     def _notes(self, db_path: Path) -> notes.Taken:
         """The members' notes into the copy. Their trouble never holds the snapshot back."""
         try:
-            with contextlib.closing(sqlite3.connect(db_path, isolation_level=None)) as copy, transaction(copy):
-                return notes.save(self.host_dir, copy)
+            with contextlib.closing(sqlite3.connect(db_path, isolation_level=None)) as copy:
+                copy.execute("PRAGMA secure_delete=ON")  # a table the live db still had leaves nothing in free pages
+                with transaction(copy):
+                    return notes.save(self.host_dir, copy)
         except (OSError, sqlite3.Error) as exc:
             return notes.Taken(failed=1, why=type(exc).__name__)
 
@@ -241,6 +244,7 @@ class Snapshotter:
                     shutil.rmtree(path)
         dropped = 0
         with contextlib.closing(connect(self.db_path)) as conn:
+            notes.forget(conn)
             for row in conn.execute("SELECT generation, day FROM snapshot WHERE sha256 IS NULL").fetchall():
                 name = dir_name(row["day"], row["generation"])
                 try:

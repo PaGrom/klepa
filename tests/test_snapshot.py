@@ -319,3 +319,16 @@ def test_a_note_that_cannot_be_taken_holds_back_neither_the_others_nor_the_snaps
     assert (info.notes.done, info.notes.failed, info.notes.why) == (1, 1, "ValueError")
     assert verify_snapshot(snapshotter.root / info.name, KEY)
     assert noted(snapshotter.root / info.name) == {"m2/MEMORY.md": b"likes tea"}
+
+
+def test_a_table_an_older_restore_left_reaches_no_snapshot_and_goes_at_the_start(agents):
+    """An older Klepa restores the copy with its table: old notes, a leaver's among them, would go to every copy."""
+    cfg, conn, snapshotter = agents
+    conn.execute("CREATE TABLE agent_note (path TEXT PRIMARY KEY, data BLOB NOT NULL)")
+    conn.executemany("INSERT INTO agent_note VALUES (?, ?)", [(f"m9/{n}", b"STALE-NOTE " * 400) for n in range(50)])
+    note(cfg, "m1", "MEMORY.md", "likes tea")
+    info = snapshotter.take()
+    assert noted(snapshotter.root / info.name) == {"m1/MEMORY.md": b"likes tea"}
+    assert b"STALE-NOTE" not in (snapshotter.root / info.name / "core.db").read_bytes()
+    snapshotter.sweep()
+    assert conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE name = 'agent_note'").fetchone()[0] == 0
