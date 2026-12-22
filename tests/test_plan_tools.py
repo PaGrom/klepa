@@ -2624,6 +2624,15 @@ def test_another_time_in_place_of_the_night_one_is_a_second_reminder_too(box):
     assert remind(box, OVEN | {"time": "20:00"}, run_id="run-3")["status"] == "already there"
 
 
+def test_an_answer_about_another_thing_makes_no_second_one(box):
+    """Re-review N1: the night question was about the pills, and the oven's new time is a change."""
+    turn(box, OWNER, "run-1", "check the oven at 21:00, and the pills at 23:30", 10)
+    remind(box, OVEN | {"time": "21:00"})
+    remind(box, {"text": "pills", "date": "2027-01-15", "time": "23:30"})
+    turn(box, OWNER, "run-2", "yes, and the oven at 22:00 rather", 11)
+    assert remind(box, OVEN | {"time": "22:00"}, run_id="run-2")["status"] == "already there"
+
+
 def test_of_two_the_same_the_one_at_that_time_is_meant(box):
     turn(box, OWNER, "run-1", "check the oven at 12:00 and at 21:00", 10)
     remind(box, OVEN | {"time": "12:00"})

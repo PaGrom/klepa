@@ -833,14 +833,17 @@ class Reminders:
             (chat_id, question, message_id),
         ).fetchone()
 
-    def night_just_asked(self, person: str, chat_id: int, message_id: int | None) -> list[int]:
-        """The messages whose night question this one answers, being the first since: with a yes, or another time."""
+    def night_just_asked(self, person: str, chat_id: int, message_id: int | None, about: str) -> list[int]:
+        """The messages whose night question about this thing (or, after a restart, about one unknown) this one answers,
+        being the first since: with a yes, or another time."""
         if message_id is None:
             return []
         return [
             question
-            for question, _ in self._night_asked(person, chat_id).values()
-            if question < message_id and self._next_message(chat_id, question, message_id)
+            for when, (question, _) in self._night_asked(person, chat_id).items()
+            if question < message_id
+            and self._night_about.get((person, chat_id, when), "") in ("", matters.gist(about))
+            and self._next_message(chat_id, question, message_id)
         ]
 
     def night_message(self, person: str, chat_id: int, when: str) -> int | None:

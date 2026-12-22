@@ -957,7 +957,10 @@ def _beside(box: ToolBox, caller: Caller, items: list[int], text: str, rule: Rul
     times = {(int(old["days_before"]), str(old["at_time"])) for old in have}
     if any((entry.days_before, entry.at.strftime("%H:%M")) in times for entry in entries):
         return False
-    messages = {caller.message_id, *reminders.night_just_asked(caller.person_id, caller.chat_id, caller.message_id)}
+    messages = {
+        caller.message_id,
+        *reminders.night_just_asked(caller.person_id, caller.chat_id, caller.message_id, text),
+    }
     messages.discard(None)
     for entry in entries:
         try:
