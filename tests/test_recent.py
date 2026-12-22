@@ -184,22 +184,15 @@ def test_a_forwards_words_are_not_the_persons_and_its_voice_message_is_a_file(co
 
 
 def test_the_words_are_cut_between_two_of_them_and_hold_nothing_unseen(core_db):
-    """A last name cut in half is one the masks do not know."""
+    """A last name cut in half, at its hyphen too, is one the masks do not know."""
     _, conn, _ = core_db
-    sent_file(
-        conn,
-        "ev1",
-        1,
-        name="a.pdf",
-        caption="the lease that we got back \u202ein spring\u200b from the agent called Quaxley",
-    )
+    words = "the lease that we got back \u202ein spring\u200b from the agent called Quaxley"
+    sent_file(conn, "ev1", 1, name="a.pdf", caption=words)
     block = recent(conn).block(MEMBER)
     assert "with the words: the lease that we got back in spring from the agent called Quaxley\n" in block
-    conn.execute(
-        "UPDATE arrival SET caption = ?",
-        ("the lease that we got back in the spring of this year from Quaxleyson-Smith",),
-    )
-    assert "from …\n" in recent(conn).block(MEMBER)
+    words = "the lease that we got back in the spring of this year from Quaxleyson-Smith himself"
+    conn.execute("UPDATE arrival SET caption = ?", (words,))
+    assert "from \u2026\n" in recent(conn).block(MEMBER)
     assert "Quax" not in recent(conn).block(MEMBER)
 
 
