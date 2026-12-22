@@ -196,6 +196,19 @@ def pytest_configure(config):
         raise pytest.UsageError(refusal)
 
 
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    import os
+
+    from helpers import silent_hang
+
+    report = yield
+    why = silent_hang(os.environ, call.duration) if report.passed else None
+    if why:
+        report.outcome, report.longrepr = "failed", f"{item.nodeid} ({call.when}): {why}"
+    return report
+
+
 def pytest_sessionfinish(session, exitstatus):
     """After a live gateway run, once every worker is done: no test's gateway agent may stay loaded."""
     import os

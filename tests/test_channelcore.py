@@ -2,9 +2,15 @@
 app's factories and the plugin scripted over the real socket."""
 
 import asyncio
+import re
+from pathlib import Path
 
+import pytest
+
+import fakeadapter
 from channelcore import ChannelCore
 from helpers import MEMBER, query, wait_until
+from klepa_core.host import openclaw
 from klepa_core.host.supervisor import HostTiming
 
 FAST = HostTiming(tick=0.05, hold_after=1.0, channel_status=0.2, process_check=0.1)
@@ -43,3 +49,39 @@ async def test_core_stops_cleanly(channel_config, monkeypatch, fake_tg):
         core.stop.set()
         await asyncio.wait_for(core.core, 10)
         assert core.events()[-1] == "core_stopped"
+
+
+async def test_a_heartbeat_core_never_answers_does_not_hold_the_stop(channel_config, monkeypatch, fake_tg):
+    """#566: a connection asyncio accepts in the very step Core's socket closes is dropped without a word
+    (`Server._attach`), so nobody answers it; the scripted plugin's last heartbeat then held the test for 300 s."""
+    core = await ChannelCore(channel_config(), monkeypatch, fake_tg).__aenter__()
+    lost = asyncio.Event()
+
+    async def never_answered():
+        lost.set()
+        await asyncio.Event().wait()
+
+    core.plugin.heartbeat = never_answered
+    await asyncio.wait_for(lost.wait(), 10)
+    async with asyncio.timeout(15):
+        await core.__aexit__(None, None, None)
+    assert core.core.done()
+
+
+async def test_the_scripted_plugin_gives_a_heartbeat_up_when_the_real_one_does(short_dir, monkeypatch):
+    source = (Path(openclaw.__path__[0]) / "adapter" / "index.ts").read_text(encoding="utf-8")
+    real = int(re.search(r"REQUEST_TIMEOUT_MS = ([\d_]+)", source)[1])
+    assert real / 1000 == fakeadapter.HEARTBEAT_SECONDS
+
+    async def silent(reader, writer):
+        await reader.read()  # until the plugin hangs up
+        writer.close()
+
+    monkeypatch.setattr(fakeadapter, "HEARTBEAT_SECONDS", 0.2)
+    server = await asyncio.start_unix_server(silent, str(short_dir / "a.sock"))
+    async with server:
+        heartbeat = asyncio.create_task(fakeadapter.FakeAdapter(short_dir / "a.sock", b"key").heartbeat())
+        await asyncio.wait({heartbeat}, timeout=10)
+        assert heartbeat.done()
+        with pytest.raises(TimeoutError):
+            await heartbeat

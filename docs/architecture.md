@@ -3536,6 +3536,10 @@ flowchart LR
   once into the installed runtime (`stand(…, memory_assets=True)` links them): a note is found by a query that shares
   none of its words, and the same run without the files finds nothing; the egress proxy refuses nothing, so the search
   tried nothing outside this Mac; the other member's index holds none of it. `llama-server` takes about 500 MB.
+- **No silent waits** (#566). A plain test that passes only after 150 s fails (`silent_hang` in `tests/helpers.py`): it
+  sat out a timeout nobody meant. One did in most CI runs: asyncio drops a connection it accepts in the very step a
+  server closes, so the scripted plugin's last heartbeat waited 300 s for an answer. The scripted plugin now gives a
+  heartbeat up after 5 s, as the real one does, and `ChannelCore` ends it once Core is gone.
 - **No naps at a stop.** The send loops nap on their wake and on the stop together (`aio.wake_or_stop`), so Core stops at once; the fake Telegram ends a long poll Core walked away from when it closes.
 - **The live suites:**
   - `tests/test_readers_real.py` runs the real readers alone: with `KLEPA_TEST_PROCESSORS` set, the run refuses anything but `-n 0`.
