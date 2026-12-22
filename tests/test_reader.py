@@ -364,7 +364,7 @@ def test_a_long_page_saved_in_part_after_a_failed_attempt_is_read_again(worker):
     reader.current.running_seconds = reader_module.READ_SECONDS
     asyncio.run(reader.step())
     row = conn.execute("SELECT state, attempts FROM reading").fetchone()
-    assert (row["state"], row["attempts"]) == ("queued", 1)
+    assert (row["state"], row["attempts"]) == ("running", 1)  # another attempt, issued at once
 
 
 def test_failed_launches_pause_every_unit_and_tell_the_owner_once(worker):
