@@ -203,7 +203,9 @@ def _deadline_fact(box: ToolBox, caller: Caller, ident: object) -> tuple[str, in
     return str(row["key"]), int(row["version"])
 
 
-def _nights_settled(reminders: Reminders, caller: Caller, entries: Iterable[_Entry]) -> dict[str, Any] | None:
+def _nights_settled(
+    reminders: Reminders, caller: Caller, text: str, entries: Iterable[_Entry]
+) -> dict[str, Any] | None:
     """The call's times in quiet hours, all at once (#571): each needs the person's answer in a later message (the
     owner's re-check, 2026-12-04: no button to explain). One unanswered asks about every one of them in one question
     and sets none; all answered, each answer is used up. None: nothing stops the call."""
@@ -225,7 +227,7 @@ def _nights_settled(reminders: Reminders, caller: Caller, entries: Iterable[_Ent
         assert entry.first is not None
         if entry.beside and not entry.night:  # their yes stands, and the question it answers names what it was beside
             continue
-        reminders.night_question(caller.person_id, caller.chat_id, entry.first, caller.message_id)
+        reminders.night_question(caller.person_id, caller.chat_id, entry.first, caller.message_id, text)
     if any(entry.night for entry in unanswered):
         raise ToolRefused(NIGHT_UNASKED)
     first = unanswered[0].first
@@ -262,9 +264,10 @@ def _next(rule: Rule, on_date: date, today: date, zone: Any) -> date | None:
 
 def _waits(conn: sqlite3.Connection, item: int) -> str | None:
     """The occurrence its latest ✅ still waits for, if any: older unmarked times are over, the latest stands for the
-    thing (#255 I1)."""
+    thing (#255 I1). A one-off moved since is over at its old time (#257); a repeat's day is still to be done."""
     row = conn.execute(
-        "SELECT f.item_occurrence, r.until_done, r.state, f.version = r.version AS current, "
+        "SELECT f.item_occurrence, r.until_done, r.state, "
+        "f.version = r.version OR json_extract(r.rule, '$.kind') != 'once' AS current, "
         f"CASE WHEN {matters.FIRING_OPEN} THEN 1 ELSE 0 END AS open FROM reminder_firing f "
         "JOIN reminder r ON r.id = f.reminder_id WHERE r.item_id = ? AND f.state = 'sent' "
         "ORDER BY f.due_at DESC, f.id DESC LIMIT 1",
@@ -573,7 +576,7 @@ def _checked(
         entry.first = exc.moment
         entry.quiet = True
         entry.night_key = (
-            reminders.night_match(caller.person_id, caller.chat_id, exc.moment, caller.message_id)
+            reminders.night_match(caller.person_id, caller.chat_id, exc.moment, caller.message_id, text)
             if entry.night
             else None
         )
@@ -871,10 +874,10 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                                   False)  # fmt: skip
             except QuietHours as exc:  # one question for both: their yes allows the night (the owner, 2026-12-04)
                 if entry.night and reminders.night_match(caller.person_id, caller.chat_id, exc.moment,
-                                                         caller.message_id):  # fmt: skip
+                                                         caller.message_id, text):  # fmt: skip
                     allowed = True  # answered already: asking anew would undo their yes (#578's acceptance)
                     continue
-                reminders.night_question(caller.person_id, caller.chat_id, exc.moment, caller.message_id)
+                reminders.night_question(caller.person_id, caller.chat_id, exc.moment, caller.message_id, text)
                 answer |= {"quiet_hours": True, "say": SAME_ITEM + SAME_AT_NIGHT}  # every night time asked (#571)
             except ReminderRefused:
                 continue
@@ -887,7 +890,7 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     else:
         for entry in entries:
             _checked(reminders, caller, text, rule, entry, until)
-        stop = _nights_settled(reminders, caller, entries)
+        stop = _nights_settled(reminders, caller, text, entries)
         if stop is not None:
             return stop
     now = box.clock()
@@ -923,29 +926,33 @@ def _same_people(reminders: Reminders, item: int, entries: list[_Entry]) -> bool
     """The same thing for the same people: for someone else it is a thing of their own."""
     if not entries:
         return True
-    have = {tuple(sorted(json.loads(row["recipients"]))) for row in reminders.on_item(item, ("active",))}
+    have = {tuple(sorted(json.loads(row["recipients"]))) for row in reminders.on_item(item)}
     return any(tuple(sorted(entry.recipients)) in have for entry in entries) or not have
 
 
 def _beside(box: ToolBox, caller: Caller, items: list[int], text: str, rule: Rule, entries: list[_Entry]) -> bool:
     """#645: another time of a thing asked for in the same message is a thing of its own, never a change of the first
     ("the oven at 21:00 and at 23:30"). A night time is set in the turn of the yes: the question that yes answers says
-    which message it was for. One at the time that is there already is the same call made twice; a moment Core chose
-    for today is no time they named."""
+    which message it was for, as it does when the answer is another time. One at the time that is there already is the
+    same call made twice; a moment Core chose for today is no time they named."""
     if caller.filing is not None or not entries or any(entry.chosen for entry in entries):
         return False
     reminders = _reminders(box)
-    have = [reminder for item in items for reminder in reminders.on_item(item, ("active",))]
+    have = [reminder for item in items for reminder in reminders.on_item(item)]  # one that has come counts too
     times = {(int(old["days_before"]), str(old["at_time"])) for old in have}
     if any((entry.days_before, entry.at.strftime("%H:%M")) in times for entry in entries):
         return False
-    messages = {caller.message_id} - {None}
+    messages = {
+        caller.message_id,
+        *reminders.night_just_asked(caller.person_id, caller.chat_id, caller.message_id, text),
+    }
+    messages.discard(None)
     for entry in entries:
         try:
             reminders.prepare(caller.person_id, entry.recipients, text, rule, entry.start, entry.at, entry.exact, False,
                               lead=entry.days_before)  # fmt: skip
         except QuietHours as exc:
-            when = reminders.night_match(caller.person_id, caller.chat_id, exc.moment, caller.message_id)
+            when = reminders.night_match(caller.person_id, caller.chat_id, exc.moment, caller.message_id, text)
             if when is not None:
                 messages.add(reminders.night_message(caller.person_id, caller.chat_id, when))
                 entry.beside = True
@@ -1059,7 +1066,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         if reminder_id not in going:
             raise ToolRefused(f"{refused}; or name its reminders anew with remind in the same call")
     ended = [reminder for reminder in ended if int(reminder["id"]) not in going]
-    if matter is not None and str(matter["space_id"]).startswith("personal:"):
+    if matter is not None and str(matter["space_id"]).startswith("personal:") and matter["space_id"] != row["space_id"]:
         gone = going | {int(reminder["id"]) for reminder in [*ended, *replaced]}
         reminded = {who for reminder in reminders.on_item(item, ("active",)) if int(reminder["id"]) not in gone
                     for who in json.loads(reminder["recipients"])}  # fmt: skip
@@ -1075,7 +1082,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             raise ToolRefused("a filing asks no night question: a reminder would come at night with this date or time; "
                               "make the other changes without it")  # fmt: skip
     else:
-        stop = _nights_settled(reminders, caller, [*(entry for _, entry in moves), *plan["new"]])
+        stop = _nights_settled(reminders, caller, text, [*(entry for _, entry in moves), *plan["new"]])
         if stop is not None:
             return stop
     now = box.clock()
