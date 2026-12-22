@@ -1,0 +1,406 @@
+"""A forgotten thing leaves the notes of every member it concerns (#627; forgetting.py): which agents, what a look shows
+the model, what goes out of a file and comes back with an undo. The model is played by the test: it names lines."""
+
+import pytest
+
+from helpers import Clock
+from klepa_core.config import Member
+from klepa_core.db import transaction
+from klepa_core.forgetting import CAP, NIGHT_SECONDS, PART_CHARS, THINGS, Forgetting
+from klepa_core.knowledge import Refused
+
+A, B, GONE = Member("p-a", 1, "Ann", "owner"), Member("p-b", 2, "Bob", "member"), Member("p-g", 7, "Gil", "member")
+
+
+class Stand:
+    def __init__(self, conn, host_dir):
+        self.conn, self.host_dir, self.clock, self.busy = conn, host_dir, Clock(), set()
+        for k, member in ((1, A), (2, B), (7, GONE)):
+            conn.execute("INSERT INTO member_mask(person_id, k, assigned_at) VALUES (?, ?, 0)", (member.person_id, k))
+        self.start()
+
+    def start(self):
+        """A start of Core."""
+        self.forgetting = Forgetting(
+            self.conn, self.host_dir, [A.person_id, B.person_id], busy=self.busy.__contains__, clock=self.clock
+        )
+        self.forgetting.recover()
+
+    def path(self, agent, name="MEMORY.md"):
+        return self.host_dir / f"workspace-{agent}" / name
+
+    def note(self, agent, text, name="MEMORY.md"):
+        path = self.path(agent, name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode())
+        return path
+
+    def words(self, text, *, asker=A, space=None, item=None):
+        """A forget of something, by its words: the look needs no fact for it."""
+        item = item or f"words:{text}"
+        with transaction(self.conn):
+            self.forgetting.open(item, asker.person_id, space or f"personal:{asker.person_id}", words=text)
+        return item
+
+    def undo(self, item):
+        with transaction(self.conn):
+            return self.forgetting.undo(item)
+
+    def begin(self):
+        """The reader issues the next look, as it would."""
+        look = self.forgetting.next_look()
+        if look is not None:
+            self.conn.execute("UPDATE note_look SET state = 'running' WHERE id = ?", (look,))
+        return look
+
+    def end(self, look, state="done"):
+        self.conn.execute("UPDATE note_look SET state = ? WHERE id = ?", (state, look))
+        self.forgetting.ended(look)
+
+    def numbered(self, look, text):
+        """[file, line] of each line of the prompt that holds the text."""
+        found, file = [], 0
+        for line in self.forgetting.prompt(look).splitlines():
+            if line.startswith("File "):
+                file = int(line.split()[1].rstrip(":"))
+            elif file and text in line:
+                found.append([file, int(line.split(":", 1)[0].lstrip("*"))])
+        return found
+
+    def look(self, *texts):
+        """A whole look in which the model names the lines that hold each thing's text, thing by thing."""
+        look = self.begin()
+        assert look is not None
+        while look is not None:
+            named = [[*at, n] for n, text in enumerate(texts, start=1) for at in self.numbered(look, text)]
+            self.forgetting.name(look, named)
+            self.end(look)
+            look = self.begin()
+
+    def states(self, item):
+        rows = self.conn.execute("SELECT agent, state FROM note_forget WHERE item = ? ORDER BY id", (item,))
+        return {row["agent"]: row["state"] for row in rows}
+
+
+@pytest.fixture
+def stand(core_db, tmp_path):
+    _, conn, _ = core_db
+    return Stand(conn, tmp_path / "host")
+
+
+# ---- whose notes -----------------------------------------------------------------------------------------------------
+def test_a_private_forget_concerns_the_askers_notes_only(stand):
+    assert stand.states(stand.words("tea", asker=B)) == {"m2": "waiting"}
+
+
+def test_a_shared_forget_concerns_every_agent_also_of_one_who_left(stand):
+    item = stand.words("tea", space="shared")
+    assert stand.states(item) == {"m1": "waiting", "m2": "waiting", "m7": "waiting"}
+    away = stand.conn.execute("SELECT agent FROM note_forget WHERE away = 1").fetchall()
+    assert [row[0] for row in away] == ["m7"]
+
+
+def test_forgetting_twice_makes_one_row(stand):
+    stand.words("tea")
+    item = stand.words("tea")
+    assert stand.conn.execute("SELECT COUNT(*) FROM note_forget WHERE item = ?", (item,)).fetchone()[0] == 1
+
+
+# ---- what a look shows and takes -------------------------------------------------------------------------------------
+def test_named_lines_go_and_are_kept_for_an_undo(stand):
+    path = stand.note("m1", "- likes tea\n- lives by the river\n")
+    daily = stand.note("m1", "tea again\n", "memory/2026-12-01.md")
+    item = stand.words("tea")
+    stand.look("tea")
+    assert path.read_text() == "- lives by the river\n"
+    assert stand.states(item) == {"m1": "cleaned"}
+    assert stand.undo(item) == 2
+    assert path.read_text() == "- lives by the river\n- likes tea\n"
+    assert daily.read_text() == "tea again\n"
+    assert stand.states(item) == {"m1": "undone"}
+
+
+def test_the_prompt_holds_the_things_and_the_notes_and_marks_a_likely_line(stand):
+    stand.note("m1", "the code is 5\n\n25 plums\n")
+    stand.words("5")
+    look = stand.begin()
+    lines = stand.forgetting.prompt(look).splitlines()
+    assert "1. 5" in lines
+    assert "*1: the code is 5" in lines
+    assert "3: 25 plums" in lines  # not the value as a word of its own; the blank line keeps its number
+    assert stand.forgetting.prompt(look).splitlines() == lines
+
+
+def test_undo_adds_no_line_that_is_there(stand):
+    path = stand.note("m1", "- likes tea\n")
+    item = stand.words("tea")
+    stand.look("tea")
+    path.write_text("- likes tea\n")  # put back by hand
+    assert stand.undo(item) == 0
+    assert path.read_text() == "- likes tea\n"
+
+
+def test_of_two_equal_lines_only_the_named_one_goes_and_the_undo_returns_it(stand):
+    path = stand.note("m1", "Bank\n- 1234\nBike lock\n- 1234\n")
+    item = stand.words("bike lock code")
+    look = stand.begin()
+    stand.forgetting.name(look, [[1, 4, 1]])
+    stand.end(look)
+    assert path.read_text() == "Bank\n- 1234\nBike lock\n"
+    assert stand.undo(item) == 1
+    assert path.read_text() == "Bank\n- 1234\nBike lock\n- 1234\n"
+
+
+def test_a_note_that_changed_meanwhile_loses_only_the_named_line(stand):
+    path = stand.note("m1", "- likes tea\n- tea at five\n")
+    stand.words("tea")
+    look = stand.begin()
+    stand.forgetting.name(look, [[1, 1, 1], [1, 2, 1]])
+    path.write_text("- likes tea\n- tea at six\n- new and kept\n")
+    stand.end(look)
+    assert path.read_text() == "- tea at six\n- new and kept\n"  # the rewritten line is another one
+
+
+def test_an_emptied_note_stays_as_an_empty_file(stand):
+    path = stand.note("m1", "- likes tea\n")
+    stand.words("tea")
+    stand.look("tea")
+    assert path.exists()  # a restore puts back a file that is missing
+    assert path.read_bytes() == b""
+
+
+def test_a_cap_holds_back_the_lines_of_a_thing_that_stands_everywhere(stand):
+    text = "".join(f"- tea {n}\n" for n in range(CAP + 1))
+    path = stand.note("m1", text)
+    item = stand.words("tea")
+    stand.look("tea")
+    assert path.read_text() == text
+    assert stand.states(item) == {"m1": "failed"}
+    assert stand.conn.execute("SELECT reason FROM note_forget").fetchone()[0] == "many"
+    stand.clock.now += 3 * NIGHT_SECONDS
+    assert stand.begin() is None  # not tried again
+
+
+@pytest.mark.parametrize(
+    "line", [[2, 1, 1], [0, 1, 1], [1, 0, 1], [1, 4, 1], [1, 1, 2], [1, 1, 0], [1, 2, 1]],
+    ids=["no file", "file 0", "line 0", "past the end", "no thing", "thing 0", "blank"],
+)  # fmt: skip
+def test_what_was_not_shown_cannot_be_named(stand, line):
+    path = stand.note("m1", "- likes tea\n\n- more\n")
+    stand.words("tea")
+    look = stand.begin()
+    with pytest.raises(Refused):
+        stand.forgetting.name(look, [[1, 1, 1], line])
+    assert stand.conn.execute("SELECT COUNT(*) FROM note_line").fetchone()[0] == 0  # the whole call
+    assert path.read_text() == "- likes tea\n\n- more\n"
+
+
+def test_a_link_in_the_notes_is_never_followed(stand, tmp_path):
+    elsewhere = tmp_path / "elsewhere.md"
+    elsewhere.write_text("likes tea\n")
+    stand.path("m1", "memory").mkdir(parents=True)
+    stand.path("m1", "memory/link.md").symlink_to(elsewhere)
+    path = stand.note("m1", "- likes tea\n")
+    stand.words("tea")
+    look = stand.begin()
+    assert len(stand.numbered(look, "tea")) == 1
+    stand.forgetting.name(look, [[1, 1, 1]])
+    path.unlink()
+    path.symlink_to(elsewhere)  # changed into one meanwhile
+    stand.end(look)
+    assert elsewhere.read_text() == "likes tea\n"
+
+
+def test_no_notes_need_no_model(stand):
+    item = stand.words("tea")
+    assert stand.begin() is None
+    assert stand.states(item) == {"m1": "cleaned"}
+
+
+# ---- several parts, several things -----------------------------------------------------------------------------------
+def test_long_notes_go_in_parts_and_the_look_ends_with_the_last(stand):
+    lines = [f"- line {n} " + "x" * 90 + "\n" for n in range(PART_CHARS // 40)]  # two and a half parts
+    lines[0], lines[-1] = "- first tea\n", "- last tea\n"
+    path = stand.note("m1", "".join(lines))
+    item = stand.words("tea")
+    parts = 0
+    while (look := stand.begin()) is not None:
+        parts += 1
+        assert len(stand.forgetting.prompt(look)) < PART_CHARS + 2000
+        assert stand.states(item) == {"m1": "waiting"}
+        assert path.read_text() == "".join(lines)  # nothing goes before the last part
+        stand.forgetting.name(look, [[*at, 1] for at in stand.numbered(look, "tea")])
+        stand.end(look)
+    assert parts == 3
+    assert path.read_text() == "".join(lines[1:-1])
+    assert stand.states(item) == {"m1": "cleaned"}
+
+
+def test_a_line_longer_than_a_part_is_a_part_of_its_own(stand):
+    path = stand.note("m1", "short\n" + "y" * (PART_CHARS + 5) + " tea\nlast\n")
+    stand.words("tea")
+    stand.look("tea")
+    assert path.read_text() == "short\nlast\n"
+
+
+def test_a_look_takes_so_many_things_and_the_rest_wait(stand):
+    stand.note("m1", "a note\n")
+    items = [stand.words(f"thing {n}") for n in range(THINGS + 1)]
+    stand.forgetting.name(look := stand.begin(), [])
+    stand.end(look)
+    assert [stand.states(item)["m1"] for item in items] == ["cleaned"] * THINGS + ["waiting"]
+
+
+def test_a_forget_made_during_a_look_waits_for_the_next(stand):
+    path = stand.note("m1", "- likes tea\n- has a dog\n")
+    tea = stand.words("tea")
+    look = stand.begin()
+    dog = stand.words("dog")
+    stand.forgetting.name(look, [[1, 1, 1]])
+    stand.end(look)
+    assert (stand.states(tea), stand.states(dog)) == ({"m1": "cleaned"}, {"m1": "waiting"})
+    stand.look("dog")
+    assert path.read_text() == ""
+
+
+def test_a_line_named_for_two_things_returns_with_the_last_undo(stand):
+    path = stand.note("m1", "- the dog drinks tea\n")
+    tea, dog = stand.words("tea"), stand.words("dog")
+    stand.look("tea", "dog")
+    assert stand.undo(tea) == 0
+    assert path.read_text() == ""
+    assert stand.undo(dog) == 1
+    assert path.read_text() == "- the dog drinks tea\n"
+
+
+def test_two_members_notes_never_meet_in_one_prompt(stand):
+    stand.note("m1", "tea of Ann\n")
+    stand.note("m2", "tea of Bob\n")
+    stand.words("tea", space="shared")
+    prompts = []
+    while (look := stand.begin()) is not None:
+        prompts.append(stand.forgetting.prompt(look))
+        stand.forgetting.name(look, [])
+        stand.end(look)
+    assert [("of Ann" in text, "of Bob" in text) for text in prompts] == [(True, False), (False, True)]
+
+
+# ---- when something goes wrong ---------------------------------------------------------------------------------------
+def test_an_undo_while_the_job_runs_removes_nothing(stand):
+    path = stand.note("m1", "- likes tea\n")
+    item = stand.words("tea")
+    look = stand.begin()
+    assert stand.undo(item) == 0
+    stand.forgetting.name(look, [[1, 1, 1]])
+    stand.end(look)
+    assert path.read_text() == "- likes tea\n"
+    assert stand.states(item) == {"m1": "undone"}
+
+
+def test_a_new_try_starts_empty_and_a_second_call_adds(stand):
+    path = stand.note("m1", "- likes tea\n- tea at five\n- lives by the river\n")
+    stand.words("tea")
+    look = stand.begin()
+    stand.forgetting.name(look, [[1, 3, 1]])
+    stand.end(look, "queued")
+    assert stand.begin() == look
+    stand.forgetting.name(look, [[1, 1, 1]])
+    stand.forgetting.name(look, [[1, 2, 1]])
+    stand.end(look)
+    assert path.read_text() == "- lives by the river\n"
+
+
+def test_a_row_that_failed_is_tried_each_night_and_told_once(stand):
+    path = stand.note("m1", "- likes tea\n")
+    item = stand.words("tea")
+    stand.end(stand.begin(), "failed")
+    assert stand.states(item) == {"m1": "failed"}
+    assert stand.forgetting.untold() == [(item, "p-a")]
+    stand.forgetting.told(item)
+    assert stand.begin() is None
+    stand.clock.now += NIGHT_SECONDS
+    stand.end(stand.begin(), "failed")
+    assert stand.forgetting.untold() == []
+    stand.clock.now += NIGHT_SECONDS
+    stand.look("tea")
+    assert path.read_text() == ""
+    assert stand.states(item) == {"m1": "cleaned"}
+
+
+def test_two_members_rows_that_failed_are_told_as_one(stand):
+    stand.note("m1", "tea\n")
+    stand.note("m2", "tea\n")
+    item = stand.words("tea", asker=B, space="shared")
+    for _ in range(2):
+        stand.end(stand.begin(), "failed")
+    assert stand.forgetting.untold() == [(item, "p-b")]
+    assert stand.forgetting.failed() == 2
+
+
+def test_a_look_waits_for_a_flush_of_that_member_only(stand):
+    stand.note("m1", "tea\n")
+    stand.note("m2", "tea\n")
+    stand.words("tea", space="shared")
+    stand.busy.add("m1")
+    look = stand.begin()
+    assert stand.conn.execute("SELECT agent FROM note_look WHERE id = ?", (look,)).fetchone()[0] == "m2"
+
+
+def test_a_start_begins_an_unfinished_look_anew(stand):
+    path = stand.note("m1", "- likes tea\n")
+    item = stand.words("tea")
+    look = stand.begin()
+    stand.forgetting.name(look, [[1, 1, 1]])
+    stand.start()
+    assert path.read_text() == "- likes tea\n"
+    assert stand.states(item) == {"m1": "waiting"}
+    stand.look("tea")
+    assert path.read_text() == ""
+
+
+@pytest.mark.parametrize("cut", ["before the file changed", "after the file changed"])
+def test_a_crash_at_the_removal_is_made_good_by_a_new_look_and_loses_no_undo(stand, monkeypatch, cut):
+    from klepa_core import forgetting
+
+    path = stand.note("m1", "- likes tea\n- more\n")
+    item = stand.words("tea")
+    look = stand.begin()
+    stand.forgetting.name(look, [[1, 1, 1]])
+    replace = forgetting.replace_atomically
+
+    def crash(target, data, mode=0o600):
+        if cut == "after the file changed":
+            replace(target, data, mode)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(forgetting, "replace_atomically", crash)
+    with pytest.raises(KeyboardInterrupt):
+        stand.end(look)
+    monkeypatch.setattr(forgetting, "replace_atomically", replace)
+    stand.start()
+    assert stand.states(item) == {"m1": "waiting"}
+    stand.look("tea")
+    assert path.read_text() == "- more\n"
+    assert stand.undo(item) == 1
+    assert path.read_text() == "- more\n- likes tea\n"
+
+
+def test_a_start_of_core_changes_no_note(stand):
+    path = stand.note("m1", "Bike lock\n- 1234\nBank\n- 1234\n")
+    stand.words("bike lock code")
+    look = stand.begin()
+    stand.forgetting.name(look, [[1, 2, 1]])
+    stand.end(look)
+    left = path.read_bytes()
+    stand.start()
+    assert stand.begin() is None
+    assert path.read_bytes() == left == b"Bike lock\nBank\n- 1234\n"
+
+
+def test_no_note_is_kept_beside_the_lines_that_went(stand):
+    stand.note("m1", "- likes tea\n- a private line\n")
+    stand.words("tea")
+    look = stand.begin()
+    stand.forgetting.name(look, [[1, 1, 1]])
+    stand.end(look)
+    assert "private" not in "\n".join(stand.conn.iterdump())
