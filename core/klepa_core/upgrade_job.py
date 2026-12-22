@@ -19,6 +19,8 @@ from .instance import label
 from .keys import ensure_private_dir
 from .macos import Runner, _load, _runner
 
+STARTING_KEY = "upgrade_starting:"  # the outbox key of Core's "upgrading" line, unsent when Core stops: withdrawn
+
 
 class UpgradeRunning(Exception):
     """An upgrade holds its lock: loading the job again would boot it out halfway."""

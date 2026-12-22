@@ -4,8 +4,6 @@ import errno
 import random
 import unicodedata
 
-import pytest
-
 from channelcore import channel_kill_at, channel_run_until, file_turn_sizes, file_turns, model_turns
 from helpers import MEMBER, OWNER, STRANGER, copied_count, evidence_rows, pdf, query
 from klepa_core import evidence as evidence_module
@@ -57,7 +55,6 @@ async def test_s2_thirteen_pdfs_in_two_sends(fake_tg, channel_config, monkeypatc
         assert read_card(target.parent / card_file_name(row["id"]), key)["sha256"] == row["sha256"]
 
 
-@pytest.mark.xfail(strict=True, reason="#559: a restart mid-album gives up a part already saved")
 async def test_s3_core_killed_mid_save_keeps_one_record_each(fake_tg, monkeypatch, channel_config):
     cfg = channel_config()
     for i in range(3):
@@ -76,9 +73,7 @@ async def test_s3_core_killed_mid_save_keeps_one_record_each(fake_tg, monkeypatc
     monkeypatch.setattr(EvidenceStore, "ingest", crashing_ingest)
     await crash_run(cfg, monkeypatch, fake_tg, crashes)
     monkeypatch.setattr(EvidenceStore, "ingest", real_ingest)
-    await channel_run_until(
-        cfg, monkeypatch, fake_tg, lambda: file_turns(cfg) == 1 and copied_count(cfg) == 3, timeout=5
-    )  # xfail #559: no 15 s wait
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: file_turns(cfg) == 1 and copied_count(cfg) == 3)
     assert file_turn_sizes(cfg) == [3]
     assert len(evidence_rows(cfg)) == 3
     assert len(stored_files(cfg)) == 3
@@ -300,7 +295,6 @@ async def test_core_starts_and_receives_without_the_documents_folder(fake_tg, in
     await channel_run_until(cfg, monkeypatch, fake_tg, lambda: copied_count(cfg) == 1)
 
 
-@pytest.mark.xfail(strict=True, reason="#559: a restart mid-album gives up a part already saved")
 async def test_review_focus_restart_in_the_middle_of_an_album(fake_tg, monkeypatch, channel_config):
     cfg = channel_config()
     for i in range(5):
@@ -321,8 +315,6 @@ async def test_review_focus_restart_in_the_middle_of_an_album(fake_tg, monkeypat
     assert len(stored_files(cfg)) == 3
     assert file_turns(cfg) == 0
     monkeypatch.setattr(EvidenceStore, "ingest", real_ingest)
-    await channel_run_until(
-        cfg, monkeypatch, fake_tg, lambda: file_turns(cfg) == 1 and copied_count(cfg) == 5, timeout=5
-    )  # xfail #559: no 15 s wait
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: file_turns(cfg) == 1 and copied_count(cfg) == 5)
     assert file_turn_sizes(cfg) == [5]
     assert len(stored_files(cfg)) == 5

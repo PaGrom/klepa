@@ -471,7 +471,13 @@ class Gatekeeper:
         assert c.chat_id is not None
         source = None if self.channel_files is None else self.channel_files / att.file_id.removeprefix(CHANNEL_FILE)
         if source is None or not source.is_file() or source.is_symlink():
-            self._give_up(update_id, c, "channel_file_missing")
+            assert c.message_id is not None
+            if self.store.by_ingest_key(ingest_key(c.chat_id, c.message_id)) is None:
+                self._give_up(update_id, c, "channel_file_missing")
+                return
+            # the store has it: Core stopped before its batch closed (#559), and the store gives its record back
+            self.batcher.hold(c.chat_id)
+            await self._keep(update_id, c, space_id, b"", None)
             return
         if source.stat().st_size > LOCAL_MAX_BYTES:
             source.unlink()

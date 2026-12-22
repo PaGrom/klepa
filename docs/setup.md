@@ -54,7 +54,7 @@ flowchart TD
     S -->|two bots| ST2["the second bot's token,<br/>then the owner connects its chat"] --> MO
     MO["model<br/>Claude (paste a setup-token) or ChatGPT (sign in by a code, now or later),<br/>then one of the models the account offers"] --> R
     R["reading<br/>Homebrew's whisper-cpp, ffmpeg, poppler and the speech model (checked by size and SHA-256), or skip"] --> BA
-    BA["botapi (required)<br/>api_id and api_hash from my.telegram.org (hidden),<br/>the server built (10 to 20 minutes) and started,<br/>the family bot moved onto it from the cloud"] --> P
+    BA["botapi (required)<br/>what the build lacks installed from Homebrew,<br/>what the server is for, then api_id and api_hash<br/>from https://my.telegram.org (hidden),<br/>the server built (10 to 20 minutes) and started,<br/>the family bot moved onto it from the cloud"] --> P
     P["paper<br/>the signing key's lines, to write on paper"] --> ST
     ST["start<br/>installs the launchd agents, waits until the model answers (up to 10 minutes)"]
 ```
@@ -63,7 +63,8 @@ flowchart TD
   Status button come to a "System" tab in the owner's chat with the family bot: no second token, no code. Only the
   owner's chat gets tabs ("Klepa" and "System"); every other member's chat stays a plain chat. Its price:
   a broken family bot (a revoked token, another program polling it) cannot say so itself. With two bots, a second bot
-  from @BotFather carries them, and the owner connects its chat with a code.
+  from @BotFather carries them, and the owner connects its chat with a code; each bot tells the owner when the other
+  one fails.
 - Channel mode only (#442, #536). OpenClaw talks to Telegram for the family bot, on Klepa's own Telegram Bot API
   server: the config's `[host]` says `mode = "channel"` and `[telegram]` says `bot_api = "local"`. Setup always writes
   both, since channel mode needs the own server in the same file. A config without them is refused with what to set.
@@ -72,17 +73,23 @@ flowchart TD
   server if needed, moves the family bot onto it and starts Core again.
   Run it under 0.3.65: the versions after it refuse such a config, so an upgrade straight past 0.3.65 rolls back
   ([the README](../README.md#upgrading) has the two steps).
-- The botapi step is required. It asks for the `api_id` and `api_hash` from my.telegram.org (hidden; kept in
-  `keys/`), builds Telegram's server and starts its launchd agent, then moves the family bot: the cloud lets it go
-  (`logOut`) only once the own server answers, and the own server must take it (`getMe`). Telegram gives a bot back
-  to the cloud only ten minutes after it left, so from then on setup asks the own server about the family bot, never
-  the cloud (`--from bot`, `--from members`).
-- The build needs Homebrew's `cmake`, `gperf` and `openssl@3` and Xcode's command line tools; a Mac that lacks one
-  fails the step with what to install, and setup goes on at that step when run again. Run again, the step changes
-  nothing for a bot already on the own server. If the own server refuses the bot after the cloud let it go (most
-  likely a mistyped `api_id` or `api_hash`), the next run asks the keys again and does not ask the cloud: it would
-  refuse for ten minutes. `--from bot` with another bot's token lets the old bot leave the own server and moves the
-  new one; any other `--from` on an install set up before this moves the bot first.
+- The botapi step is required. It first says what the server gives (files up to 2 GB; Telegram's cloud gives a bot
+  up to 20 MB) and costs (one build, one more service). It installs what the build lacks, says where the keys come
+  from, and asks for the `api_id` and `api_hash` from https://my.telegram.org (the owner's, not the bot's; hidden;
+  kept in `keys/`). Then it builds Telegram's server, starts its launchd agent and moves the family bot: the cloud
+  lets it go (`logOut`) only once the own server answers, and the own server must take it (`getMe`).
+- Telegram gives a bot back to the cloud only ten minutes after it left, so once the bot has moved setup asks the own
+  server about it, never the cloud (`--from bot`, `--from members`; after a move also `--from old-bot`, `--from
+  old-members`). If the own server refused the bot and a step has to ask the cloud within those ten minutes, setup
+  says to wait, not that the token is wrong.
+- The build needs Homebrew's `cmake`, `gperf` and `openssl@3`, which the step installs, and Xcode's command line
+  tools and Homebrew itself, which the person installs: the step stops with what to run before it asks for the keys,
+  and setup goes on at that step when run again. A server built already needs none of them. What goes wrong here is
+  said in the Mac's language, with the program's own words after it.
+- Run again, the step changes nothing for a bot already on the own server. If the own server refuses the bot after the
+  cloud let it go (most likely a mistyped `api_id` or `api_hash`), the next run asks the keys again and does not ask
+  the cloud: it would refuse for ten minutes. `--from bot` with another bot's token lets the old bot leave the own
+  server and moves the new one; any other `--from` on an install set up before this moves the bot first.
 - Secrets (bot tokens, the setup-token, the server's keys) are typed hidden or piped in; they are never a flag, never shown and never
   written anywhere but their 0600 key files.
 - Pairing: the setup run reads the family bot's messages itself while Core is not running. Only the code, from a
@@ -141,6 +148,31 @@ flowchart TD
     F --> G[start]
     U -. setup --from model .-> A
 ```
+
+## Web search
+
+Klepa can look things up on the internet for the people you choose. It is off until you turn it on, at the Mac:
+
+1. Make an account at [Brave Search API](https://brave.com/search/api/) and create a key. Set a monthly spending limit
+   there: Klepa stops at 30 searches a day for each person, and the limit at Brave is the one that holds for money.
+2. Store the key. It is not shown as you paste it; never send it in a chat.
+
+   ```bash
+   klepa web-search key --config PATH
+   ```
+3. Turn search on for a person, by their `person_id` in the config, and restart Klepa.
+
+   ```bash
+   klepa web-search on --person ID --config PATH
+   ```
+   ```bash
+   klepa service restart --config PATH
+   ```
+
+`klepa web-search status` says who has it and how many searches they made today; `klepa web-search off --person ID`
+turns it off. A query goes to Brave with your Mac's address. Klepa refuses one with a Telegram id, username or last name
+of the family, an e-mail address or a long number, and tells the model to leave names out; a first name, or something
+private said in plain words, it cannot tell by its form ([architecture](architecture.md#web-search)).
 
 ## Without a terminal
 

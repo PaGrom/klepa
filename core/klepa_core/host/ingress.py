@@ -173,6 +173,34 @@ def read_update(db_path: Path, update_id: int) -> dict[str, Any] | None:
     return None if row is None else _message(row[0])
 
 
+def read_album(db_path: Path, chat: int, group: str) -> list[dict[str, Any]]:
+    """#388, #560: the messages of an album (Telegram's `media_group_id`) OpenClaw still keeps, in their order. It holds
+    each part's row until the dispatch that carries the part ends, so a part of an earlier dispatch is not here."""
+    if not db_path.exists():
+        return []
+    try:
+        conn = _connect(db_path)
+    except sqlite3.Error:
+        return []
+    try:
+        rows = conn.execute(
+            "SELECT payload_json FROM channel_ingress_events WHERE channel_id = 'telegram' AND status != 'completed'"
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+    parts = [
+        message
+        for message in (_message(row[0]) for row in rows)
+        if message is not None
+        and message.get("media_group_id") == group
+        and (message.get("chat") or {}).get("id") == chat
+        and isinstance(message.get("message_id"), int)
+    ]
+    return sorted(parts, key=lambda message: int(message["message_id"]))
+
+
 def _connect(db_path: Path) -> sqlite3.Connection:
     """OpenClaw's state database, read-only (a path with ?, # or % is quoted, as a URI needs)."""
     return sqlite3.connect(f"file:{urllib.parse.quote(str(db_path))}?mode=ro", uri=True, timeout=0.2)
