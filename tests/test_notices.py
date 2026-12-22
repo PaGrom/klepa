@@ -404,23 +404,155 @@ def test_the_other_persons_copy_waits_out_their_quiet_hours(scene):
     assert [chat for chat, _, _ in messages(scene)] == [MEMBER, OWNER]
 
 
-# ---- the catch-up's one message (R2.0.4, R2.7) ----
-def test_catchup_ends_with_one_message_to_the_owner(scene):
-    gas, gas_row = bill(scene, "pay gas")
-    water, water_row = bill(scene, "pay water")
-    effect(scene, filed(scene, "owner", fresh=False, said="Added the gas bill."), "added", gas, gas_row)
-    effect(scene, filed(scene, "member", fresh=False), "closed", water, water_row)
-    filed(scene, "owner", fresh=False, state="queued", ended=None)
-    assert not scene.notices.catchup_done()  # one still waits
-    scene.conn.execute("UPDATE filing SET state = 'done' WHERE state = 'queued'")
-    assert scene.notices.catchup_done()
-    [(chat, text, buttons)] = messages(scene)
-    assert chat == OWNER
-    assert buttons == []
-    assert text.splitlines() == [scene.locale.text("catchup_header"), "Added the gas bill.",
-                                 scene.locale.text("filed_closed").format(text="pay water")]  # fmt: skip
+# ---- the catch-up's one message (R2.0.4; short since #680) ----
+def dated(scene, text, *, day=date(2027, 3, 1), rule=None, kind="event", todo=False, space="shared"):
+    """An item with a day that is no bill."""
+    return matters.new_item(scene.conn, space_id=space, created_by="owner", text=text, on_date=day,
+                            rule=rule or Rule("once"), todo=todo, kind=kind, now=NOW, source="document")  # fmt: skip
+
+
+def birthday(scene, text):
+    return dated(scene, text, day=date(2020, 5, 2), rule=Rule("yearly", day=2, month=5))
+
+
+def silent(scene, kind, item, row=None, **given):
+    effect(scene, filed(scene, "owner", fresh=False, **given), kind, item, row)
+
+
+def label(scene, row, text, *, due="2027-01-10", state="open"):
+    scene.conn.execute("UPDATE due_period SET label = ?, due_on = ?, state = ? WHERE id = ?", (text, due, state, row))
+
+
+def told(scene):
+    """The one message of the catch-up, by lines; none sent is an empty list."""
+    sent = scene.notices.catchup_done()
+    found = messages(scene)
+    assert sent == bool(found)
+    assert len(found) <= 1
+    assert all(chat == OWNER and buttons == [] for chat, _, buttons in found)
+    return found[0][1].splitlines() if found else []
+
+
+def test_the_catchup_tells_the_owner_once_in_counts(scene):
+    """#680, the owner's own shape: what it reminds of, what is paid, what waits, what else it added."""
+    bills = (("gas", "December", "done"), ("water", "december 2026", "done"),
+             ("internet", "January", "open"), ("heating", None, "open"))  # fmt: skip
+    for n, (name, period, state) in enumerate(bills):
+        item, row = bill(scene, name)
+        label(scene, row, period, due=f"2027-01-1{n}", state=state)
+        silent(scene, "added", item, row, said="A line of its own.")
+        if state == "done":
+            silent(scene, "closed", item, row)
+    for name in ("passport", "visa"):
+        silent(scene, "added", dated(scene, name))
+    silent(scene, "added", birthday(scene, "Ann's birthday"))
+    filed(scene, "owner", fresh=False)  # a document with nothing to file counts too
+    filed(scene, "owner", fresh=False, state="failed")  # one it could not file does not
+    filed(scene, "member", fresh=False, private=True)  # nor a member's own
+    waiting = filed(scene, "owner", fresh=False, state="queued", ended=None)
+    assert told(scene) == []  # one still waits
+    scene.conn.execute("UPDATE filing SET state = 'cancelled' WHERE extraction_id = ?", (waiting,))
+    assert told(scene) == [
+        "I went through the old documents: 10. I will remind of 4 bills, 2 of them are paid for December already.",
+        "Waiting to be paid: internet, January; heating, 13.01.",
+        'I also added 2 dates and 1 birthday. Say "show what you added" if you want to check.',
+    ]
     assert not scene.notices.catchup_done()  # told once
     assert scene.notices.send_due() == 0  # a silent filing is never a fresh notice
+
+
+def test_the_catchup_counts_the_documents_since_its_last_message(scene):
+    silent(scene, "added", dated(scene, "passport"))
+    assert told(scene) == ["Added: passport"]
+    scene.conn.execute("DELETE FROM outbound")
+    scene.clock.now = NOW + 3600
+    for name in ("visa", "licence", "policy"):
+        silent(scene, "added", dated(scene, name), ended=NOW + 1800)
+    assert told(scene) == [
+        "I went through the old documents: 3.",
+        'I added 3 dates. Say "show what you added" if you want to check.',
+    ]
+
+
+def test_a_small_catchup_keeps_the_filings_own_lines(scene):
+    gas, gas_row = bill(scene, "pay gas")
+    silent(scene, "added", gas, gas_row, said="Added the gas bill.")
+    water, water_row = bill(scene, "pay water")
+    effect(scene, filed(scene, "member", fresh=False), "closed", water, water_row)
+    assert told(scene) == ["Added the gas bill.", scene.locale.text("filed_closed").format(text="pay water")]
+
+
+def test_the_catchup_names_five_waiting_periods_at_most(scene):
+    for n in range(7):
+        item, row = bill(scene, f"bill {n}")
+        label(scene, row, "January", due=f"2027-01-0{7 - n}")
+        silent(scene, "added", item, row)
+    assert told(scene)[1] == (
+        "Waiting to be paid: bill 6, January; bill 5, January; bill 4, January; bill 3, January; bill 2, January; "
+        "and 2 more."
+    )
+
+
+def test_a_period_still_ahead_is_not_waiting(scene):
+    """Its day today is; tomorrow's is not."""
+    for n, due in enumerate(("2027-01-15", "2027-01-16", "2027-01-20")):
+        item, row = bill(scene, f"bill {n}")
+        label(scene, row, "January", due=due)
+        silent(scene, "added", item, row)
+    assert told(scene)[1] == "Waiting to be paid: bill 0, January."
+
+
+def test_paid_periods_of_several_months_name_no_month(scene):
+    """And a bill with another period waiting is not called paid then."""
+    for name, period in (("gas", "December"), ("water", "January"), ("rent", "January")):
+        item, row = bill(scene, name)
+        label(scene, row, period, state="done")
+        silent(scene, "closed", item, row)
+    periods.add_row(scene.conn, item, date(2027, 1, 12), date(2027, 1, 12), "extra", "filing", NOW)
+    lines = told(scene)
+    assert lines[0].endswith("I will remind of 3 bills, 2 of them are paid already.")
+    assert lines[1] == "Waiting to be paid: rent, extra."
+
+
+def test_a_period_with_no_month_in_its_label_names_none(scene):
+    for name, period in (("gas", None), ("water", "January"), ("rent", "January")):
+        item, row = bill(scene, name)
+        label(scene, row, period, state="done")
+        silent(scene, "closed", item, row)
+    assert told(scene)[0].endswith("I will remind of 3 bills, all paid already.")
+
+
+def test_a_lone_paid_bill_among_other_things(scene):
+    item, row = bill(scene, "gas")
+    label(scene, row, "January", state="done")
+    silent(scene, "closed", item, row)
+    for name in ("Ann", "Bob", "Cat"):
+        silent(scene, "added", birthday(scene, name))
+    lines = told(scene)
+    assert lines[0].endswith("I will remind of 1 bill, paid for January already.")
+    assert lines[1].startswith("I also added 3 birthdays.")
+
+
+def test_a_closed_one_off_is_named(scene):
+    """Nothing reminds of it any more, so the family hears which."""
+    for name in ("car tax", "fine", "school fee"):
+        item = dated(scene, name, kind="due", todo=True)
+        silent(scene, "closed", item)
+        matters.set_state(scene.conn, item, "done", NOW)
+    assert told(scene) == [
+        "I went through the old documents: 3.",
+        "Marked paid: car tax; fine; school fee.",
+        'Say "show what you added" if you want to check.',
+    ]
+
+
+def test_the_catchup_leaves_out_what_was_dropped_since(scene):
+    kept = [dated(scene, name) for name in ("passport", "visa", "licence")]
+    gone, row = bill(scene, "gas")
+    for item in (*kept, gone):
+        silent(scene, "added", item, row if item == gone else None)
+    matters.set_state(scene.conn, gone, "cancelled", NOW)
+    assert told(scene)[1].startswith("I added 3 dates.")
 
 
 def test_catchup_leaves_out_a_members_own_things(scene):
@@ -430,58 +562,10 @@ def test_catchup_leaves_out_a_members_own_things(scene):
     assert messages(scene) == []
 
 
-def test_catchup_message_is_capped_at_40_lines(scene):
-    filing = filed(scene, "owner", fresh=False)
-    for n in range(45):
-        item, row = bill(scene, f"pay bill {n}")
-        effect(scene, filing, "added", item, row)
-    scene.notices.catchup_done()
-    [(_, text, _)] = messages(scene)
-    lines = text.splitlines()
-    assert len(lines) == 1 + 40 + 1
-    assert lines[-1] == scene.locale.text("filed_more").format(n=5)
-
-
-def test_catchup_message_names_likely_doubles(scene):
-    """I8: things the catch-up touched, by words of letters only (a year is no shared word)."""
-    first = None
-    for title in ("Electricity bills", "Bills for electricity", "Car insurance 2026", "Tax 2026"):
-        made = matters.new_matter(scene.conn, space_id="shared", title=title, notes="", created_by="owner", now=NOW)
-        first = first or made
-    matters.new_matter(scene.conn, space_id="personal:member", title="Electricity at the cottage", notes="",
-                       created_by="member", now=NOW)  # fmt: skip
-    item, row = bill(scene)
-    matters.update_item(scene.conn, item, NOW, matter_id=first)
-    effect(scene, filed(scene, "owner", fresh=False), "added", item, row)
-    scene.notices.catchup_done()
-    [(_, text, _)] = messages(scene)
-    pairs = scene.locale.text("catchup_doubles").format(pairs="Electricity bills / Bills for electricity")
-    assert text.splitlines()[-1] == pairs
-
-
 def test_a_catchup_that_changed_nothing_says_nothing(scene):
     filed(scene, "owner", fresh=False)
     assert not scene.notices.catchup_done()
     assert messages(scene) == []
-
-
-def test_catchup_doubles_are_capped_and_only_of_things_it_touched(scene):
-    """I8: an untouched pair is left out; at most five pairs, then "and N more"."""
-    matters.new_matter(scene.conn, space_id="shared", title="Garden fence", notes="", created_by="owner", now=NOW)
-    matters.new_matter(scene.conn, space_id="shared", title="Fence repair", notes="", created_by="owner", now=NOW)
-    filing = filed(scene, "owner", fresh=False)
-    for n in range(4):
-        one = matters.new_matter(scene.conn, space_id="shared", title=f"Water bill {n}", notes="", created_by="owner",
-                                 now=NOW)  # fmt: skip
-        item, row = bill(scene, f"pay water {n}")
-        matters.update_item(scene.conn, item, NOW, matter_id=one)
-        effect(scene, filing, "added", item, row)
-    scene.notices.catchup_done()
-    [(_, text, _)] = messages(scene)
-    last = text.splitlines()[-1]
-    assert "Fence" not in last
-    assert last.count(" / ") == 5
-    assert last.endswith(scene.locale.text("filed_more").format(n=1))
 
 
 def test_a_personal_records_own_line_never_reaches_another_person(scene):
@@ -565,19 +649,6 @@ def test_a_catchup_whose_items_were_all_dropped_says_nothing(scene):
     matters.set_state(scene.conn, item, "cancelled", NOW)
     assert not scene.notices.catchup_done()
     assert messages(scene) == []
-
-
-def test_a_long_catchup_message_keeps_whole_lines_under_the_limit(scene):
-    """Re-review: lines are kept whole; the ones left out are counted in "and N more"."""
-    for n in range(30):
-        item, row = bill(scene, f"pay bill {n}")
-        effect(scene, filed(scene, "owner", fresh=False, said=f"{n:02d} " + "x" * 250), "added", item, row)
-    scene.notices.catchup_done()
-    [(_, text, _)] = messages(scene)
-    assert len(text) <= 4000
-    lines = text.splitlines()
-    shown = [line for line in lines if line.endswith("x" * 250)]
-    assert lines[-1] == scene.locale.text("filed_more").format(n=30 - len(shown))
 
 
 # ---- #602: what the final review of the bills left -------------------------------------------------------------------

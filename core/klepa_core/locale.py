@@ -89,8 +89,17 @@ TEXT_KEYS = (
     "filed_already",
     "pay_yes_button",
     "pay_no_button",
-    "catchup_header",
-    "catchup_doubles",
+    "month_names",
+    "catchup_header",  # #680: the catch-up in counts (with COUNT_KEYS)
+    "catchup_paid_one",
+    "catchup_paid_all",
+    "catchup_month",
+    "catchup_waiting",
+    "catchup_period",
+    "catchup_closed",
+    "catchup_added",
+    "catchup_added_too",
+    "catchup_ask",
     "interim_listening",
     "interim_reading",
     "interim_listened",
@@ -169,6 +178,15 @@ TEXT_FIELDS: dict[str, tuple[str, ...]] = {
     "draft_name_titled_version": ("title", "date", "version"),
     "fact_moved": ("text", "date"),
     "fact_moved_back": ("date",),
+    "catchup_header": ("n",),
+    "catchup_paid_one": ("month",),
+    "catchup_paid_all": ("month",),
+    "catchup_month": ("month",),
+    "catchup_waiting": ("items",),
+    "catchup_period": ("text", "period"),
+    "catchup_closed": ("items",),
+    "catchup_added": ("items",),
+    "catchup_added_too": ("items",),
     "workflow_done": ("name", "steps"),
     "workflow_already_done": ("name",),
     "workflow_unavailable": ("name",),
@@ -357,6 +375,13 @@ PROGRESS_FIELDS: dict[str, tuple[str, ...]] = {
 }
 PROGRESS_UNITS = ("pages", "pages_of", "photos", "photos_of")
 _PROGRESS_ALL = ("done", "total", "failed", "units", "of_units")
+# #680: what is said with a number, whole, in each form the number takes: the fields each form must name
+COUNT_FIELDS: dict[str, tuple[str, ...]] = {
+    "bills": ("n",),
+    "paid": ("n", "month"),
+    "dates": ("n",),
+    "birthdays": ("n",),
+}
 _CODE = re.compile(r"^[a-z]{2,3}$")
 
 
@@ -406,12 +431,17 @@ class Locale:
     config_path: str = "<config>"  # its config, quoted
     months: Mapping[int, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #429: words that back a date
     common: tuple[str, ...] = ()  # #653: words that name no thing
+    counts: Mapping[str, Mapping[str, str]] = dataclasses.field(default_factory=dict)  # #680
 
     def text(self, key: str) -> str:
         return self.texts[key]
 
     def service_text(self, key: str, **fields: object) -> str:
         return self.service[key].format(**({"klepa": self.command, "config": self.config_path} | fields))
+
+    def count(self, key: str, n: int, **fields: object) -> str:
+        """A thing counted, in the form its number takes."""
+        return self.counts[key][plural_category(self.plural, n)].format(n=n, **fields)
 
     def progress(self, key: str, *, total: int, done: int = 0, failed: int = 0, photos: bool = False) -> str:
         """A background reading's mark: its pages or photos counted, in the form `total` takes."""
@@ -539,6 +569,19 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         for category in PLURAL_RULES[rule][0]:
             if not is_text(forms.get(category)):
                 raise fail(f"progress.{unit} needs {category}")
+    counts = raw.get("counts") or {}
+    for key, fields in COUNT_FIELDS.items():
+        forms = counts.get(key)
+        if not isinstance(forms, dict):
+            raise fail(f"missing counts.{key}")
+        for category in PLURAL_RULES[rule][0]:
+            form = forms.get(category)
+            if not isinstance(form, str) or not all("{" + name + "}" in form for name in fields):
+                raise fail(f"counts.{key} needs {category} with {fields}")
+            try:
+                form.format(**dict.fromkeys(fields, "x"))
+            except (KeyError, IndexError, ValueError):
+                raise fail(f"counts.{key} has an unknown placeholder") from None
     service = raw.get("service") or {}
     for key, fields in SERVICE_FIELDS.items():
         template = service.get(key)
@@ -563,4 +606,5 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         progress_units={unit: {c: progress[unit][c] for c in PLURAL_RULES[rule][0]} for unit in PROGRESS_UNITS},
         months={int(number): tuple(names) for number, names in months.items()},
         common=tuple(common),
+        counts={key: {c: counts[key][c] for c in PLURAL_RULES[rule][0]} for key in COUNT_FIELDS},
     )

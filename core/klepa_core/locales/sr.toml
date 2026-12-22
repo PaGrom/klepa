@@ -79,8 +79,17 @@ filed_dropped_by = "{name} je uklonio/la"
 filed_already = "Već je uklonjeno."
 pay_yes_button = "Da"
 pay_no_button = "Ne"
-catchup_header = "Pregledala sam dokumente: šta sam dodala i šta zatvorila"
-catchup_doubles = "Liči na duplikate: {pairs}"
+month_names = "januar, februar, mart, april, maj, jun, jul, avgust, septembar, oktobar, novembar, decembar"
+catchup_header = "Pregledala sam stare dokumente: {n}."
+catchup_paid_one = ", već je plaćen{month}"
+catchup_paid_all = ", svi su već plaćeni{month}"
+catchup_month = " za {month}"
+catchup_waiting = "Čeka na plaćanje: {items}."
+catchup_period = "{text}, {period}"
+catchup_closed = "Označila sam kao plaćeno: {items}."
+catchup_added = "Dodala sam {items}."
+catchup_added_too = "Dodala sam i {items}."
+catchup_ask = "Reci „pokaži šta si dodala“ ako želiš da proveriš."
 cancel_button = "Otkaži"
 cancel_which = "Šta da otkažem?"
 cancel_all = "Sve"
@@ -140,6 +149,13 @@ workflow_kind_send = "proslediti"
 workflow_kind_remind = "podsetnik"
 workflow_kind_pack = "dokumenti"
 workflow_kind_summary = "pregled"
+
+# #680: what the catch-up's message counts, in each form of its number
+[counts]
+bills = { one = "Podsećaću na {n} račun", few = "Podsećaću na {n} računa", other = "Podsećaću na {n} računa" }
+paid = { one = ", {n} od njih je već plaćen{month}", few = ", {n} od njih su već plaćena{month}", other = ", {n} od njih je već plaćeno{month}" }
+dates = { one = "{n} datum", few = "{n} datuma", other = "{n} datuma" }
+birthdays = { one = "{n} rođendan", few = "{n} rođendana", other = "{n} rođendana" }
 
 [progress]
 reading = "📄 čitam: {done} od {total} {of_units}…"

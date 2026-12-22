@@ -79,8 +79,17 @@ filed_dropped_by = "{name} прибрав(ла)"
 filed_already = "Вже прибрано."
 pay_yes_button = "Так"
 pay_no_button = "Ні"
-catchup_header = "Розібрала документи: що завела і що закрила"
-catchup_doubles = "Схоже на дублі: {pairs}"
+month_names = "січень, лютий, березень, квітень, травень, червень, липень, серпень, вересень, жовтень, листопад, грудень"
+catchup_header = "Розібрала старі документи: {n}."
+catchup_paid_one = ", він уже сплачений{month}"
+catchup_paid_all = ", усі вже сплачені{month}"
+catchup_month = " за {month}"
+catchup_waiting = "Чекають на сплату: {items}."
+catchup_period = "{text}, {period}"
+catchup_closed = "Позначила сплаченим: {items}."
+catchup_added = "Завела {items}."
+catchup_added_too = "Ще завела {items}."
+catchup_ask = "Скажи «покажи, що завела», якщо хочеш перевірити."
 cancel_button = "Скасувати"
 cancel_which = "Що скасувати?"
 cancel_all = "Усе"
@@ -140,6 +149,13 @@ workflow_kind_send = "переслати"
 workflow_kind_remind = "нагадування"
 workflow_kind_pack = "документи"
 workflow_kind_summary = "зведення"
+
+# #680: what the catch-up's message counts, in each form of its number
+[counts]
+bills = { one = "Нагадуватиму про {n} рахунок", few = "Нагадуватиму про {n} рахунки", many = "Нагадуватиму про {n} рахунків" }
+paid = { one = ", {n} з них уже сплачений{month}", few = ", {n} з них уже сплачені{month}", many = ", {n} з них уже сплачені{month}" }
+dates = { one = "{n} дату", few = "{n} дати", many = "{n} дат" }
+birthdays = { one = "{n} день народження", few = "{n} дні народження", many = "{n} днів народження" }
 
 [progress]
 reading = "📄 розбираю: {done} з {total} {of_units}…"

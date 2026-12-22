@@ -79,8 +79,17 @@ filed_dropped_by = "{name} removed it"
 filed_already = "Already removed."
 pay_yes_button = "Yes"
 pay_no_button = "No"
-catchup_header = "I went through the documents: what I added and what I closed"
-catchup_doubles = "These look like doubles: {pairs}"
+month_names = "January, February, March, April, May, June, July, August, September, October, November, December"
+catchup_header = "I went through the old documents: {n}."
+catchup_paid_one = ", paid{month} already"
+catchup_paid_all = ", all paid{month} already"
+catchup_month = " for {month}"
+catchup_waiting = "Waiting to be paid: {items}."
+catchup_period = "{text}, {period}"
+catchup_closed = "Marked paid: {items}."
+catchup_added = "I added {items}."
+catchup_added_too = "I also added {items}."
+catchup_ask = "Say \"show what you added\" if you want to check."
 cancel_button = "Cancel"
 cancel_which = "What should I cancel?"
 cancel_all = "All"
@@ -140,6 +149,13 @@ workflow_kind_send = "forward"
 workflow_kind_remind = "reminder"
 workflow_kind_pack = "documents"
 workflow_kind_summary = "summary"
+
+# #680: what the catch-up's message counts, in each form of its number
+[counts]
+bills = { one = "I will remind of {n} bill", other = "I will remind of {n} bills" }
+paid = { one = ", {n} of them is paid{month} already", other = ", {n} of them are paid{month} already" }
+dates = { one = "{n} date", other = "{n} dates" }
+birthdays = { one = "{n} birthday", other = "{n} birthdays" }
 
 [progress]
 reading = "📄 reading: {done} of {total} {of_units}…"

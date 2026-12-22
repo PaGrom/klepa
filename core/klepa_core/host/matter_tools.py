@@ -37,6 +37,7 @@ KINDS = {"m": "a matter", "i": "an item", "p": "a period"}
 MATTERS_SHOWN = 20
 ITEMS_PER_MATTER = 5
 LOOSE_SHOWN = 50
+ADDED_DAYS = 30  # what a catch-up of so many days back did is still shown (#680)
 
 
 # ---- timing, people and the night (from the retired remind; stage 4a, #200, #217) ------------------------------
@@ -380,6 +381,8 @@ def _matters(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     _reminders(box)
     if "id" in params:
         return {"matter": _matter_view(box, caller, _matter_row(box, caller, params["id"]), None)}
+    if params.get("added"):
+        return _from_documents(box, caller)
     query = str(params.get("query") or "").strip()
     every = [] if query else matters.open_matters(box.conn, caller.person_id)
     rows = matters.find(box.conn, caller.person_id, query, MATTERS_SHOWN) if query else every[:MATTERS_SHOWN]
@@ -391,6 +394,42 @@ def _matters(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         answer["loose"] = [item_view(box, row) for row in loose[:LOOSE_SHOWN]]
         if len(loose) > LOOSE_SHOWN:
             answer["more_loose"] = len(loose) - LOOSE_SHOWN
+    return answer
+
+
+_DID = {"added": "added", "period": "given a period", "closed": "marked paid"}
+
+
+def _from_documents(box: ToolBox, caller: Caller) -> dict[str, Any]:
+    """What each catch-up's message counted (#680, "show what you added"): the items its filings touched that the
+    person sees and nobody dropped since, each with what was done, the latest message first."""
+    told = []
+    for notice in box.conn.execute(
+        "SELECT created_at, effects FROM filing_notice WHERE mode = 'catchup' AND created_at >= ? ORDER BY id DESC",
+        (box.clock() - ADDED_DAYS * 86400,),
+    ).fetchall():
+        did: dict[int, list[str]] = {}
+        for item, kind in box.conn.execute(
+            "SELECT item_id, kind FROM filing_effect WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id",
+            (notice["effects"],),
+        ):
+            words = did.setdefault(int(item), [])
+            if kind in _DID and _DID[kind] not in words:
+                words.append(_DID[kind])
+        rows = [box.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone() for item in did]
+        seen = [r for r in rows if r["state"] != "cancelled" and matters.item_visible(box.conn, caller.person_id, r)]
+        if not seen:
+            continue
+        entry: dict[str, Any] = {
+            "told": _reminders(box).moment(_reminders(box)._local(float(notice["created_at"]))),
+            "items": [item_view(box, row) | {"did": did[int(row["id"])]} for row in seen[:LOOSE_SHOWN]],
+        }
+        if len(seen) > LOOSE_SHOWN:
+            entry["more"] = len(seen) - LOOSE_SHOWN
+        told.append(entry)
+    answer: dict[str, Any] = {"from_documents": told}
+    if not told:
+        answer["say"] = f"Nothing was added from old documents in the last {ADDED_DAYS} days"
     return answer
 
 
@@ -1399,9 +1438,14 @@ MATTERS_TOOL = Tool(
     "This is where Klepa's reminders are: asked what is set, call it without query and list every one, for whom and "
     "when it comes next; "
     "a reminder a record or note mentions is history, not Klepa's. query finds "
-    "things by words; id shows one whole; more counts what a list left out. Look here before making a thing: use "
+    "things by words; id shows one whole; added: true, what Klepa itself added or marked paid from old documents "
+    "lately; more counts what a list left out. Look here before making a thing: use "
     "one that fits.",
-    {"query": {"type": "string"}, "id": {"type": "string", "description": "A matter's id, like m3"}},
+    {
+        "query": {"type": "string"},
+        "id": {"type": "string", "description": "A matter's id, like m3"},
+        "added": {"type": "boolean"},
+    },
     (),
     _matters,
 )
