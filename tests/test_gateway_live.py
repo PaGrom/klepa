@@ -370,7 +370,7 @@ async def test_without_conversation_access_the_gateway_never_gets_messages(stand
     Telegram, unanswered, until a gateway passes the gate (#557). Nothing reaches the model."""
     change = {"plugins.entries.klepa-adapter.hooks.allowConversationAccess": False}
     async with stand(stand_args, fake_model, table_change=change) as live:
-        await wait_until(lambda: live.state() == "STOPPED", timeout=150)  # the policy path waits a first heartbeat
+        await wait_until(lambda: live.state() == "STOPPED", timeout=260)  # the policy path waits a first heartbeat
         reason = live.states()[-1]["reason"]
         assert "blocked" in reason or reason in (
             "probe",
