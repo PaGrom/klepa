@@ -75,9 +75,7 @@ async def test_s3_core_killed_mid_save_keeps_one_record_each(fake_tg, monkeypatc
     monkeypatch.setattr(EvidenceStore, "ingest", crashing_ingest)
     await crash_run(cfg, monkeypatch, fake_tg, crashes)
     monkeypatch.setattr(EvidenceStore, "ingest", real_ingest)
-    await channel_run_until(
-        cfg, monkeypatch, fake_tg, lambda: file_turns(cfg) == 1 and copied_count(cfg) == 3
-    )
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: file_turns(cfg) == 1 and copied_count(cfg) == 3)
     assert file_turn_sizes(cfg) == [3]
     assert len(evidence_rows(cfg)) == 3
     assert len(stored_files(cfg)) == 3
@@ -319,8 +317,6 @@ async def test_review_focus_restart_in_the_middle_of_an_album(fake_tg, monkeypat
     assert len(stored_files(cfg)) == 3
     assert file_turns(cfg) == 0
     monkeypatch.setattr(EvidenceStore, "ingest", real_ingest)
-    await channel_run_until(
-        cfg, monkeypatch, fake_tg, lambda: file_turns(cfg) == 1 and copied_count(cfg) == 5
-    )
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: file_turns(cfg) == 1 and copied_count(cfg) == 5)
     assert file_turn_sizes(cfg) == [5]
     assert len(stored_files(cfg)) == 5

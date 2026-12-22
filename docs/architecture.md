@@ -2170,15 +2170,25 @@ it:
   all the same: the files wait in OpenClaw's folder until Core takes them from the spool.
 - **The parts.** Each file is a part of its own: the first keeps the message's update id, and the others get
   synthetic ids at `message_id + i·2³²`. The caption rides on the first. OpenClaw's envelope (`[Telegram …] Name:`)
-  is no caption. Several files share one `media_group_id`. A message whose files were all refused is answered
-  "unsupported".
+  is no caption. An album's parts share Telegram's own `media_group_id`, read from the raw update, so a part OpenClaw
+  hands over later, in a dispatch of its own, still joins its album, and its private caption moves the whole album
+  (#560). When the raw update cannot be read (its row gone, or Core was down and the message came from the spool), the
+  files of one dispatch get a key of their own, `channel:<chat>:<message id>`. A message whose files were all refused
+  is answered "unsupported".
+- **A restart in the middle (#559).** A part whose file the store took before Core stopped is still journaled `new`.
+  Its file is gone from `channel-files/`, but the store knows its message: the part goes on as kept, and the album's
+  turn has all its files.
 - **The name and the size the person sent (#353, #364).** OpenClaw's hook facts keep a file's path, type and kind,
   not its own name nor why a file was not saved, and its saved name has `_` for each space. At dispatch Core reads
   the raw update from OpenClaw's `channel_ingress_events` (`host/ingress.read_update`, read-only, by the update id
   zero-padded to 16 digits): the row is completed, and its payload dropped, only after the dispatch. A single file
-  takes the document's (video's, audio's) `file_name` from there, only when the raw update is that message itself
-  and no album's; an album's parts, or a message whose row is gone, keep the saved name. A message with media and no saved file whose raw `file_size` is over 2000 MB is journaled
-  with a document `oversize:<update id>`, and the gatekeeper answers it `too_large_local` and keeps its record. OpenClaw's own English "File too large" line comes first: it is sent past every hook and cannot be
+  takes the document's (video's, audio's) `file_name` from there, only when the raw update is that message itself. An
+  album's files (#388) take theirs from its parts' raw updates (`read_album`: OpenClaw completes each part's row only
+  after the album's dispatch). OpenClaw leaves out a part it could not fetch, so each file is matched to the next part
+  whose name it was saved under and whose size it has. With no match, or no row, the saved name stays. A message with
+  media and no saved file whose raw `file_size` is over 2000 MB is journaled with a document `oversize:<update id>`,
+  and the gatekeeper answers it `too_large_local` and keeps its record; so is each such part of an album, under its
+  own message, whether or not the album's other files came. OpenClaw's own English "File too large" line comes first: it is sent past every hook and cannot be
   turned off.
 
 ```mermaid
@@ -2192,8 +2202,11 @@ sequenceDiagram
     G->>G: download ≤ 2000 MB, save Passport_scan---uuid.pdf
     G->>C: before_dispatch {media, files}
     C->>DB: read_update(update id), read-only
-    alt one saved file
-        C->>C: the part keeps file_name "Passport scan.pdf"
+    opt the update has a media_group_id
+        C->>DB: read_album(chat, media_group_id), read-only
+    end
+    alt saved files
+        C->>C: each part keeps its file_name, an album its media_group_id
     else no saved file, file_size > 2000 MB
         C->>C: document oversize:<id> → gatekeeper: too_large_local
     end
@@ -3587,9 +3600,11 @@ flowchart LR
     failure raises naming its method, and callers log only its kind; the script itself, with a stub SDK, answers
     through whatever the SDK prints and ends with a handle left open, #310, #337), `tests/test_channel_files.py` (a document keeps the name the person
     sent; without the raw update the saved name stays; a file over 2000 MB is answered too large with its record,
-    one not over it stays unsupported, a raw update of another message or an album names nothing, a too-large video
-    keeps its kind, type and caption, #353, #364), `tests/test_ingress.py` (`read_update` by id, none once completed
-    or without the table), `tests/test_buttons.py`, `tests/test_attachments.py` and `tests/test_servicebot.py` (a tap
+    one not over it stays unsupported, a raw update of another message names nothing, a too-large video
+    keeps its kind, type and caption, #353, #364; an album's files keep their names, a part not fetched gives its name
+    to no other, a later part joins its album, its too-large files are told, #388, #560; a part the store has already
+    goes on, #559), `tests/test_ingress.py` (`read_update` by id, none once completed
+    or without the table; `read_album` by chat and group), `tests/test_buttons.py`, `tests/test_attachments.py` and `tests/test_servicebot.py` (a tap
     on a button used a second ago is told nothing, one after 3 s is, #377); live: the passport's name with its space
     in both modes, and a 3 GB file answered too large once, with no turn.
 - **No real system changes.** Tests never run `launchctl` or `tmutil` and never write or delete in `~/Library/LaunchAgents`: each test gets a launch agents folder of its own (`tests/conftest.py`). The real-gateway tests are the exception: they load and unload only agents of their own. Before 2026-12-05 a CLI test of `service uninstall` deleted the real `klepa.core.plist` on every run, so the test installation's Core did not come back after a reboot.
