@@ -28,6 +28,7 @@ from .. import __version__
 from ..host.egress import EgressProxy
 from ..processing.sandbox import module_profile, start_module, stop_module
 from .bundle import Bundle
+from .forward import Forwarder
 
 START_SECONDS = 5.0
 CALL_SECONDS = 20.0
@@ -71,6 +72,7 @@ class ModuleProcess:
         self.env = dict(env or {})
         self._new_proxy = proxy
         self._proxy: EgressProxy | None = None
+        self._forwarders: list[Forwarder] = []
         self._process: asyncio.subprocess.Process | None = None
         self._note: Path | None = None
         self._last_id = 0
@@ -130,6 +132,9 @@ class ModuleProcess:
         process, self._process = self._process, None
         if process is not None:
             await stop_module(process)
+        forwarders, self._forwarders = self._forwarders, []
+        for forwarder in forwarders:
+            await forwarder.stop()
         proxy, self._proxy = self._proxy, None
         if proxy is not None:
             await proxy.stop()
@@ -139,12 +144,19 @@ class ModuleProcess:
 
     async def _launch(self) -> None:
         root, data = Path(os.path.realpath(self.bundle.root)), self._folders()
-        ports = []
+        ports, way_out = [], {}
         if self._new_proxy is not None:
             self._proxy = self._new_proxy()
             await self._proxy.start()
             ports = [self._proxy.port]
-        way_out = {name: f"http://127.0.0.1:{port}" for port in ports for name in ("HTTPS_PROXY", "HTTP_PROXY")}
+            way_out = dict.fromkeys(("HTTPS_PROXY", "HTTP_PROXY"), f"http://127.0.0.1:{self._proxy.port}")
+            forward = {}
+            for host, port in self.bundle.hosts:
+                if port != 443:
+                    self._forwarders.append(Forwarder(self._proxy, host, port))
+                    forward[f"{host}:{port}"] = await self._forwarders[-1].start()
+            ports += forward.values()
+            way_out["KLEPA_FORWARD"] = json.dumps(forward)
 
         def expand(text: str) -> str:
             # in one pass: what a placeholder became is not looked at again

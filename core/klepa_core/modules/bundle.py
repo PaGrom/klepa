@@ -38,6 +38,7 @@ HOST = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z
 KEYS = {"id", "version", "klepa", "kind", "scope", "title", "author", "hint", "network", "connect", "tool", "needs"}
 OWN_TOOLS = {"link", "unlink"}  # Core's, for a module with [connect]
 MAX_PLAIN = 3
+MAX_HOSTS = 20
 MAX_LANGUAGES = 20
 LANGUAGE = re.compile(r"[a-z]{2}")
 PATTERN_CHARS = 120
@@ -446,8 +447,8 @@ def _matching(manifest: Mapping[str, Any], key: str, pattern: re.Pattern[str]) -
 
 def _hosts(network: object, forbidden: Collection[str]) -> tuple[tuple[str, int], ...]:
     hosts = _table(network, "network", {"hosts"}, later={}).get("hosts", [])
-    if not isinstance(hosts, list):
-        raise BundleRefused("network: hosts must be a list")
+    if not isinstance(hosts, list) or len(hosts) > MAX_HOSTS:
+        raise BundleRefused(f"network: hosts must be a list of at most {MAX_HOSTS}")
     found = []
     for entry in hosts:
         host, _, port = str(entry).lower().rpartition(":")
