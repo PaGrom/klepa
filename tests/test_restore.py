@@ -111,7 +111,7 @@ import shutil  # noqa: E402
 import sqlite3  # noqa: E402
 import time  # noqa: E402
 from dataclasses import dataclass  # noqa: E402
-from datetime import UTC, datetime  # noqa: E402
+from datetime import UTC  # noqa: E402
 from zoneinfo import ZoneInfo  # noqa: E402
 
 from helpers import MEMBER, OWNER, item_for  # noqa: E402

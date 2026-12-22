@@ -18,6 +18,7 @@ import pwd
 import random
 import re
 import secrets
+import shutil
 import signal
 import sqlite3
 import stat
@@ -94,6 +95,40 @@ def linked_runtime(folder: Path) -> rt.Runtime:
     return runtime
 
 
+_PREPARED: list[Path] = []  # this worker's: the gateway's state as `host install` and `host login` leave it
+
+
+def prepare_gateway(cfg, keep: Path) -> None:
+    """`host install` and `host login`, for real once a worker; every later stand gets a copy of the state they left
+    (#478). The six OpenClaw commands took 14 s and most of a stand's CPU, and three stands start at once (#359). The
+    config, the plugin and the gateway's token are each stand's own, and Core checks the config and the sign-in
+    itself before it starts the gateway."""
+    layout = reference.layout_of(cfg)
+    if not _PREPARED:
+        host.install(cfg, say=lambda line: None, exclude=lambda path: None)
+        host.login(cfg, DUMMY_TOKEN)
+        keep.mkdir(mode=0o700)
+        shutil.copytree(layout.state_dir, keep / "state", symlinks=True)
+        shutil.copy2(layout.host_dir / rt.STATE_VERSION, keep)
+        _PREPARED.append(keep)
+        return
+    layout.host_dir.mkdir(mode=0o700, parents=True)
+    shutil.copytree(_PREPARED[0] / "state", layout.state_dir, symlinks=True)
+    shutil.copy2(_PREPARED[0] / rt.STATE_VERSION, layout.host_dir)
+
+    def answered(argv, **kwargs):
+        """What OpenClaw said to the install the state is of."""
+        if "validate" in argv:
+            said = {"valid": True}
+        elif argv[-3:] == ["ownership", "status", "--json"]:
+            said = {"ownership": {"managerId": rt.OWNERSHIP_MANAGER}}
+        else:
+            raise AssertionError(f"a prepared state needs no {argv[4:]}")
+        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(said), stderr="")
+
+    host.install(cfg, say=lambda line: None, exclude=lambda path: None, run=answered)
+
+
 @contextlib.asynccontextmanager
 async def live_stand(
     make_config,
@@ -111,6 +146,7 @@ async def live_stand(
     one_bot=False,
     memory_assets=False,
 ):
+    prepared = install["tmp"].parent / f"prepared-{secrets.token_hex(4)}"  # pytest keeps the worker's folder to its end
     own_model = model is None  # stage 2: the gate's model probe needs a model, so every stand has one
     if own_model:
         model = fakemodel.FakeModel()
@@ -153,8 +189,7 @@ async def live_stand(
     conn.close()
     if table_change is not None:
         monkeypatch.setattr(reference, "FIXED", reference.FIXED | table_change)
-    host.install(cfg, say=lambda line: None, exclude=lambda path: None)
-    host.login(cfg, DUMMY_TOKEN)
+    prepare_gateway(cfg, prepared)
     if before_start is not None:
         before_start(cfg)
     stop = asyncio.Event()
