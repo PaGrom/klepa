@@ -184,6 +184,217 @@ def test_prune_keeps_the_two_venvs_in_use_and_never_an_instances_folder(tmp_path
     assert len(list(data.iterdir())) == 2
 
 
+# ---- the gateway's older runtimes (#115) -----------------------------------------------------------------------------
+NODES = ("node-v24.21.0", "node-v24.22.3", "node-v24.24.0")
+CLAWS = (
+    "openclaw-2026.9.4-a544ab5eb58b", "openclaw-2026.10.33-dbb169cda897", "openclaw-2026.12.16-9cdac4466f37",
+)  # fmt: skip
+OTHERS = (
+    "adapter", "bin", "downloads", "memory", "node-v24.21.0.partial", "node", "openclaw-notes", "openclaw-2026.9.4",
+    "node-v24.21", "my-node-v24.21.0", "openclaw-2026.9.4-a544ab5eb58b-old", "openclaw-2026.9.4-a544ab5eb58",
+)  # fmt: skip
+
+
+@pytest.fixture
+def runtimes(world, monkeypatch):
+    """An install on its third runtime, with other things in the same folder; each folder made a day after the last."""
+
+    def make(**kwargs):
+        w = world(own_gateway=True, **kwargs)
+        folder = w.root / "openclaw"
+        w.cfg = dataclasses.replace(w.cfg, host=dataclasses.replace(w.cfg.host, runtime_dir=folder))
+        made = {}
+        for names in (NODES, CLAWS, OTHERS):
+            for day, name in enumerate(names):
+                (folder / name / "inside").mkdir(parents=True)
+                made[name] = SINCE + day * 86400
+        monkeypatch.setattr(upgrade, "_made", lambda path: made[path.name])
+        w.folders = ([NODES[1], CLAWS[1]], [NODES[2], CLAWS[2]])
+        w.folder, w.made = folder, made
+        return w
+
+    return make
+
+
+def _left(w):
+    return {path.name for path in w.folder.iterdir()} - set(OTHERS)
+
+
+ALL = set(NODES) | set(CLAWS)
+
+
+def test_an_upgrade_removes_the_runtimes_neither_kept_version_uses(runtimes):
+    w = runtimes()
+    assert w.go() is upgrade.Outcome.UPGRADED
+    assert _left(w) == {*NODES[1:], *CLAWS[1:]}
+    assert {path.name for path in w.folder.iterdir()} >= set(OTHERS)
+    log = (w.cfg.data_dir / "logs" / "upgrade.log").read_text()
+    assert f"removed {w.folder / NODES[0]}" in log
+
+
+def test_a_rolled_back_upgrade_removes_no_runtime(runtimes):
+    w = runtimes(gate=False)
+    assert w.go() is upgrade.Outcome.ROLLED_BACK
+    assert _left(w) == ALL
+
+
+@pytest.mark.parametrize(
+    "ps",
+    [
+        None,  # what runs cannot be told
+        f"/x/runtime/{NODES[0]}/bin/node /x/openclaw.mjs gateway",  # a test's gateway, through a link of its own
+        f"node /x/{CLAWS[0]}/node_modules/openclaw/openclaw.mjs",
+    ],
+)
+def test_no_runtime_goes_while_an_older_one_is_in_use(runtimes, ps):
+    """A process may show its Node and not its OpenClaw, so one of them in use keeps them all."""
+    w = runtimes()
+    w.ps = ps
+    assert w.go() is upgrade.Outcome.UPGRADED
+    assert _left(w) == ALL
+
+
+@pytest.mark.parametrize("name", ["openclaw-2027.1.5-a544ab5eb58b", "node-v25.0.1", "node-v24.100.0"])
+def test_a_runtime_of_a_version_to_come_stays(runtimes, name):
+    """Live tests of a coming version build into the test install's folder; it may be older than the last release."""
+    w = runtimes()
+    (w.folder / name).mkdir()
+    w.made[name] = SINCE - 86400
+    w.go()
+    assert _left(w) == {*NODES[1:], *CLAWS[1:], name}
+
+
+@pytest.mark.parametrize(("days", "stays"), [(-1, False), (1, True)])
+def test_the_same_openclaw_with_another_lockfile_goes_by_when_it_was_made(runtimes, days, stays):
+    w = runtimes()
+    name = "openclaw-2026.12.16-000000000000"
+    (w.folder / name).mkdir()
+    w.made[name] = w.made[CLAWS[2]] + days * 86400
+    w.go()
+    assert (w.folder / name).exists() is stays
+
+
+def test_an_old_openclaw_goes_when_the_node_stays_the_same(world):
+    """The usual upgrade. The folder of a Node carries its archive's date, on macOS as the day it was made too, so the
+    current Node looks older than every OpenClaw here."""
+    w = world(own_gateway=True)
+    folder = w.root / "openclaw"
+    w.cfg = dataclasses.replace(w.cfg, host=dataclasses.replace(w.cfg.host, runtime_dir=folder))
+    for name in (NODES[2], *CLAWS):
+        (folder / name).mkdir(parents=True)
+    os.utime(folder / NODES[2], (SINCE - 90 * 86400,) * 2)
+    w.folders, w.folder = ([NODES[2], CLAWS[1]], [NODES[2], CLAWS[2]]), folder
+    assert w.go() is upgrade.Outcome.UPGRADED
+    assert _left(w) == {NODES[2], *CLAWS[1:]}
+
+
+def test_a_version_that_cannot_name_its_folders_keeps_them_all(runtimes):
+    w = runtimes()
+    w.folders = ([], [NODES[2], CLAWS[2]])
+    w.go()
+    assert _left(w) == ALL
+
+
+def test_the_wrappers_runtime_stays(runtimes):
+    w = runtimes()
+    (w.folder / "bin" / "klepa-openclaw").write_text(f"exec {w.folder / NODES[0]}/bin/node\n")
+    w.go()
+    assert _left(w) == {*NODES, *CLAWS[1:]}
+
+
+def test_a_link_and_what_it_points_to_stay(runtimes, tmp_path):
+    w = runtimes()
+    elsewhere = tmp_path / "elsewhere"
+    (w.folder / NODES[0]).rename(elsewhere)
+    (w.folder / NODES[0]).symlink_to(elsewhere)
+    w.go()
+    assert (w.folder / NODES[0]).is_symlink()
+    assert (elsewhere / "inside").is_dir()
+
+
+def _another_install(w, tmp_path, config):
+    other = tmp_path / "other.toml"
+    if config is not None:
+        other.write_text(config)
+    plist = macos.plist_for(other, w.old_py, tmp_path / "logs", "other")
+    (w.agents / "klepa.other.core.plist").write_bytes(plistlib.dumps(plist))
+
+
+@pytest.mark.parametrize("config", ["[host]\nruntime_dir = '{folder}'\n", "not toml [", None])
+def test_a_folder_another_install_shares_or_may_share_is_left_whole(runtimes, tmp_path, config):
+    w = runtimes()
+    _another_install(w, tmp_path, None if config is None else config.replace("{folder}", str(w.folder)))
+    assert w.go() is upgrade.Outcome.UPGRADED
+    assert _left(w) == ALL
+
+
+def test_another_install_with_a_folder_of_its_own_does_not_matter(runtimes, tmp_path):
+    w = runtimes()
+    _another_install(w, tmp_path, "[host]\nport = 1\n")
+    w.go()
+    assert _left(w) == {*NODES[1:], *CLAWS[1:]}
+
+
+def test_a_runtime_folder_the_config_chose_is_not_touched(runtimes, tmp_path):
+    w = runtimes()
+    chosen = tmp_path / "chosen"
+    w.folder.rename(chosen)
+    w.cfg = dataclasses.replace(w.cfg, host=dataclasses.replace(w.cfg.host, runtime_dir=chosen))
+    w.folder = chosen
+    w.go()
+    assert _left(w) == ALL
+
+
+def test_a_removal_that_stopped_halfway_is_finished_by_the_next(runtimes):
+    w = runtimes()
+    half = w.folder / f"{CLAWS[0]}.removing"
+    (w.folder / CLAWS[0]).rename(half)
+    w.go()
+    assert not half.exists()
+
+
+def test_a_removal_that_fails_never_undoes_the_upgrade(runtimes, monkeypatch):
+    """The owner was told the upgrade is done by then."""
+
+    w = runtimes()
+    rmtree = upgrade.shutil.rmtree
+
+    def refused(path, *args, **kwargs):
+        if Path(path).is_relative_to(w.root):
+            raise PermissionError(1, "Operation not permitted")
+        rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(upgrade.shutil, "rmtree", refused)
+    (w.root / "venv-0.1.0").mkdir()
+    assert w.go() is upgrade.Outcome.UPGRADED
+    assert [text for _, _, text in w.sent] == [w.cfg.locale.service_text("upgrade_done", version=NEW)]
+
+
+def test_a_log_that_cannot_be_written_never_undoes_the_upgrade(runtimes, monkeypatch):
+    """The review of #115: the line about a failed removal failed too, and a finished upgrade was rolled back."""
+    w = runtimes()
+    (w.root / "venv-0.1.0").mkdir()
+    write = upgrade._Steps.__call__
+
+    def full(self, line):
+        if line.startswith(("removed", "some old files stay")):
+            raise OSError(28, "No space left on device")
+        write(self, line)
+
+    monkeypatch.setattr(upgrade._Steps, "__call__", full)
+    assert w.go() is upgrade.Outcome.UPGRADED
+    assert [text for _, _, text in w.sent] == [w.cfg.locale.service_text("upgrade_done", version=NEW)]
+
+
+def test_each_version_names_its_own_runtime_folders():
+    from klepa_core.host.runtime import Runtime
+
+    runtime = Runtime(Path("/"))
+    names = upgrade.runtime_folders(Path(sys.executable), upgrade._run)
+    assert names == {runtime.node_dir.name, runtime.openclaw_dir.name}
+    assert all(upgrade.RUNTIME.fullmatch(name) for name in names)
+
+
 # The whole upgrade, against a fake Mac: launchctl, the pythons of each venv, install.sh and GitHub.
 
 OLD, NEW = "0.2.0", "0.3.0"
@@ -633,214 +844,3 @@ def test_with_new_pins_the_gateway_is_booted_out_only_once_core_has_stopped(worl
     )  # fmt: skip
     assert w.go() is upgrade.Outcome.UPGRADED
     assert order == ["core gone", "bootout gateway"]
-
-
-# ---- the gateway's older runtimes (#115) -----------------------------------------------------------------------------
-NODES = ("node-v24.21.0", "node-v24.22.3", "node-v24.24.0")
-CLAWS = (
-    "openclaw-2026.9.4-a544ab5eb58b", "openclaw-2026.10.33-dbb169cda897", "openclaw-2026.12.16-9cdac4466f37",
-)  # fmt: skip
-OTHERS = (
-    "adapter", "bin", "downloads", "memory", "node-v24.21.0.partial", "node", "openclaw-notes", "openclaw-2026.9.4",
-    "node-v24.21", "my-node-v24.21.0", "openclaw-2026.9.4-a544ab5eb58b-old", "openclaw-2026.9.4-a544ab5eb58",
-)  # fmt: skip
-
-
-@pytest.fixture
-def runtimes(world, monkeypatch):
-    """An install on its third runtime, with other things in the same folder; each folder made a day after the last."""
-
-    def make(**kwargs):
-        w = world(own_gateway=True, **kwargs)
-        folder = w.root / "openclaw"
-        w.cfg = dataclasses.replace(w.cfg, host=dataclasses.replace(w.cfg.host, runtime_dir=folder))
-        made = {}
-        for names in (NODES, CLAWS, OTHERS):
-            for day, name in enumerate(names):
-                (folder / name / "inside").mkdir(parents=True)
-                made[name] = SINCE + day * 86400
-        monkeypatch.setattr(upgrade, "_made", lambda path: made[path.name])
-        w.folders = ([NODES[1], CLAWS[1]], [NODES[2], CLAWS[2]])
-        w.folder, w.made = folder, made
-        return w
-
-    return make
-
-
-def _left(w):
-    return {path.name for path in w.folder.iterdir()} - set(OTHERS)
-
-
-ALL = set(NODES) | set(CLAWS)
-
-
-def test_an_upgrade_removes_the_runtimes_neither_kept_version_uses(runtimes):
-    w = runtimes()
-    assert w.go() is upgrade.Outcome.UPGRADED
-    assert _left(w) == {*NODES[1:], *CLAWS[1:]}
-    assert {path.name for path in w.folder.iterdir()} >= set(OTHERS)
-    log = (w.cfg.data_dir / "logs" / "upgrade.log").read_text()
-    assert f"removed {w.folder / NODES[0]}" in log
-
-
-def test_a_rolled_back_upgrade_removes_no_runtime(runtimes):
-    w = runtimes(gate=False)
-    assert w.go() is upgrade.Outcome.ROLLED_BACK
-    assert _left(w) == ALL
-
-
-@pytest.mark.parametrize(
-    "ps",
-    [
-        None,  # what runs cannot be told
-        f"/x/runtime/{NODES[0]}/bin/node /x/openclaw.mjs gateway",  # a test's gateway, through a link of its own
-        f"node /x/{CLAWS[0]}/node_modules/openclaw/openclaw.mjs",
-    ],
-)
-def test_no_runtime_goes_while_an_older_one_is_in_use(runtimes, ps):
-    """A process may show its Node and not its OpenClaw, so one of them in use keeps them all."""
-    w = runtimes()
-    w.ps = ps
-    assert w.go() is upgrade.Outcome.UPGRADED
-    assert _left(w) == ALL
-
-
-@pytest.mark.parametrize("name", ["openclaw-2027.1.5-a544ab5eb58b", "node-v25.0.1", "node-v24.100.0"])
-def test_a_runtime_of_a_version_to_come_stays(runtimes, name):
-    """Live tests of a coming version build into the test install's folder; it may be older than the last release."""
-    w = runtimes()
-    (w.folder / name).mkdir()
-    w.made[name] = SINCE - 86400
-    w.go()
-    assert _left(w) == {*NODES[1:], *CLAWS[1:], name}
-
-
-@pytest.mark.parametrize(("days", "stays"), [(-1, False), (1, True)])
-def test_the_same_openclaw_with_another_lockfile_goes_by_when_it_was_made(runtimes, days, stays):
-    w = runtimes()
-    name = "openclaw-2026.12.16-000000000000"
-    (w.folder / name).mkdir()
-    w.made[name] = w.made[CLAWS[2]] + days * 86400
-    w.go()
-    assert (w.folder / name).exists() is stays
-
-
-def test_an_old_openclaw_goes_when_the_node_stays_the_same(world):
-    """The usual upgrade. The folder of a Node carries its archive's date, on macOS as the day it was made too, so the
-    current Node looks older than every OpenClaw here."""
-    w = world(own_gateway=True)
-    folder = w.root / "openclaw"
-    w.cfg = dataclasses.replace(w.cfg, host=dataclasses.replace(w.cfg.host, runtime_dir=folder))
-    for name in (NODES[2], *CLAWS):
-        (folder / name).mkdir(parents=True)
-    os.utime(folder / NODES[2], (SINCE - 90 * 86400,) * 2)
-    w.folders, w.folder = ([NODES[2], CLAWS[1]], [NODES[2], CLAWS[2]]), folder
-    assert w.go() is upgrade.Outcome.UPGRADED
-    assert _left(w) == {NODES[2], *CLAWS[1:]}
-
-
-def test_a_version_that_cannot_name_its_folders_keeps_them_all(runtimes):
-    w = runtimes()
-    w.folders = ([], [NODES[2], CLAWS[2]])
-    w.go()
-    assert _left(w) == ALL
-
-
-def test_the_wrappers_runtime_stays(runtimes):
-    w = runtimes()
-    (w.folder / "bin" / "klepa-openclaw").write_text(f"exec {w.folder / NODES[0]}/bin/node\n")
-    w.go()
-    assert _left(w) == {*NODES, *CLAWS[1:]}
-
-
-def test_a_link_and_what_it_points_to_stay(runtimes, tmp_path):
-    w = runtimes()
-    elsewhere = tmp_path / "elsewhere"
-    (w.folder / NODES[0]).rename(elsewhere)
-    (w.folder / NODES[0]).symlink_to(elsewhere)
-    w.go()
-    assert (w.folder / NODES[0]).is_symlink()
-    assert (elsewhere / "inside").is_dir()
-
-
-def _another_install(w, tmp_path, config):
-    other = tmp_path / "other.toml"
-    if config is not None:
-        other.write_text(config)
-    plist = macos.plist_for(other, w.old_py, tmp_path / "logs", "other")
-    (w.agents / "klepa.other.core.plist").write_bytes(plistlib.dumps(plist))
-
-
-@pytest.mark.parametrize("config", ["[host]\nruntime_dir = '{folder}'\n", "not toml [", None])
-def test_a_folder_another_install_shares_or_may_share_is_left_whole(runtimes, tmp_path, config):
-    w = runtimes()
-    _another_install(w, tmp_path, None if config is None else config.replace("{folder}", str(w.folder)))
-    assert w.go() is upgrade.Outcome.UPGRADED
-    assert _left(w) == ALL
-
-
-def test_another_install_with_a_folder_of_its_own_does_not_matter(runtimes, tmp_path):
-    w = runtimes()
-    _another_install(w, tmp_path, "[host]\nport = 1\n")
-    w.go()
-    assert _left(w) == {*NODES[1:], *CLAWS[1:]}
-
-
-def test_a_runtime_folder_the_config_chose_is_not_touched(runtimes, tmp_path):
-    w = runtimes()
-    chosen = tmp_path / "chosen"
-    w.folder.rename(chosen)
-    w.cfg = dataclasses.replace(w.cfg, host=dataclasses.replace(w.cfg.host, runtime_dir=chosen))
-    w.folder = chosen
-    w.go()
-    assert _left(w) == ALL
-
-
-def test_a_removal_that_stopped_halfway_is_finished_by_the_next(runtimes):
-    w = runtimes()
-    half = w.folder / f"{CLAWS[0]}.removing"
-    (w.folder / CLAWS[0]).rename(half)
-    w.go()
-    assert not half.exists()
-
-
-def test_a_removal_that_fails_never_undoes_the_upgrade(runtimes, monkeypatch):
-    """The owner was told the upgrade is done by then."""
-
-    w = runtimes()
-    rmtree = upgrade.shutil.rmtree
-
-    def refused(path, *args, **kwargs):
-        if Path(path).is_relative_to(w.root):
-            raise PermissionError(1, "Operation not permitted")
-        rmtree(path, *args, **kwargs)
-
-    monkeypatch.setattr(upgrade.shutil, "rmtree", refused)
-    (w.root / "venv-0.1.0").mkdir()
-    assert w.go() is upgrade.Outcome.UPGRADED
-    assert [text for _, _, text in w.sent] == [w.cfg.locale.service_text("upgrade_done", version=NEW)]
-
-
-def test_a_log_that_cannot_be_written_never_undoes_the_upgrade(runtimes, monkeypatch):
-    """The review of #115: the line about a failed removal failed too, and a finished upgrade was rolled back."""
-    w = runtimes()
-    (w.root / "venv-0.1.0").mkdir()
-    write = upgrade._Steps.__call__
-
-    def full(self, line):
-        if line.startswith(("removed", "some old files stay")):
-            raise OSError(28, "No space left on device")
-        write(self, line)
-
-    monkeypatch.setattr(upgrade._Steps, "__call__", full)
-    assert w.go() is upgrade.Outcome.UPGRADED
-    assert [text for _, _, text in w.sent] == [w.cfg.locale.service_text("upgrade_done", version=NEW)]
-
-
-def test_each_version_names_its_own_runtime_folders():
-    from klepa_core.host.runtime import Runtime
-
-    runtime = Runtime(Path("/"))
-    names = upgrade.runtime_folders(Path(sys.executable), upgrade._run)
-    assert names == {runtime.node_dir.name, runtime.openclaw_dir.name}
-    assert all(upgrade.RUNTIME.fullmatch(name) for name in names)
