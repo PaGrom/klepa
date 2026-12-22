@@ -124,6 +124,7 @@ def ensure_rows_in(conn: sqlite3.Connection, today: date, zone: ZoneInfo, now: f
     back with it); for an item not nudged, an open row older than its latest cycle by today lapses (#255, R5.1). How
     many rows were made. In the caller's transaction (#593.3)."""
     made = 0
+    _judge_all(conn, today, zone)
     _settle(conn, today, now)
     items = conn.execute(
         f"SELECT i.* FROM item i LEFT JOIN matter m ON m.id = i.matter_id WHERE {_DUE}", (today.isoformat(),)
@@ -175,6 +176,19 @@ def _set_aside(conn: sqlite3.Connection, row: sqlite3.Row, rule: Rule, anchor: d
     if free is not None:
         _move(conn, row, free, extra=True)
     return free is not None
+
+
+def _judge_all(conn: sqlite3.Connection, today: date, zone: ZoneInfo) -> None:
+    """Every item's, one not kept now too: before a paper or its end takes the row for what it is not."""
+    for item in conn.execute(
+        "SELECT id, rule, on_date FROM item WHERE id IN (SELECT item_id FROM due_period WHERE extra IS NULL)"
+    ).fetchall():
+        try:
+            found = _item_rule(item)
+            if found is not None and found[0].kind != "once":
+                _judge_old(conn, int(item["id"]), *found, today, zone)
+        except Exception:  # as below: one broken rule stops no other item
+            _log.exception("old due periods of item %s", item["id"])
 
 
 def _judge_old(conn: sqlite3.Connection, item: int, rule: Rule, anchor: date, today: date, zone: ZoneInfo) -> None:
@@ -245,7 +259,6 @@ def _ensure_item(
     if item["end_date"] is not None:
         last = min(last, date.fromisoformat(str(item["end_date"])))
     made = 0
-    _judge_old(conn, int(item["id"]), rule, anchor, today, zone)
     for cycle in _cycles(rule, anchor, max(today, created, anchor), last, zone):
         second = conn.execute(
             "SELECT * FROM due_period WHERE item_id = ? AND cycle = ? AND extra", (item["id"], cycle.isoformat())
@@ -320,7 +333,7 @@ def place_period(
     rule, anchor = found
     with transaction(conn):
         near = nearest_row(conn, item, due_on, zone)
-        if near is None and not new:  # its month's own row, dropped with its thing: no second bill
+        if near is None and not new:  # its month's own row, dropped with its thing or just out of reach: no second bill
             near = conn.execute(
                 "SELECT * FROM due_period WHERE item_id = ? AND cycle = ?",
                 (item, cycle_for(rule, anchor, due_on, zone).isoformat()),

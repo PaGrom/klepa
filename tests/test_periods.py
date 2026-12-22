@@ -639,3 +639,47 @@ def test_a_paper_of_a_dropped_row_paid_meanwhile_says_paid(conn):
     matters.close(conn, item, "2027-02-10", "owner", NOW)
     assert periods.place_period(conn, item, date(2027, 2, 8), None, ZONE, NOW, new=False)[0] == "paid"
     assert rows(conn, item) == [("2027-02-10", "2027-02-10", "done", "rule")]
+
+
+def test_an_old_second_bill_is_judged_while_its_thing_is_closed(conn):
+    """Else February's paper would take the row for its own, and January's second bill would be gone."""
+    item = monthly_due(conn, day=10, on=date(2027, 1, 10), matter_state="open")
+    matters.update_item(conn, item, NOW, nudge=1)
+    matter = conn.execute("SELECT matter_id FROM item WHERE id = ?", (item,)).fetchone()[0]
+    from_before(conn, item, (date(2027, 1, 10), date(2027, 1, 10)), (date(2027, 2, 10), date(2027, 1, 12)))
+    matters.update_matter(conn, matter, state="closed", now=NOW)
+    periods.ensure_rows(conn, date(2027, 1, 8), ZONE, NOW)
+    periods.place_period(conn, item, date(2027, 2, 10), None, ZONE, NOW, new=False)
+    matters.update_matter(conn, matter, state="open", now=NOW)
+    periods.ensure_rows(conn, date(2027, 1, 9), ZONE, NOW)
+    assert [row[:3] for row in rows(conn, item)] == [
+        ("2027-01-10", "2027-01-10", "open"),
+        ("2027-01-12", "2027-01-12", "open"),
+        ("2027-02-10", "2027-02-10", "open"),
+    ]
+
+
+def test_an_old_second_bill_goes_by_its_due_day_against_the_items_end(conn):
+    item = monthly_due(conn, day=10, on=date(2027, 1, 10), end=date(2027, 1, 31))
+    matters.update_item(conn, item, NOW, nudge=1)
+    from_before(conn, item, (date(2027, 1, 10), date(2027, 1, 10)), (date(2027, 2, 10), date(2027, 1, 12)))
+    periods.ensure_rows(conn, date(2027, 1, 13), ZONE, NOW)
+    assert second(conn, item) == [("2027-01-12", "2027-01-12", "open")]
+
+
+def test_an_old_row_of_a_broken_rule_stops_no_other_items(conn):
+    broken, item = (monthly_due(conn, day=10, on=date(2027, 1, 10)) for _ in range(2))
+    for each in (broken, item):
+        from_before(conn, each, (date(2027, 1, 10), date(2027, 1, 10)), (date(2027, 2, 10), date(2027, 1, 12)))
+    conn.execute("UPDATE item SET rule = '{' WHERE id = ?", (broken,))
+    periods.ensure_rows(conn, date(2027, 1, 8), ZONE, NOW)
+    assert second(conn, item) == [("2027-01-12", "2027-01-12", "open")]
+    assert second(conn, broken) == []
+
+
+def test_a_bill_paid_while_its_item_was_dropped_comes_back_paid(conn):
+    item, _ = february(conn, extras=0)
+    matters.set_state(conn, item, "cancelled", NOW)
+    matters.close(conn, item, "2027-02-10", "owner", NOW)
+    matters.set_state(conn, item, "open", NOW)
+    assert [row[:3] for row in rows(conn, item)] == [("2027-02-10", "2027-02-10", "done")]
