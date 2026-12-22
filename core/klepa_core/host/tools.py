@@ -627,7 +627,7 @@ class ToolBox:
             (run_id,),
         ).fetchone()
         if row is None:
-            raise ToolRefused("the summary is over")  # as before: no background unit is behind the turn
+            raise ToolRefused("this background turn is over")  # no unit is behind it, or not any more (#423)
         if row["state"] not in ("queued", "running"):
             raise ToolRefused("the reminder message went already")
         person = str(row["person_id"])
