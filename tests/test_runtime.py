@@ -195,6 +195,7 @@ def test_the_gateway_environment_is_the_spec_one(tmp_path):
     assert env["OPENCLAW_SERVICE_REPAIR_POLICY"] == "external"
     assert env["OPENCLAW_NO_RESPAWN"] == "1"  # without it a restart leaves the gateway down (spike report, 35)
     assert env["OPENCLAW_CONFIG_READONLY"] == "1"
+    assert env["OPENCLAW_TRAJECTORY"] == "0"  # its debug recorder keeps tool calls and results unmasked (#644)
     assert env["OPENCLAW_STATE_DIR"] == str(layout.state_dir)
     assert env["HOME"] == str(layout.home)  # the gateway's own: nothing of the owner's by default paths
 

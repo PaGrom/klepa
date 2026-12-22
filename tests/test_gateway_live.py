@@ -2749,6 +2749,10 @@ async def test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds
         # (ruled on #518; #524 for the runtime-context custom messages, which no plugin hook reaches)
         whole = [json.dumps(unrouted(row["message"])) for row in rows if row.get("type") == "message"]
         assert not [text for text in whole if str(MEMBER) in text or str(OWNER) in text]
+        # #644: OpenClaw's debug recorder would keep the calls and results as they came, past every hook: it is off
+        for each in (reference.layout_of(live.cfg).state_dir / "agents").glob("*/agent/openclaw-agent.sqlite"):
+            with contextlib.closing(sqlite3.connect(f"file:{each}?mode=ro", uri=True)) as db:
+                assert db.execute("SELECT COUNT(*) FROM trajectory_runtime_events").fetchone()[0] == 0, each
         assert await core_app._forget_chat(live.cfg)(member_session(live.cfg, MEMBER))  # a fresh session
         live.telegram.add_text(MEMBER, "WHERE-IS-IT?")
         await wait_until(lambda: any("FOUND:" in text for text in live.sent()), timeout=90)
