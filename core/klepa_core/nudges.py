@@ -24,6 +24,7 @@ from .events import EventLog
 from .gatekeeper.outbox import Outbox
 from .host.served import clean
 from .locale import Locale
+from .periods import end_day
 from .recurrence import in_quiet_hours
 from .reminders import Reminders
 
@@ -37,7 +38,7 @@ TEMPLATE_CHARS = 4000  # inside Telegram's 4096 for one message
 TICK_SECONDS = 30.0
 KEPT = (  # a bill still nudged and kept: open, its thing open, the period within its end (queue and send alike)
     "r.state = 'open' AND i.state = 'open' AND i.nudge = 1 AND i.kind = 'due' "
-    "AND (i.end_date IS NULL OR r.due_on <= i.end_date) "
+    f"AND (i.end_date IS NULL OR {end_day('r', 'i.nudge')} <= i.end_date) "
     "AND (i.matter_id IS NULL OR EXISTS (SELECT 1 FROM matter m WHERE m.id = i.matter_id AND m.state = 'open'))"
 )
 
