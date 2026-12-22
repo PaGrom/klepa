@@ -447,7 +447,7 @@ def test_the_upgrades_key_changes_with_the_memory_assets_pins_and_the_openclaw_f
 
 
 def test_the_brave_plugin_is_pinned_to_openclaws_version(tmp_path):
-    """#63: the search provider's plugin runs inside the gateway: OpenClaw's own, of the same release, checked by npm."""
+    """#63: the provider's plugin runs inside the gateway, so it is OpenClaw's own, of the same release."""
     lock = json.loads(rt.packaged("runtime", "package-lock.json").read_text())
     plugin = lock["packages"]["node_modules/@openclaw/brave-plugin"]
     assert plugin["version"] == rt.OPENCLAW_VERSION
