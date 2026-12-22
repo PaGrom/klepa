@@ -28,7 +28,7 @@ from ..events import EventLog
 from ..journal import InboundJournal, message_of, thread_of
 from .ledger import LOOKBACK_SECONDS
 from .queue import PART_STRIDE, HostQueue, late
-from .replay import ENDED_GRACE_SECONDS, REPORT_SECONDS, RESUME_WINDOW_SECONDS, session_key
+from .replay import ENDED_GRACE_SECONDS, REPORT_SECONDS, RESUME_WINDOW_SECONDS, turn_params
 from .turns import REPLAY_PREFIX, TurnRegistry
 
 log = logging.getLogger(__name__)
@@ -173,12 +173,8 @@ class FileTurns:
         row_id = int(row["id"])
         source = (self.journal.get(int(row["source_update_id"])) or {}).get("message") or {}
         self.turns.preregister(run_id, boot, row_id)
-        params = {
-            "message": late(str(message.get("text", "")), int(row["date"]), self.clock(), self.zone),
-            "sessionKey": session_key(int(row["chat_id"]), thread_of(source), self.turns.agents),
-            "deliver": True,
-            "idempotencyKey": run_id,  # a retry after a lost answer runs it once
-        }
+        text = late(str(message.get("text", "")), int(row["date"]), self.clock(), self.zone)
+        params = turn_params(row, thread_of(source), self.turns.agents, text, run_id)
         try:
             await self.rpc(params)
         except Exception as exc:  # the gateway refused or did not answer: the run is over, and its row is recovery's

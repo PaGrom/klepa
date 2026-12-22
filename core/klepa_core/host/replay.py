@@ -7,8 +7,9 @@ Three ways a member's text is left without a run that can answer it (spec 7):
   message goes through the channel intake like any other, so one message is one row however often it comes.
 - Its run ended without an answer the person got: the gate held it, or OpenClaw failed to send the reply (the
   adapter's turn_sent reopens the row).
-- Its run died with the gateway. OpenClaw resumes such a turn itself after a restart, under the message's id, so Core
-  waits RESUME_WINDOW_SECONDS after the new gateway is ready before it steps in.
+- Its run died with the gateway. OpenClaw resumes such a turn itself after a restart, in a run Core refuses
+  (AdapterServer._turn_start), and delivers what the dead gateway had left to send, so Core waits
+  RESUME_WINDOW_SECONDS after the new gateway is ready before it steps in.
 
 Such a row is replayed once, while the gateway runs with its channel open: Core registers the run first, so nothing
 else claims the row meanwhile, then asks the gateway's agent RPC to run the journaled text on the person's own
@@ -50,7 +51,7 @@ from .turns import REPLAY_PREFIX, TurnRegistry
 log = logging.getLogger(__name__)
 
 TICK_SECONDS = 5.0
-RESUME_WINDOW_SECONDS = 120.0  # OpenClaw resumes a cut turn within this after the gateway is ready (spec 7)
+RESUME_WINDOW_SECONDS = 120.0  # OpenClaw delivers what a dead gateway left within this after it is ready (spec 7)
 SPOOL_GRACE_SECONDS = 15.0  # a spooled message's own run may still be on its way
 HOLD_AFTER_TRIES = 3  # a spool entry the intake refuses is tried this often (every 5 s)
 HOLD_AFTER_SECONDS = 60.0  # and for this long, before it is put aside (#307): a blip must not lose a message
@@ -93,6 +94,21 @@ def _whole(path: Path) -> bool:
         return False
 
 
+def turn_params(row: sqlite3.Row, thread: int | None, agents: Agents, text: str, run_id: str) -> dict[str, Any]:
+    """The agent RPC's call for a turn of a person's message that Core starts itself. The gateway takes the chat an
+    answer goes to from the session's last message, and refuses the call when a forget left none, so Core names it."""
+    chat = int(row["chat_id"])
+    params = {
+        "message": text,
+        "sessionKey": session_key(chat, thread, agents),
+        "deliver": True,
+        "channel": "telegram",
+        "to": str(chat),
+        "idempotencyKey": run_id,  # a retry after a lost answer runs it once
+    }
+    return params if thread is None else params | {"threadId": str(thread)}
+
+
 class Replay:
     def __init__(
         self,
@@ -126,6 +142,7 @@ class Replay:
         # an entry Core cannot take, put aside: its person was promised an answer, so they and the owner are told
         # (#307, #371); (chat, message id) from the entry's name, None for a name not of the plugin's; its topic
         self.held: Callable[[int | None, int | None, int | None], None] | None = None
+        self._untidy: set[str] = set()  # names of the spool folder's files that could not be read or moved
         self._failing: dict[str, tuple[int, float]] = {}  # entry name: (failed tries, monotonic time of the first)
         # row id: the calls made for its replay that failed, and when (monotonic) the next is due
         self._again: dict[int, tuple[int, float]] = {}
@@ -219,8 +236,10 @@ class Replay:
                         path.unlink()
             except FileNotFoundError:
                 continue  # the plugin renamed it meanwhile
-            except OSError:
-                log.exception("tidying the spool failed")  # looked at again at the next reading
+            except OSError as exc:  # looked at again at the next reading, in 5 s
+                if path.name not in self._untidy:
+                    self._untidy.add(path.name)
+                    log.warning("tidying the spool failed: %s", type(exc).__name__)
         if cut:
             self.events.log("spool_copy_removed", {"copies": cut})
         if removed:
@@ -441,12 +460,7 @@ class Replay:
         if unsure:
             self.conn.execute("UPDATE host_message SET forwarded = 1 WHERE id = ?", (row_id,))
         self.turns.preregister(run_id, boot, row_id)
-        params = {
-            "message": text,
-            "sessionKey": session_key(int(row["chat_id"]), thread_of(message), self.turns.agents),
-            "deliver": True,
-            "idempotencyKey": run_id,
-        }
+        params = turn_params(row, thread_of(message), self.turns.agents, text, run_id)
         try:
             await self.rpc(params)
         except Exception as exc:  # the gateway refused or did not answer: asked again while the row is open (#309)

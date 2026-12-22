@@ -136,6 +136,8 @@ async def test_a_spooled_message_becomes_one_row_and_one_replay_however_often_it
             "message": f"{UNSURE_MARK}\nhello",
             "sessionKey": SESSION,
             "deliver": True,
+            "channel": "telegram",  # the gateway knows no chat of a session it forgot
+            "to": str(MEMBER),
             "idempotencyKey": f"replay-{row_id}",
         }
     ]
@@ -314,6 +316,7 @@ async def test_a_replay_in_a_topic_runs_on_the_topics_session(stand):
     stand.later(10)
     await stand.replay.tick()
     assert stand.calls[0]["sessionKey"] == f"{SESSION}:thread:{MEMBER}:77"
+    assert (stand.calls[0]["to"], stand.calls[0]["threadId"]) == (str(MEMBER), "77")
 
 
 async def test_a_replay_whose_call_failed_is_asked_for_again_under_the_same_key(stand):

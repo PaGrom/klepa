@@ -7,6 +7,7 @@ the first call's answer and writes nothing.
 """
 
 from helpers import OWNER
+from klepa_core.host.turns import TurnRegistry
 from test_memory_tools import PERMIT, call, mem, turn  # noqa: F401  (mem is a fixture)
 from test_plan_tools import box  # noqa: F401  (a fixture)
 from test_tools import store
@@ -66,10 +67,11 @@ def test_a_read_repeated_by_a_second_run_is_read_again(mem):  # noqa: F811
     assert call(mem, "recall", {"about": "permit"}, run_id="10")["items"]  # the fact the first run remembered
 
 
-def test_a_second_attempt_of_a_resume_under_the_same_id_repeats_nothing(box):  # noqa: F811
+def test_a_second_attempt_under_the_same_run_id_repeats_nothing(box):  # noqa: F811
+    """OpenClaw asks a busy provider again as the same run, from the start of the turn (#301)."""
     turn(box, OWNER, "57", "pay the bill on the 20th", 10)
     params = {"text": "pay the bill", "date": "2027-01-20", "remind": [{}]}
     first = call(box, "plan", params, run_id="57")
-    box[0].conn.execute("UPDATE host_run SET registered_at = registered_at + 10 WHERE run_id = '57'")  # attempt 2
+    TurnRegistry(box[0].conn, None, clock=box[0].clock).prompt_built("57", "boot", OWNER, OWNER)  # attempt 2
     assert call(box, "plan", params, run_id="57") == first
     assert box[0].conn.execute("SELECT COUNT(*) FROM item").fetchone()[0] == 1

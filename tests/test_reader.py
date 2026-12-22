@@ -332,6 +332,41 @@ def test_a_week_whose_job_wrote_it_is_not_failed_by_a_late_launch_error(worker):
     assert conn.execute("SELECT state FROM week_summary").fetchone()[0] == "sent"
 
 
+def test_a_reading_out_of_time_while_the_provider_is_asked_again_backs_off(worker):
+    """OpenClaw asks a busy provider again for longer than a reading has: its end came too late, and the reading was
+    started anew at once, five times, then given up."""
+    from klepa_core.host import reader as reader_module
+
+    reader, conn, _, _, _, alerts, _ = worker
+    photo(conn, "p1", "owner")
+    reader.queue_reading("p1", 1)
+    asyncio.run(reader.step())
+    message = reader.current.message_id
+    reader.failing = lambda asked: "provider" if asked == message else None
+    reader.current.running_seconds = reader_module.READ_SECONDS
+    asyncio.run(reader.step())
+    row = conn.execute("SELECT state, uncounted, attempts, not_before FROM reading").fetchone()
+    assert (row["state"], row["uncounted"], row["attempts"]) == ("queued", 0, 0)
+    assert row["not_before"] > reader.clock()
+    assert "reading_stuck" not in alerts.raised
+
+
+def test_a_long_page_saved_in_part_after_a_failed_attempt_is_read_again(worker):
+    """The provider was busy once, then the second attempt ran out of time while it saved: a part is not the page."""
+    from klepa_core.host import reader as reader_module
+
+    reader, conn, _, _, _, _, _ = worker
+    photo(conn, "p1", "owner")
+    reader.queue_reading("p1", 1)
+    asyncio.run(reader.step())
+    saved(conn, conn.execute("SELECT id FROM reading").fetchone()[0], "p1")
+    reader.failing = lambda asked: "provider"
+    reader.current.running_seconds = reader_module.READ_SECONDS
+    asyncio.run(reader.step())
+    row = conn.execute("SELECT state, attempts FROM reading").fetchone()
+    assert (row["state"], row["attempts"]) == ("running", 1)  # another attempt, issued at once
+
+
 def test_failed_launches_pause_every_unit_and_tell_the_owner_once(worker):
     """Review I2: a gateway that refuses every job is no unit's fault: the reader waits as a whole, and says so."""
     from klepa_core.host import reader as reader_module
