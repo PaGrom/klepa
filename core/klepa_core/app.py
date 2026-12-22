@@ -220,12 +220,14 @@ class Backups:
     async def _take(self) -> None:
         self._takes += 1
         try:
-            await asyncio.to_thread(self.snapshots.take)
+            taken = await asyncio.to_thread(self.snapshots.take)
         except (SnapshotError, OSError, sqlite3.Error) as exc:
             self._failed = True
             self.alerts.raise_("snapshot_failed", error=type(exc).__name__)
             return
         self._failed = False
+        if taken.notes_error is not None:
+            self.alerts.raise_("notes_not_saved", error=taken.notes_error)
         await self.copy()
         try:
             await self.documents.call(self.snapshots.prune, timeout=SNAPSHOT_FOLDER_TIMEOUT_SECONDS)

@@ -163,7 +163,7 @@ The data directory must be mode 0700, on a local disk, and never inside iCloud o
 ├─ pictures/                  0700: each photo drawn once for the model, by its original's SHA-256 (stage 2c-2)
 ├─ jobs.stale-<time>/         a jobs folder Core could not remove at a start, moved aside (rare; remove it by hand)
 ├─ core.lock                  one Core per data directory
-├─ snapshots/                 signed snapshots of core.db, <day>-g<generation>/
+├─ snapshots/                 signed snapshots of core.db and the members' notes, <day>-g<generation>/
 ├─ logs/                      Core's stdout and stderr under launchd, 0600, tokens redacted
 ├─ run/adapter.sock           the adapter plugin's Unix socket, 0600
 ├─ host/                      0700, out of Time Machine and snapshots: Core's own gateway
@@ -267,6 +267,21 @@ It is signed with HMAC-SHA256 over canonical JSON. A card without a valid signat
 - A snapshot is built under a `.partial-` name and renamed when complete, locally and then in `documents/_klepa/snapshots/<day>-g<generation>/`. A crash leaves nothing under a final name, and the start-up sweep removes the rest.
 - Retention counts good snapshots only: the latest of each of the last 14 days and the first of each of the last 12 months. A snapshot that failed its integrity check stays two weeks for diagnosis and is never copied.
 - `privacy_journal_head` is the privacy journal's head when the snapshot was taken (below).
+- **What each member's agent noted** goes with it (`klepa_core/notes.py`; #494 part E): OpenClaw's memory files of each
+  member's agent, `MEMORY.md` and `memory/*.md`, in `notes/m<k>/`, each with its SHA-256 in the signed manifest. So the
+  notes are always those of the `core.db` they lie beside, and are kept, copied and removed with it. They hold stand-ins
+  for ids, usernames and last names. Nothing else of OpenClaw's is taken: its stores hold the model's sign-in, the search
+  index is built again from the notes, and the sessions are not needed. Notes that cannot be taken never hold the
+  snapshot back: it goes without them, and the owner is told (`notes_not_saved`).
+
+```mermaid
+flowchart LR
+    DB[(core.db)] -->|VACUUM INTO, checked| P[.partial-day-g]
+    W["host/workspace-m1, m2, …<br/>MEMORY.md, memory/*.md"] -->|plain files only| P
+    P -->|manifest with every SHA-256, signed| S[snapshots/day-g]
+    S -->|copied, checked again| D[documents/_klepa/snapshots/day-g]
+    O["OpenClaw's stores<br/>sign-in, sessions, index"] -. never .-> P
+```
 - The host's messages that wait to be sent are blanked in the copy: a snapshot never holds a family conversation.
 - The signing key lives in `keys/` and on paper: `keys paper-backup` prints it for the owner.
 
@@ -344,12 +359,18 @@ stopped (`service uninstall`).
      later today runs at its time.
    - Messages that came in after the snapshot are not handled again. The report counts them per person, never with
      their text.
-6. **The report**, in the terminal and then in the service bot. It lists:
+6. **The members' notes** (#494 part E). Once `core.db` is in place, each note of the snapshot that is not there now is
+   put back into its member's agent, for the agents the restored `core.db` knows. A note that is there stays as it is: it
+   is at least as new, so a restore for `core.db`'s sake takes nothing Klepa noted since, and on a new Mac all of them
+   come back. Nothing is overwritten or removed. A note that does not match the manifest brings none back, and takes no
+   `core.db` with it: the terminal says so. `forget` hides facts and habits in `core.db` only, so what a note says of a
+   thing hidden since comes back with it.
+7. **The report**, in the terminal and then in the service bot. It lists:
    - members and roles to confirm, as the config has them;
    - what was hidden, shown, recreated or set aside;
    - what was not sent;
    - the messages since the snapshot.
-7. **HOLD of restore.** At start, Core holds until the owner presses «Leave the restore» under the report:
+8. **HOLD of restore.** At start, Core holds until the owner presses «Leave the restore» under the report:
    - updates are only journalled;
    - a member hears the fixed `hold` answer once an hour;
    - nothing else runs: no host, reminders, readings or drafts;

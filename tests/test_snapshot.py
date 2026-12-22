@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from klepa_core import db, snapshot
+from klepa_core import db, notes, snapshot
 from klepa_core.snapshot import PARTIAL_PREFIX, SnapshotError, Snapshotter, dir_name, keep_generations, verify_snapshot
 
 KEY = b"s" * 32
@@ -238,3 +238,72 @@ def test_a_hide_during_the_snapshot_is_not_claimed_by_its_manifest(setup, monkey
     manifest = verify_snapshot(snapshotter.root / info.name, KEY)
     assert journal.head()["seq"] == 1
     assert manifest["privacy_journal_head"] == {"seq": 0, "hash": ZERO}
+
+
+# ---- #494 part E: what each member's agent noted goes with the snapshot ---------------------------------------------
+
+
+def note(cfg, agent, name, text):
+    path = cfg.host_dir / f"workspace-{agent}" / name
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def test_a_snapshot_holds_each_members_notes_under_its_signature_and_so_does_its_copy(setup):
+    cfg, _, snapshotter, _ = setup
+    cfg.documents_dir.mkdir(parents=True, exist_ok=True)
+    note(cfg, "m1", "MEMORY.md", "likes tea")
+    note(cfg, "m2", "memory/2026-10-04.md", "the parcel is at the pharmacy")
+    info = snapshotter.take()
+    assert info.notes_error is None
+    assert snapshotter.copy_pending() == 1
+    for folder in (snapshotter.root / info.name, snapshotter.documents_root / info.name):
+        manifest = verify_snapshot(folder, KEY)
+        assert notes.read(folder, manifest) == {
+            "m1/MEMORY.md": b"likes tea",
+            "m2/memory/2026-10-04.md": b"the parcel is at the pharmacy",
+        }
+
+
+def test_only_the_members_own_notes_are_taken(setup, tmp_path):
+    cfg, _, snapshotter, _ = setup
+    note(cfg, "m1", "memory/2026-10-04.md", "mine")
+    note(cfg, "m1", "memory/.dreams/corpus.md", "OpenClaw's own work")
+    note(cfg, "m1", "secrets.md", "no note of the memory")
+    (tmp_path / "elsewhere.md").write_text("not Klepa's")
+    (cfg.host_dir / "workspace-m1" / "memory" / "link.md").symlink_to(tmp_path / "elsewhere.md")
+    main = cfg.host_dir / "workspace" / "memory"
+    main.mkdir(parents=True)
+    (main / "2026-10-04.md").write_text("main keeps none")
+    info = snapshotter.take()
+    manifest = verify_snapshot(snapshotter.root / info.name, KEY)
+    assert [entry["path"] for entry in manifest["notes"]] == ["m1/memory/2026-10-04.md"]
+
+
+def test_notes_that_cannot_be_taken_never_hold_the_snapshot_back(setup):
+    cfg, _, snapshotter, _ = setup
+    note(cfg, "m1", "MEMORY.md", "x" * (notes.MAX_BYTES + 1))
+    info = snapshotter.take()
+    assert info.notes_error == "NotesError"
+    folder = snapshotter.root / info.name
+    assert verify_snapshot(folder, KEY)["notes"] == []
+    assert not (folder / notes.SUBDIR).exists()
+
+
+def test_a_changed_note_is_never_taken_for_the_signed_one(setup):
+    cfg, _, snapshotter, _ = setup
+    note(cfg, "m1", "MEMORY.md", "likes tea")
+    info = snapshotter.take()
+    folder = snapshotter.root / info.name
+    (folder / notes.SUBDIR / "m1" / "MEMORY.md").write_text("likes coffee")
+    manifest = verify_snapshot(folder, KEY)  # core.db is whole: it can still be restored
+    with pytest.raises(notes.NotesError, match="does not match"):
+        notes.read(folder, manifest)
+    with pytest.raises(notes.NotesError, match="path"):
+        notes.read(folder, {"notes": [{"path": "../../keys/x.md", "sha256": "", "size": 0}]})
+
+
+def test_a_snapshot_from_before_the_notes_has_none(setup):
+    _, _, snapshotter, _ = setup
+    assert notes.read(snapshotter.root, {"generation": 1}) == {}

@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from . import cards
+from . import cards, notes
 from .config import Config
 from .db import VOICE_SUFFIXES, connect, migrate, seed, transaction
 from .durable import fsync_dir, sha256_of
@@ -31,6 +31,7 @@ from .events import EventLog, utc_now_iso
 from .evidence import ingest_key
 from .gatekeeper.outbox import Outbox
 from .host.sessions import RESTORE_MARK
+from .keys import KeyFileError
 from .locale import Locale
 from .privacy import MIRROR_SUBDIR, ZERO, PrivacyJournal, entry_hash, mirror_name, read_mirror, verify_entry
 from .reminders import skip_through
@@ -149,6 +150,9 @@ class Report:
     window_messages: dict[str, int] = field(default_factory=dict)
     members: list[dict[str, Any]] = field(default_factory=list)
     settings: dict[str, str] = field(default_factory=dict)
+    notes_back: int = 0  # members' notes put back, and those that were there and stayed (#494 part E)
+    notes_stayed: int = 0
+    notes_problem: str = ""  # why none came back
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False, sort_keys=True)
@@ -498,6 +502,13 @@ def prepare(
     for path, folder in moves:
         if path.exists():
             _move_aside(path, folder)
+    # last, and on its own: core.db is restored by now, and a note that cannot be put back takes nothing with it
+    try:
+        report.notes_back, report.notes_stayed = notes.bring_back(
+            cfg.host_dir, cfg.core_db_path, notes.read(snapshot_dir, manifest)
+        )
+    except (OSError, sqlite3.Error, KeyFileError, notes.NotesError) as exc:
+        report.notes_problem = str(exc) if isinstance(exc, notes.NotesError) else type(exc).__name__
     return report
 
 
@@ -722,6 +733,8 @@ def describe(report: Report) -> str:
         f"Not sent again: {report.sends_failed} messages; reminders passed over: {report.reminders_skipped}.",
         "Messages since the snapshot, not handled again: "
         + (", ".join(f"{person} {count}" for person, count in sorted(report.window_messages.items())) or "none"),
+        f"Members' notes: {report.notes_back} put back, {report.notes_stayed} were there and stayed."
+        + (f" Not all: {report.notes_problem}." if report.notes_problem else ""),
         "Members: " + ", ".join(f"{member['name']} ({member['role']})" for member in report.members),
     ]
     if report.rollback:

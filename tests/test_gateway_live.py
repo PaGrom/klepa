@@ -2773,6 +2773,42 @@ async def test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds
             assert str(OWNER).encode() not in raw
 
 
+async def test_g4_notes_a_restore_put_back_are_found_by_the_member_they_belong_to(stand_args, fake_model, tmp_path):
+    """G4 (#494 part E): on a new Mac OpenClaw has no index and no sessions: the notes a snapshot brought back are
+    files Core wrote before the gateway ever ran, and OpenClaw finds them, for their own member only."""
+    from klepa_core import notes
+    from klepa_core.host import standins
+
+    def script(request):
+        if "WHERE-IS-IT" in request.human and not request.tool_results:
+            return fakemodel.Call("memory_search", {"query": "bike lock code"})
+        if request.tool_results:
+            return fakemodel.Say("FOUND: " + request.tool_results[-1])
+        return fakemodel.Say("OK")
+
+    def restored(cfg):
+        """What the other Mac noted, as its snapshot holds it, put back here before the first start."""
+        there, taken = tmp_path / "other-mac" / "host", tmp_path / "taken"
+        taken.mkdir(mode=0o700)
+        with contextlib.closing(db.connect(cfg.core_db_path)) as conn:
+            index = standins.assign(conn, cfg.members)
+        note = there / f"workspace-m{index['member']}" / "memory" / "2026-12-01.md"
+        note.parent.mkdir(mode=0o700, parents=True)
+        note.write_text("- bike lock code ZEBRA42\n")
+        manifest = {"notes": notes.save(there, taken)}
+        assert notes.bring_back(cfg.host_dir, cfg.core_db_path, notes.read(taken, manifest)) == (1, 0)
+
+    fake_model.script = script
+    async with stand(stand_args, fake_model, before_start=restored) as live:
+        await ready(live)
+        live.telegram.add_text(MEMBER, "WHERE-IS-IT?")
+        await wait_until(lambda: any("FOUND:" in text for text in live.sent()), timeout=90)
+        assert "ZEBRA42" in next(text for text in live.sent() if "FOUND:" in text)
+        live.telegram.add_text(OWNER, "WHERE-IS-IT?")
+        await wait_until(lambda: sum("FOUND:" in text for text in live.sent()) == 2, timeout=90)
+        assert "ZEBRA42" not in [text for text in live.sent() if "FOUND:" in text][1]
+
+
 async def test_g7_every_request_of_a_turn_a_flush_a_compaction_and_a_search_passes_the_guard(stand_args, fake_model):
     """G7: the provider-side requests equal the guarded ones: OpenClaw's own runs (a flush, a compaction's summary, a
     search's turn) go through before_model_request like a person's turn, so the guard's witness never misses one and

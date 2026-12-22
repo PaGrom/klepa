@@ -105,6 +105,7 @@ def test_a_typed_head_older_than_the_snapshot_is_fine(mirrored):
 
 # ---- Task 2: prepare ------------------------------------------------------------------------------------------------
 import hashlib  # noqa: E402
+import shutil  # noqa: E402
 import sqlite3  # noqa: E402
 import time  # noqa: E402
 from dataclasses import dataclass  # noqa: E402
@@ -732,3 +733,62 @@ def test_an_old_vault_card_counts_from_the_restore(scene):
     voice_card(scene.cfg, "ev-o", expired=False, channel="vault", name="old.ogg")
     conn, _ = restore(scene, folder, now=T0 + 7200)
     assert conn.execute("SELECT imported_at FROM evidence WHERE id = 'ev-o'").fetchone()[0] == T0 + 7200
+
+
+# ---- #494 part E: the members' notes ----
+
+
+def noted(scene, *ks):
+    """Agents Core numbered, each with a note, in a snapshot."""
+    for k, person in zip(ks, ("owner", "member"), strict=False):
+        scene.conn.execute("INSERT INTO member_mask(person_id, k, assigned_at) VALUES (?, ?, 1)", (person, k))
+    for k in ks:
+        folder = scene.cfg.host_dir / f"workspace-m{k}" / "memory"
+        folder.mkdir(mode=0o700, parents=True)
+        (folder / "2026-10-04.md").write_text(f"note of m{k}")
+    return snapshot(scene)
+
+
+def test_on_a_new_mac_the_notes_come_back(scene):
+    folder = noted(scene, 1, 2)
+    shutil.rmtree(scene.cfg.host_dir)
+    _, report = restore(scene, folder)
+    assert (report.notes_back, report.notes_stayed, report.notes_problem) == (2, 0, "")
+    for k in (1, 2):
+        path = scene.cfg.host_dir / f"workspace-m{k}" / "memory" / "2026-10-04.md"
+        assert path.read_text() == f"note of m{k}"
+        assert path.stat().st_mode & 0o777 == 0o600
+    from klepa_core.restore import describe
+
+    assert "2 put back" in describe(report)
+
+
+def test_a_note_that_is_there_stays_as_it_is(scene):
+    """It is at least as new as the snapshot's: a restore for core.db's sake takes nothing Klepa noted since."""
+    folder = noted(scene, 1)
+    note = scene.cfg.host_dir / "workspace-m1" / "memory" / "2026-10-04.md"
+    note.write_text("newer")
+    _, report = restore(scene, folder)
+    assert (report.notes_back, report.notes_stayed) == (0, 1)
+    assert note.read_text() == "newer"
+
+
+def test_notes_of_an_agent_the_restored_db_does_not_know_stay_out(scene):
+    folder = scene.cfg.host_dir / "workspace-m7" / "memory"
+    folder.mkdir(mode=0o700, parents=True)
+    (folder / "2026-10-04.md").write_text("nobody's")
+    taken = snapshot(scene)
+    shutil.rmtree(scene.cfg.host_dir)
+    _, report = restore(scene, taken)
+    assert (report.notes_back, report.notes_stayed) == (0, 0)
+    assert not (scene.cfg.host_dir / "workspace-m7").exists()
+
+
+def test_a_broken_note_takes_no_core_db_with_it(scene):
+    folder = noted(scene, 1)
+    shutil.rmtree(scene.cfg.host_dir)
+    (folder / "notes" / "m1" / "memory" / "2026-10-04.md").write_text("changed")
+    conn, report = restore(scene, folder)
+    assert conn.execute("SELECT state FROM restore").fetchone()[0] == "hold"
+    assert "does not match" in report.notes_problem
+    assert not (scene.cfg.host_dir / "workspace-m1").exists()

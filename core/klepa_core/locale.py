@@ -299,6 +299,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_permission_denied": ("error", "interpreter"),
     "alert_channel_dead": ("error",),
     "alert_snapshot_failed": ("error",),
+    "alert_notes_not_saved": ("error",),
     "alert_privacy_mirror_failed": ("error",),
     "alert_full_path_failed": ("step",),
     "alert_member_blocked": ("person",),
