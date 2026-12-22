@@ -1899,7 +1899,7 @@ OpenClaw reads the message, and Core learns of it only from the plugin's `before
   reply path names no run: the plugin finds the run whose reply in the same chat held the failed text (the text the
   person is sent, Core's failure text included), among the gateway's last 50 replies of the last ten minutes, kept
   in memory only. A failed send that was no run's reply (a hold notice) reopens nothing.
-- **A miss.** A row still open ten minutes on, with no run alive, is told to the person once, under their message and
+- **A miss.** A row still open ten minutes on, with no run alive in the present gateway, is told to the person once, under their message and
   in its tab (`message_lost`, which quotes none of it), and marked `missed_at`. No run claims it after that, and a
   replay of it is handled. Rows older than a day, or whose run finished, are never told. The owner hears of it from the silence alert. Time with the
   gateway down or the Mac asleep does not count. A replayed row has ten minutes more from its replay. The mark and the
@@ -2024,7 +2024,25 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   replay. So is a replay Core was stopped in the middle of. Later messages of the chat wait their turn.
 
   A row with no run that was never spooled is never replayed. OpenClaw may still hold it behind the same person's
-  long turn, and a second run of it would show a refusal. A run whose prompt is no row's text, and no longer than
+  long turn, and a second run of it would show a refusal.
+
+  **When the gateway dies under a replay** (a text Core ran itself: a quick answer, a spooled message, one in a tab not
+  bound yet, a question held behind a file), it is made once more, after the same two minutes and as
+  `replay-<row>-again`, behind the files of that chat whose turn died with it. When that one died too, nothing brings an
+  answer any more, and the person is told as soon as the two minutes are over (`Replay.gone`): a message that takes the
+  gateway down with it must not do so for ever.
+
+```mermaid
+flowchart TD
+  D["the gateway dies under a turn Core ran"] --> W["a new gateway is ready: two minutes for<br/>what the dead one had left to send"]
+  W --> A{"answered meanwhile?"}
+  A -->|yes| E["done"]
+  A -->|no| S{"the first run<br/>or the second?"}
+  S -->|the first| R["run once more: replay-row-again"]
+  S -->|the second| L["the person is told now"]
+```
+
+  A run whose prompt is no row's text, and no longer than
   them, is another message's (one whose dispatch Core missed): it is refused, not given the newest row, and a
   spooled row is never a stranger's newest.
 - **A tombstoned session.** OpenClaw gives up a resumed turn after three failed tries and then only sends reminders,
@@ -2381,7 +2399,8 @@ sequenceDiagram
 - **No answer.** A turn the person got no answer from is started once more, as `replay-<row>-again`. That covers a
   turn that was blocked, refused, failed to start, had its reply never sent, or died with its gateway past the resume
   window. A start whose call failed goes again under the same key, unless its run came after all. If the second
-  start brings no answer either, the ledger tells the person ten minutes after it, as for a text. The time the
+  start brings no answer either, the ledger tells the person ten minutes after it, or once its gateway died under it too
+  and the two minutes are over, as for a text. The time the
   batch was being read does not count.
 - **One owner.** The parts Core took are its file loop's alone: settle passes them over, so a large file left by a
   stop holds no dispatch after a start (#346), and takes the loop's lock, and a dispatch of the
