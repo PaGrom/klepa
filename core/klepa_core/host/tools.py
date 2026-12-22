@@ -91,7 +91,6 @@ ONCE_PER_MESSAGE = frozenset(
         "learn_habit",
         "forget",
         "offer_workflow",
-        "offer_answers",
         "matter",
         "plan",
         "done",

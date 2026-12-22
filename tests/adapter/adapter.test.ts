@@ -1516,17 +1516,18 @@ test("a message that could not be spooled is warned of beside why Core missed it
 });
 
 test("a failed send with no run is told by the run whose reply it was, else not at all", async () => {
-  const core = fakeCore(() => ({ ok: true, outcome: "pass" }));
+  const core = fakeCore(() => ({ ok: true, instruction: "I", tools_allow: [], outcome: "pass" }));
   const { link: one, cleanup } = link(core.post);
   try {
     const hooks = hookHandlers(one, () => {}, { retries: new Retries(() => {}, Date.now, false) });
+    await hooks.before_prompt_build({}, { runId: "r1", sessionKey: "agent:main:telegram:direct:42" });
     await hooks.before_agent_run({ prompt: "hi" }, { runId: "r1", sessionKey: "agent:main:telegram:direct:42" });
     hooks.reply_payload_sending(
       { payload: { text: "the first part. the second part." } },
       { runId: "r1", sessionKey: "agent:main:telegram:direct:42" },
     );
     core.seen.length = 0;
-    await hooks.message_sent({ content: "the second part.", success: false }, { conversationId: "42" });
+    await hooks.message_sent({ content: "the first part. the second part.", success: false }, { conversationId: "42" });
     await hooks.message_sent({ content: "the maintenance notice", success: false }, { conversationId: "42" });
     assert.deepEqual(
       core.seen.map((m) => [m.type, m.run_id, m.success, m.content]),
@@ -1538,13 +1539,17 @@ test("a failed send with no run is told by the run whose reply it was, else not 
 });
 
 test("a failed send is matched only to a reply in its own chat", async () => {
-  const core = fakeCore(() => ({ ok: true, outcome: "pass" }));
+  const core = fakeCore(() => ({ ok: true, instruction: "I", tools_allow: [], outcome: "pass" }));
   const { link: one, cleanup } = link(core.post);
   try {
     const retries = new Retries(() => {}, Date.now, false);
     const first = hookHandlers(one, () => {}, { retries });
     const second = hookHandlers(one, () => {}, { retries }); // OpenClaw registers the plugin twice
     const session = (chat: number) => `agent:main:telegram:direct:${chat}`;
+    for (const [runId, chat] of [["rb", 7], ["ra", 42]] as const) {
+      await first.before_prompt_build({}, { runId, sessionKey: session(chat) });
+      await first.before_agent_run({ prompt: "hi" }, { runId, sessionKey: session(chat) });
+    }
     first.reply_payload_sending({ payload: { text: "Done." } }, { runId: "rb", sessionKey: session(7) });
     first.reply_payload_sending({ payload: { text: "Done. Added milk." } }, { runId: "ra", sessionKey: session(42) });
     core.seen.length = 0;
@@ -1576,6 +1581,40 @@ test("replies of one text are told by their own runs, in the order they were mad
       core.seen.filter((m) => m.type === "turn_sent").map((m) => [m.run_id, m.success]),
       [["same-1", true], ["same-2", false], ["named-1", true], ["long-1", true]],
     );
+  } finally {
+    cleanup();
+  }
+});
+
+test("a send without a name is not taken for a named run's, one cancelled, or one that never left", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { core, hooks, admit, cleanup } = sending();
+  try {
+    const chat = "333042";
+    const ctx = { conversationId: `telegram:${chat}` };
+    const reply = (runId: string, words: string) => hooks.reply_payload_sending({ payload: { text: words }, runId }, ctx);
+    const sent = (success: boolean, content: string) => hooks.message_sent({ success, content, to: chat }, { conversationId: chat });
+    const told = async () => {
+      await settle();
+      await settle();
+      return core.seen.splice(0).filter((m) => m.type === "turn_sent").map((m) => [m.run_id, m.success]);
+    };
+    for (const runId of ["replay-5", "plain-1", "plain-2", "plain-3", "plain-4"]) await admit(runId, chat);
+    reply("replay-5", "Done");
+    reply("not-admitted", "Done"); // cancelled: it leaves for nobody
+    reply("plain-1", "Done");
+    await sent(false, "Done");
+    assert.deepEqual(await told(), [["plain-1", false]]);
+    reply("plain-2", "Noted"); // approved, and never sent
+    t.mock.timers.tick(120_000);
+    reply("plain-3", "Noted");
+    await sent(true, "Noted");
+    assert.deepEqual(await told(), [["plain-3", true]]);
+    reply("plain-4", "All noted. Done, I will remind you.");
+    await sent(true, "All noted"); // a part of it is no send of it
+    assert.deepEqual(await told(), []);
+    await sent(false, "All noted. Done, I will remind you.");
+    assert.deepEqual(await told(), [["plain-4", false]]);
   } finally {
     cleanup();
   }

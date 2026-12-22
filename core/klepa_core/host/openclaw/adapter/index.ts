@@ -83,6 +83,8 @@ export const SPOOL_TRIES = 50; // and those Core refuses among them
 // the last 50 replies of the last 10 minutes, kept in memory only (1b-2b re-review).
 export const REPLIES_KEEP = 50;
 export const REPLIES_FOR_MS = 600_000;
+const SEND_TAKES_MS = 60_000; // a reply is sent at once; with Telegram slow or away, within this
+const REPLAY_PREFIX = "replay-"; // Core's name of a replay (turns.py), whose sends OpenClaw names
 // OpenClaw's own run after a gateway restart, which resumes an interrupted turn: the source its provenance names
 // (2026.12.16: session-restart-resume-*.mjs; a live test holds the shipped code to it)
 export const RESTART_SOURCE = "restart";
@@ -998,8 +1000,9 @@ function replyByHash(chat: string | undefined, content: string): string | undefi
 }
 
 /** The run a send was of. OpenClaw names it, or sends a reply to an ordinary text without a name: then the reply in
- * that chat it says the text of, the oldest not told of yet, as replies leave in their order (#355); else the newest
- * that holds the text. */
+ * that chat with the text it says, whole, as OpenClaw tells of each send. Replies leave in their order, so of several
+ * it is the oldest not told of yet (#355), but one that waits longer than a send takes never left: then the newest.
+ * A replay's sends are named, so its reply is another's only when no other fits. */
 function replyOf(named: string | undefined, chat: string | undefined, content: string | undefined): string | undefined {
   const replies = recentReplies();
   const now = Date.now();
@@ -1007,9 +1010,15 @@ function replyOf(named: string | undefined, chat: string | undefined, content: s
   if (content === undefined) return named;
   const hash = sendHash(content);
   const open = replies.filter(
-    (reply) => reply.told !== true && now - reply.at <= REPLIES_FOR_MS && (named === undefined ? reply.chat === chat : reply.runId === named),
+    (reply) =>
+      reply.told !== true &&
+      now - reply.at <= REPLIES_FOR_MS &&
+      (named === undefined ? reply.chat === chat : reply.runId === named) &&
+      sendHash(reply.text) === hash,
   );
-  const found = open.find((reply) => sendHash(reply.text) === hash) ?? open.findLast((reply) => reply.text.includes(content));
+  const unnamed = open.filter((reply) => !reply.runId.startsWith(REPLAY_PREFIX));
+  const fits = unnamed.length > 0 ? unnamed : open;
+  const found = fits.find((reply) => now - reply.at <= SEND_TAKES_MS) ?? fits.at(-1);
   if (found !== undefined) found.told = true;
   return named ?? found?.runId;
 }
@@ -2321,11 +2330,12 @@ export function hookHandlers(
       // What the person is sent, as message_sent will carry it: a failed send that names no run is matched to it (#313)
       const sent = failed ? failure : blocked !== null ? blocked[1] : defused;
       const chat = chatOf(ctx);
-      if (runId !== undefined && chat !== undefined && typeof sent === "string" && sent.length > 0) {
+      const leaves = () => {
+        if (runId === undefined || chat === undefined || typeof sent !== "string" || sent.length === 0) return;
         const replies = recentReplies();
         replies.push({ at: Date.now(), runId, chat, text: sent });
         if (replies.length > REPLIES_KEEP) replies.shift();
-      }
+      };
       // Core sends its own buttons itself: a reply's buttons could only be the model's, and a klepa: one would forge
       // a press (1b-3), so none leaves
       const telegram = isRecord(payload.channelData) && isRecord(payload.channelData.telegram);
@@ -2347,11 +2357,13 @@ export function hookHandlers(
       const final = (result?.payload ?? payload).text;
       if (passed) {
         if (typeof final === "string") approvals.approve(chat, final); // no chat named: any chat's send may take it
+        leaves();
         return result;
       }
       const given = blocked?.[1];
       if (given !== undefined && approvals.wasIssued(given, chat)) {
         approvals.approve(chat, given);
+        leaves();
         return result;
       }
       return cancelled(payload.isError === true ? "error" : "no_run", chat);
