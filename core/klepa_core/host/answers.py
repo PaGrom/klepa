@@ -74,10 +74,12 @@ class QuickAnswers:
         for key in stale:
             del self._offered[key]
 
-    def attach(self, chat_id: int, reply_to: int, sent_message_id: int) -> bool:
+    def attach(self, chat_id: int, reply_to: int, sent_message_id: int | None) -> bool:
         """OpenClaw sent the model's answer to this message of the person's (1b-8, #350): the offered buttons go on
         it by Core's own edit, once (a long answer's later parts get none). A press finds the message
-        by the edit's key."""
+        by the edit's key. Without its id there is nothing to put them on: a later part may bring one."""
+        if sent_message_id is None:
+            return False
         offer = self._offered.pop((chat_id, reply_to), None)
         if offer is None:
             return False

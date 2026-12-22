@@ -295,6 +295,11 @@ class TurnRegistry:
         ).fetchone()
         return None if row is None or row[0] is None or row[1] is None else (int(row[0]), int(row[1]))
 
+    def send_failed(self, run_id: str) -> bool:
+        """OpenClaw could not send the run's answer: its message is the replay's."""
+        row = self.conn.execute("SELECT send_failed_at FROM host_run WHERE run_id = ?", (run_id,)).fetchone()
+        return row is not None and row[0] is not None
+
     def telegram_message(self, host_message_id: int | None) -> int | None:
         """The Telegram id of the message a run answers: its reply quotes it (1b-7a, F2)."""
         if host_message_id is None:

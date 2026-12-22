@@ -814,18 +814,19 @@ def _ledger_parts(
     return (lambda: adapter.boots.boot_id), reset
 
 
-def _each(*calls: Callable[[int, int, int], object]) -> Callable[[int, int, int], None]:
-    """What goes once OpenClaw sent the model's answer to a person's message, in order: the quick answers'
-    buttons on it (1b-8), then Core's lines and cards for that message alone under it (#541)."""
+def _each(*calls: Callable[..., object]) -> Callable[..., None]:
+    """These calls in order, as one. Once OpenClaw sent the model's answer to a person's message: the quick answers'
+    buttons on it (1b-8), then Core's lines and cards for that message alone under it (#541); once its run ended with
+    perhaps no answer, those lines and cards soon (#548)."""
 
-    def sent(chat_id: int, reply_to: int, sent_message_id: int) -> None:
+    def told(*args: int | None) -> None:
         for call in calls:  # one that fails holds no other: what it kept goes by its own loop's fallback
             try:
-                call(chat_id, reply_to, sent_message_id)
+                call(*args)
             except Exception:
-                log.exception("a sent answer's follow-up failed")
+                log.exception("a turn's follow-up failed")
 
-    return sent
+    return told
 
 
 def _agent_probes(
@@ -1342,6 +1343,7 @@ async def run_service(
                     loops_of_workflows: list[tuple[str, Loop]] = [("workflows", workflow_buttons.run)]
                     # once OpenClaw sent the answer: its buttons on it (#350), then Core's lines under it (#541)
                     host.adapter.answer_sent = _each(answers.attach, reminders.say_now, workflow_buttons.say_now)
+                    host.adapter.run_ended = _each(reminders.run_ended, workflow_buttons.run_ended)  # #548
                     if attachments is not None:
                         attachments.answers = answers
                         attachments.workflow_buttons = workflow_buttons

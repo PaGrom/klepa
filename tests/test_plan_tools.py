@@ -2442,3 +2442,32 @@ def test_a_reminder_set_inside_the_lead_of_the_last_day_comes_and_is_shown(box):
     at(box, 2027, 1, 15, 13, 0, 1)
     assert box[0].reminders.fire_due() == 1
     assert rows(box[0].conn, "SELECT item_occurrence FROM reminder_firing") == [("2027-01-17",)]
+
+
+def test_a_run_that_ended_without_an_answer_says_cores_lines_soon(box):
+    """#548: tool calls alone, or a cancelled send, left them waiting two minutes. Not at once: OpenClaw may still be
+    sending the answer when the run ends."""
+    after_a_letter(box)
+    remind(box, {"text": "pay", "date": "2027-01-15", "time": "18:00", "for": "member"})
+    reminders, start = box[0].reminders, box[0].reminders.clock()
+    count = "SELECT COUNT(*) FROM outbound WHERE idempotency_key LIKE 'reminder_ask:%'"
+    reminders.clock = lambda: start + 20
+    assert reminders.say_unsaid() == 0  # its run goes on
+    reminders.run_ended(OWNER, 10)
+    assert reminders.say_unsaid() == 0
+    reminders.clock = lambda: start + 49
+    assert reminders.say_unsaid() == 0
+    reminders.clock = lambda: start + 50
+    assert reminders.say_unsaid() == 1
+    assert rows(box[0].conn, count) == [(1,)]
+    reminders.run_ended(OWNER, 10)  # nothing waits: nothing to do
+
+
+def test_an_ended_run_never_makes_a_line_wait_longer(box):
+    after_a_letter(box)
+    remind(box, {"text": "pay", "date": "2027-01-15", "time": "18:00", "for": "member"})
+    reminders, start = box[0].reminders, box[0].reminders.clock()
+    reminders.clock = lambda: start + 119
+    reminders.run_ended(OWNER, 10)
+    reminders.clock = lambda: start + 120
+    assert reminders.say_unsaid() == 1
