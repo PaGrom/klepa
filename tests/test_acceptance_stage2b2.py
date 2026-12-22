@@ -227,7 +227,9 @@ async def test_a_press_is_answered_while_a_file_is_still_being_kept(cfg, fake_tg
         await asyncio.wait_for(keeping.wait(), 10)
         note = {"message_id": 4242, "date": 1, "chat": {"id": OWNER, "type": "private"}, "text": "a note"}
         fake_tg.press(OWNER, note, "klepa:" + "a" * 32)
-        await wait_until(lambda: expired in core.sent(), timeout=10)
-        assert not query(cfg, "SELECT 1 FROM evidence")  # the file is not kept yet
-        done.set()
+        try:
+            await wait_until(lambda: expired in core.sent(), timeout=10)
+            assert not query(cfg, "SELECT 1 FROM evidence")  # the file is not kept yet
+        finally:
+            done.set()  # else Core could not stop
         await wait_until(lambda: query(cfg, "SELECT 1 FROM evidence"), timeout=10)

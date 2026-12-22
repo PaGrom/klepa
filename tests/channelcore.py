@@ -85,7 +85,7 @@ class ChannelCore:
         self.open_door = open_door  # OpenClaw's allowlist and group policy drop nothing: Core's own refusal is left
         self.expect: Expectations | None = None
         self.relayed: list[dict[str, Any]] = []
-        self.failed: list[tuple[int, dict[str, Any]]] = []  # Core's answers to a hand-over that were no 200
+        self.failed: list[str] = []  # what the plugin handed a running Core that got no 200, and why
         self._relay: asyncio.Task[None] | None = None
         self._attaching: asyncio.Task[None] | None = None
         self._dispatched: set[tuple[Any, Any]] = set()
@@ -103,6 +103,8 @@ class ChannelCore:
         mp.setattr(app, "_main_prune", lambda *a, **k: None)
         mp.setattr(app, "_job_reset", lambda cfg: self._yes)
         mp.setattr(app, "_forget_chat", lambda cfg: self._yes)
+        mp.setattr(app.sessions, "delete_one", lambda *args: True)  # a reminder's words turn
+        mp.setattr(app.sessions, "reset", lambda *args: True)  # a cut turn OpenClaw gave up
         mp.setattr(rt, "openclaw_json", self._refused)
         mp.setattr(rt, "gateway_call", self._refused)
 
@@ -135,11 +137,15 @@ class ChannelCore:
         self.calls.append((kind, key))
         assert self.plugin is not None
         run_id = f"run-{secrets.token_hex(6)}"
-        await self.plugin.send("turn_start", run_id=run_id, session_key=key)
+        self._took("turn_start", *await self.plugin.send("turn_start", run_id=run_id, session_key=key))
         if kind == "model_probe":
-            await self.plugin.turn_reply(run_id)
+            self._took("turn_reply", *await self.plugin.turn_reply(run_id))
             return {"status": "ok", "result": {"payloads": [{"text": "ok"}]}}
         return {"status": "ok"}
+
+    def _took(self, what: str, status: int, answer: dict[str, Any]) -> None:
+        if status != 200:
+            self.failed.append(f"{what}: {status} {answer}")
 
     async def _forget(self, key: str) -> bool:
         self.calls.append(("forget", key))
@@ -217,7 +223,6 @@ class ChannelCore:
         self.plugin = FakeAdapter(socket, key_path.read_bytes())
         assert self.expect is not None
         self.plugin.heartbeat_fields = {
-            "channel": True,
             "registrations": [name for name in [*HOOKS, *CHANNEL_REGISTRATIONS] if name not in self.lacks],
             "plugin_sha256": rt.adapter_sha256(),
             "policy": dict(self.expect.policy),  # the plugin reads it from the config Core wrote
@@ -246,11 +251,12 @@ class ChannelCore:
                     self.relayed.extend(parts)
                     try:
                         status, answer = await (self.send(parts[0]) if len(parts) == 1 else self.send_album(parts))
-                    except Exception:  # Core died mid-dispatch: OpenClaw goes on with the next
+                    except Exception as exc:  # OpenClaw goes on with the next; a Core that is gone fails nothing
                         logging.getLogger(__name__).debug("dispatch failed", exc_info=True)
+                        if not self.stop.is_set() and self.core is not None and not self.core.done():
+                            self.failed.append(f"dispatch: {exc!r}")
                     else:
-                        if status != 200:
-                            self.failed.append((status, answer))
+                        self._took("dispatch", status, answer)
             await asyncio.sleep(0.02)
 
     def _dispatches(self, updates: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:

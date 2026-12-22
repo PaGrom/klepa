@@ -25,7 +25,7 @@ HOOKS = [
     "reply_payload_sending",
     "message_sending",
 ]
-# what else the real plugin lists once OpenClaw took it all (adapter/index.ts, `register`), in its order
+# what else the real plugin lists once OpenClaw took it all (adapter/index.ts, `register`)
 CHANNEL_REGISTRATIONS = [
     "message_received",
     "llm_input",
@@ -135,6 +135,7 @@ class FakeAdapter:
         while not stop.is_set():
             if self.beating:
                 with contextlib.suppress(OSError, aiohttp.ClientError):
-                    await self.heartbeat()
+                    status, _ = await self.heartbeat()
+                    assert status != 500, "Core failed on a heartbeat"
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(stop.wait(), every)

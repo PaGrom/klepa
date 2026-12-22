@@ -34,7 +34,7 @@ def text_of(content: Any) -> str:
 class Request:
     messages: list[dict[str, Any]]
     tools: list[str]
-    body: str = ""  # the whole request as it came, for a canary: a tool's description can carry a secret too (#455)
+    body: str = ""  # the whole request's JSON, for a canary: a tool's description can carry a secret too (#455)
 
     @property
     def system(self) -> str:

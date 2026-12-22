@@ -8,19 +8,13 @@ from pathlib import Path
 
 import pytest
 
+import channelcore
 import fakeadapter
 from channelcore import ChannelCore
 from helpers import MEMBER, query, wait_until
 from klepa_core.host import openclaw
 from klepa_core.host.adapter import AdapterServer
-from klepa_core.host.supervisor import (
-    CHANNEL_HOOKS,
-    PRESS_REGISTRATION,
-    RENDER_REGISTRATION,
-    REQUIRED_HOOKS,
-    STRIP_REGISTRATION,
-    HostTiming,
-)
+from klepa_core.host.supervisor import HostTiming
 
 FAST = HostTiming(tick=0.05, hold_after=1.0, channel_status=0.2, process_check=0.1)
 
@@ -100,7 +94,7 @@ async def test_the_scripted_plugin_gives_a_heartbeat_up_when_the_real_one_does(s
 
 async def test_a_plugin_without_the_model_request_guard_keeps_the_channel_stopped(channel_config, monkeypatch, fake_tg):
     """#564: the gate holds the scripted plugin to the reference table, as it holds the real one."""
-    soon = HostTiming(tick=0.05, first_heartbeat=1.0, channel_status=0.2, process_check=0.1)
+    soon = HostTiming(tick=0.05, first_heartbeat=3.0, channel_status=0.2, process_check=0.1)
     without = {"start_running": False, "lacks": ("transforms:files",), "timing": soon}
     core = ChannelCore(channel_config(), monkeypatch, fake_tg, **without)
     async with core:
@@ -112,8 +106,36 @@ async def test_a_plugin_without_the_model_request_guard_keeps_the_channel_stoppe
 
 
 def test_the_scripted_plugin_lists_what_the_real_one_does():
-    expected = REQUIRED_HOOKS | CHANNEL_HOOKS | {PRESS_REGISTRATION, STRIP_REGISTRATION, RENDER_REGISTRATION}
-    assert {*fakeadapter.HOOKS, *fakeadapter.CHANNEL_REGISTRATIONS} == expected
+    source = (Path(openclaw.__path__[0]) / "adapter" / "index.ts").read_text(encoding="utf-8")
+    listed = set(re.findall(r'^export const \w+_REGISTRATION = "([^"]+)"', source, re.MULTILINE))
+    for name in ("HOOKS", "CHANNEL_HOOKS"):
+        block = re.search(rf"^export const {name} = \[(.*?)\] as const", source, re.MULTILINE | re.DOTALL)
+        listed |= set(re.findall(r'^\s*"(\w+)"', block[1], re.MULTILINE))
+    assert {*fakeadapter.HOOKS, *fakeadapter.CHANNEL_REGISTRATIONS} == listed
+
+
+async def test_a_heartbeat_core_failed_fails_the_test(channel_config, monkeypatch, fake_tg):
+    core = await ChannelCore(channel_config(), monkeypatch, fake_tg).__aenter__()
+
+    def broken(self, boot_id, message):
+        raise RuntimeError("Core is broken")
+
+    monkeypatch.setattr(AdapterServer, "_heartbeat", broken)
+    await wait_until(lambda: core._beat.done(), timeout=10)
+    with pytest.raises(AssertionError, match="heartbeat"):
+        await core.__aexit__(None, None, None)
+
+
+async def test_a_hand_over_the_stand_itself_failed_fails_the_test(channel_config, monkeypatch, fake_tg):
+    def broken(*args, **kw):
+        raise KeyError("a bug in the facts")
+
+    monkeypatch.setattr(channelcore, "facts_of", broken)
+    core = await ChannelCore(channel_config(), monkeypatch, fake_tg).__aenter__()
+    fake_tg.add_text(MEMBER, "hello")
+    await wait_until(lambda: core.failed, timeout=10)
+    with pytest.raises(AssertionError, match="a bug in the facts"):
+        await core.__aexit__(None, None, None)
 
 
 async def test_a_hand_over_core_failed_fails_the_test(channel_config, monkeypatch, fake_tg):
