@@ -160,6 +160,7 @@ class FakeModel:
         self.found: list[dict[str, Any]] = []  # and what it is answered
         self.url = ""
         self.port = 0
+        self.busy = 0  # requests not answered yet
         self._calls = 0
         self._runner: web.AppRunner | None = None
 
@@ -170,10 +171,16 @@ class FakeModel:
         app.router.add_get("/brave/{path:.*}", self._search)
         self._runner = web.AppRunner(app, access_log=None)
         await self._runner.setup()
-        site = web.TCPSite(self._runner, "127.0.0.1", 0)
+        site = web.TCPSite(self._runner, "127.0.0.1", self.port)
         await site.start()
         self.port = self._runner.addresses[0][1]
         self.url = f"http://127.0.0.1:{self.port}"
+
+    async def move(self, port: int) -> None:
+        """To the port a kept gateway asks (tests/keptgateway.py)."""
+        await self.stop()
+        self.port = port
+        await self.start()
 
     async def stop(self) -> None:
         if self._runner is not None:
@@ -188,6 +195,13 @@ class FakeModel:
         return web.json_response({"web": {"results": self.found}})
 
     async def _complete(self, http: web.Request) -> web.StreamResponse:
+        self.busy += 1
+        try:
+            return await self._answer(http)
+        finally:
+            self.busy -= 1
+
+    async def _answer(self, http: web.Request) -> web.StreamResponse:
         raw = await http.read()
         self.raw.append(raw)
         body = json.loads(raw)
