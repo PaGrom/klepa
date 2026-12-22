@@ -190,7 +190,7 @@ def test_the_words_are_cut_between_two_of_them_and_hold_nothing_unseen(core_db):
     sent_file(conn, "ev1", 1, name="a.pdf", caption=words)
     block = recent(conn).block(MEMBER)
     assert "with the words: the lease that we got back in spring from the agent called Quaxley\n" in block
-    words = "the lease that we got back in the spring of this year from Quaxleyson-Smith himself"
+    words = "the lease that we got back in the spring of this year from Quaxleyson-Smithfield-Browning himself"
     conn.execute("UPDATE arrival SET caption = ?", (words,))
     assert "from \u2026\n" in recent(conn).block(MEMBER)
     assert "Quax" not in recent(conn).block(MEMBER)
