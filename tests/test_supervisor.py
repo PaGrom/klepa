@@ -660,12 +660,16 @@ async def test_a_refused_model_token_is_not_repaired(make):
 
 
 async def test_a_paused_gateway_is_not_repaired(make):
-    control = FakeControl()
-    supervisor, _, _ = make(control=control, timing=repairing(repair_delay=0.2))
+    """On a clock of its own: on a slow runner the repair began before the pause was pressed (#443)."""
+    control, mono = FakeControl(), Clock(1000.0)
+    supervisor, _, _ = make(control=control, mono=mono, timing=repairing())
     async with running(supervisor):
+        await wait_until(lambda: control.starts == 1)
+        mono.advance(0.3)  # past the first heartbeat's wait
         await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
         supervisor.pause()
-        await asyncio.sleep(0.4)
+        mono.advance(10.0)  # long past the repair's delay
+        await asyncio.sleep(0.3)
         assert control.starts == 1
 
 
@@ -719,14 +723,16 @@ async def test_a_pause_during_a_repair_wins(make):
 
 async def test_a_login_holds_off_repair_and_a_missing_token_is_not_repaired(make):
     """Final review I1: host login holds OpenClaw's state; a missing token needs the owner, not a restart."""
-    control = FakeControl()
-    # A repair 0.5 s after the stop: time to mark the login busy first, also on a slow CI runner (a 50 ms delay let
-    # the repair start before the login was marked, 2026-12-09).
-    supervisor, _, _ = make(control=control, timing=repairing(repair_delay=0.5))
+    # on a clock of its own, so the login is marked busy before the repair may start, however slow the runner (#443)
+    control, mono = FakeControl(), Clock(1000.0)
+    supervisor, _, _ = make(control=control, mono=mono, timing=repairing())
     async with running(supervisor):
+        await wait_until(lambda: control.starts == 1)
+        mono.advance(0.3)  # past the first heartbeat's wait
         await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
         control.login = "busy"
-        await asyncio.sleep(0.8)  # past the repair's delay: the busy login held it off
+        mono.advance(10.0)  # long past the repair's delay: the busy login holds it off
+        await asyncio.sleep(0.3)
         assert control.starts == 1
         control.login = None
         await wait_until(lambda: control.starts == 2)
