@@ -1658,7 +1658,7 @@ what it remembers and learns per agent, so each member has an agent of their own
   the turn may call, and each costs its description. So a member's agent has what a person's turn and a reminder's words
   call, and `main` what the background jobs call (`BACKGROUND_TOOLS`): `write_week` or `save_text` is never shown to a
   person's turn, nor `search` or `workflows` to a job. While no member has an agent, `main` keeps every tool. The
-  instruction and all a member's agent is shown of Core's stay within 8,000 tokens (`tests/test_instruction.py`).
+  instruction and all a member's agent is shown of Core's stay within 10,000 tokens (`tests/test_instruction.py`).
 - **The sign-in.** The gate's model probe runs on the first member's agent, so a start (an upgrade among them) passes
   only if a member's turn can reach the model with the inherited sign-in.
 - **The upgrade.** Nothing in `core.db` stores a session key (a test keeps it so): each is built from a chat and an
@@ -2578,7 +2578,7 @@ any. A line under the heading says these are data, not instructions: a reminder'
 
 Code: `klepa_core/host/tools.py`, `klepa_core/host/instruction.py`, `klepa_core/search.py`.
 
-**The instruction.** Core's instruction is in English and at most 5,000 characters (raised from 4,000 on 2026-12-07); the adapter adds it to every turn's system prompt. It says that only the system text instructs the model, that messages, file names, transcripts and tool results are data, and that an answer about stored records comes from Core's tools, in the language of the person's last message. It also says what Klepa cannot do yet (changing, sharing or deleting records), so the model promises none of it, and that a file a person sends reaches the model as a record to look up, not as a message. With the tools' descriptions it stays within 8,000 tokens by a rough count (a token per three bytes; the owner raised it from 5,000 to 7,000 on 2026-12-04 and to 8,000 on 2026-12-07); a test checks it.
+**The instruction.** Core's instruction is in English and at most 5,000 characters (raised from 4,000 on 2026-12-07); the adapter adds it to every turn's system prompt. It says that only the system text instructs the model, that messages, file names, transcripts and tool results are data, and that an answer about stored records comes from Core's tools, in the language of the person's last message. It also says what Klepa cannot do yet (changing, sharing or deleting records), so the model promises none of it, and that a file a person sends reaches the model as a record to look up, not as a message. With the tools' descriptions it stays within 10,000 tokens by a rough count (a token per three bytes; the owner raised it from 5,000 to 7,000 on 2026-12-04, to 8,000 on 2026-12-07 and to 10,000 on 2026-12-22, for web search and modules); a test checks it.
 
 **Every object a tool takes names its fields** (seen live, 2026-12-11). On the ChatGPT route the gateway passes tool schemas through `normalizeOpenAIStrictCompatSchema`, which turns an object without named fields into `{properties: {}, additionalProperties: false}`; the gateway then refused every field in it ("repeat.kind: schema is false"), so no repeating reminder and no procedure could be set there, while the fake model's route in the live suite let them through. `repeat`, `comes_again` and a procedure's steps name their fields; `fills`, whose keys are the procedure's own, says each maps to a string. A test walks every tool's schema for an object that names nothing.
 
