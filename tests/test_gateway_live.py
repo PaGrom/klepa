@@ -22,6 +22,7 @@ import signal
 import sqlite3
 import stat
 import subprocess
+import time
 import unicodedata
 from datetime import UTC, datetime
 from pathlib import Path
@@ -47,7 +48,7 @@ from klepa_core import db, instance
 from klepa_core.app import init_layout, run_service
 from klepa_core.host import gateway as gw
 from klepa_core.host import install as host
-from klepa_core.host import memoryassets, reference
+from klepa_core.host import memoryassets, reference, sessions
 from klepa_core.host import runtime as rt
 from klepa_core.host.adapter import AdapterServer
 from klepa_core.host.instruction import BACKGROUND_TOOLS, REMINDER_TOOLS, TOOLS
@@ -279,7 +280,6 @@ async def test_the_model_has_only_cores_tools(stand_args):
         main = json.dumps({"sessionKey": f"agent:main:telegram:direct:{MEMBER}"})
         with pytest.raises(rt.HostRuntimeError, match="unknown session key"):  # nothing of theirs on main
             rt.openclaw_json(runtime, layout, "gateway", "call", "tools.effective", "--params", main)
-        from klepa_core.host import sessions
 
         # review of #513: the forgets find a member's sessions through the gateway's list, so it lists every agent's
         assert session in sessions.listed_keys(runtime, layout)
@@ -423,6 +423,90 @@ async def test_core_can_reset_a_session_and_the_next_turn_carries_nothing_earlie
         carried = json.dumps(fake_model.requests[-1].messages)
         assert "the second message" in carried
         assert "the first message" not in carried
+
+
+@pytest.mark.parametrize("first", ["a plain message", "a reply", "in Klepa's tab"])
+async def test_a_reset_alone_carries_nothing_over_and_keeps_the_text(stand_args, fake_model, first):
+    """#627 rests on this: after a forget Core asks for `sessions.reset`, with no delete. Nothing said before reaches
+    the model again, though OpenClaw's own daily reset carries the last messages over and a reply brings some of those
+    around the one it answers; the conversation itself stays on the disk."""
+    fake_model.script = lambda request: fakemodel.Say("OK")
+
+    async def say(text, **kw):
+        asked, answers = len(fake_model.requests), live.sent().count("OK")
+        sent = live.telegram.add_text(MEMBER, text, **topic, **kw)["message"]
+        await wait_until(lambda: live.sent().count("OK") > answers, timeout=90)
+        return sent, [request.body for request in fake_model.requests[asked:]]
+
+    async with stand(stand_args, fake_model) as live:
+        await ready(live)
+        topic = {"message_thread_id": seed_chat_topic(live), "is_topic_message": True} if "tab" in first else {}
+        older, _ = await say("the tea is green")
+        await say("the bike lock code is ZEBRA42")
+        _, before = await say("and the kettle is new")
+        assert any("ZEBRA42" in body for body in before)  # until the reset it is in the prompt
+        runtime, layout = rt.Runtime(live.cfg.host.runtime_dir), reference.layout_of(live.cfg)
+        key = member_session(live.cfg, MEMBER)
+        listed = await asyncio.to_thread(sessions.listed_keys, runtime, layout)
+        keys = [each for each in listed if each == key or each.startswith(key + ":")]
+        assert keys  # the chat's, and the tab's own where it is not one conversation with the chat (#718)
+        for each in keys:
+            assert await asyncio.to_thread(sessions.reset, runtime, layout, each)
+        _, after = await say("what is new?", **({"reply_to_message": older} if first == "a reply" else {}))
+        _, later = await say("and what else?")
+        assert any("what is new?" in body for body in after)
+        assert any("the tea is green" in body for body in after) == (first == "a reply")  # it was taken as a reply
+        for body in after + later:
+            assert "ZEBRA42" not in body
+            assert "the kettle is new" not in body
+        store = layout.state_dir / "agents" / key.split(":")[1] / "agent" / "openclaw-agent.sqlite"
+        with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as conn:
+            rows = stored_events(conn.execute("SELECT event_json, event_zstd FROM transcript_events").fetchall())
+        assert any("ZEBRA42" in json.dumps(row) for row in rows)  # kept, as the owner wants it
+
+
+async def test_openclaws_daily_reset_carries_the_last_messages_over(stand_args, fake_model):
+    """The counterpart of the test above, and why Core asks for a reset of its own after a forget (#627): the one
+    OpenClaw makes each night keeps the end of the talk. When this fails, OpenClaw has changed that."""
+    fake_model.script = lambda request: fakemodel.Say("OK")
+    async with stand(stand_args, fake_model) as live:
+        await ready(live)
+        live.telegram.add_text(MEMBER, "the bike lock code is ZEBRA42")
+        await wait_until(lambda: live.sent().count("OK") == 1, timeout=90)
+        key = member_session(live.cfg, MEMBER)
+        agents = reference.layout_of(live.cfg).state_dir / "agents"
+        store = agents / key.split(":")[1] / "agent" / "openclaw-agent.sqlite"
+
+        def resets():  # OpenClaw keeps the session's id and draws a line in the transcript
+            with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as conn:
+                rows = stored_events(conn.execute("SELECT event_json, event_zstd FROM transcript_events").fetchall())
+            return [row["reason"] for row in rows if row.get("type") == "reset"]
+
+        def closed():  # else the restarted gateway may run the first message again, and that would carry the word
+            with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as conn:
+                ended = "SELECT status, json_extract(entry_json, '$.endedAt') FROM session_nodes WHERE session_key = ?"
+                status, at = conn.execute(ended, (key,)).fetchone()
+            return status == "done" or at is not None
+
+        await wait_until(closed, timeout=60)
+        assert resets() == []
+        asked = len(fake_model.requests)
+        os.kill(live.agent().process.pid, signal.SIGKILL)  # it keeps the session's row in memory
+        started = int((time.time() - 2 * 86_400) * 1000)
+        with contextlib.closing(sqlite3.connect(store, timeout=30)) as conn, conn:
+            moved = conn.execute(
+                "UPDATE session_nodes SET session_started_at = ?, "
+                "entry_json = json_set(entry_json, '$.sessionStartedAt', ?) WHERE session_key = ?",
+                (started, started, key),
+            ).rowcount
+        assert moved == 1
+        await wait_until(lambda: events(live.cfg).count("channel_opened") >= 2, timeout=240)
+        live.telegram.add_text(MEMBER, "what is new?")
+        await wait_until(lambda: live.sent().count("OK") == 2, timeout=120)
+        assert resets() == ["daily"]
+        carried = [request.body for request in fake_model.requests[asked:] if "ZEBRA42" in request.body]
+        assert carried
+        assert all("what is new?" in body for body in carried)  # not the first message run again
 
 
 async def test_openclaws_first_run_ritual_and_persona_never_reach_the_model(stand_args, fake_model):
