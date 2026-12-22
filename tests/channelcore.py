@@ -211,6 +211,8 @@ class ChannelCore:
                 with contextlib.suppress(asyncio.CancelledError):
                     await self._beat
         if exc[0] is None:  # else the test's own failure is the one to read
+            if self.core is not None and self.core.done() and not self.core.cancelled():
+                self.core.result()  # a Core that broke down during the test, which nobody looked at
             assert self.failed == [], self.failed  # Core took every hand-over (#565)
             assert self.unexpected == [], self.unexpected  # and nothing reached for OpenClaw's command line
 

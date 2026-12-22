@@ -3592,8 +3592,8 @@ flowchart LR
   - **The launchd host seam** (`tests/channelcore.py`): `ChannelCore` runs the real `run_service` with the factories
     that reach OpenClaw stubbed (`_gateway`, `_channel`, `_agent_rpc`, `_agent_probes`, `_raw_updates`, the forgets);
     the fake adapter plugin connects over the real signed socket and beats. The gate holds it to the reference table,
-    as it holds the real one (#564). What the plugin handed a running Core without a 200, or a call that would have
-    reached OpenClaw's command line, fails the test at its end. `channel_run_until` and `channel_kill_at` are the
+    as it holds the real one (#564). A Core that broke down, a hand-over without a 200, a heartbeat Core failed on,
+    or a call that would have reached OpenClaw's command line fails the test at its end. `channel_run_until` and `channel_kill_at` are the
     run-level helpers; `model_turns` and `file_turns` read what went to the model from the ledger.
   - **The scripted plugin**: with `relay` on, `ChannelCore` plays OpenClaw's poll of the fake Telegram (members'
     private messages and presses only, an album's parts in one dispatch, a redelivery again), so a scenario written

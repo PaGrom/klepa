@@ -12,6 +12,7 @@ import channelcore
 import fakeadapter
 from channelcore import ChannelCore
 from helpers import MEMBER, query, wait_until
+from klepa_core.gatekeeper.service import Gatekeeper
 from klepa_core.host import openclaw
 from klepa_core.host.adapter import AdapterServer
 from klepa_core.host.supervisor import HostTiming
@@ -112,6 +113,21 @@ def test_the_scripted_plugin_lists_what_the_real_one_does():
         block = re.search(rf"^export const {name} = \[(.*?)\] as const", source, re.MULTILINE | re.DOTALL)
         listed |= set(re.findall(r'^\s*"(\w+)"', block[1], re.MULTILINE))
     assert {*fakeadapter.HOOKS, *fakeadapter.CHANNEL_REGISTRATIONS} == listed
+
+
+async def test_a_core_that_broke_down_fails_the_test(channel_config, monkeypatch, fake_tg):
+    async def broken(self, *args, **kw):
+        await go.wait()
+        raise RuntimeError("Core broke down")
+
+    go = asyncio.Event()
+    monkeypatch.setattr(Gatekeeper, "copy_forever", broken)
+    core = await ChannelCore(channel_config(), monkeypatch, fake_tg).__aenter__()
+    go.set()
+    await wait_until(lambda: core.core.done(), timeout=10)
+    with pytest.raises(ExceptionGroup) as broke:
+        await core.__aexit__(None, None, None)
+    assert broke.group_contains(RuntimeError, match="Core broke down")
 
 
 async def test_a_heartbeat_core_failed_fails_the_test(channel_config, monkeypatch, fake_tg):
