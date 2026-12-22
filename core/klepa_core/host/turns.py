@@ -82,6 +82,7 @@ class TurnRegistry:
         self.queue = queue
         self.clock = clock
         self.topics = topics  # the database of Klepa's topics (beside the inbound journal, not core.db)
+        self._given_up: set[str] = set()  # runs Core ended itself, and no hook has reported the end of (#346)
         conn.execute(
             "DELETE FROM host_run WHERE COALESCE(registered_at, prompt_built_at, 0) < ?",
             (clock() - KEEP_RUNS_SECONDS,),
@@ -277,10 +278,27 @@ class TurnRegistry:
 
     def ended(self, run_id: str) -> None:
         """The run is over, whatever it did; a blocked one is no longer live for its row (1b-2b)."""
+        self._given_up.discard(run_id)
         self.conn.execute(
             "UPDATE host_run SET ended_at = COALESCE(ended_at, ?), succeeded = COALESCE(succeeded, 0) WHERE run_id = ?",
             (self.clock(), run_id),
         )
+
+    def give_up(self, run_id: str) -> None:
+        """Core ends a run whose start's call failed, unless the run's own end was reported. The gateway may have taken
+        the start all the same."""
+        row = self.conn.execute("SELECT ended_at FROM host_run WHERE run_id = ?", (run_id,)).fetchone()
+        self.ended(run_id)
+        if row is not None and row[0] is None:
+            self._given_up.add(run_id)
+
+    def revive(self, run_id: str) -> bool:
+        """The run Core gave up came after all: it is live again, unless it was heard to end (#346)."""
+        given_up = run_id in self._given_up
+        self._given_up.discard(run_id)
+        if given_up:
+            self.conn.execute("UPDATE host_run SET ended_at = NULL, succeeded = NULL WHERE run_id = ?", (run_id,))
+        return given_up
 
     def reply_sent(self, run_id: str) -> None:
         """Channel mode (1b-7a, F3): Telegram took the run's reply; the first send is the one that counts."""
@@ -314,6 +332,7 @@ class TurnRegistry:
         """Channel mode: OpenClaw failed to send the run's reply, so the rows its end closed have no answer (1b-2b).
         The run keeps it, so its reply or end coming later (resent, or read first) closes nothing. The id of the
         reopened message, or None when the run closed none."""
+        self._given_up.discard(run_id)
         self.conn.execute(
             "UPDATE host_run SET send_failed_at = COALESCE(send_failed_at, ?), ended_at = COALESCE(ended_at, ?), "
             "succeeded = 0 WHERE run_id = ?",
@@ -335,6 +354,7 @@ class TurnRegistry:
     def replied(self, run_id: str, ok: bool) -> tuple[str, int] | None:
         """A turn that reached the model replied, with the model's answer or with its error: the kind and the id of the
         message it answers, or None for a run Core never saw."""
+        self._given_up.discard(run_id)
         self.conn.execute(  # a reply whose send already failed is no success (1b-2b re-review)
             "UPDATE host_run SET ended_at=?, succeeded = CASE WHEN send_failed_at IS NULL THEN ? ELSE 0 END, "
             "reached_model_at = COALESCE(reached_model_at, ?) WHERE run_id=?",
@@ -358,6 +378,7 @@ class TurnRegistry:
         """Channel mode (v3): OpenClaw sent the run's answer to Telegram itself, or the run ended with none to send. Its
         message and the parts joined to it are answered and the run is over; the id of its message, or None for a run
         that claimed none. A probe's or a reading's message is the supervisor's and the reader's to settle."""
+        self._given_up.discard(run_id)
         now = self.clock()
         self.conn.execute(
             "UPDATE host_run SET ended_at = COALESCE(ended_at, ?), succeeded = COALESCE(succeeded, ?) WHERE run_id = ?",

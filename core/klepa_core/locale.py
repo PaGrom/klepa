@@ -206,7 +206,20 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "restore_done_button": (),  # stage 4c part 4B: the HOLD of restore
     "restore_left": (),
     "restore_none": (),
-    "move_report": ("minutes", "reminders", "skipped", "changed", "habits", "facts", "left_out"),  # stage 6
+    "move_report": (  # stage 6; what was imported (#457)
+        "minutes",
+        "reminders",
+        "skipped",
+        "changed",
+        "habits",
+        "facts",
+        "left_out",
+        "documents",
+        "documents_new",
+        "notes",
+        "notes_new",
+        "not_imported",
+    ),
     "restore_rollback": (),
     "restore_report": (
         "generation",
@@ -230,7 +243,11 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "model_gone_unlisted": ("model", "klepa", "config"),
     "model_switching": ("model",),
     "model_switch_failed": ("model", "klepa", "config"),
-    "release_offer": ("version", "notes", "url"),
+    "release_offer": ("version", "url"),
+    "service_bot_refused": ("path", "klepa", "config"),  # #228: these four go through the family bot
+    "service_bot_taken": (),
+    "service_bot_unread": ("path", "klepa", "config"),
+    "service_bot_same": ("path", "klepa", "config"),
     "upgrade_button": (),
     "upgrade_later_button": (),
     "upgrade_starting": ("version",),

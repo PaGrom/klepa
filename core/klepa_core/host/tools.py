@@ -627,7 +627,7 @@ class ToolBox:
             (run_id,),
         ).fetchone()
         if row is None:
-            raise ToolRefused("the summary is over")  # as before: no background unit is behind the turn
+            raise ToolRefused("this background turn is over")  # no unit is behind it, or not any more (#423)
         if row["state"] not in ("queued", "running"):
             raise ToolRefused("the reminder message went already")
         person = str(row["person_id"])
@@ -859,6 +859,8 @@ async def _cut_pdf(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         raise ToolRefused("no such record")
     total = _pages_of(box, row)
     if total is None:
+        if row["state"] == "failed":  # no reading of it comes any more (#470)
+            raise ToolRefused("its pages could not be counted: the PDF could not be read. The whole of it can be sent")
         raise ToolRefused("its pages are not counted yet: try again once it is read")
     try:
         pages = parse_pages(params["pages"], total)
@@ -874,7 +876,10 @@ async def _cut_pdf(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if document is None:
         raise ToolRefused("the cut has no file to send")
     box.outbox.enqueue_document(f"cut:{caller.run_id}:{result.evidence_id}", caller.chat_id, document)
-    return {"sent": True, "record": result.evidence_id, "pages": result.pages, "name": clean(document["name"])}
+    answer = {"sent": True, "record": result.evidence_id, "pages": result.pages, "name": clean(document["name"])}
+    if result.existing and params.get("title"):
+        answer["note"] = "these pages were cut before: that PDF was sent, under the name it has, not the new title"
+    return answer
 
 
 def _make_pdf(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -1824,11 +1829,10 @@ TOOLS: tuple[Tool, ...] = (
     ),
 )
 
-from .matter_tools import MATTER_TOOLS  # noqa: E402  (it builds on the names above)
 
-TOOLS = (*TOOLS, *MATTER_TOOLS)
-
-
-def specs(tools: Iterable[Tool] = TOOLS) -> list[dict[str, Any]]:
+def specs(tools: Iterable[Tool] | None = None) -> list[dict[str, Any]]:
     """The tools as the gateway lists them (/v1/tools), and as its restart digest holds them (#212)."""
-    return [tool.spec() for tool in {tool.name: tool for tool in tools}.values()]
+    return [tool.spec() for tool in {tool.name: tool for tool in (TOOLS if tools is None else tools)}.values()]
+
+
+from . import matter_tools  # noqa: E402, F401  (it builds on the names above and adds its tools to TOOLS, #286)

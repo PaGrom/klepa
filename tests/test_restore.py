@@ -3,6 +3,7 @@
 import contextlib
 import json
 import os
+from datetime import datetime
 
 import pytest
 
@@ -110,13 +111,14 @@ import shutil  # noqa: E402
 import sqlite3  # noqa: E402
 import time  # noqa: E402
 from dataclasses import dataclass  # noqa: E402
-from datetime import UTC, datetime  # noqa: E402
+from datetime import UTC  # noqa: E402
 from zoneinfo import ZoneInfo  # noqa: E402
 
 from helpers import MEMBER, OWNER, item_for  # noqa: E402
 from klepa_core import cards, db  # noqa: E402
 from klepa_core.events import EventLog  # noqa: E402
 from klepa_core.journal import InboundJournal  # noqa: E402
+from klepa_core.keys import ensure_private_dir  # noqa: E402
 from klepa_core.knowledge import Knowledge, RecordSource  # noqa: E402
 from klepa_core.recurrence import Rule  # noqa: E402
 from klepa_core.restore import prepare  # noqa: E402
@@ -336,7 +338,7 @@ def test_only_daily_jobs_already_due_today_count_as_done(scene):
     assert runs["full_path"] == day.isoformat()  # due at 01:00: may have run since the snapshot
 
 
-def place_card(cfg, record_id, data=b"%PDF-1", *, signed=True):
+def place_card(cfg, record_id, data=b"%PDF-1", *, signed=True, **extra):
     folder = cfg.documents_dir / "Shared" / "2026" / "11"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f"{record_id}.pdf").write_bytes(data)
@@ -357,12 +359,41 @@ def place_card(cfg, record_id, data=b"%PDF-1", *, signed=True):
         "authenticated_subject": "owner",
         "caption": None,
         "tags": [],
-    }
+    } | extra
     if signed:
         cards.write_card(folder, card, KEY)
     else:
         (folder / cards.card_file_name(record_id)).write_text(json.dumps(card))
     return folder
+
+
+def test_a_record_brought_back_from_its_card_is_found_by_its_name(scene):
+    """#473: before it is read again."""
+    from klepa_core.search import find
+
+    folder = snapshot(scene)
+    place_card(scene.cfg, "ev9", original_name="insurance policy.pdf", caption="for the car")
+    conn, _ = restore(scene, folder)
+    for word in ("insurance", "car"):
+        assert [hit.evidence_id for hit in find(conn, ("shared",), ("stored",), [word], 5)] == ["ev9"]
+    assert conn.execute("SELECT COUNT(*) FROM evidence_fts WHERE evidence_id = 'ev9'").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize(("sources", "state"), [(("a", "b"), "done"), (("a",), "queued"), (("a", "x"), "queued")])
+def test_a_group_whose_document_came_back_is_not_arranged_again(scene, sources, state):
+    """#421: the snapshot has the imported group queued; its PDF was made after it."""
+    from klepa_core.host import arrange
+    from test_arrange import vault_photo
+
+    vault_photo(scene.conn, "a", 1000)
+    vault_photo(scene.conn, "b", 1001)
+    vault_photo(scene.conn, "c", 2000)
+    vault_photo(scene.conn, "d", 2001)
+    arrange.group(scene.conn, lambda: T0)
+    folder = snapshot(scene)
+    place_card(scene.cfg, "pdf", channel="core", derived_from=list(sources))
+    conn, _ = restore(scene, folder)
+    assert [row[0] for row in conn.execute("SELECT state FROM import_group ORDER BY id")] == [state, "queued"]
 
 
 def test_a_record_with_a_hidden_fact_is_not_extracted_again(scene):
@@ -729,7 +760,9 @@ def test_a_restored_mp3_whose_old_card_says_voice_is_not_removed(scene):
     folder = snapshot(scene)
     voice_card(scene.cfg, "ev-m", expired=False, channel="vault", name="memo.mp3")
     conn, _ = restore(scene, folder)
-    assert conn.execute("SELECT kind FROM evidence WHERE id = 'ev-m'").fetchone()[0] == "audio"
+    row = conn.execute("SELECT kind, received_at, message_date FROM evidence WHERE id = 'ev-m'").fetchone()
+    assert row["kind"] == "audio"
+    assert row["message_date"] == int(datetime.fromisoformat(row["received_at"]).timestamp())  # as at its import
 
 
 def test_an_old_vault_card_counts_from_the_restore(scene):
@@ -746,6 +779,7 @@ def noted(scene, *ks):
     """Agents Core numbered, each with a note, in a snapshot."""
     for k, person in zip(ks, ("owner", "member"), strict=False):
         scene.conn.execute("INSERT INTO member_mask(person_id, k, assigned_at) VALUES (?, ?, 1)", (person, k))
+    ensure_private_dir(scene.cfg.host_dir)  # as Core has it, whatever umask an earlier test left
     for k in ks:
         folder = scene.cfg.host_dir / f"workspace-m{k}" / "memory"
         folder.mkdir(mode=0o700, parents=True)

@@ -215,6 +215,16 @@ async def test_without_a_service_bot_the_hold_still_holds(fake_tg, service_tg, c
     assert query(cfg, "SELECT 1 FROM event_log WHERE kind='restore_report_unsent'")
 
 
+async def test_in_the_hold_too_the_family_bot_tells_of_a_refused_service_token(
+    fake_tg, service_tg, channel_config, install, monkeypatch
+):
+    """#228: only the service bot's button leaves the hold, so here its silence costs the most."""
+    cfg = held_cfg(channel_config, install, service_tg)
+    service_tg.token_valid = False
+    told = cfg.locale.service_text("service_bot_refused", path=cfg.service_token_file)
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: told in sent_texts(fake_tg))
+
+
 async def test_the_hold_quiets_the_channel_before_its_intake_polls(
     fake_tg, service_tg, channel_config, install, monkeypatch
 ):

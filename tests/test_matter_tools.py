@@ -237,3 +237,20 @@ def test_a_moved_repeat_anchored_in_the_past_carries_its_words_and_next_day(box,
     item = call(box, "matters", {})["loose"][0]
     assert "date" not in item
     assert (item["repeats"], item["next"]) == (repeats, following)
+
+
+@pytest.mark.parametrize("order", [("matter_tools", "tools"), ("tools", "matter_tools")])
+def test_the_tool_modules_load_in_either_order(order):
+    """#286: the module of things imported first failed, so a test file of it could not run alone."""
+    import subprocess
+    import sys
+
+    lines = [f"import klepa_core.host.{name}" for name in order]
+    lines += ["from klepa_core.host.tools import TOOLS, specs", "print(*(tool.name for tool in TOOLS))",
+              "print(*(spec['name'] for spec in specs()))"]  # fmt: skip
+    done = subprocess.run([sys.executable, "-c", "\n".join(lines)], capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stderr
+    listed, given = (line.split() for line in done.stdout.splitlines())
+    assert listed == given
+    assert {"plan", "drop", "remember"} <= set(listed)
+    assert len(listed) == len(set(listed))

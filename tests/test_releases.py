@@ -32,24 +32,15 @@ def test_versions_compare_as_numbers():
             releases.parse_version(odd)
 
 
-def test_latest_reads_tag_notes_and_page():
+def test_latest_reads_tag_and_page():
     seen = []
 
     def get(url: str) -> bytes:
         seen.append(url)
         return _api()
 
-    assert releases.latest(get=get) == Release(
-        "0.3.0", "https://github.com/PaGrom/klepa/releases/tag/v0.3.0", "Upgrade from the service bot."
-    )
+    assert releases.latest(get=get) == Release("0.3.0", "https://github.com/PaGrom/klepa/releases/tag/v0.3.0")
     assert seen == ["https://api.github.com/repos/PaGrom/klepa/releases/latest"]
-
-
-def test_long_notes_are_cut_short():
-    release = releases.latest(get=lambda url: _api(body="word " * 200))
-    assert release is not None
-    assert len(release.notes) <= releases.NOTES_CHARS
-    assert release.notes.endswith("…")
 
 
 @pytest.mark.parametrize("fields", [{"prerelease": True}, {"draft": True}, {"tag_name": "nightly"}, {"tag_name": 3}])

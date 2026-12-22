@@ -258,6 +258,10 @@ def _point_at(conn: sqlite3.Connection, old: str, keep: str) -> None:
         # #412: a photo is in one group at most: the kept record takes the page unless it is in a group already
         conn.execute("UPDATE OR IGNORE import_group_page SET evidence_id = ? WHERE evidence_id = ?", (keep, old))
         conn.execute("DELETE FROM import_group_page WHERE evidence_id = ?", (old,))
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'matter_record'").fetchone():
+        # #261: a record is in a matter once: the kept one takes the twin's place unless it is in that matter already
+        conn.execute("UPDATE OR IGNORE matter_record SET evidence_id = ? WHERE evidence_id = ?", (keep, old))
+        conn.execute("DELETE FROM matter_record WHERE evidence_id = ?", (old,))
     conn.execute("UPDATE OR IGNORE host_picture_record SET evidence_id = ? WHERE evidence_id = ?", (keep, old))
     conn.execute("DELETE FROM host_picture_record WHERE evidence_id = ?", (old,))
     conn.execute("UPDATE disclosure_log SET item = ? WHERE kind = 'record' AND item = ?", (keep, old))
@@ -266,6 +270,12 @@ def _point_at(conn: sqlite3.Connection, old: str, keep: str) -> None:
     ).fetchall():
         sources = [keep if source == old else source for source in json.loads(row["derived_from"])]
         conn.execute("UPDATE evidence SET derived_from = ? WHERE id = ?", (json.dumps(sources), row["id"]))
+    # #470: the same pages asked of the kept record are the cut made of the twin, unless it has its own already
+    conn.execute(
+        "UPDATE OR IGNORE evidence SET ingest_key = ? || substr(ingest_key, ?) "
+        "WHERE channel = 'core' AND substr(ingest_key, 1, ?) = ?",
+        (f"cut:{keep}:", len(f"cut:{old}:") + 1, len(f"cut:{old}:"), f"cut:{old}:"),
+    )
 
 
 def _marks(items: Sequence[object]) -> str:
