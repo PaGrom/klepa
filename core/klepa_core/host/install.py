@@ -66,7 +66,7 @@ def install(
     try:  # #494 part C: a member's memory search, local; else keyword-only, Core says why
         memoryassets.ensure(runtime.root, fetch=fetch, say=say)
     except (memoryassets.AssetError, rt.HostRuntimeError, OSError) as exc:
-        say(f"warning: {exc}; the members' memory search stays keyword-only until host install runs again")
+        say(f"warning: {exc}; the members' memory search stays keyword-only until this command runs again")
     # #494: the agents of the members Core numbered already; Core binds any new one at its start, before the gateway
     table = reference.table(reference.settings_of(cfg, indexes=standins.stored(cfg.core_db_path)), layout)
     gateway.prepare_host(runtime, layout, table, exclude=exclude, warn=lambda line: say(f"warning: {line}"))
@@ -92,8 +92,8 @@ def _migrate(
     except AlreadyRunning:
         raise rt.HostRuntimeError(
             f"OpenClaw {rt.OPENCLAW_VERSION} must migrate the gateway's state while Core is stopped: "
-            f"run {cfg.locale.command} service uninstall --config {cfg.locale.config_path}, then host install again, "
-            "then service install"
+            "run these one after another:\n"
+            + "\n".join(cfg.locale.run(words) for words in ("service uninstall", "host install", "service install"))
         ) from None
     try:
         run(["launchctl", "bootout", _agent(layout)])  # an agent launchd does not have is already down
@@ -130,11 +130,11 @@ def login(cfg: Config, token: str, *, run: rt.Runner = rt._run) -> str:
     that Core starts nothing meanwhile, and leaves a mark that lets Core start it again without an alert."""
     assert cfg.host is not None
     if cfg.host.provider == "openai":
-        raise rt.HostRuntimeError("a ChatGPT model signs in by a device code: run host login without a token")
+        raise rt.HostRuntimeError("a ChatGPT model signs in by a device code: sign in without a token")
     runtime, layout = _parts(cfg)
     token = setup_token(token)
     if not layout.config_path.exists():
-        raise rt.HostRuntimeError("the gateway is not installed: run klepa host install first")
+        raise rt.HostRuntimeError(f"the gateway is not installed; first run:\n{cfg.locale.run('host install')}")
     argv = rt.openclaw_argv(
         runtime, "models", "auth", "paste-token", "--agent", MAIN, "--provider", "anthropic", "--profile-id", PROFILE_ID
     )  # #539: with member agents (#494) OpenClaw stores a token only for a named agent; members read main's
@@ -255,11 +255,12 @@ def login_device(
     Like `login`, it needs OpenClaw's state free: when Core's gateway owns it, the gateway is stopped under the login
     lock, and Core starts it again."""
     assert cfg.host is not None
+    login = cfg.locale.run("host login")
     if cfg.host.provider != "openai":
-        raise rt.HostRuntimeError("a Claude model logs in with a setup-token: run host login and paste it")
+        raise rt.HostRuntimeError(f"a Claude model logs in with a setup-token; paste it to:\n{login}")
     runtime, layout = _parts(cfg)
     if not layout.config_path.exists():
-        raise rt.HostRuntimeError("the gateway is not installed: run klepa host install first")
+        raise rt.HostRuntimeError(f"the gateway is not installed; first run:\n{cfg.locale.run('host install')}")
     profile = reference.model_profile("openai")
     env = rt.gateway_env(runtime, layout)
     listing = rt.openclaw_argv(runtime, "models", "auth", "list", "--provider", "openai", "--json")
@@ -293,7 +294,7 @@ def login_device(
             with egress(cfg):
                 result = attached(argv, env=env, timeout=SIGN_IN_SECONDS)
         except subprocess.TimeoutExpired:
-            raise rt.HostRuntimeError("the code expired before the sign-in ended; run host login again") from None
+            raise rt.HostRuntimeError(f"the code expired before the sign-in ended; run again:\n{login}") from None
         # OpenClaw saves the sign-in, then tries to write its config, which Core keeps read-only: that refusal is
         # expected, as for a setup-token, and only the profile list tells whether the sign-in was kept.
         stored = has_model_access(cfg, run=run)
@@ -304,7 +305,7 @@ def login_device(
             stored = has_model_access(cfg, run=run)
         if not stored:
             raise rt.HostRuntimeError(
-                f"OpenClaw did not sign in (exit {result.returncode}): {profile} is not stored; run host login again"
+                f"OpenClaw did not sign in (exit {result.returncode}): {profile} is not stored; run again:\n{login}"
             )
         if mark.stopped_gateway:
             return "restarted"
@@ -448,7 +449,7 @@ def status(cfg: Config, *, run: rt.Runner = rt._run, launchctl: gateway.Runner |
     if openclaw is not None and layout.config_path.exists():
         stored = has_model_access(cfg, run=run)
         access = {True: "stored", None: "not readable while the gateway runs"}.get(
-            stored, "missing: run klepa host login"
+            stored, f"missing; run:\n{cfg.locale.run('host login')}"
         )
         assert cfg.host is not None
         lines.append(f"model token ({reference.model_profile(cfg.host.provider)}): {access}")
