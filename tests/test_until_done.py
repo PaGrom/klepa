@@ -3,10 +3,14 @@
 
 import json
 import re
-from datetime import date, time
+from datetime import date, datetime, time
+
+import pytest
 
 from helpers import MEMBER, OWNER
+from klepa_core import matters
 from klepa_core.recurrence import Rule
+from klepa_core.reminders import ReminderRefused
 from test_reminders import ZONE, at, make, setup  # noqa: F401  (setup is a fixture)
 
 
@@ -422,3 +426,104 @@ def test_a_missed_one_off_is_refused_as_missed(setup):  # noqa: F811
     reminders.fire_due()
     with pytest.raises(ReminderRefused, match="missed"):
         reminders.set_again("owner", created.id, "day", None)
+
+
+def on_message(conn, key):
+    """The buttons of the message sent under `key` as they stand after every edit of it."""
+    [message] = conn.execute("SELECT telegram_message_id FROM outbound WHERE idempotency_key = ?", (key,)).fetchone()
+    lines = [
+        json.loads(row[0])
+        for row in conn.execute(
+            "SELECT payload FROM outbound WHERE method = 'editMessageReplyMarkup' ORDER BY id"
+        ).fetchall()
+    ]
+    [*_, last] = [line for line in lines if line["message_id"] == message]
+    return [b["text"] for row in last["reply_markup"]["inline_keyboard"] for b in row]
+
+
+def test_an_undo_after_a_move_still_comes_again(setup):  # noqa: F811
+    """#257: pills at 10:00 marked by Klepa, then moved to 11:00 from tomorrow; the mark was wrong, so today's comes
+    again in an hour, as Klepa says it will."""
+    reminders, conn, clock, _ = setup
+    made = make(reminders, "take the pills", rule=Rule("daily"))
+    at(clock, 2027, 1, 15, 10, 0, 1)
+    reminders.fire_due()
+    reminders.done_item("owner", 1, None, undo=False)
+    reminders.move("owner", made.id, date(2027, 1, 16), time(11))
+    reminders.done_item("owner", 1, date(2027, 1, 15), undo=True)
+    at(clock, 2027, 1, 15, 11, 0, 2)
+    assert reminders.repeat_due() == 1
+    assert messages(conn)[-1][0] == "reminder:1:owner:1"
+
+
+def test_an_undo_of_a_moved_one_off_does_not_bring_its_old_time_again(setup):  # noqa: F811
+    reminders, _, clock, _ = setup
+    made = make(reminders)
+    at(clock, 2027, 1, 15, 10, 0, 1)
+    reminders.fire_due()
+    reminders.done_item("owner", 1, None, undo=False)
+    reminders.move("owner", made.id, date(2027, 1, 20), time(10))
+    reminders.done_item("owner", 1, date(2027, 1, 15), undo=True)
+    at(clock, 2027, 1, 15, 11, 0, 2)
+    assert reminders.repeat_due() == 0
+
+
+def test_an_undo_refused_for_a_persons_mark_names_klepas_own_last_one(setup):  # noqa: F811
+    """#267 M7: the day to undo is named, so the next call can name it."""
+    reminders, conn, clock, _ = setup
+    make(reminders, rule=Rule("daily"))
+    at(clock, 2027, 1, 15, 10, 0, 1)
+    reminders.fire_due()
+    reminders.done_item("owner", 1, None, undo=False)
+    at(clock, 2027, 1, 16, 10, 0, 1)
+    reminders.fire_due()
+    delivered(conn, "reminder:2:owner", 500)
+    reminders.marked(button(conn, "reminder:2:owner", "reminder_done:"), "owner")
+    with pytest.raises(ReminderRefused, match=r"a person marked it done.*2027-01-15"):
+        reminders.done_item("owner", 1, None, undo=True)
+
+
+def test_a_second_mark_after_an_undo_names_the_right_person(setup):  # noqa: F811
+    """#257: Klepa marked it for one of them, opened it again, and the other had done it."""
+    reminders, conn, clock, _ = setup
+    make(reminders, recipients=("owner", "member"))
+    at(clock, 2027, 1, 15, 10, 0, 1)
+    reminders.fire_due()
+    delivered(conn, "reminder:1:owner", 500)
+    delivered(conn, "reminder:1:member", 600)
+    reminders.done_item("owner", 1, None, undo=False)
+    assert on_message(conn, "reminder:1:member")[0] == "✓ Owner"
+    reminders.done_item("owner", 1, None, undo=True)
+    reminders.done_item("member", 1, None, undo=False)
+    assert on_message(conn, "reminder:1:member")[0] == "✓ Done"
+    assert on_message(conn, "reminder:1:owner")[0] == "✓ Member"
+
+
+def test_a_done_after_in_an_hour_shows_who_did_it(setup):  # noqa: F811
+    """The one put it off, the other did it: the first one's message says so."""
+    reminders, conn, clock, _ = setup
+    make(reminders, recipients=("owner", "member"))
+    at(clock, 2027, 1, 15, 10, 0, 1)
+    reminders.fire_due()
+    delivered(conn, "reminder:1:owner", 500)
+    delivered(conn, "reminder:1:member", 600)
+    reminders.marked(button(conn, "reminder:1:owner", "reminder_later:"), "owner")
+    reminders.marked(button(conn, "reminder:1:member", "reminder_done:"), "member")
+    assert on_message(conn, "reminder:1:owner") == ["✓ Member", "⏰ In an hour"]
+
+
+def test_a_pass_that_fails_halfway_leaves_the_reminder_as_it_was(setup, monkeypatch):  # noqa: F811
+    """#259: the reminder done and its item open would never be mended."""
+    reminders, conn, clock, _ = setup
+    made = make(reminders, until_done=False)
+    conn.execute("UPDATE reminder SET fired_until = ?, next_due = 1 WHERE id = ?",
+                 (datetime(2027, 1, 15, 10, tzinfo=ZONE).timestamp(), made.id))  # fmt: skip
+    at(clock, 2027, 1, 15, 10, 0, 1)
+
+    def cut(*args):
+        raise RuntimeError("cut")
+
+    monkeypatch.setattr(matters, "came_last", cut)
+    with pytest.raises(RuntimeError):
+        reminders.fire_due()
+    assert conn.execute("SELECT state FROM reminder").fetchone()[0] == "active"

@@ -12,7 +12,7 @@ from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.host.queue import HostQueue
 from klepa_core.host.turns import say_key
-from klepa_core.host.voice import SESSION_GRACE_SECONDS, ReminderVoice
+from klepa_core.host.voice import LAUNCHES_AT_ONCE, SESSION_GRACE_SECONDS, ReminderVoice
 from klepa_core.recurrence import Rule
 from klepa_core.reminders import WORDS_SECONDS, Reminders
 from test_reminders import ZONE, at, make, sent
@@ -219,3 +219,32 @@ def test_a_reminders_words_run_and_end_on_the_recipients_agent(voice):
     asyncio.run(voice_.step())
     asyncio.run(voice_.step())
     assert sessions.deleted == [f"agent:m2:klepa-say:{row['host_message_id']}"]
+
+
+def test_a_stopped_host_waits_for_no_launch(voice):
+    """#440: behind four launches that hang, the template of a message that starts no turn still goes at once."""
+    voice_, reminders, conn, clock, _, _, running, _ = voice
+    fired(reminders, clock)
+    running[0] = False
+
+    async def busy():
+        for _ in range(LAUNCHES_AT_ONCE):
+            await voice_._launching.acquire()
+        await asyncio.wait_for(voice_.step(), 1)
+
+    asyncio.run(busy())
+    assert len(sent(conn)) == 1
+
+
+def test_a_job_is_only_its_own_kinds_session(voice):
+    """#440: a reminder's words run on their own session, never on a reading's."""
+    from klepa_core.host.turns import TurnRegistry, job_key
+
+    voice_, reminders, conn, clock, _, _, _, queue = voice
+    fired(reminders, clock)
+    asyncio.run(voice_.step())
+    message = conn.execute("SELECT host_message_id FROM reminder_words").fetchone()[0]
+    turns = TurnRegistry(conn, queue, clock=clock)
+    turns.preregister(f"job-{message}", "boot", message)
+    assert turns.job_person(f"job-{message}", turns.say_key(message)) is not None
+    assert turns.job_person(f"job-{message}", job_key(message)) is None

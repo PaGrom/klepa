@@ -14,7 +14,7 @@ from datetime import time as time_of_day
 from zoneinfo import ZoneInfo
 
 from .db import transaction
-from .matters import done_row
+from .matters import close_past, done_row
 from .recurrence import Rule, next_occurrence, occurrences, place
 
 _log = logging.getLogger(__name__)
@@ -248,14 +248,17 @@ def place_period(
 
 
 class Keeper:
-    """Keeps the rows: once when Core starts, then daily at ENSURE_AT."""
+    """Keeps the rows, and closes the events that are over: once when Core starts, then daily at ENSURE_AT."""
 
     def __init__(self, conn: sqlite3.Connection, zone: ZoneInfo, *, clock: Callable[[], float] = time.time) -> None:
         self.conn, self.zone, self.clock = conn, zone, clock
 
     def run_now(self) -> int:
         now = self.clock()
-        return ensure_rows(self.conn, datetime.fromtimestamp(now, self.zone).date(), self.zone, now)
+        today = datetime.fromtimestamp(now, self.zone).date()
+        with transaction(self.conn):
+            close_past(self.conn, today, now)
+        return ensure_rows(self.conn, today, self.zone, now)
 
     async def daily(self, day: str) -> None:
         del day  # the clock's own day: the same one, read where the rows are made
