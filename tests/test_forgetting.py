@@ -214,6 +214,13 @@ class Asked:
         rows = self.conn.execute("SELECT chat_id, payload FROM outbound WHERE method = 'sendMessage' ORDER BY id")
         return [(row["chat_id"], json.loads(row["payload"])["text"]) for row in rows]
 
+    def arrived(self):
+        """Telegram took what was sent."""
+        self.conn.execute(
+            "UPDATE outbound SET state = 'CONFIRMED', telegram_message_id = id "
+            "WHERE state = 'PENDING' AND method = 'sendMessage'"
+        )
+
     def button(self):
         return self.conn.execute("SELECT * FROM button_action ORDER BY rowid DESC LIMIT 1").fetchone()
 
@@ -242,7 +249,8 @@ def test_more_lines_than_the_cap_go_after_a_press_and_come_back_with_an_undo(ask
     assert stand.undo(item) == CAP + 1
 
 
-def test_a_press_after_the_talk_began_anew_ends_it(asked, stand):
+def test_after_a_press_the_talk_begins_anew_once_more(asked, stand):
+    """It ran on while the lines were still in the notes."""
     item = stand.words("tea")
     assert stand.begin() is None  # no notes yet
     stand.forgetting.begun_anew("m1", stand.forgetting.owes_reset("m1"))
@@ -250,7 +258,8 @@ def test_a_press_after_the_talk_began_anew_ends_it(asked, stand):
     stand.look("tea")
     assert stand.states(item) == {"m1": "asked"}
     asked.press()
-    assert stand.states(item) == {"m1": "done"}
+    assert stand.states(item) == {"m1": "cleaned"}
+    assert stand.forgetting.owes_reset("m1")
 
 
 def test_only_the_asker_presses(asked, stand):
@@ -266,6 +275,7 @@ def test_without_a_press_for_a_day_nothing_goes(asked, stand):
     path = asked.many()
     item = stand.words("tea")
     stand.look("tea")
+    asked.arrived()
     stand.clock.now += QUESTION_SECONDS - 1
     assert (stand.begin(), stand.states(item)) == (None, {"m1": "asked"})
     stand.clock.now += 2
@@ -303,15 +313,97 @@ def test_nobody_is_asked_about_another_members_notes(asked, stand):
     assert (asked.sent(), asked.told, path.read_text()) == ([], [(item, A.person_id)], asked.text)
 
 
-def test_an_asker_without_a_chat_or_already_told_is_not_asked(asked, stand):
+def test_an_asker_without_a_chat_is_not_asked_nor_anybody_about_what_was_hidden_long_ago(asked, stand):
     asked.many("m7")
     left = stand.words("tea", asker=GONE)
     stand.look("tea")
     asked.many("m1")
     told = stand.words("tea")
-    stand.conn.execute("UPDATE note_forget SET told_at = 1 WHERE item = ?", (told,))  # as what was hidden long ago
+    stand.conn.execute("UPDATE note_forget SET told_at = created_at WHERE item = ?", (told,))  # schema 53
     stand.look("tea")
     assert (stand.states(left)["m7"], stand.states(told)["m1"], asked.sent()) == ("failed", "failed", [])
+
+
+def test_a_question_that_never_left_is_made_good_by_the_word_that_it_may_come_up(asked, stand):
+    asked.many()
+    item = stand.words("tea")
+    stand.look("tea")
+    stand.clock.now += QUESTION_SECONDS + 1  # Telegram was away all day
+    assert stand.begin() is None
+    assert asked.told == [(item, A.person_id)]
+
+
+def test_the_asker_does_not_learn_that_another_members_notes_hold_it(asked, stand):
+    """With a question about their own notes open, a second word could only mean somebody else's."""
+    asked.many("m1"), asked.many("m2")
+    item = stand.words("tea", space="shared")
+    stand.look("tea")
+    assert {agent: state for agent, state in stand.states(item).items() if agent != "m7"} == {
+        "m1": "asked",
+        "m2": "failed",
+    }
+    assert (len(asked.sent()), asked.told) == (1, [])
+    asked.press()
+    assert asked.told == [(item, A.person_id)]  # as after any forget that did not work everywhere
+
+
+def test_another_members_notes_first_do_not_cost_the_asker_the_question(asked, stand):
+    asked.many("m1"), asked.many("m2")
+    item = stand.words("tea", asker=B, space="shared")
+    stand.look("tea")
+    assert (stand.states(item)["m1"], stand.states(item)["m2"], asked.told) == ("failed", "asked", [])
+
+
+def test_a_look_that_failed_first_does_not_cost_the_question(asked, stand):
+    asked.many()
+    item = stand.words("tea")
+    look = stand.begin()
+    stand.clock.now += 60
+    stand.end(look, "failed")
+    assert (stand.states(item), asked.told) == ({"m1": "failed"}, [(item, A.person_id)])
+    stand.clock.now += NIGHT_SECONDS + 1
+    stand.look("tea")
+    assert stand.states(item) == {"m1": "asked"}
+
+
+def test_a_press_takes_no_line_whose_equals_changed_since(asked, stand):
+    """Which of them was meant is no longer known: the look after the reset sees it again."""
+    head = "".join(f"- tea {at}\n" for at in range(CAP))
+    path = stand.note("m1", f"Bank\n- 1234\nTea\n- 1234\n{head}")
+    item = stand.words("tea")
+    look = stand.begin()
+    stand.forgetting.name(look, [[1, 4, 1], *([1, 5 + at, 1] for at in range(CAP))])
+    stand.end(look)
+    path.write_text("- 1234\n" + path.read_text())
+    asked.press()
+    assert path.read_text() == "- 1234\nBank\n- 1234\nTea\n- 1234\n"
+    assert stand.states(item) == {"m1": "cleaned"}
+
+
+def test_a_press_during_a_look_waits_for_its_end(asked, stand):
+    """Else its numbers would mean other lines, and its next part would skip some."""
+    head = "".join(f"- tea {at}\n" for at in range(CAP))
+    text = f"Tea\n- 1234\nBike\n- 1234\n{head}"
+    path = stand.note("m1", text)
+    tea = stand.words("tea")
+    look = stand.begin()
+    stand.forgetting.name(look, [[1, 2, 1], *([1, 5 + at, 1] for at in range(CAP))])
+    stand.end(look)
+    bike = stand.words("bike")
+    look = stand.begin()
+    assert asked.press() is True
+    assert (path.read_text(), stand.states(tea)) == (text, {"m1": "asked"})
+    assert asked.press() is False
+    stand.clock.now += 2 * QUESTION_SECONDS  # a pressed one does not run out
+    stand.conn.execute("UPDATE note_look SET state = 'queued', not_before = ? WHERE id = ?", (stand.clock() + 9, look))
+    assert stand.begin() is None  # the look backs off
+    assert stand.states(tea) == {"m1": "asked"}
+    stand.conn.execute("UPDATE note_look SET state = 'running' WHERE id = ?", (look,))
+    stand.forgetting.name(look, [[1, 4, 1]])
+    stand.end(look)
+    assert stand.begin() is None
+    assert path.read_text() == "Tea\nBike\n"
+    assert (stand.states(tea), stand.states(bike)) == ({"m1": "cleaned"}, {"m1": "cleaned"})
 
 
 def test_an_undo_takes_the_question_back(asked, stand):

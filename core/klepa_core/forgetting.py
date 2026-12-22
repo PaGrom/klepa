@@ -20,7 +20,7 @@ import re
 import secrets
 import sqlite3
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import datetime
 from datetime import time as clock_time
@@ -143,7 +143,9 @@ class Forgetting:
         for row in taken:
             files[(str(row["agent"]), str(row["path"]))].append(row)
         back = sum(self._put_back(agent, path, rows) for (agent, path), rows in files.items())
-        for row in self.conn.execute("SELECT id FROM note_forget WHERE item = ? AND state = 'asked'", (item,)):
+        for row in self.conn.execute(
+            "SELECT id FROM note_forget WHERE item = ? AND state = 'asked'", (item,)
+        ).fetchall():
             self._answered(int(row["id"]))
         self.conn.execute(
             "UPDATE note_forget SET state = 'undone', changed_at = ? WHERE item = ? AND state != 'undone'",
@@ -231,6 +233,7 @@ class Forgetting:
     def next_look(self) -> int | None:
         """The next part to show the model, its lines read now; None when nothing is due. Notes with no line need no
         model."""
+        self._let_go()
         self._unpressed()
         while True:
             look = self._due()
@@ -291,7 +294,7 @@ class Forgetting:
 
     def _read(self, look: sqlite3.Row) -> dict[str, Any]:
         """The part's lines, from where the one before stopped: `files`, `lines` as [file, line, nth of its equals,
-        text], and `next`, where the part after it starts."""
+        text, how many equals], and `next`, where the part after it starts."""
         workspace = self.host_dir / f"workspace-{look['agent']}"
         files: list[str] = []
         shown: list[list[Any]] = []
@@ -302,7 +305,7 @@ class Forgetting:
             lines = self._lines(workspace / name)
             if lines is None:
                 continue
-            seen: dict[str, int] = defaultdict(int)
+            equal, seen = Counter(lines), Counter[str]()
             for number, line in enumerate(lines, start=1):
                 seen[line] += 1
                 if not line.strip() or (name == look["start_path"] and number < look["start_line"]):
@@ -311,7 +314,7 @@ class Forgetting:
                     return {"files": files, "lines": shown, "next": [name, number]}
                 if not files or files[-1] != name:
                     files.append(name)
-                shown.append([len(files), number, seen[line], line])
+                shown.append([len(files), number, seen[line], line, equal[line]])
                 size += len(line) + NUMBER_CHARS
         return {"files": files, "lines": shown, "next": None}
 
@@ -340,7 +343,7 @@ class Forgetting:
         likely = [re.compile(rf"(?<!\w){re.escape(value)}(?!\w)", re.IGNORECASE) for value in values]
         text += ["", "The notes (a star marks a line that holds one of the values):"]
         file = 0
-        for number, line, _, words in given["lines"]:
+        for number, line, _, words, _ in given["lines"]:
             if number != file:
                 file = number
                 text += ["", f"File {file}: {given['files'][file - 1]}"]
@@ -377,7 +380,7 @@ class Forgetting:
         if row is None or row["given"] is None:
             raise Refused("this look is over")
         given = json.loads(row["given"])
-        shown = {(file, line): (given["files"][file - 1], nth, text) for file, line, nth, text in given["lines"]}
+        shown = {(file, line): (given["files"][file - 1], *rest) for file, line, *rest in given["lines"]}
         things = {
             int(thing[0]): int(thing[1])
             for thing in self.conn.execute("SELECT look_n, id FROM note_forget WHERE look_no = ?", (row["look_no"],))
@@ -386,11 +389,11 @@ class Forgetting:
         for named in lines:
             if len(named) != 3 or tuple(named[:2]) not in shown or named[2] not in things:
                 raise Refused("name only [file, line, thing] by the numbers in the list")
-            path, nth, text = shown[(named[0], named[1])]
-            keep.append((things[named[2]], look, path, text, nth))
+            path, nth, text, equal = shown[(named[0], named[1])]
+            keep.append((things[named[2]], look, path, text, nth, equal))
         with transaction(self.conn):
             self.conn.executemany(
-                "INSERT INTO note_line(forget_id, look_id, path, line, nth) VALUES (?, ?, ?, ?, ?) "
+                "INSERT INTO note_line(forget_id, look_id, path, line, nth, equal) VALUES (?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT DO NOTHING",
                 keep,
             )
@@ -448,16 +451,17 @@ class Forgetting:
         self._remove(agent, [row for row in rows if int(row["forget_id"]) not in many])
         return many
 
-    def _remove(self, agent: str, rows: Sequence[sqlite3.Row]) -> bool:
+    def _remove(self, agent: str, rows: Sequence[sqlite3.Row], *, sure: bool = False) -> bool:
         """Take these lines out of the agent's notes. What goes is written down first, so no crash loses an undo.
-        False when a note is no plain text file any more."""
+        `sure`: only a line with as many equals as when it was named, for lines named long ago. False when a note is no
+        plain text file any more."""
         files: dict[str, list[sqlite3.Row]] = defaultdict(list)
         for row in rows:
             files[str(row["path"])].append(row)
         whole = True
         for path, named in files.items():
             note = self.host_dir / f"workspace-{agent}" / path
-            whole = self._rewrite(note, functools.partial(self._without, named)) and whole
+            whole = self._rewrite(note, functools.partial(self._without, named, sure)) and whole
             self._renumber(agent, path, named)
         return whole
 
@@ -484,14 +488,17 @@ class Forgetting:
                     self.conn.execute("DELETE FROM note_line WHERE id = ?", (row["id"],))
                 else:
                     self.conn.execute(
-                        "UPDATE note_line SET nth = ? WHERE id = ?", (nth - sum(each < nth for each in out), row["id"])
+                        "UPDATE note_line SET nth = nth - ?, equal = equal - ? WHERE id = ?",
+                        (sum(each < nth for each in out), len(out), row["id"]),
                     )
 
-    def _without(self, named: Sequence[sqlite3.Row], lines: list[str]) -> list[str] | None:
+    def _without(self, named: Sequence[sqlite3.Row], sure: bool, lines: list[str]) -> list[str] | None:
         """The note without its named lines, each written down as removed before the note is changed."""
         out, gone = set(), []
         for row in named:
             equal = [at for at, line in enumerate(lines) if line == row["line"]]
+            if sure and len(equal) != int(row["equal"]):
+                continue  # which of them it was is not known any more: a later look sees it again
             if len(equal) >= int(row["nth"]):  # else somebody rewrote it: another line now
                 out.add(equal[int(row["nth"]) - 1])
                 gone.append((self.clock(), len(equal), int(row["id"])))
@@ -542,63 +549,80 @@ class Forgetting:
 
     # ---- more lines than go by themselves ----------------------------------------------------------------------------
     def _ask(self, thing: sqlite3.Row, lines: int) -> bool:
-        """Only about the asker's own notes: a question about another's would say whose held it. Somebody told already
-        that the thing may still come up is not asked, nor is anybody about what was hidden long ago (schema 53)."""
+        """Only about the asker's own notes: a question about another's would say whose held it. Nobody is asked
+        about what was hidden long ago: schema 53 marks those as told from the start."""
         own = self.conn.execute("SELECT k FROM member_mask WHERE person_id = ?", (thing["asker"],)).fetchone()
-        if self.question is None or thing["told_at"] is not None or own is None or thing["agent"] != f"m{own['k']}":
+        if self.question is None or own is None or thing["agent"] != f"m{own['k']}":
+            return False
+        if thing["told_at"] is not None and thing["told_at"] <= thing["created_at"]:
             return False
         return self.question.ask(thing, lines, self.clock())
 
     def pressed(self, button: sqlite3.Row, person: str | None) -> bool:
-        """The asker lets the lines go that were found then; once."""
+        """The asker lets the lines go that were found then; once. A look at these notes that is open ends first: its
+        numbers would mean other lines."""
         ident = str(button["action"])[len(FORGET_ACTION) :]
         thing = self.conn.execute(
-            "SELECT * FROM note_forget WHERE id = ? AND asker = ? AND state = 'asked'", (ident, person)
+            "SELECT * FROM note_forget WHERE id = ? AND asker = ? AND state = 'asked' AND reason IS NULL",
+            (ident, person),
         ).fetchone()
-        if thing is None:
+        if thing is None or self.question is None:
             return False
-        rows = self.conn.execute(
-            "SELECT * FROM note_line WHERE forget_id = ? AND removed_at IS NULL ORDER BY id", (thing["id"],)
-        ).fetchall()
-        try:
-            done = self._remove(str(thing["agent"]), rows)
-        except OSError as exc:  # a full disk: the notes are looked at again
-            log.warning("a note could not be written: %s", type(exc).__name__)
-            done = False
-        now = self.clock()
         with transaction(self.conn):
-            self._answered(int(thing["id"]), str(button["id"]))
-            self.conn.execute(
-                "UPDATE note_forget SET state = ?, reason = ?, not_before = ?, changed_at = ? WHERE id = ?",
-                ("failed" if not done else "cleaned" if thing["reset_at"] is None else "done",
-                 None if done else "tries", 0 if done else now + NIGHT_SECONDS, now, thing["id"]),
-            )  # fmt: skip
-            self._tell()
+            self.question.over(int(thing["id"]), self.clock(), str(button["id"]))
+            self.conn.execute("UPDATE note_forget SET reason = 'pressed' WHERE id = ?", (thing["id"],))
+        self._let_go()
         return True
 
+    def _let_go(self) -> None:
+        """Take out what the askers let go, of each member whose notes no look is open for."""
+        for thing in self.conn.execute(
+            "SELECT * FROM note_forget f WHERE state = 'asked' AND reason = 'pressed' AND NOT EXISTS "
+            "(SELECT 1 FROM note_look l WHERE l.agent = f.agent AND l.state IN ('queued', 'running')) ORDER BY id"
+        ).fetchall():
+            rows = self.conn.execute(
+                "SELECT * FROM note_line WHERE forget_id = ? AND removed_at IS NULL ORDER BY id", (thing["id"],)
+            ).fetchall()
+            try:
+                done = self._remove(str(thing["agent"]), rows, sure=True)
+            except OSError as exc:  # a full disk: the notes are looked at again
+                log.warning("a note could not be written: %s", type(exc).__name__)
+                done = False
+            now = self.clock()
+            state, reason, later = ("cleaned", None, 0.0) if done else ("failed", "tries", now + NIGHT_SECONDS)
+            with transaction(self.conn):
+                self._answered(int(thing["id"]))
+                self.conn.execute(  # the talk went on with the lines in its notes: it begins anew after this, too
+                    "UPDATE note_forget SET state = ?, reason = ?, not_before = ?, reset_at = NULL, changed_at = ? "
+                    "WHERE id = ?",
+                    (state, reason, later, now, thing["id"]),
+                )
+                self._tell()
+
     def _unpressed(self) -> None:
-        """A question whose button is no good any more: nothing goes. It said itself that the thing may then come up,
-        so the asker is not told again."""
+        """A question whose button is no good any more: nothing goes. It said itself that the thing may then come up, so
+        the asker is told that only when it never reached them."""
         now = self.clock()
         rows = self.conn.execute(
-            "SELECT id FROM note_forget f WHERE state = 'asked' AND NOT EXISTS (SELECT 1 FROM button_action b "
-            "WHERE b.action = ? || f.id AND b.used_at IS NULL AND b.expires_at > ?)",
+            "SELECT id FROM note_forget f WHERE state = 'asked' AND reason IS NULL AND NOT EXISTS "
+            "(SELECT 1 FROM button_action b WHERE b.action = ? || f.id AND b.used_at IS NULL AND b.expires_at > ?)",
             (FORGET_ACTION, now),
         ).fetchall()
         for row in rows:
             with transaction(self.conn):
-                self._answered(int(row["id"]))
+                told = now if self._answered(int(row["id"])) else None
                 self.conn.execute(
                     "UPDATE note_forget SET state = 'failed', reason = 'many', told_at = ?, changed_at = ? "
                     "WHERE id = ?",
-                    (now, now, row["id"]),
+                    (told, now, row["id"]),
                 )
+                self._tell()
 
-    def _answered(self, thing: int, pressed: str | None = None) -> None:
-        """The question is over: its lines no longer wait, and its button is spent. In the caller's transaction."""
+    def _answered(self, thing: int) -> bool:
+        """The question is over: its lines no longer wait, and its button is spent. In the caller's transaction. True
+        when it had reached the asker."""
         self.conn.execute("DELETE FROM note_line WHERE forget_id = ? AND removed_at IS NULL", (thing,))
-        if self.question is not None:
-            self.question.over(thing, self.clock(), pressed)
+        return self.question is not None and self.question.over(thing, self.clock())
 
     # ---- the talk begun anew (host/forgetreset.py) -------------------------------------------------------------------
     def owes_reset(self, agent: str) -> list[int]:
@@ -634,10 +658,13 @@ class Forgetting:
 
     # ---- what is told ------------------------------------------------------------------------------------------------
     def untold(self) -> list[tuple[str, str]]:
-        """The things that may still come up, with who asked, once each, whoever's notes held them."""
+        """The things that may still come up, with who asked, once each, whoever's notes held them. Not while the
+        asker's own notes are still to be looked at or asked about: it could then only be about somebody else's."""
         rows = self.conn.execute(
             "SELECT item, MAX(asker) FROM note_forget f WHERE state = 'failed' AND told_at IS NULL AND NOT EXISTS "
             "(SELECT 1 FROM note_forget o WHERE o.item = f.item AND o.state = 'failed' AND o.told_at IS NOT NULL) "
+            "AND NOT EXISTS (SELECT 1 FROM note_forget o JOIN member_mask p ON o.agent = 'm' || p.k "
+            "WHERE o.item = f.item AND p.person_id = f.asker AND o.state IN ('waiting', 'asked')) "
             "GROUP BY item ORDER BY MIN(id)"
         )
         return [(str(row[0]), str(row[1])) for row in rows]
@@ -708,8 +735,10 @@ class Question:
         )
         return True
 
-    def over(self, thing: int, now: float, pressed: str | None = None) -> None:
-        """Its button is greyed, ticked when it was `pressed`; a question that has not left yet never does."""
+    def over(self, thing: int, now: float, pressed: str | None = None) -> bool:
+        """Its button is greyed, ticked when it was `pressed`; a question that has not left yet never does. True when it
+        had reached the asker."""
+        reached = False
         for button in self.conn.execute(
             "SELECT * FROM button_action WHERE action = ? AND used_at IS NULL", (f"{FORGET_ACTION}{thing}",)
         ).fetchall():
@@ -717,6 +746,8 @@ class Question:
             key = str(button["outbound_key"])
             if not self.outbox.withdraw(key):
                 self.outbox.retire_buttons(key, int(button["chat_id"]), pressed)
+            reached = reached or self.outbox.message_id(key) is not None
+        return reached
 
 
 def unsure(
