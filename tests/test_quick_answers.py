@@ -166,6 +166,22 @@ def test_the_model_offers_answers_through_its_tool(mem):  # noqa: F811
     assert [button["text"] for button in markup["inline_keyboard"][0]] == ["Set it"]
 
 
+def test_a_replay_that_offers_the_same_answers_gets_its_buttons(mem):  # noqa: F811
+    """The first run's answer never left: what its run offered does not go on the replay's, so the replay's own must."""
+    box = mem[0]
+    box.answers = QuickAnswers(box.conn, box.outbox, None)
+    turn(mem, OWNER, "run-1", "remind me at 23:30", 10)
+    call(mem, "offer_answers", {"answers": ["Yes", "No"]})
+    box.conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, host_message_id, registered_at, "
+        "expires_at) SELECT 'replay-1', boot_id, chat_id, sender_id, prompt_built_at + 9, host_message_id, "
+        "registered_at + 9, expires_at + 9 FROM host_run WHERE run_id = 'run-1'"
+    )
+    assert call(mem, "offer_answers", {"answers": ["Yes", "No"]}, "replay-1")["status"] == "offered"
+    box.answers.answered_by(OWNER, 10, "replay-1")
+    assert box.answers.attach(OWNER, 10, 900)
+
+
 @pytest.mark.parametrize("labels", [[], ["a", "b", "c", "d"], ["x" * 31], [" "]])
 def test_answers_are_few_and_short(mem, labels):  # noqa: F811
     mem[0].answers = QuickAnswers(mem[0].conn, mem[0].outbox, None)

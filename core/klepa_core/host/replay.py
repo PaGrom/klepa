@@ -7,8 +7,9 @@ Three ways a member's text is left without a run that can answer it (spec 7):
   message goes through the channel intake like any other, so one message is one row however often it comes.
 - Its run ended without an answer the person got: the gate held it, or OpenClaw failed to send the reply (the
   adapter's turn_sent reopens the row).
-- Its run died with the gateway. OpenClaw resumes such a turn itself after a restart, under the message's id, so Core
-  waits RESUME_WINDOW_SECONDS after the new gateway is ready before it steps in.
+- Its run died with the gateway. OpenClaw resumes such a turn itself after a restart, in a run Core refuses
+  (AdapterServer._turn_start), and delivers what the dead gateway had left to send, so Core waits
+  RESUME_WINDOW_SECONDS after the new gateway is ready before it steps in.
 
 Such a row is replayed once, while the gateway runs with its channel open: Core registers the run first, so nothing
 else claims the row meanwhile, then asks the gateway's agent RPC to run the journaled text on the person's own
@@ -50,7 +51,7 @@ from .turns import REPLAY_PREFIX, TurnRegistry
 log = logging.getLogger(__name__)
 
 TICK_SECONDS = 5.0
-RESUME_WINDOW_SECONDS = 120.0  # OpenClaw resumes a cut turn within this after the gateway is ready (spec 7)
+RESUME_WINDOW_SECONDS = 120.0  # OpenClaw delivers what a dead gateway left within this after it is ready (spec 7)
 SPOOL_GRACE_SECONDS = 15.0  # a spooled message's own run may still be on its way
 HOLD_AFTER_TRIES = 3  # a spool entry the intake refuses is tried this often (every 5 s)
 HOLD_AFTER_SECONDS = 60.0  # and for this long, before it is put aside (#307): a blip must not lose a message

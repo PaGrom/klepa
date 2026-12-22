@@ -16,7 +16,7 @@ from klepa_core.gatekeeper.receipts import ReceiptBatcher
 from klepa_core.gatekeeper.service import Gatekeeper
 from klepa_core.host.channel import ChannelGate
 from klepa_core.host.intake import ChannelIntake, press_update_id, synthetic_update_id
-from klepa_core.host.peek import ServicePeek
+from klepa_core.host.peek import WAITED_SECONDS, ServicePeek
 from klepa_core.host.queue import HostQueue
 
 SYSTEM = 7  # the owner's System tab
@@ -222,14 +222,20 @@ async def test_a_full_window_is_logged(stand):
     """Review of 1b-7b-3, I3: with no offset Telegram gives the oldest 100; the owner's press may be past them."""
     intake, journal, _, _, conn = stand
     backlog = [message(MEMBER, None, update_id=1000 + n, message_id=n + 1) for n in range(100)]
-    raised = []
-    alerts = SimpleNamespace(raise_=lambda name: raised.append(name))
+    raised, limited, now = [], [True], [1000.0]
+    alerts = SimpleNamespace(raise_=lambda name: raised.append(name) or not limited[0])
     api = Api(backlog)
-    peek = ServicePeek(Gate(), api, intake, OWNER, journal.conn, EventLog(conn), alerts=alerts)
+    peek = ServicePeek(Gate(), api, intake, OWNER, journal.conn, EventLog(conn), alerts=alerts, mono=lambda: now[0])
     for _ in range(3):  # every 3 s, while the gateway is down
         await peek.tick()
     assert EventLog(conn).kinds().count("service_peek_full") == 1
-    assert raised == ["service_peek_full"]  # the owner presses and nothing happens (#375)
+    assert raised == []  # a restart with many messages waiting is over in a moment
+    now[0] += WAITED_SECONDS
+    await peek.tick()  # the owner presses and nothing happens (#375), but heard of another such day hours ago
+    limited[0] = False
+    for _ in range(3):
+        await peek.tick()
+    assert raised == ["service_peek_full"] * 2
     api.updates = []
     await peek.tick()
     api.updates = backlog

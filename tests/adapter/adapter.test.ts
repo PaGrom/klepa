@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import {
   Approvals,
+  assistantError,
   defuse,
   lazyRenderer,
   loadRenderer,
@@ -1016,12 +1017,12 @@ test("a run OpenClaw resumes after a restart says so when its prompt is built an
       await hooks.before_agent_run({ prompt: "p" }, ctx);
     }
     assert.deepEqual(
-      core.seen.map((m) => [m.type, m.run_id, m.resumed, m.resumed_run]),
+      core.seen.map((m) => [m.type, m.run_id, m.resumed]),
       [
-        ["prompt_built", "41", true, "run-cut"],
-        ["turn_start", "41", true, "run-cut"],
-        ["prompt_built", "run-2", undefined, undefined],
-        ["turn_start", "run-2", undefined, undefined],
+        ["prompt_built", "41", true],
+        ["turn_start", "41", true],
+        ["prompt_built", "run-2", undefined],
+        ["turn_start", "run-2", undefined],
       ],
     );
   } finally {
@@ -1059,15 +1060,82 @@ test("a run says which dispatched message its prompt is of, whatever OpenClaw pu
       ["ok", undefined], // each is one run's
       ["/start", undefined], // Core answered it: no run is of it
     ];
+    // a later attempt of a run is of its message, whatever OpenClaw asks then, and takes no other's
+    const again = { runId: "answers-2", chatId: "222222", senderId: "222222", sessionKey: session };
     for (const [index, [prompt]] of prompts.entries()) {
       const ctx = { runId: `answers-${index}`, chatId: "222222", senderId: "222222", sessionKey: session };
       await hooks.before_prompt_build({}, ctx);
       await hooks.before_agent_run({ prompt }, ctx);
     }
     assert.deepEqual(core.seen.filter((m) => m.type === "turn_start").map((m) => m.answers), prompts.map(([, id]) => id));
+    await hooks.before_prompt_build({}, again);
+    await hooks.before_agent_run({ prompt: "Continue the current task" }, again);
+    assert.equal(core.seen.at(-1)?.answers, "7004");
   } finally {
     cleanup();
   }
+});
+
+test("of two waiting texts that end a prompt the longer is its message", async () => {
+  const core = fakeCore((m) => (m.type === "dispatch" ? { handled: false } : m.type === "prompt_built" ? { ok: true, instruction: "I" } : { outcome: "pass" }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const masker = new Masker();
+    masker.setTable([]);
+    const hooks = hookHandlers(one, () => {}, { masker });
+    const session = "agent:main:telegram:direct:222222:thread:222222:62";
+    for (const [id, content] of [["7101", "ok"], ["7102", "Buy milk\nok"]] as const) {
+      await hooks.before_dispatch({ messageId: id, senderId: "222222", sessionKey: session, content, timestamp: 5 }, { conversationId: "222222" });
+    }
+    const ctx = { runId: "longer-1", chatId: "222222", senderId: "222222", sessionKey: session };
+    await hooks.before_prompt_build({}, ctx);
+    await hooks.before_agent_run({ prompt: "a note\nBuy milk\nok" }, ctx);
+    assert.equal(core.seen.at(-1)?.answers, "7102");
+  } finally {
+    cleanup();
+  }
+});
+
+test("each attempt of a run needs Core's instruction and Core's pass of its own", async () => {
+  let [away, held] = [false, false];
+  const core = fakeCore((m) =>
+    m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: [], failure: "BROKE" } : held ? { outcome: "block", message: "HELD" } : { outcome: "pass" },
+  );
+  const post: Post = async (socket, body, signature) => {
+    if (away) throw new Error("connect ENOENT");
+    return core.post(socket, body, signature);
+  };
+  const { link: one, cleanup } = link(post);
+  try {
+    const masker = new Masker();
+    masker.setTable([]);
+    const hooks = hookHandlers(one, () => {}, { masker, approvals: new Approvals() });
+    const ctx = { runId: "attempts-1", chatId: "333081", senderId: "333081", sessionKey: "agent:main:telegram:direct:333081" };
+    const start = async () => (await hooks.before_agent_run({ prompt: "p" }, ctx)).outcome;
+    await hooks.before_prompt_build({}, ctx);
+    assert.equal(await start(), "pass");
+    away = true; // Core is slow or away while the second attempt's prompt is built
+    assert.equal(await hooks.before_prompt_build({}, ctx), undefined);
+    away = false;
+    assert.equal(await start(), "block");
+    held = true; // the owner paused Klepa between two attempts: the person reads that, and no failure closes the message
+    await hooks.before_prompt_build({}, ctx);
+    assert.equal(await start(), "block");
+    const wrapped = { text: "Your message could not be sent: HELD (blocked by klepa-adapter)", isError: true };
+    const sent = hooks.reply_payload_sending({ payload: wrapped, runId: "attempts-1" }, { conversationId: "telegram:333081" });
+    assert.equal((sent as { payload?: { text?: string } }).payload?.text, "HELD");
+    await settle();
+    assert.ok(!core.seen.some((m) => m.type === "turn_reply"));
+  } finally {
+    cleanup();
+  }
+});
+
+test("an error of an earlier turn in the session is not this attempt's", () => {
+  const old = { role: "assistant", content: [], stopReason: "error", errorMessage: "401 refused" };
+  const question = { role: "user", content: "and now?" };
+  assert.equal(assistantError([question, old, question]), undefined);
+  assert.equal(assistantError([question, old]), "401 refused");
 });
 
 test("a turn's end Core missed is resent as the same message until Core has it, then dropped", async () => {
@@ -1354,6 +1422,14 @@ test("a turn whose message is known is promised nothing by another's mark", asyn
     await hooks.before_agent_run({ prompt: "text 5602" }, ctx);
     const start = core.seen.find((m) => m.type === "turn_start");
     assert.deepEqual([start?.answers, start?.spooled], ["5602", undefined]);
+    // nor does the plugin itself promise it with Core away; and the first message's own turn still finds its mark
+    const away = hookHandlers(link(async () => { throw new Error("connect ENOENT"); }).link, () => {}, { spool: new Spool(dir), masker });
+    setSpooledText("SAVED, answer soon");
+    await say("5603", "not-a-chat");
+    const lost = { ...ctx, runId: "k2" };
+    assert.equal(((await away.before_agent_run({ prompt: "text 5603" }, lost)) as { message: string }).message, UNREACHABLE);
+    const kept = { ...ctx, runId: "k3" };
+    assert.equal(((await away.before_agent_run({ prompt: "text 5601" }, kept)) as { message: string }).message, "SAVED, answer soon");
   } finally {
     cleanup();
     rmSync(dir, { recursive: true });
@@ -1440,17 +1516,18 @@ test("a message that could not be spooled is warned of beside why Core missed it
 });
 
 test("a failed send with no run is told by the run whose reply it was, else not at all", async () => {
-  const core = fakeCore(() => ({ ok: true, outcome: "pass" }));
+  const core = fakeCore(() => ({ ok: true, instruction: "I", tools_allow: [], outcome: "pass" }));
   const { link: one, cleanup } = link(core.post);
   try {
     const hooks = hookHandlers(one, () => {}, { retries: new Retries(() => {}, Date.now, false) });
+    await hooks.before_prompt_build({}, { runId: "r1", sessionKey: "agent:main:telegram:direct:42" });
     await hooks.before_agent_run({ prompt: "hi" }, { runId: "r1", sessionKey: "agent:main:telegram:direct:42" });
     hooks.reply_payload_sending(
       { payload: { text: "the first part. the second part." } },
       { runId: "r1", sessionKey: "agent:main:telegram:direct:42" },
     );
     core.seen.length = 0;
-    await hooks.message_sent({ content: "the second part.", success: false }, { conversationId: "42" });
+    await hooks.message_sent({ content: "the first part. the second part.", success: false }, { conversationId: "42" });
     await hooks.message_sent({ content: "the maintenance notice", success: false }, { conversationId: "42" });
     assert.deepEqual(
       core.seen.map((m) => [m.type, m.run_id, m.success, m.content]),
@@ -1462,13 +1539,17 @@ test("a failed send with no run is told by the run whose reply it was, else not 
 });
 
 test("a failed send is matched only to a reply in its own chat", async () => {
-  const core = fakeCore(() => ({ ok: true, outcome: "pass" }));
+  const core = fakeCore(() => ({ ok: true, instruction: "I", tools_allow: [], outcome: "pass" }));
   const { link: one, cleanup } = link(core.post);
   try {
     const retries = new Retries(() => {}, Date.now, false);
     const first = hookHandlers(one, () => {}, { retries });
     const second = hookHandlers(one, () => {}, { retries }); // OpenClaw registers the plugin twice
     const session = (chat: number) => `agent:main:telegram:direct:${chat}`;
+    for (const [runId, chat] of [["rb", 7], ["ra", 42]] as const) {
+      await first.before_prompt_build({}, { runId, sessionKey: session(chat) });
+      await first.before_agent_run({ prompt: "hi" }, { runId, sessionKey: session(chat) });
+    }
     first.reply_payload_sending({ payload: { text: "Done." } }, { runId: "rb", sessionKey: session(7) });
     first.reply_payload_sending({ payload: { text: "Done. Added milk." } }, { runId: "ra", sessionKey: session(42) });
     core.seen.length = 0;
@@ -1500,6 +1581,40 @@ test("replies of one text are told by their own runs, in the order they were mad
       core.seen.filter((m) => m.type === "turn_sent").map((m) => [m.run_id, m.success]),
       [["same-1", true], ["same-2", false], ["named-1", true], ["long-1", true]],
     );
+  } finally {
+    cleanup();
+  }
+});
+
+test("a send without a name is not taken for a named run's, one cancelled, or one that never left", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { core, hooks, admit, cleanup } = sending();
+  try {
+    const chat = "333042";
+    const ctx = { conversationId: `telegram:${chat}` };
+    const reply = (runId: string, words: string) => hooks.reply_payload_sending({ payload: { text: words }, runId }, ctx);
+    const sent = (success: boolean, content: string) => hooks.message_sent({ success, content, to: chat }, { conversationId: chat });
+    const told = async () => {
+      await settle();
+      await settle();
+      return core.seen.splice(0).filter((m) => m.type === "turn_sent").map((m) => [m.run_id, m.success]);
+    };
+    for (const runId of ["replay-5", "plain-1", "plain-2", "plain-3", "plain-4"]) await admit(runId, chat);
+    reply("replay-5", "Done");
+    reply("not-admitted", "Done"); // cancelled: it leaves for nobody
+    reply("plain-1", "Done");
+    await sent(false, "Done");
+    assert.deepEqual(await told(), [["plain-1", false]]);
+    reply("plain-2", "Noted"); // approved, and never sent
+    t.mock.timers.tick(120_000);
+    reply("plain-3", "Noted");
+    await sent(true, "Noted");
+    assert.deepEqual(await told(), [["plain-3", true]]);
+    reply("plain-4", "All noted. Done, I will remind you.");
+    await sent(true, "All noted"); // a part of it is no send of it
+    assert.deepEqual(await told(), []);
+    await sent(false, "All noted. Done, I will remind you.");
+    assert.deepEqual(await told(), [["plain-4", false]]);
   } finally {
     cleanup();
   }

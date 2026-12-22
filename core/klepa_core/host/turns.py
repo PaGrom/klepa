@@ -82,6 +82,7 @@ class TurnRegistry:
         self.queue = queue
         self.clock = clock
         self.topics = topics  # the database of Klepa's topics (beside the inbound journal, not core.db)
+        self._quiet: set[str] = set()  # runs that closed their message by their end alone, with no reply yet
         self._given_up: set[str] = set()  # runs Core ended itself, and no hook has reported the end of (#346)
         self.prune()
 
@@ -93,25 +94,15 @@ class TurnRegistry:
             self.conn.execute("DELETE FROM host_run WHERE COALESCE(registered_at, prompt_built_at, 0) < ?", (before,))
             self.conn.execute("DELETE FROM host_tool_call WHERE run_id NOT IN (SELECT run_id FROM host_run)")
             self.conn.execute("DELETE FROM host_tool_effect WHERE done_at < ?", (before,))
+        self._quiet.clear()  # a run of an hour ago makes no more attempts
 
-    def prompt_built(
-        self, run_id: str, boot_id: str, chat_id: int | None, sender_id: int | None, *, resumed: bool = False
-    ) -> None:
-        """OpenClaw builds a prompt for each attempt of a run. A later attempt is another one for the writes a message
-        makes once (tools.ONCE_PER_MESSAGE, keyed by the run and `registered_at`): what an earlier one did is answered
-        again, not done twice (#301)."""
-        if resumed:
-            # a resumed run's id is its own since OpenClaw 2026.12 (#295); an old run of that id, of another chat or
-            # over, gives it up all the same (1b-2b)
-            self.conn.execute(
-                "DELETE FROM host_run WHERE run_id = ? AND (chat_id IS NOT ? OR ended_at IS NOT NULL)",
-                (run_id, chat_id),
-            )
+    def prompt_built(self, run_id: str, boot_id: str, chat_id: int | None, sender_id: int | None) -> None:
+        """OpenClaw builds a prompt for each attempt of a run: `prompt_built_at` is the attempt's, and with it the key
+        of the writes a message makes once (tools.ONCE_PER_MESSAGE, #301)."""
         self.conn.execute(
             "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at) VALUES (?, ?, ?, ?, ?) "
-            "ON CONFLICT(run_id) DO UPDATE SET boot_id=excluded.boot_id, prompt_built_at=excluded.prompt_built_at, "
-            "registered_at=CASE WHEN host_run.prompt_built_at IS NOT NULL AND host_run.registered_at IS NOT NULL "
-            "THEN MAX(excluded.prompt_built_at, host_run.registered_at + 0.001) ELSE host_run.registered_at END",
+            "ON CONFLICT(run_id) DO UPDATE SET boot_id=excluded.boot_id, prompt_built_at="
+            "MAX(excluded.prompt_built_at, COALESCE(host_run.prompt_built_at, 0) + 0.001)",
             (run_id, boot_id, chat_id, sender_id, self.clock()),
         )
 
@@ -124,12 +115,9 @@ class TurnRegistry:
         session_key: object,
         prompt: Prompt | None = None,
         *,
-        resumed: bool = False,
-        cut: str | None = None,
         answers: int | None = None,
     ) -> Turn:
-        """`cut`: the run a resumed one goes on with; `answers`: the Telegram message the plugin saw this prompt come
-        from."""
+        """`answers`: the Telegram message the plugin saw this prompt come from."""
         job = False
         if sender_id is None or chat_id is None:  # the agent RPC's hooks name no sender, and in a topic no chat either
             person = self.replay_person(run_id, chat_id, sender_id)
@@ -158,8 +146,17 @@ class TurnRegistry:
                 message = self.conn.execute(
                     "SELECT kind, answered_at, missed_at FROM host_message WHERE id=?", (run["host_message_id"],)
                 ).fetchone()
-                if message is None or message["answered_at"] is not None or message["missed_at"] is not None:
+                goes_on = run_id in self._quiet  # its last attempt ended well with nothing said, and here is another
+                if message is None or message["missed_at"] is not None:
                     return Turn(False, "answered")  # told lost: the person sends it again (#313)
+                if message["answered_at"] is not None and not goes_on:
+                    return Turn(False, "answered")
+                if goes_on:
+                    self._quiet.discard(run_id)
+                    self.conn.execute(
+                        "UPDATE host_message SET answered_at = NULL WHERE id = ? OR joined_to = ?",
+                        (run["host_message_id"], run["host_message_id"]),
+                    )
                 self.conn.execute(  # a run admitted again is live again (a replay whose RPC call timed out)
                     "UPDATE host_run SET boot_id=?, expires_at=?, ended_at=NULL, succeeded=NULL WHERE run_id=?",
                     (boot_id, now + TURN_TTL_SECONDS, run_id),
@@ -176,13 +173,9 @@ class TurnRegistry:
                 )
             }
             waiting = self.queue.unanswered(chat_id, sender_id, exclude=busy)
-            if resumed:
-                waiting = self._resumable(waiting, cut, boot_id)
-                if not waiting:
-                    return Turn(False, "resume_unmatched")
             if not waiting:
                 return Turn(False, "no_issued_message")
-            taken = 0 if resumed else self._taken(waiting, prompt, answers)
+            taken = self._taken(waiting, prompt, answers)
             if taken is None:
                 return Turn(False, "prompt_unmatched")
             message = waiting[taken]
@@ -192,39 +185,23 @@ class TurnRegistry:
             )
             return Turn(True, "registered", int(message["id"]))
 
-    def _resumable(self, waiting: list[sqlite3.Row], cut: str | None, boot_id: str) -> list[sqlite3.Row]:
-        """The row OpenClaw's resume of a cut turn answers (1b-2b): the cut run's, else, when OpenClaw does not name
-        it, the one row of the session whose run died with an older gateway. Never a message that only waits."""
-        texts = [row for row in waiting if row["kind"] == "text"]
-        run = self.conn.execute("SELECT host_message_id FROM host_run WHERE run_id = ?", (cut,)).fetchone()
-        if run is not None and run[0] is not None:
-            return [row for row in texts if row["id"] == run[0]]
-        died = [
-            row
-            for row in texts
-            if self.conn.execute(
-                "SELECT 1 FROM host_run WHERE host_message_id = ? AND ended_at IS NULL AND boot_id != ?",
-                (row["id"], boot_id),
-            ).fetchone()
-        ]
-        return died if len(died) == 1 else []
-
     def _taken(self, waiting: list[sqlite3.Row], prompt: Prompt | None, answers: int | None) -> int | None:
-        """Which waiting message a turn answers. Nothing serves an open row again, so a run takes the row whose text its
+        """Which waiting message a turn answers. The one the plugin knows the prompt by, and no other when that one does
+        not wait: OpenClaw's prompt is not always the message's text (a forward has a header before it), and two
+        messages may have one text. Else, nothing serves an open row again, so a run takes the row whose text its
         prompt is, wherever it stands. Never an older row only because Core forgot its digest in a restart (the final
-        review of 1b-2, C1): the digest comes back from the journal. Else the message the plugin knows the prompt by (a
-        forward's has OpenClaw's header before it), and no other when that one does not wait. Else the newest, which a
-        prompt OpenClaw joined from several texts most likely answers; but not a prompt no longer than one of the
-        texts, which is another message's (one whose dispatch Core missed), and never a spooled row, which is its own
-        message's or the replay's (1b-2b review)."""
+        review of 1b-2, C1): the digest comes back from the journal. Else the newest, which a prompt OpenClaw joined
+        from several texts most likely answers; but not a prompt no longer than one of the texts, which is another
+        message's (one whose dispatch Core missed), and never a spooled row, which is its own message's or the
+        replay's (1b-2b review)."""
+        if answers is not None:
+            return next((index for index, row in enumerate(waiting) if row["message_id"] == answers), None)
         longest = 0
         for index, row in enumerate(waiting):
             digests = self.queue.channel_digests(row)
             if prompt is not None and any(sha == prompt.sha256 for sha, _ in digests):
                 return index
             longest = max([longest, *(units for _, units in digests)])
-        if answers is not None:
-            return next((index for index, row in enumerate(waiting) if row["message_id"] == answers), None)
         if prompt is not None and prompt.units <= longest:
             return None
         loose = [index for index, row in enumerate(waiting) if row["spooled_at"] is None]
@@ -267,8 +244,11 @@ class TurnRegistry:
             "JOIN host_message m ON m.id = r.host_message_id WHERE r.run_id = ? AND m.kind = 'reading'",
             (run_id,),
         ).fetchone()
-        keys = (job_key(int(row[2])), self.say_key(int(row[2]))) if row is not None else ()
-        if row is None or row[0] is None or row[1] is None or session_key not in keys:
+        if row is None or row[0] is None or row[1] is None:
+            return None
+        message = int(row[2])
+        words = self.conn.execute("SELECT 1 FROM reminder_words WHERE host_message_id = ?", (message,)).fetchone()
+        if session_key != (job_key(message) if words is None else self.say_key(message)):  # its own kind's (#440)
             return None
         return int(row[0]), int(row[1])
 
@@ -403,15 +383,6 @@ class TurnRegistry:
         ).fetchone()
         return row is not None
 
-    def owed(self, chat_id: int | None) -> bool:
-        """A message of the chat still waits for its answer, which a run, the replay or the file turns bring."""
-        row = self.conn.execute(
-            "SELECT 1 FROM host_message WHERE chat_id = ? AND kind IN ('text', 'attachment') AND answered_at IS NULL "
-            "AND missed_at IS NULL AND cancelled_at IS NULL LIMIT 1",
-            (chat_id,),
-        ).fetchone()
-        return row is not None
-
     def answered(self, run_id: str) -> bool:
         """The message the run claimed is answered already."""
         row = self.conn.execute(
@@ -420,10 +391,12 @@ class TurnRegistry:
         ).fetchone()
         return row is not None and row[0] is not None
 
-    def close(self, run_id: str, ok: bool = True) -> int | None:
+    def close(self, run_id: str, ok: bool = True, *, quiet: bool = False) -> int | None:
         """Channel mode (v3): OpenClaw sent the run's answer to Telegram itself, or the run ended with none to send. Its
         message and the parts joined to it are answered and the run is over; the id of its message, or None for a run
-        that claimed none. A probe's or a reading's message is the supervisor's and the reader's to settle."""
+        that claimed none. A probe's or a reading's message is the supervisor's and the reader's to settle. `quiet`: by
+        its end alone: OpenClaw may still make another attempt of it (an empty answer, one cut short), which opens the
+        message again (`start`)."""
         self._given_up.discard(run_id)
         now = self.clock()
         self.conn.execute(
@@ -438,10 +411,14 @@ class TurnRegistry:
         if row is None:
             return None
         message = int(row[0])
-        self.conn.execute(
+        closed = self.conn.execute(
             "UPDATE host_message SET answered_at = ? WHERE (id = ? OR joined_to = ?) AND answered_at IS NULL",
             (now, message, message),
-        )
+        ).rowcount
+        if quiet and closed:
+            self._quiet.add(run_id)
+        elif not quiet:
+            self._quiet.discard(run_id)
         return message
 
     def _service_topic(self, session_key: object, chat_id: int) -> bool:

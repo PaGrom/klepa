@@ -82,6 +82,7 @@ class ServicePeek:
         self.clock, self.mono = clock, mono
         self.closed_at: float | None = None  # when the channel was first seen closed, by `mono`
         self.full = False  # the last look saw as many updates as Telegram gives
+        self.full_told = False  # the owner knows, for as long as the channel stays closed
         self.alerts = alerts
 
     async def run(self, stop: asyncio.Event) -> None:
@@ -93,7 +94,7 @@ class ServicePeek:
     async def tick(self) -> int:
         """Peek once, if the channel is closed for sure; how many of the owner's System-tab updates were taken."""
         if self.gate.is_open:
-            self.closed_at = None
+            self.closed_at, self.full_told = None, False
             return 0
         if self.closed_at is None:
             self.closed_at = self.mono()
@@ -110,9 +111,10 @@ class ServicePeek:
         full = len(updates) >= PEEK_WINDOW  # the owner's newer updates may lie past the window until OpenClaw polls
         if full and not self.full:
             self.events.log("service_peek_full", {"seen": len(updates)})
-            if self.alerts is not None:  # the owner presses, and nothing happens (#375)
-                self.alerts.raise_("service_peek_full")
         self.full = full
+        if full and self.alerts is not None and not self.full_told and self._closed_long():
+            # the owner presses, and nothing happens (#375); refused by the alert's limit, it is asked for again
+            self.full_told = self.alerts.raise_("service_peek_full")
         taken = 0
         for update in updates:
             if isinstance(update, dict) and await self._take(update):
@@ -122,10 +124,13 @@ class ServicePeek:
         self._tell_waiting(updates)
         return taken
 
+    def _closed_long(self) -> bool:
+        return self.closed_at is not None and self.mono() - self.closed_at >= WAITED_SECONDS
+
     def _tell_waiting(self, updates: list[dict[str, Any]]) -> None:
         """Only once the channel itself has been closed that long, by a clock that stands still while the Mac sleeps:
         what came in the night is answered a moment after the start, and needs no word before it."""
-        if self.tell is None or self.closed_at is None or self.mono() - self.closed_at < WAITED_SECONDS:
+        if self.tell is None or not self._closed_long():
             return
         newest: dict[int, dict[str, Any]] = {}
         for update in updates:
