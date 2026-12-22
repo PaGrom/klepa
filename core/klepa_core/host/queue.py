@@ -120,6 +120,7 @@ class HostQueue:
         self.nudge_text: Callable[[int], str] | None = None  # bills PR 2b: a morning's bill nudge's message
         self.filing_text: Callable[[int], str] | None = None  # bills PR 2a: a record's filing's message
         self.reminder_text: Callable[[int], str | None] | None = None  # a reminder message's turn (2026-12-18)
+        self.files_records = False  # bills PR 2a: a reader files what comes, and the served text says so (#641)
         self.workflows_mark: Callable[[str], str | None] | None = None  # stage 5: a person's document workflows
         self.workflows_listing: Callable[[str], str | None] | None = None  # and an extraction's offer of one
         self.replies: ReplyChain | None = None  # the chain a person's reply answers (the owner, 2026-12-02)
@@ -415,6 +416,7 @@ class HostQueue:
             draft=self._draft(row),
             loose=self._loose(row, items),
             workflows=workflows,
+            filed=self.files_records,
         )
 
     def _loose(self, row: sqlite3.Row, items: Sequence[Item]) -> tuple[str, ...]:

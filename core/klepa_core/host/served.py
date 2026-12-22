@@ -29,6 +29,13 @@ VIEW_PAGE = "klepa__view_page"
 VIEW_DRAFT = "klepa__view_draft"
 MAKE_PDF = "klepa__make_pdf"
 RECORDINGS = frozenset({"voice", "video"})  # readers whose text is a transcript, kept in parts
+DOCUMENTS = frozenset({"pdf", "image", "document", "sheet", "text"})  # readers whose record a filing takes
+FILED = (  # #641: said with the file, for the same words in a tool's description were not followed
+    "bills and dates · a bill, or a date within a year, in what was just sent: Klepa files it by itself in some "
+    "minutes and tells the person then. Offer no reminder for it, in words or as answers to press, even if you did "
+    "before, unless their words ask. A date further off is not filed: offer that one. All else that the marks above "
+    "and your instruction ask of you holds"
+)
 _DONE = "done"
 # A mark's brackets and the ones that look like them: no text may hold any of them.
 _BRACKETS = str.maketrans({OPEN: "[", CLOSE: "]", "\u301a": "[", "\u301b": "]"})
@@ -137,6 +144,13 @@ def _state(item: Item) -> str | None:
     return None
 
 
+def _to_file(item: Item) -> bool:
+    """A filing will look at the document: it was not here before, and it was read or its pages are being read."""
+    if item.reader not in DOCUMENTS or item.kept_since is not None or item.state != _DONE:
+        return False
+    return bool(item.reading) or any(text.strip() for text in item.texts)
+
+
 def _body(item: Item, budget: int) -> tuple[str, str]:
     """As much of the text as the budget allows, and what the mark says of it."""
     recording = item.reader in RECORDINGS
@@ -177,9 +191,11 @@ def attachment_text(
     draft: Draft | None = None,
     loose: Sequence[str] = (),
     workflows: str | None = None,
+    filed: bool = False,
 ) -> str:
     """The served text of a batch: the caption, then each file between its marks, then the draft its images make, then
-    the person's loose photos its one photo may join (the owner's choice of 2026-12-01)."""
+    the person's loose photos its one photo may join (the owner's choice of 2026-12-01). `filed`: Core files what comes
+    (it has a reader), and says so with a document that was not here before (#641)."""
     lines: list[str] = []
     if forwarded_mark:
         lines.append(forwarded_mark)
@@ -212,6 +228,8 @@ def attachment_text(
         lines.append(f"{OPEN}loose photos · {_loose(loose, images[0])}{CLOSE}")
     if workflows:  # stage 5: the person's taught workflows the model may offer for these files
         lines.append(f"{OPEN}{workflows}{CLOSE}")
+    if filed and any(_to_file(item) for item in items):
+        lines.append(f"{OPEN}{FILED}{CLOSE}")
     return "\n".join(lines)
 
 

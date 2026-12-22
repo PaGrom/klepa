@@ -1316,6 +1316,7 @@ async def run_service(
                         host.reader.nudges, nudges.turns = nudges, True
                 if host is not None and host.reader is not None:  # bills PR 2a: what Klepa holds is filed
                     _filing_wiring(cfg, conn, scheduler, host.reader)
+                    host.queue.files_records = True
                     names = {member.person_id: member.name for member in cfg.members}
                     host.queue.filing_text = lambda unit: filing.filing_text(
                         conn, unit, names, datetime.now(ZoneInfo(cfg.timezone)).date()

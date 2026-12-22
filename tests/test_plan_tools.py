@@ -963,15 +963,16 @@ def test_one_call_with_an_answered_and_an_unasked_night_time_asks_about_the_othe
     assert call(box, "plan", both, run_id="run-3")["status"] == "planned"  # the first yes stands
 
 
-def test_a_reminder_is_offered_but_not_for_what_a_filing_adds(box):
-    """#641: a bill just sent was asked about, then filed all the same. A filing adds bills and what is due within a
-    year; anything further off is still offered."""
+def test_a_reminder_is_offered_for_what_no_filing_adds(box):
+    """#641: a filing adds bills and what is due within a year (`served.FILED` says so with the file); anything
+    further off is still offered."""
     from klepa_core.host.instruction import filing_instruction
     from klepa_core.host.matter_tools import PLAN_TOOL
+    from klepa_core.host.served import FILED
 
-    assert "if a bill or due within a year: Klepa files it" in PLAN_TOOL.description
     assert "a permit a month before" in PLAN_TOOL.description
     assert "within a year" in filing_instruction("English")
+    assert "within a year" in FILED
 
 
 def test_the_same_thing_at_a_night_time_not_asked_about_is_still_asked(box):
