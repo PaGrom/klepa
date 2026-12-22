@@ -772,6 +772,7 @@ def noted(scene, *ks):
     """Agents Core numbered, each with a note, in a snapshot."""
     for k, person in zip(ks, ("owner", "member"), strict=False):
         scene.conn.execute("INSERT INTO member_mask(person_id, k, assigned_at) VALUES (?, ?, 1)", (person, k))
+    scene.cfg.host_dir.mkdir(mode=0o700, parents=True)  # as an install has it, whatever umask an earlier test left
     for k in ks:
         folder = scene.cfg.host_dir / f"workspace-m{k}" / "memory"
         folder.mkdir(mode=0o700, parents=True)
