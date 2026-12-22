@@ -1,6 +1,6 @@
 """How the suite itself runs (#71): in parallel, except the live suites, which run alone."""
 
-from helpers import live_suite_refusal
+from helpers import live_suite_refusal, silent_hang
 
 
 def test_the_live_suites_refuse_to_run_in_parallel():
@@ -17,6 +17,14 @@ def test_the_live_suites_refuse_to_run_in_parallel():
     assert live_suite_refusal(live, None) is None
     assert live_suite_refusal({}, "auto") is None
     assert live_suite_refusal({"KLEPA_TEST_RUNTIME": ""}, "auto") is None
+
+
+def test_a_plain_test_that_passed_after_minutes_fails():
+    """#566: a wait nobody noticed passed after 300 s in most CI runs, and only the run's length showed it."""
+    assert "301 s" in silent_hang({}, 301.0)
+    assert silent_hang({}, 40.0) is None
+    assert silent_hang({"KLEPA_TEST_RUNTIME": "/runtime"}, 301.0) is None  # a gateway takes its time
+    assert silent_hang({"KLEPA_TEST_PROCESSORS": "/readers"}, 301.0) is None
 
 
 def test_agents_a_live_run_left_behind_fail_the_run():

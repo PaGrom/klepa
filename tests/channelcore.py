@@ -180,10 +180,16 @@ class ChannelCore:
             self._relay.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._relay
-        if self._beat is not None:
-            await self._beat
-        if self.core is not None and not self.core.done():
-            await asyncio.wait_for(self.core, 30)
+        try:
+            if self.core is not None and not self.core.done():
+                await asyncio.wait_for(self.core, 30)
+        finally:
+            if self._beat is not None:
+                # Core is gone, and nobody answers a heartbeat its closing socket took (#566)
+                await asyncio.wait({self._beat}, timeout=0.2)
+                self._beat.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await self._beat
 
     async def _attach(self) -> None:
         """The plugin connects once Core's socket is up: at once, or after a restore's hold, which runs first."""
