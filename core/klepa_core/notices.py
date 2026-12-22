@@ -408,7 +408,8 @@ class Notices:
             live = row["state"] == "open" and row["thing"] == "open"
             bill = bool(row["nudge"]) or item in given
             unpaid = [period for period in given.get(item, {}).values() if period["state"] != "done"]
-            late = [period for period in unpaid if row["end_date"] is not None and period["due_on"] > row["end_date"]]
+            day = "due_on" if row["nudge"] else "cycle"  # a reminder of its own goes by the rule's day (`past_end`)
+            late = [period for period in unpaid if row["end_date"] is not None and period[day] > row["end_date"]]
             promised = live and bill and self._reminds(row, today, item in waits, bool(late))
             if promised:
                 bills.append(item)
@@ -467,7 +468,8 @@ class Notices:
             "SELECT r.*, i.text FROM due_period r JOIN item i ON i.id = r.item_id "
             "LEFT JOIN matter m ON m.id = i.matter_id WHERE r.state = 'open' AND i.state = 'open' AND i.kind = 'due' "
             "AND (i.nudge = 1 OR i.id IN (SELECT value FROM json_each(?))) "
-            "AND (i.end_date IS NULL OR r.due_on <= i.end_date) AND COALESCE(m.state, 'open') = 'open' "
+            "AND (i.end_date IS NULL OR CASE WHEN i.nudge THEN r.due_on ELSE r.cycle END <= i.end_date) "
+            "AND COALESCE(m.state, 'open') = 'open' "
             "AND r.due_on <= ? AND i.id IN (SELECT value FROM json_each(?)) ORDER BY r.due_on, r.item_id, r.cycle",
             (json.dumps(list(given)), today, json.dumps(list(items))),
         ).fetchall()
@@ -481,7 +483,9 @@ class Notices:
         if (
             late
             and not self.conn.execute(
-                "SELECT 1 FROM due_period WHERE item_id = ? AND state = 'open' AND due_on <= ?", (item["id"], end)
+                "SELECT 1 FROM due_period WHERE item_id = ? AND state = 'open' "
+                "AND CASE WHEN ? THEN due_on ELSE cycle END <= ?",
+                (item["id"], item["nudge"], end),
             ).fetchone()
         ):
             return False

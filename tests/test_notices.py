@@ -635,6 +635,30 @@ def test_a_final_bill_is_named_while_the_contract_still_runs(scene):
     ]
 
 
+@pytest.mark.parametrize("due", ["2027-02-03", "2027-01-14"])
+def test_a_bills_own_reminder_goes_by_the_rules_day(scene, due):
+    """The last check's F1: a document moved the last month's due day past the end; its reminder comes all the same."""
+    for n in range(3):
+        item, row = own_bill(scene, f"rent {n}", until="2027-01-31" if due > "2027-02" else "2027-01-20")
+        label(scene, row, "January", due=due)
+        silent(scene, "period", item, row)
+    scene.clock.now = NOW + (20 * 86400 if due > "2027-02" else 0)  # 4 February: over, and it waits
+    lines = told(scene)
+    assert lines[0].endswith("I will remind of 3 bills.")
+    assert lines[1] == "Waiting to be paid: rent 0, January; rent 1, January; rent 2, January."
+
+
+def test_a_moved_last_month_still_ahead_is_promised(scene):
+    for n in range(3):
+        item, row = own_bill(scene, f"rent {n}", until="2027-01-31")
+        label(scene, row, "January", due="2027-02-03")
+        silent(scene, "period", item, row)
+    assert told(scene) == [
+        "I went through the old documents: 3. I will remind of 3 bills.",
+        'Say "show what you added" if you want to check.',
+    ]
+
+
 def test_every_new_period_nothing_reminds_of_is_named(scene):
     """T3 and T4: each of them, beside one that waits too."""
     for n in range(2):
