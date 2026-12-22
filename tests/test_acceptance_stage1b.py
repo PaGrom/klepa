@@ -33,7 +33,6 @@ from klepa_core.snapshot import Snapshotter, verify_snapshot
 from test_restore_hold import held_cfg, hold_replies
 
 
-@pytest.mark.xfail(strict=True, reason="#560: a late part of an album is another album in channel mode")
 async def test_album_caption_arriving_after_the_first_receipt_still_keeps_the_album_private(
     fake_tg, channel_config, monkeypatch
 ):
