@@ -37,9 +37,12 @@ _ISO_DATE = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})")
 _YEARLESS = re.compile(r"--(\d{2})-(\d{2})")  # #429: a date that comes every year, "--03-15"
 _MONTHLY = re.compile(r"---(\d{2})")  # and one that comes every month, "---05"
 _PARTS = re.compile(r"\d+|[^\W\d_]+")  # "15marta" is a number and a word (#472)
-_BEFORE_MONTH = frozenset(
-    ("in", "of", "every", "each", "this", "next", "last", "until", "since")
-)  # never before a verb
+_BEFORE_MONTH = frozenset(  # words before a month, never before the verb "may"
+    (
+        "in", "of", "every", "each", "this", "next", "last", "until", "since", "for", "from", "by", "before", "after",
+        "during", "till", "through",
+    )
+)  # fmt: skip
 _PARTICLES = frozenset(("of", "the"))
 _BESIDE = 2  # how many words may stand between a day and its month: "the 15th day of March"
 # #624: one number as people write it: an IBAN or a card by fours; an amount with its thousands apart (by a space or an

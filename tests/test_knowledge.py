@@ -686,6 +686,8 @@ def test_a_date_the_quote_does_not_say_is_refused(quote, value):
         ("May birthday: 15th", "--05-15"),
         ("the 15th day of May", "--05-15"),
         ("renews every may, by the 15th", "--05-15"),
+        ("rent for may is due on the 15th", "--05-15"),
+        ("from may on, the 15th", "--05-15"),
         ("June: rent is due on the 15th", "--06-15"),
         ("The 15th of every June", "--06-15"),
         ("Insurance renews every April, by the 15th", "--04-15"),
