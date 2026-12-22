@@ -1735,7 +1735,8 @@ Core's own memory (the facts and habits below, under "Memory") stays Core's; thi
   `openclawDeliveryMirror`, ruled acceptable on #518: they never reach the model) and the per-turn runtime-context
   block, which OpenClaw stores past every hook (#524); both stay on this Mac, and requests to the model are masked. OpenClaw's debug recorder ("trajectory", on by default) would keep every tool call and result
   as it came, so it is off: `OPENCLAW_TRAJECTORY=0` in the gateway's environment (`runtime.gateway_env`, #644). What an
-  older version recorded goes with its session, at most a week later (`host/sessions.py`). Neither hook throws (OpenClaw would store the
+  older version recorded goes with its session when Core deletes that: a person's chat weekly, on a night the Mac is
+  awake (`host/sessions.py`), a job's before the next one. Neither hook throws (OpenClaw would store the
   original). Core's gate requires both hooks. So transcripts, the session corpus the search indexes, and the notes hold
   stand-ins only.
 - **The search, local or by keyword.** `host install` fetches llama.cpp's `llama-server` (release b12774, macOS arm64)
