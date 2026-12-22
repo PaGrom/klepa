@@ -709,3 +709,17 @@ async def test_paper_makes_the_signing_key_in_one_bot_mode(ready) -> None:
     steps.paper(ctx)
     assert ctx.config().signing_key_path.exists()
     assert len([line for line in asker.said if line.strip()]) > 3
+
+
+@pytest.mark.parametrize("answer", [{"instance": "new"}, {"instance": "family"}])
+def test_an_installs_command_never_sets_up_another(monkeypatch, tmp_path, answer):
+    """Review of #464: its agents would run this install's Python, which this install's next upgrade removes."""
+    from klepa_core import setup
+    from klepa_core.setup import texts, ui
+    from klepa_core.setup.steps import StepFailed
+
+    monkeypatch.setenv("KLEPA_INSTANCE", "test")
+    where = (texts.Texts("en"), tmp_path / "agents", tmp_path / "programs")
+    with pytest.raises(StepFailed, match=f"--instance {answer['instance']}"):
+        setup.choose_instance(ui.Scripted(answer, {}), *where)
+    assert setup.choose_instance(ui.Scripted({}, {}), *where) == "test"  # its own name is the one offered

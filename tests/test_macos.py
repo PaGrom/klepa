@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers import BASE_CONFIG
 from klepa_core import __main__ as cli
 from klepa_core import instance, macos, watchdog
 from klepa_core.config import ConfigError
@@ -278,12 +279,46 @@ def test_an_installs_own_command_acts_on_its_own_install(monkeypatch, capsys, tm
     """#488: the command in an install's folder runs that folder's venv; without --config, `service` acts on the
     install whose folder holds the running Python, not on the unnamed one."""
     monkeypatch.setattr(instance, "PROGRAMS_HOME", tmp_path)
+    monkeypatch.delenv("KLEPA_INSTANCE", raising=False)
     (tmp_path / venv).mkdir(parents=True)
     monkeypatch.setattr(sys, "prefix", str(tmp_path / venv))
     seen: list[list[str]] = []
     monkeypatch.setattr(macos, "_run", lambda argv: seen.append(list(argv)) or subprocess.CompletedProcess(argv, 1))
     assert cli.main(["service", "status"]) == 0
     assert seen[-1][-1].endswith(f"/{instance.label(name, 'core')}")
+    who = "klepa (the unnamed install)" if name is None else f"klepa ({name})"
+    assert capsys.readouterr().out == f"{who}: not installed\n"
+
+
+@pytest.mark.parametrize("told", ["test", ""])
+def test_the_command_of_another_install_is_refused(monkeypatch, capsys, tmp_path, make_config, told):
+    """Review of #464: `klepa host install --config <test's>` ran the family's Python, and `service install` would
+    have written that Python into the test install's agent: the family's next upgrade removes it."""
+    cfg = make_config(text='instance = "family"\n' + BASE_CONFIG)
+    monkeypatch.setenv("KLEPA_INSTANCE", told)
+    monkeypatch.setattr(macos, "install", lambda *args: pytest.fail("the agent was written"))
+    monkeypatch.setattr(instance, "PROGRAMS_HOME", tmp_path)
+    config = str(cfg.data_dir.parent / "config.toml")
+    assert cli.main(["service", "install", "--config", config]) == 2
+    assert "it has no command here" in capsys.readouterr().err
+    (tmp_path / "family").mkdir()
+    (tmp_path / "family" / "klepa").touch()
+    assert cli.main(["service", "install", "--config", config]) == 2
+    said = capsys.readouterr().err
+    assert instance.command("family") in said
+    monkeypatch.setenv("KLEPA_INSTANCE", "family")
+    assert cli.main(["init", "--config", config]) == 0
+
+
+@pytest.mark.parametrize(("told", "name"), [("family", "family"), ("", None), ("Not A Name", "rehearsal")])
+def test_the_commands_own_word_comes_before_the_pythons_folder(monkeypatch, capsys, tmp_path, told, name):
+    """#501: the agent of one install may run a Python of another folder; the command typed knows its install."""
+    monkeypatch.setattr(instance, "PROGRAMS_HOME", tmp_path)
+    (tmp_path / "rehearsal" / "venv-1").mkdir(parents=True)
+    monkeypatch.setattr(sys, "prefix", str(tmp_path / "rehearsal" / "venv-1"))
+    monkeypatch.setenv("KLEPA_INSTANCE", told)
+    monkeypatch.setattr(macos, "_run", lambda argv: subprocess.CompletedProcess(argv, 1))
+    assert cli.main(["service", "status"]) == 0
     who = "klepa (the unnamed install)" if name is None else f"klepa ({name})"
     assert capsys.readouterr().out == f"{who}: not installed\n"
 
@@ -309,3 +344,14 @@ def test_service_install_refuses_a_config_without_a_host(make_config, monkeypatc
     monkeypatch.setattr(macos, "install", lambda *a, **k: pytest.fail("a host-less Core must not be installed"))
     assert cli.main(["service", "install", "--config", str(cfg.source)]) == 2
     assert "[host]" in capsys.readouterr().err
+
+
+def test_an_upgrade_through_another_installs_command_stops_nothing(monkeypatch, capsys, make_config):
+    """Re-review of #464: its `host install` and `service install` children were refused once Core was stopped."""
+    from klepa_core import upgrade
+
+    cfg = make_config(text='instance = "test"\n' + BASE_CONFIG)
+    monkeypatch.setenv("KLEPA_INSTANCE", "family")
+    monkeypatch.setattr(upgrade, "upgrade", lambda *args, **kwargs: pytest.fail("the upgrade began"))
+    assert cli.main(["upgrade", "--config", str(cfg.data_dir.parent / "config.toml")]) == 2
+    assert "this config is of the Klepa 'test'" in capsys.readouterr().err
