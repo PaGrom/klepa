@@ -561,7 +561,7 @@ async def test_channel_a_senders_avatar_never_reaches_the_model(stand_args, fake
         assert kept, "OpenClaw's conversation never named the avatar: the canary proves nothing"
         for request in fake_model.requests:
             assert request.images == []
-            assert path.stem.split("---")[-1] not in json.dumps(request.messages) + json.dumps(request.tools)
+            assert path.stem.split("---")[-1] not in request.body
         assert query(live.cfg, "SELECT COUNT(*) AS n FROM evidence")[0]["n"] == 0
 
 
@@ -881,8 +881,8 @@ def reading_of(request):
 
 
 def read_the_page(request):
-    """A background reading (stage 2c-2), as the model does it: look at the page large, save what it shows, say
-    nothing."""
+    """A background reading (stage 2c-2), as the model does it: look at the page large, save what it shows, and
+    end with the word asked for: with none, OpenClaw asks again (#658)."""
     record, page = reading_of(request).groups()
     done = [message for message in request.messages if message.get("role") == "tool"]
     if not done:
@@ -890,7 +890,7 @@ def read_the_page(request):
     if len(done) == 1:
         text = f"the words on {record}"
         return fakemodel.Call("klepa__save_text", {"id": record, "page": int(page), "part": 1, "text": text})
-    return fakemodel.Say("")
+    return fakemodel.Say("saved")
 
 
 def big_photo(colour):
@@ -1488,7 +1488,7 @@ async def test_channel_reply_in_a_thread_klepa_did_not_make_gets_a_model_answer(
         thread = {"message_thread_id": 4321, "is_topic_message": True}
         live.telegram.add_text(MEMBER, "a reply in a thread", **thread)
         await wait_until(lambda: any("to a reply in a thread" in text for text in live.sent()), timeout=60)
-        unknown = live.cfg.locale.text("topic_unknown")
+        unknown = live.cfg.locale.text("topic_unknown").split("{")[0]
         assert not any(unknown in text for text in live.sent()), live.sent()
 
 

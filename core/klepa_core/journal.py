@@ -57,6 +57,11 @@ class InboundJournal:
         rows = self.conn.execute("SELECT update_id, raw FROM inbound_update WHERE state='new' ORDER BY update_id")
         return [(row["update_id"], json.loads(row["raw"])) for row in rows]
 
+    def received_since(self, cutoff: str) -> list[dict[str, Any]]:
+        """The updates that arrived since `cutoff` (an ISO time like received_at), whatever became of them."""
+        rows = self.conn.execute("SELECT raw FROM inbound_update WHERE received_at >= ?", (cutoff,))
+        return [json.loads(row["raw"]) for row in rows]
+
     def get(self, update_id: int) -> dict[str, Any] | None:
         """One journaled update, whatever its state."""
         row = self.conn.execute("SELECT raw FROM inbound_update WHERE update_id=?", (update_id,)).fetchone()
