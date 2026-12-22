@@ -49,6 +49,7 @@ TEXT_KEYS = (
     "reminder_for_both",
     "reminder_cancelled_by",
     "reminder_changed_by",
+    "reminder_changed_now",
     "reminder_restored_by",
     "bill_dropped_by",
     "bill_restored_by",
@@ -162,6 +163,7 @@ TEXT_KEYS = (
 )
 TEXT_FIELDS: dict[str, tuple[str, ...]] = {
     "reminder_changed_by": ("who", "text", "when"),
+    "reminder_changed_now": ("who", "text"),
     "cancelled_named": ("what",),
     "original_failed": ("name",),
     "draft_built": ("n",),

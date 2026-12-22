@@ -17,11 +17,8 @@ def soon(now: datetime, quiet: tuple[time, time], zone: ZoneInfo) -> tuple[datet
     """A flexible time today that has passed: the next part of the day, or, all of them passed, within half an hour,
     on the quarter; before the quiet hours begin, if they begin later today. Whether it falls in the quiet hours."""
     later = sorted(part for part in FLEXIBLE.values() if part > now.time())
-    if later:
-        moment = place(now.date(), later[0], zone)
-    else:
-        moment = (now + timedelta(minutes=SOON_MINUTES)).replace(second=0, microsecond=0)
-        moment += timedelta(minutes=-moment.minute % 15)  # past midnight late at night: still tonight
+    # past midnight late at night: still tonight
+    moment = place(now.date(), later[0], zone) if later else _within_half_an_hour(now)
     if not in_quiet_hours(moment, quiet, zone):
         return moment, False
     if in_quiet_hours(now, quiet, zone):
@@ -33,6 +30,18 @@ def soon(now: datetime, quiet: tuple[time, time], zone: ZoneInfo) -> tuple[datet
     if not in_quiet_hours(minute, quiet, zone):  # the next minute at least half a minute ahead
         return minute, False
     return moment, True  # their last minute: a time still ahead to ask about (the review's I1, sixth round)
+
+
+def soon_before(limit: datetime, now: datetime, quiet: tuple[time, time], zone: ZoneInfo) -> datetime | None:
+    """Within half an hour, when the next part of the day is after the thing itself (`limit`); None when that is too
+    late too, or in the quiet hours."""
+    moment = _within_half_an_hour(now)
+    return moment if moment < limit and not in_quiet_hours(moment, quiet, zone) else None
+
+
+def _within_half_an_hour(now: datetime) -> datetime:
+    moment = (now + timedelta(minutes=SOON_MINUTES)).replace(second=0, microsecond=0)
+    return moment + timedelta(minutes=-moment.minute % 15)
 
 
 def at_once(now: datetime, quiet: tuple[time, time], zone: ZoneInfo) -> datetime:

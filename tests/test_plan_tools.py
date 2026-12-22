@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from helpers import MEMBER, OWNER, item_for
-from klepa_core import matters
+from klepa_core import first_time, matters
 from klepa_core.events import EventLog
 from klepa_core.host.tools import TOOLS, ToolRefused
 from klepa_core.periods import Keeper
@@ -1749,7 +1749,7 @@ def test_the_author_is_told_when_another_member_takes_their_reminder_off_an_item
     call(box, "plan", {"matter": "m1", "text": "pay the bill", "date": "2027-02-20", "time": "10:00", "remind": [{}]})
     turn(box, MEMBER, "run-2", "remind me instead", 20)
     call(box, "plan", {"id": "i1", "remind": [{"for": "me"}]}, run_id="run-2")
-    assert texts(box[0].conn, "reminder_cancelled") == [(OWNER, "Member cancelled your reminder: pay the bill")]
+    assert texts(box[0].conn, "reminder_c") == [(OWNER, "Member cancelled your reminder: pay the bill")]
 
 
 def test_done_on_a_past_open_month_names_the_next_one_too(box):
@@ -2938,8 +2938,10 @@ RENT = {"text": "pay the rent", "date": "2027-01-18", "repeat": {"kind": "monthl
         "remind": [{"days_before": 5, "part": "morning"}]}  # fmt: skip
 
 
-def next_at(box):
-    [(due,)] = rows(box[0].conn, "SELECT next_due FROM reminder WHERE state = 'active'")
+def next_at(box, first=False):
+    found = rows(box[0].conn, "SELECT next_due FROM reminder WHERE state = 'active' ORDER BY next_due")
+    assert first or len(found) == 1
+    [due] = found[0]
     return datetime.fromtimestamp(due, ZONE).strftime("%m-%d %H:%M")
 
 
@@ -3053,6 +3055,193 @@ def test_a_night_yes_with_no_time_asks_the_model_for_it(box):
         remind(box, OVEN | {"date": "2027-01-16", "night": True}, run_id="run-2")
 
 
+def sent_for(box):
+    """What went out: when, and the day it stood for."""
+    found = rows(box[0].conn, "SELECT due_at, item_occurrence FROM reminder_firing WHERE state = 'sent' ORDER BY id")
+    return [(datetime.fromtimestamp(due, ZONE).strftime("%m-%d %H:%M"), day) for due, day in found]
+
+
+def fired_at(box, *moment):
+    at(box, *moment)
+    box[0].reminders.fire_due()
+    return sent_for(box)
+
+
+def test_a_drop_undone_after_the_last_day_brings_no_reminder_back(box):
+    """The review's 2: it came for a day past the item's end."""
+    owner(box)
+    call(box, "plan", {"text": "pills", "date": "2027-01-18", "until": "2027-01-27",
+                       "repeat": {"kind": "weekly", "weekdays": ["mon"]}, "remind": [{"days_before": 3}]})  # fmt: skip
+    at(box, 2027, 1, 21, 10, 0)
+    call(box, "drop", {"id": "i1"})
+    at(box, 2027, 1, 30, 10, 0)
+    answer = call(box, "drop", {"id": "i1", "undo": True})
+    assert not answer.get("next")
+    assert not [day for _, day in fired_at(box, 2027, 2, 5, 9, 0, 1) if day > "2027-01-27"]
+
+
+def test_two_reminders_that_come_soon_for_one_day_are_one_message(box):
+    """The review's 3: on a drop undone, and on setting them."""
+    owner(box)
+    at(box, 2027, 1, 11, 10, 0)
+    call(box, "plan", RENT | {"remind": [{"days_before": 5}, {"days_before": 2}]})
+    call(box, "drop", {"id": "i1"})
+    at(box, 2027, 1, 17, 10, 0)
+    call(box, "drop", {"id": "i1", "undo": True})
+    assert fired_at(box, 2027, 1, 17, 13, 0, 1) == [("01-17 13:00", "2027-01-18")]
+    turn(box, OWNER, "run-2", "drop the rent again", 11)
+    call(box, "drop", {"id": "i1"}, run_id="run-2")  # told by one of them: neither comes for that day again
+    at(box, 2027, 1, 17, 14, 0)
+    call(box, "drop", {"id": "i1", "undo": True}, run_id="run-2")
+    assert next_at(box, first=True) == "02-13 09:00"
+
+
+def test_two_that_come_soon_for_different_people_both_come(box):
+    owner(box)
+    call(box, "plan", RENT | {"remind": [{"days_before": 5}, {"days_before": 4, "for": "member"}]})
+    assert len(fired_at(box, 2027, 1, 15, 13, 0, 1)) == 2
+
+
+@pytest.mark.parametrize(
+    ("now", "day", "own", "then"),
+    [
+        ((13, 5), 15, "14:00", "01-15 13:45"),  # not at 19:00, after the class
+        ((13, 40), 15, "14:00", "02-12 09:00"),  # too near to be of use
+        ((23, 30), 16, "06:00", "02-13 09:00"),  # the morning is after the flight
+    ],
+)
+def test_soon_is_before_the_items_own_time(box, now, day, own, then):
+    """The review's 4."""
+    owner(box)
+    at(box, 2027, 1, 15, *now)
+    monthly = {"kind": "monthly", "day": day}
+    call(box, "plan", {"text": "class", "date": f"2027-01-{day}", "time": own, "repeat": monthly,
+                       "remind": [{"days_before": 3, "part": "morning"}]})  # fmt: skip
+    assert next_at(box) == then
+
+
+def test_soon_never_comes_at_night_even_for_an_exact_time(box):
+    owner(box)
+    at(box, 2027, 1, 15, 23, 30)
+    call(box, "plan", RENT | {"remind": [{"days_before": 5, "time": "12:00"}]})
+    assert next_at(box) == "01-16 08:00"
+
+
+@pytest.mark.parametrize(("now", "then"), [((13, 5), "01-18 13:45"), ((15, 0), "02-13 09:00")])
+def test_a_drop_undone_on_the_day_minds_the_items_own_time(box, now, then):
+    owner(box)
+    at(box, 2027, 1, 12, 10, 0)
+    call(box, "plan", RENT | {"time": "14:00"})
+    call(box, "drop", {"id": "i1"})
+    at(box, 2027, 1, 18, *now)
+    call(box, "drop", {"id": "i1", "undo": True})
+    assert next_at(box) == then
+
+
+def test_a_drop_undone_after_the_day_was_done_early_waits_for_the_next(box):
+    owner(box)
+    at(box, 2027, 1, 12, 10, 0)
+    call(box, "plan", RENT)
+    call(box, "done", {"id": "i1"})
+    call(box, "drop", {"id": "i1"})
+    at(box, 2027, 1, 15, 10, 0)
+    call(box, "drop", {"id": "i1", "undo": True})
+    assert next_at(box) == "02-13 09:00"
+
+
+def test_a_button_pressed_after_the_items_own_time_waits_for_the_next(box):
+    at(box, 2027, 1, 13, 8, 30)
+    asked_for_the_member(box, RENT | {"time": "14:00", "remind": [{"days_before": 5, "part": "morning",
+                                                                   "for": "member"}]})  # fmt: skip
+    at(box, 2027, 1, 18, 15, 0)
+    press(box)
+    assert next_at(box) == "02-13 09:00"
+
+
+def test_at_once_is_always_ahead(box):
+    last = datetime(2027, 1, 15, 22, 59, 59, tzinfo=ZONE)
+    assert first_time.at_once(last, (time(23), time(8)), ZONE) == last + timedelta(seconds=1)
+
+
+def asked_for_the_member(box, plan):
+    owner(box)
+    store(box[0].conn, "ev-letter", "owner", "letter.pdf")
+    read_as(box[0].conn, "ev-letter", "Pay by the 18th.")
+    call(box, "get", {"id": "ev-letter"})
+    answer = call(box, "plan", plan)
+    assert answer["reminders"][0]["status"] == "waits_for_the_persons_button"
+    box[0].reminders.say_unsaid(older_than=0)
+
+
+def press(box):
+    assert box[0].reminders.pressed(box[0].conn.execute("SELECT * FROM button_action").fetchone(), "owner")
+
+
+def test_a_button_pressed_after_midnight_keeps_the_day_it_was_asked_for(box):
+    """The review's 5: keyed on February's day, a ✅ on it took February's reminder away."""
+    at(box, 2027, 1, 18, 23, 30)
+    asked_for_the_member(box, RENT | {"remind": [{"days_before": 5, "for": "member"}]})
+    at(box, 2027, 1, 19, 0, 5)
+    press(box)
+    assert fired_at(box, 2027, 1, 19, 8, 0, 1) == [("01-19 08:00", "2027-01-18")]
+
+
+def test_a_drop_undone_after_midnight_keeps_the_day_it_was_for(box):
+    at(box, 2027, 1, 18, 23, 30)
+    owner(box)
+    call(box, "plan", RENT)
+    at(box, 2027, 1, 19, 0, 5)
+    call(box, "drop", {"id": "i1"})
+    call(box, "drop", {"id": "i1", "undo": True})
+    assert fired_at(box, 2027, 1, 19, 8, 0, 1) == [("01-19 08:00", "2027-01-18")]
+
+
+@pytest.mark.parametrize(
+    ("asked", "pressed", "day", "lead", "then"),
+    [
+        ((13, 8, 30), (13, 10, 0), 18, 5, "01-13 13:00"),
+        ((15, 8, 30), (15, 10, 0), 15, 0, "01-15 13:00"),
+        ((15, 8, 30), (15, 23, 30), 15, 0, "02-15 09:00"),  # nothing new at night for today (the owner's to say)
+        ((13, 8, 30), (19, 10, 0), 18, 5, "02-13 09:00"),
+    ],
+)
+def test_a_button_pressed_after_its_moment_still_reminds_of_that_day(box, asked, pressed, day, lead, then):
+    """The review's 6: the whole month was lost."""
+    at(box, 2027, 1, *asked)
+    asked_for_the_member(box, {"text": "rent", "date": f"2027-01-{day}", "repeat": {"kind": "monthly", "day": day},
+                               "remind": [{"days_before": lead, "part": "morning", "for": "member"}]})  # fmt: skip
+    at(box, 2027, 1, *pressed)
+    press(box)
+    assert next_at(box) == then
+
+
+def test_a_button_pressed_when_no_day_is_left_sets_nothing_and_says_so(box):
+    asked_for_the_member(box, RENT | {"until": "2027-01-31", "remind": [{"days_before": 2, "for": "member"}]})
+    at(box, 2027, 1, 19, 10, 0)
+    press(box)
+    assert rows(box[0].conn, "SELECT COUNT(*) FROM reminder") == [(0,)]
+    assert texts(box[0].conn, "reminder_not_set")
+
+
+def test_a_day_moved_after_it_was_done_waits_with_new_reminders_too(box):
+    """The review's 7."""
+    rent_told_and_done(box)
+    at(box, 2027, 1, 15, 15, 0)
+    call(box, "plan", {"id": "i1", "date": "2027-01-19", "remind": [{"days_before": 6, "part": "morning"}]})
+    assert next_at(box) == "02-13 09:00"
+
+
+def test_a_night_yes_for_one_of_two_times_is_no_missing_time(box):
+    """The review's 11: both were given."""
+    turn(box, OWNER, "run-1", "check the oven at 23:30 and in the morning", 10)
+    both = OVEN | {"remind": [{"time": "23:30"}, {"days_before": 0, "part": "morning"}], "date": "2027-01-16"}
+    assert call(box, "plan", both)["status"] == "not_set"
+    turn(box, OWNER, "run-2", "yes", 11)
+    both["remind"] = [given | {"night": True} for given in both["remind"]]
+    assert call(box, "plan", both, run_id="run-2")["status"] == "planned"
+    assert times_of(box) == ["09:00", "23:30"]
+
+
 # ---- #266, #204: the author hears of another's change ----------------------------------------------------------------
 def member_changes(box, change):
     owner(box)
@@ -3090,3 +3279,75 @@ def test_a_persons_own_change_tells_nobody(box):
     remind(box, {"text": "rent", "date": "2027-01-20", "time": "09:00"})
     call(box, "plan", {"id": "i1", "date": "2027-01-21"})
     assert texts(box[0].conn, "reminder_") == []
+
+
+def to_send(box, prefix="reminder_c"):
+    """The lines that will go: to whom, what, and not before when."""
+    found = (
+        box[0]
+        .conn.execute(
+            "SELECT chat_id, payload, next_attempt_at FROM outbound WHERE idempotency_key LIKE ? AND state = 'PENDING' "
+            "ORDER BY id",
+            (f"{prefix}%",),
+        )
+        .fetchall()
+    )
+    return [(row["chat_id"], json.loads(row["payload"])["text"], row["next_attempt_at"]) for row in found]
+
+
+def test_an_author_who_no_longer_sees_it_is_told_nothing_of_it(box):
+    """The review's 1: its new text went to the one it was hidden from."""
+    owner(box)
+    call(box, "matter", {"title": "House"})
+    call(box, "plan", {"text": "rent", "date": "2027-01-20", "matter": "m1", "remind": [{"for": "member"}]})
+    turn(box, MEMBER, "run-2", "make it mine", 11)
+    call(box, "matter", {"title": "Mine", "private": True}, run_id="run-2")
+    call(box, "plan", {"id": "i1", "matter": "m2"}, run_id="run-2")
+    call(box, "plan", {"id": "i1", "text": "a gift", "date": "2027-01-22"}, run_id="run-2")
+    call(box, "plan", {"id": "i1", "remind": []}, run_id="run-2")
+    call(box, "drop", {"id": "i1"}, run_id="run-2")
+    assert to_send(box) == []
+
+
+def test_a_reminder_taken_off_with_its_thing_hidden_is_named_as_it_was(box):
+    owner(box)
+    call(box, "matter", {"title": "House"})
+    call(box, "plan", {"text": "rent", "date": "2027-01-20", "matter": "m1", "remind": [{}]})
+    turn(box, MEMBER, "run-2", "make it mine", 11)
+    call(box, "matter", {"title": "Mine", "private": True}, run_id="run-2")
+    call(box, "plan", {"id": "i1", "matter": "m2", "text": "a gift", "remind": [{}]}, run_id="run-2")
+    assert [line[:2] for line in to_send(box)] == [(OWNER, "Member cancelled your reminder: rent")]
+
+
+def test_two_changes_in_one_turn_are_one_line(box):
+    """The review's 9: the last one holds."""
+    member_changes(box, {"date": "2027-01-21"})
+    call(box, "plan", {"id": "i1", "time": "12:00"}, run_id="run-2")
+    assert [line[1] for line in to_send(box)] == ["Member changed your reminder: rent. Next: 20.01 12:00."]
+
+
+def test_a_change_that_changes_nothing_is_not_told(box):
+    """The review's 10."""
+    assert member_changes(box, {"time": "09:00"}) == []
+
+
+@pytest.mark.parametrize("change", [{"todo": False}, {"remind": [{"comes_again": {"until_done": True, "every": "day"},
+                                                                  "for": "owner"}]}])  # fmt: skip
+def test_a_change_to_one_that_came_already_is_told_without_a_next(box, change):
+    """The review's 8: #204's own case, "it comes no more" and "every day until done"."""
+    owner(box)
+    call(box, "matter", {"title": "House"})
+    remind(box, {"text": "rent", "date": "2027-01-15", "time": "10:00", "matter": "m1"})
+    at(box, 2027, 1, 15, 10, 0, 1)
+    assert box[0].reminders.fire_due() == 1
+    turn(box, MEMBER, "run-2", "change the rent", 11)
+    call(box, "plan", {"id": "i1"} | change, run_id="run-2")
+    assert [line[1] for line in to_send(box)] == ["Member changed your reminder: rent."]
+
+
+def test_a_change_at_night_is_told_in_the_morning(box):
+    """The review's 12."""
+    at(box, 2027, 1, 16, 2, 0)
+    member_changes(box, {"date": "2027-01-21"})
+    [(_, _, not_before)] = to_send(box)
+    assert datetime.fromtimestamp(not_before, ZONE) == datetime(2027, 1, 16, 8, 0, tzinfo=ZONE)

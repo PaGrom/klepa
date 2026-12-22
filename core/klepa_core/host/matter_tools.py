@@ -123,14 +123,13 @@ def _first(
     exact: bool,
     item: int | None = None,
     own: time | None = None,
-    moved: sqlite3.Row | None = None,
+    moved: bool = False,
 ) -> tuple[date, time, bool, datetime | None]:
     """`_today`, or for a repeat with a lead (#265): a day of it already inside the lead when the reminder is set
-    comes once soon, not skipped. `own`: the item's own time; `moved`: the reminder as it was, whose day may be done
-    already."""
+    comes once soon, not skipped. `own`: the item's own time; `moved`: the day was done before this call moved it."""
     if lead == 0 or rule.kind == "once":
         return _today(reminders, rule, start, at, exact)
-    if moved is not None and reminders.day_done(moved):  # moved after it was done: the next one (#460)
+    if moved:  # moved after it was done: the next one (#460)
         return start, at, exact, None
     return start, at, exact, reminders.soon_in_lead(rule, start, lead, at, item=item, own=own)
 
@@ -504,8 +503,11 @@ def _entries(
     item_clock: tuple[time, bool] | None,
     todo: bool,
     item: int | None = None,
+    was: tuple[Rule, date] | None = None,
 ) -> list[_Entry]:
+    """`was`: a changed item's rule and day before the change."""
     reminders = _reminders(box)
+    timed = any(isinstance(raw, dict) and raw.get("time") is not None for raw in wanted)
     own = item_clock[0] if item_clock is not None and item_clock[1] else None
     entries = []
     for raw in wanted:
@@ -526,7 +528,8 @@ def _entries(
         if caller.filing is not None and "time" in raw:  # bills PR 2a: parts of the day only
             raise ToolRefused("a filing sets reminders by part of the day")
         clock = _clock(raw) or item_clock or (DEFAULT_TIME, False)
-        if raw.get("night") and clock == (DEFAULT_TIME, False) and reminders.night_answered(
+        untimed = "time" not in raw and "part" not in raw and item_clock is None and not timed
+        if raw.get("night") and untimed and reminders.night_answered(
             caller.person_id, caller.chat_id, caller.message_id
         ):  # fmt: skip
             raise ToolRefused("night: true needs the date and time the person said yes to: give both")
@@ -534,7 +537,10 @@ def _entries(
         if caller.filing is not None and not caller.filing[3]:  # a silent filing: its regular moment, never soon (R2.5)
             at, exact, first_at = clock[0], clock[1], None
         else:
-            start, at, exact, first_at = _first(reminders, rule, start, lead, clock[0], clock[1], item, own)
+            moved = item is not None and was is not None and reminders.current_done(
+                item, was[0], was[1] - timedelta(days=lead), lead
+            )  # fmt: skip
+            start, at, exact, first_at = _first(reminders, rule, start, lead, clock[0], clock[1], item, own, moved)
         shifted = first_at is not None or (start, at) != (day - timedelta(days=lead), clock[0])
         entries.append(
             _Entry(
@@ -872,7 +878,7 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         for entry in entries:
             try:
                 reminders.prepare(caller.person_id, entry.recipients, text, rule, entry.start, entry.at, entry.exact,
-                                  False)  # fmt: skip
+                                  False, lead=entry.days_before)  # fmt: skip
             except QuietHours as exc:  # one question for both: their yes allows the night (the owner, 2026-12-04)
                 if entry.night and reminders.night_match(caller.person_id, caller.chat_id, exc.moment,
                                                          caller.message_id, text):  # fmt: skip
@@ -1046,7 +1052,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                 continue
         own = item_clock[0] if item_clock is not None and item_clock[1] else None
         start, at, exact, first_at = _first(
-            reminders, anchored, start, int(reminder["days_before"]), at, exact, item, own, reminder
+            reminders, anchored, start, int(reminder["days_before"]), at, exact, item, own, reminders.day_done(reminder)
         )
         entry = _Entry(int(reminder["days_before"]), json.loads(reminder["recipients"]), start, at, exact,
                        first_at, todo, str(reminder["again_every"]), reminder["again_times"],
@@ -1059,7 +1065,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if day is not None and day != old_day and new_rule is None:  # a new repeat names its own days
         rule = _anchor(rule, day)
     wanted = None if "remind" not in params else _entries(
-        box, caller, list(params["remind"]), rule, day, item_clock, todo, item
+        box, caller, list(params["remind"]), rule, day, item_clock, todo, item,
+        None if old_day is None else (Rule.from_json(row["rule"]) if row["rule"] else Rule("once"), old_day),
     )  # fmt: skip
     plan = _reconciled(reminders, item, moves, wanted)
     going = {int(reminder["id"]) for reminder in plan["gone"]}
@@ -1166,7 +1173,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         for nth, entry in enumerate(plan["new"])
     ]
     if caller.filing is None:  # a filing's change is told by its own notice
-        reminders.tell_authors(item, caller.person_id, touched)
+        reminders.tell_authors(row, caller.person_id, touched, caller.run_id)
     changed: dict[str, Any] = {
         "status": "changed", "id": f"i{item}", "reminders": answers,
         "matter": None if row["matter_id"] is None and matter is None
