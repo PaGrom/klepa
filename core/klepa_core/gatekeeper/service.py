@@ -46,6 +46,9 @@ SERVICE_GRACE_SECONDS = 5.0  # at stop, the service part's update in hand may fi
 # Channel mode (v3 1b-5): a file Core took from OpenClaw at dispatch, kept in its own folder under its update's id.
 CHANNEL_FILE = "channel:"
 OVERSIZE_FILE = "oversize:"  # channel mode (#364): a file OpenClaw could not take, over the own server's 2000 MB
+# #657: the album of a file whose raw update could not be read: the key of its own dispatch, never one of Telegram's
+UNREAD_ALBUM = "channel:"
+ALBUM_SECONDS = 1  # Telegram gives an album's parts one time; a second for one that falls between two
 MAX_FILE_ATTEMPTS = 5  # failed downloads or saves of one file before the sender is asked to send it again
 CONFLICT_RETRY_SECONDS = 30.0  # after Telegram said another getUpdates holds the bot
 # Conflicts in a row before the owner is told (~2 minutes): one right after a poll the network dropped is Core's own
@@ -357,6 +360,52 @@ class Gatekeeper:
                 self.alerts.raise_("album_private_after_copy", count=copied)
         return space_id
 
+    def _in_its_album(self, c: Classified) -> tuple[Classified, set[str]]:
+        """#657: a part whose raw update could not be read does not know its album (UNREAD_ALBUM). Telegram gives an
+        album's parts one time, so it joins what the person sent at that time: the nearest by message id, when they
+        are several albums. The second value: those it may as well be of."""
+        if c.media_group_id is None or c.date is None or c.chat_id is None or c.person_id is None:
+            return c, set()
+        mine, own = c.media_group_id, (c.message_id or 0) % PART_STRIDE
+        far: dict[str, int] = {}
+        for row in self.store.sent_together(c.chat_id, c.person_id, c.date, ALBUM_SECONDS):
+            away = abs(int(row["message_id"]) % PART_STRIDE - own)
+            far[row["media_group_id"]] = min(away, far.get(row["media_group_id"], away))
+        far.pop(mine, None)
+        if not mine.startswith(UNREAD_ALBUM):  # Telegram's own: the unread ones are parts of it
+            unread = {group for group in far if group.startswith(UNREAD_ALBUM)}
+            if len(far) > len(unread):  # and another album was sent then: which one they are of is not known
+                return c, unread
+            for group in unread:
+                self.store.join_albums(c.chat_id, group, mine)
+            return c, set()
+        if not far:
+            return c, set()
+        nearest = min(far, key=lambda group: (far[group], group.startswith(UNREAD_ALBUM), group))
+        return dataclasses.replace(c, media_group_id=nearest), far.keys() - {nearest}
+
+    def _tell_left_shared(self, c: Classified, others: set[str]) -> None:
+        """A private caption came too late, or its album is not known for certain: the person is told how many of the
+        files sent with it the family still sees (#657)."""
+        assert c.chat_id is not None
+        assert c.message_id is not None
+        assert c.person_id is not None
+        if c.media_group_id is None or c.date is None:
+            return
+        left = [
+            row
+            for row in self.store.sent_together(c.chat_id, c.person_id, c.date, ALBUM_SECONDS)
+            if row["space_id"] == "shared" and row["media_group_id"] in {c.media_group_id, *others}
+        ]
+        if left:
+            self.outbox.enqueue_text(
+                f"left_shared:{c.chat_id}:{c.message_id}",
+                c.chat_id,
+                self.cfg.locale.text("album_left_shared").format(count=len(left)),
+                reply_to=c.message_id % PART_STRIDE,
+                thread=c.thread_id,
+            )
+
     def _album_caption_is_private(self, chat_id: int, media_group_id: str) -> bool:
         """Look at every journaled item of the album, including ones whose download has not succeeded yet."""
         for _, update in self.journal.pending():
@@ -409,11 +458,14 @@ class Gatekeeper:
         )
 
     async def _ingest(self, update_id: int, c: Classified) -> None:
+        c, others = self._in_its_album(c)
         att = c.attachment
         assert att is not None
         assert c.chat_id is not None
         assert c.message_id is not None
         space_id = self._space_for(c)  # before the download: a failed download must not reopen the album
+        if is_private_caption(c.caption, self.cfg.private_keywords):
+            self._tell_left_shared(c, others)
         if att.file_id.startswith(CHANNEL_FILE):
             await self._ingest_taken(update_id, c, space_id)
             return

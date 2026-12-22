@@ -400,6 +400,21 @@ class EvidenceStore:
         )
         return {row["space_id"] for row in rows}
 
+    def sent_together(self, chat_id: int, person_id: str, sent: int, within: int) -> list[sqlite3.Row]:
+        """The person's album items sent at that moment, whichever album each is known by (#657)."""
+        return self.conn.execute(
+            "SELECT message_id, media_group_id, space_id FROM evidence WHERE channel='telegram' AND chat_id=? "
+            "AND authenticated_subject=? AND media_group_id IS NOT NULL AND message_date BETWEEN ? AND ?",
+            (chat_id, person_id, sent - within, sent + within),
+        ).fetchall()
+
+    def join_albums(self, chat_id: int, media_group_id: str, into: str) -> None:
+        for table in ("evidence", "arrival"):
+            self.conn.execute(
+                f"UPDATE {table} SET media_group_id=? WHERE chat_id=? AND media_group_id=?",
+                (into, chat_id, media_group_id),
+            )
+
     def move_album(self, chat_id: int, media_group_id: str, space_id: str) -> int:
         """Put the album's items that are not copied yet into one space, and the records Core made from any of them
         with them: a document with a personal page is personal."""

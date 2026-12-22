@@ -27,7 +27,7 @@ from typing import Any
 from ..aio import wake_or_stop
 from ..botapi import LOCAL_MAX_BYTES
 from ..buttons import button_id
-from ..gatekeeper.service import CHANNEL_FILE, OVERSIZE_FILE, Gatekeeper, taken_at_dispatch
+from ..gatekeeper.service import CHANNEL_FILE, OVERSIZE_FILE, UNREAD_ALBUM, Gatekeeper, taken_at_dispatch
 from ..journal import InboundJournal
 from ..topics import topic_purpose
 from .adapter import as_id
@@ -369,7 +369,12 @@ class ChannelIntake:
         gets the file itself. False when no file could be taken. An album is Telegram's `group` when the raw update
         told it, so a part OpenClaw hands over later joins it (#560); `sent`: the raw messages the files came in."""
         caption = None if _ENVELOPE.match(text) or not text.strip() else text
-        album = group if group is not None else f"channel:{chat}:{message_id}" if len(files) > 1 else None
+        # the raw update could not be read (Core was down, OpenClaw's table was busy): the gatekeeper finds the album
+        # by when its parts were sent (#657), a lone file's too
+        unread = self.updates is not None and not sent
+        album = (
+            group if group is not None else f"{UNREAD_ALBUM}{chat}:{message_id}" if unread or len(files) > 1 else None
+        )
         names = _SentNames(sent)
         parts: list[int] = []
         async with self._lock:

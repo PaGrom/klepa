@@ -53,7 +53,7 @@ def reading_text(evidence_id: str, page: int) -> str:
     """The reader's task: one page of one record, read whole, nothing else (stage 2c-2)."""
     return (
         f"Read record {evidence_id}, page {page}: look at it with klepa__view_page (size large) and save its full text "
-        "with klepa__save_text, in parts if it is long. Write nothing else."
+        "with klepa__save_text, in parts if it is long. Then answer with the one word: saved."
     )
 
 
@@ -62,14 +62,14 @@ def extraction_text(evidence_id: str, workflows: str | None = None) -> str:
     taught workflows, the offer of the one it is (stage 5)."""
     text = (
         f"Find the facts of record {evidence_id} that matter to the family and remember each with klepa__remember, "
-        "quoting the record. Write nothing else."
+        "quoting the record."
     )
     if workflows:
         text += (
             f" Its sender's workflows: {workflows}. If the record is clearly one of them, offer it once with "
             "klepa__offer_workflow (fills: the fill-ins, from the record)."
         )
-    return text
+    return text + " Then answer with the one word: done."  # a turn that ends with no word is asked again (#658)
 
 
 FORWARDED_MARK = "[forwarded message]"

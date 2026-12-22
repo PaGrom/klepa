@@ -26,6 +26,7 @@ TEXT_KEYS = (
     "too_large",
     "too_large_local",
     "big_file_downloading",
+    "album_left_shared",
     "failed",
     "hold",
     "closed_channel",  # #557: written to while OpenClaw's channel is closed
@@ -162,6 +163,7 @@ TEXT_KEYS = (
 TEXT_FIELDS: dict[str, tuple[str, ...]] = {
     "cancelled_named": ("what",),
     "original_failed": ("name",),
+    "album_left_shared": ("count",),
     "draft_built": ("n",),
     "draft_name": ("date",),
     "draft_name_version": ("date", "version"),

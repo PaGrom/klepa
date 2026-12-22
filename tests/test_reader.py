@@ -844,7 +844,7 @@ def test_the_served_task_names_the_record_and_the_tool(worker):
     update = {"message": message}
     assert update["message"]["text"] == (
         "Find the facts of record d1 that matter to the family and remember each with klepa__remember, quoting the "
-        "record. Write nothing else."
+        "record. Then answer with the one word: done."
     )
 
 

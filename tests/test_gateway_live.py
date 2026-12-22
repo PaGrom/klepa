@@ -881,8 +881,8 @@ def reading_of(request):
 
 
 def read_the_page(request):
-    """A background reading (stage 2c-2), as the model does it: look at the page large, save what it shows, say
-    nothing."""
+    """A background reading (stage 2c-2), as the model does it: look at the page large, save what it shows, and
+    end with the word asked for: with none, OpenClaw asks again (#658)."""
     record, page = reading_of(request).groups()
     done = [message for message in request.messages if message.get("role") == "tool"]
     if not done:
@@ -890,7 +890,7 @@ def read_the_page(request):
     if len(done) == 1:
         text = f"the words on {record}"
         return fakemodel.Call("klepa__save_text", {"id": record, "page": int(page), "part": 1, "text": text})
-    return fakemodel.Say("")
+    return fakemodel.Say("saved")
 
 
 def big_photo(colour):

@@ -6,6 +6,7 @@ start = "Zdravo! Za sada primam samo fajlove: dokumente, fotografije i glasovne 
 no_commands = "Nemam komande — piši mi rečima."
 unsupported = "Ovo za sada ne čuvam. Pošalji, molim te, fajl, fotografiju ili glasovnu poruku."
 too_large = "Ovaj fajl je veći od 20 MB, a takve fajlove Telegram ne daje botovima. Pošalji ga, molim te, drugačije: u delovima ili kompresovan."
+album_left_shared = "🔒 Ovo je sada samo tvoje. Ali deo onoga što je stiglo zajedno sa tim i dalje vidi cela porodica (fajlova: {count}), i to ne mogu sama da ispravim."
 big_file_downloading = "Dobila sam veliki fajl, preuzimam ga: to će potrajati nekoliko minuta. Na ostalo odgovaram odmah posle."
 too_large_local = "Ovaj fajl je veći od 2 GB, a takve fajlove Telegram ne daje ni mom sopstvenom serveru. Pošalji ga, molim te, drugačije: u delovima ili kompresovan."
 failed = "Nisam uspela da preuzmem ovaj fajl iz Telegrama. Pošalji ga, molim te, ponovo."

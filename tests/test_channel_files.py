@@ -552,6 +552,93 @@ async def test_an_album_whose_raw_updates_cannot_be_read_is_still_one(ch):
     assert {row["media_group_id"] for row in evidence(conn)} == {f"channel:{MEMBER}:6"}
 
 
+def picture(inbound, n):
+    return saved(inbound, f"file_{n}---9a1{n}.jpg", b"\xff\xd8 %d" % n, content_type="image/jpeg", kind="image")
+
+
+PRIVATE = "just for me"
+SENT = 1797320655  # when every file of `facts` was sent
+
+
+async def sent(intake, inbound, n, message_id, *, group=None, text=ENVELOPE, seconds=0):
+    """A photo in a dispatch of its own: with a group, its raw update is read; without, it is gone."""
+    if group is None:
+        raw_album(intake)
+    else:
+        raw_album(intake, (6000 + n, message_id, {"photo": []}), group=group)
+    fact = facts([picture(inbound, n)], text=text, message_id=message_id, update_id=str(6000 + n))
+    await intake.dispatch(fact | {"date": (SENT + seconds) * 1000})
+    await settled(intake)
+
+
+def spaces(conn):
+    return [row[0].partition(":")[0] for row in conn.execute("SELECT space_id FROM evidence ORDER BY message_id")]
+
+
+def told_left_shared(conn):
+    rows = conn.execute("SELECT payload FROM outbound WHERE idempotency_key LIKE 'left_shared:%'").fetchall()
+    return [json.loads(row[0]) for row in rows]
+
+
+@pytest.mark.parametrize("read", [(False, False), (False, True), (True, False)])
+@pytest.mark.parametrize("private", [0, 1])
+async def test_a_private_caption_moves_an_album_split_over_dispatches_core_could_not_read(ch, read, private):
+    """#657: Core was down, or the raw update could not be read, for one part or both; the caption is on either."""
+    intake, conn, _, inbound, _ = ch
+    for n in (0, 1):
+        words = PRIVATE if n == private else ENVELOPE
+        await sent(intake, inbound, n, 7 + n, group="77001" if read[n] else None, text=words)
+    assert spaces(conn) == ["personal", "personal"]
+    groups = {row["media_group_id"] for row in evidence(conn)}
+    assert groups == ({"77001"} if any(read) else {f"channel:{MEMBER}:7"})
+    assert told_left_shared(conn) == []
+
+
+async def test_a_private_photo_sent_at_another_time_moves_nothing_else(ch):
+    intake, conn, _, inbound, _ = ch
+    await sent(intake, inbound, 1, 7)
+    await sent(intake, inbound, 2, 8, text=PRIVATE, seconds=5)
+    assert spaces(conn) == ["shared", "personal"]
+    assert told_left_shared(conn) == []
+
+
+async def test_a_photo_read_as_one_alone_is_in_no_album(ch):
+    intake, conn, _, inbound, _ = ch
+    row = {"message_id": 7, "chat": {"id": MEMBER}, "from": {"id": MEMBER}, "photo": []}
+
+    async def updates(_):
+        return row
+
+    intake.updates = updates
+    await intake.dispatch(facts([picture(inbound, 1)], message_id=7))
+    await settled(intake)
+    await sent(intake, inbound, 2, 8, text=PRIVATE)
+    assert spaces(conn) == ["shared", "personal"]
+    assert evidence(conn)[0]["media_group_id"] is None
+
+
+async def test_what_stays_shared_of_an_album_is_told_to_the_person(ch):
+    """Its first part is in the documents folder already: Core cannot take it back."""
+    intake, conn, _, inbound, _ = ch
+    await sent(intake, inbound, 1, 7)
+    conn.execute("UPDATE evidence SET copy_state = 'copied'")
+    await sent(intake, inbound, 2, 8, text=PRIVATE)
+    assert spaces(conn) == ["shared", "personal"]
+    [told] = told_left_shared(conn)
+    assert told["text"] == intake.gatekeeper.cfg.locale.text("album_left_shared").format(count=1)
+    assert told["reply_to"] == 8
+
+
+async def test_of_two_albums_sent_at_once_the_nearest_moves_and_the_other_is_told(ch):
+    intake, conn, _, inbound, _ = ch
+    await sent(intake, inbound, 1, 7, group="77001")
+    await sent(intake, inbound, 2, 20, group="77002")
+    await sent(intake, inbound, 3, 21, text=PRIVATE)
+    assert spaces(conn) == ["shared", "personal", "personal"]
+    [told] = told_left_shared(conn)
+    assert "1" in told["text"]
+
+
 async def test_an_album_of_files_over_the_servers_limit_is_answered_too_large(ch):
     """#388's comment: two films over 2000 MB sent together were answered "unsupported"."""
     intake, conn, _, _, _ = ch
