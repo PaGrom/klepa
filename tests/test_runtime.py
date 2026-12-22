@@ -444,3 +444,14 @@ def test_the_upgrades_key_changes_with_the_memory_assets_pins_and_the_openclaw_f
     monkeypatch.setattr(memoryassets, "PINS", dataclasses.replace(memoryassets.PINS, model_sha256="0" * 64))
     assert rt.lock_tag() != key
     assert rt.Runtime(tmp_path).openclaw_dir == folder
+
+
+def test_the_brave_plugin_is_pinned_to_openclaws_version(tmp_path):
+    """#63: the search provider's plugin runs inside the gateway: OpenClaw's own, of the same release, checked by npm."""
+    lock = json.loads(rt.packaged("runtime", "package-lock.json").read_text())
+    plugin = lock["packages"]["node_modules/@openclaw/brave-plugin"]
+    assert plugin["version"] == rt.OPENCLAW_VERSION
+    assert plugin["resolved"].startswith("https://registry.npmjs.org/@openclaw/brave-plugin/")
+    assert plugin["integrity"].startswith("sha512-")
+    runtime = rt.Runtime(tmp_path)
+    assert runtime.brave_dir == runtime.openclaw_dir / "node_modules" / "@openclaw" / "brave-plugin"
