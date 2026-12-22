@@ -1739,7 +1739,7 @@ what it remembers and learns per agent, so each member has an agent of their own
 
 | Session | Key |
 |---|---|
-| A member's chat, or a topic of it | `agent:m<k>:telegram:direct:<chat>`, `…:thread:<chat>:<topic>` |
+| A member's chat with Klepa's tab, or another topic of it | `agent:m<k>:telegram:direct:<chat>`, `…:thread:<chat>:<topic>` |
 | A reminder's words | `agent:m<k>:klepa-say:<host message>`: the recipient's agent |
 | A reader's background job | `agent:main:klepa-job:<host message>` |
 | The gate's probes | `agent:main:klepa-probe:<hex>`; the model probe `agent:m<k>:klepa-modelprobe:<hex>` |
@@ -2115,6 +2115,42 @@ never reaches the model:
   Behind it, the gate refuses a run on the session of any topic Klepa made for something but the conversation
   (`topic`). A thread Klepa does not know may be a plain reply's: OpenClaw makes a thread session of any
   `message_thread_id` in a private chat.
+- **Klepa's tab and the chat are one conversation (#718).** People share a document into Klepa's tab and ask about it in
+  "All", where both look like one chat. OpenClaw keeps a session for each topic of a private chat, so to the model these
+  were two talks. Core names each person's tab in its heartbeat answer (`tabs`: `<chat>:topic:<topic>` and the chat's
+  session), and the plugin (`Tabs`) binds the tab to that session with OpenClaw's session binding service
+  (`plugin-sdk/conversation-binding-runtime`), without the usual end after an idle day. The answer goes where the
+  question was, for OpenClaw takes the topic from the message, and Core's own turns name it. Core's keys follow
+  (`Agents.person_key`, `topics.tab_of`): files, replays, quick answers, the forget. A question in one place waits for a
+  file still read in the other. It has a turn of its own then, for its answer goes there, and Core starts it together
+  with the file's (`FileTurns.release`). What is written while these are being started waits for them too, so nothing
+  overtakes the file or an earlier question once the gateway takes them. The System tab, and any topic Klepa
+  did not make for the conversation, keep a session of their own.
+  - **When the tab is not bound**: OpenClaw stores bindings, and reads them before it takes messages, so a restart needs
+    nothing. Deleting or resetting the session takes its bindings with it, until the next heartbeat (5 s); so does the
+    first start of all. A message that comes on the tab's own session meanwhile is Core's: it runs at once as a replay on
+    the chat's session (`tab_message_joined`), and no second conversation opens.
+  - **When it cannot be bound** for two minutes with the gateway running, for instance after an OpenClaw update without
+    that service, the owner hears once (`tabs_unbound`). It stays one conversation, by the replay alone.
+  - The tab's own session from before is not used any more, so what was said there before the update drops out of the
+    model's view once. The weekly forget takes that session as any other.
+
+```mermaid
+sequenceDiagram
+    participant P as Klepa plugin
+    participant C as Core
+    participant G as OpenClaw gateway
+    P->>C: heartbeat (tabs: why one is not bound)
+    C-->>P: tabs: the tab, the chat's session
+    P->>G: is it bound? bind the tab to the chat's session
+    Note over G: a message in the tab → the chat's session, answer in the tab
+    Note over G: a forget deletes the session, and the binding
+    G->>P: a message in the tab, on a session of the tab's own
+    P->>C: dispatch
+    C-->>P: handled: OpenClaw runs no turn
+    C->>G: replay on the chat's session, to the tab
+    P->>G: the next heartbeat binds it again
+```
 - **A topic's conversation.** In a topic OpenClaw names the conversation `<chat>:topic:<topic>` (plain:
   `<chat>`, elsewhere `telegram:<chat>`). The plugin takes the chat from any of these, and the topic from the first
   when it has none remembered. Klepa's topics live in their own table beside the inbound journal (`inbound.db`), not
