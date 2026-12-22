@@ -14,7 +14,7 @@ from klepa_core.gatekeeper.receipts import ReceiptBatcher
 from klepa_core.gatekeeper.service import Gatekeeper
 from klepa_core.host.files import FileTurns
 from klepa_core.host.intake import FILE_HOLD_SECONDS, ChannelIntake
-from klepa_core.host.ledger import MISS_SECONDS, Ledger
+from klepa_core.host.ledger import MISS_SECONDS, Ledger, after_pause
 from klepa_core.host.queue import HostQueue
 from klepa_core.host.replay import ENDED_GRACE_SECONDS, RESUME_WINDOW_SECONDS, SPOOL_GRACE_SECONDS, Replay
 from klepa_core.host.turns import TurnRegistry
@@ -442,3 +442,101 @@ async def test_a_text_held_for_a_batch_that_is_gone_goes_on_alone(stand, monkeyp
     assert row[0] is None
     stand.later(SPOOL_GRACE_SECONDS + 1)
     assert [r["message_id"] for r in stand.replay().due()] == [11]
+
+
+# ---- #345, #346: a pause does not count, and a run's own end stays an end ----
+async def test_a_file_turn_blocked_by_a_long_pause_is_started_again_after_resume(stand):
+    row_id = await stand.photo()
+    await stand.files.tick()
+    pause = stand.clock()
+    stand.end(row_id)  # its turn_start found Klepa paused
+    stand.paused = True
+    stand.later(3 * MISS_SECONDS)
+    await stand.files.tick()
+    assert len(stand.calls) == 1
+    stand.paused = False
+    after_pause(stand.conn, pause, stand.clock())
+    await stand.files.tick()
+    assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{row_id}", f"replay-{row_id}-again"]
+
+
+async def test_a_text_blocked_by_a_long_pause_is_replayed_after_resume(stand):
+    assert await stand.text(message_id=11) is False  # OpenClaw's turn
+    row_id = stand.conn.execute("SELECT id FROM host_message WHERE kind = 'text'").fetchone()[0]
+    stand.turns.preregister("run-of-openclaw", BOOT, row_id)
+    pause = stand.clock()
+    stand.turns.ended("run-of-openclaw")
+    stand.later(3 * MISS_SECONDS)
+    replay = stand.replay()
+    assert replay.due() == []
+    after_pause(stand.conn, pause, stand.clock())
+    assert [row["message_id"] for row in replay.due()] == [11]
+
+
+async def test_what_was_past_its_time_before_the_pause_is_not_started_after_it(stand):
+    row_id = await stand.photo()
+    await stand.files.tick()
+    stand.end(row_id)
+    await stand.text(message_id=11)
+    text_id = stand.conn.execute("SELECT id FROM host_message WHERE kind = 'text'").fetchone()[0]
+    stand.turns.preregister("run-of-openclaw", BOOT, text_id)
+    stand.turns.ended("run-of-openclaw")
+    stand.later(MISS_SECONDS + 1)
+    pause = stand.clock()
+    stand.later(60)
+    after_pause(stand.conn, pause, stand.clock())
+    await stand.files.tick()
+    assert len(stand.calls) == 1
+    assert stand.replay().due() == []
+
+
+async def test_a_text_behind_a_long_turn_is_not_replayed_for_a_pause(stand):
+    """It has no run: OpenClaw may still hold it, and two runs of it would answer it twice."""
+    await stand.text(message_id=11)
+    pause = stand.clock()
+    stand.later(60)
+    after_pause(stand.conn, pause, stand.clock())
+    assert stand.conn.execute("SELECT spooled_at FROM host_message WHERE kind = 'text'").fetchone()[0] is None
+
+
+@pytest.mark.parametrize("first", ["the hook", "the call"])
+async def test_a_run_whose_end_was_reported_is_not_taken_for_live_when_its_call_failed(stand, first):
+    """#346: the gateway took the start, blocked the turn, and the CLI gave up on its answer: the turn is over, so the
+    one restart is due."""
+    row_id = await stand.photo()
+    run = f"replay-{row_id}"
+    stand.fail = True
+    if first == "the hook":
+        real = stand.files.rpc
+
+        async def slow(params):
+            stand.conn.execute("UPDATE host_run SET prompt_built_at = ? WHERE run_id = ?", (stand.clock(), run))
+            stand.end(row_id)
+            return await real(params)
+
+        stand.files.rpc = slow
+        await stand.files.tick()
+        stand.files.rpc = real
+    else:
+        await stand.files.tick()
+        stand.conn.execute("UPDATE host_run SET prompt_built_at = ? WHERE run_id = ?", (stand.clock(), run))
+        stand.end(row_id)
+    stand.fail = False
+    stand.later(ENDED_GRACE_SECONDS + 1)
+    await stand.files.tick()
+    assert [call["idempotencyKey"] for call in stand.calls] == [f"{run}-again"]
+
+
+async def test_settle_leaves_the_files_taken_at_dispatch_to_the_file_loop(stand):
+    """#346: a large file left by a stop must not hold the first dispatches after a start."""
+    await stand.take_only(message_id=10)
+    assert await stand.text(message_id=11) is True
+    await stand.intake.settle()
+    assert stand.intake.journal.state(5010) == "new"
+    await stand.intake.process_files()
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert stand.intake.journal.state(5010) == "done"
+    await stand.files.tick()
+    (call,) = stand.calls
+    assert call["message"].index("the gas meter") < call["message"].index("and the passport too")
