@@ -53,6 +53,23 @@ def test_the_instruction_and_the_tools_stay_within_the_token_budget():
     assert tokens(instruction("en")) + tokens(described) <= TOKEN_BUDGET
 
 
+WEB_SEARCH_TOOL_TOKENS = 600  # #63: what OpenClaw's web_search says of itself, at most
+
+
+def test_the_searchers_prompt_stays_in_the_budget():
+    import json
+
+    from klepa_core.host.instruction import REMINDER_TOOLS, web_search_part
+
+    shown = {*TOOLS, *REMINDER_TOOLS}
+    described = json.dumps([tool.spec() for tool in CORE_TOOLS if f"klepa__{tool.name}" in shown])
+    part = web_search_part()
+    assert part.isascii()
+    assert len(part) <= 900
+    assert part.startswith("\n\n## Web search\n")
+    assert tokens(instruction("en") + part) + tokens(described) + WEB_SEARCH_TOOL_TOKENS <= TOKEN_BUDGET
+
+
 def test_a_reminders_words_turn_has_its_own_short_instruction():
     from klepa_core.host.instruction import REMINDER_TOOLS, reminder_instruction
 

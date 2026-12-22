@@ -766,3 +766,21 @@ def test_a_sent_answers_follow_ups_run_in_order_and_one_failing_holds_no_other()
     sent = core_app._each(fails, lambda *a: calls.append(("reminders", *a)), lambda *a: calls.append(("flows", *a)))
     sent(1, 10, 501)
     assert calls == ["attach", ("reminders", 1, 10, 501), ("flows", 1, 10, 501)]
+
+
+async def test_old_searches_go_with_the_days_retention(core_db):
+    """#63: what was searched is kept 30 days, and goes even when the voice notes' removal fails."""
+    from zoneinfo import ZoneInfo
+
+    import pytest
+
+    from klepa_core.events import EventLog
+    from klepa_core.host.websearch import WebSearches
+
+    cfg, conn, _ = core_db
+    events = EventLog(conn)
+    WebSearches(conn, events, zone=ZoneInfo("UTC"), clock=lambda: 1.0).ask("member", "run-1", "call-1", "tide tables")
+    WebSearches(conn, events, zone=ZoneInfo("UTC")).ask("member", "run-2", "call-2", "bus times")
+    with pytest.raises(AttributeError):  # a store without its folder
+        await app._voice_retention(cfg, SimpleNamespace(conn=conn, events=events), None, "2026-01-01")
+    assert [row[0] for row in conn.execute("SELECT query FROM web_search_log")] == ["bus times"]

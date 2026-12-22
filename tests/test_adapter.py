@@ -1465,3 +1465,120 @@ async def test_a_hold_does_not_stop_a_members_flush(channel):
     turn = (await adapter.send("turn_start", run_id="flush-8", **FLUSH_IDS))[1]
     assert (turn["outcome"], turn.get("internal")) == ("pass", True)
     assert events_of(conn, "internal_run") == [{"kind": "flush", "agent": "m1"}]
+
+
+# ---- #63: web search, for the people it is on for ----
+def searching(adapter_server, conn, *people):
+    from zoneinfo import ZoneInfo
+
+    from klepa_core.host.websearch import WebSearches
+
+    adapter_server.turns.agents = Agents({MEMBER: "m1", OWNER: "m2"})
+    adapter_server.searches = WebSearches(conn, EventLog(conn), zone=ZoneInfo("UTC"))
+    adapter_server.searchers = frozenset(people)
+
+
+def logged(conn):
+    return [tuple(row) for row in conn.execute("SELECT person_id, run_id, query, refused FROM web_search_log")]
+
+
+def offered(built):
+    return "web_search" in built["tools_allow"], "## Web search" in built["instruction"]
+
+
+async def search(adapter, run_id, query="tide tables", call="call-1"):
+    return (await adapter.send("web_search", run_id=run_id, tool_call_id=call, query=query))[1]
+
+
+OWNER_IDS = {"chat_id": str(OWNER), "sender_id": str(OWNER), "session_key": f"agent:m2:telegram:direct:{OWNER}"}
+
+
+async def test_a_searchers_own_turn_may_search(channel):
+    from klepa_core.host.instruction import MEMBER_EXTRA, web_search_part
+
+    adapter_server, adapter, conn, _ = channel
+    searching(adapter_server, conn, "member")
+    built = (await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS))[1]
+    assert built["tools_allow"] == [*TOOLS, *MEMBER_EXTRA, "web_search"]
+    assert built["instruction"] == instruction("en") + web_search_part()
+
+
+async def test_nobody_else_is_offered_search(channel):
+    """Only a person's own turn on their own agent: never a turn no person started, nor one on main."""
+    from helpers import reader_of
+
+    adapter_server, adapter, conn, _ = channel
+    searching(adapter_server, conn, "member")
+    asked = {
+        "another-person": OWNER_IDS,
+        "on-main": CHANNEL_IDS,
+        "flush-1": FLUSH_IDS,
+        REVIEW_RUN: REVIEW_IDS,
+    }
+    for run_id, ids in asked.items():
+        assert offered((await adapter.send("prompt_built", run_id=run_id, **ids))[1]) == (False, False), run_id
+        assert (await search(adapter, run_id))["allow"] is False
+    peer = reader_of("personal:member", KEY)
+    message = job_message(conn, peer)
+    adapter_server.turns.preregister(f"job-{message}", adapter.boot_id, message)
+    ids = {"session_key": f"agent:main:klepa-job:{message}"}
+    for kind in ("reading", "extraction", "week", "filing", "nudge", "arrange"):
+        adapter_server.reader = KindReader(peer, kind)
+        built = (await adapter.send("prompt_built", run_id=f"job-{message}", **ids))[1]
+        assert offered(built) == (False, False), kind
+    adapter_server.voice = SimpleNamespace(is_turn=lambda host_message_id: host_message_id == message)
+    ids = {"session_key": f"agent:main:klepa-say:{message}"}
+    built = (await adapter.send("prompt_built", run_id=f"job-{message}", **ids))[1]
+    assert built["tools_allow"] == ["klepa__say_reminder"]
+    assert offered(built) == (False, False)
+    adapter_server.supervisor.probe_id, adapter_server.supervisor.probe_key = -1, "agent:m1:klepa-probe:0a1b2c3d4e5f"
+    built = (await adapter.send("prompt_built", run_id="probe-1", session_key="agent:m1:klepa-probe:0a1b2c3d4e5f"))[1]
+    assert offered(built) == (False, False)
+    assert logged(conn) == []
+
+
+async def test_core_answers_for_each_query(channel):
+    from klepa_core.host.websearch import REASONS
+
+    adapter_server, adapter, conn, _ = channel
+    searching(adapter_server, conn, "member")
+    await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS)
+    answer = await search(adapter, "run-1")
+    assert (answer["ok"], answer["allow"], answer["reason"]) == (True, True, "")
+    refused = await search(adapter, "run-1", "who has 5550199", "call-2")
+    assert (refused["ok"], refused["allow"], refused["reason"]) == (True, False, REASONS["digits"])
+    assert logged(conn) == [("member", "run-1", "tide tables", None), ("member", "run-1", None, "digits")]
+
+
+@pytest.mark.parametrize("call", [None, "", 7, "c" * 300])
+async def test_a_search_with_no_call_id_is_refused(channel, call):
+    adapter_server, adapter, conn, _ = channel
+    searching(adapter_server, conn, "member")
+    await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS)
+    assert (await search(adapter, "run-1", call=call))["allow"] is False
+    assert logged(conn) == []
+
+
+@pytest.mark.parametrize("success", [True, False])
+async def test_a_run_core_did_not_offer_search_is_refused(channel, success):
+    from klepa_core.host.websearch import REASONS
+
+    adapter_server, adapter, conn, _ = channel
+    searching(adapter_server, conn, "member")
+    await adapter.send("prompt_built", run_id="run-owner", **OWNER_IDS)
+    for run_id in ("job-7", "run-1"):
+        await adapter.send("prompt_built", run_id=run_id, **MEMBER_IDS)
+        await adapter.send("turn_end", run_id=run_id, session_key=MEMBER_IDS["session_key"], success=success)
+    for run_id in ("unknown", "run-owner", "job-7", "run-1", None):
+        answer = await search(adapter, run_id)
+        assert (answer["allow"], answer["reason"]) == (False, REASONS["off"]), run_id
+    assert logged(conn) == []
+
+
+async def test_runs_that_never_end_are_forgotten_in_time(channel):
+    adapter_server, adapter, conn, _ = channel
+    searching(adapter_server, conn, "member")
+    for number in range(201):
+        await adapter.send("prompt_built", run_id=f"run-{number}", **MEMBER_IDS)
+    assert (await search(adapter, "run-0"))["allow"] is False
+    assert (await search(adapter, "run-1"))["allow"] is True
