@@ -113,6 +113,54 @@ def test_hold_replies_go_once_per_new_message_at_most_every_ten_minutes(setup):
     assert all(key.startswith(f"hold:{OWNER}:") for key in keys)
 
 
+def test_a_message_just_after_a_notice_gets_the_next_one_at_ten_minutes(setup):
+    """#434: the notice waits its ten minutes; the message is not forgotten meanwhile."""
+    queue, journal, conn, clock = setup
+    outbox = Outbox(conn, None, EventLog(conn))
+    enqueue(queue, journal, 1, OWNER, 10)
+    assert queue.send_hold_replies(outbox, "on hold") == 1
+    clock.advance(60)
+    enqueue(queue, journal, 2, OWNER, 11)
+    assert queue.send_hold_replies(outbox, "on hold") == 0
+    clock.advance(540)
+    assert queue.send_hold_replies(outbox, "on hold") == 1
+
+
+@pytest.mark.parametrize("kind", ["text", "attachment"])
+def test_a_second_hold_tells_of_a_new_message_and_not_of_the_one_told_before(setup, kind):
+    queue, journal, conn, clock = setup
+    outbox = Outbox(conn, None, EventLog(conn))
+    enqueue(queue, journal, 1, OWNER, 10)
+    assert queue.send_hold_replies(outbox, "on hold") == 1
+    clock.advance(86_400)  # a later hold, over the same waiting message
+    assert queue.send_hold_replies(outbox, "on hold") == 0
+    if kind == "text":
+        enqueue(queue, journal, 2, OWNER, 11)
+    else:
+        record(conn, "ev1", chat_id=OWNER, message_id=11, kind="voice")
+        queue.enqueue_attachment(OWNER, [(2, 11, "ev1")])
+    assert queue.send_hold_replies(outbox, "on hold") == 1
+
+
+@pytest.mark.parametrize("over", ["cancelled_at", "missed_at"])
+def test_a_message_nobody_waits_for_any_more_gets_no_notice(setup, over):
+    queue, journal, conn, _ = setup
+    enqueue(queue, journal, 1, OWNER, 10)
+    conn.execute(f"UPDATE host_message SET {over} = 5")
+    assert queue.waiting_chats() == []
+    assert queue.send_hold_replies(Outbox(conn, None, EventLog(conn)), "on hold") == 0
+
+
+def test_the_digests_of_many_messages_do_not_grow_without_end(setup, monkeypatch):
+    queue, journal, conn, _ = setup
+    monkeypatch.setattr("klepa_core.host.queue.KEEP_DIGESTS", 2)
+    for n in range(1, 5):
+        enqueue(queue, journal, n, OWNER, 9 + n, f"text {n}")
+    for row in conn.execute("SELECT * FROM host_message ORDER BY id").fetchall():
+        assert queue.channel_digests(row)
+    assert len(queue.digests) == 2
+
+
 def test_a_message_without_its_journal_entry_is_skipped_and_never_waits_again(setup):
     queue, _, _, _ = setup
     queue.enqueue(99, OWNER, 10, OWNER, 1)  # the journal knows no update 99

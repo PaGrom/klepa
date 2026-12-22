@@ -83,12 +83,16 @@ class TurnRegistry:
         self.clock = clock
         self.topics = topics  # the database of Klepa's topics (beside the inbound journal, not core.db)
         self._given_up: set[str] = set()  # runs Core ended itself, and no hook has reported the end of (#346)
-        conn.execute(
-            "DELETE FROM host_run WHERE COALESCE(registered_at, prompt_built_at, 0) < ?",
-            (clock() - KEEP_RUNS_SECONDS,),
-        )
-        conn.execute("DELETE FROM host_tool_call WHERE run_id NOT IN (SELECT run_id FROM host_run)")  # 2a's minor
-        conn.execute("DELETE FROM host_tool_effect WHERE done_at < ?", (clock() - KEEP_RUNS_SECONDS,))
+        self.prune()
+
+    def prune(self) -> None:
+        """Runs, their calls and what their writes answered go after a week: an answer may name what a person keeps. At
+        Core's start, and every hour of a Core that runs for weeks (#299, host/replay.py)."""
+        before = self.clock() - KEEP_RUNS_SECONDS
+        with transaction(self.conn):
+            self.conn.execute("DELETE FROM host_run WHERE COALESCE(registered_at, prompt_built_at, 0) < ?", (before,))
+            self.conn.execute("DELETE FROM host_tool_call WHERE run_id NOT IN (SELECT run_id FROM host_run)")
+            self.conn.execute("DELETE FROM host_tool_effect WHERE done_at < ?", (before,))
 
     def prompt_built(
         self, run_id: str, boot_id: str, chat_id: int | None, sender_id: int | None, *, resumed: bool = False
@@ -272,7 +276,9 @@ class TurnRegistry:
         now = self.clock()
         self.conn.execute(
             "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, host_message_id, registered_at, expires_at) "
-            "SELECT ?, ?, chat_id, sender_id, id, ?, ? FROM host_message WHERE id = ?",
+            "SELECT ?, ?, chat_id, sender_id, id, ?, ? FROM host_message WHERE id = ? "
+            "ON CONFLICT(run_id) DO UPDATE SET boot_id = excluded.boot_id, expires_at = excluded.expires_at, "
+            "ended_at = NULL, succeeded = NULL",  # asked for again, its first call failed
             (run_id, boot_id, now, now + TURN_TTL_SECONDS, host_message_id),
         )
 
@@ -376,6 +382,15 @@ class TurnRegistry:
             f"SELECT 1 FROM host_message WHERE chat_id = ? AND message_id IN ({marks}) AND answered_at IS NULL "
             "AND missed_at IS NULL AND cancelled_at IS NULL LIMIT 1",
             (chat_id, *message_ids),
+        ).fetchone()
+        return row is not None
+
+    def owed(self, chat_id: int | None) -> bool:
+        """A message of the chat still waits for its answer, which a run, the replay or the file turns bring."""
+        row = self.conn.execute(
+            "SELECT 1 FROM host_message WHERE chat_id = ? AND kind IN ('text', 'attachment') AND answered_at IS NULL "
+            "AND missed_at IS NULL AND cancelled_at IS NULL LIMIT 1",
+            (chat_id,),
         ).fetchone()
         return row is not None
 

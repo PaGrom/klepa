@@ -1726,6 +1726,43 @@ async def test_channel_quick_answers_go_under_the_answer_and_a_press_is_the_pers
         no_notices(live)
 
 
+@pytest.mark.parametrize("in_topic", [False, True], ids=["plain", "topic"])
+async def test_channel_a_press_after_the_weekly_forget_is_answered_in_its_chat_and_topic(
+    stand_args, fake_model, in_topic
+):
+    """Core forgets a person's sessions once a week, at night, and a quick answer lives a day. The gateway takes the
+    chat an answer goes to from the session, which knows none after a forget: Core names it itself."""
+    from klepa_core.host import sessions
+
+    def script(request):
+        if request.human == "remind me about the dentist" and not request.tool_results:
+            return fakemodel.Call("klepa__offer_answers", {"answers": ["Tonight", "Tomorrow"]})
+        if request.human == "remind me about the dentist":
+            return fakemodel.Say("QUESTION: when shall I remind you?")
+        return fakemodel.Say(f"ANSWER to {request.human}")
+
+    fake_model.script = script
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        topic = {"message_thread_id": seed_chat_topic(live), "is_topic_message": True} if in_topic else {}
+        live.telegram.add_text(MEMBER, "remind me about the dentist", **topic)
+        await wait_until(lambda: live.telegram.unbuttoned, timeout=90)
+        question = next(item for item in live.telegram.sent if "QUESTION:" in item["params"].get("text", ""))
+        button = live.telegram.unbuttoned[0]["reply_markup"]["inline_keyboard"][0][0]
+        runtime, layout = rt.Runtime(live.cfg.host.runtime_dir), reference.layout_of(live.cfg)
+        listed = await asyncio.to_thread(sessions.listed_keys, runtime, layout)
+        base = next(key for key in listed if f":direct:{MEMBER}" in key).split(":thread:")[0]
+        assert await asyncio.to_thread(sessions.forget_chat, runtime, layout, base)
+        live.telegram.press(MEMBER, {**question["message"], **topic}, button["callback_data"])
+        await wait_until(lambda: answers_to(live, "Tonight"), timeout=90)
+        answer = next(
+            item["params"] for item in live.telegram.sent if item["params"].get("text") == "ANSWER to Tonight"
+        )
+        assert str(answer["chat_id"]) == str(MEMBER)
+        assert answer.get("message_thread_id") == topic.get("message_thread_id")
+        assert "replay_failed" not in events(live.cfg)
+
+
 # ---- 1b-8 (#381): a big file is told at once while OpenClaw downloads it ----
 async def test_channel_a_big_file_is_told_at_once_while_it_downloads(stand_args, fake_model):
     """OpenClaw hands a message over only once its file is downloaded, minutes for a gigabyte on the own Bot API
