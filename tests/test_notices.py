@@ -616,6 +616,51 @@ def test_a_bill_nothing_reminds_of_is_told_paid_and_with_its_new_period(scene, k
     ]
 
 
+def test_a_final_bill_is_named_while_the_contract_still_runs(scene):
+    """The third look's T1: its last month is reminded of, its final bill after the end is not."""
+    for n in range(3):
+        item, row = bill(scene, f"power {n}")
+        matters.update_item(scene.conn, item, NOW, end_date="2027-01-31")
+        final = periods.add_row(scene.conn, item, date(2027, 2, 20), date(2027, 2, 20), "final bill", "filing", NOW)
+        if n:  # one with its January still to come, one with January waiting, one with nothing before its end
+            label(scene, row, "January", due="2027-01-20" if n == 1 else "2027-01-14")
+        else:
+            label(scene, row, "January", state="done")
+        silent(scene, "period", item, final)
+    assert told(scene) == [
+        "I went through the old documents: 3. I will remind of 2 bills.",
+        "Waiting to be paid: power 2, January.",
+        "No reminder is set for: power 0, final bill; power 1, final bill; power 2, final bill.",
+        'Say "show what you added" if you want to check.',
+    ]
+
+
+def test_every_new_period_nothing_reminds_of_is_named(scene):
+    """T3 and T4: each of them, beside one that waits too."""
+    for n in range(2):
+        item, row = own_bill(scene, f"rent {n}", reminder=False)
+        label(scene, row, "January", due="2027-01-14" if n else "2027-01-20", state="open" if n else "done")
+        for month, name in ((2, "February"), (3, "March")):
+            day = date(2027, month, 20)
+            silent(scene, "period", item, periods.add_row(scene.conn, item, day, day, name, "filing", NOW))
+    assert told(scene)[1:3] == [
+        "Waiting to be paid: rent 1, January.",
+        "No reminder is set for: rent 0, February; rent 0, March; rent 1, February; rent 1, March.",
+    ]
+
+
+def test_a_day_of_a_task_marked_done_makes_it_no_bill(scene):
+    """T2: `done` finds the day's own row; no document gave it."""
+    for n in range(3):
+        item, row = own_bill(scene, f"dog pill {n}")
+        silent(scene, "closed", item, row)
+        periods.add_row(scene.conn, item, date(2027, 1, 15), date(2027, 1, 15), None, "rule", NOW)
+    assert told(scene)[1:] == [
+        "Marked paid: dog pill 0; dog pill 1; dog pill 2.",
+        'Say "show what you added" if you want to check.',
+    ]
+
+
 def test_a_month_paid_is_told_while_the_next_one_waits(scene):
     """The re-review's R3: a document that shows the last payment and the new bill."""
     for n in range(3):

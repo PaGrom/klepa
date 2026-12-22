@@ -373,11 +373,11 @@ class Notices:
 
     def _catchup_text(self, effects: list[sqlite3.Row]) -> str:
         """The catch-up in counts (#680): the bills it touched that are reminded of, how many of them are paid, which
-        periods wait today, which bills nothing reminds of, what it closed for good, and what else it added. A bill
+        periods wait today, which periods nothing reminds of, what else it closed, and what else it added. A bill
         is known by its nudge or a period a document gave it, never by its text: `due` is a check-up too. Empty when
         nothing is left of it."""
         did: dict[int, set[str]] = {}
-        given: dict[int, sqlite3.Row] = {}  # the period a filing named last, one not paid before a paid one
+        given: dict[int, dict[int, sqlite3.Row]] = {}  # a bill's periods a document gave, by row
         paid: dict[int, list[sqlite3.Row]] = {}  # the periods it closed
         for row in effects:
             if row["kind"] == "closed" and not still_closed(self.conn, row):
@@ -386,8 +386,8 @@ class Notices:
             did.setdefault(item, set()).add(str(row["kind"]))
             if row["row_id"] is not None:
                 period = self.conn.execute("SELECT * FROM due_period WHERE id = ?", (row["row_id"],)).fetchone()
-                if item not in given or period["state"] != "done":
-                    given[item] = period
+                if row["kind"] != "closed" or period["made_by"] == "filing":  # `done` finds any day's row by itself
+                    given.setdefault(item, {})[int(period["id"])] = period
                 if row["kind"] == "closed":
                     paid.setdefault(item, []).append(period)
         today = datetime.fromtimestamp(self.clock(), self.reminders.zone).date().isoformat()
@@ -398,7 +398,7 @@ class Notices:
         bills: list[int] = []
         dates = birthdays = 0
         closed: list[str] = []
-        alone: list[str] = []  # bills nothing reminds of
+        alone: list[str] = []  # bills and periods nothing reminds of
         for item, kinds in did.items():
             row = self.conn.execute(
                 "SELECT i.*, COALESCE(m.state, 'open') AS thing FROM item i LEFT JOIN matter m ON m.id = i.matter_id "
@@ -407,17 +407,18 @@ class Notices:
             ).fetchone()
             live = row["state"] == "open" and row["thing"] == "open"
             bill = bool(row["nudge"]) or item in given
-            over = row["end_date"] is not None and row["end_date"] < today
-            if live and bill and self._reminds(row) and (item in waits or not over):
+            unpaid = [period for period in given.get(item, {}).values() if period["state"] != "done"]
+            late = [period for period in unpaid if row["end_date"] is not None and period["due_on"] > row["end_date"]]
+            promised = live and bill and self._reminds(row, today, item in waits, bool(late))
+            if promised:
                 bills.append(item)
-                continue
-            if "closed" in kinds:
+            elif "closed" in kinds:
                 closed.append(str(row["text"]))
-            if live and bill and item not in waits:
-                period = given.get(item)
-                if period is not None and period["state"] != "done":
-                    alone.append(self._period_named(row["text"], period))
-                elif period is None and "closed" not in kinds:
+            if live and bill:
+                shown = {int(period["id"]) for period in waits.get(item, [])}
+                missed = late if promised else [period for period in unpaid if int(period["id"]) not in shown]
+                alone += [self._period_named(row["text"], period) for period in missed]
+                if not (promised or given.get(item) or shown or "closed" in kinds):
                     alone.append(self._short(row["text"]))
             if live and "added" in kinds and not bill:
                 if self._birthday(row):
@@ -471,8 +472,19 @@ class Notices:
             (json.dumps(list(given)), today, json.dumps(list(items))),
         ).fetchall()
 
-    def _reminds(self, item: sqlite3.Row) -> bool:
-        """Something reminds of the bill: the morning's message, or a reminder of its own."""
+    def _reminds(self, item: sqlite3.Row, today: str, waits: bool, late: bool) -> bool:
+        """Something will remind of the bill, by the morning's message or a reminder of its own: before its end, or
+        after it while a period waits; with a period due after its end, which neither names, only of another one."""
+        end = item["end_date"]
+        if end is not None and end < today and not waits:
+            return False
+        if (
+            late
+            and not self.conn.execute(
+                "SELECT 1 FROM due_period WHERE item_id = ? AND state = 'open' AND due_on <= ?", (item["id"], end)
+            ).fetchone()
+        ):
+            return False
         return bool(item["nudge"]) or bool(
             self.conn.execute("SELECT 1 FROM reminder WHERE item_id = ? AND state = 'active'", (item["id"],)).fetchone()
         )
