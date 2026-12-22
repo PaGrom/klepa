@@ -1066,9 +1066,10 @@ def gateway_rows(cfg, name):
     return "\n".join(dumps)
 
 
-async def test_a_forgotten_reading_leaves_no_trace_in_the_gateways_sessions(stand_args, fake_model, tmp_path):
+async def test_a_forgotten_reading_leaves_the_gateways_sessions(stand_args, fake_model, tmp_path):
     """#93: a reset only put a boundary into the reader's session, and every picture the model saw stayed in the
-    gateway's store. Core now deletes the session with its transcript, removes the archive, and resets it."""
+    gateway's store. Core now deletes the session with its transcript, removes the archive's file, and resets it.
+    OpenClaw keeps a packed copy in the store, which is wanted (#702): this look does not unpack it."""
 
     def script(request):
         if reading_of(request):
@@ -1383,10 +1384,16 @@ def own_server(fake_tg):
     return before_start
 
 
-def channel_stand(stand_args, fake_model, *, one_bot=False):
-    base = channel_base(stand_args[2])
+def channel_stand(stand_args, fake_model, *, one_bot=False, seed=None):
+    base, server = channel_base(stand_args[2]), own_server(stand_args[2])
+
+    def before_start(cfg):
+        server(cfg)
+        if seed is not None:
+            seed(cfg)
+
     return live_stand(
-        *stand_args, model=fake_model, extra=CHANNEL, base=base, before_start=own_server(stand_args[2]), one_bot=one_bot
+        *stand_args, model=fake_model, extra=CHANNEL, base=base, before_start=before_start, one_bot=one_bot
     )
 
 
@@ -2860,7 +2867,14 @@ async def test_channel_hostile_file_names_stay_in_the_space_folder(stand_args, f
 async def test_channel_no_model_request_holds_a_members_id_last_name_or_username(stand_args, fake_model):
     """Core reads the member's last name and username from the Bot API; the plugin masks them, and the member's id,
     in every request as it leaves the gateway (#485: a before_model_request hook), and maps them back in the reply and
-    in a tool call's arguments."""
+    in a tool call's arguments. So with somebody who was a member once (#703)."""
+
+    def left(cfg):
+        with contextlib.closing(db.connect(cfg.core_db_path)) as conn:
+            conn.execute("INSERT INTO member VALUES ('left', 987654321, 'Olaf', 'member')")
+            conn.execute("INSERT INTO member_mask(person_id, k, assigned_at) VALUES ('left', 7, 1)")
+            conn.executemany("INSERT INTO member_mask_form VALUES ('left', ?, ?, 1)",
+                             [("last_name", "Vexworth"), ("username", "olafv")])  # fmt: skip
 
     def script(request):
         quoted = re.search(r"Surname\d+ wants answers short", request.human)
@@ -2871,21 +2885,22 @@ async def test_channel_no_model_request_holds_a_members_id_last_name_or_username
     fake_model.script = script
     who = {"id": MEMBER, "is_bot": False, "first_name": "Zorka", "last_name": "Quaxley", "username": "wombatuser"}
     stand_args[2].chats[MEMBER] = {"id": MEMBER, "type": "private", **{k: v for k, v in who.items() if k != "id"}}
-    async with channel_stand(stand_args, fake_model) as live:
+    async with channel_stand(stand_args, fake_model, seed=left) as live:
         await channel_open(live)
         asked = len(fake_model.raw)
-        live.telegram.add_text(MEMBER, "a note from Quaxley", **{"from": who})
+        live.telegram.add_text(MEMBER, "a note from Quaxley to Vexworth, @olafv, 987654321", **{"from": who})
         await wait_until(lambda: any(text.startswith("ANSWER to") for text in live.sent()), timeout=60)
         # the tool's arguments name the member by stand-in; Core checks the quote against the real words
         live.telegram.add_text(MEMBER, "Quaxley wants answers short from now on", **{"from": who})
         await wait_until(lambda: any('"learned"' in text for text in live.sent()), timeout=60)
         bodies = [raw.decode("utf-8", "replace") for raw in fake_model.raw[asked:]]
         assert bodies
-        for secret in (str(MEMBER), "Quaxley", "wombatuser"):
+        for secret in (str(MEMBER), "Quaxley", "wombatuser", "987654321", "Vexworth", "olafv"):
             assert not [body for body in bodies if secret in body], secret
         assert any("member" in body and "Surname" in body for body in bodies)
         answer = next(text for text in live.sent() if text.startswith("ANSWER to"))
-        assert "Quaxley" in answer  # mapped back on the way out
+        assert "Quaxley to Vexworth" in answer  # mapped back on the way out
+        assert any("Surname7" in body and "member7" in body for body in bodies)
         assert "send_cancelled" not in events(live.cfg)
 
 
