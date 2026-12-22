@@ -232,6 +232,9 @@ async def test_a_broken_service_bot_token_turns_the_bot_off_not_intake(
     await channel_run_until(cfg, monkeypatch, fake_tg, lambda: copied_count(cfg) == 1)
     assert query(cfg, "SELECT id FROM event_log WHERE kind='service_bot_off'")
     assert service_tg.calls == []
+    told = cfg.locale.service_text("service_bot_unread", path=cfg.service_token_file)
+    rows = query(cfg, "SELECT payload FROM outbound WHERE bot='family' AND idempotency_key LIKE 'service_bot_dead:%'")
+    assert [json.loads(row[0])["text"] for row in rows] == [told]  # the family bot says it (#228)
 
 
 async def test_a_failing_service_loop_never_stops_intake(fake_tg, service_tg, install, monkeypatch, channel_config):

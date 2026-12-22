@@ -80,7 +80,7 @@ from .recurrence import in_quiet_hours
 from .reminders import Reminders
 from .schedule import DailyJob, Scheduler
 from .selfcheck import FullPath
-from .servicebot import ServiceBot
+from .servicebot import ServiceBot, tell_dead
 from .silence import Silence
 from .snapshot import SnapshotError, Snapshotter
 from .telegram.client import BotApi
@@ -406,6 +406,7 @@ async def _restore_hold(
             cfg, service_api, conn, service_outbox, health, events, probe=functools.partial(check_documents, documents)
         )
         bot.on_restore_done = leave
+        bot.family = None if cfg.service_in_family else outbox
         names = {member.person_id: member.name for member in cfg.members}
         sent = bot.send_restore_report(f"restore_report:{epoch}", restore.report_text(cfg.locale, report, names))
         side_loops += _service_loops(cfg, bot, service_outbox)
@@ -1179,6 +1180,8 @@ async def run_service(
                         service_api = BotApi(session, cfg.service_api_root, service_token)
                         service_outbox = Outbox(conn, service_api, events, bot="service")
                     service_outbox.recover()
+                elif cfg.service_token_file is not None and not cfg.service_in_family:
+                    tell_dead(cfg, outbox, events, "unread", time.time())  # #228
                 alerts = Alerts(conn, service_outbox, events, cfg.locale, documents_grace=documents_grace)
                 outbox.on_blocked = functools.partial(_member_blocked, cfg, alerts)
                 topics = await _topics(cfg, journal, api, alerts, events)
@@ -1207,6 +1210,7 @@ async def run_service(
                         cfg, service_api, conn, service_outbox, health, events, probe=probe, supervisor=supervisor
                     )
                     service_bot.on_upgrade = _start_upgrade(cfg)
+                    service_bot.family = None if cfg.service_in_family else outbox  # #228
                     # one-bot mode: OpenClaw answers each press's callback (#319); in a restore hold Core does
                     service_bot.channel = cfg.service_in_family
                 model_pick = ModelPick(cfg, stop)

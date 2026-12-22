@@ -79,7 +79,9 @@ class Outbox:
         *,
         parse_mode: str | None = None,
         thread: int | None = None,
+        not_before: float | None = None,
     ) -> bool:
+        """With `not_before`, it waits in the outbox until then, or until release()."""
         now = utc_now_iso()
         payload: dict[str, Any] = {"text": text, "reply_to": reply_to}
         if reply_markup is not None:
@@ -90,9 +92,9 @@ class Outbox:
             payload["parse_mode"] = parse_mode
         cursor = self.conn.execute(
             """INSERT OR IGNORE INTO outbound(idempotency_key, origin, bot, method, chat_id, payload, state,
-                   created_at, updated_at)
-               VALUES (?, 'core', ?, 'sendMessage', ?, ?, 'PENDING', ?, ?)""",
-            (key, self.bot, chat_id, json.dumps(payload, ensure_ascii=False), now, now),
+                   next_attempt_at, created_at, updated_at)
+               VALUES (?, 'core', ?, 'sendMessage', ?, ?, 'PENDING', ?, ?, ?)""",
+            (key, self.bot, chat_id, json.dumps(payload, ensure_ascii=False), not_before, now, now),
         )
         self._wake.set()
         return cursor.rowcount == 1
@@ -208,6 +210,14 @@ class Outbox:
     def state(self, key: str) -> str | None:
         row = self.conn.execute("SELECT state FROM outbound WHERE idempotency_key=?", (key,)).fetchone()
         return None if row is None else str(row[0])
+
+    def release(self, key: str) -> None:
+        """A send held with `not_before` may leave now."""
+        self.conn.execute(
+            "UPDATE outbound SET next_attempt_at=NULL, updated_at=? WHERE idempotency_key=? AND state='PENDING'",
+            (utc_now_iso(), key),
+        )
+        self._wake.set()
 
     def withdraw(self, key: str) -> bool:
         """A send that has not left yet and is no longer wanted never leaves."""

@@ -31,7 +31,7 @@ from .telegram.client import (
     TooManyRequests,
     Unauthorized,
 )
-from .upgrade_job import UpgradeRunning
+from .upgrade_job import STARTING_KEY, UpgradeRunning
 
 BIND_CODE_BYTES = 16  # 128 bits
 RELEASE_BUTTON_TTL_SECONDS = 14 * 24 * 3600.0  # a release offer waits two weeks for the owner
@@ -40,6 +40,33 @@ _MODEL_ACTION = "model:"
 _UPGRADE_ACTION = "upgrade:"
 _LATER_ACTION = "upgrade_later:"
 _LABEL_CHARS = 64
+STARTING_HELD_SECONDS = 60.0  # the "upgrading" line waits for the job to start, launchctl's own tries included
+DEAD_EVERY = 24 * 3600.0  # a dead service bot is told by the family bot, once a day per reason (#228)
+CONFLICTS_TOLD = 4  # in a row, a minute apart: one right after a dropped poll is Core's own, still held by Telegram
+
+
+def tell_dead(cfg: Config, family: Outbox, events: EventLog, why: str, now: float) -> bool:
+    """The service bot cannot report itself, so the family bot tells the owner, in their own chat (#228). `why` is
+    refused (its token), taken (another program polls it) or unread (its token file). True when it was queued."""
+    name = f"service_bot_dead:{why}"
+    row = family.conn.execute("SELECT last_sent_at FROM alert_state WHERE class=?", (name,)).fetchone()
+    if row is not None and 0 <= now - float(row["last_sent_at"]) < DEAD_EVERY:
+        return False
+    owner = next(member for member in cfg.members if member.role == "owner")
+    text = cfg.locale.service_text(f"service_bot_{why}", path=cfg.service_token_file)
+    with transaction(family.conn):
+        family.enqueue_text(f"{name}:{int(now)}", owner.telegram_id, text)
+        _mark(family.conn, name, now)
+    events.log("alert_queued", {"alert": name})
+    return True
+
+
+def _mark(conn: sqlite3.Connection, name: str, now: float) -> None:
+    conn.execute(
+        "INSERT INTO alert_state(class, last_sent_at) VALUES (?, ?) "
+        "ON CONFLICT(class) DO UPDATE SET last_sent_at=excluded.last_sent_at",
+        (name, now),
+    )
 
 
 def new_bind_code() -> str:
@@ -127,6 +154,7 @@ class ServiceBot:
         # one-bot v3 channel mode: OpenClaw answers every callback before Core sees the press, and Telegram takes one
         # answer (#319): Core's word goes in the System tab instead
         self.channel = False
+        self.family: Outbox | None = None  # with a bot of its own: the family bot's outbox, which tells of a dead one
         self.on_restore_done: Callable[[], None] | None = None  # set in the HOLD of restore (stage 4c part 4B)
         # A model the account no longer has: its models as buttons, and the owner's press picks the next one
         # (2026-12-08). Klepa never picks a model itself.
@@ -216,11 +244,7 @@ class ServiceBot:
         return True
 
     def _mark_alert(self, name: str) -> None:
-        self.conn.execute(
-            "INSERT INTO alert_state(class, last_sent_at) VALUES (?, ?) "
-            "ON CONFLICT(class) DO UPDATE SET last_sent_at=excluded.last_sent_at",
-            (name, self.clock()),
-        )
+        _mark(self.conn, name, self.clock())
 
     async def offer_models(self, current: str) -> bool:
         """The account no longer has `current`: the models it offers now, one button each, at most once an hour. True
@@ -274,8 +298,7 @@ class ServiceBot:
         if chat_id is None:
             return False
         locale = self.cfg.locale
-        notes = f"{release.notes}\n" if release.notes else ""
-        text = locale.service_text("release_offer", version=release.version, notes=notes, url=release.url)
+        text = locale.service_text("release_offer", version=release.version, url=release.url)
         row = [
             (locale.service_text("upgrade_button"), _UPGRADE_ACTION + release.version),
             (locale.service_text("upgrade_later_button"), _LATER_ACTION + release.version),
@@ -328,21 +351,26 @@ class ServiceBot:
             text = locale.service_text("upgrade_current", version=self.version)
             self.outbox.enqueue_text(f"upgrade_current:{action_id}", chat_id, text)
             return
+        # in the database before the job can stop Core, which withdraws it unsent; held until the job has started (#189)
+        starting = f"{STARTING_KEY}{action_id}"
+        text = locale.service_text("upgrade_starting", version=version)
+        self.outbox.enqueue_text(starting, chat_id, text, not_before=self.clock() + STARTING_HELD_SECONDS)
         try:
             if self.on_upgrade is None:
                 raise ConfigError("nothing starts the upgrade")
             await asyncio.to_thread(self.on_upgrade, version)  # launchctl may take seconds
         except UpgradeRunning:
+            self.outbox.withdraw(starting)
             self.outbox.enqueue_text(f"upgrade_running:{action_id}", chat_id, locale.service_text("upgrade_running"))
             return
         except Exception as exc:  # the press is answered whatever went wrong
+            self.outbox.withdraw(starting)
             self.events.log("upgrade_not_started", {"error": type(exc).__name__})
             text = locale.service_text("upgrade_not_started", version=version)
             self.outbox.enqueue_text(f"upgrade_not_started:{action_id}", chat_id, text)
             return
         self.events.log("upgrade_started", {"version": version})
-        text = locale.service_text("upgrade_starting", version=version)
-        self.outbox.enqueue_text(f"upgrade_starting:{action_id}", chat_id, text)
+        self.outbox.release(starting)
 
     def send_restore_report(self, key: str, text: str) -> bool:
         """The report of a restore, with the button that leaves its HOLD. Idempotent by key."""
@@ -377,7 +405,7 @@ class ServiceBot:
             lines.append(loc.service_text("attention_more", count=len(items) - ATTENTION_ITEMS))
         unread = self.health.unread_ids()
         shown = unread[: max(0, ATTENTION_ITEMS - (len(items) - len(unread)))]  # sends come first in the list
-        if unread:
+        if shown:
             lines.append(loc.service_text("attention_unread_hint"))
         lines.append(loc.service_text("attention_repeat"))
         digest = hashlib.sha256(chr(10).join(items).encode()).hexdigest()[:16]
@@ -525,12 +553,17 @@ class ServiceBot:
     async def poll_forever(self, stop: asyncio.Event) -> None:
         offset: int | None = None
         backoff = 1.0
+        conflicts = 0
         while not stop.is_set():
             try:
                 updates = await until_stopped(stop, self.api.get_updates(offset, self.cfg.poll_timeout_seconds))
-                backoff = 1.0
+                backoff, conflicts = 1.0, 0
             except (Unauthorized, Conflict) as exc:
                 self.events.log("service_channel_error", {"error": type(exc).__name__})
+                conflicts = conflicts + 1 if isinstance(exc, Conflict) else 0
+                if self.family is not None and (conflicts == 0 or conflicts >= CONFLICTS_TOLD):
+                    why = "taken" if conflicts else "refused"
+                    tell_dead(self.cfg, self.family, self.events, why, self.clock())
                 await sleep_or_stop(stop, 60)
                 continue
             except TooManyRequests as exc:

@@ -18,7 +18,7 @@ import pytest
 
 from helpers import BASE_CONFIG, with_host
 from klepa_core import __main__ as cli
-from klepa_core import __version__, macos, upgrade
+from klepa_core import __version__, db, macos, upgrade, upgrade_job
 from klepa_core.app import acquire_lock
 from klepa_core.watchdog import BRIEF_NAME, write_private_json
 
@@ -626,3 +626,51 @@ def test_with_new_pins_the_gateway_is_booted_out_only_once_core_has_stopped(worl
     )  # fmt: skip
     assert w.go() is upgrade.Outcome.UPGRADED
     assert order == ["core gone", "bootout gateway"]
+
+
+def _starting(cfg, *states):
+    """Core's own outbox with the "upgrading" line in each of `states`."""
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    for i, state in enumerate(states):
+        conn.execute(
+            "INSERT INTO outbound(idempotency_key, origin, bot, method, chat_id, payload, state, created_at, "
+            "updated_at) VALUES (?, 'core', 'service', 'sendMessage', 1, '{}', ?, 't', 't')",
+            (f"{upgrade_job.STARTING_KEY}{i}", state),
+        )
+    conn.execute(
+        "INSERT INTO outbound(idempotency_key, origin, bot, method, chat_id, payload, state, created_at, updated_at) "
+        "VALUES ('daily:1', 'core', 'service', 'sendMessage', 1, '{}', 'PENDING', 't', 't')"
+    )
+    conn.close()
+
+
+def _states(path):
+    conn = sqlite3.connect(path)
+    try:
+        return dict(conn.execute("SELECT idempotency_key, state FROM outbound").fetchall())
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("gate", [True, False])
+def test_an_upgrading_line_still_unsent_never_comes_after_the_outcome(world, gate):
+    """#189: Core stopped before its outbox sent the line; neither the new Core nor the old one put back says it."""
+    w = world(gate=gate)
+    w.cfg.core_db_path.unlink()
+    _starting(w.cfg, "PENDING", "RETRY_WAIT", "CONFIRMED")
+    w.go()
+    assert _states(w.cfg.core_db_path) == {
+        f"{upgrade_job.STARTING_KEY}0": "FAILED",
+        f"{upgrade_job.STARTING_KEY}1": "FAILED",
+        f"{upgrade_job.STARTING_KEY}2": "CONFIRMED",
+        "daily:1": "PENDING",
+    }
+
+
+def test_an_upgrade_that_failed_early_withdraws_the_upgrading_line_too(world):
+    w = world(fail=("--build-venv",))
+    w.cfg.core_db_path.unlink()
+    _starting(w.cfg, "RETRY_WAIT")
+    assert w.go() is upgrade.Outcome.FAILED_EARLY
+    assert _states(w.cfg.core_db_path)[f"{upgrade_job.STARTING_KEY}0"] == "FAILED"

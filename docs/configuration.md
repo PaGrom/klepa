@@ -117,7 +117,7 @@ Optional. Without it Core runs without a service bot, and alerts are only logged
 | Key | Required | Meaning |
 |---|---|---|
 | `in_family` | no | `true`: one bot, as above. It takes no other key. |
-| `token_file` | yes, with two bots | Absolute path to a file that holds only the service bot's token, mode 0600. It must differ from `telegram.token_file`. A missing or unreadable token turns the service bot off; Core keeps running. |
+| `token_file` | yes, with two bots | Absolute path to a file that holds only the service bot's token, mode 0600. It must differ from `telegram.token_file`. A missing or unreadable token turns the service bot off; Core keeps running, and the family bot tells the owner. |
 | `api_root` | no | Defaults to `telegram.api_root`. |
 
 ## `[host]`
