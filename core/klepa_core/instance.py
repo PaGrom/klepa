@@ -50,7 +50,7 @@ def program_root(name: str | None) -> Path:
 def told(environ: Mapping[str, str], prefix: Path) -> str | None:
     """The install a command without --config acts on: the one whose `klepa` was typed (it says so, #501), else the
     one this Python runs from (a command written before that, or no command at all)."""
-    name = environ.get("KLEPA_INSTANCE")
+    name = environ.get("KLEPA_INSTANCE")  # unset by the command of a folder outside Klepa's
     if name == "":
         return None
     try:

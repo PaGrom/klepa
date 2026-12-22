@@ -58,6 +58,7 @@ ask_reading = "Da Klepa čita glasovne poruke, PDF-ove i fotografije? (instalira
 ask_paper_written = "Da li ste prepisali redove?"
 bad_instance = "'{name}': {why}."
 instance_taken = "Druga Klepa na ovom Mac-u se već zove '{name}'. Izaberite drugo ime."
+instance_not_mine = "Ova komanda pripada drugoj Klepi na ovom Macu i ne podešava „{name}“. Za to služi instalater:\ncurl -fsSL https://github.com/PaGrom/klepa/releases/latest/download/install.sh | bash -s -- --instance {name}"
 host_installing = "Instaliram okruženje agenta (OpenClaw), to traje nekoliko minuta…"
 chatgpt_warning = "Nova prijava na ChatGPT može odjaviti drugi program na istom ChatGPT nalogu (na primer staru Klepu)."
 claude_how = "U drugom prozoru terminala pokrenite: claude setup-token. Prijavite se i kopirajte token koji ispiše."

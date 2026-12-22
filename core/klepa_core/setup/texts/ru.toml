@@ -58,6 +58,7 @@ ask_reading = "Научить Клепу читать голосовые, PDF и
 ask_paper_written = "Вы переписали строки?"
 bad_instance = "'{name}': {why}."
 instance_taken = "Другая Клепа на этом Mac уже называется '{name}'. Выберите другое имя."
+instance_not_mine = "Эта команда — от другой Клёпы на этом Маке, «{name}» она не настраивает. Для этого есть установщик:\ncurl -fsSL https://github.com/PaGrom/klepa/releases/latest/download/install.sh | bash -s -- --instance {name}"
 host_installing = "Устанавливаю среду агента (OpenClaw), это займёт несколько минут…"
 chatgpt_warning = "Новый вход в ChatGPT может разлогинить другую программу на том же аккаунте ChatGPT (например, старую Клепу)."
 claude_how = "В другом окне терминала выполните: claude setup-token. Войдите и скопируйте токен, который она выведет."

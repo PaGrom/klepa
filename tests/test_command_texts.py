@@ -68,7 +68,7 @@ def test_no_text_names_klepa_core_as_a_command():
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
         if COMMANDS.search(line) and not any(word in line for word in ALLOWED)
     ]
-    assert found == []
+    assert not found, "\n".join(found)
 
 
 def test_no_message_of_core_names_a_bare_klepa_command():
@@ -91,7 +91,32 @@ def test_no_message_of_core_names_a_bare_klepa_command():
             said = node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else ""
             if id(node) not in docs and bare.search(said) and not any(word in said for word in allowed):
                 found.append(f"{path.relative_to(ROOT)}:{node.lineno}")
-    assert found == []
+    assert not found, "\n".join(found)
+
+
+def test_a_message_of_core_gives_a_command_with_its_klepa():
+    """Review of #466: "run host login again" is no command either, and names no install."""
+    import ast
+
+    words = re.compile(
+        r"\b(host (install|login|models)|service (install|uninstall|restart)|move --(check|back|draft)"
+        r"|botapi (keys|install|use|status)|setup --)\b"
+    )
+    found = []
+    for path in sorted((ROOT / "core" / "klepa_core").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        if path.name == "compose.py":  # a comment in the config, nothing to paste
+            continue
+        docs = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}
+        inside = {id(part) for node in ast.walk(tree) if isinstance(node, ast.JoinedStr) for part in node.values}
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Constant) or not isinstance(node.value, str) or id(node) in docs:
+                continue
+            for match in words.finditer(node.value):
+                after_the_program = match.start() == 1 and id(node) in inside  # f"{klepa} host login"
+                if match.start() > 0 and not after_the_program:
+                    found.append(f"{path.relative_to(ROOT)}:{node.lineno}: {match[0]}")
+    assert not found, "\n".join(found)
 
 
 def test_a_setup_command_is_pasted_whole_and_nothing_more():

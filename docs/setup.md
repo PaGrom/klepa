@@ -20,6 +20,7 @@ flowchart LR
     C -- several --> F{"one named family?"}
     F -- yes --> I2["the family's"]
     F -- no --> S["stops and names them"]
+    T -. "upgrade --instance NAME" .-> I
     I --> P["the Python that Klepa's agent runs"]
     I1 --> P
     I2 --> P
@@ -33,10 +34,13 @@ klepa service status
 klepa --instance test service status
 ```
 
-It runs the install's own command, so the version is always that install's. If `~/.local/bin` is not on the PATH,
+It runs the install's own command, so the version is that install's. A command given another install's config, or
+`setup` for another name, is refused and says what to run instead: it would run one Klepa with another's program.
+With several Klepas, `klepa service uninstall` alone means the family's. If `~/.local/bin` is not on the PATH,
 install.sh says which line to add to `~/.zshrc`; it never edits a shell file. A file or link named `klepa` there that
 is not Klepa's stays as it is. An upgrade writes the file too. To be rid of it, delete the file: the next install or
-upgrade makes it again.
+upgrade makes it again. When the last Klepa is removed, delete it too. An older installer never replaces the file of
+a newer one.
 
 
 ```bash

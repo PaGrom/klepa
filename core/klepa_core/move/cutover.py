@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 import json
 import os
+import shlex
 import sys
 import time
 import urllib.error
@@ -244,7 +245,8 @@ class _Move:
             answers = {}
         username = answers.get("bot_username") if isinstance(answers, dict) else None
         if not isinstance(username, str) or not username:
-            raise MoveError(f"setup has not recorded the family bot ({path}): run setup --move-from first")
+            first = self._setup(f"--move-from {shlex.quote(str(self.old.root))}")
+            raise MoveError(f"setup has not recorded the family bot ({path}): prepare the move first:\n{first}")
         return username
 
     def check_bot(self, token: str) -> None:
@@ -280,14 +282,17 @@ class _Move:
         self._account()
         problems = movefile.check(move, self.old, self.cfg, self.deps.clock())
         if problems:
-            raise MoveError("the move file is not ready: " + "; ".join(problems) + "; then: move --check")
+            then = self.cfg.locale.run("move --check")
+            raise MoveError("the move file is not ready: " + "; ".join(problems) + f"; then:\n{then}")
         again = movefile.changed(move, self.old.jobs())
         if again:  # their hand's entries give way to the rules' (the spec): said before anything stops
             self.deps.say(f"move: changed since the draft, mapped again by the rules: {', '.join(again)}")
         if not self.deps.botapi_ready(self.cfg):
-            raise MoveError("the own Bot API server is not built or has no keys: botapi keys, then botapi install")
+            steps = "\n".join(self.cfg.locale.run(words) for words in ("botapi keys", "botapi install"))
+            raise MoveError(f"the own Bot API server is not built or has no keys; run one after another:\n{steps}")
         if {member.telegram_id for member in self.cfg.members} != set(self.old.allowed_ids()):
-            raise MoveError("the members are not the people the old Klepa answers: run setup --from old-members")
+            change = self._setup("--from old-members")
+            raise MoveError(f"the members are not the people the old Klepa answers; run:\n{change}")
         workspace = self.old.workspace()
         if workspace is not None and self.cfg.documents_dir.resolve().is_relative_to(workspace.resolve()):
             raise MoveError("the documents folder is inside the old Klepa's workspace: choose another")
@@ -312,7 +317,7 @@ class _Move:
         leave the family silent at `start` (#436). A dead one is signed in again while the old Klepa still answers,
         and a model the account no longer offers is chosen again (review of #445)."""
         if self.cfg.host is None:
-            raise MoveError("the config has no [host] table: run setup --from model")
+            raise MoveError(f"the config has no [host] table; run:\n{self._setup('--from model')}")
         offered = self._offered()
         if not offered:
             self.deps.say(
@@ -415,7 +420,7 @@ class _Move:
 
     def login(self) -> None:
         if self.cfg.host is None:
-            raise MoveError("the config has no [host] table: run setup --from model")
+            raise MoveError(f"the config has no [host] table; run:\n{self._setup('--from model')}")
         self._first_checks()
         if self.deps.has_model_access(self.cfg) is not True:
             self.deps.login(self.cfg)
@@ -464,8 +469,12 @@ class _Move:
         if not self.deps.wait_running(self.cfg, START_SECONDS):
             raise MoveError("Core started but its gateway is not RUNNING: see the logs, then run move again")
         if not self.deps.botapi_up(self.cfg):
-            raise MoveError("the own Bot API server does not answer: botapi status")
+            raise MoveError(f"the own Bot API server does not answer; see:\n{self.cfg.locale.run('botapi status')}")
         self.journal["running_at"] = self.deps.clock().isoformat()
+
+    def _setup(self, words: str) -> str:
+        named = f" --instance {self.cfg.instance}" if self.cfg.instance else ""
+        return f"{self.cfg.locale.command} setup{named} {words}"
 
     def report(self) -> None:
         applied = self.journal.get("applied", {})
@@ -532,7 +541,7 @@ def run(cfg: Config, config_path: Path, deps: Deps) -> int:
             deps.say(f"move: {step} failed: {exc if isinstance(exc, _SAID) else f'{type(exc).__name__}: {exc}'}")
             deps.say("move: fix that, then run the same command again: it goes on from this step")
             if "silent_from" in move.journal:  # anything may be stopped already, even a half-done stop_old (#397)
-                deps.say("move: or bring the old Klepa back: move --back")
+                deps.say(f"move: or bring the old Klepa back:\n{cfg.locale.run('move --back')}")
             return 1
         move.journal["done"].append(step)
         move.save()
@@ -584,7 +593,9 @@ def back(cfg: Config, deps: Deps) -> int:
     if "botapi" in move.journal["done"] or "botapi_at" in move.journal:  # the bot is (or may be) on the own server
         if attempt("botapi leave", lambda: deps.botapi_leave(cfg)) != 0:
             failed = True
-            deps.say("move: the bot may still be on the own Bot API server: run move --back again, which tries again")
+            deps.say(
+                f"move: the bot may still be on the own Bot API server; to try again:\n{cfg.locale.run('move --back')}"
+            )
         since = now - (_when(move.journal.get("botapi_at")) or now)  # unknown: the whole wait
         wait = timedelta(minutes=botapi.CLOUD_BACK_MINUTES) - since
         if wait > timedelta(0):  # the cloud refuses the bot until then, and the old Klepa would give up on it

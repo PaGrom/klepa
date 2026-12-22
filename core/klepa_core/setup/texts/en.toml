@@ -58,6 +58,7 @@ ask_reading = "Let Klepa read voice messages, PDFs and photos? (installs program
 ask_paper_written = "Have you written the lines down?"
 bad_instance = "'{name}' {why}."
 instance_taken = "Another Klepa on this Mac is already called '{name}'. Choose another name."
+instance_not_mine = "This command belongs to another Klepa on this Mac and does not set up '{name}'. Do that with the installer:\ncurl -fsSL https://github.com/PaGrom/klepa/releases/latest/download/install.sh | bash -s -- --instance {name}"
 host_installing = "Installing the agent's runtime (OpenClaw), this takes a few minutes…"
 chatgpt_warning = "A new ChatGPT sign-in may sign out another program that uses the same ChatGPT account (for example the old Klepa)."
 claude_how = "In another terminal window run: claude setup-token. Sign in, then copy the token it prints."

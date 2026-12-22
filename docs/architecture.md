@@ -955,20 +955,25 @@ the names it always had.
 `sh` script, `klepa`. install.sh writes it on a first install, on an upgrade's `--build-venv` (which gets no
 `--instance`: the script finds its install itself) and on a rerun of the same version. At run time it takes its
 install from its own folder (`…/Klepa` is the unnamed install, `…/Klepa/<name>` the named one, also when that folder
-is a link), says which it is in `KLEPA_INSTANCE` (#501: the agent's Python may lie in another install's folder), reads the Python
+is a link), says which it is in `KLEPA_INSTANCE` (#501: the agent's Python may lie in another install's folder; a program folder
+outside `…/Klepa` says nothing), reads the Python
 Core's agent runs from the agent's plist (awk, as install.sh does), else takes the newest `venv-*` (then the legacy
 `venv`) whose Python imports `klepa_core`, and `exec`s `python -m klepa_core "$@"`. So it always runs the version
 the agent runs, across upgrades and rollbacks (a rolled-back upgrade removes the venv that failed). Core's alerts name it in full: `Locale.command` and
 `Locale.config_path`, filled by `load_config` (`instance.command`, `shlex.quote`), go into every text that tells a
 person to run something, on its own line; setup's texts get it once the install is chosen. An error's text for the
 Terminal or the log uses `Locale.run`, the same command whole; `tests/test_command_texts.py` finds a bare `klepa <word>`
-in Core's messages. `klepa` is a reserved instance name.
+in Core's messages, and a command given without its program. `klepa` is a reserved instance name.
 
 **From anywhere** (#464; `write_dispatcher`). `~/.local/bin/klepa`, one for the Mac, `exec`s an install's own `klepa`:
 the one named by a leading `--instance NAME` (dropped) or by the command's own `--instance` (kept), else the only one,
 else the family's. install.sh writes it on every run for an install, an upgrade's `--build-venv` included (only for a
 program folder under `…/Klepa`), and never over a link or a file without its mark. A failure to write it stops
-nothing. Core's messages keep the full path: Core does not know the PATH of a person's Terminal.
+nothing. The mark carries a number, so an older release's installer leaves a newer file alone. An install's command
+is for that install only: Core refuses a config whose `instance` is not `KLEPA_INSTANCE` (`__main__._own_install`),
+and setup refuses another name (`choose_instance`), since the agents would get this install's Python, which its next
+upgrade removes; `service status|restart|uninstall --config` only name launchd agents and stay allowed. Core's
+messages keep the full path: Core does not know the PATH of a person's Terminal.
 
 ```mermaid
 flowchart LR

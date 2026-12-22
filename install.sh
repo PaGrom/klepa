@@ -47,14 +47,16 @@ write_command() { # root: <root>/klepa, the install's own command (#242); it fin
 dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) || exit 1
 real=$(cd "$dir" && pwd -P)
 home=$(cd "$HOME/Library/Application Support/Klepa" 2>/dev/null && pwd -P)
+unset KLEPA_INSTANCE # whose command this is: the Python below may lie in another folder
 if [ "$real" = "$home" ]; then
-    KLEPA_INSTANCE="" label=klepa.core
-else # the folder's name in Klepa's folder, even if it is a link that leads elsewhere
-    [ "$(cd "$(dirname "$dir")" && pwd -P)" = "$home" ] || dir=$real
-    KLEPA_INSTANCE=$(basename "$dir")
+    export KLEPA_INSTANCE=""
+    label=klepa.core
+elif [ "$(cd "$(dirname "$dir")" && pwd -P)" = "$home" ]; then # its name there, even if it is a link elsewhere
+    export KLEPA_INSTANCE="$(basename "$dir")"
     label="klepa.$KLEPA_INSTANCE.core"
+else # not in Klepa's folder: no install's name
+    dir=$real label="klepa.$(basename "$real").core"
 fi
-export KLEPA_INSTANCE # whose command this is: the Python below may lie in another folder
 plist="$HOME/Library/LaunchAgents/$label.plist"
 python=""
 if [ -f "$plist" ]; then # the XML plistlib writes: the first <string> after <key>ProgramArguments</key>
@@ -89,15 +91,18 @@ KLEPA_COMMAND
 }
 
 write_dispatcher() { # ~/.local/bin/klepa: a Klepa's command from anywhere (#464). It never stops the run
-    local bin="$HOME/.local/bin" path="$HOME/.local/bin/klepa" new
+    local bin="$HOME/.local/bin" path="$HOME/.local/bin/klepa" new have
     if [ -L "$path" ] || { [ -e "$path" ] && ! grep -q '^# Klepa from anywhere' "$path" 2>/dev/null; }; then
         say "$path is not Klepa's: left as it is"
         return 0
     fi
+    # one command for the Mac: an older release never takes a newer one's back (raise the number with its text)
+    have=$(sed -n 's/^# Klepa from anywhere, \([0-9][0-9]*\) .*/\1/p' "$path" 2>/dev/null | head -n 1) || have=""
+    [ "${have:-0}" -le 1 ] || return 0
     new="$path.new.$$"
     if ! { mkdir -p "$bin" && cat >"$new" && chmod 755 "$new" && mv -f "$new" "$path"; } 2>/dev/null <<'KLEPA_ANYWHERE'
 #!/bin/sh
-# Klepa from anywhere (written by install.sh, and written anew by it): runs the command of the only Klepa on this
+# Klepa from anywhere, 1 (written by install.sh, and written anew by it): runs the command of the only Klepa on this
 # Mac, or of the one named family when there are several. `klepa --instance NAME ...` runs another's.
 home="$HOME/Library/Application Support/Klepa"
 fail() {
@@ -129,8 +134,13 @@ case "${1:-}" in
     for path in "$home/klepa" "$home"/*/klepa; do
         [ -f "$path" ] && [ -x "$path" ] || continue
         count=$((count + 1)) only=$path
-        [ "$path" = "$home/klepa" ] || all="$all
+        if [ "$path" = "$home/klepa" ]; then
+            all="$all
+  '$path' ... (the unnamed one)"
+        else
+            all="$all
   klepa --instance $(basename "$(dirname "$path")") ..."
+        fi
     done
     [ "$count" -gt 0 ] || fail "no Klepa is installed here"
     [ "$count" -eq 1 ] || ! has family || only="$home/family/klepa"

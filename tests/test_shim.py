@@ -4,6 +4,7 @@ fake HOME whose path has a space."""
 
 import os
 import plistlib
+import re
 import subprocess
 from pathlib import Path
 
@@ -177,6 +178,7 @@ def installs(home, *names):
     [
         (["test"], ["service", "status"], ["test:", "service", "status"]),  # the only one
         ([None], ["service", "status"], ["None:", "service", "status"]),
+        (["family", "test"], ["--instance", "test", "setup", "--from", "x"], ["test:", "setup", "--from", "x"]),
         (["family", "test", None], ["service", "status"], ["family:", "service", "status"]),
         (["family", "test"], ["--instance", "test", "service", "status"], ["test:", "service", "status"]),
         (["family", "test"], ["--instance=test", "a b"], ["test:", "a b"]),
@@ -211,6 +213,36 @@ def test_klepa_from_anywhere_says_what_it_cannot_run(home, there, args, says):
     assert out.returncode == 2
     assert out.stdout == ""
     assert says in out.stderr
+
+
+def test_with_several_the_unnamed_one_is_named_by_its_path(home):
+    installs(home, "test", None)
+    path, _ = dispatcher(home)
+    assert str(klepa_dir(home, None) / "klepa") in run(home, path, "service").stderr
+
+
+def test_an_older_installer_never_replaces_a_newer_command(home):
+    """The command is the Mac's: a test install of an older release must not take the family's back."""
+    path, _ = dispatcher(home)
+    mark = next(line for line in path.read_text().splitlines() if line.startswith("# Klepa from anywhere"))
+    newer = path.read_text().replace(mark, re.sub(r"\d+", "99", mark, count=1)) + "# newer\n"
+    path.write_text(newer)
+    dispatcher(home)
+    assert path.read_text() == newer
+
+
+def test_a_program_folder_outside_klepas_names_no_install(home):
+    """/elsewhere/progs/klepa typed by its real path said it was an install named progs."""
+    root = home / "elsewhere" / "progs"
+    script = f'set -euo pipefail\nsource "{SCRIPT}"\nwrite_command "{root}"\n'
+    env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "KLEPA_INSTALL_LIB": "1"}
+    subprocess.run(["/bin/bash", "-c", script], env=env, check=True, capture_output=True, timeout=30)
+    klepa_dir(home, None).mkdir(parents=True, exist_ok=True)
+    stub = root / "venv-0.3.9" / "bin" / "python"
+    stub.parent.mkdir(parents=True)
+    stub.write_text('#!/bin/sh\n[ "$1" = -I ] || echo "[${KLEPA_INSTANCE-not told}]"\n')
+    stub.chmod(0o755)
+    assert run(home, root / "klepa", KLEPA_INSTANCE="other").stdout.strip() == "[not told]"
 
 
 def test_someone_elses_klepa_is_never_replaced(home):

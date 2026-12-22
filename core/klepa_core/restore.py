@@ -617,7 +617,7 @@ def run_cli(
     from .app import AlreadyRunning, acquire_lock  # here: the app imports this module
 
     if agent_loaded():
-        say("Core is running. Stop it first: klepa_core service uninstall --config <config>")
+        say(f"Core is running. Stop it first:\n{cfg.locale.run('service uninstall')}")
         return 2
     try:
         lock = acquire_lock(cfg.data_dir / "core.lock")
@@ -654,10 +654,11 @@ def run_cli(
         moment = now() if callable(now) else now
         report = prepare(cfg, key, snapshot_dir, typed, chain, rollback=bool(found), now=moment)
         say(describe(report))
-        say("Start Core again: klepa_core service install --config <config>. It holds until you press "
+        say(f"Start Core again:\n{cfg.locale.run('service install')}\nIt holds until you press "
             f"the button under the report in {_service_place(cfg)}.")  # fmt: skip
         if not _bound(cfg):
-            say(LEAVE_HINT)
+            leaving = ("service uninstall", "restore --done", "service install")
+            say("\n".join([LEAVE_HINT, *(cfg.locale.run(words) for words in leaving)]))
         return 0
     finally:
         os.close(lock)
@@ -666,9 +667,8 @@ def run_cli(
 STILL_STOPPING = "Core is still stopping. Wait a few seconds and run the command again."
 
 LEAVE_HINT = (
-    "No service bot is bound, so the report and its button will not come. To leave the hold: stop Core "
-    "(klepa_core service uninstall --config <config>), run klepa_core restore --config <config> --done, "
-    "then start Core again."
+    "No service bot is bound, so the report and its button will not come. To leave the hold, stop Core, end the "
+    "hold and start Core again, one after another:"
 )
 
 
@@ -689,7 +689,7 @@ def leave_hold(cfg: Config, *, say: Callable[[str], object] = print, agent_loade
     from .app import AlreadyRunning, acquire_lock  # here: the app imports this module
 
     if agent_loaded():
-        say("Core is running. Stop it first: klepa_core service uninstall --config <config>")
+        say(f"Core is running. Stop it first:\n{cfg.locale.run('service uninstall')}")
         return 2
     try:
         lock = acquire_lock(cfg.data_dir / "core.lock")
@@ -704,7 +704,7 @@ def leave_hold(cfg: Config, *, say: Callable[[str], object] = print, agent_loade
         if not left:
             say("No restore holds Klepa.")
             return 1
-        say("The hold is over. Start Core again: klepa_core service install --config <config>")
+        say(f"The hold is over. Start Core again:\n{cfg.locale.run('service install')}")
         return 0
     finally:
         os.close(lock)

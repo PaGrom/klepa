@@ -189,7 +189,9 @@ klepa service restart [--config PATH]            # for example after allowing th
 klepa service status [--config PATH]
 klepa service uninstall [--config PATH]          # stop Core for good and remove the agent
 # with --config these act on that config's instance; without it, an install's own command acts on its own
-# install (#488), and any other Python on the unnamed install; they print the install they act on
+# install (#488), and any other Python on the unnamed install; they print the install they act on. With several
+# Klepas here the short `klepa` is the family's: for another one say `klepa --instance NAME service ...`
+# the other commands refuse a config of another install, and name that install's command: each runs its own version
 klepa keys paper-backup --config PATH            # print the signing key for a paper copy; run it yourself
 klepa keys restore --config PATH                 # type the paper copy back in (stdin)
 klepa restore --config PATH --snapshot DIR       # restore from a snapshot; Core stopped (service uninstall)
