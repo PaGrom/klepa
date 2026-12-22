@@ -32,9 +32,9 @@ RECORDINGS = frozenset({"voice", "video"})  # readers whose text is a transcript
 DOCUMENTS = frozenset({"pdf", "image", "document", "sheet", "text"})  # readers whose record a filing takes
 FILED = (  # #641: said with the file, for the same words in a tool's description were not followed
     "bills and dates · a bill, or a date within a year, in what was just sent: Klepa files it by itself in some "
-    "minutes and tells the person then. So say what the file is and stop there: offer no reminder for it, with no "
-    "question and no answers to press, even if you did before, unless their words ask. A date further off is not "
-    "filed: offer that one"
+    "minutes and tells the person then. Offer no reminder for it, in words or as answers to press, even if you did "
+    "before, unless their words ask. A date further off is not filed: offer that one. All else that the marks above "
+    "and your instruction ask of you holds"
 )
 _DONE = "done"
 # A mark's brackets and the ones that look like them: no text may hold any of them.
@@ -144,6 +144,13 @@ def _state(item: Item) -> str | None:
     return None
 
 
+def _to_file(item: Item) -> bool:
+    """A filing will look at the document: it was not here before, and it was read or its pages are being read."""
+    if item.reader not in DOCUMENTS or item.kept_since is not None or item.state != _DONE:
+        return False
+    return bool(item.reading) or any(text.strip() for text in item.texts)
+
+
 def _body(item: Item, budget: int) -> tuple[str, str]:
     """As much of the text as the budget allows, and what the mark says of it."""
     recording = item.reader in RECORDINGS
@@ -221,7 +228,7 @@ def attachment_text(
         lines.append(f"{OPEN}loose photos · {_loose(loose, images[0])}{CLOSE}")
     if workflows:  # stage 5: the person's taught workflows the model may offer for these files
         lines.append(f"{OPEN}{workflows}{CLOSE}")
-    if filed and any(item.reader in DOCUMENTS and item.kept_since is None for item in items):
+    if filed and any(_to_file(item) for item in items):
         lines.append(f"{OPEN}{FILED}{CLOSE}")
     return "\n".join(lines)
 
