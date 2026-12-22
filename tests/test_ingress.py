@@ -8,7 +8,7 @@ import pytest
 
 from helpers import MEMBER, OWNER
 from klepa_core.botapi import LOCAL_MAX_BYTES
-from klepa_core.host.ingress import IngressWatch, read_update
+from klepa_core.host.ingress import IngressWatch, read_album, read_update
 
 MB = 1024 * 1024
 # OpenClaw 2026.10.33's table, as its state database holds it
@@ -195,3 +195,20 @@ def test_no_table_or_no_database_reads_nothing(tmp_path):
     path = tmp_path / "openclaw.sqlite"
     sqlite3.connect(path).close()
     assert read_update(path, 1) is None
+
+
+def test_an_albums_parts_are_read_in_their_messages_order(db):
+    """#388, #560: every part of an album OpenClaw still holds, of that chat and that album alone."""
+    path, conn = db
+
+    def part(message_id, group="77001", chat=MEMBER):
+        return a_file(chat, message_id=message_id) | {"media_group_id": group}
+
+    admit(conn, "0000000000000003", part(12), status="claimed")
+    admit(conn, "0000000000000002", part(11), status="claimed")
+    admit(conn, "0000000000000004", part(13, group="77002"))
+    admit(conn, "0000000000000005", part(14, chat=MEMBER + 1))
+    admit(conn, "0000000000000006", a_file(message_id=15))
+    admit(conn, "0000000000000001", None, status="completed")
+    assert [message["message_id"] for message in read_album(path, MEMBER, "77001")] == [11, 12]
+    assert read_album(path.with_name("missing.sqlite"), MEMBER, "77001") == []

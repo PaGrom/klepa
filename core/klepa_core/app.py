@@ -46,7 +46,7 @@ from .host.cut import Cutter
 from .host.egress import EgressProxy
 from .host.files import FileTurns
 from .host.gateway import LaunchdGateway
-from .host.ingress import IngressWatch, read_update
+from .host.ingress import IngressWatch, read_album, read_update
 from .host.instruction import instruction
 from .host.intake import ChannelIntake
 from .host.jobs import JobLauncher
@@ -458,6 +458,16 @@ def _raw_updates(cfg: Config) -> Callable[[int], Coroutine[Any, Any, dict[str, A
         return await asyncio.to_thread(read_update, db_path, update_id)
 
     return updates
+
+
+def _raw_album(cfg: Config) -> Callable[[int, str], Coroutine[Any, Any, list[dict[str, Any]]]]:
+    """The raw messages of an album's parts OpenClaw still keeps, read off the loop."""
+    db_path = _openclaw_db(cfg)
+
+    async def album(chat: int, group: str) -> list[dict[str, Any]]:
+        return await asyncio.to_thread(read_album, db_path, chat, group)
+
+    return album
 
 
 def _ingress_watch(
@@ -1253,6 +1263,7 @@ async def run_service(
                     host.adapter.replay.held = functools.partial(_spool_held, cfg, outbox, alerts)  # #307, #371
                     host.adapter.intake.pressed = host.adapter.replay.press  # 1b-8 (#350): a quick answer at once
                     host.adapter.intake.updates = _raw_updates(cfg)  # #353, #364: a file's own name and size
+                    host.adapter.intake.album = _raw_album(cfg)  # #388, #560: and an album's parts
                     host.adapter.files = _file_turns(cfg, conn, host, journal, events)  # 1b-5: and its files' turns
                     host_layout = reference.layout_of(cfg)
                     host.adapter.masks = Masks(  # 1b-6: what the provider never sees; #494: stable indexes

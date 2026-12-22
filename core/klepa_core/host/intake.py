@@ -18,6 +18,7 @@ import shutil
 import sqlite3
 import stat
 import time
+import unicodedata
 from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime
 from pathlib import Path
@@ -47,6 +48,7 @@ FILE_HOLD_SECONDS = 300.0
 SERVED_SECONDS = 3600  # the own Bot API server's copy of a file OpenClaw read: nobody's an hour after it came
 # OpenClaw's envelope stands for the caption of a file sent without one (1b-5 live capture)
 _ENVELOPE = re.compile(r"\A\[Telegram [^\]\n]*\][^\n]*:\s*\Z")
+CUT_STEM = 50  # a saved name this long may be the person's cut short (OpenClaw cuts at 60 and trims)
 _SAVED_NAME = re.compile(r"\A(?P<stem>.+)---[0-9a-fA-F-]+(?P<ext>\.[A-Za-z0-9]{1,10})?\Z")
 
 
@@ -122,6 +124,8 @@ class ChannelIntake:
         self._replays: set[asyncio.Task[None]] = set()  # kept till they end: the loop holds tasks only weakly
         # #353, #364: the raw Telegram message OpenClaw keeps until the dispatch ends (host/ingress.read_update)
         self.updates: Callable[[int], Coroutine[Any, Any, dict[str, Any] | None]] | None = None
+        # #388, #560: the raw messages of an album's parts, by its chat and Telegram's media_group_id (read_album)
+        self.album: Callable[[int, str], Coroutine[Any, Any, list[dict[str, Any]]]] | None = None
 
     async def dispatch(self, facts: dict[str, Any]) -> bool:
         """True: handled, no turn (Core answered, or nobody may be); False: the turn goes on to the gate, which admits
@@ -153,7 +157,10 @@ class ChannelIntake:
         if update_id is None or not self._same(update_id, chat, message_id) or self.journal.get(synthetic) is not None:
             update_id = synthetic  # also when the message came first without its real id: a peek (#322), a lost memory
         files = facts.get("files")
-        raw = await self._raw(facts, chat, message_id) if facts.get("media") is True else None
+        sent_as = await self._read(facts, chat) if facts.get("media") is True else None
+        raw = _alone(sent_as, message_id)
+        group = _group(sent_as)
+        parts = await self._parts(chat, group) if group is not None else []
         replies = raw is not None and any(key in raw for key in ("reply_to_message", "external_reply"))
         if isinstance(files, list) and files and raw is not None and replies:
             # #550: OpenClaw 2026.12 appends a quoted message's media after a reply's own, with no mark the plugin
@@ -169,16 +176,19 @@ class ChannelIntake:
                 if sent is None and isinstance(words, str) and words.strip():  # a text: OpenClaw's turn would show
                     return await self._quoting(update_id, chat, sender, message_id, text, facts, raw)  # the quote
         if isinstance(files, list) and files and self.inbound is not None and self.kept is not None:
-            name = _sent_name(raw) if len(files) == 1 else None  # an album's parts keep their saved names
-            if await self._take_files(update_id, chat, sender, message_id, text, facts | {"file_name": name}, files):
+            known_parts = [raw] if raw is not None and len(files) == 1 else parts
+            took = await self._take_files(update_id, chat, sender, message_id, text, facts, files, group, known_parts)
+            if await self._too_large_parts(chat, sender, facts, parts) or took:
                 return True  # the message is Core's: its turn comes once its files are read (host/files.py)
             facts = facts | {"media": True}  # none of its files could be taken: unsupported, as before 1b-5
+        elif await self._too_large_parts(chat, sender, facts, parts):
+            return True
         if facts.get("media") is True:
             oversize = _oversize(raw)
             if oversize is not None:  # #364: OpenClaw could not take it: too large, said as v2 said it
                 facts = facts | {"oversize": oversize}
         # what a text answers and whether it was forwarded no hook tells (#558, #561): read while OpenClaw has it
-        sent_text = await self._raw(facts, chat, message_id) if facts.get("media") is not True else None
+        sent_text = _alone(await self._read(facts, chat), message_id) if facts.get("media") is not True else None
         async with self._lock:
             if self.journal.get(update_id) is None:
                 update = self._update(update_id, chat, sender, message_id, text, facts)
@@ -258,9 +268,9 @@ class ChannelIntake:
         if self.gatekeeper.alerts is not None:
             self.gatekeeper.alerts.raise_("host_update_unread", shape=f"{what} {shape}")
 
-    async def _raw(self, facts: dict[str, Any], chat: int, message_id: int) -> dict[str, Any] | None:
-        """The raw message of the dispatch's Telegram update, while OpenClaw still keeps it, and only when it is this
-        message alone: an album's update may be another part's (final review I1). None otherwise."""
+    async def _read(self, facts: dict[str, Any], chat: int) -> dict[str, Any] | None:
+        """The raw message of the dispatch's Telegram update, while OpenClaw still keeps it: an album's may be any of
+        its parts (`_alone`)."""
         update_id = as_id(facts.get("update_id"))
         if self.updates is None or update_id is None:
             return None
@@ -269,9 +279,18 @@ class ChannelIntake:
         except Exception:  # OpenClaw's table, not a contract: the message goes on as before
             log.warning("OpenClaw's raw update could not be read")
             return None
-        if raw is None or raw.get("message_id") != message_id or (raw.get("chat") or {}).get("id") != chat:
-            return None
-        return None if raw.get("media_group_id") is not None else raw
+        return raw if raw is not None and (raw.get("chat") or {}).get("id") == chat else None
+
+    async def _parts(self, chat: int, group: str) -> list[dict[str, Any]]:
+        """The raw messages of the album's parts this dispatch carries, in the order sent; none if they cannot be
+        read."""
+        if self.album is None:
+            return []
+        try:
+            return await asyncio.wait_for(self.album(chat, group), RAW_SECONDS)
+        except Exception:  # as in _read
+            log.warning("OpenClaw's raw album could not be read")
+            return []
 
     async def press(self, facts: dict[str, Any]) -> bool:
         """Channel mode (1b-3): a press of Core's button, which the plugin took from OpenClaw, goes through the
@@ -334,12 +353,16 @@ class ChannelIntake:
         text: str,
         facts: dict[str, Any],
         files: list[Any],
+        group: str | None,
+        sent: list[dict[str, Any]],
     ) -> bool:
         """Move each file OpenClaw saved into Core's folder, journal it as its own part of the message and take it
         through the gatekeeper. OpenClaw awaits this before it stages a file for a turn, and it runs no turn: no model
-        gets the file itself. False when no file could be taken."""
+        gets the file itself. False when no file could be taken. An album is Telegram's `group` when the raw update
+        told it, so a part OpenClaw hands over later joins it (#560); `sent`: the raw messages the files came in."""
         caption = None if _ENVELOPE.match(text) or not text.strip() else text
-        album = f"channel:{chat}:{message_id}" if len(files) > 1 else None
+        album = group if group is not None else f"channel:{chat}:{message_id}" if len(files) > 1 else None
+        names = _SentNames(sent)
         parts: list[int] = []
         async with self._lock:
             for index, fact in enumerate(files):
@@ -349,7 +372,8 @@ class ChannelIntake:
                     size = self._take(part_update, fact)
                     if size is None:
                         continue
-                    update = self._file_update(part_update, chat, sender, part, fact, size, facts)
+                    named = facts | {"file_name": names.of(fact, size)}
+                    update = self._file_update(part_update, chat, sender, part, fact, size, named)
                     if index == 0 and caption is not None:
                         update["message"]["caption"] = caption
                     if album is not None:
@@ -359,6 +383,28 @@ class ChannelIntake:
         self.files_waiting.set()  # kept off the dispatch, which OpenClaw waits for only 5 s (final review I1)
         self._sweep_served()  # Core settles only when it starts: the server's copies go as more files come
         return bool(parts)
+
+    async def _too_large_parts(
+        self, chat: int, sender: int, facts: dict[str, Any], parts: list[dict[str, Any]]
+    ) -> bool:
+        """#388: an album's files OpenClaw could not take, over the server's limit: each told too large and recorded
+        under its own message, in its album. False when there is none."""
+        found = False
+        for raw in parts:
+            oversize = _oversize(raw)
+            if oversize is None:
+                continue
+            found = True
+            message_id = int(raw["message_id"])
+            update_id = synthetic_update_id(chat, message_id)
+            async with self._lock:
+                if self.journal.get(update_id) is None:
+                    update = self._update(update_id, chat, sender, message_id, "", facts | {"oversize": oversize})
+                    update["message"]["media_group_id"] = raw["media_group_id"]
+                    self.journal.append_batch([update], self._now())
+                if self.journal.state(update_id) == "new":
+                    await self.gatekeeper.process(update_id, self.journal.get(update_id) or {})
+        return found
 
     async def process_files(self) -> None:
         """One pass of the file loop: the files taken at dispatch go through the gatekeeper, one at a time, while
@@ -650,6 +696,51 @@ def _oversize(raw: dict[str, Any] | None) -> dict[str, Any] | None:
     if isinstance(mime, str) and mime:
         file["mime_type"] = mime
     return {"kind": kind, "file": file, "caption": raw.get("caption")}
+
+
+def _alone(raw: dict[str, Any] | None, message_id: int) -> dict[str, Any] | None:
+    """The raw message, only when it is the dispatched message itself and no album's: an album's update may be another
+    part's (final review of 1b-5, I1)."""
+    own = raw is not None and raw.get("message_id") == message_id and raw.get("media_group_id") is None
+    return raw if own else None
+
+
+def _group(raw: dict[str, Any] | None) -> str | None:
+    group = raw.get("media_group_id") if raw is not None else None
+    return group if isinstance(group, str) and group else None
+
+
+class _SentNames:
+    """The names the person gave an album's files (#388). OpenClaw leaves out a part it could not fetch, so a file is
+    matched to the next part whose name it saved this one under, and whose size it has; a lone file only by its
+    message, as its name is all the raw update adds (#353)."""
+
+    def __init__(self, sent: list[dict[str, Any]]) -> None:
+        self.sent = sent
+        self.next = 0
+
+    def of(self, fact: Any, size: int) -> str | None:
+        if len(self.sent) == 1 and self.sent[0].get("media_group_id") is None:
+            return _sent_name(self.sent[0])
+        saved = _saved_name(fact.get("path")) if isinstance(fact, dict) else None
+        if saved is None:
+            return None
+        for index in range(self.next, len(self.sent)):
+            name, item = _sent_name(self.sent[index]), _sent_file(self.sent[index])
+            told = item[1].get("file_size") if item is not None else None
+            if name is not None and told in (None, size) and _saved_as(name, saved):
+                self.next = index + 1
+                return name
+        return None
+
+
+def _saved_as(name: str, saved: str) -> bool:
+    """OpenClaw saves a name with `_` for what is no letter, digit, dot or dash, and cuts it at 60."""
+    stem = Path(saved).stem
+    own, kept = (
+        "".join(ch for ch in unicodedata.normalize("NFC", text) if ch.isalnum()) for text in (Path(name).stem, stem)
+    )
+    return own == kept or (len(stem) >= CUT_STEM and own.startswith(kept))
 
 
 def _saved_name(raw: object) -> str | None:
