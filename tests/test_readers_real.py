@@ -4,10 +4,10 @@ photos and scanned pages, drawn here).
 
 They run only when KLEPA_TEST_PROCESSORS names the speech model (for example
 "~/.cache/whisper/ggml-large-v3-turbo-q8_0.bin") on a Mac with the programs installed (Homebrew's whisper-cpp,
-ffmpeg, poppler, tesseract, ghostscript, and the engine's `processing` extra); CI has none of them. The samples are
-made here: speech by macOS's `say`, PDFs by `cupsfilter`, scans by `pdftoppm` and Pillow, a scan's own little text by
-pikepdf, a Word document by `textutil`, a HEIC photo by `sips`, videos by ffmpeg. English, so the code stays free of
-other alphabets; the live run reads the family's own languages.
+ffmpeg, poppler, and the engine's `processing` extra); CI has none of them. The samples are
+made here: speech by macOS's `say`, PDFs by `cupsfilter`, scans by `pdftoppm` and Pillow, a Word document by
+`textutil`, a HEIC photo by `sips`, videos by ffmpeg. English, so the code stays free of other alphabets; the live run
+reads the family's own languages.
 """
 
 import asyncio
@@ -16,7 +16,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import time
 from pathlib import Path
 
@@ -24,7 +23,6 @@ import pytest
 from PIL import Image
 
 from klepa_core.config import HOMEBREW_BIN, ProcessingConfig
-from klepa_core.instance import program_root
 from klepa_core.processing import readers as readers_module
 from klepa_core.processing.readers import Readers
 from klepa_core.processing.sandbox import sandbox_available, sandbox_for
@@ -60,10 +58,6 @@ def readers():
         ffprobe=HOMEBREW_BIN / "ffprobe",
         pdftotext=HOMEBREW_BIN / "pdftotext",
         pdftoppm=HOMEBREW_BIN / "pdftoppm",
-        tesseract=HOMEBREW_BIN / "tesseract",
-        ocrmypdf=Path(sys.executable).parent / "ocrmypdf",
-        tessdata=program_root(None) / "tessdata",
-        ocr_languages="eng",
     )
     sandbox = sandbox_for(processing, ())  # as Core makes it: the home folder and the user's own folders hidden
     return Readers(processing, sandbox)

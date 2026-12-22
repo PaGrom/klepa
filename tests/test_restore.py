@@ -117,6 +117,7 @@ from helpers import MEMBER, OWNER, item_for  # noqa: E402
 from klepa_core import cards, db  # noqa: E402
 from klepa_core.events import EventLog  # noqa: E402
 from klepa_core.journal import InboundJournal  # noqa: E402
+from klepa_core.keys import ensure_private_dir  # noqa: E402
 from klepa_core.knowledge import Knowledge, RecordSource  # noqa: E402
 from klepa_core.recurrence import Rule  # noqa: E402
 from klepa_core.restore import prepare  # noqa: E402
@@ -746,6 +747,7 @@ def noted(scene, *ks):
     """Agents Core numbered, each with a note, in a snapshot."""
     for k, person in zip(ks, ("owner", "member"), strict=False):
         scene.conn.execute("INSERT INTO member_mask(person_id, k, assigned_at) VALUES (?, ?, 1)", (person, k))
+    ensure_private_dir(scene.cfg.host_dir)  # as Core has it, whatever umask an earlier test left
     for k in ks:
         folder = scene.cfg.host_dir / f"workspace-m{k}" / "memory"
         folder.mkdir(mode=0o700, parents=True)

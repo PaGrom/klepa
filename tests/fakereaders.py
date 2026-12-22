@@ -1,5 +1,5 @@
-"""Stand-ins for the attachment readers (ffmpeg, ffprobe, whisper-cli, pdftotext, pdftoppm, tesseract, ocrmypdf,
-textutil), for tests only.
+"""Stand-ins for the attachment readers (ffmpeg, ffprobe, whisper-cli, pdftotext, pdftoppm, pdfseparate,
+pdfunite, textutil), for tests only.
 
 Each is a small Python script that takes the real program's arguments and writes what the real one would, so the
 processing pipeline runs end to end, in the real sandbox on macOS, without the programs installed. What a script
@@ -139,40 +139,6 @@ ImageDraw.Draw(image).text((20, 20), f"page {page}", fill="black")
 image.save(base + ".jpg", "JPEG")
 """
 
-# Like the real one: forced, it reads the pages named in --pages and leaves one placeholder for each run of the
-# others; every page of the document has a page in the sidecar but such runs.
-OCRMYPDF = r"""
-args = sys.argv[1:]
-sidecar = args[args.index("--sidecar") + 1]
-source = [a for a in args if a.endswith(".pdf")][0]
-inside(source)
-data = open(source, "rb").read().decode("utf-8", "replace")
-if "SIGNED" in data and "--invalidate-digital-signatures" not in args:
-    sys.exit(2)  # like the real one, which refuses a signed PDF unless told
-if "OCRFAIL" in data:
-    sys.exit(5)
-count = 2 if "SCAN" in data else len(data.split("PAGEBREAK"))
-languages = args[args.index("-l") + 1]
-wanted = set()
-for part in args[args.index("--pages") + 1].split(","):
-    first, _, last = part.partition("-")
-    wanted.update(range(int(first), int(last or first) + 1))
-chunks, skipped = [], []
-def placeholder():
-    if skipped:
-        span = str(skipped[0]) if len(skipped) == 1 else f"{skipped[0]}-{skipped[-1]}"
-        chunks.append(f"[OCR skipped on page(s) {span}]")
-        skipped.clear()
-for number in range(1, count + 1):
-    if number in wanted:
-        placeholder()
-        chunks.append(f"scanned page {number} in {languages}")
-    else:
-        skipped.append(number)
-placeholder()
-open(sidecar, "w").write("\f".join(chunks) + "\f")
-"""
-
 TEXTUTIL = r"""
 args = sys.argv[1:]
 source, target = args[-1], args[args.index("-output") + 1]
@@ -181,22 +147,6 @@ data = open(source, "rb").read().decode("utf-8", "replace")
 if "BROKEN" in data:
     sys.exit(1)
 open(target, "w").write("document text: " + data.strip())
-"""
-
-# A real image says what is written on it in a comment of its own, OCR<<...>>; any other file is its text.
-TESSERACT = r"""
-import re
-args = sys.argv[1:]
-source, base = args[0], args[1]
-inside(source)
-languages = args[args.index("-l") + 1]
-raw = open(source, "rb").read()
-if b"SLOW" in raw:  # a page that hangs
-    import time
-    time.sleep(30)
-said = re.search(rb"OCR<<(.*?)>>", raw, re.S)
-data = (said.group(1) if said else raw).decode("utf-8", "replace")
-open(base + ".txt", "w").write(f"photo text ({languages}): " + data.strip())
 """
 
 
@@ -212,8 +162,6 @@ def install(folder: Path) -> dict[str, Path]:
         "pdftoppm": PDFTOPPM,
         "pdfseparate": PDFSEPARATE,
         "pdfunite": PDFUNITE,
-        "ocrmypdf": OCRMYPDF,
-        "tesseract": TESSERACT,
         "textutil": TEXTUTIL,
     }.items():
         path = folder / name
@@ -223,16 +171,12 @@ def install(folder: Path) -> dict[str, Path]:
     return programs
 
 
-def processing_config(tmp_path: Path, languages: str = "eng") -> ProcessingConfig:
+def processing_config(tmp_path: Path) -> ProcessingConfig:
     """A [processing] section whose programs are the stand-ins, with a speech model file."""
     programs = install(tmp_path / "bin")
     model = tmp_path / "models" / "speech.bin"
     model.parent.mkdir(exist_ok=True)
     model.write_bytes(b"model")
-    tessdata = tmp_path / "tessdata"
-    tessdata.mkdir(exist_ok=True)
-    for language in languages.split("+"):
-        (tessdata / f"{language}.traineddata").write_bytes(b"language")
     return ProcessingConfig(
         whisper=programs["whisper-cli"],
         whisper_model=model,
@@ -242,10 +186,6 @@ def processing_config(tmp_path: Path, languages: str = "eng") -> ProcessingConfi
         pdftoppm=programs["pdftoppm"],
         pdfseparate=programs["pdfseparate"],
         pdfunite=programs["pdfunite"],
-        tesseract=programs["tesseract"],
-        ocrmypdf=programs["ocrmypdf"],
-        tessdata=tessdata,
-        ocr_languages=languages,
         textutil=programs["textutil"],
     )
 
@@ -261,13 +201,10 @@ def processing_section(processing: ProcessingConfig) -> str:
             "ffprobe",
             "pdftotext",
             "pdftoppm",
-            "tesseract",
-            "ocrmypdf",
-            "tessdata",
             "textutil",
         )
     ]
-    return "\n[processing]\n" + "\n".join(lines) + f'\nocr_languages = "{processing.ocr_languages}"\n'
+    return "\n[processing]\n" + "\n".join(lines) + "\n"
 
 
 class PlainRunner:

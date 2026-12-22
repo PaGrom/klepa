@@ -19,13 +19,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..evidence import EvidenceStore
+from ..evidence import DerivedRefused, EvidenceStore
 from ..gatekeeper.outbox import UPLOAD_MAX_BYTES
-from ..processing.readers import ReaderFailed, ReaderMissing
+from ..processing.readers import ReaderFailed, ReaderMissing, TooLarge
 from ..processing.sandbox import ProcessingStopped
 from .pictures import Pictures
 
 MAX_PAGES = 50
+CUTTERS = 2  # cuts made at once: each is up to 51 runs of the sandbox, and another waits within its own time
 CUT_SECONDS = 25.0  # the whole copy, while the model waits: under the MCP shim's 30 s, as pictures.VIEW_SECONDS
 SEND_MAX_BYTES = UPLOAD_MAX_BYTES  # what the outbox sends at all
 _RANGE = re.compile(r"\s*(\d+)\s*(?:-\s*(\d+)\s*)?")
@@ -72,12 +73,22 @@ def cut_key(source: str, pages: Sequence[int]) -> str:
     return f"cut:{source}:{','.join(map(str, pages))}"
 
 
+async def _turn(waited: asyncio.Lock | asyncio.Semaphore, deadline: float) -> None:
+    """Take it before the deadline, or refuse the cut."""
+    try:
+        async with asyncio.timeout(deadline - time.monotonic()):
+            await waited.acquire()
+    except TimeoutError:
+        raise CutRefused("other PDFs are being cut: try again in a moment") from None
+
+
 class Cutter:
     def __init__(self, conn: sqlite3.Connection, store: EvidenceStore, pictures: Pictures) -> None:
         self.conn = conn
         self.store = store
         self.pictures = pictures
         self._making: dict[str, asyncio.Lock] = {}  # the same cut asked twice at once is made once
+        self._slots = asyncio.Semaphore(CUTTERS)
 
     async def cut(
         self,
@@ -91,12 +102,20 @@ class Cutter:
     ) -> CutResult:
         """The cut of `source`'s `pages`, made once. The caller has checked that the person may see the source."""
         key = cut_key(str(source["id"]), pages)
-        async with self._making.setdefault(key, asyncio.Lock()):  # kept: a key is a few bytes per cut made
-            return await self._cut(key, source, pages, title, person_id, chat_id, message_id)
+        existing = self.store.by_ingest_key(key)
+        if existing is not None and existing["space_id"] not in ("shared", f"personal:{person_id}"):
+            key = f"{key}:{person_id}"  # another's, not in the family's space yet: its title is theirs (#470)
+        deadline = time.monotonic() + CUT_SECONDS  # both waits and the cut itself: the shim waits no longer
+        making = self._making.setdefault(key, asyncio.Lock())  # kept: a key is a few bytes per cut made
+        await _turn(making, deadline)
+        try:
+            return await self._cut(key, source, pages, title, person_id, chat_id, message_id, deadline)
+        finally:
+            making.release()
 
     async def _cut(
         self, key: str, source: sqlite3.Row, pages: Sequence[int], title: str, person_id: str, chat_id: int,
-        message_id: int,
+        message_id: int, deadline: float,
     ) -> CutResult:  # fmt: skip
         existing = self.store.by_ingest_key(key)
         if existing is not None:
@@ -104,12 +123,16 @@ class Cutter:
             return CutResult(str(existing["id"]), len(pages), int(existing["size"] or 0), True)
         original = self.store.incoming_dir / str(source["incoming_path"])
         folder = self.pictures.jobs_dir / f"cut-{uuid.uuid4().hex}"
-        deadline = time.monotonic() + CUT_SECONDS
+        await _turn(self._slots, deadline)
         try:
             folder.mkdir(mode=0o700, parents=True)
             data = await self.pictures.readers.cut(  # type: ignore[attr-defined]
-                original, list(pages), folder, deadline=deadline
+                original, list(pages), folder, max_bytes=SEND_MAX_BYTES, deadline=deadline
             )
+        except TooLarge as exc:
+            raise CutRefused(
+                f"the cut is {exc.size} bytes; at most {SEND_MAX_BYTES} can be sent: take fewer pages"
+            ) from None
         except ProcessingStopped:  # past its time or its folder's limits: a huge PDF
             raise CutRefused("the cut took too long: take fewer pages") from None
         except ReaderFailed:
@@ -119,23 +142,25 @@ class Cutter:
         except (ReaderMissing, OSError):  # poppler gone (an upgrade), or the original's file unreadable
             raise CutRefused("PDFs cannot be cut right now") from None
         finally:
+            self._slots.release()
             shutil.rmtree(folder, ignore_errors=True)
-        if len(data) > SEND_MAX_BYTES:
-            raise CutRefused(f"the cut is {len(data)} bytes; at most {SEND_MAX_BYTES} can be sent: take fewer pages")
         texts = [self._text(str(source["id"]), page) for page in pages]
-        row = await self.store.ingest_derived(
-            key,
-            space_id=str(source["space_id"]),
-            person_id=person_id,
-            chat_id=chat_id,
-            message_id=message_id,
-            name=_name(title, source),
-            mime="application/pdf",
-            data=data,
-            sources=[str(source["id"])],
-            texts=texts,
-            album_quiet=self.pictures.album_quiet,
-        )
+        try:
+            row = await self.store.ingest_derived(
+                key,
+                space_id=str(source["space_id"]),
+                person_id=person_id,
+                chat_id=chat_id,
+                message_id=message_id,
+                name=_name(title, source),
+                mime="application/pdf",
+                data=data,
+                sources=[str(source["id"])],
+                texts=texts,
+                album_quiet=self.pictures.album_quiet,
+            )
+        except DerivedRefused:  # it moved to another's space while it was cut
+            raise CutRefused("no such record") from None
         self._queue_unread(str(row["id"]), str(source["id"]), pages)
         return CutResult(str(row["id"]), len(pages), len(data), False)
 

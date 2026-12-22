@@ -33,7 +33,6 @@ from klepa_core.snapshot import Snapshotter, verify_snapshot
 from test_restore_hold import held_cfg, hold_replies
 
 
-@pytest.mark.xfail(strict=True, reason="#560: a late part of an album is another album in channel mode")
 async def test_album_caption_arriving_after_the_first_receipt_still_keeps_the_album_private(
     fake_tg, channel_config, monkeypatch
 ):
@@ -232,6 +231,30 @@ async def test_a_broken_service_bot_token_turns_the_bot_off_not_intake(
     await channel_run_until(cfg, monkeypatch, fake_tg, lambda: copied_count(cfg) == 1)
     assert query(cfg, "SELECT id FROM event_log WHERE kind='service_bot_off'")
     assert service_tg.calls == []
+    told = cfg.locale.service_text("service_bot_unread", path=cfg.service_token_file)
+    rows = query(cfg, "SELECT payload FROM outbound WHERE bot='family' AND idempotency_key LIKE 'service_bot_dead:%'")
+    assert [json.loads(row[0])["text"] for row in rows] == [told]  # the family bot says it (#228)
+
+
+async def test_a_refused_service_token_is_told_by_the_family_bot(
+    fake_tg, service_tg, install, channel_config, monkeypatch
+):
+    """#228 through Core as it runs."""
+    cfg = channel_service_cfg(channel_config, install, service_tg)
+    service_tg.token_valid = False
+    told = cfg.locale.service_text("service_bot_refused", path=cfg.service_token_file)
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: told in sent_texts(fake_tg))
+
+
+async def test_the_family_bots_token_given_to_the_service_bot_is_named(
+    fake_tg, service_tg, install, channel_config, monkeypatch
+):
+    """Not "cannot be read": the owner would put the same token in again."""
+    cfg = channel_service_cfg(channel_config, install, service_tg)
+    install["service_token_file"].write_text(cfg.token_file.read_text())
+    told = cfg.locale.service_text("service_bot_same", path=cfg.service_token_file)
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: bool(sent_texts(fake_tg)))
+    assert sent_texts(fake_tg) == [told]
 
 
 async def test_a_failing_service_loop_never_stops_intake(fake_tg, service_tg, install, monkeypatch, channel_config):

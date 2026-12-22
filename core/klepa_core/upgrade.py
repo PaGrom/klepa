@@ -8,6 +8,7 @@ while Core is stopped, since the new Core may migrate them; when the pinned Open
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -20,6 +21,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import tomllib
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import datetime
 from enum import StrEnum
@@ -30,9 +32,11 @@ from zoneinfo import ZoneInfo
 from . import releases
 from .app import AlreadyRunning, acquire_lock
 from .config import Config, ConfigError, read_service_token
+from .events import utc_now_iso
 from .instance import label, program_root
 from .keys import ensure_private_dir
 from .macos import _load
+from .upgrade_job import STARTING_KEY
 from .watchdog import BRIEF_NAME, _send, note_planned_restart, send_to
 
 GATE_SECONDS = 600.0  # the new Core passes its start gate within ten minutes, or is rolled back
@@ -42,6 +46,9 @@ KEEP_ASIDE = 2
 # The venvs an install has had: `venv` from before versioned venvs, then one per version. An instance's folder never
 # matches, since instance names have no dots.
 VENV = re.compile(r"venv(-\d+\.\d+\.\d+)?")
+# The gateway's runtimes, one folder per Node and per OpenClaw lockfile (host/runtime.py: Runtime).
+RUNTIME = re.compile(r"node-v\d+\.\d+\.\d+|openclaw-\d+\.\d+\.\d+-[0-9a-f]{12}")
+REMOVING = ".removing"  # an old runtime on its way out: never taken for a whole one if that stops halfway
 HOST_STATE = "host-state"
 STATE_VERSION = "state.version"  # host/runtime.py keeps it in the host folder
 LOCK_NAME = "upgrade.lock"
@@ -209,6 +216,95 @@ def prune(root: Path, data_dir: Path, keep: Sequence[Path]) -> list[Path]:
     return removed
 
 
+def runtime_folders(python: Path, run: Runner) -> set[str]:
+    """The names of the Node and the OpenClaw folder that this version's gateway runs from."""
+    code = (
+        "import json, pathlib; from klepa_core.host.runtime import Runtime; r = Runtime(pathlib.Path('/')); "
+        "print(json.dumps([r.node_dir.name, r.openclaw_dir.name]))"
+    )
+    return set(json.loads(_ask(python, code, run, "runtime folders")))
+
+
+def _made(path: Path) -> float:
+    """When an OpenClaw folder was made here. A Node folder cannot be asked: unpacking gives it its archive's date, and
+    on macOS that becomes its birth too."""
+    stat = path.lstat()
+    return float(getattr(stat, "st_birthtime", stat.st_ctime))
+
+
+def _to_come(path: Path, current: Sequence[Path]) -> bool:
+    """A folder of a version after the one that runs: live tests of a version to come build here too. The same
+    OpenClaw with another lockfile goes by when it was made."""
+    kind, version = _version(path)
+    [now] = [each for each in current if _version(each)[0] == kind]
+    running = _version(now)[1]
+    return version > running or (version == running and _made(path) > _made(now))
+
+
+def _version(path: Path) -> tuple[str, list[int]]:
+    """node-v24.24.0 -> node, [24, 24, 0]; openclaw-2026.12.16-<hash> -> openclaw, [2026, 12, 16]."""
+    kind, version = path.name.split("-")[:2]
+    return kind, [int(part) for part in version.removeprefix("v").split(".")]
+
+
+def _shared_runtime(cfg: Config, folder: Path, agents: Path) -> bool:
+    """Another install on this Mac runs its gateway from `folder`, or its config cannot be read to say so."""
+    own = f"{label(cfg.instance, 'core')}.plist"
+    for plist in agents.glob("klepa*.core.plist"):
+        if plist.name == own:
+            continue
+        try:
+            argv = plistlib.loads(plist.read_bytes())["ProgramArguments"]
+            config = tomllib.loads(Path(argv[argv.index("--config") + 1]).read_text())
+            chosen = config.get("host", {}).get("runtime_dir")  # without it, the folder of its own program root
+            if chosen is not None and Path(chosen).expanduser().resolve() == folder.resolve():
+                return True
+        except Exception:  # whatever is wrong with it: it cannot be asked
+            return True
+    return False
+
+
+def prune_runtimes(cfg: Config, root: Path, agents: Path, old_py: Path, new_py: Path, run: Runner) -> list[Path]:
+    """Remove the Node and OpenClaw folders of versions before the two kept ones (#115). A running gateway loads parts
+    of its OpenClaw late, so nothing goes while any process runs from a folder that would. Only Klepa's own runtime
+    folder is looked at, and only the names it gives there; in doubt everything stays, until the next upgrade."""
+    folder = root / "openclaw"
+    if cfg.host is None or cfg.host.runtime_dir != folder or folder.is_symlink() or not folder.is_dir():
+        return []
+    if _shared_runtime(cfg, folder, agents):
+        return []
+    current, before = runtime_folders(new_py, run), runtime_folders(old_py, run)
+    if not all((folder / name).is_dir() and RUNTIME.fullmatch(name) for name in current):
+        return []
+    if len(current) != 2 or len(before) != 2:
+        return []
+    for half in folder.glob(f"*{REMOVING}"):
+        if RUNTIME.fullmatch(half.name.removesuffix(REMOVING)) and half.is_dir() and not half.is_symlink():
+            shutil.rmtree(half)
+    wrapper = folder / "bin" / "klepa-openclaw"
+    named = wrapper.read_text() if wrapper.is_file() else ""
+    going = [
+        path
+        for path in sorted(folder.iterdir())
+        if RUNTIME.fullmatch(path.name)
+        and path.is_dir()
+        and not path.is_symlink()
+        and path.name not in current | before
+        and path.name not in named
+        and not _to_come(path, [folder / name for name in current])
+    ]
+    if not going:
+        return []
+    running = run(["ps", "-axww", "-o", "command="], timeout=60)
+    if running.returncode != 0 or not running.stdout or any(path.name in running.stdout for path in going):
+        return []
+    for path in going:
+        half = path.with_name(path.name + REMOVING)
+        path.rename(half)
+        shutil.rmtree(half)
+    return going
+
+
 class Outcome(StrEnum):
     UPGRADED = "upgraded"
     CURRENT = "current"  # nothing newer than what runs
@@ -260,6 +356,7 @@ class _Owner:
         if not isinstance(self.chat, int) or self.cfg.service_token_file is None:
             self.steps("the owner is not told: no service bot bound")
             return
+        withdraw_starting(self.cfg)
         try:
             token = read_service_token(self.cfg)
         except ConfigError as exc:
@@ -269,6 +366,22 @@ class _Owner:
         url = f"{self.api_root.rstrip('/')}/bot{token}/sendMessage"
         if not send_to(self.send, url, self.chat, text, self.thread, self.mark):
             self.steps("the owner could not be told: sendMessage failed")
+
+
+def withdraw_starting(cfg: Config) -> None:
+    """Core's own "upgrading" line, when it has not left by now, would come after the outcome: it never leaves
+    (#189)."""
+    if not cfg.core_db_path.exists():
+        return
+    try:
+        with contextlib.closing(sqlite3.connect(cfg.core_db_path, timeout=10)) as conn, conn:
+            conn.execute(
+                "UPDATE outbound SET state='FAILED', last_error='withdrawn', updated_at=? "
+                "WHERE substr(idempotency_key, 1, ?) = ? AND state IN ('PENDING', 'RETRY_WAIT')",
+                (utc_now_iso(), len(STARTING_KEY), STARTING_KEY),
+            )
+    except sqlite3.Error:
+        pass  # a line out of order is no reason to stop an upgrade
 
 
 def tell_owner(cfg: Config, key: str, **values: object) -> None:
@@ -416,6 +529,7 @@ class _Switch:
         steps("stopping Core")
         stopped_at = self.clock()
         aside: Path | None = None
+        passed = False
         try:
             if not self._stop():
                 steps("Core did not stop; starting it again as it was")
@@ -423,6 +537,7 @@ class _Switch:
                     return self._stuck()
                 self.owner.tell("upgrade_not_done", version=self.to, log=steps.path)
                 return Outcome.FAILED_EARLY
+            withdraw_starting(cfg)  # before the copy, which a rollback puts back
             aside = copy_aside(cfg, self.current, with_host_state=self.pins_changed, clock=self.clock)
             steps(f"databases copied aside into {aside}")
             since = self.clock()
@@ -432,14 +547,31 @@ class _Switch:
                                  sleep=self.sleep, started=self.clock()):  # fmt: skip
                     steps(f"Klepa {self.to} passed its start gate")
                     self.owner.tell("upgrade_done", version=self.to)
-                    keep = [self.new_py.parent.parent, self.old_py.parent.parent]
-                    for path in prune(self.root, cfg.data_dir, keep=keep):
-                        steps(f"removed {path}")
-                    return Outcome.UPGRADED
-                steps(f"Klepa {self.to} did not pass its start gate")
+                    passed = True
+                else:
+                    steps(f"Klepa {self.to} did not pass its start gate")
         except BaseException as exc:  # anything at all: Core must not stay down
             steps(f"the upgrade stopped: {type(exc).__name__}: {exc}")
-        return self._roll_back(aside, stopped_at)
+        if not passed:
+            return self._roll_back(aside, stopped_at)
+        self._prune()  # outside the try: nothing here may take back an upgrade the owner was told is done
+        return Outcome.UPGRADED
+
+    def _prune(self) -> None:
+        """What no kept version needs goes. The owner was told the upgrade is done: a failure here is only logged."""
+        keep = [self.new_py.parent.parent, self.old_py.parent.parent]
+        agents = self.agents_dir or Path.home() / "Library" / "LaunchAgents"
+        parts: tuple[Callable[[], list[Path]], ...] = (
+            functools.partial(prune, self.root, self.cfg.data_dir, keep),
+            functools.partial(prune_runtimes, self.cfg, self.root, agents, self.old_py, self.new_py, self.run),
+        )
+        for part in parts:
+            try:
+                for path in part():
+                    self.steps(f"removed {path}")
+            except Exception as exc:
+                with contextlib.suppress(Exception):  # a full disk refuses the log too
+                    self.steps(f"some old files stay: {type(exc).__name__}: {exc}")
 
     def _roll_back(self, aside: Path | None, stopped_at: float) -> Outcome:
         steps = self.steps
