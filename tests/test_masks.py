@@ -3,6 +3,7 @@
 import asyncio
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -10,7 +11,7 @@ import pytest
 from klepa_core import db
 from klepa_core.config import Member
 from klepa_core.host import standins
-from klepa_core.host.masks import REFRESH_SECONDS, RETRY_SECONDS, Masks
+from klepa_core.host.masks import REFRESH_SECONDS, RETRY_SECONDS, UNREAD_ALERT_AFTER, Masks
 from klepa_core.telegram.client import BadRequest, NotSent
 
 OWNER = Member("p-owner", 111111, "Owner", "owner")
