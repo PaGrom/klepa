@@ -467,8 +467,8 @@ async def test_one_bot_mode_tabs_only_the_owner(fake_tg, make_config, channel_co
 
     await channel_run_until(cfg, monkeypatch, fake_tg, lambda: answered() == {OWNER, MEMBER} and bool(lines(fake_tg)))
     assert {chat for chat, _ in fake_tg.created_topics} == {OWNER}
-    to_member = [item for item in fake_tg.sent if item["params"]["chat_id"] == MEMBER]
-    assert all(item["params"].get("message_thread_id") is None for item in to_member)
+    assert (MEMBER, None) in model_turns(cfg)  # the member's turn is the plain chat's
+    assert [item for item in fake_tg.sent if item["params"]["chat_id"] == MEMBER] == []  # and Core says nothing there
 
 
 async def test_a_members_plain_chat_goes_to_the_model(fake_tg, make_config, channel_config, monkeypatch):
