@@ -2967,8 +2967,8 @@ async def test_a_forgotten_thing_leaves_the_notes(stand_args, fake_model, tmp_pa
     fact = {
         "statement": "the bike lock's code is ZEBRA42",
         "quote": "the bike lock's code is ZEBRA42",
-        "entity": "the bike lock",
-        "entity_type": "thing",
+        "about": "the bike lock",
+        "about_type": "other",
     }
     looks, item = [], []
 
@@ -3003,9 +3003,8 @@ async def test_a_forgotten_thing_leaves_the_notes(stand_args, fake_model, tmp_pa
     async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
         await channel_open(live)
         index = {row["person_id"]: row["k"] for row in query(live.cfg, "SELECT person_id, k FROM member_mask")}
-        plain = "".join(
-            f"- shelf {n} holds jars of plums and a box of nails\n" for n in range(700)
-        )  # near a whole part
+        filler = [f"- shelf {n} holds jars of plums and a box of nails\n" for n in range(500)]  # most of a part
+        plain = "".join(filler)
         texts = {
             "owner": ("MEMORY.md", f"{plain}- the two-wheeler opens with ZEBRA42\n- the parcel is next door\n"),
             "member": ("memory/2026-12-01.md", "- bike: ZEBRA42\n- the plumber comes on Friday\n"),
