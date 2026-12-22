@@ -37,6 +37,7 @@ from .events import EventLog, utc_now_iso
 from .gatekeeper.outbox import Outbox
 from .locale import Locale
 from .matters import FIRING_OPEN
+from .periods import half_gap
 from .recurrence import Rule, in_quiet_hours, next_occurrence, occurrence_for, occurrences, place, quiet_end
 
 NO_ACTION = "filing_no:"  # "Not needed" under what a filing added (bills PR 2a)
@@ -57,7 +58,7 @@ EVERY = ("hour", "day")  # how often a reminder comes again (#200: daily for wha
 DONE = "reminder_done:"
 LATER = "reminder_later:"
 NIGHT_UNTIL = time_of_day(5)  # a thing earlier than this is in the night after the day before (#725)
-NOW_MINUTES = 10  # a reminder at its thing's own time says "now" this long
+NOW_SECONDS = 10 * 60.0  # a reminder at its thing's own time says "now" this long
 WORDS_SECONDS = 120.0  # a firing's words wait this long for the model, then Core's template goes (2026-12-18)
 NIGHT_DRIFT_SECONDS = 5 * 60.0  # a yes to a night time holds this much later: "in a minute" counted again (#407)
 NIGHT_SLOW_SECONDS = 3600.0  # and, its moment past, for "in a minute" counted from now, this long after the question
@@ -1393,7 +1394,7 @@ class Reminders:
             lines.append(f"Late by {facts['late_minutes']} minutes (Klepa was off)")
         if facts["missed"]:
             lines.append(f"Missed while Klepa was off: {facts['missed']}")
-        lines.append(f"Now: {_day_words(now.date())}, {now:%H:%M}")
+        lines.append(f"Now: {_day_words(now.date(), now)}, {now:%H:%M}")
         return "\n".join(lines)
 
     def _send(self, firing: int, n: int, person: str, text: str, buttons: bool, *, later: bool = True) -> None:
@@ -1558,20 +1559,42 @@ class Reminders:
 
     # ---- helpers --------------------------------------------------------------------------------------------------
     def _thing(self, row: sqlite3.Row, firing: int) -> dict[str, str | None] | None:
-        """When the thing of a firing is, which is often not when its reminder comes (#725): its day (a bill's due day,
-        which a document may have moved), the last day of a span, and its own time; None for one without a day."""
+        """When the thing of a firing is, which is often not when its reminder comes (#725): its day, the last day of a
+        span, and its own time. None when that is not known; a day that cannot be read holds no reminder back."""
+        try:
+            thing = self._day_of(row, firing)
+            if thing is not None:
+                _said_when(thing, self.zone_now())  # it reads
+            return thing
+        except Exception as exc:
+            self.events.log("reminder_day_unread", {"error": type(exc).__name__})
+            return None
+
+    def _day_of(self, row: sqlite3.Row, firing: int) -> dict[str, str | None] | None:
+        """A one-off is on its item's day as it stands now: a document may have moved it, and the reminder's own day and
+        lead stay where they were. A repeat is on the occurrence's; a bill on the due day a document gave that one."""
         found = self.conn.execute(
-            "SELECT i.on_date, i.end_date, i.at_time, i.rule, f.item_occurrence, p.due_on FROM reminder_firing f "
-            "JOIN item i ON i.id = ? LEFT JOIN due_period p ON p.item_id = i.id AND p.cycle = f.item_occurrence "
-            "AND p.state != 'dropped' WHERE f.id = ?",
+            "SELECT i.on_date, i.end_date, i.at_time, i.rule, i.source, f.item_occurrence, p.due_on, t.field_value "
+            "FROM reminder_firing f JOIN item i ON i.id = ? "
+            "LEFT JOIN due_period p ON p.item_id = i.id AND p.cycle = f.item_occurrence AND p.state != 'dropped' "
+            "LEFT JOIN fact t ON t.key = i.fact_key AND t.version = i.fact_version WHERE f.id = ?",
             (row["item_id"], firing),
         ).fetchone()
-        if found is None or found["on_date"] is None or found["item_occurrence"] is None:
-            return None
-        day = str(found["due_on"] or found["item_occurrence"])
-        once = found["rule"] is None or Rule.from_json(found["rule"]).kind == "once"
-        last = found["end_date"] if once and found["end_date"] is not None and str(found["end_date"]) > day else None
-        return {"day": day, "last": last, "time": found["at_time"]}
+        if found is None or found["on_date"] is None or found["source"] == "import":
+            return None  # an old Klepa's reminder: its item's day is only the day it comes
+        rule = Rule("once") if found["rule"] is None else Rule.from_json(found["rule"])
+        day, last = date.fromisoformat(found["on_date"]), None
+        if rule.kind != "once":
+            anchor, day = day, date.fromisoformat(found["item_occurrence"])
+            due = day if found["due_on"] is None else date.fromisoformat(found["due_on"])
+            if abs((due - day).days) <= half_gap(rule, anchor, day, self.zone):  # else an extra bill in a free row
+                day = due
+        elif found["source"] == "workflow" and found["field_value"] != found["on_date"]:
+            return None  # its deadline was past, and its item is on the day it comes
+        elif found["end_date"] is not None and date.fromisoformat(found["end_date"]) > day:
+            last = str(found["end_date"])
+        clock = None if found["at_time"] is None else f"{time_of_day.fromisoformat(found['at_time']):%H:%M}"
+        return {"day": day.isoformat(), "last": last, "time": clock}
 
     def _when_line(self, row: sqlite3.Row, thing: dict[str, str | None]) -> str | None:
         """Core's own line of when the thing is, by its date, which stays true whenever it is read; none when that is
@@ -1580,10 +1603,10 @@ class Reminders:
         plain = clock is None or (clock == row["at_time"] and f"{now:%H:%M}" >= clock)
         if day == now.date().isoformat() and thing["last"] is None and plain:
             return None
-        text = f"{date.fromisoformat(day):%d.%m}" + ("" if clock is None else f" {clock}")
-        if thing["last"] is not None:
-            text += f" - {date.fromisoformat(thing['last']):%d.%m}"
-        return self.locale.text("reminder_when").format(when=text)
+        ends = [date.fromisoformat(end) for end in (day, thing["last"]) if end is not None]
+        dates = [f"{end:%d.%m}" if end.year == now.year else f"{end:%d.%m.%Y}" for end in ends]
+        dates[0] += "" if clock is None else f" {clock}"
+        return self.locale.text("reminder_when").format(when=" - ".join(dates))
 
     def _text(
         self, row: sqlite3.Row, person: str, late: float, missed: int, thing: dict[str, str | None] | None
@@ -1662,8 +1685,8 @@ def again_at(every: str, due_at: float, now: datetime, zone: ZoneInfo) -> float:
     return moment.astimezone(UTC).timestamp()
 
 
-def _day_words(day: date) -> str:
-    return f"{WEEKDAYS[day.weekday()]} {day.day} {day:%B}"
+def _day_words(day: date, now: datetime) -> str:
+    return f"{WEEKDAYS[day.weekday()]} {day.day} {day:%B}" + ("" if day.year == now.year else f" {day.year}")
 
 
 def _said_when(thing: dict[str, str | None], now: datetime) -> str:
@@ -1673,20 +1696,20 @@ def _said_when(thing: dict[str, str | None], now: datetime) -> str:
     ahead = (day - now.date()).days
     near = {0: "today", 1: "tomorrow", -1: "yesterday"}
     text = near.get(ahead) or (f"in {ahead} days" if ahead > 0 else f"{-ahead} days ago")
-    text += f", {_day_words(day)}"
+    text += f", {_day_words(day, now)}"
     if thing["last"] is not None:
-        text = f"from {text}, to {_day_words(date.fromisoformat(thing['last']))}"
+        text = f"from {text}, to {_day_words(date.fromisoformat(thing['last']), now)}"
     if thing["time"] is None:
         return text
     clock = time_of_day.fromisoformat(thing["time"])
     text += f", {'starting ' if thing['last'] is not None else ''}at {clock:%H:%M}"
     if clock < NIGHT_UNTIL:
-        text += f", in the night after {_day_words(day - timedelta(days=1))}"
-    since = now.replace(tzinfo=None) - datetime.combine(day, clock)
-    if ahead == 0 and since >= timedelta(minutes=NOW_MINUTES):
-        text += " (already past)"
-    elif ahead == 0 and since >= timedelta(0):
-        text += " (now)"
+        text += f", in the night after {_day_words(day - timedelta(days=1), now)}"
+    zone = now.tzinfo
+    assert isinstance(zone, ZoneInfo)
+    since = now.timestamp() - place(day, clock, zone).timestamp()
+    if ahead == 0 and since >= 0:
+        text += " (now)" if since < NOW_SECONDS else " (already past)"
     return text
 
 

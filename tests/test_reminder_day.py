@@ -1,11 +1,12 @@
 """#725: a reminder often comes before the thing itself, so its message says when the thing is, not when it comes."""
 
 import json
+from datetime import datetime
 
 import pytest
 
 from klepa_core.host.instruction import reminder_instruction
-from test_plan_tools import at, call, owner
+from test_plan_tools import ZONE, at, call, owner
 from test_plan_tools import box as box
 from test_plan_tools import mem as mem
 
@@ -71,7 +72,7 @@ def test_one_held_until_the_next_morning_says_yesterday(box):
 
 
 def test_the_words_go_by_the_moment_the_turn_reads_them(box):
-    """Fired a minute before midnight, read a minute after."""
+    """Fired in the evening, read after midnight."""
     owner(box)
     call(box, "plan", {"text": "visit", "date": "2027-01-18", "time": "09:00", "todo": False,
                        "remind": [{"days_before": 1, "time": "21:00"}]})  # fmt: skip
@@ -212,4 +213,119 @@ def test_the_turn_is_told_to_go_by_the_things_own_day():
     text = " ".join(reminder_instruction("en").split())
     assert "When it is" in text
     assert "never call it today unless that line does" in text
-    assert '"today" or "tomorrow" in the reminder itself' in text
+    assert '("call tomorrow") is from the day it was written: go by that line' in text
+    assert '("tomorrow is bin day") stands' in text
+
+
+# the review: what a message must not say
+def test_a_deadline_a_document_moved_nearer_is_named_as_it_is_now(box):
+    """Its reminder could not move with it and keeps its old day and lead."""
+    owner(box)
+    call(box, "plan", {"text": "pay", "date": "2027-01-20", "remind": [{"days_before": 3}]})
+    box[0].conn.execute("UPDATE item SET on_date = '2027-01-18'")
+    [(text, core)] = fire(box, 2027, 1, 17, 9, 0, 1)
+    assert told(text) == "tomorrow, Monday 18 January"
+    assert core == "Reminder: pay\nWhen: 18.01"
+
+
+def test_a_deadline_a_document_moved_after_the_first_message_is_named_anew(box):
+    owner(box)
+    daily = {"every": "day", "until_done": True}
+    call(box, "plan", {"text": "pay", "date": "2027-01-18", "remind": [EVENING_BEFORE[0] | {"comes_again": daily}]})
+    fire(box, 2027, 1, 17, 19, 0, 1)
+    box[0].conn.execute("UPDATE item SET on_date = '2027-01-25'")
+    assert told(fire(box, 2027, 1, 18, 19, 0, 1)[-1][0]) == "in 7 days, Monday 25 January"
+
+
+def test_the_evening_before_asked_for_at_night_names_the_right_day(box):
+    """Set at 23:40 for "now", after midnight: the thing is today by then."""
+    owner(box)
+    call(box, "plan", {"text": "visit", "date": "2027-01-18", "time": "09:00", "todo": False,
+                       "remind": EVENING_BEFORE})  # fmt: skip
+    due = box[0].conn.execute("SELECT next_due FROM reminder").fetchone()[0] + 5.25 * 3600
+    box[0].conn.execute("UPDATE reminder SET start_date = '2027-01-18', at_time = '00:15', next_due = ?, exact = 1, "
+                        "night_ok = 1", (due,))  # fmt: skip
+    [(text, core)] = fire(box, 2027, 1, 18, 0, 15, 1)
+    assert told(text) == "today, Monday 18 January, at 09:00"
+    assert core.splitlines()[1] == "When: 18.01 09:00"
+
+
+def test_a_reminder_moved_from_the_old_klepa_names_no_day(box):
+    """Its text is the old instruction ("tomorrow is bin day") and its day is the reminder's own."""
+    owner(box)
+    call(box, "plan", {"text": "tomorrow is bin day", "date": "2027-01-17", "time": "19:00", "remind": [{}]})
+    box[0].conn.execute("UPDATE item SET source = 'import'")
+    [(text, core)] = fire(box, 2027, 1, 17, 19, 0, 1)
+    assert told(text) is None
+    assert core == "Reminder: tomorrow is bin day"
+
+
+def test_a_bills_extra_period_does_not_name_another_months_day(box):
+    """A second bill of January takes the free row of March: March's reminder is not about January."""
+    owner(box)
+    call(box, "plan", {"text": "internet", "date": "2027-01-18", "kind": "due",
+                       "repeat": {"kind": "monthly", "day": 18}, "remind": EVENING_BEFORE})  # fmt: skip
+    conn = box[0].conn
+    conn.execute("DELETE FROM due_period")
+    conn.execute("INSERT INTO due_period(item_id, cycle, due_on, state, made_by, created_at, updated_at) "
+                 "VALUES (1, '2027-03-18', '2027-01-25', 'open', 'filing', 0, 0)")  # fmt: skip
+    march = [datetime(2027, 3, *moment, tzinfo=ZONE).timestamp() for moment in ((1, 0), (17, 19))]
+    conn.execute("UPDATE reminder SET fired_until = ?, next_due = ?", march)
+    text, core = fire(box, 2027, 3, 17, 19, 0, 1)[-1]
+    assert told(text) == "tomorrow, Thursday 18 March"
+    assert core == "Reminder: internet\nWhen: 18.03"
+
+
+@pytest.mark.parametrize(("value", "when"), [
+    ("2027-01-15", None),
+    ("soon", None),
+    ("2027-01-17", "today, Sunday 17 January"),
+])  # fmt: skip
+def test_a_workflows_reminder_names_only_the_date_of_its_record(box, value, when):
+    """A deadline already past is reminded of on the next day, which is not the deadline: its text names the date."""
+    owner(box)
+    call(box, "plan", {"text": "bill.pdf: due", "date": "2027-01-17", "remind": [{}]})
+    conn = box[0].conn
+    # fmt: off
+    conn.execute("INSERT INTO fact(key, version, space_id, statement, field_kind, field_value, source_kind, quote, "
+                 "status, derived_under_external, created_by, created_at) "
+                 "VALUES ('fact:x', 1, 'shared', 'due', 'date', ?, 'record', '', 'extracted', 0, 'core', 0)",
+                 (value,))
+    # fmt: on
+    conn.execute("UPDATE item SET source = 'workflow', fact_key = 'fact:x', fact_version = 1")
+    assert told(fire(box, 2027, 1, 17, 9, 0, 1)[0][0]) == when
+
+
+@pytest.mark.parametrize(("column", "value"), [("end_date", "2027-1-9x"), ("at_time", "half past"), ("on_date", "?")])
+def test_a_day_that_cannot_be_read_holds_no_reminder_back(box, column, value):
+    owner(box)
+    call(box, "plan", {"text": "visit", "date": "2027-01-18", "remind": EVENING_BEFORE})
+    box[0].conn.execute(f"UPDATE item SET {column} = ?", (value,))
+    [(text, core)] = fire(box, 2027, 1, 17, 19, 0, 1)
+    assert (told(text), core) == (None, "Reminder: visit")
+
+
+def test_another_year_is_named(box):
+    owner(box)
+    call(box, "plan", {"text": "visa", "date": "2028-01-18", "remind": [{"days_before": 365}]})
+    [(text, core)] = fire(box, 2027, 1, 18, 9, 0, 1)
+    assert told(text) == "in 365 days, Tuesday 18 January 2028"
+    assert core == "Reminder: visa\nWhen: 18.01.2028"
+
+
+@pytest.mark.parametrize(("clock", "night"), [("04:59", True), ("05:00", False)])
+def test_the_night_ends_at_five(box, clock, night):
+    owner(box)
+    call(box, "plan", {"text": "flight", "date": "2027-01-18", "time": clock, "remind": EVENING_BEFORE})
+    [(text, _)] = fire(box, 2027, 1, 17, 19, 0, 1)
+    assert ("in the night after Sunday 17 January" in told(text)) is night
+
+
+def test_the_hour_the_clocks_skip_is_now(box):
+    """02:30 on 28 March 2027 is 03:30."""
+    owner(box)
+    call(box, "plan", {"text": "feed", "date": "2027-03-28", "time": "09:00", "remind": [{}]})
+    box[0].conn.execute("UPDATE item SET at_time = '02:30'")
+    fire(box, 2027, 3, 28, 9, 0, 1)
+    at(box, 2027, 3, 28, 3, 31)
+    assert told(box[0].reminders.words_text(1)).endswith("(now)")
