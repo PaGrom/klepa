@@ -34,6 +34,7 @@ def text_of(content: Any) -> str:
 class Request:
     messages: list[dict[str, Any]]
     tools: list[str]
+    body: str = ""  # the whole request as it came, for a canary: a tool's description can carry a secret too (#455)
 
     @property
     def system(self) -> str:
@@ -192,7 +193,8 @@ class FakeModel:
         self.raw.append(raw)
         body = json.loads(raw)
         tools = [t.get("function", {}).get("name") for t in body.get("tools") or [] if isinstance(t, dict)]
-        request = Request(list(body.get("messages") or []), [name for name in tools if isinstance(name, str)])
+        names = [name for name in tools if isinstance(name, str)]
+        request = Request(list(body.get("messages") or []), names, json.dumps(body, ensure_ascii=False))
         self.requests.append(request)
         # The gate's model probe gets its answer whatever the test scripts for people.
         probe = self.answer_probes and "Klepa start check" in request.human

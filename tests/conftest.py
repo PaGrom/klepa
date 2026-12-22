@@ -226,15 +226,6 @@ def pytest_sessionfinish(session, exitstatus):
 
 
 @pytest.fixture
-def channel_feed(core_db, tmp_path, fake_tg, api):
-    """#442 PR 2: a channel intake fed the plugin's facts (tests/channelfeed.py)."""
-    from channelfeed import build_feed
-
-    cfg, conn, journal = core_db
-    return build_feed(cfg, conn, journal, tmp_path, fake_tg, api)
-
-
-@pytest.fixture
 def channel_config(make_config, fake_tg, short_dir, tmp_path):
     """#442 PR 2: a config in channel mode on Core's own gateway, the family bot on the fake Telegram as its own Bot
     API server (tests/channelcore.py). `base` and `extra` as for make_config's text."""
