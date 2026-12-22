@@ -380,6 +380,7 @@ class AdapterServer:
             answer["mask"] = table
         # #297: what the plugin says itself, with Core down, of a message it spooled
         answer["spooled_text"] = self.locale.text("spooled")
+        answer["tabs"] = self.turns.tabs()  # #718: Klepa's tab and the chat itself are one conversation
         return answer
 
     def _dispatch(self, boot_id: str, message: dict[str, Any]) -> Any:

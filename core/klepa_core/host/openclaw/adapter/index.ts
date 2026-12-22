@@ -146,6 +146,7 @@ export const STRIP_REGISTRATION = "transforms:files";
 // 1b-7a: OpenClaw's own Telegram renderer checks every reply's defused text; without it no reply goes out formatted
 export const RENDER_REGISTRATION = "render:telegram";
 const RENDERER_PATH = "dist/extensions/telegram/api.js"; // in OpenClaw's package, beside openclaw.mjs
+const BINDINGS_PATH = "dist/plugin-sdk/conversation-binding-runtime.js"; // `openclaw/plugin-sdk/conversation-binding-runtime`
 const RENDER_WARM_MS = 60_000;
 const STRIPPED = "[a file's content: not shown here]";
 
@@ -2491,6 +2492,77 @@ export function fileSha256(path: string): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
+/** The part of OpenClaw's session binding service (plugin-sdk/conversation-binding-runtime) this plugin calls. */
+export interface TopicBindings {
+  inspectByConversationAsync(topic: TopicRef): Promise<{ status: string; binding?: { targetSessionKey?: unknown } | null }>;
+  bind(input: {
+    targetSessionKey: string;
+    targetKind: "session";
+    conversation: TopicRef;
+    placement: "current";
+    metadata: Record<string, Json>;
+  }): Promise<unknown>;
+}
+
+interface TopicRef {
+  channel: "telegram";
+  accountId: string;
+  conversationId: string;
+}
+
+/** One conversation for a person (#718): Klepa's tab in their chat is bound to the session of the chat itself, so what
+ * is said in the tab and in the chat's "All" is one talk for the model. The answer goes where the message was, for
+ * OpenClaw takes the topic from the message. A session that is deleted or reset loses its bindings, so they are looked
+ * at with every heartbeat. */
+export class Tabs {
+  problem: string | undefined; // why a tab is not bound now, for Core
+  private busy = false;
+  private readonly load: () => Promise<TopicBindings>;
+  private readonly warn: (reason: string) => void;
+
+  constructor(load: () => Promise<TopicBindings>, warn: (reason: string) => void) {
+    this.load = load;
+    this.warn = warn;
+  }
+
+  /** Bind what is not bound as Core says: `{ topic: "<chat>:topic:<id>", session }`, one for each tab. */
+  async keep(rows: unknown): Promise<void> {
+    if (!Array.isArray(rows) || this.busy) return;
+    this.busy = true;
+    let problem: string | undefined;
+    try {
+      const service = await this.load();
+      for (const row of rows) {
+        const [topic, session] = isRecord(row) ? [text(row.topic), text(row.session)] : [undefined, undefined];
+        if (topic === undefined || session === undefined) continue;
+        const conversation = { channel: "telegram", accountId: "default", conversationId: topic } as const;
+        const now = await service.inspectByConversationAsync(conversation);
+        if (now.status !== "available") problem = "unavailable"; // the channel is stopped, or just starts
+        else if (now.binding?.targetSessionKey !== session) {
+          // for good: a binding ends by itself after an idle day else
+          const metadata = { boundBy: "klepa", idleTimeoutMs: 0, maxAgeMs: 0 };
+          await service.bind({ targetSessionKey: session, targetKind: "session", conversation, placement: "current", metadata });
+        }
+      }
+    } catch (error) {
+      problem = why(error);
+      this.warn(`tabs: ${problem}`);
+    } finally {
+      this.problem = problem;
+      this.busy = false;
+    }
+  }
+}
+
+/** OpenClaw's binding service, from the installation the gateway runs. */
+export async function loadBindings(entry: string | undefined = process.argv[1]): Promise<TopicBindings> {
+  const root = rendererRoot(entry);
+  if (root === null) throw new Error("no OpenClaw package above the entry");
+  const api = createRequire(join(root, "package.json"))(join(root, BINDINGS_PATH)) as { getSessionBindingService?: unknown };
+  if (typeof api.getSessionBindingService !== "function") throw new Error("no getSessionBindingService");
+  return api.getSessionBindingService() as TopicBindings;
+}
+
 export function heartbeatFields(
   api: PluginApi,
   config: AdapterConfig,
@@ -2571,12 +2643,14 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
     warn(`the model-request guard was not registered: ${why(error)}`);
   }
   const sha256 = fileSha256(source);
+  const tabs = new Tabs(() => loadBindings(), warn);
   let timer: ReturnType<typeof setInterval> | undefined;
   const beat = () => {
     link.send("heartbeat", heartbeatFields(api, config, registrations, sha256)).then(
       (answer) => {
         processMasker().setTable(answer.mask);
         setSpooledText(answer.spooled_text);
+        void tabs.keep(answer.tabs);
         spool.push(link).catch((error: unknown) => warn(`spooled: ${why(error)}`));
         const problems = Array.isArray(answer.problems) ? answer.problems.filter((p) => typeof p === "string") : [];
         if (problems.length > 0) warn(`Core rejects the heartbeat: ${problems.slice(0, 5).join(", ")}`);

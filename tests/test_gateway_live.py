@@ -1478,6 +1478,29 @@ async def test_channel_text_gets_a_model_answer_in_its_topic(stand_args, fake_mo
         assert "turn_closed" in events(live.cfg)
 
 
+@pytest.mark.parametrize("first", ["tab", "chat"])
+async def test_channel_the_tab_and_the_chat_are_one_conversation(stand_args, fake_model, first):
+    """#718: a document sent into Klepa's tab, and a short question typed in "All": the model sees both, and each answer
+    goes to the place of its question."""
+    fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
+    stand_args[2].has_topics_enabled = True
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        thread = chat_topic(live) or seed_chat_topic(live)
+        tab = {"message_thread_id": thread, "is_topic_message": True}
+        await asyncio.sleep(12)  # two heartbeats
+        places = [tab, {}] if first == "tab" else [{}, tab]
+        words = ["the policy has the number 4512", "what is the number?"]
+        for said, place in zip(words, places, strict=True):
+            live.telegram.add_text(MEMBER, said, **place)
+            await wait_until(lambda said=said: answers_to(live, said), timeout=90)
+        asked = next(request for request in reversed(fake_model.requests) if request.human == words[1])
+        assert "4512" in json.dumps(asked.messages), [m.get("role") for m in asked.messages]
+        for said, place in zip(words, places, strict=True):
+            [answer] = [item for item in live.telegram.sent if item["params"].get("text", "").endswith(said)]
+            assert answer["params"].get("message_thread_id") == place.get("message_thread_id"), answer["params"]
+
+
 async def test_channel_reply_in_a_thread_klepa_did_not_make_gets_a_model_answer(stand_args, fake_model):
     """#330: a plain reply's thread id is a thread Klepa did not make. The person is answered, never told the topic is
     unknown: the message is a turn in the chat's root conversation."""
