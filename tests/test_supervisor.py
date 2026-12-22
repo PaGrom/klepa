@@ -1169,12 +1169,15 @@ async def test_a_probe_openclaw_keeps_refusing_stops_the_host_by_that_name(make)
     assert 2 < len(probes.keys) < 10
 
 
+@pytest.mark.parametrize("late", [0, 60], ids=["in time", "as its time ends"])
 @pytest.mark.parametrize("asked", ["the hooks", "the model"])
-async def test_a_probe_made_again_near_the_end_gets_its_time_before_it_is_called_silent(make, asked):
+async def test_a_probe_made_again_near_the_end_gets_its_time_before_it_is_called_silent(make, asked, late):
     """On a slow Mac the last try had begun and had no answer yet when the time was up: that was read as silence, and
-    the owner was told that the model is gone, or silent."""
+    the owner was told that the model is gone, or silent. An answer that is there counts, however late it is seen."""
     mono = Clock(1000.0)
-    timing = managed(probe=10.0, probe_after_exit=10.0, model_probe=10.0, probe_again=3.0, probe_fair=5.0)
+    timing = managed(
+        probe=10.0, probe_after_exit=10.0, model_probe=10.0, probe_again=3.0, probe_fair=5.0, model_retries=()
+    )
     supervisor, _, _ = make(mono=mono, timing=timing)
     supervisor.model_offered = lambda: False
     probes = AgentProbes(refusals=[NOT_ADMITTED] if asked == "the hooks" else [])
@@ -1195,8 +1198,8 @@ async def test_a_probe_made_again_near_the_end_gets_its_time_before_it_is_called
         await asyncio.sleep(0.2)
         assert supervisor.state is GatewayState.STARTING
         probes.refusing.set()
-        # the model is asked for one more round, after a pause
-        await wait_until(lambda: mono.advance(0.5) or supervisor.state is GatewayState.STOPPED, timeout=10)
+        mono.advance(late)  # both at once: the next look finds the answer and the time over
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED, timeout=5)
     assert supervisor.reason == "probe_refused"
 
 
