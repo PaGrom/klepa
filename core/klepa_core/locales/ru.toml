@@ -82,8 +82,18 @@ unfiled = "Не смогла до конца разобрать то, что т�
 unfiled_named = "Не смогла до конца разобрать {files}. Если там есть что оплатить или важная дата, напиши мне, и я напомню."
 pay_yes_button = "Да"
 pay_no_button = "Нет"
-catchup_header = "Разобрала документы: что завела и что закрыла"
-catchup_doubles = "Похоже на дубли: {pairs}"
+month_names = "январь, февраль, март, апрель, май, июнь, июль, август, сентябрь, октябрь, ноябрь, декабрь"
+catchup_header = "Разобрала старые документы: {n}."
+catchup_paid_one = ", он уже оплачен{month}"
+catchup_paid_all = ", все уже оплачены{month}"
+catchup_month = " за {month}"
+catchup_waiting = "Ждут оплаты: {items}."
+catchup_period = "{text}, {period}"
+catchup_alone = "Без напоминания: {items}."
+catchup_closed = "Отметила оплаченным: {items}."
+catchup_added = "Завела {items}."
+catchup_added_too = "Ещё завела {items}."
+catchup_ask = "Скажи «покажи, что завела», если хочешь проверить."
 cancel_button = "Отменить"
 cancel_which = "Что отменить?"
 cancel_all = "Всё"
@@ -143,6 +153,17 @@ workflow_kind_send = "переслать"
 workflow_kind_remind = "напоминание"
 workflow_kind_pack = "документы"
 workflow_kind_summary = "сводка"
+
+# #680: what the catch-up's message counts, in each form of its number
+[counts]
+bills = { one = "Буду напоминать о {n} счёте", few = "Буду напоминать о {n} счетах", many = "Буду напоминать о {n} счетах" }
+paid = { one = ", {n} из них уже оплачен{month}", few = ", {n} из них уже оплачены{month}", many = ", {n} из них уже оплачены{month}" }
+dates = { one = "{n} дату", few = "{n} даты", many = "{n} дат" }
+birthdays = { one = "{n} день рождения", few = "{n} дня рождения", many = "{n} дней рождения" }
+
+# #680: how the words that call a day a birthday begin; lower case
+[birthday]
+words = ["рожден", "рождён"]
 
 [progress]
 reading = "📄 разбираю: {done} из {total} {of_units}…"
