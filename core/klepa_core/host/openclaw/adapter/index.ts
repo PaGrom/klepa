@@ -2060,6 +2060,7 @@ export function hookHandlers(
           return { outcome: "block" as const, reason: "klepa-internal", message: "" };
         }
         if (answer.outcome === "pass") {
+          internalRuns().delete(facts.run_id); // a resumed run is named by its message's id, which each chat counts alone
           remember(passedRuns(), facts.run_id);
           approvals.begin(facts.run_id, chatOf(ctx));
           const target = answer.reply_to;

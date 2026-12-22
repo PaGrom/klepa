@@ -645,10 +645,16 @@ class AdapterServer:
             turn = self.turns.start(
                 run_id, boot_id, chat_id, sender_id, message.get("session_key"), _prompt(message), resumed=resumed
             )
+            # Core's own replay, whose hooks name nobody: its failure is told in that person's words (#372)
+            chat_id, sender_id = self.turns.replay_person(run_id, chat_id, sender_id) or (chat_id, sender_id)
         self.events.log(
             "turn_registered" if turn.registered else "turn_refused",
             {"reason": turn.reason, "chat_id": chat_id},
         )
+        if turn.reason == "answered" or (turn.reason == "resume_unmatched" and not self.turns.owed(chat_id)):
+            # its message has its answer, or the person was told it was lost: any word now contradicts that (#302).
+            # "internal" makes the plugin let out no text of the run
+            return {"outcome": "block", "message": "", "internal": True}
         if self.supervisor.turns_blocked() or turn.reason == "resume_unmatched":
             text = self.locale.text("hold")  # a refused resume: its message is the replay's (1b-2b review I3)
         elif turn.registered:  # its prompt was built with Core's instruction: Core answered prompt_built with it

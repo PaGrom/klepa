@@ -11,7 +11,7 @@ import pytest
 
 from fakeadapter import FakeAdapter
 from gatefakes import supervisor_of
-from helpers import MEMBER, OWNER, host_peers, wait_until
+from helpers import MEMBER, OWNER, host_peers, topic_table, wait_until
 from klepa_core.events import EventLog
 from klepa_core.host.adapter import REPLAYED_SENDER, AdapterServer, BootSequence, sign_body
 from klepa_core.host.agents import Agents
@@ -1051,6 +1051,71 @@ async def test_a_refused_resume_is_blocked_with_the_promise_of_an_answer(channel
     channel_row(adapter_server, journal, 1, 10, "one")
     turn = await resumed_turn(adapter, "99")
     assert (turn["outcome"], turn["message"]) == ("block", adapter_server.locale.text("hold"))
+
+
+@pytest.mark.parametrize("over", ["answered_at", "missed_at"])
+async def test_a_resume_of_a_message_already_settled_says_nothing(channel, over):
+    """#302: Core's replay answered it, or the person was told it was lost: "I'll answer later" would be untrue."""
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "one")
+    conn.execute(f"UPDATE host_message SET {over} = 5 WHERE id = ?", (row,))
+    turn = await resumed_turn(adapter, "10")
+    assert (turn["outcome"], turn["message"], turn["internal"]) == ("block", "", True)
+    assert adapter_server.alerts.raised == []
+
+
+@pytest.mark.parametrize("paused", [False, True])
+async def test_a_replay_that_comes_too_late_says_nothing(channel, paused):
+    """The person was told that the message was lost, and sent it again (#313's comment on #302)."""
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    adapter_server.turns.preregister("replay-1", adapter.boot_id, row)
+    conn.execute("UPDATE host_message SET missed_at = 5 WHERE id = ?", (row,))
+    adapter_server.supervisor.turns_blocked = lambda: paused
+    ids = {"session_key": CHANNEL_IDS["session_key"]}
+    await adapter.send("prompt_built", run_id="replay-1", **ids)
+    turn = (await adapter.send("turn_start", run_id="replay-1", **ids))[1]
+    assert (turn["outcome"], turn["message"], turn["internal"]) == ("block", "", True)
+    assert adapter_server.alerts.raised == []
+
+
+async def test_a_refused_replay_of_the_owners_reads_the_owners_text(channel):
+    """#372: its hooks name nobody, so the owner read that the owner knows, and no alert told them."""
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    conn.execute("UPDATE host_message SET chat_id = ?, sender_id = ? WHERE id = ?", (OWNER, OWNER, row))
+    adapter_server.turns.preregister("replay-1", adapter.boot_id, row)
+    ids = {"session_key": f"agent:main:telegram:direct:{OWNER}"}  # no prompt_built: refused
+    turn = (await adapter.send("turn_start", run_id="replay-1", **ids))[1]
+    assert (turn["outcome"], turn["message"]) == ("block", adapter_server.locale.text("turn_failed_owner"))
+    assert [name for name, _ in adapter_server.alerts.raised] == ["host_turn_refused"]
+
+
+async def test_a_failed_send_told_twice_reopens_its_message_once(channel):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.send("turn_reply", run_id="run-1", error=False)
+    await adapter.send("turn_sent", run_id="run-1", success=False)
+    conn.execute("UPDATE host_message SET answered_at = 5 WHERE id = ?", (row,))  # its replay answered it
+    await adapter.send("turn_sent", run_id="run-1", success=False)
+    assert answered(conn, row)
+
+
+async def test_a_replay_on_the_system_tab_or_in_another_members_name_is_refused(channel):
+    adapter_server, adapter, conn, journal = channel
+    topic_table(journal.conn, (MEMBER, "service", 5))
+    adapter_server.turns.topics = journal.conn
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    adapter_server.turns.preregister("replay-1", adapter.boot_id, row)
+    base = CHANNEL_IDS["session_key"]
+    for ids in ({"session_key": f"{base}:thread:{MEMBER}:5"}, {"session_key": base, "chat_id": str(OWNER)}):
+        await adapter.send("prompt_built", run_id="replay-1", **ids)
+        assert (await adapter.send("turn_start", run_id="replay-1", **ids))[1]["outcome"] == "block"
+    refused = [json.loads(row[0])["reason"] for row in conn.execute(
+        "SELECT data FROM event_log WHERE kind = 'turn_refused' ORDER BY id")]  # fmt: skip
+    assert refused == ["topic", "no_sender"]
+    assert not answered(conn, row)
 
 
 async def test_a_channel_run_whose_prompt_is_no_rows_text_is_refused_not_given_the_newest(channel):

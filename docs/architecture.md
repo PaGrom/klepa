@@ -1572,7 +1572,7 @@ sequenceDiagram
 ```
 - **STARTING.** The gateway runs but gets no messages and sends nothing until it passes the start gate: a full heartbeat within 60 seconds (the spec's 30 cut healthy gateways off on a busy Mac, #554), the gateway ready, and two probes. The probes are runs Core starts itself, each on a session of its own. For the first, the adapter must report `before_prompt_build` and `before_agent_run`, and Core's block must end the turn there, without the model. Hooks without `allowConversationAccess` never report, so such a host never gets messages. The second probe goes to the model, through the egress proxy. A token the model refuses stops the gateway at once, and the owner is told to log in again and press Resume, before a person's question meets it. OpenClaw itself retries a busy provider for about 80 seconds within a turn, so the probe waits up to 150 seconds, and a model that erred otherwise or stayed silent is asked once more after 30 seconds. If it still errs, the host runs anyway and the owner gets one alert: people get Core's apology for each message until the provider answers again, without waiting for anyone. If it stays silent, the gateway stops, because a person would meet silence.
 - **RUNNING.** The host gets messages. A new `boot_id`, or a new gateway process that Core sees in launchd before its first heartbeat, means the gateway restarted; it passes the gate again, without alerts. The first probe of a gateway that replaces another waits up to 150 seconds; a first start waits 60.
-- **HOLD.** Three minutes without a heartbeat, or the owner's Pause. No turn starts and turns are blocked. While the owner has paused Klepa, the channel stays open: Core keeps receiving messages and files, and people get a fixed reply, once for what waits in a chat, again only when a new message comes, and at most once per ten minutes per chat (#418). While the adapter is silent the channel is closed: new messages wait at Telegram, and the fixed reply goes only for what Core already had. A turn already running refuses every tool call ("Klepa is paused"), so nothing it asked for goes out.
+- **HOLD.** Three minutes without a heartbeat, or the owner's Pause. No turn starts and turns are blocked. While the owner has paused Klepa, the channel stays open: Core keeps receiving messages and files, and people get a fixed reply, once for what waits in a chat (a message that waits through a second hold is not told again), again only when a new message comes, and at most once per ten minutes per chat (#418). While the adapter is silent the channel is closed: new messages wait at Telegram, and the fixed reply goes only for what Core already had. A turn already running refuses every tool call ("Klepa is paused"), so nothing it asked for goes out.
 - **STOPPED.** A failed check: the start gate, or a heartbeat that stops matching. The channel is closed, and messages wait at Telegram, for up to a day.
 
 **Repair, step 1** (spec 9.4, acceptance 24). Core restarts its own gateway in two cases:
@@ -1865,7 +1865,8 @@ OpenClaw reads the message, and Core learns of it only from the plugin's `before
 - **A miss.** A row still open ten minutes on, with no run alive, is told to the person once, under their message and
   in its tab (`message_lost`, which quotes none of it), and marked `missed_at`. No run claims it after that, and a
   replay of it is handled. Rows older than a day, or whose run finished, are never told. The owner hears of it from the silence alert. Time with the
-  gateway down or the Mac asleep does not count. A replayed row has ten minutes more from its replay.
+  gateway down or the Mac asleep does not count. A replayed row has ten minutes more from its replay. The mark and the
+  note are written together, so a stop in between leaves nobody untold.
 
 ```mermaid
 sequenceDiagram
@@ -1943,9 +1944,11 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   interrupted" text, and `inputProvenance.sourceTool` is `main_session_restart_recovery`. The plugin says `resumed`.
   Core lets such a run claim only the open row of that chat with that message id. OpenClaw gives some resumes a new
   id; such a run claims the session's one open row whose run died with an older gateway. Any other resume is blocked
-  with the hold text, since the replay answers its message. The resumed reply often goes out before the channel is
+  with the hold text while a text of that chat is still owed an answer, since the replay brings it. A resume or a replay
+  whose message was answered meanwhile, or told lost, is blocked with no word at all: any would contradict what the
+  person already read (#302). The resumed reply often goes out before the channel is
   open again and is never sent, which reopens the row.
-- **The replay.** Core replays a row once (`replayed_at`), through the gateway's `agent` RPC: the journaled text, on
+- **The replay.** Core replays a row once (`replayed_at`, set once the gateway took the call), through the gateway's `agent` RPC: the journaled text, on
   the person's own session (with the topic), `deliver: true`, run id and idempotency key `replay-<row id>`. Core
   registers that run on the row first, so nothing else claims the row, and the run is admitted without a sender
   (in a topic the RPC's hooks name no chat either: Core takes both from its registration, and the session must still
@@ -1958,13 +1961,18 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   answers, as the person's own or as a forward: only one spooled while Core was away is not known. Each row is checked
   again right before its replay, since an earlier replay's call may have let a run take it; a replay of a row told
   lost meanwhile is refused. This
-  happens only while the gateway runs with its channel open, for an open text row under ten minutes old with no live
-  run of the current gateway, when:
+  happens only while the gateway runs with its channel open, for an open text row of the last day that the ledger has
+  not told lost, with no live run of the current gateway. Its age does not matter: the ledger counts only the
+  gateway's running time, so after a night's sleep of the Mac or a long repair the message is still answered (#323).
+  A file turn's second start goes by the same rule. A row is due when:
   - a run of it ended without an answer the person got (blocked, or its reply never sent);
   - it came back from the spool and no run of it came within 15 s, and no run of that chat is live or ended in the
     last 15 s (OpenClaw queues a person's next run behind their running one);
   - its run died with an older gateway, and two minutes have passed since this gateway was ready, OpenClaw's own
     resume window.
+
+  A call that failed is made again every 30 s while the row is open, under the same key, which the gateway runs once;
+  if its run came after all, that run is the row's one replay (#309). So is a replay Core was stopped in the middle of.
 
   A row with no run that was never spooled is never replayed. OpenClaw may still hold it behind the same person's
   long turn, and a second run of it would show a refusal. A run whose prompt is no row's text, and no longer than
@@ -1972,11 +1980,13 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   spooled row is never a stranger's newest.
 - **A tombstoned session.** OpenClaw gives up a resumed turn after three failed tries and then only sends reminders,
   which the plugin cancels. A miss whose run died with the gateway resets that session (`sessions.reset`), and the
-  person is told `conversation_reset` instead of `message_lost`.
+  person is told `conversation_reset` instead of `message_lost`. The session to reset is kept in `host_setting`
+  (`reset_session:<key>`) until the gateway did it, over a restart of Core too (#298), and waits while a turn of that
+  chat runs.
 - **Writes happen once per message.** A second run of a message (a resume or a replay) has new run and call ids. When
   it repeats a write tool with the same arguments (`remember`, `plan`, `done`, `drop`, `matter`, `send_original`,
   `make_pdf`, and the rest of `ONCE_PER_MESSAGE`), it gets the first run's answer and nothing is written
-  (`host_tool_effect`). Within one attempt of a run a call may still undo another and be made again; OpenClaw's
+  (`host_tool_effect`, kept a week: `TurnRegistry.prune`, at Core's start and every hour). Within one attempt of a run a call may still undo another and be made again; OpenClaw's
   retries of a resume, under the same run id, are other attempts.
 
 ```mermaid

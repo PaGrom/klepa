@@ -28,7 +28,7 @@ from ..aio import wake_or_stop
 from ..botapi import LOCAL_MAX_BYTES
 from ..buttons import button_id
 from ..gatekeeper.service import CHANNEL_FILE, OVERSIZE_FILE, Gatekeeper, taken_at_dispatch
-from ..journal import InboundJournal
+from ..journal import InboundJournal, message_of, thread_of
 from ..topics import topic_purpose
 from .adapter import as_id
 from .queue import PART_STRIDE, HostQueue
@@ -255,17 +255,14 @@ class ChannelIntake:
         return False
 
     def _thread(self, update_id: object) -> int | None:
-        message = (self.journal.get(int(update_id)) or {}).get("message") or {} if isinstance(update_id, int) else {}
-        thread = message.get("message_thread_id") if message.get("is_topic_message") is True else None
-        return thread if isinstance(thread, int) else None
+        return thread_of(message_of(self.journal.get(update_id))) if isinstance(update_id, int) else None
 
     @staticmethod
     def _before(message: dict[str, Any], chat: int, sender: int, message_id: int, thread: int | None) -> bool:
         """The journaled file's message is the sender's, in that chat and topic, and came before the text."""
         mine = (message.get("chat") or {}).get("id") == chat and (message.get("from") or {}).get("id") == sender
         part = message.get("message_id")
-        topic = message.get("message_thread_id") if message.get("is_topic_message") is True else None
-        return mine and isinstance(part, int) and part % PART_STRIDE < message_id and topic == thread
+        return mine and isinstance(part, int) and part % PART_STRIDE < message_id and thread_of(message) == thread
 
     def _unread(self, what: str, missing: list[str], facts: dict[str, Any]) -> None:
         """#331: OpenClaw handed over a message or a press Core cannot read, so nobody answers it. The log keeps which

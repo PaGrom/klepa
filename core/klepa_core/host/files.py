@@ -24,10 +24,10 @@ from typing import Any
 
 from ..aio import sleep_or_stop
 from ..events import EventLog
-from ..journal import InboundJournal
-from .ledger import MISS_SECONDS
+from ..journal import InboundJournal, message_of, thread_of
+from .ledger import LOOKBACK_SECONDS
 from .queue import PART_STRIDE, HostQueue
-from .replay import ENDED_GRACE_SECONDS, RESUME_WINDOW_SECONDS, session_key, thread_of
+from .replay import ENDED_GRACE_SECONDS, RESUME_WINDOW_SECONDS, session_key
 from .turns import REPLAY_PREFIX, TurnRegistry
 
 log = logging.getLogger(__name__)
@@ -140,10 +140,10 @@ class FileTurns:
         self.conn.executemany("UPDATE host_message SET joined_to = ? WHERE id = ?", [(batch["id"], i) for i in held])
 
     def intake_thread(self, row: sqlite3.Row) -> int | None:
-        return thread_of((self.journal.get(int(row["source_update_id"])) or {}).get("message") or {})
+        return thread_of(message_of(self.journal.get(int(row["source_update_id"]))))
 
     def _unanswered(self, boot: str, window_over: bool) -> list[sqlite3.Row]:
-        """The batches whose turn the person got no answer from, to start once more within their ten minutes."""
+        """The batches whose turn the person got no answer from, to start once more until the ledger told them lost."""
         now = self.clock()
         return self.conn.execute(
             "SELECT m.* FROM host_message m JOIN host_update u ON u.host_message_id = m.id "
@@ -160,7 +160,7 @@ class FileTurns:
             # Core stopped between its issue and its start
             "OR (u.issued_at <= ? AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id))) "
             "ORDER BY m.id",
-            (now - MISS_SECONDS, now, boot, now - ENDED_GRACE_SECONDS, int(window_over), boot,
+            (now - LOOKBACK_SECONDS, now, boot, now - ENDED_GRACE_SECONDS, int(window_over), boot,
              now - ENDED_GRACE_SECONDS),
         ).fetchall()  # fmt: skip
 

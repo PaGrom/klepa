@@ -83,12 +83,16 @@ class TurnRegistry:
         self.clock = clock
         self.topics = topics  # the database of Klepa's topics (beside the inbound journal, not core.db)
         self._given_up: set[str] = set()  # runs Core ended itself, and no hook has reported the end of (#346)
-        conn.execute(
-            "DELETE FROM host_run WHERE COALESCE(registered_at, prompt_built_at, 0) < ?",
-            (clock() - KEEP_RUNS_SECONDS,),
-        )
-        conn.execute("DELETE FROM host_tool_call WHERE run_id NOT IN (SELECT run_id FROM host_run)")  # 2a's minor
-        conn.execute("DELETE FROM host_tool_effect WHERE done_at < ?", (clock() - KEEP_RUNS_SECONDS,))
+        self.prune()
+
+    def prune(self) -> None:
+        """Runs, their calls and what their writes answered go after a week: an answer may name what a person keeps. At
+        Core's start, and every hour of a Core that runs for weeks (#299, host/replay.py)."""
+        before = self.clock() - KEEP_RUNS_SECONDS
+        with transaction(self.conn):
+            self.conn.execute("DELETE FROM host_run WHERE COALESCE(registered_at, prompt_built_at, 0) < ?", (before,))
+            self.conn.execute("DELETE FROM host_tool_call WHERE run_id NOT IN (SELECT run_id FROM host_run)")
+            self.conn.execute("DELETE FROM host_tool_effect WHERE done_at < ?", (before,))
 
     def prompt_built(
         self, run_id: str, boot_id: str, chat_id: int | None, sender_id: int | None, *, resumed: bool = False
@@ -327,9 +331,12 @@ class TurnRegistry:
 
     def reopen(self, run_id: str) -> int | None:
         """Channel mode: OpenClaw failed to send the run's reply, so the rows its end closed have no answer (1b-2b).
-        The run keeps it, so its reply or end coming later (resent, or read first) closes nothing. The id of the
-        reopened message, or None when the run closed none."""
+        The run keeps it, so its reply or end coming later (resent, or read first) closes nothing; and it opens its
+        message once: told again, or of another part, it may be open no more because its replay answered it. The id of
+        the reopened message, or None when the run closed none."""
         self._given_up.discard(run_id)
+        if self.send_failed(run_id):
+            return None
         self.conn.execute(
             "UPDATE host_run SET send_failed_at = COALESCE(send_failed_at, ?), ended_at = COALESCE(ended_at, ?), "
             "succeeded = 0 WHERE run_id = ?",
@@ -369,6 +376,15 @@ class TurnRegistry:
             "SELECT 1 FROM host_message WHERE chat_id = ? AND message_id = ? "
             "AND (answered_at IS NOT NULL OR missed_at IS NOT NULL)",
             (chat_id, message_id),
+        ).fetchone()
+        return row is not None
+
+    def owed(self, chat_id: int | None) -> bool:
+        """A text of the chat still waits for its answer, which a run or the replay brings."""
+        row = self.conn.execute(
+            "SELECT 1 FROM host_message WHERE chat_id = ? AND kind = 'text' AND answered_at IS NULL "
+            "AND missed_at IS NULL AND cancelled_at IS NULL LIMIT 1",
+            (chat_id,),
         ).fetchone()
         return row is not None
 

@@ -21,7 +21,9 @@ from klepa_core.host.queue import FORWARDED_MARK, UNSURE_MARK, HostQueue
 from klepa_core.host.replay import (
     HELD_SECONDS,
     HOLD_AFTER_SECONDS,
+    PRUNE_SECONDS,
     RESUME_WINDOW_SECONDS,
+    RETRY_SECONDS,
     SPOOL_GRACE_SECONDS,
     TEMPORARY_SECONDS,
     Replay,
@@ -245,12 +247,29 @@ async def test_a_live_run_keeps_its_row_from_the_replay(stand):
     assert stand.calls == []
 
 
-async def test_a_row_ten_minutes_old_is_the_ledgers(stand):
+@pytest.mark.parametrize("away", ["the gateway", "the Mac"])
+async def test_a_message_is_answered_however_long_the_gateway_was_away(stand, away):
+    """The ledger counts only the gateway's running time, so nobody was told: the message is still owed its answer."""
     row_id = await stand.message()
     stand.run("run-1", row_id, ended=True)
-    stand.ready = False
-    stand.later(600)
+    if away == "the gateway":
+        stand.ready = False
+        await stand.replay.tick()
+    stand.later(8 * 3600)
     stand.ready = True
+    await stand.replay.tick()
+    assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{row_id}"]
+
+
+@pytest.mark.parametrize("why", ["told lost", "a day old", "a run of it ended well"])
+async def test_what_is_no_longer_owed_is_not_replayed(stand, why):
+    row_id = await stand.message()
+    stand.run("run-1", row_id, ended=True)
+    if why == "told lost":
+        stand.conn.execute("UPDATE host_message SET missed_at = ? WHERE id = ?", (stand.clock(), row_id))
+    elif why == "a run of it ended well":
+        stand.conn.execute("UPDATE host_run SET succeeded = 1")
+    stand.later(24 * 3600 + 1 if why == "a day old" else 60)
     await stand.replay.tick()
     assert stand.calls == []
 
@@ -264,19 +283,79 @@ async def test_a_replay_in_a_topic_runs_on_the_topics_session(stand):
     assert stand.calls[0]["sessionKey"] == f"{SESSION}:thread:{MEMBER}:77"
 
 
-async def test_a_replay_the_gateway_refused_ends_its_run_and_is_not_tried_again(stand):
+async def test_a_replay_whose_call_failed_is_asked_for_again_under_the_same_key(stand):
+    """#309: one blip of the gateway lost the message, and the person heard so only after twenty minutes. The gateway
+    runs a key once, so a call it took though the answer never came gives no second answer."""
+    row_id = await stand.message()
+    stand.run("run-1", row_id, ended=True)
+    stand.later(10)
+    stand.fail = True
+    await stand.replay.tick()
+    assert stand.row()["replayed_at"] is None  # the ledger's ten minutes are not started over
+    logged = stand.conn.execute("SELECT data FROM event_log WHERE kind = 'replay_failed'").fetchone()
+    assert "hello" not in (logged[0] or "")
+    stand.fail = False
+    stand.later(RETRY_SECONDS - 1)
+    await stand.replay.tick()
+    assert stand.calls == []
+    stand.later(1)
+    await stand.replay.tick()
+    await stand.replay.tick()
+    assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{row_id}"]
+    assert stand.row()["replayed_at"] is not None
+
+
+@pytest.mark.parametrize("ended", [False, True])
+async def test_a_replay_that_came_though_its_call_failed_is_the_one_replay(stand, ended):
     row_id = await stand.message()
     stand.run("run-1", row_id, ended=True)
     stand.later(10)
     stand.fail = True
     await stand.replay.tick()
     stand.fail = False
+    run_id = f"replay-{row_id}"
+    stand.turns.prompt_built(run_id, BOOT, MEMBER, MEMBER)  # the gateway took it
+    if ended:
+        stand.turns.ended(run_id)  # and it was blocked
+    stand.later(RETRY_SECONDS)
     await stand.replay.tick()
     assert stand.calls == []
-    run = stand.conn.execute("SELECT ended_at FROM host_run WHERE run_id = ?", (f"replay-{row_id}",)).fetchone()
-    assert run["ended_at"] is not None  # the ledger tells it lost in its time
-    logged = stand.conn.execute("SELECT data FROM event_log WHERE kind = 'replay_failed'").fetchone()
-    assert "hello" not in (logged[0] or "")
+    assert stand.row()["replayed_at"] is not None
+    run = stand.conn.execute("SELECT ended_at FROM host_run WHERE run_id = ?", (run_id,)).fetchone()
+    assert (run["ended_at"] is not None) is ended
+
+
+async def test_a_replay_core_was_stopped_in_is_asked_for_again(stand):
+    row_id = await stand.message()
+    stand.run("run-1", row_id, ended=True)
+    stand.later(10)
+
+    async def stopped(params):
+        raise asyncio.CancelledError
+
+    stand.replay.rpc = stopped
+    with pytest.raises(asyncio.CancelledError):
+        await stand.replay.tick()
+    again = Replay(stand.conn, stand.intake, stand.turns, stand.journal, stand.rpc, stand.events, lambda: True,
+                   lambda: BOOT, clock=stand.clock, mono=stand.mono)  # fmt: skip
+    await again.tick()
+    assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{row_id}"]
+
+
+async def test_a_core_that_runs_for_weeks_prunes_what_old_runs_wrote(stand):
+    """#299: a write's answer may name what a person keeps."""
+    old = stand.clock()
+    stand.conn.execute(
+        "INSERT INTO host_tool_effect(host_message_id, tool, arguments_sha256, result, run_id, done_at) "
+        "VALUES (?, 'plan', 'x', '{}', 'r', ?)",
+        (await stand.message(), old),
+    )
+    stand.later(PRUNE_SECONDS)
+    await stand.replay.tick()
+    assert stand.conn.execute("SELECT COUNT(*) FROM host_tool_effect").fetchone()[0] == 1
+    stand.later(8 * 86_400)
+    await stand.replay.tick()
+    assert stand.conn.execute("SELECT COUNT(*) FROM host_tool_effect").fetchone()[0] == 0
 
 
 async def test_a_replayed_message_no_run_saw_is_never_taken_for_the_persons_own_words(stand):
