@@ -248,8 +248,9 @@ def filing_text(conn: sqlite3.Connection, extraction_id: int, names: Mapping[str
 
     sender, space = str(row["authenticated_subject"]), str(row["space_id"])
     since = (today - timedelta(days=_LINKED_DAYS)).isoformat()
+    name = one_line(row["name"], _NAME_CHARS)
     lines = [
-        f"Filing record {row['id']} ({one_line(row['name'], _NAME_CHARS)}), sent by {names.get(sender, sender)}, in the "
+        f"Filing record {row['id']} ({name}), sent by {names.get(sender, sender)}, in the "
         f"{'family' if space == 'shared' else 'personal'} space; {'fresh' if row['fresh'] else 'silent'} filing. "
         f"Today is {today.isoformat()}.",
         "Sent with the words: " + ("; ".join(_words_sent(conn, row, names)) or "none"),
