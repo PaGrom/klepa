@@ -76,6 +76,7 @@ const WARN_EVERY_MS = 60_000;
 export const RETRY_EVERY_MS = 2_000;
 export const RETRY_KEEP = 100;
 export const RETRY_FOR_MS = 600_000;
+const STALE_TRIES = 3; // new seqs for one message: Core may fail on it for long enough that its seq grows old again
 export const SPOOL_PUSH = 10; // spooled messages pushed after each call that went through
 export const SPOOL_TRIES = 50; // and those Core refuses among them
 // A failed send that names no run (OpenClaw's Telegram reply path) is matched to the run whose reply held its text:
@@ -472,7 +473,7 @@ interface Pending {
   fields: Record<string, Json | undefined>;
   message: Signed;
   since: number;
-  again?: true; // signed a second time, as Core called the first one's seq stale (#303)
+  again?: number; // times it was signed anew, as Core called its seq stale (#303)
 }
 
 /**
@@ -488,6 +489,8 @@ export class Retries {
   private readonly warn: (reason: string) => void;
   private readonly now: () => number;
   private readonly timed: boolean;
+  private readonly drops = new Map<string, number>(); // by kind
+  private readonly droppedAt = new Map<string, number>(); // when a kind's drops were last told
 
   constructor(warn: (reason: string) => void, now: () => number = Date.now, timed = true) {
     this.warn = warn;
@@ -533,11 +536,15 @@ export class Retries {
     this.arm();
   }
 
-  /** One line for each kind: the log takes one line a minute of each reason. */
+  /** Told with their number since the gateway's start: the log takes one line a minute of each kind. */
   private dropped(items: Pending[], reason: string): void {
-    const kinds = new Map<string, number>();
-    for (const item of items) kinds.set(item.type, (kinds.get(item.type) ?? 0) + 1);
-    for (const [type, count] of kinds) this.warn(`${type} (${count}): dropped, ${reason}`);
+    for (const { type } of items) this.drops.set(type, (this.drops.get(type) ?? 0) + 1);
+    for (const type of new Set(items.map((item) => item.type))) {
+      const now = this.now();
+      if (now - (this.droppedAt.get(type) ?? -Infinity) < WARN_EVERY_MS) continue;
+      this.droppedAt.set(type, now);
+      this.warn(`${type}: dropped, ${reason} (${this.drops.get(type)} since the start)`);
+    }
   }
 
   /** Whether the item is done with: Core has it, or it is stale for good. */
@@ -547,11 +554,11 @@ export class Retries {
       return true;
     } catch (error) {
       if (!(error instanceof Refused) || error.error !== "stale") return false;
-      if (item.again === true) {
+      item.again = (item.again ?? 0) + 1;
+      if (item.again > STALE_TRIES) {
         this.dropped([item], "Core calls it stale"); // its boot was replaced: no seq of it passes
         return true;
       }
-      item.again = true;
       item.message = item.link.prepare(item.type, item.fields);
       return this.taken(item);
     }
@@ -2136,9 +2143,11 @@ export function hookHandlers(
           return blockWith("klepa-unreachable", unreachable, chatOf(ctx));
         }
         // a message no longer in the spool is Core's: it knows whether an answer is still to come
-        const waits = spooled.some((message) => spool.has(facts.chat_id ?? chatOf(ctx), message));
-        const mark = spooled.length === 0 ? {} : { spooled: true, spooled_messages: spooled, in_spool: waits };
         const answers = facts.resumed ? undefined : takeDispatched(facts.session_key, event?.prompt);
+        // the turn's own message when it is known: another's mark promises nothing of it
+        const marks = answers === undefined ? spooled : spooled.filter((message) => message === answers);
+        const waits = marks.some((message) => spool.has(facts.chat_id ?? chatOf(ctx), message));
+        const mark = marks.length === 0 ? {} : { spooled: true, spooled_messages: marks, in_spool: waits };
         const answer = await link.send("turn_start", { ...facts, ...promptFacts(event), ...mark, answers });
         if (answer.outcome === "pass" && answer.internal === true) {
           remember(internalRuns(), facts.run_id); // no person's turn: no approval, no reply target, no report
