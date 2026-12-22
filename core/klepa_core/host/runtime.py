@@ -128,6 +128,11 @@ class Runtime:
         return self.openclaw_dir / "node_modules" / "openclaw" / "openclaw.mjs"
 
     @property
+    def brave_dir(self) -> Path:
+        """The web search provider's plugin (#63), OpenClaw's own, from the same lockfile; loaded with search on."""
+        return self.openclaw_dir / "node_modules" / "@openclaw" / "brave-plugin"
+
+    @property
     def adapter_dir(self) -> Path:
         return self.root / "adapter"
 

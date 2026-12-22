@@ -8,21 +8,34 @@ import contextlib
 import faulthandler
 import getpass
 import os
+import re
 import select
 import signal
+import sqlite3
 import sys
 import termios
 from collections.abc import Iterator
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import aiohttp
 
 from . import botapi, db, instance, macos, restore, setup
 from .app import AlreadyRunning, acquire_lock, init_layout, run_service
-from .config import NO_HOST, Config, ConfigError, load_config, read_service_token
+from .config import (
+    NO_HOST,
+    Config,
+    ConfigError,
+    brave_key_stored,
+    load_config,
+    read_service_token,
+    set_web_search,
+)
+from .events import EventLog
 from .host import install as host
 from .host.reference import model_profile
-from .host.runtime import HostRuntimeError
+from .host.runtime import HostRuntimeError, write_private
+from .host.websearch import DAY_LIMIT, WebSearches
 from .keys import KeyFileError, ensure_private_dir, key_from_paper, load_key, paper_copy, restore_key
 from .logs import configure_logging
 from .servicebot import bind_owner_chat, new_bind_code
@@ -61,14 +74,14 @@ def _no_echo(fd: int) -> Iterator[None]:
         termios.tcsetattr(fd, termios.TCSAFLUSH, old)
 
 
-def _read_token() -> str:
-    """The setup-token, never shown. From a pipe (`pbpaste | klepa host login …`), all of it; from a terminal,
-    the whole paste, also when the display that printed the token broke it into lines (getpass took the first line
+def _read_token(prompt: str = "Paste the setup-token (it is not shown): ") -> str:
+    """The setup-token or another secret, never shown. From a pipe (`pbpaste | klepa host login …`), all of it; from a
+    terminal, the whole paste, also when the display that printed it broke it into lines (getpass took the first line
     only, and the rest of the paste ran in the shell)."""
     if not sys.stdin.isatty():
         return sys.stdin.read()
     fd = sys.stdin.fileno()
-    print("Paste the setup-token (it is not shown): ", end="", flush=True)
+    print(prompt, end="", flush=True)
     with _no_echo(fd):
         paste = read_paste(fd)
     print()
@@ -132,6 +145,12 @@ def _parser() -> argparse.ArgumentParser:
     upgrade_run.add_argument("--to", help="a release version, such as 0.3.0; the latest when left out")
     upgrade_run.add_argument("--venv", type=Path, help="the new version's venv, built already (install.sh)")
     upgrade_run.add_argument("--report", action="store_true", help="tell the owner also a failure to start (the job)")
+    search = commands.add_parser("web-search").add_subparsers(dest="action", required=True)  # #63
+    for name in ("key", "on", "off", "status"):
+        action = search.add_parser(name)
+        action.add_argument("--config", required=True, type=Path)
+        if name in ("on", "off"):
+            action.add_argument("--person", required=True, help="the member's person_id in the config")
     keys = commands.add_parser("keys").add_subparsers(dest="action", required=True)
     for name in ("paper-backup", "restore"):
         keys.add_parser(name).add_argument("--config", required=True, type=Path)
@@ -284,6 +303,53 @@ def _keys(cfg: Config, action: str) -> int:
     return 0
 
 
+_BRAVE_KEY = re.compile(r"[!-~]{1,200}")
+
+
+def _web_search(cfg: Config, args: argparse.Namespace) -> int:
+    """Who may search the web, and the search provider's key (#63). Each change counts from Core's next start."""
+    klepa, config = cfg.locale.command, cfg.locale.config_path
+    if args.action == "status":
+        return _web_search_status(cfg)
+    if args.action == "key":
+        key = _read_token("Paste the Brave Search API key (it is not shown): ").strip()
+        if not _BRAVE_KEY.fullmatch(key):
+            raise ConfigError("that is not one key without spaces; nothing was stored")
+        ensure_private_dir(cfg.keys_dir)
+        write_private(cfg.brave_key_path, key.encode())
+        print("klepa: the Brave key is stored")
+    else:
+        known = [member.person_id for member in cfg.members]
+        if args.person not in known:
+            raise ConfigError(f"no member {args.person!r} in the config; it has: {', '.join(known)}")
+        people = [person for person in cfg.web_search if person != args.person]
+        if args.action == "on":
+            people = list(dict.fromkeys([*cfg.web_search, args.person]))
+        set_web_search(args.config, people)
+        print(f"klepa: web search is {args.action} for {args.person}")
+        if args.action == "on" and not brave_key_stored(cfg):
+            print(f"There is no Brave key yet: {klepa} web-search key --config {config}")
+    print(f"It counts from Core's next start: {klepa} service restart --config {config}")
+    return 0
+
+
+def _web_search_status(cfg: Config) -> int:
+    """Counts only: what a person searched for is theirs."""
+    print("klepa: a Brave key is stored" if brave_key_stored(cfg) else "klepa: no Brave key is stored")
+    counts: dict[str, int] = {}
+    with (
+        contextlib.suppress(sqlite3.OperationalError),  # no core.db yet, or one from before web search
+        contextlib.closing(sqlite3.connect(f"{cfg.core_db_path.as_uri()}?mode=ro", uri=True)) as conn,
+    ):
+        searches = WebSearches(conn, EventLog(conn), zone=ZoneInfo(cfg.timezone))
+        counts = {member.person_id: searches.today(member.person_id) for member in cfg.members}
+    for member in cfg.members:
+        on = member.person_id in cfg.web_search
+        today = f", {counts.get(member.person_id, 0)} of {DAY_LIMIT} searches today" if on else ""
+        print(f"  {member.person_id}: {'on' if on else 'off'}{today}")
+    return 0
+
+
 def _host(cfg: Config, action: str) -> int:
     """The gateway's runtime and model access (spec 7.1). Core starts and watches the gateway itself."""
     if action == "install":
@@ -374,6 +440,8 @@ def main(argv: list[str] | None = None) -> int:
             return _bind_service_bot(cfg)
         if args.command == "keys":
             return _keys(cfg, args.action)
+        if args.command == "web-search":
+            return _web_search(cfg, args)
         if args.command == "restore" and args.done:
             return restore.leave_hold(cfg, agent_loaded=lambda: macos.status(instance=cfg.instance) != "not installed")
         if args.command == "restore":
