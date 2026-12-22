@@ -53,6 +53,7 @@ do = {
     "resolve": lambda name: socket.getaddrinfo(name, 443),
     "read": lambda path: open(path).read(), "list": os.listdir,
     "run": lambda path: subprocess.run([path], check=False),
+    "link": os.link, "rename": os.rename, "rmdir": os.rmdir, "symlink": os.symlink,
     "env": lambda: sorted(os.environ), "fetch": lambda url: bool(fetch(url)), "cwd": os.getcwd,
 }
 for line in sys.stdin:
@@ -161,6 +162,35 @@ async def test_a_module_reads_its_bundle_and_writes_only_its_folder(tmp_path):
             ("read", str(module.other / "secret")),
         ):
             assert await module.ask(*what) == REFUSED, what
+
+
+async def test_a_module_brings_nothing_into_its_folder_from_outside(tmp_path):
+    """Its folder is readable to it whatever is in there, and Core opens it again at the next start."""
+    async with running(tmp_path) as module:
+        for what in (
+            ("link", str(module.core / "core.db"), str(module.data / "db")),
+            ("rename", str(module.core / "core.db"), str(module.data / "db")),
+            ("rmdir", str(module.data)),
+            ("rename", str(module.data), str(module.data / "x")),
+        ):
+            assert await module.ask(*what) == REFUSED, what
+        assert (await module.ask("symlink", str(module.other), str(module.data / "other")))[0] == "ok"
+        assert await module.ask("read", str(module.data / "other" / "secret")) == REFUSED
+
+
+def test_a_folder_that_became_a_link_is_no_folder_of_a_module(tmp_path):
+    (tmp_path / "bundle").mkdir()
+    (tmp_path / "other").mkdir()
+    (tmp_path / "1").symlink_to(tmp_path / "other")
+
+    with pytest.raises(ValueError, match="link"):
+        module_profile(PYTHON, tmp_path / "bundle", tmp_path / "1", [])
+
+
+async def test_its_environment_does_not_touch_what_starts_it(tmp_path):
+    """The launcher runs before the sandbox does: a library named here would be loaded outside it."""
+    async with running(tmp_path, env={"DYLD_INSERT_LIBRARIES": "/nowhere.dylib", "MODE": "a"}) as module:
+        assert "MODE" in (await module.ask("env"))[1]
 
 
 async def test_a_module_starts_no_process(tmp_path):

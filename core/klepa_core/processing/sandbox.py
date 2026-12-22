@@ -60,7 +60,9 @@ SHARED_FOLDERS = tuple(
 # The limits a reader starts with (spec 8: rlimit), set by Core's own interpreter, which then becomes sandbox-exec: no
 # core dump, since one would hold the file's content, and no file past the size. Python ignores SIGPIPE and SIGXFSZ,
 # and a program it starts would inherit that: they are put back first. Memory has no limit that macOS enforces; the
-# limits on pages, pixels and seconds bound it instead.
+# limits on pages, pixels and seconds bound it instead. The program's environment comes under other names and is put
+# right only for it: a module chooses its own, and one of the loader's (DYLD_INSERT_LIBRARIES) would otherwise bring
+# its code into this interpreter, which no sandbox holds yet.
 _LIMITS = (
     "import os, resource, signal, sys\n"
     "signal.signal(signal.SIGPIPE, signal.SIG_DFL)\n"
@@ -68,7 +70,8 @@ _LIMITS = (
     "resource.setrlimit(resource.RLIMIT_CORE, (0, 0))\n"
     "size = int(sys.argv[1])\n"
     "resource.setrlimit(resource.RLIMIT_FSIZE, (size, size))\n"
-    "os.execv(sys.argv[2], sys.argv[2:])\n"
+    "env = {name[2:]: value for name, value in os.environ.items() if name[:2] == 'E_'}\n"
+    "os.execve(sys.argv[2], sys.argv[2:], env)\n"
 )
 
 
@@ -246,7 +249,7 @@ class Sandbox:
             process = await asyncio.create_subprocess_exec(
                 *_limited(self.max_file_bytes, self.profile(job, gpu=gpu), argv),
                 cwd=job,
-                env=environment,
+                env=_handed(environment),
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=out,
                 stderr=err,
@@ -304,6 +307,9 @@ def module_profile(python: Path, bundle: Path, data_dir: Path, ports: Sequence[i
     It may ask whether any path exists, which Python does on its way to each of these, and nothing more of it."""
     program = _real(python)
     runtime = program.parents[1]
+    data = _real(data_dir.parent) / data_dir.name
+    if data.is_symlink():  # what it points at would be opened to the module
+        raise ValueError("a module's folder may not be a link")
     rules = [
         "(version 1)",
         "(deny default)",
@@ -312,9 +318,10 @@ def module_profile(python: Path, bundle: Path, data_dir: Path, ports: Sequence[i
         "(allow sysctl-read)",
         "(allow file-read-metadata)",
         '(allow file-read* (literal "/") (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random") '
-        f"{_subpaths((*MODULE_SYSTEM, runtime, bundle, data_dir))})",
+        f"{_subpaths((*MODULE_SYSTEM, runtime, bundle, data))})",
         f"(allow file-map-executable {_subpaths((*MODULE_CODE, runtime))})",
-        f'(allow file-write* {_subpaths((data_dir,))} (literal "/dev/null"))',
+        f'(allow file-write* {_subpaths((data,))} (literal "/dev/null"))',
+        f"(deny file-write-unlink file-write-create (literal {_quote(data)}))",  # it stays the folder Core made
         *(f'(allow network-outbound (remote ip "localhost:{int(port)}"))' for port in ports),
     ]
     return "\n".join(rules)
@@ -328,7 +335,7 @@ async def start_module(
     return await asyncio.create_subprocess_exec(
         *_limited(MAX_FILE_BYTES, profile, argv),
         cwd=cwd,
-        env=dict(env),
+        env=_handed(env),
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
@@ -345,6 +352,11 @@ async def stop_module(process: asyncio.subprocess.Process) -> None:
         while await process.stdout.read(1 << 16):
             pass
     await process.wait()
+
+
+def _handed(env: Mapping[str, str]) -> dict[str, str]:
+    """The program's environment as the launcher takes it."""
+    return {f"E_{name}": value for name, value in env.items()}
 
 
 def _limited(max_file_bytes: int, profile: str, argv: Sequence[str]) -> tuple[str, ...]:
