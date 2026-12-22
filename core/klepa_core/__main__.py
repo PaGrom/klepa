@@ -240,10 +240,21 @@ def _exclude_keys_from_backups(cfg: Config) -> None:
             print(f"klepa: warning: {path.name} is not excluded from Time Machine: {problem}", file=sys.stderr)
 
 
+def _own_install(cfg: Config) -> None:
+    """An install's command runs its own Python: with another's config it would migrate that one's data by its own
+    version, or write its own Python into that one's agent, and its next upgrade removes that Python (#464)."""
+    typed = os.environ.get("KLEPA_INSTANCE")  # only an install's command sets it
+    if typed is not None and typed != (cfg.instance or ""):
+        whose = f"the Klepa '{cfg.instance}'" if cfg.instance else "the unnamed Klepa"
+        theirs = instance.program_root(cfg.instance) / "klepa"
+        how = f"use its own command:\n{instance.command(cfg.instance)}" if theirs.exists() else "it has no command here"
+        raise ConfigError(f"this config is of {whose}, not of the Klepa whose command this is; {how}")
+
+
 def _service(action: str, config: Path | None) -> int:
     """The launchd commands that need no config; with one, they act on its instance (instance.py), without one on the
-    install whose folder this Python runs from (#488)."""
-    name = instance.running_from(Path(sys.prefix)) if config is None else load_config(config).instance
+    install whose command was typed (#488, #501)."""
+    name = instance.told(os.environ, Path(sys.prefix)) if config is None else load_config(config).instance
     who = "klepa (the unnamed install)" if name is None else f"klepa ({name})"
     if action == "uninstall":
         macos.uninstall(instance=name)
@@ -267,7 +278,7 @@ def _move(cfg: Config, args: argparse.Namespace) -> int:
     try:
         if args.draft:
             path = movefile.write_draft(cfg, OldKlepa.open(deps.old_root), datetime.now(UTC))
-            print(f"klepa: the move file is {path}; complete it, then: move --check")
+            print(f"klepa: the move file is {path}; complete it, then run:\n{cfg.locale.run('move --check')}")
             return 0
         if args.check:
             problems = movefile.check(movefile.load(cfg), OldKlepa.open(deps.old_root), cfg, datetime.now(UTC))
@@ -293,6 +304,7 @@ def _upgrade(args: argparse.Namespace) -> int:
     try:
         config_path = args.config or upgrade.core_config(instance.validate(args.instance))
         cfg = load_config(config_path)
+        _own_install(cfg)  # before Core is stopped: the commands the upgrade itself runs would be refused after it
         outcome = upgrade.upgrade(cfg, config_path, to=args.to, venv=args.venv)
     except (upgrade.UpgradeError, ValueError) as exc:
         print(f"klepa: {exc}", file=sys.stderr)
@@ -413,12 +425,13 @@ def _host(cfg: Config, action: str) -> int:
     if action == "models":
         offered = host.available_models(cfg)
         if not offered:
-            print("klepa: the account's models could not be read: sign in first (host login)", file=sys.stderr)
+            login = cfg.locale.run("host login")
+            print(f"klepa: the account's models could not be read: sign in first:\n{login}", file=sys.stderr)
             return 1
-        print("klepa: the models the account offers. Put one under [host] as host.model, then run")
-        print("service restart --config <this config>:")
+        print("klepa: the models the account offers:")
         for key, name in offered:
             print(f"  {key}  {name}")
+        print(f"Put one under [host] as host.model, then run:\n{cfg.locale.run('service restart')}")
         return 0
     if action == "status":
         for line in host.status(cfg):
@@ -440,6 +453,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "upgrade":
             return _upgrade(args)
         cfg = load_config(args.config)
+        _own_install(cfg)
         if args.command == "init":
             init_layout(cfg)
             cfg.documents_dir.mkdir(parents=True, exist_ok=True)
@@ -478,8 +492,8 @@ def main(argv: list[str] | None = None) -> int:
             _exclude_keys_from_backups(cfg)
             print(f"klepa: installed {path}; Core and its watchdog now run under launchd")
             print(
-                "If macOS asks whether Python may open the documents folder, allow it, then run: "
-                "service restart --config <this config>"
+                "If macOS asks whether Python may open the documents folder, allow it, then run:\n"
+                + cfg.locale.run("service restart")
             )
             return 0
         configure_logging()  # launchd keeps stderr in a file: a token must never reach it
@@ -526,7 +540,7 @@ def _botapi(cfg: Config, action: str, config_path: Path) -> int:
             print(f"klepa: could not keep the server's folder out of Time Machine: {problem}", file=sys.stderr)
         path = botapi.install_agent(cfg, config_path, Path(sys.executable))
         print(f"klepa: built {program} and installed {path}")
-        print("Then: run klepa botapi use")
+        print(f"Then run:\n{cfg.locale.run('botapi use')}")
         return 0
     if action == "status":
         print(f"klepa: the family bot is on the {botapi.status(cfg)}")
@@ -534,7 +548,7 @@ def _botapi(cfg: Config, action: str, config_path: Path) -> int:
     if action == "leave":  # #442: the move's rollback still sends the bot back itself (move/cutover.py)
         raise botapi.BotApiError(
             "Klepa runs only on its own Bot API server, so the family bot does not go back to the cloud; "
-            "klepa botapi status says where it is, klepa botapi use moves it back"
+            f"where it is:\n{cfg.locale.run('botapi status')}\nand to move it back:\n{cfg.locale.run('botapi use')}"
         )
     return botapi.switch(cfg, action, say=print)
 
@@ -549,7 +563,7 @@ def _import_vault(cfg: Config, root: Path, dry_run: bool) -> int:
     try:
         report = importer.run(cfg, root, dry_run=dry_run)
     except AlreadyRunning:
-        print("klepa: Core is running: stop it first (service uninstall --config <this config>)", file=sys.stderr)
+        print(f"klepa: Core is running: stop it first:\n{cfg.locale.run('service uninstall')}", file=sys.stderr)
         return 3
     except importer.NotInitialized:
         print("klepa: run init first", file=sys.stderr)
