@@ -3211,6 +3211,19 @@ def test_the_last_one_that_still_comes_again_has_not_ended(box):
     assert [entry["status"] for entry in call(box, "plan", {"id": "i1", "remind": [{}]})["reminders"]] == ["ended"]
 
 
+def test_beside_an_ended_one_what_is_still_to_come_is_named(box):
+    """The last look's: "ended" alone reads as if no reminder were left."""
+    owner(box)
+    both = [{"days_before": 1}, {}]
+    call(box, "plan", {"text": "visit", "date": "2027-01-18", "todo": False, "remind": both})
+    fired_at(box, 2027, 1, 17, 9, 0, 1)
+    at(box, 2027, 1, 18, 8, 30)
+    ended, kept = call(box, "plan", {"id": "i1", "remind": both})["reminders"]
+    assert ended == {"status": "ended", "reminder": 1}
+    assert (kept["status"], kept["reminder"], kept["when"]["time"]) == ("kept", 2, "09:00")
+    assert call(box, "plan", {"id": "i1", "text": "the visit"})["reminders"] == []
+
+
 def test_an_ended_one_is_named_once(box):
     ended_pills(box)
     call(box, "done", {"id": "i1"})
