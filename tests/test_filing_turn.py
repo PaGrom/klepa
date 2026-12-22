@@ -100,6 +100,29 @@ def test_a_shared_records_private_flag_is_ignored(fb):
     assert conn.execute("SELECT space_id FROM item").fetchone()[0] == "shared"
 
 
+def test_a_filing_says_nothing_of_who_sees_a_thing_and_ignores_the_flag(fb):
+    """Nobody reads its answer; the space is its record's (#736)."""
+    conn = fb[0].conn
+    store(conn, "r1", "member", "visit.pdf")
+    filing_run(conn, "r1")
+    made = fcall(fb, "matter", {"title": "Flat", "private": True})
+    assert (made["seen_by"], "say" in made) == ("the whole family", False)
+    assert fcall(fb, "matter", {"id": made["id"], "notes": "rent", "private": True})["status"] == "changed"
+    assert fcall(fb, "plan", {"text": "pay", "matter": made["id"], "private": True})["status"] == "planned"
+
+
+def test_a_filing_of_a_personal_record_writes_nothing_into_a_family_thing(fb):
+    """A receipt for a surprise stays out of what the family reads (#736)."""
+    conn = fb[0].conn
+    store(conn, "own", "owner", "mine.pdf", private=True)
+    filing_run(conn, "own")
+    shared = matters.new_matter(conn, space_id="shared", title="Flat", notes="", created_by="owner", now=NOW)
+    for words in ({"notes": "a receipt: a kite"}, {"title": "Flat and kite"}):
+        with pytest.raises(ToolRefused, match=r"^a filing's items go in its record's space$"):
+            fcall(fb, "matter", {"id": f"m{shared}"} | words)
+    assert tuple(conn.execute("SELECT title, notes FROM matter").fetchone()) == ("Flat", "")
+
+
 def test_a_filing_reminder_by_time_is_refused(fb):
     conn = fb[0].conn
     store(conn, "r1", "owner", "visit.pdf")

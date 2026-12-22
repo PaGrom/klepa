@@ -462,22 +462,55 @@ def _link(box: ToolBox, caller: Caller, matter: int, space: str, records: list[s
         matters.link_record(box.conn, matter, str(record["id"]), caller.person_id, now)
 
 
-FAMILY, ALONE = "the whole family", "only them"
+FAMILY, ALONE_TOO = "the whole family", "the person who writes to you"
+ALONE = f"only {ALONE_TOO}"
 SAY_WHO_SEES = "Say in two or three words who sees it, unless they said so themselves"
 FAMILY_SEES = (
-    "the whole family sees that thing, and a thing cannot be made private later: put what is private in a thing of "
-    "its own (matter with private: true)"
+    "the whole family sees that thing: put what is private in a thing of its own (matter with private: true). Only if "
+    "they said the family may know: call again without private"
 )
-STAYS_ALONE = "It stays only theirs. Did they ask to share it: make a new one for the family and move its items there"
+FAMILY_NOW = " The whole family sees it now: say so"
+STAYS_ALONE = (
+    "It stays private. Only if they asked now to share it: make a new one for the family (private: false) and move its "
+    "items there"
+)
 
 
 def _seen_by(space: str) -> str:
     return FAMILY if space == "shared" else ALONE
 
 
-def _keeps_private(caller: Caller, params: dict[str, Any], matter: sqlite3.Row | None) -> None:
-    """What is asked to be private never lands where the family reads it (#736). A filing's space is its record's."""
-    if caller.filing is None and params.get("private") and matter is not None and matter["space_id"] == "shared":
+def _item_seen_by(box: ToolBox, caller: Caller, item: int) -> str:
+    """Who reads an item: its family thing's readers, else the person and whoever its reminders go to (#736)."""
+    row = box.conn.execute(
+        "SELECT i.*, m.space_id AS thing FROM item i LEFT JOIN matter m ON m.id = i.matter_id WHERE i.id = ?", (item,)
+    ).fetchone()
+    if row["thing"] == "shared" or matters.household_bill(row):
+        return FAMILY
+    reminders = _reminders(box)
+    people = {str(row["created_by"])}
+    for reminder in reminders.on_item(item, ("active",)):
+        people.update(json.loads(reminder["recipients"]))
+    for asked in reminders.waiting(item):
+        people.update(asked["recipients"])
+    others = sorted(people - {caller.person_id})
+    return f"{ALONE_TOO}, and {', '.join(reminders.names(others))} too" if others else ALONE
+
+
+def _in_family(box: ToolBox, item: sqlite3.Row) -> bool:
+    thing = box.conn.execute("SELECT space_id FROM matter WHERE id = ?", (item["matter_id"],)).fetchone()
+    return thing is not None and bool(thing["space_id"] == "shared")
+
+
+def _keeps_private(box: ToolBox, caller: Caller, params: dict[str, Any], matter: sqlite3.Row | int | None) -> None:
+    """What is asked to be private never lands where the family reads it (#736). A filing's flag is ignored: its record
+    says whose it is."""
+    if caller.filing is not None or not params.get("private") or matter is None:
+        return
+    thing = matter
+    if isinstance(matter, int):  # an item's own
+        thing = box.conn.execute("SELECT space_id FROM matter WHERE id = ?", (matter,)).fetchone()
+    if isinstance(thing, sqlite3.Row) and thing["space_id"] == "shared":
         raise ToolRefused(FAMILY_SEES)
 
 
@@ -489,11 +522,14 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if notes is not None and len(notes) > matters.NOTES_CHARS:
         raise ToolRefused(f"notes: at most {matters.NOTES_CHARS} characters; keep them short and current")
     records = [str(item) for item in params.get("records", [])]
-    now = box.clock()
+    now, own = box.clock(), None
     with transaction(box.conn):
         if "id" in params:
             row = _matter_row(box, caller, params["id"])
-            _keeps_private(caller, params, row)
+            _keeps_private(box, caller, params, row)
+            written = title not in (None, row["title"]) or notes not in (None, row["notes"])
+            if caller.filing is not None and row["space_id"] == "shared" and written:
+                _filing_space(caller, row)  # a personal record's words stay out of what the family reads
             matter, space = int(row["id"]), str(row["space_id"])
             state = None if "close" not in params else ("closed" if params["close"] else "open")
             matters.update_matter(box.conn, matter, title=title, notes=notes, state=state, now=now)
@@ -508,6 +544,12 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             if found is not None:
                 return {"status": "already there", "id": f"m{found}", "seen_by": _seen_by(space),
                         "say": "Use this one; change it with its id"}  # fmt: skip
+            if space == "shared" and caller.filing is None:  # nor a family twin of their private one (#736)
+                own = matters.same_title(box.conn, f"personal:{caller.person_id}", title)
+            if own is not None and "private" not in params:
+                return {"status": "already there", "id": f"m{own}", "seen_by": ALONE,
+                        "say": "Use this one; change it with its id. Only if they want another one for the family: "
+                        "call again with private: false"}  # fmt: skip
             matter = matters.new_matter(
                 box.conn, space_id=space, title=title, notes=notes or "", created_by=caller.person_id, now=now
             )
@@ -516,6 +558,8 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     answer = {"status": status, "id": f"m{matter}", "seen_by": _seen_by(space)}
     if status == "made" and caller.filing is None:
         answer["say"] = SAY_WHO_SEES
+        if own is not None:
+            answer["private_one"] = f"m{own}"
     elif space != "shared" and params.get("private") is False:
         answer["say"] = STAYS_ALONE
     return answer
@@ -935,7 +979,7 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     clock = _clock(params)
     private = bool(params.get("private", False))
     matter = None if params.get("matter") is None else _open_matter(box, caller, params["matter"])
-    _keeps_private(caller, params, matter)
+    _keeps_private(box, caller, params, matter)
     space = str(matter["space_id"]) if matter is not None else (f"personal:{caller.person_id}" if private else "shared")
     if caller.filing is not None:
         space = _filing_space(caller, matter)
@@ -952,6 +996,8 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         row = box.conn.execute("SELECT * FROM item WHERE id = ?", (same,)).fetchone()
         answer: dict[str, Any] = {"status": "already there", "id": f"i{same}", "item": item_view(box, row),
                                   "say": SAME_ITEM}  # fmt: skip
+        if row["matter_id"] is not None or params.get("private"):
+            answer["seen_by"] = _item_seen_by(box, caller, same)
         if caller.filing is not None:  # nothing set, nothing asked
             return answer
         allowed = False
@@ -1002,8 +1048,8 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     answers = [_add(box, caller, item, text, rule, entry, private) for entry in entries] + skipped
     planned: dict[str, Any] = {"status": "planned", "id": f"i{item}", "reminders": answers, "say": SAID_SET,
                                "matter": None if matter is None else f"m{matter['id']}"}  # fmt: skip
-    if matter is not None:
-        planned["seen_by"] = _seen_by(space)
+    if matter is not None or params.get("private"):
+        planned["seen_by"] = _item_seen_by(box, caller, item)
     if "period" in params:  # bills PR 2a: the period a document gave
         placed = planned["period"] = _period(box, caller, item, params["period"])
         if added is not None and placed.get("status") in ("adopted", "added"):
@@ -1091,7 +1137,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     clock = _clock(params)
     item_clock = clock or (None if row["at_time"] is None else (time.fromisoformat(str(row["at_time"])), True))
     matter = None if params.get("matter") is None else _open_matter(box, caller, params["matter"])
-    _keeps_private(caller, params, matter)
+    _keeps_private(box, caller, params, row["matter_id"] if matter is None else matter)
     if caller.filing is not None and matter is not None:
         _filing_space(caller, matter)
     fact = _deadline_fact(box, caller, params["fact"]) if "fact" in params else None
@@ -1253,6 +1299,10 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     over = new_rule is not None and not plan["new"] and not reminders.on_item(item, ("active",))
     if over and reminders.on_item(item, ("done",)):  # each came as a one-off: none comes under the repeat
         changed["say"] = "Changed, but it has no reminder now: say so and offer one (remind)"
+    if row["matter_id"] is not None or matter is not None or params.get("private"):
+        changed["seen_by"] = _item_seen_by(box, caller, item)
+    if matter is not None and matter["space_id"] == "shared" and not _in_family(box, row) and caller.filing is None:
+        changed["say"] += "." + FAMILY_NOW
     if replaced:
         changed["cancelled_reminders"] = f"cancelled {len(replaced)}: the bill reminds every morning until paid"
     if "period" in params:  # bills PR 2a: the period a document gave

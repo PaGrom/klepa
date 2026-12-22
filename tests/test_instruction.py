@@ -323,9 +323,9 @@ def test_every_tool_core_allows_a_run_is_one_its_agent_is_shown():
 
 
 def test_a_gift_is_private_to_who_sends_it():
+    """#736: in what is remembered, in things and in plans alike."""
     import json
 
-    """#736: in what is remembered, in things and in plans alike."""
     text = " ".join(instruction("en").split())
     assert "Gifts are private." in text
     spec = {tool.name: tool.spec() for tool in CORE_TOOLS}

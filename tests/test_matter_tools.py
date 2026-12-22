@@ -6,6 +6,7 @@ from datetime import date, time
 import pytest
 
 from helpers import MEMBER, OWNER
+from klepa_core.host.matter_tools import ALONE
 from klepa_core.host.tools import ToolRefused
 from klepa_core.recurrence import Rule
 from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture)
@@ -354,7 +355,7 @@ def test_the_tool_modules_load_in_either_order(order):
 @pytest.mark.parametrize(("given", "sees"), [
     ({}, "the whole family"),
     ({"private": False}, "the whole family"),
-    ({"private": True}, "only them"),
+    ({"private": True}, ALONE),
 ])  # fmt: skip
 def test_a_new_thing_says_who_sees_it(box, given, sees):  # noqa: F811
     owner(box)
@@ -380,8 +381,8 @@ def test_a_personal_thing_is_not_said_to_be_shared(box):  # noqa: F811
     owner(box)
     call(box, "matter", {"title": "Gift ideas", "private": True})
     answer = call(box, "matter", {"id": "m1", "notes": "a kite", "private": False})  # a model may fill in every field
-    assert (answer["status"], answer["seen_by"]) == ("changed", "only them")
-    assert "make a new one" in answer["say"]
+    assert (answer["status"], answer["seen_by"]) == ("changed", ALONE)
+    assert answer["say"].startswith("It stays private. Only if they asked now to share it")
     assert "say" not in call(box, "matter", {"id": "m1", "notes": "a kite", "private": True})
 
 
@@ -394,6 +395,52 @@ def test_a_private_item_does_not_go_into_a_family_thing(box):  # noqa: F811
     with pytest.raises(ToolRefused, match="the whole family sees that thing"):
         call(box, "plan", {"id": "i1", "matter": "m1", "private": True})
     assert box[0].conn.execute("SELECT matter_id FROM item").fetchall()[0][0] is None
+    call(box, "plan", {"text": "a cake", "matter": "m1"})
+    with pytest.raises(ToolRefused, match="call again without private"):  # it is there already (the review)
+        call(box, "plan", {"id": "i2", "text": "a surprise: a kite", "private": True})
+    assert box[0].conn.execute("SELECT text FROM item WHERE id = 2").fetchone()[0] == "a cake"
+    call(box, "matter", {"title": "Gift ideas", "private": True})
+    assert call(box, "plan", {"id": "i2", "matter": "m2", "private": True})["seen_by"] == ALONE
+
+
+def test_who_gets_the_reminders_of_a_private_item_is_named(box):  # noqa: F811
+    owner(box)
+    call(box, "matter", {"title": "Gift ideas", "private": True})
+    both = {"date": "2027-01-20", "remind": [{"for": "both"}]}
+    told = "the person who writes to you, and Member too"
+    assert call(box, "plan", {"text": "a kite", "matter": "m1"} | both)["seen_by"] == told
+    assert call(box, "plan", {"text": "a drum", "private": True} | both)["seen_by"] == told
+    alone = call(box, "plan", {"text": "a flute", "private": True, "date": "2027-01-20", "remind": [{}]})
+    assert alone["seen_by"] == ALONE
+    assert call(box, "plan", {"id": "i3", "remind": [{"for": "both"}], "private": True})["seen_by"] == told
+    assert call(box, "plan", {"text": "a flute", "private": True} | both)["seen_by"] == told  # already there
+
+
+@pytest.mark.parametrize("private", [{}, {"private": False}])
+def test_an_item_moved_to_a_family_thing_is_said_to_be_seen_by_all(box, private):  # noqa: F811
+    owner(box)
+    call(box, "matter", {"title": "Gift ideas", "private": True})
+    call(box, "matter", {"title": "Birthday"})
+    call(box, "plan", {"text": "a kite", "matter": "m1"})
+    moved = call(box, "plan", {"id": "i1", "matter": "m2"} | private)
+    assert moved["seen_by"] == "the whole family"
+    assert "The whole family sees it now" in moved["say"]
+    later = call(box, "plan", {"id": "i1", "text": "a big kite"} | private)
+    assert later["seen_by"] == "the whole family"
+    assert "sees it now" not in later["say"]
+
+
+def test_a_family_twin_of_a_private_list_is_not_made_unasked(box):  # noqa: F811
+    owner(box)
+    call(box, "matter", {"title": "Gift ideas", "private": True})
+    again = call(box, "matter", {"title": "gift ideas"})
+    assert (again["status"], again["id"], again["seen_by"]) == ("already there", "m1", ALONE)
+    assert "private: false" in again["say"]
+    asked = call(box, "matter", {"title": "gift ideas", "private": False})
+    assert (asked["status"], asked["seen_by"], asked["private_one"]) == ("made", "the whole family", "m1")
+    member(box)
+    other = call(box, "matter", {"title": "Gift ideas"}, run_id="run-2")  # another's private one is not told of
+    assert (other["status"], other["id"]) == ("already there", "m2")
 
 
 def test_an_item_of_a_thing_says_who_sees_it(box):  # noqa: F811
@@ -401,7 +448,7 @@ def test_an_item_of_a_thing_says_who_sees_it(box):  # noqa: F811
     call(box, "matter", {"title": "Birthday"})
     call(box, "matter", {"title": "Gift ideas", "private": True})
     assert call(box, "plan", {"text": "a cake", "matter": "m1"})["seen_by"] == "the whole family"
-    assert call(box, "plan", {"text": "a kite", "matter": "m2"})["seen_by"] == "only them"
+    assert call(box, "plan", {"text": "a kite", "matter": "m2"})["seen_by"] == ALONE
     assert "seen_by" not in call(box, "plan", {"text": "buy milk"})
 
 
@@ -416,3 +463,9 @@ def test_matters_finds_another_form_of_a_word_the_exact_one_first(box):  # noqa:
     assert [m["id"] for m in call(box, "matters", {"query": "presents"})["matters"]] == ["m1", "m2"]
     assert [m["id"] for m in call(box, "matters", {"query": "present"})["matters"]] == ["m2", "m1"]
     assert call(box, "matters", {"query": "tv"})["matters"] == []
+
+
+def test_matters_does_not_take_one_year_for_another(box):  # noqa: F811
+    owner(box)
+    call(box, "matter", {"title": "Tax 2027"})
+    assert call(box, "matters", {"query": "2026"})["matters"] == []

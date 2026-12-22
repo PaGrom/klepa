@@ -351,7 +351,7 @@ def find(conn: sqlite3.Connection, person: str, query: str, limit: int = 20) -> 
     """Open matters the person sees, by how many of the query's words their title, notes, records' names and open
     items hold in some form (`stems`: "for Anna" and "Anna's" are one list, #736), then by how many as they are; the
     most recently touched first among equals. A search for the model, never a decision."""
-    words = {word.casefold(): stems(word)[0] for word in _WORD.findall(query)}
+    words = {word.casefold(): word if word.isdigit() else stems(word)[0] for word in _WORD.findall(query)}
     scored = []
     for matter in open_matters(conn, person):
         parts = [str(matter["title"]), str(matter["notes"])]
