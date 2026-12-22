@@ -297,6 +297,20 @@ def test_filing_text_gives_the_words_of_every_sending_once_newest_last(fb):
     assert told(fb, filing_run(conn, "t1")) == ['Sent with the words: "the ticket"; "for our guests"']
 
 
+def test_filing_text_gives_the_newest_words_of_a_record_sent_many_times(fb):
+    conn = fb[0].conn
+    captioned(conn, "t1", "words 1")
+    for n in (7, 3, 5, 2, 6, 4):
+        conn.execute(
+            "INSERT INTO arrival(ingest_key, evidence_id, received_at, authenticated_subject, caption) "
+            "VALUES (?, 't1', ?, 'owner', ?)",
+            (f"k{n}", f"2027-01-0{n}", f"words {n}"),
+        )
+    assert told(fb, filing_run(conn, "t1")) == [
+        "Sent with the words: " + "; ".join(f'"words {n}"' for n in (3, 4, 5, 6, 7))
+    ]
+
+
 def test_filing_text_gives_the_words_of_the_photos_a_document_was_made_of(fb):
     conn = fb[0].conn
     captioned(conn, "p1", "for our guests")
