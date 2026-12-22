@@ -52,8 +52,8 @@ async def test_core_stops_cleanly(channel_config, monkeypatch, fake_tg):
 
 
 async def test_a_heartbeat_core_never_answers_does_not_hold_the_stop(channel_config, monkeypatch, fake_tg):
-    """#566: a connection asyncio accepts in the very step Core's socket closes is dropped without a word
-    (`Server._attach`), so nobody answers it; the scripted plugin's last heartbeat then held the test for 300 s."""
+    """#566: a connection asyncio accepts just as Core's socket closes is forgotten (`Server._attach`), still open, and
+    nobody answers it; the scripted plugin's last heartbeat then held the test for 300 s."""
     core = await ChannelCore(channel_config(), monkeypatch, fake_tg).__aenter__()
     lost = asyncio.Event()
 
@@ -82,6 +82,8 @@ async def test_the_scripted_plugin_gives_a_heartbeat_up_when_the_real_one_does(s
     async with server:
         heartbeat = asyncio.create_task(fakeadapter.FakeAdapter(short_dir / "a.sock", b"key").heartbeat())
         await asyncio.wait({heartbeat}, timeout=10)
-        assert heartbeat.done()
+        gave_up = heartbeat.done()
+        heartbeat.cancel()  # else the server's close would wait for it, 300 s
+        assert gave_up
         with pytest.raises(TimeoutError):
             await heartbeat
