@@ -1131,6 +1131,52 @@ test("each attempt of a run needs Core's instruction and Core's pass of its own"
   }
 });
 
+test("the text of a hold is no answer: its send is told to nobody, whether OpenClaw names its run or not", async () => {
+  const { core, hooks, admit, cleanup } = sending("SAVED, answer later");
+  try {
+    for (const [runId, named] of [["held-1", undefined], ["replay-9", "replay-9"]] as const) {
+      assert.equal((await admit(runId, "333082"))?.outcome, "block");
+      const wrapped = { text: "Your message could not be sent: SAVED, answer later (blocked by klepa-adapter)", isError: true };
+      hooks.reply_payload_sending({ payload: wrapped, runId }, { conversationId: "telegram:333082" });
+      for (const success of [true, false]) {
+        await hooks.message_sent({ success, content: "SAVED, answer later", to: "333082", runId: named }, { conversationId: "333082" });
+      }
+    }
+    await settle();
+    assert.ok(!core.seen.some((m) => m.type === "turn_sent"));
+  } finally {
+    cleanup();
+  }
+});
+
+test("an attempt's end Core missed is not told once the run's next attempt began", async () => {
+  let down = false;
+  const core = fakeCore((m) => (m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: [] } : { ok: true, outcome: "pass" }));
+  const post: Post = async (socket, body, signature) => {
+    if (down) throw new Error("connect ENOENT");
+    return core.post(socket, body, signature);
+  };
+  const { link: one, cleanup } = link(post);
+  try {
+    const retries = new Retries(() => {}, Date.now, false);
+    const hooks = hookHandlers(one, () => {}, { retries, masker: tableMasker() });
+    const ctx = { runId: "late-end", chatId: "1", senderId: "1", sessionKey: "agent:main:telegram:direct:1" };
+    await hooks.before_prompt_build({}, ctx);
+    down = true;
+    await hooks.agent_end({ success: true }, ctx);
+    down = false;
+    assert.equal(retries.size, 1);
+    await hooks.before_prompt_build({}, ctx);
+    await retries.flush();
+    assert.equal(retries.size, 0);
+    assert.ok(!core.seen.some((m) => m.type === "turn_end"));
+    await hooks.agent_end({ success: true }, ctx);
+    assert.equal(core.seen.at(-1)?.type, "turn_end");
+  } finally {
+    cleanup();
+  }
+});
+
 test("an error of an earlier turn in the session is not this attempt's", () => {
   const old = { role: "assistant", content: [], stopReason: "error", errorMessage: "401 refused" };
   const question = { role: "user", content: "and now?" };
@@ -1519,7 +1565,7 @@ test("a failed send with no run is told by the run whose reply it was, else not 
   const core = fakeCore(() => ({ ok: true, instruction: "I", tools_allow: [], outcome: "pass" }));
   const { link: one, cleanup } = link(core.post);
   try {
-    const hooks = hookHandlers(one, () => {}, { retries: new Retries(() => {}, Date.now, false) });
+    const hooks = hookHandlers(one, () => {}, { retries: new Retries(() => {}, Date.now, false), masker: tableMasker() });
     await hooks.before_prompt_build({}, { runId: "r1", sessionKey: "agent:main:telegram:direct:42" });
     await hooks.before_agent_run({ prompt: "hi" }, { runId: "r1", sessionKey: "agent:main:telegram:direct:42" });
     hooks.reply_payload_sending(
@@ -1543,8 +1589,8 @@ test("a failed send is matched only to a reply in its own chat", async () => {
   const { link: one, cleanup } = link(core.post);
   try {
     const retries = new Retries(() => {}, Date.now, false);
-    const first = hookHandlers(one, () => {}, { retries });
-    const second = hookHandlers(one, () => {}, { retries }); // OpenClaw registers the plugin twice
+    const first = hookHandlers(one, () => {}, { retries, masker: tableMasker() });
+    const second = hookHandlers(one, () => {}, { retries, masker: tableMasker() }); // OpenClaw registers the plugin twice
     const session = (chat: number) => `agent:main:telegram:direct:${chat}`;
     for (const [runId, chat] of [["rb", 7], ["ra", 42]] as const) {
       await first.before_prompt_build({}, { runId, sessionKey: session(chat) });
