@@ -2122,7 +2122,8 @@ never reaches the model:
   question was, for OpenClaw takes the topic from the message, and Core's own turns name it. Core's keys follow
   (`Agents.person_key`, `topics.tab_of`): files, replays, quick answers, the forget. A question in one place waits for a
   file still read in the other. It has a turn of its own then, for its answer goes there, and Core starts it together
-  with the file's (`FileTurns.release`), so nothing written later overtakes it. The System tab, and any topic Klepa
+  with the file's (`FileTurns.release`). What is written while these are being started waits for them too, so nothing
+  overtakes the file or an earlier question. The System tab, and any topic Klepa
   did not make for the conversation, keep a session of their own.
   - **When the tab is not bound**: OpenClaw stores bindings, and reads them before it takes messages, so a restart needs
     nothing. Deleting or resetting the session takes its bindings with it, until the next heartbeat (5 s); so does the

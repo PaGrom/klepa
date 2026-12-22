@@ -69,7 +69,8 @@ class FileTurns:
         self.clock = clock
         self.mono = mono
         self.zone = zone
-        self.release: Callable[[int], Awaitable[None]] | None = None  # the replay runs a held text now (Replay.press)
+        self.release: Callable[[int], Awaitable[bool]] | None = None  # the replay runs a held text now (Replay.press)
+        self.starting: set[int] = set()  # the chats whose files' turn is being started: a text of theirs waits for it
         self.waits: Callable[[sqlite3.Row], bool] = lambda row: (
             False
         )  # for another file (ChannelIntake.waits_for_files)
@@ -87,13 +88,16 @@ class FileTurns:
         if self.holding() or self.queue.held():
             return
         for row in self._waiting():
+            if self._gone(row):
+                continue  # cancelled while the one before it was started
             self._join_held(row)
+            self.starting.add(int(row["chat_id"]))
             message = self.queue.issue(row)
             if message is None:  # the batch is gone: the texts held for it go on alone (M1)
+                self.starting.discard(int(row["chat_id"]))
                 self.conn.execute("UPDATE host_message SET joined_to = NULL WHERE joined_to = ?", (row["id"],))
                 continue
-            if await self._start(row, f"{REPLAY_PREFIX}{int(row['id'])}", message, boot):
-                await self._release_held(row)
+            await self._start_all(row, f"{REPLAY_PREFIX}{int(row['id'])}", message, boot)
         window_over = self.mono() - self._ready_since[1] >= RESUME_WINDOW_SECONDS
         for row in self._unanswered(boot, window_over):
             first = f"{REPLAY_PREFIX}{int(row['id'])}"
@@ -111,7 +115,8 @@ class FileTurns:
             self.conn.execute("UPDATE host_message SET replayed_at = ? WHERE id = ?", (self.clock(), row["id"]))
             message = self.queue.message_of(row)
             if message is not None:
-                await self._start(row, run_id, message, boot)
+                self.starting.add(int(row["chat_id"]))
+                await self._start_all(row, run_id, message, boot)
 
     def _waiting(self) -> list[sqlite3.Row]:
         """The batches whose turn may start now, oldest first: a chat's later batch waits for its earlier one. Never
@@ -149,22 +154,42 @@ class FileTurns:
         ]
         self.conn.executemany("UPDATE host_message SET joined_to = ? WHERE id = ?", [(batch["id"], i) for i in held])
 
+    async def _start_all(self, batch: sqlite3.Row, run_id: str, message: dict[str, Any], boot: str) -> None:
+        """The files' turn, and right behind it what the person asked meanwhile."""
+        try:
+            if await self._start(batch, run_id, message, boot):
+                await self._release_held(batch)
+        finally:
+            self.starting.discard(int(batch["chat_id"]))
+
+    def _gone(self, batch: sqlite3.Row) -> bool:
+        row = self.conn.execute("SELECT cancelled_at FROM host_message WHERE id = ?", (batch["id"],)).fetchone()
+        return row is None or row[0] is not None
+
     async def _release_held(self, batch: sqlite3.Row) -> None:
-        """#718: what the person asked in the other place of the same conversation while the files were read has a turn
-        of its own, for its answer goes there. It starts now: the gateway runs it right behind the files' turn, before
-        anything they write after it."""
-        if self.release is None:
-            return
-        held = self.conn.execute(
+        """#718: what the person asked in the other place of the same conversation while the files were read, or
+        anywhere in it while their turn was being started, has a turn of its own, for its answer goes there. It starts
+        now, in order: the gateway runs it right behind the files' turn, before anything they write after it. One the
+        gateway did not take stops the rest, which the replay takes in order then."""
+        released: set[int] = set()
+        while self.release is not None:
+            row = next((row for row in self._held(batch) if int(row["id"]) not in released), None)
+            if row is None:
+                return
+            released.add(int(row["id"]))
+            if not await self.release(int(row["source_update_id"])):
+                return
+
+    def _held(self, batch: sqlite3.Row) -> list[sqlite3.Row]:
+        rows = self.conn.execute(
             "SELECT m.* FROM host_message m WHERE m.kind = 'text' AND m.chat_id = ? AND m.sender_id = ? "
             "AND m.message_id > ? AND m.spooled_at IS NOT NULL AND m.answered_at IS NULL AND m.missed_at IS NULL "
             "AND m.cancelled_at IS NULL AND m.joined_to IS NULL AND m.replayed_at IS NULL "
-            "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id) ORDER BY m.message_id",
+            "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id) "
+            "AND NOT EXISTS (SELECT 1 FROM host_update u WHERE u.host_message_id = m.id) ORDER BY m.message_id",
             (batch["chat_id"], batch["sender_id"], int(batch["message_id"]) % PART_STRIDE),
         ).fetchall()
-        for row in held:
-            if self.of_one_talk(batch, row) and not self.waits(row):
-                await self.release(int(row["source_update_id"]))
+        return [row for row in rows if self.of_one_talk(batch, row) and not self.waits(row)]
 
     def of_one_talk(self, one: sqlite3.Row, other: sqlite3.Row) -> bool:
         """Both are of one conversation: Klepa's tab and the chat itself are (#718)."""

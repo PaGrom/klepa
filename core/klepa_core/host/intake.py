@@ -19,7 +19,7 @@ import sqlite3
 import stat
 import time
 import unicodedata
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Collection, Coroutine
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -124,11 +124,13 @@ class ChannelIntake:
         self._files_lock = asyncio.Lock()
         self._lock = asyncio.Lock()  # one message at a time through the gatekeeper, as its own loop takes them
         # 1b-8 (#350): a quick answer pressed is the person's word, which the replay runs at once (Replay.press)
-        self.pressed: Callable[[int], Coroutine[Any, Any, None]] | None = None
+        self.pressed: Callable[[int], Coroutine[Any, Any, object]] | None = None
+        self.starting: Collection[int] = ()  # the chats whose files' turn is being started (FileTurns.starting)
+        self.boot: Callable[[], str | None] = lambda: None  # the gateway's now: a run of another died with it
         self.agents = Agents()  # whose key a chat's session has (#494)
         self.running_time: Callable[[], float] = clock  # the replay's: the gateway's running time
         self._held_from: dict[int, float] = {}  # row id: the running time its hold for a file was first asked about
-        self._replays: set[asyncio.Task[None]] = set()  # kept till they end: the loop holds tasks only weakly
+        self._replays: set[asyncio.Task[object]] = set()  # kept till they end: the loop holds tasks only weakly
         # #353, #364: the raw Telegram message OpenClaw keeps until the dispatch ends (host/ingress.read_update)
         self.updates: Callable[[int], Coroutine[Any, Any, dict[str, Any] | None]] | None = None
         # #388, #560: the raw messages of an album's parts, by its chat and Telegram's media_group_id (read_album)
@@ -252,9 +254,9 @@ class ChannelIntake:
 
     def _replaying(self, row: sqlite3.Row) -> bool:
         live = self.queue.conn.execute(
-            "SELECT 1 FROM host_run WHERE host_message_id = ? AND ended_at IS NULL AND expires_at > ? "
+            "SELECT 1 FROM host_run WHERE host_message_id = ? AND ended_at IS NULL AND expires_at > ? AND boot_id = ? "
             "AND substr(run_id, 1, ?) = ?",
-            (row["id"], self.clock(), len(REPLAY_PREFIX), REPLAY_PREFIX),
+            (row["id"], self.clock(), self.boot(), len(REPLAY_PREFIX), REPLAY_PREFIX),
         ).fetchone()
         return live is not None
 
@@ -268,15 +270,18 @@ class ChannelIntake:
         """The conversation of a chat and topic: Klepa's own tab and the chat itself are one (#718)."""
         return None if thread is not None and thread == tab_of(self.journal.conn, chat) else thread
 
-    def waits_for_files(self, row: sqlite3.Row) -> bool:
+    def waits_for_files(self, row: sqlite3.Row, *, started: bool = False) -> bool:
         """#342 (v2's #198): a text whose sender's file, sent before it in that conversation, is not yet the model's:
         taken and still journaled 'new' (until the batcher makes its batch), or a batch not yet issued. It waits for
         the file's turn, which takes it (host/files.py), at most FILE_HOLD_SECONDS; a cancelled batch lets it go on
         alone. Klepa's tab and the chat itself are one conversation (#718): a text in one waits for a file in the other,
-        and then has a turn of its own behind the file's, for its answer goes where it was asked."""
+        and then has a turn of its own behind the file's, for its answer goes where it was asked. So does any text while
+        the files' turn is being started, which takes seconds; `started`: it was."""
         if row["kind"] != "text" or self._hold_over(row):
             return False
         chat, sender, message_id = int(row["chat_id"]), int(row["sender_id"]), int(row["message_id"])
+        if chat in self.starting and not started:
+            return True
         talk = self._talk(chat, self._thread(row["source_update_id"]))
         for _, update in self.journal.pending():
             message = update.get("message") or {}
