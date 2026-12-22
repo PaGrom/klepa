@@ -1,5 +1,7 @@
 """How the suite itself runs (#71): in parallel, except the live suites, which run alone."""
 
+import pytest
+
 from helpers import live_suite_refusal, silent_hang
 
 
@@ -62,3 +64,21 @@ def test_the_live_smoke_set_is_the_gateways_basics():
         # #442: a model refusal at the gate, in channel mode like the rest
         "test_a_model_that_refuses_the_token_stops_the_host_with_an_alert",
     }
+
+
+def test_a_plain_test_never_waits_for_the_disk(tmp_path):
+    """#478: a flush through the disk's own cache guards against a power cut, which no test here can make."""
+    from klepa_core import db, durable, journal
+
+    for connect in (db.connect, journal.connect):  # the name itself, and a module that imported it
+        assert connect(tmp_path / f"{connect.__module__}.db").execute("PRAGMA synchronous").fetchone()[0] == 0
+    assert durable.full_fsync.__module__ == "conftest"
+
+
+@pytest.mark.flushes
+def test_a_test_of_the_flushes_themselves_has_the_real_ones(tmp_path):
+    from klepa_core import db, durable, journal
+
+    for connect in (db.connect, journal.connect):
+        assert connect(tmp_path / f"{connect.__module__}.db").execute("PRAGMA synchronous").fetchone()[0] == 2
+    assert durable.full_fsync.__module__ == "klepa_core.durable"

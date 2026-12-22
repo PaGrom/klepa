@@ -6,6 +6,7 @@ import pytest
 from klepa_core import db
 
 
+@pytest.mark.flushes
 def test_connect_sets_durability_pragmas(tmp_path):
     conn = db.connect(tmp_path / "core.db")
     assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
