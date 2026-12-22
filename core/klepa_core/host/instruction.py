@@ -139,6 +139,10 @@ def week_instruction(language: str) -> str:
 
 ASK_PAYMENT, SAY_FILED = "klepa__ask_payment", "klepa__say_filed"
 FILING_TOOLS = (MATTERS, MATTER, PLAN, DONE, ASK_PAYMENT, SAY_FILED)  # a record's filing (bills PR 2a)
+# what the background jobs on main call, each its own part (#621)
+BACKGROUND_TOOLS = frozenset(
+    (*READER_TOOLS, *WEEK_TOOLS, *NUDGE_TOOLS, *ARRANGE_TOOLS, *EXTRACTOR_TOOLS, *FILING_TOOLS)
+)
 
 _FILING = """\
 # Klepa filing

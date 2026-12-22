@@ -126,7 +126,7 @@ again. Then upgrade as usual. An install made by hand, with no setup behind it, 
 
 ## Restoring from a snapshot
 
-Every night Core keeps a signed snapshot of its database in `<documents>/_klepa/snapshots/`. The documents folder
+Every night Core keeps a signed snapshot of its database, with what it noted about each member, in `<documents>/_klepa/snapshots/`. The documents folder
 alone is enough to bring Klepa back on another Mac:
 
 `KLEPA_HOME` below is the program folder: `~/Library/Application Support/Klepa/<instance>` for a Klepa made by

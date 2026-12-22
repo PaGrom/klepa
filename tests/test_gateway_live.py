@@ -50,9 +50,8 @@ from klepa_core.host import install as host
 from klepa_core.host import memoryassets, reference
 from klepa_core.host import runtime as rt
 from klepa_core.host.adapter import AdapterServer
-from klepa_core.host.instruction import TOOLS
+from klepa_core.host.instruction import BACKGROUND_TOOLS, REMINDER_TOOLS, TOOLS
 from klepa_core.host.served import RUNTIME_CARRIER as CARRIER
-from klepa_core.host.supervisor import HostTiming
 
 RUNTIME = os.environ.get("KLEPA_TEST_RUNTIME")
 pytestmark = pytest.mark.skipif(not RUNTIME, reason="needs KLEPA_TEST_RUNTIME: an installed host runtime")
@@ -93,12 +92,6 @@ def linked_runtime(folder: Path) -> rt.Runtime:
     for path in (real.node_dir, real.openclaw_dir):
         (folder / path.name).symlink_to(path)
     return runtime
-
-
-# Core's own first heartbeat is 30 s (spec 4.6). Four stands' gateways starting at once on one Mac take a median 20 s to
-# theirs, at most about 30 s: that cut three tests off in #442's full run (2026-12-20). So a stand under parallel
-# workers gets 60 s; one run alone (`-n 0`) keeps Core's 30 s, so a gateway that got slow alone still fails here (#554).
-STAND_FIRST_HEARTBEAT = 60.0 if os.environ.get("PYTEST_XDIST_WORKER") else HostTiming().first_heartbeat
 
 
 @contextlib.asynccontextmanager
@@ -164,11 +157,8 @@ async def live_stand(
     host.login(cfg, DUMMY_TOKEN)
     if before_start is not None:
         before_start(cfg)
-    timing = HostTiming(first_heartbeat=STAND_FIRST_HEARTBEAT)
     stop = asyncio.Event()
-    core = asyncio.create_task(
-        run_service(cfg, stop, copy_interval=0.2, retry_seconds=1.0, documents_grace=0.0, host_timing=timing)
-    )
+    core = asyncio.create_task(run_service(cfg, stop, copy_interval=0.2, retry_seconds=1.0, documents_grace=0.0))
     current = Live(cfg, fake_tg, service_tg, core, stop, label)
     try:
         yield current
@@ -390,7 +380,7 @@ async def test_a_persons_text_reaches_the_model_with_cores_instruction(stand_arg
         # list is refused, by OpenClaw and by the plugin. In channel mode the person's turn runs on their own agent
         # (#494), which also has its memory tools and the flush's read and write; the plugin refuses the two in a turn
         offered = set(fake_model.requests[-1].tools)
-        assert set(TOOLS) <= offered
+        assert {name for name in offered if name.startswith("klepa__")} == {*TOOLS, *REMINDER_TOOLS}  # #621: no job's
         # OpenClaw adds apply_patch with write, though no list names it: the plugin refuses it in every run
         own = {*reference.MEMBER_TOOLS, "apply_patch"}
         assert not [name for name in offered if not name.startswith("klepa__") and name not in own]
@@ -1907,6 +1897,8 @@ async def test_channel_a_photo_is_read_by_a_job_on_its_own_session(stand_args, f
         assert [row["text"] for row in query(live.cfg, saved)] == [f"the words on {first}", f"the words on {second}"]
         later = [request for request in fake_model.requests if f"Read record {second}" in json.dumps(request.messages)]
         assert later
+        shown = {name for name in later[-1].tools if name.startswith("klepa__")}
+        assert shown == BACKGROUND_TOOLS  # #621: main is shown the jobs' tools only
         assert all(first not in json.dumps(request.messages) for request in later)  # its own session, nothing earlier
         assert not [text for text in live.sent() if "words on" in text]  # a job's reply reaches nobody
         runs = [row["run_id"] for row in query(live.cfg, "SELECT run_id FROM host_run WHERE run_id LIKE 'job-%'")]
@@ -2771,6 +2763,43 @@ async def test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds
             assert str(OWNER).encode() not in raw
 
 
+async def test_g4_notes_a_restore_put_back_are_found_by_the_member_they_belong_to(stand_args, fake_model, tmp_path):
+    """G4 (#494 part E): on a new Mac OpenClaw has no index and no sessions: the notes a snapshot brought back are
+    files Core wrote before the gateway ever ran, and OpenClaw finds them, for their own member only."""
+    from klepa_core import notes
+    from klepa_core.host import standins
+
+    def script(request):
+        if "WHERE-IS-IT" in request.human and not request.tool_results:
+            return fakemodel.Call("memory_search", {"query": "bike lock code"})
+        if request.tool_results:
+            return fakemodel.Say("FOUND: " + request.tool_results[-1])
+        return fakemodel.Say("OK")
+
+    def restored(cfg):
+        """What the other Mac noted, as its snapshot holds it, put back here before the first start."""
+        there, taken = tmp_path / "other-mac" / "host", tmp_path / "taken.db"
+        with contextlib.closing(db.connect(cfg.core_db_path)) as conn:
+            index = standins.assign(conn, cfg.members)
+            conn.execute("VACUUM INTO ?", (str(taken),))
+        note = there / f"workspace-m{index['member']}" / "memory" / "2026-12-01.md"
+        note.parent.mkdir(mode=0o700, parents=True)
+        note.write_text("- bike lock code ZEBRA42\n")
+        with contextlib.closing(sqlite3.connect(taken, isolation_level=None)) as copy:
+            assert notes.save(there, copy).done == 1
+        assert notes.bring_back(cfg.host_dir, taken).done == 1
+
+    fake_model.script = script
+    async with stand(stand_args, fake_model, before_start=restored) as live:
+        await ready(live)
+        live.telegram.add_text(MEMBER, "WHERE-IS-IT?")
+        await wait_until(lambda: any("FOUND:" in text for text in live.sent()), timeout=90)
+        assert "ZEBRA42" in next(text for text in live.sent() if "FOUND:" in text)
+        live.telegram.add_text(OWNER, "WHERE-IS-IT?")
+        await wait_until(lambda: sum("FOUND:" in text for text in live.sent()) == 2, timeout=90)
+        assert "ZEBRA42" not in [text for text in live.sent() if "FOUND:" in text][1]
+
+
 async def test_g7_every_request_of_a_turn_a_flush_a_compaction_and_a_search_passes_the_guard(stand_args, fake_model):
     """G7: the provider-side requests equal the guarded ones: OpenClaw's own runs (a flush, a compaction's summary, a
     search's turn) go through before_model_request like a person's turn, so the guard's witness never misses one and
@@ -2790,7 +2819,9 @@ async def test_g7_every_request_of_a_turn_a_flush_a_compaction_and_a_search_pass
         await ready(live)
         for n, tokens in enumerate((10, 25000, 31500, 10, 10)):  # near compaction: a flush; then over it: a compaction
             fake_model.prompt_tokens = tokens
-            live.telegram.add_text(MEMBER, f"turn {n}: FIND the parcel" if n == 4 else f"turn {n}: the parcel")
+            # long enough that not all of it fits beside the prompt: else a compaction has nothing to cut
+            words = "" if n > 2 else " and where it lies" * 180
+            live.telegram.add_text(MEMBER, f"turn {n}: FIND the parcel" if n == 4 else f"turn {n}: the parcel{words}")
             await wait_until(lambda n=n: sum(text == "OK" for text in live.sent()) > n, timeout=120)
         humans = [request.human for request in fake_model.requests]
         assert any(FLUSH_TASK in human for human in humans)

@@ -163,10 +163,10 @@ The data directory must be mode 0700, on a local disk, and never inside iCloud o
 ├─ pictures/                  0700: each photo drawn once for the model, by its original's SHA-256 (stage 2c-2)
 ├─ jobs.stale-<time>/         a jobs folder Core could not remove at a start, moved aside (rare; remove it by hand)
 ├─ core.lock                  one Core per data directory
-├─ snapshots/                 signed snapshots of core.db, <day>-g<generation>/
+├─ snapshots/                 signed snapshots of core.db and the members' notes, <day>-g<generation>/
 ├─ logs/                      Core's stdout and stderr under launchd, 0600, tokens redacted
 ├─ run/adapter.sock           the adapter plugin's Unix socket, 0600
-├─ host/                      0700, out of Time Machine and snapshots: Core's own gateway
+├─ host/                      0700, out of Time Machine; a snapshot takes the members' notes from it: Core's own gateway
 │  ├─ openclaw.json           the reference config Core writes; OpenClaw may not change it
 │  ├─ gateway.token           0600: the gateway's own auth token, a secret like those in keys/
 │  ├─ applied.sha256          the digest of the config, adapter, plist and Core's tools Core last loaded
@@ -267,8 +267,27 @@ It is signed with HMAC-SHA256 over canonical JSON. A card without a valid signat
 - A snapshot is built under a `.partial-` name and renamed when complete, locally and then in `documents/_klepa/snapshots/<day>-g<generation>/`. A crash leaves nothing under a final name, and the start-up sweep removes the rest.
 - Retention counts good snapshots only: the latest of each of the last 14 days and the first of each of the last 12 months. A snapshot that failed its integrity check stays two weeks for diagnosis and is never copied.
 - `privacy_journal_head` is the privacy journal's head when the snapshot was taken (below).
-- The host's messages that wait to be sent are blanked in the copy: a snapshot never holds a family conversation.
+- **What each member's agent noted** goes with it (`klepa_core/notes.py`; #494 part E): OpenClaw's memory files of each
+  current member's agent, `MEMORY.md` and `memory/*.md`, as a table (`agent_note`) of the copy of `core.db`. So the notes
+  are always those of the `core.db` they lie in, under its checksum and signature, and are kept, copied and removed with
+  it; no file of theirs lies in the documents folder to be opened by itself. The live `core.db` never has the table. Only
+  plain files are read, never a link. A note that cannot be read is passed over and the owner is told
+  (`notes_not_saved`): it holds back neither the others nor the snapshot. A member who left takes their notes out.
+  Nothing else of OpenClaw's is taken: its stores hold the model's sign-in, the search index is built again from the
+  notes, and the sessions are not needed.
+- The host's messages that wait to be sent are blanked in the copy, and `core.db` keeps no message's text. What a
+  snapshot does hold of a conversation is what was drawn from it: facts with their quotes, reminders, and the notes, the
+  model's own digest of each person's talk.
 - The signing key lives in `keys/` and on paper: `keys paper-backup` prints it for the owner.
+
+```mermaid
+flowchart LR
+    DB[(core.db)] -->|VACUUM INTO| P[(the copy, .partial-day-g)]
+    W["host/workspace-m1, m2, …<br/>MEMORY.md, memory/*.md"] -->|plain files, a table of the copy| P
+    P -->|checked, SHA-256, signed| S[snapshots/day-g]
+    S -->|copied, checked again| D[documents/_klepa/snapshots/day-g]
+    O["OpenClaw's stores<br/>sign-in, sessions, index"] -. never .-> P
+```
 
 **The privacy journal (D24; stage 4c part 4A).** Code: `klepa_core/privacy.py`.
 - **What goes in:** a person's hide of a fact or a habit (`forget`), and its undo. Each is one entry, written in the
@@ -344,12 +363,17 @@ stopped (`service uninstall`).
      later today runs at its time.
    - Messages that came in after the snapshot are not handled again. The report counts them per person, never with
      their text.
-6. **The report**, in the terminal and then in the service bot. It lists:
+6. **The members' notes** (#494 part E). Once `core.db` is in place, each note of the snapshot that is not there now is
+   put back into its member's agent. A note that is there stays as it is: it is at least as new, so a restore for
+   `core.db`'s sake takes nothing Klepa noted since, and on a new Mac all of them come back. Nothing is overwritten or
+   removed, and nothing is written through a link. The terminal says how many came back, stayed or failed. `forget` hides
+   facts and habits in `core.db` only, so what a note says of a thing hidden since comes back with it (#627).
+7. **The report**, in the terminal and then in the service bot. It lists:
    - members and roles to confirm, as the config has them;
    - what was hidden, shown, recreated or set aside;
    - what was not sent;
    - the messages since the snapshot.
-7. **HOLD of restore.** At start, Core holds until the owner presses «Leave the restore» under the report:
+8. **HOLD of restore.** At start, Core holds until the owner presses «Leave the restore» under the report:
    - updates are only journalled;
    - a member hears the fixed `hold` answer once an hour;
    - nothing else runs: no host, reminders, readings or drafts;
@@ -1322,7 +1346,7 @@ flowchart LR
 **The adapter plugin** (`host/openclaw/adapter/index.ts`: TypeScript that OpenClaw and Node run without a build step):
 - it registers `message_received`, `before_dispatch`, `before_prompt_build`, `before_agent_run`, `llm_input`, `before_model_request`, `model_call_ended`, `before_tool_call`, `reply_payload_sending`, `message_sending`, `message_sent`, `agent_end`, `before_message_write` and `tool_result_persist`, a handler for the presses of Core's buttons, and a background service that sends the heartbeat;
 - without Core it claims nothing in `before_dispatch`, and `before_agent_run`, a gate that OpenClaw fails closed, blocks the turn; `before_agent_run` reports the SHA-256 of the run's prompt and its length in UTF-16 units to Core, never its text;
-- `before_prompt_build` gives the gateway Core's instruction as the whole system prompt (`systemPrompt`), so none of OpenClaw's own prompt reaches the model: not its runtime line with the Mac's computer name, not the workspace and documentation paths with the account name (the canary test of stage 2b-2). The one line of it the model needs went with it: the gateway adds runtime context, notes on the session so far and the date and zone: until OpenClaw 2026.9 a block inside a person's message (`<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>` … `<<<END_OPENCLAW_INTERNAL_CONTEXT>>>`), since 2026.10 a message of its own next to it (`OpenClaw runtime context:` … `End OpenClaw runtime context.`; after it until 2026.12, before it since). Core's instruction says what both are, that the person's message next to it is the request, and never to mention it (found in the live run), and no served text may hold any of these delimiters; it also narrows the turn's tools to Core's. Since OpenClaw 2026.12 (#485) the gateway keeps the prompt stable for its cache: the model sees all of Core's tools every turn, and a call outside the turn's list is refused, by OpenClaw and by the adapter's `before_tool_call`; and a changed instruction keeps its first version as the system prompt, its changed sections coming as a message that starts `System prompt update.`, which Core's instruction names and no served text may hold;
+- `before_prompt_build` gives the gateway Core's instruction as the whole system prompt (`systemPrompt`), so none of OpenClaw's own prompt reaches the model: not its runtime line with the Mac's computer name, not the workspace and documentation paths with the account name (the canary test of stage 2b-2). The one line of it the model needs went with it: the gateway adds runtime context, notes on the session so far and the date and zone: until OpenClaw 2026.9 a block inside a person's message (`<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>` … `<<<END_OPENCLAW_INTERNAL_CONTEXT>>>`), since 2026.10 a message of its own next to it (`OpenClaw runtime context:` … `End OpenClaw runtime context.`; after it until 2026.12, before it since). Core's instruction says what both are, that the person's message next to it is the request, and never to mention it (found in the live run), and no served text may hold any of these delimiters; it also narrows the turn's tools to Core's. Since OpenClaw 2026.12 (#485) the gateway keeps the prompt stable for its cache: the model sees all of its agent's tools every turn, and a call outside the turn's list is refused, by OpenClaw and by the adapter's `before_tool_call`; and a changed instruction keeps its first version as the system prompt, its changed sections coming as a message that starts `System prompt update.`, which Core's instruction names and no served text may hold;
 - `before_tool_call` signs every call of Core's tools, overwriting a `_klepa` field the model wrote, and blocks every other tool and every call without a run id (Core then checks that the run's turn is registered and live);
 - `message_sending` cancels OpenClaw's own notices after a gateway restart: since OpenClaw 2026.12 "The Gateway restarted, but this run could not resume…", "I couldn't deliver my reply…" and "Follow-up completed, but OpenClaw could not deliver it…". It matches how they start, which a live test checks against the pinned OpenClaw. Core says what the person reads. A notice Core took for the answer would mark the person's message answered, and Core would then refuse the recovered turn that really answers it. That was found running the live suite on four workers (2026-12-05).
 - `reply_payload_sending` sends a reply as text: media are dropped, so a `MEDIA:` line cannot make OpenClaw lose the whole reply; OpenClaw's English report of a model error, which it sends whatever `errorPolicy` says, becomes Core's text in the installation's language; and a blocked turn's text loses OpenClaw's "Your message could not be sent" wrapper. For a turn that reached the model it reports to Core how the turn replied, with the failure's kind from OpenClaw's fixed copy: `auth` (log in again), `billing` (the account's credit), `context` (the conversation is too long for the model), `storage` (the gateway cannot save it), `model` (not found), `rate_limit`, `timeout`, `provider`, else `other`;
@@ -1429,7 +1453,7 @@ sequenceDiagram
         O->>OC: models auth list (until it can tell)
         OC-->>O: profile listed
         O->>K: release the lock
-        C->>C: the gate's 30 s wait for a heartbeat runs out
+        C->>C: the gate's 60 s wait for a heartbeat runs out
         C->>K: mark says "stopped" (read once, honoured within 120 s of the end of login)
         C->>L: bootstrap, then the start gate (probe up to 150 s)
     end
@@ -1462,7 +1486,7 @@ stateDiagram-v2
     STOPPED --> STARTING: owner's Resume, or a boot other than the failed one
 ```
 
-Why a gate or a start fails (the reason the owner's alert names): `no_heartbeat` or `heartbeat:<key>` (no full heartbeat within 30 s, or one whose policy differs from Core's); `startupz`, the adapter's hooks refused in the log, or no model token stored; `probe` (the hook probe did not come back); `model_auth`; `model_silent`; `start: <why>` (Core would not or could not load the gateway: OpenClaw not installed, its state not migrated, no model token, launchd refused the bootstrap five times).
+Why a gate or a start fails (the reason the owner's alert names): `no_heartbeat` or `heartbeat:<key>` (no full heartbeat within 60 s, or one whose policy differs from Core's); `startupz`, the adapter's hooks refused in the log, or no model token stored; `probe` (the hook probe did not come back); `model_auth`; `model_silent`; `start: <why>` (Core would not or could not load the gateway: OpenClaw not installed, its state not migrated, no model token, launchd refused the bootstrap five times).
 
 The start gate, in order; anything that changes the state or the boot ends it, and the loop decides again:
 
@@ -1480,7 +1504,7 @@ sequenceDiagram
         C->>L: bootstrap klepa.gateway (up to 5 tries)
         L->>G: start
     end
-    G-->>C: full heartbeat (policy, plugin hash, hooks), within 30 s
+    G-->>C: full heartbeat (policy, plugin hash, hooks), within 60 s
     C->>G: /startupz (up to 60 s), no hook refusal in the log since start, model token stored
     C->>G: probe 1 (agent RPC, a session of its own)
     G-->>C: before_prompt_build, before_agent_run
@@ -1499,7 +1523,7 @@ sequenceDiagram
         C->>C: RUNNING, one alert: people get Core's apology until the provider answers
     end
 ```
-- **STARTING.** The gateway runs but gets no messages and sends nothing until it passes the start gate: a full heartbeat within 30 seconds, the gateway ready, and two probes. The probes are runs Core starts itself, each on a session of its own. For the first, the adapter must report `before_prompt_build` and `before_agent_run`, and Core's block must end the turn there, without the model. Hooks without `allowConversationAccess` never report, so such a host never gets messages. The second probe goes to the model, through the egress proxy. A token the model refuses stops the gateway at once, and the owner is told to log in again and press Resume, before a person's question meets it. OpenClaw itself retries a busy provider for about 80 seconds within a turn, so the probe waits up to 150 seconds, and a model that erred otherwise or stayed silent is asked once more after 30 seconds. If it still errs, the host runs anyway and the owner gets one alert: people get Core's apology for each message until the provider answers again, without waiting for anyone. If it stays silent, the gateway stops, because a person would meet silence.
+- **STARTING.** The gateway runs but gets no messages and sends nothing until it passes the start gate: a full heartbeat within 60 seconds (the spec's 30 cut healthy gateways off on a busy Mac, #554), the gateway ready, and two probes. The probes are runs Core starts itself, each on a session of its own. For the first, the adapter must report `before_prompt_build` and `before_agent_run`, and Core's block must end the turn there, without the model. Hooks without `allowConversationAccess` never report, so such a host never gets messages. The second probe goes to the model, through the egress proxy. A token the model refuses stops the gateway at once, and the owner is told to log in again and press Resume, before a person's question meets it. OpenClaw itself retries a busy provider for about 80 seconds within a turn, so the probe waits up to 150 seconds, and a model that erred otherwise or stayed silent is asked once more after 30 seconds. If it still errs, the host runs anyway and the owner gets one alert: people get Core's apology for each message until the provider answers again, without waiting for anyone. If it stays silent, the gateway stops, because a person would meet silence.
 - **RUNNING.** The host gets messages. A new `boot_id`, or a new gateway process that Core sees in launchd before its first heartbeat, means the gateway restarted; it passes the gate again, without alerts. The first probe of a gateway that replaces another waits up to 150 seconds; a first start waits 60.
 - **HOLD.** Three minutes without a heartbeat, or the owner's Pause. No turn starts and turns are blocked. While the owner has paused Klepa, the channel stays open: Core keeps receiving messages and files, and people get a fixed reply, once for what waits in a chat, again only when a new message comes, and at most once per ten minutes per chat (#418). While the adapter is silent the channel is closed: new messages wait at Telegram, and the fixed reply goes only for what Core already had. A turn already running refuses every tool call ("Klepa is paused"), so nothing it asked for goes out.
 - **STOPPED.** A failed check: the start gate, or a heartbeat that stops matching. The channel is closed, and messages wait at Telegram, for up to a day.
@@ -1629,6 +1653,11 @@ what it remembers and learns per agent, so each member has an agent of their own
 - **When.** Core stores the indexes at its start, before it builds the gateway's table, so a new member has an agent
   from their first message. An install or a hold, which run before Core, read what Core stored; a member Core has not
   numbered yet has no binding until then.
+- **What each is shown** (#621, `reference.shown_tools`). OpenClaw shows an agent all its tools in every turn, whatever
+  the turn may call, and each costs its description. So a member's agent has what a person's turn and a reminder's words
+  call, and `main` what the background jobs call (`BACKGROUND_TOOLS`): `write_week` or `save_text` is never shown to a
+  person's turn, nor `search` or `workflows` to a job. While no member has an agent, `main` keeps every tool. The
+  instruction and all a member's agent is shown of Core's stay within 8,000 tokens (`tests/test_instruction.py`).
 - **The sign-in.** The gate's model probe runs on the first member's agent, so a start (an upgrade among them) passes
   only if a member's turn can reach the model with the inherited sign-in.
 - **The upgrade.** Nothing in `core.db` stores a session key (a test keeps it so): each is built from a chat and an
@@ -1686,7 +1715,7 @@ Core's own memory (the facts and habits below, under "Memory") stays Core's; thi
   upgrade's restart may cut one; OpenClaw retries the flush on the next turn (the drain does not wait for it, #530). OpenClaw runs the flush under the
   session's own prompt (live, G8): Core's instruction, then the member's memory part, which says what a flush message
   is; its task is the run's message. `before_prompt_build` names no trigger, so the internal session alone tells it.
-- **The tool gate.** OpenClaw 2026.12 shows every tool on every turn. The plugin's `before_tool_call` refuses any tool
+- **The tool gate.** OpenClaw 2026.12 shows an agent all its tools in every turn. The plugin's `before_tool_call` refuses any tool
   outside the run's list from Core, and a file tool's path outside the member's notes: `write` and `apply_patch` only
   `memory/*.md`, `edit` also `MEMORY.md`, no `..`. `memory_search` and `memory_get` always get `corpus: "memory"`,
   set by the hook whatever the model named: with none, OpenClaw would search every source it indexes, sessions or a
@@ -1769,7 +1798,7 @@ OpenClaw reads the message, and Core learns of it only from the plugin's `before
 - **The run.** OpenClaw's session is the sender's own chat or one of its topics. `before_agent_run` passes a run of
   that session that claims an open row: the one whose text its prompt is, else the newest. After a Core restart the
   digest of an open row's text comes back from the journal, so a run never takes an older row only because Core
-  forgot it. Channel turns get all of Core's tools, `offer_answers` too: Core puts its buttons on OpenClaw's sent
+  forgot it. A person's turn gets all the tools of `instruction.TOOLS`, `offer_answers` too: Core puts its buttons on OpenClaw's sent
   answer (1b-8, below).
 - **Forwarded text.** The plugin's `llm_input` sees OpenClaw's "forwarded" context. It signs `forwarded` into the
   stamp of the run's tool calls, and Core marks the row forwarded before the tool runs. The plugin also says
@@ -3377,7 +3406,6 @@ flowchart LR
 - **The live suites:**
   - `tests/test_readers_real.py` runs the real readers alone: with `KLEPA_TEST_PROCESSORS` set, the run refuses anything but `-n 0`.
   - `tests/test_gateway_live.py` may run on up to four workers, `-n 4`; the owner agreed to this on 2026-12-05. Every test loads a launchd agent under a label of its own, with its own ports and folders. The whole suite took about ten minutes instead of 25 then; it is about 27 minutes on four workers now (2026-12-20). More workers would starve the gateways, so the run refuses `-n auto` and anything over four (`tests/test_suite_rules.py`).
-  - On parallel workers a stand gives its gateway 60 s to the first heartbeat, not Core's 30: four gateways starting at once take a median 20 s and up to about 30 s, and the spec's 30 s cut three tests off in one run (2026-12-20). A test run alone (`-n 0`) keeps Core's 30 s. Whether Core's own 30 s leaves a busy Mac enough margin is #554.
   - The check that no test's agent stays loaded runs once every worker is done (`pytest_sessionfinish`), and fails the run if one did.
   - Running on four workers found a real bug: OpenClaw's restart notice was taken for an answer (#148).
 - **When the live suites run** (the owner, 2026-12-05):

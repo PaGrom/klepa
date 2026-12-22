@@ -5,7 +5,8 @@ generation number is signed with the snapshot key; only then is the snapshot cop
 folder. On both sides a snapshot is built under a `.partial-` name and renamed only when it is complete, so an
 incomplete snapshot never appears under a final name. Retention keeps the latest good snapshot of each of the
 last 14 days and the first good one of each of the last 12 months; a snapshot that failed its integrity check
-stays two weeks for diagnosis. Nothing outside the snapshot folders is ever touched.
+stays two weeks for diagnosis. The copy also holds what each member's agent noted (notes.py). Nothing outside the
+snapshot folders is ever touched.
 
 Every method opens its own connection to core.db, so Core runs them on worker threads: `take` and `sweep`
 with asyncio.to_thread, `copy_pending` and `prune` through DocumentsFolder, because they touch that folder.
@@ -23,13 +24,13 @@ import shutil
 import sqlite3
 import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from . import __version__
+from . import __version__, notes
 from .config import Config
 from .db import connect, transaction
 from .durable import fsync_dir, full_fsync, write_exclusive
@@ -59,6 +60,7 @@ class SnapshotInfo:
     sha256: str
     size: int
     integrity: str
+    notes: notes.Taken = field(default_factory=notes.Taken)
 
 
 def dir_name(day: str, generation: int) -> str:
@@ -155,6 +157,7 @@ def _remove(base: Path, name: str) -> None:
 class Snapshotter:
     def __init__(self, cfg: Config, key: bytes, *, clock: Callable[[], float] = time.time) -> None:
         self.db_path = cfg.core_db_path
+        self.host_dir = cfg.host_dir
         self.key = key
         self.clock = clock
         self.tz = ZoneInfo(cfg.timezone)
@@ -182,6 +185,7 @@ class Snapshotter:
                 db_path = partial / "core.db"
                 conn.execute("VACUUM INTO ?", (str(db_path),))
                 _drop_host_text(db_path)
+                noted = self._notes(db_path)
                 _flush(db_path)
                 integrity = check_integrity(db_path)
                 # the final review's C1: the head of the copy itself, never of the live db, which a hide may have
@@ -213,10 +217,23 @@ class Snapshotter:
                 "UPDATE snapshot SET sha256=?, size=?, integrity=? WHERE generation=?",
                 (digest, size, integrity, generation),
             )
-            EventLog(conn).log("snapshot_taken", {"generation": generation, "integrity": integrity})
+            EventLog(conn).log(
+                "snapshot_taken",
+                {"generation": generation, "integrity": integrity, "notes": noted.done, "notes_failed": noted.why},
+            )
         if integrity != "ok":
             raise SnapshotError(f"generation {generation} fails the integrity check")
-        return SnapshotInfo(generation, day, name, digest, size, integrity)
+        return SnapshotInfo(generation, day, name, digest, size, integrity, noted)
+
+    def _notes(self, db_path: Path) -> notes.Taken:
+        """The members' notes into the copy. Their trouble never holds the snapshot back."""
+        try:
+            with contextlib.closing(sqlite3.connect(db_path, isolation_level=None)) as copy:
+                copy.execute("PRAGMA secure_delete=ON")  # a table the live db still had leaves nothing in free pages
+                with transaction(copy):
+                    return notes.save(self.host_dir, copy)
+        except (OSError, sqlite3.Error) as exc:
+            return notes.Taken(failed=1, why=type(exc).__name__)
 
     def sweep(self) -> int:
         """At start, after a crash: remove half-built snapshots, and keep one whose rename finished before its
@@ -227,6 +244,7 @@ class Snapshotter:
                     shutil.rmtree(path)
         dropped = 0
         with contextlib.closing(connect(self.db_path)) as conn:
+            notes.forget(conn)
             for row in conn.execute("SELECT generation, day FROM snapshot WHERE sha256 IS NULL").fetchall():
                 name = dir_name(row["day"], row["generation"])
                 try:

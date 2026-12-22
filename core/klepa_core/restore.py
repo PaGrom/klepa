@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from . import cards
+from . import cards, notes
 from .config import Config
 from .db import VOICE_SUFFIXES, connect, migrate, seed, transaction
 from .durable import fsync_dir, sha256_of
@@ -149,9 +149,12 @@ class Report:
     window_messages: dict[str, int] = field(default_factory=dict)
     members: list[dict[str, Any]] = field(default_factory=list)
     settings: dict[str, str] = field(default_factory=dict)
+    # told in the terminal only, and not kept with the others: the db is restored before the notes are
+    notes: notes.Taken = field(default_factory=notes.Taken)
 
     def to_json(self) -> str:
-        return json.dumps(asdict(self), ensure_ascii=False, sort_keys=True)
+        kept = {name: value for name, value in asdict(self).items() if name != "notes"}
+        return json.dumps(kept, ensure_ascii=False, sort_keys=True)
 
     @classmethod
     def from_json(cls, text: str) -> Report:
@@ -498,6 +501,11 @@ def prepare(
     for path, folder in moves:
         if path.exists():
             _move_aside(path, folder)
+    # last, and on its own: core.db is restored by now, and a note that cannot be put back takes nothing with it
+    try:
+        report.notes = notes.bring_back(cfg.host_dir, snapshot_dir / "core.db")
+    except (OSError, sqlite3.Error) as exc:
+        report.notes = notes.Taken(failed=1, why=type(exc).__name__)
     return report
 
 
@@ -523,6 +531,7 @@ def _restore_db(
         seed(conn, cfg)
         events = EventLog(conn)
         with transaction(conn):
+            notes.forget(conn)  # the snapshot's own table: the live db keeps none
             epoch = max(int(conn.execute("SELECT COALESCE(MAX(epoch), 0) FROM restore").fetchone()[0]), epoch_floor) + 1
             report = Report(epoch, int(manifest["generation"]), str(manifest["created_at"]),
                             max(0, round((now - taken) / 3600)), rollback=rollback)  # fmt: skip
@@ -722,6 +731,8 @@ def describe(report: Report) -> str:
         f"Not sent again: {report.sends_failed} messages; reminders passed over: {report.reminders_skipped}.",
         "Messages since the snapshot, not handled again: "
         + (", ".join(f"{person} {count}" for person, count in sorted(report.window_messages.items())) or "none"),
+        f"Members' notes: {report.notes.done} put back, {report.notes.stayed} were there and stayed"
+        + (f", {report.notes.failed} failed ({report.notes.why})." if report.notes.failed else "."),
         "Members: " + ", ".join(f"{member['name']} ({member['role']})" for member in report.members),
     ]
     if report.rollback:

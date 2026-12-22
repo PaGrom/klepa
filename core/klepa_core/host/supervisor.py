@@ -86,7 +86,9 @@ class Expectations:
 
 @dataclass(frozen=True)
 class HostTiming:
-    first_heartbeat: float = 30.0  # a full heartbeat within 30 s of the start (spec 4.6)
+    # a full heartbeat within this of the start. The spec's 30 s (4.6) cut healthy gateways off on a busy Mac: four
+    # starting at once took up to 30.2 s, one alone 7 to 13 (#554)
+    first_heartbeat: float = 60.0
     probe: float = 60.0  # the live probe: a gateway back from a long outage may wait 30 s before it polls again
     # A gateway that replaces a dead one (OpenClaw 2026.10) holds the probe chat for about a minute while the dead
     # process's lease on its interrupted send runs out; its owner record goes stale after 90 s.

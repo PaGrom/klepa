@@ -1,11 +1,12 @@
 import json
+import os
 import sqlite3
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from klepa_core import db, snapshot
+from klepa_core import db, notes, snapshot
 from klepa_core.snapshot import PARTIAL_PREFIX, SnapshotError, Snapshotter, dir_name, keep_generations, verify_snapshot
 
 KEY = b"s" * 32
@@ -238,3 +239,96 @@ def test_a_hide_during_the_snapshot_is_not_claimed_by_its_manifest(setup, monkey
     manifest = verify_snapshot(snapshotter.root / info.name, KEY)
     assert journal.head()["seq"] == 1
     assert manifest["privacy_journal_head"] == {"seq": 0, "hash": ZERO}
+
+
+# ---- #494 part E: what each member's agent noted goes with the snapshot ---------------------------------------------
+
+
+def note(cfg, agent, name, text):
+    path = cfg.host_dir / f"workspace-{agent}" / name
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+@pytest.fixture
+def agents(setup):
+    """The two members as Core numbered them."""
+    cfg, conn, snapshotter, _ = setup
+    for person, k in (("owner", 1), ("member", 2)):
+        conn.execute("INSERT INTO member_mask(person_id, k, assigned_at) VALUES (?, ?, 1)", (person, k))
+    return cfg, conn, snapshotter
+
+
+def noted(folder):
+    copy = sqlite3.connect(folder / "core.db")
+    try:
+        return {row[0]: bytes(row[1]) for row in copy.execute("SELECT path, data FROM agent_note")}
+    finally:
+        copy.close()
+
+
+def test_a_snapshot_holds_each_members_notes_and_so_does_its_copy(agents):
+    cfg, conn, snapshotter = agents
+    cfg.documents_dir.mkdir(parents=True, exist_ok=True)
+    note(cfg, "m1", "MEMORY.md", "likes tea")
+    note(cfg, "m2", "memory/2026-10-04.md", "the parcel is at the pharmacy")
+    info = snapshotter.take()
+    assert (info.notes.done, info.notes.failed) == (2, 0)
+    assert snapshotter.copy_pending() == 1
+    for folder in (snapshotter.root / info.name, snapshotter.documents_root / info.name):
+        assert verify_snapshot(folder, KEY)
+        assert noted(folder) == {
+            "m1/MEMORY.md": b"likes tea",
+            "m2/memory/2026-10-04.md": b"the parcel is at the pharmacy",
+        }
+        assert sorted(path.name for path in folder.iterdir()) == sorted(snapshot.FILES)  # no file to read beside it
+    assert conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE name = 'agent_note'").fetchone()[0] == 0
+
+
+def test_only_the_members_own_plain_notes_are_taken(agents, tmp_path):
+    cfg, _, snapshotter = agents
+    note(cfg, "m1", "memory/2026-10-04.md", "mine")
+    note(cfg, "m1", "memory/.dreams/corpus.md", "OpenClaw's own work")
+    note(cfg, "m1", "secrets.md", "no note of the memory")
+    note(cfg, "m9", "MEMORY.md", "nobody's agent")
+    elsewhere = tmp_path / "elsewhere.md"
+    elsewhere.write_text("not Klepa's")
+    memory = cfg.host_dir / "workspace-m1" / "memory"
+    (memory / "link.md").symlink_to(elsewhere)
+    (memory / "hard.md").hardlink_to(elsewhere)
+    os.mkfifo(memory / "pipe.md")
+    (cfg.host_dir / "workspace-m2").symlink_to(cfg.host_dir / "workspace-m9")
+    info = snapshotter.take()
+    assert noted(snapshotter.root / info.name) == {"m1/memory/2026-10-04.md": b"mine"}
+    assert (info.notes.done, info.notes.failed) == (1, 3)  # the link, the second name and the pipe
+
+
+def test_a_member_who_left_takes_their_notes_out_of_the_snapshots(agents):
+    cfg, conn, snapshotter = agents
+    note(cfg, "m2", "MEMORY.md", "theirs")
+    conn.execute("UPDATE member_mask SET retired_at = 1 WHERE k = 2")
+    assert noted(snapshotter.root / snapshotter.take().name) == {}
+
+
+def test_a_note_that_cannot_be_taken_holds_back_neither_the_others_nor_the_snapshot(agents):
+    cfg, _, snapshotter = agents
+    note(cfg, "m1", "MEMORY.md", "x" * (notes.MAX_BYTES + 1))
+    note(cfg, "m2", "MEMORY.md", "likes tea")
+    info = snapshotter.take()
+    assert (info.notes.done, info.notes.failed, info.notes.why) == (1, 1, "ValueError")
+    assert verify_snapshot(snapshotter.root / info.name, KEY)
+    assert noted(snapshotter.root / info.name) == {"m2/MEMORY.md": b"likes tea"}
+
+
+def test_a_table_an_older_restore_left_reaches_no_snapshot_and_goes_at_the_start(agents):
+    """An older Klepa restores the copy with its table: old notes, a leaver's among them, would go to every copy."""
+    cfg, conn, snapshotter = agents
+    conn.execute("CREATE TABLE agent_note (path TEXT PRIMARY KEY, data BLOB NOT NULL)")
+    conn.executemany("INSERT INTO agent_note VALUES (?, ?)", [(f"m9/{n}", b"STALE-NOTE " * 400) for n in range(50)])
+    note(cfg, "m1", "MEMORY.md", "likes tea")
+    info = snapshotter.take()
+    assert noted(snapshotter.root / info.name) == {"m1/MEMORY.md": b"likes tea"}
+    assert b"STALE-NOTE" not in (snapshotter.root / info.name / "core.db").read_bytes()
+    snapshotter.sweep()
+    assert conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE name = 'agent_note'").fetchone()[0] == 0

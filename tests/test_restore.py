@@ -1,5 +1,6 @@
 """Stage 4c part 4B: restore from a snapshot (restore.py, spec 9.1, acceptance 22)."""
 
+import contextlib
 import json
 import os
 
@@ -105,6 +106,7 @@ def test_a_typed_head_older_than_the_snapshot_is_fine(mirrored):
 
 # ---- Task 2: prepare ------------------------------------------------------------------------------------------------
 import hashlib  # noqa: E402
+import shutil  # noqa: E402
 import sqlite3  # noqa: E402
 import time  # noqa: E402
 from dataclasses import dataclass  # noqa: E402
@@ -732,3 +734,75 @@ def test_an_old_vault_card_counts_from_the_restore(scene):
     voice_card(scene.cfg, "ev-o", expired=False, channel="vault", name="old.ogg")
     conn, _ = restore(scene, folder, now=T0 + 7200)
     assert conn.execute("SELECT imported_at FROM evidence WHERE id = 'ev-o'").fetchone()[0] == T0 + 7200
+
+
+# ---- #494 part E: the members' notes ----
+
+
+def noted(scene, *ks):
+    """Agents Core numbered, each with a note, in a snapshot."""
+    for k, person in zip(ks, ("owner", "member"), strict=False):
+        scene.conn.execute("INSERT INTO member_mask(person_id, k, assigned_at) VALUES (?, ?, 1)", (person, k))
+    for k in ks:
+        folder = scene.cfg.host_dir / f"workspace-m{k}" / "memory"
+        folder.mkdir(mode=0o700, parents=True)
+        (folder / "2026-10-04.md").write_text(f"note of m{k}")
+    return snapshot(scene)
+
+
+def counts(report):
+    return report.notes.done, report.notes.stayed, report.notes.failed
+
+
+def test_on_a_new_mac_the_notes_come_back(scene):
+    from klepa_core.restore import Report, describe
+
+    folder = noted(scene, 1, 2)
+    shutil.rmtree(scene.cfg.host_dir)
+    conn, report = restore(scene, folder)
+    assert counts(report) == (2, 0, 0)
+    for k in (1, 2):
+        path = scene.cfg.host_dir / f"workspace-m{k}" / "memory" / "2026-10-04.md"
+        assert path.read_text() == f"note of m{k}"
+        assert path.stat().st_mode & 0o777 == 0o600
+        assert path.parent.parent.stat().st_mode & 0o777 == 0o700
+    assert "2 put back" in describe(report)
+    # the live db keeps no notes, and the kept report has no field an older Klepa does not know
+    assert conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE name = 'agent_note'").fetchone()[0] == 0
+    kept = conn.execute("SELECT report FROM restore").fetchone()[0]
+    assert "notes" not in json.loads(kept)
+    assert Report.from_json(kept).generation == report.generation
+
+
+def test_a_note_that_is_there_stays_as_it_is(scene):
+    """It is at least as new as the snapshot's: a restore for core.db's sake takes nothing Klepa noted since."""
+    folder = noted(scene, 1)
+    note = scene.cfg.host_dir / "workspace-m1" / "memory" / "2026-10-04.md"
+    note.write_text("newer")
+    _, report = restore(scene, folder)
+    assert counts(report) == (0, 1, 0)
+    assert note.read_text() == "newer"
+
+
+def test_a_note_never_goes_through_a_link(scene, tmp_path):
+    from klepa_core.restore import describe
+
+    folder = noted(scene, 1, 2)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    shutil.rmtree(scene.cfg.host_dir / "workspace-m1" / "memory")
+    (scene.cfg.host_dir / "workspace-m1" / "memory").symlink_to(elsewhere)
+    shutil.rmtree(scene.cfg.host_dir / "workspace-m2")
+    _, report = restore(scene, folder)
+    assert counts(report) == (1, 0, 1)  # the other member's still comes back
+    assert list(elsewhere.iterdir()) == []
+    assert "1 failed (OSError)" in describe(report)
+
+
+def test_a_snapshot_from_before_the_notes_restores_as_ever(scene):
+    folder = snapshot(scene)
+    with contextlib.closing(sqlite3.connect(folder / "core.db", isolation_level=None)) as old:
+        old.execute("DROP TABLE agent_note")
+    from klepa_core import notes
+
+    assert notes.bring_back(scene.cfg.host_dir, folder / "core.db") == notes.Taken()
