@@ -164,7 +164,7 @@ class Forgetting:
             changed = change(lines)
             if changed is None:
                 return True
-            if replace_atomically(path, "\n".join(changed).encode(), still=lambda seen=before: _state(path) == seen):
+            if replace_atomically(path, "\n".join(changed).encode(), still=functools.partial(_unchanged, path, before)):
                 return True
         raise OSError("a note changes all the time")
 
@@ -472,6 +472,10 @@ def _state(path: Path) -> tuple[int, int, int] | None:
     except FileNotFoundError:
         return None
     return info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def _unchanged(path: Path, before: tuple[int, int, int] | None) -> bool:
+    return _state(path) == before
 
 
 def unsure(
