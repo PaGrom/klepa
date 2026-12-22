@@ -162,6 +162,7 @@ class FakeModel:
         self.url = ""
         self.port = 0
         self.busy = 0  # requests not answered yet
+        self.failed = 0  # and those answered with an error
         self._calls = 0
         self._runner: web.AppRunner | None = None
 
@@ -217,6 +218,7 @@ class FakeModel:
         if isinstance(decision, Say) and decision.delay:
             await asyncio.sleep(decision.delay)
         if isinstance(decision, Fail):
+            self.failed += 1
             kind = ERROR_TYPES.get(decision.status, "api_error")
             error = {"error": {"message": "refused by the test", "type": kind}}
             return web.json_response(error, status=decision.status)

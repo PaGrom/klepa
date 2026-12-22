@@ -6,8 +6,11 @@ afresh on an empty core.db, journal and documents folder, a new fake Telegram an
 gateway knows. Core takes the running gateway through its whole gate, as after its own restart, and restarts it by
 itself when the config is another one.
 
-What a test leaves in the gateway is what could reach the next one: its sessions are deleted, and a gateway is kept
-only after a test that passed and left nothing under way. After any other it goes, and the next test starts one.
+What a test leaves in the gateway could reach the next one. Its sessions are deleted and its chats reset, as Core
+forgets one (sessions.py): without the reset the next turn would carry their last messages, which OpenClaw's Telegram
+plugin remembers. A gateway is kept only after a test that passed, whose model never failed (OpenClaw then keeps away
+from the provider for a while), and that left nothing under way. After any other it goes, and the next test starts one.
+What stays besides: gateway.log, and what the plugin holds in memory under ids that no later test uses.
 """
 
 from __future__ import annotations
@@ -19,13 +22,14 @@ import logging
 import os
 import shutil
 import sqlite3
+import subprocess
 import tempfile
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from helpers import query
+from helpers import query, wait_until
 from klepa_core.host import reference
 from klepa_core.host import runtime as rt
 
@@ -68,20 +72,28 @@ def put(kept: KeptGateway) -> None:
     _KEPT.append(kept)
 
 
+def is_kept(folder: Path) -> bool:
+    return any(kept.short_dir == folder for kept in _KEPT)
+
+
 async def drop() -> None:
     """The kept gateway goes: a test that starts its own comes, or the run ends."""
     kept = take()
     if kept is not None:
-        await gone(kept.label)
-        shutil.rmtree(kept.short_dir, ignore_errors=True)
+        await remove(kept.label, kept.short_dir)
 
 
-async def gone(label: str) -> None:
-    from helpers import wait_until
-
+async def remove(label: str | None, short_dir: Path | None) -> None:
+    """The gateway is unloaded, if there is one still, and its socket's folder deleted."""
     target = f"gui/{os.getuid()}/{label}"
-    await asyncio.to_thread(rt._run, ["launchctl", "bootout", target])
-    await wait_until(lambda: rt._run(["launchctl", "print", target]).returncode != 0, timeout=30)
+    try:
+        if label is None:
+            return
+        await asyncio.to_thread(rt._run, ["launchctl", "bootout", target])
+        await wait_until(lambda: rt._run(["launchctl", "print", target]).returncode != 0, timeout=30)  # it drains
+    finally:
+        if short_dir is not None:
+            shutil.rmtree(short_dir, ignore_errors=True)
 
 
 def short_folder() -> Path:
@@ -129,8 +141,8 @@ def tell(live: Any, lines: int = 60) -> None:
             print(record.get("_meta", {}).get("date"), said[:300])
 
 
-async def settled(live: Any, model: Any) -> bool:
-    """Nothing of the test is under way in the gateway, and its sessions are gone: another test may have it."""
+async def quiet(live: Any, model: Any) -> bool:
+    """The test's turns and jobs have ended, and its model never failed: its gateway may be another test's."""
     loop = asyncio.get_running_loop()
     end = loop.time() + SETTLE_SECONDS
     quiet_since = loop.time()
@@ -138,28 +150,49 @@ async def settled(live: Any, model: Any) -> bool:
         under_way = [name for name, is_so in (
             ("the model", model.busy), ("the host", live.state() != "RUNNING"), ("a turn or a job", _open(live.cfg)),
         ) if is_so]  # fmt: skip
-        if loop.time() > end:
-            log.info("the gateway is not kept: still under way: %s", ", ".join(under_way))
+        if model.failed or live.core.done() or loop.time() > end:
+            why = "the model failed" if model.failed else ", ".join(under_way) or "Core ended"
+            log.info("the gateway is not kept: %s", why)
             return False
         if under_way:
             quiet_since = loop.time()
         await asyncio.sleep(0.1)
-    runtime, layout = rt.Runtime(live.cfg.host.runtime_dir), reference.layout_of(live.cfg)
+    return True
+
+
+async def emptied(cfg: Any, model: Any) -> bool:
+    """Once Core has stopped: nothing of the test is left in the gateway that a next one could meet."""
+    runtime, layout = rt.Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
     argv = [str(runtime.node), str(FORGET), str(runtime.openclaw_entry.parent)]
     env = rt.gateway_env(runtime, layout) | {"OPENCLAW_PROFILE": rt.PROFILE}
-    result = await asyncio.to_thread(rt._run, argv, env=env, timeout=60)
-    with contextlib.suppress(ValueError, IndexError):
+    said = ""
+    with contextlib.suppress(ValueError, IndexError, OSError, subprocess.TimeoutExpired, sqlite3.Error):
+        result = await asyncio.to_thread(rt._run, argv, env=env, timeout=60)
+        said = (result.stdout or result.stderr)[-300:]
         left = json.loads(result.stdout.strip().split("\n")[-1])
         for path in layout.state_dir.glob("agents/*/sessions/*.deleted.*"):  # as Core removes them (sessions.py)
             path.unlink(missing_ok=True)
-        if result.returncode == 0 and all(key.endswith(":main") for key in left):
-            log.info("the gateway is kept, %.1f s after the test", loop.time() - end + SETTLE_SECONDS)
+        if result.returncode == 0 and left == [] and not model.busy and not _undelivered(cfg):
+            log.info("the gateway is kept")
             return True
-    log.info("the gateway is not kept: its sessions stay: %s", (result.stdout or result.stderr)[-300:])
+    log.info("the gateway is not kept: something of the test stays in it: %s", said)
     return False
 
 
 def _open(cfg: Any) -> bool:
     """A turn or a job that has not ended."""
-    sql = "SELECT 1 FROM host_message WHERE answered_at IS NULL AND cancelled_at IS NULL AND missed_at IS NULL LIMIT 1"
-    return bool(query(cfg, sql)) or bool(query(cfg, "SELECT 1 FROM job WHERE state IN ('queued', 'running') LIMIT 1"))
+    message = "SELECT 1 FROM host_message WHERE answered_at IS NULL AND cancelled_at IS NULL AND missed_at IS NULL"
+    sqls = (message, "SELECT 1 FROM job WHERE state IN ('queued', 'running')")
+    try:
+        with closing(sqlite3.connect(cfg.core_db_path)) as conn:
+            return any(conn.execute(sql).fetchone() for sql in sqls)
+    except sqlite3.Error:  # locked: not known, so not ended (`query` would call it empty)
+        return True
+
+
+def _undelivered(cfg: Any) -> bool:
+    """An update OpenClaw read and has not dispatched to its end: Core reads an album's parts there (ingress.py)."""
+    path = reference.layout_of(cfg).state_dir / "state" / "openclaw.sqlite"
+    with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as conn:
+        sql = "SELECT 1 FROM channel_ingress_events WHERE channel_id = 'telegram' AND status != 'completed'"
+        return conn.execute(sql).fetchone() is not None

@@ -133,7 +133,25 @@ def prepare_gateway(cfg, keep: Path) -> None:
 
 
 @contextlib.asynccontextmanager
-async def live_stand(
+async def live_stand(*args, kept=False, **options):
+    """A stand of the real gateway. `kept`: a gateway another such test left will do (tests/keptgateway.py)."""
+    if not kept:
+        await keptgateway.drop()
+        async with _live_stand(*args, old=None, folder=None, **options) as live:
+            yield live
+        return
+    old = keptgateway.take()
+    folder = keptgateway.short_folder() if old is None else old.short_dir
+    try:
+        async with _live_stand(*args, old=old, folder=folder, **options) as live:
+            yield live
+    finally:
+        if not keptgateway.is_kept(folder):  # also when the stand never came up
+            await keptgateway.remove(None if old is None else old.label, folder)
+
+
+@contextlib.asynccontextmanager
+async def _live_stand(
     make_config,
     install,
     fake_tg,
@@ -148,16 +166,14 @@ async def live_stand(
     base=None,
     one_bot=False,
     memory_assets=False,
-    kept=False,  # a gateway another such test left will do (tests/keptgateway.py)
+    old,  # the kept gateway it takes, or None
+    folder,  # for the socket of a gateway that may be kept, else None
 ):
     prepared = install["tmp"].parent / f"prepared-{secrets.token_hex(4)}"  # pytest keeps the worker's folder to its end
     own_model = model is None  # stage 2: the gate's model probe needs a model, so every stand has one
     if own_model:
         model = fakemodel.FakeModel()
         await model.start()
-    old = keptgateway.take() if kept else None
-    if not kept:
-        await keptgateway.drop()
     if old is not None:
         await keptgateway.move_in(old, install, fake_tg, service_tg, model)
     if callable(base):  # it names the fake Telegram's port, which is a kept gateway's now
@@ -167,8 +183,7 @@ async def live_stand(
     monkeypatch.setattr(instance, "label", lambda name, part: label if part == "gateway" else plain(name, part))
     monkeypatch.setattr(gw, "_run", rt._run)  # the real launchctl, for this agent only
     runtime = linked_runtime(install["tmp"] / "runtime") if old is None else old.runtime
-    if kept:
-        short_dir = keptgateway.short_folder() if old is None else old.short_dir
+    short_dir = folder or short_dir
     ports = (free_port(), free_gateway_port()) if old is None else (old.ports["proxy"], old.ports["gateway"])
     if memory_assets:  # the local search's files, fetched once into the installed runtime with the owner's approval
         if memoryassets.ready(Path(RUNTIME)) is None:
@@ -215,21 +230,27 @@ async def live_stand(
     keep = False
     try:
         yield current
-        keep = kept and await keptgateway.settled(current, model)
+        keep = folder is not None and await keptgateway.quiet(current, model)
     except BaseException:
         keptgateway.tell(current)
         raise
     finally:
         current.stop.set()  # a test may have started Core again
-        await asyncio.wait_for(current.core, 30)
-        if keep:
-            ports = {"telegram": fake_tg._port, "service": service_tg._port, "model": model.port}
-            keptgateway.put(old or keptgateway.KeptGateway.of(cfg, label, install, runtime, short_dir, **ports))
-        else:
-            rt._run(["launchctl", "bootout", f"gui/{os.getuid()}/{label}"])
-            await wait_until(lambda: not current.agent().loaded, timeout=30)  # the gateway drains for a few seconds
-        if own_model:
-            await model.stop()
+        try:
+            await asyncio.wait_for(current.core, 30)
+            if keep and await keptgateway.emptied(cfg, model):  # with Core gone nothing new begins
+                ports = {"telegram": fake_tg._port, "service": service_tg._port, "model": model.port}
+                keptgateway.put(old or keptgateway.KeptGateway.of(cfg, label, install, runtime, short_dir, **ports))
+            else:
+                keep = False
+        except BaseException:
+            keep = False
+            raise
+        finally:
+            if not keep:
+                await keptgateway.remove(label, folder)
+            if own_model:
+                await model.stop()
 
 
 def host_alerts(live):
@@ -393,10 +414,13 @@ async def test_a_members_command_never_reaches_the_host(stand_args):
     """Scenario 43: Core answers commands itself; the gateway never sees them."""
     async with stand(stand_args, None, kept=True) as live:
         await ready(live)
+        log = live.cfg.host_dir / "logs" / "gateway.log"
+        before = log.stat().st_size  # a kept gateway's log has other tests' lines too
         live.telegram.add_text(MEMBER, "/model")
         await wait_until(lambda: NO_COMMANDS in live.sent(), timeout=30)
-        log = (live.cfg.host_dir / "logs" / "gateway.log").read_text()
-        assert "/model" not in log
+        with log.open("rb") as handle:
+            handle.seek(before)
+            assert b"/model" not in handle.read()
 
 
 async def test_a_new_token_reaches_the_running_gateway(stand_args):
@@ -2687,6 +2711,7 @@ async def test_channel_a_failed_turn_gives_the_person_cores_words_and_nothing_of
         await wait_until(lambda: any("something broke on my side" in text for text in live.sent()), timeout=90)
         await asyncio.sleep(5)
         assert not [text for text in live.sent() if "⚠" in text or "AI service" in text], live.sent()
+        assert [r for r in fake_model.requests if "hello?" in r.human]  # the model failed it, nothing before it
         no_notices(live)
 
 

@@ -3611,10 +3611,13 @@ flowchart LR
   - *What is each test's own:* Core, started afresh and through the whole gate; `core.db`, the journal, the documents;
     the fake Telegram and the model, on the ports the gateway knows; a config of its own, for Core restarts the gateway
     itself when what it gives the gateway changed.
-  - *What stays:* OpenClaw's process, its config and its state, without the sessions and the saved media. Telegram's ids
-    and Core's message numbers go on from the last test's, for OpenClaw takes neither a second time.
-  - *When it is kept:* only after a test that passed, once no model request, turn or job is under way. After any other it
-    is stopped, and the next test starts its own, so a fault is never handed on.
+  - *What stays:* OpenClaw's process, its config, its log and its state, without the saved media. The sessions are
+    deleted, and the chats reset as Core forgets one: else OpenClaw's Telegram plugin would put a chat's last messages
+    into its next turn. Telegram's ids and Core's message numbers go on from the last test's, for OpenClaw takes none a
+    second time, and what the plugin holds in memory hangs on them.
+  - *When it is kept:* only after a test that passed and whose model never failed, for OpenClaw keeps away from a
+    provider that refused it for a while. No turn or job may be open; then Core stops, and only then are the sessions
+    deleted, so nothing new begins. After any other test it is stopped, and the next one starts its own.
   - *Who does not ask for it:* a test of the start, the gate, a sign-in, a crash, a restore or a member's memory. It has
     a gateway of its own, and the kept one goes first: each takes some 700 MB.
   - The state that `host install` and `host login` leave is made once a worker and copied into each new stand.
@@ -3627,8 +3630,8 @@ flowchart TB
     have -- yes --> move["empty core.db, documents, sessions;<br/>Telegram and the model on its ports"] --> core["a new Core takes it<br/>through the gate"]
     new --> run[the test]
     core --> run
-    run --> good{"passed, kept=True,<br/>nothing under way?"}
-    good -- yes --> keep["its sessions deleted: kept"]
+    run --> good{"passed, kept=True,<br/>no model failure,<br/>nothing under way?"}
+    good -- yes --> keep["Core stops, sessions deleted,<br/>chats reset: kept"]
     good -- no --> stop[stopped]
 ```
 
