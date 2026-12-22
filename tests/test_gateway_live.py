@@ -52,7 +52,6 @@ from klepa_core.host import runtime as rt
 from klepa_core.host.adapter import AdapterServer
 from klepa_core.host.instruction import BACKGROUND_TOOLS, REMINDER_TOOLS, TOOLS
 from klepa_core.host.served import RUNTIME_CARRIER as CARRIER
-from klepa_core.host.supervisor import HostTiming
 
 RUNTIME = os.environ.get("KLEPA_TEST_RUNTIME")
 pytestmark = pytest.mark.skipif(not RUNTIME, reason="needs KLEPA_TEST_RUNTIME: an installed host runtime")
@@ -93,12 +92,6 @@ def linked_runtime(folder: Path) -> rt.Runtime:
     for path in (real.node_dir, real.openclaw_dir):
         (folder / path.name).symlink_to(path)
     return runtime
-
-
-# Core's own first heartbeat is 30 s (spec 4.6). Four stands' gateways starting at once on one Mac take a median 20 s to
-# theirs, at most about 30 s: that cut three tests off in #442's full run (2026-12-20). So a stand under parallel
-# workers gets 60 s; one run alone (`-n 0`) keeps Core's 30 s, so a gateway that got slow alone still fails here (#554).
-STAND_FIRST_HEARTBEAT = 60.0 if os.environ.get("PYTEST_XDIST_WORKER") else HostTiming().first_heartbeat
 
 
 @contextlib.asynccontextmanager
@@ -164,11 +157,8 @@ async def live_stand(
     host.login(cfg, DUMMY_TOKEN)
     if before_start is not None:
         before_start(cfg)
-    timing = HostTiming(first_heartbeat=STAND_FIRST_HEARTBEAT)
     stop = asyncio.Event()
-    core = asyncio.create_task(
-        run_service(cfg, stop, copy_interval=0.2, retry_seconds=1.0, documents_grace=0.0, host_timing=timing)
-    )
+    core = asyncio.create_task(run_service(cfg, stop, copy_interval=0.2, retry_seconds=1.0, documents_grace=0.0))
     current = Live(cfg, fake_tg, service_tg, core, stop, label)
     try:
         yield current
