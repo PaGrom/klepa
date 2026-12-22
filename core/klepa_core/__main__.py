@@ -38,6 +38,7 @@ from .host.runtime import HostRuntimeError, write_private
 from .host.websearch import DAY_LIMIT, WebSearches
 from .keys import KeyFileError, ensure_private_dir, key_from_paper, load_key, paper_copy, restore_key
 from .logs import configure_logging
+from .modules import command as module_command
 from .servicebot import bind_owner_chat, new_bind_code
 from .setup import MOVE_STEP_NAMES, STEP_NAMES
 from .setup.discover import LOCALES
@@ -148,6 +149,16 @@ def _parser() -> argparse.ArgumentParser:
     search = commands.add_parser("web-search").add_subparsers(dest="action", required=True)  # #63
     for name in ("key", "on", "off", "status"):
         action = search.add_parser(name)
+        action.add_argument("--config", required=True, type=Path)
+        if name in ("on", "off"):
+            action.add_argument("--person", required=True, help="the member's person_id in the config")
+    module = commands.add_parser("module").add_subparsers(dest="action", required=True)  # #635
+    for name in ("check", "install", "on", "off", "remove", "list"):
+        action = module.add_parser(name)
+        if name in ("check", "install"):
+            action.add_argument("module", help="its folder, or the name of a module shipped with Klepa")
+        elif name != "list":
+            action.add_argument("module", help="its id, as `module list` shows it")
         action.add_argument("--config", required=True, type=Path)
         if name in ("on", "off"):
             action.add_argument("--person", required=True, help="the member's person_id in the config")
@@ -442,6 +453,8 @@ def main(argv: list[str] | None = None) -> int:
             return _keys(cfg, args.action)
         if args.command == "web-search":
             return _web_search(cfg, args)
+        if args.command == "module":
+            return module_command.run(cfg, args)
         if args.command == "restore" and args.done:
             return restore.leave_hold(cfg, agent_loaded=lambda: macos.status(instance=cfg.instance) != "not installed")
         if args.command == "restore":

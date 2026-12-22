@@ -39,6 +39,11 @@ class Installed:
     bundle: Path
 
 
+def described(bundle: Bundle, tools: Mapping[str, Any]) -> Installed:
+    """A bundle that is not installed, as it would be."""
+    return Installed(bundle.id, bundle.version, bundle.title, bundle.hint, bundle.sha256, tools, bundle.root)
+
+
 class ModuleStore:
     def __init__(self, conn: sqlite3.Connection, root: Path, *, clock: Callable[[], float] = time.time) -> None:
         self.conn = conn
