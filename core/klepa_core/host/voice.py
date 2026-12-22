@@ -93,12 +93,15 @@ class ReminderVoice:
         """A turn for one message, or the template at once: no reader, the host not running, the message without a
         sense any more, or too old for words."""
         try:
+            if peer is None or not self.running():  # no turn to start: no place in the line to wait for (#440)
+                self.reminders.fall_back(words)
+                return
             async with self._launching:  # a few at a time: quiet hours' end may bring many at once
                 fresh = self.conn.execute(  # looked at once its turn to start came: it may have waited
                     "SELECT 1 FROM reminder_words WHERE id = ? AND state = 'queued' AND due_at > ?",
                     (words, self.clock() - WORDS_SECONDS),
                 ).fetchone()
-                if peer is None or not self.running() or fresh is None or not self.reminders.words_current(words):
+                if not self.running() or fresh is None or not self.reminders.words_current(words):
                     self.reminders.fall_back(words)
                     return
                 message = self.queue.add_reminder(words, peer)
