@@ -404,7 +404,7 @@ class ToolBox:
         now = self.clock()
         with transaction(self.conn):
             run = self.conn.execute(
-                "SELECT r.chat_id, r.sender_id, r.host_message_id, r.registered_at, m.message_id FROM host_run r "
+                "SELECT r.chat_id, r.sender_id, r.host_message_id, r.prompt_built_at, m.message_id FROM host_run r "
                 "LEFT JOIN host_message m ON m.id = r.host_message_id "
                 "WHERE r.run_id=? AND r.host_message_id IS NOT NULL AND r.expires_at > ?",
                 (run_id, now),
@@ -441,7 +441,7 @@ class ToolBox:
             message_id,
             call_id=call_id,
             row_id=int(run["host_message_id"]),
-            attempt=f"{run_id}@{run['registered_at']}",
+            attempt=f"{run_id}@{run['prompt_built_at']}",
         )
 
     @staticmethod
@@ -1829,11 +1829,10 @@ TOOLS: tuple[Tool, ...] = (
     ),
 )
 
-from .matter_tools import MATTER_TOOLS  # noqa: E402  (it builds on the names above)
 
-TOOLS = (*TOOLS, *MATTER_TOOLS)
-
-
-def specs(tools: Iterable[Tool] = TOOLS) -> list[dict[str, Any]]:
+def specs(tools: Iterable[Tool] | None = None) -> list[dict[str, Any]]:
     """The tools as the gateway lists them (/v1/tools), and as its restart digest holds them (#212)."""
-    return [tool.spec() for tool in {tool.name: tool for tool in tools}.values()]
+    return [tool.spec() for tool in {tool.name: tool for tool in (TOOLS if tools is None else tools)}.values()]
+
+
+from . import matter_tools  # noqa: E402, F401  (it builds on the names above and adds its tools to TOOLS, #286)

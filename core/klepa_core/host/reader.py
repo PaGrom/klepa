@@ -129,6 +129,7 @@ class Reader:
         self.knowledge: Knowledge | None = None  # stage 3b: a done extraction retires its record's older facts
         self.week: Week | None = None  # stage 4b part 3: the Monday summary, written before anything else is read
         self.nudges: Nudges | None = None  # bills PR 2b: the morning's bill nudge, right after the week
+        self.failing: Callable[[int], str | None] = lambda message: None  # the adapter's: a job between two attempts
         self.quiet: Callable[[], bool] = lambda: False  # bills PR 2a: silent filings wait out quiet hours
 
     # ---- the queue ---------------------------------------------------------------------------------------------------
@@ -321,6 +322,11 @@ class Reader:
     def _settle(self) -> None:
         current = self.current
         assert current is not None
+        limit = READ_SECONDS if current.kind == "reading" else JOB_SECONDS
+        if current.reply is None and current.running_seconds >= limit:
+            failed = self.failing(current.message_id)
+            if failed is not None:  # out of time while OpenClaw asks a busy provider again: that is its end
+                current.reply = (False, failed)
         reading = self.conn.execute(
             f"SELECT * FROM {current.table} WHERE {current.key} = ?", (current.reading_id,)
         ).fetchone()
