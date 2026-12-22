@@ -2284,8 +2284,13 @@ it:
   is no caption. An album's parts share Telegram's own `media_group_id`, read from the raw update, so a part OpenClaw
   hands over later, in a dispatch of its own, still joins its album, and its private caption moves the whole album
   (#560). When the raw update cannot be read (its row gone, or Core was down and the message came from the spool), the
-  files of one dispatch, two or more, get a key of their own, `channel:<chat>:<message id>`: a part that comes in a
-  later dispatch is then not known for theirs, and its private caption moves only itself (#657). A message whose files
+  files of one dispatch, one alone too, get a key of their own, `channel:<chat>:<message id>`. Telegram gives an
+  album's parts one time, so such a part may be of any album the person sent within a second of it (`_albums_of`,
+  #657), and Core does not guess which: a private caption on any of them makes them all private, whichever dispatch
+  came first. It counts on a part that was lost or could not be taken too: the journal keeps its words. Files already copied to the
+  documents folder, or merged into a document the family has, stay shared: the person is told how many
+  (`album_left_shared`). Not covered: a private word that comes in the very moment a part is being copied there. The
+  record goes private, the copy stays, and nobody is told. A message whose files
   were all refused is answered "unsupported". An album's dispatch carries its last part's id; when that part is the one
   over the server's limit, it is told under that id and the saved files go under the last part that was saved.
 - **A restart in the middle (#559).** A part whose file the store took before Core stopped is still journaled `new`.

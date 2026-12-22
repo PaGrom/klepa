@@ -396,9 +396,35 @@ class EvidenceStore:
 
     def album_spaces(self, chat_id: int, media_group_id: str) -> set[str]:
         rows = self.conn.execute(
-            "SELECT DISTINCT space_id FROM evidence WHERE chat_id=? AND media_group_id=?", (chat_id, media_group_id)
+            "SELECT DISTINCT e.space_id FROM arrival a JOIN evidence e ON e.id = a.evidence_id "
+            "WHERE a.chat_id=? AND a.media_group_id=?",  # an item merged into a twin (#62) too
+            (chat_id, media_group_id),
         )
         return {row["space_id"] for row in rows}
+
+    def albums_sent(self, chat_id: int, since: int, until: int) -> list[str]:
+        """The albums with an item sent in that time, one merged into a twin (#62) too."""
+        rows = self.conn.execute(
+            "SELECT DISTINCT media_group_id FROM arrival WHERE chat_id=? AND media_group_id IS NOT NULL "
+            "AND message_date BETWEEN ? AND ? ORDER BY media_group_id",
+            (chat_id, since, until),
+        )
+        return [str(row[0]) for row in rows]
+
+    def albums_left_shared(self, chat_id: int, albums: Sequence[str]) -> int:
+        """How many files of these albums the family sees, with the records Core made from them."""
+        left = {
+            row["id"]
+            for album in albums
+            for row in self.conn.execute(
+                "SELECT e.id FROM arrival a JOIN evidence e ON e.id = a.evidence_id WHERE a.chat_id=? "
+                "AND a.media_group_id=? AND e.space_id='shared' AND e.state<>'too_large'",
+                (chat_id, album),
+            )
+        }
+        for album in albums:
+            left |= {row["id"] for row in self._made_from_album(chat_id, album) if row["space_id"] == "shared"}
+        return len(left)
 
     def move_album(self, chat_id: int, media_group_id: str, space_id: str) -> int:
         """Put the album's items that are not copied yet into one space, and the records Core made from any of them
