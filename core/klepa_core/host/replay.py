@@ -398,23 +398,46 @@ class Replay:
             self._pruned = self.mono()
             self.turns.prune()
         await self.drain()
+        held: set[int] = set()  # chats passed over in this tick: a hold that ends meanwhile lets no later message pass
         for row in self._retries():
-            if self._waits(row):
+            if self._waits(row, held):
                 continue
             if not await self._replay(row):
                 return  # the gateway does not take calls now: the rest waits for the next tick, in its order
         for row in self.due():
             if any(self._chat_of(row_id) == row["chat_id"] for row_id in self._again):
                 continue  # an earlier message of the chat goes first
-            if self._waits(row):
+            if self._waits(row, held):
                 continue
             still = self.due(int(row["id"]))  # an earlier replay's RPC was awaited: a run may have taken it (#313)
             if still and not await self._replay(still[0]):
                 return
 
-    def _waits(self, row: sqlite3.Row) -> bool:
-        """The row's talk begins anew just now (#627): a later tick runs it."""
-        return self.intake.queue.held(int(row["chat_id"]))
+    def _waits(self, row: sqlite3.Row, held: set[int]) -> bool:
+        """The row's talk begins anew just now (#627), or did when an earlier row was looked at: a later tick's."""
+        chat = int(row["chat_id"])
+        if self.intake.queue.held(chat):
+            held.add(chat)
+        return chat in held
+
+    async def release(self, chat: int) -> bool:
+        """#627: that chat's hold ends. The first of its messages that waited is run now, before the chat may go on, so
+        that nothing written later passes it. True when one was: the next may go. False when none is left, or the
+        gateway did not take it, and the ticks go on. Each counts from now: a hold may have lasted for days."""
+        if not self.ready() or self.boot() is None or any(self._chat_of(row_id) == chat for row_id in self._again):
+            return False
+        rows = self.conn.execute(
+            "SELECT * FROM host_message m WHERE kind = 'text' AND chat_id = ? AND spooled_at IS NOT NULL "
+            "AND answered_at IS NULL AND missed_at IS NULL AND cancelled_at IS NULL AND joined_to IS NULL "
+            "AND replayed_at IS NULL AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id) "
+            "ORDER BY id",
+            (chat,),
+        ).fetchall()
+        self.conn.executemany(
+            "UPDATE host_message SET spooled_at = ? WHERE id = ?", [(self.clock(), row["id"]) for row in rows]
+        )
+        first = next((row for row in rows if not self.intake.waits_for_files(row)), None)
+        return first is not None and await self._replay(first)
 
     def _chat_of(self, row_id: int) -> int | None:
         row = self.conn.execute("SELECT chat_id FROM host_message WHERE id = ?", (row_id,)).fetchone()
@@ -433,7 +456,7 @@ class Replay:
         ).fetchone()
         if row is None:
             return True
-        if self._waits(row):
+        if self._waits(row, set()):
             return False
         try:
             return await self._replay(row)

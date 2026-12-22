@@ -25,6 +25,7 @@ from . import runtime as rt
 from .reference import HostLayout
 from .runtime import Runner, Runtime
 
+RESET_SECONDS = 30  # a reset's call is given up after this; the gateway may still be at it
 PRUNE_AT = time_of_day(4, 15)  # local: after the snapshot (03:30), while the family sleeps
 PRUNE_UNTIL = time_of_day(6, 0)  # a catch-up run later than this (the Mac slept) forgets nobody: the next night does
 # a person's session lives at most a week in the gateway (proposed to the owner, who agreed, 2026-12-02)
@@ -46,7 +47,7 @@ def reset(runtime: Runtime, layout: HostLayout, key: str, *, run: Runner = rt._r
             "--params",
             json.dumps({"key": key, "reason": "reset"}),
             run=run,
-            timeout=30,
+            timeout=RESET_SECONDS,
         )
     except (rt.HostRuntimeError, OSError):
         return False

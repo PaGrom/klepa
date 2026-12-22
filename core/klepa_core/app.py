@@ -1146,6 +1146,8 @@ def _forget_reset(cfg: Config, host: HostParts, events: EventLog, alerts: Alerts
         events,
         ready=host.supervisor.may_release,
         busy=host.adapter.notes_busy,
+        boot=lambda: host.adapter.boots.boot_id,
+        release=None if host.adapter.replay is None else host.adapter.replay.release,
         alerts=alerts,
         wake=(lambda: None) if host.reader is None else host.reader.wake.set,
     )

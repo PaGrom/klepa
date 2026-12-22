@@ -6,23 +6,22 @@ quiet hour. A reset carries nothing over, and the conversation stays on the disk
 notes a second time.
 
 OpenClaw ends a session's running work when it resets it, so that chat's messages wait meanwhile, as every chat's do
-after a restore. A member who was away when something was forgotten finds their old talk: theirs is reset before
-anything of theirs is served.
+after a restore. What waited is started before the chat goes on, so nothing written later passes it. A member who was
+away when something was forgotten finds their old talk: theirs is reset before anything of theirs is served.
 """
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import time
-from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import TYPE_CHECKING
 
 from ..aio import sleep_or_stop
 from ..events import EventLog
 from .ledger import LOOKBACK_SECONDS
-from .sessions import chat_keys
+from .sessions import RESET_SECONDS, chat_keys
 
 if TYPE_CHECKING:
     from ..alerts import Alerts
@@ -31,7 +30,8 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 QUIET_SECONDS = 3600.0  # since the chat's last message; and until the next try after a failed one
-HOLD_SECONDS = 60.0  # one session's reset takes seconds, and its call ends after 30: past this nobody waits for it
+CALL_SECONDS = float(RESET_SECONDS)  # a reset that took this long was given up, and may still come
+HOLD_SECONDS = 60.0  # past this nobody waits for one session's reset
 TICK_SECONDS = 30.0  # also between the tries for a member who came back, who waits
 ALERT_AFTER = 5  # failed tries for them before the owner is told
 
@@ -40,7 +40,8 @@ Reset = Callable[[str], Awaitable[bool]]
 
 class ForgetReset:
     """`chats`: each agent's private chat and its session's key; `listed`: every session of the gateway, None when it
-    does not say; `reset`: one session begun anew; `busy`: whether a memory flush of the agent runs."""
+    does not say; `reset`: one session begun anew; `busy`: whether a memory flush of the agent runs; `boot`: the
+    gateway's now; `release`: starts the first of a chat's messages that waited, True when there was one."""
 
     def __init__(
         self,
@@ -52,6 +53,8 @@ class ForgetReset:
         *,
         ready: Callable[[], bool],
         busy: Callable[[str], bool] = lambda agent: False,
+        boot: Callable[[], str | None] = lambda: None,
+        release: Callable[[int], Awaitable[bool]] | None = None,
         alerts: Alerts | None = None,
         wake: Callable[[], None] = lambda: None,
         clock: Callable[[], float] = time.time,
@@ -66,19 +69,22 @@ class ForgetReset:
         self.events = events
         self.ready = ready
         self.busy = busy
+        self.boot = boot
+        self.release = release
         self.alerts = alerts
         self.wake = wake
         self.clock = clock
         self.mono = mono
         self.lock = asyncio.Lock()  # one reset or forget of a session at a time, whoever asks for it
-        self._held: tuple[int, float] | None = None  # the chat whose session is reset now, and until when it waits
+        self._held: dict[int, float] = {}  # a chat whose session is reset now: until when it waits (monotonic)
+        self._kept = {agent for agent in chats if forgetting.away(agent)}  # held since they came back: to be let go
         self._again: dict[str, float] = {}  # agent: when a failed reset is tried again
         self._failures: dict[str, int] = {}  # agent: failed tries in a row
 
     def holds(self, chat: int) -> bool:
         """Whether that chat's messages wait: while a session of it is reset, and from Core's start on for a member who
         was away, until their talk began anew."""
-        if self._held is not None and self._held[0] == chat and self.mono() < self._held[1]:
+        if self.mono() < self._held.get(chat, 0.0):
             return True
         agent = self.agents.get(chat)
         return agent is not None and self.forgetting.away(agent)
@@ -87,7 +93,7 @@ class ForgetReset:
         for agent, (chat, base) in self.chats.items():
             if not self.ready():
                 return
-            if self.forgetting.away(agent) or (
+            if agent in self._kept or (
                 self.clock() >= self._again.get(agent, 0.0)
                 and self.forgetting.owes_reset(agent)
                 and self._quiet(agent, chat)
@@ -100,18 +106,49 @@ class ForgetReset:
         rows = self.forgetting.owes_reset(agent)
         for key in chat_keys(listed, base) if listed is not None else ():
             # in one step with the hold: no message comes between. One that came goes first: it waited for one session
-            if not self.forgetting.away(agent) and not (rows and self._quiet(agent, chat)):
-                return
-            with self._hold(chat):
-                if not await self.reset(key):
-                    listed = None
-                    break
+            if not self._due(agent, chat):
+                break
+            if not await self._alone(chat, self.reset, key, more=self.forgetting.away(agent)):
+                listed = None
+                break
+        else:
+            if listed is not None:
+                self._again.pop(agent, None)
+                self._failures.pop(agent, None)
+                self._begun(agent, rows)
         if listed is None:
             self._failed(agent)
-            return
-        self._again.pop(agent, None)
-        self._failures.pop(agent, None)
-        self._begun(agent, rows)
+        if agent in self._kept and not self.forgetting.away(agent):  # begun anew, or the forget was undone
+            await self._let_go(chat)
+            self._kept.discard(agent)
+
+    def _due(self, agent: str, chat: int) -> bool:
+        """Still: a forget may be undone, and a message come, while another session is reset."""
+        return self.forgetting.away(agent) or (bool(self.forgetting.owes_reset(agent)) and self._quiet(agent, chat))
+
+    async def _alone(self, chat: int, reset: Reset, key: str, *, more: bool = False) -> bool:
+        """One reset while the chat waits; then what waited goes, unless there is `more` to wait for."""
+        began = self.mono()
+        self._held[chat] = began + HOLD_SECONDS
+        late = False
+        try:
+            done = await reset(key)
+            late = not done and self.mono() - began >= CALL_SECONDS
+            if not late and not more:
+                await self._let_go(chat)
+            return done
+        finally:
+            if not late:  # else the gateway may still be at it: the minute is waited out
+                self._held.pop(chat, None)
+
+    async def _let_go(self, chat: int) -> None:
+        """Start what waited, one after another, and only then let the chat go on."""
+        try:
+            self._held[chat] = self.mono() + HOLD_SECONDS
+            while self.release is not None and await self.release(chat):
+                self._held[chat] = self.mono() + HOLD_SECONDS
+        finally:
+            self._held.pop(chat, None)
 
     def _failed(self, agent: str) -> None:
         self._again[agent] = self.clock() + QUIET_SECONDS
@@ -124,14 +161,6 @@ class ForgetReset:
         self.forgetting.begun_anew(agent, rows)
         self.events.log("talk_begun_anew", {"agent": agent})
         self.wake()
-
-    @contextlib.contextmanager
-    def _hold(self, chat: int) -> Iterator[None]:
-        self._held = (chat, self.mono() + HOLD_SECONDS)
-        try:
-            yield
-        finally:
-            self._held = None
 
     def _quiet(self, agent: str, chat: int) -> bool:
         """The chat's last message is an hour old, nothing of it is answered or still to be, and OpenClaw writes no
@@ -150,10 +179,12 @@ class ForgetReset:
         return found is None
 
     def _live(self, chat: int) -> bool:
+        """A turn of the chat runs; one that died with its gateway does not."""
+        boot = self.boot()
         found = self.conn.execute(
             "SELECT 1 FROM host_run WHERE (chat_id = ? OR sender_id = ?) AND ended_at IS NULL AND expires_at > ? "
-            "LIMIT 1",
-            (chat, chat, self.clock()),
+            "AND (? IS NULL OR boot_id = ?) LIMIT 1",
+            (chat, chat, self.clock(), boot, boot),
         ).fetchone()
         return found is not None
 
@@ -166,10 +197,11 @@ class ForgetReset:
                 agent = self._agent_of(key)
                 if agent is None:
                     return await forget(key)
-                if self._live(self.chats[agent][0]):  # a turn began while this waited
+                chat = self.chats[agent][0]
+                if self._live(chat):  # a turn began while this waited
                     return False
                 rows = self.forgetting.owes_reset(agent)
-                if not await forget(key):
+                if not await self._alone(chat, forget, key):
                     return False
                 if rows or self.forgetting.away(agent):
                     self._begun(agent, rows)
@@ -183,7 +215,10 @@ class ForgetReset:
         async def one(key: str) -> bool:
             async with self.lock:
                 agent = self._agent_of(key)
-                return (agent is None or not self._live(self.chats[agent][0])) and await reset(key)
+                if agent is None:
+                    return await reset(key)
+                chat = self.chats[agent][0]
+                return not self._live(chat) and await self._alone(chat, reset, key)
 
         return one
 
