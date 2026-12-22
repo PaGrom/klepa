@@ -181,8 +181,9 @@ class ChannelIntake:
             kept = [int(part["message_id"]) for part in parts if int(part["message_id"]) not in large]
             if message_id in large and kept:
                 # an album comes under its last part's id. That part is told too large under it, so the files that were
-                # saved go under the last of theirs: under one id the two would be one record, and a file lost
-                message_id = max(kept)
+                # saved go under the last of theirs before it: under one id the two would be one record, a file lost.
+                # Never a later part's: OpenClaw may hold one already, for a dispatch of its own
+                message_id = max((part for part in kept if part < message_id), default=min(kept))
                 update_id = synthetic_update_id(chat, message_id)
             took = await self._take_files(update_id, chat, sender, message_id, text, facts, files, group, known_parts)
             if await self._too_large_parts(chat, sender, facts, parts) or took:

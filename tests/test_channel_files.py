@@ -596,6 +596,25 @@ async def test_an_albums_files_are_kept_when_its_last_one_is_too_large(ch, reuse
     assert len({row[0] for row in conn.execute("SELECT media_group_id FROM evidence")}) == 1
 
 
+@pytest.mark.parametrize(("film_id", "photo_ids"), [(10, (8, 9)), (8, (9, 10))])
+async def test_a_late_part_already_waiting_keeps_its_own_id(ch, film_id, photo_ids):
+    """The album's rows hold a part OpenClaw will hand over next: the saved files never take its place."""
+    intake, conn, _, inbound, _ = ch
+    film = {"video": {"file_id": "f", "file_size": 3 * 1024**3, "file_name": "film.mov"}}
+    ids = [*photo_ids, 11]
+    raw_album(intake, (5000, film_id, film), *((5000 + n, part, {"photo": []}) for n, part in enumerate(ids, 1)))
+    photos = [
+        saved(inbound, f"file_{n}---9a1{n}.jpg", b"\xff\xd8 %d" % n, content_type="image/jpeg", kind="image")
+        for n in range(3)
+    ]
+    await intake.dispatch(facts(photos[:2], message_id=film_id))
+    await intake.dispatch(facts(photos[2:], message_id=11, update_id="5003"))
+    await settled(intake)
+    kept = sorted((row["message_id"] % PART_STRIDE, row["state"]) for row in evidence(conn))
+    assert kept == sorted([(9, "stored"), (9, "stored"), (film_id, "too_large"), (11, "stored")])
+    assert list(inbound.iterdir()) == []
+
+
 async def test_a_file_too_large_among_an_albums_others_is_told_and_the_others_kept(ch):
     intake, conn, _, inbound, _ = ch
     film = {"video": {"file_id": "f", "file_size": 3 * 1024**3, "file_name": "film.mov"}}
