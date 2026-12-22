@@ -837,6 +837,8 @@ async def _cut_pdf(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         raise ToolRefused("no such record")
     total = _pages_of(box, row)
     if total is None:
+        if row["state"] == "failed":  # no reading of it comes any more (#470)
+            raise ToolRefused("its pages could not be counted: the PDF could not be read. The whole of it can be sent")
         raise ToolRefused("its pages are not counted yet: try again once it is read")
     try:
         pages = parse_pages(params["pages"], total)
@@ -852,7 +854,10 @@ async def _cut_pdf(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if document is None:
         raise ToolRefused("the cut has no file to send")
     box.outbox.enqueue_document(f"cut:{caller.run_id}:{result.evidence_id}", caller.chat_id, document)
-    return {"sent": True, "record": result.evidence_id, "pages": result.pages, "name": clean(document["name"])}
+    answer = {"sent": True, "record": result.evidence_id, "pages": result.pages, "name": clean(document["name"])}
+    if result.existing and params.get("title"):
+        answer["note"] = "these pages were cut before: that PDF was sent, under the name it has, not the new title"
+    return answer
 
 
 def _make_pdf(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:

@@ -18,7 +18,7 @@ from klepa_core.host import cut as cut_module
 from klepa_core.host.cut import Cutter, parse_pages
 from klepa_core.host.pictures import Pictures
 from klepa_core.host.tools import ToolBox, ToolRefused
-from klepa_core.processing.readers import ReaderFailed, ReaderMissing, Readers
+from klepa_core.processing.readers import ReaderFailed, ReaderMissing, Readers, TooLarge
 from klepa_core.processing.sandbox import ProcessingStopped, ProcessingTimeout
 from test_tools import KEY, NOW, issue, signed, store
 
@@ -52,7 +52,7 @@ def test_readers_cut_copies_the_pages_asked_in_their_order(tmp_path):
     original = pdf_of(["alpha page", "beta page", "gamma page"], tmp_path / "pack.pdf")
     folder = tmp_path / "job"
     folder.mkdir()
-    data = asyncio.run(Readers(poppler(tmp_path), PlainRunner()).cut(original, [3, 1], folder))
+    data = asyncio.run(Readers(poppler(tmp_path), PlainRunner()).cut(original, [3, 1], folder, max_bytes=1 << 20))
     out = tmp_path / "cut.pdf"
     out.write_bytes(data)
     text = text_of(out)
@@ -69,7 +69,19 @@ def test_a_broken_pdf_cannot_be_cut(tmp_path):
     folder = tmp_path / "job"
     folder.mkdir()
     with pytest.raises(ReaderFailed):
-        asyncio.run(Readers(poppler(tmp_path), PlainRunner()).cut(original, [1], folder))
+        asyncio.run(Readers(poppler(tmp_path), PlainRunner()).cut(original, [1], folder, max_bytes=1 << 20))
+
+
+def test_a_cut_too_large_to_send_is_never_read_into_memory(tmp_path):
+    original = tmp_path / "pack.pdf"
+    original.write_bytes(b"one PAGEBREAK two")
+    folder = tmp_path / "job"
+    folder.mkdir()
+    readers = Readers(processing_config(tmp_path), PlainRunner())
+    assert asyncio.run(readers.cut(original, [2], folder, max_bytes=3)) == b"two"
+    with pytest.raises(TooLarge) as refused:
+        asyncio.run(readers.cut(original, [2], folder, max_bytes=2))
+    assert refused.value.size == 3
 
 
 # ---- which pages -----------------------------------------------------------------------------------------------------
@@ -101,11 +113,14 @@ class StubReaders:
     def __init__(self, fail=None):
         self.calls, self.fail = [], fail
 
-    async def cut(self, original, pages, folder, *, deadline=None):
+    async def cut(self, original, pages, folder, *, max_bytes, deadline=None):
         self.calls.append((original.name, list(pages)))
         if self.fail is not None:
             raise self.fail
-        return b"%PDF-1.4 cut of " + ",".join(map(str, pages)).encode()
+        data = b"%PDF-1.4 cut of " + ",".join(map(str, pages)).encode()
+        if len(data) > max_bytes:
+            raise TooLarge(len(data))
+        return data
 
 
 @pytest.fixture
@@ -277,7 +292,9 @@ def test_the_sandbox_lets_pdfseparate_and_pdfunite_run(tmp_path):
     original = pdf_of(["alpha page", "beta page", "gamma page"], tmp_path / "pack.pdf")
     folder = tmp_path / "jobs" / "cut"
     folder.mkdir(parents=True)
-    data = asyncio.run(Readers(processing, sandbox_for(processing, ())).cut(original, [3, 1], folder))
+    data = asyncio.run(
+        Readers(processing, sandbox_for(processing, ())).cut(original, [3, 1], folder, max_bytes=1 << 20)
+    )
     out = tmp_path / "out.pdf"
     out.write_bytes(data)
     text = text_of(out)
@@ -381,3 +398,98 @@ def test_two_identical_cuts_at_once_make_one_record(box):
     first, second = asyncio.run(both())
     assert first.evidence_id == second.evidence_id
     assert len(made(box)) == 1
+
+
+# ---- #470 ------------------------------------------------------------------------------------------------------------
+def test_a_cut_made_before_is_sent_with_a_word_that_the_new_title_is_not_its_name(box):
+    issue(box.conn, OWNER, "run-1")
+    package(box)
+    armed(box)
+    assert "note" not in cut(box, {"id": "d1", "pages": "1", "title": "Ticket"})
+    again = cut(box, {"id": "d1", "pages": "1", "title": "Boarding pass"}, call="c2")
+    assert again["name"] == "Ticket.pdf"
+    assert "under the name it has" in again["note"]
+    assert "note" not in cut(box, {"id": "d1", "pages": "1"}, call="c3")
+
+
+def test_a_cut_still_in_anothers_space_is_not_handed_over_with_its_title(box):
+    """The first cut stays its maker's until the copy pass sees its source settled."""
+    issue(box.conn, OWNER, "run-1")
+    issue(box.conn, MEMBER, "run-2")
+    package(box)
+    armed(box)
+    cut(box, {"id": "d1", "pages": "1", "title": "A surprise"})
+    box.conn.execute("UPDATE evidence SET space_id = 'personal:owner' WHERE channel = 'core'")
+    answer = cut(box, {"id": "d1", "pages": "1"}, run="run-2")
+    assert answer["name"] == "package (part).pdf"
+    assert len(made(box)) == 2
+    again = cut(box, {"id": "d1", "pages": "1"}, run="run-2", call="c2")
+    assert again["record"] == answer["record"]
+
+
+def test_a_pdf_that_could_not_be_read_is_not_said_to_be_read_later(box):
+    issue(box.conn, OWNER, "run-1")
+    package(box)
+    box.conn.execute("UPDATE job SET state = 'failed', pages = NULL")
+    box.conn.execute("UPDATE evidence SET state = 'failed'")
+    armed(box)
+    with pytest.raises(ToolRefused, match="could not be counted"):
+        cut(box, {"id": "d1", "pages": "1"})
+
+
+def test_no_more_than_two_cuts_are_made_at_once(box):
+    package(box)
+    readers = armed(box)
+    row = box.conn.execute("SELECT * FROM evidence WHERE id = 'd1'").fetchone()
+    now, most = 0, 0
+    real = readers.cut
+
+    async def slow(*args, **kwargs):
+        nonlocal now, most
+        now += 1
+        most = max(most, now)
+        await asyncio.sleep(0.01)
+        now -= 1
+        return await real(*args, **kwargs)
+
+    readers.cut = slow
+
+    async def three():
+        args = {"person_id": "owner", "chat_id": OWNER, "message_id": 1}
+        await asyncio.gather(*(box.cutter.cut(row, [page], "", **args) for page in (1, 2, 3)))
+
+    asyncio.run(three())
+    assert (most, len(made(box))) == (2, 3)
+
+
+def test_a_source_that_moved_away_while_it_was_cut_leaves_no_record(box):
+    issue(box.conn, MEMBER, "run-1")
+    package(box)
+    readers = armed(box)
+    real = readers.cut
+
+    async def moved(*args, **kwargs):
+        box.conn.execute("UPDATE evidence SET space_id = 'personal:owner' WHERE id = 'd1'")
+        return await real(*args, **kwargs)
+
+    readers.cut = moved
+    with pytest.raises(ToolRefused, match="no such record"):
+        cut(box, {"id": "d1", "pages": "1"})
+    assert made(box) == []
+
+
+def test_a_cut_of_a_merged_twin_is_the_kept_records(box):
+    from klepa_core.merge import merge_records
+
+    issue(box.conn, OWNER, "run-1")
+    package(box, "d1")
+    package(box, "d2")
+    box.conn.execute("UPDATE evidence SET sha256 = ?, channel = 'telegram'", ("a" * 64,))
+    box.conn.execute("UPDATE evidence SET received_at = '2030-01-01T00:00:00Z' WHERE id = 'd2'")
+    armed(box)
+    of_twin = cut(box, {"id": "d2", "pages": "1"})["record"]
+    cut(box, {"id": "d2", "pages": "2"}, call="c2")
+    of_kept = cut(box, {"id": "d1", "pages": "2"}, call="c3")["record"]
+    assert merge_records(box.conn, ["d1", "d2"]) == "d1"
+    assert cut(box, {"id": "d1", "pages": "1"}, call="c4")["record"] == of_twin
+    assert cut(box, {"id": "d1", "pages": "2"}, call="c5")["record"] == of_kept
