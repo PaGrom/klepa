@@ -11,6 +11,7 @@ import contextlib
 import dataclasses
 import time
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +49,7 @@ CHANNEL_FILE = "channel:"
 OVERSIZE_FILE = "oversize:"  # channel mode (#364): a file OpenClaw could not take, over the own server's 2000 MB
 # #657: the album of a file whose raw update could not be read: the key of its own dispatch, never one of Telegram's
 UNREAD_ALBUM = "channel:"
+CLOCKS_APART_SECONDS = 3600  # Telegram's clock and this Mac's
 ALBUM_SECONDS = 1  # Telegram gives an album's parts one time; a second for one that falls between two
 MAX_FILE_ATTEMPTS = 5  # failed downloads or saves of one file before the sender is asked to send it again
 CONFLICT_RETRY_SECONDS = 30.0  # after Telegram said another getUpdates holds the bot
@@ -371,9 +373,11 @@ class Gatekeeper:
         """The albums this item is of, its own first. #657: an item whose raw update could not be read does not know
         its album (UNREAD_ALBUM). Telegram gives an album's items one time, so it may be of any album the person sent
         then, and any of them may have its private caption: they are all kept as private as the most private one."""
-        if c.media_group_id is None or c.chat_id is None or c.date is None:
+        if c.media_group_id is None or c.chat_id is None:
             return []
         mine = c.media_group_id
+        if c.date is None:
+            return [mine]
         then = self.store.albums_sent(c.chat_id, c.date - ALBUM_SECONDS, c.date + ALBUM_SECONDS)
         return [mine, *(album for album in then if album != mine and _may_be_one(album, mine))]
 
@@ -393,8 +397,10 @@ class Gatekeeper:
             )
 
     def _album_caption_is_private(self, c: Classified) -> bool:
-        """Look at every journaled item of the album, including ones whose download has not succeeded yet."""
-        for _, update in self.journal.pending():
+        """Look at every journaled item of the album: one not kept yet, and one whose file was lost or could not be
+        taken, too. None came before it was sent, but for a clock that is off."""
+        since = datetime.fromtimestamp(max(0, (c.date or 0) - CLOCKS_APART_SECONDS), UTC).strftime("%Y-%m-%dT%H:%M:%S")
+        for update in self.journal.received_since(since):
             msg = update.get("message") or {}
             album, sent = msg.get("media_group_id"), msg.get("date")
             if (
@@ -532,6 +538,8 @@ class Gatekeeper:
         except OSError as exc:  # a full or failing data disk: keep the update and try again later
             self._retry_later(update_id, c, exc)
             return
+        if row["space_id"] == "shared":  # a private word that came while it was written (#657)
+            self._space_for(c)
         if source is not None:
             with contextlib.suppress(OSError):  # the server's copy, or the one taken from OpenClaw: Core keeps its own
                 source.unlink()

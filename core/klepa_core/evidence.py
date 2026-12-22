@@ -396,7 +396,9 @@ class EvidenceStore:
 
     def album_spaces(self, chat_id: int, media_group_id: str) -> set[str]:
         rows = self.conn.execute(
-            "SELECT DISTINCT space_id FROM evidence WHERE chat_id=? AND media_group_id=?", (chat_id, media_group_id)
+            "SELECT DISTINCT e.space_id FROM arrival a JOIN evidence e ON e.id = a.evidence_id "
+            "WHERE a.chat_id=? AND a.media_group_id=?",  # an item merged into a twin (#62) too
+            (chat_id, media_group_id),
         )
         return {row["space_id"] for row in rows}
 

@@ -2225,7 +2225,7 @@ it:
   files of one dispatch, one alone too, get a key of their own, `channel:<chat>:<message id>`. Telegram gives an
   album's parts one time, so such a part may be of any album the person sent within a second of it (`_albums_of`,
   #657), and Core does not guess which: a private caption on any of them makes them all private, whichever dispatch
-  came first. It counts on a part that could not be taken too, for what came before it. Files already copied to the
+  came first. It counts on a part that was lost or could not be taken too: the journal keeps its words. Files already copied to the
   documents folder, or merged into a document the family has, stay shared: the person is told how many
   (`album_left_shared`). A message whose files
   were all refused is answered "unsupported". An album's dispatch carries its last part's id; when that part is the one

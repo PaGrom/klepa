@@ -672,6 +672,60 @@ async def test_a_private_word_on_a_file_that_could_not_be_taken_still_counts(ch)
     assert spaces(conn) == ["personal"]
 
 
+@pytest.mark.parametrize("group", [None, "77001"])
+@pytest.mark.parametrize("refused_first", [False, True])
+async def test_a_refused_files_private_word_counts_whatever_the_file_loop_has_kept(ch, group, refused_first):
+    """The refused part is answered in its dispatch, and the files wait for the file loop: either may come first."""
+    intake, conn, _, inbound, _ = ch
+    rows = [(6001, 7, {"photo": []}), (6002, 8, {"sticker": {}})] if group is not None else []
+    raw_album(intake, *rows, group=group)
+    plain = facts([picture(inbound, 1)], message_id=7, update_id="6001") | {"date": SENT * 1000}
+    refused = facts([], text=PRIVATE, message_id=8, update_id="6002") | {"date": SENT * 1000}
+    for one in (refused, plain) if refused_first else (plain, refused):
+        await intake.dispatch(one)
+    await settled(intake)
+    assert spaces(conn) == ["personal"]
+
+
+async def test_a_private_word_that_comes_while_a_file_is_written_counts(ch, monkeypatch):
+    intake, conn, _, inbound, _ = ch
+    raw_album(intake)
+    store = intake.gatekeeper.store
+    write = store._write_original
+    loop = asyncio.get_running_loop()
+
+    def slowly(*args):
+        refused = facts([], text=PRIVATE, message_id=8, update_id="6002") | {"date": SENT * 1000}
+        asyncio.run_coroutine_threadsafe(intake.dispatch(refused), loop).result(5)
+        write(*args)
+
+    monkeypatch.setattr(store, "_write_original", slowly)
+    await sent(intake, inbound, 1, 7)
+    assert spaces(conn) == ["personal"]
+
+
+async def test_a_private_part_that_was_lost_still_keeps_its_album_private(ch):
+    intake, conn, _, inbound, kept = ch
+    raw_album(intake)
+    lost = facts([picture(inbound, 1)], text=PRIVATE, message_id=7, update_id="6001") | {"date": SENT * 1000}
+    await intake.dispatch(lost)
+    for file in kept.iterdir():
+        file.unlink()
+    await settled(intake)
+    await sent(intake, inbound, 2, 8)
+    assert spaces(conn) == ["personal"]
+
+
+async def test_a_private_part_merged_into_an_older_copy_keeps_its_album_private(ch):
+    intake, conn, journal, inbound, _ = ch
+    await sent(intake, inbound, 1, 3, group="70000", text=PRIVATE, seconds=-9000)
+    await sent(intake, inbound, 1, 7, group="77001", text=PRIVATE)
+    assert intake.gatekeeper.store.merge_settled(lambda row: True)
+    journal.conn.execute("DELETE FROM inbound_update")  # only the store tells it
+    await sent(intake, inbound, 2, 8, group="77001")
+    assert spaces(conn) == ["personal", "personal"]
+
+
 async def test_a_refused_first_file_leaves_its_private_word_to_the_next(ch):
     intake, conn, _, inbound, _ = ch
     gone = {"path": str(inbound / "gone---9a19.jpg"), "content_type": "image/jpeg", "kind": "image"}
