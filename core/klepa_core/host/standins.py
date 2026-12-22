@@ -90,6 +90,22 @@ def assign(conn: sqlite3.Connection, members: Sequence[Member], *, taken: Iterab
     return {person: rows[person] for person in current}
 
 
+def gone(conn: sqlite3.Connection, members: Sequence[Member], *, taken: Iterable[int] = ()) -> list[tuple[Member, int]]:
+    """Everyone core.db knows who is no member now, with their index (#703): old texts name them still. One who left
+    before the indexes were stored gets one here."""
+    current = {member.person_id for member in members}
+    people = [
+        Member(str(row[0]), int(row[1]), str(row[2]), str(row[3]))
+        for row in conn.execute("SELECT person_id, telegram_id, name, role FROM member ORDER BY telegram_id")
+        if row[0] not in current
+    ]
+    known = {str(row[0]): int(row[1]) for row in conn.execute("SELECT person_id, k FROM member_mask")}
+    new = [person for person in people if person.person_id not in known]
+    if new:
+        known |= assign(conn, new, taken=taken)
+    return [(person, known[person.person_id]) for person in people]
+
+
 def retire(conn: sqlite3.Connection, person_id: str, now: float) -> None:
     with transaction(conn):
         conn.execute(

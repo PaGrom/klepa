@@ -27,7 +27,8 @@ from .runtime import Runner, Runtime
 
 PRUNE_AT = time_of_day(4, 15)  # local: after the snapshot (03:30), while the family sleeps
 PRUNE_UNTIL = time_of_day(6, 0)  # a catch-up run later than this (the Mac slept) forgets nobody: the next night does
-KEEP_SECONDS = 7 * 86_400.0  # a person's session lives at most a week in the gateway (the owner, 2026-12-02)
+# a person's session lives at most a week in the gateway (proposed to the owner, who agreed, 2026-12-02)
+KEEP_SECONDS = 7 * 86_400.0
 RESTORE_MARK = "restore_forget_sessions"  # set by a restore: people's sessions hold turns from after the snapshot
 SLACK_SECONDS = 12 * 3_600.0  # last week's forget ended a little after 04:15, or the clock moved an hour (DST)
 

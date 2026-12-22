@@ -2616,6 +2616,11 @@ the provider. First names go through, as the owner chose (spec §13):
   the last names and usernames the member was read with before. A member whose chat cannot be read keeps what was
   read before (`names_unread`). There is no table until every member was read once, and an unread member is asked
   again every 30 s. A chat Telegram does not know (a member who never wrote the bot) is read as one with no names.
+- **A member who left** (#703) stays in the table, after the current ones: old conversations, notes and facts name them
+  still. Their id, name and index come from `core.db`, which keeps the row of everyone who was ever a member. Telegram
+  is not asked about them; the last names and usernames they were read with go as past ones, so a current member with
+  the same surname keeps it. Someone who left before the indexes were stored gets one, and only their id is masked, as
+  no name of theirs was kept.
 - **Stable stand-ins** (#494, `host/standins.py`). OpenClaw keeps text written with stand-ins (sessions, and with
   #494 each member's memory and learned skills), so a member's `k` is stored in `core.db` (`member_mask`) and never
   moves to another person. The first assignment followed Telegram id order, as the masks numbered members before.
