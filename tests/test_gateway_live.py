@@ -1100,11 +1100,13 @@ async def test_a_forgotten_reading_leaves_no_trace_in_the_gateways_sessions(stan
         record = query(live.cfg, saved)[0]["evidence_id"]
         await wait_until(lambda: not query(live.cfg, "SELECT 1 FROM reader_peer WHERE needs_reset = 1"), timeout=120)
         assert "transcript_events.event_json" in kept_in(live.cfg, store, "CONTROL-MARK")  # what a session keeps
-        assert kept_in(live.cfg, store, f"Read record {record}") <= archive
+        assert kept_in(live.cfg, store, f"Read record {record}") <= archive  # or expired already
         assert await core_app._forget_chat(live.cfg)(member_session(live.cfg, MEMBER))
         assert kept_in(live.cfg, store, "CONTROL-MARK") == archive  # the look sees a packed transcript
-        for mark in ("CONTROL-MARK", f"Read record {record}"):  # a minute old, at OpenClaw's pass of each minute
-            await wait_until(lambda mark=mark: not kept_in(live.cfg, store, mark), timeout=180)
+        async with asyncio.timeout(180):  # OpenClaw's pass of each minute takes what is a minute old
+            for mark in ("CONTROL-MARK", f"Read record {record}"):
+                while await asyncio.to_thread(kept_in, live.cfg, store, mark):
+                    await asyncio.sleep(2)
         agents = reference.layout_of(live.cfg).host_dir / "state" / "agents"
         assert (agents / "main" / "sessions").is_dir()
         archives = [path.name for path in agents.glob("*/sessions/*") if ".jsonl." in path.name]

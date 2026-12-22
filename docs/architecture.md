@@ -521,7 +521,7 @@ sequenceDiagram
     end
 ```
 
-- **The archive in the store** (#702). OpenClaw keeps the deleted transcript packed in the agent's own `openclaw-agent.sqlite` (`session_transcript_archives`); the file Core unlinks is a copy of it. `session.maintenance.resetArchiveRetention` (`1m`) makes OpenClaw expire it, at a pass it makes at its start and each minute.
+- **The archive in the store** (#702). OpenClaw keeps the deleted transcript packed in the agent's own `openclaw-agent.sqlite` (`session_transcript_archives`); the file Core unlinks is a copy of it. `session.maintenance.resetArchiveRetention` (`1m`) makes OpenClaw expire it, at a pass it makes at its start and each minute. Two limits: the pass covers only agents in the gateway's config, so the store of a member who left keeps its archives (#703); and an archive whose file could not be written stays until the delete, tried again, succeeds.
 - **What stays for a while:** a deleted row's bytes in the file's free pages and its write-ahead log, and single words in the search index's own blocks, until SQLite writes over them. No table gives them back and nothing reads them, but somebody with the file and the right tools could.
 
 - **A known limit:** the Telegram plugin keeps the texts of the last 3000 messages in its message cache (`plugin_state_entries`, `telegram.message-cache`, in `host/state/state/openclaw.sqlite`), with no time limit and no setting. These are what people wrote, without pictures, on the same Mac and out of backups. Core does not edit OpenClaw's database, which any update may change.
