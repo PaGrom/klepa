@@ -286,16 +286,39 @@ def rows_with(cfg, secrets=SECRETS):
             tables = [
                 name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
             ]
+            packed = {}
             for table in tables:
                 with contextlib.suppress(sqlite3.DatabaseError):  # a virtual table of an extension that is not here
                     for row in conn.execute(f'SELECT * FROM "{table}"'):
                         if any(secret in _bytes(value) for value in row for secret in secrets):
                             found.add(f"{path.name}: {table}")
+                        packed.setdefault(table, []).extend(v for v in row if isinstance(v, bytes) and v[:4] == ZSTD)
+            for table, values in packed.items():  # OpenClaw keeps a long event and an old conversation compressed
+                if any(secret in text for text in unpacked(values) for secret in secrets):
+                    found.add(f"{path.name}: {table}, compressed")
     return sorted(found)
 
 
 def _bytes(value):
     return value if isinstance(value, bytes) else str(value).encode()
+
+
+ZSTD = b"\x28\xb5\x2f\xfd"
+UNPACK = """
+const { readFileSync } = require("node:fs"), zlib = require("node:zlib");
+for (const line of readFileSync(0, "utf8").split("\\n").filter(Boolean))
+  console.log(zlib.zstdDecompressSync(Buffer.from(line, "hex")).toString("hex"));
+"""
+
+
+def unpacked(values):
+    """Python 3.13 has no zstd: the runtime's own Node reads it. One that cannot be read fails the test."""
+    if not values:
+        return []
+    node = next(Path(os.environ["KLEPA_TEST_RUNTIME"]).glob("node-*/bin/node"))
+    lines = "\n".join(value.hex() for value in values)
+    done = subprocess.run([node, "-e", UNPACK], input=lines, capture_output=True, text=True, check=True, timeout=60)
+    return [bytes.fromhex(line) for line in done.stdout.split()]
 
 
 async def test_a_person_links_and_reads(stand_args, fake_model, tmp_path):  # noqa: F811
@@ -335,7 +358,9 @@ async def test_the_password_is_in_no_file_but_its_own(stand_args, fake_model, tm
         for folder in (live.cfg.data_dir, live.cfg.host_dir, live.cfg.botapi_dir):
             for path in folder.rglob("*"):
                 with contextlib.suppress(OSError):  # a socket, or a file gone meanwhile
-                    count = sum(path.read_bytes().count(secret) for secret in SECRETS[:2]) if path.is_file() else 0
+                    held = path.read_bytes() if path.is_file() else b""
+                    whole = unpacked([held])[0] if held[:4] == ZSTD else held
+                    count = sum(whole.count(secret) for secret in SECRETS[:2])
                     if count and path in stores:
                         raw[path.name] = count
                     elif count:
