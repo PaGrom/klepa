@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import re
+import threading
 import time
 
 import pytest
@@ -1186,6 +1187,27 @@ async def test_a_probe_call_that_failed_once_blames_no_model(make):
         await wait_until(lambda: len(probes.keys) == 2)
         supervisor.on_probe_turn(supervisor.probe_id)
         supervisor.on_probe_blocked()
+        await model_answers(supervisor)
+        await wait_until(lambda: supervisor.state is GatewayState.RUNNING)
+    assert alerts.raised == []
+
+
+async def test_a_turn_that_comes_while_the_list_is_asked_is_not_thrown_away(make):
+    supervisor, alerts, _ = make()
+    asked, answer = threading.Event(), threading.Event()
+
+    def slow():
+        asked.set()
+        answer.wait(5)
+        return True
+
+    supervisor.model_offered = slow
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(asked.is_set)
+        supervisor.on_probe_turn(supervisor.probe_id)
+        supervisor.on_probe_blocked()
+        answer.set()
         await model_answers(supervisor)
         await wait_until(lambda: supervisor.state is GatewayState.RUNNING)
     assert alerts.raised == []

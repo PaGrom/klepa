@@ -86,6 +86,9 @@ class Expectations:
     version: str | None = None  # the OpenClaw release the adapter was proven with (spec 14.1)
 
 
+PROBE_AGAIN_MOST = 12.0  # each try starts Node, and a gateway that recovers is to be found soon
+
+
 @dataclass(frozen=True)
 class HostTiming:
     # a full heartbeat within this of the start. The spec's 30 s (4.6) cut healthy gateways off on a busy Mac: four
@@ -95,7 +98,7 @@ class HostTiming:
     # A gateway that replaces a dead one (OpenClaw 2026.10) holds the probe chat for about a minute while the dead
     # process's lease on its interrupted send runs out; its owner record goes stale after 90 s.
     probe_after_exit: float = 150.0
-    probe_again: float = 3.0  # a probe OpenClaw refused is made again after this, then after twice as long each time
+    probe_again: float = 3.0  # a probe OpenClaw refused is made again after this, then twice as long (PROBE_AGAIN_MOST)
     # The model probe: OpenClaw itself retries a busy provider for about 80 s within one turn before it reports the
     # error, so the probe waits longer, and asks once more after a pause when the model erred or was silent.
     model_probe: float = 150.0
@@ -796,12 +799,14 @@ class Supervisor:
                         await self._fail("model", alert=None)
                         self.model_gone()
                         return False
+                if self._probe_blocked == self.probe_id:
+                    break  # the turn came while the list was asked
                 if over:
                     await self._fail("probe" if refusal is None else "probe_refused")
                     return False
                 if not await self._pause(again, boot):
                     return False
-                again *= 2
+                again = min(2 * again, PROBE_AGAIN_MOST)
                 self._end_probe("probe", run)
                 run = self._issue_probe("probe", max(1.0, deadline - self.mono()))
             return True
@@ -835,7 +840,7 @@ class Supervisor:
                         return "refused"
                     if not await self._pause(again, boot):
                         return None
-                    again *= 2
+                    again = min(2 * again, PROBE_AGAIN_MOST)
                     self._end_probe("model_probe", run)
                     run = self._issue_probe("model_probe", max(1.0, deadline - self.mono()))
                     continue
