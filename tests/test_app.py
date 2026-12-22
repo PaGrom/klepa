@@ -50,8 +50,11 @@ def test_cores_gateway_waits_for_a_chosen_model(make_config, short_dir, tmp_path
         f'\n[host]\nsocket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
         'provider = "anthropic"\n'
     )
-    with pytest.raises(ConfigError, match="--from model"):
-        app._gateway(make_config(text=channel_host(BASE_CONFIG + section)))
+    text = channel_host(BASE_CONFIG + section)
+    with pytest.raises(ConfigError, match="setup --instance test --from model"):
+        app._gateway(make_config(text='instance = "test"\n' + text))
+    with pytest.raises(ConfigError, match="host models"):  # setup serves named installs only
+        app._gateway(make_config(text=text))
 
 
 def test_a_person_hears_in_the_installs_language_when_an_original_did_not_go(make_config, short_dir, tmp_path):

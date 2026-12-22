@@ -203,13 +203,14 @@ def test_klepa_from_anywhere_runs_the_right_install(home, there, args, want):
         (["test", "trial"], ["service"], "klepa --instance test"),
         (["family"], ["--instance", "nobody", "service"], "no Klepa named 'nobody'"),
         (["family"], ["--instance", "../family", "service"], "no Klepa named '../family'"),
+        (["family"], ["--instance", "Family", "service"], "no Klepa named 'Family'"),
         (["family"], ["--instance"], "--instance needs a name"),
     ],
 )
 def test_klepa_from_anywhere_says_what_it_cannot_run(home, there, args, says):
     installs(home, *there)
     path, _ = dispatcher(home)
-    out = run(home, path, *args)
+    out = run(home, path, *args, LANG="en_US.UTF-8", LC_ALL="en_US.UTF-8")  # where [a-z] may hold capitals
     assert out.returncode == 2
     assert out.stdout == ""
     assert says in out.stderr

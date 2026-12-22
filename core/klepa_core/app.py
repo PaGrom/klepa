@@ -866,10 +866,10 @@ def _gateway(cfg: Config, *, indexes: Mapping[str, int] | None = None) -> tuple[
     indexes Core just stored, for their agents (#494); else the ones stored before, read without writing."""
     assert cfg.host is not None
     if cfg.host.model is None:
-        name = "" if cfg.instance is None else f" --instance {cfg.instance}"
-        raise ConfigError(
-            f"host.model is not chosen; pick one the account offers:\n{cfg.locale.command} setup{name} --from model"
-        )
+        if cfg.instance is None:  # setup serves named installs only
+            raise ConfigError(f"host.model is not chosen; the account offers these:\n{cfg.locale.run('host models')}")
+        pick = f"{cfg.locale.command} setup --instance {cfg.instance} --from model"
+        raise ConfigError(f"host.model is not chosen; pick one the account offers:\n{pick}")
     layout = reference.layout_of(cfg)
     if indexes is None:
         indexes = standins.stored(cfg.core_db_path)

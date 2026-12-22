@@ -1064,7 +1064,7 @@ Code: `klepa_core/upgrade.py`, `releases.py`, `upgrade_job.py`, `servicebot.py`.
   "button expired". A version offered once is not offered again, even after a rollback: the Mac command (README:
   Upgrading) is the way then, or the next release.
 
-At the Mac, `klepa upgrade (--config C | --instance NAME) [--to X]` does the same. It moves an installed Klepa to
+At the Mac, that Klepa's own `klepa upgrade (--config C | --instance NAME) [--to X]` does the same. It moves an installed Klepa to
 a newer release (the installer design, section 6).
 - **Building.** The new version goes into a venv of its own beside the current one. That release's `install.sh
   --build-venv` builds it, with the uv and build tools that release pins. The script is run only after its SHA-256

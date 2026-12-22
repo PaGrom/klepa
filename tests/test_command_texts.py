@@ -112,6 +112,8 @@ def test_a_message_of_core_gives_a_command_with_its_klepa():
         for node in ast.walk(tree):
             if not isinstance(node, ast.Constant) or not isinstance(node.value, str) or id(node) in docs:
                 continue
+            if re.search(r".<(this )?config>", node.value):  # Core knows its config, so it says it
+                found.append(f"{path.relative_to(ROOT)}:{node.lineno}: a config to fill in")
             for match in words.finditer(node.value):
                 after_the_program = match.start() == 1 and id(node) in inside  # f"{klepa} host login"
                 if match.start() > 0 and not after_the_program:

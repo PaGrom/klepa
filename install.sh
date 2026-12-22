@@ -109,6 +109,7 @@ fail() {
     echo "klepa: $1" >&2
     exit 2
 }
+letters=abcdefghijklmnopqrstuvwxyz0123456789- # not a-z: in some languages of a Mac that holds capitals too
 has() { [ -f "$home/$1/klepa" ] && [ -x "$home/$1/klepa" ]; }
 
 name=""
@@ -126,7 +127,7 @@ case "${1:-}" in
     last="" own=""
     for word in "$@"; do
         case "$word" in --instance=*) last=--instance word=${word#--instance=} ;; esac
-        case "$word" in "" | *[!a-z0-9-]*) ;; *) if [ "$last" = --instance ] && has "$word"; then own=$word; fi ;; esac
+        case "$word" in "" | *[!"$letters"]*) ;; *) if [ "$last" = --instance ] && has "$word"; then own=$word; fi ;; esac
         last=$word
     done
     [ -z "$own" ] || exec "$home/$own/klepa" "$@"
@@ -148,7 +149,7 @@ case "${1:-}" in
     exec "$only" "$@"
     ;;
 esac
-case "$name" in "" | *[!a-z0-9-]*) fail "no Klepa named '$name' is installed here" ;; esac
+case "$name" in "" | *[!"$letters"]*) fail "no Klepa named '$name' is installed here" ;; esac
 has "$name" || fail "no Klepa named '$name' is installed here"
 exec "$home/$name/klepa" "$@"
 KLEPA_ANYWHERE

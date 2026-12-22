@@ -215,7 +215,9 @@ def _own_install(cfg: Config) -> None:
     typed = os.environ.get("KLEPA_INSTANCE")  # only an install's command sets it
     if typed is not None and typed != (cfg.instance or ""):
         whose = f"the Klepa '{cfg.instance}'" if cfg.instance else "the unnamed Klepa"
-        raise ConfigError(f"this config is of {whose}, so use its own command:\n{instance.command(cfg.instance)}")
+        theirs = instance.program_root(cfg.instance) / "klepa"
+        how = f"use its own command:\n{instance.command(cfg.instance)}" if theirs.exists() else "it has no command here"
+        raise ConfigError(f"this config is of {whose}, not of the Klepa whose command this is; {how}")
 
 
 def _service(action: str, config: Path | None) -> int:
@@ -271,6 +273,7 @@ def _upgrade(args: argparse.Namespace) -> int:
     try:
         config_path = args.config or upgrade.core_config(instance.validate(args.instance))
         cfg = load_config(config_path)
+        _own_install(cfg)  # before Core is stopped: the commands the upgrade itself runs would be refused after it
         outcome = upgrade.upgrade(cfg, config_path, to=args.to, venv=args.venv)
     except (upgrade.UpgradeError, ValueError) as exc:
         print(f"klepa: {exc}", file=sys.stderr)
@@ -347,10 +350,10 @@ def _host(cfg: Config, action: str) -> int:
             login = cfg.locale.run("host login")
             print(f"klepa: the account's models could not be read: sign in first:\n{login}", file=sys.stderr)
             return 1
-        print("klepa: the models the account offers. Put one under [host] as host.model, then run")
-        print("service restart --config <this config>:")
+        print("klepa: the models the account offers:")
         for key, name in offered:
             print(f"  {key}  {name}")
+        print(f"Put one under [host] as host.model, then run:\n{cfg.locale.run('service restart')}")
         return 0
     if action == "status":
         for line in host.status(cfg):
