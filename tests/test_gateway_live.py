@@ -220,15 +220,31 @@ async def _live_stand(
     conn.close()
     if table_change is not None:
         monkeypatch.setattr(reference, "FIXED", reference.FIXED | table_change)
+    turn = contextlib.AsyncExitStack()
+    over = None
     if old is None:
-        prepare_gateway(cfg, prepared)
-    else:
-        keptgateway.restore_agents(old, cfg.core_db_path)
-    if before_start is not None:
-        before_start(cfg)
+        over = await turn.enter_async_context(keptgateway.turn_to_start(install["tmp"].parents[1]))
+    try:
+        if old is None:
+            prepare_gateway(cfg, prepared)
+        else:
+            keptgateway.restore_agents(old, cfg.core_db_path)
+        if before_start is not None:
+            before_start(cfg)
+    except BaseException:
+        await turn.aclose()
+        raise
     stop = asyncio.Event()
     core = asyncio.create_task(run_service(cfg, stop, copy_interval=0.2, retry_seconds=1.0, documents_grace=0.0))
     current = Live(cfg, fake_tg, service_tg, core, stop, label)
+
+    async def started():
+        """The turn to start ends with the gate, whatever it says, not with the test."""
+        with contextlib.suppress(AssertionError):  # too long: the others need not wait for it
+            await wait_until(lambda: current.state() in ("RUNNING", "STOPPED") or core.done(), timeout=240)
+        over()
+
+    starting = asyncio.create_task(started()) if over is not None else None
     keep = False
     try:
         yield current
@@ -237,6 +253,9 @@ async def _live_stand(
         keptgateway.tell(current)
         raise
     finally:
+        if starting is not None:
+            starting.cancel()
+        await turn.aclose()
         current.stop.set()  # a test may have started Core again
         try:
             await asyncio.wait_for(current.core, 30)

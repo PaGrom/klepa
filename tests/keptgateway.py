@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import fcntl
+import inspect
 import json
 import logging
 import os
@@ -24,6 +26,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+from collections.abc import AsyncIterator, Callable
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -39,6 +42,7 @@ FORGET = Path(__file__).with_name("forget-sessions.mjs")
 STAYS = {"host", "keys"}  # of the data folder: the gateway's own, and the key the plugin signs with
 QUIET_SECONDS = 1.0  # nothing under way for this long: the plugin's last word to Core is through
 SETTLE_SECONDS = 15.0
+STARTS_AT_ONCE = 2
 
 
 @dataclass
@@ -126,6 +130,44 @@ def restore_agents(kept: KeptGateway, core_db: Path) -> None:
         conn.executemany("INSERT INTO member_mask(person_id, k, assigned_at) VALUES (?, ?, ?)", kept.masks)
         # a job's and a replay's run are named by their message's number, and OpenClaw runs a name once
         conn.execute("INSERT INTO sqlite_sequence(name, seq) VALUES ('host_message', ?)", (kept.tests * 10_000,))
+
+
+def in_order(items: list[Any]) -> list[Any]:
+    """The live tests that may take a kept gateway first, together: one that starts its own stops the kept one."""
+
+    def takes_one(item: Any) -> bool:
+        return item.path.name == "test_gateway_live.py" and "kept=True" in inspect.getsource(item.function)
+
+    return sorted(items, key=lambda item: not takes_one(item))
+
+
+@contextlib.asynccontextmanager
+async def turn_to_start(folder: Path) -> AsyncIterator[Callable[[], None]]:
+    """Held while a gateway starts: at most two at once, over all workers. A start is mostly work for the CPU, and with
+    four at once each took up to 73 s, past Core's own limit for the first heartbeat (#359, 2026-12-22). Yields what
+    ends the turn early; the end of the block does it too."""
+    held: list[int] = []
+
+    def over() -> None:
+        while held:
+            os.close(held.pop())  # and the lock with it
+
+    try:
+        while not held:
+            for number in range(STARTS_AT_ONCE):
+                handle = os.open(folder / f"start-{number}.lock", os.O_RDWR | os.O_CREAT, 0o600)
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    os.close(handle)
+                    continue
+                held.append(handle)
+                break
+            else:
+                await asyncio.sleep(0.5)
+        yield over
+    finally:
+        over()
 
 
 def tell(live: Any, lines: int = 60) -> None:

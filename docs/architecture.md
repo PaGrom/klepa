@@ -3621,6 +3621,9 @@ flowchart LR
   - *Who does not ask for it:* a test of the start, the gate, a sign-in, a crash, a restore or a member's memory. It has
     a gateway of its own, and the kept one goes first: each takes some 700 MB.
   - The state that `host install` and `host login` leave is made once a worker and copied into each new stand.
+  - *Starts take turns* (#359): at most two gateways start at once, over all workers. With four, each took up to 73 s
+    to listen instead of 27, past Core's own limit for the first heartbeat. The tests that may take a kept gateway run
+    first, together, so fewer starts are needed.
 
 ```mermaid
 flowchart TB

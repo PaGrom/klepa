@@ -209,6 +209,15 @@ def pytest_runtest_makereport(item, call):
     return report
 
 
+def pytest_collection_modifyitems(items):
+    import os
+
+    if os.environ.get("KLEPA_TEST_RUNTIME"):
+        from keptgateway import in_order
+
+        items[:] = in_order(items)
+
+
 def pytest_sessionfinish(session, exitstatus):
     """After a live gateway run, once every worker is done: no test's gateway agent may stay loaded."""
     import os
