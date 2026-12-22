@@ -260,3 +260,79 @@ def test_a_number_grouped_another_way_passes_and_a_lost_point_does_not():
     assert _fact_problem(fact | {"statement": f"it is {good}", "field_value": good}, {"owner"}, sources) is None
     problem = _fact_problem(fact | {"statement": f"it is {bad}", "field_value": bad}, {"owner"}, sources)
     assert problem == "the field's value is not in the quote"
+
+
+WRONG = (
+    None, True, False, 0, 1, -1, 1.5, 10**12, 20261220, "", " ", "x", "7", "2026-12-20", "25:00",
+    "2026-12-20T10:30:00+01:00", "line\nline", "y" * 5000, "\ud800", [], ["x"], [1], [None], [["owner"]], ["owner", "owner"],
+    {}, {"a": 1}, {"kind": "once"}, {"kind": "weekly", "weekdays": ["x"]}, "owner", "member", "reminder", "skip", "gone", "shared",
+    "USER.md", "Our car is blue.",
+)  # fmt: skip
+
+
+def edits(value, path=()):
+    """Every place of the file: replaced with each wrong value, taken out, or given one more of its kind."""
+    for key in value if isinstance(value, dict) else range(len(value)) if isinstance(value, list) else ():
+        here = (*path, key)
+        yield here, "gone", None
+        yield from ((here, "wrong", wrong) for wrong in WRONG)
+        yield here, "twice", None
+        yield from edits(value[key], here)
+
+
+def edited(move, path, how, wrong):
+    move = json.loads(json.dumps(move))
+    at = move
+    for key in path[:-1]:
+        at = at[key]
+    if how == "gone":
+        del at[path[-1]]
+    elif how == "wrong":
+        at[path[-1]] = wrong
+    elif isinstance(at, list):
+        at.append(json.loads(json.dumps(at[path[-1]])))
+    else:
+        at["extra"] = at[path[-1]]
+    return move
+
+
+def test_every_file_check_passes_can_be_applied(tmp_path, make_config):
+    """#449: apply runs once the old Klepa is stopped, so a file that passes the check and then fails in apply leaves
+    the family without any Klepa until it is mended by hand."""
+    import sqlite3
+    from contextlib import closing
+
+    from klepa_core import db
+    from klepa_core.move import apply as moving
+    from klepa_core.move import cutover
+
+    cfg = make_config()
+    old = old_klepa(tmp_path)
+    good = completed(movefile.draft(old, cfg, NOW))
+    with closing(db.connect(tmp_path / "seed.db")) as seed:
+        db.migrate(seed)
+        failed, passed = [], 0
+        for path, how, wrong in edits({key: value for key, value in good.items() if key != "sources"}):
+            if path[:2] == ("jobs", 1):  # of the first job's shape: half the time for nothing new
+                continue
+            move = edited(good, path, how, wrong)
+            movefile.path(cfg).write_text(json.dumps(move), encoding="utf-8")
+            try:
+                move = movefile.load(cfg)
+            except movefile.MoveFileError:  # the preflight stops there too
+                continue
+            if movefile.check(move, old, cfg, NOW):
+                continue
+            passed += 1
+            with closing(sqlite3.connect(":memory:", isolation_level=None)) as conn:
+                seed.backup(conn)
+                conn.row_factory = seed.row_factory
+                try:
+                    entries = movefile.settle(move, old.jobs(), movefile.people(cfg), cfg.timezone, NOW)
+                    applied = moving.apply(cfg, conn, entries, move, old.sources(), now=NOW, silent_from=NOW)
+                    json.dumps([cutover._plain(item) for item in move["left_out"]] + applied.skipped)
+                    [cutover._rule(rule) for _, _, rule, _ in applied.reminders]
+                except Exception as exc:
+                    failed.append(f"{path} {how} {str(wrong)[:40]!r}: {type(exc).__name__}: {exc}"[:200])
+    assert not failed, "\n".join(failed)
+    assert passed > 50

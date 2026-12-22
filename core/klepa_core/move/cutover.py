@@ -362,6 +362,13 @@ class _Move:
             raise MoveError(f"the old Klepa's workspace is not there ({workspace}): is its drive mounted?")
         report = self.deps.import_vault(self.cfg, workspace)
         if isinstance(report, importer.Report):
+            self.journal["imported"] = {
+                "documents": report.originals_new + report.originals_known + report.originals_same,
+                "documents_new": report.originals_new,
+                "notes": report.notes_new + report.notes_changed + report.notes_same,
+                "notes_new": report.notes_new + report.notes_changed,
+                "not_imported": len(report.problems),
+            }
             self.deps.say(
                 f"move: originals {report.originals_new} new, {report.originals_known + report.originals_same} known;"
                 f" notes {report.notes_new} new, {report.notes_changed} changed"
@@ -488,8 +495,11 @@ class _Move:
         silent = datetime.fromisoformat(self.journal["running_at"]) - datetime.fromisoformat(
             self.journal["silent_from"]
         )
+        counts = ("documents", "documents_new", "notes", "notes_new", "not_imported")
+        imported = self.journal.get("imported", {})  # not in the journal of a move an older version began
         text = self.cfg.locale.service_text(
             "move_report",
+            **{key: imported.get(key, "?") for key in counts},
             minutes=max(0, round(silent.total_seconds() / 60)),
             reminders=lines(reminders),
             skipped=lines(skipped),

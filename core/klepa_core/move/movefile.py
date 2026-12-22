@@ -104,6 +104,10 @@ def load(cfg: Config) -> dict[str, Any]:
             raise MoveFileError(f"{path(cfg)}: {key} must be a list")
     if not isinstance(move.get("sources"), dict):
         raise MoveFileError(f"{path(cfg)}: sources must be an object")
+    try:
+        json.dumps(move, ensure_ascii=False).encode()
+    except UnicodeEncodeError:  # half of a character, as "\\ud83d" alone: no database takes it (#449)
+        raise MoveFileError(f"{path(cfg)}: a text holds a broken character (\\ud800 to \\udfff)") from None
     return move
 
 
@@ -172,6 +176,8 @@ def _reminder_problem(reminder: object, members: set[str], zone: ZoneInfo, now: 
         return "no text"
     if not isinstance(reminder.get("until_done"), bool):
         return "until_done must be true or false"
+    if not isinstance(reminder.get("start"), str) or not isinstance(reminder.get("at"), str):
+        return 'start and at must be texts ("2026-12-20", "10:30")'
     try:
         rule = Rule.parse(reminder.get("rule") or {})
         start = date.fromisoformat(str(reminder.get("start")))
