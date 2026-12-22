@@ -11,6 +11,7 @@ import stat
 import sys
 import tempfile
 import tomllib
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import time as time_of_day
 from pathlib import Path
@@ -407,6 +408,10 @@ def _stored(path: Path) -> bool:
         return False
 
 
+def brave_key_stored(cfg: Config) -> bool:
+    return _stored(cfg.brave_key_path)
+
+
 def _processing(raw: object, locale_code: str, name: str | None = None) -> ProcessingConfig | None:
     if raw is None:
         return None
@@ -607,6 +612,7 @@ def load_config(path: Path) -> Config:
 
 _TABLE = re.compile(r"^\s*\[([^\[\]]+)\]\s*(?:#.*)?$")
 _MODEL_LINE = re.compile(r"^\s*model\s*=")
+_PEOPLE_LINE = re.compile(r"^\s*people\s*=")
 
 
 def set_model(path: Path, model: str) -> None:
@@ -630,11 +636,48 @@ def set_model(path: Path, model: str) -> None:
         if header is None:
             raise ConfigError("the config has no [host] section")
         lines.insert(header + 1, entry)
+    _replace_config(path, "".join(lines))
+
+
+def set_web_search(path: Path, people: Sequence[str]) -> None:
+    """The people who may search the web (#63), written as web_search.people; the rest of the file stays as it was."""
+    entry = f"people = {json.dumps(list(people))}\n"
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    header = next(
+        (i for i, line in enumerate(lines) if (m := _TABLE.match(line)) and m[1].strip() == "web_search"), None
+    )
+    if header is None:
+        end = "" if not lines or lines[-1].endswith("\n") else "\n"
+        _replace_config(path, "".join(lines) + f"{end}\n[web_search]\n{entry}")
+        return
+    first, last = header + 1, header + 1  # with no people yet: right under the header
+    for i in range(header + 1, len(lines)):
+        if lines[i].lstrip().startswith("["):
+            break
+        if _PEOPLE_LINE.match(lines[i]):
+            first, last = i, _value_end(lines, i)
+            break
+    _replace_config(path, "".join([*lines[:first], entry, *lines[last:]]))
+
+
+def _value_end(lines: Sequence[str], start: int) -> int:
+    """The line after a value that may take several: a list written by hand, one person a line."""
+    for end in range(start + 1, len(lines) + 1):
+        try:
+            tomllib.loads("".join(lines[start:end]))
+        except tomllib.TOMLDecodeError:
+            continue
+        return end
+    raise ConfigError("cannot read config: web_search.people")
+
+
+def _replace_config(path: Path, text: str) -> None:
+    """Replace the config by one that loads; else it stays as it was."""
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
         os.fchmod(fd, stat.S_IMODE(path.stat().st_mode))
         with os.fdopen(fd, "w", encoding="utf-8") as out:
-            out.write("".join(lines))
+            out.write(text)
         load_config(Path(tmp))
         os.replace(tmp, path)
     except BaseException:
