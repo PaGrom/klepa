@@ -184,6 +184,7 @@ The data directory must be mode 0700, on a local disk, and never inside iCloud o
 2. **The best reading moves to it:** the twin with the most pages of text, then the most processed. A page only another twin's model reading holds is read again (rare: twins are mostly read once).
 3. **Every reference points at it:**
    - arrivals, batch items, draft pages, pictures;
+   - the matters it is in;
    - facts' sources;
    - the disclosure log;
    - Core's records made from it.
@@ -352,7 +353,7 @@ stopped (`service uninstall`).
      mirror files past the break move to `_klepa/quarantine/<stamp>/privacy/`.
    - A hide of a fact the snapshot never had, read from a record, puts that record on `no_extract`: the record comes
      back and is read, but its facts are not taken again. A reading of it that the snapshot had queued is cancelled.
-4. **Originals after the snapshot** come back from their signed cards and are read again. A card without a valid
+4. **Originals after the snapshot** come back from their signed cards, are found by their names at once, and are read again. A card without a valid
    signature, without its original, or whose original changed moves with the original to
    `_klepa/quarantine/<stamp>/cards/`. An expired voice record's card needs no original: it comes back with its
    transcript (#392, under Storage).
