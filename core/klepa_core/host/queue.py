@@ -328,8 +328,11 @@ class HostQueue:
             newest = float((parts[-1] if parts else row)["created_at"])
             if self.clock() - newest <= self.burst_seconds:
                 return False
-        if row["kind"] != "attachment":
-            return True
+        return row["kind"] != "attachment" or self.looked_at(row)
+
+    def looked_at(self, row: sqlite3.Row) -> bool:
+        """Nothing of the batch's files is waited for any more, whether or not words sent after them may still come:
+        what a cancel word and the interim answer go by (#201)."""
         return self.read_ended(row) and (not self.drafts or bool(row["draft_checked"]))
 
     def read_ended(self, row: sqlite3.Row) -> bool:

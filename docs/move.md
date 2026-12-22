@@ -43,7 +43,8 @@ The steps: `checks`, `folders`, `old-bot`, `old-members`, `model`, `reading`, `b
 - **model**: the provider defaults to the old Klepa's, and the gateway is installed (its own token takes the bot's id
   from the old token). With ChatGPT, the sign-in and the model wait for the cut-over, whose first step they are:
   the old Klepa still answers meanwhile, since two sign-ins of one account coexist (#406).
-- **botapi**: the own Bot API server's keys (api_id and api_hash from my.telegram.org, not shown) and its build.
+- **botapi**: what the own Bot API server is for, its keys (api_id and api_hash from https://my.telegram.org, not
+  shown), the build's programs from Homebrew, and its build.
 - **prepare**: the data layout, the old Klepa's documents and notes imported (`import-vault`, a copy; refused when
   its workspace is not there, a drive not mounted), and the move file drafted. Core is never installed or started on this path.
   Photos one person sent within a minute are grouped: once Klepa runs and has read them, a background turn makes a
@@ -155,7 +156,8 @@ the family's own times: no quiet hours, no hourly nagging.
 
 The report lists the reminders moved (who, how often, the first time), what was not moved and why (with the old
 Klepa's last status), the jobs changed since the draft, habits and facts per person, what was left out, and how many
-minutes the family's Klepa was silent.
+minutes the family's Klepa was silent. It also says how many documents and notes were read from the old Klepa's
+folder and how many could not be. Setup has imported them once already, so "new" is mostly 0: only what came since.
 
 ## `move --back`
 

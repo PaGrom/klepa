@@ -123,6 +123,11 @@ class WithFlags:
         self.inner.say(line)
 
 
+# One mark that follows the arrows (#479): the pointer. questionary calls the default "selected" wherever the arrow is,
+# and prompt_toolkit draws that in reverse video.
+MENU_STYLE = [("selected", "noreverse"), ("pointer", "reverse")]
+
+
 class Terminal:
     """A person at the terminal. `label(key)` gives each question's words in the Mac's language."""
 
@@ -164,7 +169,8 @@ class Terminal:
         choices = [
             self.q.Choice(shown.get(option) or self.label(f"{key}_{option}"), value=option) for option in options
         ]
-        return str(self._ask(self.q.select(self.label(key), choices=choices, default=default, **self.io)))
+        style = self.q.Style(MENU_STYLE)
+        return str(self._ask(self.q.select(self.label(key), choices=choices, default=default, style=style, **self.io)))
 
     def confirm(self, key: str, default: bool) -> bool:
         return bool(self._ask(self.q.confirm(self.label(key), default=default, **self.io)))

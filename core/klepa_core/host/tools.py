@@ -627,7 +627,7 @@ class ToolBox:
             (run_id,),
         ).fetchone()
         if row is None:
-            raise ToolRefused("the summary is over")  # as before: no background unit is behind the turn
+            raise ToolRefused("this background turn is over")  # no unit is behind it, or not any more (#423)
         if row["state"] not in ("queued", "running"):
             raise ToolRefused("the reminder message went already")
         person = str(row["person_id"])
@@ -1829,11 +1829,10 @@ TOOLS: tuple[Tool, ...] = (
     ),
 )
 
-from .matter_tools import MATTER_TOOLS  # noqa: E402  (it builds on the names above)
 
-TOOLS = (*TOOLS, *MATTER_TOOLS)
-
-
-def specs(tools: Iterable[Tool] = TOOLS) -> list[dict[str, Any]]:
+def specs(tools: Iterable[Tool] | None = None) -> list[dict[str, Any]]:
     """The tools as the gateway lists them (/v1/tools), and as its restart digest holds them (#212)."""
-    return [tool.spec() for tool in {tool.name: tool for tool in tools}.values()]
+    return [tool.spec() for tool in {tool.name: tool for tool in (TOOLS if tools is None else tools)}.values()]
+
+
+from . import matter_tools  # noqa: E402, F401  (it builds on the names above and adds its tools to TOOLS, #286)

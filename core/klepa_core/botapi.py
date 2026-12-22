@@ -64,21 +64,35 @@ Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 
 
 class BotApiError(Exception):
-    """What the own Bot API server needs and does not have, said plainly."""
+    """What the own Bot API server needs and does not have, said plainly. `why` names it for setup, which says it in
+    the person's language (#569): its text `botapi_<why>`, with `fields`."""
+
+    def __init__(self, text: str, why: str | None = None, **fields: str) -> None:
+        super().__init__(text)
+        self.why, self.fields = why, fields
 
 
 def _run(argv: Sequence[str], **kw: Any) -> subprocess.CompletedProcess[str]:
     return subprocess.run(list(argv), capture_output=True, text=True, check=False, **kw)
 
 
+def missing(run: Runner = _run, *, which: Callable[[str], object] = shutil.which) -> tuple[list[str], bool]:
+    """What the build needs and this Mac lacks: Homebrew's programs, and whether Xcode's command line tools are."""
+    programs = [tool for tool in ("cmake", "gperf") if not which(tool)]
+    try:
+        openssl = run(["brew", "--prefix", "--installed", "openssl@3"]).returncode == 0
+    except FileNotFoundError:  # no Homebrew here
+        openssl = False
+    if not openssl:
+        programs.append("openssl@3")
+    return programs, run(["xcode-select", "-p"]).returncode != 0
+
+
 def prerequisites(run: Runner = _run, *, which: Callable[[str], object] = shutil.which) -> list[str]:
-    """What the build needs and this Mac lacks, each with how to get it."""
-    missing = [tool for tool in ("cmake", "gperf") if not which(tool)]
-    if run(["brew", "--prefix", "openssl@3"]).returncode != 0:
-        missing.append("openssl@3 (brew install openssl@3)")
-    if run(["xcode-select", "-p"]).returncode != 0:
-        missing.append("Xcode command line tools (xcode-select --install)")
-    return missing
+    """The same for `klepa botapi install`, each with how to get it."""
+    programs, xcode = missing(run, which=which)
+    said = ["openssl@3 (brew install openssl@3)" if name == "openssl@3" else name for name in programs]
+    return [*said, "Xcode command line tools (xcode-select --install)"] if xcode else said
 
 
 def server_root(cfg: Config) -> Path:
@@ -112,7 +126,8 @@ def build(build_root: Path, run: Runner = _run, *, say: Callable[[str], None] = 
         say(" ".join(step[:4]) + " …")
         result = run(step)
         if result.returncode != 0:
-            raise BotApiError(f"{step[0]} failed: {(result.stderr or result.stdout).strip()[-400:]}")
+            said = (result.stderr or result.stdout).strip()[-400:]
+            raise BotApiError(f"{step[0]} failed: {said}", "build_failed", step=step[0], said=said)
     return target
 
 
@@ -120,7 +135,9 @@ def write_keys(cfg: Config, api_id: str, api_hash: str) -> None:
     """The owner's api_id and api_hash, checked for their form and kept private (0600)."""
     api_id, api_hash = api_id.strip(), api_hash.strip().lower()
     if not re.fullmatch(r"[0-9]{3,12}", api_id) or not re.fullmatch(r"[0-9a-f]{32}", api_hash):
-        raise BotApiError("that is not an api_id (digits) and an api_hash (32 hex characters) from my.telegram.org")
+        raise BotApiError(
+            "that is not an api_id (digits) and an api_hash (32 hex characters) from my.telegram.org", "keys_shape"
+        )
     ensure_private_dir(cfg.keys_dir)
     path = cfg.keys_dir / KEYS_FILE
     path.unlink(missing_ok=True)
@@ -223,7 +240,8 @@ def install_agent(
     run(["launchctl", "bootout", f"{target}/{name}"])
     result = run(["launchctl", "bootstrap", target, str(path)])
     if result.returncode != 0:
-        raise BotApiError(f"launchctl bootstrap failed: {result.stderr.strip()}")
+        said = result.stderr.strip()
+        raise BotApiError(f"launchctl bootstrap failed: {said}", "agent_failed", said=said)
     return path
 
 
@@ -371,7 +389,7 @@ def switch(
         deadline = time.monotonic() + wait
         while not _answers(http, local + "/"):
             if time.monotonic() >= deadline:
-                raise BotApiError("the own Bot API server does not answer: check klepa botapi status and its log")
+                raise _silent(cfg)
             time.sleep(2.0)
         say("klepa: stopping Core; messages sent in the next seconds may be lost")
         run(["launchctl", "bootout", f"{target}/{core}"])
@@ -414,6 +432,14 @@ class BotRefused(BotApiError):
     """The own server would not take the bot after the cloud let it go: most likely its api_id and api_hash."""
 
 
+def _silent(cfg: Config) -> BotApiError:
+    logs = str(cfg.data_dir / "logs")
+    return BotApiError(
+        f"the own Bot API server does not answer for the bot: see its logs, {logs}/botapi*.log", "server_silent",
+        logs=logs,
+    )  # fmt: skip
+
+
 def on_own_server(cfg: Config) -> bool:
     """Core's own word on where the family bot is: the config allows the own server and core.db says it is on it."""
     return cfg.bot_api == "local" and moved(cfg.core_db_path)
@@ -449,18 +475,26 @@ def take(cfg: Config, *, http: Http = _http, wait: float = LISTEN_SECONDS, left_
     deadline = time.monotonic() + wait
     while not _answers(http, local + "/"):  # setup restarted its agent just before: it may not listen yet
         if time.monotonic() >= deadline:
-            raise BotApiError("the own Bot API server does not answer: check klepa botapi status and its log")
+            raise _silent(cfg)
         time.sleep(2.0)
     # a bot Core's state puts on the own server is never sent to the cloud's logOut again: within ten minutes it is
     # refused, after them the cloud would take the bot back only to let it go (re-review of #567, N1)
-    left_cloud = left_cloud or on_own_server(cfg)
+    there = on_own_server(cfg)
+    left_cloud = left_cloud or there
     if not left_cloud and not _ok(http, f"{cfg.api_root}/bot{token}/logOut", "POST"):
-        raise BotApiError("the cloud did not let the bot go; nothing changed: check the internet and run setup again")
+        raise BotApiError(
+            "the cloud did not let the bot go; nothing changed: check the internet and run setup again", "cloud_kept"
+        )
     if not _ok(http, f"{local}/bot{token}/getMe"):
+        if there:  # it took the bot with these keys before: they are not what is wrong (#569, P2)
+            raise _silent(cfg)
         raise BotRefused(
             "the own Bot API server did not take the bot: its api_id and api_hash are most likely wrong. Run setup "
-            "again: it asks for them anew and finishes the move"
+            "again: it asks for them anew and finishes the move",
+            "refused",
         )
+    if there:
+        return
     conn = db.connect(cfg.core_db_path)
     try:
         db.migrate(conn)
