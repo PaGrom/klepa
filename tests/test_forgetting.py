@@ -368,9 +368,9 @@ def test_a_crash_at_the_removal_is_made_good_by_a_new_look_and_loses_no_undo(sta
     stand.forgetting.name(look, [[1, 1, 1]])
     replace = forgetting.replace_atomically
 
-    def crash(target, data, mode=0o600):
+    def crash(target, data, **more):
         if cut == "after the file changed":
-            replace(target, data, mode)
+            replace(target, data, **more)
         raise KeyboardInterrupt
 
     monkeypatch.setattr(forgetting, "replace_atomically", crash)
@@ -404,3 +404,152 @@ def test_no_note_is_kept_beside_the_lines_that_went(stand):
     stand.forgetting.name(look, [[1, 1, 1]])
     stand.end(look)
     assert "private" not in "\n".join(stand.conn.iterdump())
+
+
+# ---- what else happens to the notes ----------------------------------------------------------------------------------
+@pytest.fixture
+def flush(monkeypatch):
+    """OpenClaw's flush adds a line to a note right before Core puts its own new file in place, once."""
+    from klepa_core import forgetting
+
+    replace, left = forgetting.replace_atomically, []
+
+    def late(target, data, **more):
+        if left:
+            with target.open("a") as handle:
+                handle.write(left.pop())
+        return replace(target, data, **more)
+
+    monkeypatch.setattr(forgetting, "replace_atomically", late)
+    return left.append
+
+
+def test_a_line_a_flush_adds_during_the_removal_stays(stand, flush):
+    path = stand.note("m1", "- likes tea\n- more\n")
+    stand.words("tea")
+    flush("- just noted\n")
+    stand.look("tea")
+    assert path.read_text() == "- more\n- just noted\n"
+
+
+def test_a_line_a_flush_adds_during_an_undo_stays(stand, flush):
+    path = stand.note("m1", "- likes tea\n- more\n")
+    item = stand.words("tea")
+    stand.look("tea")
+    flush("- just noted\n")
+    assert stand.undo(item) == 1
+    assert path.read_text() == "- more\n- just noted\n- likes tea\n"
+
+
+def test_a_named_line_rewritten_during_the_removal_does_not_come_back_with_an_undo(stand, monkeypatch):
+    from klepa_core import forgetting
+
+    path = stand.note("m1", "- likes tea\n- tea at five\n")
+    item = stand.words("tea")
+    replace, first = forgetting.replace_atomically, [True]
+
+    def late(target, data, **more):
+        if first and first.pop():
+            path.write_text("- likes coffee now\n- tea at five\n")
+        return replace(target, data, **more)
+
+    monkeypatch.setattr(forgetting, "replace_atomically", late)
+    look = stand.begin()
+    stand.forgetting.name(look, [[1, 1, 1], [1, 2, 1]])
+    stand.end(look)
+    assert path.read_text() == "- likes coffee now\n"
+    assert stand.undo(item) == 1
+    assert path.read_text() == "- likes coffee now\n- tea at five\n"
+
+
+def test_an_undo_that_cannot_write_a_note_keeps_its_lines_for_another(stand):
+    path = stand.note("m1", "- likes tea\n- more\n")
+    item = stand.words("tea")
+    stand.look("tea")
+    path.write_bytes(b"\xff\n")
+    assert stand.undo(item) == 0
+    assert path.read_bytes() == b"\xff\n"
+    path.write_text("- more\n")
+    assert stand.undo(item) == 1
+    assert path.read_text() == "- more\n- likes tea\n"
+    path.write_text("- more\n")  # the person took it out by hand
+    assert stand.undo(item) == 0
+
+
+def test_an_undo_makes_the_notes_folder_again(stand):
+    path = stand.note("m1", "- likes tea\n", "memory/2026-12-01.md")
+    item = stand.words("tea")
+    stand.look("tea")
+    path.unlink()
+    path.parent.rmdir()
+    assert stand.undo(item) == 1
+    assert path.read_text() == "- likes tea\n"
+
+
+def test_a_note_that_cannot_be_read_does_not_count_as_cleaned(stand):
+    path = stand.note("m1", "")
+    path.write_bytes(b"- likes tea \xff\n")
+    other = stand.note("m1", "- tea at five\n", "memory/2026-12-01.md")
+    item = stand.words("tea")
+    stand.look("tea")
+    assert other.read_text() == ""  # what can be done is done
+    assert stand.states(item) == {"m1": "failed"}
+    path.write_text("- likes tea\n")
+    stand.clock.now += NIGHT_SECONDS
+    stand.look("tea")
+    assert stand.states(item) == {"m1": "cleaned"}
+
+
+def test_asked_again_after_the_look_it_goes_through_the_notes_again(stand):
+    path = stand.note("m1", "- likes tea\n")
+    item = stand.words("tea")
+    stand.look("tea")
+    path.write_text("- tea again\n")
+    stand.words("tea")
+    assert stand.states(item) == {"m1": "waiting"}
+    stand.look("tea")
+    assert path.read_text() == ""
+    assert stand.undo(item) == 2  # what both looks took
+
+
+@pytest.mark.parametrize("first", ["tea", "drink"])
+def test_equal_lines_two_looks_took_both_come_back(stand, first):
+    path = stand.note("m1", "- tea\n- tea\n")
+    items = {"tea": stand.words("tea")}
+    look = stand.begin()
+    stand.forgetting.name(look, [[1, 1, 1]])
+    stand.end(look)
+    items["drink"] = stand.words("drink")
+    look = stand.begin()
+    stand.forgetting.name(look, [[1, 1, 1]])
+    stand.end(look)
+    assert path.read_text() == ""
+    assert stand.undo(items.pop(first)) == 1
+    assert stand.undo(items.popitem()[1]) == 1
+    assert path.read_text() == "- tea\n- tea\n"
+
+
+def test_nothing_is_shown_once_everything_is_undone(stand):
+    stand.note("m1", "- likes tea\n")
+    item = stand.words("tea")
+    stand.end(stand.begin(), "queued")
+    stand.undo(item)
+    assert stand.begin() is None
+
+
+def test_a_facts_earlier_values_are_looked_for_too(stand):
+    stand.conn.execute("PRAGMA foreign_keys = OFF")
+    for version, value, after in ((1, "1234", 2), (2, "4711", None)):
+        stand.conn.execute(
+            "INSERT INTO fact(id, key, version, space_id, statement, field_value, source_kind, quote, status, "
+            "superseded_by, derived_under_external, created_by, created_at) "
+            "VALUES (?, 'k', ?, 'shared', ?, ?, 'message', ?, 'hidden', ?, 0, 'p-a', '')",
+            (version, version, f"the code is {value}", value, f"it is {value}", after),
+        )
+    stand.note("m1", "gate 1234\ngate 4711\n")
+    with transaction(stand.conn):
+        stand.forgetting.open("fact:k", A.person_id, "personal:p-a")
+    prompt = stand.forgetting.prompt(stand.begin())
+    assert "the code is 4711" in prompt
+    assert "the code is 1234" in prompt
+    assert "*1: gate 1234\n*2: gate 4711" in prompt

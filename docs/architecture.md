@@ -2867,10 +2867,11 @@ sequenceDiagram
 
 - **Whose notes:** the asker's own for a personal fact or a habit; every member's for a shared fact, also of somebody who left, whose notes stay (#703). There is a row in `note_forget` for each thing and agent, written in the transaction of the hide itself.
 - **Who looks:** a background turn of the shared reader, after what people just sent is read and before the archive. It gets the things to forget and the numbered lines of one member's notes, never of two, and answers through `klepa__drop_note_lines` with [file, line, thing] by those numbers. It never writes a note, and what it names is checked against what it was shown. A star marks a line that holds a value as it is.
-- **What goes:** at the end of the look, only the lines it named, each by its exact text and by which of its equals it is: a line rewritten in the meantime stays. More than ten lines of one thing in one member's notes stay all of them. An emptied note stays as an empty file, for a restore puts back a missing one. A link is never followed.
+- **What goes:** at the end of the look, only the lines it named, each by its exact text and by which of its equals it is: a line rewritten in the meantime stays, and a note somebody writes to while Core changes it is read and changed anew. More than ten lines of one thing in one member's notes stay all of them. An emptied note stays as an empty file, for a restore puts back a missing one. A link is never followed.
 - **Long notes** go in parts of 40,000 characters, one after another; nothing goes before the last part has ended. One look takes at most twenty things, and the rest wait for the next one.
-- **Undo** puts the lines back at the end of their files, a line named for two things with the last of the two undone, and never one that is there already. The lines are kept for that in `note_line`, written before the file is changed, so a crash loses none. A start of Core changes no note: it begins an unfinished look anew.
-- **When it does not work,** after three tries that end without an answer, or with more than ten lines, the row is `failed` and the asker hears once, in their own chat and outside quiet hours, that it may still come up. The first kind is tried again each night. The owner's status line counts such rows and stays good, since nothing is broken. A look waits while OpenClaw's own flush or review runs on that agent.
+- **Undo** puts the lines back at the end of their files, a line named for two things with the last of the two undone, and never one that is there already. Lines of a note that cannot be written then wait for another undo. The lines are kept for that in `note_line`, written before the file is changed, so a crash loses none. A start of Core changes no note: it begins an unfinished look anew.
+- **When it does not work,** after three tries that end without an answer, or with more than ten lines, the row is `failed` and the asker hears once, in their own chat and outside quiet hours, that it may still come up. The first kind is tried again a day later, and so on. A note that cannot be read (not UTF-8, over 4 MB) counts as such a failure. The owner's status line counts such rows and stays good, since nothing is broken. A look waits while OpenClaw's own flush or review runs on that agent.
+- **Told again:** somebody who tells Klepa the same thing after forgetting it makes a new fact. A look for the forgotten one that is still to come may take the new note's line out; the new fact stays.
 - **What is still open:** the member's running conversation holds the thing until it begins anew.
 
 ```mermaid
@@ -2881,6 +2882,7 @@ stateDiagram-v2
     failed --> cleaned: a later night's look ended (not after "more than ten")
     failed --> waiting: asked to forget it again
     waiting --> undone: undo
+    cleaned --> waiting: asked to forget it again
     cleaned --> undone: undo, the lines come back
     failed --> undone: undo
 ```

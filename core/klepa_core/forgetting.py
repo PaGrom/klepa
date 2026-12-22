@@ -12,8 +12,10 @@ what was said, as the owner decided on 2026-12-22.
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
+import os
 import re
 import sqlite3
 import time
@@ -41,6 +43,8 @@ THINGS = 20  # things a look is for; the rest wait for the next one
 PART_CHARS = 40_000  # of the notes in one prompt
 NUMBER_CHARS = 8  # of a line's number and its end, about
 NIGHT_SECONDS = 86_400.0  # after three failed tries the row is tried again a day later
+REWRITES = 5  # times a note somebody else writes to is changed anew before it counts as a failure
+VERSIONS = 5  # of a fact, the latest first: a note may hold an earlier value
 IN_FORCE = "('waiting', 'cleaned', 'reset', 'asked', 'failed')"  # not undone, and not at its end
 
 
@@ -74,9 +78,10 @@ class Forgetting:
         concerned = [row for row in people if space == "shared" or space == f"personal:{row['person_id']}"]
         for row in concerned:
             agent = f"m{int(row['k'])}"
-            again = self.conn.execute(  # one that failed is asked for once more: it starts over
+            # one asked for once more goes through the notes again: they may say it anew, or the last look failed
+            again = self.conn.execute(
                 "UPDATE note_forget SET state = 'waiting', reason = NULL, told_at = NULL, not_before = 0, asker = ?, "
-                "changed_at = ? WHERE item = ? AND agent = ? AND state = 'failed'",
+                "changed_at = ? WHERE item = ? AND agent = ? AND state IN ('failed', 'cleaned')",
                 (asker, now, item, agent),
             )
             if again.rowcount:
@@ -90,51 +95,78 @@ class Forgetting:
 
     def undo(self, item: str) -> int:
         """Bring the thing back: its rows are closed, and its lines go to the end of their files, each only while the
-        file holds fewer of them than before, and only once no other forget took it too. In the caller's transaction;
-        how many lines came back."""
-        now = self.clock()
+        file holds fewer of them than before, and only once no other forget took it too. A line whose note cannot be
+        written now waits for another undo. In the caller's transaction; how many lines came back."""
         taken = self.conn.execute(
             "SELECT l.*, f.agent FROM note_line l JOIN note_forget f ON f.id = l.forget_id "
-            "WHERE f.item = ? AND f.state != 'undone' AND l.removed_at IS NOT NULL AND l.returned_at IS NULL "
+            "WHERE f.item = ? AND l.removed_at IS NOT NULL AND l.returned_at IS NULL "
             "AND NOT EXISTS (SELECT 1 FROM note_line o JOIN note_forget g ON g.id = o.forget_id "
-            "WHERE g.item != f.item AND g.state != 'undone' AND g.agent = f.agent AND o.look_id = l.look_id "
+            "WHERE g.item != f.item AND g.state != 'undone' AND o.look_id = l.look_id "
             "AND o.path = l.path AND o.line = l.line AND o.nth = l.nth AND o.removed_at IS NOT NULL) ORDER BY l.id",
             (item,),
         ).fetchall()
         files: dict[tuple[str, str], list[sqlite3.Row]] = defaultdict(list)
         for row in taken:
             files[(str(row["agent"]), str(row["path"]))].append(row)
-        back = 0
-        for (agent, path), rows in files.items():
-            back += self._put_back(agent, path, rows)
-        self.conn.executemany("UPDATE note_line SET returned_at = ? WHERE id = ?", [(now, row["id"]) for row in taken])
+        back = sum(self._put_back(agent, path, rows) for (agent, path), rows in files.items())
         self.conn.execute(
-            "UPDATE note_forget SET state = 'undone', changed_at = ? WHERE item = ? AND state != 'undone'", (now, item)
+            "UPDATE note_forget SET state = 'undone', changed_at = ? WHERE item = ? AND state != 'undone'",
+            (self.clock(), item),
         )
         return back
 
     def _put_back(self, agent: str, path: str, rows: Sequence[sqlite3.Row]) -> int:
         workspace = self.host_dir / f"workspace-{agent}"
-        if path not in notes.names(workspace):
-            lines: list[str] = []  # the file went; its folder may have, and then the lines wait in core.db alone
-            if not notes.is_folder((workspace / path).parent):
-                return 0
-        else:
-            found = self._lines(workspace / path)
-            if found is None:
-                return 0
-            lines = found
-        ended = bool(lines) and lines[-1] == ""  # the last line had its end
-        if ended:
-            lines.pop()
-        back = 0
-        for row in rows:
-            if lines.count(row["line"]) < int(row["equal"]):
-                lines.append(str(row["line"]))
-                back += 1
-        if back:
-            replace_atomically(workspace / path, ("\n".join(lines) + "\n").encode())
-        return back
+        added: list[sqlite3.Row] = []
+
+        def change(lines: list[str]) -> list[str] | None:
+            added.clear()
+            if lines and lines[-1] == "":  # the last line had its end
+                lines.pop()
+            for row in rows:
+                if lines.count(row["line"]) < int(row["equal"]):
+                    lines.append(str(row["line"]))
+                    added.append(row)
+            return [*lines, ""] if added else None
+
+        folder = (workspace / path).parent
+        if notes.is_folder(workspace) and not os.path.lexists(folder):
+            folder.mkdir(mode=0o700)
+        if not self._rewrite(workspace / path, change):
+            log.warning("%d lines wait for another undo: a note of %s cannot be written", len(rows), agent)
+            return 0
+        for row in rows:  # with the same line kept for another thing, which was undone before
+            self.conn.execute(
+                "UPDATE note_line SET returned_at = ? WHERE look_id = ? AND path = ? AND line = ? AND nth = ? "
+                "AND removed_at IS NOT NULL",
+                (self.clock(), row["look_id"], path, row["line"], row["nth"]),
+            )
+        for row in added:  # an equal line a later look took was counted without this one
+            self.conn.execute(
+                "UPDATE note_line SET equal = equal + 1 WHERE look_id > ? AND path = ? AND line = ? "
+                "AND removed_at IS NOT NULL AND returned_at IS NULL "
+                "AND forget_id IN (SELECT id FROM note_forget WHERE agent = ?)",
+                (row["look_id"], path, row["line"], agent),
+            )
+        return len(added)
+
+    def _rewrite(self, path: Path, change: Callable[[list[str]], list[str] | None]) -> bool:
+        """Put a note's changed lines in its place, unless somebody wrote to it since it was read: then it is read and
+        changed anew. `change` returns None to leave it. False for a note that is no plain text file of its own; an
+        OSError when it cannot be written."""
+        if not notes.is_folder(path.parent):
+            return False
+        for _ in range(REWRITES):
+            before = _state(path)
+            lines = [] if before is None else self._lines(path)
+            if lines is None:
+                return False
+            changed = change(lines)
+            if changed is None:
+                return True
+            if replace_atomically(path, "\n".join(changed).encode(), still=lambda seen=before: _state(path) == seen):
+                return True
+        raise OSError("a note changes all the time")
 
     # ---- a look, as the reader's unit --------------------------------------------------------------------------------
     def recover(self) -> None:
@@ -157,6 +189,12 @@ class Forgetting:
             look = self._due()
             if look is None:
                 return None
+            if not self._things(int(look["look_no"])):  # all undone since: nothing to show the notes for
+                self.conn.execute(
+                    "UPDATE note_look SET state = 'cancelled', ended_at = ? WHERE id = ?", (self.clock(), look["id"])
+                )
+                self._over(int(look["look_no"]))
+                continue
             given = self._read(look)
             if given["lines"]:
                 self.conn.execute("UPDATE note_look SET given = ? WHERE id = ?", (json.dumps(given), look["id"]))
@@ -249,10 +287,10 @@ class Forgetting:
         given = {"files": [], "lines": []} if row is None or row["given"] is None else json.loads(row["given"])
         text, values = ["Things to forget:"], []
         for thing in [] if row is None else self._things(int(row["look_no"])):
-            said, value = self._said(thing)
+            said, held = self._said(thing)
             text.append(f"{thing['look_n']}. {said}")
-            values.append(value)
-        likely = [re.compile(rf"(?<!\w){re.escape(value)}(?!\w)", re.IGNORECASE) for value in values if value]
+            values += held
+        likely = [re.compile(rf"(?<!\w){re.escape(value)}(?!\w)", re.IGNORECASE) for value in values]
         text += ["", "The notes (a star marks a line that holds one of the values):"]
         file = 0
         for number, line, _, words in given["lines"]:
@@ -262,27 +300,28 @@ class Forgetting:
             text.append(f"{'*' if any(each.search(words) for each in likely) else ''}{line}: {words}")
         return "\n".join(text)
 
-    def _said(self, thing: sqlite3.Row) -> tuple[str, str]:
-        """A thing in words for the model, and its value alone."""
+    def _said(self, thing: sqlite3.Row) -> tuple[str, list[str]]:
+        """A thing in words for the model, a fact's earlier versions with it, and its values alone."""
         kind, _, ident = str(thing["item"]).partition(":")
         if thing["words"] is not None:
-            return str(thing["words"]), str(thing["words"])
+            return str(thing["words"]), [str(thing["words"])]
         if kind == "fact":
-            row = self.conn.execute(
+            rows = self.conn.execute(
                 "SELECT statement AS said, field_value AS value, quote FROM fact WHERE key = ? "
-                "AND superseded_by IS NULL",
-                (ident,),
-            ).fetchone()
+                "ORDER BY superseded_by IS NOT NULL, version DESC LIMIT ?",
+                (ident, VERSIONS),
+            ).fetchall()
         else:
-            row = self.conn.execute("SELECT value AS said, value, quote FROM habit WHERE id = ?", (ident,)).fetchone()
-        if row is None:
-            return "(gone)", ""
-        parts = [str(row["said"])]
-        if row["value"] and row["value"] != row["said"]:
-            parts.append(f"the value: {row['value']}")
-        if row["quote"]:
-            parts.append(f"as it was said: {json.dumps(row['quote'], ensure_ascii=False)}")
-        return "; ".join(parts), str(row["value"] or "")
+            rows = self.conn.execute("SELECT value AS said, value, quote FROM habit WHERE id = ?", (ident,)).fetchall()
+        texts = []
+        for row in rows:
+            parts = [str(row["said"])]
+            if row["value"] and row["value"] != row["said"]:
+                parts.append(f"the value: {row['value']}")
+            if row["quote"]:
+                parts.append(f"as it was said: {json.dumps(row['quote'], ensure_ascii=False)}")
+            texts.append("; ".join(parts))
+        return " | earlier: ".join(texts) or "(gone)", [str(row["value"]) for row in rows if row["value"]]
 
     def name(self, look: int, lines: Sequence[Sequence[int]]) -> int:
         """The model's answer: [file, line, thing] of each line about a thing, kept until the look ends. A second call
@@ -342,7 +381,7 @@ class Forgetting:
             log.warning("a note could not be written: %s", type(exc).__name__)
             self._over(int(row["look_no"]), failed=True)
             return
-        self._over(int(row["look_no"]), many=many)
+        self._over(int(row["look_no"]), many=many, failed=self._unread(str(row["agent"])))
 
     def _take_out(self, look_no: int, agent: str) -> set[int]:
         """Take the named lines out of the files. The rows whose thing stands in more lines than the cap keep theirs,
@@ -360,39 +399,44 @@ class Forgetting:
         for row in rows:
             if int(row["forget_id"]) not in many:
                 files[str(row["path"])].append(row)
-        workspace = self.host_dir / f"workspace-{agent}"
-        there = set(notes.names(workspace))
-        left: dict[str, bytes] = {}
-        gone: list[tuple[float, int, int]] = []
         for path, named in files.items():
-            lines = self._lines(workspace / path) if path in there else None
-            if lines is None:
-                continue
-            out = set()
-            for row in named:
-                equal = [at for at, line in enumerate(lines) if line == row["line"]]
-                if len(equal) >= int(row["nth"]):  # else somebody rewrote it: another line now
-                    out.add(equal[int(row["nth"]) - 1])
-                    gone.append((self.clock(), len(equal), int(row["id"])))
-            if out:
-                left[path] = "\n".join(line for at, line in enumerate(lines) if at not in out).encode()
-        with transaction(self.conn):
-            self.conn.executemany("UPDATE note_line SET removed_at = ?, equal = ? WHERE id = ?", gone)
-        for path, data in left.items():
-            replace_atomically(workspace / path, data)  # an emptied note stays: a restore puts back a missing one
+            self._rewrite(self.host_dir / f"workspace-{agent}" / path, functools.partial(self._without, named))
         return many
+
+    def _without(self, named: Sequence[sqlite3.Row], lines: list[str]) -> list[str] | None:
+        """The note without its named lines, each written down as removed before the note is changed."""
+        out, gone = set(), []
+        for row in named:
+            equal = [at for at, line in enumerate(lines) if line == row["line"]]
+            if len(equal) >= int(row["nth"]):  # else somebody rewrote it: another line now
+                out.add(equal[int(row["nth"]) - 1])
+                gone.append((self.clock(), len(equal), int(row["id"])))
+        with transaction(self.conn):  # anew each time: the note may have changed since the last one
+            self.conn.executemany(
+                "UPDATE note_line SET removed_at = NULL WHERE id = ?", [(row["id"],) for row in named]
+            )
+            self.conn.executemany("UPDATE note_line SET removed_at = ?, equal = ? WHERE id = ?", gone)
+        # an emptied note stays as an empty file: a restore puts back a missing one
+        return [line for at, line in enumerate(lines) if at not in out] if out else None
+
+    def _unread(self, agent: str) -> bool:
+        """Whether a note of the agent's could not be looked at; a link is none of its notes."""
+        workspace = self.host_dir / f"workspace-{agent}"
+        found = [workspace / name for name in notes.names(workspace)]
+        return any(not path.is_symlink() and self._lines(path) is None for path in found)
 
     def _over(self, look_no: int, *, failed: bool = False, many: Collection[int] = ()) -> None:
         now = self.clock()
         with transaction(self.conn):
             for thing in self._things(look_no):
+                night = failed and thing["id"] not in many
                 if failed or thing["id"] in many:
-                    state, reason = "failed", "tries" if failed else "many"
+                    state, reason = "failed", "tries" if night else "many"
                 else:
                     state, reason = "cleaned" if thing["reset_at"] is None else "done", None
                 self.conn.execute(
                     "UPDATE note_forget SET state = ?, reason = ?, not_before = ?, changed_at = ? WHERE id = ?",
-                    (state, reason, now + NIGHT_SECONDS if failed else 0, now, thing["id"]),
+                    (state, reason, now + NIGHT_SECONDS if night else 0, now, thing["id"]),
                 )
             looks = "(SELECT id FROM note_look WHERE look_no = ?)"
             self.conn.execute(f"DELETE FROM note_line WHERE removed_at IS NULL AND look_id IN {looks}", (look_no,))
@@ -419,6 +463,15 @@ class Forgetting:
     def failed(self) -> int:
         """For the owner's daily line."""
         return int(self.conn.execute("SELECT COUNT(*) FROM note_forget WHERE state = 'failed'").fetchone()[0])
+
+
+def _state(path: Path) -> tuple[int, int, int] | None:
+    """What a file is now: another one after a rename, a write or an append. None when there is none."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    return info.st_ino, info.st_size, info.st_mtime_ns
 
 
 def unsure(
