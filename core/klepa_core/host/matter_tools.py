@@ -1330,6 +1330,11 @@ def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     return answer
 
 
+def _item_named(box: ToolBox, params: dict[str, Any]) -> str | None:
+    row = box.conn.execute("SELECT text FROM item WHERE id = ?", (_ident(params["id"], "i"),)).fetchone()
+    return None if row is None else str(row["text"])
+
+
 def _drop(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     undo = bool(params.get("undo", False))
     reminders = _reminders(box)
@@ -1374,6 +1379,7 @@ DROP_TOOL = Tool(
     ("id",),
     _drop,
     removes=lambda params: not params.get("undo", False),
+    named=_item_named,
 )
 
 MATTERS_TOOL = Tool(

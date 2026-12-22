@@ -14,6 +14,7 @@ import json
 import re
 import sqlite3
 import time
+import unicodedata
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -187,6 +188,8 @@ class Tool:
     run: Callable[[ToolBox, Caller, dict[str, Any]], Any]
     # a call that takes something off a list (the owner, 2026-12-04): one a turn, the rest one by one with the person
     removes: Callable[[Mapping[str, Any]], bool] | None = None
+    # what the call takes off, in words: named in the person's own message, it goes with others (the owner, 2026-12-22)
+    named: Callable[[ToolBox, dict[str, Any]], str | None] | None = None
 
     def spec(self) -> dict[str, Any]:
         schema = {
@@ -359,7 +362,7 @@ class ToolBox:
             if done is not None:  # another run of this message did it: its answer again, nothing done twice
                 return json.loads(done[0])
         removing = tool.removes is not None and tool.removes(checked)
-        if removing and self._removed(caller.run_id):
+        if removing and self._removed(caller.run_id) and not self._named(tool, caller, checked):
             raise ToolRefused(ONE_AT_A_TIME, reason="one removal per message")
         result = tool.run(self, caller, checked)
         if once is not None and isinstance(result, dict):
@@ -446,9 +449,24 @@ class ToolBox:
         arguments = json.dumps(checked, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
         return caller.row_id, name, hashlib.sha256(arguments.encode("utf-8")).hexdigest()
 
-    def _removed(self, run_id: str) -> bool:
-        row = self.conn.execute("SELECT 1 FROM host_tool_call WHERE run_id = ? AND removed = 1", (run_id,)).fetchone()
-        return row is not None
+    def _removed(self, run_id: str) -> int:
+        return int(
+            self.conn.execute(
+                "SELECT COUNT(*) FROM host_tool_call WHERE run_id = ? AND removed = 1", (run_id,)
+            ).fetchone()[0]
+        )
+
+    def _named(self, tool: Tool, caller: Caller, params: dict[str, Any]) -> bool:
+        """A removal after the turn's first: the person's own message (not a forwarded one, not a file) holds a word of
+        what goes, and few have gone yet."""
+        what = None if tool.named is None else tool.named(self, params)
+        if what is None or self._removed(caller.run_id) >= NAMED_REMOVALS:
+            return False
+        try:
+            said = _own_message(self, caller, {}).text
+        except ToolRefused:
+            return False
+        return names(said, what)
 
     def _remembered(self, run_id: str) -> int:
         return int(
@@ -957,9 +975,32 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     return answer
 
 
+NAMED_REMOVALS = 5  # in one message, all told: a list is not emptied by one word its items share
+
+
+def _plain(text: str) -> list[str]:
+    """The words of a text, without case and accents."""
+    apart = unicodedata.normalize("NFD", text)
+    return re.findall(r"\w+", "".join(ch for ch in apart if not unicodedata.combining(ch)))
+
+
+def names(said: str, what: str) -> bool:
+    """What was said holds a word of `what`, in any of its forms: a word of four letters or more by its beginning (as
+    `originals.stems`), an acronym whole. Shorter words are mostly in every sentence, so they name nothing."""
+    spoken = [word.casefold() for word in _plain(said)]
+    for word in _plain(what):
+        if len(word) >= 4 and not word.isdigit():
+            beginning = word.casefold()[: max(3, len(word) - 2)]
+            if any(len(other) >= 3 and other.startswith(beginning) for other in spoken):
+                return True
+        elif len(word) >= 2 and word.isupper() and word.casefold() in spoken:
+            return True
+    return False
+
+
 ONE_AT_A_TIME = (
-    "One removal per message of the person's (the owner's rule): name the next one and ask, with offer_answers "
-    "(e.g. Cancel / Keep); their answer is a new message and allows the next"
+    "One removal per message of the person's, but for what their own words name (the owner's rule): name the next one "
+    "and ask, with offer_answers (e.g. Cancel / Keep); their answer is a new message and allows the next"
 )
 
 

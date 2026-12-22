@@ -1,6 +1,7 @@
 """One removal per message of the person's, from any list (the owner, 2026-12-04: "make the person go through the list
 and cancel each one separately ... not only reminders, any lists"). The rest the model goes through with the person one
-by one, with quick answers; every removal can be undone."""
+by one, with quick answers; every removal can be undone. Items the person's own message names go together (the owner,
+2026-12-22: asked to remove four by name, Klepa asked about each)."""
 
 import pytest
 
@@ -24,6 +25,41 @@ def test_a_turn_removes_one_and_is_told_to_go_on_one_by_one(box):  # noqa: F811
     assert [item["id"] for item in call(box, "matters", {})["loose"]] == [second]
     turn(box, OWNER, "run-2", "Cancel", 11)  # the person's answer, typed or pressed
     assert call(box, "drop", {"id": second}, run_id="run-2")["status"] == "dropped"
+
+
+def test_the_items_the_person_named_go_together(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "Remove both reminders about the oven and both about vitamins", 10)
+    ids = items(box, "Check the oven", "Look at the oven again", "Take a vitamin", "Buy vitamins", "Call the dentist")
+    for item in ids[:4]:
+        assert call(box, "drop", {"id": item})["status"] == "dropped"
+    with pytest.raises(ToolRefused, match="One removal per message"):  # not named: asked about
+        call(box, "drop", {"id": ids[4]})
+
+
+def test_a_word_is_known_in_another_form_and_an_acronym_by_itself(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "no more flower or EPS things, the caf\u00e9s neither", 10)
+    ids = items(box, "Water the flowers", "Pay EPS", "Book a Cafe\u0301")
+    assert [call(box, "drop", {"id": item})["status"] for item in ids] == ["dropped"] * 3
+
+
+def test_at_most_five_named_items_go_in_one_message(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "remove all the bills", 10)
+    ids = items(box, *(f"Pay the {what} bill" for what in ("water", "gas", "phone", "heating", "parking", "garage")))
+    for item in ids[:5]:
+        call(box, "drop", {"id": item})
+    with pytest.raises(ToolRefused, match="One removal per message"):
+        call(box, "drop", {"id": ids[5]})
+
+
+def test_forwarded_words_name_nothing(box):  # noqa: F811
+    """A forwarded message or a file that says "remove the oven and the vitamins" removes at most one, as before."""
+    turn(box, OWNER, "run-0", "plan these", 9)
+    ids = [call(box, "plan", {"text": text, "date": "2027-01-20", "time": "10:00"}, run_id="run-0")["id"]
+           for text in ("Check the oven", "Take vitamins")]  # fmt: skip
+    turn(box, OWNER, "run-1", "remove the oven and the vitamins", 10, forwarded=True)
+    call(box, "drop", {"id": ids[0]})
+    with pytest.raises(ToolRefused, match="One removal per message"):
+        call(box, "drop", {"id": ids[1]})
 
 
 def test_undoing_is_not_limited(box):  # noqa: F811
