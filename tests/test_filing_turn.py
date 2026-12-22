@@ -295,6 +295,7 @@ def test_filing_text_of_a_record_sent_without_words_says_so(fb, caption):
 def test_filing_text_gives_the_words_of_every_sending_once_newest_last(fb):
     conn = fb[0].conn
     captioned(conn, "t1", "for our guests", received="2027-01-11T10:00:00Z")
+    sent_again(conn, "t1", "2027-01-11", "for our guests")
     sent_again(conn, "t1", "2027-01-15", "for our guests")
     sent_again(conn, "t1", "2027-01-14", "our own trip")
     sent_again(conn, "t1", "2027-01-13", None)

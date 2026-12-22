@@ -202,8 +202,8 @@ def _item_lines(conn: sqlite3.Connection, item: sqlite3.Row, names: Mapping[str,
 def _words_sent(conn: sqlite3.Connection, record: sqlite3.Row, names: Mapping[str, str]) -> list[str]:
     """What people wrote with the record, each once, the newest last (#727: they say what the paper means to the
     family): with every sending of it, and with the other files of an album it came in with no words of its own, for
-    Telegram keeps an album's caption with one of them. Only from the record's space. Somebody else's are told so: a forward's, and those of
-    another sender by name."""
+    Telegram keeps an album's caption with one of them. Only from the record's space. Somebody else's are told so: a
+    forward's, and those of another sender by name."""
     from .host.recent import one_line  # it reads DOCUMENTS from here
 
     words: dict[str, None] = {}
