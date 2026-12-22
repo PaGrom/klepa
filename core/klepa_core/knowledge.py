@@ -37,12 +37,20 @@ _ISO_DATE = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})")
 _YEARLESS = re.compile(r"--(\d{2})-(\d{2})")  # #429: a date that comes every year, "--03-15"
 _MONTHLY = re.compile(r"---(\d{2})")  # and one that comes every month, "---05"
 _WORDS = re.compile(r"\w+")
-# #624: what may stand between two groups of one number's digits: "1.234,56", "12 345 678", "(030) 123-45-67"
-_GROUPS = re.compile(r"\d+(?:(?:[ \u00a0\u202f.,'\u2019/\-]|\) ?| ?\()\d+)*")
-_ZERO_CENTS = re.compile(r"[.,]00(?!\d)")
-_CENTS = re.compile(r"(.*?)(?:[.,](\d{1,2}))?", re.DOTALL)
-_TOKENS = re.compile(r"\d+(?:[.,:/\-]\d+)*|[^\W_]+")  # a number whole, so 1,5 is not 15
-_BROKEN = re.compile(r"(?<=\w)-\s*\n\s*(?=\w)")  # a word broken at a line's end
+# #624: one number as people write it: an IBAN or a card by fours; an amount with its thousands apart (by a space or an
+# apostrophe; by a point or a comma only with cents after it or twice, for "1.234" may be a decimal); one with cents
+_SPACE = "[ \u00a0\u202f'\u2019]"
+_NUMBER = re.compile(
+    r"(?P<code>(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?: \d{4}){2,}(?: \d{1,4})?(?!\w| ?\d)"
+    r"|(?<![\w.,])\d{4}(?: \d{4}){3}(?!\w| ?\d))"
+    rf"|(?<![\d.,])(?P<whole>\d{{1,3}}(?:(?:{_SPACE}\d{{3}})+|(?:\.\d{{3}})+(?=,\d{{1,2}}(?![\d.,]*\d))"
+    r"|(?:,\d{3})+(?=\.\d{1,2}(?![\d.,]*\d))|(?:\.\d{3}){2,}|(?:,\d{3}){2,}))"
+    r"(?:[.,](?P<cents>\d{1,2}))?(?![\d]|[.,]\d)"
+    r"|(?<![\d.,])(?P<units>\d+)[.,](?P<part>\d{1,2})(?![\d]|[.,]\d)"
+    r"|(?P<plain>\d+)"
+)
+_PIECES = re.compile(r"(?<!\S)[-\u2212]?\d+|\d+|[^\W\d_]+")
+_BROKEN = re.compile(r"(?<=[^\W\d_])-[^\S\n]*\n\s*(?=[^\W\d_])")  # a word broken at a line's end
 _WORD = re.compile(r"\w+")
 
 
@@ -112,40 +120,35 @@ def _numbers(text: str) -> set[str]:
     return {run.lstrip("0") or "0" for run in _DIGITS.findall(text)}
 
 
-def _spelled(text: str) -> set[str]:
-    """The numbers of a text, each group of digits by itself and the groups beside it joined: "1.234,56" is 1, 234,
-    56, 1234 and more (#624), as a model writes 1234.56 or an account's digits without their spaces."""
-    found = set()
-    for chain in _GROUPS.findall(text):
-        runs = _DIGITS.findall(chain)
-        for start in range(len(runs)):
-            for end in range(start + 1, len(runs) + 1):
-                found.add("".join(runs[start:end]).lstrip("0") or "0")
-    return found
+def _written(number: re.Match[str]) -> str:
+    """One number, however its digits are grouped: its cents kept apart, and left out when they are zeros."""
+    if number["plain"] or number["code"]:
+        return "".join(_DIGITS.findall(number[0]))
+    whole = "".join(_DIGITS.findall(number["whole"] or number["units"]))
+    cents = number["cents"] or number["part"] or ""
+    return f"{whole}.{cents}" if cents.strip("0") else whole
+
+
+def _bare(number: str) -> str:
+    return number.lstrip("0") or "0"
 
 
 def numbers_held(text: str, quote: str, more: Collection[str] = ()) -> bool:
-    """Every number of the text is in the quote, however either groups its digits (whole amounts with or without
-    ",00"), or among `more`."""
-    held = _spelled(quote).union(more)
-    for chain in _GROUPS.findall(_ZERO_CENTS.sub("", text)):
-        joined = "".join(_DIGITS.findall(chain)).lstrip("0") or "0"
-        if joined not in held and not _numbers(chain) <= held:
-            return False
-    return True
+    """Every number of the text is in the quote, or among `more`: by its groups of digits as they stand, or as the same
+    number grouped another way ("1.234,56" and 1234.56, #624). Never two numbers made one, nor a decimal point lost."""
+    runs = _numbers(quote).union(more)
+    whole = {_bare(_written(number)) for number in _NUMBER.finditer(quote)}
+    return all(_numbers(number[0]) <= runs or _bare(_written(number)) in whole for number in _NUMBER.finditer(text))
 
 
-def _value_key(value: str | None) -> str:
-    """A field's value for "is it the same": a number however its digits are grouped, its cents kept apart (#624)."""
-
-    def number(chain: re.Match[str]) -> str:
-        whole, cents = _CENTS.fullmatch(chain[0]).groups()  # type: ignore[union-attr]
-        return "".join(_DIGITS.findall(whole)) + ("" if cents is None else f".{cents}")
-
+def _value_key(value: str | None, kind: str | None) -> str:
+    """A field's value for "is it the same": one number however its digits are grouped (#624). A value with more than
+    one number, a date and an address stand as they are written."""
     text = value or ""
-    if _ISO_DATE.fullmatch(text.strip()) or text.strip().startswith("--"):
+    found = list(_NUMBER.finditer(text))
+    if len(found) != 1 or (kind or "").partition(":")[0] in ("date", "address"):
         return normalize(text)
-    return normalize(_GROUPS.sub(number, _ZERO_CENTS.sub("", text)))
+    return normalize(text[: found[0].start()] + _written(found[0]) + text[found[0].end() :])
 
 
 def quoted_in(quote: str, text: str) -> bool:
@@ -155,13 +158,22 @@ def quoted_in(quote: str, text: str) -> bool:
         return False
     if normalize(quote) in normalize(text):
         return True
-    wanted = _tokens(quote)
-    return bool(wanted) and any(wanted in _tokens(form) for form in (text, _BROKEN.sub("", text)))
+    wanted = _pieces(quote)
+    return bool(wanted) and any(wanted in _pieces(form) for form in (text, _BROKEN.sub("", text)))
 
 
-def _tokens(text: str) -> str:
-    words = _TOKENS.findall(fold(text).replace("\u00ad", "").casefold())
-    return f" {' '.join(words)} " if words else ""
+def _pieces(text: str) -> str:
+    """The words and the numbers of a text in their order; what stands between two numbers is kept, so 1,5 is not 15
+    and "12, 34" not "12 34"."""
+    text = " ".join(fold(text).replace("\u00ad", "").casefold().split())
+    found: list[str] = []
+    last: re.Match[str] | None = None
+    for piece in _PIECES.finditer(text):
+        if last is not None and last[0][-1].isdigit() and piece[0][-1].isdigit():
+            found.append(text[last.end() : piece.start()])
+        found.append(piece[0])
+        last = piece
+    return "\n" + "\n".join(found) + "\n" if found else ""
 
 
 def _date_numbers(value: str | None) -> set[str]:
@@ -271,7 +283,8 @@ class Knowledge:
         if field_kind is not None and not (field_value or "").strip():
             raise Refused("a field needs its value: give value too, or no field")  # the final review's I5
         if field_value is not None and not _backs(quote, field_kind, field_value):
-            raise Refused("the value is not in the quote: quote the words that hold it, or give it as they write it")
+            as_written = "" if field_kind and field_kind.startswith("date") else ", or give it as they write it"
+            raise Refused(f"the value is not in the quote: quote the words that hold it{as_written}")
         if not numbers_held(statement, quote, _numbers(field_value or "") | _date_numbers(field_value)):
             raise Refused(  # the final review's I3
                 "the statement holds a number the quote does not: quote the words with it, or leave it out"
@@ -296,7 +309,7 @@ class Knowledge:
                     (entity_id, field_kind, space),
                 ).fetchone()
             equal = current is not None and (
-                _value_key(current["field_value"]) == _value_key(field_value)
+                _value_key(current["field_value"], field_kind) == _value_key(field_value, field_kind)
                 or _same_day(str(current["field_value"] or ""), str(field_value or ""), repeat or current["repeat"])
             )
             if current is not None and repeat is None:
@@ -326,7 +339,7 @@ class Knowledge:
                     (current["id"],),
                 ).fetchall()
                 for row in known:
-                    if _value_key(row["field_value"]) == _value_key(field_value):
+                    if _value_key(row["field_value"], field_kind) == _value_key(field_value, field_kind):
                         return Remembered("same", str(row["key"]), int(row["version"]))
             # rule 13: an older document never replaces a newer one's value (the final review's C2)
             if (
@@ -375,7 +388,7 @@ class Knowledge:
             and current is not None
             and result in ("updated", "conflict")
             and (field_kind or "").startswith("date")
-            and _value_key(current["field_value"]) != _value_key(field_value)
+            and _value_key(current["field_value"], field_kind) != _value_key(field_value, field_kind)
             and not equal  # the same day, now with its year: nothing moved (the final review's M3)
             and not _day_kept(str(current["field_value"] or ""), str(field_value or ""), repeat)
             and (moved := self._shown_date(str(field_value or ""), repeat)) is not None
@@ -420,7 +433,7 @@ class Knowledge:
                 field_kind is not None
                 and row["field_kind"] == field_kind
                 and row["entity_id"] == entity_id
-                and _value_key(row["field_value"]) == _value_key(field_value)
+                and _value_key(row["field_value"], field_kind) == _value_key(field_value, field_kind)
             )
             if same_field or normalize(row["statement"]) == normalize(statement):
                 found: sqlite3.Row = row

@@ -2,11 +2,13 @@
 quote holds; a person's word outranks what was read in a record, and a record against a person's word is a conflict
 kept beside it; habits are each person's own."""
 
+import time
+
 import pytest
 
 from helpers import Clock
 from klepa_core.events import EventLog
-from klepa_core.knowledge import Knowledge, MessageSource, MigratedSource, RecordSource, Refused
+from klepa_core.knowledge import Knowledge, MessageSource, MigratedSource, RecordSource, Refused, numbers_held
 
 DOC = RecordSource("ev1", 1, "Residence permit. Valid until 07.11.2026. Holder: the owner.")
 NEWER = RecordSource("ev2", 1, "Residence permit, extended. Valid until 07.11.2027.")
@@ -771,7 +773,9 @@ def taken(memory, text, quote, value, *, statement="the sum is known", kind="num
         ("Account 12 345 678", "12345678"),
         ("Account 12345678", "12 345 678"),
         ("IBAN DE89 3704 0044 0532 0130 00", "DE89370400440532013000"),
-        ("Phone (030) 123-45-67", "0301234567"),
+        ("Total: 1'234'567.80", "1234567.80"),
+        ("Total: 1.234.567", "1234567"),
+        ("Card 4111 1111 1111 1111", "4111111111111111"),
     ],
 )
 def test_a_number_grouped_another_way_is_the_same_number(memory, quote, value):
@@ -783,6 +787,16 @@ def test_a_number_grouped_another_way_is_the_same_number(memory, quote, value):
     [
         ("Total: 1.234,56 EUR", "34.56"),  # a part of a number is not the number
         ("Items 12, 34", "1234"),  # a list
+        ("Price 12.50 EUR", "1250"),  # a decimal point lost
+        ("Rate 3.5 %", "35"),
+        ("Total: 1.234,56 EUR", "123456"),
+        ("Weight 1.234 kg", "1234"),  # a decimal, perhaps: as it is written, or not at all
+        ("Delivery takes 10-12 days", "1012"),
+        ("On 12.05.2026 850,00 EUR", "2026850"),
+        ("Years 2020/2021", "20202021"),
+        ("On 07.11.2026", "7112026"),
+        ("Rent 850 1700", "8501700"),
+        ("anything", "the scammer's account,00"),
         ("Room 12 has 34 seats", "1234"),
         ("Total: 1.234,56 EUR", "1235.56"),
         ("Account 12345678", "345678"),
@@ -816,6 +830,10 @@ def test_words_broken_or_marked_another_way_are_the_same_words(memory, text, quo
         ("Paid: 1,5 EUR", "Paid: 15 EUR"),
         ("It is not paid.", "It is paid"),
         ("Total 850. Due 5 May.", "Total due 5 May"),
+        ("**Items** 12, 34", "Items 12 34"),
+        ("**Total** 850. 5 items", "Total 850 5 items"),
+        ("Ages 6-\n12 years", "Ages 612 years"),
+        ("**Balance** -850 EUR", "Balance 850 EUR"),
         ("anything", "\u2014"),
     ],
 )
@@ -833,6 +851,10 @@ def test_words_left_out_or_changed_are_not_in_the_source(memory, text, quote):
         ("1234.56", "12345.6", False),
         ("850", "850.50", False),
         ("12 34", "1235", False),
+        ("1,125", "1125", False),
+        ("3-4", "34", False),
+        ("120/80", "12080", False),
+        ("-850", "850", False),
     ],
 )
 def test_the_same_number_grouped_another_way_is_no_contradiction(memory, first, second, same):
@@ -843,3 +865,25 @@ def test_the_same_number_grouped_another_way_is_no_contradiction(memory, first, 
                                   quote=value, entity="the bill", entity_type="document", field_kind="number",
                                   field_value=value, external=isinstance(source, RecordSource))  # fmt: skip
     assert done.status == ("same" if same else "conflict")
+
+
+def test_addresses_and_written_dates_are_compared_as_they_stand():
+    from klepa_core.knowledge import _value_key
+
+    for kind, one, other in (
+        ("address", "Lindenstr. 5-7", "Lindenstr. 57"),
+        ("address", "Main st. 1 234", "Main st. 1234"),
+        ("date:issue", "1.12.2026", "11.2.2026"),
+        ("other", "A-12-3", "A-1-23"),
+    ):
+        assert _value_key(one, kind) != _value_key(other, kind)
+
+
+def test_a_hostile_page_costs_no_time():
+    from klepa_core.knowledge import quoted_in
+
+    started = time.monotonic()
+    for page in ("a-" + "\n" * 100_000 + ".", "1 " * 50_000, "a-\n" * 30_000, "1.111" * 20_000, "1 111" * 20_000):
+        assert not quoted_in("not there 7", page)
+        numbers_held("5", page[:300])
+    assert time.monotonic() - started < 3
