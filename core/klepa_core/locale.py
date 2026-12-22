@@ -87,6 +87,8 @@ TEXT_KEYS = (
     "filed_no_alone",
     "filed_dropped_by",
     "filed_already",
+    "unfiled",  # #646: what Klepa could not finish filing
+    "unfiled_named",
     "pay_yes_button",
     "pay_no_button",
     "catchup_header",
@@ -160,6 +162,7 @@ TEXT_KEYS = (
     "workflow_summary_empty",
 )
 TEXT_FIELDS: dict[str, tuple[str, ...]] = {
+    "unfiled_named": ("files",),
     "cancelled_named": ("what",),
     "original_failed": ("name",),
     "topic_unknown": ("tab",),
