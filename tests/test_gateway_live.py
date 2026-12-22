@@ -476,9 +476,11 @@ async def test_openclaws_daily_reset_carries_the_last_messages_over(stand_args, 
         key = member_session(live.cfg, MEMBER)
         agents = reference.layout_of(live.cfg).state_dir / "agents"
         store = agents / key.split(":")[1] / "agent" / "openclaw-agent.sqlite"
-        read = "SELECT current_session_id FROM session_nodes WHERE session_key = ?"
-        with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as conn:
-            before = conn.execute(read, (key,)).fetchone()[0]
+
+        def resets():  # OpenClaw keeps the session's id and draws a line in the transcript
+            with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as conn:
+                rows = stored_events(conn.execute("SELECT event_json, event_zstd FROM transcript_events").fetchall())
+            return [row["reason"] for row in rows if row.get("type") == "reset"]
 
         def closed():  # else the restarted gateway may run the first message again, and that would carry the word
             with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as conn:
@@ -487,6 +489,7 @@ async def test_openclaws_daily_reset_carries_the_last_messages_over(stand_args, 
             return status == "done" or at is not None
 
         await wait_until(closed, timeout=60)
+        assert resets() == []
         asked = len(fake_model.requests)
         os.kill(live.agent().process.pid, signal.SIGKILL)  # it keeps the session's row in memory
         started = int((time.time() - 2 * 86_400) * 1000)
@@ -500,8 +503,7 @@ async def test_openclaws_daily_reset_carries_the_last_messages_over(stand_args, 
         await wait_until(lambda: events(live.cfg).count("channel_opened") >= 2, timeout=240)
         live.telegram.add_text(MEMBER, "what is new?")
         await wait_until(lambda: live.sent().count("OK") == 2, timeout=120)
-        with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as conn:
-            assert conn.execute(read, (key,)).fetchone()[0] != before  # OpenClaw did begin a new session
+        assert resets() == ["daily"]
         carried = [request.body for request in fake_model.requests[asked:] if "ZEBRA42" in request.body]
         assert carried
         assert all("what is new?" in body for body in carried)  # not the first message run again
