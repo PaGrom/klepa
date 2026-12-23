@@ -140,12 +140,13 @@ class Skipped:
         with the words that belong to it. A file read only lately has its turn too, for nobody pressed Resume between
         its reading and its turn; and so has a text OpenClaw was just given, for one written a day ago may reach it only
         now."""
-        if row["fresh"] or row["live"]:
+        with_files = row["kind"] == "text" and self.goes_with_files(row)  # asked of each: it remembers a comment again
+        if row["fresh"] or row["live"] or with_files:
             return True
         if row["kind"] == "attachment":
             return not self.read(row) or (by_itself and self._read_lately(row, now))
         given = row["spooled_at"] is None and not row["ran"] and float(row["created_at"]) > now - OLD_SECONDS
-        return self.goes_with_files(row) or (by_itself and given)
+        return by_itself and given
 
     def _read_lately(self, row: sqlite3.Row, now: float) -> bool:
         found = self.conn.execute(

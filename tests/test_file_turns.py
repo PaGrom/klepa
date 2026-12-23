@@ -1272,3 +1272,59 @@ async def test_a_file_read_for_days_has_its_turn_with_its_words_when_it_is(stand
     await stand.files.tick()
     assert ["what does it say" in call["message"] for call in stand.calls] == [True]
     assert stand.lost_notes() == []
+
+
+async def test_a_comment_of_today_is_still_one_after_a_restart_and_a_resume(stand, core_db):
+    """Core forgot over the restart that it was held for its photo: it is not answered alone before that is read."""
+    replay = stand.replay()
+    one_talk(stand, replay)
+    stand.files.is_comment = stand.intake.is_comment
+    reading = stand.queue.read_ended
+    stand.queue.read_ended = lambda row: False
+    stand.paused = True
+    stand.intake.holding = lambda: stand.paused
+    await comment(stand, "the new contract")
+    await stand.photo(message_id=10, caption="")
+    stand.intake._comments.clear()
+    stand.conn.execute("UPDATE host_message SET date = ?", (int(stand.clock()),))
+    with transaction(stand.conn):
+        assert resume_of(stand, core_db[0]).at_resume(stand.clock() - 60, stand.clock()) == 0
+    stand.paused = False
+    stand.later(SPOOL_GRACE_SECONDS + 1)
+    await replay.tick()
+    assert stand.calls == []
+    stand.queue.read_ended = reading
+    await stand.files.tick()
+    assert ["the new contract" in call["message"] for call in stand.calls] == [True]
+
+
+async def test_a_question_in_the_other_place_is_not_skipped_while_its_file_starts(stand, core_db):
+    """Both of days ago, the photo read only now: the replay looks while the gateway takes the photo's turn."""
+    topic_table(stand.journal.conn, (MEMBER, "chat", 77))
+    replay = stand.replay()
+    one_talk(stand, replay)
+    skipped = resume_of(stand, core_db[0])
+    skipped._read_lately = lambda row, now: True
+    await stand.files.tick()
+    skipped.sweep(stand.clock())
+    replay.sweep_old = stand.files.sweep_old = skipped.sweep
+    stand.later(5)
+    reading = stand.queue.read_ended
+    stand.queue.read_ended = lambda row: False
+    await stand.photo(message_id=10, caption="", thread_id="77")
+    await stand.text("what is the number?", message_id=11)
+    stand.conn.execute("UPDATE host_message SET date = ?", (int(stand.clock()),))
+    stand.intake.running_time = lambda: 0.0
+    stand.later(2 * 86_400)
+    stand.queue.read_ended = reading
+    accepts, looked = stand.rpc, []
+
+    async def slow(params):
+        if not looked:
+            looked.append(True)
+            await replay.tick()
+        return await accepts(params)
+
+    stand.files.rpc = slow
+    await stand.files.tick()
+    assert ["what is the number?" in call["message"] for call in stand.calls] == [False, True]
