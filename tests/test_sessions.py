@@ -257,7 +257,7 @@ def test_a_persons_session_is_never_deleted_a_second_time_at_once(tmp_path, monk
             return {"sessions": [{"key": KEY, "sessionId": "s"} | THE_GATEWAYS]}
         raise GatewayCallError(method, "UNAVAILABLE", "still active; try again in a moment", sent=True)
 
-    assert begin_anew(busy, layout, KEY, remake=True) == "failed"
+    assert begin_anew(busy, layout, KEY, remake={KEY}).how == "failed"
 
 
 def test_a_delete_refused_for_good_is_asked_once(tmp_path, monkeypatch):
