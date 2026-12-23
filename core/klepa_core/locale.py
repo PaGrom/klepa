@@ -38,6 +38,8 @@ TEXT_KEYS = (
     "skipped",  # #323: what waited through a long pause is not answered
     "original_failed",
     "forget_unsure",
+    "forget_many",  # #627: more lines of a forgotten thing in the notes than go by themselves
+    "forget_many_button",
     "migrated_by",
     "reminder_fire",
     "reminder_when",
@@ -180,6 +182,8 @@ TEXT_KEYS = (
     "workflow_summary_empty",
 )
 TEXT_FIELDS: dict[str, tuple[str, ...]] = {
+    "forget_many": ("when", "lines"),
+    "forget_many_button": ("lines",),
     "reminder_changed_by": ("who", "text", "when"),
     "reminder_changed_now": ("who", "text"),
     "unfiled_named": ("files",),

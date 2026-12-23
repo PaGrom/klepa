@@ -1201,3 +1201,26 @@ async def test_a_spent_nudge_button_says_it_is_paid_already(setup):
     confirm(conn, "nudge:owner:2027-01-15", 780)
     await attachments.press(dataclasses.replace(press_of(conn, "nudge:owner:2027-01-15", 780), person_id="owner"))
     assert told(conn) == [attachments.locale.text("nudge_already")]
+
+
+async def test_a_press_that_lets_many_lines_go_reaches_the_forgetting(setup):
+    """#627: more lines of a forgotten thing in the person's notes than go by themselves."""
+    attachments, _queue, conn, clock, _ = setup
+    seen = []
+
+    class Notes:
+        def pressed(self, row, person):
+            seen.append((row["action"], person))
+            return True
+
+    attachments.forgetting = Notes()
+    key = "forget_many:1:1"
+    attachments.outbox.enqueue_text(key, OWNER, "line", reply_markup={"inline_keyboard": [[
+        {"text": "All", "callback_data": "f" * 32}]]})  # fmt: skip
+    conn.execute(
+        "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) VALUES (?, ?, ?, ?, ?)",
+        ("f" * 32, "forget_many:1", OWNER, key, clock() + 3600),
+    )
+    confirm(conn, key, 781)
+    await attachments.press(dataclasses.replace(press_of(conn, key, 781), person_id="owner"))
+    assert (told(conn), seen) == ([], [("forget_many:1", "owner")])

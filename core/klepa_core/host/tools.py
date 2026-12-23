@@ -1375,11 +1375,40 @@ def _fact_space(box: ToolBox, item: str) -> str:
     return "shared" if row is None else str(row[0])
 
 
+WORDS_MIN = 3  # characters: fewer stand in too many lines
+
+
+def _forget_words(box: ToolBox, caller: Caller, words: str) -> str:
+    """#627: something that is only in the asker's notes. It must stand in the message this turn answers, so that no
+    letter and no earlier message can have it forgotten."""
+    if box.forgetting is None:
+        raise ToolRefused("Klepa's memory is not available here")
+    wanted = normalize(words)
+    if len(wanted) < WORDS_MIN or not any(ch.isalnum() for ch in wanted):
+        raise ToolRefused(f"words need {WORDS_MIN} characters or more")
+    said = normalize(_own_message(box, caller, {}).text)
+    if re.search(rf"(?<!\w){re.escape(wanted)}(?!\w)", said) is None:
+        raise ToolRefused(
+            "the words are not in the person's message: copy them from it, or ask the person to say in their own words "
+            "what to forget"
+        )
+    with transaction(box.conn):
+        return box.forgetting.open_words(words.strip(), caller.person_id)
+
+
 def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     knowledge = _memory(box)
     undo = params.get("undo", False)
+    if ("item" in params) == ("words" in params) or (undo and "words" in params):
+        raise ToolRefused("give item or words, not both; undo takes the item")
     try:
-        (knowledge.restore if undo else knowledge.forget)(caller.spaces, caller.person_id, params["item"])
+        if "words" in params:
+            params = params | {"item": _forget_words(box, caller, params["words"])}
+        elif undo and params["item"].startswith("words:") and box.forgetting is not None:
+            with transaction(box.conn):
+                box.forgetting.undo_words(params["item"], caller.person_id)
+        else:
+            (knowledge.restore if undo else knowledge.forget)(caller.spaces, caller.person_id, params["item"])
     except Refused as exc:
         raise ToolRefused(str(exc)) from None
     if undo:
@@ -1954,11 +1983,12 @@ TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         "forget",
-        "Stop using a fact or a habit Klepa remembers, by the id recall or remember gave; undo brings it back. It is "
+        "Stop using a fact or a habit Klepa remembers, by the id recall or remember gave (item); undo brings it back. "
+        "Something that is only in the notes: by words, as the person said them in this message. It is "
         "out of use, not erased: do not bring this up, but if the person asks whether the text is erased, say that it "
         "is not.",
-        {"item": {"type": "string"}, "undo": {"type": "boolean"}},
-        ("item",),
+        {"item": {"type": "string"}, "words": {"type": "string"}, "undo": {"type": "boolean"}},
+        (),
         _forget,
         removes=lambda params: not params.get("undo", False),
     ),

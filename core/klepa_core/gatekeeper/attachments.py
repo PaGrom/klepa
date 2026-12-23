@@ -31,6 +31,7 @@ from ..db import transaction
 from ..events import EventLog, utc_now_iso
 from ..fact_moves import ACTION as BACK_ACTION
 from ..fact_moves import FactMoves
+from ..forgetting import FORGET_ACTION, Forgetting
 from ..host.answers import ANSWER, QuickAnswers
 from ..host.queue import PART_STRIDE, HostQueue
 from ..journal import message_of, thread_of
@@ -118,6 +119,7 @@ class Attachments:
         self.fact_moves: FactMoves | None = None  # bills PR 2a: "Put back" under a moved deadline's message
         self.notices: Notices | None = None  # bills PR 2a: "Not needed" under a filing's message, and Yes/No
         self.nudges: Nudges | None = None  # bills PR 2b: a ✅ per bill under the morning's bills
+        self.forgetting: Forgetting | None = None  # #627: more lines of a forgotten thing than go by themselves
         self.workflow_buttons: WorkflowButtons | None = None  # stage 5: approval cards, offers and rollbacks
         self.answers: QuickAnswers | None = None  # quick answers under the model's question (the owner, 2026-12-04)
         # the channel's: a file sent in the chat and topic before this message has no batch yet (host/intake.py)
@@ -439,6 +441,12 @@ class Attachments:
                 answer = None  # bills PR 2a: a payment placed, or left open
             elif action.startswith(NUDGE_ACTION) and self.nudges is not None and self.nudges.pressed(row, c.person_id):
                 answer = None  # bills PR 2b: a bill's periods paid
+            elif (
+                action.startswith(FORGET_ACTION)
+                and self.forgetting is not None
+                and self.forgetting.pressed(row, c.person_id)
+            ):
+                answer = None  # #627: many lines of a forgotten thing go from the person's notes
             elif action.startswith(_GONE):  # bills PR 2a: the digest's offers and the fact-change question are gone
                 self._gone(row)
             elif (
