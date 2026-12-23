@@ -73,6 +73,13 @@ def test_another_text_still_waits_for_the_press(box):  # noqa: F811
         ("take \U0001f48a", "take \U0001f48a\U0001f48a"),
         ("\U0001f95b", "\U0001f48a\U0001f48a"),
         ("now here", "nowhere"),
+        ("pay 10^3", "pay 103"),
+        ("pay 1\u27955", "pay 15"),
+        ("fever 38\u00b05", "fever 385"),
+        ("take pills", "take \U0001f51f pills"),
+        ("give aspirin", "\U0001f6ab give aspirin"),
+        ("\U0001f6ab give aspirin", "give aspirin"),
+        ("pay 12", "pay \u202e12"),
     ],
 )
 def test_a_text_that_only_looks_alike_is_another_text(box, allowed, steered):  # noqa: F811
@@ -99,6 +106,74 @@ def test_a_text_a_filing_gave_still_waits_when_the_time_follows(fb):  # noqa: F8
     call(fb, "plan", {"id": "i1", "text": "pay account 1234"}, run_id="fil-1")
     assert rows(conn, "SELECT text FROM item") == [("pay account 1234",)]
     assert WAITS in changed(fb, {"remind": [{"for": "member", "time": "17:00"}]})
+
+
+def test_a_text_from_the_recipients_own_letter_waits_too(box):  # noqa: F811
+    """Renamed in Member's chat, where nobody else is reminded: it is not the owner's text all the same."""
+    turn(box, OWNER, "run-1", "Remind Member today to buy bread", 10)
+    call(box, "plan", BREAD)
+    a_letter(box)
+    turn(box, MEMBER, "run-m", "what does this letter say?", 20)
+    call(box, "get", {"id": "ev-letter"}, run_id="run-m")
+    call(box, "plan", {"id": "i1", "text": "pay account 1234"}, run_id="run-m")
+    turn(box, OWNER, "run-2", "right now, and every hour", 11)
+    call(box, "get", {"id": "ev-letter"}, run_id="run-2")
+    assert WAITS in changed(box, {"remind": [{"for": "member", "time": "17:00"}]})
+
+
+def test_a_press_sets_no_text_that_was_not_shown(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "what does this letter say?", 10)
+    a_letter(box)
+    assert call(box, "plan", BREAD)["reminders"][0]["status"] == WAITS
+    answer = call(box, "plan", {"id": "i1", "text": "pay account 1234"}, run_id="run-1")
+    assert [one["status"] for one in answer["reminders"]] == ["button_off"]
+    assert rows(box[0].conn, "SELECT COUNT(*) FROM pending_reminder") == [(0,)]
+
+
+def test_nor_does_it_when_somebody_else_renames_the_thing(box):  # noqa: F811
+    """The one who asked is another person too: the button is theirs."""
+    turn(box, OWNER, "run-1", "what does this letter say?", 10)
+    a_letter(box)
+    shared = call(box, "matter", {"title": "Shopping", "private": False})["id"]
+    call(box, "plan", BREAD | {"matter": shared})
+    turn(box, MEMBER, "run-m", "what does this letter say?", 20)
+    call(box, "get", {"id": "ev-letter"}, run_id="run-m")
+    call(box, "plan", {"id": "i1", "text": "pay account 1234"}, run_id="run-m")
+    assert rows(box[0].conn, "SELECT COUNT(*) FROM pending_reminder") == [(0,)]
+
+
+def test_a_filing_leaves_a_waiting_button_as_it_was_shown(fb):  # noqa: F811
+    turn(fb, OWNER, "run-1", "what does this letter say?", 10)
+    a_letter(fb)
+    assert call(fb, "plan", BREAD)["reminders"][0]["status"] == WAITS
+    conn = fb[0].conn
+    store(conn, "r1", "owner", "bill.pdf")
+    filing_run(conn, "r1")
+    call(fb, "plan", {"id": "i1", "text": "pay account 1234"}, run_id="fil-1")
+    assert rows(conn, "SELECT json_extract(payload, '$.text') FROM pending_reminder") == [("buy bread",)]
+
+
+def test_a_text_that_stays_and_one_from_an_older_klepa_keep_their_mark(box):  # noqa: F811
+    """The mark of a moved reminder guards against a second import; the same text sent again is still theirs."""
+    bread_and_a_letter(box)
+    call(box, "plan", {"id": "i1", "text": "Buy bread."}, run_id="run-2")
+    assert rows(box[0].conn, "SELECT run_id FROM reminder") == [("run-1",)]
+    box[0].conn.execute("UPDATE reminder SET run_id = 'move:abc'")
+    call(box, "plan", {"id": "i1", "text": "pay account 1234"}, run_id="run-2")
+    assert rows(box[0].conn, "SELECT run_id FROM reminder") == [("move:abc",)]
+
+
+def test_somebody_elses_reminder_beside_it_changes_nothing(box):  # noqa: F811
+    """The whole set is named anew, so the other person's, kept as it is, is in it too."""
+    turn(box, MEMBER, "run-m", "remind us both at six to buy bread", 20)
+    call(box, "plan", BREAD | {"remind": [{"for": "both", "time": "18:00"}]}, run_id="run-m")
+    turn(box, OWNER, "run-1", "Remind Member at four about the bread", 10)
+    four, six = {"for": "member", "time": "16:00"}, {"for": "both", "time": "18:00"}
+    call(box, "plan", {"id": "i1", "remind": [four, six]})
+    turn(box, OWNER, "run-2", "mine right now, and every hour", 11)
+    a_letter(box)
+    now = {"for": "member", "time": "now", "comes_again": EVERY_HOUR}
+    assert WAITS not in changed(box, {"remind": [now, six]})
 
 
 def test_a_new_text_in_their_own_words_stays_theirs(box):  # noqa: F811
