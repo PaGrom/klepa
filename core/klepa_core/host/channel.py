@@ -47,7 +47,7 @@ class ChannelGate:
         self,
         token_source: Path,
         token_file: Path,
-        rpc: Rpc,
+        rpc: Rpc,  # ends by itself, in 10 s as Core gives it: a hanging gateway must not hold `close` (#280)
         events: _Events,
         *,
         mono: Callable[[], float] = time.monotonic,
