@@ -1720,8 +1720,8 @@ sequenceDiagram
   after the gate.
 - **Closing.** A stop counts as done once `channels.status` shows it, or once the gateway process the channel ran in
   is gone, since the token lived only in its memory. Core closes the channel when it stops itself, too.
-  Each call has 20 s. A gateway that answers slowly is asked twice; one that answers nothing is given up after 40 s,
-  and stopped (#280).
+  Each call has 20 s. A gateway that answers slowly is asked twice; one that answers nothing is given up after 40 s
+  to a minute, and stopped (#280).
 - **Failures.** A channel that will not start is tried again after 10 s and 20 s. On the third failure the host
   stops with an alert, and repair takes over. Three losses of a running channel within 10 minutes do the same.
   While Klepa is paused the channel only opens again, and the owner hears of it (`channel_lost_paused`, #323).
@@ -2363,9 +2363,9 @@ instruction and tools of their own:
   the unit's instruction and tools; a person's session never gets them.
 - **A gateway that refuses jobs.** After a refused launch, or a job refused at its start, every unit waits: 1, 5, then
   30 minutes for refusals in a row, which end with a job that ran. On the third the owner gets `jobs_not_starting`.
-  The refused unit waits a minute longer than the others, so one that is refused alone holds nobody up, and is held
-  after its five. A job Core did not ask for (no gateway runs) is no refusal. A launch whose call failed though the job
-  ran (no answer came in time) is settled by what the job did.
+  A refused unit is tried again only after every other had its try, so one, or several, that are refused alone hold
+  nobody up, and are held after their five. A job Core did not ask for (no gateway runs) is no refusal. A launch whose
+  call failed though the job ran (no answer came in time) is settled by what the job did.
 - **The end.** With `deliver: false` OpenClaw sends nothing, so no reply hook runs. The run's `agent_end` is its
   reply: `turn_end` carries success, or the error's kind (`rate_limit`, `auth`, ...), never its text. OpenClaw's
   `agent_end` says success for a run whose provider call failed, so the plugin reads the failure from the run's last

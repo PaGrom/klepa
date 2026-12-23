@@ -27,7 +27,7 @@ from . import gatewaycall
 CHANNEL = "telegram"
 STOP_WAIT_SECONDS = 10.0  # how long a stopped channel may take to say so before the gateway is stopped instead
 STATUS_EVERY_SECONDS = 0.5
-CALL_SECONDS = 20.0  # one call while closing: each starts Node, which takes seconds on a busy Mac
+CALL_SECONDS = 20.0  # one call while closing: a gateway on a busy Mac takes seconds to answer
 
 Rpc = Callable[[str, dict[str, object]], Awaitable[Mapping[str, object]]]
 
@@ -105,7 +105,7 @@ class ChannelGate:
 
     async def close(self) -> bool:
         """Take the token away and stop the channel. True once `channels.status` shows it stopped within the wait. Each
-        call has a bound of its own, so a gateway that hangs is stopped in under a minute, not in two (#280)."""
+        call has a bound of its own, so a gateway that hangs is stopped within a minute, not in two (#280)."""
         self.scrub()
         self.is_open = False
         self.quiet = False

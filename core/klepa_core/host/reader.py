@@ -43,6 +43,7 @@ COUNTED_ATTEMPTS = 3  # turns that reached the model and saved nothing
 UNCOUNTED_ATTEMPTS = 5  # turns the gateway never started
 LAUNCH_ALERT_AFTER = 3  # launches in a row the gateway refused, before the owner hears of it
 BACKOFF_SECONDS = (60.0, 300.0, 1800.0)  # after the provider said it is busy
+PARKED_SECONDS = 86_400.0  # a refused unit waits until every other one had its try (`_park`), a day at the most
 # #419: after a background turn met a busy provider, no background turn for this long, longer each time in a row: a
 # usage limit lasts hours, and each unit trying it in turn spent a call every few minutes all the while
 BUSY_PAUSE_SECONDS = (60.0, 600.0, 1800.0, 3600.0)
@@ -133,6 +134,8 @@ class Reader:
         self._busy_until = 0.0  # no background turn before this: the account's usage limit (#419)
         self.current: _Current | None = None
         self.paused_until = 0.0
+        # units refused in this row: table, key, id -> its tries that count, this one too once another job ran
+        self._parked: dict[tuple[str, str, int], int] = {}
         self._launch_failures = 0  # in a row: the gateway refusing every job is no unit's fault (1b-4 review I2)
         self._reset_after = 0.0  # a failed reset's back-off: not kept over a restart, which tries at once
         self._next_backfill = 0.0
@@ -186,7 +189,11 @@ class Reader:
 
     def recover(self) -> None:
         """At start: a reading a stopped Core left running is queued again, its message retired; a failed one gets
-        another round, and so does one no reader served (this start may bring its space a reader, #94 M8)."""
+        another round, and so does one no reader served (this start may bring its space a reader, #94 M8). One parked
+        waits no longer than any other back-off."""
+        latest = self.clock() + BACKOFF_SECONDS[-1]
+        for table in ("reading", "extraction", "import_group", "filing"):
+            self.conn.execute(f"UPDATE {table} SET not_before = ? WHERE not_before > ?", (latest, latest))
         for row in self.conn.execute("SELECT host_message_id FROM reading WHERE state = 'running'").fetchall():
             if row["host_message_id"] is not None:
                 self.queue.retire(int(row["host_message_id"]))
@@ -262,6 +269,7 @@ class Reader:
             self.current.reply = (ok, kind)
             if kind != BLOCKED:
                 self._launch_failures = 0
+                self._unpark(at_once=False)
             if ok:
                 self._busy_streak = 0  # the model answered: the next usage limit starts the pauses over (#419)
             self.wake.set()
@@ -290,11 +298,14 @@ class Reader:
             return
         if self._may_issue():
             self._issue()
+            if self.current is None and self._parked:  # each was tried, and refused: once more, from the first
+                self._unpark(at_once=True)
+                self._issue()
         current = self.current
         if current is not None:
             launched = await self.launch(current.message_id)
             # one taken may still be refused at its start: the refusals in a row end with a job that ran (`on_reply`);
-            # a job that ran though its CLI call failed is settled by what it did
+            # a job that ran though its call failed is settled by what it did
             if not launched and not self._job_ran(current):
                 if launched is False:  # the gateway's refusal, not Core's own reason
                     self._launch_failed()
@@ -327,8 +338,7 @@ class Reader:
     def _not_started(self, current: _Current) -> None:
         """The gateway did not take the unit's job, or its start was refused. A turn that never started, counted apart
         and backed off; a week and a nudge have their one chance (Core's template goes). While every job is refused,
-        none of it counts against a unit: a long outage must not cost a document its facts (#338). It waits past the
-        others' pause then, so they are tried before it: one refused alone is found out, and holds nobody up."""
+        none of it counts against a unit: a long outage must not cost a document its facts (#338)."""
         if current.kind in ONE_CHANCE:
             self._end(current, "failed")
             return
@@ -342,8 +352,24 @@ class Reader:
                 self.alerts.raise_("reading_stuck")
             return
         backoff = BACKOFF_SECONDS[min(max(uncounted, 1), len(BACKOFF_SECONDS)) - 1]
-        not_before = max(self.clock() + backoff, self.paused_until + BACKOFF_SECONDS[0])
-        self._end(current, "queued", uncounted=uncounted, not_before=not_before)
+        if self._launch_failures > 0:  # refused, not only unasked: every other unit is tried before it
+            self._parked[(current.table, current.key, current.reading_id)] = uncounted + int(self._launch_failures > 1)
+            backoff = PARKED_SECONDS
+        self._end(current, "queued", uncounted=uncounted, not_before=self.clock() + backoff)
+
+    def _unpark(self, *, at_once: bool) -> None:
+        """The refused units may be tried again: at once when no other waits, else after their own back-off, as a
+        job ran: it was they that were refused, and that try counts. So one refused, or several, are found out and hold
+        nobody up."""
+        now = self.clock()
+        for (table, key, unit), uncounted in self._parked.items():
+            backoff = 0.0 if at_once else BACKOFF_SECONDS[min(max(uncounted, 1), len(BACKOFF_SECONDS)) - 1]
+            self.conn.execute(
+                f"UPDATE {table} SET not_before = ?, uncounted = CASE WHEN ? THEN uncounted ELSE ? END "
+                f"WHERE {key} = ? AND state = 'queued'",
+                (now + backoff, at_once, uncounted, unit),
+            )
+        self._parked.clear()
 
     def _settle(self) -> None:
         current = self.current
@@ -360,7 +386,8 @@ class Reader:
         if reading is None or reading["state"] != "running":
             self._close(current)
             return
-        if current.reply == (False, BLOCKED):  # Core or the plugin refused its start: as one the gateway did not take
+        if current.reply == (False, BLOCKED) and not (current.kind == "reading" and self._saved(current.reading_id)):
+            # Core or the plugin refused its start: as one the gateway did not take
             self._launch_failed()
             self._not_started(current)
             return
@@ -600,9 +627,9 @@ class Reader:
             "SELECT 1 FROM job WHERE state IN ('queued', 'running') UNION ALL "
             "SELECT 1 FROM reading r JOIN evidence e ON e.id = r.evidence_id "
             "WHERE r.state IN ('queued', 'running') AND e.channel != 'vault' "
-            "AND NOT (r.uncounted > 0 AND r.not_before > ?) UNION ALL "  # but one refused waits for its next try alone
+            "AND NOT (r.state = 'queued' AND r.not_before > ?) UNION ALL "  # but not for one that is parked
             f"{FILES_WAIT} LIMIT 1",
-            (self.clock(), *(self.clock() - LOOKBACK_SECONDS,) * 2),
+            (self.clock() + BACKOFF_SECONDS[-1], *(self.clock() - LOOKBACK_SECONDS,) * 2),
         ).fetchone()
         if busy is not None:
             return False
