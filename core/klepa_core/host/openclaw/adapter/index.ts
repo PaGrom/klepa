@@ -1252,8 +1252,9 @@ function toolNames(tools: string[]): string[] {
  *  another owner, model or provider than at its last turn: it keeps `klepa__search` as a dead entry and offers the
  *  tool as `klepa__search-2`, then `-3`. None of Core's own names ends so. */
 export function coreTool(name: string): string {
-  return name.startsWith(TOOL_PREFIX) ? name.replace(/(?:-\d+)+$/, "") : name;
+  return name.startsWith(TOOL_PREFIX) ? name.replace(LATER, "") : name;
 }
+const LATER = /(?:-\d+)+$/;
 
 const DEAD_ENTRY = "This saved tool name is no longer available"; // how OpenClaw describes a name it keeps as dead
 const NOT_IN_TURN = "is not available in this turn"; // and what it answers a call of a tool the turn does not have
@@ -1288,10 +1289,10 @@ export function toolTrouble(
   // a provider may put something before a name; a list with no name Core knows is of another form
   if (offered === undefined || !offered.some((name) => name.includes(TOOL_PREFIX) || allowed.has(name))) return null;
   const own = (tool: string) => offered.some((name) => name.endsWith(tool));
-  const later = new Set(offered.filter((name) => coreTool(name) !== name).map(coreTool));
+  const later = (tool: string) => offered.some((name) => name.replace(LATER, "").endsWith(tool));
   return {
-    missing: cores.filter((tool) => !own(tool) && !later.has(tool)),
-    renamed: cores.filter((tool) => !own(tool) && later.has(tool)),
+    missing: cores.filter((tool) => !own(tool) && !later(tool)),
+    renamed: cores.filter((tool) => !own(tool) && later(tool)),
   };
 }
 
@@ -2219,6 +2220,7 @@ export function hookHandlers(
         if (typeof facts.run_id === "string") {
           remember(instructedRuns(), facts.run_id);
           runTools().set(facts.run_id, new Set(tools));
+          runTrouble().delete(facts.run_id); // an earlier attempt's
           if (runTools().size > KEEP_RUNS) runTools().delete(runTools().keys().next().value as string);
         }
         // masked when handed over, and again by the model-request guard (#485): masking is idempotent
@@ -2449,9 +2451,13 @@ export function hookHandlers(
       const payload = event?.payload;
       const allowed = run === undefined ? undefined : runTools().get(run);
       if (run !== undefined && allowed !== undefined && event?.requestKind === "turn") {
-        const trouble = toolTrouble(payload, allowed);
-        if (trouble === null) warn("tools: the request's list of tools has a form that is not known here");
-        else noteTrouble(run, trouble.missing, trouble.renamed);
+        try {
+          const trouble = toolTrouble(payload, allowed);
+          if (trouble === null) warn("tools: the request's list of tools has a form that is not known here");
+          else noteTrouble(run, trouble.missing, trouble.renamed);
+        } catch (error) {
+          warn(`tools: ${why(error)}`); // a look: the request goes all the same
+        }
       }
       const next = guardPayload(payload, masker);
       return next === payload ? undefined : { payload: next };
@@ -2509,10 +2515,14 @@ export function hookHandlers(
         const attempt = runId === undefined ? undefined : runAttempts().get(runId); // sent again late, it ends no later one
         const success = event?.success === true && lastError === undefined;
         const allowed = runId === undefined ? undefined : runTools().get(runId);
-        if (runId !== undefined && allowed !== undefined) {  // a dead name beside a later one is no loss
-          const renamed = runTrouble().get(runId)?.renamed;
-          const lost = refusedTools(event?.messages).filter((name) => allowed.has(coreTool(name)));
-          noteTrouble(runId, lost.map(coreTool).filter((name) => renamed?.has(name) !== true), []);
+        if (runId !== undefined && allowed !== undefined) {
+          try {  // a dead name beside a later one is no loss
+            const renamed = runTrouble().get(runId)?.renamed;
+            const lost = refusedTools(event?.messages).filter((name) => allowed.has(coreTool(name)));
+            noteTrouble(runId, lost.map(coreTool).filter((name) => renamed?.has(name) !== true), []);
+          } catch (error) {
+            warn(`tools: ${why(error)}`); // a look: Core hears of the turn's end all the same
+          }
         }
         const trouble = runId === undefined ? undefined : runTrouble().get(runId);
         await retries.send(link, "turn_end", {

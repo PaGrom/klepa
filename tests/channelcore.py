@@ -104,7 +104,8 @@ class ChannelCore:
         mp.setattr(app, "_memory_search", lambda cfg, alerts: True)
         mp.setattr(app, "_main_prune", lambda *a, **k: None)
         mp.setattr(app, "_job_reset", lambda cfg: self._yes)
-        mp.setattr(app, "_forget_chat", lambda cfg, remake=False: self._yes)
+        mp.setattr(app, "_forget_chat", lambda cfg: self._yes)
+        mp.setattr(app, "_remake_chat", lambda cfg: self._yes)
         mp.setattr(app, "_gateway_made", lambda cfg: self._none_made)
         mp.setattr(app.sessions, "delete_one", lambda *args: True)  # a reminder's words turn
         mp.setattr(app.sessions, "begin_anew", lambda *args, **kw: "reset")  # a cut turn OpenClaw gave up

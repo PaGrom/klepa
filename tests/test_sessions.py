@@ -136,6 +136,47 @@ def test_the_look_and_the_reset_share_one_limit(tmp_path, monkeypatch):
     assert gateway.changes == []
 
 
+def test_a_chat_of_many_topics_on_a_slow_gateway_begins_anew_all_the_same(tmp_path, monkeypatch):
+    """The review of #766: with one limit for all of it a restore would try again for ever, and hold everybody's
+    messages meanwhile."""
+    runtime, layout, _ = setup(tmp_path)
+    now = [100.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
+    gateway = Gateway([{"key": KEY} | A_PERSONS, *({"key": f"{KEY}:thread:42:{n}"} | A_PERSONS for n in range(25))])
+
+    def slow(argv, **kw):
+        now[0] += 5.0
+        return gateway(argv, **kw)
+
+    assert begin_anew(runtime, layout, KEY, run=slow) == "reset"
+    assert len(gateway.changes) == 26
+
+
+def test_only_the_sessions_a_gateway_call_created_when_the_others_are_not_due(tmp_path):
+    runtime, layout, _ = setup(tmp_path)
+    rows = [{"key": KEY} | A_PERSONS, {"key": TOPIC} | THE_GATEWAYS]
+    gateway = Gateway(rows)
+    assert begin_anew(runtime, layout, KEY, remake=True, others=False, run=gateway) == "deleted"
+    assert gateway.changes == [("delete", TOPIC)]
+
+
+def test_a_list_that_is_none_is_no_empty_one_and_the_log_names_no_chat(tmp_path, caplog):
+    runtime, layout, _ = setup(tmp_path)
+
+    def odd(argv, **kw):
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True}), "")
+
+    def refuses(argv, **kw):
+        said = json.dumps({"error": {"code": "INVALID_REQUEST", "message": f"{KEY} changed before reset"}})
+        return subprocess.CompletedProcess(argv, 1, said, "")
+
+    assert begin_anew(runtime, layout, KEY, run=odd) == "failed"
+    assert begin_anew(runtime, layout, KEY, run=refuses) == "failed"
+    assert reset(runtime, layout, KEY, run=refuses) is False
+    assert "INVALID_REQUEST" in caplog.text
+    assert KEY not in caplog.text
+
+
 @pytest.mark.parametrize(
     ("row", "made"),
     [
@@ -263,9 +304,10 @@ def test_one_forgotten_six_days_ago_is_kept_and_seven_days_ago_forgotten(core_db
     assert forgotten(conn, "owner") == clock() - 6 * DAY
 
 
-@pytest.mark.parametrize("waits", ["nothing", "a message", "a file being read"])
+@pytest.mark.parametrize("waits", ["nothing", "a message", "one of last week", "one joined to a file", "a file"])
 def test_a_conversation_a_gateway_call_created_is_made_anew_at_the_next_night_unless_something_waits(core_db, waits):
-    """#766: a message Core starts itself in the empty place would create it as the gateway's once more."""
+    """#766: a message Core starts itself in the empty place would create it as the gateway's once more. What will
+    never be answered any more does not hold it back for ever."""
     import asyncio
 
     from helpers import Clock
@@ -273,31 +315,48 @@ def test_a_conversation_a_gateway_call_created_is_made_anew_at_the_next_night_un
     from klepa_core.host.sessions import SessionPruner
 
     _, conn, _ = core_db
-    clock, forgets, remakes = Clock(NIGHT), Forgets(), Forgets()
+    clock, forgets, remakes = Clock(NIGHT), Forgets(), []
+    ages = {"owner": 1, "member": 7, "third": 1}  # the member's week is over
     conn.executemany(
         "INSERT INTO host_setting(key, value) VALUES (?, ?)",
-        [(f"session_forgotten:{who}", str(clock() - DAY)) for who in ("owner", "member", "third")],
+        [(f"session_forgotten:{who}", str(clock() - days * DAY)) for who, days in ages.items()],
     )
-    if waits == "a message":
-        conn.execute(
-            "INSERT INTO host_message(kind, chat_id, message_id, sender_id, date, created_at) "
-            "VALUES ('text', 1001, 5, 1001, 0, 0)"
-        )
-    elif waits == "a file being read":
+    message = (
+        "INSERT INTO host_message(kind, chat_id, message_id, sender_id, date, created_at, joined_to) "
+        "VALUES ('text', 1001, ?, 1001, 0, ?, ?)"
+    )
+    if waits in ("a message", "one of last week"):
+        conn.execute(message, (5, clock() - (60 if waits == "a message" else 7 * DAY), None))
+    elif waits == "one joined to a file":
+        batch = conn.execute(message, (4, clock() - 60, None)).lastrowid
+        conn.execute("UPDATE host_message SET missed_at = 1 WHERE id = ?", (batch,))  # told lost: the batch alone
+        conn.execute(message, (5, clock() - 60, batch))
+    elif waits == "a file":
         conn.execute("PRAGMA foreign_keys = OFF")
         conn.execute("INSERT INTO job(evidence_id, kind, state, created_at) VALUES ('ev1', 'pdf', 'running', 0)")
 
     async def made():
         return {"session-owner", "session-member:thread:1002:7"}
 
+    async def remake(key, others):
+        remakes.append((key, others))
+        return True
+
     members = {"owner": (1001, "session-owner"), "member": (1002, "session-member"), "third": (1003, "session-third")}
     pruner = SessionPruner(
-        conn, members, forgets, "Europe/Berlin", EventLog(conn), clock=clock, made=made, remake=remakes
+        conn, members, forgets, "Europe/Berlin", EventLog(conn), clock=clock, made=made, remake=remake
     )
     asyncio.run(pruner.run("2026-12-02"))
-    expected = {"nothing": ["session-owner", "session-member"], "a message": ["session-member"]}
-    assert remakes.keys == expected.get(waits, [])
-    assert forgets.keys == []  # none is due by its age
+    owners, members_ = ("session-owner", False), ("session-member", True)
+    held = [row[0] for row in conn.execute("SELECT kind FROM event_log WHERE kind = 'session_remake_waits'")]
+    if waits == "a message":
+        assert (remakes, forgets.keys, len(held)) == ([members_], [], 1)
+    elif waits == "a file":  # whose it is does not matter; the week's forget comes all the same
+        assert (remakes, forgets.keys, len(held)) == ([], ["session-member"], 1)
+    else:
+        assert (remakes, forgets.keys, held) == ([owners, members_], [], [])
+    assert forgotten(conn, "owner") == clock() - DAY  # the others of the chat keep their week
+    assert forgotten(conn, "member") == clock()
     assert forgotten(conn, "third") == clock() - DAY
 
 
@@ -398,7 +457,8 @@ def test_the_nightly_forget_covers_each_members_chat(core_db, monkeypatch):
     from klepa_core.host.sessions import PRUNE_AT
 
     monkeypatch.setattr(app, "_gateway_made", lambda cfg: Forgets())
-    monkeypatch.setattr(app, "_forget_chat", lambda cfg, remake=False: Forgets())
+    monkeypatch.setattr(app, "_remake_chat", lambda cfg: Forgets())
+    monkeypatch.setattr(app, "_forget_chat", lambda cfg: Forgets())
     cfg, conn, _ = core_db
     backups = SimpleNamespace(daily=None)
     agents = Agents({cfg.members[0].telegram_id: "m1"})
@@ -497,7 +557,7 @@ def test_the_restore_forget_covers_each_member_and_holds_the_queue(core_db, monk
     from klepa_core.events import EventLog
     from klepa_core.host.agents import Agents
 
-    monkeypatch.setattr(app, "_forget_chat", lambda cfg, remake=False: Forgets())
+    monkeypatch.setattr(app, "_forget_chat", lambda cfg: Forgets())
     cfg, conn, _ = core_db
     mark(conn)
     queue = SimpleNamespace(held=lambda: False)
@@ -558,7 +618,8 @@ def test_the_nightly_and_restore_forgets_take_each_members_own_chat(core_db, mon
     forgets, remakes = Forgets(), Forgets()
 
     monkeypatch.setattr(app, "_gateway_made", lambda cfg: Forgets())
-    monkeypatch.setattr(app, "_forget_chat", lambda cfg, remake=False: remakes if remake else forgets)
+    monkeypatch.setattr(app, "_forget_chat", lambda cfg: forgets)
+    monkeypatch.setattr(app, "_remake_chat", lambda cfg: remakes)
     cfg, conn, _ = core_db
     mark(conn)
     peers = host_peers()

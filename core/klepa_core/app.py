@@ -977,15 +977,28 @@ def _processing(cfg: Config, conn: sqlite3.Connection, alerts: Alerts, events: E
     return ProcessingParts(jobs, workers, loops, readers)
 
 
-def _forget_chat(cfg: Config, *, remake: bool = False) -> Callable[[str], Awaitable[bool]]:
-    """Begin a person's chat anew, by its id, its topics' sessions too (1b-7a, F5). `remake`: sessions.begin_anew's."""
+def _forget_chat(cfg: Config) -> Callable[[str], Awaitable[bool]]:
+    """Begin a person's chat anew, by its id, its topics' sessions too (1b-7a, F5)."""
     assert cfg.host is not None
     runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
 
     async def forget(key: str) -> bool:
-        return await asyncio.to_thread(sessions.begin_anew, runtime, layout, key, remake=remake) != "failed"
+        return await asyncio.to_thread(sessions.begin_anew, runtime, layout, key) != "failed"
 
     return forget
+
+
+def _remake_chat(cfg: Config) -> Callable[[str, bool], Awaitable[bool]]:
+    """#766: the sessions of a person's chat that a gateway call created become theirs again; with `others` the rest
+    begins anew too."""
+    assert cfg.host is not None
+    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
+
+    async def remake(key: str, others: bool) -> bool:
+        began = await asyncio.to_thread(sessions.begin_anew, runtime, layout, key, remake=True, others=others)
+        return began != "failed"
+
+    return remake
 
 
 def _gateway_made(cfg: Config) -> Callable[[], Awaitable[set[str]]]:
@@ -1169,7 +1182,7 @@ def _daily_jobs(
     if host is not None and conn is not None:  # Core's own gateway (#93), with or without a reader
         pruner = sessions.SessionPruner(
             conn, _member_sessions(cfg, host), _forget_chat(cfg), cfg.timezone, EventLog(conn),
-            ready=host.supervisor.may_release, made=_gateway_made(cfg), remake=_forget_chat(cfg, remake=True),
+            ready=host.supervisor.may_release, made=_gateway_made(cfg), remake=_remake_chat(cfg),
         )  # fmt: skip
         jobs.append(DailyJob("forget_sessions", sessions.PRUNE_AT, pruner.run))
     # stage 4c: a test file through the live queue, reader and search, then deleted. Last: a catch-up run waits for

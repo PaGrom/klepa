@@ -608,14 +608,20 @@ class AdapterServer:
                 [_CORE_TOOL.fullmatch(name) for name in given if isinstance(name, str)] if type(given) is list else []
             )
             names = sorted({match[1] for match in found if match is not None})
-            if not names or (run_id, kind) in self._tools_told:
-                continue
-            self._tools_told[run_id, kind] = None
-            while len(self._tools_told) > INTERNAL_KEEP:
-                self._tools_told.pop(next(iter(self._tools_told)))
-            self.events.log(kind, {"tools": names})
-            if kind == "tools_missing" and self.alerts is not None:
+            if names and self._first_time(run_id, kind):
+                self.events.log(kind, {"tools": names})
+            # a background job tries again by itself; and so does OpenClaw after an attempt that failed
+            told = kind == "tools_missing" and message.get("success") is True and not run_id.startswith(JOB_PREFIX)
+            if names and told and self.alerts is not None and self._first_time(run_id, "alert"):
                 self.alerts.raise_(kind, tools=", ".join(names[:5]) + (" ..." if len(names) > 5 else ""))
+
+    def _first_time(self, run_id: str, what: str) -> bool:
+        if (run_id, what) in self._tools_told:
+            return False
+        self._tools_told[run_id, what] = None
+        while len(self._tools_told) > INTERNAL_KEEP:
+            self._tools_told.pop(next(iter(self._tools_told)))
+        return True
 
     def failing(self, host_message_id: int) -> str | None:
         """How the last attempt of a background unit's job failed, while OpenClaw may make another, or makes it."""

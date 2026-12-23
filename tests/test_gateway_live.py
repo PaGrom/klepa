@@ -11,6 +11,7 @@ proxy lets no model call out; stage 1 blocks every turn before the model anyway.
 import asyncio
 import contextlib
 import dataclasses
+import functools
 import hashlib
 import json
 import os
@@ -542,11 +543,15 @@ async def got(live, words):
     await wait_until(lambda: any(text.startswith("GOT") and words in text for text in live.sent()), timeout=120)
 
 
-async def begun_anew(live, key, **how):
+async def begun_anew(live, key, *, remake=False):
     """The forget as the night makes it. OpenClaw may refuse it for a moment after an answer (#769)."""
+    begin = functools.partial(core_app._remake_chat(live.cfg), key, True)
+    begin = begin if remake else functools.partial(core_app._forget_chat(live.cfg), key)
+    clock = asyncio.get_running_loop().time
     for tries in range(30):
-        if await core_app._forget_chat(live.cfg, **how)(key):
-            print(f"the conversation began anew at try {tries + 1}")
+        begun = clock()
+        if await begin():
+            print(f"the conversation began anew at try {tries + 1}, in {clock() - begun:.1f} s")
             return
         await asyncio.sleep(1)
     raise AssertionError("the conversation did not begin anew")
@@ -604,10 +609,14 @@ async def test_a_forget_leaves_the_tools_whatever_comes_first_after_it(stand_arg
         await wait_until(lambda: list(live.cfg.spool_dir.glob("*.json")), timeout=60)
         with contextlib.closing(sqlite3.connect(live.cfg.core_db_path)) as conn, conn:
             conn.execute("INSERT INTO host_setting(key, value) VALUES (?, '1')", (sessions.RESTORE_MARK,))
+        before = query(live.cfg, "SELECT MAX(id) AS id FROM event_log")[0]["id"]
         await core_up(live)
         await got(live, "a message that waited")
-        order = [kind for kind in events(live.cfg) if kind in ("restore_sessions_forgotten", "replay_started")]
-        assert "restore_sessions_forgotten" in order
+        since = query(live.cfg, "SELECT kind, data FROM event_log WHERE id > ? ORDER BY id", before)
+        forgotten = [row["kind"] for row in since].index("restore_sessions_forgotten")
+        turns = [n for n, row in enumerate(since) if row["kind"] == "turn_registered" and str(MEMBER) in row["data"]]
+        assert turns
+        assert forgotten < turns[0]
         assert "results" in await finds(live, 5)
 
         assert used == {number: ["klepa__search"] for number in range(1, 6)}  # under its own name, and no other
@@ -633,6 +642,11 @@ async def test_a_conversation_a_gateway_call_created_keeps_its_tools_and_is_the_
             rt.openclaw_json, runtime, layout, "gateway", "call", "sessions.reset", "--params", params
         )
         assert key in await core_app._gateway_made(cfg)()
+        live.telegram.add_text(MEMBER, "remind me about the dentist")
+        await got(live, "remind me about the dentist")
+        await wait_until(lambda: live.telegram.unbuttoned, timeout=30)
+        question = next(item for item in live.telegram.sent if "GOT remind me" in item["params"].get("text", ""))
+        button = live.telegram.unbuttoned[0]["reply_markup"]["inline_keyboard"][0][0]
         for number in (1, 2):
             live.telegram.add_document(MEMBER, f"{number}.pdf", f"the file {number}".encode(), caption=f"file {number}")
             await got(live, f"file {number}")
@@ -643,10 +657,16 @@ async def test_a_conversation_a_gateway_call_created_keeps_its_tools_and_is_the_
         assert host_alerts(live) == []
 
         await begun_anew(live, key, remake=True)
-        live.telegram.add_document(MEMBER, "3.pdf", b"the file 3", caption="file 3")
-        await got(live, "file 3")
+        live.telegram.press(MEMBER, question["message"], button["callback_data"])  # Core's own turn comes first again
+        await got(live, "Tonight")
+        print("after a delete and a press the session is the gateway's:", key in await core_app._gateway_made(cfg)())
         assert "results" in await finds(live, 3)
-        assert used[3] == ["klepa__search"]
+
+        await begun_anew(live, key, remake=True)
+        live.telegram.add_document(MEMBER, "4.pdf", b"the file 4", caption="file 4")  # its message creates it first
+        await got(live, "file 4")
+        assert "results" in await finds(live, 4)
+        assert used[4] == ["klepa__search"]
         assert key not in await core_app._gateway_made(cfg)()
 
 
@@ -661,7 +681,11 @@ async def test_another_model_leaves_the_tools_of_an_open_conversation(stand_args
         live.cfg = dataclasses.replace(live.cfg, host=dataclasses.replace(live.cfg.host, model=fakemodel.OTHER_MODEL))
         await core_up(live)
         assert "results" in await finds(live, 2)
-        print("the names before and after:", used)
+        asked = next(request for request in fake_model.requests if "find 2" in request.human)
+        assert json.loads(asked.body)["model"] == "scripted-two"
+        assert used[1] == ["klepa__search"]
+        assert len(used[2]) > 1, used  # else this test shows nothing, and the docs are wrong
+        assert "tools_missing" not in events(live.cfg)
 
 
 async def test_openclaws_first_run_ritual_and_persona_never_reach_the_model(stand_args, fake_model):

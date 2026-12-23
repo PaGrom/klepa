@@ -941,6 +941,7 @@ test("a tool that is missing is told from one with a later name, and from a requ
   assert.deepEqual(trouble({ tools: [] }), { missing: [], renamed: [] });
   assert.equal(trouble(openai(["Search"], ["Get"])), null); // names Core does not know: not a loss
   assert.deepEqual(trouble(openai(["mcp__klepa__search"], ["mcp__klepa__get"])), { missing: [], renamed: [] });
+  assert.deepEqual(trouble(openai(["mcp__klepa__search-2"], ["mcp__klepa__get"])), { missing: [], renamed: ["klepa__search"] });
   assert.deepEqual(toolTrouble(openai(["read"]), new Set(["memory_get"])), { missing: [], renamed: [] });
 });
 
@@ -976,6 +977,7 @@ test("Core hears at a turn's end which of its tools were missing or had a later 
     // offered, and refused all the same: OpenClaw serves a saved definition whose server is gone
     assert.deepEqual(await turn("t5", openai(["klepa__search"], ["klepa__get"]), [refusal]), [["klepa__search"], undefined]);
     assert.deepEqual(await turn("t6", openai(["klepa__get"]), [], "compaction"), [undefined, undefined]);
+    assert.deepEqual(await turn("t2", openai(["klepa__search"], ["klepa__get"])), [undefined, undefined]); // its next attempt
   } finally {
     cleanup();
   }

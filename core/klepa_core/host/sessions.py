@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import re
 import sqlite3
 import time
 from collections.abc import Awaitable, Callable, Mapping
@@ -25,10 +27,14 @@ from zoneinfo import ZoneInfo
 from ..aio import sleep_or_stop
 from ..events import EventLog
 from . import runtime as rt
+from .ledger import LOOKBACK_SECONDS
 from .reference import HostLayout
 from .runtime import Runner, Runtime
 
-RESET_SECONDS = 30.0  # for the look at the session and its reset together
+log = logging.getLogger(__name__)
+
+RESET_SECONDS = 30.0  # for the look at one session and its reset together
+CALL_SECONDS = 120.0  # for each call where nobody holds a clock on the whole: a chat may have many topics
 PRUNE_AT = time_of_day(4, 15)  # local: after the snapshot (03:30), while the family sleeps
 PRUNE_UNTIL = time_of_day(6, 0)  # a catch-up run later than this (the Mac slept) forgets nobody: the next night does
 # a person's session lives at most a week in the gateway (proposed to the owner, who agreed, 2026-12-02)
@@ -41,27 +47,35 @@ Began = Literal["reset", "deleted", "missing", "failed"]
 
 
 def reset(runtime: Runtime, layout: HostLayout, key: str, *, run: Runner = rt._run) -> bool:
-    """Begin one session of Core's own gateway anew, whoever created it; its transcript stays. False when it failed, or
-    when there is no such session: nothing was reset then."""
+    """Begin one session of Core's own gateway anew, whoever created it; its transcript stays. False when there is no
+    such session: nothing was reset then. False too when the call failed or took longer than RESET_SECONDS: the gateway
+    may have done it all the same, or still do it, and it ends the session's running turn first."""
     until = time.monotonic() + RESET_SECONDS
     try:
         rows = [row for row in listed(runtime, layout, run=run, timeout=RESET_SECONDS) if row.get("key") == key]
-        return bool(rows) and all(_reset(runtime, layout, row, run, until) for row in rows)
-    except (rt.HostRuntimeError, OSError):
+        return bool(rows) and all(_reset(runtime, layout, row, run, until - time.monotonic()) for row in rows)
+    except (rt.HostRuntimeError, OSError) as exc:
+        log.warning("a session was not reset: %s", _why(exc))
         return False
 
 
 def begin_anew(
-    runtime: Runtime, layout: HostLayout, base: str, *, topics: bool = True, remake: bool = False, run: Runner = rt._run
+    runtime: Runtime,
+    layout: HostLayout,
+    base: str,
+    *,
+    topics: bool = True,
+    remake: bool = False,
+    others: bool = True,
+    run: Runner = rt._run,
 ) -> Began:
     """Begin a person's conversation anew: the chat's session (`base`) and, with `topics`, each of its topics'
     (`<base>:thread:...`). "missing": there is none, and none is made. With `remake` a session a gateway call created
     is deleted, and the person's next message creates it as theirs; the turn of that message may carry the last few
-    messages from the Telegram plugin's cache."""
-    until = time.monotonic() + RESET_SECONDS
+    messages from the Telegram plugin's cache. Without `others` only such sessions are touched."""
     began: Began = "missing"
     try:
-        for row in listed(runtime, layout, run=run, timeout=RESET_SECONDS):
+        for row in listed(runtime, layout, run=run, timeout=CALL_SECONDS):
             key = str(row.get("key", ""))
             if key != base and not (topics and key.startswith(base + ":")):
                 continue
@@ -69,15 +83,24 @@ def begin_anew(
                 if not _delete(runtime, layout, key, run, session=row.get("sessionId")):
                     return "failed"
                 began = "deleted"
-            elif not _reset(runtime, layout, row, run, until):
+            elif not others:
+                continue
+            elif not _reset(runtime, layout, row, run, CALL_SECONDS):
                 return "failed"
             elif began == "missing":
                 began = "reset"
         if began == "deleted":
             _sweep(layout)
-    except (rt.HostRuntimeError, OSError):
+    except (rt.HostRuntimeError, OSError) as exc:
+        log.warning("a conversation did not begin anew: %s", _why(exc))
         return "failed"
     return began
+
+
+def _why(exc: Exception) -> str:
+    """The gateway's own code for what it refused, or the error's kind: its text names the person's chat."""
+    code = re.search(r'"code":\s*"(\w{1,60})"', str(exc))
+    return type(exc).__name__ if code is None else code[1]
 
 
 def gateway_made(row: Mapping[str, Any]) -> bool:
@@ -93,16 +116,15 @@ def _record(value: object) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _reset(runtime: Runtime, layout: HostLayout, row: Mapping[str, Any], run: Runner, until: float) -> bool:
+def _reset(runtime: Runtime, layout: HostLayout, row: Mapping[str, Any], run: Runner, timeout: float) -> bool:
     """`expectedSessionId`: the gateway refuses when the session is gone meanwhile, where it would create one."""
     params = {"key": row.get("key"), "reason": "reset"}
     if isinstance(row.get("sessionId"), str):
         params["expectedSessionId"] = row["sessionId"]
-    left = until - time.monotonic()
-    if left <= 0:
+    if timeout <= 0:
         return False
     answer = rt.openclaw_json(
-        runtime, layout, "gateway", "call", "sessions.reset", "--params", json.dumps(params), run=run, timeout=left
+        runtime, layout, "gateway", "call", "sessions.reset", "--params", json.dumps(params), run=run, timeout=timeout
     )
     return answer.get("ok", True) is not False
 
@@ -186,7 +208,9 @@ def listed(
             runtime, layout, "gateway", "call", "sessions.list", "--params", params, run=run, timeout=left
         )
         found = answer.get("sessions")
-        fresh = [item for item in (found if isinstance(found, list) else []) if isinstance(item, dict)]
+        if not isinstance(found, list):  # "there is none" would count as done
+            raise rt.HostRuntimeError("sessions.list gave no list")
+        fresh = [item for item in found if isinstance(item, dict)]
         rows += fresh
         if answer.get("hasMore") is not True or not fresh:
             break
@@ -220,8 +244,9 @@ def _delete_listed(runtime: Runtime, layout: HostLayout, prefix: str | tuple[str
 class SessionPruner:
     """People's sessions, forgotten in the gateway once a week at night: the model forgets the last few turns, and
     everything stays findable through Core. `members`: each person's Telegram id and session key. `made`: the
-    sessions a gateway call created (#766); a person's among them is due at once, and `remake` takes it, once nothing
-    of theirs waits: a message Core started itself in the empty place would create it as the gateway's again."""
+    sessions a gateway call created (#766). A person's among them is due at once, and `remake` takes it, with the chat's
+    others when the week is over, once nothing of theirs waits: a message Core started itself in the empty place would
+    create it as the gateway's again."""
 
     def __init__(
         self,
@@ -234,7 +259,7 @@ class SessionPruner:
         ready: Callable[[], bool] = lambda: True,
         clock: Callable[[], float] = time.time,
         made: Callable[[], Awaitable[set[str]]] | None = None,
-        remake: Callable[[str], Awaitable[bool]] | None = None,
+        remake: Callable[[str, bool], Awaitable[bool]] | None = None,
     ) -> None:
         self.made, self.remake = made, remake
         self.tz = ZoneInfo(timezone)
@@ -254,30 +279,35 @@ class SessionPruner:
         for person, (telegram_id, key) in self.members.items():
             name = f"session_forgotten:{person}"
             row = self.conn.execute("SELECT value FROM host_setting WHERE key = ?", (name,)).fetchone()
-            anew = self.forget
+            due = row is None or self.clock() - float(row[0]) >= KEEP_SECONDS - SLACK_SECONDS
             theirs = any(each == key or each.startswith(key + ":") for each in made)
-            if theirs and self.remake is not None and self._quiet(telegram_id):
-                anew, row = self.remake, None
-            if row is not None and self.clock() - float(row[0]) < KEEP_SECONDS - SLACK_SECONDS:
-                continue
             if self._live(telegram_id):
                 continue  # the person is talking: the next night
-            if await anew(key):
+            if theirs and self.remake is not None and self._quiet(telegram_id):
+                done = await self.remake(key, due)
+            elif due:
+                done = await self.forget(key)
+            else:
+                if theirs:
+                    self.events.log("session_remake_waits", {"person": person})
+                continue
+            if not done:
+                self.events.log("session_forget_failed", {"person": person})
+            elif due:
                 self.conn.execute(
                     "INSERT INTO host_setting(key, value) VALUES (?, ?) "
                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                     (name, repr(self.clock())),
                 )
-            else:
-                self.events.log("session_forget_failed", {"person": person})
 
     def _quiet(self, telegram_id: int) -> bool:
-        """No message of the chat waits for an answer, and no file is being read."""
-        waits = "answered_at IS NULL AND cancelled_at IS NULL AND missed_at IS NULL"
+        """No message of the chat waits for an answer, and no file is being read. One older than a day is told lost by
+        now, and one joined to a file is answered with it."""
         found = self.conn.execute(
-            f"SELECT 1 FROM host_message WHERE chat_id = ? AND {waits} "
+            "SELECT 1 FROM host_message WHERE chat_id = ? AND created_at > ? AND answered_at IS NULL "
+            "AND cancelled_at IS NULL AND missed_at IS NULL AND joined_to IS NULL "
             "UNION ALL SELECT 1 FROM job WHERE state IN ('queued', 'running') LIMIT 1",
-            (telegram_id,),
+            (telegram_id, self.clock() - LOOKBACK_SECONDS),
         ).fetchone()
         return found is None
 

@@ -678,6 +678,11 @@ async def test_core_hears_of_tools_a_turn_could_not_use_and_of_later_names(chann
         ("tools_missing", ["get", "search"]),
     ]
     assert "get, search" in adapter_server.locale.service_text("alert_tools_missing", tools="get, search")
+    await ends(run_id="job-7", tools_missing=["klepa__save_text"])  # a background job tries again by itself
+    await ends(run_id="run-3", tools_missing=["klepa__get"], success=False)  # and OpenClaw after a failed attempt
+    assert len(adapter_server.alerts.raised) == 1
+    await ends(run_id="run-3", tools_missing=["klepa__get"])  # which had them no more than the first
+    assert len(adapter_server.alerts.raised) == 2
 
 
 async def test_a_blocked_channel_turn_leaves_its_row_open(channel):
