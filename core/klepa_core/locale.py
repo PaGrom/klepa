@@ -444,6 +444,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_reading_stuck": (),
     "alert_reader_reset_failed": ("klepa", "config"),
     "alert_talk_reset_failed": ("klepa", "config"),
+    "alert_notes_still_off": ("klepa", "config"),
     "alert_jobs_not_starting": ("klepa", "config"),
     "alert_botapi_down": (),
 }

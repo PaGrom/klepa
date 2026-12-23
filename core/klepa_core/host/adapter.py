@@ -49,6 +49,7 @@ from .instruction import (
     FORGET_TOOLS,
     MEMBER_EXTRA,
     MODULE,
+    NOTES_TOOLS,
     NUDGE_TOOLS,
     READER_TOOLS,
     REMINDER_TOOLS,
@@ -222,6 +223,8 @@ class AdapterServer:
         self.recent: Any = None  # 1b-6: what Klepa itself sent the person lately (host/recent.py)
         # #494 part C: a member agent's memory part of its turns' prompt (host/memorypart.py), by agent id
         self.memory_part: Callable[[str], str] | None = None
+        # #627: after a restore, a member's notes that may still hold what was to be forgotten
+        self.notes_off: Callable[[str], bool] = lambda agent: False
         self.notes_search_off: Callable[[str], bool] | None = None  # #627: forgetting.py's, by agent id
         self.masks: Any = None  # 1b-6: members' ids, usernames and last names to mask (host/masks.py)
         self.files: Any = None  # the turns of a member's files, which Core starts itself (host/files.py)
@@ -479,8 +482,10 @@ class AdapterServer:
             agent = agent_of(message.get("session_key"))
             if agent is None or not self._runs_internal(agent, run):  # refused at its start: no member's memory
                 return {"ok": True, "instruction": self.instruction, "tools_allow": [], "failure": ""}
-            tools = FLUSH_TOOLS if run is RunKind.FLUSH else REVIEW_TOOLS
-            return {"ok": True, "instruction": internal_instruction(run.value, agent), "tools_allow": list(tools),
+            tools = list(FLUSH_TOOLS if run is RunKind.FLUSH else REVIEW_TOOLS)
+            if run is RunKind.FLUSH and self.notes_off(agent):  # only one look comes: nothing read may be noted anew
+                tools.remove("read")
+            return {"ok": True, "instruction": internal_instruction(run.value, agent), "tools_allow": tools,
                     "failure": ""}  # fmt: skip
         sender_id, chat_id = self._member(message.get("sender_id")), self._member(message.get("chat_id"))
         if message.get("resumed") is True:  # refused at its start
@@ -494,6 +499,9 @@ class AdapterServer:
         self.turns.prompt_built(run_id, boot_id, chat_id, sender_id)
         # #494 part C: a run on a member's own agent may also use their notes and view their learned skills
         extra = list(MEMBER_EXTRA) if run is RunKind.MEMBER else []
+        own = agent_of(message.get("session_key"))
+        if extra and own is not None and self.notes_off(own):
+            extra = [tool for tool in extra if tool not in NOTES_TOOLS]
         memory = self._memory(run, message)
         words = self._words_turn(run_id)
         if words:  # 2026-12-18: a reminder message's turn, beside whatever unit the reader runs on this peer

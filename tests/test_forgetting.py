@@ -1008,6 +1008,80 @@ def test_a_members_sessions_are_kept_while_a_forget_of_theirs_is_not_undone(stan
     assert not stand.forgetting.keeps("m1")
 
 
+# ---- after a restore (what it makes of the rows: test_restore.py) ----------------------------------------------------
+def restored(stand, *items):
+    for item in items:
+        stand.conn.execute("UPDATE note_forget SET restored = 1, reset_at = 1 WHERE item = ?", (item,))
+
+
+def test_after_a_restore_the_notes_are_off_until_every_thing_was_looked_for(stand):
+    stand.note("m1", "- likes tea\n")
+    items = [stand.words(f"thing {n}") for n in range(THINGS + 1)]
+    restored(stand, *items)
+    assert (stand.forgetting.notes_off("m1"), stand.forgetting.notes_off("m2")) == (True, False)
+    stand.forgetting.name(look := stand.begin(), [])
+    stand.end(look)
+    assert stand.forgetting.notes_off("m1")  # one still waits
+    stand.forgetting.name(look := stand.begin(), [])
+    stand.end(look)
+    assert not stand.forgetting.notes_off("m1")
+    stand.words("thing 0")  # asked for once more: an ordinary forget
+    assert not stand.forgetting.notes_off("m1")
+
+
+def test_a_look_after_a_restore_that_keeps_failing_keeps_the_notes_off_and_alerts(stand):
+    alerts = []
+    stand.forgetting.alert = lambda: alerts.append(stand.conn.in_transaction)
+    stand.note("m1", "- likes tea\n")
+    plain = stand.words("dog")
+    stand.end(stand.begin(), "failed")
+    assert alerts == []
+    stand.undo(plain)
+    restored(stand, stand.words("tea"))
+    stand.end(stand.begin(), "failed")
+    assert (alerts, stand.forgetting.notes_off("m1")) == ([False], True)  # the alert has a transaction of its own
+    stand.clock.now += NIGHT_SECONDS + 1
+    stand.look("tea")
+    assert not stand.forgetting.notes_off("m1")
+
+
+def test_an_undo_ends_it_too(stand):
+    stand.note("m1", "- likes tea\n")
+    item = stand.words("tea")
+    restored(stand, item)
+    stand.undo(item)
+    assert not stand.forgetting.notes_off("m1")
+
+
+def test_no_look_starts_before_the_restore_began_the_talks_anew(stand):
+    stand.note("m1", "- likes tea\n")
+    stand.words("tea")
+    held = [True]
+    stand.forgetting.held = lambda: held[0]
+    assert stand.begin() is None
+    held[0] = False
+    assert stand.begin() is not None
+
+
+def test_an_undo_whose_note_cannot_be_written_fails_as_a_whole(stand, monkeypatch):
+    """The person hears that it did not work, and can ask again: nothing is closed."""
+    path = stand.note("m1", "- likes tea\n")
+    item = stand.words("tea")
+    stand.look("tea")
+
+    def full(*args, **kwargs):
+        raise OSError("no space")
+
+    with monkeypatch.context() as patched:
+        patched.setattr("klepa_core.forgetting.replace_atomically", full)
+        with pytest.raises(OSError, match="no space"):
+            stand.undo(item)
+    states = [row[0] for row in stand.conn.execute("SELECT state FROM note_forget WHERE item = ?", (item,))]
+    assert states == ["cleaned"]
+    stand.undo(item)
+    assert "likes tea" in path.read_text()
+
+
 # ---- the search still knows the line ---------------------------------------------------------------------------------
 def unproven(stand):
     return {agent: [row["line"] for row in rows] for agent, rows in stand.forgetting.unproven().items()}

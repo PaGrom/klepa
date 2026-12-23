@@ -40,6 +40,13 @@ class Agents:
         own = thread is None or thread == self.tab_of(chat_id)
         return base if own else f"{base}:thread:{chat_id}:{thread}"
 
+    def talks(self, threads: Callable[[int], Iterable[int]]) -> dict[str, set[str]]:
+        """Every session each member's agent can have with them: the chat's, and one for each of its topics."""
+        return {
+            agent: {self.person_key(chat, thread) for thread in (None, *threads(chat))}
+            for chat, agent in self.by_chat.items()
+        }
+
     def say_key(self, host_message_id: int, person_id: str | None) -> str:
         """The session of one reminder message's words (2026-12-18), on the recipient's agent: its wording may use
         what that member's agent remembers."""

@@ -40,7 +40,8 @@ def test_every_command_text_takes_klepa_and_config():
     for key in ("model_gone_unlisted", "model_switch_failed", "upgrade_not_started", "upgrade_stuck",
                 "alert_host_turn_failed", "alert_host_model_auth", "alert_reader_reset_failed",
                 "alert_jobs_not_starting", "alert_module_missing", "alert_module_changed", "module_unusable",
-                "module_unneeded", "alert_tools_missing", "alert_talk_reset_failed"):  # fmt: skip
+                "module_unneeded", "alert_tools_missing", "alert_talk_reset_failed",
+                "alert_notes_still_off"):  # fmt: skip
         assert {"klepa", "config"} <= set(SERVICE_FIELDS[key]), key
 
 

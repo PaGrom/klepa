@@ -115,6 +115,44 @@ def processing_setup(make_config, tmp_path, monkeypatch, **changes):
     return cfg, conn, Alerts(conn, None, events, cfg.locale), events
 
 
+def test_the_notes_a_restore_put_back_are_off_in_every_way_to_them(make_config, short_dir, tmp_path):
+    """#627: the member's tools, the part of their prompt that shows the notes, and the owner's alert."""
+    from klepa_core import botapi, db
+    from klepa_core.alerts import Alerts
+    from klepa_core.events import EventLog
+    from klepa_core.gatekeeper.outbox import Outbox
+    from klepa_core.journal import InboundJournal
+
+    section = (
+        f'\n[host]\nmodel = "anthropic/claude-test"\n'
+        f'socket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
+    )
+    cfg = make_config(text=channel_host(BASE_CONFIG + section))
+    app.init_layout(cfg)
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    botapi.set_mode(conn, "local", "use")
+    events = EventLog(conn)
+    journal = InboundJournal(tmp_path / "journal.db")
+    try:
+        alerts = Alerts(conn, None, events, cfg.locale)
+        parts = app._host(cfg, conn, journal, None, Outbox(conn, None, events), alerts, events, "1:a", None, frozenset)
+        for k in (1, 2):
+            workspace = cfg.host_dir / f"workspace-m{k}"
+            workspace.mkdir(parents=True, exist_ok=True)
+            (workspace / "MEMORY.md").write_text("the plumber comes on Friday\n")
+        conn.execute("INSERT INTO note_forget(item, words, asker, agent, state, restored, created_at, changed_at) "
+                     "VALUES ('words:1', 'tea', 'owner', 'm1', 'waiting', 1, 1, 1)")  # fmt: skip
+        assert [parts.adapter.notes_off(agent) for agent in ("m1", "m2")] == [True, False]
+        assert ["plumber" in parts.adapter.memory_part(agent) for agent in ("m1", "m2")] == [False, True]
+        before = alerts_logged(conn)
+        parts.tools.forgetting.alert()
+        assert alerts_logged(conn) == [*before, "notes_still_off"]
+    finally:
+        journal.close()
+        conn.close()
+
+
 def alerts_logged(conn):
     import json
 

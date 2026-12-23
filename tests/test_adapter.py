@@ -1659,6 +1659,22 @@ async def test_a_members_turn_on_their_agent_may_use_their_memory_and_view_skill
     assert MEMBER_EXTRA == ("memory_search", "memory_get", "skill_workshop:list", "skill_workshop:view")
 
 
+async def test_while_a_members_notes_are_off_their_turn_cannot_search_them(channel):
+    """#627: after a restore, until what was to be forgotten is out of them. A flush only adds to them."""
+    from klepa_core.host.instruction import FLUSH_TOOLS, TOOLS
+
+    adapter_server, adapter, _, _ = channel
+    adapter_server.turns.agents = Agents({MEMBER: "m1"})
+    asked = []
+    adapter_server.notes_off = lambda agent: asked.append(agent) or True
+    built = (await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS))[1]
+    assert built["tools_allow"] == [*TOOLS, "skill_workshop:list", "skill_workshop:view"]
+    assert asked == ["m1"]
+    flush = (await adapter.send("prompt_built", run_id="run-2", **FLUSH_IDS))[1]
+    assert FLUSH_TOOLS == ("read", "write")
+    assert flush["tools_allow"] == ["write"]
+
+
 async def test_a_turn_on_main_gets_no_memory_tool(channel):
     from klepa_core.host.instruction import MEMBER_EXTRA
 
