@@ -265,6 +265,50 @@ async def test_what_the_reset_cut_off_is_answered(repair, how, told):
     assert sorted(keys) == sorted([f"replay-{first}", f"replay-{second}" + ("-again" if how == "Core ran it" else "")])
 
 
+async def test_a_message_given_up_long_ago_is_not_brought_back(repair):
+    """K1: one from before channel mode has no run and no hold either, and nobody waits for its answer any more."""
+    old = await repair.message("a question of last month", message_id=9)
+    repair.conn.execute("UPDATE host_message SET created_at = created_at - 30 * 86400 WHERE id = ?", (old,))
+    row = await repair.message("hello")
+    assert await refused_again(repair, "run-1", row) is True
+    for _ in range(3):
+        repair.later(SPOOL_GRACE_SECONDS)
+        await repair.replay.tick()
+    assert [call["idempotencyKey"] for call in repair.calls] == [f"replay-{row}"]
+
+
+async def test_a_turn_that_began_in_the_new_conversation_is_not_taken_for_a_cut_one(repair):
+    """K2: the reset is done in the gateway, and Core has not heard so yet."""
+    first, second = await repair.message("one"), await repair.message("two", message_id=11)
+    repair.run("run-1", first)
+
+    async def begin(key):
+        repair.later(1)
+        repair.run("run-2", second)
+        repair.later(1)
+        return True
+
+    repair.repairs.begin = begin
+    assert repair.repairs.refused("run-1", CODE) is True
+    await over(repair)
+    for _ in range(3):
+        repair.later(SPOOL_GRACE_SECONDS)
+        await repair.replay.tick()
+    assert [call["idempotencyKey"] for call in repair.calls] == [f"replay-{first}"]
+
+
+async def test_a_message_whose_second_run_is_cut_has_no_third(repair):
+    first, second = await repair.message("one"), await repair.message("two", message_id=11)
+    repair.run(f"replay-{second}", second, boot="a gateway that died")
+    repair.run(f"replay-{second}-again", second)
+    repair.conn.execute("UPDATE host_message SET replayed_at = ? WHERE id = ?", (repair.clock(), second))
+    assert await refused_again(repair, "run-1", first) is True
+    for _ in range(3):
+        repair.later(SPOOL_GRACE_SECONDS)
+        await repair.replay.tick()
+    assert [call["idempotencyKey"] for call in repair.calls] == [f"replay-{first}"]
+
+
 async def test_a_turn_that_ended_well_just_before_the_reset_is_not_run_again(repair):
     """Its end may be heard of a moment after the reset."""
     first, second = await repair.message("one"), await repair.message("two", message_id=11)

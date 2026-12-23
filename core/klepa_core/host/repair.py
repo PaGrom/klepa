@@ -34,6 +34,7 @@ log = logging.getLogger(__name__)
 
 NO_USE_SECONDS = 3600.0  # after new beginnings that did not help, or one that failed
 KEEP_ANSWERS = 50
+QUEUED_SECONDS = 3600.0  # nothing waits in the gateway for longer behind a turn
 TRY_AFTER_SECONDS = (0.0, 3.0, 15.0)  # the refused run may still be ending, and the gateway refuses the reset then
 # the provider's word for a request no conversation makes better: a parameter or a model it does not know
 _NOT_THE_CONVERSATION = re.compile(r"unsupported|unknown|model|(?:missing|invalid)_(?:parameter|tool|function)", re.I)
@@ -142,10 +143,12 @@ class Repairs:
         return True
 
     async def _repair(self, key: str, code: str, refused: str, *, again: bool) -> None:
-        chat, began, done = self.busy[key][0], self.clock(), False
+        chat, done = self.busy[key][0], False
+        began = asked = self.clock()
         try:
             for wait in TRY_AFTER_SECONDS:
                 await self.sleep(wait)
+                asked = self.clock()
                 if done := await self.begin(key):
                     break
         except Exception:
@@ -159,36 +162,43 @@ class Repairs:
             self.busy.pop(key, None)  # before anything that may fail: the chat must not wait for ever
         try:
             if done:
-                self._take_back(chat, key, refused, began)
+                self._take_back(chat, key, refused, began, asked)
             self.events.log("conversation_repaired", {"ok": done, "code": code, "message_again": again})
             if done and again and self.alerts is not None:  # without the message its failure is told already
                 self.alerts.raise_("host_conversation_begun_anew", reason=code)
         except Exception:
             log.exception("what follows a new beginning failed")
 
-    def _take_back(self, chat: int, key: str, refused: str, began: float) -> None:
+    def _take_back(self, chat: int, key: str, refused: str, began: float, asked: float) -> None:
         """The reset ended the session's running turn and dropped what waited in the gateway behind it. Their messages
         are open for the replay, or the file loop, but the refused one's (`_refused` decided on it). The runs are ended
-        and not reopened: a success heard of late still closes its message, and nobody is answered twice. A message
-        whose second run was cut is told lost, as ever."""
+        and not reopened: a success heard of late still closes its message, and nobody is answered twice. One that began
+        since the reset was `asked` for may be of the new conversation, and tells its own end. A message whose second
+        run was cut is told lost, as ever."""
         cut = self.conn.execute(
             "SELECT m.*, r.run_id FROM host_run r JOIN host_message m ON m.id = r.host_message_id "
             "WHERE m.chat_id = ? AND m.kind IN ('text', 'attachment') AND r.run_id != ? AND m.answered_at IS NULL "
             "AND m.missed_at IS NULL AND m.cancelled_at IS NULL "
-            "AND (r.ended_at IS NULL OR (r.succeeded = 0 AND r.ended_at >= ?))",
-            (chat, refused, began),
+            "AND (r.ended_at IS NULL OR (r.succeeded = 0 AND r.ended_at >= ?)) AND r.registered_at <= ?",
+            (chat, refused, began, asked),
         ).fetchall()
         for row in cut:
             if self.session(row) != key:
                 continue
             self.turns.ended(row["run_id"])
-            if row["run_id"] == f"{REPLAY_PREFIX}{int(row['id'])}":
-                self.conn.execute("UPDATE host_message SET replayed_at = NULL WHERE id = ?", (row["id"],))
+            first = f"{REPLAY_PREFIX}{int(row['id'])}"
+            if row["run_id"] == first:
+                self.conn.execute(
+                    "UPDATE host_message SET replayed_at = NULL WHERE id = ? "
+                    "AND NOT EXISTS (SELECT 1 FROM host_run WHERE run_id = ?)",
+                    (row["id"], first + AGAIN),
+                )
         waited = self.conn.execute(  # OpenClaw had them, and began no turn yet
-            "SELECT * FROM host_message m WHERE chat_id = ? AND kind = 'text' AND spooled_at IS NULL "
-            "AND replayed_at IS NULL AND answered_at IS NULL AND missed_at IS NULL AND cancelled_at IS NULL "
-            "AND joined_to IS NULL AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id)",
-            (chat,),
+            "SELECT * FROM host_message m WHERE chat_id = ? AND kind = 'text' AND created_at >= ? "
+            "AND spooled_at IS NULL AND replayed_at IS NULL AND answered_at IS NULL AND missed_at IS NULL "
+            "AND cancelled_at IS NULL AND joined_to IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id)",
+            (chat, began - QUEUED_SECONDS),
         ).fetchall()
         for row in waited:
             if self.session(row) == key:
