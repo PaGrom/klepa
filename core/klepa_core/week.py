@@ -126,7 +126,7 @@ def taken_off(conn: sqlite3.Connection, item: sqlite3.Row) -> bool:
     if not (_often(rule) or _weekly(rule)):
         return False
     states = {str(row[0]) for row in conn.execute("SELECT state FROM reminder WHERE item_id = ?", (item["id"],))}
-    return "cancelled" in states and "active" not in states
+    return states == {"cancelled"}  # one that came its last time is done: its thing is still to do
 
 
 def _weekdays(rule: Rule, first: date) -> tuple[int, ...]:
@@ -204,14 +204,14 @@ class Week:
         ident, text, kind = int(row["id"]), clean(str(row["text"])), str(row["kind"])
         first, last = _iso(row["on_date"]), _iso(row["end_date"])
         rule = None if row["rule"] is None else Rule.from_json(str(row["rule"]))
+        if taken_off(self.conn, row):
+            return []
         if kind == "task" or (row["todo"] and first is None):
             return [] if last is not None and last < start else [WeekItem(f"o{ident}", "open", start, None, text)]
         if first is None:
             return []
         if row["nudge"]:
             return self._bill(ident, text, start, end, left=left)
-        if taken_off(self.conn, row):
-            return []
         event = kind == "event"
         if rule is not None and rule.kind != "once" and (_often(rule) or (month and _weekly(rule))):
             days = self._days(rule, first, start, end, last)

@@ -360,8 +360,9 @@ def item_view(box: ToolBox, item: sqlite3.Row) -> dict[str, Any]:
         view["nudged"] = NUDGED
     if not item["in_summary"]:  # bills PR 3 (#598)
         view["in_summary"] = False
-    if taken_off(box.conn, item):  # #781
+    if not asked and taken_off(box.conn, item):  # #781
         view |= {"next": None, "off": TAKEN_OFF}
+        view.pop("rows", None)
     return view
 
 
@@ -1767,56 +1768,63 @@ def _item_named(box: ToolBox, caller: Caller, params: dict[str, Any]) -> tuple[s
     return str(seen[ident]["text"]), [str(row["text"]) for row in seen.values()]
 
 
-def _one_course(one: sqlite3.Row, other: sqlite3.Row) -> bool:
-    """Two items of one course (#781: one for each time of its day): the same repeat to the same last day, set by the
-    same person, and one thing's, or alike in a word that names them."""
-    if any(one[name] != other[name] for name in ("created_by", "space_id", "end_date", "matter_id", "nudge")):
+def _reminded(box: ToolBox, item: int) -> frozenset[str]:
+    """Whom the item reminds; once its reminders are off, whom they reminded."""
+    reminders = _reminders(box)
+    kept = reminders.on_item(item) or reminders.on_item(item, ("cancelled",))
+    return frozenset(who for reminder in kept for who in json.loads(reminder["recipients"]))
+
+
+def _one_course(box: ToolBox, one: sqlite3.Row, other: sqlite3.Row) -> bool:
+    """Two items of one course (#781: one for each time of its day): the same words but for the time of day, the same
+    repeat to the same last day, set by the same person for the same people. Anything less and a medicine still wanted
+    may go along with one that is over (the review of #806)."""
+    if any(one[name] != other[name] for name in ("created_by", "end_date", "matter_id")):
         return False
     rules = [Rule("once") if row["rule"] is None else Rule.from_json(str(row["rule"])) for row in (one, other)]
-    if rules[0].kind == "once" or rules[0] != rules[1]:
-        return False
-    texts = str(one["text"]), str(other["text"])
-    shared = tools.names(*texts)
     return (
-        one["matter_id"] is not None
-        or matters.gist(texts[0]) == matters.gist(texts[1])
-        or any(len(word) >= COURSE_WORD for word in shared)
+        rules[0].kind != "once"
+        and rules[0] == rules[1]
+        and tools.same_but_for_the_time(str(one["text"]), str(other["text"]))
+        and _reminded(box, int(one["id"])) == _reminded(box, int(other["id"]))
     )
-
-
-COURSE_WORD = 5  # letters: "drops" tells what a course is of, "take" does not
 
 
 def _course(box: ToolBox, caller: Caller, item: sqlite3.Row) -> list[dict[str, Any]]:
     """The open items of the same course, as the model needs them to end it."""
     return [
-        {"id": f"i{row['id']}", "text": str(row["text"]), "time": row["at_time"]}
+        {"id": f"i{row['id']}", "text": str(row["text"]), "time": row["at_time"],
+         "for": _reminders(box).names(sorted(_reminded(box, int(row["id"]))))}
         for row in box.conn.execute("SELECT * FROM item WHERE state = 'open' AND id != ? ORDER BY id", (item["id"],))
-        if _one_course(item, row) and matters.item_visible(box.conn, caller.person_id, row)
-    ]
+        if matters.item_visible(box.conn, caller.person_id, row) and _one_course(box, item, row)
+    ]  # fmt: skip
 
 
 def _with_its_course(box: ToolBox, caller: Caller, params: dict[str, Any]) -> bool:
-    """Whether the item is of one course with one that this turn has dropped already."""
+    """Whether the item is of one course with one that this turn has dropped already, and not brought back."""
     row = box.conn.execute("SELECT * FROM item WHERE id = ?", (_ident(params["id"], "i"),)).fetchone()
     return row is not None and any(
-        _one_course(gone, row)
+        _one_course(box, gone, row)
         for gone in box.conn.execute(
-            "SELECT * FROM item WHERE state = 'cancelled' AND updated_at >= "
-            "(SELECT registered_at FROM host_run WHERE run_id = ?)",
-            (caller.run_id,),
+            "SELECT i.* FROM host_tool_effect e JOIN item i ON 'i' || i.id = json_extract(e.result, '$.id') "
+            "WHERE e.run_id = ? AND e.tool = 'drop' AND i.state = 'cancelled'",
+            (caller.attempt,),
         )
     )
 
 
 WHOLE_COURSE = (
-    ". course: the others with the same days. If what the person ended is all of it, drop each that belongs to it now, "
-    "without asking, then say it is over in one line"
+    ". course: its other times of the day. If what is over for good is all of it, drop these too, now and without "
+    "asking, then say it is over in one line"
 )
 STILL_THERE = (
-    ". Its reminders are off, but the thing itself is still there. If the person said that it is over (finished, "
-    "stopped, cancelled), drop it now, and each in course that belongs to it, without asking; if they only want no "
-    "reminders of it, leave it"
+    ". Its reminders are off, but the thing itself is still there. If the person said that it is over for good "
+    "(finished, stopped, cancelled), drop it now, without asking, and its other times (course) if all of it is over; "
+    "if they only want no reminders, leave it"
+)
+STILL_OFF = (
+    "Back, but its reminders are still off: they were taken off before it was removed. If it is to remind again, set "
+    "them anew now with plan (remind) and say when it comes next; else say that it does not remind"
 )
 
 
@@ -1840,6 +1848,8 @@ def _drop(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if what["passed"]:
         answer["passed"] = what["passed"]
         answer["say"] = "Back, but a reminder whose time has passed stays off: offer to set it anew with plan"
+    elif not reminders.on_item(int(row["id"])) and reminders.on_item(int(row["id"]), ("cancelled",)):
+        answer["say"] = STILL_OFF
     return answer
 
 
@@ -1861,9 +1871,10 @@ DONE_TOOL = Tool(
 )
 DROP_TOOL = Tool(
     "drop",
-    "Remove an item (its id) with its reminders, when the person asks, or says that a repeating thing is over "
-    "(finished, stopped, cancelled): then at once, with every item of that course (one for each time of day), and no "
-    "question. Else several in one turn only if their words name each; undo brings it back.",
+    "Remove an item (its id) with its reminders, when the person asks, or says that a repeating thing is over for good "
+    "(finished, stopped, cancelled; not that today's is done): then at once, no question, with its other times of the "
+    "day; if they mean one time, that one alone. Else several in one turn only if their words name each; undo brings "
+    "it back.",
     {"id": {"type": "string"}, "undo": {"type": "boolean"}},
     ("id",),
     _drop,

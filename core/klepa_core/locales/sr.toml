@@ -462,6 +462,18 @@ words = [
     "четвртак", "четвртка", "један", "једна", "једно", "још", "јуче", "њих",
 ]
 
+# #781: how a text names a time of the day; a phrase is one entry
+[day_parts]
+words = [
+    "jutro", "ujutru", "ujutro", "pre podne", "prepodne", "podne", "u podne", "posle podne", "popodne", "veče",
+    "uveče", "večernje", "jutarnje", "noć", "noću", "za noć", "pre spavanja", "pred spavanje", "pre doručka",
+    "posle doručka", "uz doručak", "pre ručka", "posle ručka", "uz ručak", "pre večere", "posle večere",
+    "uz večeru", "јутро", "ујутру", "ујутро", "пре подне", "преподне", "подне", "у подне", "после подне", "поподне",
+    "вече", "увече", "вечерње", "јутарње", "ноћ", "ноћу", "за ноћ", "пре спавања", "пред спавање", "пре доручка",
+    "после доручка", "уз доручак", "пре ручка", "после ручка", "уз ручак", "пре вечере", "после вечере",
+    "уз вечеру",
+]
+
 # #728: words that point at something: a file may come right behind them, so Klepa looks for one a moment longer
 [pointing]
 words = ["ovo", "ovaj", "ova", "ovu", "ove", "ovi", "ovih", "ovog", "ovoga", "ovom", "ovome", "ovim", "evo", "ovde", "ово", "овај", "ова", "ову", "ове", "ови", "ових", "овог", "овога", "овом", "овоме", "овим", "ево", "овде"]
