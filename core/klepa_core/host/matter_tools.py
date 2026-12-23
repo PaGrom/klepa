@@ -290,7 +290,8 @@ def _waits(conn: sqlite3.Connection, item: int) -> str | None:
         f"AND {matters.FIRING_OPEN}) AS waits FROM reminder_firing f "
         "JOIN reminder r ON r.id = f.reminder_id WHERE r.item_id = ? AND f.state = 'sent' AND f.item_occurrence = "
         "(SELECT g.item_occurrence FROM reminder_firing g JOIN reminder q ON q.id = g.reminder_id "
-        "WHERE q.item_id = ? AND g.state = 'sent' ORDER BY g.due_at DESC, g.id DESC LIMIT 1)",
+        "WHERE q.item_id = ? AND g.state = 'sent' AND q.state != 'cancelled' "
+        "ORDER BY g.due_at DESC, g.id DESC LIMIT 1)",
         (item, item),
     ).fetchone()
     return str(row["item_occurrence"]) if row["waits"] else None

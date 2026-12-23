@@ -696,20 +696,26 @@ class Reminders:
             )
 
     def _latest_for_each(self, item: int, occurrence: str) -> list[sqlite3.Row]:
-        """The latest message of the occurrence, and the latest for everybody whom that did not reach (#825)."""
+        """The latest message of the occurrence for each person, and the latest of a reminder until done (#825): one
+        that comes a number of times is not all that is left to come. Of one moved since nothing comes."""
         found: list[sqlite3.Row] = []
         reached: set[str] = set()
+        for_good: set[str] = set()
         for row in self.conn.execute(
-            "SELECT f.id, f.reminder_id, f.due_at, f.version AS fired, r.version, r.rule, r.recipients "
+            "SELECT f.id, f.reminder_id, f.due_at, f.version AS fired, r.version, r.rule, r.recipients, "
+            "r.until_done AND r.again_times IS NULL AS until "
             "FROM reminder_firing f JOIN reminder r ON r.id = f.reminder_id "
             "WHERE r.item_id = ? AND f.item_occurrence = ? AND f.state = 'sent' AND r.state != 'cancelled' "
             "ORDER BY f.due_at DESC, f.id DESC",
             (item, occurrence),
         ).fetchall():
             people = set(json.loads(row["recipients"]))
-            if not found or people - reached:
+            if row["fired"] != row["version"] and _once(row["rule"]):
+                continue
+            if people - reached or (row["until"] and people - for_good):
                 found.append(row)
                 reached |= people
+                for_good |= people if row["until"] else set()
         return found
 
     def _latest_sent(self, item: int, occurrence: str) -> sqlite3.Row | None:
@@ -1475,8 +1481,9 @@ class Reminders:
                 )
                 continue
             people = [person for person in json.loads(row["recipients"]) if person not in heard[firing]]
-            for person in heard[firing].intersection(json.loads(row["recipients"])) & self.members.keys():
-                self._mark_message(firing, int(row["repeats"]), person, None)  # sent only after the later one came
+            with transaction(self.conn):
+                for person in heard[firing] & self.members.keys():  # what was sent only after the later one came
+                    self._mark_message(firing, int(row["repeats"]), person, None)
             if not people:  # each hears of it from a later one: this one waits, and counts no time
                 following = self._again_at(row["again_every"], float(row["fired_due"]), now)
                 self.conn.execute("UPDATE reminder_firing SET next_repeat_at = ? WHERE id = ?", (following, firing))
@@ -1755,16 +1762,14 @@ class Reminders:
         """A new occurrence came: the earlier ones of the reminder come no more, their buttons disabled; so do the
         item's other reminders' times for this same occurrence (§5.9 call 5: the later reminder takes over), but only of
         those for nobody else: whom the new one does not reach is still reminded by the earlier one (#825). One until
-        done is not over with a new one that comes a number of times: it waits (`_heard_later`) and goes on after it.
+        done is over with no other: it waits (`_heard_later`), and goes on when the other came its last time or was
+        taken off.
         With no new one (`newer` 0) the occurrence is done, for everybody."""
-        reached, buttons, for_good = None, False, False
+        reached, buttons = None, False
         if newer:
-            new = self.conn.execute(
-                "SELECT recipients, until_done, again_times FROM reminder WHERE id = ?", (reminder,)
-            ).fetchone()
+            new = self.conn.execute("SELECT recipients, until_done FROM reminder WHERE id = ?", (reminder,)).fetchone()
             reached = set(json.loads(new["recipients"]))
             buttons = bool(new["until_done"])
-            for_good = buttons and new["again_times"] is None
         for row in self.conn.execute(
             "SELECT f.id, f.repeats, f.reminder_id, r.recipients, r.again_times FROM reminder_firing f "
             "JOIN reminder r ON r.id = f.reminder_id "
@@ -1773,9 +1778,7 @@ class Reminders:
             (newer, reminder, item, occurrence),
         ).fetchall():
             people = json.loads(row["recipients"])
-            covered = (
-                reached is not None and reached.issuperset(people) and (for_good or row["again_times"] is not None)
-            )
+            covered = reached is not None and reached.issuperset(people) and row["again_times"] is not None
             over = reached is None or int(row["reminder_id"]) == reminder or covered
             if over:
                 self.conn.execute("UPDATE reminder_firing SET next_repeat_at = NULL WHERE id = ?", (row["id"],))

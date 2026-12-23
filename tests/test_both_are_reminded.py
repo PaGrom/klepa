@@ -242,3 +242,37 @@ def test_the_thing_waits_for_done_while_any_of_its_reminders_comes(box):  # noqa
     call(box, "plan", {"id": "i1", "remind": [MINE | HOURLY]})
     [item] = call(box, "matters", {})["loose"]
     assert item["waits_done"] == "2027-01-19"
+
+
+@pytest.mark.parametrize("later", [BOTH, MINE], ids=["for both", "for one"])
+def test_a_mark_taken_back_brings_back_the_one_until_done_too(box, later):  # noqa: F811
+    """The counted one came once more, was over, and the other stayed silent for good."""
+    planned(box, [BOTH | HOURLY, later | TWICE | {"time": "09:30"}])
+    came(box, TUESDAY.replace(hour=12, minute=45))
+    call(box, "done", {"id": "i1"})
+    call(box, "done", {"id": "i1", "undo": True})
+    before = came(box, TUESDAY.replace(hour=12, minute=50))
+    mine, theirs = came(box, TUESDAY.replace(hour=18, minute=55))
+    assert min(mine - before[0], theirs - before[1]) >= 5
+    assert max(mine - before[0], theirs - before[1]) <= 7  # by one of the two at a time
+
+
+@pytest.mark.parametrize("left", [[BOTH | HOURLY], [BOTH | HOURLY, BOTH | TWICE | {"time": "09:30"}]])
+def test_with_the_later_of_two_taken_off_or_counted_the_first_goes_on(box, left):  # noqa: F811
+    planned(box, [BOTH | HOURLY, BOTH | HOURLY | {"time": "09:30"}])
+    before = came(box, TUESDAY.replace(hour=10, minute=50))
+    assert before == (3, 3)
+    call(box, "plan", {"id": "i1", "remind": left})
+    mine, theirs = came(box, TUESDAY.replace(hour=16, minute=55))
+    assert mine == theirs
+    assert 5 <= mine - before[0] <= 7
+
+
+def test_one_taken_off_does_not_hide_the_day_another_waits_for(box):  # noqa: F811
+    week = {"kind": "weekly", "weekdays": ["tue"]}
+    daily = {"comes_again": {"every": "day", "until_done": True}}
+    planned(box, [MINE | daily, THEIRS | daily | {"days_before": 1}], repeat=week)
+    came(box, TUESDAY.replace(day=25, hour=9, minute=30))
+    call(box, "plan", {"id": "i1", "remind": [MINE | daily]})
+    [item] = call(box, "matters", {})["loose"]
+    assert item["waits_done"] == "2027-01-19"
