@@ -1810,7 +1810,14 @@ Core's own memory (the facts and habits below, under "Memory") stays Core's; thi
   older version recorded goes with its session when Core deletes that: a person's chat weekly, on a night the Mac is
   awake (`host/sessions.py`), a job's before the next one. Neither hook throws (OpenClaw would store the
   original). Core's gate requires both hooks. So transcripts, the session corpus the search indexes, and the notes hold
-  stand-ins only.
+  stand-ins only, but for one copy (#723, seen live): when a run of Core's own (a file's turn, a replay) answers into
+  Klepa's tab, OpenClaw files the sent text under the tab's own session key (`<base>:thread:<chat>:<topic>`), as an
+  `assistant` message of the provider `openclaw`. It is made after the plugin put the real names back, and passes no
+  hook, so a member's last name in such an answer stands there. Nobody talks in that session: the talk is on the chat's
+  (#718). It stays on this Mac, no request to the model holds it, `memory_search` does not search sessions, and the
+  weekly forget takes it. An answer of OpenClaw's own turn leaves no such copy. The live test
+  `test_channel_where_openclaw_stores_an_answer_with_the_real_last_name` names every place, so a change of OpenClaw's
+  shows.
 - **The search, local or by keyword.** `host install` fetches llama.cpp's `llama-server` (release b12774, macOS arm64)
   and the EmbeddingGemma 2 model (Q8_0, about 310 MB) into the program folder, each checked against the SHA-256
   OpenClaw itself pins, like Node. Then OpenClaw starts `llama-server` on loopback (the gateway's port + 5) and embeds
