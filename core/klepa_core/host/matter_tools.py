@@ -307,8 +307,21 @@ def _waits(conn: sqlite3.Connection, item: int) -> str | None:
     return str(row["item_occurrence"]) if row["waits"] else None
 
 
-STILL_COMING = "from before it repeated: until done or its next day. It stays by itself: never name it in remind"
+STILL_COMING = (
+    "from before it repeated: until done or its next day. It stays by itself: name it in remind (as was gives it) only "
+    "when they want it with the repeat"
+)
 TAKEN_OFF = "its reminders were taken off: nothing of it is to come, so never list it; it is there only to be found"
+
+
+def _as_named(reminders: Reminders, row: sqlite3.Row) -> dict[str, Any]:
+    """A reminder as an entry of `remind` that would set just it."""
+    return {
+        "days_before": int(row["days_before"]),
+        "time": str(row["at_time"]),
+        "for": reminders.names(json.loads(row["recipients"])),
+        "comes_again": _again_as_given(row["again_every"], row["again_times"]) if row["until_done"] else None,
+    }
 
 
 def item_view(box: ToolBox, item: sqlite3.Row) -> dict[str, Any]:
@@ -333,23 +346,14 @@ def item_view(box: ToolBox, item: sqlite3.Row) -> dict[str, Any]:
             on = reminders.goes_on(int(row["id"]))
             if rule.kind != "once" and Rule.from_json(str(row["rule"])).kind == "once":  # from before it repeated
                 still_coming += [] if on is None else [
-                    {"for": reminders.names(on[1]), "next": reminders.moment(on[0]), "time": str(row["at_time"]),
-                     "comes_again": _again_as_given(row["again_every"], row["again_times"])}
+                    {"for": reminders.names(on[1]), "next": reminders.moment(on[0]), "was": _as_named(reminders, row)}
                 ]  # fmt: skip
                 continue
             due = None if on is None else on[0]
         soon = row["first_at"] is not None and row["next_due"] == row["first_at"]  # it comes, for a day in its lead
         if due and end and not soon and past_end(due, int(row["days_before"]), end, reminders.zone):
             due = None  # it ends there instead (#586, #588)
-        shown.append(
-            {
-                "days_before": int(row["days_before"]),
-                "time": str(row["at_time"]),
-                "for": reminders.names(json.loads(row["recipients"])),
-                "comes_again": _again_as_given(row["again_every"], row["again_times"]) if row["until_done"] else None,
-                "next": None if due is None else reminders.moment(due),
-            }
-        )
+        shown.append(_as_named(reminders, row) | {"next": None if due is None else reminders.moment(due)})
     view: dict[str, Any] = {"id": f"i{item['id']}", "text": str(item["text"])}
     if rule.kind == "once":
         view["date"] = item["on_date"]
@@ -633,7 +637,7 @@ STOPS_TODAY = "it came before the thing repeated and comes no more for that day;
 REMINDED_NO_MORE = "it comes to them no more, today neither: say so, unless they asked for just that"
 STILL_TODAY = (
     "it came before the thing repeated: it still comes again for that day, but does not repeat with the thing. Say so "
-    "and offer it; on their yes name the whole set in remind, this one with its time and comes_again"
+    "and offer it; on their yes name the whole set in remind, this one as was gives it"
 )
 NOT_REPEATED = (
     "it came before the thing repeated and does not repeat with it: say so and offer it; on their yes name the whole "
@@ -1768,8 +1772,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             again = {"status": "comes again", "reminder": int(reminder["id"]),
                      "when": reminders.moment(goes_on[0]), "for": reminders.names(goes_on[1])}  # fmt: skip
             offer = int(reminder["id"]) in earlier and wanted is None and new_rule is not None
-            as_it_was = {"time": str(reminder["at_time"]), "say": STILL_TODAY,
-                         "comes_again": _again_as_given(reminder["again_every"], reminder["again_times"])}  # fmt: skip
+            as_it_was = {"say": STILL_TODAY, "was": _as_named(reminders, reminder)}
             answers.append(again | as_it_was if offer else again)
     if caller.filing is None:  # a filing's change is told by its own notice
         reminders.tell_authors(row, caller.person_id, touched)

@@ -297,9 +297,10 @@ def test_a_yes_that_says_nothing_of_how_leaves_todays_as_it_was(box):  # noqa: F
     planned(box, [MINE | HOURLY])
     came(box, TUESDAY.replace(hour=14, minute=30))
     [offer] = call(box, "plan", {"id": "i1"} | MONTHLY)["reminders"]
-    assert (offer["time"], offer["comes_again"]) == ("09:00", HOURLY["comes_again"])
+    was = {"days_before": 0, "time": "09:00", "for": ["Owner"]} | HOURLY
+    assert offer["was"] == was
     [apart] = loose(box)[0]["still_coming"]["now"]
-    assert (apart["time"], apart["comes_again"]) == ("09:00", HOURLY["comes_again"])
+    assert apart["was"] == was
     call(box, "plan", {"id": "i1", "remind": [MINE]})
     before, _ = came(box, TUESDAY.replace(hour=14, minute=35))
     assert came(box, TUESDAY.replace(hour=20, minute=30))[0] == before + 6
@@ -356,3 +357,16 @@ def test_who_was_not_told_today_is_asked_about_today(box):  # noqa: F811
     came(box, TUESDAY.replace(hour=9, minute=30))
     with pytest.raises(ToolRefused, match="has passed"):
         call(box, "plan", {"id": "i1", "remind": [THEIRS | HOURLY]} | MONTHLY)
+
+
+def test_an_early_one_taken_into_the_repeat_as_shown_stays_early(box):  # noqa: F811
+    """The offer did not say that it came the day before: named so, it came on the day itself every month."""
+    early = BOTH | HOURLY | {"days_before": 1, "time": "10:00"}
+    planned(box, [early, THEIRS | HOURLY | {"days_before": 1, "time": "10:30"}])
+    came(box, TUESDAY - timedelta(hours=13))
+    answers = call(box, "plan", {"id": "i1"} | MONTHLY)["reminders"]
+    [offer] = [one["was"] for one in answers if one.get("reminder") == 1 and "was" in one]
+    assert offer["for"] == ["Owner", "Member"]  # also who hears of it from another just now
+    named = offer | {"for": "both"}
+    answers = call(box, "plan", {"id": "i1", "remind": [named]})["reminders"]
+    assert [one["when"]["date"] for one in answers if one["status"] == "set"] == ["2027-02-18"]
