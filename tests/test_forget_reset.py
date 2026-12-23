@@ -2,6 +2,8 @@
 who waits meanwhile, and what a member who was away finds. The gateway is a list of sessions and of the resets asked."""
 
 import asyncio
+from datetime import time
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -11,6 +13,7 @@ from helpers import MEMBER, OWNER, Clock, topic_table
 from klepa_core.db import transaction
 from klepa_core.events import EventLog
 from klepa_core.forgetting import Forgetting
+from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.host import forgetreset
 from klepa_core.host.forgetreset import (
     AFTER_FAILURE_SECONDS,
@@ -23,6 +26,7 @@ from klepa_core.host.forgetreset import (
 from klepa_core.host.ledger import RESET
 from klepa_core.host.replay import SPOOL_GRACE_SECONDS
 from klepa_core.host.sessions import Begun
+from klepa_core.host.skipped import Skipped
 
 NOW = 1_800_000_000.0
 MINE, OWNERS = f"agent:m2:telegram:direct:{MEMBER}", f"agent:m1:telegram:direct:{OWNER}"
@@ -51,7 +55,7 @@ class Stand:
         self.asked, self.go_on = asyncio.Event(), asyncio.Event()
         self.flushing: set[str] = set()
         self.ready, self.alerts, self.woken, self.boot = True, Raised(), 0, "b"
-        self.release = self.keep = None  # the replay's, where the stand has one
+        self.release = None  # the replay's, where the stand has one
         for person, k in PEOPLE.items():
             conn.execute("INSERT OR IGNORE INTO member_mask(person_id, k, assigned_at) VALUES (?, ?, 0)", (person, k))
         self.start(chats)
@@ -63,16 +67,12 @@ class Stand:
         self.forgetting.recover()
         self.reset = ForgetReset(
             self.forgetting, chats, self.listed, self.one, EventLog(self.conn), ready=lambda: self.ready,
-            busy=self.flushing.__contains__, boot=lambda: self.boot, release=self.let_go, keep=self.kept,
-            alerts=self.alerts, wake=self.wake, clock=self.clock, mono=self.mono,
+            busy=self.flushing.__contains__, boot=lambda: self.boot, release=self.let_go, alerts=self.alerts,
+            wake=self.wake, clock=self.clock, mono=self.mono,
         )  # fmt: skip
 
     def wake(self):
         self.woken += 1
-
-    def kept(self, chat):
-        if self.keep is not None:
-            self.keep(chat)
 
     async def let_go(self, chat):
         return self.release is not None and await self.release(chat)
@@ -830,15 +830,46 @@ def talk(core_db, tmp_path):
     spool = tmp_path / "spool"
     spool.mkdir(mode=0o700)
     made = test_replay.Stand(core_db, spool)
+    day_old(made, made.replay, core_db[0])
     return made, joined(made, tmp_path)
+
+
+def day_old(made, replay, cfg):
+    """What waited longer than a day is not answered, and its person has one line (`Skipped`), as Core wires it."""
+    skipped = Skipped(
+        made.conn, made.journal, Outbox(made.conn, None, made.events), cfg.locale, made.events, (time(23), time(8)),
+        ZoneInfo("UTC"), made.turns.agents, lambda row: made.queue.read_ended(row), lambda: made.boot,
+        made.intake.goes_with_files,
+    )  # fmt: skip
+    skipped.settled, skipped.mono = replay.window_over, made.mono
+    replay.sweep_old = skipped.sweep
+    skipped.sweep(made.clock() - 60)  # the first look passes over what was there
+
+
+def told_old(made):
+    """How many lines said that something waited too long."""
+    return made.conn.execute("SELECT COUNT(*) FROM outbound WHERE idempotency_key LIKE 'skipped:%'").fetchone()[0]
+
+
+def written(made, words, message_id):
+    """A message written now."""
+    return test_replay.facts(words, message_id=message_id) | {"date": int(made.clock() * 1000)}
 
 
 def joined(made, tmp_path):
     stand = Stand(made.conn, tmp_path / "host", made.clock, made.mono)
     made.queue.held = lambda chat: chat is not None and stand.reset.holds(chat)
     if isinstance(made, test_replay.Stand):
-        stand.release, stand.keep = made.replay.release, made.replay.keep
+        stand.release = made.replay.release
     return stand
+
+
+def replay_of(made):
+    """The replay beside a stand of the file turns."""
+    return test_file_turns.Replay(
+        made.conn, made.intake, made.turns, made.journal, made.rpc, made.events, lambda: True, lambda: made.boot,
+        clock=made.clock, mono=made.mono,
+    )  # fmt: skip
 
 
 async def held(stand):
@@ -985,15 +1016,17 @@ async def days(made, stand, count=3):
 
 
 @pytest.mark.parametrize("how", ["the reset worked", "the forget was undone"])
-async def test_a_returned_member_held_for_days_is_answered_in_order(talk, how):
+async def test_a_returned_member_held_for_days_is_answered_what_is_of_the_last_day(talk, how):
+    """In order; and one line stands for what is older, said while the chat was still held."""
     made, stand = talk
     returned(made, stand)
     stand.broken.add(MINE)
-    await made.intake.dispatch(test_replay.facts("one", message_id=10))
-    await made.intake.dispatch(test_replay.facts("two", message_id=11))
+    await made.intake.dispatch(written(made, "old", 9))
     await stand.reset.tick()
     await days(made, stand)
-    assert said(made) == []
+    assert (said(made), told_old(made)) == ([], 1)
+    await made.intake.dispatch(written(made, "one", 10))
+    await made.intake.dispatch(written(made, "two", 11))
     if how == "the reset worked":
         stand.broken.clear()
     else:
@@ -1002,19 +1035,36 @@ async def test_a_returned_member_held_for_days_is_answered_in_order(talk, how):
         assert stand.reset.holds(MEMBER)  # until what waited is on its way
         stand.unlisted = True
     await stand.reset.tick()
-    assert said(made) == ["one", "two"]
+    assert (said(made), told_old(made)) == (["one", "two"], 1)
     assert not stand.reset.holds(MEMBER)
 
 
-async def test_what_the_gateway_does_not_take_after_days_is_still_answered(talk):
-    """The replay and the ledger leave a message of the day before yesterday alone: it counts from the hold's end."""
+async def test_after_days_without_the_gateway_the_holds_end_looks_for_the_old_first(talk):
+    """The hold may end before the replay's first tick: what it starts is of the last day all the same."""
     made, stand = talk
     returned(made, stand)
-    await made.intake.dispatch(test_replay.facts("one", message_id=10))
-    await made.intake.dispatch(test_replay.facts("two", message_id=11))
-    stand.ready = False  # the gateway is away, and Core goes on
+    stand.ready = made.ready = False  # the gateway is away, and Core goes on
+    await made.intake.dispatch(written(made, "old", 9))
     await days(made, stand)
-    stand.ready = made.fail = True
+    await made.intake.dispatch(written(made, "one", 10))
+    await made.intake.dispatch(written(made, "two", 11))
+    assert told_old(made) == 0
+    stand.ready = made.ready = True
+    await stand.reset.tick()
+    assert (said(made), told_old(made)) == (["one", "two"], 1)
+    await made.replay.tick()
+    assert told_old(made) == 1
+
+
+async def test_what_the_gateway_does_not_take_at_the_holds_end_is_still_answered(talk):
+    made, stand = talk
+    returned(made, stand)
+    stand.broken.add(MINE)
+    await made.intake.dispatch(written(made, "one", 10))
+    await made.intake.dispatch(written(made, "two", 11))
+    made.later(20 * 3600)
+    stand.broken.clear()
+    made.fail = True
     await stand.reset.tick()
     assert not stand.reset.holds(MEMBER)
     made.fail = False
@@ -1026,12 +1076,31 @@ async def test_what_the_gateway_does_not_take_after_days_is_still_answered(talk)
     assert said(made) == ["one", "two"]
 
 
-async def test_after_days_with_the_channel_still_closed_the_ticks_answer(talk):
+async def test_one_that_grows_a_day_old_while_the_gateway_refuses_it_has_the_line(talk, core_db):
+    """The ledger tells what is lost for a day only, and this one was a day old when its last try failed."""
     made, stand = talk
     returned(made, stand)
     stand.broken.add(MINE)
-    await made.intake.dispatch(test_replay.facts("one", message_id=10))
-    await days(made, stand)
+    await made.intake.dispatch(written(made, "one", 10))
+    made.later(86_400 - 2)
+    stand.broken.clear()
+    made.fail = True
+    await stand.reset.tick()
+    ledger = test_replay.ledger_of(made, core_db[0])
+    for _ in range(80):
+        made.later(30)
+        await made.replay.tick()
+        ledger.sweep()
+    assert (said(made), told_old(made)) == ([], 1)
+    assert made.row()["missed_at"] is not None
+
+
+async def test_with_the_channel_still_closed_at_the_holds_end_the_ticks_answer(talk):
+    made, stand = talk
+    returned(made, stand)
+    stand.broken.add(MINE)
+    await made.intake.dispatch(written(made, "one", 10))
+    made.later(20 * 3600)
     stand.broken.clear()
     made.ready = False
     await stand.reset.tick()
@@ -1042,9 +1111,34 @@ async def test_after_days_with_the_channel_still_closed_the_ticks_answer(talk):
     assert said(made) == ["one"]
 
 
+async def test_a_held_text_whose_file_falls_away_after_days_has_the_line(core_db, tmp_path):
+    """Its words were to go with a file that was read for days: never silence."""
+    made = test_file_turns.Stand(core_db, tmp_path)
+    stand = joined(made, tmp_path)
+    replay = replay_of(made)
+    day_old(made, replay, core_db[0])
+    stand.release = replay.release
+    returned(made, stand)
+    stand.broken.add(MINE)
+    made.queue.read_ended = lambda row: False
+    await made.photo()
+    await made.text("what is on it?", message_id=11)
+    made.conn.execute("UPDATE host_message SET date = ?", (int(made.clock()),))
+    made.intake.running_time = lambda: 0.0  # the Mac slept for most of it: the text's wait for the file is not over
+    for _ in range(4):
+        made.later(43_200)
+        await replay.tick()
+        await stand.reset.tick()
+    assert told_old(made) == 0
+    made.conn.execute("UPDATE host_message SET cancelled_at = ? WHERE kind = 'attachment'", (made.clock(),))
+    stand.broken.clear()
+    await stand.reset.tick()
+    assert (made.calls, told_old(made), stand.reset.holds(MEMBER)) == ([], 1, False)
+
+
 @pytest.mark.parametrize("how", ["a forget", "the week"])
 async def test_a_message_nobody_answers_any_more_stays_so(talk, how):
-    """One that waited for more than a day while the gateway was away is nobody's: no reset digs it out."""
+    """One that waited for more than a day while the gateway was away: no reset digs it out."""
     made, stand = talk
     await made.message("old")
     made.conn.execute("UPDATE host_message SET spooled_at = ?", (made.clock(),))
@@ -1059,7 +1153,7 @@ async def test_a_message_nobody_answers_any_more_stays_so(talk, how):
         assert stand.resets == [MINE]
     else:
         assert await stand.reset.put_away(forget)(MINE) is True
-    assert said(made) == []
+    assert (said(made), told_old(made)) == ([], 1)
 
 
 async def test_a_release_that_fails_leaves_the_reset_done(talk, monkeypatch):
@@ -1081,12 +1175,9 @@ async def test_a_returned_members_question_goes_with_its_file(core_db, tmp_path)
     """Held for longer than a text waits for its file."""
     made = test_file_turns.Stand(core_db, tmp_path)
     stand = joined(made, tmp_path)
-    replay = test_file_turns.Replay(
-        made.conn, made.intake, made.turns, made.journal, made.rpc, made.events, lambda: True, lambda: made.boot,
-        clock=made.clock, mono=made.mono,
-    )  # fmt: skip
+    replay = replay_of(made)
     made.intake.running_time = replay.running_time
-    stand.release, stand.keep = replay.release, replay.keep
+    stand.release = replay.release
     returned(made, stand)
     await made.photo()
     await made.text("what is on it?", message_id=11)
@@ -1173,12 +1264,9 @@ async def test_a_file_and_the_questions_behind_it_wait_and_go_in_order(core_db, 
     made = test_file_turns.Stand(core_db, tmp_path)
     stand = joined(made, tmp_path)
     topic_table(made.journal.conn, (MEMBER, "chat", 77))
-    replay = test_file_turns.Replay(
-        made.conn, made.intake, made.turns, made.journal, made.rpc, made.events, lambda: True, lambda: made.boot,
-        clock=made.clock, mono=made.mono,
-    )  # fmt: skip
+    replay = replay_of(made)
     made.files.release = replay.press
-    stand.release, stand.keep = replay.release, replay.keep
+    stand.release = replay.release
     task = await held(stand)
     await made.photo()
     await made.text("first", message_id=11, thread_id="77")

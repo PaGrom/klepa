@@ -38,6 +38,7 @@ DEFAULT_LIMITS: dict[str, float] = {
     "host_exited": 3600,
     "host_turn_failed": 3600,
     "host_turn_refused": 3600,  # #334: a person was told the owner knows
+    "names_unread": 6 * 3600,  # #349: without the names to mask nobody gets an answer
     "service_peek_full": 6 * 3600,  # #375: the owner's presses may not be seen while the gateway is down
     "spool_held": 3600,  # #371: a spooled message Core could not take; its person was asked to send it again
     "host_update_unread": 86400,  # #331

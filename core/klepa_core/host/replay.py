@@ -148,6 +148,7 @@ class Replay:
         self.clock = clock
         self.mono = mono
         self.zone = zone  # the family's: a message brought back late says when it was written
+        self.sweep_old: Callable[[float], object] | None = None  # what is too old for an answer goes first (Skipped)
         self._ready_since: tuple[str, float] | None = None  # (boot, monotonic time) the gateway was first seen ready
         # an entry Core cannot take, put aside: its person was promised an answer, so they and the owner are told
         # (#307, #371); (chat, message id) from the entry's name, None for a name not of the plugin's; its topic
@@ -312,7 +313,7 @@ class Replay:
             return []
         if self._ready_since is None or self._ready_since[0] != boot:
             self._ready_since = (boot, self.mono())
-        window_over = soon or self._window_over()
+        window_over = soon or self.window_over()
         ended, spooled = (0.0, 0.0) if soon else (ENDED_GRACE_SECONDS, SPOOL_GRACE_SECONDS)
         now = self.clock()
         rows: list[sqlite3.Row] = self.conn.execute(
@@ -364,7 +365,14 @@ class Replay:
         # #342: a text whose sender's file is still read goes with the file's turn
         return [row for row in rows if not self.intake.waits_for_files(row)]
 
-    def _window_over(self) -> bool:
+    def skip_too_old(self) -> None:
+        """Before anything that waited is started, here or by whoever ends a hold: what is older than a day gets no
+        answer, and its person the one line. The rule is `Skipped.sweep`."""
+        self.due()  # it notes since when the gateway is ready
+        if self.sweep_old is not None and self.ready() and self.boot() is not None:
+            self.sweep_old(self.clock())
+
+    def window_over(self) -> bool:
         """OpenClaw had its time to resume and to deliver what a dead gateway left."""
         since = self._ready_since
         return since is not None and since[0] == self.boot() and self.mono() - since[1] >= RESUME_WINDOW_SECONDS
@@ -372,7 +380,7 @@ class Replay:
     def gone(self, row: sqlite3.Row) -> bool:
         """Core's second turn of the row, a text's or a file's, died with its gateway too, and nothing brings an answer
         any more: its person is told now, not after the ledger's ten minutes."""
-        if not self._window_over() or int(row["id"]) in self._again:
+        if not self.window_over() or int(row["id"]) in self._again:
             return False
         return self._died(f"{REPLAY_PREFIX}{int(row['id'])}{AGAIN}")
 
@@ -394,7 +402,7 @@ class Replay:
         whose first turn died with its gateway: the file loop starts it once more."""
         if int(row["id"]) in self._again or self.due(int(row["id"]), soon=True):
             return True
-        if not self._window_over() and self._dead_run(row):
+        if not self.window_over() and self._dead_run(row):
             return True  # the new gateway's channel is not open yet, or OpenClaw may still send what the dead one left
         boot = self.boot()
         if row["kind"] == "attachment" and row["replayed_at"] is None and self._files_again(row):
@@ -472,6 +480,7 @@ class Replay:
         await self.drain()
         held: set[int] = set()  # chats passed over in this tick: a hold that ends meanwhile lets no later message pass
         await self.intake.look_again()
+        self.skip_too_old()
         for row in self._retries():
             if self._waits(row, held):
                 continue
@@ -495,27 +504,31 @@ class Replay:
             held.add(chat)
         return chat in held
 
-    def keep(self, chat: int) -> list[sqlite3.Row]:
-        """#627: the chat's messages that wait for a hold's end, in order. Each counts from now, so that a hold of days
-        loses none; one that nobody answered for a day before that is nobody's any more, as in due()."""
-        now = self.clock()
-        rows = self.conn.execute(
+    def _waited(self, chat: int) -> list[sqlite3.Row]:
+        """#627: the chat's messages that wait for a hold's end, in order. One from before the rule of `skip_too_old`
+        that nobody answered for a day is nobody's any more, as in due()."""
+        return self.conn.execute(
             "SELECT * FROM host_message m WHERE kind = 'text' AND chat_id = ? AND spooled_at IS NOT NULL "
             "AND MAX(created_at, spooled_at) > ? "
             "AND answered_at IS NULL AND missed_at IS NULL AND cancelled_at IS NULL AND joined_to IS NULL "
             "AND replayed_at IS NULL AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id) "
             "ORDER BY id",
-            (chat, now - LOOKBACK_SECONDS),
+            (chat, self.clock() - LOOKBACK_SECONDS),
         ).fetchall()
-        self.conn.executemany("UPDATE host_message SET spooled_at = ? WHERE id = ?", [(now, row["id"]) for row in rows])
-        return rows
 
     async def release(self, chat: int) -> bool:
         """#627: that chat's hold ends. The first of its messages that waited is run now, before the chat may go on, so
         that nothing written later passes it. True when one was: the next may go. False when the rest is for the ticks:
-        none is left, the gateway does not take it, or a file sent before it goes first, and takes it along."""
-        first = next((row for row in self.keep(chat) if not self.intake.waits_for_files(row)), None)
-        if first is None or not self.ready() or self.boot() is None or self._behind_a_file(first):
+        none is left, the gateway does not take it, or a file sent before it goes first, and takes it along. What waited
+        for longer than a day gets no answer here either."""
+        self.skip_too_old()
+        waited = self._waited(chat)
+        first = next((row for row in waited if not self.intake.waits_for_files(row)), None)
+        if first is None or not self.ready() or self.boot() is None:
+            return False
+        if self._behind_a_file(first):  # their grace counts from now: else a tick of the replay's may be before its
+            again = [(self.clock(), row["id"]) for row in waited]
+            self.conn.executemany("UPDATE host_message SET spooled_at = ? WHERE id = ?", again)
             return False
         if any(self._chat_of(row_id) == chat for row_id in self._again):
             return False

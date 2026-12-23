@@ -1309,6 +1309,18 @@ def _v52(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO schema_version(version) VALUES (52)")
 
 
+# A second bill of one month (#750): a period that stands for no day of its item's rule (periods.py). Empty in the rows
+# from before: the first daily work judges each by its days, once.
+SCHEMA_V53: tuple[str, ...] = ("ALTER TABLE due_period ADD COLUMN extra INTEGER CHECK (extra IN (0, 1))",)
+
+
+def _v53(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V53:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (53)")
+
+
 # #627: what was forgotten and must leave the members' notes (forgetting.py). A row for each thing and agent; the looks
 # through the notes, each part a unit of the reader; the lines that were named, kept for an undo once they went.
 SCHEMA_V54: tuple[str, ...] = (
@@ -1719,6 +1731,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 52:
         _v52(conn)
         current = 52
+    if current < 53:
+        _v53(conn)
+        current = 53
     if current < 54:
         _v54(conn)
         current = 54

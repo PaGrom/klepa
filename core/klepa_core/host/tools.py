@@ -28,7 +28,7 @@ from ..forgetting import Forgetting
 from ..gatekeeper.drafts import DraftRefused
 from ..gatekeeper.outbox import Outbox
 from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused, normalize
-from ..locale import common_words
+from ..locale import common_words, day_parts
 from ..merge import reindex, resolve
 from ..modules.schema import is_typed, wanted, yes_or_no
 from ..nudges import NudgeRefused, Nudges
@@ -214,6 +214,8 @@ class Tool:
     # what the call takes off, in words: named in the person's own message, it goes with others (the owner, 2026-12-22)
     # with its list as it stands: a word that many of it share is a kind of thing, no name
     named: Callable[[ToolBox, Caller, dict[str, Any]], tuple[str, list[str]] | None] | None = None
+    # whether what the call takes off is one thing with what this turn has taken off already (#781: a course's times)
+    along: Callable[[ToolBox, Caller, dict[str, Any]], bool] | None = None
 
     def spec(self) -> dict[str, Any]:
         schema = {
@@ -366,7 +368,8 @@ class ToolBox:
             if done is not None:  # another run of this message did it: its answer again, nothing done twice
                 return json.loads(done[0])
         removing = tool.removes is not None and tool.removes(checked)
-        if removing and self._removed(caller.run_id) and not self._named(tool, caller, checked):
+        along = removing and tool.along is not None and tool.along(self, caller, checked)
+        if removing and self._removed(caller.run_id) and not self._more_may_go(tool, caller, checked, along):
             raise ToolRefused(ONE_AT_A_TIME, reason="one removal per message")
         result = tool.run(self, caller, checked)
         if once is not None and isinstance(result, dict):
@@ -376,7 +379,7 @@ class ToolBox:
                 "run_id = excluded.run_id, done_at = excluded.done_at",
                 (*once, json.dumps(result, ensure_ascii=False, default=str), caller.attempt, self.clock()),
             )
-        if removing:  # done: the turn's one removal is used (a refused one, raised above, is not)
+        if removing and not along:  # done: the turn's one removal is used (a refused one, raised above, is not)
             self.conn.execute(
                 "UPDATE host_tool_call SET removed = 1 WHERE run_id = ? AND tool_call_id = ?",
                 (caller.run_id, caller.call_id),
@@ -460,17 +463,19 @@ class ToolBox:
             ).fetchone()[0]
         )
 
-    def _named(self, tool: Tool, caller: Caller, params: dict[str, Any]) -> bool:
+    def _more_may_go(self, tool: Tool, caller: Caller, params: dict[str, Any], along: bool) -> bool:
         """A removal after the turn's first: the person's own message (not a forwarded one, not a file) holds a word of
-        what goes, one that few on its list hold, and few have gone yet."""
-        found = None if tool.named is None else tool.named(self, caller, params)
-        if found is None or self._removed(caller.run_id) >= NAMED_REMOVALS:
-            return False
-        what, listed = found
+        what goes, one that few on its list hold, and few have gone yet; or it is one thing with what went (`along`)."""
         try:
             said = _own_message(self, caller, {}).text
         except ToolRefused:
             return False
+        if along:
+            return True
+        found = None if tool.named is None else tool.named(self, caller, params)
+        if found is None or self._removed(caller.run_id) >= NAMED_REMOVALS:
+            return False
+        what, listed = found
         return any(sum(bool(names(word, text)) for text in listed) <= NAMED_REMOVALS for word in names(said, what))
 
     def _remembered(self, run_id: str) -> int:
@@ -1044,6 +1049,35 @@ def names(said: str, what: str) -> set[str]:
         elif word in spoken and (len(word) == 4 or (len(word) >= 2 and original.isupper() and not shouted)):
             found.add(word)
     return found
+
+
+@functools.cache
+def _day_part() -> re.Pattern[str]:
+    """A part of the day in a text's plain words, the longest phrase first."""
+    phrases = sorted({" ".join(_plain(entry)) for entry in day_parts()}, key=len, reverse=True)
+    return re.compile(rf"\b(?:{'|'.join(map(re.escape, phrases))})\b")
+
+
+_STOPS = re.compile(
+    r"[,.;:!?()\"'\u00ab\u00bb\u201c\u201d\u201e\u2013\u2014\ufe0f]"
+)  # any other sign may tell two things apart
+
+
+def same_but_for_the_time(one: str, other: str, at: tuple[str | None, str | None], *, day_parts: bool) -> bool:
+    """Two texts of one thing at its times of the day: the same words once each one's own clock time is out ("Eye drops
+    14:00", set for 14:00) and, with `day_parts`, the part of the day ("Eye drops, morning"). Nothing else is set aside:
+    "A" in "vitamin A" is an article too, "1:10" a ratio, and an emoji or a sign may be all the difference."""
+
+    def told(text: str, time: str | None) -> str:
+        apart = unicodedata.normalize("NFD", text).casefold()
+        plain = "".join(ch for ch in apart if not unicodedata.combining(ch))
+        if time is not None:
+            plain = re.sub(rf"\b0?{re.escape(time.removeprefix('0'))}\b", " ", plain)
+        plain = " ".join(_STOPS.sub(" ", plain).split())
+        return " ".join((_day_part().sub(" ", plain) if day_parts else plain).split())
+
+    said = told(one, at[0]), told(other, at[1])
+    return bool(said[0]) and said[0] == said[1]
 
 
 ONE_AT_A_TIME = (

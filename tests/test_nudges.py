@@ -486,3 +486,22 @@ def test_a_bill_paid_in_part_gets_no_tick_when_its_button_expires(scene):
     assert all("style" not in button for button in last_keyboard(scene))
     edits = scene.conn.execute("SELECT COUNT(*) FROM outbound WHERE method = 'editMessageReplyMarkup'").fetchone()[0]
     assert edits == 1  # one for the message, not one per button
+
+
+@pytest.mark.parametrize(
+    ("cycle", "due_on", "end", "reminded"),
+    [
+        (date(2027, 1, 20), date(2027, 1, 12), "2027-01-13", True),  # the rule's own day is after the end
+        (date(2027, 1, 10), date(2027, 1, 12), "2027-01-11", True),  # due after the end: still owed
+        (date(2027, 1, 12), date(2027, 1, 12), "2027-01-11", False),  # wholly after it
+    ],
+)
+def test_the_last_bill_before_an_end_is_nudged_until_paid(scene, cycle, due_on, end, reminded):
+    """#760"""
+    item = bill(scene)
+    period = row(scene, item, due_on.isoformat())
+    scene.conn.execute("UPDATE due_period SET cycle = ? WHERE id = ?", (cycle.isoformat(), period))
+    scene.conn.execute("UPDATE item SET end_date = ? WHERE id = ?", (end, item))
+    for today in (date(2027, 1, 10), date(2027, 1, 12), date(2027, 1, 30)):
+        due = scene.nudges.due_rows("owner", today)
+        assert [each["id"] for each in due.get(item, [])] == ([period] if reminded else [])
