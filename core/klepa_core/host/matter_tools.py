@@ -152,13 +152,15 @@ def _recipients(box: ToolBox, caller: Caller, who: str) -> list[str]:
 
 
 def _saw_a_record(box: ToolBox, caller: Caller) -> bool:
-    """The session was given someone else's words: a record, or a forwarded message (the final review's I6), which
-    may be steering the turn (spec 6.3)."""
+    """The session was given someone else's words: a record, a forwarded message (the final review's I6), a module's
+    answer or a web search (#794), which may be steering the turn (spec 6.3)."""
     since = session_start(box.conn, caller.person_id)
     row = box.conn.execute(
         "SELECT 1 FROM disclosure_log WHERE person_id = ? AND kind = 'record' AND at >= ? "
-        "UNION ALL SELECT 1 FROM host_message WHERE chat_id = ? AND forwarded = 1 AND created_at >= ? LIMIT 1",
-        (caller.person_id, since, caller.chat_id, since),
+        "UNION ALL SELECT 1 FROM host_message WHERE chat_id = ? AND forwarded = 1 AND created_at >= ? "
+        "UNION ALL SELECT 1 FROM module_call WHERE person_id = ? AND bytes > 0 AND at >= ? "
+        "UNION ALL SELECT 1 FROM web_search_log WHERE person_id = ? AND refused IS NULL AND at >= ? LIMIT 1",
+        (caller.person_id, since, caller.chat_id, since, caller.person_id, since, caller.person_id, since),
     ).fetchone()
     return row is not None
 
