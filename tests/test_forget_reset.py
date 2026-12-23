@@ -20,6 +20,7 @@ from klepa_core.host.forgetreset import (
     QUIET_SECONDS,
     ForgetReset,
 )
+from klepa_core.host.ledger import RESET
 from klepa_core.host.replay import SPOOL_GRACE_SECONDS
 from klepa_core.host.sessions import Begun
 
@@ -603,6 +604,42 @@ async def test_a_gateway_that_refuses_the_ledgers_reset_keeps_nobody_waiting(sta
     assert held == len(tries)
     assert await ledgers(f"{MINE}:thread:{MEMBER}:9") is False  # another session has a try of its own
     assert len(tries) == 600 // LEDGER_SECONDS + 1
+
+
+def ledger_marks(stand):
+    return {row[0] for row in stand.conn.execute("SELECT key FROM host_setting WHERE key LIKE 'reset_session:%'")}
+
+
+@pytest.mark.parametrize("how", ["forget", "week"])
+async def test_a_reset_the_ledger_still_owes_is_done_with_this_one(stand, how):
+    """Else the ledger would reset the talk once more, right after the first answer in it."""
+    topic, seen = f"{MINE}:thread:{MEMBER}:9", []
+    stand.sessions.append(topic)
+    stand.conn.executemany(
+        "INSERT INTO host_setting(key, value) VALUES (?, '1')", [(RESET + key,) for key in (MINE, topic, OWNERS)]
+    )
+
+    async def release(chat):
+        seen.append(ledger_marks(stand))
+        return False
+
+    async def week(key):
+        return Begun("reset", (MINE, topic))
+
+    stand.cleaned()
+    stand.release = release
+    await (stand.reset.tick() if how == "forget" else stand.reset.put_away(week)(MINE))
+    assert ledger_marks(stand) == {RESET + OWNERS}
+    assert seen[-1] == {RESET + OWNERS}  # before what waited begins its turn
+
+
+async def test_a_reset_that_failed_leaves_the_ledgers_to_the_ledger(stand):
+    stand.conn.execute("INSERT INTO host_setting(key, value) VALUES (?, '1')", (RESET + MINE,))
+    stand.broken.add(MINE)
+    stand.cleaned()
+    await stand.reset.tick()
+    assert stand.resets == [MINE]
+    assert ledger_marks(stand) == {RESET + MINE}
 
 
 # ---- a session the nightly job deleted -------------------------------------------------------------------------------
