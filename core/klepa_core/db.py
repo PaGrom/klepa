@@ -1018,7 +1018,7 @@ SCHEMA_V44: tuple[str, ...] = (
         person_id TEXT PRIMARY KEY,
         k INTEGER NOT NULL UNIQUE,
         assigned_at REAL NOT NULL,
-        retired_at REAL)""",
+        retired_at REAL)""",  # never used: whatever a member who left had stays (#703)
     """CREATE TABLE member_mask_form (
         person_id TEXT NOT NULL,
         kind TEXT NOT NULL CHECK (kind IN ('last_name', 'username')),
@@ -1264,6 +1264,49 @@ def _v51(conn: sqlite3.Connection) -> None:
         for statement in SCHEMA_V51:
             conn.execute(statement)
         conn.execute("INSERT INTO schema_version(version) VALUES (51)")
+
+
+# Modules (#635): what is installed, with its tools as the owner approved them; who has each; every call for 30 days,
+# a `query`'s with its arguments, since they went to a third party (modules/store.py).
+SCHEMA_V52: tuple[str, ...] = (
+    """CREATE TABLE module (
+        id TEXT PRIMARY KEY,
+        version TEXT NOT NULL,
+        title TEXT NOT NULL,
+        hint TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        tools TEXT NOT NULL,
+        needs TEXT NOT NULL,
+        by_itself INTEGER NOT NULL,
+        installed_at REAL NOT NULL
+    )""",
+    """CREATE TABLE module_person (
+        module_id TEXT NOT NULL REFERENCES module(id),
+        person_id TEXT NOT NULL REFERENCES member(person_id),
+        since REAL NOT NULL,
+        PRIMARY KEY (module_id, person_id)
+    )""",
+    """CREATE TABLE module_call (
+        id INTEGER PRIMARY KEY,
+        module_id TEXT NOT NULL,
+        person_id TEXT NOT NULL REFERENCES member(person_id),
+        run_id TEXT NOT NULL,
+        tool TEXT NOT NULL,
+        args_sha256 TEXT NOT NULL,
+        args TEXT,
+        outcome TEXT NOT NULL,
+        bytes INTEGER NOT NULL,
+        at REAL NOT NULL
+    )""",
+    "CREATE INDEX module_call_run ON module_call(run_id)",
+)
+
+
+def _v52(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V52:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (52)")
 
 
 def _v48(conn: sqlite3.Connection) -> None:
@@ -1592,6 +1635,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 51:
         _v51(conn)
         current = 51
+    if current < 52:
+        _v52(conn)
+        current = 52
     return current
 
 

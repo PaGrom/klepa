@@ -24,7 +24,7 @@ from .buttons import callback_data, named_labels
 from .config import Member
 from .db import transaction
 from .events import EventLog
-from .filing import _KEPT, DOCUMENTS, FRESH_SECONDS, _age, still_closed
+from .filing import _KEPT, DOCUMENTS, FRESH_SECONDS, _age, paid_since, still_closed
 from .gatekeeper.outbox import Outbox
 from .locale import Locale, birth_words, month_words
 from .recurrence import in_quiet_hours
@@ -32,6 +32,8 @@ from .reminders import NO_ACTION, ReminderRefused, Reminders
 
 PAY_ACTION = "pay:"
 WAIT_SECONDS = 180  # after the sender's last fresh filing
+HOLD_SECONDS = 240  # a reminder waits for the filing that made it, less than makes it a late one (#726)
+HOLD_MARGIN = 60  # and goes this long before the quiet hours: in them it would wait until the morning
 READING_SECONDS = 1800  # and this long at most for a document of theirs still being read
 QUESTION_SECONDS = 7 * 86400  # an unanswered question lapses
 EFFECT_SECONDS = 7 * 86400  # what a filing did is not told after a week
@@ -88,6 +90,11 @@ _MADE = """
 """
 _TOLD_SQL = ", ".join(f"'{kind}'" for kind in TOLD)
 LOOP_SECONDS = 30.0
+_DID = (
+    "SELECT e.*, ev.authenticated_subject AS sender, ev.space_id AS record_space, f.said FROM filing_effect e "
+    "JOIN filing f ON f.extraction_id = e.filing_id JOIN evidence ev ON ev.id = f.evidence_id "
+    "WHERE f.fresh = 1 AND f.state = 'done' AND e.created_at >= ?"
+)
 
 
 class Notices:
@@ -106,6 +113,7 @@ class Notices:
         self.reminders, self.events, self.clock = reminders, events, clock
         self.owner = next(person for person, member in members.items() if member.role == "owner")
         self._failing: set[str] = set()  # the steps whose last run failed
+        reminders.before_firing = self.before_reminder
 
     async def run(self, stop: asyncio.Event) -> None:
         """Tells what settled and lapses old questions, also after quiet hours."""
@@ -134,12 +142,7 @@ class Notices:
         """Each sender whose fresh filings have settled: one message to each person concerned, and at most one
         question each. The messages sent."""
         now = self.clock()
-        rows = self.conn.execute(
-            "SELECT e.*, ev.authenticated_subject AS sender, ev.space_id AS record_space, f.said FROM filing_effect e "
-            "JOIN filing f ON f.extraction_id = e.filing_id JOIN evidence ev ON ev.id = f.evidence_id "
-            "WHERE f.fresh = 1 AND f.state = 'done' AND e.created_at >= ? ORDER BY e.id",
-            (now - EFFECT_SECONDS,),
-        ).fetchall()
+        rows = self.conn.execute(f"{_DID} ORDER BY e.id", (now - EFFECT_SECONDS,)).fetchall()
         senders: dict[str, list[sqlite3.Row]] = {}
         for row in rows:
             senders.setdefault(str(row["sender"]), []).append(row)
@@ -147,18 +150,48 @@ class Notices:
         for sender, effects in senders.items():
             if sender not in self.members or not self._settled(sender, now):
                 continue
-            people: dict[str, list[sqlite3.Row]] = {}
-            for row in effects:
-                for person in self._concerned(row, sender):
-                    people.setdefault(person, []).append(row)
-            for person, theirs in people.items():
-                if person not in self.members:
-                    continue
-                untold = [row for row in theirs if int(row["id"]) not in self._told(person)]
-                if not untold or (person != sender and self._quiet(now)):
-                    continue
-                sent += self._tell(person, sender, untold, now)
+            sent += self._tell_each(sender, effects, now)
         return sent
+
+    def _tell_each(self, sender: str, effects: list[sqlite3.Row], now: float) -> int:
+        """What these filings did, to each person concerned who was not told of it yet."""
+        sent = 0
+        people: dict[str, list[sqlite3.Row]] = {}
+        for row in effects:
+            for person in self._concerned(row, sender):
+                people.setdefault(person, []).append(row)
+        for person, theirs in people.items():
+            if person not in self.members:
+                continue
+            untold = [row for row in theirs if int(row["id"]) not in self._told(person)]
+            if not untold or (person != sender and self._quiet(now)):
+                continue
+            sent += self._tell(person, sender, untold, now)
+        return sent
+
+    def before_reminder(self, item: int, due: float) -> bool:
+        """A reminder of the item is due: may it go now? The notice of the fresh filing that made the item goes first,
+        at once, so that nobody is reminded of a thing they were not told of (#726). While that filing still works, the
+        reminder waits, HOLD_SECONDS at most and never into the quiet hours; nothing that goes wrong here holds it."""
+        try:
+            now = self.clock()
+            filing = self.conn.execute(
+                "SELECT f.extraction_id, f.state FROM filing_effect e JOIN filing f ON f.extraction_id = e.filing_id "
+                "WHERE e.item_id = ? AND e.kind = 'added' AND f.fresh = 1 AND e.created_at >= ? ORDER BY e.id LIMIT 1",
+                (item, now - EFFECT_SECONDS),
+            ).fetchone()
+            if filing is None:
+                return True
+            if filing["state"] in ("queued", "running"):
+                return now - due > HOLD_SECONDS or self._quiet(now + HOLD_MARGIN)
+            effects = self.conn.execute(
+                f"{_DID} AND f.extraction_id = ? ORDER BY e.id", (now - EFFECT_SECONDS, filing["extraction_id"])
+            ).fetchall()
+            if effects:
+                self._tell_each(str(effects[0]["sender"]), effects, now)
+        except Exception as exc:
+            self.events.log("notice_first_failed", {"error": type(exc).__name__})
+        return True
 
     def _settled(self, sender: str, now: float) -> bool:
         row = self.conn.execute(
@@ -311,9 +344,11 @@ class Notices:
                     MESSAGE_CHARS - MORE_ROOM - len("\n".join(lines)),
                 )
                 for item, line in zip(shown, numbered, strict=False):  # Core's own line takes the number
-                    plain = str(self.locale.text("filed_added").format(text=item["text"]))
-                    if plain in lines:
-                        lines[lines.index(plain)] = f"{line.split(' ', 1)[0]} {plain}"
+                    keys = ("filed_added", "filed_added_paid")
+                    plain = [str(self.locale.text(key).format(text=item["text"])) for key in keys]
+                    at = next((n for n, each in enumerate(lines) if each in plain), None)
+                    if at is not None:
+                        lines[at] = f"{line.split(' ', 1)[0]} {lines[at]}"
                     else:
                         lines.append(line)
                 for item, label in zip(shown, labels, strict=True):
@@ -342,7 +377,8 @@ class Notices:
         """The filings' own lines, or Core's plain ones. Another person's copy takes a filing's own line only when the
         record is the family's and all the filing did concerns them, so a personal record stays its sender's (the final
         review's I7). An added item someone dropped since is left out (M2), and a payment someone undid (#680); a new
-        period is told with no button (I9)."""
+        period is told with no button (I9). What was paid since is not asked for (#784): its filing's own line is not
+        taken; a new bill, whose next days still come, is told as paid, and a period only to who did not pay it."""
         lines: list[str] = []
         added: list[sqlite3.Row] = []
         by_filing: dict[int, list[sqlite3.Row]] = {}
@@ -354,10 +390,14 @@ class Notices:
                 int(row["item_id"]): self.conn.execute("SELECT * FROM item WHERE id = ?", (row["item_id"],)).fetchone()
                 for row in rows
             }
+            since = {int(row["id"]): paid_since(self.conn, row) for row in rows if row["kind"] != "closed"}
+            paid = {effect: payer for effect, payer in since.items() if payer is not None}
             kept = [
                 row
                 for row in rows
-                if (row["kind"] != "added" or items[int(row["item_id"])]["state"] == "open")
+                if (row["kind"] != "period" or paid.get(int(row["id"])) != person)
+                and (int(row["id"]) not in paid or matters.item_visible(self.conn, person, items[int(row["item_id"])]))
+                and (row["kind"] != "added" or items[int(row["item_id"])]["state"] == "open")
                 and (row["kind"] != "closed" or still_closed(self.conn, row))
             ]
             everything = self.conn.execute(
@@ -366,35 +406,41 @@ class Notices:
             mine = person == (sender or rows[0]["sender"])
             said = rows[0]["said"]
             family = rows[0]["record_space"] == "shared" and len(rows) == everything
-            own = bool(said) and len(kept) == len(rows) and (mine or family)
+            own = bool(said) and not paid and len(kept) == len(rows) and (mine or family)
             if own:
                 lines.append(str(said))
             for row in kept:
                 item = items[int(row["item_id"])]
                 if not own:
-                    lines.append(self._plain(row, item))
+                    lines.append(self._plain(row, item, paid=int(row["id"]) in paid))
                 if row["kind"] == "added":
                     added.append(item)
         return lines, added
 
-    def _plain(self, effect: sqlite3.Row, item: sqlite3.Row) -> str:
+    def _plain(self, effect: sqlite3.Row, item: sqlite3.Row, *, paid: bool = False) -> str:
         if effect["kind"] == "period":
             period = self.conn.execute(
                 "SELECT COALESCE(label, due_on) FROM due_period WHERE id = ?", (effect["row_id"],)
             ).fetchone()
             named = "" if period is None else str(period[0])
+            if paid:
+                return str(self.locale.text("filed_added_paid").format(text=f"{item['text']}, {named}"))
             return str(self.locale.text("filed_period").format(text=item["text"], period=named))
-        key = "filed_added" if effect["kind"] == "added" else "filed_closed"
+        bill = item["nudge"] or effect["row_id"] is not None  # else a thing done, which nobody pays for
+        added = "filed_added_paid" if paid and bill else "filed_added"
+        key = added if effect["kind"] == "added" else "filed_closed"
         return str(self.locale.text(key).format(text=item["text"]))
 
     def _ask(self, person: str, chat: int, effects: list[sqlite3.Row], now: float) -> int:
-        """The oldest question among these effects, if none of them was asked yet; the others are never asked."""
+        """The oldest question among these effects, if none of them was asked yet; the others are never asked, nor one
+        whose period was paid meanwhile (#784)."""
         filings = sorted({int(row["filing_id"]) for row in effects if row["kind"] == "asked"})
         if not filings:
             return 0
         marks = ", ".join("?" * len(filings))
         question = self.conn.execute(
             f"SELECT * FROM payment_question WHERE filing_id IN ({marks}) AND person_id = ? AND state = 'pending' "
+            "AND NOT EXISTS (SELECT 1 FROM due_period d WHERE d.id = row_id AND d.state = 'done') "
             "ORDER BY created_at, id LIMIT 1",
             (*filings, person),
         ).fetchone()

@@ -3,20 +3,33 @@ ready (read, and looked at for a draft), Core starts the person's turn itself th
 delivery on, on the person's own session, and v2's served text of the batch is the turn's message."""
 
 import asyncio
+import functools
+import sqlite3
+from datetime import time
+from zoneinfo import ZoneInfo
 
 import pytest
 
-from helpers import MEMBER, Clock, host_peers, topic_table
+from helpers import MEMBER, OWNER, Clock, host_peers, topic_table
+from klepa_core.db import transaction
 from klepa_core.events import EventLog
 from klepa_core.evidence import EvidenceStore
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.gatekeeper.receipts import ReceiptBatcher
 from klepa_core.gatekeeper.service import Gatekeeper
 from klepa_core.host.files import FileTurns
-from klepa_core.host.intake import FILE_HOLD_SECONDS, ChannelIntake
+from klepa_core.host.intake import (
+    COMING_SECONDS,
+    FILE_HOLD_SECONDS,
+    JOIN_SECONDS,
+    LOOK_SECONDS,
+    TOGETHER_SECONDS,
+    ChannelIntake,
+)
 from klepa_core.host.ledger import MISS_SECONDS, Ledger, after_pause
 from klepa_core.host.queue import HostQueue
 from klepa_core.host.replay import ENDED_GRACE_SECONDS, RESUME_WINDOW_SECONDS, SPOOL_GRACE_SECONDS, Replay
+from klepa_core.host.skipped import Skipped
 from klepa_core.host.turns import TurnRegistry
 
 NOW = 1_800_000_000.0
@@ -154,6 +167,14 @@ class Stand:
         return [row[0] for row in self.conn.execute("SELECT data FROM event_log WHERE kind = ?", (kind,))]
 
 
+def one_talk(stand, replay):
+    """As Core wires it (#718): the tab is the chat's conversation, and a held question starts with the files' turn."""
+    stand.turns.agents.tab_of = lambda chat: 77
+    stand.files.release = replay.press
+    stand.files.waits = functools.partial(stand.intake.waits_for_files, started=True)
+    stand.intake.starting = stand.files.starting
+
+
 @pytest.fixture
 def stand(core_db, tmp_path):
     return Stand(core_db, tmp_path)
@@ -257,6 +278,72 @@ async def test_a_file_turn_that_died_with_the_gateway_is_started_again_after_the
     stand.later(RESUME_WINDOW_SECONDS + 1)
     await stand.files.tick()
     assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{row_id}", f"replay-{row_id}-again"]
+
+
+async def test_a_long_file_turn_whose_gateway_died_is_not_told_lost_before_its_second_start(stand):
+    """The gateway was back before the ledger looked: its ten minutes went on, and were over before the wait was."""
+    replay = stand.replay()
+    stand.ledger.owes, stand.ledger.gone = replay.owes, replay.gone
+    row_id = await stand.photo()
+    await stand.files.tick()
+    stand.ledger.sweep()
+    stand.later(MISS_SECONDS)
+    stand.boot = "boot-newer-1"
+    for _ in range(int(RESUME_WINDOW_SECONDS / 5) + 1):
+        await replay.tick()
+        await stand.files.tick()
+        assert stand.ledger.sweep() == 0
+        stand.later(5)
+    assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{row_id}", f"replay-{row_id}-again"]
+    stand.boot = "boot-newer-2"  # and that one died too: told once the wait is over
+    await replay.tick()
+    assert stand.ledger.sweep() == 0
+    stand.later(RESUME_WINDOW_SECONDS)
+    await replay.tick()
+    await stand.files.tick()
+    assert stand.ledger.sweep() == 1
+    assert len(stand.calls) == 2
+
+
+async def test_a_question_whose_turn_died_with_its_files_starts_again_behind_them(stand):
+    topic_table(stand.journal.conn, (MEMBER, "chat", 77))
+    replay = stand.replay()
+    one_talk(stand, replay)
+    reading = stand.queue.read_ended
+    stand.queue.read_ended = lambda row: False
+    batch = await stand.photo(message_id=10, thread_id="77")
+    await stand.text("what is the number?", message_id=11)
+    stand.queue.read_ended = reading
+    await stand.files.tick()
+    assert len(stand.calls) == 2
+    stand.boot = "boot-newer-1"
+    await replay.tick()
+    await stand.files.tick()
+    stand.later(RESUME_WINDOW_SECONDS)
+    await replay.tick()  # the replay's tick comes first
+    assert len(stand.calls) == 2
+    await stand.files.tick()
+    await replay.tick()
+    question = stand.conn.execute("SELECT id FROM host_message WHERE message_id = 11").fetchone()[0]
+    assert [call["idempotencyKey"] for call in stand.calls][2:] == [f"replay-{batch}-again", f"replay-{question}-again"]
+
+
+async def test_a_text_does_not_wait_for_files_nobody_starts_any_more(stand):
+    """Their turn died over a day ago, and the gateway was away since."""
+    replay = stand.replay()
+    await stand.photo(message_id=10)
+    await stand.files.tick()
+    stand.boot, stand.ready = None, False
+    stand.later(25 * 3600)
+    stand.boot, stand.ready = "boot-newer-1", True
+    await stand.text("hello?", message_id=11)
+    question = stand.conn.execute("SELECT id FROM host_message WHERE message_id = 11").fetchone()[0]
+    assert await replay.press(5011) is True
+    stand.boot = "boot-newer-2"
+    await replay.tick()
+    stand.later(RESUME_WINDOW_SECONDS)
+    await replay.tick()
+    assert [call["idempotencyKey"] for call in stand.calls][1:] == [f"replay-{question}", f"replay-{question}-again"]
 
 
 async def test_an_answered_file_turn_is_never_started_again(stand):
@@ -370,13 +457,167 @@ async def test_a_text_in_another_topic_or_sent_before_the_file_does_not_wait(sta
     """`taken`: the file loop made the batch; otherwise the file is still journaled 'new' and the batcher may be open
     (I3: nothing chat-wide holds a text)."""
     monkeypatch.setattr(stand.queue, "read_ended", lambda row: False)
-    topic_table(stand.journal.conn, (MEMBER, "chat", 77))  # a topic Klepa made (#330: no other thread is one)
+    topic_table(stand.journal.conn, (MEMBER, "week", 88))  # a topic Klepa made for something else
     if taken:
-        await stand.photo(message_id=10, thread_id="77")
+        await stand.photo(message_id=10, thread_id="88")
     else:
-        await stand.take_only(message_id=10, thread_id="77")
-    assert await stand.text(message_id=11) is False  # the root conversation: OpenClaw's turn
-    assert await stand.text(message_id=9, thread_id="77") is False  # written before the photo
+        await stand.take_only(message_id=10, thread_id="88")
+    assert await stand.text(message_id=11) is False  # the chat itself: OpenClaw's turn
+    assert await stand.text(message_id=9, thread_id="88") is False  # written before the photo
+
+
+@pytest.mark.parametrize("taken", [True, False])
+@pytest.mark.parametrize(("file_in", "text_in"), [("77", None), (None, "77")], ids=["file in the tab", "file in all"])
+async def test_a_question_in_all_waits_for_the_file_in_the_tab_and_is_answered_where_it_was_asked(
+    stand, monkeypatch, file_in, text_in, taken
+):
+    """#718: they are one conversation, so the question goes after the file; it has a turn of its own, for the file's
+    answers in the other place."""
+    topic_table(stand.journal.conn, (MEMBER, "chat", 77))
+    stand.turns.agents.tab_of = lambda chat: 77
+    read = {"over": False}
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: read["over"])
+    await (stand.photo if taken else stand.take_only)(message_id=10, thread_id=file_in)
+    assert await stand.text("what is the number?", message_id=11, thread_id=text_in) is True
+    replay = stand.replay()
+    stand.later(SPOOL_GRACE_SECONDS + 1)
+    assert replay.due() == []
+    if not taken:
+        await stand.intake.process_files()
+        for _ in range(5):
+            await asyncio.sleep(0)
+    one_talk(stand, replay)
+    read["over"] = True
+    await stand.files.tick()
+    await stand.files.tick()  # never twice
+    turn, asked = stand.calls  # the question right behind the file, so nothing written later overtakes it
+    chat = f"agent:main:telegram:direct:{MEMBER}"
+    assert "what is the number?" not in turn["message"]
+    assert (turn["sessionKey"], turn.get("threadId")) == (chat, file_in)
+    assert "what is the number?" in asked["message"]
+    assert (asked["sessionKey"], asked.get("threadId")) == (chat, text_in)
+
+
+async def test_what_is_written_while_the_files_turn_is_being_started_goes_behind_it_in_order(stand, monkeypatch):
+    """The call of the gateway takes seconds: what came in them went to OpenClaw at once, before the file."""
+    topic_table(stand.journal.conn, (MEMBER, "chat", 77))
+    one_talk(stand, stand.replay())
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: False)
+    await stand.photo(message_id=10, thread_id="77")
+    assert await stand.text("first?", message_id=11) is True
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: True)
+    accepts = stand.rpc
+
+    async def slow(params):
+        if not stand.calls:  # the file's own
+            assert await stand.text("second?", message_id=12, thread_id="77") is True
+        elif len(stand.calls) == 1:
+            assert await stand.text("third?", message_id=13) is True
+        return await accepts(params)
+
+    stand.files.rpc = stand.files.release.__self__.rpc = slow
+    await stand.files.tick()
+    assert [next((w for w in ("first?", "second?", "third?") if w in c["message"]), "file") for c in stand.calls] == [
+        "file", "first?", "second?", "third?"
+    ]  # fmt: skip
+    assert [call.get("threadId") for call in stand.calls] == ["77", None, "77", None]
+    assert await stand.text("later?", message_id=14) is False  # OpenClaw's own turn, which it queues behind these
+
+
+async def test_a_question_waits_for_the_files_second_start_when_the_first_failed(stand):
+    topic_table(stand.journal.conn, (MEMBER, "chat", 77))
+    one_talk(stand, stand.replay())
+    stand.queue.read_ended = lambda row: False
+    row_id = await stand.photo(message_id=10, thread_id="77")
+    await stand.text("what is the number?", message_id=11)
+    stand.queue.read_ended = lambda row: True
+    stand.fail = True
+    await stand.files.tick()
+    assert stand.calls == []
+    stand.fail = False
+    stand.later(ENDED_GRACE_SECONDS + 1)
+    await stand.files.tick()
+    assert ["what is the number?" in call["message"] for call in stand.calls] == [False, True]
+    assert stand.calls[0]["idempotencyKey"] == f"replay-{row_id}"
+
+
+async def test_a_question_goes_behind_a_start_that_was_taken_though_its_call_failed(stand):
+    topic_table(stand.journal.conn, (MEMBER, "chat", 77))
+    one_talk(stand, stand.replay())
+    stand.queue.read_ended = lambda row: False
+    row_id = await stand.photo(message_id=10, thread_id="77")
+    await stand.text("what is the number?", message_id=11)
+    stand.queue.read_ended = lambda row: True
+    stand.fail = True
+    await stand.files.tick()
+    stand.fail = False
+    stand.turns.prompt_built(f"replay-{row_id}", BOOT, MEMBER, MEMBER)  # the gateway had it all the same
+    stand.later(ENDED_GRACE_SECONDS + 1)
+    await stand.files.tick()
+    [asked] = stand.calls
+    assert "what is the number?" in asked["message"]
+
+
+async def test_a_start_that_breaks_holds_nobodys_texts(stand, monkeypatch):
+    await stand.photo(message_id=10)
+
+    def locked(row):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(stand.queue, "issue", locked)
+    with pytest.raises(sqlite3.OperationalError):
+        await stand.files.tick()
+    assert stand.files.starting == set()
+
+
+async def test_a_question_the_gateway_does_not_take_is_not_overtaken_by_the_next(stand):
+    topic_table(stand.journal.conn, (MEMBER, "chat", 77))
+    one_talk(stand, stand.replay())
+    stand.queue.read_ended = lambda row: False
+    await stand.photo(message_id=10, thread_id="77")
+    await stand.text("first?", message_id=11)
+    await stand.text("second?", message_id=12)
+    stand.queue.read_ended = lambda row: True
+    accepts = stand.rpc
+
+    async def refuses_first(params):
+        if "first?" in params["message"]:
+            raise RuntimeError("gateway call failed")
+        return await accepts(params)
+
+    stand.files.rpc = stand.files.release.__self__.rpc = refuses_first
+    await stand.files.tick()
+    assert len(stand.calls) == 1  # the file's alone
+
+
+async def test_a_file_cancelled_while_the_one_before_it_starts_has_no_turn(stand):
+    first = await stand.photo(message_id=10)
+    second = await stand.photo(message_id=12)
+    accepts = stand.rpc
+
+    async def cancels(params):
+        stand.conn.execute("UPDATE host_message SET cancelled_at = 1, answered_at = 1 WHERE id = ?", (second,))
+        return await accepts(params)
+
+    stand.files.rpc = cancels
+    await stand.files.tick()
+    assert [call["idempotencyKey"] for call in stand.calls] == [f"replay-{first}"]
+
+
+async def test_a_question_in_all_waits_for_every_file_before_it(stand, monkeypatch):
+    topic_table(stand.journal.conn, (MEMBER, "chat", 77))
+    stand.turns.agents.tab_of = lambda chat: 77
+    replay = stand.replay()
+    one_talk(stand, replay)
+    first = await stand.photo(message_id=10, thread_id="77")
+    await stand.photo(message_id=11, thread_id="77")
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: row["id"] == first)
+    assert await stand.text("which is newer?", message_id=12) is True
+    await stand.files.tick()
+    assert len(stand.calls) == 1
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: True)
+    await stand.files.tick()
+    assert ["which is newer?" in call["message"] for call in stand.calls] == [False, False, True]
 
 
 async def test_a_held_text_is_not_replayed_while_its_file_is_read_and_is_once_the_batch_is_cancelled(
@@ -581,3 +822,377 @@ async def test_settle_leaves_the_files_taken_at_dispatch_to_the_file_loop(stand)
     await stand.files.tick()
     (call,) = stand.calls
     assert call["message"].index("the gas meter") < call["message"].index("and the passport too")
+
+
+# ---- #728: a comment comes before the photos it is about ----
+SENT = 1797320655  # when the photos of this file's stand were sent
+
+
+def comes(message_id=10, *, after=0, kind="photo", sender=MEMBER, thread=None):
+    """A message OpenClaw took from Telegram and has not handed over yet."""
+    message = {
+        "message_id": message_id,
+        "date": SENT + after,
+        "chat": {"id": MEMBER},
+        "from": {"id": sender},
+        kind: [{}],
+    }
+    return message if thread is None else message | {"message_thread_id": thread, "is_topic_message": True}
+
+
+class Behind:
+    """OpenClaw's queue as Core looks into it: `later` is there at once, `late` once Core looked `looks` times."""
+
+    def __init__(self, stand, *later, late=(), looks=0):
+        self.asked, self.slept = 0, 0.0
+        self.later, self.late, self.looks, self.stand = list(later), list(late), looks, stand
+        stand.intake.later, stand.intake.sleep, stand.intake.mono = self.read, self.sleep, stand.mono
+
+    async def read(self, chat, after):
+        self.asked += 1
+        found = self.later + (self.late if self.asked > self.looks else [])
+        return [message for message in found if message["message_id"] > after]
+
+    async def sleep(self, seconds):
+        self.slept += seconds
+        self.stand.mono.advance(seconds)
+
+
+async def comment(stand, words, *, message_id=9, thread_id=None, raw=None):
+    if raw is not None:
+
+        async def updates(update_id):
+            return {"message_id": message_id, "date": SENT, "chat": {"id": MEMBER}} | raw
+
+        stand.intake.updates = updates
+    facts = {
+        "sender_id": str(MEMBER), "chat_id": str(MEMBER), "message_id": str(message_id), "text": words,
+        "session_key": f"agent:main:telegram:direct:{MEMBER}", "date": SENT * 1000,
+        "update_id": str(5000 + message_id), "thread_id": thread_id,
+    }  # fmt: skip
+    held = await stand.intake.dispatch(facts)
+    stand.intake.updates = None
+    return held
+
+
+async def test_a_comment_goes_with_the_photo_right_behind_it_as_one_message(stand):
+    behind = Behind(stand, comes(10))
+    assert await comment(stand, "the new contract") is True  # Core keeps it: OpenClaw runs no turn
+    assert behind.slept == 0
+    await stand.replay().tick()
+    assert stand.calls == []
+    row_id = await stand.photo(message_id=10, caption="")
+    stand.later(SPOOL_GRACE_SECONDS + 1)
+    await stand.replay().tick()  # the file is Core's now, and its turn not started yet
+    assert stand.calls == []
+    await stand.files.tick()
+    (call,) = stand.calls
+    assert call["idempotencyKey"] == f"replay-{row_id}"
+    assert call["message"].index("the new contract") < call["message"].index("record ev")  # in the order sent
+    stand.later(SPOOL_GRACE_SECONDS + 1)
+    await stand.replay().tick()
+    assert len(stand.calls) == 1
+
+
+async def test_a_comment_stays_with_its_photo_when_the_gateway_dies_under_their_turn(stand):
+    Behind(stand, comes(10))
+    replay = stand.replay()
+    stand.ledger.owes, stand.ledger.gone = replay.owes, replay.gone
+    assert await comment(stand, "the new contract") is True
+    row_id = await stand.photo(message_id=10, caption="")
+    await stand.files.tick()
+    stand.boot = "boot-newer-1"
+    for _ in range(int(RESUME_WINDOW_SECONDS / 5) + 1):
+        await replay.tick()
+        await stand.files.tick()
+        stand.ledger.sweep()
+        stand.later(5)
+    assert [(call["idempotencyKey"], "the new contract" in call["message"]) for call in stand.calls] == [
+        (f"replay-{row_id}", True),
+        (f"replay-{row_id}-again", True),
+    ]
+    assert stand.lost_notes() == []
+
+
+async def test_a_plain_message_costs_one_look_and_no_wait(stand):
+    behind = Behind(stand)
+    assert await comment(stand, "remind me to call the bank tomorrow") is False
+    assert await comment(stand, "what is this?", message_id=8) is False  # a question is never slower
+    assert await comment(stand, "do this", message_id=7, raw={"reply_to_message": {"message_id": 3}}) is False
+    assert await comment(stand, "this " + "and more of it " * 6, message_id=6) is False
+    assert (behind.asked, behind.slept) == (4, 0)
+
+
+async def test_words_that_point_at_something_are_worth_a_short_wait(stand):
+    behind = Behind(stand, late=[comes(10, after=2)], looks=4)
+    assert await comment(stand, "Add this too") is True
+    assert 0 < behind.slept <= LOOK_SECONDS
+    behind = Behind(stand)
+    assert await comment(stand, "Add this too", message_id=8) is False  # nothing came: OpenClaw's own turn
+    assert LOOK_SECONDS - 0.5 <= behind.slept <= LOOK_SECONDS
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        comes(10, after=TOGETHER_SECONDS + 1),
+        comes(10, sender=OWNER),
+        comes(10, thread=77),
+        comes(10, kind="sticker"),
+        comes(10, kind="text"),
+    ],
+    ids=["later", "somebody else's", "in another topic", "a sticker", "a text"],
+)
+async def test_a_comment_waits_for_nothing_else(stand, other):
+    Behind(stand, other)
+    assert await comment(stand, "the new contract") is False
+
+
+async def test_a_forwarded_text_is_no_comment(stand):
+    behind = Behind(stand, comes(10))
+    assert await comment(stand, "this", raw={"forward_origin": {"type": "user"}}) is False
+    assert behind.asked == 0
+
+
+async def test_a_look_that_fails_holds_nothing(stand):
+    async def broken(chat, after):
+        raise OSError("disk")
+
+    stand.intake.later = broken
+    assert await comment(stand, "add this too") is False
+
+
+async def test_a_comment_whose_file_gets_no_turn_is_answered_alone_at_once(stand):
+    """Too large, or a kind Core cannot read."""
+    Behind(stand, comes(10))
+    replay = stand.replay()
+    stand.intake.pressed = replay.press
+    assert await comment(stand, "the new contract") is True
+    facts = {"sender_id": str(MEMBER), "chat_id": str(MEMBER), "message_id": "10", "text": "", "media": True,
+             "date": SENT * 1000, "update_id": "5010"}  # fmt: skip
+    await stand.intake.dispatch(facts | {"message_id": "5", "update_id": "5005"})  # an earlier one's: not its file
+    await asyncio.sleep(0)
+    assert stand.calls == []
+    await stand.intake.dispatch(facts)
+    for _ in range(5):
+        await asyncio.sleep(0)
+    (call,) = stand.calls
+    assert "the new contract" in call["message"]
+
+
+async def test_only_the_awaited_file_ends_the_wait(stand):
+    """A sticker, or a first file that gets no turn, in between."""
+    Behind(stand, comes(11), comes(12))
+    replay = stand.replay()
+    stand.intake.pressed = replay.press
+    assert await comment(stand, "the new contract") is True
+    facts = {"sender_id": str(MEMBER), "chat_id": str(MEMBER), "text": "", "media": True, "date": SENT * 1000}
+    for message_id in (10, 11):
+        await stand.intake.dispatch(facts | {"message_id": str(message_id), "update_id": str(5000 + message_id)})
+        await asyncio.sleep(0)
+    assert stand.calls == []
+    await stand.photo(message_id=12)
+    await stand.files.tick()
+    assert ["the new contract" in call["message"] for call in stand.calls] == [True]
+
+
+async def test_words_before_a_file_do_not_go_with_the_file_before_them(stand):
+    stand.files.is_comment = stand.intake.is_comment
+    first = await stand.photo(message_id=8, caption="")
+    Behind(stand, comes(10, after=1))
+    assert await comment(stand, "the new contract") is True
+    await stand.files.tick()
+    second = await stand.photo(message_id=10, caption="")
+    await stand.files.tick()
+    assert [(call["idempotencyKey"], "the new contract" in call["message"]) for call in stand.calls] == [
+        (f"replay-{first}", False),
+        (f"replay-{second}", True),
+    ]
+
+
+@pytest.mark.parametrize("known", [False, True], ids=["after the question", "with the question"])
+async def test_a_question_between_two_files_is_about_the_first(stand, known):
+    """The second comes while the first is still read: the answers must not be crossed."""
+    stand.files.is_comment = stand.intake.is_comment
+    reading = stand.queue.read_ended
+    stand.queue.read_ended = lambda row: False
+    first = await stand.photo(message_id=8, caption="")
+    Behind(stand, *([comes(10, after=2)] if known else []))
+    assert await comment(stand, "what is this?") is True
+    second = await stand.photo(message_id=10, caption="")
+    assert await stand.text("and this?", message_id=11) is True
+    stand.queue.read_ended = lambda row: int(row["id"]) == first and reading(row)
+    await stand.files.tick()
+    (call,) = stand.calls
+    assert call["idempotencyKey"] == f"replay-{first}"
+    assert "what is this?" in call["message"]
+    assert second != first
+
+
+async def test_a_question_in_the_other_place_does_not_wait_for_a_later_file(stand):
+    topic_table(stand.journal.conn, (MEMBER, "chat", 77))
+    one_talk(stand, stand.replay())
+    stand.files.is_comment = stand.intake.is_comment
+    reading = stand.queue.read_ended
+    stand.queue.read_ended = lambda row: False
+    first = await stand.photo(message_id=8, caption="", thread_id="77")
+    Behind(stand)
+    assert await comment(stand, "what is this?") is True  # in "All"
+    await stand.photo(message_id=10, caption="")
+    stand.queue.read_ended = lambda row: int(row["id"]) == first and reading(row)
+    await stand.files.tick()
+    assert ["what is this?" in call["message"] for call in stand.calls] == [False, True]  # right behind the first
+
+
+async def test_forwards_that_come_under_the_last_ones_later_date_take_the_comment(stand):
+    Behind(stand, comes(10, after=4), comes(11, after=7))
+    assert await comment(stand, "the new contract") is True
+    stand.conn.execute("UPDATE host_message SET date = date - 7")  # the photos of this stand have one date
+    await stand.photo(message_id=11)
+    stand.later(SPOOL_GRACE_SECONDS + 1)
+    await stand.replay().tick()
+    assert stand.calls == []
+    await stand.files.tick()
+    assert ["the new contract" in call["message"] for call in stand.calls] == [True]
+
+
+async def test_a_comment_waits_on_while_openclaw_fetches_a_big_file(stand):
+    behind = Behind(stand, comes(10))
+    replay = stand.replay()
+    stand.intake.running_time = stand.mono
+    assert await comment(stand, "the new film") is True
+    for _ in range(40):
+        stand.later(5)
+        await replay.tick()
+    assert stand.calls == []
+    stand.later(FILE_HOLD_SECONDS)  # no text waits longer for any file
+    await replay.tick()
+    assert len(stand.calls) == 1
+    assert behind.asked < 20
+
+
+async def test_a_message_core_got_late_is_looked_for_once(stand):
+    behind = Behind(stand)
+    facts = {"sender_id": str(MEMBER), "chat_id": str(MEMBER), "message_id": "9", "text": "add this too",
+             "date": SENT * 1000, "update_id": "5009"}  # fmt: skip
+    await stand.replay().take(facts)
+    assert (behind.asked, behind.slept) == (1, 0)
+
+
+async def test_a_topics_own_mark_is_no_reply(stand):
+    behind = Behind(stand)
+    in_tab = {"message_thread_id": 77, "is_topic_message": True, "reply_to_message": {"message_id": 77}}
+    await comment(stand, "add this too", raw=in_tab)
+    assert behind.slept > 0
+
+
+async def test_a_comment_whose_file_never_comes_is_answered_after_a_minute(stand):
+    behind = Behind(stand, comes(10))
+    replay = stand.replay()
+    assert await comment(stand, "the new contract") is True
+    behind.later = []  # OpenClaw gave it up
+    stand.later(COMING_SECONDS - 1)
+    await replay.tick()
+    assert stand.calls == []
+    stand.ledger.sweep()
+    stand.later(2)
+    await replay.tick()
+    assert ["the new contract" in call["message"] for call in stand.calls] == [True]
+
+
+async def test_a_comment_goes_on_alone_when_its_file_is_cancelled(stand):
+    Behind(stand, comes(10))
+    assert await comment(stand, "the new contract") is True
+    row_id = await stand.photo(message_id=10)
+    stand.conn.execute("UPDATE host_message SET cancelled_at = 1, answered_at = 1 WHERE id = ?", (row_id,))
+    stand.later(SPOOL_GRACE_SECONDS + 1)
+    await stand.replay().tick()
+    assert ["the new contract" in call["message"] for call in stand.calls] == [True]
+
+
+async def test_a_comment_in_klepas_tab_is_answered_with_its_file_there(stand):
+    topic_table(stand.journal.conn, (MEMBER, "chat", 77))
+    one_talk(stand, stand.replay())
+    Behind(stand, comes(10, thread=77))
+    assert await comment(stand, "the new contract", thread_id="77") is True
+    await stand.photo(message_id=10, thread_id="77")
+    await stand.files.tick()
+    (call,) = stand.calls
+    assert "the new contract" in call["message"]
+    assert call["threadId"] == "77"
+
+
+async def test_an_old_text_is_not_drawn_into_a_photos_turn(stand):
+    """One of long before that waited for something else, as in a pause."""
+    stand.paused = True
+    stand.intake.holding = lambda: stand.paused
+    assert await stand.text("an old question", message_id=5) is True
+    stand.conn.execute("UPDATE host_message SET date = ?", (SENT - JOIN_SECONDS - 1,))
+    stand.paused = False
+    await stand.photo(message_id=10)
+    await stand.files.tick()
+    assert ["an old question" in call["message"] for call in stand.calls] == [False]
+
+
+def resume_of(stand, cfg):
+    return Skipped(
+        stand.conn, stand.journal, stand.outbox, cfg.locale, stand.events, (time(23), time(8)), ZoneInfo("UTC"),
+        stand.turns.agents, lambda row: stand.queue.read_ended(row), lambda: stand.boot, stand.intake.goes_with_files,
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("read", [False, True], ids=["still read", "read"])
+@pytest.mark.parametrize("message_id", [9, 11], ids=["a comment before it", "words after it"])
+async def test_words_of_days_ago_go_as_their_file_goes_at_resume(stand, core_db, message_id, read):
+    """#323: a file still being read has its turn when it is. Its words are not told unanswered meanwhile, also when a
+    restart of Core forgot that they were a comment."""
+    replay = stand.replay()
+    one_talk(stand, replay)
+    stand.files.is_comment = stand.intake.is_comment
+    skipped = resume_of(stand, core_db[0])
+    reading = stand.queue.read_ended
+    stand.queue.read_ended = lambda row: False
+    stand.intake.holding = lambda: stand.paused
+    stand.paused = True
+    if message_id == 9:
+        await comment(stand, "what does it say", message_id=9)
+        await stand.photo(message_id=10, caption="")
+    else:
+        await stand.photo(message_id=10, caption="")
+        await stand.text("what does it say", message_id=11)
+    stand.later(2 * 86_400)
+    stand.queue.read_ended = lambda row: read
+    with transaction(stand.conn):
+        assert skipped.at_resume(stand.clock() - 2 * 86_400, stand.clock()) == (2 if read else 0)
+    stand.paused = False
+    for _ in range(3):
+        await replay.tick()
+        await stand.files.tick()
+        stand.later(5)
+    assert stand.calls == []
+    stand.queue.read_ended = reading
+    await stand.files.tick()
+    assert ["what does it say" in call["message"] for call in stand.calls] == ([] if read else [True])
+
+
+@pytest.mark.parametrize("why", ["a run in vain", "never held"])
+@pytest.mark.parametrize("message_id", [9, 11], ids=["before the file", "after it"])
+async def test_a_text_no_files_turn_can_take_is_told_unanswered_at_resume(stand, core_db, message_id, why):
+    """OpenClaw had it when things broke: the file still being read does not take it, so its person hears of it."""
+    stand.queue.read_ended = lambda row: False
+    if message_id == 11:
+        await stand.photo(message_id=10, caption="")
+    stand.queue.enqueue(5000 + message_id, MEMBER, message_id, MEMBER, SENT)
+    row_id = stand.conn.execute("SELECT id FROM host_message WHERE message_id = ?", (message_id,)).fetchone()[0]
+    if message_id == 9:
+        await stand.photo(message_id=10, caption="")
+    if why == "a run in vain":
+        stand.conn.execute("UPDATE host_message SET spooled_at = ? WHERE id = ?", (stand.clock(), row_id))
+        stand.turns.preregister("run-1", BOOT, row_id)
+        stand.turns.ended("run-1")
+    now = stand.clock() + 2 * 86_400
+    stand.later(2 * 86_400)
+    with transaction(stand.conn):
+        assert resume_of(stand, core_db[0]).at_resume(now - 2 * 86_400, now) == 1
+    lines = stand.conn.execute("SELECT COUNT(*) FROM outbound WHERE idempotency_key LIKE 'skipped:%'").fetchone()[0]
+    assert lines == 1

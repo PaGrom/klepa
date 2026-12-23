@@ -33,6 +33,7 @@ from ..knowledge import Knowledge
 from ..nudges import NUDGE_TURN_SECONDS, Nudges
 from ..week import WEEK_TURN_SECONDS, Week
 from . import arrange, extraction
+from .ledger import LOOKBACK_SECONDS
 from .queue import HostQueue
 
 READ_SECONDS = 180.0  # a reading's turn, counted only while the host runs
@@ -53,6 +54,15 @@ BUSY = ("rate_limit", "provider", "timeout")
 NOT_COUNTED = (*BUSY, "auth")  # the model was never reached: a back-off, no attempt (#94 M1)
 READABLE = ("stored", "processing", "processed", "failed")  # a record in another state is never read (#94 M3)
 NO_READER = "no_reader"  # a reading cancelled because no reader peer serves its space (#94 M8)
+
+
+# People first: a file whose answer is still to come. Not one told lost, nor one of more than a day ago, which nothing
+# answers and nobody is told of any more (host/ledger.py): it would hold up everybody's facts for ever
+FILES_WAIT = (
+    "SELECT 1 FROM host_message m WHERE m.kind = 'attachment' AND m.answered_at IS NULL AND m.cancelled_at IS NULL "
+    "AND m.missed_at IS NULL AND (m.created_at > ? OR EXISTS (SELECT 1 FROM host_update u "
+    "WHERE u.host_message_id = m.id AND u.issued_at > ?))"
+)
 
 
 class Gate(Protocol):
@@ -284,7 +294,7 @@ class Reader:
                 self._not_started(current)
 
     def _job_ran(self, current: _Current) -> bool:
-        """The gateway ran the unit's job though its launch failed (the CLI gave up on the answer): its reply came, or
+        """The gateway ran the unit's job though its launch failed (no answer came in time): its reply came, or
         its tools ended the unit (1b-4 review I1)."""
         if current.reply is not None:
             return True
@@ -570,8 +580,8 @@ class Reader:
             "SELECT 1 FROM job WHERE state IN ('queued', 'running') UNION ALL "
             "SELECT 1 FROM reading r JOIN evidence e ON e.id = r.evidence_id "
             "WHERE r.state IN ('queued', 'running') AND e.channel != 'vault' UNION ALL "
-            "SELECT 1 FROM host_message WHERE kind = 'attachment' AND answered_at IS NULL AND cancelled_at IS NULL "
-            "LIMIT 1"
+            f"{FILES_WAIT} LIMIT 1",
+            (self.clock() - LOOKBACK_SECONDS,) * 2,
         ).fetchone()
         if busy is not None:
             return False
@@ -618,8 +628,8 @@ class Reader:
             "SELECT 1 FROM reading WHERE state IN ('queued', 'running') UNION ALL "
             "SELECT 1 FROM extraction WHERE state IN ('queued', 'running') UNION ALL "
             "SELECT 1 FROM import_group WHERE state IN ('queued', 'running') UNION ALL "
-            "SELECT 1 FROM host_message WHERE kind = 'attachment' AND answered_at IS NULL AND cancelled_at IS NULL "
-            "LIMIT 1"
+            f"{FILES_WAIT} LIMIT 1",
+            (self.clock() - LOOKBACK_SECONDS,) * 2,
         ).fetchone()
         if waiting is None and not self.quiet() and self._archive_room():
             self._issue_filing(fresh_only=False)

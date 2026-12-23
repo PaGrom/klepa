@@ -17,6 +17,7 @@ turn_failed_owner = "Nisam uspela da odgovorim: nešto se pokvarilo kod mene, de
 spooled = "Sačuvala sam tvoju poruku i odgovoriću čim budem mogla."
 message_lost = "Nisam stigla da odgovorim na ovu poruku. Pošalji je, molim te, ponovo."
 conversation_reset = "Nisam stigla da odgovorim na ovu poruku, pa sam naš razgovor počela iznova. Pošalji je, molim te, ponovo."
+skipped = "Nije me bilo duže od jednog dana, pa na tvoje starije poruke nisam odgovorila. Ako je nešto još važno, piši mi, molim te, ponovo."
 original_failed = "Nisam uspela da pošaljem fajl {name}. Zamoli me ponovo malo kasnije, molim te."
 interim_listening = "🎧 slušam…"
 interim_reading = "📄 čitam…"
@@ -28,6 +29,7 @@ interim_cancelled = "Otkazala sam. Fajl je sačuvan."
 cancelled_named = "Otkazala sam: {what}. Fajl je sačuvan."
 migrated_by = "{name} (preneto)"
 reminder_fire = "Podsećam: {text}"
+reminder_when = "Kada: {when}"
 reminder_from = "od {name}"
 reminder_late = "(zakasnila sam {late})"
 reminder_missed = "(još {count} propušteno dok nisam radila)"
@@ -39,6 +41,8 @@ reminder_not_set = "Nisam uspela da postavim podsetnik: to vreme je već prošlo
 reminder_for_you = "tebi"
 reminder_for_both = "vama oboma"
 reminder_cancelled_by = "{who} otkazuje tvoj podsetnik: {text}"
+reminder_changed_by = "{who} menja tvoj podsetnik: {text}. Sledeći: {when}."
+reminder_changed_now = "{who} menja tvoj podsetnik: {text}."
 reminder_restored_by = "{who} vraća tvoj podsetnik: {text}"
 bill_dropped_by = "{who} uklanja račun: {text}"
 bill_restored_by = "{who} vraća račun: {text}"
@@ -64,6 +68,7 @@ fact_moved_back = "Vratila sam na {date}."
 fact_reminder_dropped = "Podsetnik sam uklonila: stigao bi posle roka. Reci kad da te podsetim."
 fact_button_off = "Pitanje sa dugmetom o podsetniku za drugog je skinuto. Ako je i dalje potreban, reci mi ponovo."
 filed_added = "Dodala sam: {text}"
+filed_added_paid = "Dodala sam, već plaćeno: {text}"
 filed_closed = "Označila sam kao plaćeno: {text}"
 filed_period = "Dodala sam račun: {text}, {period}"
 nudge_header = "Za plaćanje:"
@@ -164,6 +169,92 @@ birthdays = { one = "{n} rođendan", few = "{n} rođendana", other = "{n} rođen
 # #680: how the words that call a day a birthday begin; lower case
 [birthday]
 words = ["rođen", "rodjen", "рођен"]
+
+# #786: a member named in what a person says (klepa_core/called.py). short: the names of one person, a line each (with a
+# stem where a letter falls out, or a case that changes one); doubtful: a name's forms that are everyday words too, here
+# or in another of the family's languages, and count only with a capital inside a sentence; everyone: phrases that ask
+# for the whole family; asking: how the words that ask for a reminder begin; endings: what takes the place of a name's
+# last letter in its cases, by how the name ends, "-" for one that keeps it
+[names]
+short = [
+    "Aleksandar Alexander Aleksandr Saša Aca",
+    "Aleksandra Saša Sandra",
+    "Ana Anica",
+    "Branislav Bane",
+    "Dragan Gagi",
+    "Đorđe Djordje George Đoka",
+    "Dušan Dule Duško",
+    "Goran Goca",
+    "Ivana Iva Ivanka",
+    "Jelena Jeca Lena",
+    "Jovan Joca",
+    "Katarina Kaća Kata",
+    "Ljubica Ljuba",
+    "Marija Maria Maša Mara",
+    "Marko Mare",
+    "Milan Mića",
+    "Milica Mica",
+    "Miloš Miško",
+    "Mirjana Mira",
+    "Miroslav Mirko",
+    "Nebojša Neša",
+    "Nemanja Neša",
+    "Nikola Nidža",
+    "Olivera Olja",
+    "Petar Petr Pera",
+    "Slobodan Sloba Boban",
+    "Snežana Sneža",
+    "Stefan Stefi",
+    "Svetlana Ceca",
+    "Tatjana Tanja",
+    "Vladimir Vlada",
+    "Zoran Zoki",
+    "Andrej",
+    "Luka",
+    "Filip",
+    "Teodora Tea",
+    "Sofija",
+    "Lazar Laza",
+    "Dragana Gaga",
+    "Vesna",
+    "Biljana Bilja",
+    "Gordana Goca",
+    "Ljiljana Ljilja",
+    "Nenad Neša",
+    "Predrag Peđa",
+    "Dejan",
+    "Igor",
+    "Uroš",
+    "Vuk",
+    "Jovana Joka",
+]
+doubtful = [
+    "masa mase masi masu",
+    "zora zore zori zoru",
+    "marka marke marku",
+    "vlada vlade vladi vladu vladom",
+    "mira mire miri miru mirom",
+    "pera pere peri peru perom",
+    "mare mari",
+    "mila milo mile",
+    "luka luke luku lukom",
+    "vuk vuka vuku",
+    "ljuba ljube",
+    "bane bana",
+    "sam dan tom",
+]
+everyone = ["podseti nas", "podsećaj nas", "podsjeti nas", "podsetite nas", "nas oboje", "nas dvoje", "sve nas", "подсети нас", "подсећај нас", "нас обоје", "нас двоје"]
+asking = ["podset", "podseć", "podsjet", "podsjeć", "подсет", "подсећ", "подсјет", "подсјећ"]
+
+[names.endings]
+"a" = "e i u om"
+"e" = "a u em"
+"o" = "a u om"
+"а" = "е и у ом"
+"е" = "а у ем"
+"о" = "а у ом"
+"ј" = "ја ју јем"
+"-" = "a u om em а у ом ем"
 
 [progress]
 reading = "📄 čitam: {done} od {total} {of_units}…"
@@ -276,7 +367,10 @@ alert_host_silent = "⚠️ Adapter hosta ćuti već tri minuta, pa je host na �
 alert_host_exited = "⚠️ Gateway hosta se sam zaustavio. Jezgro ga ponovo pokreće; dok ne prođe proveru, nove poruke čekaju, odgovor stiže kasnije."
 alert_host_turn_failed = "⚠️ Poruka je ostala bez odgovora: model nije uspeo ({reason}). Ako je razlog auth, token modela više ne radi: pokreni\n{klepa} host login --config {config}\nAko je razlog billing, proveri kredit i limite naloga modela."
 alert_host_turn_refused = "⚠️ Poruka nije stigla do modela ({reason}): osoba je zamoljena da pita kasnije, i poruka je ostala bez odgovora."
+alert_service_peek_full = "⚠️ Gateway ne radi, a u Telegramu ga čeka sto ili više poruka, pa možda neću videti šta ovde pritisneš ili napišeš. Proveri ga na Macu\n{klepa} host status --config {config}"
 alert_spool_held = "⚠️ Poruku koju je porodični bot sačuvao dok Jezgro nije bilo dostupno nije bilo moguće preuzeti. Pošiljalac je zamoljen da je pošalje ponovo. Zapis je u {folder}, kao .held fajl."
+alert_tools_missing = "⚠️ Klepa je upravo nekome odgovorila bez dela svojih alata ({tools}), pa je možda rekla da nešto ne može da nađe ili zabeleži. Sa sledećom porukom pokušava ponovo. Ako se ponovi, proveri gateway:\n{klepa} host status --config {config}"
+alert_tabs_unbound = "⚠️ OpenClaw mi više ne dozvoljava da spojim moju karticu i ostatak četa u jedan razgovor. Za mene je to i dalje jedan razgovor, ali u mojoj kartici odgovori stižu malo kasnije. Ništa se ne gubi."
 alert_host_update_unread = "⚠️ Host je predao nešto što Core nije mogao da pročita ({shape}), pa niko nije odgovorio. Možda je ažuriranje gateway-a promenilo format četova."
 alert_host_model_auth = "⚠️ Model nije prihvatio prijavu: dok ponovo ne proradi, ljudi dobijaju fiksni odgovor. Pokreni\n{klepa} host login --config {config}\nnovi setup-token za Claude, ili se ponovo prijavi na ChatGPT. Ako je host zaustavljen, pritisni Resume."
 alert_host_model_unavailable = "⚠️ Model nije odgovorio na početnu proveru ({reason}). Host ipak radi: na svaku poruku ljudi dobijaju izvinjenje dok model ponovo ne odgovori."
@@ -284,6 +378,47 @@ alert_egress_failed = "⚠️ Proksi za odlazni saobraćaj ne može da se pokren
 alert_processing_unavailable = "⚠️ Prilozi se čuvaju, ali se ne čitaju ({missing}). Čekaju: kada se instalira ono što nedostaje i jezgro ponovo pokrene, biće pročitani."
 alert_memory_search_degraded = "⚠️ Pretraga memorije radi samo po ključnim rečima: fajlovi lokalne pretrage nedostaju ili su izmenjeni. Beleške se i dalje čuvaju. Da ponovo preuzmete fajlove: {command} host install --config {config}"
 alert_web_search_no_key = "⚠️ Pretraga interneta ne radi: nema Brave ključa. Da sačuvate ključ: {command} web-search key --config {config}"
+module_card_needed_by = "Potreban za: {modules}"
+module_card_needs = "Radi samo uz: {modules}. Što nedostaje, instalira se zajedno s njim; do njihovih podataka nema pristup."
+module_needs_changed = "Ono što je potrebno modulu {title} promenilo se od zahteva. Ništa nije instalirano: pokrenite instalaciju ponovo."
+module_too = "Uz njega je uključeno i ono što mu treba: {modules}."
+module_needed = "Ništa se nije promenilo: {title} je potreban za {modules}."
+module_unneeded = "Ovi moduli više nikome nisu potrebni: {modules}. Uklanjanje:\n{klepa} module remove <ime> --config {config}"
+alert_module_missing = "⚠️ Datoteke ovih modula su nestale, pa ne rade: {modules}. Instalirajte svaki ponovo:\n{klepa} module install <fascikla ili ime> --config {config}"
+alert_module_changed = "⚠️ Ovi moduli više nisu ono što ste dozvolili, pa ih Klepa ne pokreće: {modules}. Instalirajte svaki ponovo da vidite šta sada radi:\n{klepa} module install <fascikla ili ime> --config {config}"
+alert_module_data_emptied = "⚠️ Ovi moduli su čuvali previše na Mac-u, pa je Klepa ispraznila njihove fascikle: {modules}. Ono što su sačuvali je obrisano; moduli rade dalje."
+module_card = "🧩 Novi modul traži dozvolu: {title} {version}\nAutor: {author}\nOdakle: {source}"
+module_card_update = "🧩 Ažuriranje modula: {title} {old} → {version}\nAutor: {author}\nOdakle: {source}"
+module_source_shipped = "deo Klepe"
+module_card_hosts = "Na internetu može samo do: {hosts}"
+module_card_no_hosts = "Nema pristup internetu."
+module_card_tools = "Šta radi:"
+module_tool_read = "čita nalog same osobe"
+module_tool_query = "šalje Klepino pitanje svom servisu"
+module_card_words = "Šta Klepa saznaje o njemu, doslovno:"
+module_card_provider = "Sve što pročita dobija i dobavljač modela, kao i ostalo što Klepa čita."
+module_card_tenants = "Iza jedne adrese može biti mnogo tuđih naloga, pa verujete i autoru."
+module_card_skills = "Veštine (skills) iz njegove fascikle se ne koriste."
+module_card_over = "Ne staje u Klepino uputstvo, preko granice od {limit} tokena:"
+module_over_line = "{person}: tokena viška {over}"
+module_all_button = "Dozvoli svima"
+module_me_button = "Samo meni"
+module_update_button = "Ažuriraj"
+module_no_button = "Ne"
+module_installed = "Modul {title} je instaliran. Kome je dostupan: {people}."
+module_updated = "Modul {title} je ažuriran na {version}."
+module_declined = "Modul nije instaliran."
+module_changed = "Fajlovi modula su se promenili posle kartice. Ništa nije instalirano: instalirajte ga ponovo."
+module_gone = "Ovog zahteva više nema. Instalirajte modul ponovo."
+module_same = "Modul {title} {version} je već instaliran iz istih fajlova."
+module_unusable = "Modul nije mogao da se instalira. Da vidite zašto:\n{klepa} module check <fascikla> --config {config}"
+module_too_long = "Kartica modula {title} ne staje u jednu poruku, a ono što odobravate ne sme da se skrati. Modul nije instaliran."
+module_full = "Ništa nije promenjeno: sa modulom {title} Klepino uputstvo bi prešlo granicu."
+module_on = "Modul {title} je uključen. Za koga: {person}."
+module_off = "Modul {title} je isključen. Za koga: {person}."
+module_removed = "Modul {title} je uklonjen, sa svime što je čuvao."
+module_unknown = "Nema takvog modula ili osobe; ništa nije promenjeno."
+module_failed = "Nije uspelo, razlog je u Klepinom dnevniku. Pokušajte ponovo."
 alert_reading_stuck = "⚠️ Gateway pet puta nije preuzeo čitanje fotografije ili skenirane strane. Čitanje čeka ponovno pokretanje jezgra; do tada pretraga ne nalazi tu stranu."
 alert_reader_reset_failed = "⚠️ Jezgro ne može da poništi sesiju pozadinskog čitača u gateway-u, pa se fotografije i skenovi za sada ne čitaju. Proveri gateway:\n{klepa} host status --config {config}"
 alert_jobs_not_starting = "⚠️ Gateway odbija da pokrene Klepin rad u pozadini: čitanje fotografija i skenova, traženje činjenica i rokova u dokumentima, pregled nedelje. Pokušaću ponovo kasnije; proveri gateway:\n{klepa} host status --config {config}"
@@ -326,6 +461,10 @@ words = [
     "три", "увече", "уклони", "уплата", "уторак", "уторка", "ујутру", "хвала", "хоћу", "целе", "цели", "цео",
     "четвртак", "четвртка", "један", "једна", "једно", "још", "јуче", "њих",
 ]
+
+# #728: words that point at something: a file may come right behind them, so Klepa looks for one a moment longer
+[pointing]
+words = ["ovo", "ovaj", "ova", "ovu", "ove", "ovi", "ovih", "ovog", "ovoga", "ovom", "ovome", "ovim", "evo", "ovde", "ово", "овај", "ова", "ову", "ове", "ови", "ових", "овог", "овога", "овом", "овоме", "овим", "ево", "овде"]
 
 [cancel]
 words = ["otkaži", "otkazi", "откажи", "stop", "стоп", "cancel"]

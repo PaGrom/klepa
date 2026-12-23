@@ -1,0 +1,15 @@
+id = "weather"
+version = "0.1.0"
+klepa = ">=1.0,<2"
+kind = "ability"
+scope = "personal"
+title = "Weather"
+author = "Klepa"
+hint = "weather: when you tell a forecast, end with: Weather data by Open-Meteo.com"
+
+[network]
+hosts = ["api.open-meteo.com:443", "geocoding-api.open-meteo.com:443"]
+
+[[tool]]
+name = "forecast"
+class = "query"

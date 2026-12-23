@@ -35,9 +35,11 @@ TEXT_KEYS = (
     "spooled",
     "message_lost",
     "conversation_reset",
+    "skipped",  # #323: what waited through a long pause is not answered
     "original_failed",
     "migrated_by",
     "reminder_fire",
+    "reminder_when",
     "reminder_from",
     "reminder_late",
     "reminder_missed",
@@ -49,6 +51,8 @@ TEXT_KEYS = (
     "reminder_for_you",
     "reminder_for_both",
     "reminder_cancelled_by",
+    "reminder_changed_by",
+    "reminder_changed_now",
     "reminder_restored_by",
     "bill_dropped_by",
     "bill_restored_by",
@@ -74,6 +78,7 @@ TEXT_KEYS = (
     "fact_reminder_dropped",
     "fact_button_off",
     "filed_added",  # bills PR 2a: what a fresh filing did
+    "filed_added_paid",  # paid before the notice went (#784)
     "filed_closed",
     "filed_period",
     "nudge_header",
@@ -173,6 +178,8 @@ TEXT_KEYS = (
     "workflow_summary_empty",
 )
 TEXT_FIELDS: dict[str, tuple[str, ...]] = {
+    "reminder_changed_by": ("who", "text", "when"),
+    "reminder_changed_now": ("who", "text"),
     "unfiled_named": ("files",),
     "cancelled_named": ("what",),
     "original_failed": ("name",),
@@ -371,8 +378,11 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_host_failed": ("reason",),
     "alert_host_turn_failed": ("reason", "klepa", "config"),
     "alert_host_turn_refused": ("reason",),
+    "alert_service_peek_full": ("klepa", "config"),
     "alert_spool_held": ("folder",),
     "alert_host_update_unread": ("shape",),
+    "alert_tools_missing": ("tools", "klepa", "config"),
+    "alert_tabs_unbound": (),
     "alert_host_model_auth": ("klepa", "config"),
     "alert_host_model_unavailable": ("reason",),
     "alert_host_silent": (),
@@ -381,6 +391,47 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_processing_unavailable": ("missing",),
     "alert_memory_search_degraded": ("command", "config"),
     "alert_web_search_no_key": ("command", "config"),
+    "module_card_needed_by": ("modules",),
+    "module_card_needs": ("modules",),
+    "module_needs_changed": ("title",),
+    "module_too": ("modules",),
+    "module_needed": ("title", "modules"),
+    "module_unneeded": ("modules", "klepa", "config"),
+    "alert_module_missing": ("modules", "klepa", "config"),
+    "alert_module_changed": ("modules", "klepa", "config"),
+    "alert_module_data_emptied": ("modules",),
+    "module_card": ("title", "version", "author", "source"),
+    "module_card_update": ("title", "old", "version", "author", "source"),
+    "module_source_shipped": (),
+    "module_card_hosts": ("hosts",),
+    "module_card_no_hosts": (),
+    "module_card_tools": (),
+    "module_tool_read": (),
+    "module_tool_query": (),
+    "module_card_words": (),
+    "module_card_provider": (),
+    "module_card_tenants": (),
+    "module_card_skills": (),
+    "module_card_over": ("limit",),
+    "module_over_line": ("person", "over"),
+    "module_all_button": (),
+    "module_me_button": (),
+    "module_update_button": (),
+    "module_no_button": (),
+    "module_installed": ("title", "people"),
+    "module_updated": ("title", "version"),
+    "module_declined": (),
+    "module_changed": (),
+    "module_gone": (),
+    "module_same": ("title", "version"),
+    "module_unusable": ("klepa", "config"),
+    "module_too_long": ("title",),
+    "module_full": ("title",),
+    "module_on": ("title", "person"),
+    "module_off": ("title", "person"),
+    "module_removed": ("title",),
+    "module_unknown": (),
+    "module_failed": (),
     "alert_reading_stuck": (),
     "alert_reader_reset_failed": ("klepa", "config"),
     "alert_jobs_not_starting": ("klepa", "config"),
@@ -452,7 +503,13 @@ class Locale:
     config_path: str = "<config>"  # its config, quoted
     months: Mapping[int, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #429: words that back a date
     common: tuple[str, ...] = ()  # #653: words that name no thing
+    pointing: tuple[str, ...] = ()  # #728: words that point at something
     birth: tuple[str, ...] = ()  # #680: how the words of a birthday begin
+    short_names: tuple[str, ...] = ()  # #786: names that are one person's, each group in one line
+    name_endings: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # by how the name ends
+    doubtful: tuple[str, ...] = ()  # #786: a name's forms that are everyday words too
+    everyone: tuple[str, ...] = ()  # #786: phrases that ask for the whole family
+    asking: tuple[str, ...] = ()  # #786: how the words that ask for a reminder begin
     counts: Mapping[str, Mapping[str, str]] = dataclasses.field(default_factory=dict)  # #680
 
     def text(self, key: str) -> str:
@@ -521,6 +578,12 @@ def common_words() -> frozenset[str]:
 
 
 @functools.cache
+def pointing_words() -> frozenset[str]:
+    """#728: every locale's words that point at something (as `month_words`)."""
+    return frozenset(word for code in available_locales() for word in load_locale(code).pointing)
+
+
+@functools.cache
 def birth_words() -> frozenset[str]:
     """#680: every locale's beginnings of words that call a day a birthday (as `month_words`)."""
     return frozenset(word for code in available_locales() for word in load_locale(code).birth)
@@ -579,6 +642,9 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
             raise fail(f"months.{number} must be a non-empty list of lower-case words")
         if any("." in name or not name.isalpha() for name in names):
             raise fail(f"months.{number}: a month word is letters only, without its dot")
+    pointing = (raw.get("pointing") or {}).get("words") or []  # a locale without them leaves it to the others'
+    if not isinstance(pointing, list) or not all(is_text(word) for word in pointing):
+        raise fail("pointing.words must be a list of words")
     common = (raw.get("common") or {}).get("words") or []  # a locale without them leaves it to the others'
     if not isinstance(common, list) or not all(is_text(word) and word == word.lower() for word in common):
         raise fail("common.words must be a list of lower-case words")
@@ -604,6 +670,14 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     birth = (raw.get("birthday") or {}).get("words") or []  # as common: a locale without them leaves it to the others'
     if not isinstance(birth, list) or not all(is_text(word) and word == word.lower() for word in birth):
         raise fail("birthday.words must be a list of lower-case words")
+    names = raw.get("names") or {}  # as common: a locale without them leaves it to the others'
+    for key in ("short", "doubtful", "everyone", "asking"):
+        lines = names.get(key) or []
+        if not isinstance(lines, list) or not all(is_text(line) for line in lines):
+            raise fail(f"names.{key} must be a list of texts")
+    endings = names.get("endings") or {}
+    if not isinstance(endings, dict) or not all(is_text(k) and is_text(v) for k, v in endings.items()):
+        raise fail("names.endings must give what a name ends in its endings, in one text")
     counts = raw.get("counts") or {}
     for key, fields in COUNT_FIELDS.items():
         forms = counts.get(key)
@@ -637,10 +711,16 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         shared_folder=spaces["shared_folder"],
         private_keywords=tuple(keywords),
         cancel_words=tuple(word.casefold() for word in words),
+        pointing=tuple(word.casefold() for word in pointing),
         progress_texts={key: progress[key] for key in PROGRESS_FIELDS},
         progress_units={unit: {c: progress[unit][c] for c in PLURAL_RULES[rule][0]} for unit in PROGRESS_UNITS},
         months={int(number): tuple(names) for number, names in months.items()},
         common=tuple(common),
         birth=tuple(birth),
+        short_names=tuple(names.get("short") or []),
+        name_endings={letter: tuple(those.split()) for letter, those in endings.items()},
+        doubtful=tuple(word for line in names.get("doubtful") or [] for word in line.split()),
+        everyone=tuple(names.get("everyone") or []),
+        asking=tuple(names.get("asking") or []),
         counts={key: {c: counts[key][c] for c in PLURAL_RULES[rule][0]} for key in COUNT_FIELDS},
     )

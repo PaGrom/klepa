@@ -9,6 +9,9 @@ stand-in of its own, and maps them back on the way out. A member whose chat cann
 before. There is no table until every member was read once (a table of ids alone would open the plugin's gate with
 last names unmasked), and an unread member is asked again every half minute. A chat Telegram does not know (a member
 who never wrote the bot) is read as one with no names.
+
+A member who left stays in the table (#703): old conversations, notes and facts name them still. Telegram is not asked
+about them; the names they were read with go as past ones, which never take a current member's.
 """
 
 from __future__ import annotations
@@ -67,6 +70,7 @@ class Masks:
             None if conn is not None else {member.person_id: k for k, member in enumerate(self.members, start=1)}
         )
         self.past: dict[str, dict[str, list[str]]] = {}
+        self.gone: list[tuple[Member, int]] = []  # who left, with their index
 
     async def refresh(self) -> None:
         unread = False
@@ -87,8 +91,11 @@ class Masks:
         if unread:
             self.events.log("names_unread", None)
         if self.conn is not None:
-            self.indexes = standins.assign(self.conn, self.members, taken=standins.taken_on_disk(*self.roots))
+            taken = standins.taken_on_disk(*self.roots)
+            indexes = standins.assign(self.conn, self.members, taken=taken)
+            self.gone = standins.gone(self.conn, self.members, taken=taken)
             self.past = standins.forms(self.conn)
+            self.indexes = indexes  # last: the table is served once all of it is there
 
     def next_wait(self) -> float:
         return REFRESH_SECONDS if self.complete() else RETRY_SECONDS
@@ -98,18 +105,19 @@ class Masks:
 
     def table(self) -> list[dict[str, Any]] | None:
         """Each member's id, stand-in (`member<k>`), name in Klepa, last name and username, and the last names and
-        usernames they were read with before; None until every member was read once."""
+        usernames they were read with before; then who left, by the past ones alone. None until every member was read
+        once."""
         if not self.complete() or self.indexes is None:
             return None
-        indexes, past = self.indexes, self.past
+        past = self.past
         rows = []
-        for member in self.members:
+        for member, k in [*((member, self.indexes[member.person_id]) for member in self.members), *self.gone]:
             last_name, username = self.read.get(member.telegram_id, ("", ""))
             seen = past.get(member.person_id, {})
             rows.append(
                 {
                     "id": str(member.telegram_id),
-                    "stand_in": f"member{indexes[member.person_id]}",
+                    "stand_in": f"member{k}",
                     "name": member.name,
                     "last_name": last_name,
                     "username": username,

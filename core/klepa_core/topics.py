@@ -31,6 +31,15 @@ START_FIRST_RETRY_SECONDS = (
 )
 
 
+def tab_of(conn: sqlite3.Connection, chat_id: int) -> int | None:
+    """Klepa's own tab in the chat, where the conversation goes on; None when the chat has no tabs."""
+    try:
+        row = conn.execute("SELECT thread_id FROM topic WHERE chat_id = ? AND purpose = ?", (chat_id, CHAT)).fetchone()
+    except sqlite3.OperationalError:  # an install that never had tabs has no such table
+        return None
+    return None if row is None else int(row[0])
+
+
 def topic_purpose(conn: sqlite3.Connection, chat_id: int, thread_id: int) -> str | None:
     """What Klepa made the chat's topic for, or None: not Klepa's topic, or no topics were ever made."""
     try:

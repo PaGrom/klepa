@@ -135,3 +135,36 @@ def test_own_words_with_the_persons_own_photo_are_theirs(core_db):
 def test_a_voice_note_and_words_typed_after_it_are_both_theirs(core_db):
     said_aloud = sent_with(core_db, kind="voice", mime="audio/ogg", job="voice", page="spoken", text_first=False)
     assert said_aloud == "spoken\n\nmine"
+
+
+STRICT = [
+    ({}, True),
+    ({"via_bot": True, "as_sent": True}, False),
+    ({"via_bot": {"id": 5, "is_bot": True}, "from": {"first_name": "A"}}, False),
+]
+
+
+@pytest.mark.parametrize(("extra", "theirs"), STRICT)
+def test_strictly_own_is_no_inline_bots_text(own, extra, theirs):
+    """#786: what a reminder for another person may be set by. As a source of memory nothing changes."""
+    messages, queue, _, journal = own
+    message = {"message_id": 10, "chat": {"id": OWNER}, "text": "mine"} | extra
+    journal.append_batch([{"update_id": 1, "message": message}], "t")
+    queue.enqueue(1, OWNER, 10, OWNER, 1)
+    assert messages.text(OWNER, 10, OWNER) == "mine"
+    assert messages.text(OWNER, 10, OWNER, strict=True) == ("mine" if theirs else None)
+
+
+@pytest.mark.parametrize(("extra", "theirs"), [
+    ({}, False), ({"as_sent": True}, True), ({"core_turn": True}, True), ({"from": {"first_name": "A"}}, True),
+])  # fmt: skip
+def test_strictly_own_is_a_joined_text_only_when_its_own_copy_was_read(own, extra, theirs):
+    """#786: unread, it may be a forward nobody marked."""
+    messages, queue, conn, journal = own
+    record(conn, "doc1", chat_id=OWNER, message_id=10, kind="file", name="a.pdf")
+    queue.enqueue_attachment(OWNER, [(1, 10, "doc1")])
+    message = {"message_id": 11, "chat": {"id": OWNER}, "text": "mine"} | extra
+    journal.append_batch([{"update_id": 2, "message": message}], "t")
+    queue.enqueue(2, OWNER, 11, OWNER, 1)
+    joined(conn, row_id(conn, 10), row_id(conn, 11))
+    assert messages.text(OWNER, 10, OWNER, strict=True) == ("mine" if theirs else None)

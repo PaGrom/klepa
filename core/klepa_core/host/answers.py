@@ -65,14 +65,25 @@ class QuickAnswers:
         self.outbox = outbox  # the family bot's: the buttons go from a message Core took
         self.queue = queue  # a press reaches the model as the person's message
         self.clock = clock
-        self._offered: dict[tuple[int, int], tuple[float, list[str]]] = {}
+        self._offered: dict[tuple[int, int], tuple[float, list[str], str]] = {}
 
-    def offer(self, chat_id: int, reply_to: int, labels: Sequence[str]) -> None:
-        """The model's answer to this message of the person's goes with these buttons."""
-        self._offered[(chat_id, reply_to)] = (self.clock(), checked(labels))
-        stale = [key for key, (at, _) in self._offered.items() if self.clock() - at > OFFER_SECONDS]
+    def offer(self, chat_id: int, reply_to: int, labels: Sequence[str], run: str = "") -> None:
+        """The answer of this run of the model's to this message of the person's goes with these buttons."""
+        self._offered[(chat_id, reply_to)] = (self.clock(), checked(labels), run)
+        self._forget_stale()
+
+    def _forget_stale(self) -> None:
+        stale = [key for key, (at, _, _) in self._offered.items() if self.clock() - at > OFFER_SECONDS]
         for key in stale:
             del self._offered[key]
+
+    def answered_by(self, chat_id: int, reply_to: int, run: str) -> None:
+        """The answer that was sent is this run's: what an earlier run offered, whose own answer never came, does not
+        go on it (#383)."""
+        self._forget_stale()
+        offer = self._offered.get((chat_id, reply_to))
+        if offer is not None and offer[2] != run:
+            del self._offered[(chat_id, reply_to)]
 
     def attach(self, chat_id: int, reply_to: int, sent_message_id: int | None) -> bool:
         """OpenClaw sent the model's answer to this message of the person's (1b-8, #350): the offered buttons go on

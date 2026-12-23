@@ -6,10 +6,12 @@ afresh on an empty core.db, journal and documents folder, a new fake Telegram an
 gateway knows. Core takes the running gateway through its whole gate, as after its own restart, and restarts it by
 itself when the config is another one.
 
-What a test leaves in the gateway could reach the next one. Its sessions are deleted and its chats reset, as Core
-forgets one (sessions.py): without the reset the next turn would carry their last messages, which OpenClaw's Telegram
-plugin remembers. A gateway is kept only after a test that passed, whose model never failed (OpenClaw then keeps away
-from the provider for a while), and that left nothing under way. After any other it goes, and the next test starts one.
+What a test leaves in the gateway could reach the next one. Its chats are reset, as Core forgets one (sessions.py), and
+all other sessions deleted. Not a chat's: with no reset time of a session OpenClaw's Telegram plugin puts the last
+messages it remembers into the next turn, and a reset after a delete makes the chat the gateway owner's, whose tools
+change their names (#766). A gateway is kept only after a test that passed, whose model never failed (OpenClaw then
+keeps away from the provider for a while), that left nothing under way, and no chat of the gateway owner's. After any
+other it goes, and the next test starts one.
 What stays besides: gateway.log, and what the plugin holds in memory under ids that no later test uses.
 """
 
@@ -33,12 +35,12 @@ from pathlib import Path
 from typing import Any
 
 from helpers import query, wait_until
-from klepa_core.host import reference
+from klepa_core import app as core_app
+from klepa_core.host import reference, sessions
 from klepa_core.host import runtime as rt
 from klepa_core.host.gateway import NOT_LOADED
 
 log = logging.getLogger(__name__)
-FORGET = Path(__file__).with_name("forget-sessions.mjs")
 STAYS = {"host", "keys"}  # of the data folder: the gateway's own, and the key the plugin signs with
 QUIET_SECONDS = 1.0  # nothing under way for this long: the plugin's last word to Core is through
 SETTLE_SECONDS = 15.0
@@ -207,21 +209,31 @@ async def quiet(live: Any, model: Any) -> bool:
 
 async def emptied(cfg: Any, model: Any) -> bool:
     """Once Core has stopped: nothing of the test is left in the gateway that a next one could meet."""
-    runtime, layout = rt.Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
-    argv = [str(runtime.node), str(FORGET), str(runtime.openclaw_entry.parent)]
-    env = rt.gateway_env(runtime, layout) | {"OPENCLAW_PROFILE": rt.PROFILE}
-    said = ""
-    with contextlib.suppress(ValueError, IndexError, OSError, subprocess.TimeoutExpired, sqlite3.Error):
-        result = await asyncio.to_thread(rt._run, argv, env=env, timeout=60)
-        said = (result.stdout or result.stderr)[-300:]
-        left = json.loads(result.stdout.strip().split("\n")[-1])
-        for path in layout.state_dir.glob("agents/*/sessions/*.deleted.*"):  # as Core removes them (sessions.py)
-            path.unlink(missing_ok=True)
-        if result.returncode == 0 and left == [] and not model.busy and not _undelivered(cfg):
-            log.info("the gateway is kept")
-            return True
-    log.info("the gateway is not kept: something of the test stays in it: %s", said)
-    return False
+    why = await asyncio.to_thread(_emptied, core_app._session_call(cfg), reference.layout_of(cfg))
+    if why is None and (model.busy or _undelivered(cfg)):
+        why = "something is under way"
+    log.info("the gateway is kept" if why is None else f"the gateway is not kept: {why}")
+    return why is None
+
+
+def _emptied(call: sessions.Call, layout: reference.HostLayout) -> str | None:
+    """None, or why the gateway cannot serve another test. The reason names no session, for it goes to the log."""
+    try:
+        rows = sessions.listed(call)
+        chats = [row for row in rows if ":telegram:" in str(row.get("key"))]
+        if any(sessions.gateway_made(row) for row in chats):
+            return "a chat is the gateway owner's"
+        for row in chats:
+            if not sessions.reset(call, layout, str(row["key"])):
+                return "a chat was not reset"
+        others = {str(row["key"]) for row in rows if row not in chats and not str(row["key"]).endswith(":main")}
+        for key in others:  # an agent's main session stays
+            if not sessions.delete_one(call, layout, key, again=sessions.DELETE_AGAIN_SECONDS):
+                return "a session was not deleted"
+        left = set(sessions.listed_keys(call)) - {str(row["key"]) for row in chats}
+        return None if all(key.endswith(":main") for key in left) else "a session came back"
+    except (rt.HostRuntimeError, OSError) as exc:
+        return f"the gateway did not answer: {type(exc).__name__}"
 
 
 def _open(cfg: Any) -> bool:
