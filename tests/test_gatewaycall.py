@@ -318,14 +318,15 @@ class Events(list):
 
 async def test_the_channel_the_launches_and_the_forgets_go_to_cores_own_gateway(core_cfg, fake):
     async def running(ws, frame):
-        payload = {"channelAccounts": {"telegram": [{"running": True}]}, "ok": True, "archived": []}
+        rows = [{"key": "agent:m1:telegram:direct:1", "sessionId": "s1"}]
+        payload = {"channelAccounts": {"telegram": [{"running": True}]}, "ok": True, "sessions": rows}
         await fake.say(ws, frame, payload=payload)
 
     fake.answer = running
     assert await app._channel(core_cfg, Events()).running() is True
     assert (await app._agent_rpc(core_cfg)({"message": "hi"}))["ok"] is True
     assert await app._forget_chat(core_cfg)("agent:m1:telegram:direct:1") is True
-    methods = ["channels.status", "agent", "sessions.list", "sessions.delete", "sessions.reset"]
+    methods = ["channels.status", "agent", "sessions.list", "sessions.reset"]
     assert [method for method, _ in fake.asked] == methods
 
 
@@ -334,7 +335,7 @@ async def test_each_kind_of_call_has_its_limit(core_cfg, monkeypatch):
 
     def blocking(gateway, method, params, *, seconds):
         limits[method] = seconds
-        return {}
+        return {"sessions": [{"key": "agent:m1:telegram:direct:1"}]}
 
     async def awaited(gateway, method, params, *, seconds, expect_final=False):
         return blocking(gateway, method, params, seconds=seconds)
@@ -343,8 +344,9 @@ async def test_each_kind_of_call_has_its_limit(core_cfg, monkeypatch):
     monkeypatch.setattr(gatewaycall, "call_blocking", blocking)
     await app._channel(core_cfg, Events()).rpc("channels.status", {})  # the supervisor's loop waits for it
     await app._agent_rpc(core_cfg)({})
-    app._session_call(core_cfg)("sessions.list", {})
-    assert limits == {"channels.status": 10.0, "agent": 30.0, "sessions.list": 30.0}
+    await app._forget_chat(core_cfg)("agent:m1:telegram:direct:1")
+    assert limits.pop("sessions.list") == pytest.approx(30.0, abs=1)  # for all pages of it
+    assert limits == {"channels.status": 10.0, "agent": 30.0, "sessions.reset": 30.0}
     await app._agent_probes(core_cfg, Events())[0]("agent:main:klepa-probe:ab12", 150.0)
     assert limits["agent"] == 155.0
 

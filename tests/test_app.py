@@ -702,7 +702,8 @@ async def test_a_probes_session_is_deleted_not_reset(make_config, short_dir, tmp
 
     calls = []
     monkeypatch.setattr(sessions, "delete_one", lambda call, layout, key: calls.append(("delete_one", key)) or True)
-    monkeypatch.setattr(sessions, "forget", lambda call, layout, key: calls.append(("forget", key)) or True)
+    for other in ("reset", "begin_anew"):
+        monkeypatch.setattr(sessions, other, lambda *args, **kw: calls.append(args))
     _, forget = app._agent_probes(channel_cfg(make_config, short_dir, tmp_path), None)
     assert await forget("agent:m1:klepa-modelprobe:ab12cd34ef56") is True
     assert calls == [("delete_one", "agent:m1:klepa-modelprobe:ab12cd34ef56")]

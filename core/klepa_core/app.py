@@ -701,7 +701,6 @@ def _offer_models_when_gone(
 # how long each kind of call to Core's own gateway may take in all
 CHANNEL_CALL_SECONDS = 10.0  # the supervisor's loop and Core's stop wait for these
 AGENT_CALL_SECONDS = 30.0  # until the gateway has taken the run
-SESSION_CALL_SECONDS = 30.0  # a delete writes the transcript's archive
 # a probe's call outlives the gate's own time for it, and the gate ends it: one that gave up at the same moment would
 # read as OpenClaw's refusal where the hooks were silent
 PROBE_EXTRA_SECONDS = 5.0
@@ -716,8 +715,8 @@ def _session_call(cfg: Config) -> sessions.Call:
     """The gateway's session methods, for the worker threads of host/sessions.py."""
     gateway = _own_gateway(cfg)
 
-    def made(method: str, params: dict[str, object]) -> dict[str, Any]:
-        return gatewaycall.call_blocking(gateway, method, params, seconds=SESSION_CALL_SECONDS)
+    def made(method: str, params: dict[str, object], seconds: float) -> dict[str, Any]:
+        return gatewaycall.call_blocking(gateway, method, params, seconds=seconds)
 
     return made
 
@@ -858,7 +857,8 @@ def _ledger_parts(
     layout, adapter = reference.layout_of(cfg), host.adapter
 
     async def reset(key: str) -> bool:
-        return await asyncio.to_thread(sessions.reset, _session_call(cfg), layout, key)
+        began = await asyncio.to_thread(sessions.begin_anew, _session_call(cfg), layout, key, topics=False)
+        return began != "failed"  # a session that is gone has no cut turn any more
 
     return (lambda: adapter.boots.boot_id), reset
 
@@ -1001,14 +1001,36 @@ def _processing(cfg: Config, conn: sqlite3.Connection, alerts: Alerts, events: E
 
 
 def _forget_chat(cfg: Config) -> Callable[[str], Awaitable[bool]]:
-    """Forget a person's chat, by its id, its topics' sessions too (1b-7a, F5)."""
+    """Begin a person's chat anew, by its id, its topics' sessions too (1b-7a, F5)."""
     assert cfg.host is not None
     layout = reference.layout_of(cfg)
 
     async def forget(key: str) -> bool:
-        return await asyncio.to_thread(sessions.forget_chat, _session_call(cfg), layout, key)
+        return await asyncio.to_thread(sessions.begin_anew, _session_call(cfg), layout, key) != "failed"
 
     return forget
+
+
+def _remake_chat(cfg: Config) -> Callable[[str, bool], Awaitable[bool]]:
+    """#766: the sessions of a person's chat that a gateway call created become theirs again; with `others` the rest
+    begins anew too."""
+    assert cfg.host is not None
+    layout = reference.layout_of(cfg)
+
+    async def remake(key: str, others: bool) -> bool:
+        began = await asyncio.to_thread(
+            sessions.begin_anew, _session_call(cfg), layout, key, remake=True, others=others
+        )
+        return began != "failed"
+
+    return remake
+
+
+def _gateway_made(cfg: Config) -> Callable[[], Awaitable[set[str]]]:
+    async def made() -> set[str]:
+        return await asyncio.to_thread(sessions.gateway_made_keys, _session_call(cfg))
+
+    return made
 
 
 def _drafts(
@@ -1182,7 +1204,7 @@ def _daily_jobs(
     if host is not None and conn is not None:  # Core's own gateway (#93), with or without a reader
         pruner = sessions.SessionPruner(
             conn, _member_sessions(cfg, host), _forget_chat(cfg), cfg.timezone, EventLog(conn),
-            ready=host.supervisor.may_release,
+            ready=host.supervisor.may_release, made=_gateway_made(cfg), remake=_remake_chat(cfg),
         )  # fmt: skip
         jobs.append(DailyJob("forget_sessions", sessions.PRUNE_AT, pruner.run))
     # stage 4c: a test file through the live queue, reader and search, then deleted. Last: a catch-up run waits for

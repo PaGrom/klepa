@@ -1,31 +1,41 @@
-"""Core forgets the gateway's sessions itself (#93).
+"""Core begins people's conversations in the gateway anew itself (#93, #766).
 
-In OpenClaw 2026.12.16 a reset only puts a boundary into a session: the old rows stay in the gateway's store, every
-picture the model saw among them, until the store reaches its 10 GB budget. A delete with the transcript removes
-them, but keeps the transcript as a compressed archive whose path the answer names; and with no reset after it, the
-next turn would carry earlier messages from the Telegram plugin's message cache (proven live). So a forget is all
-three: delete with the transcript, unlink the archive, reset.
+A reset draws a line in the session: nothing said before reaches the model again, and the text stays in the gateway's
+store, as the owner wants it (2026-12-22). A delete is no way to begin anew. The next turn would carry the last
+messages from the Telegram plugin's cache, which only a session's reset time cuts off. And a reset of a session that is
+not there creates it in the name of who asked. OpenClaw takes such a session for the gateway owner's: on every change
+between a person's turn and one Core starts it stops trusting the names of Core's tools (#766). So a session is reset
+where it is, one that is not there is left alone, and only the nightly forget deletes one a gateway call created, for
+the person's next message to create it as theirs.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 import sqlite3
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
 from datetime import time as time_of_day
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from ..aio import sleep_or_stop
 from ..events import EventLog
 from . import runtime as rt
+from .gatewaycall import GatewayCallError
+from .ledger import LOOKBACK_SECONDS
 from .reference import HostLayout
 
-# a gateway method's call, made from a worker thread (host/gatewaycall.py)
-Call = Callable[[str, dict[str, object]], dict[str, Any]]
+log = logging.getLogger(__name__)
+
+RESET_SECONDS = 30.0  # for the look at one session and its reset together
+CALL_SECONDS = 30.0  # for each call where nobody holds a clock on the whole: a chat may have many topics
+
+# a gateway method's call with its limit in seconds, made from a worker thread (host/gatewaycall.py)
+Call = Callable[[str, dict[str, object], float], dict[str, Any]]
 
 PRUNE_AT = time_of_day(4, 15)  # local: after the snapshot (03:30), while the family sleeps
 PRUNE_UNTIL = time_of_day(6, 0)  # a catch-up run later than this (the Mac slept) forgets nobody: the next night does
@@ -35,19 +45,93 @@ RESTORE_MARK = "restore_forget_sessions"  # set by a restore: people's sessions 
 SLACK_SECONDS = 12 * 3_600.0  # last week's forget ended a little after 04:15, or the clock moved an hour (DST)
 
 
+Began = Literal["reset", "deleted", "missing", "failed"]
+
+
 def reset(call: Call, layout: HostLayout, key: str) -> bool:
-    """Start one session of Core's own gateway afresh, keeping its transcript: OpenClaw gave up resuming its cut turn
-    (a tombstone, 1b-2b). True once the gateway reset it."""
+    """Begin one session of Core's own gateway anew, whoever created it; its transcript stays. False when there is no
+    such session: nothing was reset then. False too when the call failed or took longer than RESET_SECONDS: the gateway
+    may have done it all the same, or still do it, and it ends the session's running turn first."""
+    until = time.monotonic() + RESET_SECONDS
     try:
-        answer = call("sessions.reset", {"key": key, "reason": "reset"})
-    except (rt.HostRuntimeError, OSError):
+        rows = [row for row in listed(call, RESET_SECONDS) if row.get("key") == key]
+        return bool(rows) and all(_reset(call, row, until - time.monotonic()) for row in rows)
+    except (rt.HostRuntimeError, OSError) as exc:
+        log.warning("a session was not reset: %s", _why(exc))
         return False
+
+
+def begin_anew(
+    call: Call,
+    layout: HostLayout,
+    base: str,
+    *,
+    topics: bool = True,
+    remake: bool = False,
+    others: bool = True,
+) -> Began:
+    """Begin a person's conversation anew: the chat's session (`base`) and, with `topics`, each of its topics'
+    (`<base>:thread:...`). "missing": there is none, and none is made. With `remake` a session a gateway call created
+    is deleted, and the person's next message creates it as theirs; the turn of that message may carry the last few
+    messages from the Telegram plugin's cache. Without `others` only such sessions are touched."""
+    began: Began = "missing"
+    try:
+        for row in listed(call):
+            key = str(row.get("key", ""))
+            if key != base and not (topics and key.startswith(base + ":")):
+                continue
+            if remake and gateway_made(row):
+                if not _delete(call, layout, key, session=row.get("sessionId")):
+                    return "failed"
+                began = "deleted"
+            elif not others:
+                continue
+            elif not _reset(call, row, CALL_SECONDS):
+                return "failed"
+            elif began == "missing":
+                began = "reset"
+        if began == "deleted":
+            _sweep(layout)
+    except (rt.HostRuntimeError, OSError) as exc:
+        log.warning("a conversation did not begin anew: %s", _why(exc))
+        return "failed"
+    return began
+
+
+def _why(exc: Exception) -> str:
+    """The code of what the gateway refused, or the error's kind: its text names the person's chat."""
+    return exc.code if isinstance(exc, GatewayCallError) else type(exc).__name__
+
+
+def gateway_made(row: Mapping[str, Any]) -> bool:
+    """A listed session belongs to the gateway's owner: a call created it, not a person's message. OpenClaw gives such
+    a creator, or such an owner, a profile. One without a creator belongs to nobody, and nothing changes for it."""
+    owner, creator = _record(row.get("owner")).get("actor"), _record(row.get("createdActor"))
+    if isinstance(owner, dict) and owner.get("type") == "human":
+        return True
+    return _record(creator.get("identity")).get("type") == "profile"
+
+
+def _record(value: object) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _reset(call: Call, row: Mapping[str, Any], timeout: float) -> bool:
+    """`expectedSessionId`: the gateway refuses when the session is gone meanwhile, where it would create one."""
+    params: dict[str, object] = {"key": row.get("key"), "reason": "reset"}
+    if isinstance(row.get("sessionId"), str):
+        params["expectedSessionId"] = row["sessionId"]
+    if timeout <= 0:
+        return False
+    answer = call("sessions.reset", params, timeout)
     return answer.get("ok", True) is not False
 
 
-def _delete(call: Call, layout: HostLayout, key: str) -> bool:
-    """Delete one session with its transcript and unlink the archive the gateway names, inside its state folder."""
-    deleted = call("sessions.delete", {"key": key, "deleteTranscript": True})
+def _delete(call: Call, layout: HostLayout, key: str, *, session: object = None) -> bool:
+    """Delete one session with its transcript and unlink the archive the gateway names, inside its state folder.
+    `session`: its id, so that one made anew meanwhile stays."""
+    expected = {"expectedSessionId": session} if isinstance(session, str) else {}
+    deleted = call("sessions.delete", {"key": key, "deleteTranscript": True} | expected, CALL_SECONDS)
     if deleted.get("ok", True) is False:
         return False
     state = (layout.host_dir / "state").resolve()
@@ -66,34 +150,6 @@ def _sweep(layout: HostLayout) -> None:
     for path in (layout.host_dir / "state" / "agents").glob("*/sessions/*.deleted.*"):
         if path.resolve().is_relative_to(state) and not path.is_symlink():
             path.unlink(missing_ok=True)
-
-
-def forget(call: Call, layout: HostLayout, key: str) -> bool:
-    """Forget one session of Core's own gateway: True once it was deleted with its transcript, its archive removed,
-    and it was reset. A missing session is reset all the same; anything that fails fails the forget, to be tried
-    again."""
-    try:
-        if not _delete(call, layout, key):
-            return False
-        reset = call("sessions.reset", {"key": key, "reason": "reset"})
-        if reset.get("ok", True) is False:
-            return False
-        _sweep(layout)
-    except (rt.HostRuntimeError, OSError):
-        return False
-    return True
-
-
-def forget_chat(call: Call, layout: HostLayout, base: str) -> bool:
-    """Channel mode (1b-7a): forget a person's chat in the gateway: its own session (`base`) and the session of each of
-    its topics (`<base>:thread:...`), as OpenClaw keys them by the chat's id. With none listed the chat's own is
-    reset all the same. True once every one was forgotten."""
-    try:
-        listed = listed_keys(call, layout)
-    except (rt.HostRuntimeError, OSError):
-        return False
-    keys = [key for key in listed if key == base or key.startswith(base + ":")]
-    return all(forget(call, layout, key) for key in (keys or [base]))
 
 
 def delete_one(call: Call, layout: HostLayout, key: str) -> bool:
@@ -129,22 +185,37 @@ def prune_person_sessions(call: Call, layout: HostLayout) -> bool:
     return _delete_listed(call, layout, PERSON_SESSIONS_ON_MAIN)
 
 
-def listed_keys(call: Call, layout: HostLayout) -> list[str]:
+def listed(call: Call, timeout: float = CALL_SECONDS) -> list[dict[str, Any]]:
     """Every session the gateway lists, each agent's (the RPC's combined view), page by page."""
-    keys: list[str] = []
+    until, rows = time.monotonic() + timeout, []
     for page in range(LIST_PAGES_MAX):
-        listed = call("sessions.list", {"limit": LIST_PAGE, "offset": page * LIST_PAGE})
-        found = listed.get("sessions")
-        rows = [item for item in (found if isinstance(found, list) else []) if isinstance(item, dict)]
-        keys += [str(item.get("key", "")) for item in rows]
-        if listed.get("hasMore") is not True or not rows:
+        params: dict[str, object] = {"limit": LIST_PAGE, "offset": page * LIST_PAGE}
+        answer = call("sessions.list", params, max(0.1, until - time.monotonic()))
+        found = answer.get("sessions")
+        if not isinstance(found, list):  # "there is none" would count as done
+            raise rt.HostRuntimeError("sessions.list gave no list")
+        fresh = [item for item in found if isinstance(item, dict)]
+        rows += fresh
+        if answer.get("hasMore") is not True or not fresh:
             break
-    return keys
+    return rows
+
+
+def listed_keys(call: Call) -> list[str]:
+    return [str(row.get("key", "")) for row in listed(call)]
+
+
+def gateway_made_keys(call: Call) -> set[str]:
+    """The sessions a gateway call created. None of them known when the gateway does not say."""
+    try:
+        return {str(row.get("key", "")) for row in listed(call) if gateway_made(row)}
+    except (rt.HostRuntimeError, OSError):
+        return set()
 
 
 def _delete_listed(call: Call, layout: HostLayout, prefix: str | tuple[str, ...]) -> bool:
     try:
-        keys = [key for key in listed_keys(call, layout) if key.startswith(prefix)]
+        keys = [key for key in listed_keys(call) if key.startswith(prefix)]
         for key in keys:
             if not _delete(call, layout, key):
                 return False
@@ -156,7 +227,10 @@ def _delete_listed(call: Call, layout: HostLayout, prefix: str | tuple[str, ...]
 
 class SessionPruner:
     """People's sessions, forgotten in the gateway once a week at night: the model forgets the last few turns, and
-    everything stays findable through Core. `members`: each person's Telegram id and session key."""
+    everything stays findable through Core. `members`: each person's Telegram id and session key. `made`: the
+    sessions a gateway call created (#766). A person's among them is due at once, and `remake` takes it, with the chat's
+    others when the week is over, once nothing of theirs waits: a message Core started itself in the empty place would
+    create it as the gateway's again."""
 
     def __init__(
         self,
@@ -168,7 +242,10 @@ class SessionPruner:
         *,
         ready: Callable[[], bool] = lambda: True,
         clock: Callable[[], float] = time.time,
+        made: Callable[[], Awaitable[set[str]]] | None = None,
+        remake: Callable[[str, bool], Awaitable[bool]] | None = None,
     ) -> None:
+        self.made, self.remake = made, remake
         self.tz = ZoneInfo(timezone)
         self.events = events
         self.ready = ready
@@ -182,21 +259,41 @@ class SessionPruner:
             return  # a catch-up in the daytime: a person may be mid-conversation (the final review's I2)
         if not self.ready():
             return  # the gateway is not running: the next night
+        made = await self.made() if self.made is not None and self.remake is not None else set()
         for person, (telegram_id, key) in self.members.items():
             name = f"session_forgotten:{person}"
             row = self.conn.execute("SELECT value FROM host_setting WHERE key = ?", (name,)).fetchone()
-            if row is not None and self.clock() - float(row[0]) < KEEP_SECONDS - SLACK_SECONDS:
-                continue
+            due = row is None or self.clock() - float(row[0]) >= KEEP_SECONDS - SLACK_SECONDS
+            theirs = any(each == key or each.startswith(key + ":") for each in made)
             if self._live(telegram_id):
                 continue  # the person is talking: the next night
-            if await self.forget(key):
+            if theirs and self.remake is not None and self._quiet(telegram_id):
+                done = await self.remake(key, due)
+            elif due:
+                done = await self.forget(key)
+            else:
+                if theirs:
+                    self.events.log("session_remake_waits", {"person": person})
+                continue
+            if not done:
+                self.events.log("session_forget_failed", {"person": person})
+            elif due:
                 self.conn.execute(
                     "INSERT INTO host_setting(key, value) VALUES (?, ?) "
                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                     (name, repr(self.clock())),
                 )
-            else:
-                self.events.log("session_forget_failed", {"person": person})
+
+    def _quiet(self, telegram_id: int) -> bool:
+        """No message of the chat waits for an answer, and no file is being read. One older than a day is told lost by
+        now, and one joined to a file is answered with it."""
+        found = self.conn.execute(
+            "SELECT 1 FROM host_message WHERE chat_id = ? AND created_at > ? AND answered_at IS NULL "
+            "AND cancelled_at IS NULL AND missed_at IS NULL AND joined_to IS NULL "
+            "UNION ALL SELECT 1 FROM job WHERE state IN ('queued', 'running') LIMIT 1",
+            (telegram_id, self.clock() - LOOKBACK_SECONDS),
+        ).fetchone()
+        return found is None
 
     def _live(self, telegram_id: int) -> bool:
         return (
