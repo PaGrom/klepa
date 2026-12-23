@@ -582,9 +582,19 @@ SAME_ANSWERED = (
 SAME_NOW = (
     "Not made again: this message's reminder for right now is set already, by a call before this one. Ask nothing: "
     "that call's answer tells what to say of it. If this call said something else of it (how it comes again, who may "
-    "know), that was not applied: change it with plan and its id"
+    "know), that was not applied: change it with plan and its id, without time: now"
 )
-THING_STAYS = ". What was set for the same thing before stays as it was"
+SAME_COMES = (
+    "Not set yet: the same is there already (its id and reminders above), and two of it to do would each want a done "
+    "of its own. Ask nothing and call plan once more. The person said how it comes again: with its id, todo: true, and "
+    "in remind this entry with time: now and comes_again, beside those of its reminders that stay. They asked for "
+    "right now alone: this call as it was, without comes_again"
+)
+THING_STAYS = (
+    ". It goes beside the thing (the id is the thing's: change, finish or drop it by that), whose own reminders stay "
+    "as they were"
+)
+REPEAT_STAYS = ". What was set for the same thing before stays as it was"
 NOW = "now"  # a time: at once (#786)
 _NUMBERS = re.compile(r"\d+(?:[.,:/]\d+)*")
 NOW_ONCE = (
@@ -1164,18 +1174,29 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             entry.recipients = [person for person in entry.recipients if person not in served]
         entries = [entry for entry in entries if entry.recipients]
         if not entries:
-            row = box.conn.execute("SELECT * FROM item WHERE id = ?", (already,)).fetchone()
-            return {"status": "already there", "id": f"i{already}", "item": item_view(box, row), "say": SAME_NOW}
+            things = [item for item in matters.same_items(box.conn, caller.person_id, text, day) if item != already]
+            thing = things[0] if things else already  # the one sent at once may stand beside the thing it is about
+            row = box.conn.execute("SELECT * FROM item WHERE id = ?", (thing,)).fetchone()
+            return {"status": "already there", "id": f"i{thing}", "item": item_view(box, row), "say": SAME_NOW}
     alike = [] if params.get("again") else matters.same_items(box.conn, caller.person_id, text, day)
+    for_them = [item for item in alike if _among_its_people(reminders, item, entries)]
     alike = [item for item in alike if _same_people(reminders, item, entries)]
     if alike and _beside(box, caller, alike, text, rule, entries):
         alike = []
-    once_more = _once_more(box, caller, params, alike, text, entries) if now_only else None
-    if once_more is not None:  # #800: beside the thing, whose reminders stay; told once, unless they said how it comes
-        alike, space, private = [], str(once_more["space_id"]), once_more["space_id"] != "shared"
-        matter = box.conn.execute("SELECT * FROM matter WHERE id = ?", (once_more["matter_id"],)).fetchone()
-        if not any(raw.get("comes_again") for raw in params["remind"]):
-            todo, kind = False, None
+    once_more = _once_more(box, caller, params, for_them, text, entries) if now_only else None
+    told_once = once_more is not None and not any(raw.get("comes_again") for raw in params["remind"])
+    if once_more is not None:  # #800: beside the thing, whose reminders stay
+        repeats = once_more["rule"] is not None and Rule.from_json(str(once_more["rule"])).kind != "once"
+        if not told_once and not repeats:  # to do until they tick it: that is the thing itself, changed
+            return {"status": "already there", "id": f"i{once_more['id']}", "item": item_view(box, once_more),
+                    "say": SAME_COMES}  # fmt: skip
+        alike, private = [], once_more["space_id"] != "shared"
+        space = f"personal:{caller.person_id}" if private else "shared"  # it is for the caller alone
+        matter = box.conn.execute(
+            "SELECT * FROM matter WHERE id = ? AND space_id = ?", (once_more["matter_id"], space)
+        ).fetchone()
+        if told_once:
+            todo, kind = False, "task"  # matters.AT_ONCE
             for entry in entries:
                 entry.until_done = False
     if alike:
@@ -1225,17 +1246,19 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         )  # fmt: skip
         matters.update_item(
             box.conn, item, now,
-            at_time=clock[0].strftime("%H:%M") if clock is not None and clock[1] else None,
+            at_time=once_more["at_time"] if once_more is not None and told_once  # the message says when the thing is
+            else clock[0].strftime("%H:%M") if clock is not None and clock[1] else None,
             end_date=None if until is None else until.isoformat(),
             matter_id=None if matter is None else int(matter["id"]),
             nudge=int(bool(params.get("nudge", False))),
-            in_summary=int(bool(params.get("in_summary", True)) and (once_more is None or todo)),
+            in_summary=int(bool(params.get("in_summary", True)) and not told_once),
         )  # fmt: skip
         added = None if caller.filing is None else _filed(box, caller, "added", item, None)  # with the item (#602)
     periods.ensure_rows(box.conn, reminders.zone_now().date(), reminders.zone, box.clock())  # schema 46
     answers = [_add(box, caller, item, text, rule, entry, private) for entry in entries] + skipped
-    planned: dict[str, Any] = {"status": "planned", "id": f"i{item}", "reminders": answers,
-                               "say": SAID_SET if once_more is None else SAID_SET + THING_STAYS,
+    beside = "" if once_more is None else THING_STAYS if told_once else REPEAT_STAYS
+    planned: dict[str, Any] = {"status": "planned", "reminders": answers, "say": SAID_SET + beside,
+                               "id": f"i{once_more['id'] if once_more is not None and told_once else item}",
                                "matter": None if matter is None else f"m{matter['id']}"}  # fmt: skip
     if matter is not None or params.get("private") or (once_more is not None and private):
         planned["seen_by"] = _item_seen_by(box, caller, item)
@@ -1252,6 +1275,12 @@ def _same_people(reminders: Reminders, item: int, entries: list[_Entry]) -> bool
         return True
     have = {tuple(sorted(json.loads(row["recipients"]))) for row in reminders.on_item(item)}
     return any(tuple(sorted(entry.recipients)) in have for entry in entries) or not have
+
+
+def _among_its_people(reminders: Reminders, item: int, entries: list[_Entry]) -> bool:
+    """Everybody named here is reminded of the thing already: "now" for one of two is about the same thing (#800)."""
+    have = {person for row in reminders.on_item(item) for person in json.loads(row["recipients"])}
+    return not have or have >= {person for entry in entries for person in entry.recipients}
 
 
 def _beside(box: ToolBox, caller: Caller, items: list[int], text: str, rule: Rule, entries: list[_Entry]) -> bool:

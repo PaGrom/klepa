@@ -165,20 +165,27 @@ def _dated(value: object, start: date, rule: Rule, lead: int) -> tuple[date, int
     return start, 0
 
 
+# "now", once more, of a thing that is there already (#800): a message about that thing, which keeps its day and time,
+# and nothing to do or to see in a list
+AT_ONCE = "(i.kind = 'task' AND i.todo = 0 AND i.in_summary = 0)"
+
+
 def came_last(conn: sqlite3.Connection, reminder: int, now: datetime) -> None:
     """The reminder came its last time: a one-off that never waits for ✅ has nothing left to do, once no other
     reminder of its item is still to come and its day has come (the final review's C1: a flight reminded two evenings
     before stays open for the second and until its day). An event with a time of its own, or of several days, is not
-    over before it (#267 N1): `close_past` closes it."""
+    over before it (#267 N1): `close_past` closes it. "Now", once more, of a thing that is there (#800, `AT_ONCE`) is
+    over as it went, whenever that thing is."""
     row = conn.execute(
-        "SELECT r.item_id, r.rule, r.until_done, i.on_date, i.end_date, i.at_time, i.kind FROM reminder r "
-        "JOIN item i ON i.id = r.item_id WHERE r.id = ?",
+        "SELECT r.item_id, r.rule, r.until_done, i.on_date, i.end_date, i.at_time, i.kind, i.todo, i.in_summary "
+        "FROM reminder r JOIN item i ON i.id = r.item_id WHERE r.id = ?",
         (reminder,),
     ).fetchone()
     if row is None or row["until_done"] or Rule.from_json(str(row["rule"])).kind != "once":
         return
     first = _iso(row["on_date"])
-    if first is not None and first > now.date():
+    at_once = row["kind"] == "task" and not row["todo"] and not row["in_summary"]
+    if first is not None and first > now.date() and not at_once:
         return
     if first is not None and row["kind"] == "event":
         last = _iso(row["end_date"]) or first
@@ -197,7 +204,7 @@ def close_past(conn: sqlite3.Connection, today: date, now: float) -> int:
     firing closes one reminded only before its day, or brought back after it. Never a to-do, nor one that waits for
     ✅. How many."""
     rows = conn.execute(
-        "SELECT i.id, i.rule FROM item i WHERE i.state = 'open' AND i.kind = 'event' AND i.todo = 0 "
+        f"SELECT i.id, i.rule FROM item i WHERE i.state = 'open' AND (i.kind = 'event' OR {AT_ONCE}) AND i.todo = 0 "
         "AND i.on_date IS NOT NULL AND COALESCE(i.end_date, i.on_date) < ? AND NOT EXISTS (SELECT 1 FROM reminder r "
         "WHERE r.item_id = i.id AND (r.state = 'active' OR (r.state = 'done' AND r.until_done = 1)))",
         (today.isoformat(),),

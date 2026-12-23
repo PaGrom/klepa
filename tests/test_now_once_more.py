@@ -36,9 +36,9 @@ def kept(box):  # noqa: F811
 def test_now_in_a_later_message_sends_one_more_and_leaves_the_other(box):  # noqa: F811
     there(box)
     answer = call(box, "plan", SET | {"remind": [{"for": "member"}]}, run_id="run-2")
-    assert (answer["status"], answer["id"]) == ("planned", "i2")
+    assert (answer["status"], answer["id"]) == ("planned", "i1")  # "drop it", "make it 18:00": the thing, not this
     assert "on its way" in answer["reminders"][0]["say_when"]
-    assert "stays as it was" in answer["say"]
+    assert "stay as they were" in answer["say"]
     assert [chat for chat, _ in sent(box)] == [MEMBER]
     assert kept(box) == [(1, "17:00")]
     assert items(box) == [(1, "open"), (2, "done")]  # told once, it is over: no list shows the thing twice
@@ -59,13 +59,101 @@ def test_a_now_leaves_what_comes_every_hour_as_it_was(box):  # noqa: F811
     assert len(sent(box)) == 5
 
 
-def test_now_and_every_hour_said_anew_comes_every_hour(box):  # noqa: F811
+def test_now_and_every_hour_changes_the_thing_so_that_one_tick_ends_it(box):  # noqa: F811
+    """Beside it there would be two of the same words to do, and one done would leave the other."""
     there(box)
-    remind(box, NOW | HOURLY, run_id="run-2")
+    answer = remind(box, NOW | HOURLY, run_id="run-2")
+    assert (answer["status"], answer["id"]) == ("already there", "i1")
+    assert "Ask nothing" in answer["say"]
+    assert sent(box) == []
+    entries = [{"for": "member", "time": "now"} | HOURLY, {"for": "member", "time": "17:00"}]  # as it says
+    call(box, "plan", {"id": "i1", "todo": True, "remind": entries}, run_id="run-2")
     assert len(sent(box)) == 1
     at(box, 2027, 1, 15, 10, 31)
     assert len(sent(box)) == 2
-    assert items(box) == [(1, "open"), (2, "open")]
+    assert items(box) == [(1, "open")]
+    call(box, "done", {"id": "i1"}, run_id="run-2")
+    at(box, 2027, 1, 15, 17, 5)
+    assert len(sent(box)) == 2
+
+
+def test_the_same_call_without_how_it_comes_again_sends_one(box):  # noqa: F811
+    """The other way that answer names, when the person asked for right now alone."""
+    there(box)
+    remind(box, NOW | HOURLY, run_id="run-2")
+    remind(box, NOW, run_id="run-2")
+    assert len(sent(box)) == 1
+    assert kept(box) == [(1, "17:00")]
+
+
+@pytest.mark.parametrize(("change", "times"), [({"time": "18:00"}, ["18:00"]), (None, [])])
+def test_changed_or_dropped_right_after_it_is_the_thing(box, change, times):  # noqa: F811
+    there(box)
+    thing = remind(box, NOW, run_id="run-2")["id"]
+    assert len(sent(box)) == 1
+    again(box, "run-3", 12, (9, 40))
+    call(box, "drop" if change is None else "plan", {"id": thing} | (change or {}), run_id="run-3")
+    assert [time for _, time in kept(box)] == times
+
+
+def test_the_second_calls_answer_names_the_thing_too(box):  # noqa: F811
+    there(box)
+    remind(box, NOW, run_id="run-2")
+    assert len(sent(box)) == 1
+    second = remind(box, NOW | HOURLY, run_id="run-2")
+    assert (second["status"], second["id"]) == ("already there", "i1")
+    assert "without time: now" in second["say"]
+
+
+def test_of_another_day_it_is_over_when_it_went_and_says_the_things_time(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "a trip on the 20th at 17:00", 10)
+    trip = {"text": "the trip", "date": "2027-01-20"}
+    assert remind(box, trip | {"time": "17:00", "for": "member"})["status"] == "set"
+    again(box)
+    now = {"for": "member", "time": "now", "days_before": 5}
+    assert call(box, "plan", trip | {"remind": [now]}, run_id="run-2")["status"] == "planned"
+    [(_, text)] = sent(box)
+    assert "20.01" in text
+    assert "17:00" in text
+    assert items(box) == [(1, "open"), (2, "done")]
+
+
+def test_now_for_one_of_those_it_reminds_is_told_once(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "remind us both at 17:00", 10)
+    remind(box, TODAY | {"time": "17:00", "for": "both"})
+    again(box)
+    assert remind(box, NOW, run_id="run-2")["id"] == "i1"
+    assert [chat for chat, _ in sent(box)] == [MEMBER]
+    at(box, 2027, 1, 15, 10, 45)
+    assert len(sent(box)) == 1
+    assert items(box) == [(1, "open"), (2, "done")]
+
+
+def test_anothers_private_thing_makes_none_in_their_space(box):  # noqa: F811
+    """It reminds the member too, who asks for one more of it, for themselves."""
+    conn = box[0].conn
+    turn(box, OWNER, "run-1", "remind me at 17:00, it is a surprise", 10)
+    remind(box, {"text": "wrap the gift", "date": "2027-01-15", "time": "17:00", "private": True, "for": "me"})
+    conn.execute("UPDATE reminder SET recipients = '[\"member\"]'")
+    conn.execute("UPDATE item SET space_id = 'personal:member'")
+    turn(box, MEMBER, "run-2", "again, now", 11)
+    at(box, 2027, 1, 15, 9, 30)
+    remind(box, {"text": "wrap the gift", "date": "2027-01-15", "time": "now", "for": "me"}, run_id="run-2")
+    assert rows(conn, "SELECT created_by, space_id FROM item WHERE id = 2") == [("member", "personal:member")]
+
+
+def test_one_dropped_in_the_turn_may_be_asked_for_anew(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "remind Member now", 10)
+    remind(box, NOW)
+    box[0].conn.execute("UPDATE reminder SET state = 'cancelled'")
+    box[0].conn.execute("UPDATE item SET state = 'cancelled'")
+    assert remind(box, NOW)["status"] == "set"
+
+
+def test_the_small_thing_is_in_no_summary(box):  # noqa: F811
+    there(box)
+    remind(box, NOW, run_id="run-2")
+    assert rows(box[0].conn, "SELECT todo, in_summary FROM item") == [(1, 1), (0, 0)]
 
 
 def test_again_now_within_the_same_minute_still_goes(box):  # noqa: F811
@@ -148,10 +236,19 @@ def test_someone_named_only_in_the_second_call_still_gets_it(box):  # noqa: F811
 
 def test_a_repeating_thing_keeps_its_repeat_and_now_is_a_thing_of_its_own(box):  # noqa: F811
     there(box, repeat={"kind": "daily"})
-    assert remind(box, NOW, run_id="run-2")["id"] == "i2"
+    assert remind(box, NOW, run_id="run-2")["id"] == "i1"
     assert len(sent(box)) == 1
     assert (1, "17:00") in kept(box)
     assert rows(box[0].conn, "SELECT json_extract(rule, '$.kind') FROM item WHERE id = 1") == [("daily",)]
+
+
+def test_a_repeating_thing_and_now_every_hour_are_two(box):  # noqa: F811
+    """The repeat takes no "now" (it keeps its own times), so that is a thing of its own to tick, by its own id."""
+    there(box, repeat={"kind": "daily"})
+    answer = remind(box, NOW | HOURLY, run_id="run-2")
+    assert (answer["status"], answer["id"]) == ("set", "i2")
+    assert len(sent(box)) == 1
+    assert items(box) == [(1, "open"), (2, "open")]
 
 
 def test_another_dose_is_asked_about_as_before(box):  # noqa: F811
@@ -167,8 +264,10 @@ def test_a_private_thing_stays_private(box):  # noqa: F811
     mine = {"text": "wrap the gift", "date": "2027-01-15", "for": "me"}
     remind(box, mine | {"time": "17:00", "private": True})
     again(box)
-    answer = remind(box, mine | {"time": "now"}, run_id="run-2")
-    assert answer["id"] == "i2"
+    now = {"text": mine["text"], "date": mine["date"], "time": "now", "remind": [{"for": "me"}]}
+    answer = call(box, "plan", now, run_id="run-2")
+    assert answer["id"] == "i1"
+    assert answer["seen_by"].startswith("only the person")
     assert rows(box[0].conn, "SELECT DISTINCT space_id FROM item") == [("personal:owner",)]
 
 
@@ -201,7 +300,11 @@ def test_a_shared_thing_asked_for_in_private_is_not_added_to(box):  # noqa: F811
 
 @pytest.mark.parametrize(
     "more",
-    [{"matter": "m1"}, {"until": "2027-01-20"}, {"remind": [{"for": "member"}, {"for": "member", "time": "19:00"}]}],
+    [
+        {"matter": "m1"},
+        {"until": "2027-01-20"},
+        {"remind": [{"for": "member"}, {"for": "member", "time": "19:00"}]},
+    ],
 )
 def test_a_call_that_says_more_of_the_thing_is_asked_about(box, more):  # noqa: F811
     there(box)
@@ -233,7 +336,7 @@ def test_at_night_it_asks_once_and_the_yes_sends_it(box):  # noqa: F811
     assert len(sent(box)) == before
     turn(box, OWNER, "run-3", "yes", 12)
     at(box, 2027, 1, 15, 23, 12)
-    assert remind(box, NOW | {"night": True}, run_id="run-3")["id"] == "i2"
+    assert remind(box, NOW | {"night": True}, run_id="run-3")["id"] == "i1"
     assert len(sent(box)) == before + 1
 
 
