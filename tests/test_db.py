@@ -389,7 +389,7 @@ def at_schema_22(path):
     import klepa_core.db as module
 
     conn = db.connect(path)
-    names = [*(f"SCHEMA_V{n}" for n in range(23, 54) if n != 52), "SCHEMA_V31_DROP"]
+    names = [*(f"SCHEMA_V{n}" for n in range(23, 54)), "SCHEMA_V31_DROP"]
     saved = [getattr(module, name) for name in names]
     for name in names:
         setattr(module, name, ())
@@ -494,7 +494,7 @@ def test_schema_53_a_second_bill_from_before_gives_the_next_month_its_place_back
     monkeypatch.setattr(db, "_v53", lambda conn: None)
     db.migrate(conn)
     monkeypatch.undo()
-    assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 51
+    assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 52
     db.seed(conn, make_config())
     zone, now = ZoneInfo("Europe/Berlin"), datetime(2027, 1, 13, 9, tzinfo=UTC).timestamp()
     item = matters.new_item(conn, space_id="shared", created_by="owner", text="pay water", on_date=date(2027, 1, 10),
@@ -534,6 +534,7 @@ def _at_v42(tmp_path, monkeypatch, make_config):
     monkeypatch.setattr(db, "_v49", lambda conn: None)
     monkeypatch.setattr(db, "_v50", lambda conn: None)
     monkeypatch.setattr(db, "_v51", lambda conn: None)
+    monkeypatch.setattr(db, "_v52", lambda conn: None)
     monkeypatch.setattr(db, "_v53", lambda conn: None)
     db.migrate(conn)
     monkeypatch.undo()

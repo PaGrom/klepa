@@ -1,15 +1,6 @@
-import math
-
-from klepa_core.host.instruction import LANGUAGES, MAX_CHARS, OFFER_ANSWERS, TOOLS, instruction
+from klepa_core.host.instruction import LANGUAGES, MAX_CHARS, MODULE, OFFER_ANSWERS, TOOLS, instruction
 from klepa_core.host.tools import TOOLS as CORE_TOOLS
-
-TOKEN_BUDGET = 10_000  # spec 10: instruction plus tools (owner: 7000 on 2026-12-04, 8000 on 2026-12-07, 10,000 on
-# 2026-12-22, for web search and modules)
-
-
-def tokens(text: str) -> int:
-    """An upper bound that holds for any tokenizer of English text worth using: one token per three bytes."""
-    return math.ceil(len(text.encode()) / 3)
+from klepa_core.modules.budget import TOKEN_BUDGET, WEB_SEARCH_TOOL_TOKENS, tokens
 
 
 def test_the_instruction_is_english_and_short_in_every_language_of_the_install():
@@ -35,7 +26,7 @@ def test_the_instruction_names_exactly_cores_tools():
     text = instruction("en")
     assert all(name in text for name in TOOLS)
     assert "klepa__save_text" not in TOOLS
-    every = {*TOOLS, *READER_TOOLS, *WEEK_TOOLS, *EXTRACTOR_TOOLS, *REMINDER_TOOLS, *FILING_TOOLS, *NUDGE_TOOLS}
+    every = {*TOOLS, *READER_TOOLS, *WEEK_TOOLS, *EXTRACTOR_TOOLS, *REMINDER_TOOLS, *FILING_TOOLS, *NUDGE_TOOLS, MODULE}
     assert sorted(every) == sorted(f"klepa__{tool.name}" for tool in CORE_TOOLS)
     reader = reader_instruction()
     assert all(name in reader for name in READER_TOOLS)
@@ -48,12 +39,9 @@ def test_the_instruction_and_the_tools_stay_within_the_token_budget():
     from klepa_core.host.instruction import REMINDER_TOOLS
 
     # all a person's agent is shown, whatever a turn may call (#485, #621): a background job's tools are main's
-    shown = {*TOOLS, *REMINDER_TOOLS}
+    shown = {*TOOLS, *REMINDER_TOOLS, MODULE}
     described = json.dumps([tool.spec() for tool in CORE_TOOLS if f"klepa__{tool.name}" in shown])
     assert tokens(instruction("en")) + tokens(described) <= TOKEN_BUDGET
-
-
-WEB_SEARCH_TOOL_TOKENS = 600  # #63: what OpenClaw's web_search says of itself, at most
 
 
 def test_the_searchers_prompt_stays_in_the_budget():
@@ -61,7 +49,7 @@ def test_the_searchers_prompt_stays_in_the_budget():
 
     from klepa_core.host.instruction import REMINDER_TOOLS, web_search_part
 
-    shown = {*TOOLS, *REMINDER_TOOLS}
+    shown = {*TOOLS, *REMINDER_TOOLS, MODULE}
     described = json.dumps([tool.spec() for tool in CORE_TOOLS if f"klepa__{tool.name}" in shown])
     part = web_search_part()
     assert part.isascii()

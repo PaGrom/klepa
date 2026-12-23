@@ -25,6 +25,8 @@ import time
 from collections.abc import Callable, Collection
 from typing import Any, Protocol
 
+from ..alerts import Alerts
+from ..buttons import button_id
 from ..topics import SERVICE, topic_purpose
 from .intake import OWN_FILE, ChannelIntake, press_update_id, synthetic_update_id
 
@@ -66,6 +68,7 @@ class ServicePeek:
         tell: Callable[[int, int, int, int | None], bool] | None = None,
         clock: Callable[[], float] = time.time,
         mono: Callable[[], float] = time.monotonic,
+        alerts: Alerts | None = None,
     ) -> None:
         self.gate = gate
         self.api = api
@@ -78,6 +81,9 @@ class ServicePeek:
         self.tell = tell  # a member's chat, and its newest message that waits: when it was sent, its id and its tab
         self.clock, self.mono = clock, mono
         self.closed_at: float | None = None  # when the channel was first seen closed, by `mono`
+        self.full = False  # the last look saw as many updates as Telegram gives
+        self.full_told = False  # the owner knows, for as long as the channel stays closed
+        self.alerts = alerts
 
     async def run(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
@@ -88,7 +94,7 @@ class ServicePeek:
     async def tick(self) -> int:
         """Peek once, if the channel is closed for sure; how many of the owner's System-tab updates were taken."""
         if self.gate.is_open:
-            self.closed_at = None
+            self.closed_at, self.full_told = None, False
             return 0
         if self.closed_at is None:
             self.closed_at = self.mono()
@@ -102,8 +108,13 @@ class ServicePeek:
             except Exception as exc:  # the next tick tries again
                 self.events.log("service_peek_failed", {"error": type(exc).__name__})
                 return 0
-        if len(updates) >= PEEK_WINDOW:  # the owner's newer updates may lie past the window until OpenClaw polls
+        full = len(updates) >= PEEK_WINDOW  # the owner's newer updates may lie past the window until OpenClaw polls
+        if full and not self.full:
             self.events.log("service_peek_full", {"seen": len(updates)})
+        self.full = full
+        if full and self.alerts is not None and not self.full_told and self._closed_long():
+            # the owner presses, and nothing happens (#375); refused by the alert's limit, it is asked for again
+            self.full_told = self.alerts.raise_("service_peek_full")
         taken = 0
         for update in updates:
             if isinstance(update, dict) and await self._take(update):
@@ -113,10 +124,13 @@ class ServicePeek:
         self._tell_waiting(updates)
         return taken
 
+    def _closed_long(self) -> bool:
+        return self.closed_at is not None and self.mono() - self.closed_at >= WAITED_SECONDS
+
     def _tell_waiting(self, updates: list[dict[str, Any]]) -> None:
         """Only once the channel itself has been closed that long, by a clock that stands still while the Mac sleeps:
         what came in the night is answered a moment after the start, and needs no word before it."""
-        if self.tell is None or self.closed_at is None or self.mono() - self.closed_at < WAITED_SECONDS:
+        if self.tell is None or not self._closed_long():
             return
         newest: dict[int, dict[str, Any]] = {}
         for update in updates:
@@ -172,8 +186,11 @@ class ServicePeek:
     async def _press(self, callback: dict[str, Any]) -> bool:
         message = callback.get("message") or {}
         callback_id, data = callback.get("id"), callback.get("data")
-        thread = self._system_tab(message, (callback.get("from") or {}).get("id"))
-        if thread is None or not isinstance(callback_id, str) or not isinstance(data, str):
+        sender = (callback.get("from") or {}).get("id")
+        thread = self._system_tab(message, sender)
+        if not isinstance(callback_id, str) or not isinstance(data, str):
+            return False
+        if thread is None and not self._service_button(message, sender, data):
             return False
         if self.intake.journal.get(press_update_id(self.owner, callback_id)) is not None:
             return False  # taken at an earlier peek: Telegram gives it again until somebody confirms it
@@ -185,9 +202,21 @@ class ServicePeek:
             "sender_id": str(self.owner),
             "chat_id": str(self.owner),
             "message_id": str(message["message_id"]) if isinstance(message.get("message_id"), int) else None,
-            "thread_id": str(thread),
+            "thread_id": None if thread is None else str(thread),
         }
         return await self.intake.press(facts)
+
+    def _service_button(self, message: dict[str, Any], sender: object, data: str) -> bool:
+        """The owner's press of a button of the service part, on a message too old for Telegram to say more of it than
+        its chat and id (#376): the gatekeeper knows such a press by its button too."""
+        if sender != self.owner or (message.get("chat") or {}).get("id") != self.owner:
+            return False
+        row = self.intake.queue.conn.execute(
+            "SELECT 1 FROM button_action b JOIN outbound o ON o.idempotency_key = b.outbound_key "
+            "WHERE b.id = ? AND o.bot = 'service'",
+            (button_id(data),),
+        ).fetchone()
+        return row is not None
 
     async def _text(self, update_id: int, message: dict[str, Any]) -> bool:
         text, message_id = message.get("text"), message.get("message_id")

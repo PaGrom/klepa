@@ -178,39 +178,6 @@ def openclaw_argv(runtime: Runtime, *args: str) -> list[str]:
     return [str(runtime.node), str(runtime.openclaw_entry), "--profile", PROFILE, *args]
 
 
-GATEWAY_CALL = Path(__file__).parent / "openclaw" / "gateway-call.mjs"
-
-
-def gateway_call(
-    runtime: Runtime,
-    layout: HostLayout,
-    method: str,
-    params: dict[str, object],
-    *,
-    timeout_ms: int,
-    run: Runner = _run,
-    timeout: float = 120.0,
-) -> dict[str, object]:
-    """One gateway RPC call, its params through stdin (#310, #337): `openclaw gateway call` takes them only on its
-    command line, which macOS shows to every local user. Its error may name them: callers log only its kind."""
-    argv = [str(runtime.node), str(GATEWAY_CALL), str(runtime.openclaw_entry.parent)]
-    request = json.dumps({"method": method, "params": params, "timeoutMs": timeout_ms})
-    env = gateway_env(runtime, layout) | {"OPENCLAW_PROFILE": PROFILE}  # as the CLI's --profile sets it
-    try:
-        result = run(argv, env=env, timeout=timeout, input=request)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise HostRuntimeError(f"gateway call {method} did not run: {type(exc).__name__}") from None
-    lines = [line for line in result.stdout.split("\n") if line.strip()]  # not splitlines: U+2028 is in JSON
-    try:
-        answer = json.loads(lines[-1]) if lines else None  # the answer is the last line (gateway-call.mjs)
-    except ValueError:
-        answer = None
-    if result.returncode != 0 or not isinstance(answer, dict):
-        detail = (result.stdout.strip() or result.stderr.strip())[-300:]
-        raise HostRuntimeError(f"gateway call {method} failed: {detail}")
-    return answer
-
-
 def ensure_node(
     runtime: Runtime,
     *,

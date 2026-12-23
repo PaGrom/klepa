@@ -12,12 +12,10 @@ the person's next message to create it as theirs.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-import re
 import sqlite3
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from datetime import datetime
 from datetime import time as time_of_day
 from pathlib import Path
@@ -27,14 +25,18 @@ from zoneinfo import ZoneInfo
 from ..aio import sleep_or_stop
 from ..events import EventLog
 from . import runtime as rt
+from .gatewaycall import GatewayCallError
 from .ledger import LOOKBACK_SECONDS
 from .reference import HostLayout
-from .runtime import Runner, Runtime
 
 log = logging.getLogger(__name__)
 
 RESET_SECONDS = 30.0  # for the look at one session and its reset together
-CALL_SECONDS = 120.0  # for each call where nobody holds a clock on the whole: a chat may have many topics
+CALL_SECONDS = 30.0  # for each call where nobody holds a clock on the whole: a chat may have many topics
+
+# a gateway method's call with its limit in seconds, made from a worker thread (host/gatewaycall.py)
+Call = Callable[[str, dict[str, object], float], dict[str, Any]]
+
 PRUNE_AT = time_of_day(4, 15)  # local: after the snapshot (03:30), while the family sleeps
 PRUNE_UNTIL = time_of_day(6, 0)  # a catch-up run later than this (the Mac slept) forgets nobody: the next night does
 # a person's session lives at most a week in the gateway (proposed to the owner, who agreed, 2026-12-02)
@@ -46,28 +48,27 @@ SLACK_SECONDS = 12 * 3_600.0  # last week's forget ended a little after 04:15, o
 Began = Literal["reset", "deleted", "missing", "failed"]
 
 
-def reset(runtime: Runtime, layout: HostLayout, key: str, *, run: Runner = rt._run) -> bool:
+def reset(call: Call, layout: HostLayout, key: str) -> bool:
     """Begin one session of Core's own gateway anew, whoever created it; its transcript stays. False when there is no
     such session: nothing was reset then. False too when the call failed or took longer than RESET_SECONDS: the gateway
     may have done it all the same, or still do it, and it ends the session's running turn first."""
     until = time.monotonic() + RESET_SECONDS
     try:
-        rows = [row for row in listed(runtime, layout, run=run, timeout=RESET_SECONDS) if row.get("key") == key]
-        return bool(rows) and all(_reset(runtime, layout, row, run, until - time.monotonic()) for row in rows)
+        rows = [row for row in listed(call, RESET_SECONDS) if row.get("key") == key]
+        return bool(rows) and all(_reset(call, row, until - time.monotonic()) for row in rows)
     except (rt.HostRuntimeError, OSError) as exc:
         log.warning("a session was not reset: %s", _why(exc))
         return False
 
 
 def begin_anew(
-    runtime: Runtime,
+    call: Call,
     layout: HostLayout,
     base: str,
     *,
     topics: bool = True,
     remake: bool = False,
     others: bool = True,
-    run: Runner = rt._run,
 ) -> Began:
     """Begin a person's conversation anew: the chat's session (`base`) and, with `topics`, each of its topics'
     (`<base>:thread:...`). "missing": there is none, and none is made. With `remake` a session a gateway call created
@@ -75,17 +76,17 @@ def begin_anew(
     messages from the Telegram plugin's cache. Without `others` only such sessions are touched."""
     began: Began = "missing"
     try:
-        for row in listed(runtime, layout, run=run, timeout=CALL_SECONDS):
+        for row in listed(call):
             key = str(row.get("key", ""))
             if key != base and not (topics and key.startswith(base + ":")):
                 continue
             if remake and gateway_made(row):
-                if not _delete(runtime, layout, key, run, session=row.get("sessionId")):
+                if not _delete(call, layout, key, session=row.get("sessionId")):
                     return "failed"
                 began = "deleted"
             elif not others:
                 continue
-            elif not _reset(runtime, layout, row, run, CALL_SECONDS):
+            elif not _reset(call, row, CALL_SECONDS):
                 return "failed"
             elif began == "missing":
                 began = "reset"
@@ -98,9 +99,8 @@ def begin_anew(
 
 
 def _why(exc: Exception) -> str:
-    """The gateway's own code for what it refused, or the error's kind: its text names the person's chat."""
-    code = re.search(r'"code":\s*"(\w{1,60})"', str(exc))
-    return type(exc).__name__ if code is None else code[1]
+    """The code of what the gateway refused, or the error's kind: its text names the person's chat."""
+    return exc.code if isinstance(exc, GatewayCallError) else type(exc).__name__
 
 
 def gateway_made(row: Mapping[str, Any]) -> bool:
@@ -116,33 +116,22 @@ def _record(value: object) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _reset(runtime: Runtime, layout: HostLayout, row: Mapping[str, Any], run: Runner, timeout: float) -> bool:
+def _reset(call: Call, row: Mapping[str, Any], timeout: float) -> bool:
     """`expectedSessionId`: the gateway refuses when the session is gone meanwhile, where it would create one."""
-    params = {"key": row.get("key"), "reason": "reset"}
+    params: dict[str, object] = {"key": row.get("key"), "reason": "reset"}
     if isinstance(row.get("sessionId"), str):
         params["expectedSessionId"] = row["sessionId"]
     if timeout <= 0:
         return False
-    answer = rt.openclaw_json(
-        runtime, layout, "gateway", "call", "sessions.reset", "--params", json.dumps(params), run=run, timeout=timeout
-    )
+    answer = call("sessions.reset", params, timeout)
     return answer.get("ok", True) is not False
 
 
-def _delete(runtime: Runtime, layout: HostLayout, key: str, run: Runner, *, session: object = None) -> bool:
+def _delete(call: Call, layout: HostLayout, key: str, *, session: object = None) -> bool:
     """Delete one session with its transcript and unlink the archive the gateway names, inside its state folder.
     `session`: its id, so that one made anew meanwhile stays."""
     expected = {"expectedSessionId": session} if isinstance(session, str) else {}
-    deleted = rt.openclaw_json(
-        runtime,
-        layout,
-        "gateway",
-        "call",
-        "sessions.delete",
-        "--params",
-        json.dumps({"key": key, "deleteTranscript": True} | expected),
-        run=run,
-    )
+    deleted = call("sessions.delete", {"key": key, "deleteTranscript": True} | expected, CALL_SECONDS)
     if deleted.get("ok", True) is False:
         return False
     state = (layout.host_dir / "state").resolve()
@@ -163,10 +152,10 @@ def _sweep(layout: HostLayout) -> None:
             path.unlink(missing_ok=True)
 
 
-def delete_one(runtime: Runtime, layout: HostLayout, key: str, *, run: Runner = rt._run) -> bool:
+def delete_one(call: Call, layout: HostLayout, key: str) -> bool:
     """Delete one finished turn's session with its transcript (a reminder message's, 2026-12-18): True once gone."""
     try:
-        if not _delete(runtime, layout, key, run):
+        if not _delete(call, layout, key):
             return False
         _sweep(layout)
     except (rt.HostRuntimeError, OSError):
@@ -177,10 +166,18 @@ def delete_one(runtime: Runtime, layout: HostLayout, key: str, *, run: Runner = 
 JOB_SESSIONS = "agent:main:klepa-job:"  # turns.job_key: Core's background jobs in channel mode (1b-4)
 
 
-def delete_jobs(runtime: Runtime, layout: HostLayout, *, run: Runner = rt._run) -> bool:
+def delete_jobs(call: Call, layout: HostLayout) -> bool:
     """Channel mode (1b-4): delete every background job's session with its transcript, so no job carries an earlier
     one's pages. No reset after it, which would make the session again (proven live). True once none is left."""
-    return _delete_listed(runtime, layout, JOB_SESSIONS, run)
+    return _delete_listed(call, layout, lambda key: key.startswith(JOB_SESSIONS))
+
+
+PROBE_SESSIONS = (":klepa-probe:", ":klepa-modelprobe:")  # supervisor.Supervisor._issue_probe: the start gate's
+
+
+def delete_probes(call: Call, layout: HostLayout, running: Collection[str]) -> bool:
+    """Every session a start gate's probe left, but for those of `running` ones. True once none is left."""
+    return _delete_listed(call, layout, lambda key: key not in running and any(name in key for name in PROBE_SESSIONS))
 
 
 # people's chats before their own agents (#494), and reminder words that ran on main just before the upgrade
@@ -190,23 +187,18 @@ LIST_PAGES_MAX = 1000
 PRUNED_MARK = "main_sessions_pruned"
 
 
-def prune_person_sessions(runtime: Runtime, layout: HostLayout, *, run: Runner = rt._run) -> bool:
+def prune_person_sessions(call: Call, layout: HostLayout) -> bool:
     """#494: once members have agents of their own, the sessions of their chats left on main are nobody's turn any
     more (Core refuses them); they go with their transcripts, after the pre-upgrade copy. True once none is left."""
-    return _delete_listed(runtime, layout, PERSON_SESSIONS_ON_MAIN, run)
+    return _delete_listed(call, layout, lambda key: key.startswith(PERSON_SESSIONS_ON_MAIN))
 
 
-def listed(
-    runtime: Runtime, layout: HostLayout, *, run: Runner = rt._run, timeout: float = 120.0
-) -> list[dict[str, Any]]:
+def listed(call: Call, timeout: float = CALL_SECONDS) -> list[dict[str, Any]]:
     """Every session the gateway lists, each agent's (the RPC's combined view), page by page."""
     until, rows = time.monotonic() + timeout, []
     for page in range(LIST_PAGES_MAX):
-        params = json.dumps({"limit": LIST_PAGE, "offset": page * LIST_PAGE})
-        left = max(0.1, until - time.monotonic())
-        answer = rt.openclaw_json(
-            runtime, layout, "gateway", "call", "sessions.list", "--params", params, run=run, timeout=left
-        )
+        params: dict[str, object] = {"limit": LIST_PAGE, "offset": page * LIST_PAGE}
+        answer = call("sessions.list", params, max(0.1, until - time.monotonic()))
         found = answer.get("sessions")
         if not isinstance(found, list):  # "there is none" would count as done
             raise rt.HostRuntimeError("sessions.list gave no list")
@@ -217,23 +209,23 @@ def listed(
     return rows
 
 
-def listed_keys(runtime: Runtime, layout: HostLayout, *, run: Runner = rt._run) -> list[str]:
-    return [str(row.get("key", "")) for row in listed(runtime, layout, run=run)]
+def listed_keys(call: Call) -> list[str]:
+    return [str(row.get("key", "")) for row in listed(call)]
 
 
-def gateway_made_keys(runtime: Runtime, layout: HostLayout, *, run: Runner = rt._run) -> set[str]:
+def gateway_made_keys(call: Call) -> set[str]:
     """The sessions a gateway call created. None of them known when the gateway does not say."""
     try:
-        return {str(row.get("key", "")) for row in listed(runtime, layout, run=run) if gateway_made(row)}
+        return {str(row.get("key", "")) for row in listed(call) if gateway_made(row)}
     except (rt.HostRuntimeError, OSError):
         return set()
 
 
-def _delete_listed(runtime: Runtime, layout: HostLayout, prefix: str | tuple[str, ...], run: Runner) -> bool:
+def _delete_listed(call: Call, layout: HostLayout, takes: Callable[[str], bool]) -> bool:
     try:
-        keys = [key for key in listed_keys(runtime, layout, run=run) if key.startswith(prefix)]
+        keys = [key for key in listed_keys(call) if takes(key)]
         for key in keys:
-            if not _delete(runtime, layout, key, run):
+            if not _delete(call, layout, key):
                 return False
         _sweep(layout)
     except (rt.HostRuntimeError, OSError):

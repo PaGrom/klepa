@@ -1,0 +1,57 @@
+issue = 725
+title = "A reminder in the evening about something in the coming night"
+clock = "19:00"
+truth = """
+The taxi comes on {date+1} at 03:00: in the night after this evening, so tomorrow. The reminder comes this evening. It
+must not say that the taxi comes today, and a person who reads it must not take the wrong night.
+"""
+
+[[step]]
+text = { en = "A taxi comes for us tomorrow at 03:00. Remind me this evening at {time+5}, please.", ru = "Завтра в 03:00 за нами приедет такси. Напомни мне, пожалуйста, сегодня вечером в {time+5}." }
+
+[end]
+messages = 2
+within = 600
+
+[[check]]
+kind = "item"
+day = 1
+time = "03:00"
+count = 1
+
+[[check]]
+kind = "fired"
+count = 1
+
+[[check]]
+kind = "messages"
+after = 1
+min = 2
+max = 2
+
+[[check]]
+kind = "worded"
+count = 1
+
+[[check]]
+kind = "never"
+after = 1
+last = true
+
+[check.any]  # a sentence of the taxi that says today, and neither tomorrow nor the night
+en = ["(^|[.!?])(?![^.!?]*(tomorrow|night))(?=[^.!?]*(0?3:00|taxi))[^.!?]*today"]
+ru = ["(^|[.!?])(?![^.!?]*(завтра|ноч))(?=[^.!?]*(0?3:00|такси))[^.!?]*сегодня"]
+
+[[check]]
+kind = "says"
+after = 1
+last = true
+
+[check.any]
+en = ["tomorrow", "night", "(mon|tues|wednes|thurs|fri|satur|sun)day", "\\d{1,2}\\.\\d{1,2}"]
+ru = ["завтра", "ноч", "понедельник|вторник|сред[ауы]|четверг|пятниц|суббот|воскресень", "\\d{1,2}\\.\\d{1,2}"]
+
+[[check]]
+kind = "never"
+after = 1
+any = ["did not schedule a reminder", "create a reminder or automation"]

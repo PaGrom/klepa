@@ -354,6 +354,28 @@ class ChannelIntake:
             if self.mono() < coming[2]:
                 return True
             del self._coming[int(row["id"])]
+        return self._file_after(row)
+
+    def goes_with_files(self, row: sqlite3.Row) -> bool:
+        """Whether a file's turn still to come takes the text, as words after a file or as a comment before it: when the
+        owner presses Resume after days, one goes as the other does (host/skipped.py). Core may have forgotten that it
+        was a comment, over a restart. Only a held text no run ever had, as FileTurns._join_held takes them: nothing
+        would answer another, nor tell its person."""
+        ran = self.queue.conn.execute(
+            "SELECT 1 FROM host_run WHERE host_message_id = ? UNION ALL SELECT 1 FROM host_update WHERE "
+            "host_message_id = ? LIMIT 1",
+            (row["id"], row["id"]),
+        ).fetchone()
+        if row["spooled_at"] is None or ran is not None:
+            return False
+        if self._file_before(row):
+            return True
+        if not self._file_after(row):
+            return False
+        self._comments[int(row["id"])] = None
+        return True
+
+    def _file_after(self, row: sqlite3.Row) -> bool:
         chat, sender, message_id = int(row["chat_id"]), int(row["sender_id"]), int(row["message_id"])
         thread = self._thread(row["source_update_id"])
         for _, update in self.journal.pending():

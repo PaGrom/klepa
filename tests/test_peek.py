@@ -5,6 +5,7 @@ System-tab presses and texts; it stops before the channel opens again."""
 import asyncio
 import functools
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,7 +16,7 @@ from klepa_core.gatekeeper.receipts import ReceiptBatcher
 from klepa_core.gatekeeper.service import Gatekeeper
 from klepa_core.host.channel import ChannelGate
 from klepa_core.host.intake import ChannelIntake, press_update_id, synthetic_update_id
-from klepa_core.host.peek import ServicePeek
+from klepa_core.host.peek import WAITED_SECONDS, ServicePeek
 from klepa_core.host.queue import HostQueue
 
 SYSTEM = 7  # the owner's System tab
@@ -221,8 +222,50 @@ async def test_a_full_window_is_logged(stand):
     """Review of 1b-7b-3, I3: with no offset Telegram gives the oldest 100; the owner's press may be past them."""
     intake, journal, _, _, conn = stand
     backlog = [message(MEMBER, None, update_id=1000 + n, message_id=n + 1) for n in range(100)]
-    await ServicePeek(Gate(), Api(backlog), intake, OWNER, journal.conn, EventLog(conn)).tick()
-    assert "service_peek_full" in EventLog(conn).kinds()
+    raised, limited, now = [], [True], [1000.0]
+    alerts = SimpleNamespace(raise_=lambda name: raised.append(name) or not limited[0])
+    api = Api(backlog)
+    peek = ServicePeek(Gate(), api, intake, OWNER, journal.conn, EventLog(conn), alerts=alerts, mono=lambda: now[0])
+    for _ in range(3):  # every 3 s, while the gateway is down
+        await peek.tick()
+    assert EventLog(conn).kinds().count("service_peek_full") == 1
+    assert raised == []  # a restart with many messages waiting is over in a moment
+    now[0] += WAITED_SECONDS
+    await peek.tick()  # the owner presses and nothing happens (#375), but heard of another such day hours ago
+    limited[0] = False
+    for _ in range(3):
+        await peek.tick()
+    assert raised == ["service_peek_full"] * 2
+    api.updates = []
+    await peek.tick()
+    api.updates = backlog
+    await peek.tick()
+    assert EventLog(conn).kinds().count("service_peek_full") == 2
+
+
+@pytest.mark.parametrize(
+    ("bot", "presser", "taken"), [("service", OWNER, 1), ("family", OWNER, 0), ("service", MEMBER, 0)]
+)
+async def test_a_press_on_a_status_line_too_old_for_telegram_is_known_by_its_button(stand, bot, presser, taken):
+    """#376: of an old message Telegram tells only the chat and the id, so the press names no tab."""
+    intake, journal, seen, events, conn = stand
+    conn.execute(
+        "INSERT INTO outbound(idempotency_key, origin, method, chat_id, payload, state, created_at, updated_at, "
+        "telegram_message_id, bot) VALUES ('status:1', 'core', 'sendMessage', ?, '{}', 'CONFIRMED', 'x', 'x', 40, ?)",
+        (OWNER, bot),
+    )
+    conn.execute(
+        "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) "
+        "VALUES (?, 'resume', ?, 'status:1', 1e12)",
+        ("a" * 32, OWNER),
+    )
+    update = press(presser, None)
+    update["callback_query"]["message"] = {"message_id": 40, "date": 0, "chat": {"id": presser, "type": "private"}}
+    api = Api([update])
+    peek = ServicePeek(Gate(), api, intake, OWNER, journal.conn, events)
+    assert await peek.tick() == taken
+    assert await peek.tick() == 0  # once
+    assert len(seen) == len(api.answered) == taken
 
 
 # ---- #557: a member who writes while the channel is closed for long hears that Klepa is not here ---------------------
