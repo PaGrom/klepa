@@ -825,6 +825,7 @@ def after_restore(
     members: Collection[str],
     entries: Sequence[Mapping[str, Any]],
     now: float,
+    talks: Mapping[str, Collection[str]],
 ) -> list[str]:
     """In the restore's transaction, once `entries`, the privacy journal's after the snapshot, were applied. What was
     hidden since is to be forgotten too, and every forget that was not at its end begins anew: the notes may be those of
@@ -858,6 +859,11 @@ def after_restore(
         f"(SELECT 'm' || k FROM member_mask WHERE person_id IN ({here}))",
         (now, *members),
     )
+    # that reset finds the sessions the gateway has. `talks`, all there can be by agent: one that is not there may come
+    # back later with earlier messages in it, and is reset then (host/forgetreset.py)
+    at[0] = now
+    for agent, keys in talks.items():
+        forgetting.absent(agent, keys)
     return [item for item, (hidden, _) in last.items() if not hidden]
 
 

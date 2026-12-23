@@ -1251,12 +1251,7 @@ def _forget_reset(
         alerts=alerts,
         wake=(lambda: None) if host.reader is None else host.reader.wake.set,
     )
-    made.expect(
-        {
-            agent: {agents.person_key(chat, thread) for thread in (None, *threads_of(journal.conn, chat))}
-            for chat, agent in agents.by_chat.items()
-        }
-    )
+    made.expect(agents.talks(functools.partial(threads_of, journal.conn)))
     return made
 
 

@@ -896,6 +896,7 @@ def test_what_comes_until_done_comes_again_after_a_restore(scene):
 
 
 # ---- #627: what was to be forgotten --------------------------------------------------------------------------------
+from helpers import topic_table  # noqa: E402
 from klepa_core.forgetting import CAP, NIGHT_SECONDS, Forgetting  # noqa: E402
 
 
@@ -1070,6 +1071,78 @@ def test_a_members_look_that_asks_or_finds_too_much_does_not_keep_the_notes_off(
     forgetting = forgetting_of(scene, conn)
     look(conn, forgetting, "tea")
     assert (rows(conn, "words:1"), forgetting.notes_off("m1")) == ({"m1": "failed"}, False)
+
+
+def talk_of(scene, person, thread=None):
+    chat = next(m.telegram_id for m in scene.cfg.members if m.person_id == person)
+    base = f"agent:m{1 if person == 'owner' else 2}:telegram:direct:{chat}"
+    return base if thread is None else f"{base}:thread:{chat}:{thread}"
+
+
+def absent(conn):
+    found = conn.execute("SELECT 'agent:' || agent || ':' || talk, since FROM talk_absent").fetchall()
+    return {row[0]: row[1] for row in found}
+
+
+def to_forget(scene, state, reset_at=None):
+    noted(scene, 1, 2)
+    memory(scene).write_text("- tea\n")
+    scene.conn.execute(
+        "INSERT INTO note_forget(item, words, asker, agent, state, reset_at, created_at, changed_at) "
+        "VALUES ('words:1', 'tea', 'owner', 'm1', ?, ?, 1, 1)",
+        (state, reset_at),
+    )
+
+
+def test_every_talk_that_could_be_missing_after_a_restore_is_written_down(scene):
+    """The restore's reset finds only those the gateway has. One that comes back later has earlier messages in it."""
+    to_forget(scene, "waiting")
+    folder = snapshot(scene)
+    owner = next(m.telegram_id for m in scene.cfg.members if m.person_id == "owner")
+    journal = InboundJournal(scene.cfg.journal_path)
+    topic_table(journal.conn, (owner, "chat", 7), (owner, "service", 9))
+    journal.close()
+    conn, _ = restore(scene, folder)
+    since = conn.execute("SELECT reset_at FROM note_forget").fetchone()[0]
+    talks = [talk_of(scene, "owner"), talk_of(scene, "owner", 9), talk_of(scene, "member")]  # Klepa's tab is the chat
+    assert absent(conn) == dict.fromkeys(talks, since)
+
+
+def test_after_a_restore_a_talk_that_is_there_needs_one_look_and_one_that_comes_later_a_second(scene):
+    to_forget(scene, "waiting")
+    conn, _ = restore(scene, snapshot(scene))
+    forgetting, mine = forgetting_of(scene, conn), talk_of(scene, "owner")
+    look(conn, forgetting, "tea")
+    assert rows(conn, "words:1") == {"m1": "done"}
+    assert forgetting.appeared("m1", [mine]) == [mine]  # the restore's own reset did not find it
+    assert forgetting.struck("m1", [mine]) is True
+    assert rows(conn, "words:1") == {"m1": "reset"}
+
+
+def test_the_restores_own_reset_strikes_a_talk_off_and_reopens_nothing(scene):
+    to_forget(scene, "waiting")
+    conn, _ = restore(scene, snapshot(scene))
+    forgetting, mine = forgetting_of(scene, conn), talk_of(scene, "owner")
+    assert forgetting.struck("m1", [mine]) is False
+    assert mine not in absent(conn)
+    look(conn, forgetting, "tea")
+    assert rows(conn, "words:1") == {"m1": "done"}
+    assert forgetting.appeared("m1", [mine]) == []
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_a_forget_at_its_end_before_the_snapshot_is_looked_for_again_only_if_the_talk_was_missing_then(scene, missing):
+    to_forget(scene, "done", reset_at=T0)
+    if missing:
+        scene.conn.execute(
+            "INSERT INTO talk_absent(agent, talk, since) VALUES ('m1', ?, ?)",
+            (talk_of(scene, "owner").removeprefix("agent:m1:"), T0 - 1),
+        )
+    conn, _ = restore(scene, snapshot(scene))
+    forgetting, mine = forgetting_of(scene, conn), talk_of(scene, "owner")
+    assert (forgetting.appeared("m1", [mine]) == [mine]) == missing
+    assert forgetting.struck("m1", [mine]) is missing
+    assert rows(conn, "words:1") == {"m1": "reset" if missing else "done"}
 
 
 @pytest.mark.parametrize(("person", "away"), [("member", 1), ("gone", 1), ("gone", 0)],
