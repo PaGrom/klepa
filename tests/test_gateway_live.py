@@ -1720,8 +1720,8 @@ def own_server(fake_tg):
     return before_start
 
 
-def channel_stand(stand_args, fake_model, *, one_bot=False, seed=None):
-    base, server = channel_base(stand_args[2]), own_server(stand_args[2])
+def channel_stand(stand_args, fake_model, *, one_bot=False, seed=None, base=None):
+    base, server = channel_base(stand_args[2], base), own_server(stand_args[2])
 
     def before_start(cfg):
         server(cfg)
@@ -3313,6 +3313,29 @@ async def test_channel_no_model_request_holds_a_members_id_last_name_or_username
         assert "Quaxley to Vexworth" in answer  # mapped back on the way out
         assert any("Surname7" in body and "member7" in body for body in bodies)
         assert "send_cancelled" not in events(live.cfg)
+
+
+async def test_channel_a_members_id_never_changes_the_id_of_a_tool_call(stand_args, fake_model):
+    """#815: a member whose id is 3 came into the config. Every 3 in the id of a tool call became `member3`, once for
+    each registration of the guard, and the provider refused every later request of the conversation."""
+    text = BASE_CONFIG + '\n[[members]]\nperson_id = "kid"\ntelegram_id = 3\nname = "Kid"\nrole = "member"\n'
+    fake_model.own_ids_only = True
+    fake_model.call_ids = lambda n: f"call_0a3b4c3d6e7f8a9b0c1d2e3f{n:08x}"
+
+    def script(request):
+        if "at 3" in request.human and not request.tool_results:
+            return fakemodel.Call("klepa__plan", {})
+        return fakemodel.Say(f"ANSWER to {request.human}")
+
+    fake_model.script = script
+    async with channel_stand(stand_args, fake_model, base=text) as live:
+        await channel_open(live)
+        for n, words in enumerate(("what is at 3?", "and now?"), start=1):
+            live.telegram.add_text(MEMBER, words)
+            await wait_until(lambda n=n: sum(t.startswith("ANSWER to") for t in live.sent()) >= n, timeout=60)
+        assert fake_model.refused == []
+        assert any("what is at member3?" in request.body for request in fake_model.requests)  # words are masked still
+        assert not any("membermember" in request.body for request in fake_model.requests)
 
 
 async def test_channel_where_openclaw_stores_an_answer_with_the_real_last_name(stand_args, fake_model, tmp_path):
