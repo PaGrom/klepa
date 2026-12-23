@@ -304,7 +304,7 @@ class Reader:
                 self._not_started(current)
 
     def _job_ran(self, current: _Current) -> bool:
-        """The gateway ran the unit's job though its launch failed (the CLI gave up on the answer): its reply came, or
+        """The gateway ran the unit's job though its launch failed (no answer came in time): its reply came, or
         its tools ended the unit (1b-4 review I1)."""
         if current.reply is not None:
             return True

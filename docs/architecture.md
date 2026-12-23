@@ -1664,24 +1664,54 @@ comes through the plugin.
 - **The token file.** OpenClaw reads the family bot's real token from `keys/channel-bot.token`. With the file missing,
   its Telegram channel stays stopped while the gateway runs. Only Core writes the file.
 - **The background reader.** Core starts each of its units as a job of the `agent` RPC (1b-4, below).
-- **The agent RPC without a command line (#310, #337).** Core's replays and jobs call the gateway's `agent` method
-  with a person's words. `openclaw gateway call` takes its params only as `--params <json>`, which `ps` shows to
-  every local user of the Mac. So Core runs `host/openclaw/gateway-call.mjs` with the pinned Node instead: it reads
-  `{method, params, timeoutMs}` from stdin and calls `callGatewayFromCli` from OpenClaw's public plugin SDK
-  (`openclaw/plugin-sdk/gateway-runtime`), the function the CLI itself calls (`runtime.gateway_call`). What the SDK
-  prints goes to stderr; the answer is stdout's last line, and the script exits once it is written. Calls that
-  carry no person's words (channel start/stop/status, `sessions.list`, `models.authStatus`) stay on the CLI.
+- **Core's calls to the gateway (#749).** Core speaks OpenClaw's WebSocket protocol itself
+  (`host/gatewaycall.py`; OpenClaw documents it for other clients, `docs/gateway/protocol`, version 4). Until
+  2026-12-22 each call started Node and loaded OpenClaw's client: 1.4 s of CPU, twice a minute for the channel's status
+  alone.
+  - *One call, one connection* to the loopback port: the challenge, `connect` with the token and the least scope the
+    method needs, the request, its answer. A method outside `SCOPES` is not Core's to call.
+  - *Never twice.* Once the request may have left, the call is not made again; a lost answer is a failure, and the
+    replay, which has the run's key, decides. The exception is the starting gateway's own word that it did not take it.
+  - *At once.* A gateway that is not there, a wrong token and another protocol fail without a second try, for the
+    supervisor's loop and Core's stop wait for these calls. Each call has one limit for all its steps: 10 s for the
+    channel, 30 s for a launch and for a session. A forget is a list and a call for each session, a prune or the jobs'
+    cleaning at least one, so a batch may take longer: a stop in the middle of one waits for it, until launchd ends Core
+    after 20 s, and what was left is tried again. A probe's session is deleted when the probe ends, with every one an earlier gate left: a gate that ends early leaves its run to the gateway, which may keep the session after the delete.
+    The start gate ends its probes itself when their time is over; their calls have 5 s more, so silent hooks are
+    not taken for a refusal.
+  - *Nothing private outside it.* The words never stand on a command line, which `ps` shows to every local user (#310,
+    #337); the token is read for each call and goes to the loopback port alone; an error is logged by its kind and code.
+  - *The same frames as OpenClaw's own client.* `tests/test_gatewaycall_frames.py` runs that client against a fake
+    gateway and compares, so an OpenClaw bump shows what changed there.
+  - A probe that never reached the gateway is the event `probe_not_sent`: with OpenClaw's code when it refused the
+    connect, else Core's own: `UNREACHABLE`, `TIMEOUT`, `CLOSED`, `BAD_ANSWER`, `NO_TOKEN`, or `SCOPES_NOT_GRANTED`,
+    which means that OpenClaw let Core in without its rights: it no longer takes Core for its own local client.
+  - *No command of OpenClaw's* (#756): a message that begins with `/new` or `/reset` would reset the session, and a
+    file's turn begins with its caption, so Core puts a line of its own before such a text.
+  - `host install`, `host login` and the checks before a start still run OpenClaw's command line.
 - **Whose a replayed turn is (#577).** The gateway runs an `agent` RPC as its operator.
   - The model therefore sees the sender of every `replay-` run as `gateway-owner`, with `senderIsOwner: false`. Such runs are a quick answer pressed, a message no run answered, a file batch, and a quoted text (#550).
   - OpenClaw 2026.12.16 drops `extraSystemPrompt` and `inputProvenance.sourcePromptPrefix` from such a call; a live test showed it.
   - So the adapter adds a line of Core's own to the turn's instruction for a `replay-` run: the message was sent by the person of this chat. A tap is their own answer, and what they forwarded is still data. Seen in the family on 2026-12-20, the model otherwise told the person that someone else had to confirm.
 
 ```mermaid
-flowchart LR
-    C[Core: replay or job] -->|"argv: node gateway-call.mjs &lt;openclaw dir&gt;"| N[Node]
-    C -->|"stdin: {method: agent, params, timeoutMs}"| N
-    N -->|callGatewayFromCli| G[OpenClaw gateway]
-    G -->|answer JSON| N -->|stdout| C
+sequenceDiagram
+    participant C as Core (gatewaycall.py)
+    participant G as OpenClaw gateway (127.0.0.1)
+    C->>G: WebSocket
+    G-->>C: connect.challenge
+    C->>G: connect (token, one scope)
+    alt starting
+        G-->>C: UNAVAILABLE, retryable: again after its pause, within the call's time
+    else refused
+        G-->>C: error: the call fails, nothing was sent
+    else let in
+        G-->>C: hello-ok, the scope granted
+        C->>G: the request, once
+        G-->>C: events, "accepted" (passed over when the end is asked for)
+        G-->>C: the answer, or an error in the gateway's words
+    end
+    C->>G: close (the answer counts already)
 ```
 
 - **No cloud.** The bot never moves to the cloud when the own Bot API server dies, because OpenClaw's `apiRoot` is
@@ -2285,14 +2315,14 @@ instruction and tools of their own:
 - **The launch.** The reader issues the unit's message (kind `reading`) to the reader peer of its space. Core then
   registers the run `job-<message id>` on the gateway's boot and calls `agent` with the unit's text, the session
   `agent:main:klepa-job:<message id>`, `deliver: false` and that run id as the idempotency key. A refused call ends
-  the run and logs `job_launch_failed` with the error's kind only. Such a failure counts apart from the model's
+  the run and logs `job_launch_failed` with the error's kind and code only. Such a failure counts apart from the model's
   attempts: the reader backs off (1, 5, then 30 minutes), and after five it holds the unit; a held reading alerts.
 - **Whose run it is.** A job's hooks name no chat and no sender. Core takes them from its registration, and only on
   the job's own session: a `job-` run on another session, or one Core never registered, is refused. The run gets
   the unit's instruction and tools; a person's session never gets them.
 - **A gateway that refuses jobs.** After a refused launch every unit waits: 1, 5, then 30 minutes for refusals in a
-  row. On the third the owner gets `jobs_not_starting`. A launch whose call failed though the job ran (the CLI gave
-  up on the answer) is settled by what the job did.
+  row. On the third the owner gets `jobs_not_starting`. A launch whose call failed though the job ran (no answer
+  came in time) is settled by what the job did.
 - **The end.** With `deliver: false` OpenClaw sends nothing, so no reply hook runs. The run's `agent_end` is its
   reply: `turn_end` carries success, or the error's kind (`rate_limit`, `auth`, ...), never its text. OpenClaw's
   `agent_end` says success for a run whose provider call failed, so the plugin reads the failure from the run's last
@@ -3940,9 +3970,10 @@ flowchart LR
     `tests/test_ingress.py` (a member's big file told once in its topic, every kind of file, nothing else, an hour-old
     row not, a data folder with odd characters, an unknown table logged once); live: the buttons come on OpenClaw's sent question and a press reaches the model as the
     person's word, once; a 25 MB file is told before its download ends, once.
-  - before the family's move: `tests/test_runtime.py` (the gateway call's params go through stdin, never argv; a
-    failure raises naming its method, and callers log only its kind; the script itself, with a stub SDK, answers
-    through whatever the SDK prints and ends with a handle left open, #310, #337), `tests/test_channel_files.py` (a document keeps the name the person
+  - before the family's move: `tests/test_gatewaycall.py` (Core's calls to the gateway against a fake one: the
+    scope of each method, no second request, a starting gateway, each limit, no token and no words in an error or the
+    log, #749), `tests/test_gatewaycall_frames.py` (the same frames as OpenClaw's own client; it needs the installed
+    runtime but starts no gateway), `tests/test_channel_files.py` (a document keeps the name the person
     sent; without the raw update the saved name stays; a file over 2000 MB is answered too large with its record,
     one not over it stays unsupported, a raw update of another message names nothing, a too-large video
     keeps its kind, type and caption, #353, #364; an album's files keep their names, a part not fetched gives its name

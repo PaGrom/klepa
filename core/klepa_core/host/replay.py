@@ -42,6 +42,7 @@ from ..aio import sleep_or_stop
 from ..events import EventLog
 from ..journal import InboundJournal, message_of, thread_of
 from ..topics import topic_purpose
+from . import gatewaycall
 from .adapter import as_id
 from .agents import Agents
 from .answers import answer_text
@@ -96,12 +97,19 @@ def _whole(path: Path) -> bool:
         return False
 
 
+# OpenClaw takes an agent message that starts so as its own command, and resets the session (#756). Core answers every
+# text that starts with / itself, but a file's turn starts with the file's caption. The byte order mark: JavaScript
+# counts it as white space, Python does not
+_COMMAND = re.compile(r"[\s\ufeff]*/(new|reset)([\s\ufeff]|$)", re.IGNORECASE)
+CAPTION = "[the caption the person wrote with the file]\n"
+
+
 def turn_params(row: sqlite3.Row, thread: int | None, agents: Agents, text: str, run_id: str) -> dict[str, Any]:
     """The agent RPC's call for a turn of a person's message that Core starts itself. The gateway takes the chat an
     answer goes to from the session's last message, and refuses the call when a forget left none, so Core names it."""
     chat = int(row["chat_id"])
     params = {
-        "message": text,
+        "message": CAPTION + text if _COMMAND.match(text) else text,
         "sessionKey": session_key(chat, thread, agents),
         "deliver": True,
         "channel": "telegram",
@@ -547,7 +555,7 @@ class Replay:
             await self.rpc(params)
         except Exception as exc:  # the gateway refused or did not answer: asked again while the row is open (#309)
             log.warning("a replay failed: %s", type(exc).__name__)  # its text may carry a person's data
-            self.events.log("replay_failed", {"error": type(exc).__name__})
+            self.events.log("replay_failed", gatewaycall.failure(exc))
             if self._came(run_id):  # the gateway took the call all the same: this is the row's replay
                 return False
             if tries + 1 < REPLAY_TRIES:  # its run stays registered: it may still come
