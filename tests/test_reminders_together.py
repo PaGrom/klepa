@@ -4,10 +4,12 @@ from datetime import timedelta
 
 import pytest
 
-from helpers import OWNER
+from helpers import MEMBER, OWNER
 from test_both_are_reminded import BOTH, HOURLY, MINE, THEIRS, TUESDAY, came, planned, press
 from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture box needs)
-from test_plan_tools import box, loose  # noqa: F401  (box is a fixture)
+from test_one_message import WAITS, a_letter
+from test_one_message import press as press_set
+from test_plan_tools import box, loose, texts  # noqa: F401  (box is a fixture)
 
 DAILY = {"repeat": {"kind": "daily"}}
 WEDNESDAY = TUESDAY + timedelta(days=1)
@@ -287,3 +289,40 @@ def test_another_time_for_the_daily_one_ends_todays_old_time(box):  # noqa: F811
     assert ("stopped", ["Owner"]) in said(answers)
     assert came(box, TUESDAY.replace(hour=17, minute=55)) == (1, 0)
     assert came(box, TUESDAY.replace(hour=18, minute=5)) == (2, 0)
+
+
+def test_a_yes_that_says_nothing_of_how_leaves_todays_as_it_was(box):  # noqa: F811
+    """The default of three times was taken for their wish: five had come, so today's ended."""
+    planned(box, [MINE | HOURLY])
+    came(box, TUESDAY.replace(hour=14, minute=30))
+    [offer] = call(box, "plan", {"id": "i1"} | MONTHLY)["reminders"]
+    assert (offer["time"], offer["comes_again"]) == ("09:00", HOURLY["comes_again"])
+    [apart] = loose(box)[0]["still_coming"]["now"]
+    assert (apart["time"], apart["comes_again"]) == ("09:00", HOURLY["comes_again"])
+    call(box, "plan", {"id": "i1", "remind": [MINE]})
+    before, _ = came(box, TUESDAY.replace(hour=14, minute=35))
+    assert came(box, TUESDAY.replace(hour=20, minute=30))[0] == before + 6
+
+
+@pytest.mark.parametrize("pressed", [True, False])
+@pytest.mark.parametrize("cadence", [HOURLY, {"comes_again": {"every": "hour", "times": 1}}])
+def test_a_repeat_that_waits_for_the_press_leaves_todays(box, pressed, cadence):  # noqa: F811
+    planned(box, [THEIRS | HOURLY])
+    came(box, TUESDAY.replace(hour=9, minute=30))
+    turn(box, OWNER, "run-3", "what does the letter say?", 12)
+    a_letter(box)
+    params = {"id": "i1", "text": "pay the big school", "remind": [THEIRS | cadence]} | MONTHLY
+    assert WAITS in [one["status"] for one in call(box, "plan", params, run_id="run-3")["reminders"]]
+    came(box, TUESDAY.replace(hour=11, minute=45))
+    if pressed:
+        press_set(box)
+    assert came(box, TUESDAY.replace(hour=14, minute=30)) == (0, 6)
+
+
+def test_the_author_hears_that_todays_was_changed(box):  # noqa: F811
+    planned(box, [THEIRS | HOURLY])
+    came(box, TUESDAY.replace(hour=9, minute=30))
+    turn(box, MEMBER, "run-9", "monthly, twice at the most", 30)
+    twice = {"comes_again": {"every": "hour", "times": 2}}
+    call(box, "plan", {"id": "i1", "remind": [MINE | twice]} | MONTHLY, run_id="run-9")
+    assert [chat for chat, _ in texts(box[0].conn, "reminder_c")] == [OWNER]
