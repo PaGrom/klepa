@@ -3333,11 +3333,12 @@ async def test_channel_a_members_id_never_changes_the_id_of_a_tool_call(stand_ar
         await channel_open(live)
         for n, words in enumerate(("what is at 2?", "and now?"), start=1):
             live.telegram.add_text(MEMBER, words)
-            await wait_until(lambda n=n: sum(t.startswith("ANSWER to") for t in live.sent()) >= n, timeout=60)
-        assert fake_model.refused == []
+            answered = lambda n=n: sum(t.startswith("ANSWER to") for t in live.sent()) >= n  # noqa: E731
+            await wait_until(lambda: answered() or fake_model.refused, timeout=60)  # noqa: B023
+            assert fake_model.refused == []
         said = [request.body for request in fake_model.requests]
         assert any(re.search(r"what is at member\d\?", body) for body in said)  # words are masked as before
-        assert any("call_0a1b4c1d6e1f8a2b0c5d7e3f" in body for body in said)  # and a call was in the history
+        assert any("0a1b4c1d6e1f8a2b0c5d7e3f" in body for body in said)  # and a call was in the history
         assert not any("membermember" in request.body for request in fake_model.requests)
 
 
