@@ -599,6 +599,102 @@ def test_asked_again_the_talk_has_its_reset_still_to_come(stand):
     assert stand.states(item) == {"m1": "cleaned"}
 
 
+# ---- a session that was not there (host/forgetreset.py) --------------------------------------------------------------
+TALK, TOPIC = "agent:m1:telegram:direct:1", "agent:m1:telegram:direct:1:thread:1:9"
+
+
+def absent(stand):
+    return {f"agent:m1:{row[0]}": row[1] for row in stand.conn.execute("SELECT talk, since FROM talk_absent")}
+
+
+def through(stand, text="tea", *, reset=True):
+    """A forget that is at its end: its talk began anew, and its notes were looked through twice."""
+    stand.note("m1", "- a line\n")
+    item = stand.words(text)
+    stand.look()
+    if reset:
+        stand.forgetting.begun_anew("m1", stand.forgetting.owes_reset("m1"), ())
+        stand.look()
+    return item
+
+
+def test_a_session_that_is_there_again_owes_a_reset_only_for_what_was_forgotten_since(stand):
+    before = through(stand, "plums")
+    stand.clock.now += 1
+    stand.forgetting.absent("m1", [TALK, TOPIC])
+    since = stand.clock.now
+    assert stand.forgetting.appeared("m1", [TALK]) == []
+    assert absent(stand) == {TOPIC: since}  # it is there, and nothing was forgotten since
+    stand.clock.now += 1
+    after = through(stand)
+    stand.forgetting.absent("m1", [TOPIC])
+    assert absent(stand) == {TOPIC: since}  # it stays as old as it is
+    assert stand.forgetting.appeared("m1", [TALK, TOPIC]) == [TOPIC]
+    assert stand.forgetting.appeared("m1", []) == []
+    assert stand.forgetting.struck("m1", [TOPIC]) is True
+    assert (stand.states(before), stand.states(after)) == ({"m1": "done"}, {"m1": "reset"})
+    assert absent(stand) == {}
+    stand.look()
+    assert stand.states(after) == {"m1": "done"}
+
+
+def test_a_session_waits_for_the_reset_a_forget_has_still_to_come(stand):
+    stand.note("m1", "- a line\n")
+    stand.forgetting.absent("m1", [TALK])
+    stand.words("tea")
+    assert stand.forgetting.appeared("m1", [TALK]) == []
+    assert set(absent(stand)) == {TALK}
+    stand.look()
+    stand.forgetting.begun_anew("m1", stand.forgetting.owes_reset("m1"), [TALK])
+    assert absent(stand) == {}
+
+
+def test_what_was_undone_since_needs_no_reset(stand):
+    stand.forgetting.absent("m1", [TALK])
+    stand.undo(through(stand))
+    assert stand.forgetting.appeared("m1", [TALK]) == []
+    assert absent(stand) == {}
+
+
+def test_the_same_thing_forgotten_twice_is_looked_for_once_more_only_once(stand):
+    stand.forgetting.absent("m1", [TALK])
+    item = through(stand)
+    through(stand)
+    assert stand.forgetting.struck("m1", [TALK]) is True
+    states = [row[0] for row in stand.conn.execute("SELECT state FROM note_forget WHERE item = ? ORDER BY id", (item,))]
+    assert states == ["done", "reset"]
+
+
+def test_a_thing_that_is_forgotten_anew_just_now_has_its_own_look(stand):
+    stand.forgetting.absent("m1", [TALK, TOPIC])
+    item = through(stand)
+    stand.words("tea")  # in force again
+    assert stand.forgetting.struck("m1", [TALK]) is False
+    states = [row[0] for row in stand.conn.execute("SELECT state FROM note_forget WHERE item = ? ORDER BY id", (item,))]
+    assert states == ["done", "waiting"]
+
+
+def test_one_sessions_reset_is_not_the_whole_talks(stand):
+    """The ledger resets one topic: the other may still hold the words."""
+    item = through(stand, reset=False)
+    stand.conn.execute("UPDATE note_forget SET away = 1")
+    stand.forgetting.absent("m1", [TOPIC])
+    assert stand.forgetting.struck("m1", [TOPIC]) is False
+    assert stand.states(item) == {"m1": "cleaned"}
+    assert stand.forgetting.away("m1")
+
+
+def test_a_members_sessions_are_kept_while_a_forget_of_theirs_is_not_undone(stand):
+    assert not stand.forgetting.keeps("m1")
+    item = stand.words("tea")
+    for state in ("waiting", "cleaned", "reset", "asked", "failed", "done"):
+        stand.conn.execute("UPDATE note_forget SET state = ?", (state,))
+        assert stand.forgetting.keeps("m1"), state
+    assert not stand.forgetting.keeps("m2")
+    stand.undo(item)
+    assert not stand.forgetting.keeps("m1")
+
+
 # ---- the search still knows the line ---------------------------------------------------------------------------------
 def unproven(stand):
     return {agent: [row["line"] for row in rows] for agent, rows in stand.forgetting.unproven().items()}

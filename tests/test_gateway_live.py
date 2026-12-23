@@ -428,7 +428,7 @@ async def test_core_can_reset_a_session_and_the_next_turn_carries_nothing_earlie
         await wait_until(lambda: any("STUB: the first" in text for text in live.sent()), timeout=60)
         cfg = live.cfg
         # Core's own forget of a person's chat, as its nightly prune and a restore run it (1b-7a, F5)
-        assert await core_app._forget_chat(cfg)(member_session(cfg, MEMBER))
+        await begun_anew(live, member_session(cfg, MEMBER))
         live.telegram.add_text(MEMBER, "the second message, after the reset")
         await wait_until(lambda: any("STUB: the second" in text for text in live.sent()), timeout=60)
         carried = json.dumps(fake_model.requests[-1].messages)
@@ -575,12 +575,12 @@ async def question_with_buttons(live, number):
 
 async def begun_anew(live, key, *, remake=False):
     """The forget as the night makes it. OpenClaw may refuse it for a moment after an answer (#769)."""
-    begin = functools.partial(core_app._remake_chat(live.cfg), key, True)
+    begin = functools.partial(core_app._remake_chat(live.cfg), key, {key}, True)
     begin = begin if remake else functools.partial(core_app._forget_chat(live.cfg), key)
     clock = asyncio.get_running_loop().time
     for tries in range(30):
         begun = clock()
-        if await begin():
+        if (await begin()).how in ("reset", "deleted"):
             print(f"the conversation began anew at try {tries + 1}, in {clock() - begun:.1f} s")
             return
         await asyncio.sleep(1)
@@ -1931,7 +1931,8 @@ async def test_channel_a_question_soon_after_a_document_names_it_to_the_model(st
         await wait_until(lambda: "FILE TURN 1" in live.sent(), timeout=180)
         [base] = talks(live)
         layout = reference.layout_of(live.cfg)
-        assert await asyncio.to_thread(sessions.begin_anew, core_app._session_call(live.cfg), layout, base) == "reset"
+        begun = await asyncio.to_thread(sessions.begin_anew, core_app._session_call(live.cfg), layout, base)
+        assert begun.how == "reset"
         live.telegram.add_text(MEMBER, "what is the number?")
         await wait_until(lambda: "ANSWER to it" in live.sent(), timeout=90)
         [record] = query(live.cfg, "SELECT id FROM evidence")
@@ -1956,9 +1957,8 @@ async def test_channel_a_message_in_a_tab_not_bound_yet_opens_no_second_conversa
         [base] = talks(live)
         if after == "the weekly forget":
             layout = reference.layout_of(live.cfg)
-            assert (
-                await asyncio.to_thread(sessions.begin_anew, core_app._session_call(live.cfg), layout, base) == "reset"
-            )
+            begun = await asyncio.to_thread(sessions.begin_anew, core_app._session_call(live.cfg), layout, base)
+            assert begun.how == "reset"
         else:
             opened = events(live.cfg).count("channel_opened")
             os.kill(live.agent().process.pid, signal.SIGKILL)
@@ -2387,7 +2387,8 @@ async def test_channel_a_press_after_the_weekly_forget_is_answered_in_its_chat_a
         layout = reference.layout_of(live.cfg)
         listed = await asyncio.to_thread(sessions.listed_keys, core_app._session_call(live.cfg))
         base = next(key for key in listed if f":direct:{MEMBER}" in key).split(":thread:")[0]
-        assert await asyncio.to_thread(sessions.begin_anew, core_app._session_call(live.cfg), layout, base) == "reset"
+        begun = await asyncio.to_thread(sessions.begin_anew, core_app._session_call(live.cfg), layout, base)
+        assert begun.how == "reset"
         live.telegram.press(MEMBER, {**question["message"], **topic}, button["callback_data"])
         await wait_until(lambda: answers_to(live, "Tonight"), timeout=90)
         answer = next(
@@ -3607,7 +3608,7 @@ async def test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds
         for each in (reference.layout_of(live.cfg).state_dir / "agents").glob("*/agent/openclaw-agent.sqlite"):
             with contextlib.closing(sqlite3.connect(f"file:{each}?mode=ro", uri=True)) as db:
                 assert db.execute("SELECT COUNT(*) FROM trajectory_runtime_events").fetchone()[0] == 0, each
-        assert await core_app._forget_chat(live.cfg)(member_session(live.cfg, MEMBER))  # a fresh session
+        await begun_anew(live, member_session(live.cfg, MEMBER))  # a fresh session
         live.telegram.add_text(MEMBER, "WHERE-IS-IT?")
         await wait_until(lambda: any("FOUND:" in text for text in live.sent()), timeout=90)
         found = next(text for text in live.sent() if "FOUND:" in text)
@@ -3658,6 +3659,19 @@ async def test_g4_notes_a_restore_put_back_are_found_by_the_member_they_belong_t
         assert "ZEBRA42" not in [text for text in live.sent() if "FOUND:" in text][1]
 
 
+def drops(request, word):
+    """A look through a member's notes whose model names every line with the word."""
+    if request.tool_results:
+        return fakemodel.Say("done")
+    file, named = 0, []
+    for line in request.human.splitlines():
+        if line.startswith("File "):
+            file = int(line.split()[1].rstrip(":"))
+        elif file and word in line:
+            named.append([file, int(line.split(":")[0].lstrip("*")), 1])
+    return fakemodel.Call("klepa__drop_note_lines", {"lines": named})
+
+
 async def test_a_forgotten_thing_leaves_the_notes(stand_args, fake_model, tmp_path):
     """#627: a member asks to forget a thing of the family's; a job of the agent RPC names its lines in each member's
     notes, Core takes them out, and the search no longer finds them; an undo brings them back."""
@@ -3671,16 +3685,9 @@ async def test_a_forgotten_thing_leaves_the_notes(stand_args, fake_model, tmp_pa
 
     def script(request):
         if "# Klepa forgets" in request.system:
-            if request.tool_results:
-                return fakemodel.Say("done")
-            looks.append(request.human)
-            file, named = 0, []
-            for line in request.human.splitlines():
-                if line.startswith("File "):
-                    file = int(line.split()[1].rstrip(":"))
-                elif file and "ZEBRA42" in line:
-                    named.append([file, int(line.split(":")[0].lstrip("*")), 1])
-            return fakemodel.Call("klepa__drop_note_lines", {"lines": named})
+            if not request.tool_results:
+                looks.append(request.human)
+            return drops(request, "ZEBRA42")
         if "REMEMBER-ME" in request.human and not request.tool_results:
             return fakemodel.Call("klepa__remember", fact)
         if "FORGET-IT" in request.human and not request.tool_results:
@@ -3805,6 +3812,187 @@ async def test_a_line_that_left_after_a_restart_is_not_found(stand_args, fake_mo
             assert str(OWNER).encode() not in raw
 
 
+@pytest.mark.parametrize("first", ["a plain message", "a reply", "in Klepa's tab at once"])
+async def test_a_forgotten_thing_is_in_no_request_after_the_quiet_hour(
+    stand_args, fake_model, tmp_path, monkeypatch, first
+):
+    """#627: after a forget the talk begins anew at the chat's quiet hour (seconds here), and the notes are looked
+    through once more. Then no turn, no search and no flush carries the thing to the model, also not after a reply to an
+    older message, nor in Klepa's tab before it is bound again (#718). The conversation itself stays on the disk."""
+    from klepa_core.host import forgetreset
+
+    monkeypatch.setattr(forgetreset, "QUIET_SECONDS", 6.0)
+    monkeypatch.setattr(forgetreset, "TICK_SECONDS", 1.0)
+    fact = {
+        "statement": "the bike lock's code is ZEBRA42",
+        "quote": "the bike lock's code is ZEBRA42",
+        "about": "the bike lock",
+        "about_type": "other",
+    }
+
+    def script(request):
+        if "# Klepa forgets" in request.system:
+            return drops(request, "ZEBRA42")
+        if FLUSH_TASK in request.human and not request.tool_results:
+            return fakemodel.Call("write", {"path": flush_note(request), "content": "- the kettle is new\n"})
+        if "REMEMBER-ME" in request.human and not request.tool_results:
+            return fakemodel.Call("klepa__remember", fact)
+        if "FORGET-IT" in request.human and not request.tool_results:
+            return fakemodel.Call("klepa__recall", {"about": "bike lock"})
+        if "FORGET-IT" in request.human and len(request.tool_results) == 1:
+            return fakemodel.Call("klepa__forget", {"item": json.loads(request.tool_results[0])["items"][0]["id"]})
+        if "WHERE-IS-IT" in request.human and not request.tool_results:
+            return fakemodel.Call("memory_search", {"query": "bike lock code"})
+        return fakemodel.Say("OK")
+
+    fake_model.script = script
+    stand_args[2].has_topics_enabled = "tab" in first
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        place = {}
+        if "tab" in first:
+            thread = chat_topic(live) or seed_chat_topic(live)
+            place = {"message_thread_id": thread, "is_topic_message": True}
+            await asyncio.sleep(12)  # two heartbeats: the plugin has bound the tab
+
+        async def say(text, **more):
+            count = live.sent().count("OK")
+            sent = live.telegram.add_text(MEMBER, text, **place, **more)["message"]
+            await wait_until(lambda: live.sent().count("OK") > count, timeout=120)
+            return sent
+
+        key = member_session(live.cfg, MEMBER)
+        note = live.cfg.host_dir / f"workspace-{key.split(':')[1]}" / "MEMORY.md"
+        note.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        note.write_text("- bike: ZEBRA42\n- the plumber comes on Friday\n")
+        older = await say("the tea is green")
+        await say("REMEMBER-ME: the bike lock's code is ZEBRA42")
+        await say("FORGET-IT")
+        mine = "SELECT state FROM note_forget WHERE agent = ?"
+        state = lambda: query(live.cfg, mine, key.split(":")[1])[0]["state"]  # noqa: E731
+        await wait_until(lambda: state() in ("reset", "done"), timeout=180)
+        if "tab" not in first:
+            await wait_until(lambda: state() == "done", timeout=120)
+        asked = len(fake_model.requests)
+        await say("what is new?", **({"reply_to_message": older} if first == "a reply" else {}))
+        await say("WHERE-IS-IT?")
+        if first == "a plain message":  # a flush of the new talk: near compaction
+            for tokens in (25000, 31500):
+                fake_model.prompt_tokens = tokens
+                await say("the kettle is new" + " and where it stands" * 180)
+            fake_model.prompt_tokens = 10
+            await say("and now?")
+            assert any(FLUSH_TASK in request.human for request in fake_model.requests[asked:])
+        await wait_until(lambda: state() == "done", timeout=120)
+        later = [request for request in fake_model.requests[asked:] if "# Klepa forgets" not in request.system]
+        assert any("what is new?" in request.body for request in later)
+        assert not [request.human for request in later if "ZEBRA42" in request.body]
+        assert note.read_text() == "- the plumber comes on Friday\n"
+        if "tab" in first:
+            await asyncio.sleep(15)  # nothing is answered again
+            answers = [item["params"] for item in live.telegram.sent if item["params"].get("text") == "OK"]
+            assert len(answers) == 5
+            assert {params.get("message_thread_id") for params in answers} == {place["message_thread_id"]}
+            [_] = talks(live)
+        store = reference.layout_of(live.cfg).state_dir / "agents" / key.split(":")[1] / "agent/openclaw-agent.sqlite"
+        with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as conn:
+            rows = stored_events(conn.execute("SELECT event_json, event_zstd FROM transcript_events").fetchall())
+        assert any("ZEBRA42" in json.dumps(row) for row in rows)  # kept, as the owner wants it
+
+
+async def test_a_deleted_conversation_that_is_there_again_is_begun_anew_after_a_forget(
+    stand_args, fake_model, tmp_path, monkeypatch
+):
+    """#627, #766: the nightly job deletes a conversation the gateway made, and no reset is left that keeps the messages
+    before it out: the Telegram plugin's cache brings the last ones into the next first prompt. So once it is there
+    again it is reset, if something was forgotten since; and nothing is deleted for somebody who had something
+    forgotten."""
+    from klepa_core.host import forgetreset
+
+    monkeypatch.setattr(forgetreset, "QUIET_SECONDS", 6.0)
+    monkeypatch.setattr(forgetreset, "TICK_SECONDS", 1.0)
+    resets, make = [], core_app._forget_reset
+    monkeypatch.setattr(core_app, "_forget_reset", lambda *args: resets.append(make(*args)) or resets[-1])
+    fact = {
+        "statement": "the bike lock's code is ZEBRA42",
+        "quote": "the bike lock's code is ZEBRA42",
+        "about": "the bike lock",
+        "about_type": "other",
+    }
+
+    def script(request):
+        if "# Klepa forgets" in request.system:
+            return drops(request, "ZEBRA42")
+        if "REMEMBER-ME" in request.human and not request.tool_results:
+            return fakemodel.Call("klepa__remember", fact)
+        if "FORGET-IT" in request.human and not request.tool_results:
+            return fakemodel.Call("klepa__recall", {"about": "bike lock"})
+        if "FORGET-IT" in request.human and len(request.tool_results) == 1:
+            return fakemodel.Call("klepa__forget", {"item": json.loads(request.tool_results[0])["items"][0]["id"]})
+        return fakemodel.Say("OK")
+
+    fake_model.script = script
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        cfg = live.cfg
+        mine, owners = member_session(cfg, MEMBER), member_session(cfg, OWNER)
+        for key in (mine, owners):  # as Core's forget left a conversation until 0.3.77
+            params = {"key": key, "reason": "reset"}
+            await asyncio.to_thread(core_app._session_call(cfg), "sessions.reset", params, 30.0)
+        gateways = core_app._gateway_made(cfg)
+        assert {mine, owners} <= await gateways()
+
+        async def say(chat, *texts):
+            """Sent at once, and answered."""
+            asked = len(fake_model.requests)
+            for text in texts:
+                live.telegram.add_text(chat, text)
+            answered = f"SELECT 1 FROM host_message WHERE chat_id = {chat} AND answered_at IS NULL"
+            await wait_until(
+                lambda: any(texts[-1] in request.human for request in fake_model.requests[asked:]), timeout=120
+            )
+            await wait_until(lambda: not query(cfg, answered), timeout=120)
+            return [request for request in fake_model.requests[asked:] if "# Klepa forgets" not in request.system]
+
+        async def night(key):
+            """The nightly job's delete, by the running Core's own object. OpenClaw may refuse it for a moment."""
+            remade = resets[-1].remade(core_app._remake_chat(cfg))
+            for _ in range(30):
+                if await remade(key, {key}, False):
+                    return
+                await asyncio.sleep(1)
+            raise AssertionError("the nightly job did not get through")
+
+        def states(key):
+            return {row["state"] for row in query(cfg, "SELECT state FROM note_forget WHERE agent = ?", agent_of(key))}
+
+        def agent_of(key):
+            return key.split(":")[1]
+
+        for text in ("the tea is green", "the plumber comes on Friday", "the parcel is next door"):
+            await say(MEMBER, text)
+        await say(MEMBER, "the kettle is new", "the bike lock's code is ZEBRA42", "is that all?")
+        await night(mine)
+        assert mine not in await gateways()
+        await say(OWNER, "REMEMBER-ME: the bike lock's code is ZEBRA42")
+        await say(OWNER, "FORGET-IT")
+        for key in (mine, owners):
+            await wait_until(lambda key=key: states(key) == {"done"}, timeout=240)
+
+        first = (await say(MEMBER, "what is new?"))[0]
+        told = [text for text in ("tea", "plumber", "parcel", "kettle", "ZEBRA42", "is that all") if text in first.body]
+        print("the first prompt after the delete brings back:", told)
+        assert "ZEBRA42" in told  # else this test shows nothing
+        absent = "SELECT 1 FROM talk_absent WHERE agent = ? AND talk NOT LIKE '%thread%'"
+        await wait_until(lambda: not query(cfg, absent, agent_of(mine)), timeout=120)
+        await wait_until(lambda: states(mine) == {"done"}, timeout=240)
+        assert not [request for request in await say(MEMBER, "and now?") if "ZEBRA42" in request.body]
+
+        await night(owners)
+        assert owners in await gateways()  # kept: the reset after the forget would go with it
+        assert not [request for request in await say(OWNER, "what is new?") if "ZEBRA42" in request.body]
+
+
 async def test_g7_every_request_of_a_turn_a_flush_a_compaction_and_a_search_passes_the_guard(stand_args, fake_model):
     """G7: the provider-side requests equal the guarded ones: OpenClaw's own runs (a flush, a compaction's summary, a
     search's turn) go through before_model_request like a person's turn, so the guard's witness never misses one and
@@ -3924,7 +4112,7 @@ async def test_g5_local_search_finds_a_note_by_its_sense_on_this_mac_in_the_memb
             live.telegram.add_text(MEMBER, f"turn {n}: the spare key is under the blue flowerpot")
             await wait_until(lambda n=n: sum(text == "OK" for text in live.sent()) > n, timeout=120)
         await wait_until(lambda: flushes, timeout=120)
-        assert await core_app._forget_chat(live.cfg)(member_session(live.cfg, MEMBER))
+        await begun_anew(live, member_session(live.cfg, MEMBER))
         live.telegram.add_text(MEMBER, "LOCKED-OUT, what now?")
         await wait_until(lambda: any("FOUND:" in text for text in live.sent()), timeout=180)
         found = next(text for text in live.sent() if "FOUND:" in text)

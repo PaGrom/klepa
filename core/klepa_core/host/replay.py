@@ -478,19 +478,75 @@ class Replay:
             self._pruned = self.mono()
             self.turns.prune()
         await self.drain()
+        held: set[int] = set()  # chats passed over in this tick: a hold that ends meanwhile lets no later message pass
         await self.intake.look_again()
         self.skip_too_old()
         for row in self._retries():
+            if self._waits(row, held):
+                continue
             if not await self._replay(row):
                 return  # the gateway does not take calls now: the rest waits for the next tick, in its order
         for row in self.due():
             if any(self._chat_of(row_id) == row["chat_id"] for row_id in self._again):
                 continue  # an earlier message of the chat goes first
+            if self._waits(row, held):
+                continue
             if row["replayed_at"] is not None and self._behind_files(row):
                 continue
             still = self.due(int(row["id"]))  # an earlier replay's RPC was awaited: a run may have taken it (#313)
             if still and not await self._replay(still[0]):
                 return
+
+    def _waits(self, row: sqlite3.Row, held: set[int]) -> bool:
+        """The row's talk begins anew just now (#627), or did when an earlier row was looked at: a later tick's."""
+        chat = int(row["chat_id"])
+        if self.intake.queue.held(chat):
+            held.add(chat)
+        return chat in held
+
+    def _waited(self, chat: int) -> list[sqlite3.Row]:
+        """#627: the chat's messages that wait for a hold's end, in order. One from before the rule of `skip_too_old`
+        that nobody answered for a day is nobody's any more, as in due()."""
+        return self.conn.execute(
+            "SELECT * FROM host_message m WHERE kind = 'text' AND chat_id = ? AND spooled_at IS NOT NULL "
+            "AND MAX(created_at, spooled_at) > ? "
+            "AND answered_at IS NULL AND missed_at IS NULL AND cancelled_at IS NULL AND joined_to IS NULL "
+            "AND replayed_at IS NULL AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id) "
+            "ORDER BY id",
+            (chat, self.clock() - LOOKBACK_SECONDS),
+        ).fetchall()
+
+    async def release(self, chat: int) -> bool:
+        """#627: that chat's hold ends. The first of its messages that waited is run now, before the chat may go on, so
+        that nothing written later passes it. True when one was: the next may go. False when the rest is for the ticks:
+        none is left, the gateway does not take it, or a file sent before it goes first, and takes it along. What waited
+        for longer than a day gets no answer here either."""
+        self.skip_too_old()
+        waited = self._waited(chat)
+        first = next((row for row in waited if not self.intake.waits_for_files(row)), None)
+        if first is None or not self.ready() or self.boot() is None:
+            return False
+        if self._behind_a_file(first):  # their grace counts from now: else a tick of the replay's may be before its
+            again = [(self.clock(), row["id"]) for row in waited]
+            self.conn.executemany("UPDATE host_message SET spooled_at = ? WHERE id = ?", again)
+            return False
+        if any(self._chat_of(row_id) == chat for row_id in self._again):
+            return False
+        try:
+            return await self._replay(first)
+        except Exception:  # the reset before it stands
+            log.exception("the replay of a message that waited failed")
+            return False
+
+    def _behind_a_file(self, row: sqlite3.Row) -> bool:
+        """A batch of files sent before the text has no turn yet, however long the text waited for it already."""
+        found = self.conn.execute(
+            "SELECT 1 FROM host_message m WHERE kind = 'attachment' AND chat_id = ? AND message_id % ? < ? "
+            "AND answered_at IS NULL AND missed_at IS NULL AND cancelled_at IS NULL AND joined_to IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM host_update u WHERE u.host_message_id = m.id) LIMIT 1",
+            (row["chat_id"], PART_STRIDE, row["message_id"]),
+        ).fetchone()
+        return found is not None
 
     def _behind_files(self, row: sqlite3.Row) -> bool:
         """Files sent before the text, whose turn died with the same gateway: theirs is started again first."""
@@ -519,6 +575,8 @@ class Replay:
         ).fetchone()
         if row is None:
             return True
+        if self._waits(row, set()):
+            return False
         try:
             return await self._replay(row)
         except Exception:  # it runs in the background: told here, and the ledger tells the row lost in its time

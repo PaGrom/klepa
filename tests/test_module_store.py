@@ -166,13 +166,14 @@ def test_schema_51_to_52_keeps_everything(tmp_path, monkeypatch, make_config):
         older.setattr(db, "_v52", lambda conn: None)
         older.setattr(db, "_v53", lambda conn: None)
         older.setattr(db, "_v54", lambda conn: None)
+        older.setattr(db, "_v55", lambda conn: None)
         db.migrate(conn)
     db.seed(conn, cfg)
     with pytest.raises(sqlite3.OperationalError):
         conn.execute("SELECT * FROM module")
     before = conn.execute("SELECT * FROM member").fetchall()
 
-    assert db.migrate(conn) == 54
+    assert db.migrate(conn) == 55
 
     assert conn.execute("SELECT * FROM member").fetchall() == before
     for table in ("module", "module_person", "module_call"):

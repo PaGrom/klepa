@@ -1384,6 +1384,24 @@ def _v54(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO schema_version(version) VALUES (54)")
 
 
+SCHEMA_V55: tuple[str, ...] = (
+    # sessions of people's chats that were deleted, until they are there again (host/forgetreset.py). `talk` is the
+    # chat and its topic as OpenClaw names them, without the agent: no table holds a whole session key (#494)
+    """CREATE TABLE talk_absent (
+        agent TEXT NOT NULL,
+        talk TEXT NOT NULL,
+        since REAL NOT NULL,
+        PRIMARY KEY (agent, talk))""",
+)
+
+
+def _v55(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V55:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (55)")
+
+
 def _v48(conn: sqlite3.Connection) -> None:
     with transaction(conn):
         for statement in SCHEMA_V48:
@@ -1719,6 +1737,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 54:
         _v54(conn)
         current = 54
+    if current < 55:
+        _v55(conn)
+        current = 55
     return current
 
 

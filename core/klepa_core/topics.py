@@ -40,6 +40,14 @@ def tab_of(conn: sqlite3.Connection, chat_id: int) -> int | None:
     return None if row is None else int(row[0])
 
 
+def threads_of(conn: sqlite3.Connection, chat_id: int) -> list[int]:
+    """Every topic Klepa made in the chat."""
+    try:
+        return [int(row[0]) for row in conn.execute("SELECT thread_id FROM topic WHERE chat_id = ?", (chat_id,))]
+    except sqlite3.OperationalError:
+        return []
+
+
 def topic_purpose(conn: sqlite3.Connection, chat_id: int, thread_id: int) -> str | None:
     """What Klepa made the chat's topic for, or None: not Klepa's topic, or no topics were ever made."""
     try:
