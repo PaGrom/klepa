@@ -14,7 +14,7 @@ from klepa_core.host.tools import TOOLS, ToolRefused
 from klepa_core.periods import Keeper
 from klepa_core.recurrence import Rule
 from klepa_core.reminders import Reminders, skip_through
-from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture)
+from test_memory_tools import call, mem, module_said, turn  # noqa: F401  (mem is a fixture)
 from test_tools import NOW, read_as, store
 
 ZONE = ZoneInfo("Europe/Berlin")  # NOW is Friday 2027-01-15 09:00 there; quiet hours 23:00-08:00
@@ -315,8 +315,9 @@ def test_two_reminders_made_one_for_both_stay_until_the_press(box):
     owner(box)
     call(box, "plan", {"text": "birthday", "date": "2027-02-20", "time": "10:00",
                        "remind": [{}, {"for": "member"}]})  # fmt: skip
-    _, buttons = for_both_after_a_letter(box, [{"for": "both"}], before=None)
     conn = box[0].conn
+    conn.execute("UPDATE reminder SET created_by = 'member' WHERE id = 2")
+    _, buttons = for_both_after_a_letter(box, [{"for": "both"}], before=None)
     assert rows(conn, STATES) == [(1, 0, '["owner"]', "active"), (2, 0, '["member"]', "active")]
     assert box[0].reminders.pressed(buttons[0], "owner")
     assert rows(conn, "SELECT recipients FROM reminder WHERE state = 'active'") == [('["owner", "member"]',)]
@@ -463,8 +464,10 @@ def test_a_question_a_restart_lost_does_not_wait(box):
 
 
 def test_a_new_name_goes_into_the_reminder_that_waits_for_its_button(box):
+    """In a turn whose own words name the other person; else a document may have given it (the review of #805)."""
     _, buttons = for_both_after_a_letter(box, [{"for": "both"}])
-    answer = call(box, "plan", {"id": "i1", "text": "Anna's birthday"})
+    turn(box, OWNER, "run-name", "Call the one for Member and me Anna's birthday", 90)
+    answer = call(box, "plan", {"id": "i1", "text": "Anna's birthday"}, run_id="run-name")
     assert not [entry for entry in answer["reminders"] if entry["status"] == "button_off"]
     assert box[0].reminders.pressed(buttons[0], "owner")
     assert rows(box[0].conn, "SELECT text FROM reminder WHERE state = 'active'") == [("Anna's birthday",)]
@@ -706,8 +709,9 @@ def test_a_time_core_cannot_keep_is_refused_with_why(box):
     assert rows(box[0].conn, "SELECT COUNT(*) FROM item") == [(0,)]
 
 
-def after_a_letter(box, said="remind Member what this letter says"):
-    """The session was given a record: a reminder for another person then waits for the creator's press."""
+def after_a_letter(box, said="what does this letter say?"):
+    """The session was given a record, and the person's own words name nobody (#786): a reminder for another person
+    then waits for the creator's press."""
     turn(box, OWNER, "run-1", said, 10)
     store(box[0].conn, "ev-letter", "owner", "letter.pdf")
     read_as(box[0].conn, "ev-letter", "Pay by Friday.")
@@ -727,8 +731,41 @@ def test_after_a_record_a_reminder_for_another_waits_for_the_button(box):
     assert conn.execute("SELECT action FROM button_action").fetchone()[0].startswith("remind:")
 
 
+def web_said(box, *, person="owner", refused=None):
+    box[0].conn.execute(
+        "INSERT INTO web_search_log(person_id, at, day, run_id, tool_call_id, query, refused) "
+        "VALUES (?, ?, '2027-01-15', 'run-1', 'a', 'q', ?)",
+        (person, NOW, refused),
+    )
+
+
+@pytest.mark.parametrize("source", ["read", "query", "web"])
+def test_after_outside_text_a_reminder_for_another_waits_for_the_button(box, tmp_path, source):
+    """#794: anybody can write a letter or a web page, and it may say "remind Member now"."""
+    turn(box, OWNER, "run-1", "what is new?", 10)
+    if source == "web":
+        web_said(box)
+    else:
+        module_said(box, tmp_path, source)
+    asked = {"text": "pay account Y", "date": "2027-01-15", "time": "18:00"}
+    assert remind(box, asked | {"for": "member"})["status"] == "waits_for_the_persons_button"
+    conn = box[0].conn
+    assert rows(conn, "SELECT COUNT(*) FROM reminder") == [(0,)]
+    box[0].reminders.say_unsaid(older_than=0)
+    assert [chat for chat, _ in texts(conn, "")] == [OWNER]  # nothing goes to the other person
+
+
+def test_outside_text_that_never_came_asks_for_no_button(box, tmp_path):
+    turn(box, OWNER, "run-1", "remind Member to pay", 10)
+    module_said(box, tmp_path, "read", outcome="failed", size=0)
+    module_said(box, tmp_path, "read", person="member")
+    web_said(box, refused="digits")
+    asked = {"text": "pay", "date": "2027-01-15", "time": "18:00", "for": "member"}
+    assert remind(box, asked)["status"] != "waits_for_the_persons_button"
+
+
 def test_only_the_creators_press_sets_it(box):
-    after_a_letter(box, "remind Member")
+    after_a_letter(box)
     remind(box, {"text": "pay", "date": "2027-01-15", "time": "18:00", "for": "member"})
     box[0].reminders.say_unsaid(older_than=0)  # no answer came: the question went alone
     conn = box[0].conn
@@ -758,7 +795,7 @@ def test_a_forwarded_message_counts_as_external_for_the_button(box):
 
 def test_the_ask_is_checked_before_it_is_sent(box):
     """The final review's I5: what Core would refuse at the press is refused at once."""
-    after_a_letter(box, "remind Member")
+    after_a_letter(box)
     with pytest.raises(ToolRefused, match="passed"):
         remind(box, {"text": "pay", "date": "2027-01-14", "time": "10:00", "for": "member"})
     assert box[0].conn.execute("SELECT COUNT(*) FROM pending_reminder").fetchone()[0] == 0
@@ -766,7 +803,7 @@ def test_the_ask_is_checked_before_it_is_sent(box):
 
 def test_a_press_too_late_says_it_could_not_set_it(box):
     """The final review's I5: a refusal at the press is told, not silent."""
-    after_a_letter(box, "remind Member")
+    after_a_letter(box)
     remind(box, {"text": "pay", "date": "2027-01-15", "time": "18:00", "for": "member"})
     box[0].reminders.say_unsaid(older_than=0)
     conn = box[0].conn
@@ -1387,7 +1424,7 @@ def test_another_persons_reminder_is_not_theirs_to_change(box):
 
 
 def test_the_button_for_another_keeps_how_it_comes_again(box):
-    after_a_letter(box, "remind Member")
+    after_a_letter(box)
     remind(box, {"text": "pay", "date": "2027-01-15", "time": "18:00", "for": "member",
                  "comes_again": {"every": "day", "times": "until_done"}})  # fmt: skip
     box[0].reminders.say_unsaid(older_than=0)
@@ -1636,7 +1673,7 @@ def test_a_monthly_thing_at_an_exact_time_today_that_passed_is_asked_about(box):
 
 def test_today_first_is_set_at_the_persons_press(box):
     """The repeat that waits for the person's button brings its first-today with it, and the card says it."""
-    turn(box, OWNER, "run-1", "remind Member monthly from today", 10)
+    turn(box, OWNER, "run-1", "do what this letter says", 10)
     store(box[0].conn, "ev-letter", "owner", "letter.pdf")
     read_as(box[0].conn, "ev-letter", "Pay monthly.")
     call(box, "get", {"id": "ev-letter"})

@@ -69,6 +69,7 @@ fact_moved_back = "Vratila sam na {date}."
 fact_reminder_dropped = "Podsetnik sam uklonila: stigao bi posle roka. Reci kad da te podsetim."
 fact_button_off = "Pitanje sa dugmetom o podsetniku za drugog je skinuto. Ako je i dalje potreban, reci mi ponovo."
 filed_added = "Dodala sam: {text}"
+filed_added_paid = "Dodala sam, već plaćeno: {text}"
 filed_closed = "Označila sam kao plaćeno: {text}"
 filed_period = "Dodala sam račun: {text}, {period}"
 nudge_header = "Za plaćanje:"
@@ -169,6 +170,92 @@ birthdays = { one = "{n} rođendan", few = "{n} rođendana", other = "{n} rođen
 # #680: how the words that call a day a birthday begin; lower case
 [birthday]
 words = ["rođen", "rodjen", "рођен"]
+
+# #786: a member named in what a person says (klepa_core/called.py). short: the names of one person, a line each (with a
+# stem where a letter falls out, or a case that changes one); doubtful: a name's forms that are everyday words too, here
+# or in another of the family's languages, and count only with a capital inside a sentence; everyone: phrases that ask
+# for the whole family; asking: how the words that ask for a reminder begin; endings: what takes the place of a name's
+# last letter in its cases, by how the name ends, "-" for one that keeps it
+[names]
+short = [
+    "Aleksandar Alexander Aleksandr Saša Aca",
+    "Aleksandra Saša Sandra",
+    "Ana Anica",
+    "Branislav Bane",
+    "Dragan Gagi",
+    "Đorđe Djordje George Đoka",
+    "Dušan Dule Duško",
+    "Goran Goca",
+    "Ivana Iva Ivanka",
+    "Jelena Jeca Lena",
+    "Jovan Joca",
+    "Katarina Kaća Kata",
+    "Ljubica Ljuba",
+    "Marija Maria Maša Mara",
+    "Marko Mare",
+    "Milan Mića",
+    "Milica Mica",
+    "Miloš Miško",
+    "Mirjana Mira",
+    "Miroslav Mirko",
+    "Nebojša Neša",
+    "Nemanja Neša",
+    "Nikola Nidža",
+    "Olivera Olja",
+    "Petar Petr Pera",
+    "Slobodan Sloba Boban",
+    "Snežana Sneža",
+    "Stefan Stefi",
+    "Svetlana Ceca",
+    "Tatjana Tanja",
+    "Vladimir Vlada",
+    "Zoran Zoki",
+    "Andrej",
+    "Luka",
+    "Filip",
+    "Teodora Tea",
+    "Sofija",
+    "Lazar Laza",
+    "Dragana Gaga",
+    "Vesna",
+    "Biljana Bilja",
+    "Gordana Goca",
+    "Ljiljana Ljilja",
+    "Nenad Neša",
+    "Predrag Peđa",
+    "Dejan",
+    "Igor",
+    "Uroš",
+    "Vuk",
+    "Jovana Joka",
+]
+doubtful = [
+    "masa mase masi masu",
+    "zora zore zori zoru",
+    "marka marke marku",
+    "vlada vlade vladi vladu vladom",
+    "mira mire miri miru mirom",
+    "pera pere peri peru perom",
+    "mare mari",
+    "mila milo mile",
+    "luka luke luku lukom",
+    "vuk vuka vuku",
+    "ljuba ljube",
+    "bane bana",
+    "sam dan tom",
+]
+everyone = ["podseti nas", "podsećaj nas", "podsjeti nas", "podsetite nas", "nas oboje", "nas dvoje", "sve nas", "подсети нас", "подсећај нас", "нас обоје", "нас двоје"]
+asking = ["podset", "podseć", "podsjet", "podsjeć", "подсет", "подсећ", "подсјет", "подсјећ"]
+
+[names.endings]
+"a" = "e i u om"
+"e" = "a u em"
+"o" = "a u om"
+"а" = "е и у ом"
+"е" = "а у ем"
+"о" = "а у ом"
+"ј" = "ја ју јем"
+"-" = "a u om em а у ом ем"
 
 [progress]
 reading = "📄 čitam: {done} od {total} {of_units}…"
@@ -282,6 +369,7 @@ alert_host_silent = "⚠️ Adapter hosta ćuti već tri minuta, pa je host na �
 alert_host_exited = "⚠️ Gateway hosta se sam zaustavio. Jezgro ga ponovo pokreće; dok ne prođe proveru, nove poruke čekaju, odgovor stiže kasnije."
 alert_host_turn_failed = "⚠️ Poruka je ostala bez odgovora: model nije uspeo ({reason}). Ako je razlog auth, token modela više ne radi: pokreni\n{klepa} host login --config {config}\nAko je razlog billing, proveri kredit i limite naloga modela."
 alert_host_turn_refused = "⚠️ Poruka nije stigla do modela ({reason}): osoba je zamoljena da pita kasnije, i poruka je ostala bez odgovora."
+alert_names_unread = "⚠️ Telegram mi ne kaže imena svih u porodici, a model ne sme da vidi prezimena, pa niko ne dobija odgovor dok ne saznam šta da sakrijem. Pitam ponovo na svakih pola minuta. Ako ovo potraje, pokreni me ponovo\n{klepa} service restart --config {config}"
 alert_service_peek_full = "⚠️ Gateway ne radi, a u Telegramu ga čeka sto ili više poruka, pa možda neću videti šta ovde pritisneš ili napišeš. Proveri ga na Macu\n{klepa} host status --config {config}"
 alert_spool_held = "⚠️ Poruku koju je porodični bot sačuvao dok Jezgro nije bilo dostupno nije bilo moguće preuzeti. Pošiljalac je zamoljen da je pošalje ponovo. Zapis je u {folder}, kao .held fajl."
 alert_tools_missing = "⚠️ Klepa je upravo nekome odgovorila bez dela svojih alata ({tools}), pa je možda rekla da nešto ne može da nađe ili zabeleži. Sa sledećom porukom pokušava ponovo. Ako se ponovi, proveri gateway:\n{klepa} host status --config {config}"
@@ -376,6 +464,19 @@ words = [
     "свих", "среда", "среду", "ствар", "ствари", "субота", "суботу", "сутра", "тако", "такође", "тамо", "тај", "тебе",
     "три", "увече", "уклони", "уплата", "уторак", "уторка", "ујутру", "хвала", "хоћу", "целе", "цели", "цео",
     "четвртак", "четвртка", "један", "једна", "једно", "још", "јуче", "њих",
+]
+
+# #781: how a text names a time of the day; a phrase is one entry
+[day_parts]
+words = [
+    "jutro", "ujutru", "ujutro", "pre podne", "prepodne", "podne", "u podne", "posle podne", "popodne", "veče",
+    "uveče", "večernje", "jutarnje", "noć", "noću", "za noć", "pre spavanja", "pred spavanje", "pre doručka",
+    "posle doručka", "uz doručak", "pre ručka", "posle ručka", "uz ručak", "pre večere", "posle večere",
+    "uz večeru", "јутро", "ујутру", "ујутро", "пре подне", "преподне", "подне", "у подне", "после подне", "поподне",
+    "вече", "увече", "вечерње", "јутарње", "ноћ", "ноћу", "за ноћ", "пре спавања", "пред спавање", "пре доручка",
+    "после доручка", "уз доручак", "пре ручка", "после ручка", "уз ручак", "пре вечере", "после вечере",
+    "уз вечеру", "ponoć", "u ponoć", "jutarnja", "jutarnju", "večernja", "večernju", "поноћ", "у поноћ", "јутарња",
+    "јутарњу", "вечерња", "вечерњу",
 ]
 
 # #728: words that point at something: a file may come right behind them, so Klepa looks for one a moment longer

@@ -1,10 +1,13 @@
 import sqlite3
 import time
+from datetime import UTC, date, datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from helpers import schemas_from
-from klepa_core import db
+from klepa_core import db, matters, periods
+from klepa_core.recurrence import Rule
 
 
 @pytest.mark.flushes
@@ -485,6 +488,41 @@ def test_v42_adds_repeat_columns(tmp_path):
     assert "repeat" in {row[1] for row in conn.execute("PRAGMA table_info(fact)")}
 
 
+def test_schema_53_a_second_bill_from_before_gives_the_next_month_its_place_back(tmp_path, monkeypatch, make_config):
+    """#750: an older Klepa put January's second bill in February's place. It has no mark after the upgrade, its row
+    and whoever paid it stay as they were, and the first daily work after judges it by its days."""
+    conn = db.connect(tmp_path / "core.db")
+    monkeypatch.setattr(db, "_v53", lambda conn: None)
+    monkeypatch.setattr(db, "_v54", lambda conn: None)
+    db.migrate(conn)
+    monkeypatch.undo()
+    assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 52
+    db.seed(conn, make_config())
+    zone, now = ZoneInfo("Europe/Berlin"), datetime(2027, 1, 13, 9, tzinfo=UTC).timestamp()
+    item = matters.new_item(conn, space_id="shared", created_by="owner", text="pay water", on_date=date(2027, 1, 10),
+                            rule=Rule("monthly", day=10), todo=True, kind="due", now=now - 9 * 86400)  # fmt: skip
+    matters.update_item(conn, item, now, nudge=1)
+    for cycle, due_on, made_by in (("2027-01-10", "2027-01-10", "rule"), ("2027-02-10", "2027-01-12", "filing")):
+        conn.execute(
+            "INSERT INTO due_period(item_id, cycle, due_on, state, made_by, created_at, updated_at) "
+            "VALUES (?, ?, ?, 'open', ?, ?, ?)",
+            (item, cycle, due_on, made_by, now, now),
+        )
+        matters.close(conn, item, cycle, "owner", now)
+    assert db.migrate(conn) == 54
+    shown = "SELECT cycle, due_on, state, extra FROM due_period ORDER BY cycle, id"
+    before = [("2027-01-10", "2027-01-10", "done", None), ("2027-02-10", "2027-01-12", "done", None)]
+    assert [tuple(row) for row in conn.execute(shown)] == before
+    periods.ensure_rows(conn, date(2027, 1, 13), zone, now)
+    assert [tuple(row) for row in conn.execute(shown)] == [
+        ("2027-01-10", "2027-01-10", "done", 0),
+        ("2027-01-12", "2027-01-12", "done", 1),
+        ("2027-02-10", "2027-02-10", "open", 0),
+    ]
+    paid = conn.execute("SELECT occurrence, done_by FROM item_done ORDER BY occurrence").fetchall()
+    assert [tuple(row) for row in paid] == [("2027-01-10", "owner"), ("2027-01-12", "owner")]
+
+
 # ---- #392: voice retention -------------------------------------------------------------------------------------------
 def _at_v42(tmp_path, monkeypatch, make_config):
     """A database left at V42 with its members: the V43 step held back, then let go for the test's own migrate."""
@@ -499,6 +537,7 @@ def _at_v42(tmp_path, monkeypatch, make_config):
     monkeypatch.setattr(db, "_v50", lambda conn: None)
     monkeypatch.setattr(db, "_v51", lambda conn: None)
     monkeypatch.setattr(db, "_v52", lambda conn: None)
+    monkeypatch.setattr(db, "_v53", lambda conn: None)
     monkeypatch.setattr(db, "_v54", lambda conn: None)
     db.migrate(conn)
     monkeypatch.undo()

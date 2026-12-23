@@ -151,6 +151,42 @@ def test_a_filing_reminder_by_time_is_refused(fb):
     assert conn.execute("SELECT COUNT(*) FROM item").fetchone()[0] == 0
 
 
+@pytest.mark.parametrize("fresh", [True, False])
+@pytest.mark.parametrize("params", [
+    {"time": "now", "remind": [{"for": "member"}]},
+    {"time": "now"},
+    {"remind": [{"for": "member", "time": "now"}]},
+])  # fmt: skip
+def test_a_filing_sends_nothing_right_now(fb, fresh, params):
+    """The review of #786: a letter's reminder went to the member at once, before any notice."""
+    conn = fb[0].conn
+    store(conn, "r1", "owner", "letter.pdf")
+    filing_run(conn, "r1", fresh=fresh)
+    with pytest.raises(ToolRefused, match="a filing sets"):
+        fcall(fb, "plan", {"text": "pay account X", "date": "2027-01-15"} | params)
+    assert conn.execute("SELECT COUNT(*) FROM reminder").fetchone()[0] == 0
+
+
+def test_a_filing_does_not_move_an_item_to_now(fb):
+    conn = fb[0].conn
+    turn(fb, OWNER, "run-1", "remind Member tomorrow", 10)
+    call(fb, "plan", {"text": "pay", "date": "2027-01-16", "time": "10:00", "remind": [{"for": "member"}]})
+    store(conn, "r1", "owner", "letter.pdf")
+    filing_run(conn, "r1")
+    with pytest.raises(ToolRefused, match="nothing for now"):
+        fcall(fb, "plan", {"id": "i1", "text": "pay account X", "date": "2027-01-15", "time": "now"})
+
+
+def test_a_filings_time_that_has_just_begun_is_passed(fb):
+    conn = fb[0].conn
+    fb[0].reminders.clock = lambda: NOW + 120
+    store(conn, "r1", "owner", "visit.pdf")
+    filing_run(conn, "r1")
+    answer = fcall(fb, "plan", {"text": "dentist", "date": "2027-01-15", "time": "09:00", "todo": False,
+                                "remind": [{"for": "both"}]})  # fmt: skip
+    assert [entry["status"] for entry in answer["reminders"]] == ["skipped"]
+
+
 def test_a_passed_moment_is_skipped_and_the_item_made(fb):
     conn = fb[0].conn
     store(conn, "r1", "owner", "visit.pdf")
