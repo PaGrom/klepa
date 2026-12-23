@@ -60,6 +60,8 @@ def test_a_forwarded_voice_message_is_not_own(own):
     )
     queue.enqueue_attachment(OWNER, [(3, 12, "voice2")])
     assert messages.text(OWNER, 12, OWNER) is None
+    conn.execute("UPDATE host_message SET forwarded = 0")  # its record says so too, were the message's mark lost
+    assert messages.text(OWNER, 12, OWNER) is None
 
 
 def test_a_file_is_not_own_words(own):

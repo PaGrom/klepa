@@ -2,8 +2,8 @@
 
 import pytest
 
-from klepa_core.called import asks_for, called, called_all
-from klepa_core.host.tools import _stems, names
+from klepa_core.called import asks_for, called, called_all, is_name_of
+from klepa_core.host.tools import _stems, names, same_but_for_the_time
 from klepa_core.locale import load_locale
 from klepa_core.search import find, index_names, index_pages
 from klepa_core.spaces import is_private_caption
@@ -531,10 +531,37 @@ def test_a_member_is_named_in_any_language(said, name):
         ("счёт Ивановой", "Дарья Иванова"),
         ("напомни жене", "Женя"),
         ("напомни ей", "Мария"),
+        ("они были дома", "William"),  # these four sound like the name: only the everyday words keep them off
+        ("били в колокол", "Bill"),
+        ("оплатить до 5 июля", "Юлия"),
+        ("оплатить до 5 июля", "Julia"),
     ],
 )
 def test_a_word_like_a_name_names_nobody_in_any_language(said, name):
     assert not called(said, name)
+
+
+@pytest.mark.parametrize(
+    ("given", "name"),
+    [("Вера", "Vera"), ("вера", "Vera"), ("Vera", "Вера"), ("Даша", "Daria"), ("Лев", "Lev"),
+     ("Вера Иванова", "Vera Ivanova"), ("Май", "Май")],
+)  # fmt: skip
+def test_a_name_given_alone_is_found_in_either_script(given, name):
+    """2026-12-23: "no such member" for a member written in Latin letters in the config. Alone it is no other word."""
+    assert is_name_of(given, name)
+
+
+@pytest.mark.parametrize(
+    ("given", "name"),
+    [("Мария", "Vera"), ("тётя Веры", "Vera"), ("Вера Петрова", "Vera Ivanova"), ("Иванова", "Vera Ivanova"),
+     ("Верба", "Vera"), ("🌿", "Vera"), ("Вера", ""), ("Вере", "Vera"),
+     # a man's name in another case is a woman's: her reminder went to him (the review of #805)
+     ("Александра", "Alexander"), ("Александра", "Александр"), ("Ивана", "Иван"), ("Aleksandra", "Aleksandar"),
+     ("Marina", "Marin"), ("Erica", "Eric"), ("Валентина", "Валентин"), ("Евгения", "Евгений"), ("Яна", "Ян"),
+     ("Jovana", "Jovan"), ("Carla", "Carl"), ("Maria", "Mario")],
+)  # fmt: skip
+def test_a_name_given_alone_is_nobody_elses(given, name):
+    assert not is_name_of(given, name)
 
 
 @pytest.mark.parametrize("said", ["напомни нам в шесть", "нагадай нам", "podseti nas", "подсети нас", "нам обоим"])
@@ -561,3 +588,46 @@ def test_all_are_not_called_by_the_word_us_alone(said):
 )
 def test_a_mere_question_asks_for_no_reminder_in_any_language(said, asks):
     assert asks_for(said, ["Maria"]) is asks
+
+
+# ---- one course, one item for each time of its day (#781) ----------------------------------------------------------
+AT = ("10:00", "14:00")
+
+
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [("Капли в глаза утром", "Капли в глаза на ночь"), ("Капли, утро", "Капли, день"), ("Капли 10:00", "Капли 14:00"),
+     ("Капли днём", "Капли перед сном"), ("Капли до завтрака", "Капли после обеда"), ("Краплі вранці", "Краплі на ніч"),
+     ("Краплі зранку", "Краплі ввечері"), ("Kapi ujutru", "Kapi pre spavanja"), ("Kapi pre podne", "Kapi uveče"),
+     ("Капи ујутру", "Капи увече"), ("Eye drops, morning", "Eye drops at bedtime"), ("Drops", "drops!"),
+     ("Drops in the morning", "Drops at noon"), ("Капли перед завтраком", "Капли перед ужином"),
+     ("Капли, обед", "Капли (вечер)"), ("Принять утреннюю дозу", "Принять вечернюю дозу"),
+     ("Краплі перед сніданком", "Краплі перед обідом"), ("\U0001f441\ufe0f Drops", "\U0001f441 Drops")],
+)  # fmt: skip
+def test_a_course_is_told_by_its_words_without_the_time_of_day(one, other):
+    assert same_but_for_the_time(one, other, AT, day_parts=True)
+
+
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [("Витамин А", "Витамин С"), ("Витамин К", "Витамин В"), ("Витамин B6", "Витамин B12"), ("Омега 3", "Омега 6"),
+     ("Выпить антибиотик", "Выпить таблетку от давления"), ("Принять антибиотик", "Принять витамин Д"),
+     ("Таблетка до завтрака", "Капли до завтрака"), ("Лекарство маме", "Лекарство папе"),
+     ("Popiti antibiotik", "Popiti lek za pritisak"), ("Утром", "Вечером"), ("\U0001f48a", "\U0001f95b"),
+     ("Левый глаз, капли", "Правый глаз, капли"), ("Новый антибиотик", "Старый антибиотик"), ("", ""),
+     ("Капли \U0001f441", "Капли \U0001f442"), ("Lens +2", "Lens -2"), ("Iodine 1:10", "Iodine 1:20"),
+     ("1.5 ml", "15 ml"), ("Drops 14:00", "Drops 10:00")],
+)  # fmt: skip
+def test_and_two_things_are_not_one_course(one, other):
+    assert not same_but_for_the_time(one, other, AT, day_parts=True)
+
+
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [("Morning pills", "Evening pills"), ("Утренние таблетки", "Вечерние таблетки"), ("Jutarnje kapi", "Večernje kapi"),
+     ("Insulin before dinner", "Insulin at bedtime")],
+)  # fmt: skip
+def test_the_part_of_the_day_may_be_the_things_name(one, other):
+    assert not same_but_for_the_time(one, other, AT, day_parts=False)
+    assert same_but_for_the_time(f"{one} 10:00", f"{one} 14:00", AT, day_parts=False)
+    assert same_but_for_the_time(one, one, AT, day_parts=False)
