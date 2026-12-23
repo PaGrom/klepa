@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import secrets
@@ -31,6 +32,7 @@ from klepa_core.host import standins
 from klepa_core.host.agents import Agents
 from klepa_core.host.channel import ChannelGate
 from klepa_core.host.supervisor import Expectations, HostTiming
+from klepa_core.topics import tab_of
 
 CHANNEL_SECTION = (
     '\n[host]\nmode = "channel"\nmodel = "anthropic/claude-test"\nsocket = "{socket}"\n'
@@ -322,7 +324,9 @@ class ChannelCore:
         if chat not in {member.telegram_id for member in self.cfg.members}:
             return main_session_key(chat, thread)
         agents = Agents.of_members(self.cfg.members, standins.stored(self.cfg.core_db_path))
-        return agents.person_key(chat, thread)
+        with contextlib.closing(sqlite3.connect(self.cfg.journal_path)) as topics:  # bound, as the plugin does (#718)
+            agents.tab_of = functools.partial(tab_of, topics)
+            return agents.person_key(chat, thread)
 
     async def send(self, update: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         """The plugin's hand-over of one update: a press, or a message's dispatch (its raw message kept first)."""
