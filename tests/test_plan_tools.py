@@ -706,8 +706,9 @@ def test_a_time_core_cannot_keep_is_refused_with_why(box):
     assert rows(box[0].conn, "SELECT COUNT(*) FROM item") == [(0,)]
 
 
-def after_a_letter(box, said="remind Member what this letter says"):
-    """The session was given a record: a reminder for another person then waits for the creator's press."""
+def after_a_letter(box, said="what does this letter say?"):
+    """The session was given a record, and the person's own words name nobody (#786): a reminder for another person
+    then waits for the creator's press."""
     turn(box, OWNER, "run-1", said, 10)
     store(box[0].conn, "ev-letter", "owner", "letter.pdf")
     read_as(box[0].conn, "ev-letter", "Pay by Friday.")
@@ -728,7 +729,7 @@ def test_after_a_record_a_reminder_for_another_waits_for_the_button(box):
 
 
 def test_only_the_creators_press_sets_it(box):
-    after_a_letter(box, "remind Member")
+    after_a_letter(box)
     remind(box, {"text": "pay", "date": "2027-01-15", "time": "18:00", "for": "member"})
     box[0].reminders.say_unsaid(older_than=0)  # no answer came: the question went alone
     conn = box[0].conn
@@ -758,7 +759,7 @@ def test_a_forwarded_message_counts_as_external_for_the_button(box):
 
 def test_the_ask_is_checked_before_it_is_sent(box):
     """The final review's I5: what Core would refuse at the press is refused at once."""
-    after_a_letter(box, "remind Member")
+    after_a_letter(box)
     with pytest.raises(ToolRefused, match="passed"):
         remind(box, {"text": "pay", "date": "2027-01-14", "time": "10:00", "for": "member"})
     assert box[0].conn.execute("SELECT COUNT(*) FROM pending_reminder").fetchone()[0] == 0
@@ -766,7 +767,7 @@ def test_the_ask_is_checked_before_it_is_sent(box):
 
 def test_a_press_too_late_says_it_could_not_set_it(box):
     """The final review's I5: a refusal at the press is told, not silent."""
-    after_a_letter(box, "remind Member")
+    after_a_letter(box)
     remind(box, {"text": "pay", "date": "2027-01-15", "time": "18:00", "for": "member"})
     box[0].reminders.say_unsaid(older_than=0)
     conn = box[0].conn
@@ -1387,7 +1388,7 @@ def test_another_persons_reminder_is_not_theirs_to_change(box):
 
 
 def test_the_button_for_another_keeps_how_it_comes_again(box):
-    after_a_letter(box, "remind Member")
+    after_a_letter(box)
     remind(box, {"text": "pay", "date": "2027-01-15", "time": "18:00", "for": "member",
                  "comes_again": {"every": "day", "times": "until_done"}})  # fmt: skip
     box[0].reminders.say_unsaid(older_than=0)
@@ -1636,7 +1637,7 @@ def test_a_monthly_thing_at_an_exact_time_today_that_passed_is_asked_about(box):
 
 def test_today_first_is_set_at_the_persons_press(box):
     """The repeat that waits for the person's button brings its first-today with it, and the card says it."""
-    turn(box, OWNER, "run-1", "remind Member monthly from today", 10)
+    turn(box, OWNER, "run-1", "do what this letter says", 10)
     store(box[0].conn, "ev-letter", "owner", "letter.pdf")
     read_as(box[0].conn, "ev-letter", "Pay monthly.")
     call(box, "get", {"id": "ev-letter"})

@@ -170,6 +170,70 @@ birthdays = { one = "{n} birthday", other = "{n} birthdays" }
 [birthday]
 words = ["birth"]
 
+# #786: a member named in what a person says (klepa_core/called.py). short: the names of one person, a line each (with a
+# stem where a letter falls out, or a case that changes one); doubtful: a name's forms that are everyday words too, here
+# or in another of the family's languages, and count only with a capital inside a sentence; everyone: phrases that ask
+# for the whole family; asking: how the words that ask for a reminder begin; endings: what takes the place of a name's
+# last letter in its cases, by how the name ends, "-" for one that keeps it
+[names]
+short = [
+    "Alexander Alex Sasha",
+    "Alexandra Alex Sandra Sasha",
+    "Andrew Andy",
+    "Anthony Tony",
+    "Barbara Barb",
+    "Benjamin Ben",
+    "Catherine Katherine Kate Katie Cathy Kathy",
+    "Charles Charlie",
+    "Christopher Chris",
+    "Daniel Dan Danny",
+    "David Dave",
+    "Edward Ed Eddie Ted",
+    "Elizabeth Liz Lizzie Beth Betty",
+    "Gregory Greg",
+    "James Jim Jimmy",
+    "Jennifer Jen Jenny",
+    "Jessica Jess",
+    "John Johnny Jack",
+    "Joseph Joe",
+    "Joshua Josh",
+    "Margaret Maggie Meg Peggy",
+    "Matthew Matt",
+    "Michael Mike Mikey",
+    "Nicholas Nick",
+    "Patricia Pat Patty Trish",
+    "Rebecca Becky",
+    "Richard Rick",
+    "Robert Bob Bobby Rob",
+    "Samuel Sam",
+    "Stephen Steven Steve",
+    "Susan Sue Suzie",
+    "Theodore Theo Ted",
+    "Thomas Tom Tommy",
+    "Victoria Vicky",
+    "William Will Bill Billy",
+    "Mark",
+    "Nina",
+    "Max",
+    "Grace",
+    "Rose",
+    "Sophia Sophie Sofia",
+    "Emma",
+    "Oliver Olly",
+    "Laura",
+    "Peter Pete",
+    "Paul",
+    "George",
+    "Martha",
+    "Julia Julie",
+]
+doubtful = [
+    "ace german grits joke jury massa mice stash tea tee vitally",
+    "mark max grace rose rob sue pat rick jack peg jess ted dan sam tom ben will",
+]
+everyone = ["remind us", "us both", "both of us", "all of us", "us all"]
+asking = ["remind", "nudge", "ping", "notif"]
+
 [progress]
 reading = "📄 reading: {done} of {total} {of_units}…"
 read = "📄 read {total} {units}"

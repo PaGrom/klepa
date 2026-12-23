@@ -2,6 +2,7 @@
 
 import pytest
 
+from klepa_core.called import asks_for, called, called_all
 from klepa_core.host.tools import _stems, names
 from klepa_core.locale import load_locale
 from klepa_core.search import find, index_names, index_pages
@@ -466,3 +467,97 @@ def test_a_vague_request_names_no_item_in_any_language(said, what):
 )
 def test_a_thing_said_by_its_word_is_named_in_any_language(said, what):
     assert names(said, what)
+
+
+@pytest.mark.parametrize(
+    ("said", "name"),
+    [
+        ("Напомни Маше заказать ужин", "Maria"),  # the config in Latin letters, a short name in Cyrillic
+        ("напомни Марии", "Мария"),
+        ("напомни Марье", "Марья"),
+        ("скажи Павлу", "Pavel"),
+        ("напомни паше прямо сейчас", "Паша"),
+        ("напомни Наташе", "Natalia"),
+        ("напомни Серёже", "Sergey"),
+        ("напомни Игорю", "Игорь"),
+        ("напомни Ане", "Anna"),
+        ("нагадай Оленці", "Олена"),
+        ("нагадай Дмитрові", "Дмитро"),
+        ("podseti Jelenu", "Jelena"),
+        ("podseti Marka", "Marko"),
+        ("подсети Јелену", "Jelena"),
+        ("podseti Sasu", "Saša"),
+        ("Напомни Тёме", "Артём"),  # a capital inside a sentence: the name, not "the topic"
+        ("скажи, пусть Света позвонит", "Светлана"),
+        ("Напомни Даше, пожалуйста", "Дарья Иванова"),
+        ("remind Dasha", "Дарья"),
+        ("remind Katya", "Екатерина"),
+    ],
+)
+def test_a_member_is_named_in_any_language(said, name):
+    assert called(said, name)
+
+
+@pytest.mark.parametrize(
+    ("said", "name"),
+    [
+        ("дашь мне справку?", "Дарья"),
+        ("что нам дал банк?", "Daria"),
+        ("оплатить 1 марта", "Марта"),
+        ("что тут за рынок?", "Мария"),
+        ("лента новостей", "Елена"),
+        ("надо заплатить", "Надежда"),
+        ("evo računa", "Eva"),
+        ("в ТЕМЕ письма", "Артём"),  # shouted, no name
+        ("Ja sam tu", "Sam"),
+        ("до 5 мая", "Maja"),
+        ("it costs 5 lev", "Лев"),
+        ("что люди пишут, нет людей", "Людмила"),
+        ("вернусь до семи, жду гостей", "Семён"),
+        ("в тему письма, на эту тему", "Артём"),
+        ("в левом углу, левой рукой", "Лев"),
+        ("лени нет", "Елена"),
+        ("рыбные кости", "Константин"),
+        ("нате вам", "Наталья"),
+        ("какая марка? без марки", "Mark"),
+        ("нет света с утра", "Светлана"),
+        ("Света нет с утра", "Светлана"),  # a sentence's first word has its capital anyway
+        ("самой саму", "Sam"),
+        ("ja sam tu", "Sam"),
+        ("na tome sve", "Tom"),
+        ("vlada je rekla", "Vladimir"),
+        ("мира вам", "Mirjana"),
+        ("любой документ", "Любовь"),
+        ("счёт Ивановой", "Дарья Иванова"),
+        ("напомни жене", "Женя"),
+        ("напомни ей", "Мария"),
+    ],
+)
+def test_a_word_like_a_name_names_nobody_in_any_language(said, name):
+    assert not called(said, name)
+
+
+@pytest.mark.parametrize("said", ["напомни нам в шесть", "нагадай нам", "podseti nas", "подсети нас", "нам обоим"])
+def test_all_are_called_in_any_language(said):
+    assert called_all(said)
+
+
+@pytest.mark.parametrize("said", ["что нам пишут?", "šta nam pišu?", "покажи оба письма"])
+def test_all_are_not_called_by_the_word_us_alone(said):
+    assert not called_all(said)
+
+
+@pytest.mark.parametrize(
+    ("said", "asks"),
+    [
+        ("Что пишет Маша?", False),
+        ("Напомнишь Маше?", True),
+        ("Что пишет Маша про кв. 5?", False),
+        ("Маше надо оплатить. Да?", True),
+        ("Можешь нагадати Маші?", True),
+        ("Možeš li da podsetiš Mašu?", True),
+        ("Шта пише Маша?", False),
+    ],
+)
+def test_a_mere_question_asks_for_no_reminder_in_any_language(said, asks):
+    assert asks_for(said, ["Maria"]) is asks

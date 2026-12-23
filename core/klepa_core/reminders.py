@@ -66,6 +66,8 @@ NOW_SECONDS = 10 * 60.0  # a reminder at its thing's own time says "now" this lo
 WORDS_SECONDS = 120.0  # a firing's words wait this long for the model, then Core's template goes (2026-12-18)
 NIGHT_DRIFT_SECONDS = 5 * 60.0  # a yes to a night time holds this much later: "in a minute" counted again (#407)
 NIGHT_SLOW_SECONDS = 3600.0  # and, its moment past, for "in a minute" counted from now, this long after the question
+BEGUN_SECONDS = LATE_MARK_SECONDS  # #786: a new reminder's time that passed so lately is "right now"
+PRESS_LATE_SECONDS = 3600.0  # and one that passed while its button waited goes at the press, up to this late
 NIGHT_ANSWER_SECONDS = 24 * 3600.0  # a night question nobody answered in a day is gone: a "no" is never seen
 
 
@@ -164,15 +166,18 @@ class Reminders:
         replaces: Sequence[int] = (),
         asked_at: float | None = None,
     ) -> Created:
-        """`first_at`: a repeat's one first moment before its rule's own ("today" means today, 2026-12-11). `item`:
+        """`first_at`: a repeat's one first moment before its rule's own ("today" means today, 2026-12-11), or the only
+        one of a one-off whose own time has passed: right now, or at a late press (#786). `item`:
         the reminder hangs on that item, `days_before` its occurrences (matters PR 2/4); else it gets a loose one.
         `replaces`: the reminders it takes the place of, cancelled with it or not at all; one that is gone already stays
         as it is (#612). `asked_at`: when `first_at` was worked out, if not now: it stands for the day current then."""
         _check_again(again_every, again_times)
         people = list(dict.fromkeys(recipients))
-        first = self.prepare(creator, people, text, rule, start, at, exact, night_ok, lead=days_before)
+        first = self.prepare(
+            creator, people, text, rule, start, at, exact, night_ok, lead=days_before, first_at=first_at
+        )
         now = self._now()
-        if first_at is not None and now < first_at < first:
+        if first_at is not None and (now < first_at < first or (rule.kind == "once" and first == first_at)):
             first = first_at
         elif first_at is not None:  # a press after tonight's moment: the rule's own first (the review's M2)
             self.events.log("reminder_first_today_passed", {"first": first.isoformat()})
@@ -255,6 +260,7 @@ class Reminders:
         night_ok: bool,
         *,
         lead: int = 0,
+        first_at: datetime | None = None,
     ) -> datetime:
         """Every check `create` makes, and the first moment: also before a reminder waits for a button (the final
         review's I5), so what the press would refuse is refused at once. `lead`: days before each of a repeat's days
@@ -265,12 +271,34 @@ class Reminders:
             raise ReminderRefused("reminders for other members are switched off")
         if not text.strip():
             raise ReminderRefused("a reminder needs its text")
+        return self._first(rule, start, at, lead, first_at, exact and not night_ok)
+
+    def _first(
+        self, rule: Rule, start: date, at: time_of_day, lead: int, first_at: datetime | None, by_day: bool
+    ) -> datetime:
+        """The rule's next moment, or for a one-off past its own time the one it is given (`first_at`, #786), while that
+        is still ahead: one that waited for its button too long has passed as well. `by_day`:
+        an exact time nobody allowed at night; the first moment ahead of a repeat's rule counts too."""
         first = next_occurrence(rule, start, at, self.zone, self._now(), lead)
+        if first is None and rule.kind == "once" and first_at is not None and first_at > self._now():
+            first = first_at
         if first is None:
             raise ReminderRefused("that time has passed")
-        if exact and not night_ok and in_quiet_hours(first, self.quiet, self.zone):
-            raise QuietHours(first)
+        for moment in (first_at, first) if by_day else ():
+            if moment is not None and in_quiet_hours(moment, self.quiet, self.zone):
+                raise QuietHours(moment)
         return first
+
+    def right_now(self) -> datetime:
+        """The moment of what goes out at once (#786): in seconds, and still before the quiet hours, if not in them."""
+        now = self._now()
+        if in_quiet_hours(now, self.quiet, self.zone):  # allowed by the person, or asked about
+            return now + timedelta(seconds=first_time.FIRST_AT_ONCE_SECONDS)
+        return first_time.at_once(now, self.quiet, self.zone)
+
+    def begun(self, moment: datetime, late: float = BEGUN_SECONDS) -> bool:
+        """Whether a moment passed so lately that it is still meant as now (#786)."""
+        return 0 <= (self._now() - moment).total_seconds() < late
 
     def _close(
         self, firing: int, repeats: int, recipients: list[str], person: str, now: float, *, by_klepa: bool = False
@@ -866,12 +894,8 @@ class Reminders:
         rule, when, precise = self.planned(person, reminder, start, at, exact, rule)
         now = self._now()
         lead = int(row["days_before"])
-        first = next_occurrence(rule, start, when, self.zone, now, lead)
-        if first is None:
-            raise ReminderRefused("that time has passed")
-        if precise and not (night_ok or row["night_ok"]) and in_quiet_hours(first, self.quiet, self.zone):
-            raise QuietHours(first)
-        if first_at is not None and not now < first_at < first:
+        first = self._first(rule, start, when, lead, first_at, precise and not (night_ok or row["night_ok"]))
+        if first_at is not None and not (now < first_at < first or (rule.kind == "once" and first == first_at)):
             self.events.log("reminder_first_today_passed", {"reminder": int(row["id"])})
             first_at = None
         if first_at is not None:
@@ -1278,22 +1302,31 @@ class Reminders:
     def _at_press(self, payload: dict[str, Any], asked: float) -> tuple[datetime | None, float, bool]:
         """What waited for the button, by now: its first moment ahead of the rule's, if any, when that was worked
         out, and whether no day is left before its item's end. A repeat whose moment the question named has passed
-        meanwhile comes soon for that day, as one set now would (#209, #460)."""
+        meanwhile comes soon for that day, as one set now would (#209, #460). A time that passed less than an hour ago
+        comes at the press (#786), or, in quiet hours nobody allowed, when they end:
+        set for then, so never late."""
         first_at = None if not payload.get("first_at") else datetime.fromisoformat(payload["first_at"])
         rule, lead, item = Rule.from_json(payload["rule"]), int(payload.get("days_before", 0)), payload.get("item")
-        if rule.kind == "once":
-            return first_at, asked, False
+        named = datetime.fromisoformat(str(payload["first"]))
+        goes = None
+        if self.begun(named, PRESS_LATE_SECONDS):
+            night = in_quiet_hours(self._now(), self.quiet, self.zone) and not payload["night_ok"]
+            goes = quiet_end(self._now(), self.quiet, self.zone) if night else self.right_now()
+        if rule.kind == "once":  # it stands for the day it was asked for
+            return (first_at, asked, False) if goes is None else (goes, named.timestamp(), False)
         start, at, now = date.fromisoformat(payload["start"]), time_of_day.fromisoformat(payload["at"]), self._now()
         end = item_end(self.conn, item)
         following = next_occurrence(rule, start, at, self.zone, now, lead)
-        if datetime.fromisoformat(str(payload["first"])) <= now:
+        if named <= now:
             asked = now.timestamp()
             own = None if item is None else self._own_time(int(item))
             if lead == 0 and own == at and payload.get("until_done", True):  # to do at that time, and late: still today
                 own = None
             first_at = self.soon_in_lead(rule, start, lead, at, item=item, own=own, end=end)
             near = following is not None and (following.date() - now.date()).days <= 1
-            if lead == 0 and (near or in_quiet_hours(now, self.quiet, self.zone)):
+            if goes is not None and first_at is not None:  # that day is neither done nor past its end
+                first_at = goes
+            elif lead == 0 and (near or in_quiet_hours(now, self.quiet, self.zone)):
                 first_at = None  # tomorrow's is near enough, and nothing new at night (as `_today` has it)
             elif lead == 0 and first_at is not None and first_time.soon(now, self.quiet, self.zone)[1]:
                 first_at = first_time.at_once(now, self.quiet, self.zone)  # the last minute before the night
