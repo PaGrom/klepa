@@ -140,7 +140,7 @@ Your server gets the values in its environment, `KLEPA_` and the field's name in
 "structuredContent": {"link": "refused"}
 ```
 
-and Core deletes what it kept and tells the person. Say that only of a refused sign-in: a service that does not answer is an ordinary error.
+and Core deletes what it kept and tells the person. When the person unlinks, Klepa reminds them to delete the secret at the service too, with the words of its `help`. Say that only of a refused sign-in: a service that does not answer is an ordinary error.
 
 ### A module that needs another
 

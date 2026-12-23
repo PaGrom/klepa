@@ -600,6 +600,19 @@ async def test_unlink(stand):
     assert "demo_link(" in stand.hub.part("member")
 
 
+async def test_unlinking_reminds_to_delete_the_secret_at_the_service(stand):
+    """Core cannot: it goes on opening the account, and OpenClaw's database may hold its bytes a while longer."""
+    await stand.link()
+    await stand.send(PASSWORD)
+    secret = stand.hub.store.get("demo").connect.secret
+
+    answer = await stand.hub.call("member", "run-2", "demo_unlink", "{}", chat_id=MEMBER)
+
+    assert "Tell the person to delete it at the service too" in answer.text
+    assert secret.help in answer.text  # what it is, and where they got it
+    assert PASSWORD not in answer.text
+
+
 async def test_outside_text_cannot_unlink(stand):
     await stand.link()
     await stand.send(PASSWORD)

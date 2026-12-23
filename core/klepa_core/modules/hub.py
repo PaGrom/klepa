@@ -286,7 +286,12 @@ class ModuleHub:
                 self.store.unlink(module.id, person_id)
                 await self.drop(module.id, person_id)
                 self.events.log("module_unlinked", {"module": module.id, "person": person_id})
-                text = "The account is no longer linked: what the person gave is deleted from this Mac."
+                text = "The account is no longer linked: Klepa's file with what the person gave is deleted."
+                if module.connect is not None:  # Core cannot do it, and OpenClaw's files may hold its bytes a while
+                    text += (
+                        " Tell the person to delete it at the service too, where they got it: until then it still "
+                        f"opens the account. What it is: {module.connect.secret.help}."
+                    )
             else:
                 values = {}
                 for one in plain:
