@@ -1317,6 +1317,7 @@ SCHEMA_V52: tuple[str, ...] = (
         equal INTEGER NOT NULL DEFAULT 0,
         removed_at REAL,
         returned_at REAL,
+        unfound_at REAL,
         UNIQUE (forget_id, look_id, path, line, nth))""",
 )
 
@@ -1342,6 +1343,13 @@ SCHEMA_V53: tuple[str, ...] = (
                     AND h.status = 'hidden'))
     AND NOT EXISTS (SELECT 1 FROM note_forget n WHERE n.item = j.item)
     ORDER BY j.seq, p.k""",
+    # sessions of people's chats that were deleted, until they are there again (host/forgetreset.py). `talk` is the
+    # chat and its topic as OpenClaw names them, without the agent: no table holds a whole session key (#494)
+    """CREATE TABLE talk_absent (
+        agent TEXT NOT NULL,
+        talk TEXT NOT NULL,
+        since REAL NOT NULL,
+        PRIMARY KEY (agent, talk))""",
 )
 
 

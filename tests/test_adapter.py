@@ -1,4 +1,5 @@
 import asyncio
+import functools
 import json
 import os
 import socket
@@ -659,6 +660,30 @@ async def test_a_channel_turn_that_ends_without_a_reply_closes_its_row(channel):
     assert status == 200
     assert answered(conn, row)
     assert "turn_closed" in EventLog(conn).kinds()
+
+
+async def test_core_hears_of_tools_a_turn_could_not_use_and_of_later_names(channel):
+    """#766: it went unseen for days. The owner is told of tools that were missing, not of those that work under
+    another name; each once for a run, by names Core knows alone."""
+    adapter_server, adapter, conn, _ = channel
+    ends = functools.partial(adapter.send, "turn_end", session_key=CHANNEL_IDS["session_key"], success=True)
+    await ends(run_id="run-1", tools_renamed=["klepa__search"])
+    assert adapter_server.alerts.raised == []
+    odd = ["klepa__search", "klepa__get", "a person's words", "klepa__x; more", 7]
+    for _ in range(2):  # sent again: the answer was lost
+        await ends(run_id="run-2", tools_missing=odd, tools_renamed="klepa__search")
+    assert adapter_server.alerts.raised == [("tools_missing", {"tools": "get, search"})]
+    rows = conn.execute("SELECT kind, data FROM event_log WHERE kind LIKE 'tools_%' ORDER BY id").fetchall()
+    assert [(row[0], json.loads(row[1])["tools"]) for row in rows] == [
+        ("tools_renamed", ["search"]),
+        ("tools_missing", ["get", "search"]),
+    ]
+    assert "get, search" in adapter_server.locale.service_text("alert_tools_missing", tools="get, search")
+    await ends(run_id="job-7", tools_missing=["klepa__save_text"])  # a background job tries again by itself
+    await ends(run_id="run-3", tools_missing=["klepa__get"], success=False)  # and OpenClaw after a failed attempt
+    assert len(adapter_server.alerts.raised) == 1
+    await ends(run_id="run-3", tools_missing=["klepa__get"])  # which had them no more than the first
+    assert len(adapter_server.alerts.raised) == 2
 
 
 async def test_a_blocked_channel_turn_leaves_its_row_open(channel):
@@ -1635,6 +1660,31 @@ async def test_a_turn_on_main_gets_no_memory_tool(channel):
     _, adapter, _, _ = channel
     built = (await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS))[1]
     assert not set(MEMBER_EXTRA) & set(built["tools_allow"])
+
+
+async def test_a_members_notes_are_not_searched_while_the_index_knows_a_forgotten_line(channel):
+    """#627: asked at each call, so a turn that began before the line went is refused too."""
+    from klepa_core.host.forgetsearch import SEARCH_OFF
+
+    adapter_server, adapter, _, _ = channel
+    off = set()
+
+    async def allowed(**facts):
+        answer = (await adapter.send("memory_search", run_id="run-1", tool_call_id="call-1", **facts))[1]
+        return {key: answer[key] for key in ("ok", "allow", "reason")}
+
+    mine, theirs = MEMBER_IDS["session_key"], f"agent:m2:telegram:direct:{OWNER}"
+    assert (await allowed(session_key=mine))["allow"] is False  # nobody to say that the index is clean
+    adapter_server.notes_search_off = off.__contains__
+    await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS)
+    assert await allowed(session_key=mine) == {"ok": True, "allow": True, "reason": ""}
+    off.add("m1")
+    assert await allowed(session_key=mine) == {"ok": True, "allow": False, "reason": SEARCH_OFF}
+    assert (await allowed(session_key=theirs))["allow"] is True
+    for unknown in (None, 5, "main", ""):
+        assert (await allowed(session_key=unknown))["allow"] is False
+    off.clear()
+    assert (await allowed(session_key=mine))["allow"] is True
 
 
 FLUSH_IDS = {"session_key": "agent:m1:internal-session-effects:3f2a9c1e-77aa-ab12cd", "trigger": "memory"}

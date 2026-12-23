@@ -41,6 +41,7 @@ TEXT_KEYS = (
     "forget_many_button",
     "migrated_by",
     "reminder_fire",
+    "reminder_when",
     "reminder_from",
     "reminder_late",
     "reminder_missed",
@@ -52,6 +53,8 @@ TEXT_KEYS = (
     "reminder_for_you",
     "reminder_for_both",
     "reminder_cancelled_by",
+    "reminder_changed_by",
+    "reminder_changed_now",
     "reminder_restored_by",
     "bill_dropped_by",
     "bill_restored_by",
@@ -178,6 +181,8 @@ TEXT_KEYS = (
 TEXT_FIELDS: dict[str, tuple[str, ...]] = {
     "forget_many": ("when", "lines"),
     "forget_many_button": ("lines",),
+    "reminder_changed_by": ("who", "text", "when"),
+    "reminder_changed_now": ("who", "text"),
     "unfiled_named": ("files",),
     "cancelled_named": ("what",),
     "original_failed": ("name",),
@@ -379,6 +384,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_host_turn_refused": ("reason",),
     "alert_spool_held": ("folder",),
     "alert_host_update_unread": ("shape",),
+    "alert_tools_missing": ("tools", "klepa", "config"),
     "alert_tabs_unbound": (),
     "alert_host_model_auth": ("klepa", "config"),
     "alert_host_model_unavailable": ("reason",),
@@ -388,6 +394,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_processing_unavailable": ("missing",),
     "alert_memory_search_degraded": ("command", "config"),
     "alert_web_search_no_key": ("command", "config"),
+    "alert_notes_search_off": ("klepa", "config"),
     "alert_reading_stuck": (),
     "alert_reader_reset_failed": ("klepa", "config"),
     "alert_talk_reset_failed": ("klepa", "config"),
@@ -460,6 +467,7 @@ class Locale:
     config_path: str = "<config>"  # its config, quoted
     months: Mapping[int, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #429: words that back a date
     common: tuple[str, ...] = ()  # #653: words that name no thing
+    pointing: tuple[str, ...] = ()  # #728: words that point at something
     birth: tuple[str, ...] = ()  # #680: how the words of a birthday begin
     counts: Mapping[str, Mapping[str, str]] = dataclasses.field(default_factory=dict)  # #680
 
@@ -529,6 +537,12 @@ def common_words() -> frozenset[str]:
 
 
 @functools.cache
+def pointing_words() -> frozenset[str]:
+    """#728: every locale's words that point at something (as `month_words`)."""
+    return frozenset(word for code in available_locales() for word in load_locale(code).pointing)
+
+
+@functools.cache
 def birth_words() -> frozenset[str]:
     """#680: every locale's beginnings of words that call a day a birthday (as `month_words`)."""
     return frozenset(word for code in available_locales() for word in load_locale(code).birth)
@@ -587,6 +601,9 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
             raise fail(f"months.{number} must be a non-empty list of lower-case words")
         if any("." in name or not name.isalpha() for name in names):
             raise fail(f"months.{number}: a month word is letters only, without its dot")
+    pointing = (raw.get("pointing") or {}).get("words") or []  # a locale without them leaves it to the others'
+    if not isinstance(pointing, list) or not all(is_text(word) for word in pointing):
+        raise fail("pointing.words must be a list of words")
     common = (raw.get("common") or {}).get("words") or []  # a locale without them leaves it to the others'
     if not isinstance(common, list) or not all(is_text(word) and word == word.lower() for word in common):
         raise fail("common.words must be a list of lower-case words")
@@ -645,6 +662,7 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         shared_folder=spaces["shared_folder"],
         private_keywords=tuple(keywords),
         cancel_words=tuple(word.casefold() for word in words),
+        pointing=tuple(word.casefold() for word in pointing),
         progress_texts={key: progress[key] for key in PROGRESS_FIELDS},
         progress_units={unit: {c: progress[unit][c] for c in PLURAL_RULES[rule][0]} for unit in PROGRESS_UNITS},
         months={int(number): tuple(names) for number, names in months.items()},

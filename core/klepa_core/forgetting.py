@@ -49,7 +49,15 @@ NUMBER_CHARS = 8  # of a line's number and its end, about
 NIGHT_SECONDS = 86_400.0  # after three failed tries the row is tried again a day later
 REWRITES = 5  # times a note somebody else writes to is changed anew before it counts as a failure
 VERSIONS = 5  # of a fact, the latest first: a note may hold an earlier value
+SETTLE_SECONDS = 2.0  # from a line's removal until OpenClaw's watcher has seen it; before, its index may look fresh
+ASKED = 200  # characters of a line the search is asked about; the start of a long one tells it from others
+UNPROVEN = "l.removed_at IS NOT NULL AND l.returned_at IS NULL AND l.unfound_at IS NULL"
 IN_FORCE = "('waiting', 'cleaned', 'reset', 'asked', 'failed')"  # not undone, and not at its end
+
+
+def _talk(agent: str, key: str) -> str:
+    """A session's chat and topic, without its agent."""
+    return key.removeprefix(f"agent:{agent}:")
 
 
 class Forgetting:
@@ -510,6 +518,46 @@ class Forgetting:
         # an emptied note stays as an empty file: a restore puts back a missing one
         return [line for at, line in enumerate(lines) if at not in out] if out else None
 
+    # ---- the search still knows the line -----------------------------------------------------------------------------
+    def search_off(self, agent: str) -> bool:
+        """Whether the agent's notes search may still find a line that was taken out: OpenClaw answers from its index
+        without waiting for it to be refreshed (host/forgetsearch.py asks when it is)."""
+        return bool(
+            self.conn.execute(
+                "SELECT 1 FROM note_line l JOIN note_forget f ON f.id = l.forget_id "
+                f"WHERE f.agent = ? AND {UNPROVEN} LIMIT 1",
+                (agent,),
+            ).fetchone()
+        )
+
+    def unproven(self) -> dict[str, list[sqlite3.Row]]:
+        """The lines the search may still find, by agent. Not those of somebody who left: the gateway has no agent of
+        theirs to ask, and their search stays off until they are back."""
+        rows = self.conn.execute(
+            "SELECT l.*, f.agent, p.person_id FROM note_line l JOIN note_forget f ON f.id = l.forget_id "
+            f"JOIN member_mask p ON 'm' || p.k = f.agent WHERE {UNPROVEN} AND l.removed_at <= ? ORDER BY l.id",
+            (self.clock() - SETTLE_SECONDS,),
+        ).fetchall()
+        found: dict[str, list[sqlite3.Row]] = {}
+        for row in rows:
+            if row["person_id"] in self.members:
+                found.setdefault(str(row["agent"]), []).append(row)
+        return found
+
+    def unfound(self, rows: Sequence[sqlite3.Row]) -> None:
+        """The search has lost these lines."""
+        with transaction(self.conn):
+            self.conn.executemany(
+                "UPDATE note_line SET unfound_at = ? WHERE id = ?", [(self.clock(), row["id"]) for row in rows]
+            )
+
+    def stands(self, agent: str, line: str) -> bool:
+        """Whether an equal line is still in one of the agent's notes, so that the search may well find it."""
+        workspace = self.host_dir / f"workspace-{agent}"
+        return any(
+            same_line(each, line) for name in notes.names(workspace) for each in self._lines(workspace / name) or ()
+        )
+
     def _unread(self, agent: str) -> bool:
         """Whether a note of the agent's could not be looked at; a link is none of its notes."""
         workspace = self.host_dir / f"workspace-{agent}"
@@ -643,9 +691,10 @@ class Forgetting:
         ).fetchone()
         return row is not None
 
-    def begun_anew(self, agent: str, rows: Sequence[int]) -> None:
-        """The agent's talk was reset. These rows had it: a cleaned one is looked at once more, a failed one keeps its
-        state. A row whose notes were not looked through yet has its own later."""
+    def begun_anew(self, agent: str, rows: Sequence[int], keys: Collection[str]) -> None:
+        """The agent's whole talk was reset: `keys`, all of its sessions there are. These rows had it: a cleaned one is
+        looked at once more, a failed one keeps its state. A row whose notes were not looked through yet has its own
+        later."""
         now = self.clock()
         with transaction(self.conn):
             self.conn.executemany(
@@ -655,6 +704,68 @@ class Forgetting:
                 [(now, now, row) for row in rows],
             )
             self.conn.execute("UPDATE note_forget SET away = 0 WHERE agent = ? AND away = 1", (agent,))
+            self._strike(agent, keys)
+
+    # ---- a session that is not there (host/forgetreset.py) -----------------------------------------------------------
+    def keeps(self, agent: str) -> bool:
+        """Something was forgotten, at any time, and not undone: a session of the agent's must not be deleted, for its
+        reset goes with it."""
+        row = self.conn.execute("SELECT 1 FROM note_forget WHERE agent = ? AND state != 'undone' LIMIT 1", (agent,))
+        return row.fetchone() is not None
+
+    def absent(self, agent: str, keys: Collection[str]) -> None:
+        """These sessions are deleted now, or may have been. One that was missing already stays as old as it is."""
+        self.conn.executemany(
+            "INSERT INTO talk_absent(agent, talk, since) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+            [(agent, _talk(agent, key), self.clock()) for key in keys],
+        )
+
+    def absentees(self, agent: str) -> bool:
+        return self.conn.execute("SELECT 1 FROM talk_absent WHERE agent = ? LIMIT 1", (agent,)).fetchone() is not None
+
+    def appeared(self, agent: str, there: Collection[str]) -> list[str]:
+        """Of the sessions that were missing and are there now: those that need a reset, for a forget began the talk
+        anew without them. One no forget concerns is struck off; one whose forget has its reset still to come waits."""
+        found = []
+        absent = dict(self.conn.execute("SELECT talk, since FROM talk_absent WHERE agent = ?", (agent,)).fetchall())
+        for key in sorted(there):
+            since = absent.get(_talk(agent, key))
+            if since is None:
+                continue
+            begun, to_come = self.conn.execute(
+                "SELECT COALESCE(SUM(reset_at >= ?), 0), COALESCE(SUM(reset_at IS NULL), 0) FROM note_forget "
+                "WHERE agent = ? AND state != 'undone'",
+                (since, agent),
+            ).fetchone()
+            if begun:
+                found.append(key)
+            elif not to_come:
+                self.conn.execute("DELETE FROM talk_absent WHERE agent = ? AND talk = ?", (agent, _talk(agent, key)))
+        return found
+
+    def struck(self, agent: str, keys: Collection[str]) -> bool:
+        """These sessions were reset, perhaps not all of the talk's. True when things are looked for once more."""
+        with transaction(self.conn):
+            return self._strike(agent, keys)
+
+    def _strike(self, agent: str, keys: Collection[str]) -> bool:
+        """A session that had been missing began with the last messages from before, and the notes may say it again:
+        what was forgotten since then is looked for once more. Of a thing forgotten twice the later row, and none while
+        one is in force."""
+        again = 0
+        for key in keys:
+            gone = self.conn.execute(
+                "DELETE FROM talk_absent WHERE agent = ? AND talk = ? RETURNING since", (agent, _talk(agent, key))
+            ).fetchone()
+            if gone is not None:
+                again += self.conn.execute(
+                    "UPDATE note_forget SET state = 'reset', changed_at = ? "
+                    "WHERE agent = ? AND state = 'done' AND reset_at >= ? AND NOT EXISTS (SELECT 1 FROM note_forget o "
+                    "WHERE o.item = note_forget.item AND o.agent = note_forget.agent AND o.id != note_forget.id "
+                    f"AND (o.state IN {IN_FORCE} OR (o.state = 'done' AND o.id > note_forget.id)))",
+                    (self.clock(), agent, gone[0]),
+                ).rowcount
+        return again > 0
 
     # ---- what is told ------------------------------------------------------------------------------------------------
     def untold(self) -> list[tuple[str, str]]:
@@ -675,6 +786,11 @@ class Forgetting:
     def failed(self) -> int:
         """For the owner's daily line."""
         return int(self.conn.execute("SELECT COUNT(*) FROM note_forget WHERE state = 'failed'").fetchone()[0])
+
+
+def same_line(a: str, b: str) -> bool:
+    """As far as a search's answer shows a line: it cuts a long one."""
+    return a.strip()[:ASKED] == b.strip()[:ASKED]
 
 
 def _state(path: Path) -> tuple[int, int, int] | None:

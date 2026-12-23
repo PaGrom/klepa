@@ -31,6 +31,7 @@ interim_cancelled = "Cancelled. The file is saved."
 cancelled_named = "Cancelled: {what}. The file is saved."
 migrated_by = "{name} (moved over)"  # stage 3c: who sent an original the old Klepa kept
 reminder_fire = "Reminder: {text}"
+reminder_when = "When: {when}"
 reminder_from = "from {name}"
 reminder_late = "(late by {late})"
 reminder_missed = "({count} more were missed while I was off)"
@@ -42,6 +43,8 @@ reminder_not_set = "Couldn't set the reminder: that time has passed."
 reminder_for_you = "for you"
 reminder_for_both = "for you both"
 reminder_cancelled_by = "{who} cancelled your reminder: {text}"
+reminder_changed_by = "{who} changed your reminder: {text}. Next: {when}."
+reminder_changed_now = "{who} changed your reminder: {text}."
 reminder_restored_by = "{who} brought back your reminder: {text}"
 bill_dropped_by = "{who} removed a bill: {text}"
 bill_restored_by = "{who} brought back a bill: {text}"
@@ -280,6 +283,7 @@ alert_host_exited = "⚠️ The host's gateway stopped by itself. Core starts it
 alert_host_turn_failed = "⚠️ A person's message got no answer: the model failed ({reason}). If the reason is auth, the model's token stopped working: run\n{klepa} host login --config {config}\nIf it is billing, check the model account's credit and limits."
 alert_host_turn_refused = "⚠️ A person's message was refused before it reached the model ({reason}): they were asked to try again later, and the message got no answer."
 alert_spool_held = "⚠️ A message the family bot kept while Core was away could not be taken. Its sender was asked to send it again. The entry is kept in {folder} as a .held file."
+alert_tools_missing = "⚠️ Klepa just answered somebody without some of its tools ({tools}), so it may have said that it cannot find or note a thing. The next message tries again. If this comes back, check the gateway:\n{klepa} host status --config {config}"
 alert_tabs_unbound = "⚠️ OpenClaw no longer lets me join my tab and the rest of the chat into one conversation. I still treat them as one, but answers in my tab take a little longer. Nothing is lost."
 alert_host_update_unread = "⚠️ The host handed over something Core could not read ({shape}), so nobody answered it. A gateway update may have changed how it names chats."
 alert_host_model_auth = "⚠️ The model refused its sign-in: people get a fixed reply until it works again. Run\n{klepa} host login --config {config}\na new setup-token for Claude, or sign in to ChatGPT again. If the host stopped, press Resume."
@@ -288,6 +292,7 @@ alert_egress_failed = "⚠️ The egress proxy does not start ({error}). The hos
 alert_processing_unavailable = "⚠️ Attachments are kept but not read ({missing}). They wait: once what is missing is installed and Core restarts, they are read."
 alert_memory_search_degraded = "⚠️ Memory search works by keywords only: the files of the local search are missing or changed. Notes are still kept. To fetch the files again: {command} host install --config {config}"
 alert_web_search_no_key = "⚠️ Web search is off: there is no Brave key. To store one: {command} web-search key --config {config}"
+alert_notes_search_off = "⚠️ What was to be forgotten is out of a member's notes, but OpenClaw's search still knows the old notes. So that member's notes are not searched for now; everything else works. Core keeps trying. Check the gateway:\n{klepa} host status --config {config}"
 alert_reading_stuck = "⚠️ The gateway did not take up a photo's or a scanned page's reading, five times. It waits until Core restarts; meanwhile search does not find that page."
 alert_reader_reset_failed = "⚠️ Core cannot reset the background reader's session in the gateway, so no photo or scan is read for now. Check the gateway:\n{klepa} host status --config {config}"
 alert_talk_reset_failed = "⚠️ Core cannot begin the talk of a member who came back anew in the gateway, so their messages wait without an answer. It is tried every half a minute; check the gateway:\n{klepa} host status --config {config}"
@@ -321,6 +326,10 @@ words = [
     "what", "when", "where", "which", "while", "who", "whole", "will", "with", "without", "work", "would", "year",
     "yearly", "years", "yes", "yesterday", "you", "your",
 ]
+
+# #728: words that point at something: a file may come right behind them, so Klepa looks for one a moment longer
+[pointing]
+words = ["this", "these", "here"]
 
 [cancel]
 words = ["cancel", "stop"]
