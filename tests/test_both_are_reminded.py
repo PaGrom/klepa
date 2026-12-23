@@ -334,3 +334,42 @@ def test_later_under_one_taken_off_puts_off_the_one_that_goes_on(box):  # noqa: 
     press(box, "owner", "later")
     assert came(box, TUESDAY.replace(hour=10, minute=45)) == before
     assert came(box, TUESDAY.replace(hour=10, minute=55)) == (before[0] + 1, before[1] + 1)
+
+
+def goes_on(box, moment, entries, left, **more):  # noqa: F811
+    """What `plan` says comes again, when only `left` stays at that moment."""
+    planned(box, entries, **more)
+    came(box, moment)
+    answers = call(box, "plan", {"id": "i1", "remind": left})["reminders"]
+    return [(one["when"]["time"], one["for"]) for one in answers if one["status"] == "comes again"]
+
+
+def test_what_goes_on_names_only_who_hears_of_it(box):  # noqa: F811
+    left = [BOTH | HOURLY, MINE | HOURLY | {"time": "09:30"}]
+    entries = [*left, THEIRS | HOURLY | {"time": "09:35"}]
+    assert goes_on(box, TUESDAY.replace(hour=10, minute=20), entries, left) == [
+        ("11:00", ["Member"]),
+        ("10:30", ["Owner"]),
+    ]
+
+
+def test_what_goes_on_after_the_night_says_the_morning(box):  # noqa: F811
+    left = [BOTH | HOURLY | {"time": "20:00"}]
+    entries = [*left, BOTH | HOURLY | {"time": "20:30"}]
+    [(time, _)] = goes_on(box, TUESDAY.replace(hour=22, minute=40), entries, left)
+    assert time == "08:00"
+
+
+def test_nothing_is_said_to_go_on_that_a_new_one_takes_over_from_first(box):  # noqa: F811
+    entries = [BOTH | HOURLY, BOTH | HOURLY | {"time": "09:30"}]
+    left = [BOTH | HOURLY, BOTH | HOURLY | {"time": "10:45"}]
+    assert goes_on(box, TUESDAY.replace(hour=10, minute=20), entries, left) == []
+
+
+def test_of_a_repeating_thing_it_is_said_too(box):  # noqa: F811
+    left = [BOTH | HOURLY]
+    entries = [*left, BOTH | HOURLY | {"time": "09:30"}]
+    week = {"kind": "weekly", "weekdays": ["tue"]}
+    assert goes_on(box, TUESDAY.replace(hour=10, minute=20), entries, left, repeat=week) == [
+        ("11:00", ["Owner", "Member"])
+    ]

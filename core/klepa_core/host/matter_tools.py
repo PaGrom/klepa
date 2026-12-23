@@ -1506,18 +1506,18 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
              "for": reminders.names(json.loads(reminder["recipients"]))}
             for reminder_id, (reminder, moment) in comes.items() if spent and moment is not None
         ]  # fmt: skip
-    said = {answer.get("reminder") for answer in answers}
-    for reminder in reminders.on_item(item, ("done",)) if touched else ():  # one another had taken over from (#825)
-        on = None if int(reminder["id"]) in said else reminders.goes_on(int(reminder["id"]))
-        if on is not None:
-            answers.append({"status": "comes again", "reminder": int(reminder["id"]), "when": reminders.moment(on),
-                            "for": reminders.names(json.loads(reminder["recipients"]))})  # fmt: skip
     if new_rule is not None and row["state"] == "done":  # it repeats now: it is to come again
         matters.set_state(box.conn, item, "open", now)
     answers += [
         _add(box, caller, item, text, rule, entry, False, replaces=until_press.get(nth, ()))
         for nth, entry in enumerate(plan["new"])
     ]
+    said = {answer.get("reminder") for answer in answers}
+    for reminder in reminders.on_item(item) if touched else ():  # one that another had taken over from (#825)
+        on = None if int(reminder["id"]) in said else reminders.goes_on(int(reminder["id"]))
+        if on is not None:
+            answers.append({"status": "comes again", "reminder": int(reminder["id"]),
+                            "when": reminders.moment(on[0]), "for": reminders.names(on[1])})  # fmt: skip
     if caller.filing is None:  # a filing's change is told by its own notice
         reminders.tell_authors(row, caller.person_id, touched)
     changed: dict[str, Any] = {

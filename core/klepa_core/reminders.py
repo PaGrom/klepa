@@ -1538,17 +1538,28 @@ class Reminders:
             (firing,),
         ).fetchall()
 
-    def goes_on(self, reminder: int) -> datetime | None:
-        """When a reminder that came goes on, for somebody no other one tells of it (#825)."""
+    def goes_on(self, reminder: int) -> tuple[datetime, list[str]] | None:
+        """When a reminder that came is to come again next, and to whom: not to those another one tells of it (#825),
+        nor to those another of the thing comes to first."""
         row = self.conn.execute(
-            "SELECT f.id AS firing, f.next_repeat_at, r.recipients FROM reminder_firing f "
+            "SELECT f.id AS firing, f.next_repeat_at, r.recipients, r.item_id FROM reminder_firing f "
             "JOIN reminder r ON r.id = f.reminder_id WHERE r.id = ? AND f.next_repeat_at IS NOT NULL "
             f"AND f.version = r.version AND {FIRING_OPEN} ORDER BY f.id DESC LIMIT 1",
             (reminder,),
         ).fetchone()
-        if row is None or self._heard_later(row) >= set(json.loads(row["recipients"])):
+        if row is None:
             return None
-        return self._local(float(row["next_repeat_at"]))
+        moment = self._local(float(row["next_repeat_at"]))
+        if in_quiet_hours(moment, self.quiet, self.zone):
+            moment = quiet_end(moment, self.quiet, self.zone)
+        others = self._heard_later(row)
+        for first in self.conn.execute(
+            "SELECT recipients FROM reminder WHERE item_id = ? AND id <> ? AND state = 'active' AND next_due <= ?",
+            (row["item_id"], reminder, moment.timestamp()),
+        ).fetchall():
+            others |= set(json.loads(first["recipients"]))
+        people = [person for person in json.loads(row["recipients"]) if person not in others]
+        return (moment, people) if people else None
 
     def marked(self, button: sqlite3.Row, person: str | None) -> bool:
         """✅ or ⏰ under a reminder, pressed by one of its recipients in their own chat."""
