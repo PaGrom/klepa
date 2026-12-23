@@ -119,7 +119,8 @@ class ChannelCore:
         return self.expect, self.control
 
     def _refused(self, *args: Any, **kw: Any) -> Any:
-        self.unexpected.append(tuple(str(a) for a in args[2:5]))
+        # openclaw_json(runtime, layout, *words), or gatewaycall.call(gateway, method, params): the words name the call
+        self.unexpected.append(tuple(a for a in args if isinstance(a, str))[:3])
         raise rt.HostRuntimeError("the plain suite has no OpenClaw")
 
     async def _yes(self, *args: Any) -> bool:

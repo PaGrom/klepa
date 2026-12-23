@@ -714,7 +714,6 @@ AGENT_CALL_SECONDS = 30.0  # until the gateway has taken the run
 # a probe's call outlives the gate's own time for it, and the gate ends it: one that gave up at the same moment would
 # read as OpenClaw's refusal where the hooks were silent
 PROBE_EXTRA_SECONDS = 5.0
-PROBE_GONE_SECONDS = (0.0, 10.0, 150.0)  # between the deletes of a probe's session: past the longest model probe
 
 
 def _own_gateway(cfg: Config) -> gatewaycall.Gateway:
@@ -896,9 +895,12 @@ def _agent_probes(
     assert cfg.host is not None
     layout, gateway = reference.layout_of(cfg), _own_gateway(cfg)
 
+    running: set[str] = set()
+
     async def probe(key: str, budget: float) -> dict[str, object]:
         text = MODEL_PROBE_TEXT if ":klepa-modelprobe:" in key else PROBE_TEXT
         params = {"message": text, "sessionKey": key, "deliver": False, "idempotencyKey": key.rsplit(":", 1)[-1]}
+        running.add(key)
         try:
             seconds = budget + PROBE_EXTRA_SECONDS
             return await gatewaycall.call(gateway, "agent", params, seconds=seconds, expect_final=True)
@@ -906,15 +908,15 @@ def _agent_probes(
             if not exc.sent:  # the gate only sees that no turn came: a refused token, or no gateway, is told here
                 events.log("probe_not_sent", {"code": exc.code})
             raise
+        finally:
+            running.discard(key)
 
     async def forget(key: str) -> bool:
-        """Deleted, not reset: a reset would make the probe's session again. And deleted again a little later: a gate
-        that ends early leaves its run to the gateway, which may make the session, or keep it, after the first one."""
-        gone = False
-        for pause in PROBE_GONE_SECONDS:
-            await asyncio.sleep(pause)
-            gone = await asyncio.to_thread(sessions.delete_one, _session_call(cfg), layout, key)
-        return gone
+        """Deleted, not reset: a reset would make the probe's session again. With it every one an earlier gate left: one
+        that ends early leaves its run to the gateway, which may keep the session, or make it, after the delete."""
+        call = _session_call(cfg)
+        gone = await asyncio.to_thread(sessions.delete_one, call, layout, key)
+        return await asyncio.to_thread(sessions.delete_probes, call, layout, running - {key}) and gone
 
     return probe, forget
 

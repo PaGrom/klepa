@@ -367,6 +367,29 @@ async def test_a_probe_nobody_answers_is_silence_and_no_refusal(make, core_cfg, 
     assert supervisor.reason == "probe"
 
 
+async def test_a_probes_session_is_deleted_with_those_an_earlier_gate_left(core_cfg, fake):
+    """Review of #513: deleted, not reset: that would make the session again. #749: a gate cut short left its run to the
+    gateway, and the session stayed. Never one that is running."""
+    old, now, runs = (f"agent:m1:klepa-modelprobe:{name}" for name in ("old", "now", "runs"))
+    listed = [old, "agent:main:klepa-probe:older", runs, "agent:m1:telegram:direct:1", "agent:main:klepa-job:7"]
+
+    async def answer(ws, frame):
+        if frame["method"] != "agent":  # the one that runs gets no answer
+            rows = [{"key": key, "sessionId": "s"} for key in listed]
+            await fake.say(ws, frame, payload={"ok": True, "sessions": rows})
+
+    fake.answer = answer
+    probe, forget = app._agent_probes(core_cfg, None)
+    running = asyncio.create_task(probe(runs, 60.0))
+    await wait_until(lambda: fake.asked)
+    assert await forget(now) is True
+    running.cancel()
+    changed = [
+        (method, params["key"]) for method, params in fake.asked if method.startswith("sessions.") and "key" in params
+    ]
+    assert changed == [("sessions.delete", key) for key in (now, old, "agent:main:klepa-probe:older")]
+
+
 async def test_a_probe_waits_for_the_runs_end_and_keeps_the_gateways_words(core_cfg, fake):
     events = Events()
     probe, _ = app._agent_probes(core_cfg, events)

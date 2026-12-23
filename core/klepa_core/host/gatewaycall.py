@@ -6,7 +6,7 @@ own client sends (tests/test_gatewaycall_frames.py compares them), and it behave
 
 - *Never twice.* Once the request may have left, the call is not made again. The one exception is the starting
   gateway's own word that it did not take it; every method here is keyed or harmless to repeat, for that word can also
-  come from a method that had begun.
+  come from a method that had begun. (A reset or delete that names its session is refused the second time.)
 - *A refusal is final*, and a gateway that is not there fails at once: the supervisor's loop and Core's stop wait.
 - *Nothing private in an error or the log:* the token is read for the call and goes to the loopback port alone; an
   error has the method, a code and the gateway's own words, which callers log only by kind.
@@ -31,7 +31,7 @@ PROTOCOL = 4
 SCOPES = {
     "channels.status": "operator.read",
     "sessions.list": "operator.read",
-    "memory.search": "operator.read",
+    "memory.search": "operator.read",  # nothing calls it yet: the forget of a note will (#627)
     "agent": "operator.write",
     "channels.start": "operator.admin",
     "channels.stop": "operator.admin",

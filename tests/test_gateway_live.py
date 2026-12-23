@@ -627,6 +627,8 @@ async def test_a_forget_leaves_the_tools_whatever_comes_first_after_it(stand_arg
         await got(live, "a file into the tab")
         assert "results" in await finds(live, 4, **tab)
 
+        live.telegram.add_text(MEMBER, "the parrot is green")
+        await got(live, "the parrot is green")
         await core_down(live)  # a restore: what waited is started by Core once the conversations were begun anew
         live.telegram.add_text(MEMBER, "a message that waited")
         forget = core_app._forget_chat(live.cfg)
@@ -653,7 +655,7 @@ async def test_a_forget_leaves_the_tools_whatever_comes_first_after_it(stand_arg
         )
         assert query(live.cfg, ran)[0]["run_id"].startswith("replay-")  # Core's own turn, and the first one
         waited = next(request for request in fake_model.requests if "a message that waited" in request.human)
-        assert "find 4" not in json.dumps(waited.messages)  # the restore did begin the conversation anew
+        assert "the parrot is green" not in json.dumps(waited.messages)  # the restore did begin the conversation anew
         assert "results" in await finds(live, 5)
 
         assert used == {number: ["klepa__search"] for number in range(1, 6)}  # under its own name, and no other

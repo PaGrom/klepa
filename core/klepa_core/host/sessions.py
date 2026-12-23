@@ -15,7 +15,7 @@ import asyncio
 import logging
 import sqlite3
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from datetime import datetime
 from datetime import time as time_of_day
 from pathlib import Path
@@ -169,7 +169,15 @@ JOB_SESSIONS = "agent:main:klepa-job:"  # turns.job_key: Core's background jobs 
 def delete_jobs(call: Call, layout: HostLayout) -> bool:
     """Channel mode (1b-4): delete every background job's session with its transcript, so no job carries an earlier
     one's pages. No reset after it, which would make the session again (proven live). True once none is left."""
-    return _delete_listed(call, layout, JOB_SESSIONS)
+    return _delete_listed(call, layout, lambda key: key.startswith(JOB_SESSIONS))
+
+
+PROBE_SESSIONS = (":klepa-probe:", ":klepa-modelprobe:")  # supervisor.Supervisor._issue_probe: the start gate's
+
+
+def delete_probes(call: Call, layout: HostLayout, running: Collection[str]) -> bool:
+    """Every session a start gate's probe left, but for those of `running` ones. True once none is left."""
+    return _delete_listed(call, layout, lambda key: key not in running and any(name in key for name in PROBE_SESSIONS))
 
 
 # people's chats before their own agents (#494), and reminder words that ran on main just before the upgrade
@@ -182,7 +190,7 @@ PRUNED_MARK = "main_sessions_pruned"
 def prune_person_sessions(call: Call, layout: HostLayout) -> bool:
     """#494: once members have agents of their own, the sessions of their chats left on main are nobody's turn any
     more (Core refuses them); they go with their transcripts, after the pre-upgrade copy. True once none is left."""
-    return _delete_listed(call, layout, PERSON_SESSIONS_ON_MAIN)
+    return _delete_listed(call, layout, lambda key: key.startswith(PERSON_SESSIONS_ON_MAIN))
 
 
 def listed(call: Call, timeout: float = CALL_SECONDS) -> list[dict[str, Any]]:
@@ -213,9 +221,9 @@ def gateway_made_keys(call: Call) -> set[str]:
         return set()
 
 
-def _delete_listed(call: Call, layout: HostLayout, prefix: str | tuple[str, ...]) -> bool:
+def _delete_listed(call: Call, layout: HostLayout, takes: Callable[[str], bool]) -> bool:
     try:
-        keys = [key for key in listed_keys(call) if key.startswith(prefix)]
+        keys = [key for key in listed_keys(call) if takes(key)]
         for key in keys:
             if not _delete(call, layout, key):
                 return False
