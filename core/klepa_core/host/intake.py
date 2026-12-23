@@ -97,7 +97,7 @@ OWN_FILE = ("photo", "document", "voice", "audio", "video", "video_note", "anima
 # the media kind OpenClaw gives each, where one is sure; a document may be any
 _OWN_KIND = {"photo": "image", "voice": "audio", "audio": "audio", "video": "video", "video_note": "video"}
 # what a text Core takes from its quote's files keeps of the raw message: its chain, and whether it was forwarded
-_CHAIN_KEYS = ("reply_to_message", "quote", "external_reply", "forward_origin")
+_CHAIN_KEYS = ("reply_to_message", "quote", "external_reply", "forward_origin", "via_bot")
 
 
 def _fits(sent: str, fact: Any) -> bool:
@@ -899,6 +899,8 @@ def _unread_album(chat: int, message_id: int) -> str:
 def _as_sent(raw: dict[str, Any]) -> dict[str, Any]:
     """What the hooks do not tell of a message, from Telegram's own copy of it, and that it was read there."""
     kept = {key: raw[key] for key in _CHAIN_KEYS if key in raw} | {"as_sent": True}
+    if "via_bot" in kept:  # that an inline bot wrote it, never which one
+        kept["via_bot"] = True
     if "forward_origin" in kept:  # that it is a forward, never whose words they were
         origin = kept["forward_origin"]
         kept["forward_origin"] = {"type": origin.get("type")} if isinstance(origin, dict) else {}

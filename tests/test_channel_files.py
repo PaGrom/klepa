@@ -17,6 +17,7 @@ from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.gatekeeper.receipts import ReceiptBatcher
 from klepa_core.gatekeeper.service import Gatekeeper
 from klepa_core.host.intake import PART_STRIDE, ChannelIntake, synthetic_update_id
+from klepa_core.host.messages import OwnMessages
 from klepa_core.host.queue import HostQueue
 
 NOW = 1_800_000_000.0
@@ -1040,3 +1041,31 @@ async def test_a_text_never_overtakes_one_that_still_waits_behind_a_file(ch, mon
     rows = conn.execute("SELECT message_id FROM host_message WHERE kind = 'text' ORDER BY id").fetchall()
     assert [row[0] for row in rows] == [11, 12]
     assert intake.gatekeeper.waiting() == []
+
+
+async def test_an_inline_bots_text_is_kept_as_one_and_is_no_word_of_theirs(ch):
+    """#786: "Remind X to pay", which a bot wrote for them, sets no reminder for X alone. Which bot is not kept."""
+    intake, conn, _, inbound, _ = ch
+    runs_now(intake)
+    bot = {"id": 5, "is_bot": True, "username": "some_bot"}
+    intake.updates, _ = raw_updates({"text": "Remind Owner to pay", "reply_to_message": QUOTED, "via_bot": bot})
+    assert await intake.dispatch(facts([quoted_photo(inbound)], text="Remind Owner to pay")) is True
+    [(chat, message, update)] = conn.execute(
+        "SELECT chat_id, message_id, source_update_id FROM host_message"
+    ).fetchall()
+    assert intake.journal.get(update)["message"]["via_bot"] is True
+    own = OwnMessages(conn, intake.journal)
+    assert own.text(chat, message, MEMBER) == "Remind Owner to pay"
+    assert own.text(chat, message, MEMBER, strict=True) is None
+
+
+async def test_an_inline_bots_plain_text_is_no_word_of_theirs(ch):
+    """The usual way in: OpenClaw runs the turn, Core reads Telegram's copy at the dispatch."""
+    intake, conn, _, _, _ = ch
+    bot = {"id": 5, "is_bot": True, "username": "some_bot"}
+    intake.updates, _ = raw_updates({"text": "Remind Owner to pay", "via_bot": bot})
+    await intake.dispatch(facts([], text="Remind Owner to pay") | {"media": False})
+    [(chat, message)] = conn.execute("SELECT chat_id, message_id FROM host_message").fetchall()
+    own = OwnMessages(conn, intake.journal)
+    assert own.text(chat, message, MEMBER) == "Remind Owner to pay"
+    assert own.text(chat, message, MEMBER, strict=True) is None
