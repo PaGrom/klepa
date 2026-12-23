@@ -1321,6 +1321,60 @@ export function toolTrouble(
   };
 }
 
+const REFUSAL = /^\s*(klepa__[a-z_]+(?:-\d+)*) is not available in this turn\. Do not retry \1\.\s*$/;
+
+/** A request in which each refusal of a tool's old name, since the person's last message, says the name it has now. The
+ *  model calls the names it knows from Klepa's instruction first, and OpenClaw's own words, "do not retry", made it tell
+ *  the person that the search does not work (a real model, 2026-12-23). Only a tool's result that is this refusal and
+ *  nothing else is changed: never the model's words, whose thinking is signed, nor the person's, nor an earlier turn's,
+ *  whose call nobody wants any more. The same object when nothing changed. */
+export function sayLaterNames(payload: unknown): unknown {
+  if (!isRecord(payload)) return payload;
+  const where = Array.isArray(payload.messages) ? "messages" : "input"; // OpenAI's Responses have their items there
+  const said = payload[where];
+  if (!Array.isArray(said)) return payload;
+  const newest = new Map<string, string>();
+  const number = (name: string) => Number(/-(\d+)$/.exec(name)?.[1] ?? 0);
+  for (const name of offeredTools(payload) ?? []) {
+    const known = newest.get(coreTool(name));
+    if (known === undefined || number(name) > number(known)) newest.set(coreTool(name), name);
+  }
+  const renamed = (text: string): string => {
+    const old = REFUSAL.exec(text)?.[1];
+    const now = old === undefined ? undefined : newest.get(coreTool(old));
+    if (now === undefined || now === old) return text; // other words, a tool that is gone, or one refused for good
+    return `${old} is called ${now} now. Call ${now} at once, with the same parameters; the person need not know.`;
+  };
+  const result = (value: unknown): unknown => {
+    if (typeof value === "string") return renamed(value);
+    if (!Array.isArray(value)) return value;
+    const parts = value.map((part) => {
+      const text = isRecord(part) && typeof part.text === "string" ? renamed(part.text) : undefined;
+      return text === undefined || text === (part as Record<string, unknown>).text ? part : { ...part, text };
+    });
+    return parts.some((part, i) => part !== value[i]) ? parts : value;
+  };
+  const items = [...said];
+  let changed = false;
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const item: unknown = items[i];
+    if (!isRecord(item)) continue;
+    let next: Record<string, unknown> = item;
+    const blocks = Array.isArray(item.content) ? item.content : [];
+    const isResult = (block: unknown) => isRecord(block) && block.type === "tool_result";
+    if (item.role === "tool") next = { ...item, content: result(item.content) };
+    else if (item.type === "function_call_output") next = { ...item, output: result(item.output) };
+    else if (blocks.some(isResult)) {  // Anthropic's: a tool's result comes in a user message
+      const content = blocks.map((block) => (isResult(block) ? { ...block, content: result(block.content) } : block));
+      next = { ...item, content: content.map((block, n) => (block.content === blocks[n].content ? blocks[n] : block)) };
+    } else if (item.role === "user") break; // the person's message: what stands before it is an earlier turn's
+    if (JSON.stringify(next) === JSON.stringify(item)) continue;
+    items[i] = next;
+    changed = true;
+  }
+  return changed ? { ...payload, [where]: items } : payload;
+}
+
 /** Core's tools whose call OpenClaw refused as not in the turn, since the person's last message. The hook hands over
  *  the whole session: an earlier turn's refusal is not this one's. */
 export function refusedTools(messages: unknown): string[] {
@@ -2525,7 +2579,7 @@ export function hookHandlers(
           warn(`tools: ${why(error)}`); // a look: the request goes all the same
         }
       }
-      const next = guardPayload(payload, masker);
+      const next = guardPayload(sayLaterNames(payload), masker);
       return next === payload ? undefined : { payload: next };
     },
     model_call_ended(event: HookFacts | undefined, ctx: HookFacts | undefined) {

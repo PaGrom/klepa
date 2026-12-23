@@ -710,9 +710,22 @@ async def test_a_conversation_a_gateway_call_created_keeps_its_tools_and_is_the_
 
 
 async def test_another_model_leaves_the_tools_of_an_open_conversation(stand_args, fake_model):
-    """#766: the owner's pick of another model changes the names too, in every conversation, forgotten or not."""
-    used = {}
-    fake_model.script = searcher(used)
+    """#766: the owner's pick of another model changes the names too, in every conversation, forgotten or not. A real
+    model calls the old name first; the refusal it reads names the one to call."""
+    used, told = {}, []
+    by_the_newest = searcher(used)
+
+    def script(request):
+        if "find 2" in request.human:
+            if not request.tool_results:
+                by_the_newest(request)  # keeps the names there were
+                return fakemodel.Call("klepa__search", {"query": "package"})
+            if len(request.tool_results) == 1:
+                told.append(request.tool_results[0])
+                return fakemodel.Call(re.search(r"Call (klepa__search-\d+) at once", told[0])[1], {"query": "package"})
+        return by_the_newest(request)
+
+    fake_model.script = script
     async with stand(stand_args, fake_model) as live:
         await ready(live)
         assert "results" in await finds(live, 1)
