@@ -72,6 +72,7 @@ class FileTurns:
         self.zone = zone
         self.release: Callable[[int], Awaitable[bool]] | None = None  # the replay runs a held text now (Replay.press)
         # the text is a comment on a file behind it (ChannelIntake.is_comment)
+        self.sweep_old: Callable[[float], object] | None = None  # what is too old for an answer goes first (Skipped)
         self.is_comment: Callable[[sqlite3.Row], bool] = lambda row: False
         self.starting: set[int] = set()  # the chats whose files' turn is being started: a text of theirs waits for it
         self.waits: Callable[[sqlite3.Row], bool] = lambda row: (
@@ -90,6 +91,8 @@ class FileTurns:
             self._ready_since = (boot, self.mono())
         if self.holding() or self.queue.held():
             return
+        if self.sweep_old is not None:
+            self.sweep_old(self.clock())
         for row in self._waiting():
             if self._gone(row):
                 continue  # cancelled while the one before it was started

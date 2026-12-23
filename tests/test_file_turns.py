@@ -1196,3 +1196,37 @@ async def test_a_text_no_files_turn_can_take_is_told_unanswered_at_resume(stand,
         assert resume_of(stand, core_db[0]).at_resume(now - 2 * 86_400, now) == 1
     lines = stand.conn.execute("SELECT COUNT(*) FROM outbound WHERE idempotency_key LIKE 'skipped:%'").fetchone()[0]
     assert lines == 1
+
+
+async def test_after_days_without_the_gateway_nothing_old_is_answered_first(stand, core_db):
+    """#714: a text and a photo waited while the Mac was off. Each is looked at before a turn of it could start, and
+    what came in the last day is answered."""
+    replay = stand.replay()
+    skipped = resume_of(stand, core_db[0])
+    skipped.settled = replay.window_over
+    replay.sweep_old = stand.files.sweep_old = skipped.sweep
+    await stand.files.tick()  # the first look
+    stand.later(5)
+    stand.ready = False
+    for message_id, words in ((9, "an old question"), (11, "a new question")):
+        if message_id == 11:
+            await stand.photo(message_id=10, caption="an old photo")
+            stand.later(3 * 86_400)
+        stand.queue.enqueue(5000 + message_id, MEMBER, message_id, MEMBER, int(stand.clock()))
+        message = {"message_id": message_id, "date": int(stand.clock()), "chat": {"id": MEMBER}, "from": {"id": MEMBER},
+                   "text": words, "as_sent": True}  # fmt: skip
+        stand.journal.append_batch([{"update_id": 5000 + message_id, "message": message}], "t")
+        stand.conn.execute(
+            "UPDATE host_message SET spooled_at = ? WHERE message_id = ?", (stand.clock() - 60, message_id)
+        )
+    await stand.files.tick()
+    await replay.tick()
+    lines = "SELECT COUNT(*) FROM outbound WHERE idempotency_key LIKE 'skipped:%'"
+    assert (stand.calls, stand.conn.execute(lines).fetchone()[0]) == ([], 0)  # not while the gateway is away
+    stand.ready = True
+    for _ in range(3):
+        await stand.files.tick()
+        await replay.tick()
+        stand.later(5)
+    assert [call["message"] for call in stand.calls] == ["a new question"]
+    assert stand.conn.execute(lines).fetchone()[0] == 1

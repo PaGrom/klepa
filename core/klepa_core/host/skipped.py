@@ -1,4 +1,5 @@
-"""What waited longer than a day when the owner presses Resume is not answered (#323, the owner, 2026-12-22).
+"""What waited longer than a day is not answered: when the owner presses Resume (#323, the owner, 2026-12-22), and when
+the gateway is back by itself, after the Mac was off or asleep for days (#714). To a person the two are one thing.
 
 Nobody wants an answer to last week's question, and a person who got none must not wait for it. So Resume marks those
 messages as told, in the transaction that ends a pause, and gives each person concerned one line for all of them, in
@@ -7,6 +8,11 @@ message's age alone, not a pause's: the gateway may have been away before the ow
 
 The line waits in the outbox until the quiet hours are over, so no restart loses it. When the person also gets an answer
 before that, to a message of the last day or to one they write in the night, it goes first: at once.
+
+By itself (`sweep`) it goes before anything Core would answer, at each look of the replay and of the file loop, for a
+Mac's sleep is no start of anything. Whatever is open for over a day has no other way to an answer or a word: the
+replay and the ledger look a day back. A turn cut by the gateway's death has the time OpenClaw gets to deliver what it
+left. Messages from before the first such look are passed over: nobody is to hear now of what was given up weeks ago.
 
 Files are kept, read and filed as any other: only their turn, and with it the answer, is left out. One still being read
 has its turn when it is, with the words that belong to it.
@@ -19,6 +25,7 @@ from collections.abc import Callable
 from datetime import datetime, time
 from zoneinfo import ZoneInfo
 
+from ..db import transaction
 from ..events import EventLog
 from ..gatekeeper.outbox import Outbox
 from ..journal import InboundJournal, message_of, thread_of
@@ -29,6 +36,7 @@ from .ledger import LOOKBACK_SECONDS, RESET
 
 OLD_SECONDS = 24 * 3600.0
 KEY = "skipped:"
+SINCE_KEY = "skipped_since"  # host_setting: when Core first looked by itself here
 # A person's message still open: one that waits for its replay or had a run in vain, whenever that was; one of the
 # ledger's day before the pause began; or a file whose turn is still to come. An old text with none of these is from
 # before channel mode, and was given up long ago
@@ -66,25 +74,52 @@ class Skipped:
         self.zone = zone
         self.agents = agents or Agents()
         self.boot = boot  # the gateway's now: a run of another died with it, and answers nothing
+        self.settled: Callable[[], bool] = lambda: True  # what a dead gateway left went out by now (Replay.window_over)
         self.goes_with_files = goes_with_files  # a file's turn still to come takes the text
         self.read = read  # a batch's files are read (HostQueue.read_ended): one that is not has its turn when they are
+
+    def sweep(self, now: float) -> int:
+        """The gateway runs, and nobody pressed anything (#714): how many messages are skipped."""
+        first = self.conn.execute("SELECT value FROM host_setting WHERE key = ?", (SINCE_KEY,)).fetchone()
+        if first is None:
+            self.conn.execute("INSERT INTO host_setting(key, value) VALUES (?, ?)", (SINCE_KEY, str(now)))
+            return 0
+        came = self.conn.execute(
+            f"SELECT 1 {_OPEN} AND m.date <= ? AND m.created_at > ? LIMIT 1",
+            (now - LOOKBACK_SECONDS, now - OLD_SECONDS, float(first[0])),
+        ).fetchone()
+        if came is None:
+            return 0
+        with transaction(self.conn):
+            return self._skip(now, now, float(first[0]), by_itself=True)
 
     def at_resume(self, since: float, now: float) -> int:
         """In Resume's transaction, before anything that waited gets new time; how many messages are skipped. `since`:
         when the pause began, or now without one."""
-        boot = self.boot()
+        return self._skip(since, now, 0.0)
+
+    def _skip(self, since: float, now: float, came_after: float, *, by_itself: bool = False) -> int:
+        boot, dead_wait = self.boot(), by_itself and not self.settled()
         rows = self.conn.execute(
             "SELECT m.*, m.date > ? AS fresh, EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id "
-            "AND r.ended_at IS NULL AND r.expires_at > ? AND (? IS NULL OR r.boot_id = ?)) AS live "
-            f"{_OPEN} ORDER BY m.id",
-            (now - OLD_SECONDS, now, boot, boot, since - LOOKBACK_SECONDS),
+            "AND r.ended_at IS NULL AND r.expires_at > ? AND (? IS NULL OR r.boot_id = ?)) AS live, "
+            "EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id AND r.ended_at IS NULL) AS cut, "
+            "EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id) AS ran "
+            f"{_OPEN} AND m.created_at > ? ORDER BY m.id",
+            (now - OLD_SECONDS, now, boot, boot, since - LOOKBACK_SECONDS, came_after),
         ).fetchall()
         left: set[int] = set()
         old: list[sqlite3.Row] = []
         for row in sorted(rows, key=lambda row: row["kind"] != "attachment"):  # files first: their words go as they do
             # an old one a turn answers right now is left to it, and a file still being read has its turn when it is
             waits = not self.read(row) if row["kind"] == "attachment" else self.goes_with_files(row)
-            if row["fresh"] or row["live"] or waits:
+            if (
+                row["fresh"]
+                or row["live"]
+                or waits
+                or (dead_wait and row["cut"])
+                or (by_itself and self._just_given(row))
+            ):
                 left.add(int(row["id"]))
                 continue
             old.append(row)
@@ -109,6 +144,11 @@ class Skipped:
         if old:
             self.events.log("messages_skipped", {"messages": len(old), "people": len(people)})
         return len(old)
+
+    @staticmethod
+    def _just_given(row: sqlite3.Row) -> bool:
+        """OpenClaw has the text, and its turn of it is still to start: one written a day ago may reach it only now."""
+        return row["kind"] == "text" and row["spooled_at"] is None and not row["ran"]
 
     def _told_lately(self, chat_id: int, now: float) -> bool:
         """A line of the last day stands for these too: the owner may press Resume again and again."""

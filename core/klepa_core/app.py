@@ -1479,6 +1479,8 @@ async def run_service(
                                       boot, adapter.intake.goes_with_files)  # fmt: skip
                     host.supervisor.skip_old = skipped.at_resume
                     host.queue.wrote = skipped.wrote
+                    skipped.settled = adapter.replay.window_over
+                    adapter.replay.sweep_old = adapter.files.sweep_old = skipped.sweep
                     ledger = Ledger(conn, journal, outbox, cfg.locale, events, silence.running,
                                     boot=boot, reset=reset_session, waits=adapter.intake.waits_for_files,
                                     owes=adapter.replay.owes, gone=adapter.replay.gone,

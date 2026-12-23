@@ -140,6 +140,7 @@ class Replay:
         self.clock = clock
         self.mono = mono
         self.zone = zone  # the family's: a message brought back late says when it was written
+        self.sweep_old: Callable[[float], object] | None = None  # what is too old for an answer goes first (Skipped)
         self._ready_since: tuple[str, float] | None = None  # (boot, monotonic time) the gateway was first seen ready
         # an entry Core cannot take, put aside: its person was promised an answer, so they and the owner are told
         # (#307, #371); (chat, message id) from the entry's name, None for a name not of the plugin's; its topic
@@ -304,7 +305,7 @@ class Replay:
             return []
         if self._ready_since is None or self._ready_since[0] != boot:
             self._ready_since = (boot, self.mono())
-        window_over = soon or self._window_over()
+        window_over = soon or self.window_over()
         ended, spooled = (0.0, 0.0) if soon else (ENDED_GRACE_SECONDS, SPOOL_GRACE_SECONDS)
         now = self.clock()
         rows: list[sqlite3.Row] = self.conn.execute(
@@ -356,7 +357,7 @@ class Replay:
         # #342: a text whose sender's file is still read goes with the file's turn
         return [row for row in rows if not self.intake.waits_for_files(row)]
 
-    def _window_over(self) -> bool:
+    def window_over(self) -> bool:
         """OpenClaw had its time to resume and to deliver what a dead gateway left."""
         since = self._ready_since
         return since is not None and since[0] == self.boot() and self.mono() - since[1] >= RESUME_WINDOW_SECONDS
@@ -364,7 +365,7 @@ class Replay:
     def gone(self, row: sqlite3.Row) -> bool:
         """Core's second turn of the row, a text's or a file's, died with its gateway too, and nothing brings an answer
         any more: its person is told now, not after the ledger's ten minutes."""
-        if not self._window_over() or int(row["id"]) in self._again:
+        if not self.window_over() or int(row["id"]) in self._again:
             return False
         return self._died(f"{REPLAY_PREFIX}{int(row['id'])}{AGAIN}")
 
@@ -386,7 +387,7 @@ class Replay:
         whose first turn died with its gateway: the file loop starts it once more."""
         if int(row["id"]) in self._again or self.due(int(row["id"]), soon=True):
             return True
-        if not self._window_over() and self._dead_run(row):
+        if not self.window_over() and self._dead_run(row):
             return True  # the new gateway's channel is not open yet, or OpenClaw may still send what the dead one left
         boot = self.boot()
         if row["kind"] == "attachment" and row["replayed_at"] is None and self._files_again(row):
@@ -463,6 +464,9 @@ class Replay:
             self.turns.prune()
         await self.drain()
         await self.intake.look_again()
+        self.due()  # it notes since when the gateway is ready
+        if self.sweep_old is not None and self.ready() and self.boot() is not None:
+            self.sweep_old(self.clock())
         for row in self._retries():
             if not await self._replay(row):
                 return  # the gateway does not take calls now: the rest waits for the next tick, in its order
