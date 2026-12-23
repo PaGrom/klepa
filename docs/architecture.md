@@ -1820,10 +1820,21 @@ Core's own memory (the facts and habits below, under "Memory") stays Core's; thi
   `openclawDeliveryMirror`, ruled acceptable on #518: they never reach the model) and the per-turn runtime-context
   block, which OpenClaw stores past every hook (#524); both stay on this Mac, and requests to the model are masked. OpenClaw's debug recorder ("trajectory", on by default) would keep every tool call and result
   as it came, so it is off: `OPENCLAW_TRAJECTORY=0` in the gateway's environment (`runtime.gateway_env`, #644). What an
-  older version recorded goes with its session when Core deletes that: a person's chat weekly, on a night the Mac is
-  awake (`host/sessions.py`), a job's before the next one. Neither hook throws (OpenClaw would store the
-  original). Core's gate requires both hooks. So transcripts, the session corpus the search indexes, and the notes hold
-  stand-ins only.
+  older version recorded stays with a person's conversation, which is kept; a job's goes with its session before the
+  next job. Neither hook throws (OpenClaw would store the
+  original). Core's gate requires both hooks. So what people
+  write, what the tools give and what the model writes is stored with stand-ins, and so are the notes.
+- **OpenClaw's copies of a sent answer hold real names** (#723, seen live; accepted on 2026-12-23). They are made from
+  the text that went out, so after the plugin put a member's last name or username back, as `assistant` messages of
+  the provider `openclaw`. A turn of OpenClaw's own leaves one in the chat's session (`delivery-mirror`), at least for
+  every answer with such a name. A run of Core's own that answers into Klepa's tab leaves one under the tab's own key,
+  where nobody talks (`automation-result`). By OpenClaw's code these copies pass no hook, and no setting turns them
+  off. The real name never reaches the model: every request is masked as it leaves (`before_model_request`), and the
+  plugin lets `memory_search` search the notes only. The copies stay on this Mac with the conversations, which are
+  kept (the owner, 2026-12-22): a forget begins the talk anew for the model and removes none of them. Where the
+  nightly job deletes a session the gateway's owner had (#766), OpenClaw keeps a compressed copy (#702). The live test
+  `test_channel_where_openclaw_stores_an_answer_with_the_real_last_name` lists every stored message whose content
+  holds the name, so a change of OpenClaw's shows.
 - **The search, local or by keyword.** `host install` fetches llama.cpp's `llama-server` (release b12774, macOS arm64)
   and the EmbeddingGemma 2 model (Q8_0, about 310 MB) into the program folder, each checked against the SHA-256
   OpenClaw itself pins, like Node. Then OpenClaw starts `llama-server` on loopback (the gateway's port + 5) and embeds
@@ -1853,10 +1864,10 @@ flowchart TB
 ```mermaid
 flowchart LR
   M[a message, a tool result] --> W{before_message_write<br/>tool_result_persist}
-  W -->|mask table| S[stand-ins only] --> DB[(the agent's transcript<br/>and session corpus)]
+  W -->|mask table| S[stand-ins only] --> DB[(the agent's transcript)]
   W -->|no table yet| B[blocked, or held]
-  DB --> Q[memory_search]
-  N[flush: write memory/*.md<br/>from masked context] --> F[(workspace-m&lt;k&gt;/memory)] --> Q
+  O["OpenClaw's copy of a sent answer:<br/>past the hooks, may hold real names"] --> DB
+  N[flush: write memory/*.md<br/>from masked context] --> F[(workspace-m&lt;k&gt;/memory)] --> Q[memory_search]
   Q --> E{memory.search.provider}
   E -->|local| L[llama-server on loopback]
   E -->|none| KW[keyword index]
