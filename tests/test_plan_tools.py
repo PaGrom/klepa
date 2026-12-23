@@ -1382,7 +1382,7 @@ def test_remind_takes_how_it_comes_again(box):
     turn(box, OWNER, "run-1", "remind me to give the dog its pill", 10)
     answer = remind(box, {"text": "dog pill", "date": "2027-01-16",
                           "comes_again": {"every": "day", "until_done": True}})  # fmt: skip
-    assert answer["comes_again"] == {"every": "day", "times": None}
+    assert answer["comes_again"] == {"every": "day", "until_done": True}
     remind(box, {"text": "oven", "date": "2027-01-15", "time": "18:00", "comes_again": {"every": "hour", "times": 2}})
     remind(box, {"text": "bins", "date": "2027-01-15", "time": "19:00"})
     remind(box, {"text": "pay", "date": "2027-01-15", "time": "20:00", "comes_again": {"every": "day"}})
@@ -1408,9 +1408,9 @@ def test_how_a_set_reminder_comes_again_changes_and_the_answer_says_so(box):
     answer = call(box, "plan", {"id": item, "remind": [{"comes_again": {"every": "day", "until_done": True}}]})
     [changed] = answer["reminders"]
     assert changed["status"] == "changed"
-    assert changed["comes_again"] == {"every": "day", "times": None}
+    assert changed["comes_again"] == {"every": "day", "until_done": True}
     assert changed["applies"] == "from its next time"  # nothing of it came yet: no promise of a repeat now
-    assert loose(box)[0]["reminders"][0]["comes_again"] == {"every": "day", "times": None}
+    assert loose(box)[0]["reminders"][0]["comes_again"] == {"every": "day", "until_done": True}
     assert call(box, "plan", {"id": item, "todo": False})["reminders"][0]["comes_again"] is None
     assert again_of(box[0].conn)[0][0] == 0
 
@@ -1450,7 +1450,8 @@ def test_a_change_says_when_an_occurrence_waiting_comes_again(box):
     reminders.clock = lambda: NOW + 3600  # 10:00: it came at 09:30
     reminders.fire_due()
     [listed] = loose(box)
-    assert (listed["reminders"], listed["waits_done"]) == ([], "2027-01-15")  # came, not done
+    [goes_on] = listed["reminders"]  # came, not done: it still comes
+    assert (goes_on["next"]["time"], listed["waits_done"]) == ("11:00", "2027-01-15")
     answer = call(box, "plan", {"id": item, "remind": [{"comes_again": {"every": "day", "until_done": True}}]})
     assert answer["reminders"][0]["applies"] == "now: the last one comes again"
 
