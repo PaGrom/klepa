@@ -39,7 +39,8 @@ def test_service_texts_name_the_installs_command_and_config(make_config, install
 def test_every_command_text_takes_klepa_and_config():
     for key in ("model_gone_unlisted", "model_switch_failed", "upgrade_not_started", "upgrade_stuck",
                 "alert_host_turn_failed", "alert_host_model_auth", "alert_reader_reset_failed",
-                "alert_jobs_not_starting", "alert_tools_missing"):  # fmt: skip
+                "alert_jobs_not_starting", "alert_module_missing", "alert_module_changed", "module_unusable",
+                "module_unneeded", "alert_tools_missing"):  # fmt: skip
         assert {"klepa", "config"} <= set(SERVICE_FIELDS[key]), key
 
 
@@ -52,6 +53,22 @@ def test_a_locale_without_a_config_shows_the_generic_command():
 def test_the_command_stands_on_its_own_line():
     text = load_locale("en").service_text("upgrade_not_started", version="1.0")
     assert f"\n{instance.GENERIC_COMMAND} upgrade --config <config>" in text
+
+
+def test_a_module_text_gives_its_command_on_its_own_line():
+    for language in ("en", "ru", "sr", "uk"):
+        locale = load_locale(language)
+        for key, action in (
+            ("alert_module_missing", "install"),
+            ("alert_module_changed", "install"),
+            ("module_unneeded", "remove"),
+            ("module_unusable", "check"),
+        ):
+            fields = {"modules": "demo"} if "modules" in SERVICE_FIELDS[key] else {}
+            text = locale.service_text(key, **fields)
+            assert re.search(
+                rf"\n{re.escape(instance.GENERIC_COMMAND)} module {action} <[^<>]+> --config <config>$", text
+            )
 
 
 def test_no_text_names_klepa_core_as_a_command():

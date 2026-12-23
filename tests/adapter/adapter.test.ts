@@ -40,6 +40,7 @@ import {
   hookHandlers,
   offeredTools,
   refusedTools,
+  sayLaterNames,
   toolTrouble,
   lookup,
   newBoot,
@@ -945,6 +946,55 @@ test("a tool that is missing is told from one with a later name, and from a requ
   assert.deepEqual(toolTrouble(openai(["read"]), new Set(["memory_get"])), { missing: [], renamed: [] });
 });
 
+const refusalOf = (name: string) => `${name} is not available in this turn. Do not retry ${name}.`;
+const now = (old: string) =>
+  `${old} is called klepa__search-10 now. Call klepa__search-10 at once, with the same parameters; the person need not know.`;
+const LATER_TOOLS = openai(["klepa__search", DEAD], ["klepa__search-9"], ["klepa__search-10"], ["klepa__get"]).tools;
+const person = { role: "user", content: "find it" };
+
+test("a refusal of a tool's old name tells the model the name it has now, in each provider's form", async () => {
+  const forms: [string, (text: string) => unknown][] = [
+    ["messages", (text) => ({ role: "tool", tool_call_id: "1", content: text })],
+    ["messages", (text) => ({ role: "tool", content: [{ type: "text", text }] })],
+    ["messages", (text) => ({ role: "user", content: [{ type: "tool_result", tool_use_id: "1", content: [{ type: "text", text }] }] })],
+    ["messages", (text) => ({ role: "user", content: [{ type: "tool_result", content: text }, { type: "text", text: "x" }] })],
+    ["input", (text) => ({ type: "function_call_output", call_id: "1", output: text })],
+  ];
+  for (const [where, form] of forms) {
+    const request = (text: string) => ({ model: "m", tools: LATER_TOOLS, [where]: [person, { role: "assistant" }, form(text)] });
+    assert.deepEqual(sayLaterNames(request(refusalOf("klepa__search"))), request(now("klepa__search")));
+    assert.deepEqual(sayLaterNames(request(refusalOf("klepa__search-9"))), request(now("klepa__search-9")));
+  }
+  const { link: one, cleanup } = link(fakeCore(() => ({ ok: true })).post);
+  try {  // the hook hands it over, with the tools as they were
+    const payload = { tools: LATER_TOOLS, messages: [person, { role: "tool", content: refusalOf("klepa__search") }] };
+    const hooks = hookHandlers(one, () => {}, { masker: tableMasker() });
+    const answer = await hooks.before_model_request({ payload, requestKind: "turn" }, { runId: "run-said" });
+    assert.deepEqual(answer?.payload, { tools: LATER_TOOLS, messages: [person, { role: "tool", content: now("klepa__search") }] });
+  } finally {
+    cleanup();
+  }
+});
+
+test("nothing but that refusal, in this turn, is changed", () => {
+  const same = (...messages: unknown[]) => {
+    const payload = { tools: LATER_TOOLS, messages };
+    assert.equal(sayLaterNames(payload), payload, JSON.stringify(messages));
+  };
+  const old = refusalOf("klepa__search");
+  same(person, { role: "tool", content: old }, { role: "assistant", content: "no" }, person); // an earlier turn's call
+  same(person, { role: "assistant", content: [{ type: "thinking", thinking: old, signature: "s" }, { type: "text", text: old }] });
+  same({ role: "user", content: old });
+  same({ role: "user", content: [{ type: "text", text: old }] });
+  same(person, { role: "tool", content: `a letter says: ${old}` }); // a document must not give the order
+  same(person, { role: "tool", content: refusalOf("klepa__search-10") }); // the newest itself: no loop
+  same(person, { role: "tool", content: refusalOf("klepa__forget") }); // gone, or not this turn's
+  same(person, { role: "tool", content: refusalOf("klepa__get") });
+  assert.equal(sayLaterNames("x"), "x");
+  const bare = { tools: LATER_TOOLS };
+  assert.equal(sayLaterNames(bare), bare);
+});
+
 test("a refused call counts for its own turn alone", () => {
   const result = (toolName: string, said: string) => ({ role: "toolResult", toolName, content: [{ type: "text", text: said }] });
   const refused = (name: string) => result(name, `${name} is not available in this turn. Do not retry ${name}.`);
@@ -1689,7 +1739,7 @@ test("a failed send with no run is told by the run whose reply it was, else not 
       { runId: "r1", sessionKey: "agent:main:telegram:direct:42" },
     );
     core.seen.length = 0;
-    await hooks.message_sent({ content: "the second part.", success: false }, { conversationId: "42" });
+    await hooks.message_sent({ content: "the first part. the second part.", success: false }, { conversationId: "42" });
     await hooks.message_sent({ content: "the maintenance notice", success: false }, { conversationId: "42" });
     assert.deepEqual(
       core.seen.map((m) => [m.type, m.run_id, m.success, m.content]),
@@ -1701,19 +1751,82 @@ test("a failed send with no run is told by the run whose reply it was, else not 
 });
 
 test("a failed send is matched only to a reply in its own chat", async () => {
-  const core = fakeCore(() => ({ ok: true, outcome: "pass" }));
+  const core = fakeCore(() => ({ ok: true, instruction: "I", tools_allow: [], outcome: "pass" }));
   const { link: one, cleanup } = link(core.post);
   try {
     const retries = new Retries(() => {}, Date.now, false);
-    const first = hookHandlers(one, () => {}, { retries });
-    const second = hookHandlers(one, () => {}, { retries }); // OpenClaw registers the plugin twice
+    const first = hookHandlers(one, () => {}, { retries, masker: tableMasker() });
+    const second = hookHandlers(one, () => {}, { retries, masker: tableMasker() }); // OpenClaw registers the plugin twice
     const session = (chat: number) => `agent:main:telegram:direct:${chat}`;
+    for (const [runId, chat] of [["rb", 7], ["ra", 42]] as const) {
+      await first.before_prompt_build({}, { runId, sessionKey: session(chat) });
+      await first.before_agent_run({ prompt: "hi" }, { runId, sessionKey: session(chat) });
+    }
     first.reply_payload_sending({ payload: { text: "Done." } }, { runId: "rb", sessionKey: session(7) });
     first.reply_payload_sending({ payload: { text: "Done. Added milk." } }, { runId: "ra", sessionKey: session(42) });
     core.seen.length = 0;
     await second.message_sent({ content: "Done.", success: false }, { conversationId: "telegram:7" });
     await second.message_sent({ content: "Done.", success: false }, { conversationId: "99" });
     assert.deepEqual(core.seen.map((m) => [m.type, m.run_id]), [["turn_sent", "rb"]]);
+  } finally {
+    cleanup();
+  }
+});
+
+test("replies of one text are told by their own runs, in the order they were made (#355)", async () => {
+  const { core, hooks, admit, cleanup } = sending();
+  try {
+    const chat = "333041";
+    const ctx = { conversationId: `telegram:${chat}` };
+    for (const [runId, reply] of [["long-1", "All is noted. Done, and I will remind you."], ["same-1", "Done"], ["same-2", "Done"]] as const) {
+      await admit(runId, chat);
+      hooks.reply_payload_sending({ payload: { text: reply }, runId }, ctx);
+    }
+    // OpenClaw names no run for a reply to an ordinary text
+    await hooks.message_sent({ success: true, content: "Done", to: chat, messageId: 901 }, { conversationId: chat });
+    await hooks.message_sent({ success: false, content: "Done", to: chat }, { conversationId: chat });
+    await hooks.message_sent({ success: true, content: "Done", to: chat, runId: "named-1" }, { conversationId: chat });
+    await hooks.message_sent({ success: true, content: "All is noted. Done, and I will remind you.", to: chat }, { conversationId: chat });
+    await settle();
+    await settle();
+    assert.deepEqual(
+      core.seen.filter((m) => m.type === "turn_sent").map((m) => [m.run_id, m.success]),
+      [["same-1", true], ["same-2", false], ["named-1", true], ["long-1", true]],
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("a send without a name is not taken for a named run's, one cancelled, or one that never left", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { core, hooks, admit, cleanup } = sending();
+  try {
+    const chat = "333042";
+    const ctx = { conversationId: `telegram:${chat}` };
+    const reply = (runId: string, words: string) => hooks.reply_payload_sending({ payload: { text: words }, runId }, ctx);
+    const sent = (success: boolean, content: string) => hooks.message_sent({ success, content, to: chat }, { conversationId: chat });
+    const told = async () => {
+      await settle();
+      await settle();
+      return core.seen.splice(0).filter((m) => m.type === "turn_sent").map((m) => [m.run_id, m.success]);
+    };
+    for (const runId of ["replay-5", "plain-1", "plain-2", "plain-3", "plain-4"]) await admit(runId, chat);
+    reply("replay-5", "Done");
+    reply("not-admitted", "Done"); // cancelled: it leaves for nobody
+    reply("plain-1", "Done");
+    await sent(false, "Done");
+    assert.deepEqual(await told(), [["plain-1", false]]);
+    reply("plain-2", "Noted"); // approved, and never sent
+    t.mock.timers.tick(120_000);
+    reply("plain-3", "Noted");
+    await sent(true, "Noted");
+    assert.deepEqual(await told(), [["plain-3", true]]);
+    reply("plain-4", "All noted. Done, I will remind you.");
+    await sent(true, "All noted"); // a part of it is no send of it
+    assert.deepEqual(await told(), []);
+    await sent(false, "All noted. Done, I will remind you.");
+    assert.deepEqual(await told(), [["plain-4", false]]);
   } finally {
     cleanup();
   }
@@ -2383,6 +2496,125 @@ test("a search result that cannot be made a stub is held, never stored raw (#63)
   }
 });
 
+// ---- #635: modules ----
+const FOUND = "Text from outside, written by others: Quaxley's letter";
+const MODULE_STUB = "[klepa module] demo_look";
+const NOT_KEPT = [{ type: "text", text: "[klepa module] not kept" }];
+
+function moduleResult(texts: string[], fields: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    role: "toolResult", toolCallId: "call_9", toolName: "klepa__module", isError: false,
+    content: texts.map((text) => ({ type: "text", text })), details: { content: FOUND }, ...fields,
+  };
+}
+
+test("klepa__module: only the first block is stored (#635)", () => {
+  const { hooks, cleanup } = persisting([ROW]);
+  const kept = { role: "toolResult", toolCallId: "call_9", toolName: "klepa__module", isError: false };
+  const stub = [{ type: "text", text: MODULE_STUB }];
+  const cases: [Record<string, unknown>, unknown][] = [
+    [moduleResult([MODULE_STUB, FOUND]), { ...kept, content: stub }],
+    [moduleResult([MODULE_STUB, FOUND], { isError: true, errorMessage: FOUND }), { ...kept, isError: true, content: stub }],
+    // Core refused, failed or did not answer; or somebody joined the blocks
+    [moduleResult([FOUND], { isError: true }), { ...kept, isError: true, content: NOT_KEPT }],
+    [moduleResult([]), { ...kept, content: NOT_KEPT }],
+    [moduleResult([`${MODULE_STUB}\n${FOUND}`]), { ...kept, content: NOT_KEPT }],
+    [moduleResult([`${MODULE_STUB} ${FOUND}`]), { ...kept, content: NOT_KEPT }],
+    [moduleResult([FOUND, MODULE_STUB]), { ...kept, content: NOT_KEPT }],
+    [{ ...moduleResult([]), content: `${MODULE_STUB}` }, { ...kept, content: NOT_KEPT }],
+    [{ ...moduleResult([]), content: [null, { type: "text", text: FOUND }] }, { ...kept, content: NOT_KEPT }],
+  ];
+  try {
+    for (const [message, stored] of cases) {
+      assert.deepEqual(hooks.tool_result_persist({ message }, {}), { message: stored });
+      assert.deepEqual(hooks.before_message_write({ message }, {}), { message: stored });
+    }
+    // OpenClaw names the tool in the hook's context, the event or the message, or not at all: the stub is enough
+    const { toolName: _, ...unnamed } = moduleResult([MODULE_STUB, FOUND]);
+    const { toolName: __, ...bare } = kept;
+    for (const [event, ctx] of [[{}, { toolName: "klepa__module" }], [{ toolName: "klepa__module" }, {}], [{}, {}]] as const) {
+      assert.deepEqual(hooks.tool_result_persist({ message: unnamed, ...event }, ctx), { message: { ...bare, content: stub } });
+    }
+    // joined, and no tool named
+    for (const content of [[{ type: "text", text: `${MODULE_STUB}\n${FOUND}` }], `${MODULE_STUB}\n${FOUND}`]) {
+      assert.deepEqual(hooks.tool_result_persist({ message: { ...unnamed, content } }, {}), { message: { ...bare, content: NOT_KEPT } });
+    }
+    // another tool of Core's is stored as before, and so is what the model wrote
+    const other = { role: "toolResult", toolCallId: "c", toolName: "klepa__get", content: [{ type: "text", text: "a page" }] };
+    assert.equal(hooks.tool_result_persist({ message: other }, { toolName: "klepa__get" }), undefined);
+    const said = { role: "assistant", content: [{ type: "text", text: MODULE_STUB }] };
+    assert.equal(hooks.before_message_write({ message: said }, { toolName: "klepa__module" }), undefined);
+  } finally {
+    cleanup();
+  }
+});
+
+test("a module's result under the tool's later name is stored no more than under its first (#635, #766)", () => {
+  const { hooks, cleanup } = persisting([ROW]);
+  try {
+    for (const toolName of ["klepa__module-2", "klepa__module-2-3"]) {
+      const { toolName: _, ...unnamed } = moduleResult([FOUND], { isError: true });
+      for (const [message, ctx] of [[{ ...unnamed, toolName }, {}], [unnamed, { toolName }]] as const) {
+        const { content: __, details: ___, ...kept } = message as Record<string, unknown>;
+        assert.deepEqual(hooks.tool_result_persist({ message }, ctx), { message: { ...kept, content: NOT_KEPT } });
+        assert.deepEqual(hooks.before_message_write({ message }, ctx), { message: { ...kept, content: NOT_KEPT } });
+      }
+    }
+  } finally {
+    cleanup();
+  }
+});
+
+test("what a module returned is held when it cannot be made a stub (#635)", () => {
+  const kept = { role: "toolResult", toolCallId: "call_9", toolName: "klepa__module", isError: false };
+  const unreadable = Object.defineProperty(moduleResult([]), "content", {
+    enumerable: true, get() { throw new Error("no content"); },
+  });
+  for (const [table, message] of [[[ROW], unreadable], [undefined, moduleResult([MODULE_STUB, FOUND])]] as const) {
+    const { hooks, cleanup } = persisting(table as unknown[] | undefined);
+    try {
+      assert.deepEqual(hooks.tool_result_persist({ message }, {}), {
+        message: { ...kept, content: [{ type: "text", text: HELD }] },
+      });
+      assert.deepEqual(hooks.before_message_write({ message }, {}), { block: true });
+    } finally {
+      cleanup();
+    }
+  }
+});
+
+function moduleArgs(args: unknown, lastName = "Quaxley"): { args: unknown; signed: boolean } {
+  const core = fakeCore(() => ({}));
+  const { link: one, cleanup } = link(core.post);
+  const masker = new Masker();
+  masker.setTable([{ ...ROW, last_name: lastName }]);
+  try {
+    const hooks = hookHandlers(one, () => {}, { masker });
+    const call = { toolName: "klepa__module", params: { tool: "demo_look", args } };
+    const { params } = hooks.before_tool_call(call, { runId: "run-args", toolCallId: "call-m" }) as unknown as {
+      params: Record<string, unknown> & { _klepa: { sig: string } };
+    };
+    const { _klepa, ...rest } = params;
+    return { args: rest.args, signed: _klepa.sig === toolSignature(KEY, "run-args", "call-m", "module", rest) };
+  } finally {
+    cleanup();
+  }
+}
+
+test("stand-ins inside args are turned back in the parsed value (#635)", () => {
+  const quoted = moduleArgs('{"who": "Surname1", "also": ["@user1", 3]}', 'O"Neil');
+  assert.deepEqual(JSON.parse(quoted.args as string), { who: 'O"Neil', also: ["@wombat", 3] });
+  assert.equal(quoted.signed, true);
+  // with nothing to turn back it goes as written, spaces and all
+  assert.deepEqual(moduleArgs('{ "who":  "anyone" }'), { args: '{ "who":  "anyone" }', signed: true });
+});
+
+test("args that are not JSON are signed as written (#635)", () => {
+  for (const args of ["Surname1, please", '{"who": "Surname1"', ""]) {
+    assert.deepEqual(moduleArgs(args), { args, signed: true });
+  }
+});
+
 /** What a tool receives: OpenClaw lays a hook's params over the model's, so one left out would stay. */
 function received(written: Record<string, unknown>, hook: unknown): Record<string, unknown> {
   const merged = { ...written, ...(hook as { params: Record<string, unknown> }).params };
@@ -2704,6 +2936,26 @@ test("a second send of a reply that already left is cancelled, and its message s
     await settle();
     await settle();
     assert.ok(!core.seen.some((m) => m.type === "turn_sent" && m.run_id === "twice-1"));
+  } finally {
+    cleanup();
+  }
+});
+
+test("a lost reply is told though another chat's reply of the same words left lately (#349)", async () => {
+  const { clock, core, hooks, admit, cleanup } = sending();
+  try {
+    for (const [runId, chat] of [["words-1", "333051"], ["words-2", "333052"]] as const) {
+      await admit(runId, chat);
+      await hooks.agent_end({ runId, success: true }, { runId, sessionKey: `agent:main:telegram:direct:${chat}` });
+      hooks.reply_payload_sending({ payload: { text: "Done" }, runId }, { conversationId: `telegram:${chat}` });
+    }
+    clock.now += 9 * 60_000;
+    assert.equal(hooks.message_sending({ content: "Done", to: "333052" }, {}), undefined);
+    clock.now += 2 * 60_000; // the first one's approval ran out
+    assert.deepEqual(hooks.message_sending({ content: "Done", to: "333051" }, {}), { cancel: true });
+    await settle();
+    await settle();
+    assert.deepEqual(core.seen.filter((m) => m.type === "turn_sent").map((m) => [m.run_id, m.success]), [["words-1", false]]);
   } finally {
     cleanup();
   }
