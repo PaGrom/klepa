@@ -378,7 +378,7 @@ class Notices:
         record is the family's and all the filing did concerns them, so a personal record stays its sender's (the final
         review's I7). An added item someone dropped since is left out (M2), and a payment someone undid (#680); a new
         period is told with no button (I9). What was paid since is not asked for (#784): its filing's own line is not
-        taken, a period is left out, a new bill, whose next days still come, is told as paid."""
+        taken; a new bill, whose next days still come, is told as paid, and a period only to who did not pay it."""
         lines: list[str] = []
         added: list[sqlite3.Row] = []
         by_filing: dict[int, list[sqlite3.Row]] = {}
@@ -390,11 +390,12 @@ class Notices:
                 int(row["item_id"]): self.conn.execute("SELECT * FROM item WHERE id = ?", (row["item_id"],)).fetchone()
                 for row in rows
             }
-            paid = {int(row["id"]) for row in rows if row["kind"] != "closed" and paid_since(self.conn, row)}
+            since = {int(row["id"]): paid_since(self.conn, row) for row in rows if row["kind"] != "closed"}
+            paid = {effect: payer for effect, payer in since.items() if payer is not None}
             kept = [
                 row
                 for row in rows
-                if (row["kind"] != "period" or int(row["id"]) not in paid)
+                if (row["kind"] != "period" or paid.get(int(row["id"])) != person)
                 and (row["kind"] != "added" or items[int(row["item_id"])]["state"] == "open")
                 and (row["kind"] != "closed" or still_closed(self.conn, row))
             ]
@@ -421,8 +422,11 @@ class Notices:
                 "SELECT COALESCE(label, due_on) FROM due_period WHERE id = ?", (effect["row_id"],)
             ).fetchone()
             named = "" if period is None else str(period[0])
+            if paid:
+                return str(self.locale.text("filed_added_paid").format(text=f"{item['text']}, {named}"))
             return str(self.locale.text("filed_period").format(text=item["text"], period=named))
-        added = "filed_added_paid" if paid else "filed_added"
+        bill = item["nudge"] or effect["row_id"] is not None  # else a thing done, which nobody pays for
+        added = "filed_added_paid" if paid and bill else "filed_added"
         key = added if effect["kind"] == "added" else "filed_closed"
         return str(self.locale.text(key).format(text=item["text"]))
 

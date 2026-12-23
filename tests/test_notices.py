@@ -372,6 +372,16 @@ def test_a_period_paid_meanwhile_is_left_out(scene):
     assert messages(scene) == [(OWNER, "Gas, January: by the 20th.", [])]
 
 
+def test_who_did_not_pay_hears_that_their_paper_was_filed(scene):
+    """The member sent January's bill, the owner paid it: silence would say that it was lost."""
+    item, row = bill(scene, "pay water")
+    scene.conn.execute("UPDATE due_period SET label = 'January' WHERE id = ?", (row,))
+    effect(scene, filed(scene, "member", said="January: by the 20th."), "period", item, row)
+    pay(scene, item, row)
+    assert scene.notices.send_due() == 1
+    assert messages(scene) == [(MEMBER, "Added, already paid: pay water, January", [])]
+
+
 def test_only_a_period_paid_meanwhile_sends_nothing(scene):
     item, row = bill(scene)
     effect(scene, filed(scene, "owner", said="January: by the 20th."), "period", item, row)
@@ -380,16 +390,37 @@ def test_only_a_period_paid_meanwhile_sends_nothing(scene):
     assert messages(scene) == []
 
 
-@pytest.mark.parametrize("kind", ["added", "period"])
-def test_a_bill_its_own_filing_marked_paid_keeps_the_filings_words(scene, kind):
-    """A receipt: nothing in them asks for money."""
+@pytest.mark.parametrize(("kind", "named"), [("added", True), ("added", False), ("period", True)])
+def test_a_bill_its_own_filing_marked_paid_keeps_the_filings_words(scene, kind, named):
+    """A receipt: nothing in them asks for money. The model may add the bill first, with no period."""
     item, row = bill(scene)
     record = filed(scene, "owner", said="Heating for January, paid on the 5th.")
-    effect(scene, record, kind, item, row)
+    effect(scene, record, kind, item, row if named else None)
+    matters.close(scene.conn, item, "2027-01-20", "klepa:owner", NOW - 240)
     effect(scene, record, "closed", item, row)
     scene.notices.send_due()
     [(_, text, _)] = messages(scene)
     assert text.splitlines()[0] == "Heating for January, paid on the 5th."
+
+
+def test_a_later_day_paid_makes_a_new_bill_not_paid(scene):
+    """Its first period is still open: "already paid" would be untrue."""
+    item, _ = bill(scene)
+    later = periods.add_row(scene.conn, item, date(2027, 2, 20), date(2027, 2, 20), None, "rule", NOW)
+    effect(scene, filed(scene, "owner", said="By the 20th."), "added", item, None)
+    pay(scene, item, later)
+    scene.notices.send_due()
+    assert messages(scene)[0][1] == "By the 20th."
+
+
+def test_a_new_thing_done_meanwhile_is_not_called_paid(scene):
+    """No payment: a filter to change."""
+    item, row = bill(scene, "change the water filter")
+    matters.update_item(scene.conn, item, NOW, nudge=0)
+    effect(scene, filed(scene, "owner", said="The filter, by the 20th."), "added", item, None)
+    pay(scene, item, row)
+    scene.notices.send_due()
+    assert messages(scene)[0][1] == "Added: change the water filter"
 
 
 def test_an_earlier_payment_of_the_bill_marks_nothing(scene):
@@ -828,6 +859,15 @@ def test_a_bill_that_waits_is_not_called_paid(scene):
     lines = told(scene)
     assert lines[0].endswith("I will remind of 3 bills, 2 of them are paid already.")
     assert lines[1] == "Waiting to be paid: bill 2, January 2027."
+
+
+def test_a_small_catchup_asks_for_no_bill_its_receipt_paid(scene):
+    """The bill and its receipt are two records of one archive (#784)."""
+    item, row = bill(scene, "pay gas")
+    silent(scene, "added", item, row, said="Gas is to be paid by the 20th.")
+    matters.close(scene.conn, item, "2027-01-20", "klepa:owner", NOW - 240)
+    effect(scene, filed(scene, "owner", fresh=False, said="Paid gas for January."), "closed", item, row)
+    assert told(scene) == ["Added, already paid: pay gas", "Paid gas for January."]
 
 
 def test_a_payment_undone_since_is_not_told(scene):
