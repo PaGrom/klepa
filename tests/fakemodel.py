@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -21,6 +22,10 @@ OTHER_MODEL = f"{PROVIDER}/scripted-two"  # the same script answers: for a chang
 INTERNAL = "OPENCLAW_INTERNAL_CONTEXT"  # OpenClaw's own context messages are not the person's
 CARRIER = "OpenClaw runtime context:"  # since 2026.10 OpenClaw's context comes as a user message starting so
 SYSTEM_UPDATE = "System prompt update."  # since 2026.12: a changed instruction's sections, after the person's message
+
+
+def _plain(call_id: object) -> str:
+    return re.sub(r"[^A-Za-z0-9]", "", str(call_id))
 
 
 def text_of(content: Any) -> str:
@@ -205,7 +210,8 @@ class FakeModel:
         self.requests.append(request)
         ids = [call.get("id") for m in request.messages for call in m.get("tool_calls") or []]
         ids += [m["tool_call_id"] for m in request.messages if "tool_call_id" in m]
-        foreign = [str(call_id) for call_id in ids if call_id not in self._given]
+        # OpenClaw itself takes everything but letters and digits out of an id for this API
+        foreign = [str(call_id) for call_id in ids if _plain(call_id) not in self._given]
         if self.own_ids_only and foreign:
             self.refused += foreign
             return web.json_response(
@@ -224,7 +230,7 @@ class FakeModel:
         if isinstance(decision, Call):
             arguments = decision.raw if decision.raw is not None else json.dumps(decision.arguments)
             call = {"id": self.call_ids(self._calls), "type": "function"}
-            self._given.add(call["id"])
+            self._given.add(_plain(call["id"]))
             message: dict[str, Any] = {
                 "role": "assistant",
                 "content": None,
