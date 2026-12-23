@@ -329,10 +329,10 @@ def test_a_turn_without_words_gets_the_plain_lines(scene):
                               scene.locale.text("filed_closed").format(text="pay water")))  # fmt: skip
 
 
-def pay(scene, item, row):
+def pay(scene, item, row, by="owner"):
     """The person says in the chat that it is paid, before the notice goes (#784)."""
     cycle = scene.conn.execute("SELECT cycle FROM due_period WHERE id = ?", (row,)).fetchone()[0]
-    matters.close(scene.conn, item, cycle, "owner", NOW - 10)
+    matters.close(scene.conn, item, cycle, by, NOW - 10)
     assert scene.conn.execute("SELECT state FROM due_period WHERE id = ?", (row,)).fetchone()[0] == "done"
 
 
@@ -380,6 +380,25 @@ def test_who_did_not_pay_hears_that_their_paper_was_filed(scene):
     pay(scene, item, row)
     assert scene.notices.send_due() == 1
     assert messages(scene) == [(MEMBER, "Added, already paid: pay water, January", [])]
+
+
+def test_the_owner_hears_that_a_bill_the_member_paid_was_filed(scene):
+    item, row = bill(scene, "pay water")
+    scene.conn.execute("UPDATE due_period SET label = 'January' WHERE id = ?", (row,))
+    effect(scene, filed(scene, "owner", said="January: by the 20th."), "period", item, row)
+    pay(scene, item, row, by="member")
+    assert scene.notices.send_due() == 1
+    assert messages(scene) == [(OWNER, "Added, already paid: pay water, January", [])]
+
+
+def test_a_bill_its_sender_may_no_longer_see_is_not_told_as_paid(scene):
+    """The member sent the paper, then the bill became the owner's own."""
+    item, row = bill(scene, "pay water")
+    effect(scene, filed(scene, "member", said="January: by the 20th."), "period", item, row)
+    scene.conn.execute("UPDATE item SET space_id = 'personal:owner', created_by = 'owner' WHERE id = ?", (item,))
+    pay(scene, item, row)
+    scene.notices.send_due()
+    assert [text for chat, text, _ in messages(scene) if chat == MEMBER] == []
 
 
 def test_only_a_period_paid_meanwhile_sends_nothing(scene):

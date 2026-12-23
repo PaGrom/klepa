@@ -396,6 +396,7 @@ class Notices:
                 row
                 for row in rows
                 if (row["kind"] != "period" or paid.get(int(row["id"])) != person)
+                and (int(row["id"]) not in paid or matters.item_visible(self.conn, person, items[int(row["item_id"])]))
                 and (row["kind"] != "added" or items[int(row["item_id"])]["state"] == "open")
                 and (row["kind"] != "closed" or still_closed(self.conn, row))
             ]
