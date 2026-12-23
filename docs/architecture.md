@@ -1860,15 +1860,15 @@ Core's own memory (the facts and habits below, under "Memory") stays Core's; thi
   write, what the tools give and what the model writes is stored with stand-ins, and so are the notes.
 - **OpenClaw's copies of a sent answer hold real names** (#723, seen live; accepted on 2026-12-23). They are made from
   the text that went out, so after the plugin put a member's last name or username back, as `assistant` messages of
-  the provider `openclaw`. A turn of OpenClaw's own leaves one in the chat's session (`delivery-mirror`), at least for
-  every answer with such a name. A run of Core's own that answers into Klepa's tab leaves one under the tab's own key,
-  where nobody talks (`automation-result`). By OpenClaw's code these copies pass no hook, and no setting turns them
-  off. The real name never reaches the model: every request is masked as it leaves (`before_model_request`), and the
-  plugin lets `memory_search` search the notes only. The copies stay on this Mac with the conversations, which are
-  kept (the owner, 2026-12-22): a forget begins the talk anew for the model and removes none of them. Where the
-  nightly job deletes a session the gateway's owner had (#766), OpenClaw keeps a compressed copy (#702). The live test
-  `test_channel_where_openclaw_stores_an_answer_with_the_real_last_name` lists every stored message whose content
-  holds the name, so a change of OpenClaw's shows.
+  the provider `openclaw`. A turn of OpenClaw's own often leaves one in the chat's session (`delivery-mirror`) of an
+  answer with such a name, and sometimes none (seen in the gate of 0.3.79). A run of Core's own that answers into
+  Klepa's tab leaves one under the tab's own key, where nobody talks (`automation-result`). By OpenClaw's code these
+  copies pass no hook, and no setting turns them off. The real name never reaches the model: every request is masked
+  as it leaves (`before_model_request`), and the plugin lets `memory_search` search the notes only. The copies stay on
+  this Mac with the conversations, which are kept (the owner, 2026-12-22): a forget begins the talk anew for the model
+  and removes none of them. Where the nightly job deletes a session the gateway's owner had (#766), OpenClaw keeps a
+  compressed copy (#702). The live test `test_channel_where_openclaw_stores_an_answer_with_the_real_last_name` lists
+  every stored message whose content holds the name, so a change of OpenClaw's shows.
 - **The search, local or by keyword.** `host install` fetches llama.cpp's `llama-server` (release b12774, macOS arm64)
   and the EmbeddingGemma 2 model (Q8_0, about 310 MB) into the program folder, each checked against the SHA-256
   OpenClaw itself pins, like Node. Then OpenClaw starts `llama-server` on loopback (the gateway's port + 5) and embeds
@@ -2200,9 +2200,17 @@ never reaches the model:
   the person gets an answer before that, also to what they write in the night, it goes at once, before it. Files are
   kept, read and filed as always: only their turn is left out.
 
+- **When the gateway is back by itself after more than a day** (#714: the Mac was off or asleep) the same holds. The replay
+  and the file loop look for it before they start anything (`Skipped.sweep`), not at a start, for a sleep is none. It
+  takes what is open for over a day, whatever left it so: the replay and the ledger look a day back, and nothing else
+  would answer it or tell its person. A file whose reading ended in the last day still has its turn, with its words. A
+  turn cut by the gateway's death has its two minutes first, one that slept with the Mac ten. Messages from before
+  the first such look (`skipped_since` in `host_setting`) are passed over, so an update tells nobody of what was given
+  up weeks ago.
+
 ```mermaid
 flowchart TD
-    resume([Resume]) --> old{message older<br/>than a day?}
+    resume([Resume, or a look<br/>before anything is answered]) --> old{message older<br/>than a day?}
     old -->|no| asever[answered as ever]
     old -->|yes| skip["not answered: missed_at<br/>(a file is kept and filed)"]
     skip --> also{an answer to the<br/>same person now?}
