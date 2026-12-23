@@ -314,7 +314,7 @@ def at_schema_30(path):
     import klepa_core.db as module
 
     conn = module.connect(path)
-    names = ["SCHEMA_V31", "SCHEMA_V31_DROP", *(f"SCHEMA_V{n}" for n in range(32, 53))]
+    names = ["SCHEMA_V31", "SCHEMA_V31_DROP", *(f"SCHEMA_V{n}" for n in range(32, 54))]
     saved = [getattr(module, name) for name in names]
     for name in names:
         setattr(module, name, ())
@@ -338,7 +338,7 @@ def at_schema_45(path):
     import klepa_core.db as module
 
     conn = module.connect(path)
-    names = [f"SCHEMA_V{version}" for version in range(46, 53)]
+    names = [f"SCHEMA_V{version}" for version in range(46, 54)]
     saved = {name: getattr(module, name) for name in names}
     for name in names:
         setattr(module, name, ())

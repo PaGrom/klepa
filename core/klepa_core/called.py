@@ -34,6 +34,7 @@ class _Forms(NamedTuple):
     written: frozenset[str]  # every form, in its own script
     bases: frozenset[str]  # the names themselves, by sound: for a Latin word against a Cyrillic name
     cases: frozenset[str]  # every form of a Latin name, by sound: for a Cyrillic word
+    names: frozenset[str]  # the names themselves in no case, by sound: for one given alone
 
 
 def _folded(text: str) -> str:
@@ -111,6 +112,7 @@ def _forms_of(name: str) -> _Forms:
         frozenset(written),
         frozenset(_sound(word) for word in forms if word in written and has_cyrillic(word)),
         frozenset(_sound(form) for form in written if not has_cyrillic(form)),
+        frozenset(_sound(word) for word in forms),
     )
 
 
@@ -133,6 +135,15 @@ def called(said: str, name: str) -> bool:
         if word not in _doubtful() or (capital and _INSIDE.search(text[: found.start()])):
             return True
     return False
+
+
+def is_name_of(given: str, name: str) -> bool:
+    """Whether a name given alone, not in a sentence, is this member's, as written or a short form, in either script.
+    Never by its cases: "Aleksandra" is a woman's name as well as a case of "Aleksandar". Nothing else may stand beside
+    it but the rest of their name, so neither "Kate Jones" nor "Kate's aunt" is Kate Smith."""
+    names, rest = _forms_of(name).names, {_sound(word) for word in _words(name)}
+    sounds = [_sound(word) for word in _words(given)]
+    return any(sound in names for sound in sounds) and all(sound in names or sound in rest for sound in sounds)
 
 
 def called_all(said: str) -> bool:

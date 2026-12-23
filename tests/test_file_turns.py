@@ -1226,3 +1226,135 @@ async def test_a_text_no_files_turn_can_take_is_told_unanswered_at_resume(stand,
         assert resume_of(stand, core_db[0]).at_resume(now - 2 * 86_400, now) == 1
     lines = stand.conn.execute("SELECT COUNT(*) FROM outbound WHERE idempotency_key LIKE 'skipped:%'").fetchone()[0]
     assert lines == 1
+
+
+async def test_after_days_without_the_gateway_nothing_old_is_answered_first(stand, core_db):
+    """#714: a text and a photo waited while the Mac was off. Each is looked at before a turn of it could start, and
+    what came in the last day is answered."""
+    replay = stand.replay()
+    skipped = resume_of(stand, core_db[0])
+    skipped.settled = replay.window_over
+    replay.sweep_old = stand.files.sweep_old = skipped.sweep
+    await stand.files.tick()  # the first look
+    stand.later(5)
+    stand.ready = False
+    for message_id, words in ((9, "an old question"), (11, "a new question")):
+        if message_id == 11:
+            await stand.photo(message_id=10, caption="an old photo")
+            stand.later(3 * 86_400)
+        stand.queue.enqueue(5000 + message_id, MEMBER, message_id, MEMBER, int(stand.clock()))
+        message = {"message_id": message_id, "date": int(stand.clock()), "chat": {"id": MEMBER}, "from": {"id": MEMBER},
+                   "text": words, "as_sent": True}  # fmt: skip
+        stand.journal.append_batch([{"update_id": 5000 + message_id, "message": message}], "t")
+        stand.conn.execute(
+            "UPDATE host_message SET spooled_at = ? WHERE message_id = ?", (stand.clock() - 60, message_id)
+        )
+    await stand.files.tick()
+    await replay.tick()
+    lines = "SELECT COUNT(*) FROM outbound WHERE idempotency_key LIKE 'skipped:%'"
+    assert (stand.calls, stand.conn.execute(lines).fetchone()[0]) == ([], 0)  # not while the gateway is away
+    stand.ready = True
+    for _ in range(3):
+        await stand.files.tick()
+        await replay.tick()
+        stand.later(5)
+    assert [call["message"] for call in stand.calls] == ["a new question"]
+    assert stand.conn.execute(lines).fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("pressed", [False, True], ids=["by itself", "after Resume"])
+async def test_a_file_read_for_days_has_its_turn_with_its_words_when_it_is(stand, core_db, pressed):
+    """Nothing Klepa does by itself takes the turn from it at the moment its reading ends."""
+    replay = stand.replay()
+    one_talk(stand, replay)
+    stand.files.is_comment = stand.intake.is_comment
+    skipped = resume_of(stand, core_db[0])
+    skipped.settled = replay.window_over
+    replay.sweep_old = stand.files.sweep_old = skipped.sweep
+    await stand.files.tick()
+    stand.later(5)
+    reading = stand.queue.read_ended
+    stand.queue.read_ended = lambda row: False
+    row_id = await stand.photo(message_id=10, caption="")
+    await stand.text("what does it say", message_id=11)
+    # both were written now, by this stand's clock
+    stand.conn.execute("UPDATE host_message SET date = ?", (int(stand.clock()),))
+    stand.later(2 * 86_400)
+    stand.intake.running_time = lambda: 0.0  # the Mac was off for most of it: the text's hold is not over
+    if pressed:
+        with transaction(stand.conn):
+            assert skipped.at_resume(stand.clock(), stand.clock()) == 0
+    for _ in range(3):
+        await replay.tick()
+        await stand.files.tick()
+        stand.later(5)
+    assert stand.calls == []
+    evidence = stand.conn.execute(
+        "SELECT evidence_id FROM host_message_item WHERE host_message_id = ?", (row_id,)
+    ).fetchone()[0]
+    stand.conn.execute("DELETE FROM job WHERE evidence_id = ?", (evidence,))
+    stand.conn.execute(
+        "INSERT INTO job(evidence_id, kind, state, created_at, ended_at) VALUES (?, 'image', 'done', ?, ?)",
+        (evidence, stand.clock() - 60, stand.clock()),
+    )
+    stand.queue.read_ended = reading
+    await replay.tick()
+    await stand.files.tick()
+    assert ["what does it say" in call["message"] for call in stand.calls] == [True]
+    assert stand.lost_notes() == []
+
+
+async def test_a_comment_of_today_is_still_one_after_a_restart_and_a_resume(stand, core_db):
+    """Core forgot over the restart that it was held for its photo: it is not answered alone before that is read."""
+    replay = stand.replay()
+    one_talk(stand, replay)
+    stand.files.is_comment = stand.intake.is_comment
+    reading = stand.queue.read_ended
+    stand.queue.read_ended = lambda row: False
+    stand.paused = True
+    stand.intake.holding = lambda: stand.paused
+    await comment(stand, "the new contract")
+    await stand.photo(message_id=10, caption="")
+    stand.intake._comments.clear()
+    stand.conn.execute("UPDATE host_message SET date = ?", (int(stand.clock()),))
+    with transaction(stand.conn):
+        assert resume_of(stand, core_db[0]).at_resume(stand.clock() - 60, stand.clock()) == 0
+    stand.paused = False
+    stand.later(SPOOL_GRACE_SECONDS + 1)
+    await replay.tick()
+    assert stand.calls == []
+    stand.queue.read_ended = reading
+    await stand.files.tick()
+    assert ["the new contract" in call["message"] for call in stand.calls] == [True]
+
+
+async def test_a_question_in_the_other_place_is_not_skipped_while_its_file_starts(stand, core_db):
+    """Both of days ago, the photo read only now: the replay looks while the gateway takes the photo's turn."""
+    topic_table(stand.journal.conn, (MEMBER, "chat", 77))
+    replay = stand.replay()
+    one_talk(stand, replay)
+    skipped = resume_of(stand, core_db[0])
+    skipped._read_lately = lambda row, now: True
+    await stand.files.tick()
+    skipped.sweep(stand.clock())
+    replay.sweep_old = stand.files.sweep_old = skipped.sweep
+    stand.later(5)
+    reading = stand.queue.read_ended
+    stand.queue.read_ended = lambda row: False
+    await stand.photo(message_id=10, caption="", thread_id="77")
+    await stand.text("what is the number?", message_id=11)
+    stand.conn.execute("UPDATE host_message SET date = ?", (int(stand.clock()),))
+    stand.intake.running_time = lambda: 0.0
+    stand.later(2 * 86_400)
+    stand.queue.read_ended = reading
+    accepts, looked = stand.rpc, []
+
+    async def slow(params):
+        if not looked:
+            looked.append(True)
+            await replay.tick()
+        return await accepts(params)
+
+    stand.files.rpc = slow
+    await stand.files.tick()
+    assert ["what is the number?" in call["message"] for call in stand.calls] == [False, True]
