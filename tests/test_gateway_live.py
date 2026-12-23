@@ -3508,6 +3508,19 @@ async def test_g4_notes_a_restore_put_back_are_found_by_the_member_they_belong_t
         assert "ZEBRA42" not in [text for text in live.sent() if "FOUND:" in text][1]
 
 
+def drops(request, word):
+    """A look through a member's notes whose model names every line with the word."""
+    if request.tool_results:
+        return fakemodel.Say("done")
+    file, named = 0, []
+    for line in request.human.splitlines():
+        if line.startswith("File "):
+            file = int(line.split()[1].rstrip(":"))
+        elif file and word in line:
+            named.append([file, int(line.split(":")[0].lstrip("*")), 1])
+    return fakemodel.Call("klepa__drop_note_lines", {"lines": named})
+
+
 async def test_a_forgotten_thing_leaves_the_notes(stand_args, fake_model, tmp_path):
     """#627: a member asks to forget a thing of the family's; a job of the agent RPC names its lines in each member's
     notes, Core takes them out, and the search no longer finds them; an undo brings them back."""
@@ -3521,16 +3534,9 @@ async def test_a_forgotten_thing_leaves_the_notes(stand_args, fake_model, tmp_pa
 
     def script(request):
         if "# Klepa forgets" in request.system:
-            if request.tool_results:
-                return fakemodel.Say("done")
-            looks.append(request.human)
-            file, named = 0, []
-            for line in request.human.splitlines():
-                if line.startswith("File "):
-                    file = int(line.split()[1].rstrip(":"))
-                elif file and "ZEBRA42" in line:
-                    named.append([file, int(line.split(":")[0].lstrip("*")), 1])
-            return fakemodel.Call("klepa__drop_note_lines", {"lines": named})
+            if not request.tool_results:
+                looks.append(request.human)
+            return drops(request, "ZEBRA42")
         if "REMEMBER-ME" in request.human and not request.tool_results:
             return fakemodel.Call("klepa__remember", fact)
         if "FORGET-IT" in request.human and not request.tool_results:
@@ -3675,15 +3681,7 @@ async def test_a_forgotten_thing_is_in_no_request_after_the_quiet_hour(
 
     def script(request):
         if "# Klepa forgets" in request.system:
-            if request.tool_results:
-                return fakemodel.Say("done")
-            file, named = 0, []
-            for line in request.human.splitlines():
-                if line.startswith("File "):
-                    file = int(line.split()[1].rstrip(":"))
-                elif file and "ZEBRA42" in line:
-                    named.append([file, int(line.split(":")[0].lstrip("*")), 1])
-            return fakemodel.Call("klepa__drop_note_lines", {"lines": named})
+            return drops(request, "ZEBRA42")
         if FLUSH_TASK in request.human and not request.tool_results:
             return fakemodel.Call("write", {"path": flush_note(request), "content": "- the kettle is new\n"})
         if "REMEMBER-ME" in request.human and not request.tool_results:
@@ -3749,6 +3747,99 @@ async def test_a_forgotten_thing_is_in_no_request_after_the_quiet_hour(
         with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as conn:
             rows = stored_events(conn.execute("SELECT event_json, event_zstd FROM transcript_events").fetchall())
         assert any("ZEBRA42" in json.dumps(row) for row in rows)  # kept, as the owner wants it
+
+
+async def test_a_deleted_conversation_that_is_there_again_is_begun_anew_after_a_forget(
+    stand_args, fake_model, tmp_path, monkeypatch
+):
+    """#627, #766: the nightly job deletes a conversation the gateway made, and no reset is left that keeps the messages
+    before it out: the Telegram plugin's cache brings the last ones into the next first prompt. So once it is there
+    again it is reset, if something was forgotten since; and nothing is deleted for somebody who had something
+    forgotten."""
+    from klepa_core.host import forgetreset
+
+    monkeypatch.setattr(forgetreset, "QUIET_SECONDS", 6.0)
+    monkeypatch.setattr(forgetreset, "TICK_SECONDS", 1.0)
+    resets, make = [], core_app._forget_reset
+    monkeypatch.setattr(core_app, "_forget_reset", lambda *args: resets.append(make(*args)) or resets[-1])
+    fact = {
+        "statement": "the bike lock's code is ZEBRA42",
+        "quote": "the bike lock's code is ZEBRA42",
+        "about": "the bike lock",
+        "about_type": "other",
+    }
+
+    def script(request):
+        if "# Klepa forgets" in request.system:
+            return drops(request, "ZEBRA42")
+        if "REMEMBER-ME" in request.human and not request.tool_results:
+            return fakemodel.Call("klepa__remember", fact)
+        if "FORGET-IT" in request.human and not request.tool_results:
+            return fakemodel.Call("klepa__recall", {"about": "bike lock"})
+        if "FORGET-IT" in request.human and len(request.tool_results) == 1:
+            return fakemodel.Call("klepa__forget", {"item": json.loads(request.tool_results[0])["items"][0]["id"]})
+        return fakemodel.Say("OK")
+
+    fake_model.script = script
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        cfg = live.cfg
+        mine, owners = member_session(cfg, MEMBER), member_session(cfg, OWNER)
+        for key in (mine, owners):  # as Core's forget left a conversation until 0.3.77
+            params = {"key": key, "reason": "reset"}
+            await asyncio.to_thread(core_app._session_call(cfg), "sessions.reset", params, 30.0)
+        gateways = core_app._gateway_made(cfg)
+        assert {mine, owners} <= await gateways()
+
+        async def say(chat, *texts):
+            """Sent at once, and answered."""
+            asked = len(fake_model.requests)
+            for text in texts:
+                live.telegram.add_text(chat, text)
+            answered = f"SELECT 1 FROM host_message WHERE chat_id = {chat} AND answered_at IS NULL"
+            await wait_until(
+                lambda: any(texts[-1] in request.human for request in fake_model.requests[asked:]), timeout=120
+            )
+            await wait_until(lambda: not query(cfg, answered), timeout=120)
+            return [request for request in fake_model.requests[asked:] if "# Klepa forgets" not in request.system]
+
+        async def night(key):
+            """The nightly job's delete, by the running Core's own object. OpenClaw may refuse it for a moment."""
+            remade = resets[-1].remade(core_app._remake_chat(cfg))
+            for _ in range(30):
+                if await remade(key, {key}, False):
+                    return
+                await asyncio.sleep(1)
+            raise AssertionError("the nightly job did not get through")
+
+        def states(key):
+            return {row["state"] for row in query(cfg, "SELECT state FROM note_forget WHERE agent = ?", agent_of(key))}
+
+        def agent_of(key):
+            return key.split(":")[1]
+
+        for text in ("the tea is green", "the plumber comes on Friday", "the parcel is next door"):
+            await say(MEMBER, text)
+        await say(MEMBER, "the kettle is new", "the bike lock's code is ZEBRA42", "is that all?")
+        await night(mine)
+        assert mine not in await gateways()
+        await say(OWNER, "REMEMBER-ME: the bike lock's code is ZEBRA42")
+        await say(OWNER, "FORGET-IT")
+        for key in (mine, owners):
+            await wait_until(lambda key=key: states(key) == {"done"}, timeout=240)
+
+        first = (await say(MEMBER, "what is new?"))[0]
+        told = [text for text in ("tea", "plumber", "parcel", "kettle", "ZEBRA42", "is that all") if text in first.body]
+        print("the first prompt after the delete brings back:", told)
+        assert "ZEBRA42" in told  # else this test shows nothing
+        absent = "SELECT 1 FROM talk_absent WHERE agent = ? AND talk NOT LIKE '%thread%'"
+        await wait_until(lambda: not query(cfg, absent, agent_of(mine)), timeout=120)
+        await wait_until(lambda: states(mine) == {"done"}, timeout=240)
+        assert not [request for request in await say(MEMBER, "and now?") if "ZEBRA42" in request.body]
+
+        await night(owners)
+        assert owners in await gateways()  # kept: the reset after the forget would go with it
+        assert not [request for request in await say(OWNER, "what is new?") if "ZEBRA42" in request.body]
 
 
 async def test_g7_every_request_of_a_turn_a_flush_a_compaction_and_a_search_passes_the_guard(stand_args, fake_model):

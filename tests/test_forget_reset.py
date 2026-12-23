@@ -831,6 +831,43 @@ async def test_what_waited_goes_before_what_is_written_after_it(talk):
     assert said(made) == ["one", "two"]
 
 
+@pytest.mark.parametrize("prompted", [True, False])
+@pytest.mark.parametrize("deaths", [1, 2])
+async def test_what_a_reset_let_go_is_begun_once_more_when_the_gateway_dies(talk, core_db, prompted, deaths):
+    """As every other turn a gateway's death cut (#759): once more in the next one; after a second death told lost."""
+    made, stand = talk
+    task = await held(stand)
+    await made.intake.dispatch(test_replay.facts("one", message_id=10))
+    await made.intake.dispatch(test_replay.facts("two", message_id=11))
+    stand.go_on.set()
+    await task
+    assert said(made) == ["one", "two"]
+    ledger = test_replay.ledger_of(made, core_db[0])
+    ledger.gone = made.replay.gone
+
+    async def boot(name):
+        made.boot = name
+        await made.replay.tick()
+        ledger.sweep()
+        made.later(test_replay.RESUME_WINDOW_SECONDS)
+        for _ in range(3):
+            await made.replay.tick()
+            ledger.sweep()
+
+    def missed():
+        rows = made.conn.execute("SELECT missed_at FROM host_message WHERE kind = 'text' ORDER BY id")
+        return [row[0] is not None for row in rows]
+
+    if prompted:
+        first = made.conn.execute("SELECT MIN(id) FROM host_message WHERE kind = 'text'").fetchone()[0]
+        test_replay.came(made, f"replay-{first}")
+    await boot("boot-newer-1")
+    assert (said(made), missed()) == (["one", "two"] * 2, [False, False])
+    if deaths == 2:
+        await boot("boot-newer-2")
+        assert (len(made.calls), missed()) == (4, [True, True])
+
+
 async def test_what_waited_is_left_to_the_ticks_when_the_gateway_does_not_take_it(talk):
     made, stand = talk
     task = await held(stand)
