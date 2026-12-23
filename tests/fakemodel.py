@@ -103,6 +103,7 @@ class Call:
     tool: str
     arguments: dict[str, Any] = field(default_factory=dict)
     raw: str | None = None  # the arguments exactly as the model writes them, when a test needs odd JSON
+    delay: float = 0.0
 
 
 @dataclass
@@ -202,7 +203,7 @@ class FakeModel:
         probe = self.answer_probes and "Klepa start check" in request.human
         decision = Say("OK") if probe else self.script(request)
         self._calls += 1
-        if isinstance(decision, Say) and decision.delay:
+        if not isinstance(decision, Fail) and decision.delay:
             await asyncio.sleep(decision.delay)
         if isinstance(decision, Fail):
             kind = ERROR_TYPES.get(decision.status, "api_error")

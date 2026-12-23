@@ -3898,11 +3898,17 @@ async def test_after_a_restore_a_forgotten_thing_is_neither_found_nor_said_again
     conversation begins anew, and one look takes the line out. Then the search works again, without it."""
     from klepa_core.forgetting import after_restore
 
+    asks = ["bike lock code"]
+
     def script(request):
         if "# Klepa forgets" in request.system:
-            return drops(request, "ZEBRA42")
+            answer = drops(request, "ZEBRA42")
+            answer.delay = 0.0 if request.tool_results else 20.0  # a turn of the member's comes in between
+            return answer
+        if "WHERE-IS-IT" in request.human and "memory_search" not in request.tools:
+            return fakemodel.Say("FOUND: no search")
         if "WHERE-IS-IT" in request.human and not request.tool_results:
-            return fakemodel.Call("memory_search", {"query": "bike lock code"})
+            return fakemodel.Call("memory_search", {"query": asks[-1]})
         if "WHERE-IS-IT" in request.human:
             return fakemodel.Say("FOUND: " + request.tool_results[-1])
         return fakemodel.Say("OK")
@@ -3932,21 +3938,28 @@ async def test_after_a_restore_a_forgotten_thing_is_neither_found_nor_said_again
             after_restore(conn, cfg.host_dir, people, [], time.time(), {agent: {key}})
             conn.execute("INSERT INTO host_setting(key, value) VALUES (?, '1')", (sessions.RESTORE_MARK,))
         asked = len(fake_model.requests)
+
+        def turns():
+            return [each for each in fake_model.requests[asked:] if "# Klepa forgets" not in each.system]
+
         await core_up(live)
         live.telegram.add_text(MEMBER, "WHERE-IS-IT?")
         await wait_until(lambda: len(found()) == 2, timeout=120)
+        assert [row["state"] for row in query(cfg, "SELECT state FROM note_forget")] == ["waiting"]
+        assert found()[1] == "FOUND: no search"
+        assert "plumber" not in turns()[-1].body  # MEMORY.md, with what may stay in it, is not in the prompt
         await wait_until(
             lambda: [row["state"] for row in query(cfg, "SELECT state FROM note_forget")] == ["done"], timeout=180
         )
         assert note.read_text() == "- the plumber comes on Friday\n"
         assert query(cfg, "SELECT 1 FROM talk_absent WHERE talk = ?", key.removeprefix(f"agent:{agent}:")) == []
         await wait_until(lambda: "notes_search_on" in events(cfg), timeout=60)
+        asks.append("plumber on Friday")
         live.telegram.add_text(MEMBER, "WHERE-IS-IT?")
         await wait_until(lambda: len(found()) == 3, timeout=90)
-        assert SEARCH_OFF not in found()[2]
-        later = [request for request in fake_model.requests[asked:] if "# Klepa forgets" not in request.system]
-        assert later
-        assert not [request.human for request in later if "ZEBRA42" in request.body]
+        assert "plumber" in found()[2]  # the search works again, with the line that stayed
+        assert "plumber" in turns()[-1].system
+        assert not [request.human for request in turns() if "ZEBRA42" in request.body]
 
 
 async def test_g7_every_request_of_a_turn_a_flush_a_compaction_and_a_search_passes_the_guard(stand_args, fake_model):
