@@ -195,6 +195,36 @@ def deleted(tmp_path, archived):
     return module.delete_one(gateway, layout, KEY), layout, sessions
 
 
+@pytest.mark.parametrize(("refusals", "done"), [(2, True), (4, True), (5, False)])
+def test_a_delete_the_gateway_cannot_do_yet_is_asked_again_within_seconds(tmp_path, monkeypatch, refusals, done):
+    """#803: asked right after a turn's end, it was refused, and Core tried again only after a minute."""
+    layout, _ = setup(tmp_path)
+    waited = []
+    monkeypatch.setattr(module.time, "sleep", waited.append)
+    gateway = Gateway([{"key": "agent:main:klepa-job:7"}])
+    left = [refusals]
+
+    def busy(method, params, seconds):
+        if method == "sessions.delete" and left[0]:
+            left[0] -= 1
+            raise GatewayCallError(
+                method, "UNAVAILABLE", f"Session {KEY} is still active; try again in a moment.", sent=True
+            )
+        return gateway(method, params, seconds)
+
+    assert module.delete_jobs(busy, layout) is done
+    assert waited == [0.5, 1.0, 2.0, 4.0][:refusals]
+    assert sum(waited) < 10  # Core's stop may wait for it
+
+
+def test_a_delete_refused_for_good_is_asked_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(module.time, "sleep", lambda seconds: pytest.fail("asked again"))
+    layout, _ = setup(tmp_path)
+    gateway = Gateway(refuses="sessions.delete")
+    assert module.delete_one(gateway, layout, KEY) is False
+    assert len(gateway.calls) == 1
+
+
 def test_a_delete_never_unlinks_a_path_outside_the_state_folder_or_not_deleted(tmp_path):
     outside = tmp_path / "x.jsonl.deleted.1.zst"
     outside.write_bytes(b"keep")

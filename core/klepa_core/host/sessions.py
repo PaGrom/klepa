@@ -34,6 +34,8 @@ log = logging.getLogger(__name__)
 RESET_SECONDS = 30.0  # for the look at one session and its reset together
 CALL_SECONDS = 30.0  # for each call where nobody holds a clock on the whole: a chat may have many topics
 
+DELETE_AGAIN_SECONDS = (0.5, 1.0, 2.0, 4.0)  # before the next try of a delete the gateway cannot do yet
+
 # a gateway method's call with its limit in seconds, made from a worker thread (host/gatewaycall.py)
 Call = Callable[[str, dict[str, object], float], dict[str, Any]]
 
@@ -129,9 +131,18 @@ def _reset(call: Call, row: Mapping[str, Any], timeout: float) -> bool:
 
 def _delete(call: Call, layout: HostLayout, key: str, *, session: object = None) -> bool:
     """Delete one session with its transcript and unlink the archive the gateway names, inside its state folder.
-    `session`: its id, so that one made anew meanwhile stays."""
+    `session`: its id, so that one made anew meanwhile stays. Core asks as soon as a turn has ended, and the gateway,
+    which still puts its run away, answers "still active; try again in a moment" (#803): so it is asked again."""
     expected = {"expectedSessionId": session} if isinstance(session, str) else {}
-    deleted = call("sessions.delete", {"key": key, "deleteTranscript": True} | expected, CALL_SECONDS)
+    params = {"key": key, "deleteTranscript": True} | expected
+    for pause in (*DELETE_AGAIN_SECONDS, None):
+        try:
+            deleted = call("sessions.delete", params, CALL_SECONDS)
+            break
+        except GatewayCallError as exc:
+            if exc.code != "UNAVAILABLE" or pause is None:
+                raise
+            time.sleep(pause)
     if deleted.get("ok", True) is False:
         return False
     state = (layout.host_dir / "state").resolve()
