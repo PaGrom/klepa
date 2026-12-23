@@ -3666,8 +3666,8 @@ test("guard: a request with nothing to mask comes back as the same object", () =
   assert.equal(guardPayload(payload, tableMasker()), payload);
 });
 
-// #815: a member's id of one digit was put into the ids of tool calls, once for each registration of the hook, until
-// the provider refused every request of the conversation: "string too long … maximum length 64, but got … 73"
+// #815: two members with ids of one digit. Both were put into the ids of tool calls, the second into the first one's
+// stand-in too, and the provider refused every request of the conversation: "string too long … length 64, but got … 73"
 const SHORT = { id: "3", stand_in: "member3", name: "Kid", last_name: "", username: "" };
 const CALL = "call_0a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d";
 
@@ -3718,6 +3718,14 @@ test("guard: an id that is no wire id is masked: in a text, a tool's result, a f
   const payload = { input: [{ role: "user", content: "x", id: "222222" }, { type: "text", text: '{"id":"222222"}' }], id: "222222" };
   const out = guardPayload(payload, tableMasker());
   assert.ok(!JSON.stringify(out).includes("222222"), JSON.stringify(out));
+});
+
+test("two short ids do not go into each other's stand-ins (#815)", () => {
+  const masker = new Masker();
+  masker.setTable([{ ...SHORT, id: "1", stand_in: "member2" }, { ...SHORT, id: "2", stand_in: "member3" }]);
+  assert.equal(masker.mask("1 and 2"), "member2 and member3");
+  const call = { type: "function_call", call_id: "call_0a1b4c1d6e1f8a2b0c5d", name: "f", arguments: "{}" };
+  assert.equal(guardPayload(call, masker), call);
 });
 
 test("a stored message has no wire ids: an id in a tool's details is masked whatever its type (#815)", () => {
