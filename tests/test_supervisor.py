@@ -1513,7 +1513,7 @@ async def test_a_probe_made_again_near_the_end_gets_its_time_before_it_is_called
     async with running(supervisor):
         supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
         if asked == "the model":
-            await wait_until(lambda: supervisor.probe_key is not None)
+            await wait_until(lambda: probes.keys)  # it has begun: the refusal below is the next one's
             probes.refusals = [NOT_ADMITTED]
             supervisor.on_probe_turn(supervisor.probe_id)
             supervisor.on_probe_blocked()
