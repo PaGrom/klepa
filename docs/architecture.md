@@ -521,7 +521,7 @@ sequenceDiagram
     C->>G: sessions.list: the chat's session and its topics', whose each is
     alt the person's
         C->>G: sessions.reset {key, expectedSessionId}
-        G->>F: a line in the session; what stands before it stays
+        G->>F: a line in the session, and what stands before it stays
     else the gateway owner's, at night, and nothing waits
         C->>G: sessions.delete {key, deleteTranscript, expectedSessionId}
         G-->>C: deleted, archived: [the archive's path]
