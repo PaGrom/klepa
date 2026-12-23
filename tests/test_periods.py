@@ -741,3 +741,147 @@ def test_a_paper_opens_its_months_dropped_row_at_once(conn):
     matters.update_matter(conn, matter, state="open", now=NOW)
     assert periods.place_period(conn, item, date(2027, 2, 12), None, ZONE, NOW, new=False)[0] == "adopted"
     assert rows(conn, item) == [("2027-02-10", "2027-02-12", "open", "filing")]
+
+
+# ---- the last bill before an end (#760) -----------------------------------------------------------------------------
+
+
+def last_bill(conn, *, nudge=1, due_on=date(2027, 2, 8), day=10, end="2027-02-09"):
+    """A bill until 9 February whose last paper is due before that and before the rule's own day."""
+    item = monthly_due(conn, day=day, on=date(2027, 1, day), matter_state="open")
+    matters.update_item(conn, item, NOW, nudge=nudge, end_date=end)
+    status, _ = periods.place_period(conn, item, due_on, None, ZONE, NOW, new=False)
+    assert status == "added"
+    return item, conn.execute("SELECT matter_id FROM item WHERE id = ?", (item,)).fetchone()[0]
+
+
+@pytest.mark.parametrize("today", [date(2027, 1, 20), date(2027, 2, 9), date(2027, 2, 11), date(2027, 3, 1)])
+@pytest.mark.parametrize("day", [10, 20])
+def test_the_last_bill_due_before_the_end_waits_until_paid(conn, today, day):
+    """The rule's own day is after the end; it was dropped, and the bill never reminded of."""
+    item, _ = last_bill(conn, day=day)
+    periods.ensure_rows(conn, today, ZONE, NOW)
+    assert rows(conn, item)[-1] == (f"2027-02-{day}", "2027-02-08", "open", "filing")
+
+
+def test_the_last_bill_comes_back_with_its_thing(conn):
+    item, matter = last_bill(conn)
+    matters.update_matter(conn, matter, state="closed", now=NOW)
+    periods.ensure_rows(conn, date(2027, 1, 20), ZONE, NOW)
+    assert rows(conn, item)[-1][2] == "dropped"
+    matters.update_matter(conn, matter, state="open", now=NOW)
+    periods.ensure_rows(conn, date(2027, 1, 21), ZONE, NOW)
+    assert rows(conn, item)[-1] == ("2027-02-10", "2027-02-08", "open", "filing")
+
+
+@pytest.mark.parametrize(
+    ("nudge", "due_on"),
+    [
+        (0, date(2027, 2, 8)),  # its reminders go by the rule's day
+        (1, date(2027, 2, 10)),  # due after the end too
+    ],
+)
+def test_a_bill_past_the_end_goes(conn, nudge, due_on):
+    item, _ = last_bill(conn, nudge=nudge, due_on=due_on)
+    periods.ensure_rows(conn, date(2027, 1, 20), ZONE, NOW)
+    periods.ensure_rows(conn, date(2027, 1, 21), ZONE, NOW)
+    assert rows(conn, item)[-1] == ("2027-02-10", due_on.isoformat(), "dropped", "filing")
+
+
+def test_a_bill_due_later_than_its_day_comes_back_between_the_two(conn):
+    """No end and no second bill: a late paper, and its thing opened again after the rule's day."""
+    item = monthly_due(conn, day=10, on=date(2027, 1, 10), matter_state="open")
+    matters.update_item(conn, item, NOW, nudge=1)
+    matter = conn.execute("SELECT matter_id FROM item WHERE id = ?", (item,)).fetchone()[0]
+    periods.ensure_rows(conn, date(2027, 1, 11), ZONE, NOW)
+    periods.place_period(conn, item, date(2027, 2, 20), None, ZONE, NOW, new=False)
+    matters.update_matter(conn, matter, state="closed", now=NOW)
+    periods.ensure_rows(conn, date(2027, 2, 5), ZONE, NOW)
+    assert [row[2] for row in rows(conn, item)] == ["dropped"]
+    matters.update_matter(conn, matter, state="open", now=NOW)
+    periods.ensure_rows(conn, date(2027, 2, 12), ZONE, NOW)
+    assert rows(conn, item)[0] == ("2027-02-10", "2027-02-20", "open", "filing")
+
+
+@pytest.mark.parametrize("day", [5, 20])
+def test_a_papers_day_wins_over_the_moved_rules_when_its_thing_comes_back(conn, day):
+    """As if the thing had never been closed: February's bill is due when its paper says."""
+    item, matter = last_bill(conn, end=None)
+    matters.update_matter(conn, matter, state="closed", now=NOW)
+    periods.ensure_rows(conn, date(2027, 1, 20), ZONE, NOW)
+    moved(conn, item, day, date(2027, 2, day), date(2027, 1, 20))
+    matters.update_matter(conn, matter, state="open", now=NOW)
+    periods.ensure_rows(conn, date(2027, 1, 21), ZONE, NOW)
+    february = [row for row in rows(conn, item) if row[0][:7] == "2027-02" and row[2] == "open"]
+    assert february == [("2027-02-10", "2027-02-08", "open", "filing")]
+
+
+def test_an_old_rules_dropped_bill_comes_not_back_beside_a_paid_one(conn):
+    item, _ = last_bill(conn, end=None)
+    matters.update_item(conn, item, NOW, end_date="2027-01-31")
+    periods.ensure_rows(conn, date(2027, 1, 20), ZONE, NOW)
+    moved(conn, item, 5, date(2027, 2, 5), date(2027, 1, 20))
+    periods.add_row(conn, item, date(2027, 2, 5), date(2027, 2, 5), None, "rule", NOW)
+    matters.close(conn, item, "2027-02-05", "owner", NOW)
+    matters.update_item(conn, item, NOW, end_date="2027-02-09")
+    periods.ensure_rows(conn, date(2027, 1, 21), ZONE, NOW)
+    february = [row for row in rows(conn, item) if row[0][:7] == "2027-02"]
+    assert [row[:3] for row in february] == [
+        ("2027-02-05", "2027-02-05", "done"),
+        ("2027-02-10", "2027-02-08", "dropped"),
+    ]
+
+
+def test_a_bill_still_owed_comes_back_with_its_thing_after_the_items_end(conn):
+    item = monthly_due(conn, day=10, on=date(2027, 1, 10), matter_state="open")
+    matters.update_item(conn, item, NOW, nudge=1, end_date="2027-01-10")
+    matter = conn.execute("SELECT matter_id FROM item WHERE id = ?", (item,)).fetchone()[0]
+    periods.ensure_rows(conn, date(2027, 1, 3), ZONE, NOW)
+    periods.place_period(conn, item, date(2027, 1, 13), None, ZONE, NOW, new=False)
+    matters.update_matter(conn, matter, state="closed", now=NOW)
+    periods.ensure_rows(conn, date(2027, 1, 4), ZONE, NOW)
+    assert [row[2] for row in rows(conn, item)] == ["dropped"]
+    matters.update_matter(conn, matter, state="open", now=NOW)
+    periods.ensure_rows(conn, date(2027, 1, 11), ZONE, NOW)
+    assert rows(conn, item) == [("2027-01-10", "2027-01-13", "open", "filing")]  # and no February
+
+
+def test_a_bill_due_before_its_thing_was_closed_stays_owed(conn):
+    """The rule's own day is still ahead, the paper's has passed."""
+    item, matter = last_bill(conn, end=None)
+    matters.update_matter(conn, matter, state="closed", now=NOW)
+    periods.ensure_rows(conn, date(2027, 2, 9), ZONE, NOW)
+    assert ("2027-02-10", "2027-02-08", "open", "filing") in rows(conn, item)
+
+
+def test_a_plain_items_paper_past_the_rules_day_comes_not_back(conn):
+    """It reminds by the rule's day, which passed while its thing was closed."""
+    item, matter = last_bill(conn, nudge=0, due_on=date(2027, 2, 20), end=None)
+    matters.update_matter(conn, matter, state="closed", now=NOW)
+    periods.ensure_rows(conn, date(2027, 2, 5), ZONE, NOW)
+    matters.update_matter(conn, matter, state="open", now=NOW)
+    periods.ensure_rows(conn, date(2027, 2, 12), ZONE, NOW)
+    assert ("2027-02-10", "2027-02-20", "dropped", "filing") in rows(conn, item)
+
+
+def test_a_bills_dropped_day_of_the_old_rule_gives_way_to_the_new_one(conn):
+    """No paper gave it: only the rule did."""
+    item, matter = february(conn, extras=0)
+    matters.update_matter(conn, matter, state="closed", now=NOW)
+    periods.ensure_rows(conn, date(2027, 1, 20), ZONE, NOW)
+    moved(conn, item, 20, date(2027, 2, 20), date(2027, 1, 20))
+    matters.update_matter(conn, matter, state="open", now=NOW)
+    periods.ensure_rows(conn, date(2027, 1, 21), ZONE, NOW)
+    assert [row[:3] for row in rows(conn, item)] == [
+        ("2027-02-10", "2027-02-10", "dropped"),
+        ("2027-02-20", "2027-02-20", "open"),
+    ]
+
+
+def test_a_bill_of_a_day_before_the_end_due_after_it_stays_in_sight(conn):
+    item = monthly_due(conn, day=10, on=date(2027, 1, 10))
+    matters.update_item(conn, item, NOW, nudge=1, end_date="2027-01-15")
+    periods.ensure_rows(conn, TODAY, ZONE, NOW)
+    periods.place_period(conn, item, date(2027, 1, 18), None, ZONE, NOW, new=False)
+    periods.ensure_rows(conn, date(2027, 1, 9), ZONE, NOW)
+    assert rows(conn, item) == [("2027-01-10", "2027-01-18", "open", "filing")]
