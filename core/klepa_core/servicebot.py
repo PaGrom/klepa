@@ -39,6 +39,7 @@ MODEL_GONE_SECONDS = 3600.0  # the offer of the account's models, at most once a
 _MODEL_ACTION = "model:"
 _UPGRADE_ACTION = "upgrade:"
 _LATER_ACTION = "upgrade_later:"
+MODULE_ACTION = "module:"  # a module's card (#635): module:<request>:<hash of what it showed>:<choice>
 _LABEL_CHARS = 64
 STARTING_HELD_SECONDS = 60.0  # the "upgrading" line waits for the job to start, launchctl's own tries included
 DEAD_EVERY = 24 * 3600.0  # a dead service bot is told by the family bot, once a day per reason (#228)
@@ -163,6 +164,8 @@ class ServiceBot:
         self.on_model_chosen: Callable[[str], None] | None = None
         # A newer release (the installer design, section 6): offered once, and the owner's press starts the upgrade.
         self.on_upgrade: Callable[[str], None] | None = None
+        # A module's card (#635): the desk takes the press and gives back what to tell the owner.
+        self.on_module: Callable[[str], Awaitable[str]] | None = None
         self.version = __version__
         self.owner = next(member for member in cfg.members if member.role == "owner")
         self._rejected_at: dict[int | None, float] = {}
@@ -243,6 +246,16 @@ class ServiceBot:
             if alert is not None:
                 self._mark_alert(alert)
         return True
+
+    def say(self, key: str, text: str) -> bool:
+        """One message to the owner, once per key; False with no chat to send it to."""
+        chat_id = owner_service_chat(self.conn)
+        return chat_id is not None and self.outbox.enqueue_text(key, chat_id, text)
+
+    def ask(self, key: str, text: str, rows: list[list[tuple[str, str]]]) -> bool:
+        """The same with buttons: rows of (label, action)."""
+        chat_id = owner_service_chat(self.conn)
+        return chat_id is not None and self._send_with_buttons(key, chat_id, text, rows=rows)
 
     def _mark_alert(self, name: str) -> None:
         _mark(self.conn, name, self.clock())
@@ -528,6 +541,10 @@ class ServiceBot:
             self._pick_model(action_id, outbound_key, int(chat["id"]), action.removeprefix(_MODEL_ACTION))
         elif valid and action.startswith(SET_ASIDE_ACTION):
             self._set_aside(action, action_id, int(chat["id"]))
+        elif valid and action.startswith(MODULE_ACTION):
+            gone = self.cfg.locale.service_text("module_gone")
+            answer = await self.on_module(action) if self.on_module is not None else gone
+            self.outbox.enqueue_text(f"module:{action_id}", int(chat["id"]), answer)
         elif valid and action == "restore_done" and self.on_restore_done is not None:
             self.outbox.enqueue_text(
                 f"restore_left:{action_id}", int(chat["id"]), self.cfg.locale.service_text("restore_left")

@@ -1266,9 +1266,52 @@ def _v51(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO schema_version(version) VALUES (51)")
 
 
+# Modules (#635): what is installed, with its tools as the owner approved them; who has each; every call for 30 days,
+# a `query`'s with its arguments, since they went to a third party (modules/store.py).
+SCHEMA_V52: tuple[str, ...] = (
+    """CREATE TABLE module (
+        id TEXT PRIMARY KEY,
+        version TEXT NOT NULL,
+        title TEXT NOT NULL,
+        hint TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        tools TEXT NOT NULL,
+        needs TEXT NOT NULL,
+        by_itself INTEGER NOT NULL,
+        installed_at REAL NOT NULL
+    )""",
+    """CREATE TABLE module_person (
+        module_id TEXT NOT NULL REFERENCES module(id),
+        person_id TEXT NOT NULL REFERENCES member(person_id),
+        since REAL NOT NULL,
+        PRIMARY KEY (module_id, person_id)
+    )""",
+    """CREATE TABLE module_call (
+        id INTEGER PRIMARY KEY,
+        module_id TEXT NOT NULL,
+        person_id TEXT NOT NULL REFERENCES member(person_id),
+        run_id TEXT NOT NULL,
+        tool TEXT NOT NULL,
+        args_sha256 TEXT NOT NULL,
+        args TEXT,
+        outcome TEXT NOT NULL,
+        bytes INTEGER NOT NULL,
+        at REAL NOT NULL
+    )""",
+    "CREATE INDEX module_call_run ON module_call(run_id)",
+)
+
+
+def _v52(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V52:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (52)")
+
+
 # #627: what was forgotten and must leave the members' notes (forgetting.py). A row for each thing and agent; the looks
 # through the notes, each part a unit of the reader; the lines that were named, kept for an undo once they went.
-SCHEMA_V52: tuple[str, ...] = (
+SCHEMA_V54: tuple[str, ...] = (
     """CREATE TABLE note_forget (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         item TEXT NOT NULL,
@@ -1322,11 +1365,11 @@ SCHEMA_V52: tuple[str, ...] = (
 )
 
 
-def _v52(conn: sqlite3.Connection) -> None:
+def _v54(conn: sqlite3.Connection) -> None:
     with transaction(conn):
-        for statement in SCHEMA_V52:
+        for statement in SCHEMA_V54:
             conn.execute(statement)
-        conn.execute("INSERT INTO schema_version(version) VALUES (52)")
+        conn.execute("INSERT INTO schema_version(version) VALUES (54)")
 
 
 def _v48(conn: sqlite3.Connection) -> None:
@@ -1658,6 +1701,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 52:
         _v52(conn)
         current = 52
+    if current < 54:
+        _v54(conn)
+        current = 54
     return current
 
 

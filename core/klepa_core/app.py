@@ -62,6 +62,7 @@ from .host.recent import Recent
 from .host.replay import Replay
 from .host.replies import ReplyChain
 from .host.runtime import OPENCLAW_VERSION, Runtime, adapter_sha256
+from .host.skipped import Skipped
 from .host.supervisor import Expectations, GatewayControl, GatewayState, GatewayUnknown, HostTiming, Supervisor
 from .host.tools import ToolBox
 from .host.turns import TurnRegistry
@@ -70,6 +71,10 @@ from .host.websearch import WebSearches
 from .journal import InboundJournal
 from .keys import KeyFileError, ensure_private_dir, load_or_create_key
 from .knowledge import Knowledge
+from .modules.desk import ModuleDesk, forbidden_hosts
+from .modules.hub import ModuleHub
+from .modules.process import end_leftovers
+from .modules.store import RUNNING, ModuleStore
 from .notices import Notices
 from .nudges import NUDGE_AT, Nudges
 from .privacy import PrivacyJournal, PrivacyJournalError, mirror_pending
@@ -505,7 +510,13 @@ def _ingress_watch(
 
 
 def _service_peek(
-    cfg: Config, host: HostParts | None, api: BotApi, journal: InboundJournal, outbox: Outbox, events: EventLog
+    cfg: Config,
+    host: HostParts | None,
+    api: BotApi,
+    journal: InboundJournal,
+    outbox: Outbox,
+    events: EventLog,
+    alerts: Alerts | None = None,
 ) -> ServicePeek | None:
     """One-bot channel mode (#322): Core peeks at the owner's System tab while OpenClaw's channel is closed, and tells
     whoever has written meanwhile that Klepa is not here now (#557)."""
@@ -518,7 +529,8 @@ def _service_peek(
     queue = host.adapter.intake.queue
     tell = functools.partial(queue.closed_reply, outbox, cfg.locale.text("closed_channel"))
     return ServicePeek(gate, api, host.adapter.intake, owner, journal.conn, events,
-                       members={member.telegram_id for member in cfg.members}, tell=tell)  # fmt: skip
+                       members={member.telegram_id for member in cfg.members}, tell=tell,
+                       alerts=alerts)  # fmt: skip
 
 
 async def _quiet_channel(cfg: Config, events: EventLog | None) -> None:
@@ -657,6 +669,33 @@ def _host(
         ("notes_search", notes_search.run),
     ]
     return HostParts(queue, supervisor, tools, loops, adapter)
+
+
+def _modules(
+    cfg: Config,
+    conn: sqlite3.Connection,
+    host: HostParts,
+    bot: ServiceBot | None,
+    alerts: Alerts,
+    events: EventLog,
+) -> list[tuple[str, Loop]]:
+    """#635: the modules the owner installed, for the people who have them; and the desk where the owner allows one."""
+    store = ModuleStore(conn, cfg.modules_dir)
+    masks = host.adapter.masks
+    hub = ModuleHub(
+        store,
+        events,
+        alerts,
+        masks=lambda: None if masks is None else masks.table(),
+        forbidden_hosts=forbidden_hosts(cfg),
+    )
+    host.tools.modules = host.adapter.modules = hub
+    loops: list[tuple[str, Loop]] = [("modules", hub.run)]
+    if bot is not None:
+        desk = ModuleDesk(cfg, store, bot, events)
+        desk.on_drop, bot.on_module = hub.drop, desk.pressed
+        loops.append(("module_desk", desk.run))
+    return loops
 
 
 ZONE_CHECK_SECONDS = 300.0
@@ -1219,8 +1258,10 @@ RETENTION_AT = dt_time(4, 45)  # local: after the snapshot (03:30) and the sessi
 
 
 async def _voice_retention(cfg: Config, store: EvidenceStore, alerts: Alerts, day: str) -> None:
-    """#392: the day's removal of voice notes' audio past `[retention] voice_days`; and of old web searches (#63)."""
+    """#392: the day's removal of voice notes' audio past `[retention] voice_days`; and of old web searches (#63) and
+    modules' calls (#635)."""
     events = store.events
+    ModuleStore(store.conn, cfg.modules_dir).forget_old()
     WebSearches(store.conn, events, zone=ZoneInfo(cfg.timezone)).forget_old()
     removed = await retention.remove_expired(
         store.conn, incoming_dir=store.incoming_dir, documents=store.documents, key=store.key,
@@ -1295,6 +1336,9 @@ async def run_service(
         try:
             events = EventLog(conn)
             crashed = _stopped_unexpectedly(conn)
+            # #635: a killed Core's modules are not Core's children any more; first, before a restore's hold too
+            if left := await asyncio.to_thread(end_leftovers, cfg.modules_dir / RUNNING):
+                events.log("module_leftovers_ended", {"count": left})
             await _sweep_snapshots(snapshots, events)
             service_token = _service_token(cfg, events)
             store = EvidenceStore(
@@ -1496,6 +1540,7 @@ async def run_service(
                     scheduler.jobs.append(DailyJob("workflows", SUMMARY_AT, runner.on_day))
                     loops_of_workflows: list[tuple[str, Loop]] = [("workflows", workflow_buttons.run)]
                     # once OpenClaw sent the answer: its buttons on it (#350), then Core's lines under it (#541)
+                    host.adapter.answered_by = answers.answered_by  # #383
                     host.adapter.answer_sent = _each(answers.attach, reminders.say_now, workflow_buttons.say_now)
                     host.adapter.run_ended = _each(reminders.run_ended, workflow_buttons.run_ended)  # #548
                     if attachments is not None:
@@ -1530,6 +1575,7 @@ async def run_service(
                         side_loops.append(("system_tab", _first_status(service_bot, topics)))
                 if host is not None:
                     side_loops += host.loops + loops_of_workflows
+                    side_loops += _modules(cfg, conn, host, service_bot, alerts, events)
                     restore_forget = _restore_forget(cfg, host, conn, events)
                     if restore_forget.pending():
                         side_loops.append(("restore_sessions", restore_forget.run))
@@ -1540,6 +1586,11 @@ async def run_service(
                     adapter, gateway = host.adapter, host.supervisor
                     silence = Silence(conn, alerts, lambda: gateway.state is GatewayState.RUNNING)
                     boot, reset_session = _ledger_parts(cfg, host)  # v3: a lost message is told to the person
+                    skipped = Skipped(conn, journal, outbox, cfg.locale, events, cfg.quiet_hours,
+                                      ZoneInfo(cfg.timezone), adapter.turns.agents, host.queue.read_ended,
+                                      boot, adapter.intake.goes_with_files)  # fmt: skip
+                    host.supervisor.skip_old = skipped.at_resume
+                    host.queue.wrote = skipped.wrote
                     ledger = Ledger(conn, journal, outbox, cfg.locale, events, silence.running,
                                     boot=boot, reset=reset_session, waits=adapter.intake.waits_for_files,
                                     owes=adapter.replay.owes, gone=adapter.replay.gone,
@@ -1555,7 +1606,7 @@ async def run_service(
                     ingress = _ingress_watch(cfg, host, api, outbox, events)
                     if ingress is not None:  # #381: a big file is told while it downloads
                         side_loops.append(("ingress", ingress.run))
-                    peek = _service_peek(cfg, host, api, journal, outbox, events)
+                    peek = _service_peek(cfg, host, api, journal, outbox, events, alerts)
                     if peek is not None:  # #322: the System tab hears the owner while the channel is closed
                         side_loops.append(("service_peek", peek.run))
                 if processing is not None:
