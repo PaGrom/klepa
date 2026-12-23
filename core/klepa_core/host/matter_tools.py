@@ -11,7 +11,7 @@ import re
 import sqlite3
 import unicodedata
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
@@ -582,7 +582,8 @@ SAME_ANSWERED = (
 SAME_NOW = (
     "Not made again: this message's reminder for right now is set already, by a call before this one. Ask nothing: "
     "that call's answer tells what to say of it. If this call said something else of it (how it comes again, who may "
-    "know), that was not applied: change it with plan and its id, without time: now"
+    "know), that was not applied: change it with plan and its id, without time: now; it "
+    "then comes again only from its next time (the answer says when), so say that"
 )
 SAME_COMES = (
     "Not set yet: the same is there already (its id and reminders above), and two of it to do would each want a done "
@@ -1170,12 +1171,12 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     now_only = caller.filing is None and rule.kind == "once" and bool(entries) and all(entry.now for entry in entries)
     if now_only:  # #800: one message sends each person one
         already, served = _sent_now(box, caller, text)
+        everyone = [replace(entry, recipients=list(entry.recipients)) for entry in entries]
         for entry in entries:
             entry.recipients = [person for person in entry.recipients if person not in served]
         entries = [entry for entry in entries if entry.recipients]
         if not entries:
-            things = [item for item in matters.same_items(box.conn, caller.person_id, text, day) if item != already]
-            thing = things[0] if things else already  # the one sent at once may stand beside the thing it is about
+            thing = _stands_beside(box, caller, params, already, text, day, everyone)
             row = box.conn.execute("SELECT * FROM item WHERE id = ?", (thing,)).fetchone()
             return {"status": "already there", "id": f"i{thing}", "item": item_view(box, row), "say": SAME_NOW}
     alike = [] if params.get("again") else matters.same_items(box.conn, caller.person_id, text, day)
@@ -1246,9 +1247,10 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         )  # fmt: skip
         matters.update_item(
             box.conn, item, now,
-            at_time=once_more["at_time"] if once_more is not None and told_once  # the message says when the thing is
+            at_time=_its_time(reminders, once_more) if once_more is not None and told_once
             else clock[0].strftime("%H:%M") if clock is not None and clock[1] else None,
-            end_date=None if until is None else until.isoformat(),
+            end_date=once_more["end_date"] if once_more is not None and told_once
+            else None if until is None else until.isoformat(),
             matter_id=None if matter is None else int(matter["id"]),
             nudge=int(bool(params.get("nudge", False))),
             in_summary=int(bool(params.get("in_summary", True)) and not told_once),
@@ -1267,6 +1269,34 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         if added is not None and placed.get("status") in ("adopted", "added"):
             box.conn.execute("UPDATE filing_effect SET row_id = ? WHERE id = ?", (int(placed["row"][1:]), added))
     return planned
+
+
+def _stands_beside(
+    box: ToolBox, caller: Caller, params: dict[str, Any], item: int | None, text: str, day: date | None,
+    entries: list[_Entry],
+) -> int | None:  # fmt: skip
+    """The thing the small one sent at once is about (`matters.AT_ONCE`), found as it was then; else the item itself.
+    Its id is the next to be changed: another's thing of the same words, or another dose, is never named."""
+    row = box.conn.execute(f"SELECT 1 FROM item i WHERE i.id = ? AND {matters.AT_ONCE}", (item,)).fetchone()
+    if row is None:
+        return item
+    reminders = _reminders(box)
+    others = [other for other in matters.same_items(box.conn, caller.person_id, text, day) if other != item]
+    about = [other for other in others if _among_its_people(reminders, other, entries)]
+    thing = _once_more(box, caller, params, about, text, entries)
+    return item if thing is None else int(thing["id"])
+
+
+def _its_time(reminders: Reminders, thing: sqlite3.Row) -> str | None:
+    """When the thing is, for a message sent of it right now (#800): not a time today that is past, nor one that is only
+    its reminder's ("remind them at 17:00 to order dinner"), which would read as a time to do it."""
+    now, at = reminders.zone_now(), thing["at_time"]
+    if at is None or thing["on_date"] != now.date().isoformat():
+        return None if at is None else str(at)
+    own = thing["todo"] and any(
+        row["at_time"] == at and not row["days_before"] for row in reminders.on_item(int(thing["id"]))
+    )
+    return None if own or at <= now.strftime("%H:%M") else str(at)
 
 
 def _same_people(reminders: Reminders, item: int, entries: list[_Entry]) -> bool:

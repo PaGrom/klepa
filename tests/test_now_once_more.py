@@ -105,6 +105,64 @@ def test_the_second_calls_answer_names_the_thing_too(box):  # noqa: F811
     assert "without time: now" in second["say"]
 
 
+@pytest.mark.parametrize(
+    ("first", "now"),
+    [
+        ({"text": "take vitamins", "for": "me"}, {"text": "take vitamins"}),  # the owner's own, and one for the member
+        ({"text": "syrup 1.5 ml"}, {"text": "syrup 15 ml", "again": True}),
+        ({"for": "me", "private": True}, {"again": True}),
+    ],
+)
+def test_the_second_calls_answer_never_names_another_thing(box, first, now):  # noqa: F811
+    """What it names is changed next: the owner's own 17:00 was lost to a reminder for the member."""
+    turn(box, OWNER, "run-1", "remind at 17:00", 10)
+    remind(box, TODAY | {"time": "17:00"} | first)
+    again(box)
+    assert remind(box, NOW | now, run_id="run-2")["id"] == "i2"
+    assert len(sent(box)) == 1
+    assert remind(box, NOW | now | HOURLY, run_id="run-2")["id"] == "i2"
+
+
+def test_of_a_repeat_the_second_calls_answer_names_the_same_as_the_first(box):  # noqa: F811
+    there(box, repeat={"kind": "daily"})
+    assert remind(box, NOW | HOURLY, run_id="run-2")["id"] == "i2"
+    assert remind(box, NOW | HOURLY, run_id="run-2")["id"] == "i2"
+
+
+def test_a_persons_own_task_in_no_summary_is_not_over_before_its_day(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "a trip on the 20th, tell me today at 9:10, keep it out of the summaries", 10)
+    trip = {"text": "the trip", "date": "2027-01-20", "kind": "task", "todo": False, "in_summary": False}
+    call(box, "plan", trip | {"remind": [{"for": "me", "days_before": 5, "time": "09:10"}]})
+    at(box, 2027, 1, 15, 9, 11)
+    assert len(sent(box)) == 1
+    assert items(box) == [(1, "open")]
+
+
+@pytest.mark.parametrize("time", ["09:10", "17:00"])
+def test_it_says_no_time_that_is_past_or_was_only_the_reminders(box, time):  # noqa: F811
+    turn(box, OWNER, "run-1", "remind Member", 10)
+    remind(box, TODAY | {"time": time})
+    at(box, 2027, 1, 15, 9, 11)
+    before = len(sent(box))
+    again(box)
+    remind(box, NOW, run_id="run-2")
+    texts = [text for _, text in sent(box)]
+    assert len(texts) == before + 1
+    assert time not in texts[-1]
+
+
+def test_it_says_when_the_thing_is_and_its_last_day(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "the camp from today 17:00 to the 18th", 10)
+    camp = {"text": "the camp", "date": "2027-01-15", "time": "17:00", "until": "2027-01-18", "todo": False}
+    call(box, "plan", camp | {"remind": [{"for": "member", "time": "16:00"}]})
+    again(box)
+    now = {"text": "the camp", "date": "2027-01-15", "remind": [{"for": "member", "time": "now"}]}
+    call(box, "plan", now, run_id="run-2")
+    [(_, text)] = sent(box)
+    assert "17:00" in text
+    assert "18.01" in text
+
+
 def test_of_another_day_it_is_over_when_it_went_and_says_the_things_time(box):  # noqa: F811
     turn(box, OWNER, "run-1", "a trip on the 20th at 17:00", 10)
     trip = {"text": "the trip", "date": "2027-01-20"}

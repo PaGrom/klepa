@@ -14,6 +14,7 @@ import re
 import sqlite3
 from datetime import date, datetime, timedelta
 
+from .first_time import FIRST_AT_ONCE_SECONDS
 from .originals import stems
 from .recurrence import Rule
 
@@ -177,14 +178,16 @@ def came_last(conn: sqlite3.Connection, reminder: int, now: datetime) -> None:
     over before it (#267 N1): `close_past` closes it. "Now", once more, of a thing that is there (#800, `AT_ONCE`) is
     over as it went, whenever that thing is."""
     row = conn.execute(
-        "SELECT r.item_id, r.rule, r.until_done, i.on_date, i.end_date, i.at_time, i.kind, i.todo, i.in_summary "
+        "SELECT r.item_id, r.rule, r.until_done, i.on_date, i.end_date, i.at_time, i.kind, i.todo, i.in_summary, "
+        "r.first_at - r.created_at AS soon "
         "FROM reminder r JOIN item i ON i.id = r.item_id WHERE r.id = ?",
         (reminder,),
     ).fetchone()
     if row is None or row["until_done"] or Rule.from_json(str(row["rule"])).kind != "once":
         return
     first = _iso(row["on_date"])
-    at_once = row["kind"] == "task" and not row["todo"] and not row["in_summary"]
+    small = row["kind"] == "task" and not row["todo"] and not row["in_summary"]
+    at_once = small and row["soon"] is not None and row["soon"] <= FIRST_AT_ONCE_SECONDS  # one may ask for such a task
     if first is not None and first > now.date() and not at_once:
         return
     if first is not None and row["kind"] == "event":
