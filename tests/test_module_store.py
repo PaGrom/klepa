@@ -255,6 +255,7 @@ def test_schema_51_to_52_keeps_everything(tmp_path, monkeypatch, make_config):
     conn = db.connect(cfg.core_db_path)
     with monkeypatch.context() as older:
         older.setattr(db, "_v52", lambda conn: None)
+        older.setattr(db, "_v53", lambda conn: None)
         older.setattr(db, "_v56", lambda conn: None)
         db.migrate(conn)
     db.seed(conn, cfg)
@@ -269,7 +270,7 @@ def test_schema_51_to_52_keeps_everything(tmp_path, monkeypatch, make_config):
         assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
 
 
-def test_schema_52_to_53_keeps_the_modules(core_db, tmp_path, monkeypatch, make_config):
+def test_schema_56_keeps_the_modules(core_db, tmp_path, monkeypatch, make_config):
     conn = db.connect(tmp_path / "older.db")
     cfg = make_config()
     with monkeypatch.context() as older:

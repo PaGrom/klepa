@@ -93,7 +93,7 @@ def test_remember_after_seeing_own_personal_records_is_personal(mem):
 
 def module_said(mem, tmp_path, cls, *, person="owner", at=NOW, outcome="ok", size=100):
     """A module's answer, as the hub logs it: "read" is the person's own account, "query" a service of anyone's."""
-    log = ModuleStore(mem[0].conn, tmp_path / "modules", clock=lambda: at).log
+    log = ModuleStore(mem[0].conn, tmp_path / "modules", tmp_path / "keys", clock=lambda: at).log
     log("demo", person, "run-1", "look", cls, {"words": "permit"}, outcome, size)
 
 

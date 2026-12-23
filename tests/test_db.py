@@ -389,7 +389,7 @@ def at_schema_22(path):
     import klepa_core.db as module
 
     conn = db.connect(path)
-    names = [*(f"SCHEMA_V{n}" for n in (*range(23, 53), 56)), "SCHEMA_V31_DROP"]
+    names = [*(f"SCHEMA_V{n}" for n in (*range(23, 54), 56)), "SCHEMA_V31_DROP"]
     saved = [getattr(module, name) for name in names]
     for name in names:
         setattr(module, name, ())
@@ -492,6 +492,7 @@ def test_schema_53_a_second_bill_from_before_gives_the_next_month_its_place_back
     and whoever paid it stay as they were, and the first daily work after judges it by its days."""
     conn = db.connect(tmp_path / "core.db")
     monkeypatch.setattr(db, "_v53", lambda conn: None)
+    monkeypatch.setattr(db, "_v56", lambda conn: None)
     db.migrate(conn)
     monkeypatch.undo()
     assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 52
@@ -507,7 +508,7 @@ def test_schema_53_a_second_bill_from_before_gives_the_next_month_its_place_back
             (item, cycle, due_on, made_by, now, now),
         )
         matters.close(conn, item, cycle, "owner", now)
-    assert db.migrate(conn) == 53
+    assert db.migrate(conn) == 56
     shown = "SELECT cycle, due_on, state, extra FROM due_period ORDER BY cycle, id"
     before = [("2027-01-10", "2027-01-10", "done", None), ("2027-02-10", "2027-01-12", "done", None)]
     assert [tuple(row) for row in conn.execute(shown)] == before
@@ -535,6 +536,7 @@ def _at_v42(tmp_path, monkeypatch, make_config):
     monkeypatch.setattr(db, "_v50", lambda conn: None)
     monkeypatch.setattr(db, "_v51", lambda conn: None)
     monkeypatch.setattr(db, "_v52", lambda conn: None)
+    monkeypatch.setattr(db, "_v53", lambda conn: None)
     monkeypatch.setattr(db, "_v56", lambda conn: None)
     db.migrate(conn)
     monkeypatch.undo()
