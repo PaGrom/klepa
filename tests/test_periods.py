@@ -1,7 +1,7 @@
 """Due periods (bills and summaries, PR 1): one row per rule cycle of a repeating due item, kept for 35 days ahead;
 for an item not nudged a row only mirrors its done (design of 2026-12-21, R4.1, R5.1-R5.4)."""
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -683,6 +683,26 @@ def test_a_bill_paid_while_its_item_was_dropped_comes_back_paid(conn):
     matters.close(conn, item, "2027-02-10", "owner", NOW)
     matters.set_state(conn, item, "open", NOW)
     assert [row[:3] for row in rows(conn, item)] == [("2027-02-10", "2027-02-10", "done")]
+
+
+@pytest.mark.parametrize("ahead", [1, 2])
+def test_an_old_bill_due_before_the_items_first_day_gives_the_month_back(conn, ahead):
+    """The month before's bill, paid, stood in February's place, or in March's when February's paper was there."""
+    item = monthly_due(conn, day=15, on=date(2027, 1, 15))
+    matters.update_item(conn, item, NOW, nudge=1)
+    own = [date(2027, month, 15) for month in range(1, ahead + 1)]
+    lost = date(2027, ahead + 1, 15)
+    from_before(conn, item, *((day, day) for day in own), (lost, date(2026, 12, 15)))
+    matters.close(conn, item, lost.isoformat(), "owner", NOW)
+    for today in (date(2026, 12, 24), lost - timedelta(days=20)):
+        periods.ensure_rows(conn, today, ZONE, NOW)
+        assert second(conn, item) == [("2027-01-16", "2026-12-15", "done")]
+    assert [row[0] for row in conn.execute("SELECT occurrence FROM item_done WHERE item_id = ?", (item,))] == [
+        "2027-01-16"
+    ]
+    assert [row[:3] for row in rows(conn, item) if row[2] == "open"] == [
+        (day.isoformat(), day.isoformat(), "open") for day in [*own, lost]
+    ]
 
 
 def test_a_row_that_says_what_it_is_is_not_judged_with_the_old_ones(conn):
