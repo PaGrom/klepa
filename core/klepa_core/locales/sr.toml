@@ -368,6 +368,7 @@ alert_host_exited = "⚠️ Gateway hosta se sam zaustavio. Jezgro ga ponovo pok
 alert_channel_lost_paused = "⚠️ Na pauzi sam, a veza sa Telegramom se stalno prekida, pa dugme „Nastavi” možda neće stići do mene. Ako ne pomogne, pokreni me ponovo\n{klepa} service restart --config {config}"
 alert_host_turn_failed = "⚠️ Poruka je ostala bez odgovora: model nije uspeo ({reason}). Ako je razlog auth, token modela više ne radi: pokreni\n{klepa} host login --config {config}\nAko je razlog billing, proveri kredit i limite naloga modela."
 alert_host_turn_refused = "⚠️ Poruka nije stigla do modela ({reason}): osoba je zamoljena da pita kasnije, i poruka je ostala bez odgovora."
+alert_names_unread = "⚠️ Telegram mi ne kaže imena svih u porodici, a model ne sme da vidi prezimena, pa niko ne dobija odgovor dok ne saznam šta da sakrijem. Pitam ponovo na svakih pola minuta. Ako ovo potraje, pokreni me ponovo\n{klepa} service restart --config {config}"
 alert_service_peek_full = "⚠️ Gateway ne radi, a u Telegramu ga čeka sto ili više poruka, pa možda neću videti šta ovde pritisneš ili napišeš. Proveri ga na Macu\n{klepa} host status --config {config}"
 alert_spool_held = "⚠️ Poruku koju je porodični bot sačuvao dok Jezgro nije bilo dostupno nije bilo moguće preuzeti. Pošiljalac je zamoljen da je pošalje ponovo. Zapis je u {folder}, kao .held fajl."
 alert_tools_missing = "⚠️ Klepa je upravo nekome odgovorila bez dela svojih alata ({tools}), pa je možda rekla da nešto ne može da nađe ili zabeleži. Sa sledećom porukom pokušava ponovo. Ako se ponovi, proveri gateway:\n{klepa} host status --config {config}"
@@ -461,6 +462,19 @@ words = [
     "свих", "среда", "среду", "ствар", "ствари", "субота", "суботу", "сутра", "тако", "такође", "тамо", "тај", "тебе",
     "три", "увече", "уклони", "уплата", "уторак", "уторка", "ујутру", "хвала", "хоћу", "целе", "цели", "цео",
     "четвртак", "четвртка", "један", "једна", "једно", "још", "јуче", "њих",
+]
+
+# #781: how a text names a time of the day; a phrase is one entry
+[day_parts]
+words = [
+    "jutro", "ujutru", "ujutro", "pre podne", "prepodne", "podne", "u podne", "posle podne", "popodne", "veče",
+    "uveče", "večernje", "jutarnje", "noć", "noću", "za noć", "pre spavanja", "pred spavanje", "pre doručka",
+    "posle doručka", "uz doručak", "pre ručka", "posle ručka", "uz ručak", "pre večere", "posle večere",
+    "uz večeru", "јутро", "ујутру", "ујутро", "пре подне", "преподне", "подне", "у подне", "после подне", "поподне",
+    "вече", "увече", "вечерње", "јутарње", "ноћ", "ноћу", "за ноћ", "пре спавања", "пред спавање", "пре доручка",
+    "после доручка", "уз доручак", "пре ручка", "после ручка", "уз ручак", "пре вечере", "после вечере",
+    "уз вечеру", "ponoć", "u ponoć", "jutarnja", "jutarnju", "večernja", "večernju", "поноћ", "у поноћ", "јутарња",
+    "јутарњу", "вечерња", "вечерњу",
 ]
 
 # #728: words that point at something: a file may come right behind them, so Klepa looks for one a moment longer

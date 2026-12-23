@@ -16,7 +16,7 @@ import logging
 import sqlite3
 import threading
 import time
-from collections.abc import Awaitable, Callable, Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from datetime import datetime
 from datetime import time as time_of_day
 from pathlib import Path
@@ -34,6 +34,11 @@ log = logging.getLogger(__name__)
 
 RESET_SECONDS = 30.0  # for the look at one session and its reset together
 CALL_SECONDS = 30.0  # for each call where nobody holds a clock on the whole: a chat may have many topics
+
+# before the next try of a delete the gateway cannot do yet, for a job whose turn has just ended; and no try is begun
+# after this long in all. Never for a person's session: a delete ends its running turn, and one may have begun meanwhile
+DELETE_AGAIN_SECONDS = (0.5, 1.0, 2.0, 4.0)
+DELETE_WITHIN_SECONDS = 10.0
 
 # a gateway method's call with its limit in seconds, made from a worker thread (host/gatewaycall.py)
 Call = Callable[[str, dict[str, object], float], dict[str, Any]]
@@ -133,16 +138,29 @@ def _reset(call: Call, row: Mapping[str, Any], timeout: float) -> bool:
 _ONE_AT_A_TIME = threading.Lock()
 
 
-def _delete(call: Call, layout: HostLayout, key: str, *, session: object = None) -> bool:
+def _delete(call: Call, layout: HostLayout, key: str, *, session: object = None, again: Sequence[float] = ()) -> bool:
     """Delete one session with its transcript and unlink the archive the gateway names, inside its state folder.
-    `session`: its id, so that one made anew meanwhile stays."""
-    with _ONE_AT_A_TIME:
-        return _delete_now(call, layout, key, session)
-
-
-def _delete_now(call: Call, layout: HostLayout, key: str, session: object) -> bool:
+    `session`: its id, so that one made anew meanwhile stays. Core asks as soon as a turn has ended, and the gateway,
+    which still puts its run away, answers "still active; try again in a moment" (#803): `again`, the pauses before it
+    is asked again. Other deletes may go in a pause."""
     expected = {"expectedSessionId": session} if isinstance(session, str) else {}
-    deleted = call("sessions.delete", {"key": key, "deleteTranscript": True} | expected, CALL_SECONDS)
+    params = {"key": key, "deleteTranscript": True} | expected
+    begun = time.monotonic()
+    for pause in (*again, None):
+        try:
+            with _ONE_AT_A_TIME:
+                return _delete_now(call, layout, params)
+        except GatewayCallError as exc:
+            late = pause is None or time.monotonic() - begun + pause > DELETE_WITHIN_SECONDS
+            if exc.code != "UNAVAILABLE" or late:
+                raise
+            assert pause is not None
+            time.sleep(pause)
+    raise AssertionError("the last try returns or raises")
+
+
+def _delete_now(call: Call, layout: HostLayout, params: dict[str, object]) -> bool:
+    deleted = call("sessions.delete", params, CALL_SECONDS)
     if deleted.get("ok", True) is False:
         return False
     state = (layout.host_dir / "state").resolve()
@@ -164,10 +182,10 @@ def _sweep(layout: HostLayout) -> None:
                 path.unlink(missing_ok=True)
 
 
-def delete_one(call: Call, layout: HostLayout, key: str) -> bool:
+def delete_one(call: Call, layout: HostLayout, key: str, *, again: Sequence[float] = ()) -> bool:
     """Delete one finished turn's session with its transcript (a reminder message's, 2026-12-18): True once gone."""
     try:
-        if not _delete(call, layout, key):
+        if not _delete(call, layout, key, again=again):
             return False
         _sweep(layout)
     except (rt.HostRuntimeError, OSError):
@@ -181,7 +199,7 @@ JOB_SESSIONS = "agent:main:klepa-job:"  # turns.job_key: Core's background jobs 
 def delete_jobs(call: Call, layout: HostLayout) -> bool:
     """Channel mode (1b-4): delete every background job's session with its transcript, so no job carries an earlier
     one's pages. No reset after it, which would make the session again (proven live). True once none is left."""
-    return _delete_listed(call, layout, lambda key: key.startswith(JOB_SESSIONS))
+    return _delete_listed(call, layout, lambda key: key.startswith(JOB_SESSIONS), again=DELETE_AGAIN_SECONDS)
 
 
 PROBE_SESSIONS = (":klepa-probe:", ":klepa-modelprobe:")  # supervisor.Supervisor._issue_probe: the start gate's
@@ -233,11 +251,13 @@ def gateway_made_keys(call: Call) -> set[str]:
         return set()
 
 
-def _delete_listed(call: Call, layout: HostLayout, takes: Callable[[str], bool]) -> bool:
+def _delete_listed(
+    call: Call, layout: HostLayout, takes: Callable[[str], bool], *, again: Sequence[float] = ()
+) -> bool:
     try:
         keys = [key for key in listed_keys(call) if takes(key)]
         for key in keys:
-            if not _delete(call, layout, key):
+            if not _delete(call, layout, key, again=again):
                 return False
         _sweep(layout)
     except (rt.HostRuntimeError, OSError):

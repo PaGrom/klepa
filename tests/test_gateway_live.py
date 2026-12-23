@@ -1720,8 +1720,8 @@ def own_server(fake_tg):
     return before_start
 
 
-def channel_stand(stand_args, fake_model, *, one_bot=False, seed=None):
-    base, server = channel_base(stand_args[2]), own_server(stand_args[2])
+def channel_stand(stand_args, fake_model, *, one_bot=False, seed=None, base=None):
+    base, server = channel_base(stand_args[2], base), own_server(stand_args[2])
 
     def before_start(cfg):
         server(cfg)
@@ -3315,6 +3315,33 @@ async def test_channel_no_model_request_holds_a_members_id_last_name_or_username
         assert "send_cancelled" not in events(live.cfg)
 
 
+async def test_channel_a_members_id_never_changes_the_id_of_a_tool_call(stand_args, fake_model):
+    """#815: members with the ids 1 and 2, as were made up for a test install. The lone digits in the ids of tool calls
+    became stand-ins, and the provider refused every later request of the conversation."""
+    kid = '\n[[members]]\nperson_id = "kid{0}"\ntelegram_id = {0}\nname = "Kid{0}"\nrole = "member"\n'
+    text = BASE_CONFIG + kid.format(1) + kid.format(2)
+    fake_model.own_ids_only = True
+    fake_model.call_ids = lambda n: f"call_0a1b4c1d6e1f8a2b0c5d7e3f{n:08x}"
+
+    def script(request):
+        if "what is at" in request.human and not request.tool_results:
+            return fakemodel.Call("klepa__plan", {})
+        return fakemodel.Say(f"ANSWER to {request.human}")
+
+    fake_model.script = script
+    async with channel_stand(stand_args, fake_model, base=text) as live:
+        await channel_open(live)
+        for n, words in enumerate(("what is at 2?", "and now?"), start=1):
+            live.telegram.add_text(MEMBER, words)
+            answered = lambda n=n: sum(t.startswith("ANSWER to") for t in live.sent()) >= n  # noqa: E731
+            await wait_until(lambda: answered() or fake_model.refused, timeout=60)  # noqa: B023
+            assert fake_model.refused == []
+        said = [request.body for request in fake_model.requests]
+        assert any(re.search(r"what is at member\d\?", body) for body in said)  # words are masked as before
+        assert any("0a1b4c1d6e1f8a2b0c5d7e3f" in body for body in said)  # and a call was in the history
+        assert not any("membermember" in request.body for request in fake_model.requests)
+
+
 async def test_channel_where_openclaw_stores_an_answer_with_the_real_last_name(stand_args, fake_model, tmp_path):
     """#723: which stored messages hold a member's real last name, so that a change of OpenClaw's shows. Its copies of a
     sent answer are made after the plugin put the name back, and pass no hook: of a run of Core's own under the place it
@@ -3366,15 +3393,17 @@ async def test_channel_where_openclaw_stores_an_answer_with_the_real_last_name(s
                                 )
             return sorted(real, key=str)
 
-        known = [
-            *[("chat", "SAID", "assistant", "openclaw", "delivery-mirror")] * 2,  # in the tab and in the chat
-            ("tab", "FILED", "assistant", "openclaw", "automation-result"),
-        ]
+        mirror = ("chat", "SAID", "assistant", "openclaw", "delivery-mirror")  # of an answer in the tab or in the chat
+        copy = ("tab", "FILED", "assistant", "openclaw", "automation-result")
         deadline = asyncio.get_running_loop().time() + 60
-        while len(holding()) < len(known) and asyncio.get_running_loop().time() < deadline:
-            await asyncio.sleep(2)  # the copy is written a while after the answer went out
+        while len(holding()) < 3 and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(2)  # a copy is written a while after the answer went out
         await asyncio.sleep(10)
-        assert holding() == known
+        found = holding()
+        assert found.count(copy) == 1, found
+        # OpenClaw does not always keep the copy of an ordinary answer. No other place may hold the name
+        assert found.count(mirror) <= 2, found
+        assert set(found) <= {mirror, copy}, found
         assert not [raw for raw in fake_model.raw if b"Quaxley" in raw]
 
 

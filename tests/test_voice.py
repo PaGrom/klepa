@@ -145,12 +145,36 @@ def test_sessions_are_deleted_only_while_the_host_runs_and_a_failed_delete_waits
     asyncio.run(voice_.step())
     asyncio.run(voice_.step())
     assert len(sessions.deleted) == 1  # not again at once
-    clock.now += 61
+    clock.now += 2.1  # soon: the gateway puts the run away a moment after the turn's end (#803)
+    asyncio.run(voice_.step())
+    clock.now += 2.1
+    asyncio.run(voice_.step())
+    assert len(sessions.deleted) == 2  # then longer each time
     sessions.ok = True
+    clock.now += 2.0
     asyncio.run(voice_.step())
-    assert len(sessions.deleted) == 2
+    assert len(sessions.deleted) == 3
     asyncio.run(voice_.step())
-    assert len(sessions.deleted) == 2
+    assert len(sessions.deleted) == 3
+
+
+def test_a_slow_failed_delete_is_not_asked_again_at_once(voice):
+    """The wait counts from the failure, or deletes of 30 s each would follow one another and make reminders late."""
+    voice_, reminders, conn, clock, _, _, _, _ = voice
+    fired(reminders, clock)
+    asyncio.run(voice_.step())
+    voice_.on_end(conn.execute("SELECT host_message_id FROM reminder_words").fetchone()[0], True)
+    asked = []
+
+    async def slow(key):
+        asked.append(key)
+        clock.now += 30
+        return False
+
+    voice_.delete_session = slow
+    asyncio.run(voice_.step())
+    asyncio.run(voice_.step())
+    assert len(asked) == 1
 
 
 def test_a_message_that_fails_holds_no_other(voice):

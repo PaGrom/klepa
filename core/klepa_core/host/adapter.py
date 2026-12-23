@@ -135,7 +135,7 @@ def _reason(message: dict[str, Any]) -> str:
     return error if isinstance(error, str) and re.fullmatch(r"[a-z_]{1,32}", error) else "other"
 
 
-SEND_CANCELLED = frozenset({"notice", "no_run", "error", "unapproved"})  # the plugin's allow-list (1b-6)
+SEND_CANCELLED = frozenset({"notice", "no_run", "error", "unapproved", "empty"})  # the plugin's allow-list (1b-6)
 
 
 class BootSequence:

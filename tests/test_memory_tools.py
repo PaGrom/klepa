@@ -11,6 +11,7 @@ from klepa_core.host.messages import OwnMessages
 from klepa_core.host.queue import HostQueue
 from klepa_core.host.tools import ToolBox, ToolRefused
 from klepa_core.knowledge import Knowledge
+from klepa_core.modules.store import ModuleStore
 from test_tools import KEY, NOW, read_as, signed, store
 
 
@@ -88,6 +89,34 @@ def test_remember_after_seeing_own_personal_records_is_personal(mem):
     read_as(box.conn, "ev-own", "a page")
     call(mem, "get", {"id": "ev-own"})
     assert call(mem, "remember", PERMIT)["space"] == "personal"
+
+
+def module_said(mem, tmp_path, cls, *, person="owner", at=NOW, outcome="ok", size=100):
+    """A module's answer, as the hub logs it: "read" is the person's own account, "query" a service of anyone's."""
+    log = ModuleStore(mem[0].conn, tmp_path / "modules", clock=lambda: at).log
+    log("demo", person, "run-1", "look", cls, {"words": "permit"}, outcome, size)
+
+
+@pytest.mark.parametrize(
+    ("cls", "more", "space"),
+    [
+        ("read", {}, "personal"),
+        ("query", {}, "shared"),  # the weather is nobody's secret
+        ("read", {"person": "member"}, "shared"),
+        ("read", {"outcome": "refused", "size": 0}, "shared"),  # nothing was read
+    ],
+)
+def test_remember_after_a_module_read_the_persons_own_account_is_personal(mem, tmp_path, cls, more, space):
+    turn(mem, OWNER, "run-1", "my permit is valid until 07.11.2026", 10)
+    module_said(mem, tmp_path, cls, **more)
+    assert call(mem, "remember", PERMIT)["space"] == space
+
+
+def test_what_a_module_read_before_the_session_began_makes_nothing_personal(mem, tmp_path):
+    module_said(mem, tmp_path, "read", at=NOW - 100)
+    mem[0].conn.execute("INSERT INTO host_setting(key, value) VALUES ('session_forgotten:owner', ?)", (str(NOW - 50),))
+    turn(mem, OWNER, "run-1", "my permit is valid until 07.11.2026", 10)
+    assert call(mem, "remember", PERMIT)["space"] == "shared"
 
 
 def test_remember_from_a_record_takes_its_space_and_is_external(mem):

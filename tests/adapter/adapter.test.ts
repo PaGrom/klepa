@@ -59,6 +59,7 @@ import {
   signedBy,
   stripFiles,
   guardPayload,
+  maskStored,
   unmaskDeep,
   Witness,
   Tabs,
@@ -3162,10 +3163,83 @@ test("defuse: entities, escapes and tags are read as Markdown reads them", () =>
 });
 
 test("defuse: plain words, the model's code and a file's own name keep their look", () => {
-  assert.equal(defuse("See report.pdf and 07.11.2026, 3.5 hours"), "See `report.pdf` and 07.11.2026, 3.5 hours");
+  assert.equal(defuse("See report.pdf and 07.11.2026, 3.5 hours"), "See report.pdf and 07.11.2026, 3.5 hours");
   assert.equal(defuse("**Bold** and _snake_case_ stay, and __init__.py"), "**Bold** and _snake_case_ stay, and `__init__.py`");
   assert.equal(defuse("f(x)[i] and [1] (see), e.g. this"), "f(x)[i] and [1] (see), e.g. this");
   assert.equal(defuse("```\nhttps://y.invalid\n```"), "```\nhttps://y.invalid\n```");
+});
+
+const FILE_NAMES = [
+  "I sent invoice.pdf.",
+  "**invoice.pdf** and _scan-2.jpeg_, (photo.HEIC), my_notes.txt:",
+  "File:report.pdf",
+  "\u0441\u0447\u0451\u0442.docx",
+];
+
+test("defuse: a file's name is no address and stays as written (#356)", () => {
+  for (const name of FILE_NAMES) assert.equal(defuse(name), name);
+  // what Telegram may link, or what only looks like a file, is still coded
+  for (const [text, out] of [
+    ["see archive.zip and notes.md", "see `archive.zip` and `notes.md`"],
+    ["evil.example/report.pdf", "`evil.example/report.pdf`"],
+    ["report.pdf.example", "`report.pdf.example`"],
+    ["report.pdf/x", "`report.pdf/x`"],
+    ["a@report.pdf", "`a@report.pdf`"],
+    ["www.report.pdf", "`www.report.pdf`"],
+    ["evil.example.pdf", "`evil.example.pdf`"],
+    ["[invoice.pdf](https://evil.example)", "invoice.pdf `https://evil.example`"],
+    ["report.pdf**@evil.com**", "`report.pdf@evil.com`"],
+    // no tag, which would go with its name, and no emphasis of a name's own underscores
+    ["I saved <invoice.pdf> and <my invoice.pdf>", "I saved invoice.pdf and my invoice.pdf"],
+    ["https://evil.example/my_docs/get?name=a__b.pdf", "`https://evil.example/my_docs/get?name=a__b.pdf`"],
+    ["@@some_user", "@`@some_user`"],
+    ["__init__.pdf, _draft_.pdf and __invoice.pdf__", "`__init__.pdf`, `_draft_.pdf` and __invoice.pdf__"],
+  ] as const) {
+    assert.equal(defuse(text), out);
+  }
+});
+
+test("defuse: an address split by emphasis is joined, whatever was looked at before it", () => {
+  for (const [text, out] of [
+    ["evil.co**m**", "`evil.com`"],
+    ["see evil.co**m/steal** now", "see `evil.com/steal` now"],
+    ["http://evil.co**m**", "`http://evil.com`"],
+    ["t.me**/+abc**", "`t.me/+abc`"],
+    ["@some**user**", "`@someuser`"],
+  ] as const) {
+    assert.equal(defuse(text), out);
+  }
+});
+
+test("defuse: marks left around a record's id alone are nothing to read (#357)", () => {
+  const id = "ev0123456789abcdef0123";
+  for (const text of [id, `**${id}**`, `- ${id}`, `${id}.`, `(${id})`]) assert.equal(defuse(text), "", text);
+  assert.equal(defuse(`\u{1F44D} ${id}`).trim(), "\u{1F44D}");
+  assert.equal(defuse(`\u2713 (${id})`), "\u2713");
+  assert.equal(defuse("..."), "..."); // no id: as the model wrote it
+});
+
+test("a reply that is only a record's id opens its message again, and nothing empty leaves (#357)", async () => {
+  const { core, hooks, admit, cleanup } = sending();
+  try {
+    await admit("id-1", "333061");
+    const ctx = { conversationId: "telegram:333061" };
+    assert.deepEqual(hooks.reply_payload_sending({ payload: { text: "ev0123456789abcdef0123" }, runId: "id-1" }, ctx), { cancel: true });
+    await settle();
+    await settle();
+    const told = core.seen.filter((m) => ["turn_sent", "send_cancelled"].includes(m.type as string));
+    assert.deepEqual(told.map((m) => [m.type, m.success ?? m.reason]).sort(), [["send_cancelled", "empty"], ["turn_sent", false]]);
+    // after an answer of the same run it is dropped alone: the message has its answer
+    await admit("id-2", "333061");
+    core.seen.length = 0;
+    hooks.reply_payload_sending({ payload: { text: "Added the milk." }, runId: "id-2" }, ctx);
+    hooks.reply_payload_sending({ payload: { text: "ev0123456789abcdef0123" }, runId: "id-2" }, ctx);
+    await settle();
+    await settle();
+    assert.ok(!core.seen.some((m) => m.type === "turn_sent"));
+  } finally {
+    cleanup();
+  }
 });
 
 test("defuse: a long hostile reply takes linear time", () => {
@@ -3213,6 +3287,12 @@ test("defuse: OpenClaw's own renderer makes no link of any vector", skipRender, 
     }
   }
   assert.equal(defuse("**Bold** and [a](https://x.example)", render), "**Bold** and a `https://x.example`"); // kept
+  for (const name of FILE_NAMES) {
+    assert.equal(defuse(name, render), name);
+    for (const tableMode of TABLE_MODES) assert.ok(!/<a[\s>]/i.test(render(name, { tableMode })), name);
+  }
+  const table = "| a | b |\n|---|---|\n| 1 | 2 |"; // the plugin's check leaves "block" out
+  assert.equal(render(table, { tableMode: "block" }), render(table, { tableMode: "code" }));
 });
 
 test("defuse: fragments of the known tricks, joined at random, never render a link", skipRender, () => {
@@ -3539,6 +3619,83 @@ test("guard: a request with nothing to mask comes back as the same object", () =
   assert.equal(guardPayload(payload, tableMasker()), payload);
 });
 
+// #815: two members with ids of one digit. Both were put into the ids of tool calls, the second into the first one's
+// stand-in too, and the provider refused every request of the conversation: "string too long … length 64, but got … 73"
+const SHORT = { id: "3", stand_in: "member3", name: "Kid", last_name: "", username: "" };
+const CALL = "call_0a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d";
+
+test("guard: the ids of tool calls go as they came, whatever a member's id is (#815)", () => {
+  const masker = new Masker();
+  masker.setTable([ROW, SHORT]);
+  const responses = {
+    previous_response_id: "resp_a3b",
+    prompt_cache_key: "agent-3-key",
+    input: [
+      { type: "message", id: "msg_a3b", role: "assistant", content: [{ type: "output_text", text: "at 3" }] },
+      { type: "function_call", id: "fc_a3b", call_id: CALL, name: "klepa__plan", arguments: '{"id":"3","call_id":"3"}' },
+      { type: "function_call_output", call_id: CALL, output: "for 3" },
+    ],
+  };
+  const out = guardPayload(responses, masker) as { [key: string]: unknown; input: Record<string, unknown>[] };
+  assert.equal(out.previous_response_id, "resp_a3b");
+  assert.equal(out.prompt_cache_key, "agent-3-key");
+  assert.equal(out.input[0]?.id, "msg_a3b");
+  assert.deepEqual([out.input[1]?.id, out.input[1]?.call_id, out.input[2]?.call_id], ["fc_a3b", CALL, CALL]);
+  assert.deepEqual(JSON.parse(out.input[1]?.arguments as string), { id: "member3", call_id: "member3" }); // said by the model
+  assert.equal(out.input[2]?.output, "for member3");
+
+  const completions = {
+    messages: [
+      { role: "assistant", content: null, tool_calls: [{ id: CALL, type: "function", function: { name: "f", arguments: '{"id":"3"}' } }] },
+      { role: "tool", tool_call_id: CALL, content: "for 3" },
+    ],
+  };
+  const said = guardPayload(completions, masker) as unknown as typeof completions;
+  assert.equal(said.messages[0]?.tool_calls?.[0]?.id, CALL);
+  assert.equal(said.messages[0]?.tool_calls?.[0]?.function.arguments, '{"id":"member3"}');
+  assert.deepEqual(said.messages[1], { role: "tool", tool_call_id: CALL, content: "for member3" });
+
+  const anthropic = {
+    messages: [
+      { role: "assistant", content: [{ type: "tool_use", id: "toolu_a3b", name: "f", input: { id: "3", type: "message", tool_use_id: "3" } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_a3b", content: "for 3" }] },
+    ],
+  };
+  const used = guardPayload(anthropic, masker) as { messages: { content: Record<string, unknown>[] }[] };
+  assert.equal(used.messages[0]?.content[0]?.id, "toolu_a3b");
+  assert.deepEqual(used.messages[0]?.content[0]?.input, { id: "member3", type: "message", tool_use_id: "member3" });
+  assert.deepEqual(used.messages[1]?.content[0], { type: "tool_result", tool_use_id: "toolu_a3b", content: "for member3" });
+});
+
+test("guard: an id that is no wire id is masked: in a text, a tool's result, a field of its own", () => {
+  const payload = { input: [{ role: "user", content: "x", id: "222222" }, { type: "text", text: '{"id":"222222"}' }], id: "222222" };
+  const out = guardPayload(payload, tableMasker());
+  assert.ok(!JSON.stringify(out).includes("222222"), JSON.stringify(out));
+});
+
+test("two short ids do not go into each other's stand-ins (#815)", () => {
+  const masker = new Masker();
+  masker.setTable([{ ...SHORT, id: "1", stand_in: "member2" }, { ...SHORT, id: "2", stand_in: "member3" }]);
+  assert.equal(masker.mask("1 and 2"), "member2 and member3");
+  const call = { type: "function_call", call_id: "call_0a1b4c1d6e1f8a2b0c5d", name: "f", arguments: "{}" };
+  assert.equal(guardPayload(call, masker), call);
+});
+
+test("a stored message has no wire ids: an id in a tool's details is masked whatever its type (#815)", () => {
+  const stored = { role: "toolResult", toolCallId: CALL, content: [], details: { type: "message", id: "222222" } };
+  const out = maskStored(stored, tableMasker()) as unknown as typeof stored;
+  assert.deepEqual([out.toolCallId, out.details.id], [CALL, "member1"]);
+});
+
+test("masking again changes nothing, whatever a member's id is (#815)", () => {
+  const masker = new Masker();
+  masker.setTable([{ ...ROW, stand_in: "member3" }, { ...SHORT, stand_in: "member1" }, { ...SHORT, id: "1", stand_in: "member2" }]);
+  const once = masker.mask("222222 and 3 and 1, Quaxley, @wombat");
+  assert.equal(once, "member3 and member1 and member2, Surname3, @user3");
+  assert.equal(masker.mask(masker.mask(once)), once);
+  assert.equal(masker.mask("user222222, member222222"), "usermember3, membermember3"); // a real id behind such a word
+});
+
 test("guard: tool-call arguments that are not JSON are masked but not stripped", () => {
   const out = guardPayload({ arguments: `{"broken": 222222 ${INLINED}` }, tableMasker()) as { arguments: string };
   assert.ok(out.arguments.startsWith('{"broken": member1 '));
@@ -3654,6 +3811,27 @@ test("masks: a username seen live wins over one Core read before", () => {
   masker.setTable([{ ...ROW, username: "", usernames: ["oldnick"] }]);
   masker.seen("222222", "Zorka", "freshnick");
   assert.equal(masker.unmask("@user1"), "@freshnick");
+});
+
+test("masks: a stand-in the model declined reads as the name in a reply, never in what Core stores (#349)", () => {
+  const masker = tableMasker();
+  const [name, last] = [ROW.name, ROW.last_name];
+  assert.equal(masker.unmaskReply("for Surname1\u043e\u0439 and member1\u0430."), `for ${last} and ${name}.`);
+  assert.equal(masker.unmaskReply("Surname12 and member10"), "Surname12 and member10"); // another number is another member
+  assert.equal(masker.unmask("member1\u0430"), "member1\u0430");
+  assert.equal(masker.unmaskReply("member1s Pass"), `${name} Pass`);
+  assert.equal(masker.unmaskReply("sa member1om, za Surname1a"), `sa ${name}, za ${last}`); // Serbian in Latin letters
+  // a word that lost its space is no ending: "not" least of all
+  for (const word of ["member1\u043d\u0435", "member1\u041d\u0415", "member1\u043d\u0435\u0442", "member1and"]) assert.equal(masker.unmaskReply(word), word);
+});
+
+test("masks: a link to a member by username is masked (#349)", () => {
+  const masker = tableMasker();
+  const masked = masker.mask(`write to https://t.me/${ROW.username} or t.me/${ROW.username}bot`);
+  assert.equal(masked, `write to https://t.me/user1 or t.me/${ROW.username}bot`);
+  for (const [before, after] of [["telegram.dog/", ""], ["t.me/s/", ""], ["tg://resolve?domain=", "&x=1"], ["https://", ".t.me"]] as const) {
+    assert.equal(masker.mask(before + ROW.username + after), `${before}user1${after}`);
+  }
 });
 
 test("masks: a reply names the member, a tool call's params keep the id (#494)", () => {

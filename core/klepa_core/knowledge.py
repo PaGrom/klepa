@@ -850,8 +850,10 @@ class Knowledge:
             self.conn.execute(
                 # records and facts: a person's own habits are no personal record (the final review's I7)
                 "SELECT 1 FROM disclosure_log WHERE person_id = ? AND space_id = ? AND at >= ? AND kind != 'habit' "
+                # and what a module read in the person's own account, a mailbox: only a query keeps its arguments
+                "UNION ALL SELECT 1 FROM module_call WHERE person_id = ? AND bytes > 0 AND args IS NULL AND at >= ? "
                 "LIMIT 1",
-                (person, f"personal:{person}", since),
+                (person, f"personal:{person}", since, person, since),
             ).fetchone()
             is not None
         )

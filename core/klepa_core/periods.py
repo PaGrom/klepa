@@ -1,6 +1,7 @@
 """Due periods (bills and summaries, design of 2026-12-21, R4.1, R5.1-R5.4): one row per rule cycle of a repeating
 `due` item. A row stands for one occurrence of the item's rule (its `cycle`, the key) and keeps its own due day
-(`due_on`, which a bill may move) and the period a record names (`label`, shown only). Rows are kept for the next
+(`due_on`, which a bill may move) and the period a record names (`label`, shown only). A second bill of one month
+(`extra`, #750) stands for no occurrence: its cycle is a free day beside the rule's. Rows are kept for the next
 `HORIZON_DAYS` by `ensure_rows`; for an item not nudged a row only mirrors `item_done` (matters.close and reopen)."""
 
 from __future__ import annotations
@@ -9,7 +10,7 @@ import logging
 import sqlite3
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from datetime import date, datetime, timedelta, tzinfo
 from datetime import time as time_of_day
 from zoneinfo import ZoneInfo
@@ -68,34 +69,44 @@ def _item_rule(row: sqlite3.Row) -> tuple[Rule, date] | None:
 
 
 def nearest_row(conn: sqlite3.Connection, item: int, day: date, zone: ZoneInfo) -> sqlite3.Row | None:
-    """The item's row (not dropped) whose due day or cycle is within half a rule gap of `day`, the nearest first."""
+    """The item's row (not dropped) whose due day or cycle is within half a rule gap of `day`, the nearest first. A
+    second bill of a month is found by its own due day, or by a day of that same month's (#750)."""
     row = conn.execute("SELECT rule, on_date FROM item WHERE id = ?", (item,)).fetchone()
     found = None if row is None else _item_rule(row)
     if found is None:
         return None
     rule, anchor = found
-    half = half_gap(rule, anchor, cycle_for(rule, anchor, day, zone), zone)
+    of_day = cycle_for(rule, anchor, day, zone)
+    half = half_gap(rule, anchor, of_day, zone)
     best: tuple[int, sqlite3.Row] | None = None
     for period in conn.execute("SELECT * FROM due_period WHERE item_id = ? AND state != 'dropped'", (item,)):
-        distance = min(
-            abs((date.fromisoformat(str(period["due_on"])) - day).days),
-            abs((date.fromisoformat(str(period["cycle"])) - day).days),
-        )
-        if distance <= half and (best is None or distance < best[0]):
+        due, cycle = date.fromisoformat(str(period["due_on"])), date.fromisoformat(str(period["cycle"]))
+        distance = min(abs((due - day).days), abs((cycle - day).days))
+        if distance > half or (best is not None and distance >= best[0]):
+            continue
+        if not period["extra"] or due == day or cycle_for(rule, anchor, cycle, zone) == of_day:
             best = (distance, period)
     return None if best is None else best[1]
 
 
 def add_row(
-    conn: sqlite3.Connection, item: int, cycle: date, due_on: date, label: str | None, made_by: str, now: float
+    conn: sqlite3.Connection,
+    item: int,
+    cycle: date,
+    due_on: date,
+    label: str | None,
+    made_by: str,
+    now: float,
+    *,
+    extra: bool = False,
 ) -> int:
     """The item's row for `cycle`, made once: its id."""
     state = "done" if done_row(conn, item, cycle.isoformat()) is not None else "open"
     conn.execute(  # a row dropped when its item stopped being due comes back with it
-        "INSERT INTO due_period(item_id, cycle, due_on, label, state, made_by, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(item_id, cycle) DO UPDATE SET state = excluded.state, "
+        "INSERT INTO due_period(item_id, cycle, due_on, label, state, made_by, created_at, updated_at, extra) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(item_id, cycle) DO UPDATE SET state = excluded.state, "
         "updated_at = excluded.updated_at WHERE due_period.state = 'dropped'",
-        (item, cycle.isoformat(), due_on.isoformat(), label, state, made_by, now, now),
+        (item, cycle.isoformat(), due_on.isoformat(), label, state, made_by, now, now, int(extra)),
     )
     found = conn.execute(
         "SELECT id FROM due_period WHERE item_id = ? AND cycle = ?", (item, cycle.isoformat())
@@ -111,11 +122,12 @@ def ensure_rows(conn: sqlite3.Connection, today: date, zone: ZoneInfo, now: floa
 
 def ensure_rows_in(conn: sqlite3.Connection, today: date, zone: ZoneInfo, now: float, horizon: int) -> int:
     """Rows for every cycle due within `horizon` days, up to its last day, of every open repeating `due` item that is
-    not over (not past its end, not in a closed thing), each cycle's row made once (R5.3; a filing's row stands for its
-    cycle wherever its due day moved, #593.6); an open row ahead of an item no longer so goes (`dropped`, and comes
-    back with it); for an item not nudged, an open row older than its latest cycle by today lapses (#255, R5.1). How
-    many rows were made. In the caller's transaction (#593.3)."""
+    not over (not in a closed thing, nor past its end but for a bill's last paper, #760), each cycle's row made once
+    (R5.3; a filing's row stands for its cycle wherever its due day moved, #593.6); an open row ahead of an item no
+    longer so goes (`dropped`, and comes back with it); for an item not nudged, an open row older than its latest cycle
+    by today lapses (#255, R5.1). How many rows were made. In the caller's transaction (#593.3)."""
     made = 0
+    _judge_all(conn, today, zone)
     _settle(conn, today, now)
     items = conn.execute(
         f"SELECT i.* FROM item i LEFT JOIN matter m ON m.id = i.matter_id WHERE {_DUE}", (today.isoformat(),)
@@ -128,20 +140,111 @@ def ensure_rows_in(conn: sqlite3.Connection, today: date, zone: ZoneInfo, now: f
     return made
 
 
-def _cycle_kept(conn: sqlite3.Connection, item: int, cycle: date, half: int) -> bool:
-    """A row (not dropped) stands for this cycle: its own cycle within half a gap of it, wherever its due day moved
-    (#593.6: a December bill due 01-14 is no January row; R5.3: a rule moved by days adds none beside the old row)."""
-    for row in conn.execute("SELECT cycle FROM due_period WHERE item_id = ? AND state != 'dropped'", (item,)):
-        if abs((date.fromisoformat(str(row[0])) - cycle).days) <= half:
-            return True
-    return False
+def _cycle_kept(conn: sqlite3.Connection, item: int, rule: Rule, anchor: date, cycle: date, zone: ZoneInfo) -> bool:
+    """A row (not dropped, no second bill) stands for this cycle: its own cycle within half a gap of it and nearer to
+    no other, wherever its due day moved (#593.6: a December bill due 01-14 is no January row; R5.3: a rule moved by
+    days adds none beside the old row)."""
+    half = half_gap(rule, anchor, cycle, zone)
+    rows = conn.execute("SELECT cycle FROM due_period WHERE item_id = ? AND state != 'dropped' AND NOT extra", (item,))
+    days = [date.fromisoformat(str(row[0])) for row in rows]
+    return any(abs((day - cycle).days) <= half and cycle_for(rule, anchor, day, zone) == cycle for day in days)
 
 
-# an item whose rows are kept: open, due, repeating, not past its end, in no closed thing
+def _beside(rule: Rule, anchor: date, cycle: date, due_on: date, taken: Collection[str], zone: ZoneInfo) -> date | None:
+    """A free day for a second bill of `cycle`'s month: the nearest to `due_on` of those nearer to no other day of the
+    rule. None where there is none (a rule of every day)."""
+    before = _around(rule, anchor, cycle - timedelta(days=1), zone)[0]
+    after = _around(rule, anchor, cycle, zone)[1]
+    back = 0 if before is None else ((cycle - before).days - 1) // 2
+    ahead = 0 if after is None else (after - cycle).days // 2
+    days = (cycle + timedelta(days=n) for n in range(-back, ahead + 1) if n)
+    free = [day for day in days if day.isoformat() not in taken]
+    return min(free, key=lambda day: (abs((day - due_on).days), day), default=None)
+
+
+def _move(conn: sqlite3.Connection, row: sqlite3.Row, cycle: date, extra: bool) -> None:
+    """The row at another cycle, its done mark with it."""
+    conn.execute("UPDATE due_period SET cycle = ?, extra = ? WHERE id = ?", (cycle.isoformat(), int(extra), row["id"]))
+    conn.execute(
+        "UPDATE item_done SET occurrence = ? WHERE item_id = ? AND occurrence = ?",
+        (cycle.isoformat(), row["item_id"], row["cycle"]),
+    )
+
+
+def _set_aside(conn: sqlite3.Connection, row: sqlite3.Row, rule: Rule, anchor: date, zone: ZoneInfo) -> bool:
+    """A second bill goes beside the month its due day is of, when there is a free day."""
+    due_on, item = date.fromisoformat(str(row["due_on"])), int(row["item_id"])
+    taken = _row_days(conn, item) | _done_days(conn, item)
+    free = _beside(rule, anchor, cycle_for(rule, anchor, due_on, zone), due_on, taken, zone)
+    if free is not None:
+        _move(conn, row, free, extra=True)
+    return free is not None
+
+
+def _judge_all(conn: sqlite3.Connection, today: date, zone: ZoneInfo) -> None:
+    """Every item's, one not kept now too: before a paper or its end takes the row for what it is not."""
+    for item in conn.execute(
+        "SELECT id, rule, on_date FROM item WHERE id IN (SELECT item_id FROM due_period WHERE extra IS NULL)"
+    ).fetchall():
+        try:
+            found = _item_rule(item)
+            if found is not None and found[0].kind != "once":
+                _judge_old(conn, int(item["id"]), *found, today, zone)
+        except Exception:  # as below: one broken rule stops no other item
+            _log.exception("old due periods of item %s", item["id"])
+
+
+def _judge_old(conn: sqlite3.Connection, item: int, rule: Rule, anchor: date, today: date, zone: ZoneInfo) -> None:
+    """Once for the rows of a Klepa before the mark (`extra` empty): it put a second bill in the next month's place, so
+    that month's own bill had no row and no reminder (#750). Such a row is due before its cycle, nearer to an earlier
+    one that has a row; ahead of today it goes beside that one. A later month's own bill that had to go one further
+    for it takes the place it leaves. Only once: a new row says what it is, however its due day is corrected."""
+    left: set[str] = set()
+    for row in conn.execute(
+        "SELECT * FROM due_period WHERE item_id = ? AND extra IS NULL AND cycle >= ? ORDER BY cycle",
+        (item, today.isoformat()),
+    ).fetchall():
+        month = cycle_for(rule, anchor, date.fromisoformat(str(row["due_on"])), zone)
+        if month >= date.fromisoformat(str(row["cycle"])):
+            continue
+        if month.isoformat() in _row_days(conn, item):
+            if _set_aside(conn, row, rule, anchor, zone):
+                left.add(str(row["cycle"]))
+        elif month.isoformat() in left:
+            _move(conn, row, month, extra=False)
+            left.add(str(row["cycle"]))
+    conn.execute("UPDATE due_period SET extra = 0 WHERE item_id = ? AND extra IS NULL", (item,))
+
+
+def _row_days(conn: sqlite3.Connection, item: int) -> set[str]:
+    return {str(row[0]) for row in conn.execute("SELECT cycle FROM due_period WHERE item_id = ?", (item,))}
+
+
+def _done_days(conn: sqlite3.Connection, item: int) -> set[str]:
+    return {str(row[0]) for row in conn.execute("SELECT occurrence FROM item_done WHERE item_id = ?", (item,))}
+
+
+# an item whose rows are kept: open, due, repeating, in no closed thing, not past its end; a bill past it too, whose
+# last paper may still be owed (#760; no new day of the rule comes after the end)
 _DUE = (
     "i.state = 'open' AND i.kind = 'due' AND i.rule IS NOT NULL AND i.on_date IS NOT NULL "
-    "AND (i.end_date IS NULL OR i.end_date >= ?) AND (i.matter_id IS NULL OR m.state = 'open')"
+    "AND (i.end_date IS NULL OR i.end_date >= ? OR i.nudge) AND (i.matter_id IS NULL OR m.state = 'open')"
 )
+
+
+# the day a row waits for: a second bill's cycle is only a free day near its due day
+_DAY = "CASE WHEN extra THEN due_on ELSE cycle END"
+
+
+def end_day(row: str, nudge: str) -> str:
+    """SQL: the day of a period that its item's end is held against. A bill's is the earlier of its due day and the
+    rule's own: what a paper moved past the end, or back before it, is still owed (#760)."""
+    return (
+        f"CASE WHEN {row}.extra THEN {row}.due_on WHEN {nudge} THEN MIN({row}.cycle, {row}.due_on) ELSE {row}.cycle END"
+    )
+
+
+_END_DAY = end_day("due_period", "(SELECT nudge FROM item WHERE id = item_id)")
 
 
 def _settle(conn: sqlite3.Connection, today: date, now: float) -> None:
@@ -150,11 +253,12 @@ def _settle(conn: sqlite3.Connection, today: date, now: float) -> None:
     gone = f"SELECT i.id FROM item i LEFT JOIN matter m ON m.id = i.matter_id WHERE i.state = 'open' AND NOT ({_DUE})"
     conn.execute(
         f"UPDATE due_period SET state = 'dropped', updated_at = ? WHERE state = 'open' AND ("
-        f"(cycle > ? AND item_id IN ({gone})) OR cycle > (SELECT end_date FROM item WHERE id = item_id))",
+        f"({_END_DAY} > ? AND item_id IN ({gone})) "
+        f"OR {_END_DAY} > (SELECT end_date FROM item WHERE id = item_id))",
         (now, today.isoformat(), today.isoformat()),
     )
     conn.execute(
-        f"UPDATE due_period SET state = 'lapsed', updated_at = ? WHERE state = 'open' AND cycle <= ? "
+        f"UPDATE due_period SET state = 'lapsed', updated_at = ? WHERE state = 'open' AND {_DAY} <= ? "
         f"AND item_id IN ({gone} AND i.nudge = 0)",
         (now, today.isoformat(), today.isoformat()),
     )
@@ -170,20 +274,38 @@ def _ensure_item(
     last = today + timedelta(days=horizon)
     if item["end_date"] is not None:
         last = min(last, date.fromisoformat(str(item["end_date"])))
+    for row in conn.execute(  # before the rule's days, so a paper's day wins: a second bill, a month's own by its paper
+        "SELECT * FROM due_period WHERE item_id = ? AND state = 'dropped' AND due_on >= ? "
+        f"AND (extra OR (? AND made_by = 'filing')) AND {_END_DAY} <= COALESCE(?, '9999')",
+        (item["id"], today.isoformat(), item["nudge"], item["end_date"]),
+    ).fetchall():
+        month = cycle_for(rule, anchor, date.fromisoformat(str(row["cycle"])), zone)
+        if row["extra"] or not _cycle_kept(conn, int(item["id"]), rule, anchor, month, zone):
+            paid = done_row(conn, int(item["id"]), str(row["cycle"])) is not None
+            conn.execute(
+                "UPDATE due_period SET state = ?, updated_at = ? WHERE id = ?",
+                ("done" if paid else "open", now, row["id"]),
+            )
     made = 0
     for cycle in _cycles(rule, anchor, max(today, created, anchor), last, zone):
-        if _cycle_kept(conn, int(item["id"]), cycle, half_gap(rule, anchor, cycle, zone)):
+        second = conn.execute(
+            "SELECT * FROM due_period WHERE item_id = ? AND cycle = ? AND extra", (item["id"], cycle.isoformat())
+        ).fetchone()
+        if second is not None:  # the rule moved onto its day, which is this month's own bill's
+            _set_aside(conn, second, rule, anchor, zone)
+        if _cycle_kept(conn, int(item["id"]), rule, anchor, cycle, zone):
             continue
         add_row(conn, int(item["id"]), cycle, cycle, None, "rule", now)
         made += 1
     if not item["nudge"]:
         latest = conn.execute(
-            "SELECT MAX(cycle) FROM due_period WHERE item_id = ? AND cycle <= ?", (item["id"], today.isoformat())
+            "SELECT MAX(cycle) FROM due_period WHERE item_id = ? AND cycle <= ? AND NOT extra",
+            (item["id"], today.isoformat()),
         ).fetchone()[0]
         if latest is not None:
             conn.execute(
                 "UPDATE due_period SET state = 'lapsed', updated_at = ? WHERE item_id = ? AND state = 'open' "
-                "AND cycle < ?",
+                f"AND {_DAY} < ?",
                 (now, item["id"], latest),
             )
     return made
@@ -225,7 +347,7 @@ def place_period(
 ) -> tuple[str, int]:
     """A bill's period, as a document gives it (bills PR 2a): the item's row within half a gap of `due_on` takes its
     day and label ("adopted"), unless it is paid already ("paid", nothing changes) and `new` is not given; otherwise a
-    row of its own comes at the rule's cycle nearest `due_on`, the next free one when that is taken ("added")."""
+    row of its own comes at the rule's cycle nearest `due_on`, or beside it when that is taken ("added")."""
     row = conn.execute("SELECT rule, on_date FROM item WHERE id = ?", (item,)).fetchone()
     found = None if row is None else _item_rule(row)
     if found is None:
@@ -233,21 +355,48 @@ def place_period(
     rule, anchor = found
     with transaction(conn):
         near = nearest_row(conn, item, due_on, zone)
+        if near is None and not new:  # its month's own row, dropped with its thing or just out of reach: no second bill
+            near = conn.execute(
+                "SELECT * FROM due_period WHERE item_id = ? AND cycle = ?",
+                (item, cycle_for(rule, anchor, due_on, zone).isoformat()),
+            ).fetchone()
         if near is not None and not new:
-            if near["state"] == "done":
+            if near["state"] == "done" or done_row(conn, item, str(near["cycle"])) is not None:
+                conn.execute("UPDATE due_period SET state = 'done' WHERE id = ?", (near["id"],))
                 return "paid", int(near["id"])
             conn.execute(
                 "UPDATE due_period SET due_on = ?, label = COALESCE(?, label), made_by = 'filing', "
-                "state = CASE WHEN state = 'lapsed' THEN 'open' ELSE state END, updated_at = ? WHERE id = ?",
+                "state = 'open', updated_at = ? WHERE id = ?",
                 (due_on.isoformat(), label, now, near["id"]),
             )
             return "adopted", int(near["id"])
-        cycle = cycle_for(rule, anchor, due_on, zone)
-        taken = {str(r[0]) for r in conn.execute("SELECT cycle FROM due_period WHERE item_id = ?", (item,))}
-        if cycle.isoformat() in taken:
-            later = _cycles(rule, anchor, cycle + timedelta(days=1), cycle + timedelta(days=4 * 366), zone)
-            cycle = next((day for day in later if day.isoformat() not in taken), cycle)
-        return "added", add_row(conn, item, cycle, due_on, label, "filing", now)
+        taken = _row_days(conn, item)
+        if new:  # another bill than one done with no row: on its day it would be born paid
+            taken |= _done_days(conn, item)
+        cycle, extra = _place(rule, anchor, due_on, taken, new, zone)
+        return "added", add_row(conn, item, cycle, due_on, label, "filing", now, extra=extra)
+
+
+def _place(
+    rule: Rule, anchor: date, due_on: date, taken: Collection[str], new: bool, zone: ZoneInfo
+) -> tuple[date, bool]:
+    """The cycle of a new row due on `due_on`: the rule's nearest day while it is free. Else a day beside it, as a
+    second bill of that month: in the next month's place it lost that month's own bill (#750). One said to be new,
+    more than a quarter of the gap from a free day and with the other side taken, is a second bill of that other side:
+    a reminder too many is better than none. A rule with no day between takes its next free one."""
+    cycle = cycle_for(rule, anchor, due_on, zone)
+    if new and cycle.isoformat() not in taken:
+        other = next((day for day in _around(rule, anchor, due_on, zone) if day not in (None, cycle)), None)
+        far = abs((due_on - cycle).days) > half_gap(rule, anchor, cycle, zone) // 2
+        if far and other is not None and other.isoformat() in taken:
+            cycle = other
+    if cycle.isoformat() not in taken:
+        return cycle, False
+    free = _beside(rule, anchor, cycle, due_on, taken, zone)
+    if free is not None:
+        return free, True
+    later = _cycles(rule, anchor, cycle + timedelta(days=1), cycle + timedelta(days=4 * 366), zone)
+    return next((day for day in later if day.isoformat() not in taken), cycle), False
 
 
 class Keeper:
