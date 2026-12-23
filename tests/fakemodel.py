@@ -17,6 +17,7 @@ from aiohttp import web
 
 PROVIDER = "klepatest"
 MODEL = f"{PROVIDER}/scripted"
+OTHER_MODEL = f"{PROVIDER}/scripted-two"  # the same script answers: for a change of the model
 INTERNAL = "OPENCLAW_INTERNAL_CONTEXT"  # OpenClaw's own context messages are not the person's
 CARRIER = "OpenClaw runtime context:"  # since 2026.10 OpenClaw's context comes as a user message starting so
 SYSTEM_UPDATE = "System prompt update."  # since 2026.12: a changed instruction's sections, after the person's message
@@ -134,7 +135,7 @@ def provider_table(url: str) -> dict[str, Any]:
             "api": "openai-completions",
             "models": [
                 {
-                    "id": "scripted",
+                    "id": name,
                     "name": "Scripted",
                     "reasoning": False,
                     "input": ["text", "image"],  # stage 2c-2: it sees pictures, as Opus 5.5 does
@@ -143,6 +144,7 @@ def provider_table(url: str) -> dict[str, Any]:
                     "maxTokens": 1000,
                     "api": "openai-completions",  # OpenClaw 2026.10 writes the provider's into each model
                 }
+                for name in ("scripted", "scripted-two")
             ],
         },
     }

@@ -21,6 +21,7 @@ from .queue import HostQueue
 TURN_TTL_SECONDS = 600.0  # a registration is short-lived (spec 4.5)
 JOB_PREFIX = "job-"  # Core's background jobs through the agent RPC (1b-4)
 REPLAY_PREFIX = "replay-"  # Core's own replay of a person's message (host/replay.py): its run id and idempotency key
+AGAIN = "-again"  # the run id of such a turn's second start: the gateway may keep the first one's key
 KEEP_RUNS_SECONDS = 7 * 24 * 3600
 NEXT_ATTEMPT_SECONDS = 120.0  # OpenClaw's next attempt of a run that said nothing comes at once: well within this
 

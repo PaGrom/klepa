@@ -40,6 +40,7 @@ DEFAULT_LIMITS: dict[str, float] = {
     "host_turn_refused": 3600,  # #334: a person was told the owner knows
     "spool_held": 3600,  # #371: a spooled message Core could not take; its person was asked to send it again
     "host_update_unread": 86400,  # #331
+    "tools_missing": 86400,  # #766: a turn had not all of its tools; the person was answered without them
     "tabs_unbound": 30 * 86400,  # #718: said once; nothing is lost by it
     "host_model_auth": 3600,
     "host_model_unavailable": 3600,
