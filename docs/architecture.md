@@ -2610,7 +2610,9 @@ plugin lets out only what an admitted run or Core wrote:
   send of a reply that already left is only cancelled.
 - **Everything else** is cancelled. Core hears its kind (`notice`, `no_run`, `error`, `unapproved`, `empty`) and chat,
   never its text, and logs `send_cancelled`. `empty` is an answer that was only a record's id: nothing of it may reach
-  the person, so it counts as a failed send, and the replay answers the message (#357).
+  the person, so it counts as a failed send, and the message is answered once more (#357): an ordinary text by its
+  replay, files by their second start. A text whose first run was Core's own has no further try yet (#797): its person
+  is told after ten minutes that it got no answer.
 - **Defused (1b-7a).** A model's reply leaves with no live address. OpenClaw
   renders the Markdown after the hooks, so the plugin's `defuse` first reads the text as Markdown will: record ids
   (`ev` and 20 hex digits) go, HTML entities are decoded (one it does not know is shown as written), backslash
