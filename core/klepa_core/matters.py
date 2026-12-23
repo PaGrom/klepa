@@ -189,7 +189,10 @@ def came_last(conn: sqlite3.Connection, reminder: int, now: datetime) -> None:
         if last > now.date() or (last == now.date() and clock > now.strftime("%H:%M")):
             return
     others = conn.execute(
-        "SELECT 1 FROM reminder WHERE item_id = ? AND id <> ? AND state = 'active'", (row["item_id"], reminder)
+        "SELECT 1 FROM reminder r WHERE r.item_id = ? AND r.id <> ? AND (r.state = 'active' OR (r.state = 'done' "
+        "AND EXISTS (SELECT 1 FROM reminder_firing f WHERE f.reminder_id = r.id AND f.next_repeat_at IS NOT NULL "
+        f"AND {FIRING_OPEN})))",  # one that still comes again to somebody else (#825)
+        (row["item_id"], reminder),
     ).fetchone()
     if others is None:
         set_state(conn, int(row["item_id"]), "done", now.timestamp())
