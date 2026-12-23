@@ -10,9 +10,10 @@ conversation begins anew nothing of that chat is started; then the replay, or th
 nobody reads "I could not answer" for it, and does not have to ask again.
 
 When the message is refused by the new conversation too, the fault is in the message itself, which now stands in the
-history again: its person reads the words of failure, and the conversation is begun anew once more, without it. Refused
-after that as well, the fault is in what every request carries (the instruction, the tools), and no new beginning helps:
-nothing is begun anew, for anybody, until an answer succeeds or an hour is over.
+history again: its person reads the words of failure, and the conversation is begun anew once more, without it. So it
+goes with every refusal until an answer succeeds: the history holds nothing but refused messages then, and freeing it of
+them costs nothing. But three in a row may mean that the fault is in what every request carries (the instruction, the
+tools): then no other conversation is begun anew until somebody's answer succeeds, or for an hour.
 """
 
 from __future__ import annotations
@@ -48,7 +49,8 @@ class Repairs:
         self,
         conn: sqlite3.Connection,
         turns: TurnRegistry,
-        begin: Callable[[sqlite3.Row], Awaitable[bool]],
+        begin: Callable[[str], Awaitable[bool]],
+        session: Callable[[sqlite3.Row], str],
         events: EventLog,
         *,
         alerts: Alerts | None = None,
@@ -57,26 +59,36 @@ class Repairs:
     ) -> None:
         self.conn = conn
         self.turns = turns
-        self.begin = begin  # the session a message's runs are on begins anew: True once done
+        self.begin = begin  # a session begins anew: True once done
+        self.session = session  # the one a message's runs are on: its chat's own, or its topic's
         self.events = events
         self.alerts = alerts
         self.clock = clock
         self.sleep = sleep
-        self.busy: dict[int, asyncio.Task[None]] = {}  # the chats whose conversation begins anew now
-        self._begun: dict[int, float] = {}  # chat -> when its conversation was last begun anew
-        self._in_vain: dict[int, int] = {}  # chat -> new beginnings since a turn of it last succeeded
-        self._no_use = float("-inf")  # since when no new beginning helps
+        self.busy: dict[str, tuple[int, asyncio.Task[None]]] = {}  # the sessions begun anew now, and whose chat it is
+        self._begun: dict[str, float] = {}  # session -> when it was last begun anew
+        self._in_vain: dict[str, int] = {}  # session -> refusals since a turn of it last succeeded
+        self._no_use = float("-inf")  # since when a first new beginning is not worth it
         self._answers: dict[str, bool] = {}  # run -> what was said of it: asked again, it is the same
 
     def repairing(self, chat_id: object) -> bool:
-        return chat_id in self.busy
+        return any(chat == chat_id for chat, _ in self.busy.values())
 
     def worked(self, run_id: str) -> None:
         """A turn of a person's was answered: requests are taken, and what comes later is a fault of its own."""
         self._no_use = float("-inf")
-        asked = self.turns.asked(run_id)
-        if asked is not None:
-            self._in_vain.pop(asked[0], None)
+        row = self._message(run_id)
+        if row is not None:
+            self._in_vain.pop(self.session(row), None)
+
+    def _message(self, run_id: str) -> sqlite3.Row | None:
+        """The person's message a run answers, with the time it ran at (`ran_at`)."""
+        row: sqlite3.Row | None = self.conn.execute(
+            "SELECT m.*, r.registered_at AS ran_at FROM host_run r JOIN host_message m ON m.id = r.host_message_id "
+            "WHERE r.run_id = ? AND m.kind IN ('text', 'attachment')",
+            (run_id,),
+        ).fetchone()
+        return row
 
     def refused(self, run_id: str, code: str) -> bool:
         """The provider refused the request of this run. True: its message is open again, and an answer comes; False:
@@ -88,29 +100,28 @@ class Repairs:
         return self._answers[run_id]
 
     def _refused(self, run_id: str, code: str) -> bool:
-        row = self.conn.execute(
-            "SELECT m.*, r.registered_at AS ran_at FROM host_run r JOIN host_message m ON m.id = r.host_message_id "
-            "WHERE r.run_id = ? AND m.kind IN ('text', 'attachment') AND m.missed_at IS NULL "
-            "AND m.cancelled_at IS NULL",
-            (run_id,),
-        ).fetchone()
-        if row is None:
-            return False  # no message of a person's
-        chat, now, second = int(row["chat_id"]), self.clock(), run_id.endswith(AGAIN)
-        if chat not in self.busy:
-            begun = self._begun.get(chat, float("-inf"))
-            if float(row["ran_at"]) >= begun:  # else it ran in the conversation before
-                if self._no_use > now - NO_USE_SECONDS or _NOT_THE_CONVERSATION.search(code) is not None:
-                    return False
-                tries = self._in_vain.get(chat, 0) if now - begun < NO_USE_SECONDS else 0
-                if tries >= 2:  # a conversation without the message was refused as well
-                    self._no_use = now
-                    self.events.log("conversation_repair_no_use", {"code": code})
-                    return False
-                self._in_vain[chat] = tries + 1
-                self.busy[chat] = asyncio.get_running_loop().create_task(self._repair(row, code, again=tries == 0))
-                if tries > 0:  # the message is what the provider refuses: only the history is freed of it
-                    return False
+        row = self._message(run_id)
+        if row is None or row["missed_at"] is not None or row["cancelled_at"] is not None:
+            return False  # no message of a person's that still wants an answer
+        key, now, second = self.session(row), self.clock(), run_id.endswith(AGAIN)
+        begun = self._begun.get(key, float("-inf"))
+        if key not in self.busy and float(row["ran_at"]) >= begun:  # else it ran in the conversation before
+            if _NOT_THE_CONVERSATION.search(code) is not None:
+                return False
+            tries = self._in_vain.get(key, 0)
+            waits = now - self._no_use < NO_USE_SECONDS
+            if tries == 0 and waits:
+                return False
+            self._in_vain[key] = tries + 1
+            if tries >= 2 and not waits:  # a conversation without the message was refused as well
+                self._no_use = now
+                self.events.log("conversation_repair_no_use", {"code": code})
+            # its message gets a second try after an hour too: what was refused then may be long over
+            again = not second and (tries == 0 or (now - begun >= NO_USE_SECONDS and not waits))
+            task = asyncio.get_running_loop().create_task(self._repair(key, code, again=again))
+            self.busy[key] = (int(row["chat_id"]), task)
+            if not again:  # the message is what the provider refuses: only the history is freed of it
+                return False
         if second:
             return False  # its second run already: never a third
         # its request got as far as the provider: what the model was told of the message is known (`Replay._model_saw`)
@@ -122,28 +133,28 @@ class Repairs:
             self.conn.execute("UPDATE host_message SET replayed_at = NULL WHERE id = ?", (row["id"],))
         return True
 
-    async def _repair(self, row: sqlite3.Row, code: str, *, again: bool) -> None:
-        chat, done = int(row["chat_id"]), False
+    async def _repair(self, key: str, code: str, *, again: bool) -> None:
+        done = False
         try:
             for wait in TRY_AFTER_SECONDS:
                 await self.sleep(wait)
-                if done := await self.begin(row):
+                if done := await self.begin(key):
                     break
         except Exception:
             log.exception("beginning a refused conversation anew failed")
         finally:
             now = self.clock()
             if done:
-                self._begun[chat] = now
+                self._begun[key] = now
             else:  # its messages run in the old one and are refused: their people read so then
                 self._no_use = now
             self.events.log("conversation_repaired", {"ok": done, "code": code, "message_again": again})
             if done and again and self.alerts is not None:  # without the message its failure is told already
                 self.alerts.raise_("host_conversation_begun_anew", reason=code)
-            self.busy.pop(chat, None)
+            self.busy.pop(key, None)
 
     async def stop(self) -> None:
-        tasks = list(self.busy.values())
+        tasks = [task for _, task in self.busy.values()]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

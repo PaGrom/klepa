@@ -4,10 +4,11 @@ import asyncio
 
 import pytest
 
-from helpers import MEMBER
+from helpers import MEMBER, topic_table
 from klepa_core.host.repair import NO_USE_SECONDS, TRY_AFTER_SECONDS, Repairs, refusal_code
 from klepa_core.host.replay import ENDED_GRACE_SECONDS, SPOOL_GRACE_SECONDS
-from test_replay import facts, stand  # noqa: F401 (the fixture)
+from klepa_core.journal import message_of, thread_of
+from test_replay import SESSION, facts, stand  # noqa: F401 (the fixture)
 
 CODE = "string_above_max_length"
 
@@ -25,23 +26,30 @@ def repair(stand):  # noqa: F811
     """The stand with repairs, whose new beginning is `begun` and answers as `answers` says, else True."""
     stand.begun, stand.answers, stand.slept, stand.alerts = [], [], [], Alerts()
 
-    async def begin(row):
-        stand.begun.append(int(row["chat_id"]))
+    async def begin(key):
+        stand.begun.append(key)
         return stand.answers.pop(0) if stand.answers else True
+
+    def session(row):
+        return stand.turns.agents.person_key(
+            int(row["chat_id"]), thread_of(message_of(stand.journal.get(row["source_update_id"])))
+        )
+
+    stand.session = session
 
     async def sleep(seconds):
         stand.slept.append(seconds)
         stand.clock.advance(seconds + 1)
 
     stand.repairs = Repairs(
-        stand.conn, stand.turns, begin, stand.events, alerts=stand.alerts, clock=stand.clock, sleep=sleep
+        stand.conn, stand.turns, begin, stand.session, stand.events, alerts=stand.alerts, clock=stand.clock, sleep=sleep
     )
     stand.replay.repairing = stand.intake.repairing = stand.repairs.repairing
     return stand
 
 
 async def over(repair):
-    await asyncio.gather(*repair.repairs.busy.values())
+    await asyncio.gather(*(task for _, task in repair.repairs.busy.values()))
 
 
 async def test_the_refused_message_is_answered_from_a_conversation_begun_anew(repair):
@@ -52,7 +60,7 @@ async def test_the_refused_message_is_answered_from_a_conversation_begun_anew(re
     assert repair.replay.due() == []  # not before the new beginning
     assert repair.replay.owes(repair.row()) is True  # and nobody is told it was lost
     await over(repair)
-    assert repair.begun == [MEMBER]
+    assert repair.begun == [SESSION]
     assert repair.alerts.raised == [("host_conversation_begun_anew", {"reason": CODE})]
     await repair.replay.tick()
     assert [(call["message"], call["idempotencyKey"]) for call in repair.calls] == [
@@ -82,7 +90,7 @@ async def test_messages_refused_while_it_begins_anew_or_just_before_are_answered
     await over(repair)
     repair.later(ENDED_GRACE_SECONDS)
     assert repair.repairs.refused("run-2", CODE) is True  # it ran in the old conversation, and its end came late
-    assert repair.begun == [MEMBER]
+    assert repair.begun == [SESSION]
 
 
 async def refused_again(repair, run, row):
@@ -107,11 +115,22 @@ async def test_a_message_that_is_itself_refused_does_not_stay_in_the_conversatio
     assert await refused_again(repair, "run-3", later) is True  # an answer since: a new fault, and a new beginning
 
 
+async def test_a_refused_message_sent_once_more_does_not_break_the_conversation(repair):
+    """The second review's R1: the words of failure invite to ask again; then harmless messages failed for an hour."""
+    row = await repair.message("look at this")
+    assert await refused_again(repair, "run-1", row) is True
+    assert await refused_again(repair, f"replay-{row}", row) is False
+    for n in range(4):
+        same = await repair.message("look at this", message_id=20 + n)
+        assert await refused_again(repair, f"same-{n}", same) is False
+        assert len(repair.begun) == 3 + n  # each time the history is freed of it
+    assert len(repair.alerts.raised) == 1
+
+
 async def test_what_every_request_carries_costs_one_conversation_and_not_everybodys(repair):
     row = await repair.message("hello")
-    assert await refused_again(repair, "run-1", row) is True
-    assert await refused_again(repair, "run-2", row) is False
-    assert await refused_again(repair, "run-3", row) is False  # refused without the message too
+    for n, again in enumerate((True, False, False)):  # refused without the message too
+        assert await refused_again(repair, f"run-{n}", row) is again
     begun = len(repair.begun)
     repair.conn.execute("UPDATE host_message SET chat_id = 333333 WHERE id = ?", (row,))  # somebody else's
     for n in range(6):  # a message now and then does not put the end of the hour off
@@ -120,6 +139,32 @@ async def test_what_every_request_carries_costs_one_conversation_and_not_everybo
     assert len(repair.begun) == begun
     repair.later(NO_USE_SECONDS - 6 * 500)
     assert await refused_again(repair, "other-9", row) is True
+
+
+async def test_somebodys_answer_shows_that_requests_are_taken(repair):
+    row = await repair.message("hello")
+    for n in range(3):
+        await refused_again(repair, f"run-{n}", row)
+    fine = await repair.message("fine", message_id=30)
+    repair.conn.execute("UPDATE host_message SET chat_id = 333333 WHERE id = ?", (fine,))
+    repair.run("fine-1", fine)
+    repair.repairs.worked("fine-1")
+    assert await refused_again(repair, "fine-2", fine) is True
+
+
+async def test_a_second_run_that_is_refused_first_frees_the_history_and_promises_nothing(repair):
+    """Its first run died with the gateway: there is no third."""
+    row = await repair.message("hello")
+    assert await refused_again(repair, f"replay-{row}-again", row) is False
+    assert (len(repair.begun), repair.alerts.raised) == (1, [])
+
+
+async def test_two_topics_of_a_chat_are_two_conversations(repair):
+    topic_table(repair.journal.conn, (MEMBER, "chat", 77))
+    chat, topic = await repair.message("one"), await repair.message("two", message_id=11, thread_id="77")
+    assert await refused_again(repair, "run-1", chat) is True
+    assert await refused_again(repair, "run-2", topic) is True
+    assert repair.begun == [SESSION, f"{SESSION}:thread:{MEMBER}:77"]
 
 
 async def test_asked_twice_of_a_run_it_says_the_same(repair):
@@ -168,6 +213,7 @@ async def test_a_beginning_that_fails_is_tried_again_and_then_given_up(repair):
     assert repair.alerts.raised == []  # nothing was begun anew
     repair.run(f"replay-{row}", row)
     assert repair.repairs.refused(f"replay-{row}", CODE) is False  # its person reads the words of failure
+    await over(repair)
     assert repair.repairs.repairing(MEMBER) is False
 
 
