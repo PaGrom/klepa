@@ -4,7 +4,7 @@ import pytest
 
 from helpers import MEMBER, OWNER
 from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture box needs)
-from test_one_message import TODAY, WAITS, a_letter, sent
+from test_one_message import TODAY, WAITS, a_letter, press, sent
 from test_plan_tools import at, box, remind, rows  # noqa: F401  (box is a fixture)
 
 NOW = TODAY | {"time": "now"}
@@ -45,8 +45,7 @@ def test_one_added_by_a_press_comes(box, how):  # noqa: F811
     a_letter(box)
     assert WAITS in [one["status"] for one in call(box, "plan", SIX, run_id="run-3")["reminders"]]
     assert state(box) == "done"  # nothing is open for a question nobody answered
-    button = box[0].conn.execute("SELECT * FROM button_action ORDER BY rowid DESC").fetchone()
-    assert box[0].reminders.pressed(button, "owner")
+    press(box)
     at(box, 2027, 1, 15, 18, 0)
     assert [chat for chat, _ in sent(box, 0) if chat == MEMBER] == [MEMBER]
 
