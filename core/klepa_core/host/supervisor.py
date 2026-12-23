@@ -37,6 +37,8 @@ from .agents import MAIN
 from .ledger import after_pause
 from .queue import HostQueue
 
+log = logging.getLogger(__name__)
+
 REQUIRED_HOOKS = frozenset(
     {
         "before_dispatch",
@@ -58,8 +60,6 @@ STRIP_REGISTRATION = "transforms:files"  # 1b-5: no raw file content reaches the
 RENDER_REGISTRATION = "render:telegram"  # 1b-7a: OpenClaw's renderer checks every reply's defused text
 # What the adapter returns for the probe's turn, and what the host must then write to the probe's chat: the
 # host's "Your message could not be sent: …" (spike report, point 15) proves the turn was blocked.
-log = logging.getLogger(__name__)
-
 PROBE_BLOCK = "Klepa start probe: this turn is blocked on purpose."
 # spec 7.1: the model stays under the proxy. A CLI runtime leaves it; openai/<id> on OpenClaw's own runtime does not.
 FORBIDDEN_MODEL_PREFIXES = ("claude-cli/", "openai-codex/", "codex")
@@ -768,7 +768,11 @@ class Supervisor:
                 problem = f"ready: {type(exc).__name__}"
             if self.state is not GatewayState.STARTING:
                 return
+            if problem is None:  # seen here alone when its first heartbeat came before "started"
+                self._start_over = self._has_started = True
             in_time = problem is None or await self._still_time()
+            if self.state is not GatewayState.STARTING:
+                return
             if self.boot_id != boot and in_time:  # another boot begins the gate anew, never the time of the start
                 return
             if problem != "startupz" or not in_time:
@@ -845,7 +849,10 @@ class Supervisor:
         if process != self._start_process:
             self._start_over = True
             return
-        self._start_over = self._has_started = await self.control.started()
+        try:
+            self._start_over = self._has_started = await self.control.started()
+        except Exception as exc:  # a look that could not be taken has seen nothing
+            log.warning("cannot see whether the gateway has started: %s", type(exc).__name__)
         self._coming_up_at = self.mono()
 
     async def _hooks_answer(self, boot: str | None) -> bool:
@@ -978,8 +985,8 @@ class Supervisor:
     async def _fail(self, reason: str, alert: str | None = "host_failed", *, waited: bool = False) -> None:
         if await self._stopped_by_login():
             return  # host login stopped the gateway under the gate: it starts again, quietly
-        if waited and self._candidate():
-            return  # the heartbeat the gate waited for came during that look
+        if waited and (self._candidate() or self.state is not GatewayState.STARTING):
+            return  # the heartbeat the gate waited for came during that look, or the owner's Pause
         self.last_failure = reason
         log.warning("the gateway did not pass its check: %s", reason)  # a rollback of an upgrade puts the events back
         self.failed_boot = self.boot_id

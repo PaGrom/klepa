@@ -1628,7 +1628,7 @@ sequenceDiagram
 - **What is waited for.** The process of this start runs, and its `/startupz` does not say "started" yet. The 60
   seconds for the first heartbeat count from "started". A heartbeat that comes before "started" does not end the wait
   either. Everything together has 300 seconds from the start; then the check fails, as `no_heartbeat` or `startupz`.
-- **What ends the waiting.** Another process, or none: the gateway crashed. The 60 seconds count from then.
+- **What ends the waiting.** Another process, or none: the gateway crashed or exited. The 60 seconds count from then.
 - **What the owner reads.** After two minutes one plain line that the start takes long (`host_slow`), without a code.
 - **Whose word counts.** Core judges a gateway it started only by what it hears after that start. A heartbeat that
   comes while Core is stopping a gateway is the last word of the one that failed, and starts nothing.

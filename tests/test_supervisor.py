@@ -408,6 +408,9 @@ async def test_the_last_beat_of_a_gateway_being_stopped_is_no_new_start(make):
         go_on.set()
         await asyncio.sleep(0.1)
         assert (supervisor.state, supervisor.reason) == (GatewayState.STOPPED, "no_heartbeat")
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)  # once more: the stop gives up before a slow process is gone
+        await asyncio.sleep(0.1)
+        assert (supervisor.state, supervisor.reason) == (GatewayState.STOPPED, "no_heartbeat")
     assert [name for name, _ in alerts.raised] == ["host_failed"]
 
 
@@ -794,6 +797,56 @@ async def test_a_gateway_that_had_started_and_comes_back_has_its_whole_time_agai
         assert supervisor.state is GatewayState.STARTING
         control.up, control.answer = True, None
         await gate(supervisor, boot="boot-bbbbbbbb")
+    assert alerts.raised == []
+
+
+async def test_one_whose_start_only_the_readiness_check_saw_has_its_whole_time_again_too(make):
+    """Its heartbeat came before "started", so no look of the wait saw that it had started."""
+    control = FakeControl()
+    control.up = False  # a look between would say so; `ready` below says "started"
+    supervisor, alerts, _ = make(control=control, timing=slow(first_heartbeat=0.3, start_most=0.4, probe=5.0))
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: supervisor.probe_id is not None)
+        await asyncio.sleep(0.5)
+        control.running, control.answer = "process-crashed-and-restarted", "startupz"
+        supervisor.on_heartbeat("boot-bbbbbbbb", FULL)
+        await asyncio.sleep(0.2)
+        assert supervisor.state is GatewayState.STARTING
+        control.up, control.answer = True, None
+        await gate(supervisor, boot="boot-bbbbbbbb")
+    assert alerts.raised == []
+
+
+async def test_a_pause_during_the_last_look_wins(make):
+    control = FakeControl()
+    supervisor, alerts, _ = make(control=control, timing=slow(first_heartbeat=0.1))
+    looked = supervisor._stopped_by_login
+
+    async def by_login():
+        supervisor.pause()
+        return await looked()
+
+    supervisor._stopped_by_login = by_login
+    async with running(supervisor):
+        await wait_until(lambda: supervisor.state is not GatewayState.STARTING)
+        await asyncio.sleep(0.05)
+        assert (supervisor.state, supervisor.reason) == (GatewayState.HOLD, "paused")
+    assert alerts.raised == []
+
+
+async def test_a_look_that_raises_is_a_gateway_that_has_not_started(make):
+    control = FakeControl()
+
+    async def started():
+        raise RuntimeError("boom")
+
+    control.started = started
+    supervisor, alerts, _ = make(control=control, timing=slow())
+    async with running(supervisor):
+        await asyncio.sleep(0.4)
+        assert supervisor.state is GatewayState.STARTING
+        await gate(supervisor)
     assert alerts.raised == []
 
 
