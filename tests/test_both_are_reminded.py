@@ -138,6 +138,8 @@ def test_every_day_of_a_repeat_reaches_both(box):  # noqa: F811
 def test_a_thing_one_is_told_of_once_stays_open_for_the_other(box):  # noqa: F811
     planned(box, [THEIRS | HOURLY, MINE | HOURLY])
     box[0].conn.execute("UPDATE reminder SET until_done = 0 WHERE recipients = '[\"owner\"]'")
+    came(box, TUESDAY.replace(hour=9, minute=5))
+    assert lit(box, "member") == [1]
     assert came(box, TUESDAY.replace(hour=12, minute=30)) == (1, 4)
     assert rows(box[0].conn, "SELECT state FROM item") == [("open",)]
 
@@ -147,3 +149,96 @@ def test_after_a_restore_it_comes_again_to_both(box):  # noqa: F811
     came(box, TUESDAY.replace(hour=9, minute=30))
     assert restart_repeats(box[0].conn, ZONE, TUESDAY.replace(hour=9, minute=35).timestamp()) == 2
     assert came(box, TUESDAY.replace(hour=11, minute=45)) == (3, 3)
+
+
+TWICE = {"comes_again": {"every": "hour", "times": 2}}
+
+
+def lit(box, person):  # noqa: F811
+    """The firings under whose messages the person still has a live done button."""
+    chat = {"owner": OWNER, "member": MEMBER}[person]
+    return [
+        int(row[0].split(":")[1])
+        for row in rows(
+            box[0].conn,
+            "SELECT action FROM button_action WHERE action LIKE 'reminder_done:%' AND used_at IS NULL "
+            f"AND chat_id = {chat} ORDER BY rowid",
+        )
+    ]
+
+
+@pytest.mark.parametrize("first", [BOTH, THEIRS], ids=["for both", "for one"])
+def test_one_until_done_goes_on_after_a_counted_one_for_the_same_people(box, first):  # noqa: F811
+    """It was over for good when the counted one had come its last time."""
+    planned(box, [first | HOURLY, BOTH | TWICE | {"time": "09:30"}])
+    _, theirs = came(box, TUESDAY.replace(hour=11, minute=45))
+    assert theirs == 4  # 9:00, 9:30, 10:30, 11:30: by one of the two at a time
+    _, theirs = came(box, TUESDAY.replace(hour=15, minute=45))
+    assert theirs == 8
+    press(box, "member")
+    before = came(box, TUESDAY.replace(hour=15, minute=50))
+    assert came(box, TUESDAY.replace(hour=20)) == before
+
+
+def test_a_counted_one_is_over_when_a_later_one_takes_over(box):  # noqa: F811
+    planned(box, [BOTH | TWICE, BOTH | TWICE | {"time": "09:30"}])
+    assert came(box, TUESDAY.replace(hour=18)) == (4, 4)
+
+
+def test_one_for_both_waits_while_each_hears_from_a_later_one(box):  # noqa: F811
+    """It uses up none of its times meanwhile, and goes on when those are over."""
+    planned(box, [BOTH, MINE | {"time": "09:30"}, THEIRS | {"time": "09:30"}])
+    assert came(box, TUESDAY.replace(hour=20)) == (8, 8)
+
+
+def test_each_has_one_live_button_where_they_hear_of_it(box):  # noqa: F811
+    planned(box, [BOTH | HOURLY, MINE | HOURLY | {"time": "09:30"}])
+    came(box, TUESDAY.replace(hour=9, minute=35))
+    assert (lit(box, "owner"), lit(box, "member")) == ([2], [1])
+    came(box, TUESDAY.replace(hour=11, minute=45))
+    assert (lit(box, "owner"), lit(box, "member")) == ([2], [1])
+
+
+def test_later_under_the_older_of_two_at_one_time_is_seen_and_puts_off_ones_own(box):  # noqa: F811
+    """Both went out at once, so the older kept its buttons; a press there moved the other person's next one."""
+    planned(box, [BOTH | HOURLY, MINE | HOURLY])
+    assert came(box, TUESDAY.replace(hour=9, minute=30)) == (2, 1)
+    conn = box[0].conn
+    [old] = conn.execute(
+        "SELECT * FROM button_action WHERE action = 'reminder_later:1' AND chat_id = ?", (OWNER,)
+    ).fetchall()
+    assert box[0].reminders.marked(old, "owner")
+    edits = "SELECT COUNT(*) FROM outbound WHERE method = 'editMessageReplyMarkup' AND chat_id = ?"
+    assert conn.execute(edits, (OWNER,)).fetchone()[0] == 1
+    assert came(box, TUESDAY.replace(hour=10, minute=25)) == (2, 2)  # theirs at 10:00 as before, mine at 10:30
+    assert came(box, TUESDAY.replace(hour=10, minute=35)) == (3, 2)
+
+
+def test_what_goes_to_one_of_them_says_so(box):  # noqa: F811
+    box[0].reminders.words = True
+    planned(box, [BOTH | HOURLY, MINE | HOURLY | {"time": "09:30"}])
+    came(box, TUESDAY.replace(hour=10, minute=5))
+    facts = rows(box[0].conn, "SELECT repeat_n, json_extract(facts, '$.also_to') FROM reminder_words "
+                              "WHERE firing_id = 1 AND person_id = 'member' ORDER BY id")  # fmt: skip
+    assert facts == [(0, '["Owner"]'), (1, "[]")]
+
+
+def test_taken_off_one_of_them_undone_it_comes_from_the_other(box):  # noqa: F811
+    planned(box, [BOTH | HOURLY, MINE | HOURLY | {"time": "09:30"}, THEIRS | HOURLY | {"time": "10:10"}])
+    came(box, TUESDAY.replace(hour=10, minute=20))
+    left = [BOTH | HOURLY, THEIRS | HOURLY | {"time": "10:10"}]
+    call(box, "plan", {"id": "i1", "remind": left})
+    call(box, "done", {"id": "i1"})
+    call(box, "done", {"id": "i1", "undo": True})
+    mine, theirs = came(box, TUESDAY.replace(hour=10, minute=25))
+    after = came(box, TUESDAY.replace(hour=13, minute=45))
+    assert after[0] > mine
+    assert after[1] > theirs
+
+
+def test_the_thing_waits_for_done_while_any_of_its_reminders_comes(box):  # noqa: F811
+    planned(box, [MINE | HOURLY, THEIRS | HOURLY])
+    came(box, TUESDAY.replace(hour=9, minute=30))
+    call(box, "plan", {"id": "i1", "remind": [MINE | HOURLY]})
+    [item] = call(box, "matters", {})["loose"]
+    assert item["waits_done"] == "2027-01-19"
