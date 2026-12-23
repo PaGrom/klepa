@@ -870,7 +870,7 @@ def _voice(
         return open_ and not host.queue.held()
 
     async def delete(key: str) -> bool:
-        return await asyncio.to_thread(sessions.delete_one, _session_call(cfg), layout, key, again=())
+        return await asyncio.to_thread(sessions.delete_one, _session_call(cfg), layout, key)
 
     key = adapter.turns.say_key  # #494: on the recipient's agent
     launch = JobLauncher(adapter.turns, host.queue, _agent_rpc(cfg), lambda: adapter.boots.boot_id, events, key=key)
@@ -954,7 +954,8 @@ def _agent_probes(
         """Deleted, not reset: a reset would make the probe's session again. With it every one an earlier gate left: one
         that ends early leaves its run to the gateway, which may keep the session, or make it, after the delete."""
         call = _session_call(cfg)
-        gone = await asyncio.to_thread(sessions.delete_one, call, layout, key)
+        again = sessions.DELETE_AGAIN_SECONDS  # its run has only just ended
+        gone = await asyncio.to_thread(sessions.delete_one, call, layout, key, again=again)
         # `running` itself and no copy: a probe that begins while the gateway lists them is in it by then
         return await asyncio.to_thread(sessions.delete_probes, call, layout, running) and gone
 

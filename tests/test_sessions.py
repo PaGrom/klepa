@@ -200,7 +200,9 @@ def test_a_delete_the_gateway_cannot_do_yet_is_asked_again_within_seconds(tmp_pa
     """#803: asked right after a turn's end, it was refused, and Core tried again only after a minute."""
     layout, _ = setup(tmp_path)
     waited = []
-    monkeypatch.setattr(module.time, "sleep", waited.append)
+    now = [0.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(module.time, "sleep", lambda seconds: (waited.append(seconds), now.append(now.pop() + seconds)))
     gateway = Gateway([{"key": "agent:main:klepa-job:7"}])
     left = [refusals]
 
@@ -214,7 +216,35 @@ def test_a_delete_the_gateway_cannot_do_yet_is_asked_again_within_seconds(tmp_pa
 
     assert module.delete_jobs(busy, layout) is done
     assert waited == [0.5, 1.0, 2.0, 4.0][:refusals]
-    assert sum(waited) < 10  # Core's stop may wait for it
+
+
+def test_a_delete_that_fails_slowly_is_not_asked_for_ever(tmp_path, monkeypatch):
+    """Core's stop waits for it, and launchd ends Core after 20 s."""
+    layout, _ = setup(tmp_path)
+    now, asked = [0.0], []
+    monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(module.time, "sleep", lambda seconds: now.append(now.pop() + seconds))
+
+    def slow(method, params, seconds):
+        asked.append(params)
+        now.append(now.pop() + 6.0)
+        raise GatewayCallError(method, "UNAVAILABLE", "could not be stopped safely", sent=True)
+
+    assert module.delete_one(slow, layout, KEY, again=module.DELETE_AGAIN_SECONDS) is False
+    assert len(asked) == 2
+
+
+def test_a_persons_session_is_never_deleted_a_second_time_at_once(tmp_path, monkeypatch):
+    """A message may have come meanwhile, and a delete ends its turn."""
+    monkeypatch.setattr(module.time, "sleep", lambda seconds: pytest.fail("asked again"))
+    layout, _ = setup(tmp_path)
+
+    def busy(method, params, seconds):
+        if method == "sessions.list":
+            return {"sessions": [{"key": KEY, "sessionId": "s"} | THE_GATEWAYS]}
+        raise GatewayCallError(method, "UNAVAILABLE", "still active; try again in a moment", sent=True)
+
+    assert begin_anew(busy, layout, KEY, remake=True) == "failed"
 
 
 def test_a_delete_refused_for_good_is_asked_once(tmp_path, monkeypatch):
@@ -227,7 +257,7 @@ def test_a_delete_refused_for_good_is_asked_once(tmp_path, monkeypatch):
     def busy(method, params, seconds):
         raise GatewayCallError(method, "UNAVAILABLE", "still active; try again in a moment", sent=True)
 
-    assert module.delete_one(busy, layout, KEY, again=()) is False  # a reminder's: its loop has others to serve
+    assert module.delete_one(busy, layout, KEY) is False  # a reminder's: its loop has others to serve
 
 
 def test_a_delete_never_unlinks_a_path_outside_the_state_folder_or_not_deleted(tmp_path):

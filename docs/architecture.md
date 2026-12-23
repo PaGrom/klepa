@@ -1677,9 +1677,10 @@ comes through the plugin.
     channel, 30 s for a launch and for a session. A forget is a list and a call for each session, a prune or the jobs'
     cleaning at least one, so a batch may take longer: a stop in the middle of one waits for it, until launchd ends Core
     after 20 s, and what was left is tried again. A probe's session is deleted when the probe ends, with every one an earlier gate left: a gate that ends early leaves its run to the gateway, which may keep the session after the delete.
-    A delete right after a turn's end finds the gateway still putting the run away (`UNAVAILABLE`): it is asked again
-    after 0.5, 1, 2 and 4 s (#803). A reminder's job is asked again by the reminders' own loop, after 2 s first: a
-    pause in the delete would hold the other reminders.
+    A delete right after a turn's end finds the gateway still putting the run away (`UNAVAILABLE`, #803). A background
+    job's and a probe's is asked again after 0.5, 1, 2 and 4 s, and not once 10 s have passed. A reminder's job is asked
+    again by the reminders' own loop, after 2 s first: a pause in the delete would hold the other reminders. A person's
+    session is never asked again at once, for a delete ends its running turn, and one may have begun meanwhile.
     The start gate ends its probes itself when their time is over; their calls have 5 s more, so silent hooks are
     not taken for a refusal.
   - *Nothing private outside it.* The words never stand on a command line, which `ps` shows to every local user (#310,

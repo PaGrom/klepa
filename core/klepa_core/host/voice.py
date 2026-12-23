@@ -143,7 +143,7 @@ class ReminderVoice:
                 self._retry.pop(words, None)
             else:
                 wait = min(self._retry.get(words, (0.0, DELETE_WAIT_SECONDS / 2))[1] * 2, DELETE_WAIT_MAX_SECONDS)
-                self._retry[words] = (now + wait, wait)
+                self._retry[words] = (self.clock() + wait, wait)  # from now: the delete itself may have taken long
 
     async def run(self, stop: asyncio.Event) -> None:
         self.recover()
