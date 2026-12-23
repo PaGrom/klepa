@@ -200,7 +200,7 @@ class Reminders:
         with transaction(self.conn):
             if item is not None:
                 if anew and rule.kind == "once" and matters.open_again(self.conn, item, now.timestamp()):
-                    for old in self.on_item(item, ("active",)):
+                    for old in self.on_item(item):  # what had come goes too: no undo brings it back
                         if int(old["id"]) not in keeps:
                             self._cancelled(old, False)
                 state = self.conn.execute("SELECT state FROM item WHERE id = ?", (item,)).fetchone()[0]
@@ -709,10 +709,15 @@ class Reminders:
     def _comes_again(self, latest: sqlite3.Row, now: float) -> None:
         """A message of an occurrence that is open again comes again in an hour. Moved since it came (#257): a repeat's
         open day still comes again, under the reminder as it is now; a one-off's old time is over, its new one comes.
-        One with a newer occurrence come since is over: that one comes again, not both."""
+        One with a newer occurrence come since is over: that one comes again, not both. So is one from before the thing
+        repeated, once a next day of the thing came."""
         newer = self.conn.execute(
-            "SELECT 1 FROM reminder_firing WHERE reminder_id = ? AND due_at > ? AND state = 'sent' LIMIT 1",
-            (latest["reminder_id"], latest["due_at"]),
+            "SELECT 1 FROM reminder_firing f JOIN reminder r ON r.id = f.reminder_id "
+            "JOIN reminder_firing mine ON mine.id = ? JOIN reminder own ON own.id = mine.reminder_id "
+            "WHERE f.state = 'sent' AND f.due_at > mine.due_at AND (r.id = own.id OR (r.item_id = own.item_id "
+            "AND f.item_occurrence > mine.item_occurrence AND json_extract(own.rule, '$.kind') = 'once' "
+            "AND json_extract(r.rule, '$.kind') <> 'once')) LIMIT 1",
+            (latest["id"],),
         ).fetchone()
         if newer is None and (latest["fired"] == latest["version"] or not _once(latest["rule"])):
             self.conn.execute(
@@ -1828,22 +1833,28 @@ class Reminders:
         those for nobody else: whom the new one does not reach is still reminded by the earlier one (#825). One until
         done is over with no other: it waits (`_heard_later`), and goes on when the other came its last time or was
         taken off.
+        One that came before the thing repeated has no next time of its own to end it: the thing's next day does.
         With no new one (`newer` 0) the occurrence is done, for everybody."""
-        reached, buttons = None, False
+        reached, buttons, repeats = None, False, False
         if newer:
-            new = self.conn.execute("SELECT recipients, until_done FROM reminder WHERE id = ?", (reminder,)).fetchone()
+            new = self.conn.execute(
+                "SELECT recipients, until_done, rule FROM reminder WHERE id = ?", (reminder,)
+            ).fetchone()
             reached = set(json.loads(new["recipients"]))
-            buttons = bool(new["until_done"])
+            buttons, repeats = bool(new["until_done"]), not _once(new["rule"])
         for row in self.conn.execute(
-            "SELECT f.id, f.repeats, f.reminder_id, r.recipients, r.again_times FROM reminder_firing f "
+            "SELECT f.id, f.repeats, f.reminder_id, f.item_occurrence, r.recipients, r.again_times "
+            "FROM reminder_firing f "
             "JOIN reminder r ON r.id = f.reminder_id "
             f"WHERE f.id <> ? AND {FIRING_OPEN} AND f.next_repeat_at IS NOT NULL "
-            "AND (f.reminder_id = ? OR (r.item_id = ? AND f.item_occurrence = ?))",
-            (newer, reminder, item, occurrence),
+            "AND (f.reminder_id = ? OR (r.item_id = ? AND (f.item_occurrence = ? "
+            "OR (? AND f.item_occurrence < ? AND json_extract(r.rule, '$.kind') = 'once'))))",
+            (newer, reminder, item, occurrence, repeats, occurrence),
         ).fetchall():
             people = json.loads(row["recipients"])
             covered = reached is not None and reached.issuperset(people) and row["again_times"] is not None
-            over = reached is None or int(row["reminder_id"]) == reminder or covered
+            past = item is not None and row["item_occurrence"] != occurrence
+            over = reached is None or int(row["reminder_id"]) == reminder or covered or past
             if over:
                 self.conn.execute("UPDATE reminder_firing SET next_repeat_at = NULL WHERE id = ?", (row["id"],))
             for person in people:

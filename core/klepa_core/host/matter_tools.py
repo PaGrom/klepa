@@ -312,9 +312,15 @@ def item_view(box: ToolBox, item: sqlite3.Row) -> dict[str, Any]:
     shown = []
     end = item_end(box.conn, item["id"])
     for row in box.conn.execute(
-        "SELECT * FROM reminder WHERE item_id = ? AND state = 'active' ORDER BY days_before DESC, id", (item["id"],)
+        "SELECT * FROM reminder WHERE item_id = ? AND state IN ('active', 'done') ORDER BY days_before DESC, id",
+        (item["id"],),
     ):
         due = None if row["next_due"] is None else reminders._local(float(row["next_due"]))
+        if row["state"] == "done":  # it came and still comes again: one of the set, which would lose it unnamed
+            if not reminders.still_again(int(row["id"])):
+                continue
+            on = reminders.goes_on(int(row["id"]))
+            due = None if on is None else on[0]
         soon = row["first_at"] is not None and row["next_due"] == row["first_at"]  # it comes, for a day in its lead
         if due and end and not soon and past_end(due, int(row["days_before"]), end, reminders.zone):
             due = None  # it ends there instead (#586, #588)
@@ -606,6 +612,11 @@ NOW_ONCE = (
     "time: now, again: true"
 )
 AT_ONCE = "goes out within seconds: say that it is on its way now, not a time for it"
+TAKEN_OFF = "it comes to them no more, today neither: say so, unless they asked for just that"
+STILL_TODAY = (
+    "it came before the thing repeated: it still comes again for that day, but does not repeat with the thing. Say so "
+    "and offer it; on their yes name the whole set in remind"
+)
 NOT_REPEATED = (
     "it came before the thing repeated and does not repeat with it: say so and offer it; on their yes name the whole "
     "set in remind"
@@ -1637,12 +1648,18 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                 if wanted is None or person != caller.person_id:  # else the model named its own anew just now
                     answers.append(_button_off(reminders, caller, person, asked))
         for reminder in waiting.values() if todo != bool(row["todo"]) else ():
+            if int(reminder["id"]) in {int(one["id"]) for one in outlived}:
+                continue
             _cadence(reminders, caller, reminder, "hour" if todo else "never", MAX_REPEATS)
         # what came before the repeat goes when its day is none of the thing's any more: no done would end it. Else it
         # waits for its done still
         stands = day is not None and day == old_day and occurrence_for(rule, day, 0, day) == day
-        old = [one for one in outlived if wanted is None and not stands and reminders.still_again(int(one["id"]))]
-        for reminder in [*(gone for gone in plan["gone"] if int(gone["id"]) not in waiting), *ended, *replaced, *old]:
+        still = {int(one["id"]) for one in outlived if reminders.still_again(int(one["id"]))}
+        old = [one for one in outlived if wanted is None and not stands and int(one["id"]) in still]
+        stay = {reminder_id for reminder_id in plan["stay"] if reminder_id in still and stands}
+        goes = [one for one in plan["gone"] if int(one["id"]) not in {*waiting, *stay}]
+        was_on = [one for one in goes if one["next_due"] is not None or reminders.still_again(int(one["id"]))]
+        for reminder in [*goes, *ended, *replaced, *old]:
             # by its author: they hear of the whole change below, in one line (#266)
             by = caller.person_id if caller.filing is not None else str(reminder["created_by"])
             reminders.cancel(_actor(caller, reminder), int(reminder["id"]), item_too=False, by=by)
@@ -1663,21 +1680,24 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if new_rule is not None and row["state"] == "done":  # it repeats now: it is to come again
         matters.set_state(box.conn, item, "open", now)
     opened = opened or (row["state"] == "done" and bool(moves))  # a move opens it, with all it has
+    over = [int(one["id"]) for one in reminders.on_item(item, ("done",)) if not reminders.still_again(int(one["id"]))]
     added = [
         _add(box, caller, item, text, rule, entry, False, replaces=until_press.get(nth, ()), keeps=list(waiting))
         for nth, entry in enumerate(plan["new"])
     ]
     answers += [{"status": "ended", "reminder": int(reminder["id"])} for reminder in ended]
     if wanted is None and new_rule is not None:
-        answers += [{"status": "ended", "reminder": int(reminder["id"]), "say": NOT_REPEATED} for reminder in outlived]
+        answers += [
+            {"status": "ended", "reminder": int(reminder["id"]), "say": NOT_REPEATED}
+            for reminder in outlived if not stands or reminders.goes_on(int(reminder["id"])) is None
+        ]  # fmt: skip
     if matters.is_over(box.conn, item):  # nothing of it comes, what a waiting one would replace neither
         added = [one | {"say": WAITS_FOR_PRESS} if one["status"] == WAITS else one for one in added]
     if wanted is not None or opened:  # those nothing more comes of; beside them those that still come
         named = {answer.get("reminder") for answer in [*answers, *added]} | {int(one["id"]) for one in outlived}
         comes = {int(reminder["id"]): (reminder, reminders.to_come(reminder))
                  for reminder in reminders.on_item(item, ("active",)) if int(reminder["id"]) not in named}  # fmt: skip
-        spent = [int(reminder["id"]) for reminder in reminders.on_item(item, ("done",))
-                if int(reminder["id"]) not in named and not reminders.still_again(int(reminder["id"]))]  # fmt: skip
+        spent = [reminder_id for reminder_id in over if reminder_id not in named]
         spent += [reminder_id for reminder_id, (_, moment) in comes.items() if moment is None]
         spent = spent if wanted is not None else []
         answers += [{"status": "ended", "reminder": reminder_id} for reminder_id in spent]
@@ -1687,12 +1707,16 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             for reminder_id, (reminder, moment) in comes.items() if (spent or opened) and moment is not None
         ]  # fmt: skip
     answers += added
+    answers += _taken_off(reminders, item, plan["new"], was_on, old) if wanted != [] else []
     said = {answer.get("reminder") for answer in answers}
-    for reminder in reminders.on_item(item) if touched else ():  # one that another had taken over from (#825)
-        on = None if int(reminder["id"]) in said else reminders.goes_on(int(reminder["id"]))
-        if on is not None:
-            answers.append({"status": "comes again", "reminder": int(reminder["id"]),
-                            "when": reminders.moment(on[0]), "for": reminders.names(on[1])})  # fmt: skip
+    earlier = {int(one["id"]) for one in outlived}
+    for reminder in reminders.on_item(item) if touched or earlier else ():  # one another had taken over from (#825)
+        goes_on = None if int(reminder["id"]) in said else reminders.goes_on(int(reminder["id"]))
+        if goes_on is not None:
+            again = {"status": "comes again", "reminder": int(reminder["id"]),
+                     "when": reminders.moment(goes_on[0]), "for": reminders.names(goes_on[1])}  # fmt: skip
+            offer = int(reminder["id"]) in earlier and wanted is None and new_rule is not None
+            answers.append(again | {"say": STILL_TODAY} if offer else again)
     if caller.filing is None:  # a filing's change is told by its own notice
         reminders.tell_authors(row, caller.person_id, touched)
     changed: dict[str, Any] = {
@@ -1701,9 +1725,10 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         else f"m{matter['id'] if matter is not None else row['matter_id']}",
         "say": "Changed. Say it in your own words; Core adds nothing",
     }  # fmt: skip
-    over = new_rule is not None and not plan["new"] and not reminders.on_item(item, ("active",))
+    none = new_rule is not None and not plan["new"] and not reminders.on_item(item, ("active",))
+    none = none and not any(answer["status"] == "comes again" for answer in answers)
     # each came as a one-off: none comes under the repeat. One who named the set knows what they asked for
-    if over and wanted is None and (outlived or reminders.on_item(item, ("done",))):
+    if none and wanted is None and (outlived or reminders.on_item(item, ("done",))):
         changed["say"] = "Changed, but it has no reminder now: say so and offer one (remind)"
     if row["matter_id"] is not None or matter is not None or params.get("private"):
         changed["seen_by"] = _item_seen_by(box, caller, item)
@@ -1721,6 +1746,25 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         if caller.filing is not None and placed.get("status") in ("adopted", "added"):  # told, with no button (I9)
             _filed(box, caller, "period", item, int(placed["row"][1:]))
     return changed
+
+
+def _taken_off(
+    reminders: Reminders, item: int, new: list[_Entry], gone: list[sqlite3.Row], old: list[sqlite3.Row]
+) -> list[dict[str, Any]]:
+    """Whom nothing of the thing reminds any more, now that a set was named without theirs; and of one from before the
+    repeat, that it stops for the day it came for: neither was asked for in so many words."""
+    left = {who for entry in new for who in entry.recipients}
+    for one in reminders.on_item(item):
+        if one["next_due"] is not None or reminders.still_again(int(one["id"])):
+            left |= set(json.loads(one["recipients"]))
+    answers = []
+    for reminder in [*gone, *old]:
+        before = reminder["next_due"] is None and Rule.from_json(str(reminder["rule"])).kind == "once"
+        people = [who for who in json.loads(reminder["recipients"]) if before or who not in left]
+        if people:
+            answers.append({"status": "taken off", "reminder": int(reminder["id"]), "for": reminders.names(people),
+                            "say": TAKEN_OFF})  # fmt: skip
+    return answers
 
 
 def _cadence(
@@ -1757,13 +1801,10 @@ def _reconciled(
     """§5.9 call 5: the wanted set against what the item has. Same day, time and people: kept, its cadence changed
     in place if it differs; the rest of what it has goes; the rest of what is wanted comes."""
     if wanted is None:
-        return {"gone": [], "cadence": [], "new": []}
+        return {"gone": [], "cadence": [], "new": [], "stay": []}
     moved = {int(reminder["id"]): entry for reminder, entry in moves}
-    have, old = [], []
+    have, old, stay = [], [], []
     for reminder in reminders.on_item(item):  # one that came its last time may still wait for its ✅
-        if int(reminder["id"]) in outlived:  # named again it is set anew, with the repeat: the old one goes
-            old.append(reminder)
-            continue
         entry = moved.get(int(reminder["id"]))
         key = entry.key() if entry is not None else (
             int(reminder["days_before"]), str(reminder["at_time"]), bool(reminder["exact"]),
@@ -1771,6 +1812,11 @@ def _reconciled(
         )  # fmt: skip
         cadence = (bool(reminder["until_done"]), str(reminder["again_every"]) if reminder["until_done"] else None,
                    reminder["again_times"] if reminder["until_done"] else None)  # fmt: skip
+        if int(reminder["id"]) in outlived:  # named again it is set anew, with the repeat: the old one goes
+            old.append(reminder)
+            if any((key, cadence) == (entry.key(), entry.cadence()) for entry in wanted):
+                stay.append(int(reminder["id"]))  # but for the day it came for, when just that is named
+            continue
         have.append((reminder, key, cadence))
     gone, cadence_changes, new = [], [], []
     left = list(have)
@@ -1783,7 +1829,7 @@ def _reconciled(
         if match[2] != entry.cadence():
             cadence_changes.append((match[0], entry))
     gone = [*old, *(found[0] for found in left)]
-    return {"gone": gone, "cadence": cadence_changes, "new": new}
+    return {"gone": gone, "cadence": cadence_changes, "new": new, "stay": stay}
 
 
 COMES_AGAIN: dict[str, Any] = {

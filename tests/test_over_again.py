@@ -302,7 +302,10 @@ def test_the_day_before_named_again_comes_every_month(box, first):  # noqa: F811
 def test_made_monthly_the_one_that_came_is_said_not_to_repeat(box):  # noqa: F811
     rent(box)
     answers = call(box, "plan", {"id": "i1"} | MONTHLY)["reminders"]
-    assert [(one["status"], "offer" in str(one.get("say"))) for one in answers] == [("moved", False), ("ended", True)]
+    assert [(one["status"], "offer" in str(one.get("say"))) for one in answers] == [
+        ("moved", False),
+        ("comes again", True),
+    ]
 
 
 def test_moved_a_monthly_thing_ends_what_came_before_it_repeated(box):  # noqa: F811
@@ -398,3 +401,18 @@ def test_made_a_bill_what_came_before_goes_too(box):  # noqa: F811
     rent(box, comes_again={"every": "hour", "until_done": True})
     call(box, "plan", {"id": "i1", "kind": "due", "nudge": True} | MONTHLY)
     assert rows(box[0].conn, "SELECT DISTINCT state FROM reminder") == [("cancelled",)]
+
+
+def test_what_waits_to_be_replaced_is_not_woken_either(box):  # noqa: F811
+    """Told once, it came every hour while its replacement waited for the press."""
+    turn(box, OWNER, "run-1", "the class on the 16th, tell Member", 10)
+    once = {"for": "member", "days_before": 1, "time": "10:00"}
+    call(box, "plan", {"text": "the class", "date": "2027-01-16", "todo": False, "remind": [once]})
+    at(box, 2027, 1, 15, 10, 0)
+    assert len(sent(box, 60)) == 1
+    turn(box, OWNER, "run-3", "what does the letter say?", 12)
+    a_letter(box)
+    anew = {"text": "pay for the class", "todo": True, "remind": [once | {"time": "20:00"}]} | MONTHLY
+    answers = call(box, "plan", {"id": "i1"} | anew, run_id="run-3")["reminders"]
+    assert WAITS in [one["status"] for one in answers]
+    assert told(box, 15, 0) == 1

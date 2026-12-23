@@ -1450,7 +1450,8 @@ def test_a_change_says_when_an_occurrence_waiting_comes_again(box):
     reminders.clock = lambda: NOW + 3600  # 10:00: it came at 09:30
     reminders.fire_due()
     [listed] = loose(box)
-    assert (listed["reminders"], listed["waits_done"]) == ([], "2027-01-15")  # came, not done
+    [goes_on] = listed["reminders"]  # came, not done: it still comes
+    assert (goes_on["next"]["time"], listed["waits_done"]) == ("11:00", "2027-01-15")
     answer = call(box, "plan", {"id": item, "remind": [{"comes_again": {"every": "day", "until_done": True}}]})
     assert answer["reminders"][0]["applies"] == "now: the last one comes again"
 
