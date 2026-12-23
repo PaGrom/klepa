@@ -28,6 +28,7 @@ from ..aio import sleep_or_stop
 from ..events import EventLog
 from ..journal import InboundJournal, message_of, thread_of
 from ..topics import tab_of
+from . import gatewaycall
 from .intake import JOIN_SECONDS
 from .ledger import LOOKBACK_SECONDS
 from .queue import PART_STRIDE, HostQueue, late
@@ -256,7 +257,7 @@ class FileTurns:
             log.warning("a file turn failed to start: %s", type(exc).__name__)  # its text carries a person's files
             self.turns.give_up(run_id)
             self._refused.add(run_id)
-            self.events.log("file_turn_failed", {"error": type(exc).__name__})
+            self.events.log("file_turn_failed", gatewaycall.failure(exc))
             return False
         self.events.log("file_turn_started", {"chat_id": int(row["chat_id"])})
         return True

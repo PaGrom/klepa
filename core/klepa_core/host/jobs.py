@@ -12,6 +12,7 @@ import logging
 from collections.abc import Awaitable, Callable
 
 from ..events import EventLog
+from . import gatewaycall
 from .queue import HostQueue
 from .turns import JOB_PREFIX, TurnRegistry, job_key
 
@@ -58,7 +59,7 @@ class JobLauncher:
         except Exception as exc:  # the gateway refused or did not answer: the reader counts it apart
             log.warning("a job's launch failed: %s", type(exc).__name__)  # its text may carry a record's words
             self.turns.ended(run_id)
-            self.events.log("job_launch_failed", {"error": type(exc).__name__})
+            self.events.log("job_launch_failed", gatewaycall.failure(exc))
             return False
         self.events.log("job_launched", {})
         return True

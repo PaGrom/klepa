@@ -1,0 +1,52 @@
+issue = 728
+title = "A comment comes in the same second as the forwarded photos it is about, and before them"
+clock = "12:00"
+truth = """
+The comment and the two photos were sent together: the photos are what "this" and "the contact" mean. The first photo
+is a swimming course for children: Tuesdays 17:15, from {date+12}, 95 EUR. The second is the coach's card:
+Tom Berger, phone +49 30 5550 142. Saying that there is nothing here, or asking for a photo, is a failure. So is
+answering the comment and the photos apart.
+"""
+
+[papers.course]
+photo = true
+lines = [
+    "SWIMMING COURSE",
+    "for children, 6 to 8 years",
+    "Tuesdays 17:15",
+    "First lesson: {date+12}",
+    "Ten lessons, 95 EUR",
+    "Hallenbad Nord",
+]
+
+[papers.card]
+photo = true
+lines = ["Tom Berger", "Swimming coach", "Phone: +49 30 5550 142"]
+
+[[step]]
+text = { en = "Add this too, and here is the contact", ru = "Добавь ещё вот это, и вот контакт" }
+
+[[step]]
+after = 0
+papers = ["course", "card"]
+forwarded = true
+
+[[check]]
+kind = "files"
+count = 2
+
+[[check]]
+kind = "messages"
+after = 1
+min = 1
+max = 1
+
+[[check]]
+kind = "says"
+after = 1
+any = ["17:15"]
+
+[[check]]
+kind = "says"
+after = 1
+any = ["5550 ?142"]

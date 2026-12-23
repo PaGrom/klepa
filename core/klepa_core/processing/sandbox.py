@@ -18,6 +18,7 @@ import contextlib
 import errno
 import functools
 import os
+import re
 import signal
 import stat
 import subprocess
@@ -60,7 +61,9 @@ SHARED_FOLDERS = tuple(
 # The limits a reader starts with (spec 8: rlimit), set by Core's own interpreter, which then becomes sandbox-exec: no
 # core dump, since one would hold the file's content, and no file past the size. Python ignores SIGPIPE and SIGXFSZ,
 # and a program it starts would inherit that: they are put back first. Memory has no limit that macOS enforces; the
-# limits on pages, pixels and seconds bound it instead.
+# limits on pages, pixels and seconds bound it instead. The program's environment comes under other names and is put
+# right only for it: a module chooses its own, and one of the loader's (DYLD_INSERT_LIBRARIES) would otherwise bring
+# its code into this interpreter, which no sandbox holds yet.
 _LIMITS = (
     "import os, resource, signal, sys\n"
     "signal.signal(signal.SIGPIPE, signal.SIG_DFL)\n"
@@ -68,8 +71,18 @@ _LIMITS = (
     "resource.setrlimit(resource.RLIMIT_CORE, (0, 0))\n"
     "size = int(sys.argv[1])\n"
     "resource.setrlimit(resource.RLIMIT_FSIZE, (size, size))\n"
-    "os.execv(sys.argv[2], sys.argv[2:])\n"
+    "files = int(sys.argv[2])\n"
+    "if files: resource.setrlimit(resource.RLIMIT_NOFILE, (files, files))\n"
+    "env = {name[2:]: value for name, value in os.environ.items() if name[:2] == 'E_'}\n"
+    "os.execve(sys.argv[3], sys.argv[3:], env)\n"
 )
+# A module's open files (#635): one it has deleted and still writes is seen by no look at its folder, so they are few,
+# and none is larger than its folder may be.
+MODULE_OPEN_FILES = 256
+# sandbox-exec gets a module's variables before the sandbox stands. The loader's (DYLD_) would bring a library into it
+# where System Integrity Protection is off; those of macOS's own libraries, as MallocLogFile, are not all capitals.
+MODULE_ENV = re.compile(r"(?!DYLD_)[A-Z][A-Z0-9_]*")
+MODULE_FILE_BYTES = 100 << 20
 
 
 class ProcessingStopped(Exception):
@@ -135,17 +148,27 @@ def _subpaths(paths: Sequence[Path]) -> str:
     return " ".join(f"(subpath {_quote(_real(path))})" for path in paths)
 
 
-def _usage(folder: Path, stop_at: int) -> tuple[int, int]:
-    """Bytes and entries below a folder; counting stops once the entries pass `stop_at`."""
+def usage(folder: Path, stop_at: int) -> tuple[int, int]:
+    """Bytes and entries below a folder; counting stops once the entries pass `stop_at`. A file counts what it says or
+    what it takes, whichever is more. What cannot be looked into may hold anything: it is more than `stop_at`."""
     size = count = 0
-    for root, folders, files in os.walk(folder):
+    closed: list[OSError] = []
+
+    def failed(error: OSError) -> None:
+        if not isinstance(error, (FileNotFoundError, NotADirectoryError)):  # else it is gone since it was listed
+            closed.append(error)
+
+    for root, folders, files in os.walk(folder, onerror=failed):
         for name in (*folders, *files):
             count += 1
-            with contextlib.suppress(OSError):
-                size += os.lstat(os.path.join(root, name)).st_size
-        if count > stop_at:
+            try:
+                entry = os.lstat(os.path.join(root, name))
+                size += max(entry.st_size, entry.st_blocks * 512)
+            except OSError as error:
+                failed(error)
+        if count > stop_at or closed:
             break
-    return size, count
+    return size, max(count, stop_at + 1) if closed else count
 
 
 def open_written(path: Path) -> BinaryIO:
@@ -244,18 +267,9 @@ class Sandbox:
         name = Path(argv[0]).name
         with _fresh(job / ".stdout") as out, _fresh(job / ".stderr") as err:
             process = await asyncio.create_subprocess_exec(
-                sys.executable,
-                "-I",
-                "-S",
-                "-c",
-                _LIMITS,
-                str(self.max_file_bytes),
-                str(SANDBOX_EXEC),
-                "-p",
-                self.profile(job, gpu=gpu),
-                *argv,
+                *_limited(self.max_file_bytes, self.profile(job, gpu=gpu), argv),
                 cwd=job,
-                env=environment,
+                env=_handed(environment),
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=out,
                 stderr=err,
@@ -277,7 +291,7 @@ class Sandbox:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(process.wait(), WATCH_SECONDS)
                 return
-            size, count = await asyncio.to_thread(_usage, job, self.max_job_files)
+            size, count = await asyncio.to_thread(usage, job, self.max_job_files)
             if size > self.max_job_bytes or count > self.max_job_files:
                 raise ProcessingStopped(
                     f"{name} wrote more than {self.max_job_bytes >> 20} MB or {self.max_job_files} files"
@@ -288,6 +302,98 @@ async def _kill(process: asyncio.subprocess.Process) -> None:
     with contextlib.suppress(ProcessLookupError):
         os.killpg(process.pid, signal.SIGKILL)
     await process.wait()
+
+
+# What a module's Python needs of macOS: the loader's cache and libraries, time zones, the certificates' folder.
+MODULE_SYSTEM = tuple(
+    Path(folder)
+    for folder in (
+        "/usr/lib",
+        "/System/Library",
+        "/System/Volumes/Preboot/Cryptexes",
+        "/private/var/db/dyld",
+        "/usr/share/zoneinfo",
+        "/usr/share/zoneinfo.default",
+        "/private/var/db/timezone",
+        "/private/etc/ssl",
+    )
+)
+MODULE_CODE = MODULE_SYSTEM[:3]  # of these, what may be loaded as code
+
+
+def module_profile(python: Path, bundle: Path, data_dir: Path, ports: Sequence[int]) -> str:
+    """What a module's process may do (#635). Unlike a reader it has hosts to send to, so nothing is allowed but this:
+    to read its bundle, its Python and macOS's own libraries, to write its folder, to reach its own ports of Core's.
+    Of any other path it may learn that it exists, its size and its times, since Python looks on its way to each of
+    these; of other processes nothing."""
+    program = _real(python)
+    runtime = program.parents[1]
+    data = _real(data_dir.parent) / data_dir.name
+    if data.is_symlink():  # what it points at would be opened to the module
+        raise ValueError("a module's folder may not be a link")
+    rules = [
+        "(version 1)",
+        "(deny default)",
+        f"(allow process-exec (literal {_quote(program)}))",  # sandbox-exec becomes it; with no fork it runs no more
+        "(allow signal (target self))",
+        "(allow sysctl-read)",
+        # both: what another process was started with, its keys among it, can be read either way
+        '(deny sysctl-read (sysctl-name-prefix "kern.proc"))',
+        "(deny process-info* (target others))",
+        "(allow file-read-metadata)",
+        '(allow file-read* (literal "/") (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random") '
+        f"{_subpaths((*MODULE_SYSTEM, runtime, bundle, data))})",
+        f"(allow file-map-executable {_subpaths((*MODULE_CODE, runtime))})",
+        f'(allow file-write* {_subpaths((data,))} (literal "/dev/null"))',
+        f"(deny file-write-unlink file-write-create (literal {_quote(data)}))",  # it stays the folder Core made
+        "(deny file-write-xattr)",  # attributes and resource forks take room that no look at the folder counts
+        "(deny system-fcntl (fcntl-command F_PREALLOCATE))",  # it goes past the limit on a file's size
+        *(f'(allow network-outbound (remote tcp4 "localhost:{int(port)}"))' for port in ports),
+    ]
+    return "\n".join(rules)
+
+
+async def start_module(
+    argv: Sequence[str], profile: str, *, cwd: Path, env: Mapping[str, str], limit: int = 1 << 16
+) -> asyncio.subprocess.Process:
+    """A program that stays open and talks over its stdin and stdout. What it says on stderr is outside text nobody
+    asked for, and goes nowhere. `limit` is the longest line Core reads of it."""
+    if refused := sorted(name for name in env if not MODULE_ENV.fullmatch(name)):
+        raise ValueError(f"a module may not have the variables {', '.join(refused)}")
+    return await asyncio.create_subprocess_exec(
+        *_limited(MODULE_FILE_BYTES, profile, argv, open_files=MODULE_OPEN_FILES),
+        cwd=cwd,
+        env=_handed(env),
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        start_new_session=True,
+        limit=limit,
+    )
+
+
+async def stop_module(process: asyncio.subprocess.Process) -> None:
+    """Ends it whatever it is doing. The caller has stopped reading: what it wrote and nobody read is thrown away here,
+    since asyncio calls a process ended only once its output is read to the end."""
+    if process.returncode is None:  # of one that ended by itself, the number may be another program's by now
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+    if process.stdout is not None:
+        while await process.stdout.read(1 << 16):
+            pass
+    await process.wait()
+
+
+def _handed(env: Mapping[str, str]) -> dict[str, str]:
+    """The program's environment as the launcher takes it."""
+    return {f"E_{name}": value for name, value in env.items()}
+
+
+def _limited(max_file_bytes: int, profile: str, argv: Sequence[str], *, open_files: int = 0) -> tuple[str, ...]:
+    """The command that runs `argv` under a profile, with the limits of every program Core puts in the sandbox. With no
+    `open_files` it may open as many as Core."""
+    launcher = (sys.executable, "-I", "-S", "-c", _LIMITS, str(max_file_bytes), str(open_files))
+    return (*launcher, str(SANDBOX_EXEC), "-p", profile, *argv)
 
 
 def sandbox_for(processing: ProcessingConfig, private: Sequence[Path]) -> Sandbox:

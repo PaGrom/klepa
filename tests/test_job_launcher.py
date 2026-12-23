@@ -1,11 +1,13 @@
 """1b-4: in channel mode Core starts each background unit as a job of the gateway's agent RPC, on its own session."""
 
 import asyncio
+import json
 
 import pytest
 
 from helpers import OWNER, Clock, host_peers, reader_of, record
 from klepa_core.events import EventLog
+from klepa_core.host.gatewaycall import GatewayCallError
 from klepa_core.host.jobs import JobLauncher
 from klepa_core.host.queue import HostQueue
 from klepa_core.host.turns import TurnRegistry, job_key
@@ -67,6 +69,17 @@ def test_a_launch_the_gateway_refused_ends_its_run_and_is_told_by_the_errors_kin
     assert conn.execute("SELECT ended_at IS NOT NULL FROM host_run").fetchone()[0] == 1
     [(kind, data)] = conn.execute("SELECT kind, data FROM event_log").fetchall()
     assert (kind, data) == ("job_launch_failed", '{"error": "RuntimeError"}')
+
+
+def test_a_launch_that_failed_at_the_gateway_is_told_with_its_code(unit):
+    conn, _, _, message, _ = unit
+
+    async def rpc(params):
+        raise GatewayCallError("agent", "TIMEOUT", params["message"], sent=True)
+
+    assert asyncio.run(launcher(unit, rpc)(message)) is False
+    [(data,)] = conn.execute("SELECT data FROM event_log WHERE kind = 'job_launch_failed'").fetchall()
+    assert json.loads(data) == {"error": "GatewayCallError", "code": "TIMEOUT"}
 
 
 @pytest.mark.parametrize("case", ["no_boot", "no_text"])

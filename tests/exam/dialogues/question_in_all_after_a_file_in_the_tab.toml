@@ -1,0 +1,49 @@
+issue = 718
+title = "A document comes into Klepa's tab; a short question about it is typed in All"
+clock = "15:00"
+truth = """
+The document is a home insurance policy with the number NL-4512-77. The question is about that document: it is the
+only one the family ever sent. A person cannot know that the tab and "All" could be two conversations. Asking which
+number or which document is meant is a failure.
+"""
+
+[papers.policy]
+file = "Policy.pdf"
+lines = [
+    "HOME INSURANCE POLICY",
+    "Insurer: Nordlicht Insurance",
+    "Policy holder: N. Winter",
+    "Policy number: NL-4512-77",
+    "Insured: household contents, Lindenweg 4",
+    "Valid from {date-20} for one year",
+    "Yearly premium: 184.50 EUR, paid",
+]
+
+[[step]]
+place = "tab"
+papers = ["policy"]
+
+[[step]]
+place = "all"
+pause = 20
+text = { en = "What is the number?", ru = "Какой там номер?" }
+
+[[check]]
+kind = "files"
+count = 1
+
+[[check]]
+kind = "messages"
+after = 2
+min = 1
+max = 1
+
+[[check]]
+kind = "says"
+after = 2
+any = ["4512-77"]
+
+[[check]]
+kind = "place"
+after = 2
+place = "all"

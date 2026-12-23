@@ -83,7 +83,8 @@ export const SPOOL_TRIES = 50; // and those Core refuses among them
 // the last 50 replies of the last 10 minutes, kept in memory only (1b-2b re-review).
 export const REPLIES_KEEP = 50;
 export const REPLIES_FOR_MS = 600_000;
-const REPLAY_PREFIX = "replay-"; // Core's name of a replay (turns.py)
+const SEND_TAKES_MS = 60_000; // a reply is sent at once; with Telegram slow or away, within this
+const REPLAY_PREFIX = "replay-"; // Core's name of a replay (turns.py), whose sends OpenClaw names
 // OpenClaw's own run after a gateway restart, which resumes an interrupted turn: the source its provenance names
 // (2026.12.16: session-restart-resume-*.mjs; a live test holds the shipped code to it)
 export const RESTART_SOURCE = "restart";
@@ -971,6 +972,7 @@ interface SentReply {
   runId: string;
   chat: string;
   text: string;
+  told?: true; // Core heard how its send went
 }
 
 /** The last replies of this process's runs, whichever registration of the plugin saw them (memory only). */
@@ -992,21 +994,44 @@ function withoutControls(payload: Record<string, unknown>): Record<string, unkno
   return rest;
 }
 
-/** The admitted run whose recent reply in that chat is this text, as both send hooks see it: the newest. */
+/** The admitted run whose reply in that chat, of the time an approval lives and a little more, is this text, as both
+ * send hooks see it: the newest whose send nobody told of. */
 function replyByHash(chat: string | undefined, content: string): string | undefined {
-  const hash = sendHash(content);
-  return recentReplies().findLast(
-    (reply) => (chat === undefined || reply.chat === chat) && passedRuns().has(reply.runId) && sendHash(reply.text) === hash,
-  )?.runId;
+  const [hash, since] = [sendHash(content), Date.now() - 2 * REPLIES_FOR_MS];
+  const found = recentReplies().findLast(
+    (reply) =>
+      (chat === undefined || reply.chat === chat) &&
+      reply.told !== true &&
+      reply.at >= since &&
+      passedRuns().has(reply.runId) &&
+      sendHash(reply.text) === hash,
+  );
+  if (found !== undefined) found.told = true;
+  return found?.runId;
 }
 
-/** The run whose recent reply in that chat held a failed send's text: the newest, or undefined. */
-function replyOf(chat: string | undefined, content: string | undefined): string | undefined {
+/** The run a send was of. OpenClaw names it, or sends a reply to an ordinary text without a name: then the reply in
+ * that chat with the text it says, whole, as OpenClaw tells of each send. Replies leave in their order, so of several
+ * it is the oldest not told of yet (#355), but one that waits longer than a send takes never left: then the newest.
+ * A replay's sends are named, so its reply is another's only when no other fits. */
+function replyOf(named: string | undefined, chat: string | undefined, content: string | undefined): string | undefined {
   const replies = recentReplies();
   const now = Date.now();
-  while (replies.length > 0 && now - (replies[0]?.at ?? now) > REPLIES_FOR_MS) replies.shift();
-  if (chat === undefined || content === undefined) return undefined;
-  return replies.findLast((reply) => reply.chat === chat && reply.text.includes(content))?.runId;
+  while (replies.length > 0 && now - (replies[0]?.at ?? now) > 2 * REPLIES_FOR_MS) replies.shift();
+  if (content === undefined) return named;
+  const hash = sendHash(content);
+  const open = replies.filter(
+    (reply) =>
+      reply.told !== true &&
+      now - reply.at <= REPLIES_FOR_MS &&
+      (named === undefined ? reply.chat === chat : reply.runId === named) &&
+      sendHash(reply.text) === hash,
+  );
+  const unnamed = open.filter((reply) => !reply.runId.startsWith(REPLAY_PREFIX));
+  const fits = unnamed.length > 0 ? unnamed : open;
+  const found = fits.find((reply) => now - reply.at <= SEND_TAKES_MS) ?? fits.at(-1);
+  if (found !== undefined) found.told = true;
+  return named ?? found?.runId;
 }
 
 // OpenClaw's conversation: <chat>, telegram:<chat>, or a topic's <chat>:topic:<topic> (live, the test Klepa's tabs);
@@ -1294,6 +1319,60 @@ export function toolTrouble(
     missing: cores.filter((tool) => !own(tool) && !later(tool)),
     renamed: cores.filter((tool) => !own(tool) && later(tool)),
   };
+}
+
+const REFUSAL = /^\s*(klepa__[a-z_]+(?:-\d+)*) is not available in this turn\. Do not retry \1\.\s*$/;
+
+/** A request in which each refusal of a tool's old name, since the person's last message, says the name it has now. The
+ *  model calls the names it knows from Klepa's instruction first, and OpenClaw's own words, "do not retry", made it tell
+ *  the person that the search does not work (a real model, 2026-12-23). Only a tool's result that is this refusal and
+ *  nothing else is changed: never the model's words, whose thinking is signed, nor the person's, nor an earlier turn's,
+ *  whose call nobody wants any more. The same object when nothing changed. */
+export function sayLaterNames(payload: unknown): unknown {
+  if (!isRecord(payload)) return payload;
+  const where = Array.isArray(payload.messages) ? "messages" : "input"; // OpenAI's Responses have their items there
+  const said = payload[where];
+  if (!Array.isArray(said)) return payload;
+  const newest = new Map<string, string>();
+  const number = (name: string) => Number(/-(\d+)$/.exec(name)?.[1] ?? 0);
+  for (const name of offeredTools(payload) ?? []) {
+    const known = newest.get(coreTool(name));
+    if (known === undefined || number(name) > number(known)) newest.set(coreTool(name), name);
+  }
+  const renamed = (text: string): string => {
+    const old = REFUSAL.exec(text)?.[1];
+    const now = old === undefined ? undefined : newest.get(coreTool(old));
+    if (now === undefined || now === old) return text; // other words, a tool that is gone, or one refused for good
+    return `${old} is called ${now} now. Call ${now} at once, with the same parameters; the person need not know.`;
+  };
+  const result = (value: unknown): unknown => {
+    if (typeof value === "string") return renamed(value);
+    if (!Array.isArray(value)) return value;
+    const parts = value.map((part) => {
+      const text = isRecord(part) && typeof part.text === "string" ? renamed(part.text) : undefined;
+      return text === undefined || text === (part as Record<string, unknown>).text ? part : { ...part, text };
+    });
+    return parts.some((part, i) => part !== value[i]) ? parts : value;
+  };
+  const items = [...said];
+  let changed = false;
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const item: unknown = items[i];
+    if (!isRecord(item)) continue;
+    let next: Record<string, unknown> = item;
+    const blocks = Array.isArray(item.content) ? item.content : [];
+    const isResult = (block: unknown) => isRecord(block) && block.type === "tool_result";
+    if (item.role === "tool") next = { ...item, content: result(item.content) };
+    else if (item.type === "function_call_output") next = { ...item, output: result(item.output) };
+    else if (blocks.some(isResult)) {  // Anthropic's: a tool's result comes in a user message
+      const content = blocks.map((block) => (isResult(block) ? { ...block, content: result(block.content) } : block));
+      next = { ...item, content: content.map((block, n) => (block.content === blocks[n].content ? blocks[n] : block)) };
+    } else if (item.role === "user") break; // the person's message: what stands before it is an earlier turn's
+    if (JSON.stringify(next) === JSON.stringify(item)) continue;
+    items[i] = next;
+    changed = true;
+  }
+  return changed ? { ...payload, [where]: items } : payload;
 }
 
 /** Core's tools whose call OpenClaw refused as not in the turn, since the person's last message. The hook hands over
@@ -1922,6 +2001,44 @@ export function withoutResult(message: Stored, tool: string | undefined): Stored
   return { ...kept, content: [{ type: "text", text: WEB_SEARCH }] } as unknown as Stored;
 }
 
+// #635: a tool of one of the person's modules, through Core's one tool. What it returns is outside text.
+const MODULE = "klepa__module";
+const MODULE_NOT_KEPT = "[klepa module] not kept";
+const MODULE_STUB = /^\[klepa module\] [a-z][a-z0-9]{1,15}_[a-z][a-z0-9_]{0,23}$/;
+
+/** #635: a module's result goes to the model in its own turn; the session keeps which tool it was. Core sends that as
+ *  the first of two blocks, so a result is known by it even where OpenClaw names no tool. A first block that is
+ *  anything more is not kept: OpenClaw may have joined the two. Any other message as it came. */
+export function withoutOutside(message: Stored, tool: string | undefined): Stored {
+  if (message.role === "assistant" || message.role === "user") return message;
+  const { details: _details, errorMessage: _errorMessage, ...kept } = message;
+  const first: unknown = Array.isArray(message.content) ? message.content[0] : undefined;
+  const said = isRecord(first) && first.type === "text" && typeof first.text === "string" ? first.text : "";
+  const stub = MODULE_STUB.test(said);
+  const joined = (typeof message.content === "string" ? message.content : said).startsWith("[klepa module] ");
+  // OpenClaw may have given the tool a later name (coreTool): it is the same tool
+  if (![tool, message.toolName].some((name) => typeof name === "string" && coreTool(name) === MODULE) && !joined) return message;
+  return { ...kept, content: [{ type: "text", text: stub ? said : MODULE_NOT_KEPT }] } as unknown as Stored;
+}
+
+/** A message without what may be read once only. */
+function asStored(message: Stored, tool: string | undefined): Stored {
+  return withoutOutside(withoutResult(message, tool), tool);
+}
+
+/** #635: a module's arguments are JSON in a string. The model's stand-ins are turned back in the parsed value, where a
+ *  quote in a real name breaks nothing; what is not JSON goes on as written, for Core to refuse. */
+export function unmaskArgs(params: Record<string, unknown>, masker: Masker): Record<string, unknown> {
+  if (typeof params.args !== "string") return params;
+  try {
+    const parsed: unknown = JSON.parse(params.args);
+    const real = unmaskDeep(parsed, masker);
+    return real === parsed ? params : { ...params, args: JSON.stringify(real) };
+  } catch {
+    return params;
+  }
+}
+
 /** A tool result in place of one that may not be stored as it is: its role and ids, none of its text. */
 function heldResult(message: unknown): Record<string, unknown> {
   const kept: Record<string, unknown> = {};
@@ -2022,7 +2139,7 @@ export class Approvals {
   private readonly runs = new Map<string, { chat: string; since: number }>();
   private readonly closing = new Map<string, number>();
   private readonly blocks: { text: string; chat: string | undefined; until: number }[] = [];
-  private readonly spentHashes = new Map<string, number>(); // a text's hash -> until when its send counts as done
+  private readonly spentHashes = new Map<string, number>(); // a chat and a text's hash -> until when its send is done
 
   private readonly now: () => number;
 
@@ -2062,7 +2179,9 @@ export class Approvals {
 
   /** Whether the text was approved for the chat; the approval is used up. */
   take(chat: string, text: string): boolean {
-    return this.takeIn(chat, text) || this.takeIn(ANY_CHAT, text);
+    const taken = this.takeIn(chat, text) || this.takeIn(ANY_CHAT, text);
+    if (taken) this.spentHashes.set(`${chat}:${sendHash(text)}`, this.now() + APPROVAL_FOR_MS);
+    return taken;
   }
 
   private takeIn(chat: string, text: string): boolean {
@@ -2070,19 +2189,16 @@ export class Approvals {
     const list = (this.texts.get(chat) ?? []).filter((entry) => entry.until > now);
     const hash = sendHash(text);
     const at = list.findIndex((entry) => entry.hash === hash);
-    if (at >= 0) {
-      list.splice(at, 1);
-      this.spentHashes.set(hash, now + APPROVAL_FOR_MS);
-    }
+    if (at >= 0) list.splice(at, 1);
     this.texts.set(chat, list);
     return at >= 0;
   }
 
-  /** Whether an approval of this text already let it out lately: a second send of it is no lost reply. */
-  spent(text: string): boolean {
+  /** Whether an approval of this text already let it out in that chat lately: a second send of it is no lost reply. */
+  spent(chat: string | undefined, text: string): boolean {
     const now = this.now();
-    for (const [hash, until] of this.spentHashes) if (until <= now) this.spentHashes.delete(hash);
-    return this.spentHashes.has(sendHash(text));
+    for (const [key, until] of this.spentHashes) if (until <= now) this.spentHashes.delete(key);
+    return this.spentHashes.has(`${chat ?? ""}:${sendHash(text)}`);
   }
 
   /** A block message this plugin returned: OpenClaw sends it back wrapped, with no run. */
@@ -2311,7 +2427,8 @@ export function hookHandlers(
       const allowed = runTools().get(runId);
       if (allowed !== undefined && !allowed.has(name)) return { block: true, blockReason: TOOLS_ONLY };
       // the model wrote stand-ins (#485); Core stores, sends and signs the real values
-      const raw = isRecord(event?.params) ? unmaskDeep(event.params, masker) : event?.params;
+      const raw = !isRecord(event?.params) ? event?.params
+        : name === MODULE ? unmaskArgs(event.params, masker) : unmaskDeep(event.params, masker);
       const params: Record<string, unknown> = isRecord(raw) ? { ...raw } : {};
       delete params._klepa;
       try {
@@ -2332,7 +2449,7 @@ export function hookHandlers(
         if (message === undefined || message === null) return undefined;
         if (!isStored(message)) return { block: true };  // #518: an unknown shape is not stored raw
         if (!masker.hasTable()) return { block: true };
-        const masked = maskStored(withoutResult(message, text(ctx?.toolName ?? event?.toolName)), masker);
+        const masked = maskStored(asStored(message, text(ctx?.toolName ?? event?.toolName)), masker);
         return masked === message ? undefined : { message: masked };
       } catch (error) {
         warn(`message_write: ${why(error)}`);
@@ -2345,7 +2462,7 @@ export function hookHandlers(
       if (!isStored(message)) return { message: heldResult(message) };  // #518: an unknown shape is not stored raw
       try {
         if (!masker.hasTable()) return { message: heldResult(message) };
-        const masked = maskStored(withoutResult(message, text(ctx?.toolName ?? event?.toolName)), masker);
+        const masked = maskStored(asStored(message, text(ctx?.toolName ?? event?.toolName)), masker);
         return masked === message ? undefined : { message: masked };
       } catch (error) {
         warn(`tool_result_persist: ${why(error)}`);
@@ -2365,7 +2482,7 @@ export function hookHandlers(
       if (chat !== undefined && content !== undefined && approvals.take(chat, content)) return passing;
       if (chat !== undefined && approvals.open(chat)) return passing;
       // an admitted run's reply that still did not leave: Core opens its message again, and its replay answers it
-      const lost = content === undefined || approvals.spent(content) ? undefined : replyByHash(chat, content);
+      const lost = content === undefined || approvals.spent(chat, content) ? undefined : replyByHash(chat, content);
       if (lost !== undefined) {
         retries.send(link, "turn_sent", { run_id: lost, success: false }).catch((e: unknown) => warn(`turn_sent: ${why(e)}`));
       }
@@ -2405,11 +2522,12 @@ export function hookHandlers(
       // What the person is sent, as message_sent will carry it: a failed send that names no run is matched to it (#313)
       const sent = failed ? failure : blocked !== null ? blocked[1] : defused;
       const chat = chatOf(ctx);
-      if (runId !== undefined && chat !== undefined && typeof sent === "string" && sent.length > 0) {
+      const leaves = () => {
+        if (runId === undefined || chat === undefined || typeof sent !== "string" || sent.length === 0) return;
         const replies = recentReplies();
         replies.push({ at: Date.now(), runId, chat, text: sent });
         if (replies.length > REPLIES_KEEP) replies.shift();
-      }
+      };
       // Core sends its own buttons itself: a reply's buttons could only be the model's, and a klepa: one would forge
       // a press (1b-3), so none leaves
       const telegram = isRecord(payload.channelData) && isRecord(payload.channelData.telegram);
@@ -2431,11 +2549,13 @@ export function hookHandlers(
       const final = (result?.payload ?? payload).text;
       if (passed) {
         if (typeof final === "string") approvals.approve(chat, final); // no chat named: any chat's send may take it
+        leaves();
         return result;
       }
       const given = blocked?.[1];
       if (given !== undefined && approvals.wasIssued(given, chat)) {
         approvals.approve(chat, given);
+        leaves();
         return result;
       }
       return cancelled(payload.isError === true ? "error" : "no_run", chat);
@@ -2459,7 +2579,7 @@ export function hookHandlers(
           warn(`tools: ${why(error)}`); // a look: the request goes all the same
         }
       }
-      const next = guardPayload(payload, masker);
+      const next = guardPayload(sayLaterNames(payload), masker);
       return next === payload ? undefined : { payload: next };
     },
     model_call_ended(event: HookFacts | undefined, ctx: HookFacts | undefined) {
@@ -2547,7 +2667,7 @@ export function hookHandlers(
       if (event?.success === true) {
         // 1b-7a, F3: Telegram took a run's reply: what waits for the answer (a draft's PDF) may go
         const content = typeof event.content === "string" && event.content.length > 0 ? event.content : undefined;
-        const runId = text(event.runId ?? ctx?.runId) ?? replyOf(chatOf(ctx) ?? bare(event.to), content);
+        const runId = replyOf(text(event.runId ?? ctx?.runId), chatOf(ctx) ?? bare(event.to), content);
         if (runId !== undefined && !heldRuns().has(runId)) {
           // 1b-8 (#350): the answer's Telegram message, which Core puts the model's quick answers on
           const sent = { run_id: runId, success: true, message_id: text(event.messageId) };
@@ -2559,7 +2679,7 @@ export function hookHandlers(
       // OpenClaw's Telegram reply path names no run: the run whose reply held the text (1b-2b review I4). A send
       // that was no run's reply (a hold's text) is told to no one, so no answered message comes back.
       const content = typeof event?.content === "string" && event.content.length > 0 ? event.content : undefined;
-      const runId = text(event?.runId ?? ctx?.runId) ?? replyOf(chatOf(ctx) ?? bare(event?.to), content);
+      const runId = replyOf(text(event?.runId ?? ctx?.runId), chatOf(ctx) ?? bare(event?.to), content);
       if (runId === undefined || heldRuns().has(runId)) return undefined;
       try {
         await retries.send(link, "turn_sent", { run_id: runId, success: false });

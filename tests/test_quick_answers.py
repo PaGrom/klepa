@@ -12,7 +12,7 @@ from klepa_core.events import EventLog
 from klepa_core.gatekeeper.attachments import Attachments
 from klepa_core.gatekeeper.intake import Classified
 from klepa_core.gatekeeper.outbox import Outbox
-from klepa_core.host.answers import QuickAnswers, answer_text
+from klepa_core.host.answers import OFFER_SECONDS, QuickAnswers, answer_text
 from klepa_core.host.queue import HostQueue
 from klepa_core.host.tools import ToolRefused
 from klepa_core.processing.jobs import Jobs
@@ -166,6 +166,22 @@ def test_the_model_offers_answers_through_its_tool(mem):  # noqa: F811
     assert [button["text"] for button in markup["inline_keyboard"][0]] == ["Set it"]
 
 
+def test_a_replay_that_offers_the_same_answers_gets_its_buttons(mem):  # noqa: F811
+    """The first run's answer never left: what its run offered does not go on the replay's, so the replay's own must."""
+    box = mem[0]
+    box.answers = QuickAnswers(box.conn, box.outbox, None)
+    turn(mem, OWNER, "run-1", "remind me at 23:30", 10)
+    call(mem, "offer_answers", {"answers": ["Yes", "No"]})
+    box.conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, host_message_id, registered_at, "
+        "expires_at) SELECT 'replay-1', boot_id, chat_id, sender_id, prompt_built_at + 9, host_message_id, "
+        "registered_at + 9, expires_at + 9 FROM host_run WHERE run_id = 'run-1'"
+    )
+    assert call(mem, "offer_answers", {"answers": ["Yes", "No"]}, "replay-1")["status"] == "offered"
+    box.answers.answered_by(OWNER, 10, "replay-1")
+    assert box.answers.attach(OWNER, 10, 900)
+
+
 @pytest.mark.parametrize("labels", [[], ["a", "b", "c", "d"], ["x" * 31], [" "]])
 def test_answers_are_few_and_short(mem, labels):  # noqa: F811
     mem[0].answers = QuickAnswers(mem[0].conn, mem[0].outbox, None)
@@ -209,6 +225,27 @@ def test_the_offered_answers_go_on_the_sent_answer(setup):
     keys = {row[0] for row in conn.execute("SELECT outbound_key FROM button_action")}
     assert keys == {f"answers:{OWNER}:4321"}
     assert answers.attach(OWNER, 10, 4322) is False  # once: a long answer's later parts get none
+
+
+def test_an_offer_goes_only_on_the_answer_of_the_run_that_made_it(setup):
+    """#383: the first run's answer never left; the replay answers the same message and offers nothing."""
+    answers = setup[0]
+    answers.offer(OWNER, 10, ["Set it", "At 22:00"], "run-1")
+    answers.answered_by(OWNER, 10, "replay-7")
+    assert answers.attach(OWNER, 10, 4321) is False
+    answers.offer(OWNER, 10, ["Tonight"], "replay-7")
+    answers.answered_by(OWNER, 10, "replay-7")
+    assert answers.attach(OWNER, 10, 4322) is True
+
+
+def test_an_offer_whose_answer_came_too_late_is_dropped(setup, monkeypatch):
+    answers, _, queue, _, _ = setup
+    now = [queue.clock()]
+    monkeypatch.setattr(answers, "clock", lambda: now[0])
+    answers.offer(OWNER, 10, ["Set it"], "run-1")
+    now[0] += OFFER_SECONDS + 1
+    answers.answered_by(OWNER, 10, "run-1")
+    assert answers.attach(OWNER, 10, 4321) is False
 
 
 def test_nothing_is_attached_without_an_offer(setup):
