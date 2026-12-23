@@ -174,7 +174,7 @@ class Replay:
     async def take(self, facts: dict[str, Any]) -> bool:
         """A spooled message: through the intake, as OpenClaw would have dispatched it. Its row is marked spooled,
         unless a run already claimed it. True: Core has it, and the entry may go."""
-        await self.intake.dispatch(facts)
+        await self.intake.dispatch(facts | {"spooled": True})
         chat, message_id = as_id(facts.get("chat_id")), as_id(facts.get("message_id"))
         if chat is None or message_id is None:
             return True  # nothing to answer: the intake took what it could
@@ -462,6 +462,7 @@ class Replay:
             self._pruned = self.mono()
             self.turns.prune()
         await self.drain()
+        await self.intake.look_again()
         for row in self._retries():
             if not await self._replay(row):
                 return  # the gateway does not take calls now: the rest waits for the next tick, in its order

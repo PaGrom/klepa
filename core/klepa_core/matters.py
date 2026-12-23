@@ -14,6 +14,7 @@ import re
 import sqlite3
 from datetime import date, datetime, timedelta
 
+from .originals import stems
 from .recurrence import Rule
 
 STATES = ("open", "done", "cancelled")
@@ -348,8 +349,9 @@ def open_matters(conn: sqlite3.Connection, person: str) -> list[sqlite3.Row]:
 
 def find(conn: sqlite3.Connection, person: str, query: str, limit: int = 20) -> list[sqlite3.Row]:
     """Open matters the person sees, by how many of the query's words their title, notes, records' names and open
-    items hold; the most recently touched first among equals. A search for the model, never a decision."""
-    words = {word.casefold() for word in _WORD.findall(query)}
+    items hold in some form (`stems`: "for Anna" and "Anna's" are one list, #736), then by how many as they are; the
+    most recently touched first among equals. A search for the model, never a decision."""
+    words = {word.casefold(): word if word.isdigit() else stems(word)[0] for word in _WORD.findall(query)}
     scored = []
     for matter in open_matters(conn, person):
         parts = [str(matter["title"]), str(matter["notes"])]
@@ -359,10 +361,11 @@ def find(conn: sqlite3.Connection, person: str, query: str, limit: int = 20) -> 
             for row in conn.execute("SELECT text FROM item WHERE matter_id = ? AND state = 'open'", (matter["id"],))
         ]
         haystack = " ".join(parts).casefold()
-        score = sum(word in haystack for word in words)
+        score = sum(stem in haystack for stem in words.values())
+        exact = sum(word in haystack for word in words)
         if score:
-            scored.append((-score, -float(matter["updated_at"]), -int(matter["id"]), matter))
-    return [entry[3] for entry in sorted(scored, key=lambda entry: entry[:3])][:limit]
+            scored.append((-score, -exact, -float(matter["updated_at"]), -int(matter["id"]), matter))
+    return [entry[4] for entry in sorted(scored, key=lambda entry: entry[:4])][:limit]
 
 
 def items_of(conn: sqlite3.Connection, matter: int | None, person: str) -> list[sqlite3.Row]:

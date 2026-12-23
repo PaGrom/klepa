@@ -378,6 +378,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_host_turn_refused": ("reason",),
     "alert_spool_held": ("folder",),
     "alert_host_update_unread": ("shape",),
+    "alert_tools_missing": ("tools", "klepa", "config"),
     "alert_tabs_unbound": (),
     "alert_host_model_auth": ("klepa", "config"),
     "alert_host_model_unavailable": ("reason",),
@@ -458,6 +459,7 @@ class Locale:
     config_path: str = "<config>"  # its config, quoted
     months: Mapping[int, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #429: words that back a date
     common: tuple[str, ...] = ()  # #653: words that name no thing
+    pointing: tuple[str, ...] = ()  # #728: words that point at something
     birth: tuple[str, ...] = ()  # #680: how the words of a birthday begin
     counts: Mapping[str, Mapping[str, str]] = dataclasses.field(default_factory=dict)  # #680
 
@@ -527,6 +529,12 @@ def common_words() -> frozenset[str]:
 
 
 @functools.cache
+def pointing_words() -> frozenset[str]:
+    """#728: every locale's words that point at something (as `month_words`)."""
+    return frozenset(word for code in available_locales() for word in load_locale(code).pointing)
+
+
+@functools.cache
 def birth_words() -> frozenset[str]:
     """#680: every locale's beginnings of words that call a day a birthday (as `month_words`)."""
     return frozenset(word for code in available_locales() for word in load_locale(code).birth)
@@ -585,6 +593,9 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
             raise fail(f"months.{number} must be a non-empty list of lower-case words")
         if any("." in name or not name.isalpha() for name in names):
             raise fail(f"months.{number}: a month word is letters only, without its dot")
+    pointing = (raw.get("pointing") or {}).get("words") or []  # a locale without them leaves it to the others'
+    if not isinstance(pointing, list) or not all(is_text(word) for word in pointing):
+        raise fail("pointing.words must be a list of words")
     common = (raw.get("common") or {}).get("words") or []  # a locale without them leaves it to the others'
     if not isinstance(common, list) or not all(is_text(word) and word == word.lower() for word in common):
         raise fail("common.words must be a list of lower-case words")
@@ -643,6 +654,7 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         shared_folder=spaces["shared_folder"],
         private_keywords=tuple(keywords),
         cancel_words=tuple(word.casefold() for word in words),
+        pointing=tuple(word.casefold() for word in pointing),
         progress_texts={key: progress[key] for key in PROGRESS_FIELDS},
         progress_units={unit: {c: progress[unit][c] for c in PLURAL_RULES[rule][0]} for unit in PROGRESS_UNITS},
         months={int(number): tuple(names) for number, names in months.items()},
