@@ -332,8 +332,10 @@ class ChannelIntake:
 
     def _file_before(self, row: sqlite3.Row) -> bool:
         chat, sender, message_id = int(row["chat_id"]), int(row["sender_id"]), int(row["message_id"])
-        if self.file_coming(chat, message_id, self._thread(row["source_update_id"]), sender):
+        thread = self._thread(row["source_update_id"])
+        if self.file_coming(chat, message_id, thread, sender):
             return True
+        talk = self._talk(chat, thread)
         for batch in self.queue.conn.execute(
             "SELECT m.* FROM host_message m WHERE m.kind = 'attachment' AND m.chat_id = ? AND m.sender_id = ? "
             "AND m.answered_at IS NULL AND m.cancelled_at IS NULL AND m.missed_at IS NULL AND m.joined_to IS NULL "

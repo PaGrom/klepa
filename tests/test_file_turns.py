@@ -498,6 +498,18 @@ async def test_a_question_in_all_waits_for_the_file_in_the_tab_and_is_answered_w
     assert (asked["sessionKey"], asked.get("threadId")) == (chat, text_in)
 
 
+@pytest.mark.parametrize(("file_in", "word_in"), [("77", None), (None, 77)], ids=["file in the tab", "file in all"])
+async def test_a_cancel_word_knows_of_a_file_still_coming_in_the_other_place_of_the_conversation(
+    stand, file_in, word_in
+):
+    """#562 with #718: said in the chat, it may mean the file just sent into the tab, and the other way round."""
+    topic_table(stand.journal.conn, (MEMBER, "chat", 77))
+    await stand.take_only(message_id=10, thread_id=file_in)
+    assert stand.intake.file_coming(MEMBER, 11, word_in) is True
+    assert stand.intake.file_coming(MEMBER, 11, 5) is False  # another topic
+    assert stand.intake.file_coming(MEMBER, 9, word_in) is False  # said before the file
+
+
 async def test_what_is_written_while_the_files_turn_is_being_started_goes_behind_it_in_order(stand, monkeypatch):
     """The call of the gateway takes seconds: what came in them went to OpenClaw at once, before the file."""
     topic_table(stand.journal.conn, (MEMBER, "chat", 77))
