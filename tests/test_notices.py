@@ -1269,3 +1269,179 @@ def test_what_a_failed_filing_added_itself_silences_nothing(scene):
     filing = scene.conn.execute("SELECT extraction_id FROM filing WHERE evidence_id = ?", (record,)).fetchone()[0]
     effect(scene, filing, "added", item, row)
     assert scene.notices.unfiled() == 1
+
+
+# ---- a reminder never comes before the notice of its filing (#726) --------------------------------------------------
+def soon(scene, creator="owner", *, recipients=("owner",), text="vet visit", at=time(9, 2)):
+    """A filed thing whose first reminder comes two minutes from now."""
+    return scene.notices.reminders.create(
+        creator=creator, recipients=list(recipients), text=text, rule=Rule("once"), start=date(2027, 1, 15), at=at,
+        exact=False, night_ok=False, private=False, run_id=None, source="document",
+    )  # fmt: skip
+
+
+def item_of(scene, created):
+    return scene.conn.execute("SELECT item_id FROM reminder WHERE id = ?", (created.id,)).fetchone()[0]
+
+
+def fire(scene, seconds):
+    scene.clock.now = NOW + seconds
+    return scene.notices.reminders.fire_due()
+
+
+def test_the_notice_of_a_filing_goes_at_once_before_its_reminder(scene):
+    item = item_of(scene, soon(scene))
+    effect(scene, filed(scene, "owner", ended=NOW - 10, said="I added the vet visit."), "added", item)
+    assert scene.notices.send_due() == 0  # it would wait three minutes
+    assert fire(scene, 121) == 1
+    told = messages(scene)
+    assert [text.splitlines()[0] for _, text, _ in told] == ["I added the vet visit.", "Reminder: vet visit"]
+    assert told[0][2] == ["Not needed — vet visit"]
+    assert scene.notices.send_due() == 0  # told once
+
+
+@pytest.mark.parametrize("state", ["queued", "running"])
+def test_the_reminder_waits_while_its_filing_still_works(scene, state):
+    item = item_of(scene, soon(scene))
+    filing = filed(scene, "owner", state=state, ended=None)
+    effect(scene, filing, "added", item)
+    soon(scene, text="take the pills", at=time(9, 3))  # another reminder waits for nothing
+    assert fire(scene, 181) == 1
+    assert [text for _, text, _ in messages(scene)] == ["Reminder: take the pills"]
+    scene.conn.execute("UPDATE filing SET state = 'done', ended_at = ? WHERE extraction_id = ?", (NOW + 190, filing))
+    assert fire(scene, 200) == 1
+    assert len(messages(scene)) == 3
+
+
+def test_a_filing_that_does_not_end_holds_its_reminder_four_minutes_at_most(scene):
+    """Less than makes a reminder late: Klepa was not off."""
+    item = item_of(scene, soon(scene))
+    effect(scene, filed(scene, "owner", state="running", ended=None), "added", item)
+    assert fire(scene, 120 + 239) == 0
+    assert fire(scene, 120 + 241) == 1
+    assert [text for _, text, _ in messages(scene)] == ["Reminder: vet visit"]
+
+
+@pytest.mark.parametrize("at", [time(22, 55), time(22, 58), time(22, 59)])
+def test_the_wait_never_reaches_into_the_quiet_hours(scene, at):
+    """There the reminder would go on waiting until the morning (the review)."""
+    midnight = NOW - 9 * 3600
+    item = item_of(scene, soon(scene, at=at))
+    effect(scene, filed(scene, "owner", state="running", ended=None), "added", item)
+    gone = None
+    for second in range(22 * 3600 + 55 * 60, 23 * 3600 + 60):
+        scene.clock.now = midnight + second
+        if scene.notices.reminders.fire_due():
+            gone = f"{second // 3600}:{second // 60 % 60:02d}:{second % 60:02d}"
+            break
+    assert gone == "22:59:00"
+
+
+def test_two_reminders_of_a_filed_thing_make_one_notice(scene):
+    created = soon(scene)
+    item = item_of(scene, created)
+    scene.notices.reminders.create(
+        creator="owner", recipients=["owner"], text="vet visit", rule=Rule("once"), start=date(2027, 1, 15),
+        at=time(9, 4), exact=False, night_ok=False, private=False, run_id=None, item=item, days_before=0,
+    )  # fmt: skip
+    effect(scene, filed(scene, "owner", ended=NOW - 10), "added", item)
+    fire(scene, 121)
+    fire(scene, 241)
+    assert [text.startswith("Reminder") for _, text, _ in messages(scene)] == [False, True, True]
+
+
+def test_the_other_ones_notice_and_reminder_come_together_after_their_quiet_hours(scene):
+    scene.clock.now = NOW - 9 * 3600  # midnight
+    item = item_of(scene, soon(scene, "member", recipients=("owner", "member"), at=time(8)))
+    effect(scene, filed(scene, "member", ended=scene.clock.now - 200), "added", item)
+    assert scene.notices.send_due() == 1  # the sender's, at once
+    fire(scene, -3600 + 1)
+    assert [(chat, text.startswith("Reminder")) for chat, text, _ in messages(scene) if chat == OWNER] == [
+        (OWNER, False), (OWNER, True)]  # fmt: skip
+    assert len([chat for chat, _, _ in messages(scene) if chat == MEMBER]) == 2
+
+
+def test_each_one_reminded_is_told_first(scene):
+    item = item_of(scene, soon(scene, "member", recipients=("owner", "member")))
+    effect(scene, filed(scene, "member", ended=NOW - 10), "added", item)
+    fire(scene, 121)
+    for chat in (OWNER, MEMBER):
+        texts = [text for to, text, _ in messages(scene) if to == chat]
+        assert len(texts) == 2
+        assert texts[1].startswith("Reminder: vet visit")
+
+
+def test_an_early_notice_tells_all_that_filing_did_and_leaves_the_others_to_wait(scene):
+    first = filed(scene, "owner", ended=NOW - 10)
+    effect(scene, first, "added", item_of(scene, soon(scene)))
+    effect(scene, first, "added", item_of(scene, soon(scene, text="buy food", at=time(20))))
+    later, row = bill(scene)
+    effect(scene, filed(scene, "owner", ended=NOW + 100), "added", later, row)
+    fire(scene, 121)
+    [(_, notice, _), (_, reminder, _)] = messages(scene)
+    assert ("buy food" in notice, "pay heating" in notice) == (True, False)
+    assert reminder == "Reminder: vet visit"
+    scene.clock.now = NOW + 281
+    assert scene.notices.send_due() == 1
+    assert "pay heating" in messages(scene)[-1][1]
+
+
+@pytest.mark.parametrize("fresh", [True, False])
+def test_what_nobody_filed_just_now_is_not_held(scene, fresh):
+    """An old one told before, and a silent filing, which makes no notice of its own."""
+    item = item_of(scene, soon(scene))
+    effect(scene, filed(scene, "owner", fresh=fresh), "added", item)
+    if fresh:
+        assert scene.notices.send_due() == 1
+    before = len(messages(scene))
+    assert fire(scene, 121) == 1
+    assert len(messages(scene)) == before + 1
+
+
+@pytest.mark.parametrize(("kind", "fresh", "made"), [
+    ("period", 1, NOW - 250),  # a thing they knew before
+    ("added", 0, NOW - 250),  # the catch-up over old documents has its own message, much later
+    ("added", 1, NOW - 8 * 86400),  # what a filing did is not told after a week
+])  # fmt: skip
+def test_a_reminder_waits_for_no_filing_but_the_one_that_just_made_its_item(scene, kind, fresh, made):
+    item = item_of(scene, soon(scene))
+    effect(scene, filed(scene, "owner", fresh=bool(fresh), state="running", ended=None), kind, item)
+    scene.conn.execute("UPDATE filing_effect SET created_at = ?", (made,))
+    assert fire(scene, 121) == 1
+
+
+def test_the_mornings_bills_come_after_the_notice_of_a_bill_filed_just_now(scene):
+    from klepa_core.nudges import Nudges
+
+    members = scene.notices.members
+    nudges = Nudges(scene.conn, scene.notices.outbox, scene.locale, members, scene.notices.reminders,
+                    scene.notices.events, clock=lambda: scene.clock.now)  # fmt: skip
+    item, row = bill(scene)
+    scene.conn.execute("UPDATE due_period SET due_on = '2027-01-15' WHERE id = ?", (row,))
+    filing = filed(scene, "member", state="running", ended=None)
+    effect(scene, filing, "added", item, row)
+    assert nudges.queue("2027-01-15") == 1  # the day's only one: it waits for nothing
+    assert messages(scene) == []
+    scene.conn.execute("DELETE FROM bill_nudge_line")
+    scene.conn.execute("DELETE FROM bill_nudge")
+    scene.conn.execute("UPDATE filing SET state = 'done', ended_at = ?", (NOW - 10,))
+    assert nudges.queue("2027-01-15") == 1
+    assert sorted(chat for chat, _, _ in messages(scene)) == [OWNER, MEMBER]
+
+
+def test_a_reminder_comes_even_when_the_notice_fails(scene, monkeypatch):
+    item = item_of(scene, soon(scene))
+    effect(scene, filed(scene, "owner", ended=NOW - 10), "added", item)
+    monkeypatch.setattr(scene.notices, "_tell", lambda *args: 1 / 0)
+    assert fire(scene, 121) == 1
+    assert [text for _, text, _ in messages(scene)] == ["Reminder: vet visit"]
+
+
+def test_a_thing_pressed_away_from_the_early_notice_is_not_reminded(scene):
+    """The notice leaves with the reminder, so the press comes after; a second reminder is then gone too."""
+    item = item_of(scene, soon(scene))
+    effect(scene, filed(scene, "owner", ended=NOW - 10), "added", item)
+    fire(scene, 121)
+    confirm(scene)
+    assert scene.notices.no_pressed(button(scene, OWNER, NO_ACTION), "owner")
+    assert scene.conn.execute("SELECT state FROM item WHERE id = ?", (item,)).fetchone()[0] == "cancelled"

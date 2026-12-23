@@ -33,6 +33,8 @@ from .reminders import NO_ACTION, ReminderRefused, Reminders
 
 PAY_ACTION = "pay:"
 WAIT_SECONDS = 180  # after the sender's last fresh filing
+HOLD_SECONDS = 240  # a reminder waits for the filing that made it, less than makes it a late one (#726)
+HOLD_MARGIN = 60  # and goes this long before the quiet hours: in them it would wait until the morning
 READING_SECONDS = 1800  # and this long at most for a document of theirs still being read
 QUESTION_SECONDS = 7 * 86400  # an unanswered question lapses
 EFFECT_SECONDS = 7 * 86400  # what a filing did is not told after a week
@@ -89,6 +91,11 @@ _MADE = """
 """
 _TOLD_SQL = ", ".join(f"'{kind}'" for kind in TOLD)
 LOOP_SECONDS = 30.0
+_DID = (
+    "SELECT e.*, ev.authenticated_subject AS sender, ev.space_id AS record_space, f.said FROM filing_effect e "
+    "JOIN filing f ON f.extraction_id = e.filing_id JOIN evidence ev ON ev.id = f.evidence_id "
+    "WHERE f.fresh = 1 AND f.state = 'done' AND e.created_at >= ?"
+)
 
 
 class Notices:
@@ -107,6 +114,7 @@ class Notices:
         self.reminders, self.events, self.clock = reminders, events, clock
         self.owner = next(person for person, member in members.items() if member.role == "owner")
         self._failing: set[str] = set()  # the steps whose last run failed
+        reminders.before_firing = self.before_reminder
 
     async def run(self, stop: asyncio.Event) -> None:
         """Tells what settled and lapses old questions, also after quiet hours."""
@@ -135,12 +143,7 @@ class Notices:
         """Each sender whose fresh filings have settled: one message to each person concerned, and at most one
         question each. The messages sent."""
         now = self.clock()
-        rows = self.conn.execute(
-            "SELECT e.*, ev.authenticated_subject AS sender, ev.space_id AS record_space, f.said FROM filing_effect e "
-            "JOIN filing f ON f.extraction_id = e.filing_id JOIN evidence ev ON ev.id = f.evidence_id "
-            "WHERE f.fresh = 1 AND f.state = 'done' AND e.created_at >= ? ORDER BY e.id",
-            (now - EFFECT_SECONDS,),
-        ).fetchall()
+        rows = self.conn.execute(f"{_DID} ORDER BY e.id", (now - EFFECT_SECONDS,)).fetchall()
         senders: dict[str, list[sqlite3.Row]] = {}
         for row in rows:
             senders.setdefault(str(row["sender"]), []).append(row)
@@ -148,18 +151,48 @@ class Notices:
         for sender, effects in senders.items():
             if sender not in self.members or not self._settled(sender, now):
                 continue
-            people: dict[str, list[sqlite3.Row]] = {}
-            for row in effects:
-                for person in self._concerned(row, sender):
-                    people.setdefault(person, []).append(row)
-            for person, theirs in people.items():
-                if person not in self.members:
-                    continue
-                untold = [row for row in theirs if int(row["id"]) not in self._told(person)]
-                if not untold or (person != sender and self._quiet(now)):
-                    continue
-                sent += self._tell(person, sender, untold, now)
+            sent += self._tell_each(sender, effects, now)
         return sent
+
+    def _tell_each(self, sender: str, effects: list[sqlite3.Row], now: float) -> int:
+        """What these filings did, to each person concerned who was not told of it yet."""
+        sent = 0
+        people: dict[str, list[sqlite3.Row]] = {}
+        for row in effects:
+            for person in self._concerned(row, sender):
+                people.setdefault(person, []).append(row)
+        for person, theirs in people.items():
+            if person not in self.members:
+                continue
+            untold = [row for row in theirs if int(row["id"]) not in self._told(person)]
+            if not untold or (person != sender and self._quiet(now)):
+                continue
+            sent += self._tell(person, sender, untold, now)
+        return sent
+
+    def before_reminder(self, item: int, due: float) -> bool:
+        """A reminder of the item is due: may it go now? The notice of the fresh filing that made the item goes first,
+        at once, so that nobody is reminded of a thing they were not told of (#726). While that filing still works, the
+        reminder waits, HOLD_SECONDS at most and never into the quiet hours; nothing that goes wrong here holds it."""
+        try:
+            now = self.clock()
+            filing = self.conn.execute(
+                "SELECT f.extraction_id, f.state FROM filing_effect e JOIN filing f ON f.extraction_id = e.filing_id "
+                "WHERE e.item_id = ? AND e.kind = 'added' AND f.fresh = 1 AND e.created_at >= ? ORDER BY e.id LIMIT 1",
+                (item, now - EFFECT_SECONDS),
+            ).fetchone()
+            if filing is None:
+                return True
+            if filing["state"] in ("queued", "running"):
+                return now - due > HOLD_SECONDS or self._quiet(now + HOLD_MARGIN)
+            effects = self.conn.execute(
+                f"{_DID} AND f.extraction_id = ? ORDER BY e.id", (now - EFFECT_SECONDS, filing["extraction_id"])
+            ).fetchall()
+            if effects:
+                self._tell_each(str(effects[0]["sender"]), effects, now)
+        except Exception as exc:
+            self.events.log("notice_first_failed", {"error": type(exc).__name__})
+        return True
 
     def _settled(self, sender: str, now: float) -> bool:
         row = self.conn.execute(

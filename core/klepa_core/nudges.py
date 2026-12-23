@@ -90,6 +90,8 @@ class Nudges:
                 continue
             if not due:
                 continue
+            for item in due:  # a bill filed minutes ago is told of first (#726); the nudge waits for nothing
+                self.reminders.before_firing(item, self.clock())
             texts = {item: self._text(item) for item in due}
             template = self._fitted([self.line(texts[i], due[i]) for i in due])
             with transaction(self.conn):

@@ -111,7 +111,8 @@ async def test_the_plugin_speaks_cores_language(core_db, short_dir):
     assert steps["probe_prompt_built"] == {"systemPrompt": instruction("en"), "toolsAllow": []}
     assert steps["probe_turn"] == {"outcome": "block", "reason": "klepa", "message": PROBE_BLOCK}
     assert steps["probe_reply"] == {"payload": {"text": PROBE_BLOCK, "isError": True}}  # without OpenClaw's wrapper
-    assert steps["member_prompt_built"] == {"systemPrompt": instruction("en"), "toolsAllow": list(TOOLS)}
+    allowed = [each for tool in TOOLS for each in ((tool, f"{tool}-*") if tool.startswith("klepa__") else (tool,))]
+    assert steps["member_prompt_built"] == {"systemPrompt": instruction("en"), "toolsAllow": allowed}
     assert steps["member_turn"] == {"outcome": "pass"}
     signed = steps["member_tool"]["params"]
     klepa = signed.pop("_klepa")
