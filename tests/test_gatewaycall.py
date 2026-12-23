@@ -325,7 +325,7 @@ async def test_the_channel_the_launches_and_the_forgets_go_to_cores_own_gateway(
     fake.answer = running
     assert await app._channel(core_cfg, Events()).running() is True
     assert (await app._agent_rpc(core_cfg)({"message": "hi"}))["ok"] is True
-    assert await app._forget_chat(core_cfg)("agent:m1:telegram:direct:1") is True
+    assert await app._forget_chat(core_cfg)("agent:m1:telegram:direct:1") == ("reset", ("agent:m1:telegram:direct:1",))
     methods = ["channels.status", "agent", "sessions.list", "sessions.reset"]
     assert [method for method, _ in fake.asked] == methods
 
