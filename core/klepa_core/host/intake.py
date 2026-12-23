@@ -194,6 +194,7 @@ class ChannelIntake:
         raw = _alone(sent_as, message_id)
         group = _group(sent_as)
         parts = await self._parts(chat, group) if group is not None else []
+        whose = _file_as_sent([raw] if raw is not None else [*parts, sent_as] if group is not None else [])
         if isinstance(files, list) and files and raw is not None and _answers(raw):
             # #550: OpenClaw 2026.12 appends a quoted message's media after a reply's own, with no mark the plugin
             # sees. The raw message says what is its own: one file, or none. Another message's copy is removed, so
@@ -221,7 +222,9 @@ class ChannelIntake:
                 # Never a later part's: OpenClaw may hold one already, for a dispatch of its own
                 message_id = max((part for part in kept if part < message_id), default=min(kept))
                 update_id = synthetic_update_id(chat, message_id)
-            took = await self._take_files(update_id, chat, sender, message_id, text, facts, files, group, known_parts)
+            took = await self._take_files(
+                update_id, chat, sender, message_id, text, facts, files, group, known_parts, whose
+            )
             if await self._too_large_parts(chat, sender, facts, parts) or took:
                 return True  # the message is Core's: its turn comes once its files are read (host/files.py)
             facts = facts | {"media": True}  # none of its files could be taken: unsupported, as before 1b-5
@@ -254,6 +257,8 @@ class ChannelIntake:
                 update = self._update(update_id, chat, sender, message_id, text, facts)
                 if sent_text is not None:
                     update["message"] |= _as_sent(sent_text)
+                elif facts.get("media") is True:
+                    update["message"] |= whose
                 self.journal.append_batch([update], self._now())
             if self.journal.state(update_id) == "new":
                 update = self.journal.get(update_id) or {}
@@ -606,11 +611,13 @@ class ChannelIntake:
         files: list[Any],
         group: str | None,
         sent: list[dict[str, Any]],
+        whose: dict[str, Any],
     ) -> bool:
         """Move each file OpenClaw saved into Core's folder, journal it as its own part of the message and take it
         through the gatekeeper. OpenClaw awaits this before it stages a file for a turn, and it runs no turn: no model
         gets the file itself. False when no file could be taken. An album is Telegram's `group` when the raw update
-        told it, so a part OpenClaw hands over later joins it (#560); `sent`: the raw messages the files came in."""
+        told it, so a part OpenClaw hands over later joins it (#560); `sent`: the raw messages the files came in;
+        `whose`: whether they were forwarded (#755)."""
         caption = _caption(text)
         # the raw update could not be read (Core was down, OpenClaw's table was busy): the gatekeeper finds the album
         # by when its parts were sent (#657), a lone file's too
@@ -632,6 +639,7 @@ class ChannelIntake:
                         update["message"]["caption"] = caption
                     if album is not None:
                         update["message"]["media_group_id"] = album
+                    update["message"] |= whose
                     self.journal.append_batch([update], self._now())
                 parts.append(part_update)
         self.files_waiting.set()  # kept off the dispatch, which OpenClaw waits for only 5 s (final review I1)
@@ -654,7 +662,7 @@ class ChannelIntake:
             async with self._lock:
                 if self.journal.get(update_id) is None:
                     update = self._update(update_id, chat, sender, message_id, "", facts | {"oversize": oversize})
-                    update["message"]["media_group_id"] = raw["media_group_id"]
+                    update["message"] |= {"media_group_id": raw["media_group_id"]} | _file_as_sent([raw])
                     self.journal.append_batch([update], self._now())
                 if self.journal.state(update_id) == "new":
                     await self.gatekeeper.process(update_id, self.journal.get(update_id) or {})
@@ -915,6 +923,14 @@ def _as_sent(raw: dict[str, Any]) -> dict[str, Any]:
         origin = kept["forward_origin"]
         kept["forward_origin"] = {"type": origin.get("type")} if isinstance(origin, dict) else {}
     return kept
+
+
+def _file_as_sent(raws: list[dict[str, Any] | None]) -> dict[str, Any]:
+    """Whether files were forwarded or came by an inline bot (#755), from the raw messages of them that Core could read:
+    an album is forwarded whole, so one part tells it of all. Nothing of what a file replies to; and nothing at all when
+    none could be read: then nobody knows."""
+    told = [_as_sent(raw) for raw in raws if raw is not None]
+    return {key: kept[key] for kept in told for key in ("forward_origin", "via_bot", "as_sent") if key in kept}
 
 
 def _behind(message: dict[str, Any], chat: int, sender: int, message_id: int, date: object, within: int) -> bool:

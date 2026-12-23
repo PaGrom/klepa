@@ -30,7 +30,9 @@ class OwnMessages:
         """The person's own words in that message of the chat, or None when it is not theirs to give. A burst served
         as one message (a comment with forwards, words sent with a file) gives what of it the person wrote or said.
         `strict` (#786): only what is surely theirs: no quick answer's text, which the model wrote, none of an inline
-        bot, and none joined to a file's turn whose own copy at Telegram Core could not read, so it may be a forward."""
+        bot, and none joined to a file's turn whose own copy at Telegram Core could not read, so it may be a forward.
+        It takes the caption the person typed under their own file too (#795), which is no source of memory and
+        removes nothing."""
         carrier = self.conn.execute(
             "SELECT id FROM host_message WHERE chat_id = ? AND message_id = ? AND sender_id = ?",
             (chat_id, message_id, telegram_id),
@@ -43,9 +45,31 @@ class OwnMessages:
             (carrier["id"], carrier["id"], telegram_id),
         ).fetchall()
         # Each part of the message in its order: a typed text, or the person's own voice note; a file gives none.
-        words = [self._typed(row, strict) if row["kind"] == "text" else self._spoken(row) for row in rows]
-        said = [part for part in words if part is not None]
+        said: list[str] = []
+        for row in rows:
+            words = (
+                [self._typed(row, strict)]
+                if row["kind"] == "text"
+                else [*(self._captions(row) if strict else ()), self._spoken(row)]
+            )
+            said += [part for part in words if part is not None]
         return "\n\n".join(said) if said else None
+
+    def _captions(self, row: sqlite3.Row) -> list[str]:
+        """What the person typed under the files of this message (#795): under each only when Core read Telegram's own
+        copy of it, which was no forward and no inline bot's. A file taken without it may be a forward."""
+        found = []
+        for sending in self.conn.execute(
+            "SELECT a.update_id FROM host_message_item i JOIN arrival a ON a.ingest_key = i.arrival_key "
+            "WHERE i.host_message_id = ? AND a.update_id IS NOT NULL ORDER BY i.position",
+            (row["id"],),
+        ).fetchall():
+            message = (self.journal.get(int(sending["update_id"])) or {}).get("message") or {}
+            caption = message.get("caption")
+            theirs = _read_there(message) and "forward_origin" not in message and not message.get("via_bot")
+            if theirs and isinstance(caption, str) and caption.strip():
+                found.append(caption)
+        return found
 
     def _spoken(self, row: sqlite3.Row) -> str | None:
         if row["kind"] != "attachment":

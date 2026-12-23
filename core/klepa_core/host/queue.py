@@ -424,7 +424,7 @@ class HostQueue:
             )
         return items
 
-    def _attachment_text(self, row: sqlite3.Row) -> str:
+    def _attachment_text(self, row: sqlite3.Row, joined: bool = False) -> str:
         captions = [
             str(caption[0])
             for caption in self.conn.execute(
@@ -444,6 +444,7 @@ class HostQueue:
             captions,
             items,
             forwarded_mark=mark,
+            forward_ends=joined,
             draft=self._draft(row),
             loose=self._loose(row, items),
             workflows=workflows,
@@ -637,8 +638,8 @@ class HostQueue:
             member = self.members.get(sender_id)
             if member is None:
                 return None
-            name, text = member.name, self._attachment_text(row)
             joined = list(self.conn.execute("SELECT * FROM host_message WHERE joined_to=? ORDER BY id", (row["id"],)))
+            name, text = member.name, self._attachment_text(row, bool(joined))
             first = self.conn.execute(
                 "SELECT COALESCE(a.update_id, e.update_id) FROM host_message_item i "
                 "JOIN evidence e ON e.id = i.evidence_id LEFT JOIN arrival a ON a.ingest_key = i.arrival_key "

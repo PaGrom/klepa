@@ -188,6 +188,7 @@ def attachment_text(
     items: Sequence[Item],
     *,
     forwarded_mark: str | None = None,
+    forward_ends: bool = False,
     draft: Draft | None = None,
     loose: Sequence[str] = (),
     workflows: str | None = None,
@@ -195,10 +196,11 @@ def attachment_text(
 ) -> str:
     """The served text of a batch: the caption, then each file between its marks, then the draft its images make, then
     the person's loose photos its one photo may join (the owner's choice of 2026-12-01). `filed`: Core files what comes
-    (it has a reader), and says so with a document that was not here before (#641)."""
+    (it has a reader), and says so with a document that was not here before (#641). `forward_ends`: the person's own
+    words stand beside it, so what was forwarded has an end too (#755)."""
     lines: list[str] = []
     if forwarded_mark:
-        lines.append(forwarded_mark)
+        lines.append(FORWARD_BEGIN if forward_ends else forwarded_mark)
     lines += [clean(caption) for caption in captions if caption.strip()]
     budget = MAX_TEXT_CHARS
     for item in items:
@@ -221,6 +223,8 @@ def attachment_text(
         if item.reader == "pdf" and item.reading:  # stage 2c-2: its scanned pages come later
             head += f"; {item.reading} scanned page(s) are being read in the background, {VIEW_PAGE} shows them now"
         lines += [f"{OPEN}{prefix} · {head}:{CLOSE}", body, f"{OPEN}end of the {label(item)}{CLOSE}"]
+    if forwarded_mark and forward_ends:
+        lines.append(FORWARD_END)
     if draft is not None:
         lines.append(f"{OPEN}document draft {draft.id} · {_draft(draft)}{CLOSE}")
     images = [item.record_id for item in items if item.reader == "image"]
