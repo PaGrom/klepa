@@ -8,7 +8,8 @@ message's age alone, not a pause's: the gateway may have been away before the ow
 The line waits in the outbox until the quiet hours are over, so no restart loses it. When the person also gets an answer
 before that, to a message of the last day or to one they write in the night, it goes first: at once.
 
-Files are kept, read and filed as any other: only their turn, and with it the answer, is left out.
+Files are kept, read and filed as any other: only their turn, and with it the answer, is left out. One still being read
+has its turn when it is, with the words that belong to it.
 """
 
 from __future__ import annotations
@@ -54,6 +55,7 @@ class Skipped:
         agents: Agents | None = None,
         read: Callable[[sqlite3.Row], bool] = lambda row: True,
         boot: Callable[[], str | None] = lambda: None,
+        goes_with_files: Callable[[sqlite3.Row], bool] = lambda row: False,
     ) -> None:
         self.conn = conn
         self.journal = journal
@@ -64,6 +66,7 @@ class Skipped:
         self.zone = zone
         self.agents = agents or Agents()
         self.boot = boot  # the gateway's now: a run of another died with it, and answers nothing
+        self.goes_with_files = goes_with_files  # a file's turn still to come takes the text
         self.read = read  # a batch's files are read (HostQueue.read_ended): one that is not has its turn when they are
 
     def at_resume(self, since: float, now: float) -> int:
@@ -76,14 +79,15 @@ class Skipped:
             f"{_OPEN} ORDER BY m.id",
             (now - OLD_SECONDS, now, boot, boot, since - LOOKBACK_SECONDS),
         ).fetchall()
-        # an old one a turn answers right now is left to it, and a file still being read has its turn when it is
-        left = {
-            int(row["id"])
-            for row in rows
-            if row["fresh"] or row["live"] or (row["kind"] == "attachment" and not self.read(row))
-        }
-        old = [row for row in rows if int(row["id"]) not in left]
-        for row in old:
+        left: set[int] = set()
+        old: list[sqlite3.Row] = []
+        for row in sorted(rows, key=lambda row: row["kind"] != "attachment"):  # files first: their words go as they do
+            # an old one a turn answers right now is left to it, and a file still being read has its turn when it is
+            waits = not self.read(row) if row["kind"] == "attachment" else self.goes_with_files(row)
+            if row["fresh"] or row["live"] or waits:
+                left.add(int(row["id"]))
+                continue
+            old.append(row)
             self._reset_if_cut(row)
             self.conn.execute(
                 "UPDATE host_message SET missed_at = ? WHERE (id = ? OR joined_to = ?) AND answered_at IS NULL",

@@ -5,10 +5,13 @@ delivery on, on the person's own session, and v2's served text of the batch is t
 import asyncio
 import functools
 import sqlite3
+from datetime import time
+from zoneinfo import ZoneInfo
 
 import pytest
 
 from helpers import MEMBER, OWNER, Clock, host_peers, topic_table
+from klepa_core.db import transaction
 from klepa_core.events import EventLog
 from klepa_core.evidence import EvidenceStore
 from klepa_core.gatekeeper.outbox import Outbox
@@ -26,6 +29,7 @@ from klepa_core.host.intake import (
 from klepa_core.host.ledger import MISS_SECONDS, Ledger, after_pause
 from klepa_core.host.queue import HostQueue
 from klepa_core.host.replay import ENDED_GRACE_SECONDS, RESUME_WINDOW_SECONDS, SPOOL_GRACE_SECONDS, Replay
+from klepa_core.host.skipped import Skipped
 from klepa_core.host.turns import TurnRegistry
 
 NOW = 1_800_000_000.0
@@ -1128,3 +1132,40 @@ async def test_an_old_text_is_not_drawn_into_a_photos_turn(stand):
     await stand.photo(message_id=10)
     await stand.files.tick()
     assert ["an old question" in call["message"] for call in stand.calls] == [False]
+
+
+@pytest.mark.parametrize("read", [False, True], ids=["still read", "read"])
+@pytest.mark.parametrize("message_id", [9, 11], ids=["a comment before it", "words after it"])
+async def test_words_of_days_ago_go_as_their_file_goes_at_resume(stand, core_db, message_id, read):
+    """#323: a file still being read has its turn when it is. Its words are not told unanswered meanwhile, also when a
+    restart of Core forgot that they were a comment."""
+    replay = stand.replay()
+    one_talk(stand, replay)
+    stand.files.is_comment = stand.intake.is_comment
+    skipped = Skipped(
+        stand.conn, stand.journal, stand.outbox, core_db[0].locale, stand.events, (time(23), time(8)), ZoneInfo("UTC"),
+        stand.turns.agents, lambda row: stand.queue.read_ended(row), lambda: stand.boot, stand.intake.goes_with_files,
+    )  # fmt: skip
+    reading = stand.queue.read_ended
+    stand.queue.read_ended = lambda row: False
+    stand.intake.holding = lambda: stand.paused
+    stand.paused = True
+    if message_id == 9:
+        await comment(stand, "what does it say", message_id=9)
+        await stand.photo(message_id=10, caption="")
+    else:
+        await stand.photo(message_id=10, caption="")
+        await stand.text("what does it say", message_id=11)
+    stand.later(2 * 86_400)
+    stand.queue.read_ended = lambda row: read
+    with transaction(stand.conn):
+        assert skipped.at_resume(stand.clock() - 2 * 86_400, stand.clock()) == (2 if read else 0)
+    stand.paused = False
+    for _ in range(3):
+        await replay.tick()
+        await stand.files.tick()
+        stand.later(5)
+    assert stand.calls == []
+    stand.queue.read_ended = reading
+    await stand.files.tick()
+    assert ["what does it say" in call["message"] for call in stand.calls] == ([] if read else [True])

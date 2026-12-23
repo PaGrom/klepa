@@ -2135,7 +2135,7 @@ never reaches the model:
   file's turn nor the ledger takes it up, and gives each person concerned one line (`skipped`) in place of the "lost"
   notes, in Klepa's own tab, naming nothing of what they wrote. It goes by the message's age, not a pause's: the
   gateway may have been away before Pause was pressed, or without it. A line of the last day stands for what grows old
-  after it. A file still being read has its turn when it is. What was written in the last day is
+  after it. A file still being read has its turn when it is, with the words that belong to it. What was written in the last day is
   answered as ever. The line waits in the outbox until the quiet hours are over, so a restart does not lose it; when
   the person gets an answer before that, also to what they write in the night, it goes at once, before it. Files are
   kept, read and filed as always: only their turn is left out.
