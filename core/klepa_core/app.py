@@ -1451,7 +1451,7 @@ async def run_service(
                     boot, reset_session = _ledger_parts(cfg, host)  # v3: a lost message is told to the person
                     ledger = Ledger(conn, journal, outbox, cfg.locale, events, silence.running,
                                     boot=boot, reset=reset_session, waits=adapter.intake.waits_for_files,
-                                    owes=adapter.replay.owes,
+                                    owes=adapter.replay.owes, gone=adapter.replay.gone,
                                     agents=adapter.turns.agents)  # fmt: skip
                     side_loops += [
                         ("silence", silence.run),
