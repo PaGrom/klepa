@@ -24,6 +24,7 @@ _SPELT = (("sh", "s"), ("zh", "z"), ("kh", "h"), ("ch", "c"), ("ts", "c"), ("x",
 _LINK = re.compile(r"\S*(?:://|@|www\.)\S*|\b[\w-]+\.[a-z]{2,}\b\S*", re.ASCII)  # an address names nobody
 # a full stop inside a sentence ("e.g. about") ends none: what follows one begins with no small letter and no digit
 _SENTENCE = re.compile(r"(?<=[!?])\s+|(?<=[.\u2026])\s+(?![^\W\d_A-Z\u0400-\u042f]|\d)")
+_CLAUSE = re.compile(r"[,;:()\n\u2013\u2014]|\s-\s|(?<=[.!\u2026])\s")
 _WORD = re.compile(r"[^\W\d_]+")
 _INSIDE = re.compile(
     r"[\w,;)\"'\u00bb\u201d\u2019-]\s*[\"'(\u00ab\u201c\u201e\u2018]?$"
@@ -165,3 +166,41 @@ def asks_for(said: str, names: Sequence[str]) -> bool:
     """Whether what a person said asks for a reminder for all of these members."""
     asked = _asked(said)
     return bool(names) and (called_all(asked) or all(called(asked, name) for name in names))
+
+
+@functools.cache
+def _for_all() -> tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]:
+    """Each phrase that says "for everyone", with how a thing's name ends after it in that language."""
+    return tuple((tuple(_words(phrase)), sharing["things"]) for code in available_locales()
+                 if (sharing := load_locale(code).sharing) for phrase in sharing["everyone"])  # fmt: skip
+
+
+@functools.cache
+def _beside_it(key: str) -> frozenset[str]:
+    """Every locale's words of that list: "keep", what asks to keep a fact, or "beside", what may stand next to it."""
+    return frozenset(word for code in available_locales() for entry in load_locale(code).sharing.get(key, ())
+                     for word in _words(entry))  # fmt: skip
+
+
+def _clause_shares(words: list[str]) -> bool:
+    keep, beside = _beside_it("keep"), _beside_it("beside")
+    for phrase, things in _for_all():
+        for at in range(len(words) - len(phrase) + 1):
+            before, after = words[:at], words[at + len(phrase) :]
+            if tuple(words[at : at + len(phrase)]) != phrase or not (keep | beside).issuperset(before):
+                continue
+            if keep.isdisjoint(before):  # "for everyone", "for everyone please remember that..."
+                asked = next((nth for nth, word in enumerate(after) if word in keep), len(after))
+                if beside.issuperset(after[:asked]):
+                    return True
+            elif not after or after[0] in beside or not after[0].endswith(things):
+                return True
+    return False
+
+
+def kept_for_all(said: str) -> bool:
+    """#802: whether a person asks that a fact is for everyone: "remember for us that...", or "for everyone" said
+    alone. What else stands before it in the clause must be such words too: "buy presents for everyone" says for whom
+    the presents are, "not for everyone" the opposite, and a question asks. A miss only leaves the fact theirs."""
+    sentences = [one for one in _SENTENCE.split(_unlinked(said)) if "?" not in one]
+    return any(_clause_shares(_words(clause)) for one in sentences for clause in _CLAUSE.split(one))

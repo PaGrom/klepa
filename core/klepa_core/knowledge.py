@@ -717,6 +717,35 @@ class Knowledge:
     def restore(self, spaces: Sequence[str], person: str, item: str) -> None:
         self._set_hidden(spaces, person, item, hidden=False)
 
+    def drop_own_copies(self, person: str, key: str) -> None:
+        """#802: the person asked that this fact is for everyone, so the same one they had for themself is hidden: two
+        would drift apart. The same is one of the same words, or of the same field and value of the same thing. One an
+        item stands on stays."""
+        with transaction(self.conn):
+            shared = self._fact_row(["shared"], key)
+            if shared is None:
+                return
+            own = self.conn.execute(
+                "SELECT f.*, e.name AS about FROM fact f LEFT JOIN entity e ON e.id = f.entity_id "
+                "WHERE f.space_id = ? AND f.source_kind = 'message' AND f.superseded_by IS NULL "
+                "AND f.status != 'hidden' AND NOT EXISTS (SELECT 1 FROM item i WHERE i.fact_key = f.key)",
+                (f"personal:{person}",),
+            ).fetchall()
+            about = self.conn.execute("SELECT name FROM entity WHERE id = ?", (shared["entity_id"],)).fetchone()
+            for row in own:
+                same_field = (
+                    row["field_kind"] is not None
+                    and row["field_kind"] == shared["field_kind"]
+                    and _value_key(row["field_value"], row["field_kind"])
+                    == _value_key(shared["field_value"], shared["field_kind"])
+                    and about is not None
+                    and row["about"] is not None
+                    and normalize(row["about"]) == normalize(about["name"])
+                )
+                if same_field or normalize(row["statement"]) == normalize(shared["statement"]):
+                    self.conn.execute("UPDATE fact SET status = 'hidden' WHERE id = ?", (row["id"],))
+                    self.events.log("memory_hidden", {"item": f"fact:{row['key']}", "reason": "shared"})
+
     def retire_extracted(self, record: str, keep: Collection[str], extraction_id: int) -> int:
         """Stage 3b: a new extraction of the record's text is done; the facts an earlier extraction of it remembered
         and this one did not are hidden, in the caller's transaction. A fact a person confirmed, and one a person's own

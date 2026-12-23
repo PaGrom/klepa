@@ -2,7 +2,7 @@
 
 import pytest
 
-from klepa_core.called import asks_for, called, called_all, is_name_of
+from klepa_core.called import asks_for, called, called_all, is_name_of, kept_for_all
 from klepa_core.host.tools import _stems, names, same_but_for_the_time
 from klepa_core.locale import load_locale
 from klepa_core.search import find, index_names, index_pages
@@ -631,3 +631,58 @@ def test_the_part_of_the_day_may_be_the_things_name(one, other):
     assert not same_but_for_the_time(one, other, AT, day_parts=False)
     assert same_but_for_the_time(f"{one} 10:00", f"{one} 14:00", AT, day_parts=False)
     assert same_but_for_the_time(one, one, AT, day_parts=False)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Запомни для всех: пароль от вайфая сосна",
+        "запомни для всех пароль от вайфая сосна",
+        "Запомни, пожалуйста, для всех, что мастер придёт в субботу",
+        "Запомни для нас, что Петя не ест рыбу",
+        "Мастер придёт в субботу. Это для всех",
+        "Для всех запомни: мастер в субботу",
+        "для всех",
+        "Да, для всей семьи.",
+        "не для меня, а для всех",
+        "Запам'ятай для всіх: майстер у суботу",
+        "це для нас",
+        "Zapamti za sve: majstor dolazi u subotu",
+        "Запамти за све нас: мајстор долази у суботу",
+        "za celu porodicu",
+        "Remember for everyone: the plumber comes on Saturday",
+        "The plumber comes on Saturday. That's for all of us",
+        "yes, for the whole family",
+    ],
+)
+def test_a_person_asks_that_a_fact_is_for_everyone(said):
+    assert kept_for_all(said)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Запомни: мастер придёт в субботу",
+        "Запомни: купить подарки для всех",
+        "подарки для всех уже куплены",
+        "Запомни, это не для всех",
+        "для всех не надо",
+        "не запоминай для всех",
+        "Это для всех?",
+        "ты запомнила для всех?",
+        "Запомни для всех счетов: платить до десятого",
+        "запомни для меня",
+        "не для нас",
+        "це не для всіх",
+        "nije za sve",
+        "Zapamti: poklon za sve",
+        "Remember: buy presents for everyone",
+        "don't keep it for everyone",
+        "Don\u2019t remember it for all of us",
+        "is it for everyone?",
+        "not for everyone",
+        "",
+    ],
+)
+def test_a_person_does_not_ask_that_a_fact_is_for_everyone(said):
+    assert not kept_for_all(said)

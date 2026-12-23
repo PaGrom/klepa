@@ -171,6 +171,19 @@ def test_the_log_is_forgotten_after_thirty_days(scene):
     assert [row["query"] for row in rows(scene)] == ["newer"]
 
 
+def test_a_search_is_known_as_long_as_the_session_it_was_made_in(scene):
+    """#802: that there was one, never its words."""
+    scene.searches.ask("member", "run-1", "call-1", "older")
+    scene.searches.ask("member", "run-1", "call-2", "old")
+    scene.searches.ask("member", "run-1", "bad", "parcel 1234567")
+    scene.clock.now = NOW + LOG_DAYS * DAY + 1
+    assert scene.searches.forget_old() == 2
+    assert [(row["tool_call_id"], row["query"], row["refused"]) for row in rows(scene)] == [("call-2", None, None)]
+    since = "INSERT INTO host_setting(key, value) VALUES ('session_forgotten:member', ?)"
+    scene.searches.conn.execute(since, (str(scene.clock.now),))
+    assert scene.searches.forget_old() == 1
+
+
 def test_every_reason_is_a_line_for_the_model():
     assert set(REASONS) == {
         "empty", "long", "stand_in", "email", "digits", "changed", "day_limit", "run_limit", "off",

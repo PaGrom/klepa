@@ -112,6 +112,76 @@ def test_remember_after_a_module_read_the_persons_own_account_is_personal(mem, t
     assert call(mem, "remember", PERMIT)["space"] == space
 
 
+WIFI = {"statement": "the wifi password is pine", "quote": "the wifi password is pine"}
+FOR_ALL = "tell them it is theirs alone, and that they can write that it is for everyone"
+
+
+def spaces(mem):
+    query = "SELECT space_id FROM fact WHERE status != 'hidden' AND superseded_by IS NULL ORDER BY id"
+    return [row[0] for row in mem[0].conn.execute(query)]
+
+
+def test_the_persons_own_word_keeps_a_fact_for_everyone_after_their_mailbox_was_read(mem, tmp_path):
+    """#802: nearly every fact of somebody who reads mail every day would be theirs alone."""
+    module_said(mem, tmp_path, "read")
+    turn(mem, OWNER, "run-1", "Remember for everyone: the wifi password is pine", 10)
+    done = call(mem, "remember", WIFI)
+    assert done["space"] == "shared"
+    assert "say" not in done
+
+
+def test_a_fact_core_made_personal_says_how_to_have_it_for_everyone(mem, tmp_path):
+    module_said(mem, tmp_path, "read")
+    turn(mem, OWNER, "run-1", "the wifi password is pine", 10)
+    said = call(mem, "remember", WIFI)["say"]
+    assert FOR_ALL in said
+    assert said.endswith("with message 10")  # their "for everyone" is another message, which holds no quote
+
+
+def test_a_later_for_everyone_shares_the_fact_and_leaves_no_second_copy(mem, tmp_path):
+    module_said(mem, tmp_path, "read")
+    turn(mem, OWNER, "run-1", "the wifi password is pine", 10)
+    call(mem, "remember", WIFI)
+    assert spaces(mem) == ["personal:owner"]
+    turn(mem, OWNER, "run-2", "for everyone", 11)
+    assert call(mem, "remember", WIFI | {"message": 10}, run_id="run-2")["space"] == "shared"
+    assert spaces(mem) == ["shared"]
+
+
+def test_sharing_one_fact_leaves_the_persons_other_facts_alone(mem, tmp_path):
+    module_said(mem, tmp_path, "read")
+    turn(mem, OWNER, "run-1", "the wifi password is pine and the gift is a bike", 10)
+    call(mem, "remember", WIFI)
+    call(mem, "remember", {"statement": "the gift is a bike", "quote": "the gift is a bike"})
+    turn(mem, OWNER, "run-2", "for everyone", 11)
+    call(mem, "remember", WIFI | {"message": 10}, run_id="run-2")
+    assert spaces(mem) == ["personal:owner", "shared"]
+
+
+@pytest.mark.parametrize("private", [True, False])
+def test_the_models_word_alone_shares_nothing(mem, tmp_path, private):
+    """Neither its `private: false` nor a statement that says so, which a letter may have asked it to write."""
+    module_said(mem, tmp_path, "read")
+    turn(mem, OWNER, "run-1", "the wifi password is pine", 10)
+    fact = WIFI | {"statement": "Remember for everyone: the wifi password is pine", "private": private}
+    assert call(mem, "remember", fact)["space"] == "personal"
+
+
+def test_a_forwarded_for_everyone_shares_nothing(mem, tmp_path):
+    module_said(mem, tmp_path, "read")
+    turn(mem, OWNER, "run-1", "the wifi password is pine", 10)
+    turn(mem, OWNER, "run-2", "remember for everyone", 11, forwarded=True)
+    with pytest.raises(ToolRefused):
+        call(mem, "remember", WIFI | {"message": 11}, run_id="run-2")
+    assert call(mem, "remember", WIFI | {"message": 10}, run_id="run-2")["space"] == "personal"
+
+
+def test_what_the_model_calls_private_stays_so(mem):
+    turn(mem, OWNER, "run-1", "Remember for everyone: the wifi password is pine", 10)
+    done = call(mem, "remember", WIFI | {"private": True})
+    assert (done["space"], done["say"]) == ("personal", "kept for this person alone: say so in the line")
+
+
 def test_what_a_module_read_before_the_session_began_makes_nothing_personal(mem, tmp_path):
     module_said(mem, tmp_path, "read", at=NOW - 100)
     mem[0].conn.execute("INSERT INTO host_setting(key, value) VALUES ('session_forgotten:owner', ?)", (str(NOW - 50),))

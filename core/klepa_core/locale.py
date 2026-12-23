@@ -489,6 +489,9 @@ def plural_category(rule: str, n: int) -> str:
     return PLURAL_RULES[rule][1](n)
 
 
+SHARING = ("everyone", "keep", "beside", "things")  # #802: the word lists of [sharing]
+
+
 @dataclass(frozen=True)
 class Locale:
     code: str
@@ -512,6 +515,7 @@ class Locale:
     doubtful: tuple[str, ...] = ()  # #786: a name's forms that are everyday words too
     everyone: tuple[str, ...] = ()  # #786: phrases that ask for the whole family
     asking: tuple[str, ...] = ()  # #786: how the words that ask for a reminder begin
+    sharing: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #802: a fact kept for everyone
     counts: Mapping[str, Mapping[str, str]] = dataclasses.field(default_factory=dict)  # #680
 
     def text(self, key: str) -> str:
@@ -689,6 +693,11 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     endings = names.get("endings") or {}
     if not isinstance(endings, dict) or not all(is_text(k) and is_text(v) for k, v in endings.items()):
         raise fail("names.endings must give what a name ends in its endings, in one text")
+    sharing = raw.get("sharing") or {}  # as common: a locale without them leaves it to the others'
+    for key in SHARING:
+        lines = sharing.get(key) or []
+        if not isinstance(lines, list) or not all(is_text(line) and line == line.lower() for line in lines):
+            raise fail(f"sharing.{key} must be a list of texts in small letters")
     counts = raw.get("counts") or {}
     for key, fields in COUNT_FIELDS.items():
         forms = counts.get(key)
@@ -734,5 +743,6 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         doubtful=tuple(word for line in names.get("doubtful") or [] for word in line.split()),
         everyone=tuple(names.get("everyone") or []),
         asking=tuple(names.get("asking") or []),
+        sharing={key: tuple(sharing.get(key) or []) for key in SHARING},
         counts={key: {c: counts[key][c] for c in PLURAL_RULES[rule][0]} for key in COUNT_FIELDS},
     )

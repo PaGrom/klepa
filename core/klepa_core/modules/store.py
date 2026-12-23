@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from ..db import transaction
+from ..host.messages import session_start
 from ..processing.jobs import remove as remove_folder
 from ..signing import canonical_json
 from .bundle import Bundle, copy_bundle
@@ -182,7 +183,27 @@ class ModuleStore:
         return int(row[0]) + SEARCH_BYTES * int(row[1])
 
     def forget_old(self) -> int:
-        return self.conn.execute("DELETE FROM module_call WHERE at < ?", (self.clock() - CALL_LOG_SECONDS,)).rowcount
+        """Drop the calls older than 30 days; how many went. But the last answer of each class a person was given stays,
+        without its words, as long as their session: the session still holds what came of it (#802)."""
+        old = self.clock() - CALL_LOG_SECONDS
+        with transaction(self.conn):
+            last = [
+                int(row["id"])
+                for row in self.conn.execute(
+                    "SELECT MAX(id) AS id, person_id, MAX(at) AS at FROM module_call WHERE bytes > 0 "
+                    "GROUP BY person_id, args IS NULL"
+                ).fetchall()
+                if float(row["at"]) < old and float(row["at"]) >= session_start(self.conn, str(row["person_id"]))
+            ]
+            marks = ", ".join("?" * len(last))
+            self.conn.execute(
+                "UPDATE module_call SET args_sha256 = '', args = CASE WHEN args IS NULL THEN NULL ELSE '' END "
+                f"WHERE id IN ({marks})",
+                last,
+            )
+            return self.conn.execute(
+                f"DELETE FROM module_call WHERE at < ? AND id NOT IN ({marks})", (old, *last)
+            ).rowcount
 
     def _installed(self, row: sqlite3.Row) -> Installed:
         return Installed(

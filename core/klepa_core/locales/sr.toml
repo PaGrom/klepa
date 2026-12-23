@@ -256,6 +256,13 @@ asking = ["podset", "podseć", "podsjet", "podsjeć", "подсет", "подс�
 "ј" = "ја ју јем"
 "-" = "a u om em а у ом ем"
 
+# #802: see ru.toml
+[sharing]
+everyone = ["za sve nas", "za nas sve", "za sve", "za nas", "za nas dvoje", "za nas oboje", "za celu porodicu", "za cijelu porodicu", "za porodicu", "за све нас", "за нас све", "за све", "за нас", "за нас двоје", "за нас обоје", "за целу породицу", "за цијелу породицу", "за породицу"]
+keep = ["zapamti", "zapamtite", "zapiši", "zapišite", "sačuvaj", "sačuvajte", "запамти", "запамтите", "запиши", "запишите", "сачувај", "сачувајте"]
+beside = ["a", "da", "i", "to", "ovo", "je", "ga", "ih", "ok", "dobro", "molim", "te", "vas", "neka", "bude", "onda", "bolje", "može", "klepa", "а", "да", "и", "то", "ово", "је", "га", "их", "ок", "добро", "молим", "те", "вас", "нека", "буде", "онда", "боље", "може", "клепа"]
+things = ["e", "е"]
+
 [progress]
 reading = "📄 čitam: {done} od {total} {of_units}…"
 read = "📄 pročitala sam {total} {units}"
