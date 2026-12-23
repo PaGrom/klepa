@@ -315,8 +315,9 @@ def test_two_reminders_made_one_for_both_stay_until_the_press(box):
     owner(box)
     call(box, "plan", {"text": "birthday", "date": "2027-02-20", "time": "10:00",
                        "remind": [{}, {"for": "member"}]})  # fmt: skip
-    _, buttons = for_both_after_a_letter(box, [{"for": "both"}], before=None)
     conn = box[0].conn
+    conn.execute("UPDATE reminder SET created_by = 'member' WHERE id = 2")
+    _, buttons = for_both_after_a_letter(box, [{"for": "both"}], before=None)
     assert rows(conn, STATES) == [(1, 0, '["owner"]', "active"), (2, 0, '["member"]', "active")]
     assert box[0].reminders.pressed(buttons[0], "owner")
     assert rows(conn, "SELECT recipients FROM reminder WHERE state = 'active'") == [('["owner", "member"]',)]

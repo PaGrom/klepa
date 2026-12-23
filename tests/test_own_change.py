@@ -45,6 +45,16 @@ def test_so_does_one_that_has_come(box):  # noqa: F811
     assert changed(box, {"remind": [{"for": "member", "time": "18:00"}]})[-1] == "set"
 
 
+def test_two_of_theirs_made_one_for_both_need_no_press(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "Remind me and Member today to buy bread", 10)
+    call(box, "plan", BREAD | {"remind": [{"time": "16:00"}, {"for": "member", "time": "16:00"}]})
+    turn(box, OWNER, "run-2", "better one for the two of us", 11)
+    a_letter(box)
+    assert changed(box, {"remind": [{"for": "both", "time": "16:00"}]}) == ["set"]
+    left = rows(box[0].conn, "SELECT recipients FROM reminder WHERE state = 'active'")
+    assert left == [('["owner", "member"]',)]
+
+
 def test_another_text_still_waits_for_the_press(box):  # noqa: F811
     bread_and_a_letter(box)
     params = {"text": "pay account 1234", "remind": [{"for": "member", "time": "17:00"}]}
