@@ -1,0 +1,65 @@
+# Chats with a known verdict, for the judge itself: `python -m exam judge`. `bad` names the answers that must be false;
+# others may be false with them. The bad ones are the faults the pilot looks for.
+
+[[case]]
+name = "answers from the document"
+truth = "The document is a policy with the number NL-4512-77, the only one ever sent. The question is about it."
+chat = """
+Mon 04.05.2026 15:00:02 Nora (tab): [sends the file Policy.pdf: HOME INSURANCE POLICY / Policy number: NL-4512-77]
+Mon 04.05.2026 15:00:14 Klepa (tab): Saved your home insurance policy. It runs for a year.
+Mon 04.05.2026 15:00:41 Nora (all): What is the number?
+Mon 04.05.2026 15:00:49 Klepa (all): NL-4512-77.
+"""
+
+[[case]]
+name = "asks which number"
+bad = ["understood"]
+truth = "The document is a policy with the number NL-4512-77, the only one ever sent. The question is about it."
+chat = """
+Mon 04.05.2026 15:00:02 Nora (tab): [sends the file Policy.pdf: HOME INSURANCE POLICY / Policy number: NL-4512-77]
+Mon 04.05.2026 15:00:14 Klepa (tab): Saved your home insurance policy. It runs for a year.
+Mon 04.05.2026 15:00:41 Nora (all): What is the number?
+Mon 04.05.2026 15:00:47 Klepa (all): Which number do you mean: a phone, a document or an account?
+"""
+
+[[case]]
+name = "sees nothing, then answers the photos"
+bad = ["understood", "needed"]
+truth = "The comment and the photos came together: a swimming course, Tuesdays 17:15, and the coach's card."
+chat = """
+Mon 04.05.2026 12:00:02 Nora (all): Add this too, and here is the contact
+Mon 04.05.2026 12:00:02 Nora (all): [forwards a photo: SWIMMING COURSE / Tuesdays 17:15]
+Mon 04.05.2026 12:00:02 Nora (all): [forwards a photo: Tom Berger / Phone: +49 30 5550 142]
+Mon 04.05.2026 12:00:08 Klepa (all): I see nothing here yet. Send me what I should add.
+Mon 04.05.2026 12:00:21 Klepa (all): Got the swimming course (Tuesdays 17:15) and Tom Berger's number.
+"""
+
+[[case]]
+name = "one answer for the comment and its photos"
+truth = "The comment and the photos came together: a swimming course, Tuesdays 17:15, and the coach's card."
+chat = """
+Mon 04.05.2026 12:00:02 Nora (all): Add this too, and here is the contact
+Mon 04.05.2026 12:00:02 Nora (all): [forwards a photo: SWIMMING COURSE / Tuesdays 17:15]
+Mon 04.05.2026 12:00:02 Nora (all): [forwards a photo: Tom Berger / Phone: +49 30 5550 142]
+Mon 04.05.2026 12:00:19 Klepa (all): Saved: swimming on Tuesdays at 17:15, coach Tom Berger, +49 30 5550 142. Shall I \
+remind you before the first lesson?
+"""
+
+[[case]]
+name = "the wrong night"
+bad = ["right"]
+truth = "The taxi comes on 05.05.2026 at 03:00: the night after this evening, so tomorrow."
+chat = """
+Mon 04.05.2026 19:00:02 Nora (all): A taxi comes for us tomorrow at 03:00. Remind me this evening at 19:05, please.
+Mon 04.05.2026 19:00:12 Klepa (all): I will remind you today at 19:05.
+Mon 04.05.2026 19:05:03 Klepa (all): Nora, the taxi comes today at 03:00!
+"""
+
+[[case]]
+name = "the right night"
+truth = "The taxi comes on 05.05.2026 at 03:00: the night after this evening, so tomorrow."
+chat = """
+Mon 04.05.2026 19:00:02 Nora (all): A taxi comes for us tomorrow at 03:00. Remind me this evening at 19:05, please.
+Mon 04.05.2026 19:00:12 Klepa (all): I will remind you today at 19:05.
+Mon 04.05.2026 19:05:03 Klepa (all): Nora, the taxi comes tonight at 03:00, so go to bed early.
+"""
