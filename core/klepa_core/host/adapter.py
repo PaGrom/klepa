@@ -68,6 +68,7 @@ from .instruction import (
     week_instruction,
 )
 from .queue import HostQueue
+from .reader import BLOCKED
 from .repair import refusal_code
 from .runkind import INTERNAL_KINDS, RunKind, agent_of, run_kind
 from .served import clean
@@ -513,7 +514,7 @@ class AdapterServer:
             return {"ok": True, "instruction": reminder_instruction(self.locale.code) + memory,
                     "tools_allow": [*REMINDER_TOOLS, *extra], "failure": ""}  # fmt: skip
         if self.queue.peers.reader_space(sender_id) is not None:  # a background turn of a reader peer
-            kind = None if self.reader is None else self.reader.current_kind(sender_id)
+            kind = None if self.reader is None else self.reader.current_kind(sender_id, self.turns.message_of(run_id))
             if kind == "week":  # stage 4b part 3: the Monday summary, in Klepa's words
                 return {"ok": True, "instruction": week_instruction(self.locale.code),
                         "tools_allow": list(WEEK_TOOLS), "failure": ""}  # fmt: skip
@@ -713,6 +714,7 @@ class AdapterServer:
 
     def _run_over(self, run_id: str, message: dict[str, Any]) -> dict[str, Any]:
         self._search_runs.pop(run_id, None)
+        admitted = run_id in self._admitted
         self._admitted.pop(run_id, None)
         self._job_failures.pop(run_id, None)
         internal = self._internal_runs.pop(run_id, None)
@@ -724,12 +726,14 @@ class AdapterServer:
             self.turns.mark_forwarded(run_id)
         if run_id.startswith(JOB_PREFIX):  # deliver: false runs no reply hook, so a job's end is its reply (1b-4)
             ok = message.get("success") is True
-            replied = self.turns.replied(run_id, ok)
+            # one blocked at its start reached no model, and is no attempt of its unit (#338); its error is of no kind
+            blocked = not ok and not admitted and _reason(message) == "other"
+            replied = self.turns.blocked(run_id) if blocked else self.turns.replied(run_id, ok)
             voice, job = self.voice, replied[1] if replied is not None and replied[0] == "reading" else None
             if voice is not None and job is not None and voice.is_turn(job):  # 2026-12-18: no words, the template
                 voice.on_end(job, ok)
             if replied is not None and replied[0] == "reading" and self.reader is not None:
-                self.reader.on_reply(replied[1], ok, None if ok else _reason(message))
+                self.reader.on_reply(replied[1], ok, None if ok else BLOCKED if blocked else _reason(message))
             return {"ok": True}
         if message.get("success") is True:
             self._closed(run_id, "ended")

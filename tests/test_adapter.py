@@ -1088,7 +1088,7 @@ class KindReader:
     def __init__(self, peer, kind):
         self.peer, self.kind, self.replies = peer, kind, []
 
-    def current_kind(self, sender):
+    def current_kind(self, sender, host_message_id=None):
         return self.kind if sender == self.peer else None
 
     def on_reply(self, host_message_id, ok, kind):
@@ -1137,7 +1137,7 @@ async def test_a_job_run_on_its_own_session_is_admitted_with_its_units_instructi
 
 
 @pytest.mark.parametrize(
-    ("error_kind", "reason"), [("rate_limit", "rate_limit"), (None, "other"), ("Bad Kind!", "other")]
+    ("error_kind", "reason"), [("rate_limit", "rate_limit"), (None, "blocked"), ("Bad Kind!", "blocked")]
 )
 async def test_a_failed_jobs_end_tells_the_reader_its_kind_and_closes_no_row(channel, error_kind, reason):
     from helpers import reader_of
@@ -1150,6 +1150,8 @@ async def test_a_failed_jobs_end_tells_the_reader_its_kind_and_closes_no_row(cha
     ids = {"session_key": f"agent:main:klepa-job:{message}"}
     await adapter.send("turn_end", run_id=f"job-{message}", **ids, success=False, error_kind=error_kind)
     assert reader.replies == [(message, False, reason)]
+    reached = conn.execute("SELECT reached_model_at IS NOT NULL FROM host_run").fetchone()[0]
+    assert bool(reached) is (reason != "blocked")  # a turn refused at its start was no attempt of the model's (#338)
     assert conn.execute("SELECT answered_at FROM host_message WHERE id = ?", (message,)).fetchone()[0] is None
     assert "turn_failed" not in [r[0] for r in conn.execute("SELECT kind FROM event_log")]  # the reader's to tell
 
@@ -1665,7 +1667,7 @@ async def test_a_reminders_words_job_gets_its_instruction_and_one_tool_while_the
     )
     await adapter.send("turn_end", run_id=f"job-{message}", **ids, success=False)
     assert voice.ended == [(message, False)]
-    assert reader.replies == [(message, False, "other")]  # the reader's own check ignores what is not its unit
+    assert reader.replies == [(message, False, "blocked")]  # the reader's own check ignores what is not its unit
 
 
 MEMBER_IDS = {"chat_id": str(MEMBER), "sender_id": str(MEMBER), "session_key": f"agent:m1:telegram:direct:{MEMBER}"}

@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
+import threading
 import time
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime
@@ -34,7 +35,7 @@ log = logging.getLogger(__name__)
 RESET_SECONDS = 30.0  # for the look at one session and its reset together
 CALL_SECONDS = 30.0  # for each call where nobody holds a clock on the whole: a chat may have many topics
 
-# before the next try of a delete the gateway cannot do yet, for a job whose turn has just ended; and no try is begun
+# before the next try of a delete the gateway cannot do yet, for a job whose turn has just ended; and no pause is begun
 # after this long in all. Never for a person's session: a delete ends its running turn, and one may have begun meanwhile
 DELETE_AGAIN_SECONDS = (0.5, 1.0, 2.0, 4.0)
 DELETE_WITHIN_SECONDS = 10.0
@@ -136,24 +137,34 @@ def _reset(call: Call, row: Mapping[str, Any], timeout: float) -> bool:
     return answer.get("ok", True) is not False
 
 
+# Core deletes from several threads (a forget, the jobs' sessions, a reminder's words). The gateway renames a transcript
+# to its archive and then opens that: a sweep in between would remove it, and the delete would fail (#555)
+_ONE_AT_A_TIME = threading.Lock()
+
+
 def _delete(call: Call, layout: HostLayout, key: str, *, session: object = None, again: Sequence[float] = ()) -> bool:
     """Delete one session with its transcript and unlink the archive the gateway names, inside its state folder.
     `session`: its id, so that one made anew meanwhile stays. Core asks as soon as a turn has ended, and the gateway,
     which still puts its run away, answers "still active; try again in a moment" (#803): `again`, the pauses before it
-    is asked again."""
+    is asked again. Other deletes may go in a pause."""
     expected = {"expectedSessionId": session} if isinstance(session, str) else {}
     params = {"key": key, "deleteTranscript": True} | expected
     begun = time.monotonic()
     for pause in (*again, None):
         try:
-            deleted = call("sessions.delete", params, CALL_SECONDS)
-            break
+            with _ONE_AT_A_TIME:
+                return _delete_now(call, layout, params)
         except GatewayCallError as exc:
             late = pause is None or time.monotonic() - begun + pause > DELETE_WITHIN_SECONDS
             if exc.code != "UNAVAILABLE" or late:
                 raise
             assert pause is not None
             time.sleep(pause)
+    raise AssertionError("the last try returns or raises")
+
+
+def _delete_now(call: Call, layout: HostLayout, params: dict[str, object]) -> bool:
+    deleted = call("sessions.delete", params, CALL_SECONDS)
     if deleted.get("ok", True) is False:
         return False
     state = (layout.host_dir / "state").resolve()
@@ -169,9 +180,10 @@ def _sweep(layout: HostLayout) -> None:
     """A delete cut short after the gateway's own (a timeout, a crash) left an archive no later delete names: Core is
     the only one that deletes sessions in its gateway, so every .deleted. archive is swept."""
     state = (layout.host_dir / "state").resolve()
-    for path in (layout.host_dir / "state" / "agents").glob("*/sessions/*.deleted.*"):
-        if path.resolve().is_relative_to(state) and not path.is_symlink():
-            path.unlink(missing_ok=True)
+    with _ONE_AT_A_TIME:
+        for path in (layout.host_dir / "state" / "agents").glob("*/sessions/*.deleted.*"):
+            if path.resolve().is_relative_to(state) and not path.is_symlink():
+                path.unlink(missing_ok=True)
 
 
 def chat_keys(listed: Iterable[str], base: str) -> list[str]:

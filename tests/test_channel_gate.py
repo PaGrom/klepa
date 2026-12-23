@@ -139,3 +139,22 @@ def test_scrub_removes_a_stale_file(stand):
 )
 def test_channel_running_reads_the_status_answer(answer, expected):
     assert channel_running(answer) is expected
+
+
+def test_a_gateway_that_answers_slowly_is_looked_at_twice_before_its_stop_is_unconfirmed(tmp_path):
+    """On a busy Mac one call takes longer than the whole wait: "still running" once is no refusal yet."""
+    now, answers = [0.0], [True, False]
+
+    async def slow(method, params):
+        now[0] += 12.0
+        running = answers.pop(0) if method == "channels.status" else True
+        return {"channelAccounts": {"telegram": [{"running": running}]}}
+
+    async def sleep(seconds):
+        now[0] += seconds
+
+    source = tmp_path / "telegram.token"
+    source.write_text("123:real-token\n")
+    gate = ChannelGate(source, tmp_path / "keys" / "t", slow, Events(), mono=lambda: now[0], sleep=sleep)
+    assert asyncio.run(gate.close())
+    assert gate.quiet

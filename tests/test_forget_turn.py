@@ -181,6 +181,42 @@ def test_a_look_that_never_answers_fails_and_the_asker_hears_it_once(fworker, tm
     assert reader.current.kind == "forget"  # and again the next night
 
 
+@pytest.mark.parametrize("always", [False, True])
+def test_a_look_the_gateway_refuses_waits_for_the_others_and_is_not_forgotten(fworker, tmp_path, always):
+    """#338's order holds for a look too: a photo goes meanwhile, and then it is tried again, not a day later. One that
+    is refused every time is given up, and the asker is told."""
+    from test_pictures import photo
+
+    reader, conn, clock = fworker[0], fworker[1], fworker[2]
+    path = note(tmp_path / "host", "m1", "likes tea\n")
+    ask(reader.forgetting, space="personal:owner")
+    launched = []
+
+    async def launch(message):
+        kind = reader.current.kind
+        launched.append(kind)
+        if kind == "forget" and (always or launched.count("forget") == 1):
+            return False
+        if kind == "forget":
+            reader.forgetting.name(reader.current.reading_id, [(1, 1, 1)])
+        reader.on_reply(message, ok=True, kind=None)
+        return True
+
+    reader.launch = launch
+    step(reader)
+    assert looks(conn) == ["queued"]
+    for minute in range(240):
+        if minute % 20 == 1:
+            photo(conn, f"p{minute}", "owner")
+            reader.queue_reading(f"p{minute}", 1)
+        clock.now += 60
+        step(reader)
+    assert "reading" in launched[1:3]
+    assert rows(conn) == [("m1", "failed" if always else "cleaned")]
+    assert (path.read_text() == "") is not always
+    assert conn.execute("SELECT COUNT(*) FROM outbound").fetchone()[0] == int(always)
+
+
 def test_a_look_past_its_time_is_tried_again(fworker, tmp_path):
     reader, conn = fworker[0], fworker[1]
     note(tmp_path / "host", "m1", "likes tea\n")

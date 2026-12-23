@@ -929,6 +929,30 @@ async def test_a_channel_lost_while_paused_keeps_the_pause(make):
         assert (supervisor.state, supervisor.reason) == (GatewayState.HOLD, "paused")
 
 
+async def test_a_channel_that_keeps_dying_while_paused_is_told(make):
+    """#323: Resume comes through the channel, and nobody heard that it does not stay open."""
+    mono = Clock(1000.0)
+    channel = FakeChannel()
+    supervisor, alerts, _ = make(control=outlived(), mono=mono, channel=channel)
+    supervisor.pause()
+    async with running(supervisor):
+        for lost in range(1, 4):
+            channel.status = True
+            supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+            await wait_until(lambda: channel.is_open)
+            assert alerts.raised == []
+            closes = channel.closes
+            channel.status = False
+            mono.advance(31)
+            supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+            await wait_until(lambda before=closes: channel.closes > before)
+            if lost < 3:
+                assert alerts.raised == []
+        await wait_until(lambda: alerts.raised)
+        assert alerts.raised == [("channel_lost_paused", {})]
+        assert (supervisor.state, supervisor.reason) == (GatewayState.HOLD, "paused")
+
+
 async def test_a_new_boot_closes_the_channel_before_its_gate(make):
     channel = FakeChannel()
     supervisor, _, _ = make(channel=channel)
