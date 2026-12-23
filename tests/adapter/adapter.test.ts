@@ -2436,6 +2436,22 @@ test("klepa__module: only the first block is stored (#635)", () => {
   }
 });
 
+test("a module's result under the tool's later name is stored no more than under its first (#635, #766)", () => {
+  const { hooks, cleanup } = persisting([ROW]);
+  try {
+    for (const toolName of ["klepa__module-2", "klepa__module-2-3"]) {
+      const { toolName: _, ...unnamed } = moduleResult([FOUND], { isError: true });
+      for (const [message, ctx] of [[{ ...unnamed, toolName }, {}], [unnamed, { toolName }]] as const) {
+        const { content: __, details: ___, ...kept } = message as Record<string, unknown>;
+        assert.deepEqual(hooks.tool_result_persist({ message }, ctx), { message: { ...kept, content: NOT_KEPT } });
+        assert.deepEqual(hooks.before_message_write({ message }, ctx), { message: { ...kept, content: NOT_KEPT } });
+      }
+    }
+  } finally {
+    cleanup();
+  }
+});
+
 test("what a module returned is held when it cannot be made a stub (#635)", () => {
   const kept = { role: "toolResult", toolCallId: "call_9", toolName: "klepa__module", isError: false };
   const unreadable = Object.defineProperty(moduleResult([]), "content", {

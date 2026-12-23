@@ -1937,7 +1937,8 @@ export function withoutOutside(message: Stored, tool: string | undefined): Store
   const said = isRecord(first) && first.type === "text" && typeof first.text === "string" ? first.text : "";
   const stub = MODULE_STUB.test(said);
   const joined = (typeof message.content === "string" ? message.content : said).startsWith("[klepa module] ");
-  if (tool !== MODULE && message.toolName !== MODULE && !joined) return message;
+  // OpenClaw may have given the tool a later name (coreTool): it is the same tool
+  if (![tool, message.toolName].some((name) => typeof name === "string" && coreTool(name) === MODULE) && !joined) return message;
   return { ...kept, content: [{ type: "text", text: stub ? said : MODULE_NOT_KEPT }] } as unknown as Stored;
 }
 
