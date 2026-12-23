@@ -108,6 +108,7 @@ def _gist(text: str) -> str:
 class Created:
     id: int
     first: datetime
+    comes: bool = True  # not one of a repeat whose days left are done already: with a later end it comes
 
 
 class Reminders:
@@ -170,6 +171,7 @@ class Reminders:
         replaces: Sequence[int] = (),
         asked_at: float | None = None,
         anew: bool = True,
+        keeps: Sequence[int] = (),
     ) -> Created:
         """`first_at`: a repeat's one first moment before its rule's own ("today" means today, 2026-12-11), or the only
         one of a one-off whose own time has passed: right now, or at a late press (#786). `item`:
@@ -177,8 +179,9 @@ class Reminders:
         `replaces`: the reminders it takes the place of, cancelled with it or not at all; one that is gone already stays
         as it is (#612). `asked_at`: when `first_at` was worked out, if not now: it stands for the day current
         then. `anew`: a one-off `item` that is over, told once or marked done, is to do again, as after a move, with
-        this reminder alone: what it had was over with it (#828). One of a thing that is not open would never come, so
-        it is refused. What it gives is when the reminder really comes: not on a day of a repeat that is done."""
+        this reminder alone: what it had was over with it (#828), but for `keeps`. One of a thing that is not open would
+        never come, so it is refused. What it gives is when the reminder really comes: on no day of a repeat that is
+        done."""
         _check_again(again_every, again_times)
         people = list(dict.fromkeys(recipients))
         first = self.prepare(
@@ -197,7 +200,8 @@ class Reminders:
             if item is not None:
                 if anew and rule.kind == "once" and matters.open_again(self.conn, item, now.timestamp()):
                     for old in self.on_item(item, ("active",)):
-                        self._cancelled(old, False)
+                        if int(old["id"]) not in keeps:
+                            self._cancelled(old, False)
                 state = self.conn.execute("SELECT state FROM item WHERE id = ?", (item,)).fetchone()[0]
                 if state != "open":
                     raise ItemOver("the thing was dropped" if state == "cancelled" else "the thing is over already")
@@ -245,12 +249,9 @@ class Reminders:
                 ),
             )
             reminder = int(cursor.lastrowid or 0)
+            comes: datetime | None = first
             if rule.kind != "once":
-                row = self.conn.execute("SELECT * FROM reminder WHERE id = ?", (reminder,)).fetchone()
-                comes = self.to_come(row)
-                if comes is None:
-                    raise ReminderRefused("the days left of it are done already")
-                first = comes
+                comes = self.to_come(self.conn.execute("SELECT * FROM reminder WHERE id = ?", (reminder,)).fetchone())
             if fact is not None:
                 matters.bind_fact(self.conn, reminder, fact[0], fact[1])
             gone = [
@@ -267,7 +268,7 @@ class Reminders:
         for row in gone:
             self.events.log("reminder_cancelled", {"reminder": int(row["id"])})
         self.wake.set()
-        return Created(reminder, first)
+        return Created(reminder, first if comes is None else comes, comes is not None)
 
     def prepare(
         self,
@@ -938,13 +939,14 @@ class Reminders:
                     row["id"],
                 ),
             )
+            thing = self.conn.execute("SELECT rule FROM item WHERE id = ?", (row["item_id"],)).fetchone()
             matters.follow_move(self.conn, int(row["id"]))
             matters.set_state(self.conn, int(row["item_id"]), "open", now.timestamp())
             lead = self.conn.execute("SELECT days_before FROM reminder WHERE id = ?", (row["id"],)).fetchone()[0]
             # the moved time is a new thing to do, even on a day already marked done (the final review's I1)
             occurrence = occurrence_for(rule, start, int(lead), first.astimezone(self.zone).date())
             matters.reopen(self.conn, int(row["item_id"]), occurrence.isoformat())
-            if rule.kind == "once":  # nor on the day it was moved from
+            if thing["rule"] is None or _once(thing["rule"]):  # nor is a one-off done on the day it was moved from
                 matters.not_done(self.conn, int(row["item_id"]))
             self._withdraw(int(row["id"]))
         self.events.log("reminder_moved", {"reminder": int(row["id"])})
@@ -1303,6 +1305,8 @@ class Reminders:
                 replaces=payload.get("replaces") or (),
                 asked_at=asked_at,
             )
+            if not created.comes:
+                raise ReminderRefused("the days left of it are done already")
         except ReminderRefused as exc:  # told, never silent (the final review's I5)
             self.events.log("reminder_refused_at_press", {"reason": str(exc)})
             why = self.locale.text("reminder_not_set_dropped" if isinstance(exc, ItemOver) else "reminder_not_set")

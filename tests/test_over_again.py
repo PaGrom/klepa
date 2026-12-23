@@ -208,3 +208,65 @@ def test_a_document_opens_nothing_and_is_told_so(fb):  # noqa: F811
     with pytest.raises(ToolRefused, match="is over"):
         fcall(fb, "plan", {"id": "i1", "remind": [{"for": "me", "days_before": 0, "part": "evening"}]})
     assert state(fb) == "done"
+
+
+def test_a_monthly_things_paid_months_stay_paid_when_it_moves(box):  # noqa: F811
+    """It began as a one-off whose early reminder had come: moved with the thing, that one made it a one-off again and
+    took the marks of every month away."""
+    turn(box, OWNER, "run-1", "the rent on the 16th", 10)
+    call(box, "plan", {"text": "pay the rent", "date": "2027-01-16", "remind": [{"for": "me"}]})
+    call(box, "plan", {"id": "i1", "remind": [{"for": "me"}, {"for": "me", "days_before": 1}]})
+    at(box, 2027, 1, 15, 19, 0)
+    assert len(sent(box, 60)) == 1
+    call(box, "plan", {"id": "i1", "repeat": {"kind": "monthly", "day": 16}})
+    call(box, "done", {"id": "i1", "date": "2027-01-16"})
+    paid = rows(box[0].conn, "SELECT occurrence FROM item_done ORDER BY occurrence")
+    assert len(paid) == 1
+    call(box, "plan", {"id": "i1", "date": "2027-01-18"})
+    assert rows(box[0].conn, "SELECT occurrence FROM item_done ORDER BY occurrence") == paid
+    [(rule,)] = rows(box[0].conn, "SELECT rule FROM item")
+    assert "monthly" in rule
+
+
+def test_one_with_no_day_left_is_said_to_be_over_and_goes_on_with_a_later_end(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "vitamins until today", 10)
+    vitamins = {"text": "vitamins", "date": "2027-01-15", "time": "10:00", "until": "2027-01-15"}
+    call(box, "plan", vitamins | {"repeat": {"kind": "daily"}, "remind": [{"for": "me"}]})
+    call(box, "done", {"id": "i1"})
+    answers = call(box, "plan", {"id": "i1", "text": "vitamin D", "remind": [{"for": "me", "time": "18:00"}]})
+    assert [one["status"] for one in answers["reminders"]] == ["ended"]
+    assert told(box, 18, 5) == 0
+    call(box, "plan", {"id": "i1", "until": "2027-01-20"})
+    at(box, 2027, 1, 16, 18, 0)
+    assert len(sent(box, 0)) == 1
+
+
+def test_one_that_waits_for_the_press_keeps_what_it_replaces(box):  # noqa: F811
+    """The answer says that it stays until the press."""
+    turn(box, OWNER, "run-1", "remind Member at 18:00", 10)
+    remind(box, TODAY | {"time": "18:00", "for": "member"})
+    call(box, "done", {"id": "i1"})
+    turn(box, OWNER, "run-3", "what does the letter say?", 12)
+    a_letter(box)
+    entries = [{"for": "member", "time": "19:00"}, {"for": "me", "time": "20:00"}]
+    big = {"id": "i1", "text": "order a big dinner", "remind": entries}  # another text needs the press
+    answers = call(box, "plan", big, run_id="run-3")["reminders"]
+    assert [one["status"] for one in answers if "stays as it was" in str(one.get("say"))] == [WAITS]
+    assert told(box, 18, 0) == 1
+
+
+def test_a_new_time_says_of_each_reminder_that_comes_again(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "remind me at 18:00 of the call at 17:00", 10)
+    call(box, "plan", {"text": "the call", "date": "2027-01-16", "time": "17:00",
+                       "remind": [{"for": "me", "days_before": 1, "time": "16:00"}, {"for": "me"}]})  # fmt: skip
+    call(box, "done", {"id": "i1"})
+    answers = call(box, "plan", {"id": "i1", "time": "19:00"})["reminders"]
+    assert sorted((one["status"], one["when"]["time"]) for one in answers) == [("kept", "16:00"), ("moved", "19:00")]
+
+
+def test_a_document_does_not_make_a_thing_that_is_over_to_do(fb):  # noqa: F811
+    over(fb, "told once")
+    store(fb[0].conn, "r1", "owner", "letter.pdf")
+    filing_run(fb[0].conn, "r1")
+    with pytest.raises(ToolRefused, match="is over"):
+        fcall(fb, "plan", {"id": "i1", "todo": True})
