@@ -2909,9 +2909,9 @@ async def test_channel_no_model_request_holds_a_members_id_last_name_or_username
 
 
 async def test_channel_where_openclaw_stores_an_answer_with_the_real_last_name(stand_args, fake_model, tmp_path):
-    """#723: what is known to be stored with a member's real last name, so that a change of OpenClaw's shows. Its copy
-    of an answer that Core's own run sent into the tab is made from the sent text and passes no hook. No request to the
-    model holds it."""
+    """#723: which stored messages hold a member's real last name, so that a change of OpenClaw's shows. Its copies of a
+    sent answer are made after the plugin put the name back, and pass no hook: of a run of Core's own under the place it
+    was sent to, of a turn of OpenClaw's own in the chat's session. No request to the model holds the name."""
 
     def script(request):
         if reading_of(request):
@@ -2935,27 +2935,39 @@ async def test_channel_where_openclaw_stores_an_answer_with_the_real_last_name(s
             await wait_until(lambda turn=turn: count("FILED for Quaxley") == turn, timeout=180)
             live.telegram.add_text(MEMBER, f"a note of Quaxley, number {turn}", **place)
             await wait_until(lambda turn=turn: count("SAID for Quaxley") == turn, timeout=90)
+
+        def holding():
+            real = []
+            agents = reference.layout_of(live.cfg).host_dir / "state" / "agents"
+            for path in agents.glob("*/agent/openclaw-agent.sqlite"):
+                with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as conn:
+                    keys = dict(
+                        conn.execute("SELECT json_extract(entry_json, '$.sessionId'), session_key FROM session_nodes")
+                    )
+                    for (session,) in conn.execute("SELECT DISTINCT session_id FROM transcript_events").fetchall():
+                        rows = conn.execute(
+                            "SELECT event_json, event_zstd FROM transcript_events WHERE session_id = ?", (session,)
+                        ).fetchall()
+                        place = "tab" if keys.get(session, "").endswith(f":thread:{MEMBER}:{thread}") else "chat"
+                        for event in stored_events(rows):
+                            message = event.get("message") or {}
+                            said = json.dumps(message.get("content"))
+                            if "Quaxley" in said:
+                                what = next((word for word in ("FILED", "SAID") if word in said), "else")
+                                real.append(
+                                    (place, what, message["role"], message.get("provider"), message.get("model"))
+                                )
+            return sorted(real, key=str)
+
+        known = [
+            *[("chat", "SAID", "assistant", "openclaw", "delivery-mirror")] * 2,  # in the tab and in the chat
+            ("tab", "FILED", "assistant", "openclaw", "automation-result"),
+        ]
+        deadline = asyncio.get_running_loop().time() + 60
+        while len(holding()) < len(known) and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(2)  # the copy is written a while after the answer went out
         await asyncio.sleep(10)
-        real, texts = [], 0
-        for path in (reference.layout_of(live.cfg).host_dir / "state" / "agents").glob("*/agent/openclaw-agent.sqlite"):
-            with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as conn:
-                keys = dict(
-                    conn.execute("SELECT json_extract(entry_json, '$.sessionId'), session_key FROM session_nodes")
-                )
-                for (session,) in conn.execute("SELECT DISTINCT session_id FROM transcript_events").fetchall():
-                    rows = conn.execute(
-                        "SELECT event_json, event_zstd FROM transcript_events WHERE session_id = ?", (session,)
-                    ).fetchall()
-                    place = "tab" if keys.get(session, "").endswith(f":thread:{MEMBER}:{thread}") else "chat"
-                    for event in stored_events(rows):
-                        message = event.get("message") or {}
-                        texts += bool(message)
-                        said = json.dumps(message.get("content"))
-                        if "Quaxley" in said:
-                            what = next((word for word in ("FILED", "SAID") if word in said), "else")
-                            real.append((place, what, message["role"], message.get("provider"), message.get("model")))
-        assert texts > 8
-        assert real == [("tab", "FILED", "assistant", "openclaw", "automation-result")]
+        assert holding() == known
         assert not [raw for raw in fake_model.raw if b"Quaxley" in raw]
 
 
