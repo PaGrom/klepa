@@ -57,8 +57,9 @@ LOOK_EVERY = 0.25
 POINTING_MAX = 80  # characters: a longer text says itself what it is about
 JOIN_SECONDS = 15  # a held text goes with files dated this much later: several forwards come under the last one's date
 SERVED_SECONDS = 3600  # the own Bot API server's copy of a file OpenClaw read: nobody's an hour after it came
-# OpenClaw's envelope stands for the caption of a file sent without one (1b-5 live capture)
-_ENVELOPE = re.compile(r"\A\[Telegram [^\]\n]*\][^\n]*:\s*\Z")
+# OpenClaw's envelope stands for the caption of a file sent without one (1b-5 live capture), with what the file replies
+# to or from whom it was forwarded behind it: none of it is the person's words (#755)
+_ENVELOPE = re.compile(r"\A\[Telegram [^\]\n]*(?:\bid:-?\d[^\]\n]*\]|\][^\n]*:\s*\Z)")
 CUT_STEM = 50  # a saved name this long may be the person's cut short (OpenClaw cuts at 60 and trims)
 _SAVED_NAME = re.compile(r"\A(?P<stem>.+)---[0-9a-fA-F-]+(?P<ext>\.[A-Za-z0-9]{1,10})?\Z")
 
@@ -194,7 +195,10 @@ class ChannelIntake:
         raw = _alone(sent_as, message_id)
         group = _group(sent_as)
         parts = await self._parts(chat, group) if group is not None else []
-        whose = _file_as_sent([raw] if raw is not None else [*parts, sent_as] if group is not None else [])
+        # an album is forwarded whole, so one part tells it of all; and OpenClaw makes several forwards one message,
+        # under the last one's id with the first one's update. Any other message's copy says nothing of these files
+        theirs = sent_as is not None and (raw is not None or group is not None or "forward_origin" in sent_as)
+        whose = _file_as_sent(sent_as) if sent_as is not None and theirs else {}
         if isinstance(files, list) and files and raw is not None and _answers(raw):
             # #550: OpenClaw 2026.12 appends a quoted message's media after a reply's own, with no mark the plugin
             # sees. The raw message says what is its own: one file, or none. Another message's copy is removed, so
@@ -619,6 +623,8 @@ class ChannelIntake:
         told it, so a part OpenClaw hands over later joins it (#560); `sent`: the raw messages the files came in;
         `whose`: whether they were forwarded (#755)."""
         caption = _caption(text)
+        if len(sent) == 1 and sent[0].get("media_group_id") is None and not str(sent[0].get("caption") or "").strip():
+            caption = None  # Telegram's copy says so; of an album it may be another part's, whose copy is not here
         # the raw update could not be read (Core was down, OpenClaw's table was busy): the gatekeeper finds the album
         # by when its parts were sent (#657), a lone file's too
         unread = self.updates is not None and not sent
@@ -662,7 +668,7 @@ class ChannelIntake:
             async with self._lock:
                 if self.journal.get(update_id) is None:
                     update = self._update(update_id, chat, sender, message_id, "", facts | {"oversize": oversize})
-                    update["message"] |= {"media_group_id": raw["media_group_id"]} | _file_as_sent([raw])
+                    update["message"] |= {"media_group_id": raw["media_group_id"]} | _file_as_sent(raw)
                     self.journal.append_batch([update], self._now())
                 if self.journal.state(update_id) == "new":
                     await self.gatekeeper.process(update_id, self.journal.get(update_id) or {})
@@ -925,12 +931,11 @@ def _as_sent(raw: dict[str, Any]) -> dict[str, Any]:
     return kept
 
 
-def _file_as_sent(raws: list[dict[str, Any] | None]) -> dict[str, Any]:
-    """Whether files were forwarded or came by an inline bot (#755), from the raw messages of them that Core could read:
-    an album is forwarded whole, so one part tells it of all. Nothing of what a file replies to; and nothing at all when
-    none could be read: then nobody knows."""
-    told = [_as_sent(raw) for raw in raws if raw is not None]
-    return {key: kept[key] for kept in told for key in ("forward_origin", "via_bot", "as_sent") if key in kept}
+def _file_as_sent(raw: dict[str, Any]) -> dict[str, Any]:
+    """Whether a file was forwarded or came by an inline bot (#755), from its raw message. Nothing of what it replies
+    to."""
+    kept = _as_sent(raw)
+    return {key: kept[key] for key in ("forward_origin", "via_bot", "as_sent") if key in kept}
 
 
 def _behind(message: dict[str, Any], chat: int, sender: int, message_id: int, date: object, within: int) -> bool:

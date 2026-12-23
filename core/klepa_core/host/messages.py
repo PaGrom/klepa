@@ -30,7 +30,8 @@ class OwnMessages:
         """The person's own words in that message of the chat, or None when it is not theirs to give. A burst served
         as one message (a comment with forwards, words sent with a file) gives what of it the person wrote or said.
         `strict` (#786): only what is surely theirs: no quick answer's text, which the model wrote, none of an inline
-        bot, and none joined to a file's turn whose own copy at Telegram Core could not read, so it may be a forward.
+        bot, no voice note and none joined to a file's turn whose own copy at Telegram Core could not read, so it may be
+        a forward.
         It takes the caption the person typed under their own file too (#795), which is no source of memory and
         removes nothing."""
         carrier = self.conn.execute(
@@ -50,7 +51,7 @@ class OwnMessages:
             words = (
                 [self._typed(row, strict)]
                 if row["kind"] == "text"
-                else [*(self._captions(row) if strict else ()), self._spoken(row)]
+                else [*(self._captions(row) if strict else ()), self._spoken(row, strict)]
             )
             said += [part for part in words if part is not None]
         return "\n\n".join(said) if said else None
@@ -71,16 +72,19 @@ class OwnMessages:
                 found.append(caption)
         return found
 
-    def _spoken(self, row: sqlite3.Row) -> str | None:
+    def _spoken(self, row: sqlite3.Row, strict: bool) -> str | None:
         if row["kind"] != "attachment":
             return None
         items = self.conn.execute(
-            "SELECT e.id, e.kind, COALESCE(a.tags, e.tags) AS tags FROM host_message_item i "
+            "SELECT e.id, e.kind, COALESCE(a.tags, e.tags) AS tags, a.update_id FROM host_message_item i "
             "JOIN evidence e ON e.id = i.evidence_id LEFT JOIN arrival a ON a.ingest_key = i.arrival_key "
             "WHERE i.host_message_id = ?",
             (row["id"],),
         ).fetchall()
         if len(items) != 1 or items[0]["kind"] != "voice" or "forwarded" in (items[0]["tags"] or ""):
+            return None
+        sending = None if items[0]["update_id"] is None else self.journal.get(int(items[0]["update_id"]))
+        if strict and not _read_there((sending or {}).get("message") or {}):
             return None
         pages = self.conn.execute(
             "SELECT text FROM evidence_text WHERE evidence_id = ? ORDER BY page", (items[0]["id"],)

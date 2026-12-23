@@ -8,13 +8,19 @@ import pytest
 from helpers import MEMBER, OWNER, record
 from klepa_core.host.messages import OwnMessages
 from klepa_core.host.queue import FORWARD_BEGIN, FORWARD_END, FORWARDED_MARK
-from test_channel_files import ch, facts, picture, raw_album, raw_updates, saved, settled  # noqa: F401  (ch: a fixture)
+from klepa_core.host.replies import ReplyChain
+from test_channel_files import ENVELOPE, ch, facts, picture, raw_album, raw_updates, saved, settled  # noqa: F401  (ch: a fixture)
 from test_memory_tools import mem, turn  # noqa: F401  (mem is a fixture box needs)
 from test_one_message import TODAY, WAITS, a_letter
 from test_plan_tools import box, remind  # noqa: F401  (box is a fixture)
 
 STRANGER = {"type": "user", "date": 1, "sender_user": {"id": 7, "first_name": "Stranger"}}
 WORDS = "remind Member to pay this"
+# what OpenClaw gives in place of the caption of a file sent without one
+REPLY = (
+    ENVELOPE + f"\n\n[Reply chain - nearest first]\n[1. Klepa id:9 2026-12-15T10:00:00.000Z]\n{WORDS}\n[/Reply chain]"
+)
+FORWARD = ENVELOPE + "[Forwarded from Stranger at 2026-12-15T10:00:00.000Z]"
 
 
 def own(ch):  # noqa: F811
@@ -22,6 +28,33 @@ def own(ch):  # noqa: F811
     _, conn, journal, _, _ = ch
     assert OwnMessages(conn, journal).text(MEMBER, 10, MEMBER) is None
     return OwnMessages(conn, journal).text(MEMBER, 10, MEMBER, strict=True)
+
+
+def several(**messages):
+    """OpenClaw's raw messages, by their update's number."""
+
+    async def updates(update_id):
+        found = messages.get(f"u{update_id}")
+        return None if found is None else {"chat": {"id": MEMBER}, "from": {"id": MEMBER}} | found
+
+    return updates
+
+
+def voice(inbound):
+    return saved(inbound, "file_6---cba3.ogg", b"OggS", content_type="audio/ogg", kind="audio")
+
+
+def heard(conn, words=WORDS):
+    conn.execute(
+        "INSERT INTO evidence_text(evidence_id, page, text, extractor, created_at) "
+        "SELECT id, 1, ?, 'w', 0 FROM evidence WHERE kind = 'voice'",
+        (words,),
+    )
+
+
+def served(ch, message_id=10):  # noqa: F811
+    row = ch[1].execute("SELECT * FROM host_message WHERE message_id = ?", (message_id,)).fetchone()
+    return ch[0].queue._message(row)["text"]
 
 
 def marks(conn):
@@ -150,6 +183,130 @@ async def test_a_comment_typed_after_a_forwarded_file_is_told_apart_from_it(ch, 
         assert FORWARD_BEGIN not in served
     said = OwnMessages(conn, intake.journal).text(MEMBER, 10, MEMBER, strict=True)
     assert said == ("my comment" if origin else "their words\n\nmy comment")
+
+
+@pytest.mark.parametrize("read", [True, False])
+@pytest.mark.parametrize("text", [REPLY, FORWARD])
+async def test_a_file_without_a_caption_has_none(ch, text, read):  # noqa: F811
+    """OpenClaw gives its whole envelope then: the words the file replies to, or from whom it was forwarded."""
+    intake, conn, journal, inbound, _ = ch
+    raw = {"reply_to_message": {"message_id": 9, "text": WORDS}} if text == REPLY else {"forward_origin": STRANGER}
+    intake.updates = several(**({"u5001": {"message_id": 10, "photo": [{"file_id": "a"}]} | raw} if read else {}))
+    await intake.dispatch(facts([picture(inbound, 1)], text=text))
+    await settled(intake)
+    assert own(ch) is None
+    assert conn.execute("SELECT caption FROM arrival").fetchone()[0] is None
+    assert "Stranger" not in json.dumps(journal.get(5001))
+    assert "reply_to_message" not in journal.get(5001)["message"]
+    assert WORDS not in served(ch)
+
+
+async def test_a_file_read_as_sent_without_a_caption_has_none_whatever_the_hook_says(ch):  # noqa: F811
+    intake, _, _, inbound, _ = ch
+    intake.updates = several(u5001={"message_id": 10, "photo": [{"file_id": "a"}]})
+    await intake.dispatch(facts([picture(inbound, 1)], text=WORDS))
+    await settled(intake)
+    assert own(ch) is None
+
+
+async def test_an_album_whose_other_parts_are_not_read_is_forwarded_too(ch):  # noqa: F811
+    intake, conn, _, inbound, _ = ch
+    raw_album(intake, (5001, 10, {"caption": WORDS, "forward_origin": STRANGER}))
+
+    async def nothing(chat, group):
+        return []
+
+    intake.album = nothing
+    await intake.dispatch(facts([picture(inbound, 1), picture(inbound, 2)], text=WORDS))
+    await settled(intake)
+    assert marks(conn) == ([True, True], [1])
+
+
+async def test_several_forwards_openclaw_made_one_are_all_forwarded(ch):  # noqa: F811
+    """It gives the first one's update and the last one's message."""
+    intake, conn, _, inbound, _ = ch
+    photo = {"photo": [{"file_id": "a"}], "forward_origin": STRANGER}
+    intake.updates = several(u5000=photo | {"message_id": 9, "caption": WORDS}, u5001=photo | {"message_id": 10})
+    await intake.dispatch(facts([picture(inbound, 1), picture(inbound, 2)], text=WORDS, update_id="5000"))
+    await settled(intake)
+    assert marks(conn) == ([True, True], [1])
+    assert own(ch) is None
+
+
+async def test_a_voice_note_forwarded_with_a_text_is_not_what_the_person_said(ch):  # noqa: F811
+    intake, conn, _, inbound, _ = ch
+    intake.updates = several(u5000={"message_id": 9, "text": "listen", "forward_origin": STRANGER})
+    await intake.dispatch(facts([voice(inbound)], text="listen", update_id="5000"))
+    await settled(intake)
+    heard(conn)
+    assert own(ch) is None
+
+
+async def test_another_messages_copy_that_is_no_forward_says_nothing_of_the_files(ch):  # noqa: F811
+    intake, _, _, inbound, _ = ch
+    intake.updates = several(u5000={"message_id": 9, "text": "hello"})
+    await intake.dispatch(facts([picture(inbound, 1)], text=WORDS, update_id="5000"))
+    await settled(intake)
+    assert own(ch) is None
+
+
+@pytest.mark.parametrize("read", [True, False])
+async def test_a_voice_note_is_surely_ones_own_only_when_telegrams_copy_was_read(ch, read):  # noqa: F811
+    intake, conn, journal, inbound, _ = ch
+    intake.updates = several(**({"u5001": {"message_id": 10, "voice": {"file_id": "f"}}} if read else {}))
+    await intake.dispatch(facts([voice(inbound)]))
+    await settled(intake)
+    heard(conn)
+    assert OwnMessages(conn, journal).text(MEMBER, 10, MEMBER, strict=True) == (WORDS if read else None)
+    assert OwnMessages(conn, journal).text(MEMBER, 10, MEMBER) == WORDS  # as a text typed to it, unsure or not
+
+
+@pytest.mark.parametrize("own_first", [True, False])
+async def test_an_own_file_and_a_forwarded_one_in_one_batch_are_told_apart(ch, own_first):  # noqa: F811
+    intake, conn, journal, inbound, _ = ch
+    mine = {"photo": [{"file_id": "a"}], "caption": WORDS}
+    theirs = {"photo": [{"file_id": "b"}], "caption": "their words", "forward_origin": STRANGER}
+    first, second = (mine, theirs) if own_first else (theirs, mine)
+    intake.updates = several(u5001=first | {"message_id": 10}, u5002=second | {"message_id": 11})
+    await intake.dispatch(facts([picture(inbound, 1)], text=first["caption"]))
+    await intake.dispatch(facts([picture(inbound, 2)], text=second["caption"], message_id=11, update_id="5002"))
+    await settled(intake)
+    assert marks(conn) == ([not own_first, own_first], [0])
+    text = served(ch)
+    inside = text[text.index(FORWARD_BEGIN) : text.index(FORWARD_END)]
+    assert "their words" in inside
+    assert inside.count(" · record ") == 1
+    assert WORDS not in inside
+    assert WORDS in text
+    assert OwnMessages(conn, journal).text(MEMBER, 10, MEMBER, strict=True) == WORDS
+
+
+async def test_the_same_file_sent_again_without_words_has_none(ch):  # noqa: F811
+    """Its first sending was a forward, whose words are not the person's."""
+    intake, conn, _, inbound, _ = ch
+    file = {"document": {"file_id": "a", "file_name": "bill.pdf"}}
+    intake.updates = several(
+        u5001=file | {"message_id": 10, "caption": WORDS, "forward_origin": STRANGER}, u5002=file | {"message_id": 11}
+    )
+    for n, (text, message_id) in enumerate(((WORDS, 10), (ENVELOPE, 11)), 1):
+        pdf = saved(inbound, f"bill---{n}abc.pdf", b"%PDF-1.4", content_type="application/pdf", kind="document")
+        await intake.dispatch(facts([pdf], text=text, message_id=message_id, update_id=f"500{n}"))
+        await settled(intake)
+    assert len(marks(conn)[0]) == 2
+    assert WORDS in served(ch, 10)
+    assert WORDS not in served(ch, 11)
+    assert FORWARDED_MARK not in served(ch, 11)
+
+
+@pytest.mark.parametrize("origin", [{}, {"forward_origin": STRANGER}])
+async def test_a_reply_to_a_forwarded_file_tells_whose_words_it_had(ch, origin):  # noqa: F811
+    intake, conn, journal, inbound, _ = ch
+    intake.updates, _ = raw_updates({"caption": WORDS} | origin)
+    await intake.dispatch(facts([picture(inbound, 1)], text=WORDS))
+    await settled(intake)
+    chain = ReplyChain(conn, journal, intake.queue.members).render(MEMBER, {"reply_to_message": {"message_id": 10}})
+    assert (f"{FORWARDED_MARK} {WORDS}" in chain) is bool(origin)
+    assert WORDS in chain
 
 
 def with_a_captioned_file(box, caption, **sent):  # noqa: F811

@@ -19,6 +19,7 @@ from ..names import sanitize_original_name
 OPEN, CLOSE = "⟦", "⟧"
 # A forward inside a burst (a comment with forwards, one message): its end is marked, so its own blank lines never
 # pass for the person's words after it (the final review's I1, 2026-12-09).
+FORWARDED_MARK = "[forwarded message]"
 FORWARD_BEGIN, FORWARD_END = f"{OPEN}forwarded message{CLOSE}", f"{OPEN}end of forwarded message{CLOSE}"
 LOOSE_SECONDS = 600.0  # photos the person sent alone this soon before a photo sent alone are named to the model
 MAX_TEXT_CHARS = 12_000  # of all the files' texts in one message: some four thousand tokens
@@ -187,23 +188,34 @@ def attachment_text(
     captions: Sequence[str],
     items: Sequence[Item],
     *,
-    forwarded_mark: str | None = None,
+    forwarded: Sequence[bool] = (),
     forward_ends: bool = False,
     draft: Draft | None = None,
     loose: Sequence[str] = (),
     workflows: str | None = None,
     filed: bool = False,
 ) -> str:
-    """The served text of a batch: the caption, then each file between its marks, then the draft its images make, then
+    """The served text of a batch: the captions (each file's own, by its place, "" for none), then each file between its
+    marks, then the draft its images make, then
     the person's loose photos its one photo may join (the owner's choice of 2026-12-01). `filed`: Core files what comes
-    (it has a reader), and says so with a document that was not here before (#641). `forward_ends`: the person's own
-    words stand beside it, so what was forwarded has an end too (#755)."""
+    (it has a reader), and says so with a document that was not here before (#641). `forwarded`: which files are
+    forwards, by their place. Those next to each other stand together, their captions first; a forward has an end too
+    (#755) when others of the batch are the person's own, or their words stand beside it (`forward_ends`)."""
     lines: list[str] = []
-    if forwarded_mark:
-        lines.append(FORWARD_BEGIN if forward_ends else forwarded_mark)
-    lines += [clean(caption) for caption in captions if caption.strip()]
+    marked = [place < len(forwarded) and forwarded[place] for place in range(max(len(items), len(captions)))]
+    forward_ends = forward_ends or len(set(marked)) > 1
     budget = MAX_TEXT_CHARS
-    for item in items:
+    for place, forward in enumerate(marked):
+        if place == 0 or marked[place - 1] != forward:
+            if place and marked[place - 1]:
+                lines.append(FORWARD_END)
+            if forward:
+                lines.append(FORWARD_BEGIN if forward_ends else FORWARDED_MARK)
+            until = next((n for n in range(place, len(marked)) if marked[n] != forward), len(marked))
+            lines += [clean(caption) for caption in captions[place:until] if caption.strip()]
+        if place >= len(items):
+            continue
+        item = items[place]
         prefix = f"{label(item)} · record {item.record_id}"
         if item.kept_since:
             prefix += f" · kept since {item.kept_since}"
@@ -223,7 +235,7 @@ def attachment_text(
         if item.reader == "pdf" and item.reading:  # stage 2c-2: its scanned pages come later
             head += f"; {item.reading} scanned page(s) are being read in the background, {VIEW_PAGE} shows them now"
         lines += [f"{OPEN}{prefix} · {head}:{CLOSE}", body, f"{OPEN}end of the {label(item)}{CLOSE}"]
-    if forwarded_mark and forward_ends:
+    if marked and marked[-1] and forward_ends:
         lines.append(FORWARD_END)
     if draft is not None:
         lines.append(f"{OPEN}document draft {draft.id} · {_draft(draft)}{CLOSE}")

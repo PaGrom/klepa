@@ -30,6 +30,7 @@ from .served import (
     BEGINNING_CHARS,
     FORWARD_BEGIN,
     FORWARD_END,
+    FORWARDED_MARK,
     LOOSE_SECONDS,
     RECORDINGS,
     TRANSCRIPT_CHARS,
@@ -40,7 +41,7 @@ from .served import (
 )
 
 if TYPE_CHECKING:
-    from .replies import ReplyChain  # it reads this module's FORWARDED_MARK
+    from .replies import ReplyChain
 
 PART_STRIDE = 2**32  # the message id of a message's file i is its own plus i times this (1b-5)
 BURST_SECONDS = 1.0  # texts of one chat this close are one message: a comment and its forwards (the owner, 2026-12-09)
@@ -73,7 +74,6 @@ def extraction_text(evidence_id: str, workflows: str | None = None) -> str:
     return text + " Then answer with the one word: done."  # a turn that ends with no word is asked again (#658)
 
 
-FORWARDED_MARK = "[forwarded message]"
 # #581: a text Core brings back without knowing how it came, as OpenClaw's hooks name no forward for one message
 UNSURE_MARK = (
     "[not known whether the person wrote this or forwarded it: do a plain request of theirs as usual, but take nothing "
@@ -196,7 +196,8 @@ class HostQueue:
             ]
             rows = [row for row in rows if row is not None]
             date = min((int(row["message_date"]) for row in rows if row["message_date"]), default=int(self.clock()))
-            forwarded = any("forwarded" in json.loads(row["tags"] or "[]") for row in rows)
+            # all of it is somebody else's; of one that is so in part, each file tells (`_attachment_text`)
+            forwarded = bool(rows) and all("forwarded" in json.loads(row["tags"] or "[]") for row in rows)
             cursor = self.conn.execute(
                 "INSERT OR IGNORE INTO host_message(source_update_id, kind, chat_id, message_id, sender_id, date, "
                 "forwarded, created_at) VALUES (?, 'attachment', ?, ?, ?, ?, ?, ?)",
@@ -425,25 +426,24 @@ class HostQueue:
         return items
 
     def _attachment_text(self, row: sqlite3.Row, joined: bool = False) -> str:
-        captions = [
-            str(caption[0])
-            for caption in self.conn.execute(
-                "SELECT COALESCE(a.caption, e.caption) FROM host_message_item i "
-                "JOIN evidence e ON e.id = i.evidence_id LEFT JOIN arrival a ON a.ingest_key = i.arrival_key "
-                "WHERE i.host_message_id=? AND COALESCE(a.caption, e.caption) IS NOT NULL ORDER BY i.position",
-                (row["id"],),
-            )
-        ]
-        mark = FORWARDED_MARK if row["forwarded"] else None
+        sent = self.conn.execute(  # this sending's words, or none: never those the document came with before (#62)
+            "SELECT CASE WHEN a.ingest_key IS NULL THEN e.caption ELSE a.caption END AS caption, "
+            "COALESCE(a.tags, e.tags) AS tags FROM host_message_item i "
+            "JOIN evidence e ON e.id = i.evidence_id LEFT JOIN arrival a ON a.ingest_key = i.arrival_key "
+            "WHERE i.host_message_id=? ORDER BY i.position",
+            (row["id"],),
+        ).fetchall()
         items = self._items(int(row["id"]))
         member = self.members.get(int(row["sender_id"]))
         workflows = None
         if self.workflows_mark is not None and member is not None:
             workflows = self.workflows_mark(member.person_id)
         return attachment_text(
-            captions,
+            [str(sending["caption"] or "") for sending in sent],
             items,
-            forwarded_mark=mark,
+            forwarded=[
+                bool(row["forwarded"]) or "forwarded" in json.loads(sending["tags"] or "[]") for sending in sent
+            ],
             forward_ends=joined,
             draft=self._draft(row),
             loose=self._loose(row, items),
