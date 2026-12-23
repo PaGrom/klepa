@@ -198,8 +198,8 @@ class Caller:
     @property
     def background(self) -> bool:
         """The turn answers no words of a person's: Core started it."""
-        jobs = (self.reading, self.extraction, self.week, self.nudge, self.reminder, self.arrange, self.filing)
-        return any(job is not None for job in jobs)
+        jobs = (self.reading, self.extraction, self.week, self.nudge, self.look, self.reminder, self.arrange)
+        return any(job is not None for job in (*jobs, self.filing))
 
 
 @dataclass(frozen=True)
