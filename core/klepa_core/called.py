@@ -24,7 +24,6 @@ _SPELT = (("sh", "s"), ("zh", "z"), ("kh", "h"), ("ch", "c"), ("ts", "c"), ("x",
 _LINK = re.compile(r"\S*(?:://|@|www\.)\S*|\b[\w-]+\.[a-z]{2,}\b\S*", re.ASCII)  # an address names nobody
 # a full stop inside a sentence ("e.g. about") ends none: what follows one begins with no small letter and no digit
 _SENTENCE = re.compile(r"(?<=[!?])\s+|(?<=[.\u2026])\s+(?![^\W\d_A-Z\u0400-\u042f]|\d)")
-_TOKEN = re.compile(r"[^\W\d_]+|[,:;()\u2013\u2014]|(?<=\s)-(?=\s)")
 _WORD = re.compile(r"[^\W\d_]+")
 _INSIDE = re.compile(
     r"[\w,;)\"'\u00bb\u201d\u2019-]\s*[\"'(\u00ab\u201c\u201e\u2018]?$"
@@ -169,56 +168,11 @@ def asks_for(said: str, names: Sequence[str]) -> bool:
 
 
 @functools.cache
-def _for_all() -> tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]:
-    """Each phrase that says "for everyone", with how a thing's name ends after it in that language."""
-    return tuple((tuple(_words(phrase)), sharing["things"]) for code in available_locales()
-                 if (sharing := load_locale(code).sharing) for phrase in sharing["everyone"])  # fmt: skip
+def _for_all() -> tuple[str, ...]:
+    return tuple(f" {' '.join(_words(said))} " for code in available_locales() for said in load_locale(code).for_all)
 
 
-@functools.cache
-def _sharing_words(key: str) -> frozenset[str]:
-    """Every locale's words of that list of [sharing]."""
-    return frozenset(word for code in available_locales() for entry in load_locale(code).sharing.get(key, ())
-                     for word in _words(entry))  # fmt: skip
-
-
-def _shares(tokens: list[str], at: int, size: int, things: tuple[str, ...], *, alone: bool) -> bool:
-    """Whether the phrase of this size at this place asks to keep a fact for everyone: as all that was said, or beside
-    a word that asks to keep it. `tokens` are words and marks."""
-    keep, beside, but = _sharing_words("keep"), _sharing_words("beside"), _sharing_words("but")
-    after = tokens[at + size :]
-    following = [word for word in after[: after.index(":") if ":" in after else None] if word[0].isalpha()]
-    first = next((word for word in following if word in but or word not in beside), "")
-    if first in but or (after and after[0] not in beside and after[0].endswith(things)):
-        return False
-    left = at
-    while left and (tokens[left - 1] in beside or tokens[left - 1] == ","):
-        left -= 1
-    if left == 0:
-        rest = [word for word in after if word[0].isalpha()]
-        return first in keep or (alone and beside.issuperset(rest) and but.isdisjoint(rest))
-    if tokens[left - 1] not in keep:
-        return False
-    while left and (tokens[left - 1] in beside or tokens[left - 1] in keep):
-        left -= 1
-    return left == 0 or tokens[left - 1] == ","  # "it says: remember for everyone" is somebody else's
-
-
-def kept_for_all(said: str) -> bool:
-    """#802: whether a person asks that a fact is for everyone: "remember for us that...", or "for everyone" as the
-    whole message. "Buy presents for everyone" says for whom the presents are, "not for everyone" and "for everyone
-    except..." something else, and a question asks. A pasted text that ends in "for everyone" is no request either. A
-    miss only leaves the fact theirs."""
-    text = _unlinked(said)
-    sentences = [one for line in text.splitlines() for one in _SENTENCE.split(line) if one.strip()]
-    for one in sentences:
-        if "?" in one:
-            continue
-        tokens = [_folded(found) for found in _TOKEN.findall(one)]
-        for phrase, things in _for_all():
-            for at in range(len(tokens) - len(phrase) + 1):
-                if tuple(tokens[at : at + len(phrase)]) == phrase and _shares(
-                    tokens, at, len(phrase), things, alone=len(sentences) == 1
-                ):
-                    return True
-    return False
+def says_for_all(said: str) -> bool:
+    """#802: whether "for everyone" stands in what was said at all. What the person means by it the model judges."""
+    spoken = f" {' '.join(_words(_unlinked(said)))} "
+    return any(phrase in spoken for phrase in _for_all())

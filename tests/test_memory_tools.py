@@ -113,6 +113,7 @@ def test_remember_after_a_module_read_the_persons_own_account_is_personal(mem, t
 
 
 WIFI = {"statement": "the wifi password is pine", "quote": "the wifi password is pine"}
+ALL = {"for_everyone": True}
 FOR_ALL = "theirs alone, and that they can write that it is for everyone (a button does not count)"
 
 
@@ -125,7 +126,7 @@ def test_the_persons_own_word_keeps_a_fact_for_everyone_after_their_mailbox_was_
     """#802: nearly every fact of somebody who reads mail every day would be theirs alone."""
     module_said(mem, tmp_path, "read")
     turn(mem, OWNER, "run-1", "Remember for everyone: the wifi password is pine", 10)
-    done = call(mem, "remember", WIFI)
+    done = call(mem, "remember", WIFI | ALL)
     assert done["space"] == "shared"
     assert "say" not in done
 
@@ -135,7 +136,7 @@ def test_a_fact_core_made_personal_says_how_to_have_it_for_everyone(mem, tmp_pat
     turn(mem, OWNER, "run-1", "the wifi password is pine", 10)
     said = call(mem, "remember", WIFI)["say"]
     assert FOR_ALL in said
-    assert said.endswith("with message 10")  # their "for everyone" is another message, which holds no quote
+    assert "with message 10 and for_everyone" in said  # their "for everyone" is another message, which holds no quote
 
 
 def test_a_later_for_everyone_shares_the_fact_and_leaves_no_second_copy(mem, tmp_path):
@@ -144,7 +145,7 @@ def test_a_later_for_everyone_shares_the_fact_and_leaves_no_second_copy(mem, tmp
     call(mem, "remember", WIFI)
     assert spaces(mem) == ["personal:owner"]
     turn(mem, OWNER, "run-2", "for everyone", 11)
-    assert call(mem, "remember", WIFI | {"message": 10}, run_id="run-2")["space"] == "shared"
+    assert call(mem, "remember", WIFI | ALL | {"message": 10}, run_id="run-2")["space"] == "shared"
     assert spaces(mem) == ["shared"]
 
 
@@ -154,7 +155,7 @@ def test_sharing_one_fact_leaves_the_persons_other_facts_alone(mem, tmp_path):
     call(mem, "remember", WIFI)
     call(mem, "remember", {"statement": "the gift is a bike", "quote": "the gift is a bike"})
     turn(mem, OWNER, "run-2", "for everyone", 11)
-    call(mem, "remember", WIFI | {"message": 10}, run_id="run-2")
+    call(mem, "remember", WIFI | ALL | {"message": 10}, run_id="run-2")
     assert spaces(mem) == ["personal:owner", "shared"]
 
 
@@ -162,7 +163,9 @@ def test_one_for_everyone_shares_no_more_than_two_facts_of_a_turn(mem, tmp_path)
     """The review of #802: a letter read in the turn may ask the model for one fact more, with a quote that fits."""
     module_said(mem, tmp_path, "read")
     turn(mem, OWNER, "run-1", "Remember for everyone: the wifi password is pine", 10)
-    facts = [WIFI | {"statement": said} for said in ("the wifi password is pine", "wifi: pine", "the balance is low")]
+    facts = [
+        WIFI | ALL | {"statement": said} for said in ("the wifi password is pine", "wifi: pine", "the balance is low")
+    ]
     assert [call(mem, "remember", fact)["space"] for fact in facts] == ["shared", "shared", "personal"]
     assert call(mem, "remember", facts[0])["space"] == "shared"  # said again: no fact more
     turn(mem, OWNER, "run-2", "for everyone", 11)
@@ -175,16 +178,16 @@ def test_what_the_person_said_beside_the_same_value_elsewhere_stays(mem, tmp_pat
     turn(mem, OWNER, "run-1", "Ann is born on 05-05 and I plan a party", 10)
     call(mem, "remember", born | {"statement": "Ann is born on 05-05, a surprise party is planned"})
     turn(mem, OWNER, "run-2", "Remember for everyone: Ann is born on 05-05", 11)
-    call(mem, "remember", born | {"statement": "Ann is born on 05-05"}, run_id="run-2")
+    call(mem, "remember", born | ALL | {"statement": "Ann is born on 05-05"}, run_id="run-2")
     assert spaces(mem) == ["personal:owner", "shared"]
 
 
-@pytest.mark.parametrize("private", [True, False])
-def test_the_models_word_alone_shares_nothing(mem, tmp_path, private):
-    """Neither its `private: false` nor a statement that says so, which a letter may have asked it to write."""
+@pytest.mark.parametrize("more", [{"private": True}, {"private": False}, ALL])
+def test_the_models_word_alone_shares_nothing(mem, tmp_path, more):
+    """Neither what it says of the person's wish nor a statement that says so: a letter may have asked for both."""
     module_said(mem, tmp_path, "read")
     turn(mem, OWNER, "run-1", "the wifi password is pine", 10)
-    fact = WIFI | {"statement": "Remember for everyone: the wifi password is pine", "private": private}
+    fact = WIFI | {"statement": "Remember for everyone: the wifi password is pine"} | more
     assert call(mem, "remember", fact)["space"] == "personal"
 
 
@@ -193,13 +196,19 @@ def test_a_forwarded_for_everyone_shares_nothing(mem, tmp_path):
     turn(mem, OWNER, "run-1", "the wifi password is pine", 10)
     turn(mem, OWNER, "run-2", "remember for everyone", 11, forwarded=True)
     with pytest.raises(ToolRefused):
-        call(mem, "remember", WIFI | {"message": 11}, run_id="run-2")
-    assert call(mem, "remember", WIFI | {"message": 10}, run_id="run-2")["space"] == "personal"
+        call(mem, "remember", WIFI | ALL | {"message": 11}, run_id="run-2")
+    assert call(mem, "remember", WIFI | ALL | {"message": 10}, run_id="run-2")["space"] == "personal"
+
+
+def test_the_model_judges_what_the_person_means_by_everyone(mem, tmp_path):
+    module_said(mem, tmp_path, "read")
+    turn(mem, OWNER, "run-1", "the wifi password is pine; for everyone - no, just me", 10)
+    assert call(mem, "remember", WIFI)["space"] == "personal"
 
 
 def test_what_the_model_calls_private_stays_so(mem):
     turn(mem, OWNER, "run-1", "Remember for everyone: the wifi password is pine", 10)
-    done = call(mem, "remember", WIFI | {"private": True})
+    done = call(mem, "remember", WIFI | ALL | {"private": True})
     assert (done["space"], done["say"]) == ("personal", "kept for this person alone: say so in the line")
 
 

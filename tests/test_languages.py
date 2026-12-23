@@ -2,7 +2,7 @@
 
 import pytest
 
-from klepa_core.called import asks_for, called, called_all, is_name_of, kept_for_all
+from klepa_core.called import asks_for, called, called_all, is_name_of, says_for_all
 from klepa_core.host.tools import _stems, names, same_but_for_the_time
 from klepa_core.locale import load_locale
 from klepa_core.search import find, index_names, index_pages
@@ -636,90 +636,19 @@ def test_the_part_of_the_day_may_be_the_things_name(one, other):
 @pytest.mark.parametrize(
     "said",
     [
-        "Запомни для всех: пароль от вайфая сосна",
-        "запомни для всех пароль от вайфая сосна",
-        "Запомни, пожалуйста, для всех, что мастер придёт в субботу",
-        "Запомни для нас, что Петя не ест рыбу",
-        "Запомни для всех: не покупать молоко",
-        "Запомни для всех: Сергей придёт в субботу",
-        "Мастер придёт в субботу, запомни это для всех",
-        "Спасибо! Запомни для всех: мастер в субботу",
-        "запомни-ка для всех код 1234",
-        "Клепа запомни плиз для всех код 1234",
-        "Для всех запомни: мастер в субботу",
-        "для всех",
-        "Да, для всей семьи.",
-        "нет, для всех",
-        "это тоже для всех",
-        "давай для всех",
-        "надо для всех",
-        "это для нашей семьи",
-        "для всех членов семьи",
-        "Запам'ятай для всіх: майстер у суботу",
-        "це для нас",
-        "Zapamti za sve: majstor dolazi u subotu",
-        "Запамти за све нас: мајстор долази у суботу",
-        "za celu porodicu",
-        "Remember for everyone: the plumber comes on Saturday",
-        "Remember this for us, the plumber comes on Saturday",
-        "That's for all of us",
-        "yes, for the whole family",
-        "this one is for everyone",
+        "Запомни для всех: пароль сосна",
+        "Мастер придёт в субботу. Это для всех",
+        "запам'ятай для всіх",
+        "zapamti za sve",
+        "запамти за целу породицу",
+        "Remember the wifi password for everyone",
+        "для всех \u2014 нет, только мне",  # the words are there: what they mean the model judges
     ],
 )
-def test_a_person_asks_that_a_fact_is_for_everyone(said):
-    assert kept_for_all(said)
+def test_for_everyone_stands_in_what_was_said_in_any_language(said):
+    assert says_for_all(said)
 
 
-@pytest.mark.parametrize(
-    "said",
-    [
-        "Запомни: мастер придёт в субботу",
-        "Запомни: купить подарки для всех",
-        "подарки для всех уже куплены",
-        "Запомни, это не для всех",
-        "для всех не надо",
-        "не запоминай для всех",
-        "Это для всех?",
-        "ты запомнила для всех?",
-        "Запомни для всех счетов: платить до десятого",
-        "запомни для меня",
-        "не для нас",
-        "це не для всіх",
-        "nije za sve",
-        "Zapamti: poklon za sve",
-        "Remember: buy presents for everyone",
-        "don't keep it for everyone",
-        "Don\u2019t remember it for all of us",
-        "is it for everyone?",
-        "not for everyone",
-        "",
-        "запомни для всех кроме Маши",
-        "запомни для всех, кроме Маши",
-        "запомни для всех остальных: я в отпуске",
-        "remember for everyone except Masha: the gift is a bike",
-        "remember for everyone else it is a secret",
-        "keep for us only",
-        "запомни только для нас двоих",
-        "Запомни, что подарок Маше \u2014 велосипед. Для всех - секрет",
-        "Запомни: я ухожу с работы; для всех \u2014 в отпуске",
-        "для всех \u2014 нет, только мне",
-        "Для всех - не стоит",
-        "для всех нет",
-        "для всех: нет",
-        "запомни для всех, нет, только мне",
-        "for everyone - no, just me",
-        "Запомни: абонемент в бассейн до 1 июня (для всей семьи)",
-        "Запомни: столик на 19:00, для нас",
-        "Запомни: билеты куплены \u2014 для всех, вылет 5 мая",
-        "Remember the plan name: For the Family, 20 euro",
-        "Запомни промокод SALE10\nСкидки\nдля всей семьи",
-        "Вот письмо, запомни дату:\nСобрание 5 мая.\nДля всех",
-        "в письме написано: запомни для всех",
-        "За нас!",
-        "ну, за нас",
-        "Запомни: годовщина 5 мая. За нас!",
-    ],
-)
-def test_a_person_does_not_ask_that_a_fact_is_for_everyone(said):
-    assert not kept_for_all(said)
+@pytest.mark.parametrize("said", ["", "запомни: мастер в субботу", "запомни для меня", "everyone knows", "все дома"])
+def test_for_everyone_does_not_stand_in_what_was_said(said):
+    assert not says_for_all(said)

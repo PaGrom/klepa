@@ -245,6 +245,7 @@ doubtful = [
 ]
 everyone = ["podseti nas", "podsećaj nas", "podsjeti nas", "podsetite nas", "nas oboje", "nas dvoje", "sve nas", "подсети нас", "подсећај нас", "нас обоје", "нас двоје"]
 asking = ["podset", "podseć", "podsjet", "podsjeć", "подсет", "подсећ", "подсјет", "подсјећ"]
+for_all = ["za sve", "za nas", "za celu porodicu", "za cijelu porodicu", "za porodicu", "za našu porodicu", "sa svima", "neka svi znaju", "за све", "за нас", "за целу породицу", "за цијелу породицу", "за породицу", "за нашу породицу", "са свима", "нека сви знају"]
 
 [names.endings]
 "a" = "e i u om"
@@ -255,14 +256,6 @@ asking = ["podset", "podseć", "podsjet", "podsjeć", "подсет", "подс�
 "о" = "а у ом"
 "ј" = "ја ју јем"
 "-" = "a u om em а у ом ем"
-
-# #802: see ru.toml
-[sharing]
-everyone = ["za sve nas", "za nas sve", "za sve", "za nas", "za nas dvoje", "za nas oboje", "za celu porodicu", "za cijelu porodicu", "za porodicu", "za našu porodicu", "за све нас", "за нас све", "за све", "за нас двоје", "за нас обоје", "за целу породицу", "за цијелу породицу", "за породицу", "за нашу породицу"]
-keep = ["zapamti", "zapamtite", "zapiši", "zapišite", "sačuvaj", "sačuvajte", "запамти", "запамтите", "запиши", "запишите", "сачувај", "сачувајте"]
-beside = ["a", "da", "i", "to", "ovo", "je", "ga", "ih", "ok", "dobro", "molim", "te", "vas", "neka", "bude", "onda", "bolje", "može", "klepa", "а", "да", "и", "то", "ово", "је", "га", "их", "ок", "добро", "молим", "те", "вас", "нека", "буде", "онда", "боље", "може", "клепа", "takođe", "hajde", "treba", "такође", "хајде", "треба"]
-but = ["ne", "nije", "osim", "sem", "samo", "ali", "sa", "s", "ostale", "не", "није", "осим", "сем", "само", "али", "са", "с", "остале"]
-things = ["e", "е"]
 
 [progress]
 reading = "📄 čitam: {done} od {total} {of_units}…"
