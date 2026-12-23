@@ -414,3 +414,16 @@ def test_a_filing_that_moves_an_item_into_the_night_asks_nobody(fb):
     conn.execute("UPDATE reminder SET at_time = '05:00', night_ok = 1")  # allowed at night before: it follows the day
     assert fcall(fb, "plan", {"id": planned["id"], "date": "2027-02-02"})["status"] == "changed"
     assert conn.execute("SELECT start_date, at_time FROM reminder").fetchone()[:] == ("2027-02-02", "05:00")
+
+
+def test_a_filings_change_is_told_by_its_notice_alone(fb):
+    """#266: the author of a reminder a filing moved hears of it in the filing's own notice, not in a second line."""
+    conn = fb[0].conn
+    issue(conn, 111111, "owner-turn")
+    call(fb, "matter", {"title": "House"}, run_id="owner-turn")
+    planned = call(fb, "plan", {"text": "visit", "date": "2027-02-01", "matter": "m1", "remind": [{}]},
+                   run_id="owner-turn")  # fmt: skip
+    store(conn, "r1", "member", "visit.pdf")
+    filing_run(conn, "r1")
+    assert fcall(fb, "plan", {"id": planned["id"], "date": "2027-02-02"})["status"] == "changed"
+    assert conn.execute("SELECT COUNT(*) FROM outbound WHERE idempotency_key LIKE 'reminder_c%'").fetchone()[0] == 0

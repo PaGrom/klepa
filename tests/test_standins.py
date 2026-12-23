@@ -31,10 +31,9 @@ def test_an_index_is_kept_when_members_change():
     assert second == {"p-b": first["p-b"], "p-c": 3}
 
 
-def test_a_retired_index_is_never_reused():
+def test_the_index_of_a_member_who_left_is_never_reused():
     c = conn()
     standins.assign(c, [A, B])  # B 1, A 2
-    standins.retire(c, "p-b", 5.0)
     assert standins.assign(c, [A, C]) == {"p-a": 2, "p-c": 3}
 
 
@@ -47,7 +46,7 @@ def test_a_new_member_never_takes_an_index_whose_folder_exists():
 def test_a_returning_member_gets_their_old_index_back():
     c = conn()
     standins.assign(c, [A, B])
-    standins.retire(c, "p-a", 5.0)
+    standins.assign(c, [B])  # A left
     assert standins.assign(c, [A, B])["p-a"] == 2
 
 
