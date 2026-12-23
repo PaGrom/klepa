@@ -61,8 +61,8 @@ from klepa_core.host.supervisor import HostTiming
 
 log = logging.getLogger(__name__)
 # Core's limits for a start are a family's: one gateway on a Mac that is not at work. The suite starts several beside
-# other tests, and a healthy one took over 60 s to its first heartbeat, and to its probe (#359). The limits themselves
-# are tested in test_supervisor.py
+# other tests, and a healthy one took over 60 s to its first heartbeat, and to its probe (#359). One start is held to a
+# family's limits all the same: test_the_real_gateway_passes_the_gate_and_answers_with_cores_text
 PATIENT = HostTiming(first_heartbeat=200.0, probe=150.0)
 RUNTIME = os.environ.get("KLEPA_TEST_RUNTIME")
 pytestmark = pytest.mark.skipif(not RUNTIME, reason="needs KLEPA_TEST_RUNTIME: an installed host runtime")
@@ -175,6 +175,7 @@ async def _live_stand(
     base=None,
     one_bot=False,
     memory_assets=False,
+    timing=PATIENT,
     old,  # the kept gateway it takes, or None
     folder,  # for the socket of a gateway that may be kept, else None
 ):
@@ -185,6 +186,11 @@ async def _live_stand(
         await model.start()
     if old is not None:
         await keptgateway.move_in(old, install, fake_tg, service_tg, model)
+        proxy_port = old.ports["proxy"]
+    elif folder is not None:
+        proxy_port = await keptgateway.ports_of_its_own(fake_tg, service_tg, model)
+    else:
+        proxy_port = free_port()
     if callable(base):  # it names the fake Telegram's port, which is a kept gateway's now
         base = base()
     label = f"klepa.gateway.test-{secrets.token_hex(4)}" if old is None else old.label
@@ -193,7 +199,7 @@ async def _live_stand(
     monkeypatch.setattr(gw, "_run", rt._run)  # the real launchctl, for this agent only
     runtime = linked_runtime(install["tmp"] / "runtime") if old is None else old.runtime
     short_dir = folder or short_dir
-    ports = (free_port(), free_gateway_port()) if old is None else (old.ports["proxy"], old.ports["gateway"])
+    ports = (proxy_port, free_gateway_port() if old is None else old.ports["gateway"])
     if memory_assets:  # the local search's files, fetched once into the installed runtime with the owner's approval
         if memoryassets.ready(Path(RUNTIME)) is None:
             pytest.skip("needs the memory assets in KLEPA_TEST_RUNTIME (#515)")
@@ -243,7 +249,7 @@ async def _live_stand(
         raise
     stop = asyncio.Event()
     core = asyncio.create_task(
-        run_service(cfg, stop, copy_interval=0.2, retry_seconds=1.0, documents_grace=0.0, host_timing=PATIENT)
+        run_service(cfg, stop, copy_interval=0.2, retry_seconds=1.0, documents_grace=0.0, host_timing=timing)
     )
     current = Live(cfg, fake_tg, service_tg, core, stop, label)
 
@@ -327,8 +333,9 @@ async def ready(live):
 
 @pytest.mark.smoke
 async def test_the_real_gateway_passes_the_gate_and_answers_with_cores_text(stand_args):
-    async with stand(stand_args, None) as live:
+    async with stand(stand_args, None, timing=HostTiming()) as live:
         await ready(live)
+        assert [state["state"] for state in live.states()] == ["RUNNING"]  # at once, within a family's limits
         assert live.agent().process is not None
         live.telegram.add_text(MEMBER, "hello")
         await wait_until(lambda: "STUB: hello" in live.sent(), timeout=40)
@@ -566,6 +573,7 @@ async def test_a_reset_alone_carries_nothing_over_and_keeps_the_text(stand_args,
     """#627 rests on this: after a forget Core asks for `sessions.reset`, with no delete. Nothing said before reaches
     the model again, though OpenClaw's own daily reset carries the last messages over and a reply brings some of those
     around the one it answers; the conversation itself stays on the disk."""
+    code = f"ZEBRA{secrets.token_hex(4)}"  # a kept gateway's store holds an earlier test's text too
     fake_model.script = lambda request: fakemodel.Say("OK")
 
     async def say(text, **kw):
@@ -578,9 +586,9 @@ async def test_a_reset_alone_carries_nothing_over_and_keeps_the_text(stand_args,
         await ready(live)
         topic = {"message_thread_id": seed_chat_topic(live), "is_topic_message": True} if "tab" in first else {}
         older, _ = await say("the tea is green")
-        await say("the bike lock code is ZEBRA42")
+        await say(f"the bike lock code is {code}")
         _, before = await say("and the kettle is new")
-        assert any("ZEBRA42" in body for body in before)  # until the reset it is in the prompt
+        assert any(code in body for body in before)  # until the reset it is in the prompt
         call, layout = core_app._session_call(live.cfg), reference.layout_of(live.cfg)
         key = member_session(live.cfg, MEMBER)
         listed = await asyncio.to_thread(sessions.listed_keys, call)
@@ -593,12 +601,12 @@ async def test_a_reset_alone_carries_nothing_over_and_keeps_the_text(stand_args,
         assert any("what is new?" in body for body in after)
         assert any("the tea is green" in body for body in after) == (first == "a reply")  # it was taken as a reply
         for body in after + later:
-            assert "ZEBRA42" not in body
+            assert code not in body
             assert "the kettle is new" not in body
         store = layout.state_dir / "agents" / key.split(":")[1] / "agent" / "openclaw-agent.sqlite"
         with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as conn:
             rows = stored_events(conn.execute("SELECT event_json, event_zstd FROM transcript_events").fetchall())
-        assert any("ZEBRA42" in json.dumps(row) for row in rows)  # kept, as the owner wants it
+        assert any(code in json.dumps(row) for row in rows)  # kept, as the owner wants it
 
 
 async def test_openclaws_daily_reset_carries_the_last_messages_over(stand_args, fake_model):
@@ -721,7 +729,7 @@ async def core_up(live):
     opened = events(live.cfg).count("channel_opened")
     live.stop = asyncio.Event()
     live.core = asyncio.create_task(
-        run_service(live.cfg, live.stop, copy_interval=0.2, retry_seconds=1.0, documents_grace=0.0)
+        run_service(live.cfg, live.stop, copy_interval=0.2, retry_seconds=1.0, documents_grace=0.0, host_timing=PATIENT)
     )
     await wait_until(lambda: events(live.cfg).count("channel_opened") > opened, timeout=180)
 
@@ -888,17 +896,16 @@ async def test_openclaws_first_run_ritual_and_persona_never_reach_the_model(stan
 
 
 async def test_a_provider_busy_at_the_start_lets_the_host_run_without_an_alert(stand_args, fake_model):
-    """The provider answers 529 for the first 100 s, as after a night's restart. OpenClaw retries within the model
-    probe's turn for about 80 s and then reports the error; the gate, with Core's own timings, waits that out, asks
-    once more after its pause, and the host runs. A blip wakes nobody."""
+    """The provider answers 529 for 100 s from the first question, as after a night's restart. OpenClaw retries
+    within the model probe's turn for about 80 s and then reports the error; the gate, with Core's own timings, waits
+    that out, asks once more after its pause, and the host runs. A blip wakes nobody."""
     import time
 
-    started = time.monotonic()
     calls = []
 
     def script(request):
-        calls.append(round(time.monotonic() - started))
-        return fakemodel.Fail(529) if time.monotonic() - started < 100 else fakemodel.Say("OK")
+        calls.append(time.monotonic())
+        return fakemodel.Fail(529) if calls[-1] - calls[0] < 100 else fakemodel.Say("OK")
 
     fake_model.script = script
     fake_model.answer_probes = False
@@ -1847,11 +1854,11 @@ def own_server(fake_tg):
     return before_start
 
 
-def channel_stand(stand_args, fake_model, *, one_bot=False, seed=None, kept=False):
+def channel_stand(stand_args, fake_model, *, one_bot=False, seed=None, base=None, kept=False):
     server = own_server(stand_args[2])
 
-    def base():
-        return channel_base(stand_args[2])
+    def based():
+        return channel_base(stand_args[2], base)
 
     def before_start(cfg):
         server(cfg)
@@ -1862,7 +1869,7 @@ def channel_stand(stand_args, fake_model, *, one_bot=False, seed=None, kept=Fals
         *stand_args,
         model=fake_model,
         extra=CHANNEL,
-        base=base,
+        base=based,
         before_start=before_start,
         one_bot=one_bot,
         kept=kept,
@@ -3457,6 +3464,33 @@ async def test_channel_no_model_request_holds_a_members_id_last_name_or_username
         assert "send_cancelled" not in events(live.cfg)
 
 
+async def test_channel_a_members_id_never_changes_the_id_of_a_tool_call(stand_args, fake_model):
+    """#815: members with the ids 1 and 2, as were made up for a test install. The lone digits in the ids of tool calls
+    became stand-ins, and the provider refused every later request of the conversation."""
+    kid = '\n[[members]]\nperson_id = "kid{0}"\ntelegram_id = {0}\nname = "Kid{0}"\nrole = "member"\n'
+    text = BASE_CONFIG + kid.format(1) + kid.format(2)
+    fake_model.own_ids_only = True
+    fake_model.call_ids = lambda n: f"call_0a1b4c1d6e1f8a2b0c5d7e3f{n:08x}"
+
+    def script(request):
+        if "what is at" in request.human and not request.tool_results:
+            return fakemodel.Call("klepa__plan", {})
+        return fakemodel.Say(f"ANSWER to {request.human}")
+
+    fake_model.script = script
+    async with channel_stand(stand_args, fake_model, base=text) as live:
+        await channel_open(live)
+        for n, words in enumerate(("what is at 2?", "and now?"), start=1):
+            live.telegram.add_text(MEMBER, words)
+            answered = lambda n=n: sum(t.startswith("ANSWER to") for t in live.sent()) >= n  # noqa: E731
+            await wait_until(lambda: answered() or fake_model.refused, timeout=60)  # noqa: B023
+            assert fake_model.refused == []
+        said = [request.body for request in fake_model.requests]
+        assert any(re.search(r"what is at member\d\?", body) for body in said)  # words are masked as before
+        assert any("0a1b4c1d6e1f8a2b0c5d7e3f" in body for body in said)  # and a call was in the history
+        assert not any("membermember" in request.body for request in fake_model.requests)
+
+
 async def test_channel_where_openclaw_stores_an_answer_with_the_real_last_name(stand_args, fake_model, tmp_path):
     """#723: which stored messages hold a member's real last name, so that a change of OpenClaw's shows. Its copies of a
     sent answer are made after the plugin put the name back, and pass no hook: of a run of Core's own under the place it
@@ -3508,15 +3542,17 @@ async def test_channel_where_openclaw_stores_an_answer_with_the_real_last_name(s
                                 )
             return sorted(real, key=str)
 
-        known = [
-            *[("chat", "SAID", "assistant", "openclaw", "delivery-mirror")] * 2,  # in the tab and in the chat
-            ("tab", "FILED", "assistant", "openclaw", "automation-result"),
-        ]
+        mirror = ("chat", "SAID", "assistant", "openclaw", "delivery-mirror")  # of an answer in the tab or in the chat
+        copy = ("tab", "FILED", "assistant", "openclaw", "automation-result")
         deadline = asyncio.get_running_loop().time() + 60
-        while len(holding()) < len(known) and asyncio.get_running_loop().time() < deadline:
-            await asyncio.sleep(2)  # the copy is written a while after the answer went out
+        while len(holding()) < 3 and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(2)  # a copy is written a while after the answer went out
         await asyncio.sleep(10)
-        assert holding() == known
+        found = holding()
+        assert found.count(copy) == 1, found
+        # OpenClaw does not always keep the copy of an ordinary answer. No other place may hold the name
+        assert found.count(mirror) <= 2, found
+        assert set(found) <= {mirror, copy}, found
         assert not [raw for raw in fake_model.raw if b"Quaxley" in raw]
 
 

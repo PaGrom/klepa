@@ -12,7 +12,10 @@ messages it remembers into the next turn, and a reset after a delete makes the c
 change their names (#766). A gateway is kept only after a test that passed, whose model never failed (OpenClaw then
 keeps away from the provider for a while), that left nothing under way, and no chat of the gateway owner's. After any
 other it goes, and the next test starts one.
-What stays besides: gateway.log, and what the plugin holds in memory under ids that no later test uses.
+What stays besides: gateway.log; the texts of forgotten conversations, in the agents' stores; and what the plugin holds
+in memory for a while under a chat and a text: a send approved but never made, for 10 minutes, and a message
+dispatched, for an hour. So a test that looks through a whole store, or asserts that no send was cancelled, looks for
+words of its own or starts its own gateway.
 """
 
 from __future__ import annotations
@@ -33,7 +36,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from helpers import query, wait_until
+from xdist.scheduler import LoadScheduling
+
+from helpers import free_gateway_port, query, wait_until
 from klepa_core import app as core_app
 from klepa_core.host import reference, sessions
 from klepa_core.host import runtime as rt
@@ -107,6 +112,15 @@ def short_folder() -> Path:
     return Path(tempfile.mkdtemp(prefix="klepa-", dir="/tmp"))
 
 
+async def ports_of_its_own(*servers: Any) -> int:
+    """A gateway that may be kept knows these servers' ports, and nobody holds them between two tests: they come from
+    the worker's own ports, for the system would hand its own out again. Returns the port for Core's proxy."""
+    first = free_gateway_port()
+    for port, server in enumerate(servers, first + 1):
+        await server.move(port)
+    return first
+
+
 async def move_in(kept: KeptGateway, install: dict[str, Path], fake_tg: Any, service_tg: Any, model: Any) -> None:
     """The next test moves in: the folders the gateway knows, emptied of the last test's, and its ports."""
     for name in ("data_dir", "documents_dir", "token_file", "service_token_file"):
@@ -142,6 +156,16 @@ def in_order(items: list[Any]) -> list[Any]:
     return sorted(items, key=lambda item: not takes_one(item))
 
 
+class FromBothEnds(LoadScheduling):
+    """Every second worker takes its tests from the end, where those are that start their own gateway. With all workers
+    there at once each start waited half a minute for its turn (#478)."""
+
+    def _send_tests(self, node: Any, num: int) -> None:
+        if int(node.gateway.id.removeprefix("gw")) % 2:
+            self.pending[:] = self.pending[-num:][::-1] + self.pending[:-num]
+        super()._send_tests(node, num)
+
+
 @contextlib.asynccontextmanager
 async def turn_to_start(folder: Path) -> AsyncIterator[Callable[[], None]]:
     """Held while a gateway starts: at most two at once, over all workers. A start is mostly work for the CPU, and with
@@ -171,8 +195,15 @@ async def turn_to_start(folder: Path) -> AsyncIterator[Callable[[], None]]:
         over()
 
 
-def tell(live: Any, model: Any, lines: int = 60) -> None:
-    """What the model, Core and its gateway did, into the failed test's captured output."""
+def tell(live: Any, model: Any) -> None:
+    """What the model, Core and its gateway did, into the failed test's output, never in its failure's place."""
+    try:
+        _tell(live, model)
+    except Exception as exc:
+        print("what the gateway did cannot be told:", repr(exc))
+
+
+def _tell(live: Any, model: Any, lines: int = 60) -> None:
     for crash in model.crashes:
         print("the test's script for the model broke:", crash)
     for row in query(live.cfg, "SELECT at, kind, data FROM event_log ORDER BY id DESC LIMIT ?", lines)[::-1]:
@@ -208,8 +239,9 @@ async def quiet(live: Any, model: Any) -> bool:
 
 async def emptied(cfg: Any, model: Any) -> bool:
     """Once Core has stopped: nothing of the test is left in the gateway that a next one could meet."""
-    why = await asyncio.to_thread(_emptied, core_app._session_call(cfg), reference.layout_of(cfg))
-    if why is None and (model.busy or _undelivered(cfg)):
+    layout = reference.layout_of(cfg)
+    why = await asyncio.to_thread(_emptied, core_app._session_call(cfg), layout)
+    if why is None and (model.busy or await asyncio.to_thread(_under_way, layout)):
         why = "something is under way"
     log.info("the gateway is kept" if why is None else f"the gateway is not kept: {why}")
     return why is None
@@ -246,9 +278,16 @@ def _open(cfg: Any) -> bool:
         return True
 
 
-def _undelivered(cfg: Any) -> bool:
-    """An update OpenClaw read and has not dispatched to its end: Core reads an album's parts there (ingress.py)."""
-    path = reference.layout_of(cfg).state_dir / "state" / "openclaw.sqlite"
-    with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as conn:
-        sql = "SELECT 1 FROM channel_ingress_events WHERE channel_id = 'telegram' AND status != 'completed'"
-        return conn.execute(sql).fetchone() is not None
+def _under_way(layout: reference.HostLayout) -> bool:
+    """An update OpenClaw read and has not dispatched to its end (Core reads an album's parts there, ingress.py), or a
+    text it has yet to send."""
+    path = layout.state_dir / "state" / "openclaw.sqlite"
+    sqls = (
+        "SELECT 1 FROM channel_ingress_events WHERE channel_id = 'telegram' AND status != 'completed'",
+        "SELECT 1 FROM delivery_queue_entries WHERE status = 'pending'",
+    )
+    try:
+        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as conn:
+            return any(conn.execute(sql).fetchone() for sql in sqls)
+    except sqlite3.Error:  # not known, so not ended
+        return True

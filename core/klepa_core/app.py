@@ -1418,7 +1418,12 @@ async def run_service(
                     host.adapter.intake.boot = host.adapter.replay.boot
                     host_layout = reference.layout_of(cfg)
                     host.adapter.masks = Masks(  # 1b-6: what the provider never sees; #494: stable indexes
-                        cfg.members, api, events, conn=conn, roots=(host_layout.state_dir, host_layout.host_dir)
+                        cfg.members,
+                        api,
+                        events,
+                        alerts=alerts,
+                        conn=conn,
+                        roots=(host_layout.state_dir, host_layout.host_dir),
                     )
                 if cfg.service_in_family and service_bot is not None:
                     gatekeeper.service = service_bot.handle
@@ -1557,6 +1562,8 @@ async def run_service(
                                       boot, adapter.intake.goes_with_files)  # fmt: skip
                     host.supervisor.skip_old = skipped.at_resume
                     host.queue.wrote = skipped.wrote
+                    skipped.settled = adapter.replay.window_over
+                    adapter.replay.sweep_old = adapter.files.sweep_old = skipped.sweep
                     ledger = Ledger(conn, journal, outbox, cfg.locale, events, silence.running,
                                     boot=boot, reset=reset_session, waits=adapter.intake.waits_for_files,
                                     owes=adapter.replay.owes, gone=adapter.replay.gone,

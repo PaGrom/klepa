@@ -1,14 +1,17 @@
 """What a live test may leave to the next one (tests/keptgateway.py), as far as no gateway is needed for it."""
 
 import asyncio
+import contextlib
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import keptgateway
 from helpers import MEMBER, OWNER
 from klepa_core import db
-from klepa_core.host import standins
+from klepa_core.host import reference, standins
+from klepa_core.host import runtime as rt
 
 
 async def test_two_gateways_start_at_once_and_a_third_waits(tmp_path):
@@ -91,6 +94,9 @@ async def test_a_gateway_is_kept_only_after_a_test_that_left_nothing(core_db, mo
     model.failed, model.busy = 0, 1
     assert not await keptgateway.quiet(live, model)
     model.busy = 0
+    live.state = lambda: "STOPPED"
+    assert not await keptgateway.quiet(live, model)
+    live.state = lambda: "RUNNING"
     conn.execute(
         "INSERT INTO host_message(kind, chat_id, message_id, sender_id, date, created_at) "
         "VALUES ('text', ?, 1, ?, 1, 1)",
@@ -106,11 +112,14 @@ async def test_a_gateway_is_kept_only_after_a_test_that_left_nothing(core_db, mo
 class Sessions:
     """The gateway's sessions, as far as the emptying calls them."""
 
-    def __init__(self, *keys, owners=(), comes_back=None):
+    def __init__(self, *keys, owners=(), comes_back=None, refuses=None):
+        self.refuses = refuses
         self.keys, self.owners, self.comes_back, self.changes = list(keys), owners, comes_back, []
 
     def __call__(self, method, params, seconds):
         key = params.get("key")
+        if method == self.refuses:
+            raise rt.HostRuntimeError("refused")
         if method == "sessions.list":
             made = {"createdActor": {"identity": {"type": "profile"}}}
             rows = [{"key": each, "sessionId": "s"} | (made if each in self.owners else {}) for each in self.keys]
@@ -134,3 +143,70 @@ def test_a_chat_is_reset_and_every_other_session_deleted(tmp_path):
     assert keptgateway._emptied(Sessions(chat, owners=[chat]), layout) == "a chat is the gateway owner's"
     assert keptgateway._emptied(Sessions(job, comes_back=job), layout) == "a session came back"
     assert "did not answer" in keptgateway._emptied(lambda *args: {}, layout)
+    for method in ("sessions.reset", "sessions.delete"):
+        assert keptgateway._emptied(Sessions(chat, job, refuses=method), layout) is not None
+
+
+async def test_what_openclaw_has_not_ended_or_sent_keeps_no_gateway(tmp_path, monkeypatch):
+    layout = SimpleNamespace(state_dir=tmp_path)
+    monkeypatch.setattr(reference, "layout_of", lambda cfg: layout)
+    monkeypatch.setattr(keptgateway.core_app, "_session_call", lambda cfg: None)
+    monkeypatch.setattr(keptgateway, "_emptied", lambda call, layout: None)
+    model = SimpleNamespace(busy=0)
+    assert not await keptgateway.emptied(None, model)  # no store to read: not known, and the test does not fail
+    (tmp_path / "state").mkdir()
+    with contextlib.closing(sqlite3.connect(tmp_path / "state/openclaw.sqlite", isolation_level=None)) as conn:
+        conn.execute("CREATE TABLE channel_ingress_events(channel_id, status)")
+        conn.execute("CREATE TABLE delivery_queue_entries(status)")
+        conn.execute("INSERT INTO channel_ingress_events VALUES ('telegram', 'completed')")
+        conn.execute("INSERT INTO delivery_queue_entries VALUES ('failed')")
+        assert await keptgateway.emptied(None, model)
+        model.busy = 1
+        assert not await keptgateway.emptied(None, model)
+        model.busy = 0
+        conn.execute("INSERT INTO delivery_queue_entries VALUES ('pending')")
+        assert not await keptgateway.emptied(None, model)
+        conn.execute("DELETE FROM delivery_queue_entries")
+        conn.execute("UPDATE channel_ingress_events SET status = 'claimed'")
+        assert not await keptgateway.emptied(None, model)
+
+
+def test_telling_never_takes_the_failures_place(capsys):
+    keptgateway.tell(SimpleNamespace(cfg=None), SimpleNamespace(crashes=[]))
+    assert "cannot be told" in capsys.readouterr().out
+
+
+def test_half_of_the_workers_take_the_tests_with_a_gateway_of_their_own():
+    """Every test is given out once, whoever asks: those that take a kept gateway from the front, the rest from the
+    end."""
+    given = {}
+
+    def worker(name):
+        def send(tests):
+            given.setdefault(name, []).extend(tests)
+
+        node = Mock(send_runtest_some=send)  # a dict's key
+        node.gateway.id = name
+        return node
+
+    order = keptgateway.FromBothEnds.__new__(keptgateway.FromBothEnds)
+    first, second = worker("gw0"), worker("gw1")
+    order.pending, order.node2pending = list(range(10)), {first: [], second: []}
+    for node, count in ((first, 2), (second, 3), (first, 2), (second, 9)):
+        order._send_tests(node, count)
+    assert given == {"gw0": [0, 1, 2, 3], "gw1": [9, 8, 7, 6, 5, 4]}
+    assert order.pending == []
+
+
+def test_the_tests_that_may_take_a_kept_gateway_come_first():
+    async def own(stand):
+        """Its stand has no such word."""
+
+    async def takes(stand):
+        stand(kept=True)
+
+    items = [
+        SimpleNamespace(path=Path(name), function=function)
+        for name, function in (("test_db.py", takes), ("test_gateway_live.py", own), ("test_gateway_live.py", takes))
+    ]
+    assert keptgateway.in_order(items) == [items[2], items[0], items[1]]
