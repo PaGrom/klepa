@@ -1769,7 +1769,7 @@ async def channel_open(live):
     await wait_until(lambda: "getUpdates" in live.telegram.calls, timeout=30)
 
 
-def chat_topic(live):
+def chat_topic(live, chat=MEMBER):
     """Klepa's own tab in the member's chat, when the stand's Telegram has tabs on: a text there is Klepa's. Topics keep
     their table beside the inbound journal, not in core.db (a query of core.db found none, and the topic went
     untested until the test Klepa's tabs showed OpenClaw's <chat>:topic:<topic> conversation, 2026-12-15)."""
@@ -1777,22 +1777,18 @@ def chat_topic(live):
         return None
     with contextlib.closing(sqlite3.connect(live.cfg.journal_path)) as conn:
         try:
-            row = conn.execute(
-                "SELECT thread_id FROM topic WHERE chat_id = ? AND purpose = 'chat'", (MEMBER,)
-            ).fetchone()
+            row = conn.execute("SELECT thread_id FROM topic WHERE chat_id = ? AND purpose = 'chat'", (chat,)).fetchone()
         except sqlite3.OperationalError:
             return None
     return None if row is None else int(row[0])
 
 
-def seed_chat_topic(live, thread=777):
+def seed_chat_topic(live, thread=777, chat=MEMBER):
     """Klepa's tab in the member's chat, as an install from before channel mode has it:
     OpenClaw's answers make none. Returns its id."""
-    live.telegram.topics[thread] = MEMBER
+    live.telegram.topics[thread] = chat
     with contextlib.closing(sqlite3.connect(live.cfg.journal_path)) as conn, conn:
-        conn.execute(
-            "INSERT OR REPLACE INTO topic(chat_id, purpose, thread_id) VALUES (?, 'chat', ?)", (MEMBER, thread)
-        )
+        conn.execute("INSERT OR REPLACE INTO topic(chat_id, purpose, thread_id) VALUES (?, 'chat', ?)", (chat, thread))
     return thread
 
 
@@ -2270,7 +2266,8 @@ async def test_channel_a_gateway_killed_before_core_has_the_message_brings_it_ag
 
 
 async def test_channel_a_text_written_in_a_pause_is_answered_in_its_topic_after_resume(stand_args, fake_model):
-    """#335: the incident's own path: Pause, a text in Klepa's tab, Resume, both buttons in the System tab."""
+    """#335: the incident's own path: Pause, a text in Klepa's tab, Resume, both buttons in the System tab. All in the
+    owner's chat: with one bot, only that chat has tabs."""
     fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
     stand_args[2].has_topics_enabled = True
     async with channel_stand(stand_args, fake_model, one_bot=True) as live:
@@ -2278,9 +2275,9 @@ async def test_channel_a_text_written_in_a_pause_is_answered_in_its_topic_after_
 
         await press_status(live, live.cfg.locale.service_text("pause_button"))
         await wait_until(lambda: live.state() == "HOLD", timeout=60)
-        thread = chat_topic(live) or seed_chat_topic(live)
+        thread = chat_topic(live, OWNER) or seed_chat_topic(live, chat=OWNER)
         topic = {"message_thread_id": thread, "is_topic_message": True}
-        live.telegram.add_text(MEMBER, "written meanwhile", **topic)
+        live.telegram.add_text(OWNER, "written meanwhile", **topic)
         hold = live.cfg.locale.text("hold")
         await wait_until(lambda: hold in live.sent(), timeout=60)
         [held] = [item["params"] for item in live.telegram.sent if item["params"].get("text") == hold]
@@ -2296,7 +2293,7 @@ async def test_channel_a_text_written_in_a_pause_is_answered_in_its_topic_after_
             item["params"] for item in live.telegram.sent if "written meanwhile" in item["params"].get("text", "")
         ]
         assert len(answers) == 1
-        assert (str(answers[0]["chat_id"]), str(answers[0]["message_thread_id"])) == (str(MEMBER), str(thread))
+        assert (str(answers[0]["chat_id"]), str(answers[0]["message_thread_id"])) == (str(OWNER), str(thread))
 
 
 async def test_channel_a_forward_and_a_text_behind_a_running_turn_are_each_answered(stand_args, fake_model):
