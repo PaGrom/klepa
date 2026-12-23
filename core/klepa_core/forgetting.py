@@ -45,6 +45,9 @@ NUMBER_CHARS = 8  # of a line's number and its end, about
 NIGHT_SECONDS = 86_400.0  # after three failed tries the row is tried again a day later
 REWRITES = 5  # times a note somebody else writes to is changed anew before it counts as a failure
 VERSIONS = 5  # of a fact, the latest first: a note may hold an earlier value
+SETTLE_SECONDS = 2.0  # from a line's removal until OpenClaw's watcher has seen it; before, its index may look fresh
+ASKED = 200  # characters of a line the search is asked about; the start of a long one tells it from others
+UNPROVEN = "l.removed_at IS NOT NULL AND l.returned_at IS NULL AND l.unfound_at IS NULL"
 IN_FORCE = "('waiting', 'cleaned', 'reset', 'asked', 'failed')"  # not undone, and not at its end
 
 
@@ -420,11 +423,53 @@ class Forgetting:
                 gone.append((self.clock(), len(equal), int(row["id"])))
         with transaction(self.conn):  # anew each time: the note may have changed since the last one
             self.conn.executemany(
-                "UPDATE note_line SET removed_at = NULL WHERE id = ?", [(row["id"],) for row in named]
+                "UPDATE note_line SET removed_at = NULL, unfound_at = NULL WHERE id = ?",
+                [(row["id"],) for row in named],
             )
             self.conn.executemany("UPDATE note_line SET removed_at = ?, equal = ? WHERE id = ?", gone)
         # an emptied note stays as an empty file: a restore puts back a missing one
         return [line for at, line in enumerate(lines) if at not in out] if out else None
+
+    # ---- the search still knows the line -----------------------------------------------------------------------------
+    def search_off(self, agent: str) -> bool:
+        """Whether the agent's notes search may still find a line that was taken out: OpenClaw answers from its index
+        without waiting for it to be refreshed (host/forgetsearch.py asks when it is)."""
+        return bool(
+            self.conn.execute(
+                "SELECT 1 FROM note_line l JOIN note_forget f ON f.id = l.forget_id "
+                f"WHERE f.agent = ? AND {UNPROVEN} LIMIT 1",
+                (agent,),
+            ).fetchone()
+        )
+
+    def unproven(self) -> dict[str, list[sqlite3.Row]]:
+        """The lines the search may still find, by agent. Not those of somebody who left: the gateway has no agent of
+        theirs to ask, and their search stays off until they are back."""
+        rows = self.conn.execute(
+            "SELECT l.*, f.agent, p.person_id FROM note_line l JOIN note_forget f ON f.id = l.forget_id "
+            f"JOIN member_mask p ON 'm' || p.k = f.agent WHERE {UNPROVEN} AND l.removed_at <= ? ORDER BY l.id",
+            (self.clock() - SETTLE_SECONDS,),
+        ).fetchall()
+        found: dict[str, list[sqlite3.Row]] = {}
+        for row in rows:
+            if row["person_id"] in self.members:
+                found.setdefault(str(row["agent"]), []).append(row)
+        return found
+
+    def unfound(self, rows: Sequence[sqlite3.Row]) -> None:
+        """The search has lost these lines. One taken out again meanwhile needs a proof of its own."""
+        with transaction(self.conn):
+            self.conn.executemany(
+                "UPDATE note_line SET unfound_at = ? WHERE id = ? AND removed_at = ?",
+                [(self.clock(), row["id"], row["removed_at"]) for row in rows],
+            )
+
+    def stands(self, agent: str, line: str) -> bool:
+        """Whether an equal line is still in one of the agent's notes, so that the search may well find it."""
+        workspace = self.host_dir / f"workspace-{agent}"
+        return any(
+            same_line(each, line) for name in notes.names(workspace) for each in self._lines(workspace / name) or ()
+        )
 
     def _unread(self, agent: str) -> bool:
         """Whether a note of the agent's could not be looked at; a link is none of its notes."""
@@ -470,6 +515,11 @@ class Forgetting:
     def failed(self) -> int:
         """For the owner's daily line."""
         return int(self.conn.execute("SELECT COUNT(*) FROM note_forget WHERE state = 'failed'").fetchone()[0])
+
+
+def same_line(a: str, b: str) -> bool:
+    """As far as a search's answer shows a line: it cuts a long one."""
+    return a.strip()[:ASKED] == b.strip()[:ASKED]
 
 
 def _state(path: Path) -> tuple[int, int, int] | None:
