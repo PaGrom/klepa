@@ -6,7 +6,7 @@ from helpers import MEMBER, OWNER
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.drafts import DraftRefused
 from klepa_core.gatekeeper.outbox import Outbox
-from klepa_core.host.tools import GET_CHARS, ToolBox, ToolRefused, parse_call, signature
+from klepa_core.host.tools import GET_CHARS, Caller, Outside, ToolBox, ToolRefused, parse_call, signature
 from klepa_core.search import index_names, index_pages
 
 KEY = b"k" * 32
@@ -809,3 +809,52 @@ def test_send_original_says_the_audio_was_removed_and_offers_the_transcript(box)
     assert box.call("get", signed("get", {"id": "ev-voice"}, call_id="c2"))["text"] == "buy milk and bread"
     found = box.call("search", signed("search", {"query": "milk"}, call_id="c3"))["results"]
     assert [item["id"] for item in found] == ["ev-voice"]
+
+
+# ---- #635: modules ----
+class FakeHub:
+    def __init__(self):
+        self.asked = []
+
+    async def call(self, *asked):
+        self.asked.append(asked)
+        return Outside("[klepa module] demo_look", "seen")
+
+
+async def test_a_persons_turn_calls_a_module_each_time_it_asks(box):
+    """Nothing of it is kept as done once for a message: what a module returns is stored nowhere."""
+    hub = box.modules = FakeHub()
+    issue(box.conn, MEMBER, "run-1")
+    params = {"tool": "demo_look", "args": '{"place": "here"}'}
+    for call_id in ("call-1", "call-2"):
+        answer = await box.call("module", signed("module", params, call_id=call_id))
+        assert answer == Outside("[klepa module] demo_look", "seen")
+    assert hub.asked == [("member", "run-1", "demo_look", '{"place": "here"}')] * 2
+    assert box.conn.execute("SELECT COUNT(*) FROM host_tool_effect").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        {"reading": ("r1", 1)},
+        {"extraction": (1, "r1")},
+        {"week": 1},
+        {"nudge": 1},
+        {"reminder": 1},
+        {"arrange": (1, ("r1",))},
+        {"filing": (1, "r1", "personal:member", True)},
+    ],
+)
+def test_no_background_turn_calls_a_module(box, monkeypatch, kind):
+    box.modules = FakeHub()
+    caller = Caller("run-1", "member", MEMBER, ("personal:member",), **kind)
+    monkeypatch.setattr(box, "_authorize", lambda name, klepa, params: caller)
+    with pytest.raises(ToolRefused, match="only a person's own turn"):
+        box.call("module", {"unknown": 1})  # before the parameters say anything
+    assert box.modules.asked == []
+
+
+def test_with_no_hub_a_module_is_refused(box):
+    issue(box.conn, MEMBER, "run-1")
+    with pytest.raises(ToolRefused, match="no modules"):
+        box.call("module", signed("module", {"tool": "demo_look", "args": "{}"}))

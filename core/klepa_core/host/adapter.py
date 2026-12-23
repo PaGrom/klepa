@@ -29,7 +29,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
@@ -48,6 +48,7 @@ from .instruction import (
     FLUSH_TOOLS,
     FORGET_TOOLS,
     MEMBER_EXTRA,
+    MODULE,
     NUDGE_TOOLS,
     READER_TOOLS,
     REMINDER_TOOLS,
@@ -69,9 +70,12 @@ from .queue import HostQueue
 from .runkind import INTERNAL_KINDS, RunKind, agent_of, run_kind
 from .served import clean
 from .supervisor import PROBE_BLOCK, Supervisor
-from .tools import ANSWER_MAX, Picture, ToolBox, ToolRefused, parse_call
+from .tools import ANSWER_MAX, Outside, Picture, ToolBox, ToolRefused, parse_call
 from .turns import JOB_PREFIX, REPLAY_PREFIX, Prompt, Turn, TurnRegistry
 from .websearch import REASONS, WEB_SEARCH, WebSearches
+
+if TYPE_CHECKING:
+    from ..modules.hub import ModuleHub
 
 SIGNATURE_HEADER = "X-Klepa-Signature"
 MAX_MESSAGE_BYTES = 64 * 1024
@@ -207,9 +211,11 @@ class AdapterServer:
         self._internal_runs: dict[str, tuple[str, str, str | None, float]] = {}
         self.searches: WebSearches | None = None  # #63: the check and the log of every web search
         self.searchers: frozenset[str] = frozenset()  # the people it is on for
+        self.modules: ModuleHub | None = None  # #635: what each person's modules can do
         self._search_runs: dict[str, str] = {}  # the runs Core offered it to, and whose they are
         # 1b-8 (#350): OpenClaw sent the answer to (chat, the person's message) as this Telegram message
         self.answer_sent: Callable[[int, int, int | None], object] | None = None
+        self.answered_by: Callable[[int, int, str], object] | None = None  # and just before it, whose answer it is
         self.run_ended: Callable[[int, int], object] | None = None  # #548: well, perhaps with no answer to send
         self.intake: Any = None  # the message OpenClaw read enters Core here (host/intake.py)
         self.replay: Any = None  # a message Core did not take comes back here (host/replay.py)
@@ -363,6 +369,9 @@ class AdapterServer:
             content = [{"type": "text", "text": meta}, {"type": "image", "data": image, "mimeType": result.mime}]
             return web.json_response({"isError": False, "content": content})
         self.events.log("tool_called", {"tool": name})
+        if isinstance(result, Outside):  # #635: the plugin stores the first block alone
+            content = [{"type": "text", "text": result.stub}, {"type": "text", "text": result.text}]
+            return web.json_response({"isError": result.error, "content": content})
         text = json.dumps(result, ensure_ascii=False)
         return web.json_response({"isError": False, "content": [{"type": "text", "text": text}]})
 
@@ -518,26 +527,39 @@ class AdapterServer:
             }
         recent = self.recent.block(sender_id) if self.recent is not None else ""  # 1b-6
         replayed = REPLAYED_SENDER if run_id.startswith(REPLAY_PREFIX) else ""  # #577
-        searching = ""
-        if run is RunKind.MEMBER and self._offer_search(run_id, sender_id, message):
+        searching = modules = ""
+        own = self._own_turn(run_id, sender_id, message) if run is RunKind.MEMBER else None
+        if own is not None and self._offer_search(run_id, own):
             searching = web_search_part()
             extra.append(WEB_SEARCH)
+        if own is not None and self.modules is not None and (modules := self.modules.part(own)):
+            extra.append(MODULE)
         return {
             "ok": True,
-            "instruction": self.instruction + searching + self._habits(sender_id) + recent + replayed + memory,
+            "instruction": self.instruction
+            + searching
+            + modules
+            + self._habits(sender_id)
+            + recent
+            + replayed
+            + memory,
             "tools_allow": [*TOOLS, *extra],
             "failure": self._failure_text(sender_id),  # what a person reads instead of OpenClaw's error
         }
 
-    def _offer_search(self, run_id: str, sender_id: int | None, message: dict[str, Any]) -> bool:
-        """Whether this turn of a person may search the web (#63); if so, whose run it is, for its searches. Never a
-        background job, some of which run on a member's agent (a reminder's words), and only on the person's own."""
+    def _own_turn(self, run_id: str, sender_id: int | None, message: dict[str, Any]) -> str | None:
+        """The person whose own turn this is, on their own agent. Never a background job, some of which run on a
+        member's agent (a reminder's words)."""
         member = None if sender_id is None else self.queue.members.get(sender_id)
-        if self.searches is None or member is None or member.person_id not in self.searchers:
+        if sender_id is None or member is None or run_id.startswith(JOB_PREFIX):
+            return None
+        return member.person_id if agent_of(message.get("session_key")) == self.turns.agents.of(sender_id) else None
+
+    def _offer_search(self, run_id: str, person_id: str) -> bool:
+        """Whether this person's turn may search the web (#63); if so, whose run it is, for its searches."""
+        if self.searches is None or person_id not in self.searchers:
             return False
-        if run_id.startswith(JOB_PREFIX) or agent_of(message.get("session_key")) != self.turns.agents.of(sender_id):
-            return False
-        self._search_runs[run_id] = member.person_id
+        self._search_runs[run_id] = person_id
         while len(self._search_runs) > SEARCH_KEEP:
             self._search_runs.pop(next(iter(self._search_runs)))
         return True
@@ -700,6 +722,8 @@ class AdapterServer:
             self.turns.reply_sent(run_id)
             self._closed(run_id, "replied")  # also one the gateway sent after its restart: its report may have died
             asked = self.turns.asked(run_id)
+            if asked is not None and self.answered_by is not None:
+                self.answered_by(*asked, run_id)
             if asked is not None and self.answer_sent is not None:
                 # 1b-8 (#350): the quick answers on it, when its id is known; #541: Core's lines
                 self.answer_sent(asked[0], asked[1], as_id(message.get("message_id")))
