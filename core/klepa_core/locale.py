@@ -79,6 +79,7 @@ TEXT_KEYS = (
     "fact_reminder_dropped",
     "fact_button_off",
     "filed_added",  # bills PR 2a: what a fresh filing did
+    "filed_added_paid",  # paid before the notice went (#784)
     "filed_closed",
     "filed_period",
     "nudge_header",
@@ -379,6 +380,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_host_failed": ("reason",),
     "alert_host_turn_failed": ("reason", "klepa", "config"),
     "alert_host_turn_refused": ("reason",),
+    "alert_names_unread": ("klepa", "config"),
     "alert_service_peek_full": ("klepa", "config"),
     "alert_spool_held": ("folder",),
     "alert_host_update_unread": ("shape",),
@@ -506,8 +508,14 @@ class Locale:
     config_path: str = "<config>"  # its config, quoted
     months: Mapping[int, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #429: words that back a date
     common: tuple[str, ...] = ()  # #653: words that name no thing
+    day_parts: tuple[str, ...] = ()  # #781: how a text names a time of the day
     pointing: tuple[str, ...] = ()  # #728: words that point at something
     birth: tuple[str, ...] = ()  # #680: how the words of a birthday begin
+    short_names: tuple[str, ...] = ()  # #786: names that are one person's, each group in one line
+    name_endings: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # by how the name ends
+    doubtful: tuple[str, ...] = ()  # #786: a name's forms that are everyday words too
+    everyone: tuple[str, ...] = ()  # #786: phrases that ask for the whole family
+    asking: tuple[str, ...] = ()  # #786: how the words that ask for a reminder begin
     counts: Mapping[str, Mapping[str, str]] = dataclasses.field(default_factory=dict)  # #680
 
     def text(self, key: str) -> str:
@@ -573,6 +581,12 @@ def month_words() -> dict[str, int]:
 def common_words() -> frozenset[str]:
     """#653: every locale's words that name no thing (as `month_words`: a family speaks more than one language)."""
     return frozenset(word for code in available_locales() for word in load_locale(code).common)
+
+
+@functools.cache
+def day_parts() -> frozenset[str]:
+    """#781: every locale's words for a time of the day, a phrase as one."""
+    return frozenset(words for code in available_locales() for words in load_locale(code).day_parts)
 
 
 @functools.cache
@@ -646,6 +660,9 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     common = (raw.get("common") or {}).get("words") or []  # a locale without them leaves it to the others'
     if not isinstance(common, list) or not all(is_text(word) and word == word.lower() for word in common):
         raise fail("common.words must be a list of lower-case words")
+    day_parts = (raw.get("day_parts") or {}).get("words") or []  # as common
+    if not isinstance(day_parts, list) or not all(is_text(word) and word == word.lower() for word in day_parts):
+        raise fail("day_parts.words must be a list of lower-case words")
     progress = raw.get("progress") or {}
     for key, fields in PROGRESS_FIELDS.items():
         template = progress.get(key)
@@ -668,6 +685,14 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     birth = (raw.get("birthday") or {}).get("words") or []  # as common: a locale without them leaves it to the others'
     if not isinstance(birth, list) or not all(is_text(word) and word == word.lower() for word in birth):
         raise fail("birthday.words must be a list of lower-case words")
+    names = raw.get("names") or {}  # as common: a locale without them leaves it to the others'
+    for key in ("short", "doubtful", "everyone", "asking"):
+        lines = names.get(key) or []
+        if not isinstance(lines, list) or not all(is_text(line) for line in lines):
+            raise fail(f"names.{key} must be a list of texts")
+    endings = names.get("endings") or {}
+    if not isinstance(endings, dict) or not all(is_text(k) and is_text(v) for k, v in endings.items()):
+        raise fail("names.endings must give what a name ends in its endings, in one text")
     counts = raw.get("counts") or {}
     for key, fields in COUNT_FIELDS.items():
         forms = counts.get(key)
@@ -706,6 +731,12 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         progress_units={unit: {c: progress[unit][c] for c in PLURAL_RULES[rule][0]} for unit in PROGRESS_UNITS},
         months={int(number): tuple(names) for number, names in months.items()},
         common=tuple(common),
+        day_parts=tuple(day_parts),
         birth=tuple(birth),
+        short_names=tuple(names.get("short") or []),
+        name_endings={letter: tuple(those.split()) for letter, those in endings.items()},
+        doubtful=tuple(word for line in names.get("doubtful") or [] for word in line.split()),
+        everyone=tuple(names.get("everyone") or []),
+        asking=tuple(names.get("asking") or []),
         counts={key: {c: counts[key][c] for c in PLURAL_RULES[rule][0]} for key in COUNT_FIELDS},
     )

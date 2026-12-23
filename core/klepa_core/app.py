@@ -988,7 +988,8 @@ def _agent_probes(
         """Deleted, not reset: a reset would make the probe's session again. With it every one an earlier gate left: one
         that ends early leaves its run to the gateway, which may keep the session, or make it, after the delete."""
         call = _session_call(cfg)
-        gone = await asyncio.to_thread(sessions.delete_one, call, layout, key)
+        again = sessions.DELETE_AGAIN_SECONDS  # its run has only just ended
+        gone = await asyncio.to_thread(sessions.delete_one, call, layout, key, again=again)
         # `running` itself and no copy: a probe that begins while the gateway lists them is in it by then
         return await asyncio.to_thread(sessions.delete_probes, call, layout, running) and gone
 
@@ -1498,7 +1499,12 @@ async def run_service(
                     host.adapter.intake.boot = host.adapter.replay.boot
                     host_layout = reference.layout_of(cfg)
                     host.adapter.masks = Masks(  # 1b-6: what the provider never sees; #494: stable indexes
-                        cfg.members, api, events, conn=conn, roots=(host_layout.state_dir, host_layout.host_dir)
+                        cfg.members,
+                        api,
+                        events,
+                        alerts=alerts,
+                        conn=conn,
+                        roots=(host_layout.state_dir, host_layout.host_dir),
                     )
                 if cfg.service_in_family and service_bot is not None:
                     gatekeeper.service = service_bot.handle
@@ -1642,6 +1648,8 @@ async def run_service(
                                       boot, adapter.intake.goes_with_files)  # fmt: skip
                     host.supervisor.skip_old = skipped.at_resume
                     host.queue.wrote = skipped.wrote
+                    skipped.settled = adapter.replay.window_over
+                    adapter.replay.sweep_old = adapter.files.sweep_old = skipped.sweep
                     ledger = Ledger(conn, journal, outbox, cfg.locale, events, silence.running,
                                     boot=boot, reset=alone, waits=adapter.intake.waits_for_files,
                                     owes=adapter.replay.owes, gone=adapter.replay.gone,

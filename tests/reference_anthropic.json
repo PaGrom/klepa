@@ -94,9 +94,13 @@
       "errorPolicy": "silent",
       "groupPolicy": "disabled",
       "linkPreview": false,
+      "markdown": {
+        "tables": "code"
+      },
       "mediaMaxMb": 2000,
       "reactionNotifications": "off",
       "replyToMode": "all",
+      "richMessages": false,
       "streaming": {
         "mode": "off"
       },
@@ -296,9 +300,11 @@
             "channels.telegram.errorPolicy",
             "channels.telegram.groupPolicy",
             "channels.telegram.linkPreview",
+            "channels.telegram.markdown.tables",
             "channels.telegram.mediaMaxMb",
             "channels.telegram.reactionNotifications",
             "channels.telegram.replyToMode",
+            "channels.telegram.richMessages",
             "channels.telegram.streaming.mode",
             "channels.telegram.textChunkLimit",
             "channels.telegram.tokenFile",
