@@ -504,27 +504,31 @@ class Replay:
             held.add(chat)
         return chat in held
 
-    def keep(self, chat: int) -> list[sqlite3.Row]:
-        """#627: the chat's messages that wait for a hold's end, in order. Each counts from now, so that a hold of days
-        loses none; one that nobody answered for a day before that is nobody's any more, as in due()."""
-        now = self.clock()
-        rows = self.conn.execute(
+    def _waited(self, chat: int) -> list[sqlite3.Row]:
+        """#627: the chat's messages that wait for a hold's end, in order. One from before the rule of `skip_too_old`
+        that nobody answered for a day is nobody's any more, as in due()."""
+        return self.conn.execute(
             "SELECT * FROM host_message m WHERE kind = 'text' AND chat_id = ? AND spooled_at IS NOT NULL "
             "AND MAX(created_at, spooled_at) > ? "
             "AND answered_at IS NULL AND missed_at IS NULL AND cancelled_at IS NULL AND joined_to IS NULL "
             "AND replayed_at IS NULL AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id) "
             "ORDER BY id",
-            (chat, now - LOOKBACK_SECONDS),
+            (chat, self.clock() - LOOKBACK_SECONDS),
         ).fetchall()
-        self.conn.executemany("UPDATE host_message SET spooled_at = ? WHERE id = ?", [(now, row["id"]) for row in rows])
-        return rows
 
     async def release(self, chat: int) -> bool:
         """#627: that chat's hold ends. The first of its messages that waited is run now, before the chat may go on, so
         that nothing written later passes it. True when one was: the next may go. False when the rest is for the ticks:
-        none is left, the gateway does not take it, or a file sent before it goes first, and takes it along."""
-        first = next((row for row in self.keep(chat) if not self.intake.waits_for_files(row)), None)
-        if first is None or not self.ready() or self.boot() is None or self._behind_a_file(first):
+        none is left, the gateway does not take it, or a file sent before it goes first, and takes it along. What waited
+        for longer than a day gets no answer here either."""
+        self.skip_too_old()
+        waited = self._waited(chat)
+        first = next((row for row in waited if not self.intake.waits_for_files(row)), None)
+        if first is None or not self.ready() or self.boot() is None:
+            return False
+        if self._behind_a_file(first):  # their grace counts from now: else a tick of the replay's may be before its
+            again = [(self.clock(), row["id"]) for row in waited]
+            self.conn.executemany("UPDATE host_message SET spooled_at = ? WHERE id = ?", again)
             return False
         if any(self._chat_of(row_id) == chat for row_id in self._again):
             return False

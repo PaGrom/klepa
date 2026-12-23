@@ -1272,7 +1272,6 @@ def _forget_reset(
         busy=host.adapter.notes_busy,
         boot=lambda: host.adapter.boots.boot_id,
         release=replay.release,
-        keep=replay.keep,
         alerts=alerts,
         wake=(lambda: None) if host.reader is None else host.reader.wake.set,
     )
