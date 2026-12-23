@@ -2276,21 +2276,7 @@ async def test_channel_a_text_written_in_a_pause_is_answered_in_its_topic_after_
     async with channel_stand(stand_args, fake_model, one_bot=True) as live:
         await channel_open(live)
 
-        async def press(label):
-            """The button on the newest status line that has it."""
-
-            def found():
-                for line in reversed(status_lines(live)):
-                    for row in line["params"]["reply_markup"]["inline_keyboard"]:
-                        for button in row:
-                            if button["text"] == label:
-                                return line["message"], button["callback_data"]
-                return None
-
-            await wait_until(found, timeout=120)
-            live.telegram.press(OWNER, *found())
-
-        await press(live.cfg.locale.service_text("pause_button"))
+        await press_status(live, live.cfg.locale.service_text("pause_button"))
         await wait_until(lambda: live.state() == "HOLD", timeout=60)
         thread = chat_topic(live) or seed_chat_topic(live)
         topic = {"message_thread_id": thread, "is_topic_message": True}
@@ -2300,12 +2286,10 @@ async def test_channel_a_text_written_in_a_pause_is_answered_in_its_topic_after_
         [held] = [item["params"] for item in live.telegram.sent if item["params"].get("text") == hold]
         assert str(held["message_thread_id"]) == str(thread)
         assert not answers_to(live, "written meanwhile")
-        with (
-            contextlib.closing(sqlite3.connect(live.cfg.core_db_path)) as conn,
-            conn,
-        ):  # a pause longer than the ledger waits
+        # a pause longer than the ledger waits
+        with contextlib.closing(sqlite3.connect(live.cfg.core_db_path)) as conn, conn:
             conn.execute("UPDATE host_message SET created_at = created_at - 660, spooled_at = spooled_at - 660")
-        await press(live.cfg.locale.service_text("resume_button"))
+        await press_status(live, live.cfg.locale.service_text("resume_button"))
         await wait_until(lambda: answers_to(live, "written meanwhile"), timeout=180)
         await asyncio.sleep(15)
         answers = [
