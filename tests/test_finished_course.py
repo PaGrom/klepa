@@ -202,6 +202,17 @@ def test_one_that_was_for_both_before_goes_whole(box, off_first):  # noqa: F811
     assert [drop(box, item)["status"] for item in ids] == ["dropped"] * 4
 
 
+def test_nor_does_whom_it_reminded_earlier_in_the_same_turn(box):  # noqa: F811
+    turn(box, OWNER, "run-0", "the eye drops for Member; no, that one is mine", 9)
+    [mine] = course(box, "Take the eye drops", remind=[{"for": "member"}])
+    call(box, "plan", {"id": mine, "remind": [{}]}, run_id="run-0")
+    [both] = course(box, "Take the eye drops", remind=[{"for": "both"}])
+    said(box, "I have finished it")
+    assert "course" not in drop(box, mine)
+    with pytest.raises(ToolRefused, match="One removal per message"):
+        drop(box, both)
+
+
 def test_a_run_taken_up_again_ends_the_rest(drops):
     """OpenClaw may start the same run anew in the middle of a course."""
     box, ids = drops  # noqa: F811
