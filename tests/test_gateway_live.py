@@ -3323,7 +3323,10 @@ async def test_channel_a_reminder_comes_in_the_models_words_from_a_job(stand_arg
     from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
 
-    target = datetime.now(ZoneInfo("Europe/Berlin")) + timedelta(minutes=2)
+    def soon():
+        return datetime.now(ZoneInfo("Europe/Berlin")) + timedelta(minutes=2)
+
+    target = soon()  # taken anew once the gateway runs: a start may last longer
     quiet = f"{target + timedelta(hours=3):%H:%M}-{target + timedelta(hours=4):%H:%M}"
     seen = []
 
@@ -3345,6 +3348,7 @@ async def test_channel_a_reminder_comes_in_the_models_words_from_a_job(stand_arg
     more = f'\n[reminders]\nquiet_hours = "{quiet}"\n'
     async with channel_readers_stand(stand_args, fake_model, tmp_path, more) as live:
         await channel_open(live)
+        target = soon()
         live.telegram.add_text(MEMBER, "remind me to water the plants in two minutes")
         await wait_until(lambda: "OK" in live.sent(), timeout=90)
         await wait_until(lambda: "WORDS: time to water the plants" in live.sent(), timeout=240)
