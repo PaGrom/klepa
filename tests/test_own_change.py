@@ -6,9 +6,11 @@ import pytest
 
 from helpers import MEMBER, OWNER
 from klepa_core.host.tools import ToolRefused
+from test_filing_turn import fb, filing_run  # noqa: F401  (fb is a fixture)
 from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture box needs)
 from test_one_message import EVERY_HOUR, TODAY, WAITS, a_letter, press, sent
 from test_plan_tools import at, box, remind, rows  # noqa: F401  (box is a fixture)
+from test_tools import store
 
 BREAD = {"text": "buy bread", "date": "2027-01-15", "remind": [{"for": "member", "time": "16:00"}]}
 
@@ -61,6 +63,66 @@ def test_another_text_still_waits_for_the_press(box):  # noqa: F811
     assert WAITS in changed(box, params)
 
 
+@pytest.mark.parametrize(
+    ("allowed", "steered"),
+    [
+        ("give 1.5 ml of syrup", "give 15 ml of syrup"),
+        ("pay 1.50", "pay 150"),
+        ("take pills 1-2", "take pills 12"),
+        ("call at 1:05, 5 rings", "call at 10:55 rings"),
+        ("take \U0001f48a", "take \U0001f48a\U0001f48a"),
+        ("\U0001f95b", "\U0001f48a\U0001f48a"),
+        ("now here", "nowhere"),
+    ],
+)
+def test_a_text_that_only_looks_alike_is_another_text(box, allowed, steered):  # noqa: F811
+    """The review of #805: a letter could make a dose ten times larger with no press."""
+    turn(box, OWNER, "run-1", "Remind Member today", 10)
+    call(box, "plan", BREAD | {"text": allowed})
+    turn(box, OWNER, "run-2", "what does this letter say?", 11)
+    a_letter(box)
+    assert WAITS in changed(box, {"text": steered, "remind": [{"for": "member", "time": "17:00"}]})
+
+
+def test_a_new_text_given_first_still_waits_when_the_time_follows(box):  # noqa: F811
+    """In two calls, or by a document's filing, a text the person never gave is not theirs to send anew."""
+    bread_and_a_letter(box)
+    call(box, "plan", {"id": "i1", "text": "pay account 1234"}, run_id="run-2")
+    assert WAITS in changed(box, {"remind": [{"for": "member", "time": "17:00"}]})
+
+
+def test_a_text_a_filing_gave_still_waits_when_the_time_follows(fb):  # noqa: F811
+    bread_and_a_letter(fb)
+    conn = fb[0].conn
+    store(conn, "r1", "member", "bill.pdf")
+    filing_run(conn, "r1")
+    call(fb, "plan", {"id": "i1", "text": "pay account 1234"}, run_id="fil-1")
+    assert rows(conn, "SELECT text FROM item") == [("pay account 1234",)]
+    assert WAITS in changed(fb, {"remind": [{"for": "member", "time": "17:00"}]})
+
+
+def test_a_new_text_in_their_own_words_stays_theirs(box):  # noqa: F811
+    bread_and_a_letter(box)
+    turn(box, OWNER, "run-3", "Remind Member to buy milk instead", 12)
+    call(box, "plan", {"id": "i1", "text": "buy milk"}, run_id="run-3")
+    turn(box, OWNER, "run-4", "better at five", 13)
+    assert WAITS not in changed(box, {"remind": [{"for": "member", "time": "17:00"}]}, "run-4")
+
+
+def test_more_reminders_than_they_set_still_wait_for_the_press(box):  # noqa: F811
+    """Another time, not ten of them, each every hour until it is done."""
+    bread_and_a_letter(box)
+    many = [{"for": "member", "time": f"{hour}:30", "comes_again": EVERY_HOUR} for hour in range(12, 22)]
+    assert set(changed(box, {"remind": many})) == {WAITS}
+    beside = [{"for": "member", "time": "16:00"}, {"for": "member", "time": "18:00"}]
+    assert WAITS in changed(box, {"remind": beside})
+
+
+def test_the_person_may_join_what_they_set_for_another(box):  # noqa: F811
+    bread_and_a_letter(box)
+    assert WAITS not in changed(box, {"remind": [{"for": "both", "time": "17:00"}]})
+
+
 def test_another_recipient_still_waits_for_the_press(box):  # noqa: F811
     turn(box, OWNER, "run-1", "Remind me today to buy bread", 10)
     call(box, "plan", BREAD | {"remind": [{"for": "me", "time": "16:00"}]})
@@ -78,9 +140,10 @@ def test_a_reminder_somebody_else_set_still_waits_for_the_press(box):  # noqa: F
     assert WAITS in changed(box, {"remind": [{"for": "both", "time": "17:00"}]}, "run-1")
 
 
-@pytest.mark.parametrize("made_by", ["job-7", None])
-def test_one_a_document_or_a_workflow_made_still_waits_for_the_press(box, made_by):  # noqa: F811
-    """A filing's reminder is its document's, though it carries the person's name."""
+@pytest.mark.parametrize("made_by", ["job-7", "move:abc", None])
+def test_one_a_document_a_move_or_a_workflow_made_still_waits_for_the_press(box, made_by):  # noqa: F811
+    """A filing's reminder is its document's, and one brought from an older Klepa was allowed nowhere here, though each
+    carries the person's name."""
     bread_and_a_letter(box)
     box[0].conn.execute("UPDATE reminder SET run_id = ?", (made_by,))
     assert WAITS in changed(box, {"remind": [{"for": "member", "time": "17:00"}]})

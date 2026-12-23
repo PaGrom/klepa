@@ -543,7 +543,7 @@ def test_a_word_like_a_name_names_nobody_in_any_language(said, name):
 
 @pytest.mark.parametrize(
     ("given", "name"),
-    [("Вера", "Vera"), ("Вере", "Vera"), ("вера", "Vera"), ("Vera", "Вера"), ("Даша", "Daria"), ("Лев", "Lev"),
+    [("Вера", "Vera"), ("вера", "Vera"), ("Vera", "Вера"), ("Даша", "Daria"), ("Лев", "Lev"),
      ("Вера Иванова", "Vera Ivanova"), ("Май", "Май")],
 )  # fmt: skip
 def test_a_name_given_alone_is_found_in_either_script(given, name):
@@ -554,7 +554,11 @@ def test_a_name_given_alone_is_found_in_either_script(given, name):
 @pytest.mark.parametrize(
     ("given", "name"),
     [("Мария", "Vera"), ("тётя Веры", "Vera"), ("Вера Петрова", "Vera Ivanova"), ("Иванова", "Vera Ivanova"),
-     ("Верба", "Vera"), ("🌿", "Vera"), ("Вера", "")],
+     ("Верба", "Vera"), ("🌿", "Vera"), ("Вера", ""), ("Вере", "Vera"),
+     # a man's name in another case is a woman's: her reminder went to him (the review of #805)
+     ("Александра", "Alexander"), ("Александра", "Александр"), ("Ивана", "Иван"), ("Aleksandra", "Aleksandar"),
+     ("Marina", "Marin"), ("Erica", "Eric"), ("Валентина", "Валентин"), ("Евгения", "Евгений"), ("Яна", "Ян"),
+     ("Jovana", "Jovan"), ("Carla", "Carl"), ("Maria", "Mario")],
 )  # fmt: skip
 def test_a_name_given_alone_is_nobody_elses(given, name):
     assert not is_name_of(given, name)

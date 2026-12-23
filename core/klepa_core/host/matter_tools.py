@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import unicodedata
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
@@ -815,21 +816,55 @@ def _waits_for_the_press(box: ToolBox, caller: Caller, entry: _Entry) -> bool:
     others = [person for person in entry.recipients if person != caller.person_id]
     if not others or caller.filing is not None or entry.allowed or not _saw_a_record(box, caller):
         return False
-    return not _asked_in_their_words(box, caller, entry, others)
+    return not _asked_in_their_words(box, caller, others, entry.asked_in)
 
 
-def _set_by_them_before(reminders: Reminders, caller: Caller, item: int) -> set[str]:
-    """Whom the item reminds, or did when it came, by this person's own reminders (#786): each was theirs to allow when
-    it was set, by their words or their press. Not one a document's filing made in their name."""
-    return {
-        str(who)
+# what made a reminder that only carries a person's name: a job of Core's (a filing), the move from an older Klepa
+NOT_BY_WORDS = (JOB_PREFIX, "move:")
+
+
+def _another_time(
+    reminders: Reminders, caller: Caller, item: int, wanted: list[_Entry] | None
+) -> tuple[set[str], bool]:
+    """#786: whom the item reminds, or did when it came, by this person's own reminders, each theirs to allow when it
+    was set, by their words or their press; and whether what is wanted now is no more reminders of others than those."""
+    theirs = [
+        set(json.loads(old["recipients"]))
         for old in reminders.on_item(item)
-        if old["created_by"] == caller.person_id and not str(old["run_id"] or JOB_PREFIX).startswith(JOB_PREFIX)
-        for who in json.loads(old["recipients"])
-    }
+        if old["created_by"] == caller.person_id
+        and old["run_id"] is not None
+        and not str(old["run_id"]).startswith(NOT_BY_WORDS)
+    ]
+    mine = {caller.person_id}
+    others = sum(bool(set(entry.recipients) - mine) for entry in wanted or ())
+    return {who for people in theirs for who in people}, others <= sum(bool(people - mine) for people in theirs)
 
 
-def _asked_in_their_words(box: ToolBox, caller: Caller, entry: _Entry, others: list[str]) -> bool:
+def _same_text(one: str, other: str) -> bool:
+    """The same words to whoever gets them, but for case, spaces, the last stop and an emoji only one of them has:
+    "1.5 ml" is not "15 ml", so `matters.gist` says too little here (the review of #805)."""
+
+    def parts(text: str) -> tuple[str, str]:
+        text = unicodedata.normalize("NFC", text).casefold().replace("\ufe0f", "")
+        emoji = "".join(ch for ch in text if unicodedata.category(ch) == "So")
+        words = "".join(ch for ch in text if unicodedata.category(ch) not in ("So", "Sk", "Cf"))
+        return " ".join(words.split()).rstrip(" .!"), emoji
+
+    (words, emoji), (other_words, other_emoji) = parts(one), parts(other)
+    return words == other_words and (emoji == other_emoji or (bool(words) and not (emoji and other_emoji)))
+
+
+def _text_not_theirs(box: ToolBox, caller: Caller, item: int) -> bool:
+    """Whether a new text of the item may be a document's: a filing gave it, or a turn that read one and in which the
+    person did not name everyone else the item reminds."""
+    if caller.filing is not None:
+        return True
+    reminded = {who for old in _reminders(box).on_item(item) for who in json.loads(old["recipients"])}
+    others = sorted(reminded - {caller.person_id})
+    return bool(others) and _saw_a_record(box, caller) and not _asked_in_their_words(box, caller, others)
+
+
+def _asked_in_their_words(box: ToolBox, caller: Caller, others: list[str], asked_in: Sequence[int] = ()) -> bool:
     """#786: the person's own message of this turn names everyone else the reminder is for, or asks for the whole
     family: only what is surely theirs (`OwnMessages.text`, strict). The one a night question about this same thing was
     asked for speaks too, as this turn's only answers it: a yes, or another time."""
@@ -837,7 +872,7 @@ def _asked_in_their_words(box: ToolBox, caller: Caller, entry: _Entry, others: l
     if box.messages is None or telegram_id is None:
         return False
     names = [box.names.get(who, "") for who in others]
-    for message in (caller.message_id, *entry.asked_in):
+    for message in (caller.message_id, *asked_in):
         said = None if message is None else box.messages.text(caller.chat_id, message, telegram_id, strict=True)
         if said and asks_for(said, names):
             return True
@@ -1355,10 +1390,11 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         if any(str(matter["space_id"]) != f"personal:{who}" for who in reminded):
             raise ToolRefused("it reminds someone else too, who would no longer see it: keep it in a family thing, or "
                               "name its reminders for the person alone with remind in the same call")  # fmt: skip
-    # another time or repeat of what they set for these people needs no press; another text or person does (#786)
-    before = _set_by_them_before(reminders, caller, item) if matters.gist(text) == matters.gist(row["text"]) else set()
+    # another time or repeat of what they set for these people needs no press; more of them, another text or person does
+    same_text = _same_text(text, str(row["text"]))
+    before, no_more = _another_time(reminders, caller, item, wanted)
     for entry in plan["new"]:
-        entry.allowed = before >= set(entry.recipients) - {caller.person_id}
+        entry.allowed = same_text and no_more and before >= set(entry.recipients) - {caller.person_id}
         _checked(reminders, caller, text, rule, entry, until)
     if caller.filing is not None:  # nobody answers in the reader's chat (#602); a night allowed before stays allowed
         nights = [entry for reminder, entry in moves if entry.quiet and not reminder["night_ok"]]
@@ -1388,6 +1424,10 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         fields["in_summary"] = int(bool(params["in_summary"]))
     with transaction(box.conn):
         matters.update_item(box.conn, item, now, **fields)
+        if not same_text and _text_not_theirs(box, caller, item):  # so another time of it is not theirs to set either
+            box.conn.execute(
+                "UPDATE reminder SET run_id = NULL WHERE item_id = ? AND run_id NOT LIKE 'move:%'", (item,)
+            )
         box.conn.execute("UPDATE reminder SET text = ? WHERE item_id = ? AND state != 'cancelled'", (text, item))
         reminders.rename_asked(item, text)
     if fields["on_date"] != row["on_date"] or fields["rule"] != row["rule"]:  # its days moved: so do its periods
