@@ -535,6 +535,7 @@ sequenceDiagram
       end
   ```
 
+  - *What the reset cuts off:* it ends the turn that runs in the session by then, and OpenClaw drops what waits behind it. Core takes those messages back, and the replay or the file loop answers them. Their runs are ended and not reopened, so a success heard of a moment later still closes its message.
   - *Not a refused conversation:* a sign-in, an empty balance and a spent limit, which some providers refuse in the same shape (400, `invalid_request_error`); a reason OpenClaw names itself; a code that names a parameter or the model. These go the way of any failed turn, with their own alerts.
   - *While it begins anew* nothing of that chat is started: what the person writes or presses is kept, and answered after. Only the session the message ran on is reset, not the chat's other topics.
   - *Refused again* by the new conversation, the message itself is at fault, and it now stands in the history once more. Its person reads the words of failure, and the conversation is begun anew without it, so the next message starts clean.

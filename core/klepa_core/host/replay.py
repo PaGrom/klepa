@@ -553,8 +553,8 @@ class Replay:
             return True
         run_id = self._run_of(row_id)
         tries, _ = self._again.pop(row_id, (0, 0.0))
-        # its gateway died under it (`due`), or the provider refused it and its conversation began anew (host/repair.py)
-        if tries == 0 and (self._died(run_id) or self.turns.send_failed(run_id)):
+        # its gateway died under it (`due`), or its conversation began anew: it was refused, or cut (host/repair.py)
+        if tries == 0 and (self._died(run_id) or self.turns.failed(run_id)):
             run_id = f"{REPLAY_PREFIX}{row_id}{AGAIN}"
         if tries == 0:  # before the call: a stop in the middle, or a call that times out, leaves the ledger waiting
             self.conn.execute("UPDATE host_message SET replayed_at = ? WHERE id = ?", (self.clock(), row_id))

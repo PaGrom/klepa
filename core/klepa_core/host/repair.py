@@ -7,7 +7,8 @@ conversation is refused too, and nothing in it mends that: only a new beginning 
 
 The plugin asks before OpenClaw sends the words of failure (`turn_refused`). Core opens the message again, and while the
 conversation begins anew nothing of that chat is started; then the replay, or the file loop, answers the message. So
-nobody reads "I could not answer" for it, and does not have to ask again.
+nobody reads "I could not answer" for it, and does not have to ask again. The reset also ends a turn that runs in the
+session by then, and drops what waits behind it: those messages are answered the same way.
 
 When the message is refused by the new conversation too, the fault is in the message itself, which now stands in the
 history again: its person reads the words of failure, and the conversation is begun anew once more, without it. So it
@@ -118,7 +119,7 @@ class Repairs:
                 self.events.log("conversation_repair_no_use", {"code": code})
             # its message gets a second try after an hour too: what was refused then may be long over
             again = not second and (tries == 0 or (now - begun >= NO_USE_SECONDS and not waits))
-            task = asyncio.get_running_loop().create_task(self._repair(key, code, again=again))
+            task = asyncio.get_running_loop().create_task(self._repair(key, code, run_id, again=again))
             self.busy[key] = (int(row["chat_id"]), task)
             if not again:  # the message is what the provider refuses: only the history is freed of it
                 return False
@@ -133,8 +134,8 @@ class Repairs:
             self.conn.execute("UPDATE host_message SET replayed_at = NULL WHERE id = ?", (row["id"],))
         return True
 
-    async def _repair(self, key: str, code: str, *, again: bool) -> None:
-        done = False
+    async def _repair(self, key: str, code: str, refused: str, *, again: bool) -> None:
+        chat, began, done = self.busy[key][0], self.clock(), False
         try:
             for wait in TRY_AFTER_SECONDS:
                 await self.sleep(wait)
@@ -148,10 +149,43 @@ class Repairs:
                 self._begun[key] = now
             else:  # its messages run in the old one and are refused: their people read so then
                 self._no_use = now
+            self.busy.pop(key, None)  # before anything that may fail: the chat must not wait for ever
+        try:
+            if done:
+                self._take_back(chat, key, refused, began)
             self.events.log("conversation_repaired", {"ok": done, "code": code, "message_again": again})
             if done and again and self.alerts is not None:  # without the message its failure is told already
                 self.alerts.raise_("host_conversation_begun_anew", reason=code)
-            self.busy.pop(key, None)
+        except Exception:
+            log.exception("what follows a new beginning failed")
+
+    def _take_back(self, chat: int, key: str, refused: str, began: float) -> None:
+        """The reset ended the session's running turn and dropped what waited in the gateway behind it. Their messages
+        are open for the replay, or the file loop, but the refused one's (`_refused` decided on it). The runs are ended
+        and not reopened: a success heard of late still closes its message, and nobody is answered twice. A message
+        whose second run was cut is told lost, as ever."""
+        cut = self.conn.execute(
+            "SELECT m.*, r.run_id FROM host_run r JOIN host_message m ON m.id = r.host_message_id "
+            "WHERE m.chat_id = ? AND m.kind IN ('text', 'attachment') AND r.run_id != ? AND m.answered_at IS NULL "
+            "AND m.missed_at IS NULL AND m.cancelled_at IS NULL "
+            "AND (r.ended_at IS NULL OR (r.succeeded = 0 AND r.ended_at >= ?))",
+            (chat, refused, began),
+        ).fetchall()
+        for row in cut:
+            if self.session(row) != key:
+                continue
+            self.turns.ended(row["run_id"])
+            if row["run_id"] == f"{REPLAY_PREFIX}{int(row['id'])}":
+                self.conn.execute("UPDATE host_message SET replayed_at = NULL WHERE id = ?", (row["id"],))
+        waited = self.conn.execute(  # OpenClaw had them, and began no turn yet
+            "SELECT * FROM host_message m WHERE chat_id = ? AND kind = 'text' AND spooled_at IS NULL "
+            "AND replayed_at IS NULL AND answered_at IS NULL AND missed_at IS NULL AND cancelled_at IS NULL "
+            "AND joined_to IS NULL AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id)",
+            (chat,),
+        ).fetchall()
+        for row in waited:
+            if self.session(row) == key:
+                self.conn.execute("UPDATE host_message SET spooled_at = ? WHERE id = ?", (self.clock(), row["id"]))
 
     async def stop(self) -> None:
         tasks = [task for _, task in self.busy.values()]
