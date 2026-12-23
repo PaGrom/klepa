@@ -2,11 +2,13 @@
 
 import asyncio
 import contextlib
+import shlex
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import conftest
 import keptgateway
 from helpers import MEMBER, OWNER
 from klepa_core import db
@@ -196,6 +198,20 @@ def test_half_of_the_workers_take_the_tests_with_a_gateway_of_their_own():
         order._send_tests(node, count)
     assert given == {"gw0": [0, 1, 2, 3], "gw1": [9, 8, 7, 6, 5, 4]}
     assert order.pending == []
+
+
+def test_the_live_suite_is_dealt_from_both_ends_with_the_repos_own_settings(pytestconfig, monkeypatch):
+    """`pytest -n 4 tests/test_gateway_live.py` as the README has it: pyproject.toml chooses worksteal."""
+    words = shlex.split(" ".join(pytestconfig.getini("addopts")))
+    dist = words[words.index("--dist") + 1]
+    config = Mock()
+    config.getvalue.side_effect = lambda name: {"dist": dist, "tx": ["popen"] * 4}.get(name)
+    monkeypatch.setenv("KLEPA_TEST_RUNTIME", "/somewhere")
+    order = conftest.pytest_xdist_make_scheduler(config, None)
+    assert isinstance(order, keptgateway.FromBothEnds)
+    assert order.maxschedchunk == 2
+    monkeypatch.delenv("KLEPA_TEST_RUNTIME")
+    assert conftest.pytest_xdist_make_scheduler(config, None) is None  # the plain suite keeps xdist's own
 
 
 def test_the_tests_that_may_take_a_kept_gateway_come_first():

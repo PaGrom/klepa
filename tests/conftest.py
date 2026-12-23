@@ -253,8 +253,8 @@ def pytest_collection_modifyitems(items):
 def pytest_xdist_make_scheduler(config, log):
     import os
 
-    if not os.environ.get("KLEPA_TEST_RUNTIME") or config.getvalue("dist") != "load":
-        return None
+    if not os.environ.get("KLEPA_TEST_RUNTIME") or config.getvalue("dist") not in ("load", "worksteal"):
+        return None  # worksteal: pyproject.toml's own choice for the plain suite
     from keptgateway import FromBothEnds
 
     return FromBothEnds(config, log)
