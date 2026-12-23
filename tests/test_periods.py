@@ -826,6 +826,38 @@ def test_a_bill_still_owed_comes_back_with_its_thing_after_the_items_end(conn):
     assert rows(conn, item) == [("2027-01-10", "2027-01-13", "open", "filing")]  # and no February
 
 
+def test_a_bill_due_before_its_thing_was_closed_stays_owed(conn):
+    """The rule's own day is still ahead, the paper's has passed."""
+    item, matter = last_bill(conn, end=None)
+    matters.update_matter(conn, matter, state="closed", now=NOW)
+    periods.ensure_rows(conn, date(2027, 2, 9), ZONE, NOW)
+    assert ("2027-02-10", "2027-02-08", "open", "filing") in rows(conn, item)
+
+
+def test_a_plain_items_paper_past_the_rules_day_comes_not_back(conn):
+    """It reminds by the rule's day, which passed while its thing was closed."""
+    item, matter = last_bill(conn, nudge=0, due_on=date(2027, 2, 20), end=None)
+    matters.update_matter(conn, matter, state="closed", now=NOW)
+    periods.ensure_rows(conn, date(2027, 2, 5), ZONE, NOW)
+    matters.update_matter(conn, matter, state="open", now=NOW)
+    periods.ensure_rows(conn, date(2027, 2, 12), ZONE, NOW)
+    assert ("2027-02-10", "2027-02-20", "dropped", "filing") in rows(conn, item)
+
+
+def test_a_bills_dropped_day_of_the_old_rule_gives_way_to_the_new_one(conn):
+    """No paper gave it: only the rule did."""
+    item, matter = february(conn, extras=0)
+    matters.update_matter(conn, matter, state="closed", now=NOW)
+    periods.ensure_rows(conn, date(2027, 1, 20), ZONE, NOW)
+    moved(conn, item, 20, date(2027, 2, 20), date(2027, 1, 20))
+    matters.update_matter(conn, matter, state="open", now=NOW)
+    periods.ensure_rows(conn, date(2027, 1, 21), ZONE, NOW)
+    assert [row[:3] for row in rows(conn, item)] == [
+        ("2027-02-10", "2027-02-10", "dropped"),
+        ("2027-02-20", "2027-02-20", "open"),
+    ]
+
+
 def test_a_bill_of_a_day_before_the_end_due_after_it_stays_in_sight(conn):
     item = monthly_due(conn, day=10, on=date(2027, 1, 10))
     matters.update_item(conn, item, NOW, nudge=1, end_date="2027-01-15")
