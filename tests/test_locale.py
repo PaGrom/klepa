@@ -41,6 +41,7 @@ reminder_duplicate = "reminder_duplicate {text} {name} {late} {count} {when} {wh
 reminder_set = "reminder_set {text} {name} {late} {count} {when} {who}"
 reminder_ask = "reminder_ask {text} {name} {late} {count} {when} {who}"
 reminder_not_set = "reminder_not_set"
+reminder_not_set_dropped = "reminder_not_set_dropped"
 reminder_button = "reminder_button {text} {name} {late} {count} {when} {who}"
 reminder_for_you = "reminder_for_you {text} {name} {late} {count} {when} {who}"
 reminder_for_both = "reminder_for_both {text} {name} {late} {count} {when} {who}"
