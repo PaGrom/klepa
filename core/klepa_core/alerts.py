@@ -36,6 +36,8 @@ DEFAULT_LIMITS: dict[str, float] = {
     "host_failed": 3600,
     "host_silent": 3600,
     "host_exited": 3600,
+    "host_request_refused": 3600,  # #815: the provider takes no request of the conversation, or of this message
+    "host_conversation_begun_anew": 3600,  # and what Core did about it
     "host_turn_failed": 3600,
     "host_turn_refused": 3600,  # #334: a person was told the owner knows
     "names_unread": 6 * 3600,  # #349: without the names to mask nobody gets an answer

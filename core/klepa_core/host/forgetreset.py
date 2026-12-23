@@ -87,6 +87,8 @@ class ForgetReset:
         self.clock = clock
         self.mono = mono
         self.lock = asyncio.Lock()  # one reset or forget of a session at a time, whoever asks for it
+        # sessions that began anew: a refusal of a run from before is no fault of theirs (host/repair.py)
+        self.told: Callable[[Collection[str]], None] = lambda keys: None
         self._held: dict[int, float] = {}  # a chat whose session is reset now: until when it waits (monotonic)
         self._kept = {agent for agent in chats if forgetting.away(agent)}  # held since they came back: to be let go
         self._again: dict[str, float] = {}  # agent: when a failed reset is tried again
@@ -153,6 +155,7 @@ class ForgetReset:
         *,
         more: bool = False,
         renew: bool = False,
+        tell: bool = True,
         after: Callable[[Begun], None] = lambda begun: None,
     ) -> Begun:
         """One reset while the chat waits, and what it means (`after`); then what waited goes, unless there is `more` to
@@ -167,6 +170,8 @@ class ForgetReset:
         if begun.how != "failed":
             # one the ledger still owes these sessions is done with it, or it came right after the talk's first answer
             self.conn.executemany("DELETE FROM host_setting WHERE key = ?", [(RESET + key,) for key in begun.keys])
+            if tell:
+                self.told(begun.keys)
             after(begun)
             if not more:
                 await self._let_go(chat)
@@ -356,6 +361,27 @@ class ForgetReset:
                     return False
                 self._refused.pop(key, None)
                 return True
+
+        return one
+
+    def repaired(self, begin: Begin) -> Reset:
+        """The reset of one session the model's provider refuses (#815). It is asked for right after the refused turn,
+        and again soon when it fails, so unlike the ledger's it does not wait for a chat with no turn. The talk is not
+        begun anew with it: what a forget still owes the chat stays owed."""
+
+        async def one(key: str) -> bool:
+            async with self.lock:
+                agent = self._agent_of(key)
+                if agent is None:
+                    return (await begin(key)).how != "failed"
+                begun = await self._alone(
+                    self.chats[agent][0],
+                    lambda: begin(key),
+                    more=agent in self._kept,
+                    tell=False,
+                    after=lambda begun: self._struck(agent, begun.keys),
+                )
+                return begun.how != "failed"
 
         return one
 

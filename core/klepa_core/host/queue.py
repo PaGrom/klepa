@@ -145,7 +145,7 @@ class HostQueue:
         self.workflows_listing: Callable[[str], str | None] | None = None  # and an extraction's offer of one
         self.replies: ReplyChain | None = None  # the chain a person's reply answers (the owner, 2026-12-02)
         # whether a turn must wait: everybody's (None) while a restore's session forget does, or one chat's, whose
-        # talk begins anew just now (host/forgetreset.py)
+        # talk begins anew just now, after a forget (host/forgetreset.py) or a provider's refusal (host/repair.py)
         self.held: Callable[[int | None], bool] = lambda chat: False
 
     def enqueue(

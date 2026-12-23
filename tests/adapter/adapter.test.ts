@@ -60,6 +60,7 @@ import {
   stripFiles,
   guardPayload,
   maskStored,
+  requestRefusal,
   unmaskDeep,
   Witness,
   Tabs,
@@ -732,7 +733,7 @@ test("a failure is named by its kind, never by its text", () => {
   // the final review of 2a's deferred minor: kinds that tell the owner what to do, not "other"
   assert.equal(failureKind(copy("The AI service reported a billing problem. Check your account")), "billing");
   assert.equal(failureKind(copy("The AI service couldn't accept this conversation. Start a new conversation")), "context");
-  assert.equal(failureKind(copy("The AI service couldn't accept this request. Try a new conversation")), "context");
+  assert.equal(failureKind(copy("The AI service couldn't accept this request. Try a new conversation")), "request");
   assert.equal(failureKind(copy("OpenClaw couldn't save your conversation because the disk is full. Free up")), "storage");
   assert.equal(failureKind(copy("OpenClaw doesn't have permission to save your conversation. Check folder")), "storage");
   assert.equal(failureKind(copy("This model was not found. Choose another model in the Control UI")), "model");
@@ -2176,8 +2177,9 @@ test("model requests are guarded (#485)", () => {
 
 /** A channel-mode plugin whose Core passes every turn, or blocks it with `blocked`, on a clock the test moves. */
 function sending(blocked?: string, table: unknown[] = []) {
-  const clock = { now: 1_000_000 };
+  const clock = { now: 1_000_000, again: false }; // again: Core answers a refused message again (#815)
   const core = fakeCore((message) => {
+    if (message.type === "turn_refused") return { ok: true, again: clock.again };
     if (message.type === "prompt_built") return { ok: true, instruction: "I", tools_allow: [], failure: "Sorry." };
     if (message.type === "turn_start") return blocked === undefined ? { outcome: "pass" } : { outcome: "block", message: blocked };
     return { ok: true };
@@ -3247,6 +3249,61 @@ test("defuse: marks left around a record's id alone are nothing to read (#357)",
   assert.equal(defuse("..."), "..."); // no id: as the model wrote it
 });
 
+const TOO_LONG_ID = "400: Invalid 'input[33].call_id': string too long. Expected a string with maximum length 64, but got 73.";
+
+test("a refused request is known by its code, and one too long is not one (#815)", () => {
+  const said = (error: object) => [{ role: "user" }, { role: "assistant", stopReason: "error", ...error }];
+  const invalid = { errorType: "invalid_request_error", errorCode: "string_above_max_length", errorMessage: TOO_LONG_ID };
+  assert.equal(requestRefusal(said(invalid)), "string_above_max_length");
+  assert.equal(requestRefusal(said({ errorMessage: TOO_LONG_ID })), "invalid_request"); // another provider names no code
+  assert.equal(requestRefusal(said({ ...invalid, errorCode: "their words, 222222" })), "invalid_request");
+  assert.equal(requestRefusal(said({ ...invalid, errorCode: "context_length_exceeded" })), undefined);
+  assert.equal(requestRefusal(said({ errorMessage: "429: too many requests" })), undefined);
+  // the review's I1: a sign-in, a balance and a limit come in the same shape, and no new conversation mends them
+  const account = [
+    [{ ...invalid, errorCode: "invalid_api_key", errorMessage: "401: Incorrect API key provided" }, "auth"],
+    [{ ...invalid, errorCode: undefined, errorMessage: "400: Your credit balance is too low to access the API" }, "billing"],
+    [{ ...invalid, errorCode: undefined, errorMessage: "400: You have reached your specified API usage limits" }, "rate_limit"],
+  ] as const;
+  for (const [error, kind] of account) {
+    assert.equal(requestRefusal(said(error)), undefined, kind);
+    assert.equal(failureKind(error.errorMessage), kind);
+  }
+  assert.equal(requestRefusal([...said(invalid), { role: "user" }]), undefined); // an earlier turn's
+  assert.equal(failureKind(TOO_LONG_ID), "request");
+  assert.equal(failureKind("LLM request rejected: string too long"), "request");
+  assert.equal(failureKind("x", { failoverReason: "format" }), "request");
+  assert.equal(failureKind("400: This model's maximum context length is 1000 tokens"), "context");
+});
+
+test("a refused request: Core decides whether the words of failure leave (#815)", async () => {
+  const { clock, core, hooks, admit, cleanup } = sending();
+  try {
+    for (const [run, again] of [["refused-again", true], ["refused-words", false]] as const) {
+      clock.again = again;
+      await admit(run, "333061");
+      core.seen.length = 0;
+      const ctx = { runId: run, conversationId: "telegram:333061" };
+      const error = { role: "assistant", stopReason: "error", errorType: "invalid_request_error", errorCode: "string_above_max_length", errorMessage: TOO_LONG_ID };
+      await hooks.agent_end({ success: true, messages: [{ role: "user", content: "hello" }, error] }, ctx);
+      const payload = { text: "LLM request rejected: string too long", isError: true };
+      const result = (await hooks.reply_payload_sending({ payload, runId: run }, ctx)) as { cancel?: boolean; payload?: { text: string } } | undefined;
+      await settle();
+      const of = (type: string) => core.seen.filter((message) => message.type === type);
+      assert.deepEqual(of("turn_refused").map((m) => [m.run_id, m.error_code]), [[run, "string_above_max_length"]]);
+      if (again) {
+        assert.equal(result?.cancel, true);
+        assert.deepEqual(of("turn_reply"), []); // Core has it open: no failed reply closes it
+      } else {
+        assert.equal(result?.payload?.text, "Sorry.");
+        assert.deepEqual(of("turn_reply").map((m) => [m.error, m.error_kind, m.error_code]), [[true, "request", "string_above_max_length"]]);
+      }
+    }
+  } finally {
+    cleanup();
+  }
+});
+
 test("a reply that is only a record's id opens its message again, and nothing empty leaves (#357)", async () => {
   const { core, hooks, admit, cleanup } = sending();
   try {
@@ -3699,6 +3756,16 @@ test("guard: an id that is no wire id is masked: in a text, a tool's result, a f
   const payload = { input: [{ role: "user", content: "x", id: "222222" }, { type: "text", text: '{"id":"222222"}' }], id: "222222" };
   const out = guardPayload(payload, tableMasker());
   assert.ok(!JSON.stringify(out).includes("222222"), JSON.stringify(out));
+});
+
+test("the name of a called tool goes as it came, and a word that ends in a stand-in is masked once (#815)", () => {
+  const masker = new Masker();
+  masker.setTable([{ ...SHORT, id: "2", stand_in: "member3" }, { ...SHORT, id: "3", stand_in: "member1" }]);
+  const call = { type: "function_call", call_id: "call_x", name: "klepa__search-2", arguments: "{}" };
+  assert.equal(guardPayload(call, masker), call);
+  const used = { type: "tool_use", id: "toolu_x", name: "klepa__search-2", input: {} };
+  assert.equal(guardPayload(used, masker), used);
+  for (const words of ["mp3", "a_3", "\\n3"]) assert.equal(masker.mask(masker.mask(words)), masker.mask(words), words);
 });
 
 test("two short ids do not go into each other's stand-ins (#815)", () => {

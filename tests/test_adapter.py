@@ -1534,6 +1534,29 @@ async def test_a_refused_channel_turn_of_a_person_alerts_the_owner(channel):
     assert adapter_server.alerts.raised == [("host_turn_refused", {"reason": "no_issued_message"})]
 
 
+async def test_a_refused_request_is_told_with_its_code_and_no_advice_to_sign_in(channel):
+    """#815: "other" told the owner to sign in again or to look at the balance."""
+    adapter_server, adapter, conn, journal = channel
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS)
+    await adapter.send("turn_start", run_id="run-1", **CHANNEL_IDS)
+    failed = {"error": True, "error_kind": "request", "error_code": "string_above_max_length"}
+    await adapter.send("turn_reply", run_id="run-1", **failed)
+    assert adapter_server.alerts.raised == [("host_request_refused", {"reason": "string_above_max_length"})]
+    row = conn.execute("SELECT data FROM event_log WHERE kind = 'turn_failed'").fetchone()
+    assert json.loads(row[0]) == {"reason": "request", "code": "string_above_max_length"}
+
+
+async def test_the_plugin_hears_whether_a_refused_message_is_answered_again(channel):
+    adapter_server, adapter, _, _ = channel
+    _, answer = await adapter.send("turn_refused", run_id="run-1", error_code="x")
+    assert answer["again"] is False  # no repairs here
+    asked = []
+    adapter_server.repairs = SimpleNamespace(refused=lambda run, code: asked.append((run, code)) or True)
+    _, answer = await adapter.send("turn_refused", run_id="run-1", error_code="words of theirs")
+    assert (answer["again"], asked) == (True, [("run-1", "invalid_request")])
+
+
 async def test_the_owner_is_never_told_that_the_owner_knows(channel):
     """#334: the owner's own failed turn says what broke without naming the owner."""
     adapter_server, adapter, _, _ = channel

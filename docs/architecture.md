@@ -512,6 +512,37 @@ sequenceDiagram
   - *The later names work.* The plugin tells OpenClaw each of Core's tools with its later names (`klepa__search-*`), and takes a call of one for the tool itself, with the same check and signature. So a conversation whose names changed goes on. Until 0.3.77 the owner's pick of another model took the tools from every open conversation in the same way, until OpenClaw's own reset the next night.
   - *Core sees it.* The plugin compares the tools in each request of a turn with those the run may use, and reads which calls OpenClaw refused as not in the turn. With the turn's end Core hears of tools that were missing (event `tools_missing`, and an alert to the owner at most once a day when a person was answered without them) and of those under a later name alone (event `tools_renamed`).
   - *What is left.* In a session the gateway's owner has, the names grow at each change between Core's turns and the person's, until OpenClaw's own reset at four each night. The model sees the dead name beside the later one and calls it first (a real model, 2026-12-23). OpenClaw answers "not available in this turn. Do not retry", and the plugin turns that, in the request the model reads, into the tool's name now and the word to call it at once (`sayLaterNames`). A new member whose first message comes into Klepa's tab before it is bound gets such a session until the next night.
+- **A conversation the provider refuses (#815).** The provider reads the whole conversation with each request. When it refuses the request itself (status 400 or 422, `invalid_request_error`, and not for its length, which OpenClaw compacts), what it dislikes mostly stands in the history, so every later message of the conversation fails too. `host/repair.py` begins such a conversation anew, by the same reset, and the message gets its answer:
+
+  ```mermaid
+  sequenceDiagram
+      participant P as Klepa plugin
+      participant C as Core
+      participant G as OpenClaw gateway
+      G->>P: agent_end: the last answer is a refused request
+      G->>P: reply_payload_sending (OpenClaw's words of failure)
+      P->>C: turn_refused (run, the provider's code, never its text)
+      alt begun anew
+          C-->>P: again: true
+          P-->>G: cancel: nobody reads "I could not answer"
+          C->>G: sessions.reset of the session it ran on (3 tries)
+          C->>C: conversation_repaired, host_conversation_begun_anew to the owner
+          C->>G: agent RPC: the message once more (replay, or the file loop)
+      else it would not help
+          C-->>P: again: false
+          P->>C: turn_reply (error, kind request, the code)
+          C->>C: host_request_refused to the owner, with the code
+          P-->>G: Core's words of failure
+      end
+  ```
+
+  *Beside a forget (#627).* Both begin a talk anew and hold its chat meanwhile. Whoever starts a turn asks one question for every such reason, `HostQueue.held(chat)`. The resets go one after another (`ForgetReset.repaired` takes the forget's lock). A chat the forget still holds stays held when the repair is over, and a forget that lets a chat go starts nothing in it while a repair waits, for its reset would end that turn. A refusal told late, of a run from before the forget's reset, begins nothing anew: its message is answered in the new talk. What a forget still owes the chat's other sessions stays owed. After a reset that failed the chat waits half a minute.
+
+  - *Not a refused conversation:* a sign-in, an empty balance and a spent limit, which some providers refuse in the same shape (400, `invalid_request_error`); a reason OpenClaw names itself; a code that names a parameter or the model. These go the way of any failed turn, with their own alerts.
+  - *While it begins anew* nothing of that chat is started: what the person writes or presses is kept, and answered after. Only the session the message ran on is reset, not the chat's other topics.
+  - *Refused again* by the new conversation, the message itself is at fault, and it now stands in the history once more. Its person reads the words of failure, and the conversation is begun anew without it, so the next message starts clean.
+  - *Until an answer succeeds* every further refusal goes that way: the history holds nothing but refused messages then, and freeing it of them costs nothing. Three in a row may mean that it is what every request carries (the instruction, the tools). Then no other conversation is begun anew until somebody's answer succeeds, or for an hour, so such a fault costs one conversation and not everybody's.
+  - *What is lost:* the model no longer has in mind what was said in that conversation. The text stays in the gateway's store, and records, reminders and files are found as before.
 - **What stays, on purpose** (the owner, 2026-12-22: conversations may be kept, just in case). The weekly forget starts a person's session afresh for the model; it is no promise that the text is gone. The turns before a reset stay in the session, with the pictures the model saw: about 0.25 GB a year for the busiest member, by the family's first days. OpenClaw keeps a compressed copy of a deleted conversation in its own database (#702), and copies of an older state from a runtime upgrade stay too (#647). All are on this Mac only. OpenClaw's limit is 10 GB for each agent: past it the copies of deleted sessions go first, the oldest first, and a conversation in use never goes. The agent of Core's own jobs fills first, with copies nobody needs.
 
 ```mermaid
@@ -2850,7 +2881,7 @@ the provider. First names go through, as the owner chose (spec §13):
   block's `source.data`). A tool call's `arguments` are JSON in a string: parsed, walked and written back whole.
   The ids that tie a request together go as they came too: a call's `call_id`, `tool_call_id` or `tool_use_id`, an
   item's `id`, `previous_response_id`, `prompt_cache_key`. They are the provider's own and no person's words, and a
-  changed one costs the whole conversation (#815: with two members whose ids were `1` and `2`, a lone 1 in them became
+  changed one costs the whole conversation; so does the name of the tool a call names (#815: with two members whose ids were `1` and `2`, a lone 1 in them became
   `member2` and then `membermember3`, until one was longer than the provider's 64 characters). In a call's arguments the
   same names are the model's words. All ids are replaced in one go, and masking twice is masking once.
   The hook is off unless the config allows it (`plugins.entries.klepa-adapter.hooks.allowModelRequest`, a key the

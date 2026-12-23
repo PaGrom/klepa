@@ -293,7 +293,7 @@ class ChannelIntake:
                 self._comments[int(row["id"])] = None
                 while len(self._comments) > KEEP_HELD:
                     del self._comments[next(iter(self._comments))]
-            if self.holding() or self.queue.held(chat) or self.waits_for_files(row):
+            if self._held_back(row):
                 self.queue.conn.execute(
                     "UPDATE host_message SET spooled_at = COALESCE(spooled_at, ?) WHERE id = ?",
                     (self.clock(), row["id"]),
@@ -313,6 +313,10 @@ class ChannelIntake:
             # the run's prompt is this text: its digest pairs the run with this row
             self.queue.handed_over(int(row["id"]), text)
             return False
+
+    def _held_back(self, row: sqlite3.Row) -> bool:
+        """No turn of the text now: Klepa is paused, its chat waits (`HostQueue.held`), or a file comes first."""
+        return self.holding() or self.queue.held(int(row["chat_id"])) or self.waits_for_files(row)
 
     def _replaying(self, row: sqlite3.Row) -> bool:
         live = self.queue.conn.execute(
@@ -428,7 +432,7 @@ class ChannelIntake:
         for row_id in waited:
             del self._coming[row_id]
             row = self.queue.conn.execute("SELECT * FROM host_message WHERE id = ?", (row_id,)).fetchone()
-            if row is not None and not (self.holding() or self.queue.held(chat) or self.waits_for_files(row)):
+            if row is not None and not self._held_back(row):
                 self._replay_now(int(row["source_update_id"]))
 
     def _sent(self, facts: dict[str, Any]) -> dict[str, Any]:
@@ -733,7 +737,7 @@ class ChannelIntake:
                 "UPDATE host_message SET spooled_at = COALESCE(spooled_at, ?) WHERE id = ?", (self.clock(), row["id"])
             )
             # paused, a restore's forget waits, or its sender's file before it is still read (#342, review I1)
-            if self.holding() or self.queue.held(chat) or self.waits_for_files(row):
+            if self._held_back(row):
                 return True
         if self.pressed is not None:  # in the background: the gateway call outlasts the plugin's 5 s for the answer
             self._replay_now(update_id)

@@ -657,9 +657,12 @@ def test_the_restore_forget_covers_each_member_and_holds_the_queue(core_db, monk
     mark(conn)
     queue = SimpleNamespace(held=lambda chat: False)
     tools = SimpleNamespace(forgetting=SimpleNamespace(held=lambda: False))
-    host = SimpleNamespace(queue=queue, adapter=SimpleNamespace(turns=SimpleNamespace(agents=Agents())), tools=tools,
+    waiting, refused = [], []
+    adapter = SimpleNamespace(
+        turns=SimpleNamespace(agents=Agents()), repairs=SimpleNamespace(repairing=refused.__contains__)
+    )
+    host = SimpleNamespace(queue=queue, adapter=adapter, tools=tools,
                            supervisor=SimpleNamespace(may_release=lambda: True))  # fmt: skip
-    waiting = []
     reset = SimpleNamespace(put_away=lambda forget: forget, holds=waiting.__contains__)
     forget = app._restore_forget(cfg, host, conn, EventLog(conn), reset)
     keys = [key for _, key in forget.members.values()]
@@ -670,6 +673,8 @@ def test_the_restore_forget_covers_each_member_and_holds_the_queue(core_db, monk
     conn.execute("DELETE FROM host_setting")
     waiting.append(1001)  # #627: one chat's talk begins anew
     assert (queue.held(None), queue.held(1001), queue.held(1002)) == (False, True, False)
+    refused.append(1002)  # #815: the provider refused another's
+    assert (queue.held(None), queue.held(1001), queue.held(1002)) == (False, True, True)
     assert reset.ready() is True
     assert tools.forgetting.held() is False
 
@@ -737,7 +742,7 @@ def test_the_nightly_and_restore_forgets_take_each_members_own_chat(core_db, mon
     host = SimpleNamespace(
         queue=queue,
         supervisor=SimpleNamespace(may_release=bool),
-        adapter=SimpleNamespace(turns=turns),
+        adapter=SimpleNamespace(turns=turns, repairs=SimpleNamespace(repairing=lambda chat: False)),
         tools=SimpleNamespace(forgetting=SimpleNamespace()),
     )
     channel = dataclasses.replace(cfg, host=SimpleNamespace(gateway="launchd", mode="channel"))

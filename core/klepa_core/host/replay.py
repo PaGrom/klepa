@@ -153,6 +153,8 @@ class Replay:
         # an entry Core cannot take, put aside: its person was promised an answer, so they and the owner are told
         # (#307, #371); (chat, message id) from the entry's name, None for a name not of the plugin's; its topic
         self.held: Callable[[int | None, int | None, int | None], None] | None = None
+        # #815: the chat's conversation, which the provider refused, begins anew now. The queue holds the chat then too
+        self.repairing: Callable[[object], bool] = lambda chat: False
         self._untidy: set[str] = set()  # names of the spool folder's files that could not be read or moved
         self._failing: dict[str, tuple[int, float]] = {}  # entry name: (failed tries, monotonic time of the first)
         # row id: the calls made for its replay that failed, and when (monotonic) the next is due
@@ -400,7 +402,7 @@ class Replay:
         """Whether an answer to the row is still to come, so that nobody is told it was lost: its replay is due or asked
         for again, its first turn ended a moment ago, or its chat's live turn is before it. Or it is a batch of files
         whose first turn died with its gateway: the file loop starts it once more."""
-        if int(row["id"]) in self._again or self.due(int(row["id"]), soon=True):
+        if int(row["id"]) in self._again or self.repairing(row["chat_id"]) or self.due(int(row["id"]), soon=True):
             return True
         if not self.window_over() and self._dead_run(row):
             return True  # the new gateway's channel is not open yet, or OpenClaw may still send what the dead one left
@@ -498,7 +500,7 @@ class Replay:
                 return
 
     def _waits(self, row: sqlite3.Row, held: set[int]) -> bool:
-        """The row's talk begins anew just now (#627), or did when an earlier row was looked at: a later tick's."""
+        """The row's talk begins anew now (#627, #815), or did when an earlier row was looked at: a later tick's."""
         chat = int(row["chat_id"])
         if self.intake.queue.held(chat):
             held.add(chat)
@@ -519,9 +521,12 @@ class Replay:
     async def release(self, chat: int) -> bool:
         """#627: that chat's hold ends. The first of its messages that waited is run now, before the chat may go on, so
         that nothing written later passes it. True when one was: the next may go. False when the rest is for the ticks:
-        none is left, the gateway does not take it, or a file sent before it goes first, and takes it along. What waited
-        for longer than a day gets no answer here either."""
+        none is left, the gateway does not take it, or a file sent before it goes first, and takes it along; or the chat
+        waits for a refused conversation too, whose reset would end the run (#815). What waited for longer than a day
+        gets no answer here either."""
         self.skip_too_old()
+        if self.repairing(chat):
+            return False
         waited = self._waited(chat)
         first = next((row for row in waited if not self.intake.waits_for_files(row)), None)
         if first is None or not self.ready() or self.boot() is None:
@@ -607,7 +612,8 @@ class Replay:
             return True
         run_id = self._run_of(row_id)
         tries, _ = self._again.pop(row_id, (0, 0.0))
-        if tries == 0 and self._died(run_id):  # its gateway died under it (`due`)
+        # its gateway died under it (`due`), or the provider refused it and its conversation began anew (host/repair.py)
+        if tries == 0 and (self._died(run_id) or self.turns.send_failed(run_id)):
             run_id = f"{REPLAY_PREFIX}{row_id}{AGAIN}"
         if tries == 0:  # before the call: a stop in the middle, or a call that times out, leaves the ledger waiting
             self.conn.execute("UPDATE host_message SET replayed_at = ? WHERE id = ?", (self.clock(), row_id))

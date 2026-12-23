@@ -68,6 +68,7 @@ from .instruction import (
     week_instruction,
 )
 from .queue import HostQueue
+from .repair import refusal_code
 from .runkind import INTERNAL_KINDS, RunKind, agent_of, run_kind
 from .served import clean
 from .supervisor import PROBE_BLOCK, Supervisor
@@ -139,7 +140,9 @@ def _reason(message: dict[str, Any]) -> str:
     return error if isinstance(error, str) and re.fullmatch(r"[a-z_]{1,32}", error) else "other"
 
 
-SEND_CANCELLED = frozenset({"notice", "no_run", "error", "unapproved", "empty"})  # the plugin's allow-list (1b-6)
+SEND_CANCELLED = frozenset(
+    {"notice", "no_run", "error", "unapproved", "empty", "refused"}
+)  # the plugin's allow-list (1b-6)
 
 
 class BootSequence:
@@ -228,6 +231,7 @@ class AdapterServer:
         self.notes_search_off: Callable[[str], bool] | None = None  # #627: forgetting.py's, by agent id
         self.masks: Any = None  # 1b-6: members' ids, usernames and last names to mask (host/masks.py)
         self.files: Any = None  # the turns of a member's files, which Core starts itself (host/files.py)
+        self.repairs: Any = None  # #815: a conversation the provider refuses is begun anew (host/repair.py)
         self.tools = tools
         self.path = path
         self.key = key
@@ -310,6 +314,7 @@ class AdapterServer:
             "prompt_built": self._prompt_built,
             "turn_start": self._turn_start,
             "turn_reply": self._turn_reply,
+            "turn_refused": self._turn_refused,
             "turn_end": self._turn_end,
             "turn_sent": self._turn_sent,
             "spooled": self._spooled,
@@ -608,19 +613,40 @@ class AdapterServer:
         if replied is not None and kind == "reading":  # its reader decides; nobody waits for it
             if self.reader is not None:
                 self.reader.on_reply(replied[1], ok, None if ok else reason)
-        elif kind is not None and ok and self.reader is not None:
-            self.reader.on_person_ok()  # the provider answers a person: the background's pause is over (#419)
+        elif kind is not None and ok:
+            if self.reader is not None:
+                self.reader.on_person_ok()  # the provider answers a person: the background's pause is over (#419)
+            if self.repairs is not None:
+                self.repairs.worked(run_id)
         elif kind is not None and not ok:
             if self.reader is not None:
                 self.reader.on_person_error(reason)
-            self.events.log("turn_failed", {"reason": reason})
-            if self.alerts is not None:
+            request = reason == "request"  # #815: no sign-in and no balance mends it
+            code = {"code": refusal_code(message.get("error_code"))} if request else {}
+            self.events.log("turn_failed", {"reason": reason} | code)
+            if self.alerts is not None and request:
+                self.alerts.raise_("host_request_refused", reason=code["code"])
+            elif self.alerts is not None:
                 self.alerts.raise_("host_turn_failed", reason=reason)
                 if reason == "auth":  # its own class: an earlier alert of another reason must not hide it for an hour
                     self.alerts.raise_("host_model_auth", reason=reason)
             if reason == "model":
                 self.supervisor.model_gone()
         return {"ok": True}
+
+    def _turn_refused(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
+        """#815: the provider refused the request of a run, and the plugin asks before the words of failure leave.
+        `again`: they do not; Core begins the conversation anew and answers the message."""
+        run_id = message.get("run_id")
+        if not isinstance(run_id, str) or not _RUN_ID.match(run_id) or self.repairs is None:
+            return {"ok": True, "again": False}
+        if message.get("forwarded") is True:
+            self.turns.mark_forwarded(run_id)
+        again = self.repairs.refused(run_id, refusal_code(message.get("error_code")))
+        if again:
+            self._between.pop(run_id, None)  # its failed attempt was its last
+            self.events.log("turn_refused", {"again": True})
+        return {"ok": True, "again": again}
 
     def _turn_end(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         """An attempt of a run is over, and with it the run, unless it failed and OpenClaw makes another

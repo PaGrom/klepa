@@ -3345,6 +3345,37 @@ async def test_channel_a_members_id_never_changes_the_id_of_a_tool_call(stand_ar
         assert not any("membermember" in request.body for request in fake_model.requests)
 
 
+async def test_channel_a_conversation_the_provider_refuses_begins_anew_and_the_message_is_answered(
+    stand_args, fake_model
+):
+    """#815: something in the history the provider does not take failed every later message of the conversation."""
+    refused = []
+
+    def script(request):
+        if "THORN" in request.body:
+            refused.append(request.human)
+            return fakemodel.Fail(400, code="string_above_max_length")
+        return fakemodel.Say("a THORN is in here" if "first" in request.human else f"ANSWER to {request.human}")
+
+    fake_model.script = script
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        live.telegram.add_text(MEMBER, "the first thing")
+        await wait_until(lambda: any("THORN" in text for text in live.sent()), timeout=60)
+        live.telegram.add_text(MEMBER, "what is next?")
+        await wait_until(lambda: any(text.startswith("ANSWER to") for text in live.sent()), timeout=90)
+        live.telegram.add_text(MEMBER, "and after that?")
+        await wait_until(lambda: sum(text.startswith("ANSWER to") for text in live.sent()) == 2, timeout=60)
+        said = live.sent()
+        assert ["what is next?" in text for text in said if text.startswith("ANSWER to")] == [True, False], said
+        assert not [text for text in said if "could not" in text.lower() or "went wrong" in text.lower()], said
+        assert refused != []
+        assert "conversation_repaired" in events(live.cfg)
+        told = [a["params"]["text"] for a in live.alerts.sent if "string_above_max_length" in a["params"]["text"]]
+        assert len(told) == 1, told
+    no_notices(live)
+
+
 async def test_channel_where_openclaw_stores_an_answer_with_the_real_last_name(stand_args, fake_model, tmp_path):
     """#723: which stored messages hold a member's real last name, so that a change of OpenClaw's shows. Its copies of a
     sent answer are made after the plugin put the name back, and pass no hook: of a run of Core's own under the place it

@@ -60,6 +60,7 @@ from .host.pictures import Pictures
 from .host.queue import BURST_SECONDS, MODEL_PROBE_TEXT, PROBE_TEXT, HostQueue
 from .host.reader import Reader
 from .host.recent import Recent
+from .host.repair import Repairs
 from .host.replay import Replay
 from .host.replies import ReplyChain
 from .host.runtime import OPENCLAW_VERSION, HostRuntimeError, Runtime, adapter_sha256
@@ -1118,6 +1119,25 @@ def _forget_chat(cfg: Config) -> Callable[[str], Awaitable[sessions.Begun]]:
     return forget
 
 
+def _repairs(
+    cfg: Config, host: HostParts, conn: sqlite3.Connection, events: EventLog, alerts: Alerts, reset: ForgetReset
+) -> Repairs:
+    """#815: a conversation the model's provider refuses is begun anew, one session of it, never beside a reset."""
+    layout, adapter = reference.layout_of(cfg), host.adapter
+    assert adapter.replay is not None
+
+    async def begin(key: str) -> sessions.Begun:
+        return await asyncio.to_thread(sessions.begin_anew, _session_call(cfg), layout, key, topics=False)
+
+    def session(row: sqlite3.Row) -> str:  # the one a person's message runs on: the chat's own, or its topic's
+        return adapter.turns.agents.person_key(int(row["chat_id"]), adapter.files.intake_thread(row))
+
+    made = adapter.repairs = Repairs(conn, adapter.turns, reset.repaired(begin), session, events, alerts=alerts)
+    adapter.replay.repairing = made.repairing
+    reset.told = made.begun_anew
+    return made
+
+
 def _remake_chat(cfg: Config) -> Callable[[str, Collection[str], bool], Awaitable[sessions.Begun]]:
     """#766: the sessions of a person's chat that a gateway call created, `made`, become theirs again; with `others` the
     rest begins anew too."""
@@ -1252,7 +1272,14 @@ def _restore_forget(
         conn, _member_sessions(cfg, host), reset.put_away(_forget_chat(cfg)), events, ready=host.supervisor.may_release
     )
     reset.ready = lambda: host.supervisor.may_release() and not forget.pending()
-    host.queue.held = lambda chat: forget.pending() or (chat is not None and reset.holds(chat))
+    repairs = host.adapter.repairs
+    assert repairs is not None
+
+    def held(chat: int | None) -> bool:
+        """Every reason a chat's messages wait for its conversation: whoever starts a turn asks here, and only here."""
+        return forget.pending() or (chat is not None and (reset.holds(chat) or repairs.repairing(chat)))
+
+    host.queue.held = held
     assert host.tools.forgetting is not None
     host.tools.forgetting.held = forget.pending  # what was to be forgotten is looked for once the talks begin anew
     return forget
@@ -1389,6 +1416,7 @@ async def run_service(
         documents = DocumentsFolder(cfg.documents_dir)
         conn = db.connect(cfg.core_db_path)
         journal = InboundJournal(cfg.journal_path)
+        repairs: Repairs | None = None
         try:
             events = EventLog(conn)
             crashed = _stopped_unexpectedly(conn)
@@ -1525,6 +1553,8 @@ async def run_service(
                         conn, processing.jobs, cfg.incoming_dir, events, alerts, owner, locale=cfg.locale
                     )
                 forget_reset = None if host is None else _forget_reset(cfg, host, journal, events, alerts)
+                if host is not None and forget_reset is not None:
+                    repairs = _repairs(cfg, host, conn, events, alerts, forget_reset)
                 daily = _daily_jobs(
                     cfg, backups, service_bot, host, conn, full_path=full_path, forget_reset=forget_reset
                 )
@@ -1720,6 +1750,8 @@ async def run_service(
                 events.log("core_stopped")
                 return restart
         finally:
+            if repairs is not None:
+                await repairs.stop()
             journal.close()
             conn.close()
     finally:
