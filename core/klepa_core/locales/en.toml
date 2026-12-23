@@ -279,6 +279,7 @@ alert_host_silent = "⚠️ The host's adapter has been silent for three minutes
 alert_host_exited = "⚠️ The host's gateway stopped by itself. Core starts it again; until it passes its check, new messages wait and are answered after."
 alert_host_turn_failed = "⚠️ A person's message got no answer: the model failed ({reason}). If the reason is auth, the model's token stopped working: run\n{klepa} host login --config {config}\nIf it is billing, check the model account's credit and limits."
 alert_host_turn_refused = "⚠️ A person's message was refused before it reached the model ({reason}): they were asked to try again later, and the message got no answer."
+alert_service_peek_full = "⚠️ The gateway is down, and a hundred messages or more wait for it at Telegram, so I may not see what you press or write here. Check it on the Mac\n{klepa} host status --config {config}"
 alert_spool_held = "⚠️ A message the family bot kept while Core was away could not be taken. Its sender was asked to send it again. The entry is kept in {folder} as a .held file."
 alert_tools_missing = "⚠️ Klepa just answered somebody without some of its tools ({tools}), so it may have said that it cannot find or note a thing. The next message tries again. If this comes back, check the gateway:\n{klepa} host status --config {config}"
 alert_tabs_unbound = "⚠️ OpenClaw no longer lets me join my tab and the rest of the chat into one conversation. I still treat them as one, but answers in my tab take a little longer. Nothing is lost."

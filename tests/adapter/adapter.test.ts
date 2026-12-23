@@ -1689,7 +1689,7 @@ test("a failed send with no run is told by the run whose reply it was, else not 
       { runId: "r1", sessionKey: "agent:main:telegram:direct:42" },
     );
     core.seen.length = 0;
-    await hooks.message_sent({ content: "the second part.", success: false }, { conversationId: "42" });
+    await hooks.message_sent({ content: "the first part. the second part.", success: false }, { conversationId: "42" });
     await hooks.message_sent({ content: "the maintenance notice", success: false }, { conversationId: "42" });
     assert.deepEqual(
       core.seen.map((m) => [m.type, m.run_id, m.success, m.content]),
@@ -1701,19 +1701,82 @@ test("a failed send with no run is told by the run whose reply it was, else not 
 });
 
 test("a failed send is matched only to a reply in its own chat", async () => {
-  const core = fakeCore(() => ({ ok: true, outcome: "pass" }));
+  const core = fakeCore(() => ({ ok: true, instruction: "I", tools_allow: [], outcome: "pass" }));
   const { link: one, cleanup } = link(core.post);
   try {
     const retries = new Retries(() => {}, Date.now, false);
-    const first = hookHandlers(one, () => {}, { retries });
-    const second = hookHandlers(one, () => {}, { retries }); // OpenClaw registers the plugin twice
+    const first = hookHandlers(one, () => {}, { retries, masker: tableMasker() });
+    const second = hookHandlers(one, () => {}, { retries, masker: tableMasker() }); // OpenClaw registers the plugin twice
     const session = (chat: number) => `agent:main:telegram:direct:${chat}`;
+    for (const [runId, chat] of [["rb", 7], ["ra", 42]] as const) {
+      await first.before_prompt_build({}, { runId, sessionKey: session(chat) });
+      await first.before_agent_run({ prompt: "hi" }, { runId, sessionKey: session(chat) });
+    }
     first.reply_payload_sending({ payload: { text: "Done." } }, { runId: "rb", sessionKey: session(7) });
     first.reply_payload_sending({ payload: { text: "Done. Added milk." } }, { runId: "ra", sessionKey: session(42) });
     core.seen.length = 0;
     await second.message_sent({ content: "Done.", success: false }, { conversationId: "telegram:7" });
     await second.message_sent({ content: "Done.", success: false }, { conversationId: "99" });
     assert.deepEqual(core.seen.map((m) => [m.type, m.run_id]), [["turn_sent", "rb"]]);
+  } finally {
+    cleanup();
+  }
+});
+
+test("replies of one text are told by their own runs, in the order they were made (#355)", async () => {
+  const { core, hooks, admit, cleanup } = sending();
+  try {
+    const chat = "333041";
+    const ctx = { conversationId: `telegram:${chat}` };
+    for (const [runId, reply] of [["long-1", "All is noted. Done, and I will remind you."], ["same-1", "Done"], ["same-2", "Done"]] as const) {
+      await admit(runId, chat);
+      hooks.reply_payload_sending({ payload: { text: reply }, runId }, ctx);
+    }
+    // OpenClaw names no run for a reply to an ordinary text
+    await hooks.message_sent({ success: true, content: "Done", to: chat, messageId: 901 }, { conversationId: chat });
+    await hooks.message_sent({ success: false, content: "Done", to: chat }, { conversationId: chat });
+    await hooks.message_sent({ success: true, content: "Done", to: chat, runId: "named-1" }, { conversationId: chat });
+    await hooks.message_sent({ success: true, content: "All is noted. Done, and I will remind you.", to: chat }, { conversationId: chat });
+    await settle();
+    await settle();
+    assert.deepEqual(
+      core.seen.filter((m) => m.type === "turn_sent").map((m) => [m.run_id, m.success]),
+      [["same-1", true], ["same-2", false], ["named-1", true], ["long-1", true]],
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("a send without a name is not taken for a named run's, one cancelled, or one that never left", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { core, hooks, admit, cleanup } = sending();
+  try {
+    const chat = "333042";
+    const ctx = { conversationId: `telegram:${chat}` };
+    const reply = (runId: string, words: string) => hooks.reply_payload_sending({ payload: { text: words }, runId }, ctx);
+    const sent = (success: boolean, content: string) => hooks.message_sent({ success, content, to: chat }, { conversationId: chat });
+    const told = async () => {
+      await settle();
+      await settle();
+      return core.seen.splice(0).filter((m) => m.type === "turn_sent").map((m) => [m.run_id, m.success]);
+    };
+    for (const runId of ["replay-5", "plain-1", "plain-2", "plain-3", "plain-4"]) await admit(runId, chat);
+    reply("replay-5", "Done");
+    reply("not-admitted", "Done"); // cancelled: it leaves for nobody
+    reply("plain-1", "Done");
+    await sent(false, "Done");
+    assert.deepEqual(await told(), [["plain-1", false]]);
+    reply("plain-2", "Noted"); // approved, and never sent
+    t.mock.timers.tick(120_000);
+    reply("plain-3", "Noted");
+    await sent(true, "Noted");
+    assert.deepEqual(await told(), [["plain-3", true]]);
+    reply("plain-4", "All noted. Done, I will remind you.");
+    await sent(true, "All noted"); // a part of it is no send of it
+    assert.deepEqual(await told(), []);
+    await sent(false, "All noted. Done, I will remind you.");
+    assert.deepEqual(await told(), [["plain-4", false]]);
   } finally {
     cleanup();
   }
@@ -2704,6 +2767,26 @@ test("a second send of a reply that already left is cancelled, and its message s
     await settle();
     await settle();
     assert.ok(!core.seen.some((m) => m.type === "turn_sent" && m.run_id === "twice-1"));
+  } finally {
+    cleanup();
+  }
+});
+
+test("a lost reply is told though another chat's reply of the same words left lately (#349)", async () => {
+  const { clock, core, hooks, admit, cleanup } = sending();
+  try {
+    for (const [runId, chat] of [["words-1", "333051"], ["words-2", "333052"]] as const) {
+      await admit(runId, chat);
+      await hooks.agent_end({ runId, success: true }, { runId, sessionKey: `agent:main:telegram:direct:${chat}` });
+      hooks.reply_payload_sending({ payload: { text: "Done" }, runId }, { conversationId: `telegram:${chat}` });
+    }
+    clock.now += 9 * 60_000;
+    assert.equal(hooks.message_sending({ content: "Done", to: "333052" }, {}), undefined);
+    clock.now += 2 * 60_000; // the first one's approval ran out
+    assert.deepEqual(hooks.message_sending({ content: "Done", to: "333051" }, {}), { cancel: true });
+    await settle();
+    await settle();
+    assert.deepEqual(core.seen.filter((m) => m.type === "turn_sent").map((m) => [m.run_id, m.success]), [["words-1", false]]);
   } finally {
     cleanup();
   }
