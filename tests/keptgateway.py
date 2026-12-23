@@ -284,7 +284,7 @@ def _under_way(layout: reference.HostLayout) -> bool:
     path = layout.state_dir / "state" / "openclaw.sqlite"
     sqls = (
         "SELECT 1 FROM channel_ingress_events WHERE channel_id = 'telegram' AND status != 'completed'",
-        "SELECT 1 FROM delivery_queue_entries WHERE status = 'pending'",
+        "SELECT 1 FROM delivery_queue_entries WHERE status NOT IN ('completed', 'failed')",
     )
     try:
         with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as conn:
