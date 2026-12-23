@@ -294,12 +294,11 @@ class Attachments:
     def _last_part(self, batch: sqlite3.Row) -> int:
         """The Telegram message of the batch's last file: one batch may take files sent before a word and after it, and
         the word does not mean those after, so it leaves such a batch alone."""
-        row = self.conn.execute(
-            "SELECT MAX(a.message_id % ?) FROM host_message_item i JOIN arrival a ON a.evidence_id = i.evidence_id "
-            "WHERE i.host_message_id = ? AND a.chat_id = ?",
-            (PART_STRIDE, batch["id"], batch["chat_id"]),
-        ).fetchone()
-        return max(int(batch["message_id"]) % PART_STRIDE, int(row[0] or 0))
+        keys = self.conn.execute(  # telegram:<chat>:<message id>, the sending this batch holds, not another of it
+            "SELECT arrival_key FROM host_message_item WHERE host_message_id = ? AND arrival_key IS NOT NULL",
+            (batch["id"],),
+        ).fetchall()
+        return max(int(part) % PART_STRIDE for part in (batch["message_id"], *(key.split(":")[-1] for (key,) in keys)))
 
     def _held_words(self, chat_id: int) -> list[sqlite3.Row]:
         """Of the chat's last messages, the person's own cancel words that wait for a file's turn."""
