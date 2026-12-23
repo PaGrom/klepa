@@ -68,17 +68,19 @@ def test_a_ten_minute_old_unanswered_text_with_no_live_run_is_a_miss_once(ledger
     assert "insurance" not in (logged[0][1] or "")  # the event carries no text
 
 
-def test_a_running_turns_row_is_not_a_miss(ledger):
+@pytest.mark.parametrize(("boot", "misses"), [("boot-now-1", 0), ("boot-dead-0", 1)], ids=["running", "dead"])
+def test_a_running_turns_row_is_not_a_miss(ledger, boot, misses):
+    """A run of a gateway that died runs no more, however long its registration lasts."""
     book, queue, journal, conn, clocks, _, _ = ledger
     row_id = row(queue, journal)
     book.sweep()
     conn.execute(
-        "INSERT INTO host_run(run_id, boot_id, host_message_id, expires_at) VALUES ('r', 'b', ?, ?)",
-        (row_id, clocks[0].now + 2 * MISS_SECONDS),
+        "INSERT INTO host_run(run_id, boot_id, host_message_id, expires_at) VALUES ('r', ?, ?, ?)",
+        (boot, row_id, clocks[0].now + 2 * MISS_SECONDS),
     )
     later(clocks, MISS_SECONDS)
-    assert book.sweep() == 0
-    assert told(conn) == []
+    assert book.sweep() == misses
+    assert len(told(conn)) == misses
 
 
 def test_an_answered_row_is_never_a_miss(ledger):

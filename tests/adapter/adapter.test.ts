@@ -26,6 +26,7 @@ import {
   Spool,
   TOOL_DOMAIN,
   canonical,
+  coreTool,
   failureKind,
   pressHandler,
   toolSignature,
@@ -37,6 +38,9 @@ import {
   UNREACHABLE,
   heartbeatFields,
   hookHandlers,
+  offeredTools,
+  refusedTools,
+  toolTrouble,
   lookup,
   newBoot,
   parseReply,
@@ -56,6 +60,9 @@ import {
   guardPayload,
   unmaskDeep,
   Witness,
+  Tabs,
+  loadBindings,
+  type TopicBindings,
 } from "../../core/klepa_core/host/openclaw/adapter/index.ts";
 
 const KEY = Buffer.alloc(32, 7);
@@ -612,7 +619,7 @@ test("before_tool_call passes a run's memory tool unchanged: no unmasking, no si
     const hooks = hookHandlers(one, () => {});
     const ctx = { runId: "run-m", toolCallId: "call-m", sessionKey: "agent:m1:telegram:direct:1" };
     const prompt = await hooks.before_prompt_build({}, ctx);
-    assert.deepEqual(prompt?.toolsAllow, ["klepa__search", "memory_search", "memory_get", "skill_workshop"]);
+    assert.deepEqual(prompt?.toolsAllow, ["klepa__search", "klepa__search-*", "memory_search", "memory_get", "skill_workshop"]);
     // #518: pinned to the member's notes, whatever corpus the model named or left out (none would search sessions
     // too, were they indexed)
     assert.deepEqual(hooks.before_tool_call({ toolName: "memory_search", params: { query: "member1" } }, ctx), {
@@ -639,7 +646,7 @@ test("before_prompt_build hands over Core's instruction and only its tool names"
     const ctx = { runId: "run-1", chatId: "1", senderId: "1", sessionKey: "agent:main:telegram:direct:1" };
     assert.deepEqual(await hooks.before_prompt_build({}, ctx), {
       systemPrompt: "INSTRUCTION",
-      toolsAllow: ["klepa__search"],
+      toolsAllow: ["klepa__search", "klepa__search-*"],
     });
   } finally {
     cleanup();
@@ -865,6 +872,115 @@ test("a run told of a forward says so to Core when it replies and when it ends",
 test("a forwarded signature adds one line to what is signed, and nothing else changes", () => {
   const signed = createHmac("sha256", KEY).update(`${TOOL_DOMAIN}\nrun-1\ncall-1\nsearch\n{"query":"x"}\nforwarded`);
   assert.equal(toolSignature(KEY, "run-1", "call-1", "search", { query: "x" }, true), signed.digest("hex"));
+});
+
+// ---- Core's tools under a later name, or not there (#766) --------------------------------------------------------
+const DEAD = "This saved tool name is no longer available. Choose a current tool.";
+const openai = (...tools: [string, string?][]) => ({
+  tools: tools.map(([name, description = "a tool"]) => ({ type: "function", function: { name, description } })),
+});
+
+test("a later name of Core's tool is Core's tool, and nothing else is", () => {
+  assert.equal(coreTool("klepa__search-2"), "klepa__search");
+  assert.equal(coreTool("klepa__week_summary-13"), "klepa__week_summary");
+  assert.equal(coreTool("klepa__search-2-3"), "klepa__search");
+  for (const name of ["klepa__search", "klepa__week-day", "memory_get", "other__search-2"]) assert.equal(coreTool(name), name);
+});
+
+test("OpenClaw is told each of Core's tools with its later names, and no other tool's", async () => {
+  const core = fakeCore(() => ({ ok: true, instruction: "I", tools_allow: ["klepa__search", "memory_get", "skill_workshop:list"] }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const answer = await hookHandlers(one, () => {}, { masker: tableMasker() }).before_prompt_build({}, { runId: "run-names" });
+    assert.deepEqual(answer?.toolsAllow, ["klepa__search", "klepa__search-*", "memory_get", "skill_workshop"]);
+  } finally {
+    cleanup();
+  }
+});
+
+test("a call under a later name is signed as Core's tool, and only where the run may use that one", async () => {
+  const core = fakeCore(() => ({ ok: true, instruction: "I", tools_allow: ["klepa__search"] }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, { masker: tableMasker() });
+    await hooks.before_prompt_build({}, { runId: "run-later" });
+    const call = (toolName: string) =>
+      hooks.before_tool_call({ toolName, params: { query: "x" } }, { runId: "run-later", toolCallId: "call-1" }) as {
+        block?: boolean;
+        params?: { _klepa: { sig: string } };
+      };
+    const signed = call("klepa__search-2").params?._klepa.sig;
+    assert.equal(signed, toolSignature(KEY, "run-later", "call-1", "search", { query: "x" }, false));
+    assert.equal(signed, call("klepa__search").params?._klepa.sig);
+    assert.equal(call("klepa__forget-2").block, true);
+  } finally {
+    cleanup();
+  }
+});
+
+test("the tools a request offers are read in each provider's form, without the dead names", () => {
+  assert.deepEqual(offeredTools(openai(["klepa__search", DEAD], ["klepa__search-2"])), ["klepa__search-2"]);
+  assert.deepEqual(offeredTools({ tools: [{ name: "klepa__get", input_schema: {} }] }), ["klepa__get"]);
+  assert.deepEqual(offeredTools({ config: { tools: [{ functionDeclarations: [{ name: "read" }] }] } }), ["read"]);
+  assert.deepEqual(offeredTools({ tools: [] }), []);
+  assert.deepEqual(offeredTools({}), []);
+  assert.equal(offeredTools({ tools: [{ kind: "new" }] }), undefined);
+});
+
+test("a tool that is missing is told from one with a later name, and from a request that says nothing", () => {
+  const allowed = new Set(["klepa__search", "klepa__get", "memory_get", "skill_workshop:list"]);
+  const trouble = (payload: unknown) => toolTrouble(payload, allowed);
+  assert.deepEqual(trouble(openai(["klepa__search"], ["klepa__get"], ["memory_get"])), { missing: [], renamed: [] });
+  assert.deepEqual(trouble(openai(["klepa__search", DEAD], ["klepa__search-3"], ["klepa__get"])), {
+    missing: [],
+    renamed: ["klepa__search"],
+  });
+  assert.deepEqual(trouble(openai(["klepa__search", DEAD], ["klepa__get"])), { missing: ["klepa__search"], renamed: [] });
+  // the MCP server did not come up: OpenClaw's own tools alone
+  assert.deepEqual(trouble(openai(["memory_get"])), { missing: ["klepa__search", "klepa__get"], renamed: [] });
+  assert.deepEqual(trouble({ tools: [] }), { missing: [], renamed: [] });
+  assert.equal(trouble(openai(["Search"], ["Get"])), null); // names Core does not know: not a loss
+  assert.deepEqual(trouble(openai(["mcp__klepa__search"], ["mcp__klepa__get"])), { missing: [], renamed: [] });
+  assert.deepEqual(trouble(openai(["mcp__klepa__search-2"], ["mcp__klepa__get"])), { missing: [], renamed: ["klepa__search"] });
+  assert.deepEqual(toolTrouble(openai(["read"]), new Set(["memory_get"])), { missing: [], renamed: [] });
+});
+
+test("a refused call counts for its own turn alone", () => {
+  const result = (toolName: string, said: string) => ({ role: "toolResult", toolName, content: [{ type: "text", text: said }] });
+  const refused = (name: string) => result(name, `${name} is not available in this turn. Do not retry ${name}.`);
+  const user = { role: "user", content: "hello" };
+  assert.deepEqual(refusedTools([user, refused("klepa__search"), user, result("klepa__get", "found")]), []);
+  assert.deepEqual(refusedTools([user, refused("klepa__search"), refused("read"), { role: "assistant" }]), ["klepa__search"]);
+  assert.deepEqual(refusedTools(undefined), []);
+});
+
+test("Core hears at a turn's end which of its tools were missing or had a later name", async () => {
+  const core = fakeCore((m) =>
+    m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: ["klepa__search", "klepa__get"] } : { ok: true },
+  );
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, { masker: tableMasker() });
+    const turn = async (runId: string, payload: unknown, messages: unknown[] = [], requestKind = "turn") => {
+      await hooks.before_prompt_build({}, { runId });
+      await hooks.before_model_request({ payload, requestKind }, { runId });
+      await hooks.agent_end({ runId, success: true, messages }, { runId, sessionKey: MEMBER_SESSION });
+      const { tools_missing, tools_renamed } = core.seen.at(-1)!;
+      return [tools_missing, tools_renamed];
+    };
+    const later = openai(["klepa__search", DEAD], ["klepa__search-2"], ["klepa__get"]);
+    const refusal = { role: "toolResult", toolName: "klepa__search", content: "klepa__search is not available in this turn." };
+    assert.deepEqual(await turn("t1", openai(["klepa__search"], ["klepa__get"])), [undefined, undefined]);
+    assert.deepEqual(await turn("t2", openai(["klepa__get"])), [["klepa__search"], undefined]);
+    assert.deepEqual(await turn("t3", later), [undefined, ["klepa__search"]]);
+    assert.deepEqual(await turn("t4", later, [refusal]), [undefined, ["klepa__search"]]); // the dead name was tried first
+    // offered, and refused all the same: OpenClaw serves a saved definition whose server is gone
+    assert.deepEqual(await turn("t5", openai(["klepa__search"], ["klepa__get"]), [refusal]), [["klepa__search"], undefined]);
+    assert.deepEqual(await turn("t6", openai(["klepa__get"]), [], "compaction"), [undefined, undefined]);
+    assert.deepEqual(await turn("t2", openai(["klepa__search"], ["klepa__get"])), [undefined, undefined]); // its next attempt
+  } finally {
+    cleanup();
+  }
 });
 
 test("agent_end tells Core how the run ended", async () => {
@@ -3482,4 +3598,90 @@ test("guard: signed thinking stays as it is; a data URL with spaces is text", ()
 
 test("failureKind reads OpenClaw's sign-in copy with a curly apostrophe too", () => {
   assert.equal(failureKind("This assistant couldn’t sign in to the AI service."), "auth");
+});
+
+// ---- #718: Klepa's tab and the chat itself are one conversation ----
+test("a tab is bound to its chat's session for good, again after its session went, and not twice", async () => {
+  const bound = new Map<string, string>();
+  const calls: unknown[] = [];
+  const service: TopicBindings = {
+    async inspectByConversationAsync(topic) {
+      const session = bound.get(topic.conversationId);
+      return { status: "available", binding: session === undefined ? null : { targetSessionKey: session } };
+    },
+    async bind(input) {
+      calls.push(input);
+      bound.set(input.conversation.conversationId, input.targetSessionKey);
+    },
+  };
+  const tabs = new Tabs(async () => service, () => {});
+  const rows = [{ topic: "222222:topic:77", session: "agent:m2:telegram:direct:222222" }, { topic: 5 }, null];
+  await tabs.keep(rows);
+  await tabs.keep(rows);
+  assert.deepEqual(calls, [
+    {
+      targetSessionKey: "agent:m2:telegram:direct:222222",
+      targetKind: "session",
+      conversation: { channel: "telegram", accountId: "default", conversationId: "222222:topic:77" },
+      placement: "current",
+      metadata: { boundBy: "klepa", idleTimeoutMs: 0, maxAgeMs: 0 },
+    },
+  ]);
+  bound.clear(); // the weekly forget deleted the session, and OpenClaw its bindings
+  await tabs.keep(rows);
+  bound.set("222222:topic:77", "agent:main:telegram:direct:222222"); // the person has an agent of their own now
+  await tabs.keep(rows);
+  assert.equal(calls.length, 3);
+  assert.equal(tabs.problem, undefined);
+  await tabs.keep(undefined); // a Core that names no tabs
+  assert.equal(calls.length, 3);
+});
+
+test("a tab that cannot be bound is told to Core, tried again, and holds up no other", async () => {
+  const warned: string[] = [];
+  const bound = new Map<string, string>();
+  let how = "gone";
+  let loads = 0;
+  const service: TopicBindings = {
+    inspectByConversationAsync: async (topic) => ({
+      status: how === "unavailable" ? how : "available",
+      binding: { targetSessionKey: bound.get(topic.conversationId) },
+    }),
+    bind: async (input) => {
+      if (how === "refused" && input.conversation.conversationId === "1:topic:2") throw new Error("refused");
+      if (how !== "idle") bound.set(input.conversation.conversationId, input.targetSessionKey);
+    },
+  };
+  const tabs = new Tabs(
+    async () => {
+      loads += 1;
+      if (how === "gone") throw new Error("no getSessionBindingService");
+      return service;
+    },
+    (reason) => warned.push(reason),
+  );
+  await tabs.keep([]); // no tabs, no trouble: an OpenClaw without the service is nobody's then
+  assert.deepEqual([tabs.problem, loads], [undefined, 0]);
+  const rows = [1, 3].map((chat) => ({ topic: `${chat}:topic:2`, session: `agent:main:telegram:direct:${chat}` }));
+  for (const [now, problem, ones] of [
+    ["gone", "no getSessionBindingService", []],
+    ["unavailable", "unavailable", []], // the channel is stopped
+    ["idle", "not bound", []], // the call came back, and nothing is bound
+    ["refused", "refused", ["3:topic:2"]],
+    ["fine", undefined, ["3:topic:2", "1:topic:2"]],
+  ] as const) {
+    how = now;
+    await tabs.keep(rows);
+    await tabs.keep(rows);
+    assert.deepEqual([tabs.problem, [...bound.keys()]], [problem, ones], now);
+  }
+  assert.deepEqual(warned, ["tabs: no getSessionBindingService", "tabs: not bound", "tabs: refused"]); // each once
+});
+
+test("OpenClaw's own package has the binding service", { skip: entry === undefined && "no KLEPA_TEST_RUNTIME" }, async () => {
+  const service = await loadBindings(entry);
+  assert.equal(typeof service.bind, "function");
+  // no channel runs here: OpenClaw says so, and binds nothing
+  const found = await service.inspectByConversationAsync({ channel: "telegram", accountId: "default", conversationId: "1:topic:2" });
+  assert.ok(["available", "unavailable"].includes(found.status));
 });

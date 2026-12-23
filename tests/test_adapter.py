@@ -1,4 +1,5 @@
 import asyncio
+import functools
 import json
 import os
 import socket
@@ -13,7 +14,14 @@ from fakeadapter import FakeAdapter
 from gatefakes import supervisor_of
 from helpers import MEMBER, OWNER, host_peers, topic_table, wait_until
 from klepa_core.events import EventLog
-from klepa_core.host.adapter import ATTEMPT_SECONDS, REPLAYED_SENDER, AdapterServer, BootSequence, sign_body
+from klepa_core.host.adapter import (
+    ATTEMPT_SECONDS,
+    REPLAYED_SENDER,
+    TABS_GRACE_SECONDS,
+    AdapterServer,
+    BootSequence,
+    sign_body,
+)
 from klepa_core.host.agents import Agents
 from klepa_core.host.instruction import TOOLS, instruction
 from klepa_core.host.queue import HostQueue, text_digest
@@ -404,6 +412,25 @@ async def test_a_socket_left_by_a_stopped_core_is_replaced(core_db, short_dir):
     await asyncio.wait_for(task, 5)
 
 
+async def test_a_core_that_goes_down_while_its_socket_opens_leaves_none_behind(core_db, short_dir):
+    """The start was cut half-way: the socket stayed open, and answered with Core's databases closed."""
+    cfg, conn, journal = core_db
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers(KEY))
+    events = EventLog(conn)
+    supervisor = supervisor_of(conn, queue, events)
+    path = short_dir / "run" / "adapter.sock"
+    for steps in range(1, 8):  # wherever in its start it is cut
+        server = server_for(path, cfg, conn, queue, TurnRegistry(conn, queue), events, supervisor)
+        task = asyncio.create_task(server.serve_forever(asyncio.Event()))
+        for _ in range(steps):
+            await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        with pytest.raises(OSError):  # noqa: PT011 - no socket, or nobody behind it
+            await FakeAdapter(path, KEY).heartbeat()
+
+
 def test_boot_sequence_takes_each_seq_once_within_a_window():
     boots = BootSequence(keep=2, window=4)
     assert boots.accept("a" * 8, 10)
@@ -632,6 +659,30 @@ async def test_a_channel_turn_that_ends_without_a_reply_closes_its_row(channel):
     assert status == 200
     assert answered(conn, row)
     assert "turn_closed" in EventLog(conn).kinds()
+
+
+async def test_core_hears_of_tools_a_turn_could_not_use_and_of_later_names(channel):
+    """#766: it went unseen for days. The owner is told of tools that were missing, not of those that work under
+    another name; each once for a run, by names Core knows alone."""
+    adapter_server, adapter, conn, _ = channel
+    ends = functools.partial(adapter.send, "turn_end", session_key=CHANNEL_IDS["session_key"], success=True)
+    await ends(run_id="run-1", tools_renamed=["klepa__search"])
+    assert adapter_server.alerts.raised == []
+    odd = ["klepa__search", "klepa__get", "a person's words", "klepa__x; more", 7]
+    for _ in range(2):  # sent again: the answer was lost
+        await ends(run_id="run-2", tools_missing=odd, tools_renamed="klepa__search")
+    assert adapter_server.alerts.raised == [("tools_missing", {"tools": "get, search"})]
+    rows = conn.execute("SELECT kind, data FROM event_log WHERE kind LIKE 'tools_%' ORDER BY id").fetchall()
+    assert [(row[0], json.loads(row[1])["tools"]) for row in rows] == [
+        ("tools_renamed", ["search"]),
+        ("tools_missing", ["get", "search"]),
+    ]
+    assert "get, search" in adapter_server.locale.service_text("alert_tools_missing", tools="get, search")
+    await ends(run_id="job-7", tools_missing=["klepa__save_text"])  # a background job tries again by itself
+    await ends(run_id="run-3", tools_missing=["klepa__get"], success=False)  # and OpenClaw after a failed attempt
+    assert len(adapter_server.alerts.raised) == 1
+    await ends(run_id="run-3", tools_missing=["klepa__get"])  # which had them no more than the first
+    assert len(adapter_server.alerts.raised) == 2
 
 
 async def test_a_blocked_channel_turn_leaves_its_row_open(channel):
@@ -1856,3 +1907,27 @@ async def test_runs_that_never_end_are_forgotten_in_time(channel):
         await adapter.send("prompt_built", run_id=f"run-{number}", **MEMBER_IDS)
     assert (await search(adapter, "run-0"))["allow"] is False
     assert (await search(adapter, "run-1"))["allow"] is True
+
+
+async def test_the_owner_hears_once_of_a_tab_that_stays_unbound(server, monkeypatch):
+    """#718: not at a start or a stop of the channel, and not with every heartbeat."""
+    adapter_server, adapter, *_ = server
+    now = [1000.0]
+    adapter_server.mono = lambda: now[0]
+    adapter_server.alerts = FakeAlerts()
+    runs = {"on": False}
+    monkeypatch.setattr(adapter_server.supervisor, "may_release", lambda: runs["on"])
+
+    async def beats(seconds, **fields):
+        for _ in range(3):
+            now[0] += seconds
+            await adapter.send("heartbeat", **fields)
+
+    await beats(TABS_GRACE_SECONDS, tabs="unavailable")  # the gate is not passed yet
+    runs["on"] = True
+    await beats(TABS_GRACE_SECONDS / 4, tabs="unavailable")
+    await beats(TABS_GRACE_SECONDS)  # bound
+    assert adapter_server.alerts.raised == []
+    await beats(TABS_GRACE_SECONDS, tabs="no getSessionBindingService")
+    await beats(TABS_GRACE_SECONDS, tabs="no getSessionBindingService")
+    assert [name for name, *_ in adapter_server.alerts.raised] == ["tabs_unbound"]

@@ -8,7 +8,7 @@ import pytest
 
 from helpers import MEMBER, OWNER
 from klepa_core.botapi import LOCAL_MAX_BYTES
-from klepa_core.host.ingress import IngressWatch, read_album, read_update
+from klepa_core.host.ingress import IngressWatch, read_album, read_later, read_update
 
 MB = 1024 * 1024
 # OpenClaw 2026.10.33's table, as its state database holds it
@@ -212,3 +212,16 @@ def test_an_albums_parts_are_read_in_their_messages_order(db):
     admit(conn, "0000000000000001", None, status="completed")
     assert [message["message_id"] for message in read_album(path, MEMBER, "77001")] == [11, 12]
     assert read_album(path.with_name("missing.sqlite"), MEMBER, "77001") == []
+
+
+def test_what_a_person_sent_behind_a_message_is_read_while_openclaw_has_it(db):
+    """#728: of that chat alone, in the order sent, and nothing OpenClaw is done with."""
+    path, conn = db
+    admit(conn, "0000000000000001", a_file(message_id=9))
+    admit(conn, "0000000000000003", a_file(message_id=12), status="claimed")
+    admit(conn, "0000000000000002", a_file(message_id=11))
+    admit(conn, "0000000000000004", a_file(message_id=13), status="failed")
+    admit(conn, "0000000000000005", a_file(MEMBER + 1, message_id=14))
+    admit(conn, "0000000000000006", None, status="completed")
+    assert [message["message_id"] for message in read_later(path, MEMBER, 10)] == [11, 12]
+    assert read_later(path.with_name("missing.sqlite"), MEMBER, 10) == []

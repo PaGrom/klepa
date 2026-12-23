@@ -305,11 +305,12 @@ def test_only_the_members_own_plain_notes_are_taken(agents, tmp_path):
     assert (info.notes.done, info.notes.failed) == (1, 3)  # the link, the second name and the pipe
 
 
-def test_a_member_who_left_takes_their_notes_out_of_the_snapshots(agents):
+def test_the_notes_of_a_member_who_left_stay_in_the_snapshots(agents):
+    """#703, the owner on 2026-12-22: everything of somebody who left stays. An older Klepa may have marked them."""
     cfg, conn, snapshotter = agents
     note(cfg, "m2", "MEMORY.md", "theirs")
     conn.execute("UPDATE member_mask SET retired_at = 1 WHERE k = 2")
-    assert noted(snapshotter.root / snapshotter.take().name) == {}
+    assert noted(snapshotter.root / snapshotter.take().name) == {"m2/MEMORY.md": b"theirs"}
 
 
 def test_a_note_that_cannot_be_taken_holds_back_neither_the_others_nor_the_snapshot(agents):
