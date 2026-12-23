@@ -131,6 +131,8 @@ class Reminders:
         # 2026-12-18: each message of a firing is written by a turn as it fires (host/voice.py); off, the template goes
         self.words = False
         self.words_wake: Callable[[], None] = lambda: None
+        # asked with the item and the due moment before a reminder goes; False: not yet (#726, `Notices`)
+        self.before_firing: Callable[[int, float], bool] = lambda item, due: True
         # Core's lines about reminders, waiting for the model's answer to the same message to join it (the owner's
         # test, 2026-12-04: two messages were one too many): (chat, message) -> [(when, key, text)]
         # (when, key, the line under the model's answer, a question's button, the line if it goes alone)
@@ -1309,7 +1311,8 @@ class Reminders:
             (now.timestamp(),),
         ).fetchall()
         for row in rows:
-            sent += self._fire(row, now)
+            if self.before_firing(int(row["item_id"]), float(row["next_due"])):
+                sent += self._fire(row, now)
         return sent
 
     def _fire(self, row: sqlite3.Row, now: datetime) -> int:
