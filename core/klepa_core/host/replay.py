@@ -11,10 +11,12 @@ Three ways a member's text is left without a run that can answer it (spec 7):
   (AdapterServer._turn_start), and delivers what the dead gateway had left to send, so Core waits
   RESUME_WINDOW_SECONDS after the new gateway is ready before it steps in.
 
-Such a row is replayed once, while the gateway runs with its channel open: Core registers the run first, so nothing
+Such a row is replayed, while the gateway runs with its channel open: Core registers the run first, so nothing
 else claims the row meanwhile, then asks the gateway's agent RPC to run the journaled text on the person's own
 session, with delivery on. A call that failed is made again a few times, under the same key, which the gateway runs
-once. A row with no run that was never spooled is not replayed: OpenClaw may still hold it behind the same person's
+once. A replay whose gateway died under it is made once more after the same wait; when that one died too, the person is
+told soon (`Replay.gone`), for a message that takes the gateway down with it must not do so for ever. A row with no
+run that was never spooled is not replayed: OpenClaw may still hold it behind the same person's
 long turn, and two runs of it would show a refusal. The ledger tells the person when a row had no answer for ten
 minutes of the gateway running and nothing here still brings one (host/ledger.py, `Replay.owes`); until it did, the
 row is the replay's, however long the gateway was away. A message brought back late says when it was written.
@@ -45,8 +47,8 @@ from .agents import Agents
 from .answers import answer_text
 from .intake import ChannelIntake, thread_of_session
 from .ledger import LOOKBACK_SECONDS
-from .queue import late
-from .turns import REPLAY_PREFIX, TurnRegistry
+from .queue import PART_STRIDE, late
+from .turns import AGAIN, REPLAY_PREFIX, TurnRegistry
 
 log = logging.getLogger(__name__)
 
@@ -152,10 +154,11 @@ class Replay:
         # a replay Core was stopped in the middle of asking for, if no hook of its run was heard: asked for again. The
         # gateway may have run it meanwhile, but without Core the plugin let nothing reach the model
         for (row_id,) in conn.execute(
-            "SELECT m.id FROM host_message m JOIN host_run r ON r.run_id = ? || m.id WHERE m.kind = 'text' "
+            "SELECT m.id FROM host_message m JOIN host_run r ON r.run_id = COALESCE((SELECT a.run_id FROM host_run a "
+            "WHERE a.run_id = ? || m.id || ?), ? || m.id) WHERE m.kind = 'text' "
             "AND m.answered_at IS NULL AND m.missed_at IS NULL AND m.replayed_at > ? AND r.prompt_built_at IS NULL "
             "AND r.ended_at IS NULL",
-            (REPLAY_PREFIX, clock() - LOOKBACK_SECONDS),
+            (REPLAY_PREFIX, AGAIN, REPLAY_PREFIX, clock() - LOOKBACK_SECONDS),
         ).fetchall():
             self._again[int(row_id)] = (1, mono() + RETRY_SECONDS[0])
 
@@ -301,12 +304,16 @@ class Replay:
             return []
         if self._ready_since is None or self._ready_since[0] != boot:
             self._ready_since = (boot, self.mono())
-        window_over = soon or self.mono() - self._ready_since[1] >= RESUME_WINDOW_SECONDS
+        window_over = soon or self._window_over()
         ended, spooled = (0.0, 0.0) if soon else (ENDED_GRACE_SECONDS, SPOOL_GRACE_SECONDS)
         now = self.clock()
         rows: list[sqlite3.Row] = self.conn.execute(
             "SELECT m.* FROM host_message m WHERE m.kind = 'text' AND m.answered_at IS NULL AND m.missed_at IS NULL "
-            "AND m.cancelled_at IS NULL AND m.joined_to IS NULL AND m.replayed_at IS NULL "
+            "AND m.cancelled_at IS NULL AND m.joined_to IS NULL AND (m.replayed_at IS NULL "
+            # a replay whose gateway died under it, once: what that gateway had left to send went out by now, if any
+            "OR (? AND EXISTS (SELECT 1 FROM host_run r WHERE r.run_id = ? || m.id AND r.ended_at IS NULL "
+            "AND r.boot_id != ? AND r.registered_at > ?) "
+            "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.run_id = ? || m.id || ?))) "
             # the ledger's rows: of the last day (or got back in it), with no run that ended well
             "AND MAX(m.created_at, COALESCE(m.spooled_at, 0)) > ? "
             "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id AND r.succeeded = 1) "
@@ -325,6 +332,12 @@ class Replay:
             "OR (? AND EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id AND r.ended_at IS NULL "
             "AND r.boot_id != ? AND r.registered_at > ?))) AND (? IS NULL OR m.id = ?) ORDER BY m.id",
             (
+                int(window_over),
+                REPLAY_PREFIX,
+                boot,
+                self._started - REPORT_SECONDS,
+                REPLAY_PREFIX,
+                AGAIN,
                 now - LOOKBACK_SECONDS,
                 now,
                 boot,
@@ -343,12 +356,41 @@ class Replay:
         # #342: a text whose sender's file is still read goes with the file's turn
         return [row for row in rows if not self.intake.waits_for_files(row)]
 
+    def _window_over(self) -> bool:
+        """OpenClaw had its time to resume and to deliver what a dead gateway left."""
+        since = self._ready_since
+        return since is not None and since[0] == self.boot() and self.mono() - since[1] >= RESUME_WINDOW_SECONDS
+
+    def gone(self, row: sqlite3.Row) -> bool:
+        """Core's second turn of the row, a text's or a file's, died with its gateway too, and nothing brings an answer
+        any more: its person is told now, not after the ledger's ten minutes."""
+        if not self._window_over() or int(row["id"]) in self._again:
+            return False
+        return self._died(f"{REPLAY_PREFIX}{int(row['id'])}{AGAIN}")
+
+    def _died(self, run_id: str) -> bool:
+        found = self.conn.execute(
+            "SELECT 1 FROM host_run WHERE run_id = ? AND ended_at IS NULL AND boot_id != ?", (run_id, self.boot())
+        ).fetchone()
+        return found is not None
+
+    def _run_of(self, row_id: int) -> str:
+        """The run id of the row's latest replay."""
+        first = f"{REPLAY_PREFIX}{row_id}"
+        found = self.conn.execute("SELECT 1 FROM host_run WHERE run_id = ?", (first + AGAIN,)).fetchone()
+        return first if found is None else first + AGAIN
+
     def owes(self, row: sqlite3.Row) -> bool:
         """Whether an answer to the row is still to come, so that nobody is told it was lost: its replay is due or asked
-        for again, its first turn ended a moment ago, or its chat's live turn is before it."""
+        for again, its first turn ended a moment ago, or its chat's live turn is before it. Or it is a batch of files
+        whose first turn died with its gateway: the file loop starts it once more."""
         if int(row["id"]) in self._again or self.due(int(row["id"]), soon=True):
             return True
+        if not self._window_over() and self._dead_run(row):
+            return True  # the new gateway's channel is not open yet, or OpenClaw may still send what the dead one left
         boot = self.boot()
+        if row["kind"] == "attachment" and row["replayed_at"] is None and self._files_again(row):
+            return True
         return (
             self.conn.execute(
                 "SELECT 1 FROM host_run WHERE (chat_id = ? AND boot_id = ? AND ended_at IS NULL AND expires_at > ?) "
@@ -365,6 +407,28 @@ class Replay:
             is not None
         )
 
+    def _dead_run(self, row: sqlite3.Row) -> bool:
+        """A run of the row died with its gateway, and may still be answered (`due`)."""
+        boot = self.boot()
+        found = self.conn.execute(
+            "SELECT 1 FROM host_run WHERE host_message_id = ? AND ended_at IS NULL AND (? IS NULL OR boot_id != ?) "
+            "AND registered_at > ?",
+            (row["id"], boot, boot, self._started - REPORT_SECONDS),
+        ).fetchone()
+        return found is not None
+
+    def _files_again(self, row: sqlite3.Row) -> bool:
+        """The file loop starts the batch once more, for its turn died: as FileTurns._unanswered takes it, whose limit
+        of a day counts here too, or a text would wait for a batch nobody takes."""
+        now = self.clock()
+        found = self.conn.execute(
+            "SELECT 1 FROM host_update u WHERE u.host_message_id = ? AND u.issued_at > ? "
+            "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = u.host_message_id "
+            "AND (r.succeeded = 1 OR (r.ended_at IS NULL AND r.expires_at > ? AND r.boot_id = ?)))",
+            (row["id"], now - LOOKBACK_SECONDS, now, self.boot()),
+        ).fetchone()
+        return found is not None and self._dead_run(row)
+
     def _retries(self) -> list[sqlite3.Row]:
         """The replays to ask for again now, whose run did not come after all."""
         if not self.ready() or self.boot() is None:
@@ -378,7 +442,7 @@ class Replay:
                 "AND cancelled_at IS NULL",
                 (row_id,),
             ).fetchone()
-            if row is None or self._came(f"{REPLAY_PREFIX}{row_id}"):
+            if row is None or self._came(self._run_of(row_id)):
                 del self._again[row_id]
             elif not self._held(row_id):
                 rows.append(row)
@@ -389,7 +453,7 @@ class Replay:
         found = self.conn.execute(
             "SELECT 1 FROM host_run WHERE host_message_id = ? AND run_id != ? AND ended_at IS NULL AND expires_at > ? "
             "AND boot_id = ?",
-            (row_id, f"{REPLAY_PREFIX}{row_id}", self.clock(), self.boot()),
+            (row_id, self._run_of(row_id), self.clock(), self.boot()),
         ).fetchone()
         return found is not None
 
@@ -404,9 +468,21 @@ class Replay:
         for row in self.due():
             if any(self._chat_of(row_id) == row["chat_id"] for row_id in self._again):
                 continue  # an earlier message of the chat goes first
+            if row["replayed_at"] is not None and self._behind_files(row):
+                continue
             still = self.due(int(row["id"]))  # an earlier replay's RPC was awaited: a run may have taken it (#313)
             if still and not await self._replay(still[0]):
                 return
+
+    def _behind_files(self, row: sqlite3.Row) -> bool:
+        """Files sent before the text, whose turn died with the same gateway: theirs is started again first."""
+        batches = self.conn.execute(
+            "SELECT * FROM host_message WHERE kind = 'attachment' AND chat_id = ? AND message_id % ? < ? "
+            "AND answered_at IS NULL AND missed_at IS NULL AND cancelled_at IS NULL AND joined_to IS NULL "
+            "AND replayed_at IS NULL",
+            (row["chat_id"], PART_STRIDE, row["message_id"]),
+        ).fetchall()
+        return any(self._files_again(batch) for batch in batches)
 
     def _chat_of(self, row_id: int) -> int | None:
         row = self.conn.execute("SELECT chat_id FROM host_message WHERE id = ?", (row_id,)).fetchone()
@@ -451,10 +527,12 @@ class Replay:
             if raw or unsure or row["forwarded"]:
                 text = self.intake.queue.served_text(row, unsure=unsure)
         row_id = int(row["id"])
-        run_id = f"{REPLAY_PREFIX}{row_id}"
         if boot is None:
             return True
+        run_id = self._run_of(row_id)
         tries, _ = self._again.pop(row_id, (0, 0.0))
+        if tries == 0 and self._died(run_id):  # its gateway died under it (`due`)
+            run_id = f"{REPLAY_PREFIX}{row_id}{AGAIN}"
         if tries == 0:  # before the call: a stop in the middle, or a call that times out, leaves the ledger waiting
             self.conn.execute("UPDATE host_message SET replayed_at = ? WHERE id = ?", (self.clock(), row_id))
         if not isinstance(text, str) or not text:
@@ -485,12 +563,14 @@ class Replay:
         return run is not None and run["prompt_built_at"] is not None
 
     def _model_saw(self, row_id: int) -> bool:
-        """Whether Core heard from the model of a run of the row (its reply, or a tool call), which carries the
-        plugin's forwarded mark. A blocked run, one never run, or one that died before saying anything leaves its
-        framing unknown (1b-2b review I5, #313)."""
+        """Whether Core heard from the model of OpenClaw's own run of the row (its reply, or a tool call), which carries
+        the plugin's forwarded mark. A blocked run, one never run, or one that died before saying anything leaves its
+        framing unknown (1b-2b review I5, #313), and so does a replay, whose text is Core's own."""
         return (
             self.conn.execute(
-                "SELECT 1 FROM host_run WHERE host_message_id = ? AND reached_model_at IS NOT NULL", (row_id,)
+                "SELECT 1 FROM host_run WHERE host_message_id = ? AND reached_model_at IS NOT NULL "
+                "AND substr(run_id, 1, ?) != ?",
+                (row_id, len(REPLAY_PREFIX), REPLAY_PREFIX),
             ).fetchone()
             is not None
         )

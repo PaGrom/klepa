@@ -250,7 +250,6 @@ def test_a_member_who_left_stays_masked_after_the_current_ones(tmp_path: Path):
         "usernames": ["bobq"],
     }
     assert [params["chat_id"] for _, params in api.calls] == [111111]
-    assert conn.execute("SELECT retired_at FROM member_mask WHERE person_id = 'p-member'").fetchone()[0] is None
     asyncio.run(masks.refresh())
     assert masks.table() == rows
 

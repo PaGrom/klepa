@@ -31,12 +31,11 @@ from ..topics import tab_of
 from .ledger import LOOKBACK_SECONDS
 from .queue import PART_STRIDE, HostQueue, late
 from .replay import ENDED_GRACE_SECONDS, REPORT_SECONDS, RESUME_WINDOW_SECONDS, turn_params
-from .turns import REPLAY_PREFIX, TurnRegistry
+from .turns import AGAIN, REPLAY_PREFIX, TurnRegistry
 
 log = logging.getLogger(__name__)
 
 TICK_SECONDS = 1.0  # a short reading ends in seconds: the person should not wait for the tick too
-AGAIN = "-again"  # the run id of a file turn's second start: the gateway may keep the first one's key
 
 Rpc = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 
