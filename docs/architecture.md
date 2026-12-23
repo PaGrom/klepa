@@ -2564,7 +2564,14 @@ flowchart TD
   it, or an album's part) the message goes on as before.
 - **The cancel word.** A message of only a cancel word, sent while the person's file is read, goes through the
   gatekeeper and cancels the reading. A forwarded one is somebody else's and cancels nothing (#363): Core reads the
-  forward from the raw message.
+  forward from the raw message. One said within a second of the file comes before Core made the file's batch, so it is
+  held as any text (#342), whatever else is being read; once the batch is there and still read, it cancels all the
+  same, or asks which (`Attachments.cancel_held`, #562). It leaves alone a batch that also took a file sent after it.
+- **An album's ids.** OpenClaw hands an album over as one message, under its last part's id. Its first file has that
+  id, a later one the same plus its index times 2³² (`PART_STRIDE`); whatever Core sends in reply to one names the
+  message itself (#344). A person's reply to any photo of the album therefore brings the whole album into the reply
+  chain, by the `media_group_id` of its files' arrivals (#552): all of it, also past the chain's five. An album sent
+  in reply to a photo keeps as many files as its raw parts tell: what OpenClaw appended after them is the quote's.
 
 ```mermaid
 sequenceDiagram

@@ -103,6 +103,30 @@ def test_a_file_link_names_its_record(chain):
     assert block.split("\n")[1:3] == ["⟦Owner: photo · record ev1⟧", "the receipt"]
 
 
+def test_a_reply_to_a_photo_of_an_album_shows_the_album(chain):
+    """#552: OpenClaw hands an album over under its last message's id, so a reply to any other photo of it found
+    nothing, and one to the last named the first photo."""
+    for index in range(2):
+        record(chain[1], f"ev{index}", chat_id=OWNER, message_id=12 + index * 2**32, kind="photo")
+    chain[1].execute("UPDATE arrival SET media_group_id = 'g1'")
+    for replied in (11, 12):
+        links = chain[0].links(OWNER, asking(replied, media_group_id="g1"))
+        assert [link.record for link in links] == ["ev0", "ev1"]
+    assert chain[0].links(OWNER, asking(11, media_group_id="other")) == []
+
+
+def test_a_reply_into_a_long_album_shows_it_whole_with_a_photo_known_from_before(chain):
+    """Its first photo is one with an older record, which keeps only the arrival."""
+    record(chain[1], "old", chat_id=OWNER, message_id=3, kind="photo")
+    for index in range(8):
+        record(chain[1], f"ev{index}", chat_id=OWNER, message_id=12 + index * 2**32, kind="photo")
+    chain[1].execute("UPDATE arrival SET media_group_id = 'g1' WHERE evidence_id != 'old'")
+    chain[1].execute("UPDATE arrival SET evidence_id = 'old' WHERE evidence_id = 'ev0'")
+    chain[1].execute("DELETE FROM evidence WHERE id = 'ev0'")
+    links = chain[0].links(OWNER, asking(11, media_group_id="g1"))
+    assert [link.record for link in links] == ["old", *(f"ev{index}" for index in range(1, 8))]
+
+
 def test_klepas_edited_message_shows_its_last_text(chain):
     klepa(chain, 11, "🎧 listening…", origin="core")
     klepa(chain, 50, None, origin="core", method="editMessageText", payload={"text": "🎧 listened", "message_id": 11})

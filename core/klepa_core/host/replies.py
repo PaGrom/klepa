@@ -4,7 +4,8 @@ A person who replies to a message in Telegram is served with the messages above 
 marks: what Klepa said, what the person said or sent. Telegram gives one level; Core walks the rest through its own
 records, each link naming the one it replies to:
 - Klepa's message in the outbox (its last text, after Core's edits);
-- the person's files in `evidence`, read by the model with its tools;
+- the person's files in `evidence`, read by the model with its tools; of an album, all of its files: OpenClaw hands an
+  album over as one message, so Core does not know which of them one reply points at (#552);
 - the person's text in the inbound journal (core.db keeps no text).
 A message Core has no record of ends the chain; for the first link, Telegram's own copy of it stands in. The marks say
 what the block is, so the instruction needs no word of it. The gateway's weekly forget of a session (#93) does not cut
@@ -17,7 +18,7 @@ import html
 import json
 import re
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -91,10 +92,11 @@ class ReplyChain:
         if target is None:
             return [Link("someone", ANOTHER_CHAT)] if message.get("external_reply") else []
         chain: list[Link] = []
+        most = MAX_LINKS
         seen: set[int] = set()
         while target is not None and target not in seen and len(chain) < MAX_LINKS:
             seen.add(target)
-            found = self._lookup(chat_id, target)
+            found = (None if chain else self._album(chat_id, message)) or self._lookup(chat_id, target)
             if found is None:
                 if not chain:
                     chain = self._telegrams_copy(chat_id, message)
@@ -103,8 +105,9 @@ class ReplyChain:
             if not links[0].kept and not chain:  # the person replies to it: Telegram's copy has its text
                 copy = self._telegrams_copy(chat_id, message)
                 links = [Link(KLEPA, copy[0].text)] if copy else links
+            most = most if chain else max(MAX_LINKS, len(links))  # an album whole: which of it is meant is not known
             chain += links
-        chain = chain[:MAX_LINKS]
+        chain = chain[:most]
         quote = (message.get("quote") or {}).get("text") if isinstance(message.get("quote"), dict) else None
         if chain and isinstance(quote, str) and quote.strip():  # kept whole: it matters most on a long link
             first, part = chain[0], f' (quoted: "{_cut(quote)[: LINK_CHARS // 2]}")'
@@ -159,8 +162,24 @@ class ReplyChain:
             "JOIN evidence e ON e.id = a.evidence_id WHERE a.chat_id = ? AND a.message_id = ? ORDER BY e.rowid",
             (chat_id, message_id),
         ).fetchall()
-        if not rows:
+        return self._sent_files(chat_id, rows) if rows else None
+
+    def _album(self, chat_id: int, message: Mapping[str, Any]) -> tuple[list[Link], int | None] | None:
+        """The album the message replies into. The first link only: of the ones above it Telegram names no album."""
+        reply = message.get("reply_to_message")
+        group = reply.get("media_group_id") if isinstance(reply, dict) else None
+        if not isinstance(group, str) or not group:
             return None
+        rows = self.conn.execute(
+            # by its arrivals, as _files: a photo that is one with an older record keeps only that. Newest link first
+            "SELECT e.id, e.kind, e.original_name, e.mime, a.caption, a.update_id FROM arrival a "
+            "JOIN evidence e ON e.id = a.evidence_id WHERE a.chat_id = ? AND a.media_group_id = ? "
+            "GROUP BY e.id ORDER BY MAX(a.message_id) DESC",
+            (chat_id, group),
+        ).fetchall()
+        return self._sent_files(chat_id, rows) if rows else None
+
+    def _sent_files(self, chat_id: int, rows: Sequence[sqlite3.Row]) -> tuple[list[Link], int | None]:
         who = self._name(chat_id)
         links = []
         for row in rows:

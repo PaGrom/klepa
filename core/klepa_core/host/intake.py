@@ -19,7 +19,7 @@ import sqlite3
 import stat
 import time
 import unicodedata
-from collections.abc import Callable, Collection, Coroutine
+from collections.abc import Callable, Collection, Coroutine, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -127,6 +127,8 @@ class ChannelIntake:
         self.inbound = inbound  # 1b-5: OpenClaw's folder of the files it saved, which Core takes them from
         self.kept = kept  # and Core's own, where each waits under its update's id until the store keeps it
         self.botapi = botapi  # the own Bot API server's folder, whose copies OpenClaw read (swept at settle)
+        if gatekeeper.attachments is not None:
+            gatekeeper.attachments.coming = self.file_coming
         self.files_waiting = asyncio.Event()  # a dispatch took files: the file loop keeps them
         self._files_lock = asyncio.Lock()
         self._lock = asyncio.Lock()  # one message at a time through the gatekeeper, as its own loop takes them
@@ -192,8 +194,7 @@ class ChannelIntake:
         raw = _alone(sent_as, message_id)
         group = _group(sent_as)
         parts = await self._parts(chat, group) if group is not None else []
-        replies = raw is not None and any(key in raw for key in ("reply_to_message", "external_reply"))
-        if isinstance(files, list) and files and raw is not None and replies:
+        if isinstance(files, list) and files and raw is not None and _answers(raw):
             # #550: OpenClaw 2026.12 appends a quoted message's media after a reply's own, with no mark the plugin
             # sees. The raw message says what is its own: one file, or none. Another message's copy is removed, so
             # OpenClaw stages nothing of it for the model, and nothing is stored twice
@@ -206,10 +207,14 @@ class ChannelIntake:
                 words = raw.get("text")
                 if sent is None and isinstance(words, str) and words.strip():  # a text: OpenClaw's turn would show
                     return await self._quoting(update_id, chat, sender, message_id, text, facts, raw)  # the quote
+        large = {int(part["message_id"]) for part in parts if _oversize(part) is not None}
+        kept = [int(part["message_id"]) for part in parts if int(part["message_id"]) not in large]
+        if isinstance(files, list) and len(files) > len(kept) and any(_answers(part) for part in parts):
+            # #552: an album in reply to a photo: the quote's file comes last
+            self._drop_quoted(files[len(kept) :], first=self.journal.get(update_id) is None)
+            files = files[: len(kept)]
         if isinstance(files, list) and files and self.inbound is not None and self.kept is not None:
             known_parts = [raw] if raw is not None and len(files) == 1 else parts
-            large = {int(part["message_id"]) for part in parts if _oversize(part) is not None}
-            kept = [int(part["message_id"]) for part in parts if int(part["message_id"]) not in large]
             if message_id in large and kept:
                 # an album comes under its last part's id. That part is told too large under it, so the files that were
                 # saved go under the last of theirs before it: under one id the two would be one record, a file lost.
@@ -326,11 +331,10 @@ class ChannelIntake:
 
     def _file_before(self, row: sqlite3.Row) -> bool:
         chat, sender, message_id = int(row["chat_id"]), int(row["sender_id"]), int(row["message_id"])
-        talk = self._talk(chat, self._thread(row["source_update_id"]))
-        for _, update in self.journal.pending():
-            message = update.get("message") or {}
-            if taken_at_dispatch(update) and self._before(message, chat, sender, message_id, talk):
-                return True
+        thread = self._thread(row["source_update_id"])
+        if self.file_coming(chat, message_id, thread, sender):
+            return True
+        talk = self._talk(chat, thread)
         for batch in self.queue.conn.execute(
             "SELECT m.* FROM host_message m WHERE m.kind = 'attachment' AND m.chat_id = ? AND m.sender_id = ? "
             "AND m.answered_at IS NULL AND m.cancelled_at IS NULL AND m.missed_at IS NULL AND m.joined_to IS NULL "
@@ -473,13 +477,19 @@ class ChannelIntake:
     def _points(self, text: str, raw: dict[str, Any]) -> bool:
         """Whether the words point at something that is not there: "add this too". No question, which is answered at
         once, and no reply, which points at the message it answers."""
-        quoted = raw.get("reply_to_message")
-        if isinstance(quoted, dict) and quoted.get("message_id") == raw.get("message_thread_id"):
-            quoted = None  # Telegram's own mark of a message in a topic
-        if len(text) > POINTING_MAX or "?" in text or quoted is not None or "external_reply" in raw:
+        if len(text) > POINTING_MAX or "?" in text or _answers(raw):
             return False
         words = set(re.findall(r"\w+", text.casefold()))
         return not words.isdisjoint(self.pointing)
+
+    def file_coming(self, chat: int, message_id: int, thread: int | None, sender: int | None = None) -> bool:
+        """The person's file, sent before this message in that conversation, is taken and has no batch yet."""
+        talk = self._talk(chat, thread)
+        return any(
+            taken_at_dispatch(update)
+            and self._before(update.get("message") or {}, chat, sender or chat, message_id, talk)
+            for _, update in self.journal.pending()
+        )
 
     def _hold_over(self, row: sqlite3.Row) -> bool:
         """The hold is over by the wall clock and by the gateway's running time: after the Mac's sleep the file's turn
@@ -950,6 +960,15 @@ def _sent_name(raw: dict[str, Any] | None) -> str | None:
     sent = _sent_file(raw)
     name = sent[1].get("file_name") if sent is not None else None
     return name if isinstance(name, str) and name.strip() and "/" not in name else None
+
+
+def _answers(message: Mapping[str, Any]) -> bool:
+    """Whether the message replies to another. In a topic Telegram marks every one as a reply to the topic itself; a
+    plain reply in the chat has a thread id too, and is one."""
+    quoted, topic = message.get("reply_to_message"), thread_of(message)
+    if topic is not None and isinstance(quoted, dict) and quoted.get("message_id") == topic:
+        quoted = None
+    return quoted is not None or "external_reply" in message
 
 
 def _oversize(raw: dict[str, Any] | None) -> dict[str, Any] | None:
