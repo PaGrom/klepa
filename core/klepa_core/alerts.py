@@ -35,6 +35,7 @@ DEFAULT_LIMITS: dict[str, float] = {
     "album_private_after_copy": 0,
     "host_failed": 3600,
     "host_silent": 3600,
+    "host_slow": 3600,  # #840: a gateway that is still coming up after two minutes
     "host_exited": 3600,
     "host_request_refused": 3600,  # #815: the provider takes no request of the conversation, or of this message
     "host_conversation_begun_anew": 3600,  # and what Core did about it

@@ -107,6 +107,16 @@ def test_a_folder_that_does_not_answer_points_at_a_waiting_macos_prompt(setup):
     assert "python" in text.lower()
 
 
+def test_a_slow_start_is_told_plainly_and_once_an_hour():
+    from klepa_core.alerts import DEFAULT_LIMITS
+    from klepa_core.locale import available_locales, load_locale
+
+    assert DEFAULT_LIMITS["host_slow"] == 3600
+    for language in available_locales():
+        text = load_locale(language).service_text("alert_host_slow")
+        assert not set("{_") & set(text)  # no code in it (#840)
+
+
 def test_every_alert_class_has_a_text_in_every_language():
     from klepa_core.alerts import DEFAULT_LIMITS
     from klepa_core.locale import SERVICE_FIELDS, available_locales, load_locale

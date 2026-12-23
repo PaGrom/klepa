@@ -376,15 +376,18 @@ class LaunchdGateway:
                 pass
             await asyncio.sleep(0.2)
 
-    async def ready(self) -> str | None:
+    async def started(self) -> bool:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=2)) as session:
+            return await self._probe(session) is None
+
+    async def ready(self, within: float | None = None) -> str | None:
         """The gateway started (spec 4.6), and OpenClaw
         refused none of the hooks."""
-        deadline = asyncio.get_running_loop().time() + self.ready_seconds
-        problem: str | None = "startupz"
+        seconds = self.ready_seconds if within is None else min(within, self.ready_seconds)
+        deadline = asyncio.get_running_loop().time() + seconds
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=2)) as session:
-            while asyncio.get_running_loop().time() < deadline:
-                problem = await self._probe(session)
-                if problem is None:
+            while (problem := await self._probe(session)) is not None:  # asked once at the least
+                if asyncio.get_running_loop().time() + 0.5 >= deadline:
                     break
                 await asyncio.sleep(0.5)
         if problem is not None:
