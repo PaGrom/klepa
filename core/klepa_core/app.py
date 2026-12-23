@@ -47,7 +47,7 @@ from .host.cut import Cutter
 from .host.egress import EgressProxy
 from .host.files import FileTurns
 from .host.gateway import LaunchdGateway
-from .host.ingress import IngressWatch, read_album, read_update
+from .host.ingress import IngressWatch, read_album, read_later, read_update
 from .host.instruction import instruction
 from .host.intake import ChannelIntake
 from .host.jobs import JobLauncher
@@ -484,6 +484,16 @@ def _raw_album(cfg: Config) -> Callable[[int, str], Coroutine[Any, Any, list[dic
     return album
 
 
+def _raw_later(cfg: Config) -> Callable[[int, int], Coroutine[Any, Any, list[dict[str, Any]]]]:
+    """The raw messages of a chat behind one, which OpenClaw has not handed over yet, read off the loop."""
+    db_path = _openclaw_db(cfg)
+
+    async def later(chat: int, after: int) -> list[dict[str, Any]]:
+        return await asyncio.to_thread(read_later, db_path, chat, after)
+
+    return later
+
+
 def _ingress_watch(
     cfg: Config, host: HostParts | None, api: BotApi, outbox: Outbox, events: EventLog
 ) -> IngressWatch | None:
@@ -854,7 +864,8 @@ def _ledger_parts(
     runtime, layout, adapter = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg), host.adapter
 
     async def reset(key: str) -> bool:
-        return await asyncio.to_thread(sessions.reset, runtime, layout, key)
+        began = await asyncio.to_thread(sessions.begin_anew, runtime, layout, key, topics=False)
+        return began != "failed"  # a session that is gone has no cut turn any more
 
     return (lambda: adapter.boots.boot_id), reset
 
@@ -993,14 +1004,37 @@ def _processing(cfg: Config, conn: sqlite3.Connection, alerts: Alerts, events: E
 
 
 def _forget_chat(cfg: Config) -> Callable[[str], Awaitable[bool]]:
-    """Forget a person's chat, by its id, its topics' sessions too (1b-7a, F5)."""
+    """Begin a person's chat anew, by its id, its topics' sessions too (1b-7a, F5)."""
     assert cfg.host is not None
     runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
 
     async def forget(key: str) -> bool:
-        return await asyncio.to_thread(sessions.forget_chat, runtime, layout, key)
+        return await asyncio.to_thread(sessions.begin_anew, runtime, layout, key) != "failed"
 
     return forget
+
+
+def _remake_chat(cfg: Config) -> Callable[[str, bool], Awaitable[bool]]:
+    """#766: the sessions of a person's chat that a gateway call created become theirs again; with `others` the rest
+    begins anew too."""
+    assert cfg.host is not None
+    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
+
+    async def remake(key: str, others: bool) -> bool:
+        began = await asyncio.to_thread(sessions.begin_anew, runtime, layout, key, remake=True, others=others)
+        return began != "failed"
+
+    return remake
+
+
+def _gateway_made(cfg: Config) -> Callable[[], Awaitable[set[str]]]:
+    assert cfg.host is not None
+    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
+
+    async def made() -> set[str]:
+        return await asyncio.to_thread(sessions.gateway_made_keys, runtime, layout)
+
+    return made
 
 
 def _drafts(
@@ -1175,7 +1209,7 @@ def _daily_jobs(
     if host is not None and conn is not None:  # Core's own gateway (#93), with or without a reader
         pruner = sessions.SessionPruner(
             conn, _member_sessions(cfg, host), _forget_chat(cfg), cfg.timezone, EventLog(conn),
-            ready=host.supervisor.may_release,
+            ready=host.supervisor.may_release, made=_gateway_made(cfg), remake=_remake_chat(cfg),
         )  # fmt: skip
         jobs.append(DailyJob("forget_sessions", sessions.PRUNE_AT, pruner.run))
     # stage 4c: a test file through the live queue, reader and search, then deleted. Last: a catch-up run waits for
@@ -1315,9 +1349,11 @@ async def run_service(
                     host.adapter.intake.agents = host.adapter.turns.agents
                     host.adapter.intake.updates = _raw_updates(cfg)  # #353, #364: a file's own name and size
                     host.adapter.intake.album = _raw_album(cfg)  # #388, #560: and an album's parts
+                    host.adapter.intake.later = _raw_later(cfg)  # #728: a file on its way behind its comment
                     host.adapter.files = _file_turns(cfg, conn, host, journal, events)  # 1b-5: and its files' turns
                     host.adapter.files.release = host.adapter.replay.press  # #718: a question asked in the other place
                     host.adapter.files.waits = functools.partial(host.adapter.intake.waits_for_files, started=True)
+                    host.adapter.files.behind = host.adapter.intake.is_comment
                     host.adapter.intake.starting = host.adapter.files.starting
                     host.adapter.intake.boot = host.adapter.replay.boot
                     host_layout = reference.layout_of(cfg)
@@ -1456,7 +1492,7 @@ async def run_service(
                     boot, reset_session = _ledger_parts(cfg, host)  # v3: a lost message is told to the person
                     ledger = Ledger(conn, journal, outbox, cfg.locale, events, silence.running,
                                     boot=boot, reset=reset_session, waits=adapter.intake.waits_for_files,
-                                    owes=adapter.replay.owes,
+                                    owes=adapter.replay.owes, gone=adapter.replay.gone,
                                     agents=adapter.turns.agents)  # fmt: skip
                     side_loops += [
                         ("silence", silence.run),

@@ -81,6 +81,7 @@ _BOOT_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 _RUN_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 INTERNAL_SECONDS = 3600.0  # after this an internal run without an end counts as over (#627)
 INTERNAL_KEEP = 200  # internal runs Core remembers until their end (#494 part C)
+_CORE_TOOL = re.compile(r"klepa__([a-z_]{1,40})")
 SEARCH_KEEP = 200  # and the runs that may search the web (#63)
 # An attempt of a run failed: OpenClaw may make another, under the same run id. It waits up to a minute before it asks a
 # busy provider again (longer only when the provider names a time), and compacts a conversation in between; past this
@@ -227,6 +228,7 @@ class AdapterServer:
         self.mono = mono
         self.boots = BootSequence()
         self._rejected_at: dict[str, float] = {}
+        self._tools_told: dict[tuple[str, str], None] = {}  # runs whose tools were told of, the newest
         self._admitted: dict[str, None] = {}  # the runs this Core let through to the model, the newest INTERNAL_KEEP
         self._tabs_since: float | None = None  # a tab is not bound since then (#718), and whether the owner was told
         self._tabs_told = False
@@ -588,6 +590,7 @@ class AdapterServer:
         run_id = message.get("run_id")
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": True}
+        self._tools(run_id, message)
         failed, attempt = message.get("success") is not True, message.get("attempt")
         if isinstance(attempt, int) and attempt < self._attempts.get(run_id, 0):
             return {"ok": True}  # sent again late: the run is on with a later attempt
@@ -602,6 +605,30 @@ class AdapterServer:
                 self.turns.mark_forwarded(run_id)
             return {"ok": True}
         return self._run_over(run_id, message)
+
+    def _tools(self, run_id: str, message: dict[str, Any]) -> None:
+        """#766: Core's tools the turn may use and could not, and those OpenClaw offered under a later name alone. These
+        work, so the owner hears only of the first."""
+        for kind in ("tools_missing", "tools_renamed"):
+            given = message.get(kind)
+            found = (
+                [_CORE_TOOL.fullmatch(name) for name in given if isinstance(name, str)] if type(given) is list else []
+            )
+            names = sorted({match[1] for match in found if match is not None})
+            if names and self._first_time(run_id, kind):
+                self.events.log(kind, {"tools": names})
+            # a background job tries again by itself; and so does OpenClaw after an attempt that failed
+            told = kind == "tools_missing" and message.get("success") is True and not run_id.startswith(JOB_PREFIX)
+            if names and told and self.alerts is not None and self._first_time(run_id, "alert"):
+                self.alerts.raise_(kind, tools=", ".join(names[:5]) + (" ..." if len(names) > 5 else ""))
+
+    def _first_time(self, run_id: str, what: str) -> bool:
+        if (run_id, what) in self._tools_told:
+            return False
+        self._tools_told[run_id, what] = None
+        while len(self._tools_told) > INTERNAL_KEEP:
+            self._tools_told.pop(next(iter(self._tools_told)))
+        return True
 
     def failing(self, host_message_id: int) -> str | None:
         """How the last attempt of a background unit's job failed, while OpenClaw may make another, or makes it."""
