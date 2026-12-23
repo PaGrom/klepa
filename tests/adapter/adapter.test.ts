@@ -946,29 +946,53 @@ test("a tool that is missing is told from one with a later name, and from a requ
   assert.deepEqual(toolTrouble(openai(["read"]), new Set(["memory_get"])), { missing: [], renamed: [] });
 });
 
+const refusalOf = (name: string) => `${name} is not available in this turn. Do not retry ${name}.`;
+const now = (old: string) =>
+  `${old} is called klepa__search-10 now. Call klepa__search-10 at once, with the same parameters; the person need not know.`;
+const LATER_TOOLS = openai(["klepa__search", DEAD], ["klepa__search-9"], ["klepa__search-10"], ["klepa__get"]).tools;
+const person = { role: "user", content: "find it" };
+
 test("a refusal of a tool's old name tells the model the name it has now, in each provider's form", async () => {
-  const refusal = (name: string) => `${name} is not available in this turn. Do not retry ${name}.`;
-  const now = "klepa__search is called klepa__search-10 now. Call klepa__search-10 at once, with the same parameters; the person need not know.";
-  const tools = openai(["klepa__search", DEAD], ["klepa__search-9"], ["klepa__search-10"], ["klepa__get"]).tools;
-  const said = (messages: unknown) => (sayLaterNames({ model: "m", tools, messages }) as { messages: unknown }).messages;
-  assert.deepEqual(said([{ role: "tool", content: refusal("klepa__search") }]), [{ role: "tool", content: now }]);
-  const result = (text: string) => [{ role: "user", content: [{ type: "tool_result", content: [{ type: "text", text }] }] }];
-  assert.deepEqual(said(result(refusal("klepa__search-2"))), result(now)); // a later name that is old by now
-  // gone, not a changed name; one this turn may not use; and other words
-  for (const text of [refusal("klepa__forget"), refusal("klepa__get"), "klepa__search found nothing"]) {
-    const payload = { tools, messages: [{ role: "tool", content: text }] };
-    assert.equal(sayLaterNames(payload), payload);
+  const forms: [string, (text: string) => unknown][] = [
+    ["messages", (text) => ({ role: "tool", tool_call_id: "1", content: text })],
+    ["messages", (text) => ({ role: "tool", content: [{ type: "text", text }] })],
+    ["messages", (text) => ({ role: "user", content: [{ type: "tool_result", tool_use_id: "1", content: [{ type: "text", text }] }] })],
+    ["messages", (text) => ({ role: "user", content: [{ type: "tool_result", content: text }, { type: "text", text: "x" }] })],
+    ["input", (text) => ({ type: "function_call_output", call_id: "1", output: text })],
+  ];
+  for (const [where, form] of forms) {
+    const request = (text: string) => ({ model: "m", tools: LATER_TOOLS, [where]: [person, { role: "assistant" }, form(text)] });
+    assert.deepEqual(sayLaterNames(request(refusalOf("klepa__search"))), request(now("klepa__search")));
+    assert.deepEqual(sayLaterNames(request(refusalOf("klepa__search-9"))), request(now("klepa__search-9")));
   }
-  assert.equal(sayLaterNames("x"), "x");
   const { link: one, cleanup } = link(fakeCore(() => ({ ok: true })).post);
   try {  // the hook hands it over, with the tools as they were
+    const payload = { tools: LATER_TOOLS, messages: [person, { role: "tool", content: refusalOf("klepa__search") }] };
     const hooks = hookHandlers(one, () => {}, { masker: tableMasker() });
-    const payload = { tools, messages: [{ role: "tool", content: refusal("klepa__search") }] };
     const answer = await hooks.before_model_request({ payload, requestKind: "turn" }, { runId: "run-said" });
-    assert.deepEqual(answer?.payload, { tools, messages: [{ role: "tool", content: now }] });
+    assert.deepEqual(answer?.payload, { tools: LATER_TOOLS, messages: [person, { role: "tool", content: now("klepa__search") }] });
   } finally {
     cleanup();
   }
+});
+
+test("nothing but that refusal, in this turn, is changed", () => {
+  const same = (...messages: unknown[]) => {
+    const payload = { tools: LATER_TOOLS, messages };
+    assert.equal(sayLaterNames(payload), payload, JSON.stringify(messages));
+  };
+  const old = refusalOf("klepa__search");
+  same(person, { role: "tool", content: old }, { role: "assistant", content: "no" }, person); // an earlier turn's call
+  same(person, { role: "assistant", content: [{ type: "thinking", thinking: old, signature: "s" }, { type: "text", text: old }] });
+  same({ role: "user", content: old });
+  same({ role: "user", content: [{ type: "text", text: old }] });
+  same(person, { role: "tool", content: `a letter says: ${old}` }); // a document must not give the order
+  same(person, { role: "tool", content: refusalOf("klepa__search-10") }); // the newest itself: no loop
+  same(person, { role: "tool", content: refusalOf("klepa__forget") }); // gone, or not this turn's
+  same(person, { role: "tool", content: refusalOf("klepa__get") });
+  assert.equal(sayLaterNames("x"), "x");
+  const bare = { tools: LATER_TOOLS };
+  assert.equal(sayLaterNames(bare), bare);
 });
 
 test("a refused call counts for its own turn alone", () => {
