@@ -597,12 +597,9 @@ class Forgetting:
 
     # ---- more lines than go by themselves ----------------------------------------------------------------------------
     def _ask(self, thing: sqlite3.Row, lines: int) -> bool:
-        """Only about the asker's own notes: a question about another's would say whose held it. Nobody is asked
-        about what was hidden long ago: schema 53 marks those as told from the start."""
+        """Only about the asker's own notes: a question about another's would say whose held it."""
         own = self.conn.execute("SELECT k FROM member_mask WHERE person_id = ?", (thing["asker"],)).fetchone()
         if self.question is None or own is None or thing["agent"] != f"m{own['k']}":
-            return False
-        if thing["told_at"] is not None and thing["told_at"] <= thing["created_at"]:
             return False
         return self.question.ask(thing, lines, self.clock())
 

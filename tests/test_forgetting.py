@@ -324,15 +324,11 @@ def test_nobody_is_asked_about_another_members_notes(asked, stand):
     assert (asked.sent(), asked.told, path.read_text()) == ([], [(item, A.person_id)], asked.text)
 
 
-def test_an_asker_without_a_chat_is_not_asked_nor_anybody_about_what_was_hidden_long_ago(asked, stand):
+def test_an_asker_without_a_chat_is_not_asked(asked, stand):
     asked.many("m7")
     left = stand.words("tea", asker=GONE)
     stand.look("tea")
-    asked.many("m1")
-    told = stand.words("tea")
-    stand.conn.execute("UPDATE note_forget SET told_at = created_at WHERE item = ?", (told,))  # schema 53
-    stand.look("tea")
-    assert (stand.states(left)["m7"], stand.states(told)["m1"], asked.sent()) == ("failed", "failed", [])
+    assert (stand.states(left)["m7"], asked.sent()) == ("failed", [])
 
 
 def test_a_question_that_never_left_is_made_good_by_the_word_that_it_may_come_up(asked, stand):
