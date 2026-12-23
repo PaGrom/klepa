@@ -252,7 +252,7 @@ class Attachments:
     def cancel_word(self, chat_id: int, message_id: int, text: str, thread: int | None = None) -> bool:
         """A message of only a cancel word while the chat's files are read is Core's: True when it took it, also when
         it took it before a crash and comes again."""
-        if not self._is_word(text):
+        if not self.is_cancel_word(text):
             return False
         if self._word_kept(chat_id, message_id):
             return True
@@ -266,7 +266,7 @@ class Attachments:
             return True
         return self.cancel(int(pending[0]["id"]), word=(chat_id, message_id))
 
-    def _is_word(self, text: str) -> bool:
+    def is_cancel_word(self, text: str) -> bool:
         return text.strip().strip(".!?…").strip().casefold() in self.words
 
     def cancel_held(self) -> None:
@@ -310,7 +310,7 @@ class Attachments:
             "AND NOT EXISTS (SELECT 1 FROM host_update u WHERE u.host_message_id = m.id) ORDER BY m.id",
             (chat_id, HELD_WORDS_AMONG),
         ).fetchall()
-        return [row for row in rows if self._is_word(str(self._sent(row).get("text") or ""))]
+        return [row for row in rows if self.is_cancel_word(str(self._sent(row).get("text") or ""))]
 
     def _sent(self, row: sqlite3.Row) -> dict[str, Any]:
         update = row["source_update_id"]
