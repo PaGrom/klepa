@@ -685,6 +685,44 @@ def test_a_bill_paid_while_its_item_was_dropped_comes_back_paid(conn):
     assert [row[:3] for row in rows(conn, item)] == [("2027-02-10", "2027-02-10", "done")]
 
 
+def test_a_row_that_says_what_it_is_is_not_judged_with_the_old_ones(conn):
+    """Its due day was corrected; it is still February's own."""
+    item = monthly_due(conn, day=10, on=date(2027, 1, 10))
+    matters.update_item(conn, item, NOW, nudge=1)
+    from_before(conn, item, (date(2027, 1, 10), date(2027, 1, 10)))
+    periods.add_row(conn, item, date(2027, 2, 10), date(2027, 1, 12), None, "filing", NOW)
+    periods.ensure_rows(conn, date(2027, 1, 8), ZONE, NOW)
+    assert second(conn, item) == []
+    assert ("2027-02-10", "2027-01-12", "open", "filing") in rows(conn, item)
+
+
+def test_an_old_row_already_passed_stays_where_it_is(conn):
+    item = monthly_due(conn, day=10, on=date(2027, 1, 10))
+    matters.update_item(conn, item, NOW, nudge=1)
+    from_before(conn, item, (date(2027, 1, 10), date(2027, 1, 10)), (date(2027, 2, 10), date(2027, 1, 12)))
+    periods.ensure_rows(conn, date(2027, 2, 11), ZONE, NOW)
+    assert second(conn, item) == []
+    assert ("2027-02-10", "2027-01-12", "open", "filing") in rows(conn, item)
+
+
+def test_a_second_bill_of_a_plain_item_lapses_by_its_due_day(conn):
+    """Its cycle may be the day after."""
+    item, matter = february(conn, nudge=0, extras=2)
+    assert [row[0] for row in second(conn, item)] == ["2027-02-09", "2027-02-11"]
+    matters.update_matter(conn, matter, state="closed", now=NOW)
+    periods.ensure_rows(conn, date(2027, 2, 10), ZONE, NOW)
+    assert [row[2] for row in second(conn, item)] == ["lapsed", "lapsed"]
+
+
+def test_a_paper_opens_its_months_dropped_row_at_once(conn):
+    item, matter = february(conn, extras=0)
+    matters.update_matter(conn, matter, state="closed", now=NOW)
+    periods.ensure_rows(conn, date(2027, 2, 1), ZONE, NOW)
+    matters.update_matter(conn, matter, state="open", now=NOW)
+    assert periods.place_period(conn, item, date(2027, 2, 12), None, ZONE, NOW, new=False)[0] == "adopted"
+    assert rows(conn, item) == [("2027-02-10", "2027-02-12", "open", "filing")]
+
+
 # ---- the last bill before an end (#760) -----------------------------------------------------------------------------
 
 
