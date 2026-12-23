@@ -65,6 +65,10 @@ export const NOTICES: readonly RegExp[] = [
   /^Follow-up completed, but OpenClaw could not deliver it/,
   /^Resumed after gateway restart/,
 ];
+// OpenClaw's guard appends one of these to a reply that promises a reminder it did not set with its own scheduling.
+// Klepa sets reminders with klepa__plan, so the note is false here and is taken off the reply's last paragraph (#774).
+const REMINDER_NOTE =
+  /(?:^|\n)Note: I (?:did not schedule a reminder|didn[\u2019']t create a reminder or automation)[^\n]*(?:\n[^\n]+)*\s*$/u;
 export const TOOL_PREFIX = "klepa__"; // OpenClaw names an MCP tool <server>__<tool>
 export const TOOL_DOMAIN = "klepa-tool-call-v1";
 export const HEARTBEAT_MS = 5_000;
@@ -981,6 +985,12 @@ function recentReplies(): SentReply[] {
 
 /** A reply payload without the buttons OpenClaw would draw from it (buttons, interactive, presentation, and the
  *  Telegram part of channelData). */
+/** The reply's text without OpenClaw's reminder note at its end; the text itself when there is none (#774). */
+function withoutReminderNote(text: string): string {
+  const cut = text.replace(REMINDER_NOTE, "");
+  return cut === text ? text : cut.trimEnd();
+}
+
 function withoutControls(payload: Record<string, unknown>): Record<string, unknown> {
   const { buttons: _b, interactive: _i, presentation: _p, ...rest } = payload;
   if (isRecord(rest.channelData)) {
@@ -2294,7 +2304,9 @@ export function hookHandlers(
       // #485: the model's stand-ins back to real values first, before the reply is defused, kept for
       // a lost send and approved, so all of them see what the person reads
       const unmasked = typeof incoming.text === "string" ? masker.unmaskReply(incoming.text) : incoming.text;
-      const payload = unmasked !== incoming.text ? { ...incoming, text: unmasked } : incoming;
+      // #774: OpenClaw's reminder note is false for a reminder Klepa set, so it leaves with the reply's text
+      const unnoted = typeof unmasked === "string" ? withoutReminderNote(unmasked) : unmasked;
+      const payload = unnoted !== incoming.text ? { ...incoming, text: unnoted } : incoming;
       let result: { payload: Record<string, unknown> } | undefined = payload !== incoming ? { payload } : undefined;
       const runId = text(event?.runId ?? ctx?.runId);
       if (runId !== undefined && internalRuns().has(runId)) return { cancel: true }; // #494: an internal run sends nothing
