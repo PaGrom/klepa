@@ -110,6 +110,7 @@ class EgressProxy:
         mono: Callable[[], float] = time.monotonic,
         max_clients: int = MAX_CLIENTS,
         idle_timeout: float = IDLE_TIMEOUT_SECONDS,
+        quiet: bool = False,
     ) -> None:
         self.port = port
         self.allow = frozenset((_name(host), port) for host, port in allow)
@@ -120,6 +121,7 @@ class EgressProxy:
         self.mono = mono
         self.max_clients = max_clients
         self.idle_timeout = idle_timeout
+        self.quiet = quiet  # a module's: a stranger may have chosen the name, so no log holds it
         self._clients = 0
         self._denied_at: dict[tuple[str, int, str], float] = {}
         self._denied_hour: list[float] = []
@@ -151,7 +153,7 @@ class EgressProxy:
 
     def _denied(self, target: Target, reason: str) -> None:
         """Logged once per destination and reason every ten minutes. The event carries a hash of the name: a name
-        may itself carry data. The service log, which stays on this Mac, names it."""
+        may itself carry data. The service log, which stays on this Mac, names it, but for a quiet proxy."""
         digest = hashlib.sha256(target.host.encode()).hexdigest()[:12]
         key = (digest, target.port, reason)
         now = self.mono()
@@ -165,7 +167,7 @@ class EgressProxy:
             self._denied_at.clear()
         self._denied_at[key] = now
         self.events.log("egress_denied", {"host_sha256": digest, "port": target.port, "reason": reason})
-        log.info("egress: refused %s:%d (%s)", target.host, target.port, reason)
+        log.info("egress: refused %s%s:%d (%s)", "" if self.quiet else f"{target.host} ", digest, target.port, reason)
 
     async def _open(self, target: Target) -> Streams:
         key = (target.host, target.port)

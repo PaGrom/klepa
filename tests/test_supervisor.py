@@ -10,6 +10,7 @@ from gatefakes import FakeChannel, FakeControl
 from helpers import Clock, host_peers, wait_until
 from klepa_core.events import EventLog
 from klepa_core.host import supervisor as module
+from klepa_core.host.gatewaycall import GatewayCallError
 from klepa_core.host.queue import HostQueue
 from klepa_core.host.runtime import HostRuntimeError
 from klepa_core.host.supervisor import Expectations, GatewayState, HostTiming, Supervisor, check_heartbeat
@@ -1037,12 +1038,15 @@ async def test_the_model_probe_passes_on_the_rpcs_own_answer(make):
         await wait_until(lambda: supervisor.state is GatewayState.RUNNING)
 
 
-# OpenClaw 2026.12.16's answer to the agent RPC when the provider refused the token, as a live gateway printed it
-REFUSED_TOKEN = (
-    'openclaw gateway call agent --params {"message": "Klepa start check: answer with one word."} --expect-final '
-    '--timeout 150000 failed: {\n  "ok": false,\n  "error": {\n    "type": "gateway_request_error",\n    '
-    '"code": "UNAVAILABLE",\n    "message": "\u26a0\ufe0f Couldn\'t sign in to the AI service. Sign in again under '
-    'Models in the OpenClaw app or run `openclaw configure`. | 401",\n    "retryable": false\n  }\n}'
+def failed_call(message, code="UNAVAILABLE"):
+    """How Core's own call fails, as the gate reads it."""
+    return str(GatewayCallError("agent", code, message, sent=True))
+
+
+# OpenClaw 2026.12.16's answer to the agent RPC when the provider refused the token, as a live gateway gave it
+REFUSED_TOKEN = failed_call(
+    "\u26a0\ufe0f Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run "
+    "`openclaw configure`. | 401"
 )
 
 
@@ -1078,7 +1082,7 @@ def test_the_channel_model_probes_failure_is_read_by_its_status(status, outcome)
     "error",
     [
         REFUSED_TOKEN.replace("| 401", "| invalid_api_key"),  # a string code: unknown, so silence as before
-        "openclaw gateway call agent did not run: timed out after 75 seconds",
+        failed_call("no answer within 75 s", "TIMEOUT"),
         REFUSED_TOKEN.replace("| 401", "| 1006"),
     ],
 )
@@ -1104,7 +1108,7 @@ async def test_a_model_probe_rpc_that_fails_otherwise_is_asked_again(make):
 
 async def test_a_model_probe_rpc_that_times_out_is_still_silence(make):
     supervisor, alerts, _ = make()
-    probes = AgentProbes(model_error="openclaw gateway call agent did not run: timed out after 75 seconds")
+    probes = AgentProbes(model_error=failed_call("no answer within 75 s", "TIMEOUT"))
     supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
     async with running(supervisor):
         supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
@@ -1209,7 +1213,7 @@ async def test_a_probe_refused_for_a_model_that_is_gone_is_known_as_that(make):
     supervisor, _, _ = make()
     looks = [None, False]  # the list cannot be read at first
     supervisor.model_offered = lambda: looks.pop(0)
-    probes = AgentProbes(refusals=["openclaw gateway call agent failed: Unknown model: anthropic/claude-test"] * 99)
+    probes = AgentProbes(refusals=[failed_call("Unknown model: anthropic/claude-test")] * 99)
     supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
     async with running(supervisor):
         supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
@@ -1221,7 +1225,7 @@ async def test_a_probe_refused_for_a_model_that_is_gone_is_known_as_that(make):
 async def test_a_probe_call_that_failed_once_blames_no_model(make):
     supervisor, alerts, _ = make(timing=managed(probe=30.0, probe_after_exit=30.0, probe_again=0.02))
     supervisor.model_offered = lambda: False  # as on a stand whose model no list has
-    probes = AgentProbes(refusals=["openclaw gateway call agent failed: gateway closed (1006)"])
+    probes = AgentProbes(refusals=[failed_call("the gateway closed the connection (1006)", "CLOSED")])
     supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
     async with running(supervisor):
         supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
