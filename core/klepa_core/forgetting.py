@@ -423,8 +423,7 @@ class Forgetting:
                 gone.append((self.clock(), len(equal), int(row["id"])))
         with transaction(self.conn):  # anew each time: the note may have changed since the last one
             self.conn.executemany(
-                "UPDATE note_line SET removed_at = NULL, unfound_at = NULL WHERE id = ?",
-                [(row["id"],) for row in named],
+                "UPDATE note_line SET removed_at = NULL WHERE id = ?", [(row["id"],) for row in named]
             )
             self.conn.executemany("UPDATE note_line SET removed_at = ?, equal = ? WHERE id = ?", gone)
         # an emptied note stays as an empty file: a restore puts back a missing one
@@ -457,11 +456,10 @@ class Forgetting:
         return found
 
     def unfound(self, rows: Sequence[sqlite3.Row]) -> None:
-        """The search has lost these lines. One taken out again meanwhile needs a proof of its own."""
+        """The search has lost these lines."""
         with transaction(self.conn):
             self.conn.executemany(
-                "UPDATE note_line SET unfound_at = ? WHERE id = ? AND removed_at = ?",
-                [(self.clock(), row["id"], row["removed_at"]) for row in rows],
+                "UPDATE note_line SET unfound_at = ? WHERE id = ?", [(self.clock(), row["id"]) for row in rows]
             )
 
     def stands(self, agent: str, line: str) -> bool:

@@ -1834,7 +1834,7 @@ Core's own memory (the facts and habits below, under "Memory") stays Core's; thi
   outside the run's list from Core, and a file tool's path outside the member's notes: `write` and `apply_patch` only
   `memory/*.md`, `edit` also `MEMORY.md`, no `..`. `memory_search` and `memory_get` always get `corpus: "memory"`,
   set by the hook whatever the model named: with none, OpenClaw would search every source it indexes, sessions or a
-  wiki should one be turned on (#518).
+  wiki should one be turned on (#518). Before each `memory_search` the plugin also asks Core (#627, Forgetting a thing).
 - **The memory part.** A member's turn, and their reminder words, get it after Core's instruction, which stays first and
   unchanged: a hint to look first, with `klepa__recall` and `memory_search`, before a practical answer that may touch
   what the member said earlier (#525: a locked-out question was answered with no look, though the spare key's place
@@ -1885,7 +1885,7 @@ flowchart LR
   M[a message, a tool result] --> W{before_message_write<br/>tool_result_persist}
   W -->|mask table| S[stand-ins only] --> DB[(the agent's transcript<br/>and session corpus)]
   W -->|no table yet| B[blocked, or held]
-  DB --> Q[memory_search]
+  DB --> Q[memory_search<br/>once Core allows it]
   N[flush: write memory/*.md<br/>from masked context] --> F[(workspace-m&lt;k&gt;/memory)] --> Q
   Q --> E{memory.search.provider}
   E -->|local| L[llama-server on loopback]
@@ -2928,7 +2928,7 @@ A tool acts for the person whose message the turn answers, over the shared space
 
 ## Web search
 
-Code: `klepa_core/host/websearch.py`, `_web_search` in `klepa_core/host/adapter.py` and in `klepa_core/host/reference.py`, `askSearch` and `withoutResult` in the adapter plugin (#63). The commands: [setup](setup.md#web-search).
+Code: `klepa_core/host/websearch.py`, `_web_search` in `klepa_core/host/adapter.py` and in `klepa_core/host/reference.py`, `askCore` and `withoutResult` in the adapter plugin (#63). The commands: [setup](setup.md#web-search).
 
 Klepa can look things up on the internet: weather, prices, opening hours. It is off until the owner names the people who have it and stores the search provider's key. The search is OpenClaw's own `web_search`, with one provider, Brave, through OpenClaw's official plugin, pinned in Core's lockfile to OpenClaw's own version.
 
@@ -3008,16 +3008,35 @@ sequenceDiagram
     end
 ```
 
-**Forgetting a thing** (#627). Code: `klepa_core/forgetting.py`, the unit "forget" in `klepa_core/host/reader.py`. "Forget this" means that Klepa stops using it. It is not erased, and nobody is told that it is: the conversations, the journal and the snapshots keep what was said (the owner, 2026-12-22). A hidden fact is out of `recall` and `search` at once. But an agent may have noted the same thing in its own words, in `MEMORY.md` or `memory/*.md`, and its next answer could use that. So Core goes through the notes as well:
+**Forgetting a thing** (#627). Code: `klepa_core/forgetting.py`, the unit "forget" in `klepa_core/host/reader.py`, `klepa_core/host/forgetsearch.py`. "Forget this" means that Klepa stops using it. It is not erased, and nobody is told that it is: the conversations, the journal and the snapshots keep what was said (the owner, 2026-12-22). A hidden fact is out of `recall` and `search` at once. But an agent may have noted the same thing in its own words, in `MEMORY.md` or `memory/*.md`, and its next answer could use that. So Core goes through the notes as well:
 
 - **Whose notes:** the asker's own for a personal fact or a habit; every member's for a shared fact, also of somebody who left, whose notes stay (#703). There is a row in `note_forget` for each thing and agent, written in the transaction of the hide itself.
 - **Who looks:** a background turn of the shared reader, after what people just sent is read and before the archive. It gets the things to forget and the numbered lines of one member's notes, never of two, and answers through `klepa__drop_note_lines` with [file, line, thing] by those numbers. It never writes a note, and what it names is checked against what it was shown. A star marks a line that holds a value as it is.
 - **What goes:** at the end of the look, only the lines it named, each by its exact text and by which of its equals it is: a line rewritten in the meantime stays, and a note somebody writes to while Core changes it is read and changed anew. More than ten lines of one thing in one member's notes stay all of them. An emptied note stays as an empty file, for a restore puts back a missing one. A link is never followed.
 - **Long notes** go in parts of 40,000 characters, one after another; nothing goes before the last part has ended. One look takes at most twenty things, and the rest wait for the next one.
+- **The search still knows the line.** `memory_search` answers from OpenClaw's index of the notes and does not wait for it to be refreshed; after a start of the gateway only the first search has it refreshed, and that one answers from the old index. So from a line's removal that member's turns get no `memory_search`: the plugin asks Core at each call, a turn that began before is refused too, and no answer from Core is a refusal. `memory_get` and `MEMORY.md` in the prompt read the files. Core asks the gateway's `memory.search` for the line itself, which has the index refreshed, two seconds after the removal and then every two seconds, after a minute every thirty. The search is on again (`notes_search_on`) once an answer comes from a refreshed index and has no such line in it, unless an equal one still stands in a note on purpose: about three seconds. That is kept on the line (`note_line.unfound_at`), so a restart goes on where it was. After ten minutes with a running gateway the owner is told (`notes_search_off`, once a week), and the search stays off. For somebody who left there is no agent to ask: their search is off when they return, until then.
 - **Undo** puts the lines back at the end of their files, a line named for two things with the last of the two undone, and never one that is there already. Lines of a note that cannot be written then wait for another undo. The lines are kept for that in `note_line`, written before the file is changed, so a crash loses none. A start of Core changes no note: it begins an unfinished look anew.
 - **When it does not work,** after three tries that end without an answer, or with more than ten lines, the row is `failed` and the asker hears once, in their own chat and outside quiet hours, that it may still come up. The first kind is tried again a day later, and so on. A note that cannot be read (not UTF-8, over 4 MB) counts as such a failure. The owner's status line counts such rows and stays good, since nothing is broken. A look waits while OpenClaw's own flush or review runs on that agent.
 - **Told again:** somebody who tells Klepa the same thing after forgetting it makes a new fact. A look for the forgotten one that is still to come may take the new note's line out; the new fact stays.
 - **What is still open:** the member's running conversation holds the thing until it begins anew.
+
+```mermaid
+sequenceDiagram
+    participant M as a member's turn
+    participant P as adapter plugin
+    participant C as Core
+    participant G as gateway's index
+    C->>C: the line leaves the note, search off
+    M->>P: memory_search
+    P->>C: may it?
+    C-->>P: no
+    P-->>M: refused, answer without the notes
+    C->>G: memory.search for the line
+    G-->>C: stale (and the index is refreshed)
+    C->>G: memory.search for the line
+    G-->>C: fresh, no such line
+    C->>C: search on
+```
 
 ```mermaid
 stateDiagram-v2

@@ -33,8 +33,8 @@ SEARCH_OFF = (  # as the model reads it; it may be off for long
 
 
 class ForgetSearch:
-    """`search`: the gateway's `memory.search` for an agent. `ready`: whether the gateway runs. `alert`: tells the owner,
-    by the alert's name."""
+    """`search`: the gateway's `memory.search` for an agent. `ready`: whether the gateway runs. `alert`: tells the
+    owner, by the alert's name."""
 
     def __init__(
         self,

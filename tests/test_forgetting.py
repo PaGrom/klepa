@@ -611,14 +611,14 @@ def test_the_notes_search_is_off_from_a_lines_removal_until_it_is_proven_gone(st
     stand.words("tea")
     assert not stand.forgetting.search_off("m1")
     stand.look("tea")
-    assert stand.forgetting.search_off("m1") and not stand.forgetting.search_off("m2")
+    assert (stand.forgetting.search_off("m1"), stand.forgetting.search_off("m2")) == (True, False)
     stand.start()
     assert stand.forgetting.search_off("m1")
     assert unproven(stand) == {}  # too fresh: the index may not have noticed
     stand.clock.now += SETTLE_SECONDS
     assert unproven(stand) == {"m1": ["- likes tea"]}
     stand.forgetting.unfound(stand.forgetting.unproven()["m1"])
-    assert not stand.forgetting.search_off("m1") and unproven(stand) == {}
+    assert (stand.forgetting.search_off("m1"), unproven(stand)) == (False, {})
 
 
 def test_the_search_is_off_before_the_line_leaves_the_file(stand, monkeypatch):
@@ -637,7 +637,7 @@ def test_the_search_is_off_before_the_line_leaves_the_file(stand, monkeypatch):
 
 
 def test_a_line_taken_out_again_after_its_proof_needs_another(stand, monkeypatch):
-    """Core stopped between its record and the note's change: the index was asked while the line still stood there."""
+    """Core stopped between its record and the note's change; the index was asked while the line still stood."""
     stand.note("m1", "- likes tea\n")
     stand.words("tea")
     look = stand.begin()
@@ -653,7 +653,8 @@ def test_a_line_taken_out_again_after_its_proof_needs_another(stand, monkeypatch
     stand.clock.now += SETTLE_SECONDS
     stand.forgetting.unfound(stand.forgetting.unproven()["m1"])
     assert not stand.forgetting.search_off("m1")
-    stand.forgetting.ended(look)
+    stand.start()
+    stand.look("tea")
     assert stand.path("m1").read_text() == ""
     assert stand.forgetting.search_off("m1")
 
@@ -664,7 +665,7 @@ def test_an_undo_needs_no_proof(stand):
     stand.look("tea")
     stand.undo(item)
     stand.clock.now += SETTLE_SECONDS
-    assert not stand.forgetting.search_off("m1") and unproven(stand) == {}
+    assert (stand.forgetting.search_off("m1"), unproven(stand)) == (False, {})
 
 
 def test_a_leavers_line_waits_for_them(stand):
@@ -676,7 +677,7 @@ def test_a_leavers_line_waits_for_them(stand):
         stand.end(look)
     stand.clock.now += SETTLE_SECONDS
     assert stand.path("m7").read_text() == ""
-    assert unproven(stand) == {} and stand.forgetting.search_off("m7")
+    assert (stand.forgetting.search_off("m7"), unproven(stand)) == (True, {})
     stand.forgetting.members = [A.person_id, B.person_id, GONE.person_id]
     assert unproven(stand) == {"m7": ["- likes tea"]}
 

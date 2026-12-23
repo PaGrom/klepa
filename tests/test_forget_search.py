@@ -150,7 +150,7 @@ async def test_each_members_search_is_their_own(scene):
     scene.notes.look("tea")
     scene.answers["m1"] = OSError("no gateway")
     assert sorted(await scene.tick(SETTLE_SECONDS)) == [("m1", "- tea"), ("m2", "- tea")]
-    assert scene.off("m1") and not scene.off("m2")
+    assert (scene.off("m1"), scene.off("m2")) == (True, False)
 
 
 async def test_it_is_asked_often_for_a_minute_and_then_seldom(scene):

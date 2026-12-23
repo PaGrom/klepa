@@ -1662,6 +1662,31 @@ async def test_a_turn_on_main_gets_no_memory_tool(channel):
     assert not set(MEMBER_EXTRA) & set(built["tools_allow"])
 
 
+async def test_a_members_notes_are_not_searched_while_the_index_knows_a_forgotten_line(channel):
+    """#627: asked at each call, so a turn that began before the line went is refused too."""
+    from klepa_core.host.forgetsearch import SEARCH_OFF
+
+    adapter_server, adapter, _, _ = channel
+    off = set()
+
+    async def allowed(**facts):
+        answer = (await adapter.send("memory_search", run_id="run-1", tool_call_id="call-1", **facts))[1]
+        return {key: answer[key] for key in ("ok", "allow", "reason")}
+
+    mine, theirs = MEMBER_IDS["session_key"], f"agent:m2:telegram:direct:{OWNER}"
+    assert (await allowed(session_key=mine))["allow"] is False  # nobody to say that the index is clean
+    adapter_server.notes_search_off = off.__contains__
+    await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS)
+    assert await allowed(session_key=mine) == {"ok": True, "allow": True, "reason": ""}
+    off.add("m1")
+    assert await allowed(session_key=mine) == {"ok": True, "allow": False, "reason": SEARCH_OFF}
+    assert (await allowed(session_key=theirs))["allow"] is True
+    for unknown in (None, 5, "main", ""):
+        assert (await allowed(session_key=unknown))["allow"] is False
+    off.clear()
+    assert (await allowed(session_key=mine))["allow"] is True
+
+
 FLUSH_IDS = {"session_key": "agent:m1:internal-session-effects:3f2a9c1e-77aa-ab12cd", "trigger": "memory"}
 REVIEW_RUN = "skill-workshop-review:9a8b7c6d-0000-4000-8000-000000000000"
 REVIEW_IDS = {"chat_id": str(MEMBER), "sender_id": str(MEMBER),

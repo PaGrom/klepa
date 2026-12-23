@@ -8,7 +8,7 @@ security (spec 4.5).
 Messages: `heartbeat` every 5 s; `dispatch` from before_dispatch, `press` from a button, `spooled` for what Core
 missed; `prompt_built` from before_prompt_build; `turn_start` from before_agent_run; `turn_reply`, `turn_end` and
 `turn_sent` for how the turn went; `send_cancelled` for a text the plugin kept from leaving; `web_search` before a
-query leaves (#63).
+query leaves (#63); `memory_search` before a search of a member's notes (#627).
 """
 
 from __future__ import annotations
@@ -40,6 +40,7 @@ from ..keys import ensure_private_dir
 from ..knowledge import Knowledge
 from ..locale import Locale
 from .agents import MAIN
+from .forgetsearch import SEARCH_OFF
 from .instruction import (
     ARRANGE_TOOLS,
     EXTRACTOR_TOOLS,
@@ -215,6 +216,7 @@ class AdapterServer:
         self.recent: Any = None  # 1b-6: what Klepa itself sent the person lately (host/recent.py)
         # #494 part C: a member agent's memory part of its turns' prompt (host/memorypart.py), by agent id
         self.memory_part: Callable[[str], str] | None = None
+        self.notes_search_off: Callable[[str], bool] | None = None  # #627: forgetting.py's, by agent id
         self.masks: Any = None  # 1b-6: members' ids, usernames and last names to mask (host/masks.py)
         self.files: Any = None  # the turns of a member's files, which Core starts itself (host/files.py)
         self.tools = tools
@@ -305,6 +307,7 @@ class AdapterServer:
             "press": self._press,
             "send_cancelled": self._send_cancelled,
             WEB_SEARCH: self._web_search,
+            "memory_search": self._notes_search,
         }.get(kind if isinstance(kind, str) else "")
         if (
             handler is None
@@ -547,6 +550,14 @@ class AdapterServer:
             return {"ok": True, "allow": False, "reason": REASONS["off"]}
         refused = self.searches.ask(person, str(run_id), call, message.get("query"))
         return {"ok": True, "allow": refused is None, "reason": "" if refused is None else REASONS[refused]}
+
+    def _notes_search(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
+        """Whether a turn may search its agent's notes now (#627): not while OpenClaw's index may still hold a line that
+        was to be forgotten."""
+        key = message.get("session_key")
+        agent = agent_of(key) if isinstance(key, str) else None
+        off = agent is None or self.notes_search_off is None or self.notes_search_off(agent)
+        return {"ok": True, "allow": not off, "reason": SEARCH_OFF if off else ""}
 
     def _turn_reply(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         run_id, ok = message.get("run_id"), message.get("error") is False
