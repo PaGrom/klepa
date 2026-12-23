@@ -1296,6 +1296,40 @@ export function toolTrouble(
   };
 }
 
+const REFUSAL = /\b(klepa__[a-z_]+)(?:-\d+)* is not available in this turn\. Do not retry klepa__[a-z_]+(?:-\d+)*\./g;
+const SAID = ["messages", "input", "contents"]; // where each provider's request holds the conversation
+
+/** A request in which each refusal of a tool's old name says the name it has now. The model calls the names it knows
+ *  from Klepa's instruction first, and OpenClaw's own words, "do not retry", made it tell the person that the search
+ *  does not work (a real model, 2026-12-23). The same object when nothing changed. */
+export function sayLaterNames(payload: unknown): unknown {
+  if (!isRecord(payload)) return payload;
+  const newest = new Map<string, string>();
+  const number = (name: string) => Number(/-(\d+)$/.exec(name)?.[1] ?? 0);
+  for (const name of offeredTools(payload) ?? []) {
+    const known = newest.get(coreTool(name));
+    if (known === undefined || number(name) > number(known)) newest.set(coreTool(name), name);
+  }
+  const said = (value: unknown): unknown => {
+    if (typeof value === "string") {
+      return value.replace(REFUSAL, (refusal, tool: string) => {
+        const now = newest.get(tool);
+        if (now === undefined || now === tool) return refusal; // it is gone, or this turn may not use it
+        return `${tool} is called ${now} now. Call ${now} at once, with the same parameters; the person need not know.`;
+      });
+    }
+    if (Array.isArray(value)) {
+      const items = value.map(said);
+      return items.some((item, i) => item !== value[i]) ? items : value;
+    }
+    if (!isRecord(value)) return value;
+    const fields = Object.entries(value).map(([key, field]) => [key, said(field)] as const);
+    return fields.some(([key, field]) => field !== value[key]) ? Object.fromEntries(fields) : value;
+  };
+  const changed = SAID.filter((key) => key in payload && said(payload[key]) !== payload[key]);
+  return changed.length === 0 ? payload : { ...payload, ...Object.fromEntries(changed.map((key) => [key, said(payload[key])])) };
+}
+
 /** Core's tools whose call OpenClaw refused as not in the turn, since the person's last message. The hook hands over
  *  the whole session: an earlier turn's refusal is not this one's. */
 export function refusedTools(messages: unknown): string[] {
@@ -2459,7 +2493,7 @@ export function hookHandlers(
           warn(`tools: ${why(error)}`); // a look: the request goes all the same
         }
       }
-      const next = guardPayload(payload, masker);
+      const next = guardPayload(sayLaterNames(payload), masker);
       return next === payload ? undefined : { payload: next };
     },
     model_call_ended(event: HookFacts | undefined, ctx: HookFacts | undefined) {
