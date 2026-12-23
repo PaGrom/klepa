@@ -817,15 +817,17 @@ def _waits_for_the_press(box: ToolBox, caller: Caller, entry: _Entry) -> bool:
 NOT_BY_WORDS = (JOB_PREFIX, "move:")
 
 
-def _another_time(caller: Caller, plan: dict[str, Any]) -> tuple[set[str], bool]:
-    """#786: whom the reminders that go remind, or did when they came, by this person's own, each theirs to allow when
-    it was set, by their words or their press; and whether those that come instead are no more for others than these."""
+def _another_time(caller: Caller, plan: dict[str, Any], text: str) -> tuple[set[str], bool]:
+    """#786: whom the reminders that go remind, or did when they came, by this person's own of the same text, each
+    theirs to allow when it was set, by their words or their press; and whether those that come instead are no more for
+    others than these. Its own text, not the item's: a filing may have renamed the item since."""
     theirs = [
         set(json.loads(old["recipients"]))
         for old in plan["gone"]
         if old["created_by"] == caller.person_id
         and old["run_id"] is not None
         and not str(old["run_id"]).startswith(NOT_BY_WORDS)
+        and _same_text(text, str(old["text"]))
     ]
     mine = {caller.person_id}
     others = sum(bool(set(entry.recipients) - mine) for entry in plan["new"])
@@ -914,7 +916,7 @@ WAITS_FOR_PRESS = (
 
 def _button_off(reminders: Reminders, caller: Caller, person: str, asked: dict[str, Any]) -> dict[str, Any]:
     """#614: the item moved, and the press would set the reminder on the old day."""
-    say = "Its question with the button is off, as the item moved: "
+    say = "Its question with the button is off, as the item changed: "
     answer = {"status": "button_off", **_asked_view(reminders, asked)}
     if person == caller.person_id:
         return answer | {"say": say + "if it is still wanted, name every reminder with remind"}
@@ -1383,7 +1385,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                               "name its reminders for the person alone with remind in the same call")  # fmt: skip
     # another time or repeat of what they set for these people needs no press; more of them, another text or person does
     same_text = _same_text(text, str(row["text"]))
-    before, no_more = _another_time(caller, plan)
+    before, no_more = _another_time(caller, plan, text)
     for entry in plan["new"]:
         entry.allowed = same_text and no_more and before >= set(entry.recipients) - {caller.person_id}
         _checked(reminders, caller, text, rule, entry, until)
@@ -1421,8 +1423,11 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             box.conn.execute(
                 "UPDATE reminder SET run_id = NULL WHERE item_id = ? AND run_id NOT LIKE 'move:%'", (item,)
             )
-        box.conn.execute("UPDATE reminder SET text = ? WHERE item_id = ? AND state != 'cancelled'", (text, item))
-        if not not_theirs:  # else a button that waits would set what its question did not show
+        box.conn.execute(  # one a press set under an older name keeps it, unless this call gives a new one
+            "UPDATE reminder SET text = ? WHERE item_id = ? AND state != 'cancelled' AND (? OR text = ?)",
+            (text, item, not same_text, str(row["text"])),
+        )
+        if not (same_text or not_theirs):  # else a button that waits would set what its question did not show
             reminders.rename_asked(item, text)
     if fields["on_date"] != row["on_date"] or fields["rule"] != row["rule"]:  # its days moved: so do its periods
         periods.reanchored(box.conn, item, reminders.zone_now().date(), reminders.zone, now)
