@@ -15,7 +15,7 @@ from klepa_core.events import EventLog
 from klepa_core.evidence import EvidenceStore
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.gatekeeper.receipts import ReceiptBatcher
-from klepa_core.gatekeeper.service import Gatekeeper
+from klepa_core.gatekeeper.service import MAX_FILE_ATTEMPTS, Gatekeeper
 from klepa_core.host.intake import PART_STRIDE, ChannelIntake, synthetic_update_id
 from klepa_core.host.messages import OwnMessages
 from klepa_core.host.queue import HostQueue
@@ -537,6 +537,53 @@ async def test_a_later_part_of_an_album_joins_it(ch):
     assert {row["media_group_id"] for row in evidence(conn)} == {"77001"}
 
 
+async def test_an_album_in_reply_to_a_photo_keeps_only_its_own_files(ch):
+    """#552: OpenClaw appends the quoted photo's copy to the album's files too."""
+    intake, conn, _, inbound, _ = ch
+    reply = {"photo": [], "reply_to_message": QUOTED}
+    raw_album(intake, (5001, 5, reply), (5002, 6, reply))
+    pair = [
+        saved(inbound, f"file_{n}---9a1{n}.jpg", b"\xff\xd8 %d" % n, content_type="image/jpeg", kind="image")
+        for n in (1, 2)
+    ]
+    await intake.dispatch(facts([*pair, quoted_photo(inbound)], message_id=6, update_id="5002"))
+    await settled(intake)
+    assert len(evidence(conn)) == 2
+    assert not any(inbound.iterdir())  # the copy is removed, and no model sees it
+
+
+async def test_an_album_in_klepas_tab_is_no_reply_and_loses_no_photo(ch):
+    """Telegram marks every message of a topic as a reply to the topic itself, which has no file to leave out: with one
+    of the album's rows gone from OpenClaw's, both photos stay."""
+    intake, conn, _, inbound, _ = ch
+    mark = {"photo": [], "message_thread_id": 77, "is_topic_message": True, "reply_to_message": {"message_id": 77}}
+    raw_album(intake, (5002, 6, mark))
+    pair = [
+        saved(inbound, f"file_{n}---9a1{n}.jpg", b"\xff\xd8 %d" % n, content_type="image/jpeg", kind="image")
+        for n in (1, 2)
+    ]
+    await intake.dispatch(facts(pair, message_id=6, update_id="5002", thread_id="77"))
+    await settled(intake)
+    assert len(evidence(conn)) == 2
+
+
+async def test_a_file_given_up_leaves_no_copy_and_its_note_answers_a_real_message(ch, monkeypatch):
+    """#344: a later file of an album is known by an id of Core's own, which no reply may name."""
+    intake, conn, _, inbound, kept = ch
+    raw_album(intake, (5001, 5, {"photo": []}), (5002, 6, {"photo": []}))
+    pair = [
+        saved(inbound, f"file_{n}---9a1{n}.jpg", b"\xff\xd8 %d" % n, content_type="image/jpeg", kind="image")
+        for n in (1, 2)
+    ]
+    failing_store(intake, monkeypatch, MAX_FILE_ATTEMPTS * 2)
+    await intake.dispatch(facts(pair, message_id=6, update_id="5002"))
+    for _ in range(MAX_FILE_ATTEMPTS * 2 + 2):  # the second waits behind the first
+        await settled(intake)
+    notes = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM outbound")]
+    assert [note["reply_to"] for note in notes] == [6, 6]
+    assert not any(kept.iterdir())
+
+
 async def test_an_album_whose_raw_updates_cannot_be_read_is_still_one(ch):
     intake, conn, _, inbound, _ = ch
 
@@ -862,14 +909,16 @@ def runs_now(intake):
     return pressed
 
 
-async def test_a_text_in_reply_to_a_photo_is_cores_turn_and_the_quoted_file_is_kept_from_the_model(ch):
+@pytest.mark.parametrize("thread", [{}, {"message_thread_id": 9}], ids=["no thread id", "the photo's as thread id"])
+async def test_a_text_in_reply_to_a_photo_is_cores_turn_and_the_quoted_file_is_kept_from_the_model(ch, thread):
     """Seen live, 2026-12-20: the owner's text in reply to a message about a photo came with that photo's file, and
     was answered as unsupported. The raw message has no file of its own: OpenClaw's turn would show the model the
     quoted picture, so Core takes the text, removes the quoted copy, and runs the person's turn itself at once; the
-    journal keeps what it replies to, so the turn gets its reply chain. Nothing is stored again, no "unsupported"."""
+    journal keeps what it replies to, so the turn gets its reply chain. Nothing is stored again, no "unsupported".
+    A plain reply may carry a thread id, with no topic (gatekeeper/intake.py)."""
     intake, conn, journal, inbound, _ = ch
     pressed = runs_now(intake)
-    intake.updates, _ = raw_updates({"text": "a wrong nickname", "reply_to_message": QUOTED})
+    intake.updates, _ = raw_updates({"text": "a wrong nickname", "reply_to_message": QUOTED} | thread)
     assert await intake.dispatch(facts([quoted_photo(inbound)], text="a wrong nickname")) is True
     await settled(intake)
     assert evidence(conn) == []

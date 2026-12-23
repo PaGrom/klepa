@@ -1442,6 +1442,10 @@ async def test_a_channel_turn_passes_with_the_telegram_message_it_answers(channe
     channel_row(adapter_server, journal, 1, 10, "first")
     answer = await channel_turn(adapter, "run-1", "first")
     assert (answer["outcome"], answer["reply_to"]) == ("pass", 10)  # a queued message's answer quotes it too
+    # an album whose first file was refused is known by the id Core gave its second (#344)
+    row = channel_row(adapter_server, journal, 2, 11, "second")
+    adapter_server.queue.conn.execute("UPDATE host_message SET message_id = ? WHERE id = ?", (11 + 2**32, row))
+    assert (await channel_turn(adapter, "run-2", "second"))["reply_to"] == 11
 
 
 async def test_a_channel_runs_reply_telegram_took_is_marked_on_its_run(channel):
