@@ -890,6 +890,26 @@ async def test_a_comment_goes_with_the_photo_right_behind_it_as_one_message(stan
     assert len(stand.calls) == 1
 
 
+async def test_a_comment_stays_with_its_photo_when_the_gateway_dies_under_their_turn(stand):
+    Behind(stand, comes(10))
+    replay = stand.replay()
+    stand.ledger.owes, stand.ledger.gone = replay.owes, replay.gone
+    assert await comment(stand, "the new contract") is True
+    row_id = await stand.photo(message_id=10, caption="")
+    await stand.files.tick()
+    stand.boot = "boot-newer-1"
+    for _ in range(int(RESUME_WINDOW_SECONDS / 5) + 1):
+        await replay.tick()
+        await stand.files.tick()
+        stand.ledger.sweep()
+        stand.later(5)
+    assert [(call["idempotencyKey"], "the new contract" in call["message"]) for call in stand.calls] == [
+        (f"replay-{row_id}", True),
+        (f"replay-{row_id}-again", True),
+    ]
+    assert stand.lost_notes() == []
+
+
 async def test_a_plain_message_costs_one_look_and_no_wait(stand):
     behind = Behind(stand)
     assert await comment(stand, "remind me to call the bank tomorrow") is False
