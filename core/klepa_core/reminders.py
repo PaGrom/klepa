@@ -696,11 +696,10 @@ class Reminders:
             )
 
     def _latest_for_each(self, item: int, occurrence: str) -> list[sqlite3.Row]:
-        """The latest message of the occurrence for each person, and the latest of a reminder until done (#825): one
-        that comes a number of times is not all that is left to come. Of one moved since nothing comes."""
+        """The latest message of the occurrence for each person, and each of a reminder until done (#825): one that
+        comes a number of times is not all that is left to come. Of one moved since nothing comes."""
         found: list[sqlite3.Row] = []
         reached: set[str] = set()
-        for_good: set[str] = set()
         for row in self.conn.execute(
             "SELECT f.id, f.reminder_id, f.due_at, f.version AS fired, r.version, r.rule, r.recipients, "
             "r.until_done AND r.again_times IS NULL AS until "
@@ -712,10 +711,9 @@ class Reminders:
             people = set(json.loads(row["recipients"]))
             if row["fired"] != row["version"] and _once(row["rule"]):
                 continue
-            if people - reached or (row["until"] and people - for_good):
+            if people - reached or row["until"]:
                 found.append(row)
                 reached |= people
-                for_good |= people if row["until"] else set()
         return found
 
     def _latest_sent(self, item: int, occurrence: str) -> sqlite3.Row | None:
@@ -1506,25 +1504,51 @@ class Reminders:
 
     def _heard_later(self, row: sqlite3.Row) -> set[str]:
         """Whom a later reminder of the same occurrence still reminds again (#825): they hear of it once, from that one,
-        and from this one again when that has come its last time."""
+        and from this one again when that has come its last time. One that came and was moved to a later time of
+        the same day is waited for: nobody is told in between."""
         firing = int(row["firing"])
-        return {person for person in json.loads(row["recipients"]) if self._later_ones(firing, person)}
+        after = {person for later in self._still_told(firing) if int(later["id"]) > firing
+                 for person in json.loads(later["recipients"])}  # fmt: skip
+        for moved in self.conn.execute(
+            "SELECT DISTINCT r.*, mine.item_occurrence AS occurrence FROM reminder_firing mine "
+            "JOIN reminder own ON own.id = mine.reminder_id "
+            "JOIN reminder r ON r.item_id = own.item_id AND r.id <> own.id "
+            "JOIN reminder_firing f ON f.reminder_id = r.id AND f.id > mine.id AND f.version <> r.version "
+            "AND f.item_occurrence = mine.item_occurrence "
+            "WHERE mine.id = ? AND r.state = 'active' AND r.next_due IS NOT NULL",
+            (firing,),
+        ).fetchall():
+            day = occurrence_for(
+                Rule.from_json(moved["rule"]),
+                date.fromisoformat(moved["start_date"]),
+                int(moved["days_before"]),
+                self._local(float(moved["next_due"])).date(),
+            )
+            if day.isoformat() == moved["occurrence"]:
+                after |= set(json.loads(moved["recipients"]))
+        return after & set(json.loads(row["recipients"]))
 
-    def _later_ones(self, firing: int, person: str) -> list[int]:
-        """The firings after this one, of other reminders of the same occurrence, that still remind the person again."""
-        return [
-            int(later["id"])
-            for later in self.conn.execute(
-                "SELECT f.id, r.recipients FROM reminder_firing f JOIN reminder r ON r.id = f.reminder_id "
-                "JOIN reminder_firing mine ON mine.id = ? JOIN reminder own ON own.id = mine.reminder_id "
-                "WHERE r.item_id = own.item_id AND f.reminder_id <> mine.reminder_id "
-                "AND f.item_occurrence = mine.item_occurrence AND f.id > mine.id "
-                "AND f.next_repeat_at IS NOT NULL AND r.state != 'cancelled' "
-                f"AND f.version = r.version AND {FIRING_OPEN}",
-                (firing,),
-            ).fetchall()
-            if person in json.loads(later["recipients"])
-        ]
+    def _still_told(self, firing: int) -> list[sqlite3.Row]:
+        """The messages of the firing's occurrence that come again, of any reminder of the thing."""
+        return self.conn.execute(
+            "SELECT f.id, r.recipients FROM reminder_firing f JOIN reminder r ON r.id = f.reminder_id "
+            "JOIN reminder_firing mine ON mine.id = ? JOIN reminder own ON own.id = mine.reminder_id "
+            "WHERE r.item_id = own.item_id AND f.item_occurrence = mine.item_occurrence "
+            f"AND f.next_repeat_at IS NOT NULL AND r.state != 'cancelled' AND f.version = r.version AND {FIRING_OPEN}",
+            (firing,),
+        ).fetchall()
+
+    def goes_on(self, reminder: int) -> datetime | None:
+        """When a reminder that came goes on, for somebody no other one tells of it (#825)."""
+        row = self.conn.execute(
+            "SELECT f.id AS firing, f.next_repeat_at, r.recipients FROM reminder_firing f "
+            "JOIN reminder r ON r.id = f.reminder_id WHERE r.id = ? AND f.next_repeat_at IS NOT NULL "
+            f"AND f.version = r.version AND {FIRING_OPEN} ORDER BY f.id DESC LIMIT 1",
+            (reminder,),
+        ).fetchone()
+        if row is None or self._heard_later(row) >= set(json.loads(row["recipients"])):
+            return None
+        return self._local(float(row["next_repeat_at"]))
 
     def marked(self, button: sqlite3.Row, person: str | None) -> bool:
         """✅ or ⏰ under a reminder, pressed by one of its recipients in their own chat."""
@@ -1549,7 +1573,8 @@ class Reminders:
             if kind == DONE:
                 self._close(firing, int(row["repeats"]), json.loads(row["recipients"]), person, now)
             else:
-                later = max(self._later_ones(firing, person), default=firing)  # the one they hear of it from (#825)
+                told = [int(one["id"]) for one in self._still_told(firing) if person in json.loads(one["recipients"])]
+                later = max(told, default=firing)  # the one they hear of it from (#825)
                 self.conn.execute(
                     "UPDATE reminder_firing SET next_repeat_at = ? WHERE id = ?", (now + REPEAT_SECONDS, later)
                 )

@@ -276,3 +276,61 @@ def test_one_taken_off_does_not_hide_the_day_another_waits_for(box):  # noqa: F8
     call(box, "plan", {"id": "i1", "remind": [MINE | daily]})
     [item] = call(box, "matters", {})["loose"]
     assert item["waits_done"] == "2027-01-19"
+
+
+EVENING = {"days_before": 1, "time": "19:00"}
+
+
+@pytest.mark.parametrize("change", [{"time": "15:00"}, {"remind": [BOTH | HOURLY | EVENING, BOTH | HOURLY]}])
+def test_a_later_one_moved_to_a_later_time_leaves_it_quiet_until_then(box, change):  # noqa: F811
+    """The evening's came every hour again in between, as the one that had taken over was no longer there."""
+    planned(box, [BOTH | HOURLY | EVENING, BOTH | HOURLY])
+    before = came(box, TUESDAY.replace(hour=10, minute=20))
+    call(box, "plan", {"id": "i1"} | {"time": "15:00"} | change)
+    assert came(box, TUESDAY.replace(hour=14, minute=55)) == before
+    assert came(box, TUESDAY.replace(hour=16, minute=5)) == (before[0] + 2, before[1] + 2)
+
+
+def test_moved_for_one_of_them_the_other_still_hears_every_hour(box):  # noqa: F811
+    planned(box, [BOTH | HOURLY | EVENING, MINE | HOURLY])
+    mine, theirs = came(box, TUESDAY.replace(hour=10, minute=20))
+    call(box, "plan", {"id": "i1", "time": "15:00"})
+    assert came(box, TUESDAY.replace(hour=14, minute=55)) == (mine, theirs + 4)
+
+
+def test_moved_and_then_taken_off_the_earlier_one_goes_on(box):  # noqa: F811
+    planned(box, [BOTH | HOURLY | EVENING, BOTH | HOURLY])
+    before = came(box, TUESDAY.replace(hour=10, minute=20))
+    call(box, "plan", {"id": "i1", "time": "15:00"})
+    call(box, "plan", {"id": "i1", "remind": [BOTH | HOURLY | EVENING]})
+    assert came(box, TUESDAY.replace(hour=14, minute=55))[0] >= before[0] + 3
+
+
+def test_what_goes_on_after_a_change_is_said(box):  # noqa: F811
+    planned(box, [BOTH | HOURLY, BOTH | HOURLY | {"time": "09:30"}])
+    came(box, TUESDAY.replace(hour=10, minute=20))
+    answers = call(box, "plan", {"id": "i1", "remind": [BOTH | HOURLY]})["reminders"]
+    [goes_on] = [one for one in answers if one.get("reminder") == 1]
+    assert goes_on["status"] == "comes again"
+    assert goes_on["when"]["time"] == "11:00"
+
+
+def test_every_one_until_done_comes_back_with_a_mark_taken_back(box):  # noqa: F811
+    counted = BOTH | TWICE | {"time": "09:30"}
+    planned(box, [BOTH | HOURLY, BOTH | HOURLY | {"time": "09:15"}, counted])
+    came(box, TUESDAY.replace(hour=12, minute=45))
+    call(box, "done", {"id": "i1"})
+    call(box, "done", {"id": "i1", "undo": True})
+    call(box, "plan", {"id": "i1", "remind": [BOTH | HOURLY, counted]})
+    before = came(box, TUESDAY.replace(hour=12, minute=50))
+    assert came(box, TUESDAY.replace(hour=18, minute=55))[0] >= before[0] + 5
+
+
+def test_later_under_one_taken_off_puts_off_the_one_that_goes_on(box):  # noqa: F811
+    planned(box, [BOTH | HOURLY, BOTH | HOURLY | {"time": "09:30"}])
+    before = came(box, TUESDAY.replace(hour=9, minute=40))
+    call(box, "plan", {"id": "i1", "remind": [BOTH | HOURLY]})
+    came(box, TUESDAY.replace(hour=9, minute=50))
+    press(box, "owner", "later")
+    assert came(box, TUESDAY.replace(hour=10, minute=45)) == before
+    assert came(box, TUESDAY.replace(hour=10, minute=55)) == (before[0] + 1, before[1] + 1)
