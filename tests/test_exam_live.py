@@ -14,6 +14,7 @@ from exam import dialogue, scripted
 from exam.budget import Budget
 from exam.run import Exam
 from exam.stand import Home
+from klepa_core.host import gateway
 from klepa_core.host import runtime as rt
 
 RUNTIME = os.environ.get("KLEPA_TEST_RUNTIME")
@@ -26,7 +27,8 @@ async def played(exam, names):
     return exam.results
 
 
-async def test_a_dialogue_is_played_in_both_places_and_the_next_starts_from_nothing(short_dir):
+async def test_a_dialogue_is_played_in_both_places_and_the_next_starts_from_nothing(short_dir, monkeypatch):
+    monkeypatch.setattr(gateway, "_run", rt._run)  # conftest keeps the plain tests from launchctl
     home, model = Home(short_dir / "home"), fakemodel.FakeModel()
     home.make(Path(RUNTIME))
     model.script = scripted.script
