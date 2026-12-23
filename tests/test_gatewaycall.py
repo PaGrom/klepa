@@ -391,8 +391,8 @@ async def test_a_probes_session_is_deleted_with_those_an_earlier_gate_left(core_
 
 
 async def test_a_probe_that_begins_while_the_sessions_are_listed_keeps_its_own(core_cfg, fake):
-    """The last review of #749: a slow gateway lists a session whose probe began after the clean-up did. Its delete would
-    end the run, and the gate would fail for a model that was fine."""
+    """The last review of #749: a slow gateway lists a session whose probe began after the clean-up did. Its delete
+    would end the run, and the gate would fail for a model that was fine."""
     late, begun = "agent:m1:klepa-modelprobe:late", []
     probe, forget = app._agent_probes(core_cfg, None)
 
