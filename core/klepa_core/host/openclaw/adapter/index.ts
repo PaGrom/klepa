@@ -228,6 +228,7 @@ export interface HookFacts {
   error?: unknown;
   inputProvenance?: unknown;
   sessionId?: unknown; // before_model_request (compaction) and model_call_ended (#485)
+  requestKind?: unknown; // before_model_request: "turn", or a compaction's, a side question's
   outcome?: unknown;
   requestPayloadBytes?: unknown;
   responseStreamBytes?: unknown;
@@ -1177,7 +1178,7 @@ export function toolAllowed(name: string, params: unknown, allowed: ReadonlySet<
       const paths = patchPaths(given.input);
       return paths.length > 0 && paths.every((path) => isNote(path, MEMORY_NOTE));
     }
-    case "memory_search":  // its corpus is pinned by before_tool_call (pinnedParams)
+    case NOTES_SEARCH:  // before_tool_call asks Core, and pins its corpus (pinnedParams)
     case WEB_SEARCH:  // Core is asked about each query (before_tool_call)
       return true;
     default:
@@ -1185,7 +1186,8 @@ export function toolAllowed(name: string, params: unknown, allowed: ReadonlySet<
   }
 }
 
-const PINNED_CORPUS = new Set(["memory_search", "memory_get"]);
+const NOTES_SEARCH = "memory_search";
+const PINNED_CORPUS = new Set([NOTES_SEARCH, "memory_get"]);
 
 /** #518: the member's notes only, never sessions or a wiki should one be turned on; with no corpus OpenClaw searches
  * every source it indexes, so the corpus is always set, not checked. */
@@ -1217,32 +1219,114 @@ export function searchParams(params: unknown): Record<string, unknown> {
 
 type Verdict = { block: true; blockReason: string } | { block?: undefined; params: Record<string, unknown> } | undefined;
 
-/** Core's word on one search (#63). Anything but its plain yes, its silence too, keeps the query here. */
-async function askSearch(
-  link: CoreLink, warn: (reason: string) => void, runId: string, toolCallId: string | undefined, written: unknown,
+/** Core's word on one search. Anything but its plain yes, its silence too, keeps it from being made. */
+async function askCore(
+  link: CoreLink, warn: (reason: string) => void, kind: string, runId: string, toolCallId: string | undefined,
+  facts: Record<string, unknown>, params: Record<string, unknown>,
 ): Promise<Verdict> {
   if (toolCallId === undefined) return { block: true, blockReason: UNCHECKED };
-  const params = searchParams(written);
   try {
-    const query = params.query as string | undefined;
-    const answer = await link.send(WEB_SEARCH, { run_id: runId, tool_call_id: toolCallId, query });
+    const answer = await link.send(kind, { run_id: runId, tool_call_id: toolCallId, ...facts });
     if (answer.allow === true) return { params };
     return { block: true, blockReason: typeof answer.reason === "string" && answer.reason ? answer.reason : UNCHECKED };
   } catch (error) {
-    warn(`web_search: ${why(error)}`);
+    warn(`${kind}: ${why(error)}`);
     return { block: true, blockReason: UNCHECKED };
   }
 }
 
-/** Only a web search waits for Core; every other call is answered at once. */
+/** Only a search waits for Core; every other call is answered at once. */
 interface BeforeToolCall {
-  (event: HookFacts & { toolName: typeof WEB_SEARCH }, ctx: HookFacts | undefined): Promise<Verdict>;
+  (event: HookFacts & { toolName: typeof WEB_SEARCH | typeof NOTES_SEARCH }, ctx: HookFacts | undefined): Promise<Verdict>;
   (event: HookFacts | undefined, ctx: HookFacts | undefined): Verdict;
 }
 
-/** The tool names OpenClaw is told of: a Workshop action's qualifier is the adapter's alone. */
+/** The tool names OpenClaw is told of: a Workshop action's qualifier is the adapter's alone. Each of Core's with its
+ *  later names (`coreTool`), for OpenClaw refuses every name that is not here. */
 function toolNames(tools: string[]): string[] {
-  return [...new Set(tools.map((tool) => tool.split(":", 1)[0]!))];
+  const names = new Set(tools.map((tool) => tool.split(":", 1)[0]!));
+  return [...names].flatMap((name) => (name.startsWith(TOOL_PREFIX) ? [name, `${name}-*`] : [name]));
+}
+
+/** Core's own name of a tool (#766). OpenClaw no longer trusts the saved names of MCP tools once a conversation has
+ *  another owner, model or provider than at its last turn: it keeps `klepa__search` as a dead entry and offers the
+ *  tool as `klepa__search-2`, then `-3`. None of Core's own names ends so. */
+export function coreTool(name: string): string {
+  return name.startsWith(TOOL_PREFIX) ? name.replace(LATER, "") : name;
+}
+const LATER = /(?:-\d+)+$/;
+
+const DEAD_ENTRY = "This saved tool name is no longer available"; // how OpenClaw describes a name it keeps as dead
+const NOT_IN_TURN = "is not available in this turn"; // and what it answers a call of a tool the turn does not have
+
+/** The tools a provider's request offers the model, without OpenClaw's dead entries; undefined for a list in a form
+ *  that is not known here. */
+export function offeredTools(payload: unknown): string[] | undefined {
+  const top = isRecord(payload) ? payload : {};
+  const listed = top.tools ?? (isRecord(top.config) ? top.config.tools : undefined);
+  if (!Array.isArray(listed) || listed.length === 0) return [];
+  const entries = listed.flatMap((tool) => {
+    if (!isRecord(tool)) return [];
+    if (Array.isArray(tool.functionDeclarations)) return tool.functionDeclarations.filter(isRecord);
+    return [isRecord(tool.function) ? tool.function : tool];
+  });
+  const named = entries.flatMap((entry) => {
+    const name = text(entry.name);
+    return name === undefined ? [] : [{ name, dead: String(entry.description ?? "").startsWith(DEAD_ENTRY) }];
+  });
+  return named.length === 0 ? undefined : named.filter((entry) => !entry.dead).map((entry) => entry.name);
+}
+
+/** Core's tools a run may use and is not offered, and those it is offered under a later name alone. A request with no
+ *  tools at all says nothing: OpenClaw makes such ones itself. Null for a list whose names tell nothing. */
+export function toolTrouble(
+  payload: unknown,
+  allowed: ReadonlySet<string>,
+): { missing: string[]; renamed: string[] } | null {
+  const cores = [...allowed].filter((name) => name.startsWith(TOOL_PREFIX));
+  const offered = offeredTools(payload);
+  if (cores.length === 0 || offered?.length === 0) return { missing: [], renamed: [] };
+  // a provider may put something before a name; a list with no name Core knows is of another form
+  if (offered === undefined || !offered.some((name) => name.includes(TOOL_PREFIX) || allowed.has(name))) return null;
+  const own = (tool: string) => offered.some((name) => name.endsWith(tool));
+  const later = (tool: string) => offered.some((name) => name.replace(LATER, "").endsWith(tool));
+  return {
+    missing: cores.filter((tool) => !own(tool) && !later(tool)),
+    renamed: cores.filter((tool) => !own(tool) && later(tool)),
+  };
+}
+
+/** Core's tools whose call OpenClaw refused as not in the turn, since the person's last message. The hook hands over
+ *  the whole session: an earlier turn's refusal is not this one's. */
+export function refusedTools(messages: unknown): string[] {
+  const refused = new Set<string>();
+  for (let i = Array.isArray(messages) ? messages.length - 1 : -1; i >= 0; i -= 1) {
+    const message: unknown = (messages as unknown[])[i];
+    if (!isRecord(message)) continue;
+    if (message.role === "user") break;
+    const name = text(message.toolName);
+    if (message.role !== "toolResult" || name === undefined || !name.startsWith(TOOL_PREFIX)) continue;
+    if (JSON.stringify(message.content ?? "").includes(NOT_IN_TURN)) refused.add(name);
+  }
+  return [...refused];
+}
+
+const RUN_TROUBLE = Symbol.for("klepa-adapter.run-trouble");
+
+/** Per run, Core's tools that were missing in a request of it, and those under a later name (#766). */
+function runTrouble(): Map<string, { missing: Set<string>; renamed: Set<string> }> {
+  const store = globalThis as unknown as Record<symbol, ReturnType<typeof runTrouble> | undefined>;
+  store[RUN_TROUBLE] ??= new Map();
+  return store[RUN_TROUBLE];
+}
+
+function noteTrouble(runId: string, missing: string[], renamed: string[]): void {
+  if (missing.length === 0 && renamed.length === 0) return;
+  const known = runTrouble().get(runId) ?? { missing: new Set<string>(), renamed: new Set<string>() };
+  for (const name of missing) known.missing.add(name);
+  for (const name of renamed) known.renamed.add(name);
+  runTrouble().set(runId, known);
+  if (runTrouble().size > KEEP_RUNS) runTrouble().delete(runTrouble().keys().next().value as string);
 }
 const UNSIGNED = "Klepa could not sign this call.";
 
@@ -2136,6 +2220,7 @@ export function hookHandlers(
         if (typeof facts.run_id === "string") {
           remember(instructedRuns(), facts.run_id);
           runTools().set(facts.run_id, new Set(tools));
+          runTrouble().delete(facts.run_id); // an earlier attempt's
           if (runTools().size > KEEP_RUNS) runTools().delete(runTools().keys().next().value as string);
         }
         // masked when handed over, and again by the model-request guard (#485): masking is idempotent
@@ -2206,7 +2291,7 @@ export function hookHandlers(
     },
     // Each call of Core's tools carries its own signature (spec 4.5); a _klepa field the model wrote is replaced.
     before_tool_call: ((event: HookFacts | undefined, ctx: HookFacts | undefined): Verdict | Promise<Verdict> => {
-      const name = text(event?.toolName ?? ctx?.toolName) ?? "";
+      const name = coreTool(text(event?.toolName ?? ctx?.toolName) ?? "");
       const runId = text(ctx?.runId ?? event?.runId);
       if (!name.startsWith(TOOL_PREFIX)) {
         // OpenClaw's own tool: only on a run Core listed it for, with its params as the model wrote them, so what
@@ -2215,8 +2300,14 @@ export function hookHandlers(
         if (runId === undefined || listed === undefined || !toolAllowed(name, event?.params, listed)) {
           return { block: true, blockReason: TOOLS_ONLY };
         }
-        if (name === WEB_SEARCH) return askSearch(link, warn, runId, text(ctx?.toolCallId ?? event?.toolCallId), event?.params);
+        const callId = text(ctx?.toolCallId ?? event?.toolCallId);
+        if (name === WEB_SEARCH) {
+          const params = searchParams(event?.params);
+          return askCore(link, warn, name, runId, callId, { query: params.query }, params);
+        }
         const pinned = pinnedParams(name, event?.params);
+        // #627: OpenClaw's index may still hold a line that was to be forgotten; Core knows whose, and until when
+        if (name === NOTES_SEARCH) return askCore(link, warn, name, runId, callId, { session_key: ctx?.sessionKey }, pinned ?? {});
         return pinned === undefined ? undefined : { params: pinned };
       }
       const toolCallId = text(ctx?.toolCallId ?? event?.toolCallId);
@@ -2364,6 +2455,16 @@ export function hookHandlers(
       else for (const key of [text(ctx?.sessionId), text(ctx?.sessionKey)]) if (key !== undefined) witness.mark(key);
       if (!masker.hasTable()) throw new Error("no mask table from Core yet");
       const payload = event?.payload;
+      const allowed = run === undefined ? undefined : runTools().get(run);
+      if (run !== undefined && allowed !== undefined && event?.requestKind === "turn") {
+        try {
+          const trouble = toolTrouble(payload, allowed);
+          if (trouble === null) warn("tools: the request's list of tools has a form that is not known here");
+          else noteTrouble(run, trouble.missing, trouble.renamed);
+        } catch (error) {
+          warn(`tools: ${why(error)}`); // a look: the request goes all the same
+        }
+      }
       const next = guardPayload(payload, masker);
       return next === payload ? undefined : { payload: next };
     },
@@ -2419,6 +2520,17 @@ export function hookHandlers(
         const lastError = assistantError(event?.messages);
         const attempt = runId === undefined ? undefined : runAttempts().get(runId); // sent again late, it ends no later one
         const success = event?.success === true && lastError === undefined;
+        const allowed = runId === undefined ? undefined : runTools().get(runId);
+        if (runId !== undefined && allowed !== undefined) {
+          try {  // a dead name beside a later one is no loss
+            const renamed = runTrouble().get(runId)?.renamed;
+            const lost = refusedTools(event?.messages).filter((name) => allowed.has(coreTool(name)));
+            noteTrouble(runId, lost.map(coreTool).filter((name) => renamed?.has(name) !== true), []);
+          } catch (error) {
+            warn(`tools: ${why(error)}`); // a look: Core hears of the turn's end all the same
+          }
+        }
+        const trouble = runId === undefined ? undefined : runTrouble().get(runId);
         await retries.send(link, "turn_end", {
           run_id: runId,
           session_key: text(ctx?.sessionKey ?? event?.sessionKey),
@@ -2427,6 +2539,8 @@ export function hookHandlers(
           error_kind: success ? undefined : failureKind(lastError ?? event?.error),
           // a forward the run made no tool call for is still nobody's own words for the runs after it
           forwarded: runId !== undefined && forwardedRuns().has(runId) ? true : undefined,
+          tools_missing: trouble === undefined || trouble.missing.size === 0 ? undefined : [...trouble.missing],
+          tools_renamed: trouble === undefined || trouble.renamed.size === 0 ? undefined : [...trouble.renamed],
         }, () => attempt !== undefined && runId !== undefined && (runAttempts().get(runId) ?? 0) > attempt);
       } catch (error) {
         warn(`turn_end: ${why(error)}`);

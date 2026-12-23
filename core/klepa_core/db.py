@@ -1317,6 +1317,7 @@ SCHEMA_V52: tuple[str, ...] = (
         equal INTEGER NOT NULL DEFAULT 0,
         removed_at REAL,
         returned_at REAL,
+        unfound_at REAL,
         UNIQUE (forget_id, look_id, path, line, nth))""",
 )
 

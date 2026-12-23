@@ -5,9 +5,19 @@ import pytest
 
 from helpers import Clock
 from klepa_core import db
+from klepa_core import forgetting as forgetting_module
 from klepa_core.config import Member
 from klepa_core.db import transaction
-from klepa_core.forgetting import CAP, NIGHT_SECONDS, PART_CHARS, THINGS, Forgetting
+from klepa_core.forgetting import (
+    ASKED,
+    CAP,
+    NIGHT_SECONDS,
+    PART_CHARS,
+    SETTLE_SECONDS,
+    THINGS,
+    Forgetting,
+    same_line,
+)
 from klepa_core.knowledge import Refused
 
 A, B, GONE = Member("p-a", 1, "Ann", "owner"), Member("p-b", 2, "Bob", "member"), Member("p-g", 7, "Gil", "member")
@@ -641,3 +651,100 @@ def test_the_migration_opens_rows_for_what_people_hid_before(core_db):
         ("fact:private", "m2", "waiting", "p-b", 1),
         ("habit:5", "m2", "waiting", "p-b", 1),
     ]
+
+
+# ---- the search still knows the line ---------------------------------------------------------------------------------
+def unproven(stand):
+    return {agent: [row["line"] for row in rows] for agent, rows in stand.forgetting.unproven().items()}
+
+
+def test_the_notes_search_is_off_from_a_lines_removal_until_it_is_proven_gone(stand):
+    """OpenClaw's index knows a line for a while after it left its file, over a restart of Core too."""
+    stand.note("m1", "- likes tea\n")
+    stand.note("m2", "- likes plums\n")
+    stand.words("tea")
+    assert not stand.forgetting.search_off("m1")
+    stand.look("tea")
+    assert (stand.forgetting.search_off("m1"), stand.forgetting.search_off("m2")) == (True, False)
+    stand.start()
+    assert stand.forgetting.search_off("m1")
+    assert unproven(stand) == {}  # too fresh: the index may not have noticed
+    stand.clock.now += SETTLE_SECONDS
+    assert unproven(stand) == {"m1": ["- likes tea"]}
+    stand.forgetting.unfound(stand.forgetting.unproven()["m1"])
+    assert (stand.forgetting.search_off("m1"), unproven(stand)) == (False, {})
+
+
+def test_the_search_is_off_before_the_line_leaves_the_file(stand, monkeypatch):
+    stand.note("m1", "- likes tea\n")
+    stand.words("tea")
+    seen = []
+    whole = forgetting_module.replace_atomically
+
+    def replacing(*args, **kwargs):
+        seen.append(stand.forgetting.search_off("m1"))
+        return whole(*args, **kwargs)
+
+    monkeypatch.setattr(forgetting_module, "replace_atomically", replacing)
+    stand.look("tea")
+    assert seen == [True]
+
+
+def test_a_line_taken_out_again_after_its_proof_needs_another(stand, monkeypatch):
+    """Core stopped between its record and the note's change; the index was asked while the line still stood."""
+    stand.note("m1", "- likes tea\n")
+    stand.words("tea")
+    look = stand.begin()
+    stand.forgetting.name(look, [[*at, 1] for at in stand.numbered(look, "tea")])
+
+    def stopped(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(forgetting_module, "replace_atomically", stopped)
+        with pytest.raises(KeyboardInterrupt):
+            stand.end(look)
+    stand.clock.now += SETTLE_SECONDS
+    stand.forgetting.unfound(stand.forgetting.unproven()["m1"])
+    assert not stand.forgetting.search_off("m1")
+    stand.start()
+    stand.look("tea")
+    assert stand.path("m1").read_text() == ""
+    assert stand.forgetting.search_off("m1")
+
+
+def test_an_undo_needs_no_proof(stand):
+    stand.note("m1", "- likes tea\n")
+    item = stand.words("tea")
+    stand.look("tea")
+    stand.undo(item)
+    stand.clock.now += SETTLE_SECONDS
+    assert (stand.forgetting.search_off("m1"), unproven(stand)) == (False, {})
+
+
+def test_a_leavers_line_waits_for_them(stand):
+    """The gateway has no agent of theirs to ask; their search is off when they are back."""
+    stand.note("m7", "- likes tea\n")
+    stand.words("tea", space="shared")
+    while (look := stand.begin()) is not None:
+        stand.forgetting.name(look, [[*at, 1] for at in stand.numbered(look, "tea")])
+        stand.end(look)
+    stand.clock.now += SETTLE_SECONDS
+    assert stand.path("m7").read_text() == ""
+    assert (stand.forgetting.search_off("m7"), unproven(stand)) == (True, {})
+    stand.forgetting.members = [A.person_id, B.person_id, GONE.person_id]
+    assert unproven(stand) == {"m7": ["- likes tea"]}
+
+
+def test_a_line_stands_only_as_itself(stand):
+    stand.note("m1", "- likes tea with milk\n")
+    stand.note("m1", "  - plums \n", "memory/2026-12-01.md")
+    assert not stand.forgetting.stands("m1", "- likes tea")
+    assert stand.forgetting.stands("m1", "- plums")
+    assert not stand.forgetting.stands("m2", "- plums")
+
+
+def test_a_long_line_is_known_by_its_beginning():
+    line = "x" * ASKED
+    assert same_line(line + "a", f"  {line}b")
+    assert not same_line(line, line[:-1])
