@@ -1537,8 +1537,8 @@ export class Masker {
       const field = '(username(?:\\\\)*"\\s*:\\s*(?:\\\\)*")' + name + '(?=(?:\\\\)*")';
       next = next.replace(new RegExp(field, "giu"), `$1${standIn}`);
     }
-    // all of them in one go, and never inside a stand-in: OpenClaw runs the guard once for each registration, so a text
-    // is masked several times, and an id as short as a stand-in's number was put into it again each time (#815)
+    // all of them in one go, and never inside a stand-in: one after the other, the id 1 became `member2`, and then the
+    // id 2 was found in that, `membermember3` (#815). A text may come twice too: stored masked, it is in the next request
     const ids = new Map(rows.map((row) => [row.id, row.stand_in]));
     if (ids.size === 0) return next;
     const numbers = new Set(rows.map((row) => row.stand_in.slice("member".length)));
