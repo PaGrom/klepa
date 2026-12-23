@@ -3930,7 +3930,7 @@ flowchart LR
 - **No naps at a stop.** The send loops nap on their wake and on the stop together (`aio.wake_or_stop`), so Core stops at once; the fake Telegram ends a long poll Core walked away from when it closes.
 - **The live suites:**
   - `tests/test_readers_real.py` runs the real readers alone: with `KLEPA_TEST_PROCESSORS` set, the run refuses anything but `-n 0`.
-  - `tests/test_gateway_live.py` may run on up to four workers, `-n 4`; the owner agreed to this on 2026-12-05. Every test loads a launchd agent under a label of its own, with its own ports and folders. The whole suite took about ten minutes instead of 25 then; it is about 27 minutes on four workers now (2026-12-20). More workers would starve the gateways, so the run refuses `-n auto` and anything over four (`tests/test_suite_rules.py`).
+  - `tests/test_gateway_live.py` may run on up to four workers, `-n 4`; the owner agreed to this on 2026-12-05. Every gateway is a launchd agent under a label of its own, with its own ports and folders. The whole suite takes about 26 minutes on four workers (115 tests, 2026-12-23). More workers would starve the gateways, so the run refuses `-n auto` and anything over four (`tests/test_suite_rules.py`).
   - The check that no test's agent stays loaded runs once every worker is done (`pytest_sessionfinish`), and fails the run if one did.
   - Running on four workers found a real bug: OpenClaw's restart notice was taken for an answer (#148).
 - **The exam** (`tests/exam`, #730) plays whole dialogues, as a family really talks, to the real Core and the real gateway with the **real model**. The suites above answer with a scripted model, one clean message at a time, and so miss the faults at the seams of a conversation.
@@ -3959,7 +3959,7 @@ flowchart LR
   - The command, from the repo's root: `PYTHONPATH=tests .venv/bin/python -m exam signin|dry|run|judge [dialogue ...]`. To examine an older build, copy `tests/exam` into a worktree of it. The exit code is 0 when all passed, 1 when one failed, 2 when the run was stopped.
 - **When the live suites run** (the owner, 2026-12-05):
   - A pull request that changes the host (`core/klepa_core/host/`, the adapter plugin, the gateway's config or OpenClaw's version) runs the gateway suite's tests for what it changes, plus the smoke set: `-m smoke`, seven tests, a few minutes. The smoke set checks that the gateway passes the gate and answers, that a model refusing the token stops the host at the gate, that the model has only Core's tools, that a person's text reaches the model with Core's instruction, that a stored file is found through a signed tool, that Core restarts under a running gateway, and that a memory flush's note is found by the member's fresh session and not by another member's (G8).
-  - Nearly all of the whole gateway suite's time is spent starting a real gateway for each test: about 27 minutes on four workers (`-n 4`; 2026-12-20). It runs at each stage's acceptance, and before a large or risky host change: OpenClaw's version, the gateway's config or the adapter plugin.
+  - The whole gateway suite takes about 26 minutes on four workers (`-n 4`; 2026-12-23), 36 before gateways were kept from one test to the next. More than half of it goes to the 41 tests that start a gateway of their own. It runs at each stage's acceptance, and before a large or risky host change: OpenClaw's version, the gateway's config or the adapter plugin.
   - A pull request that changes the readers or the sandbox runs the readers suite.
   - Not on every step.
 
@@ -3973,7 +3973,7 @@ flowchart LR
     readers -- no --> pr[pull request]
     gw --> pr
     rr --> pr
-    stage[a stage's acceptance,<br/>or a risky host change] --> full["the whole test_gateway_live.py<br/>-n 4, ~27 min"]
+    stage[a stage's acceptance,<br/>or a risky host change] --> full["the whole test_gateway_live.py<br/>-n 4, ~26 min"]
 ```
 
 - **The live stand.** The gateway suite runs the real OpenClaw against the stand's own Telegram, with a scripted model:
