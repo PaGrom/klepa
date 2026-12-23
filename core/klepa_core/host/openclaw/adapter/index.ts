@@ -746,6 +746,12 @@ function runRefusals(): Map<string, string> {
   return store[REFUSALS];
 }
 
+/** The refusal's code, unless OpenClaw itself names another reason of the failure with the reply. */
+function refusalOf(runId: string, payload: Record<string, unknown>): string | undefined {
+  const named = failureKind(payload.text, payload.failure);
+  return named === "request" || named === "other" ? runRefusals().get(runId) : undefined;
+}
+
 /** How many attempts OpenClaw made of each run: a prompt is built for each. */
 function runAttempts(): Map<string, number> {
   const store = globalThis as unknown as Record<symbol, Map<string, number> | undefined>;
@@ -1135,11 +1141,14 @@ export function requestRefusal(messages: unknown): string | undefined {
   const error = assistantError(messages);
   if (error === undefined) return undefined;
   const last = (messages as unknown[]).findLast((message) => isRecord(message) && message.role === "assistant") as Record<string, unknown>;
-  if (last.errorType !== "invalid_request_error" && failureKind(error) !== "request") return undefined;
+  // a sign-in, a balance and a limit are refused so too, and no new conversation mends them
+  const kind = failureKind(error);
+  if (kind !== "request" && !(kind === "other" && last.errorType === "invalid_request_error")) return undefined;
   const code = typeof last.errorCode === "string" && /^[a-z0-9_]{1,64}$/i.test(last.errorCode) ? last.errorCode : "invalid_request";
-  return TOO_LONG.test(code) || TOO_LONG.test(error) ? undefined : code;
+  return TOO_LONG.test(code) || TOO_LONG.test(error) || ACCOUNT.test(code) ? undefined : code;
 }
 
+const ACCOUNT = /api_key|auth|billing|quota|rate_limit|credit/i;
 const TOO_LONG = /context[_ ](?:length|window)|prompt is too long|too many tokens/i; // OpenClaw compacts those itself
 
 // OpenClaw 2026.12's own reason for a failed reply (payload.failure.failoverReason, #485), as Core's kinds
@@ -1168,7 +1177,12 @@ export function failureKind(error: unknown, failure?: unknown): string {
   if (status === "401" || status === "403") return "auth";
   if (status === "402") return "billing";
   if (status === "429") return "rate_limit";
-  if (status === "400" || status === "422") return TOO_LONG.test(text) ? "context" : "request"; // #815
+  if (status === "400" || status === "422") {  // #815: some providers say so of an empty balance or a spent limit too
+    if (/credit balance|billing|insufficient_quota/i.test(text)) return "billing";
+    if (/usage limit|rate limit|quota/i.test(text)) return "rate_limit";
+    if (/api key|authentication/i.test(text)) return "auth";
+    return TOO_LONG.test(text) ? "context" : "request";
+  }
   if (status !== undefined && status.startsWith("5")) return "provider";
   // auth: the owner must log in again (a refused, scope-less or expired token)
   const auth = /HTTP 401|HTTP 403|authentication|Couldn't sign in to the AI service|isn't accepting your login/i;
@@ -1592,7 +1606,7 @@ export class Masker {
     const numbers = new Set(rows.map((row) => row.stand_in.slice("member".length)));
     const any = pattern(`(?<!\\d)(?:${[...ids.keys()].join("|")})(?!\\d)`, "g");
     return next.replace(any, (id: string, at: number, whole: string) => {
-      const inStandIn = numbers.has(id) && /\b(?:member|surname|user)$/i.test(whole.slice(Math.max(0, at - 8), at));
+      const inStandIn = numbers.has(id) && /(?:member|surname|user)$/i.test(whole.slice(Math.max(0, at - 8), at));
       return inStandIn ? id : (ids.get(id) ?? id);
     });
   }
@@ -2022,9 +2036,11 @@ function guardJson(value: string, masker: Masker): string {
   return next === parsed ? value : JSON.stringify(next);
 }
 
-/** Whether a field is an id of the provider's own: a call's, its result's, an item's. */
+/** Whether a field is an id of the provider's own: a call's, its result's, an item's; or the name of the tool called. */
 function isWireId(key: string, value: Record<string, unknown>): boolean {
-  return WIRE_IDS.has(key) || (key === "id" && typeof value.type === "string" && WITH_AN_ID.has(value.type));
+  if (WIRE_IDS.has(key)) return true;
+  if (key === "id") return typeof value.type === "string" && WITH_AN_ID.has(value.type);
+  return key === "name" && ("arguments" in value || value.type === "tool_use"); // the called tool's: klepa__search-2
 }
 
 function guardValue(value: unknown, masker: Masker, level: Level): unknown {
@@ -2354,9 +2370,9 @@ export function hookHandlers(
   /** The run whose reply this is, when the provider refused its request and the person has read nothing of it yet. */
   const refusedRun = (event: HookFacts | undefined, ctx: HookFacts | undefined): Record<string, Json | undefined> | undefined => {
     const runId = text(event?.runId ?? ctx?.runId);
-    const code = runId === undefined ? undefined : runRefusals().get(runId);
-    if (runId === undefined || code === undefined) return undefined;
-    if (!isRecord(event?.payload) || event.payload.isError !== true || !passedRuns().has(runId) || internalRuns().has(runId)) return undefined;
+    if (runId === undefined || !isRecord(event?.payload) || event.payload.isError !== true) return undefined;
+    const code = refusalOf(runId, event.payload);
+    if (code === undefined || !passedRuns().has(runId) || internalRuns().has(runId)) return undefined;
     return recentReplies().some((reply) => reply.runId === runId) 
       ? undefined
       : { run_id: runId, error_code: code, forwarded: forwardedRuns().has(runId) ? true : undefined };
@@ -2629,7 +2645,7 @@ export function hookHandlers(
         // the owner. OpenClaw's agent_end says success for a turn whose error it surfaced as the reply.
         const error = payload.isError === true;
         const forwarded = forwardedRuns().has(runId) ? true : undefined; // later runs see it too
-        const code = error ? runRefusals().get(runId) : undefined;
+        const code = error ? refusalOf(runId, payload) : undefined;
         const kind = code !== undefined ? "request" : failureKind(payload.text, payload.failure);
         const fields = { run_id: runId, error, error_kind: error ? kind : undefined, error_code: code, forwarded };
         void retries.send(link, "turn_reply", fields);
@@ -2765,6 +2781,7 @@ export function hookHandlers(
         const success = event?.success === true && lastError === undefined;
         const refusal = requestRefusal(event?.messages);
         if (runId !== undefined && refusal !== undefined) keepLast(runRefusals(), runId, refusal);
+        else if (runId !== undefined) runRefusals().delete(runId); // a later attempt ended otherwise
         const allowed = runId === undefined ? undefined : runTools().get(runId);
         if (runId !== undefined && allowed !== undefined) {
           try {  // a dead name beside a later one is no loss

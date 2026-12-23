@@ -3231,6 +3231,16 @@ test("a refused request is known by its code, and one too long is not one (#815)
   assert.equal(requestRefusal(said({ ...invalid, errorCode: "their words, 222222" })), "invalid_request");
   assert.equal(requestRefusal(said({ ...invalid, errorCode: "context_length_exceeded" })), undefined);
   assert.equal(requestRefusal(said({ errorMessage: "429: too many requests" })), undefined);
+  // the review's I1: a sign-in, a balance and a limit come in the same shape, and no new conversation mends them
+  const account = [
+    [{ ...invalid, errorCode: "invalid_api_key", errorMessage: "401: Incorrect API key provided" }, "auth"],
+    [{ ...invalid, errorCode: undefined, errorMessage: "400: Your credit balance is too low to access the API" }, "billing"],
+    [{ ...invalid, errorCode: undefined, errorMessage: "400: You have reached your specified API usage limits" }, "rate_limit"],
+  ] as const;
+  for (const [error, kind] of account) {
+    assert.equal(requestRefusal(said(error)), undefined, kind);
+    assert.equal(failureKind(error.errorMessage), kind);
+  }
   assert.equal(requestRefusal([...said(invalid), { role: "user" }]), undefined); // an earlier turn's
   assert.equal(failureKind(TOO_LONG_ID), "request");
   assert.equal(failureKind("LLM request rejected: string too long"), "request");
@@ -3718,6 +3728,16 @@ test("guard: an id that is no wire id is masked: in a text, a tool's result, a f
   const payload = { input: [{ role: "user", content: "x", id: "222222" }, { type: "text", text: '{"id":"222222"}' }], id: "222222" };
   const out = guardPayload(payload, tableMasker());
   assert.ok(!JSON.stringify(out).includes("222222"), JSON.stringify(out));
+});
+
+test("the name of a called tool goes as it came, and a word that ends in a stand-in is masked once (#815)", () => {
+  const masker = new Masker();
+  masker.setTable([{ ...SHORT, id: "2", stand_in: "member3" }, { ...SHORT, id: "3", stand_in: "member1" }]);
+  const call = { type: "function_call", call_id: "call_x", name: "klepa__search-2", arguments: "{}" };
+  assert.equal(guardPayload(call, masker), call);
+  const used = { type: "tool_use", id: "toolu_x", name: "klepa__search-2", input: {} };
+  assert.equal(guardPayload(used, masker), used);
+  for (const words of ["mp3", "a_3", "\\n3"]) assert.equal(masker.mask(masker.mask(words)), masker.mask(words), words);
 });
 
 test("two short ids do not go into each other's stand-ins (#815)", () => {

@@ -454,7 +454,7 @@ class Replay:
             ).fetchone()
             if row is None or self._came(self._run_of(row_id)):
                 del self._again[row_id]
-            elif not self._held(row_id):
+            elif not self._held(row_id) and not self.repairing(row["chat_id"]):
                 rows.append(row)
         return rows
 
@@ -512,6 +512,8 @@ class Replay:
         ).fetchone()
         if row is None:
             return True
+        if self.repairing(row["chat_id"]):
+            return False  # its conversation begins anew, which would end the run: the ticks take it then (#815)
         try:
             return await self._replay(row)
         except Exception:  # it runs in the background: told here, and the ledger tells the row lost in its time

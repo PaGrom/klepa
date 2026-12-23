@@ -1071,6 +1071,18 @@ def _forget_chat(cfg: Config) -> Callable[[str], Awaitable[bool]]:
     return forget
 
 
+def _begin_refused(cfg: Config, host: HostParts) -> Callable[[sqlite3.Row], Awaitable[bool]]:
+    """#815: begin the one session anew that a person's message ran on: the chat's own, or its topic's."""
+    layout, adapter = reference.layout_of(cfg), host.adapter
+
+    async def begin(row: sqlite3.Row) -> bool:
+        key = adapter.turns.agents.person_key(int(row["chat_id"]), adapter.files.intake_thread(row))
+        began = await asyncio.to_thread(sessions.begin_anew, _session_call(cfg), layout, key, topics=False)
+        return began != "failed"
+
+    return begin
+
+
 def _remake_chat(cfg: Config) -> Callable[[str, bool], Awaitable[bool]]:
     """#766: the sessions of a person's chat that a gateway call created become theirs again; with `others` the rest
     begins anew too."""
@@ -1418,8 +1430,9 @@ async def run_service(
                     host.adapter.intake.starting = host.adapter.files.starting
                     host.adapter.intake.boot = host.adapter.replay.boot
                     host.adapter.repairs = repairs = Repairs(  # #815: a conversation the provider refuses is begun anew
-                        conn, host.adapter.turns, _forget_chat(cfg), events, alerts=alerts
+                        conn, host.adapter.turns, _begin_refused(cfg, host), events, alerts=alerts
                     )
+                    host.adapter.intake.repairing = repairs.repairing
                     host.adapter.replay.repairing = repairs.repairing
                     host.adapter.files.repairing = repairs.repairing
                     host_layout = reference.layout_of(cfg)
