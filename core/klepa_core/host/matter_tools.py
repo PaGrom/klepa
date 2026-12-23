@@ -32,6 +32,7 @@ from ..recurrence import (
     smallest_gap,
 )
 from ..reminders import EVERY, MAX_REPEATS, QuietHours, ReminderRefused, Reminders, item_end, past_end
+from ..week import taken_off
 from . import tools
 from .messages import session_start
 from .tools import REPEAT_SCHEMA, Caller, Tool, ToolBox, ToolRefused, _record
@@ -295,6 +296,9 @@ def _waits(conn: sqlite3.Connection, item: int) -> str | None:
     return str(row[0])
 
 
+TAKEN_OFF = "its reminders were taken off: nothing of it is to come, so never list it; it is there only to be found"
+
+
 def item_view(box: ToolBox, item: sqlite3.Row) -> dict[str, Any]:
     reminders = _reminders(box)
     today = reminders.zone_now().date()
@@ -358,6 +362,9 @@ def item_view(box: ToolBox, item: sqlite3.Row) -> dict[str, Any]:
         view["nudged"] = NUDGED
     if not item["in_summary"]:  # bills PR 3 (#598)
         view["in_summary"] = False
+    if not asked and taken_off(box.conn, item):  # #781
+        view |= {"next": None, "off": TAKEN_OFF}
+        view.pop("rows", None)
     return view
 
 
@@ -1519,6 +1526,10 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         changed["seen_by"] = _item_seen_by(box, caller, item)
     if matter is not None and matter["space_id"] == "shared" and not _in_family(box, row) and caller.filing is None:
         changed["say"] += "." + FAMILY_NOW
+    if wanted == [] and rule.kind != "once" and not becomes_bill and caller.filing is None:  # #781
+        changed["say"] += STILL_THERE
+        now_there = box.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
+        changed |= {"course": others} if (others := _course(box, caller, now_there)) else {}
     if replaced:
         changed["cancelled_reminders"] = f"cancelled {len(replaced)}: the bill reminds every morning until paid"
     if "period" in params:  # bills PR 2a: the period a document gave
@@ -1627,7 +1638,8 @@ PLAN_TOOL = Tool(
     "must do (pay, renew: ✅, comes again until done), false for an appointment, a visit, a class or a flight (once, "
     "no buttons). remind: the "
     "whole set, each days_before the item at its time, else the item's, else 09:00; with an id it "
-    "replaces the set ([] removes all). Offer one for appointments and deadlines: offer_answers (Remind me / Both "
+    "replaces the set ([] removes all, for a thing that goes on without them; one that is over: drop). Offer one "
+    "for appointments and deadlines: offer_answers (Remind me / Both "
     "of us / No), when by sense (a permit a month before); then plan, with fact for a record's. An extra time "
     "besides a repeat: an item of its own, once. Quiet hours: ask after not_set, every night time not set in this turn "
     "in one question; on the yes, night: true on each.",
@@ -1764,6 +1776,74 @@ def _item_named(box: ToolBox, caller: Caller, params: dict[str, Any]) -> tuple[s
     return str(seen[ident]["text"]), [str(row["text"]) for row in seen.values()]
 
 
+def _reminded(box: ToolBox, item: int) -> frozenset[str]:
+    """Whom the item reminds; once its reminders are off, whom the last set of them reminded: those a drop took, else
+    those set together with the newest. Whom it reminded before that does not count (the review of #806)."""
+    reminders = _reminders(box)
+    kept = reminders.on_item(item)
+    if not kept:
+        off = reminders.on_item(item, ("cancelled",))
+        kept = [old for old in off if old["dropped"]] or [old for old in off if old["run_id"] == off[-1]["run_id"]]
+    return frozenset(who for reminder in kept for who in json.loads(reminder["recipients"]))
+
+
+def _one_course(box: ToolBox, one: sqlite3.Row, other: sqlite3.Row) -> bool:
+    """Two items of one course (#781: one for each time of its day): the same words but for the time of day, the same
+    repeat to the same last day, set by the same person for the same people. Anything less and a medicine still wanted
+    may go along with one that is over (the review of #806). With no last day not even the part of the day is set
+    aside: "Morning pills" and "Evening pills" may be two medicines."""
+    if any(one[name] != other[name] for name in ("created_by", "end_date", "matter_id")):
+        return False
+    rules = [Rule("once") if row["rule"] is None else Rule.from_json(str(row["rule"])) for row in (one, other)]
+    return (
+        rules[0].kind != "once"
+        and rules[0] == rules[1]
+        and tools.same_but_for_the_time(
+            str(one["text"]), str(other["text"]), (one["at_time"], other["at_time"]), day_parts=bool(one["end_date"])
+        )
+        and _reminded(box, int(one["id"])) == _reminded(box, int(other["id"]))
+    )
+
+
+def _course(box: ToolBox, caller: Caller, item: sqlite3.Row) -> list[dict[str, Any]]:
+    """The open items of the same course, as the model needs them to end it."""
+    return [
+        {"id": f"i{row['id']}", "text": str(row["text"]), "time": row["at_time"],
+         "for": _reminders(box).names(sorted(_reminded(box, int(row["id"]))))}
+        for row in box.conn.execute("SELECT * FROM item WHERE state = 'open' AND id != ? ORDER BY id", (item["id"],))
+        if matters.item_visible(box.conn, caller.person_id, row) and _one_course(box, item, row)
+    ]  # fmt: skip
+
+
+def _with_its_course(box: ToolBox, caller: Caller, params: dict[str, Any]) -> bool:
+    """Whether the item is of one course with one dropped for this message already, and not brought back; a run that
+    was started anew in the middle goes on."""
+    row = box.conn.execute("SELECT * FROM item WHERE id = ?", (_ident(params["id"], "i"),)).fetchone()
+    return row is not None and any(
+        _one_course(box, gone, row)
+        for gone in box.conn.execute(
+            "SELECT i.* FROM host_tool_effect e JOIN item i ON 'i' || i.id = json_extract(e.result, '$.id') "
+            "WHERE e.host_message_id = ? AND e.tool = 'drop' AND i.state = 'cancelled'",
+            (caller.row_id,),
+        )
+    )
+
+
+WHOLE_COURSE = (
+    ". course: the same words at other times of the day; a different medicine is no part of it. If what is over for "
+    "good is all of it, drop these too, now and without asking, then say it is over in one line"
+)
+STILL_THERE = (
+    ". Its reminders are off, but the thing itself is still there. If the person said that it is over for good "
+    "(finished, stopped, cancelled), drop it now, without asking, and its other times (course) if all of it is over; "
+    "if they only want no reminders, leave it"
+)
+STILL_OFF = (
+    "Back, but its reminders are still off: they were taken off before it was removed. If it is to remind again, set "
+    "them anew now with plan (remind) and say when it comes next; else say that it does not remind"
+)
+
+
 def _drop(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     undo = bool(params.get("undo", False))
     reminders = _reminders(box)
@@ -1775,13 +1855,17 @@ def _drop(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
     if not undo:
-        return {"status": "dropped", "id": f"i{row['id']}", "say": SAID_DONE_ITEM}
+        dropped: dict[str, Any] = {"status": "dropped", "id": f"i{row['id']}", "say": SAID_DONE_ITEM}
+        others = _course(box, caller, row)
+        return dropped | ({"course": others, "say": SAID_DONE_ITEM + WHOLE_COURSE} if others else {})
     answer: dict[str, Any] = {"status": "restored", "id": f"i{row['id']}", "say": SAID_DONE_ITEM}
     if what["next"] is not None:
         answer["next"] = reminders.moment(what["next"])
     if what["passed"]:
         answer["passed"] = what["passed"]
         answer["say"] = "Back, but a reminder whose time has passed stays off: offer to set it anew with plan"
+    elif not reminders.on_item(int(row["id"])) and reminders.on_item(int(row["id"]), ("cancelled",)):
+        answer["say"] = STILL_OFF
     return answer
 
 
@@ -1790,7 +1874,7 @@ DONE_TOOL = Tool(
     'Mark an item done (its id) when a file or the person\'s words show it (a receipt, "paid", "I renewed it"). A '
     "repeat: the day its last reminder was for, else its latest day, else its next; date names another day, row one "
     "of its periods (p12); evidence: the record that shows it. undo opens "
-    "Klepa's own mark again.",
+    "Klepa's own mark again. A repeating thing that is over for good: drop, not done.",
     {
         "id": {"type": "string"},
         "date": {"type": "string"},
@@ -1803,13 +1887,16 @@ DONE_TOOL = Tool(
 )
 DROP_TOOL = Tool(
     "drop",
-    "Remove an item (its id) with its reminders, when the person asks; several in one turn only if their words name "
-    "each; undo brings it back.",
+    "Remove an item (its id) with its reminders, when the person asks, or says that a repeating thing is over for good "
+    "(finished, stopped, cancelled; not that today's is done): then at once, no question, with its other times of the "
+    "day; if they mean one time, that one alone. Else several in one turn only if their words name each; undo brings "
+    "it back.",
     {"id": {"type": "string"}, "undo": {"type": "boolean"}},
     ("id",),
     _drop,
     removes=lambda params: not params.get("undo", False),
     named=_item_named,
+    along=_with_its_course,
 )
 
 MATTERS_TOOL = Tool(
