@@ -3366,15 +3366,17 @@ async def test_channel_where_openclaw_stores_an_answer_with_the_real_last_name(s
                                 )
             return sorted(real, key=str)
 
-        known = [
-            *[("chat", "SAID", "assistant", "openclaw", "delivery-mirror")] * 2,  # in the tab and in the chat
-            ("tab", "FILED", "assistant", "openclaw", "automation-result"),
-        ]
+        mirror = ("chat", "SAID", "assistant", "openclaw", "delivery-mirror")  # of an answer in the tab or in the chat
+        copy = ("tab", "FILED", "assistant", "openclaw", "automation-result")
         deadline = asyncio.get_running_loop().time() + 60
-        while len(holding()) < len(known) and asyncio.get_running_loop().time() < deadline:
-            await asyncio.sleep(2)  # the copy is written a while after the answer went out
+        while len(holding()) < 3 and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(2)  # a copy is written a while after the answer went out
         await asyncio.sleep(10)
-        assert holding() == known
+        found = holding()
+        assert found.count(copy) == 1, found
+        # OpenClaw does not always keep the copy of an ordinary answer. No other place may hold the name
+        assert found.count(mirror) <= 2, found
+        assert set(found) <= {mirror, copy}, found
         assert not [raw for raw in fake_model.raw if b"Quaxley" in raw]
 
 
