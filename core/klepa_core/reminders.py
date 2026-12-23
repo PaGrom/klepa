@@ -75,6 +75,10 @@ class ReminderRefused(Exception):
     """A reminder Core cannot keep, and why, for the model to tell the person."""
 
 
+class ItemOver(ReminderRefused):
+    """The thing it would hang on is not open: it would never come (#828)."""
+
+
 def _check_again(every: str, times: int | None) -> None:
     if every not in EVERY:
         raise ReminderRefused("again: every is hour or day")
@@ -172,8 +176,9 @@ class Reminders:
         the reminder hangs on that item, `days_before` its occurrences (matters PR 2/4); else it gets a loose one.
         `replaces`: the reminders it takes the place of, cancelled with it or not at all; one that is gone already stays
         as it is (#612). `asked_at`: when `first_at` was worked out, if not now: it stands for the day current
-        then. `anew`: a one-off `item` that is over, told once or marked done, is to do again, as after a move (#828): a
-        reminder of a thing that is not open would never come."""
+        then. `anew`: a one-off `item` that is over, told once or marked done, is to do again, as after a move, with
+        this reminder alone: what it had was over with it (#828). One of a thing that is not open would never come, so
+        it is refused. What it gives is when the reminder really comes: not on a day of a repeat that is done."""
         _check_again(again_every, again_times)
         people = list(dict.fromkeys(recipients))
         first = self.prepare(
@@ -189,8 +194,13 @@ class Reminders:
         if item is not None:
             space = str(self.conn.execute("SELECT space_id FROM item WHERE id = ?", (item,)).fetchone()[0])
         with transaction(self.conn):
-            if item is not None and anew and rule.kind == "once":
-                matters.open_again(self.conn, item, start + timedelta(days=days_before), now.timestamp())
+            if item is not None:
+                if anew and rule.kind == "once" and matters.open_again(self.conn, item, now.timestamp()):
+                    for old in self.on_item(item, ("active",)):
+                        self._cancelled(old, False)
+                state = self.conn.execute("SELECT state FROM item WHERE id = ?", (item,)).fetchone()[0]
+                if state != "open":
+                    raise ItemOver("the thing was dropped" if state == "cancelled" else "the thing is over already")
             item = (
                 item
                 if item is not None
@@ -235,6 +245,12 @@ class Reminders:
                 ),
             )
             reminder = int(cursor.lastrowid or 0)
+            if rule.kind != "once":
+                row = self.conn.execute("SELECT * FROM reminder WHERE id = ?", (reminder,)).fetchone()
+                comes = self.to_come(row)
+                if comes is None:
+                    raise ReminderRefused("the days left of it are done already")
+                first = comes
             if fact is not None:
                 matters.bind_fact(self.conn, reminder, fact[0], fact[1])
             gone = [
@@ -928,6 +944,8 @@ class Reminders:
             # the moved time is a new thing to do, even on a day already marked done (the final review's I1)
             occurrence = occurrence_for(rule, start, int(lead), first.astimezone(self.zone).date())
             matters.reopen(self.conn, int(row["item_id"]), occurrence.isoformat())
+            if rule.kind == "once":  # nor on the day it was moved from
+                matters.not_done(self.conn, int(row["item_id"]))
             self._withdraw(int(row["id"]))
         self.events.log("reminder_moved", {"reminder": int(row["id"])})
         self.wake.set()
@@ -1287,9 +1305,8 @@ class Reminders:
             )
         except ReminderRefused as exc:  # told, never silent (the final review's I5)
             self.events.log("reminder_refused_at_press", {"reason": str(exc)})
-            self.outbox.enqueue_text(
-                f"reminder_not_set:{action_id}", int(pending["chat_id"]), self.locale.text("reminder_not_set")
-            )
+            why = self.locale.text("reminder_not_set_dropped" if isinstance(exc, ItemOver) else "reminder_not_set")
+            self.outbox.enqueue_text(f"reminder_not_set:{action_id}", int(pending["chat_id"]), why)
             return True
         message_id = self.outbox.message_id(str(button["outbound_key"]))
         text = self.locale.text("reminder_set").format(

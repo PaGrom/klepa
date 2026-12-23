@@ -1399,6 +1399,9 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     for entry in plan["new"]:
         entry.allowed = same_text and no_more and before >= set(entry.recipients) - {caller.person_id}
         _checked(reminders, caller, text, rule, entry, until)
+    if caller.filing is not None and row["state"] == "done" and plan["new"] and not moves and new_rule is None:
+        raise ToolRefused("the thing is over (done), and a document opens nothing a person has finished: its reminder "
+                          "would never come. Make the other changes without remind")  # fmt: skip
     if caller.filing is not None:  # nobody answers in the reader's chat (#602); a night allowed before stays allowed
         nights = [entry for reminder, entry in moves if entry.quiet and not reminder["night_ok"]]
         if nights or any(entry.quiet for entry in plan["new"]):
@@ -1492,11 +1495,21 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             touched += [reminder] if answers[-1]["status"] == "changed" else []
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
-    if row["state"] == "done" and any(reminders.still_again(int(old["id"])) for old in reminders.on_item(item)):
-        matters.set_state(box.conn, item, "open", now)  # what comes again is to do (#828)
+    # what is to come again, or is named again with a time ahead of it, is to do (#828); a new one opens it itself
+    opened = False
+    if row["state"] == "done" and rule.kind == "once" and caller.filing is None and (wanted or todo > row["todo"]):
+        left = [old for old in reminders.on_item(item) if int(old["id"]) not in waiting]
+        if any(old["next_due"] is not None or reminders.still_again(int(old["id"])) for old in left):
+            opened = matters.open_again(box.conn, item, now)
+    if new_rule is not None and row["state"] == "done":  # it repeats now: it is to come again
+        matters.set_state(box.conn, item, "open", now)
+    added = [
+        _add(box, caller, item, text, rule, entry, False, replaces=until_press.get(nth, ()))
+        for nth, entry in enumerate(plan["new"])
+    ]
     answers += [{"status": "ended", "reminder": int(reminder["id"])} for reminder in ended]
     if wanted is not None:  # of those named anew, the ones nothing more comes of; beside them those that still come
-        named = {answer.get("reminder") for answer in answers}
+        named = {answer.get("reminder") for answer in [*answers, *added]}
         comes = {int(reminder["id"]): (reminder, reminders.to_come(reminder))
                  for reminder in reminders.on_item(item, ("active",)) if int(reminder["id"]) not in named}  # fmt: skip
         spent = [int(reminder["id"]) for reminder in reminders.on_item(item, ("done",))
@@ -1506,14 +1519,9 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         answers += [
             {"status": "kept", "reminder": reminder_id, "when": reminders.moment(moment),
              "for": reminders.names(json.loads(reminder["recipients"]))}
-            for reminder_id, (reminder, moment) in comes.items() if spent and moment is not None
+            for reminder_id, (reminder, moment) in comes.items() if (spent or opened) and moment is not None
         ]  # fmt: skip
-    if new_rule is not None and row["state"] == "done":  # it repeats now: it is to come again
-        matters.set_state(box.conn, item, "open", now)
-    answers += [
-        _add(box, caller, item, text, rule, entry, False, replaces=until_press.get(nth, ()))
-        for nth, entry in enumerate(plan["new"])
-    ]
+    answers += added
     if caller.filing is None:  # a filing's change is told by its own notice
         reminders.tell_authors(row, caller.person_id, touched)
     changed: dict[str, Any] = {

@@ -3274,7 +3274,7 @@ def test_one_past_a_nearer_end_has_ended_too(box):
     assert [entry["status"] for entry in answer["reminders"]] == ["ended", "ended"]
 
 
-def test_nothing_is_kept_for_a_thing_already_done(box):
+def test_of_a_thing_already_done_only_what_is_still_ahead_is_kept(box):
     owner(box)
     both = [{"days_before": 1}, {}]
     call(box, "plan", {"text": "pay", "date": "2027-01-18", "remind": both})
@@ -3282,7 +3282,9 @@ def test_nothing_is_kept_for_a_thing_already_done(box):
     call(box, "done", {"id": "i1"})
     at(box, 2027, 1, 18, 8, 30)
     answer = call(box, "plan", {"id": "i1", "remind": both})
-    assert [entry["status"] for entry in answer["reminders"]] == ["ended", "ended"]
+    # named again, the one with a time ahead of it is wanted: it comes, and the answer says so (#828)
+    assert [entry["status"] for entry in answer["reminders"]] == ["ended", "kept"]
+    fired_at(box, 2027, 1, 18, 9, 0, 1)
 
 
 def bins_with_one_day_left(box):
