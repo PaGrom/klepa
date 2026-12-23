@@ -490,6 +490,8 @@ def test_a_thing_said_by_its_word_is_named_in_any_language(said, what):
         ("Напомни Тёме", "Артём"),  # a capital inside a sentence: the name, not "the topic"
         ("скажи, пусть Света позвонит", "Светлана"),
         ("Напомни Даше, пожалуйста", "Дарья Иванова"),
+        ("remind Dasha", "Дарья"),
+        ("remind Katya", "Екатерина"),
     ],
 )
 def test_a_member_is_named_in_any_language(said, name):
@@ -506,6 +508,8 @@ def test_a_member_is_named_in_any_language(said, name):
         ("лента новостей", "Елена"),
         ("надо заплатить", "Надежда"),
         ("evo računa", "Eva"),
+        ("в ТЕМЕ письма", "Артём"),  # shouted, no name
+        ("Ja sam tu", "Sam"),
         ("до 5 мая", "Maja"),
         ("it costs 5 lev", "Лев"),
         ("что люди пишут, нет людей", "Людмила"),

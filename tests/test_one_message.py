@@ -246,6 +246,66 @@ def test_now_and_a_repeat_of_other_days_are_two_things(box):  # noqa: F811
         remind(box, TODAY | {"time": "now", "repeat": {"kind": "weekly", "weekdays": ["mon"]}})
 
 
+REPEATS = [{"kind": "daily"}, {"kind": "weekly", "weekdays": ["mon"]}]
+
+
+@pytest.mark.parametrize("repeat", REPEATS)
+def test_now_about_a_repeating_thing_is_one_message_and_no_new_repeat(box, repeat):  # noqa: F811
+    """It left a second reminder every day, or every Friday, at the minute it was asked for."""
+    conn = box[0].conn
+    turn(box, OWNER, "run-1", "remind Member of the plants", 10)
+    call(box, "plan", {"text": "water the plants", "date": "2027-01-18", "time": "18:00", "repeat": repeat,
+                       "remind": [{"for": "member"}]})  # fmt: skip
+    before = rows(conn, "SELECT * FROM reminder")
+    turn(box, OWNER, "run-2", "remind Member about the plants now", 11)
+    old = {"for": "member"}
+    for params in (
+        {"time": "now"},
+        {"remind": [{"for": "member", "time": "now"}]},
+        {"remind": [old, {"for": "member", "time": "now", "days_before": 3}]},
+    ):
+        with pytest.raises(ToolRefused, match="an item of its own"):
+            call(box, "plan", {"id": "i1"} | params, run_id="run-2")
+    assert rows(conn, "SELECT * FROM reminder") == before
+    # what the refusal says to do
+    once = {"text": "water the plants", "date": "2027-01-15", "time": "now", "again": True, "for": "member"}
+    assert remind(box, once, run_id="run-2")["status"] == "set"
+    assert len(sent(box)) == 1
+    assert rows(conn, "SELECT * FROM reminder WHERE id = 1") == before
+    assert rows(conn, "SELECT COUNT(*) FROM reminder WHERE json_extract(rule, '$.kind') != 'once'") == [(1,)]
+
+
+@pytest.mark.parametrize(("day", "wanted"), [
+    ("2027-01-15", [{"time": "now"}, {"time": "18:00"}]),
+    ("2027-01-15", [{"time": "now"}, {}]),
+    ("2027-01-18", [{}, {"time": "now", "days_before": 3}]),
+])  # fmt: skip
+def test_a_new_repeat_takes_no_second_time_from_now(box, day, wanted):  # noqa: F811
+    """ "Now, and every day at 18:00" is one message now and one repeat."""
+    turn(box, OWNER, "run-1", "remind Member now and every Monday at 18:00", 10)
+    params = {"text": "water the plants", "date": day, "time": "18:00", "repeat": {"kind": "daily"}}
+    with pytest.raises(ToolRefused, match="an item of its own"):
+        call(box, "plan", params | {"remind": [{"for": "member"} | one for one in wanted]})
+    assert rows(box[0].conn, "SELECT COUNT(*) FROM item") == [(0,)]
+
+
+def test_a_new_repeat_from_now_for_two_people_is_set(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "remind us now and every day", 10)
+    params = {"text": "drink", "date": "2027-01-15", "repeat": {"kind": "daily"}}
+    both = [{"time": "now"}, {"time": "now", "for": "member"}]
+    assert [one["status"] for one in call(box, "plan", params | {"remind": both})["reminders"]] == ["set", "set"]
+
+
+@pytest.mark.parametrize("first", ["now", "17:00"])
+def test_now_and_at_a_time_in_two_calls_are_two_reminders(box, first):  # noqa: F811
+    turn(box, OWNER, "run-1", "remind Member now and at 17:00", 10)
+    second = "17:00" if first == "now" else "now"
+    assert remind(box, TODAY | {"time": first})["status"] == "set"
+    assert remind(box, TODAY | {"time": second})["status"] == "set"
+    assert len(sent(box)) == 1
+    assert rows(box[0].conn, "SELECT COUNT(*) FROM reminder") == [(2,)]
+
+
 def test_now_and_every_day_at_night_goes_now_after_the_yes(box):  # noqa: F811
     turn(box, OWNER, "run-1", "remind Member now and every day", 10)
     at(box, 2027, 1, 15, 23, 10)
@@ -371,6 +431,21 @@ def test_a_night_they_allowed_is_kept_at_the_press(box):  # noqa: F811
     assert len(sent(box)) == 1
 
 
+@pytest.mark.parametrize("asked", ["now", "09:00"])
+@pytest.mark.parametrize("moment", [(15, 11, 5), (15, 23, 30), (17, 9, 5)])
+def test_now_pressed_much_later_is_not_said_to_be_set(box, asked, moment):  # noqa: F811
+    """It said "Done, it is set: 15.01 09:00", and came hours late, at night, or never."""
+    with_a_letter(box, "do what it says")
+    at(box, 2027, 1, 15, 9, 2)
+    assert remind(box, TODAY | {"time": asked})["status"] == WAITS
+    at(box, 2027, 1, *moment)
+    press(box)
+    assert sent(box) == []
+    assert rows(box[0].conn, "SELECT COUNT(*) FROM reminder") == [(0,)]
+    assert texts(box[0].conn, "reminder_set:") == []
+    assert len(texts(box[0].conn, "reminder_not_set:")) == 1
+
+
 def test_a_time_an_hour_past_at_the_press_is_not_sent(box):  # noqa: F811
     with_a_letter(box, "do what it says")
     remind(box, TODAY | {"time": "12:00"})
@@ -417,6 +492,10 @@ def test_the_model_chooses_the_hour_itself():
         ("remind Aunt Polly", "Aunt Polly"),
         ("Remind Kate, please", "Kate Jones"),
         ("and tell Pat about it", "Pat"),
+        ("Remind Dan to pay", "Daniel"),
+        ("Remind Dan to pay", "Dan"),
+        ("Remind Sam to pay", "Samuel"),
+        ("Remind Will to pay", "William"),
     ],
 )
 def test_a_member_is_named(said, name):
@@ -443,6 +522,9 @@ def test_a_member_is_named(said, name):
         ("see kate.example.com or kate@example.com", "Kate"),
         ("send it to https://example.com/kate", "Kate"),
         ("pat the dog", "Pat"),
+        ("i will do it, dan", "Will"),
+        ("i will do it, dan", "Dan"),
+        ("Pay the Bill", "William"),
         ("Quarrel wrote again", "Zebulon Quarrel"),  # a surname the family shares
     ],
 )
@@ -459,10 +541,18 @@ def test_a_word_that_only_looks_like_a_name_names_nobody(said, name):
         ("Remind Kate to pay. Is it much?", True),
         ("Kate has to pay this", True),
         ("remind me", False),
+        ("What does Kate's letter say? And remind me about it", False),
+        ("What does it say? Remind Kate of it", True),
+        ("Kate should pay https://a.bc/x?id=1", True),
     ],
 )
 def test_a_mere_question_asks_for_no_reminder(said, asks):
     assert asks_for(said, ["Kate"]) is asks
+
+
+def test_us_in_a_mere_question_beside_a_request_is_no_request():
+    assert not asks_for("What do they want from both of us? Remind me about it", ["Kate"])
+    assert asks_for("What does the letter say? Remind all of us", ["Kate"])
 
 
 def test_every_one_of_them_is_named():

@@ -22,6 +22,7 @@ KEPT = "-"  # the endings of a name that keeps its last letter
 _SPELT = (("sh", "s"), ("zh", "z"), ("kh", "h"), ("ch", "c"), ("ts", "c"), ("x", "ks"), ("w", "v"), ("y", "i"),
           ("j", "i"))  # fmt: skip
 _LINK = re.compile(r"\S*(?:://|@|www\.)\S*|\b[\w-]+\.[a-z]{2,}\b\S*", re.ASCII)  # an address names nobody
+_SENTENCE = re.compile(r"(?<=[.!?\u2026])\s+|\n+")
 _WORD = re.compile(r"[^\W\d_]+")
 _INSIDE = re.compile(
     r"[\w,;)\"'\u00bb\u201d\u2019-]\s*[\"'(\u00ab\u201c\u201e\u2018]?$"
@@ -69,13 +70,23 @@ def _groups() -> tuple[tuple[str, tuple[str, ...]], ...]:
 
 
 @functools.cache
-def _nobody() -> frozenset[str]:
-    return frozenset(common_words() | month_words().keys())
+def _doubtful() -> frozenset[str]:
+    return frozenset(_folded(word) for code in available_locales() for word in load_locale(code).doubtful)
 
 
 @functools.cache
-def _doubtful() -> frozenset[str]:
-    return frozenset(_folded(word) for code in available_locales() for word in load_locale(code).doubtful)
+def _nobody() -> frozenset[str]:
+    return frozenset(common_words() | month_words().keys()) - _doubtful()
+
+
+@functools.cache
+def _everyone() -> tuple[str, ...]:
+    return tuple(f" {' '.join(_words(said))} " for code in available_locales() for said in load_locale(code).everyone)
+
+
+@functools.cache
+def _asking() -> tuple[str, ...]:
+    return tuple(_folded(word) for code in available_locales() for word in load_locale(code).asking)
 
 
 @functools.cache
@@ -102,10 +113,14 @@ def _forms_of(name: str) -> _Forms:
     )
 
 
+def _unlinked(said: str) -> str:
+    return _LINK.sub(" ", unicodedata.normalize("NFC", said))
+
+
 def called(said: str, name: str) -> bool:
     """Whether what was said names this member."""
     forms = _forms_of(name)
-    text = _LINK.sub(" ", unicodedata.normalize("NFC", said))
+    text = _unlinked(said)
     for found in _WORD.finditer(text):
         word = _folded(found.group())
         if word in _nobody():
@@ -113,7 +128,8 @@ def called(said: str, name: str) -> bool:
         across = forms.cases if has_cyrillic(word) else forms.bases
         if word not in forms.written and (len(_sound(word)) < SHORTEST_ACROSS or _sound(word) not in across):
             continue
-        if word not in _doubtful() or (found.group()[0].isupper() and _INSIDE.search(text[: found.start()])):
+        capital = found.group()[0].isupper() and not found.group().isupper()  # a whole word shouted tells nothing
+        if word not in _doubtful() or (capital and _INSIDE.search(text[: found.start()])):
             return True
     return False
 
@@ -121,16 +137,19 @@ def called(said: str, name: str) -> bool:
 def called_all(said: str) -> bool:
     """Whether what was said asks for everyone of the family ("remind us"): by a phrase, for "us" alone says less."""
     spoken = f" {' '.join(_words(said))} "
-    phrases = (phrase for code in available_locales() for phrase in load_locale(code).everyone)
-    return any(f" {' '.join(_words(phrase))} " in spoken for phrase in phrases)
+    return any(phrase in spoken for phrase in _everyone())
 
 
-def _asks(said: str) -> bool:
-    """Not a mere question: "what does her letter say?" asks for no reminder, "can you remind her?" does."""
-    beginnings = tuple(_folded(word) for code in available_locales() for word in load_locale(code).asking)
-    return "?" not in said or any(word.startswith(beginnings) for word in _words(said))
+def _asked(said: str) -> str:
+    """What was said without its mere questions: "what does her letter say?" asks for no reminder, "can you remind
+    her?" does. Sentence by sentence, so a request beside a question lends it no name."""
+    sentences = _SENTENCE.split(_unlinked(said))
+    return " ".join(
+        one for one in sentences if "?" not in one or any(word.startswith(_asking()) for word in _words(one))
+    )
 
 
 def asks_for(said: str, names: Sequence[str]) -> bool:
     """Whether what a person said asks for a reminder for all of these members."""
-    return bool(names) and _asks(said) and (called_all(said) or all(called(said, name) for name in names))
+    asked = _asked(said)
+    return bool(names) and (called_all(asked) or all(called(asked, name) for name in names))

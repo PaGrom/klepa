@@ -276,10 +276,11 @@ class Reminders:
     def _first(
         self, rule: Rule, start: date, at: time_of_day, lead: int, first_at: datetime | None, by_day: bool
     ) -> datetime:
-        """The rule's next moment, or for a one-off past its own time the one it is given (`first_at`, #786). `by_day`:
+        """The rule's next moment, or for a one-off past its own time the one it is given (`first_at`, #786), while that
+        is still ahead: one that waited for its button too long has passed as well. `by_day`:
         an exact time nobody allowed at night; the first moment ahead of a repeat's rule counts too."""
         first = next_occurrence(rule, start, at, self.zone, self._now(), lead)
-        if first is None and rule.kind == "once":
+        if first is None and rule.kind == "once" and first_at is not None and first_at > self._now():
             first = first_at
         if first is None:
             raise ReminderRefused("that time has passed")
