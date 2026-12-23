@@ -35,6 +35,7 @@ TEXT_KEYS = (
     "spooled",
     "message_lost",
     "conversation_reset",
+    "skipped",  # #323: what waited through a long pause is not answered
     "original_failed",
     "migrated_by",
     "reminder_fire",

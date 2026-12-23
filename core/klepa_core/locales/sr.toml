@@ -17,6 +17,7 @@ turn_failed_owner = "Nisam uspela da odgovorim: nešto se pokvarilo kod mene, de
 spooled = "Sačuvala sam tvoju poruku i odgovoriću čim budem mogla."
 message_lost = "Nisam stigla da odgovorim na ovu poruku. Pošalji je, molim te, ponovo."
 conversation_reset = "Nisam stigla da odgovorim na ovu poruku, pa sam naš razgovor počela iznova. Pošalji je, molim te, ponovo."
+skipped = "Nije me bilo duže od jednog dana, pa na tvoje starije poruke nisam odgovorila. Ako je nešto još važno, piši mi, molim te, ponovo."
 original_failed = "Nisam uspela da pošaljem fajl {name}. Zamoli me ponovo malo kasnije, molim te."
 interim_listening = "🎧 slušam…"
 interim_reading = "📄 čitam…"

@@ -2091,6 +2091,46 @@ def status_lines(live):
     return [item for item in live.telegram.sent if status(item)]
 
 
+async def press_status(live, label):
+    """The owner presses the button on the newest status line that has it."""
+
+    def found():
+        for line in reversed(status_lines(live)):
+            for row in line["params"]["reply_markup"]["inline_keyboard"]:
+                for button in row:
+                    if button["text"] == label:
+                        return line["message"], button["callback_data"]
+        return None
+
+    await wait_until(found, timeout=120)
+    live.telegram.press(OWNER, *found())
+
+
+async def test_channel_what_waited_over_a_day_is_not_answered_after_resume_and_its_sender_told_once(
+    stand_args, fake_model
+):
+    """#323: a text of two days ago and one of now wait in a pause. The person gets one line for the old one, then the
+    answer to the new one."""
+    fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
+    async with channel_stand(stand_args, fake_model, one_bot=True) as live:
+        await channel_open(live)
+        await press_status(live, live.cfg.locale.service_text("pause_button"))
+        await wait_until(lambda: live.state() == "HOLD", timeout=60)
+        live.telegram.add_text(MEMBER, "written long ago", date=int(time.time()) - 2 * 86_400)
+        live.telegram.add_text(MEMBER, "written just now")
+        await wait_until(lambda: unanswered_texts(live) == 2, timeout=60)
+        await press_status(live, live.cfg.locale.service_text("resume_button"))
+        await wait_until(lambda: answers_to(live, "written just now"), timeout=180)
+        await asyncio.sleep(30)  # nothing answers the old one, and nobody is told it was lost
+        line = live.cfg.locale.text("skipped")
+        told = [text for text in live.sent() if text == line or text.startswith("ANSWER to")]
+        assert len(told) == 2, told
+        assert told[0] == line
+        assert told[1].endswith("written just now")
+        assert not [request for request in fake_model.requests if "written long ago" in request.human]
+        assert live.cfg.locale.text("message_lost") not in live.sent()
+
+
 async def test_channel_one_bot_system_tab_hears_the_owner_while_the_channel_is_closed(stand_args, fake_model):
     """#322: the gateway dies, so nothing polls the family bot until its channel opens again. Core peeks at the
     updates, confirming none, and the owner's Status press in the System tab is answered meanwhile; OpenClaw's later

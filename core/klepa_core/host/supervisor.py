@@ -320,6 +320,7 @@ class Supervisor:
         self._channel_process: object | None = None  # the gateway process the channel was opened in
         self._channel_failures = 0  # starts of the channel that failed in a row
         self._channel_retry_at = float("-inf")
+        self.skip_old: Callable[[float, float], int] | None = None  # Skipped.at_resume (host/skipped.py)
         self._channel_losses: deque[float] = deque()  # when the channel stopped by itself (monotonic)
         self.mono = mono
         row = conn.execute("SELECT value FROM host_setting WHERE key='paused'").fetchone()
@@ -419,8 +420,11 @@ class Supervisor:
         """Resume always passes the start gate again, and gives a boot that failed it another try."""
         paused_at = self.conn.execute("SELECT value FROM host_setting WHERE key = 'paused_at'").fetchone()
         with transaction(self.conn):  # both or neither: a pause is given back once
+            now = time.time()
+            if self.skip_old is not None:  # #323: what waited over a day is not answered, and its sender told
+                self.skip_old(float(paused_at[0]) if self.paused and paused_at is not None else now, now)
             if self.paused and paused_at is not None:  # #345: what the pause blocked gets the time it took back
-                after_pause(self.conn, float(paused_at[0]), time.time())
+                after_pause(self.conn, float(paused_at[0]), now)
             self._save("paused", "0")
         self.paused = False
         self.failed_boot = None

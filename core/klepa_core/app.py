@@ -62,6 +62,7 @@ from .host.recent import Recent
 from .host.replay import Replay
 from .host.replies import ReplyChain
 from .host.runtime import OPENCLAW_VERSION, Runtime, adapter_sha256
+from .host.skipped import Skipped
 from .host.supervisor import Expectations, GatewayControl, GatewayState, GatewayUnknown, HostTiming, Supervisor
 from .host.tools import ToolBox
 from .host.turns import TurnRegistry
@@ -1449,6 +1450,10 @@ async def run_service(
                     adapter, gateway = host.adapter, host.supervisor
                     silence = Silence(conn, alerts, lambda: gateway.state is GatewayState.RUNNING)
                     boot, reset_session = _ledger_parts(cfg, host)  # v3: a lost message is told to the person
+                    skipped = Skipped(conn, journal, outbox, cfg.locale, events, cfg.quiet_hours,
+                                      ZoneInfo(cfg.timezone), adapter.turns.agents, host.queue.read_ended, boot)  # fmt: skip
+                    host.supervisor.skip_old = skipped.at_resume
+                    host.queue.wrote = skipped.wrote
                     ledger = Ledger(conn, journal, outbox, cfg.locale, events, silence.running,
                                     boot=boot, reset=reset_session, waits=adapter.intake.waits_for_files,
                                     owes=adapter.replay.owes, gone=adapter.replay.gone,
