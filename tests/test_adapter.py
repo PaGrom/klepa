@@ -333,6 +333,7 @@ async def test_cores_tools_are_listed_and_a_signed_call_runs(server, short_dir):
         "make_pdf",
         "matter",
         "matters",
+        "module",
         "offer_answers",
         "offer_workflow",
         "plan",
@@ -1850,6 +1851,11 @@ def logged(conn):
     return [tuple(row) for row in conn.execute("SELECT person_id, run_id, query, refused FROM web_search_log")]
 
 
+def having_modules(adapter_server, *people):
+    adapter_server.turns.agents = Agents({MEMBER: "m1", OWNER: "m2"})
+    adapter_server.modules = SimpleNamespace(part=lambda person: "\n\n## Modules\nx" if person in people else "")
+
+
 def offered(built):
     return "web_search" in built["tools_allow"], "## Web search" in built["instruction"]
 
@@ -1871,12 +1877,18 @@ async def test_a_searchers_own_turn_may_search(channel):
     assert built["instruction"] == instruction("en") + web_search_part()
 
 
-async def test_nobody_else_is_offered_search(channel):
+def either(built):
+    tools = {"web_search", "klepa__module"} & set(built["tools_allow"])
+    return bool(tools), any(part in built["instruction"] for part in ("## Web search", "## Modules"))
+
+
+async def test_nobody_else_is_offered_search_or_modules(channel):
     """Only a person's own turn on their own agent: never a turn no person started, nor one on main."""
     from helpers import reader_of
 
     adapter_server, adapter, conn, _ = channel
     searching(adapter_server, conn, "member")
+    having_modules(adapter_server, "member")
     asked = {
         "another-person": OWNER_IDS,
         "on-main": CHANNEL_IDS,
@@ -1884,7 +1896,7 @@ async def test_nobody_else_is_offered_search(channel):
         REVIEW_RUN: REVIEW_IDS,
     }
     for run_id, ids in asked.items():
-        assert offered((await adapter.send("prompt_built", run_id=run_id, **ids))[1]) == (False, False), run_id
+        assert either((await adapter.send("prompt_built", run_id=run_id, **ids))[1]) == (False, False), run_id
         assert (await search(adapter, run_id))["allow"] is False
     peer = reader_of("personal:member", KEY)
     message = job_message(conn, peer)
@@ -1893,19 +1905,19 @@ async def test_nobody_else_is_offered_search(channel):
     for kind in ("reading", "extraction", "week", "filing", "nudge", "arrange"):
         adapter_server.reader = KindReader(peer, kind)
         built = (await adapter.send("prompt_built", run_id=f"job-{message}", **ids))[1]
-        assert offered(built) == (False, False), kind
+        assert either(built) == (False, False), kind
     adapter_server.voice = SimpleNamespace(is_turn=lambda host_message_id: host_message_id == message)
     ids = {**MEMBER_IDS, "session_key": f"agent:m1:klepa-say:{message}"}  # a reminder's words, on their own agent
     built = (await adapter.send("prompt_built", run_id=f"job-{message}", **ids))[1]
     assert "klepa__say_reminder" in built["tools_allow"]
-    assert offered(built) == (False, False)
+    assert either(built) == (False, False)
     adapter_server.voice = None  # a job Core no longer knows is still no person's turn
-    assert offered((await adapter.send("prompt_built", run_id=f"job-{message}", **ids))[1]) == (False, False)
+    assert either((await adapter.send("prompt_built", run_id=f"job-{message}", **ids))[1]) == (False, False)
     others = {**MEMBER_IDS, "session_key": f"agent:m2:telegram:direct:{MEMBER}"}  # never on another's agent
-    assert offered((await adapter.send("prompt_built", run_id="run-9", **others))[1]) == (False, False)
+    assert either((await adapter.send("prompt_built", run_id="run-9", **others))[1]) == (False, False)
     adapter_server.supervisor.probe_id, adapter_server.supervisor.probe_key = -1, "agent:m1:klepa-probe:0a1b2c3d4e5f"
     built = (await adapter.send("prompt_built", run_id="probe-1", session_key="agent:m1:klepa-probe:0a1b2c3d4e5f"))[1]
-    assert offered(built) == (False, False)
+    assert either(built) == (False, False)
     assert logged(conn) == []
 
 
@@ -1978,3 +1990,50 @@ async def test_the_owner_hears_once_of_a_tab_that_stays_unbound(server, monkeypa
     await beats(TABS_GRACE_SECONDS, tabs="no getSessionBindingService")
     await beats(TABS_GRACE_SECONDS, tabs="no getSessionBindingService")
     assert [name for name, *_ in adapter_server.alerts.raised] == ["tabs_unbound"]
+
+
+# ---- #635: modules ----
+async def test_tools_allow_and_the_part_for_a_person_with_a_module(channel):
+    from klepa_core.host.instruction import MEMBER_EXTRA, web_search_part
+
+    adapter_server, adapter, conn, _ = channel
+    having_modules(adapter_server, "member")
+    built = (await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS))[1]
+    assert built["tools_allow"] == [*TOOLS, *MEMBER_EXTRA, "klepa__module"]
+    assert built["instruction"] == instruction("en") + "\n\n## Modules\nx"
+    searching(adapter_server, conn, "member")
+    built = (await adapter.send("prompt_built", run_id="run-2", **MEMBER_IDS))[1]
+    assert built["tools_allow"] == [*TOOLS, *MEMBER_EXTRA, "web_search", "klepa__module"]
+    assert built["instruction"] == instruction("en") + web_search_part() + "\n\n## Modules\nx"
+
+
+async def test_a_person_without_one_has_neither(channel):
+    adapter_server, adapter, _, _ = channel
+    having_modules(adapter_server, "owner")
+    built = (await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS))[1]
+    assert either(built) == (False, False)
+    assert built["instruction"] == instruction("en")
+
+
+@pytest.mark.parametrize("error", [False, True])
+async def test_outside_text_is_two_blocks_stub_first(server, short_dir, monkeypatch, error):
+    from klepa_core.host.tools import Outside
+
+    adapter_server, _, conn, _ = server
+
+    async def answered_so():
+        return Outside("[klepa module] demo_look", "what a stranger wrote", error=error)
+
+    monkeypatch.setattr(adapter_server.tools, "call", lambda name, arguments: answered_so())
+    status, answer = await post_tool(short_dir, {"name": "module", "arguments": {}})
+    assert status == 200
+    assert answer == {
+        "isError": error,
+        "content": [
+            {"type": "text", "text": "[klepa module] demo_look"},
+            {"type": "text", "text": "what a stranger wrote"},
+        ],
+    }
+    kept = "".join(str(tuple(row)) for row in conn.execute("SELECT * FROM event_log"))
+    assert "tool_called" in kept
+    assert "stranger" not in kept

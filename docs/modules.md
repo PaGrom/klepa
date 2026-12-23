@@ -1,0 +1,160 @@
+# Writing a module
+
+A module gives Klepa an ability she does not have: another service to ask, an account to read. It is a folder with a small MCP server in it. Klepa runs it in a sandbox of its own for each person who has it, and Core stands between it and the model. How that works inside is in [architecture](architecture.md#modules); this page is for who writes one.
+
+The module that comes with Klepa is a complete example: [`core/klepa_core/modules/shipped/weather`](../core/klepa_core/modules/shipped/weather). Copy it and change it.
+
+```mermaid
+flowchart LR
+    W[write the folder] --> CH["klepa module check ./my-module<br>starts it once with no network,<br>prints the owner's card"]
+    CH -->|refused: the reason names the field| W
+    CH --> IN["klepa module install ./my-module"]
+    IN --> CARD["a card in the owner's service chat:<br>hosts, tools, every word Klepa is told"]
+    CARD -->|Allow| ON[installed, for everyone or for the owner]
+    CARD -->|No| GONE[nothing is kept]
+    ON --> PP["klepa module on / off ID --person WHO"]
+    ON --> UP["a change: install again, a new card"]
+```
+
+## The files
+
+```
+my-module/
+  plugin.json                               an Agent Plugins bundle: a JSON object with a name
+  mcp.json                                  the one MCP server
+  server.py                                 the server, and whatever else it needs
+  io.github.pagrom.klepa/klepa-module.toml  what Klepa must know
+```
+
+At most 200 files and 5 MiB, plain files and folders only: a link is refused. `.git`, `.DS_Store` and `__pycache__` are passed over. A module can bring Python packages by having their files in its folder; nothing is installed for it.
+
+**`mcp.json`** names one server, over stdin and stdout:
+
+```json
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "my-module": {
+      "type": "stdio",
+      "command": "python3",
+      "args": ["${PLUGIN_ROOT}/server.py"]
+    }
+  }
+}
+```
+
+- `command` is always `python3`, and it is Core's own Python (3.13), started with `-I -B`: isolated from the user's packages, writing no bytecode.
+- `args`, `env` and `cwd` may hold `${PLUGIN_ROOT}`, the module's folder, read only, and `${PLUGIN_DATA}`, the person's own folder for it. `cwd` is inside one of the two. The names in `env` are in capitals, and none begins with `DYLD_`.
+
+**The server** answers `initialize`, `tools/list` and `tools/call`, one JSON-RPC message a line, in UTF-8, at most 1 MiB a line. Only text parts of a result are used. Klepa makes one call at a time, and offers no sampling, prompts, resources or roots: a request of the server's is declined. What it writes on stderr goes nowhere.
+
+## The manifest
+
+```toml
+id = "weather"
+version = "0.1.0"
+klepa = ">=1.0,<2"
+kind = "ability"
+scope = "personal"
+title = "Weather"
+author = "Klepa"
+hint = "weather: when you tell a forecast, end with: Weather data by Open-Meteo.com"
+
+[network]
+hosts = ["api.open-meteo.com:443", "geocoding-api.open-meteo.com:443"]
+
+[[tool]]
+name = "forecast"
+class = "query"
+```
+
+| Field | What it is |
+|---|---|
+| `id` | 2 to 16 small Latin letters and digits, a letter first. The model sees a tool as `<id>_<tool>` |
+| `version` | three numbers, `1.2.3` |
+| `klepa` | the versions of this interface the module works with. This one is 1.0 |
+| `kind`, `scope` | `ability` and `personal`; other values are for later |
+| `title`, `author` | for the owner's card, one line each, 60 and 80 characters |
+| `hint` | one line of at most 300 characters that Klepa is told with the tools: what to know when using them |
+| `[network] hosts` | the public names and ports it may reach, and no other. Left out: no network at all. Klepa's own hosts (Telegram, the model, search) are refused |
+| `[[tool]]` | 1 to 20 tools, by the names the server lists. One the server lists and the manifest does not is never shown |
+| `class` | `read`: it reads the person's own account. `query`: what is asked goes to a third party |
+| `[needs]` | other modules it works with; see [below](#a-module-that-needs-another) |
+
+A key this page does not name is refused, so a misspelt one is found at once.
+
+### The two classes
+
+A `query` tool's arguments leave the Mac for somebody else's server, so Core holds them to the rules of a [web search](architecture.md#web-search): no family member's stand-in, last name or username, no e-mail address, no number of 7 digits or more, and at most 200 characters in all fields together. The arguments are kept for 30 days, as a search's words are.
+
+A `read` tool's arguments are not looked at that way and not kept. Say `read` only for the person's own account: the owner's card says which it is.
+
+### Descriptions and schemas
+
+All of a person's modules share the room Klepa's instruction has, so each tool is told to the model as one line:
+
+```
+weather_forecast(place: text, days?: number): Weather by day. place: a town, …
+```
+
+- The tool's `description` is the only text the model reads of it, so say there what the fields mean: at most 160 characters go through.
+- `inputSchema` is one object of at most 10 named fields. A field is a `string` (it may have an `enum` of up to 20 short choices), an `integer`, a `boolean`, or an `array` of one of these. `required` works; objects inside, `oneOf`, patterns and limits do not.
+- Core checks every call against the schema. What the schema cannot say (days from 1 to 7) the server checks itself, and answers with `isError` and a sentence the model can act on.
+
+The owner approves these words with the files. When the server later lists other ones, Core does not run it, and tells the owner.
+
+### A module that needs another
+
+```toml
+[needs]
+mail = ">=0.1,<1"
+```
+
+At most 5, each with the first version that will do and, after `,<`, the first that will not.
+
+- **Installing** brings what is missing: from the modules that come with Klepa, else from a folder of that name beside yours. The owner gets a card for each and one set of buttons for all of them; either all are installed or none.
+- **For a person** it is the same: turning yours on turns on what it needs. A needed module cannot be turned off or removed while yours is there.
+- **What it does not give:** your module cannot call the other, and gets none of its data, secrets or hosts. Klepa uses both and puts together what they return.
+
+Modules that need each other, a module nobody has, and versions that cannot be met together are refused, with their names.
+
+## What the sandbox allows
+
+| | |
+|---|---|
+| Read | its own folder, `${PLUGIN_DATA}`, Python and macOS's libraries. Nothing of the family's, of Klepa's or of anyone's home |
+| Write | `${PLUGIN_DATA}` only (`HOME` and `TMPDIR` are in it); no extended attributes |
+| Network | the hosts of the manifest, through Core's proxy: `HTTPS_PROXY` and `HTTP_PROXY` are set, and `urllib` uses them by itself. A connection past the proxy is refused; so is a listed name that leads to a private address |
+| Programs | none: it cannot start another process |
+
+Two things it can still learn: that a path exists, with its size and times, and the numbers of the processes that run, but nothing about them.
+
+## Limits
+
+| | |
+|---|---|
+| Start | 5 seconds, `tools/list` included |
+| One call | 20 seconds, the start and the wait for the person's other calls included; then the process is ended |
+| One result | 12,000 characters reach the model; the rest is cut, and the model is told so |
+| One answer of Klepa's | 45,000 bytes of outside text, all modules and searches together |
+| Idle | after 5 minutes the process is ended; keep what must last in `${PLUGIN_DATA}` |
+| Memory | 512 MB, then it is ended |
+| `${PLUGIN_DATA}` | 100 MB and 10,000 files, then it is **emptied** and the owner told. One file at most 100 MB, 256 open at once |
+
+A result goes to the model once, in the turn that asked. It is stored nowhere, so in the next message the model calls again: give each result all it takes to be understood, and let long ones be asked for in parts.
+
+## Checking it
+
+```bash
+klepa module check ./my-module --config PATH
+```
+
+starts the module once with no network, prints the card the owner would get, and leaves nothing behind. When something is wrong it names the field.
+
+The sandbox opens the folder of Core's own Python, which is uv's standalone build in every install. In a source checkout on Homebrew's Python a module may not start: that one keeps its libraries elsewhere.
+
+## Before you give it to others
+
+- Whoever installs it trusts you: the hosts it lists get what it sends, and one address may serve many accounts. Ask for the fewest hosts.
+- What it returns goes to the model's provider, as all that Klepa reads.
+- Look at the terms of the service you ask, and name it in the answer when they want that, as the weather module does.

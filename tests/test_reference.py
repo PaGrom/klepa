@@ -78,6 +78,7 @@ def test_the_adapter_reports_every_value_but_the_unreported():
                 "klepa__make_pdf",
                 "klepa__matter",
                 "klepa__matters",
+                "klepa__module",
                 "klepa__offer_answers",
                 "klepa__offer_workflow",
                 "klepa__plan",
@@ -112,6 +113,7 @@ def test_the_adapter_reports_every_value_but_the_unreported():
                 "klepa__make_pdf",
                 "klepa__matter",
                 "klepa__matters",
+                "klepa__module",
                 "klepa__offer_answers",
                 "klepa__offer_workflow",
                 "klepa__plan",
@@ -256,6 +258,7 @@ def test_cores_tools_come_through_the_adapters_mcp_server():
         EXTRACTOR_TOOLS,
         FILING_TOOLS,
         FORGET_TOOLS,
+        MODULE,
         NUDGE_TOOLS,
         READER_TOOLS,
         REMINDER_TOOLS,
@@ -265,7 +268,7 @@ def test_cores_tools_come_through_the_adapters_mcp_server():
     assert sorted(table["tools.alsoAllow"]) == sorted(
         {
             *(*TOOLS, *READER_TOOLS, *WEEK_TOOLS, *EXTRACTOR_TOOLS, *REMINDER_TOOLS),
-            *(*FILING_TOOLS, *NUDGE_TOOLS, *FORGET_TOOLS),
+            *(*FILING_TOOLS, *NUDGE_TOOLS, *FORGET_TOOLS, MODULE),
         }
     )  # exact names (spec 4.3)
     # never through /tools/invoke, web search too: such a call has no turn (#63)
@@ -534,14 +537,15 @@ def test_mains_search_is_off_and_a_members_tools_add_the_memory_ones_to_cores():
 
 def test_each_agent_is_shown_only_the_tools_its_turns_call():
     """#621: OpenClaw shows an agent all its tools in every turn, and each costs its description."""
-    from klepa_core.host.instruction import BACKGROUND_TOOLS, REMINDER_TOOLS, TOOLS
+    from klepa_core.host.instruction import BACKGROUND_TOOLS, MODULE, REMINDER_TOOLS, TOOLS
 
     def shown(agent):
         return {name for name in agents[agent]["tools"]["alsoAllow"] if name.startswith("klepa__")}
 
     agents = ref.table(AGENTS, LAYOUT)["agents.entries"]
-    assert shown("m1") == shown("m2") == {*TOOLS, *REMINDER_TOOLS}
+    assert shown("m1") == shown("m2") == {*TOOLS, *REMINDER_TOOLS, MODULE}
     assert shown("main") == BACKGROUND_TOOLS
+    assert MODULE not in shown("main")  # #635: every member's agent is shown it always, so no module restarts anything
     assert shown("m1") | shown("main") == set(ref.FIXED["tools.alsoAllow"])  # each tool has an agent that calls it
 
 

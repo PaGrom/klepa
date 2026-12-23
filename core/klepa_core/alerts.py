@@ -38,6 +38,7 @@ DEFAULT_LIMITS: dict[str, float] = {
     "host_exited": 3600,
     "host_turn_failed": 3600,
     "host_turn_refused": 3600,  # #334: a person was told the owner knows
+    "service_peek_full": 6 * 3600,  # #375: the owner's presses may not be seen while the gateway is down
     "spool_held": 3600,  # #371: a spooled message Core could not take; its person was asked to send it again
     "host_update_unread": 86400,  # #331
     "tools_missing": 86400,  # #766: a turn had not all of its tools; the person was answered without them
@@ -49,6 +50,9 @@ DEFAULT_LIMITS: dict[str, float] = {
     "memory_search_degraded": 7 * 24 * 3600,  # #494 part C: said at a start; restarts do not repeat it
     "web_search_no_key": 7 * 24 * 3600,  # #63: the same
     "notes_search_off": 7 * 24 * 3600,  # #627: OpenClaw's index still holds a line that was to be forgotten
+    "module_missing": 24 * 3600,  # #635: each names every module it is true of
+    "module_changed": 24 * 3600,
+    "module_data_emptied": 24 * 3600,
     "reading_stuck": 6 * 3600,  # stage 2c-2: the background reader
     "reader_reset_failed": 3600,
     "talk_reset_failed": 6 * 3600,  # #627: a member who came back waits for their talk to begin anew

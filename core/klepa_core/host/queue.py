@@ -129,6 +129,7 @@ class HostQueue:
         self.clock = clock
         self.drafts = False  # True once Core makes drafts of documents: a batch waits until it was looked at for one
         self.answered: Callable[[int], object] | None = None  # the person wrote in a chat (quick answers go)
+        self.wrote: Callable[[int], object] | None = None  # likewise: a line held till morning (host/skipped.py)
         # The digests of served texts, by message, in memory only: core.db never holds what people wrote, nor a
         # digest a short text could be guessed from. After a restart they come back from the journal.
         # An attachment's mark may change before a repeat, so each serving's digest is kept.
@@ -158,7 +159,10 @@ class HostQueue:
             "forwarded, created_at) VALUES (?, 'text', ?, ?, ?, ?, ?, ?)",
             (update_id, chat_id, message_id, sender_id, date, int(forwarded), self.clock()),
         )
-        return cursor.rowcount == 1
+        new = cursor.rowcount == 1
+        if new and self.wrote is not None:
+            self.wrote(chat_id)
+        return new
 
     def enqueue_attachment(self, chat_id: int, items: Sequence[tuple[int, int, str]]) -> int | None:
         """A batch of a member's attachments for the host, as (update id, message id, record) in the order they were
@@ -181,6 +185,8 @@ class HostQueue:
             fresh = [(item, key) for item, key in zip(items, keys, strict=True) if key not in given]
             if not fresh:
                 return None
+            if self.wrote is not None:
+                self.wrote(chat_id)
             update_id, message_id, _ = fresh[0][0]
             rows = [
                 self.conn.execute(
@@ -508,8 +514,8 @@ class HostQueue:
         row: sqlite3.Row | None = self.conn.execute(
             "SELECT * FROM draft d WHERE chat_id = ? AND id < ? AND state IN ('open', 'building', 'done') "
             "AND updated_at >= ? AND (ordered IS NOT NULL OR EXISTS (SELECT 1 FROM host_message m WHERE m.draft_id = "
-            "d.id AND m.draft_revision IS NOT NULL AND m.answered_at IS NULL AND m.cancelled_at IS NULL)) "
-            "ORDER BY id DESC LIMIT 1",
+            "d.id AND m.draft_revision IS NOT NULL AND m.answered_at IS NULL AND m.cancelled_at IS NULL "
+            "AND m.missed_at IS NULL)) ORDER BY id DESC LIMIT 1",
             (chat_id, before if before is not None else 2**62, self.clock() - OFFER_SECONDS),
         ).fetchone()
         return row

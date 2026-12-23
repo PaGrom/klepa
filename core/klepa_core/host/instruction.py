@@ -40,6 +40,7 @@ TOOLS = (
     WORKFLOWS,
 )  # a person's turn
 SAVE_TEXT = "klepa__save_text"
+MODULE = "klepa__module"  # #635: a tool of one of the person's modules; in a turn's list only when they have one
 READER_TOOLS = (VIEW_PAGE, SAVE_TEXT)  # a background reading's turn (stage 2c-2)
 WRITE_WEEK = "klepa__write_week"
 WEEK_TOOLS = (WRITE_WEEK,)  # a Monday summary's turn (stage 4b part 3)
@@ -82,7 +83,7 @@ page and a quote copied word for word from that page that holds the value; when 
 say which one in what (issue, expiry, birth…). Of a travel ticket, about is the ticket by its booking or ticket \
 number, else its flight and traveller, and its first day (ticket QX7RTZ of 2026-12-28), never the traveller alone: \
 the next ticket would take its place; remember every leg's departure and its arrival as facts of their own, the place \
-in what (departure from Vienna, arrival in Belgrade: a number tells no two apart), each with its day, time and flight \
+in what (departure from Vienna, arrival in Oslo: a number tells no two apart), each with its day, time and flight \
 or train number as far as one quote holds them, and each traveller as a fact of their own with no field. A date that \
 comes back every year or month (a birthday, an anniversary, a bill's day) gets repeat. A fact that is not in the \
 record is never remembered. A quote is one unbroken stretch of the page, at most 300 characters: never two places \
