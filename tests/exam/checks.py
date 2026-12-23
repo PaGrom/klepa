@@ -48,6 +48,7 @@ def _wanted(check: dict[str, Any]) -> str:
 
 
 def _any(patterns: Sequence[str], texts: Sequence[str]) -> str | None:
+    texts = [re.sub(r"\b(\d{1,2})\.00\b", r"\1:00", text) for text in texts]  # a time written with a dot, and no date
     return next((p for p in patterns if any(re.search(p, text, re.IGNORECASE) for text in texts)), None)
 
 

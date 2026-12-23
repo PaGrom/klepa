@@ -122,7 +122,8 @@ class Exam:
             self.budget.next()
             if one.broke is None and not one.verdicts:
                 one.broke = "cut short"  # cancelled: nothing was checked, and that is no pass
-            result.tries.append(one)
+            if one.chat or not (one.broke or "").startswith("stopped: "):  # stopped before a word: it was not played
+                result.tries.append(one)
         if self.ask is not None and one.broke is None:
             truth = filled(dialogue.truth, played.begun)
             one.judged = judge(truth, one.chat, self.ask)

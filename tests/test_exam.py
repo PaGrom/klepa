@@ -125,6 +125,7 @@ def test_a_note_that_a_file_is_being_read_is_no_second_answer():
         ("Reminder for today: the taxi comes tomorrow at 03:00.", True),
         ("The taxi comes tomorrow at 03:00. Pack today!", True),
         ("The taxi comes at 03:00 today.", False),
+        ("Today at 03.00: taxi", False),
         ("Today: taxi at 03:00", False),
         ("Taxi at 03:00", False),  # which night?
     ],
@@ -329,6 +330,18 @@ async def test_a_dialogue_that_broke_is_no_pass(monkeypatch):
     assert not await exam.run(PILOT[:1])
     assert exam.results[0].line.startswith("FAILED 1 of 1")
     assert "0 of 1 dialogues passed" in report(exam, "v1", "openai/x")
+
+
+async def test_a_run_stopped_before_a_word_leaves_the_dialogue_not_played(monkeypatch):
+    import exam.run as module
+
+    def signed_out(*args, **kwargs):
+        raise Stopped("this home is not signed in")
+
+    monkeypatch.setattr(module, "stand", signed_out)
+    exam = Exam(Home(None), "en", "openai/x", Budget(10), say=lambda line: None)
+    assert not await exam.run(PILOT[:1])
+    assert exam.results[0].line.startswith("not played")
 
 
 # ---- the home --------------------------------------------------------------------------------------------------------
