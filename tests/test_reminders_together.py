@@ -5,6 +5,7 @@ from datetime import timedelta
 import pytest
 
 from helpers import MEMBER, OWNER
+from klepa_core.host.tools import ToolRefused
 from test_both_are_reminded import BOTH, HOURLY, MINE, THEIRS, TUESDAY, came, planned, press
 from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture box needs)
 from test_one_message import WAITS, a_letter
@@ -326,3 +327,32 @@ def test_the_author_hears_that_todays_was_changed(box):  # noqa: F811
     twice = {"comes_again": {"every": "hour", "times": 2}}
     call(box, "plan", {"id": "i1", "remind": [MINE | twice]} | MONTHLY, run_id="run-9")
     assert [chat for chat, _ in texts(box[0].conn, "reminder_c")] == [OWNER]
+
+
+WEEKLY = {"repeat": {"kind": "weekly", "weekdays": ["tue"]}}
+
+
+@pytest.mark.parametrize("who", [MINE, THEIRS])
+def test_the_early_one_of_the_next_day_leaves_an_open_day_alone(box, who):  # noqa: F811
+    """Another day of the thing is another thing to do: this week's is not done by hearing of the next."""
+    early = who | {"days_before": 6, "time": "10:30", "comes_again": {"every": "hour", "times": 2}}
+    planned(box, [MINE | HOURLY, early], **WEEKLY)
+    before = came(box, WEDNESDAY.replace(hour=10, minute=20))
+    after = came(box, WEDNESDAY.replace(hour=14, minute=20))
+    news = (after[0] - before[0], after[1] - before[1])
+    assert news == ((7, 0) if who is MINE else (4, 3))
+
+
+def test_moved_to_a_time_that_passed_the_earlier_one_goes_on_at_once(box):  # noqa: F811
+    """Its next time is next week's: nothing to wait for today."""
+    planned(box, [MINE | HOURLY | {"days_before": 1, "time": "19:00"}, MINE | HOURLY], **WEEKLY)
+    before, _ = came(box, TUESDAY.replace(hour=10, minute=20))
+    call(box, "plan", {"id": "i1", "time": "08:30"})
+    assert came(box, TUESDAY.replace(hour=14, minute=20))[0] >= before + 3
+
+
+def test_who_was_not_told_today_is_asked_about_today(box):  # noqa: F811
+    planned(box, [MINE | HOURLY])
+    came(box, TUESDAY.replace(hour=9, minute=30))
+    with pytest.raises(ToolRefused, match="has passed"):
+        call(box, "plan", {"id": "i1", "remind": [THEIRS | HOURLY]} | MONTHLY)
