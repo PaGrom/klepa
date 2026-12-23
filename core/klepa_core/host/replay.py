@@ -401,8 +401,10 @@ class Replay:
     def owes(self, row: sqlite3.Row) -> bool:
         """Whether an answer to the row is still to come, so that nobody is told it was lost: its replay is due or asked
         for again, its first turn ended a moment ago, or its chat's live turn is before it. Or it is a batch of files
-        whose first turn died with its gateway: the file loop starts it once more."""
-        if int(row["id"]) in self._again or self.repairing(row["chat_id"]) or self.due(int(row["id"]), soon=True):
+        whose first turn died with its gateway: the file loop starts it once more. Or its chat is held, however long."""
+        if self.intake.queue.held(int(row["chat_id"])):
+            return True
+        if int(row["id"]) in self._again or self.due(int(row["id"]), soon=True):
             return True
         if not self.window_over() and self._dead_run(row):
             return True  # the new gateway's channel is not open yet, or OpenClaw may still send what the dead one left
@@ -612,8 +614,8 @@ class Replay:
             return True
         run_id = self._run_of(row_id)
         tries, _ = self._again.pop(row_id, (0, 0.0))
-        # its gateway died under it (`due`), or the provider refused it and its conversation began anew (host/repair.py)
-        if tries == 0 and (self._died(run_id) or self.turns.send_failed(run_id)):
+        # its gateway died under it (`due`), or its conversation began anew: it was refused, or cut (host/repair.py)
+        if tries == 0 and (self._died(run_id) or self.turns.failed(run_id)):
             run_id = f"{REPLAY_PREFIX}{row_id}{AGAIN}"
         if tries == 0:  # before the call: a stop in the middle, or a call that times out, leaves the ledger waiting
             self.conn.execute("UPDATE host_message SET replayed_at = ? WHERE id = ?", (self.clock(), row_id))

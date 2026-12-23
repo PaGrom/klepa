@@ -1,6 +1,7 @@
 """#815: a conversation the model's provider refuses is begun anew, and the message that failed gets its answer."""
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -216,6 +217,78 @@ async def test_a_beginning_that_fails_is_tried_again_and_then_given_up(repair):
     assert repair.repairs.refused(f"replay-{row}", CODE) is False  # its person reads the words of failure
     await over(repair)
     assert repair.repairs.repairing(MEMBER) is False
+
+
+@pytest.mark.parametrize("what", ["the event", "the alert"])
+async def test_what_goes_wrong_after_the_beginning_holds_nobody(repair, what):
+    """The review of the joining, J1: with a locked database the chat stayed held until Core started again."""
+    row = await repair.message("hello")
+
+    def locked(*args, **kwargs):
+        raise RuntimeError("database is locked")
+
+    if what == "the event":
+        repair.repairs.events = SimpleNamespace(log=locked)
+    else:
+        repair.alerts.raise_ = locked
+    repair.run("run-1", row)
+    assert repair.repairs.refused("run-1", CODE) is True
+    await over(repair)
+    assert repair.repairs.repairing(MEMBER) is False
+    repair.later(ENDED_GRACE_SECONDS)
+    await repair.replay.tick()
+    assert len(repair.calls) == 1
+
+
+@pytest.mark.parametrize("told", [True, False])
+@pytest.mark.parametrize("how", ["Core ran it", "OpenClaw ran it", "it waited in OpenClaw"])
+async def test_what_the_reset_cut_off_is_answered(repair, how, told):
+    """J2: a reset ends the session's running turn and drops what waits behind it. `told`: its end was heard of."""
+    first, second = await repair.message("one"), await repair.message("two", message_id=11)
+    repair.run("run-1", first)
+    run = {"Core ran it": f"replay-{second}", "OpenClaw ran it": "run-2"}.get(how)
+    if run is not None:
+        repair.run(run, second)
+    if how == "Core ran it":
+        repair.conn.execute("UPDATE host_message SET replayed_at = ? WHERE id = ?", (repair.clock(), second))
+    assert repair.repairs.refused("run-1", CODE) is True
+    if told and run is not None:
+        repair.turns.ended(run)
+    await over(repair)
+    for _ in range(4):
+        repair.later(SPOOL_GRACE_SECONDS)
+        await repair.replay.tick()
+        repair.turns.replied(f"replay-{first}", True)
+        repair.conn.execute("UPDATE host_message SET answered_at = 1 WHERE id = ?", (first,))
+    keys = [call["idempotencyKey"] for call in repair.calls]
+    # under a key of its own, for the gateway remembers the first
+    assert sorted(keys) == sorted([f"replay-{first}", f"replay-{second}" + ("-again" if how == "Core ran it" else "")])
+
+
+async def test_a_turn_that_ended_well_just_before_the_reset_is_not_run_again(repair):
+    """Its end may be heard of a moment after the reset."""
+    first, second = await repair.message("one"), await repair.message("two", message_id=11)
+    repair.run("run-1", first)
+    repair.run("run-2", second)
+    assert repair.repairs.refused("run-1", CODE) is True
+    await over(repair)
+    repair.turns.replied("run-2", True)
+    for _ in range(3):
+        repair.later(SPOOL_GRACE_SECONDS)
+        await repair.replay.tick()
+    assert [call["idempotencyKey"] for call in repair.calls] == [f"replay-{first}"]
+
+
+async def test_the_reset_brings_back_neither_the_refused_message_nor_another_conversations(repair):
+    topic_table(repair.journal.conn, (MEMBER, "chat", 77))
+    row, topic = await repair.message("one"), await repair.message("two", message_id=11, thread_id="77")
+    assert await refused_again(repair, "run-1", row) is True
+    repair.run("run-2", topic)
+    assert await refused_again(repair, f"replay-{row}", row) is False  # its person reads the words of failure
+    for _ in range(3):
+        repair.later(SPOOL_GRACE_SECONDS)
+        await repair.replay.tick()
+    assert repair.calls == []
 
 
 @pytest.mark.parametrize("code", ["unsupported_parameter", "model_not_available", "invalid_function_parameters"])

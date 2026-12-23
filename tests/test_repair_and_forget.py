@@ -184,3 +184,49 @@ async def test_a_file_waits_for_a_repair_too_and_its_turn_comes_after(core_db, t
     await over(made)
     await made.files.tick()
     assert ["the gas meter" in call["message"] for call in made.calls] == [True]
+
+
+async def test_nothing_of_a_chat_held_for_long_is_told_lost(core_db, tmp_path):
+    """The member was away, and the gateway takes no reset: the file loop starts the batch once more after the hold."""
+    made = test_file_turns.Stand(core_db, tmp_path)
+    stand = joined(made, tmp_path)
+    repaired(made, stand, replay_of(made))
+    made.ledger.owes, made.ledger.gone = made.replay.owes, made.replay.gone
+    row = await made.photo()
+    await made.files.tick()
+    made.turns.ended(f"replay-{row}")
+    held = [True]
+    made.queue.held = lambda chat: chat is not None and held[0]
+    lost = 0
+    for _ in range(150):
+        made.later(5)
+        await made.files.tick()
+        await made.replay.tick()
+        lost += made.ledger.sweep()
+    assert (lost, len(made.calls)) == (0, 1)
+    held[0] = False
+    made.later(5)
+    await made.files.tick()
+    assert len(made.calls) == 2
+
+
+async def test_what_a_forget_let_go_is_answered_when_the_first_of_it_is_refused(talk):  # noqa: F811
+    """A forget starts all that waited, one behind another: the repair's reset cuts the second off."""
+    made, stand = talk
+    returned(made, stand)
+    repaired(made, stand, made.replay)
+    await made.intake.dispatch(test_replay.facts("one", message_id=10))
+    await made.intake.dispatch(test_replay.facts("two", message_id=11))
+    await stand.reset.tick()
+    assert said(made) == ["one", "two"]
+    first, second = (int(made.row(number)["id"]) for number in (10, 11))
+    made.later(1)
+    assert made.repairs.refused(f"replay-{first}", CODE) is True
+    await over(made)
+    for _ in range(4):
+        made.later(SPOOL_GRACE_SECONDS)
+        await made.replay.tick()
+        made.turns.replied(f"replay-{first}-again", True)
+        made.conn.execute("UPDATE host_message SET answered_at = 1 WHERE id = ?", (first,))
+    keys = [call["idempotencyKey"] for call in made.calls]
+    assert keys[2:] == [f"replay-{first}-again", f"replay-{second}-again"]
