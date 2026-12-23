@@ -1,0 +1,6 @@
+{
+  "name": "klepa-weather",
+  "version": "0.1.0",
+  "description": "The weather forecast for a place, by day, from Open-Meteo.com.",
+  "license": "MIT"
+}

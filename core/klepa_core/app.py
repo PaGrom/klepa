@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import fcntl
 import functools
-import json
 import logging
 import os
 import resource
@@ -36,8 +35,7 @@ from .gatekeeper.outbox import Outbox, tell_failed_original
 from .gatekeeper.receipts import ReceiptBatcher
 from .gatekeeper.service import Gatekeeper
 from .health import Health, check_documents
-from .host import memoryassets, memorypart, reference, sessions, standins
-from .host import runtime as rt
+from .host import gatewaycall, memoryassets, memorypart, reference, sessions, standins
 from .host.adapter import AdapterServer
 from .host.agents import MAIN, Agents
 from .host.answers import QuickAnswers
@@ -62,6 +60,7 @@ from .host.recent import Recent
 from .host.replay import Replay
 from .host.replies import ReplyChain
 from .host.runtime import OPENCLAW_VERSION, Runtime, adapter_sha256
+from .host.skipped import Skipped
 from .host.supervisor import Expectations, GatewayControl, GatewayState, GatewayUnknown, HostTiming, Supervisor
 from .host.tools import ToolBox
 from .host.turns import TurnRegistry
@@ -70,6 +69,10 @@ from .host.websearch import WebSearches
 from .journal import InboundJournal
 from .keys import KeyFileError, ensure_private_dir, load_or_create_key
 from .knowledge import Knowledge
+from .modules.desk import ModuleDesk, forbidden_hosts
+from .modules.hub import ModuleHub
+from .modules.process import end_leftovers
+from .modules.store import RUNNING, ModuleStore
 from .notices import Notices
 from .nudges import NUDGE_AT, Nudges
 from .privacy import PrivacyJournal, PrivacyJournalError, mirror_pending
@@ -505,7 +508,13 @@ def _ingress_watch(
 
 
 def _service_peek(
-    cfg: Config, host: HostParts | None, api: BotApi, journal: InboundJournal, outbox: Outbox, events: EventLog
+    cfg: Config,
+    host: HostParts | None,
+    api: BotApi,
+    journal: InboundJournal,
+    outbox: Outbox,
+    events: EventLog,
+    alerts: Alerts | None = None,
 ) -> ServicePeek | None:
     """One-bot channel mode (#322): Core peeks at the owner's System tab while OpenClaw's channel is closed, and tells
     whoever has written meanwhile that Klepa is not here now (#557)."""
@@ -518,7 +527,8 @@ def _service_peek(
     queue = host.adapter.intake.queue
     tell = functools.partial(queue.closed_reply, outbox, cfg.locale.text("closed_channel"))
     return ServicePeek(gate, api, host.adapter.intake, owner, journal.conn, events,
-                       members={member.telegram_id for member in cfg.members}, tell=tell)  # fmt: skip
+                       members={member.telegram_id for member in cfg.members}, tell=tell,
+                       alerts=alerts)  # fmt: skip
 
 
 async def _quiet_channel(cfg: Config, events: EventLog | None) -> None:
@@ -595,7 +605,9 @@ def _host(
         on_hold=functools.partial(queue.send_hold_replies, outbox, hold_text),
         channel=_channel(cfg, events),
     )
-    supervisor.agent_probe, supervisor.forget_session = _agent_probes(cfg)  # the gate's probes, by the agent RPC
+    supervisor.agent_probe, supervisor.forget_session = _agent_probes(
+        cfg, events
+    )  # the gate's probes, by the agent RPC
     # #494: the model probe on a member's agent, whose sign-in is inherited from main (spec 5.1)
     supervisor.model_probe_agent = next(iter(agents.by_chat.values()), MAIN)
     persons = {member.telegram_id: member.person_id for member in cfg.members}
@@ -636,6 +648,33 @@ def _host(
         ("supervisor", supervisor.run),
     ]
     return HostParts(queue, supervisor, tools, loops, adapter)
+
+
+def _modules(
+    cfg: Config,
+    conn: sqlite3.Connection,
+    host: HostParts,
+    bot: ServiceBot | None,
+    alerts: Alerts,
+    events: EventLog,
+) -> list[tuple[str, Loop]]:
+    """#635: the modules the owner installed, for the people who have them; and the desk where the owner allows one."""
+    store = ModuleStore(conn, cfg.modules_dir)
+    masks = host.adapter.masks
+    hub = ModuleHub(
+        store,
+        events,
+        alerts,
+        masks=lambda: None if masks is None else masks.table(),
+        forbidden_hosts=forbidden_hosts(cfg),
+    )
+    host.tools.modules = host.adapter.modules = hub
+    loops: list[tuple[str, Loop]] = [("modules", hub.run)]
+    if bot is not None:
+        desk = ModuleDesk(cfg, store, bot, events)
+        desk.on_drop, bot.on_module = hub.drop, desk.pressed
+        loops.append(("module_desk", desk.run))
+    return loops
 
 
 ZONE_CHECK_SECONDS = 300.0
@@ -708,27 +747,46 @@ def _offer_models_when_gone(
     supervisor.model_offered = functools.partial(model_offered, cfg)
 
 
+# how long each kind of call to Core's own gateway may take in all
+CHANNEL_CALL_SECONDS = 10.0  # the supervisor's loop and Core's stop wait for these
+AGENT_CALL_SECONDS = 30.0  # until the gateway has taken the run
+# a probe's call outlives the gate's own time for it, and the gate ends it: one that gave up at the same moment would
+# read as OpenClaw's refusal where the hooks were silent
+PROBE_EXTRA_SECONDS = 5.0
+
+
+def _own_gateway(cfg: Config) -> gatewaycall.Gateway:
+    assert cfg.host is not None
+    return gatewaycall.Gateway(cfg.host.gateway_port, reference.layout_of(cfg).gateway_token)
+
+
+def _session_call(cfg: Config) -> sessions.Call:
+    """The gateway's session methods, for the worker threads of host/sessions.py."""
+    gateway = _own_gateway(cfg)
+
+    def made(method: str, params: dict[str, object], seconds: float) -> dict[str, Any]:
+        return gatewaycall.call_blocking(gateway, method, params, seconds=seconds)
+
+    return made
+
+
 def _channel(cfg: Config, events: EventLog) -> ChannelGate:
     """The gate on the family bot's token, which only Core gives OpenClaw (v3 phase 1b)."""
-    assert cfg.host is not None
-    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
+    gateway = _own_gateway(cfg)
 
     async def rpc(method: str, params: dict[str, object]) -> dict[str, object]:
-        args = ("gateway", "call", method, "--params", json.dumps(params))
-        return await asyncio.to_thread(rt.openclaw_json, runtime, layout, *args, timeout=30)
+        return await gatewaycall.call(gateway, method, params, seconds=CHANNEL_CALL_SECONDS)
 
     return ChannelGate(cfg.token_file, cfg.channel_token_path, rpc, events)
 
 
 def _agent_rpc(cfg: Config) -> Callable[[dict[str, object]], Awaitable[dict[str, object]]]:
-    """The gateway's agent RPC, off the event loop (a call starts Node): Core's replays (1b-2b) and background jobs
-    (1b-4). The words go through the call's stdin, never a command line `ps` shows to every local user of the Mac
-    (#310, #337). Its error may name them, so callers log only the error's kind."""
-    assert cfg.host is not None
-    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
+    """The gateway's agent RPC: Core's replays (1b-2b) and background jobs (1b-4). Its error may name a person's
+    words, so callers log only the error's kind."""
+    gateway = _own_gateway(cfg)
 
     async def rpc(params: dict[str, object]) -> dict[str, object]:
-        return await asyncio.to_thread(rt.gateway_call, runtime, layout, "agent", params, timeout_ms=30000, timeout=45)
+        return await gatewaycall.call(gateway, "agent", params, seconds=AGENT_CALL_SECONDS)
 
     return rpc
 
@@ -737,10 +795,10 @@ def _job_reset(cfg: Config) -> Callable[[int], Awaitable[bool]]:
     """Before a reader peer's next unit, every background job's session is deleted with its
     transcript. Only one unit runs at a time, so each is over."""
     assert cfg.host is not None
-    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
+    layout = reference.layout_of(cfg)
 
     async def reset(peer: int) -> bool:
-        return await asyncio.to_thread(sessions.delete_jobs, runtime, layout)
+        return await asyncio.to_thread(sessions.delete_jobs, _session_call(cfg), layout)
 
     return reset
 
@@ -804,7 +862,7 @@ def _voice(
     reader's units; while the gate is shut or Core holds the host, the template goes at once."""
     assert cfg.host is not None
     supervisor, adapter = host.supervisor, host.adapter
-    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
+    layout = reference.layout_of(cfg)
 
     def ready() -> bool:
         gate = supervisor.channel
@@ -812,7 +870,7 @@ def _voice(
         return open_ and not host.queue.held()
 
     async def delete(key: str) -> bool:
-        return await asyncio.to_thread(sessions.delete_one, runtime, layout, key)
+        return await asyncio.to_thread(sessions.delete_one, _session_call(cfg), layout, key)
 
     key = adapter.turns.say_key  # #494: on the recipient's agent
     launch = JobLauncher(adapter.turns, host.queue, _agent_rpc(cfg), lambda: adapter.boots.boot_id, events, key=key)
@@ -845,10 +903,10 @@ def _ledger_parts(
     """The gateway's boot now, and the reset of a session whose cut turn OpenClaw gave up (1b-2b)."""
     if cfg.host is None or host is None:
         return (lambda: None), None
-    runtime, layout, adapter = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg), host.adapter
+    layout, adapter = reference.layout_of(cfg), host.adapter
 
     async def reset(key: str) -> bool:
-        began = await asyncio.to_thread(sessions.begin_anew, runtime, layout, key, topics=False)
+        began = await asyncio.to_thread(sessions.begin_anew, _session_call(cfg), layout, key, topics=False)
         return began != "failed"  # a session that is gone has no cut turn any more
 
     return (lambda: adapter.boots.boot_id), reset
@@ -870,21 +928,35 @@ def _each(*calls: Callable[..., object]) -> Callable[..., None]:
 
 
 def _agent_probes(
-    cfg: Config,
+    cfg: Config, events: EventLog
 ) -> tuple[Callable[[str, float], Awaitable[dict[str, object]]], Callable[[str], Awaitable[bool]]]:
     """One run of the gate's probe on its own session (deliver: false), and the session's forget."""
     assert cfg.host is not None
-    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
+    layout, gateway = reference.layout_of(cfg), _own_gateway(cfg)
+
+    running: set[str] = set()
 
     async def probe(key: str, budget: float) -> dict[str, object]:
         text = MODEL_PROBE_TEXT if ":klepa-modelprobe:" in key else PROBE_TEXT
         params = {"message": text, "sessionKey": key, "deliver": False, "idempotencyKey": key.rsplit(":", 1)[-1]}
-        timeout_ms = str(int(budget * 1000))
-        args = ("gateway", "call", "agent", "--params", json.dumps(params), "--expect-final", "--timeout", timeout_ms)
-        return await asyncio.to_thread(rt.openclaw_json, runtime, layout, *args, timeout=budget + 15)
+        running.add(key)
+        try:
+            seconds = budget + PROBE_EXTRA_SECONDS
+            return await gatewaycall.call(gateway, "agent", params, seconds=seconds, expect_final=True)
+        except gatewaycall.GatewayCallError as exc:
+            if not exc.sent:  # the gate only sees that no turn came: a refused token, or no gateway, is told here
+                events.log("probe_not_sent", {"code": exc.code})
+            raise
+        finally:
+            running.discard(key)
 
-    async def forget(key: str) -> bool:  # deleted, not reset: a reset would make the probe's session again
-        return await asyncio.to_thread(sessions.delete_one, runtime, layout, key)
+    async def forget(key: str) -> bool:
+        """Deleted, not reset: a reset would make the probe's session again. With it every one an earlier gate left: one
+        that ends early leaves its run to the gateway, which may keep the session, or make it, after the delete."""
+        call = _session_call(cfg)
+        gone = await asyncio.to_thread(sessions.delete_one, call, layout, key)
+        # `running` itself and no copy: a probe that begins while the gateway lists them is in it by then
+        return await asyncio.to_thread(sessions.delete_probes, call, layout, running) and gone
 
     return probe, forget
 
@@ -990,10 +1062,10 @@ def _processing(cfg: Config, conn: sqlite3.Connection, alerts: Alerts, events: E
 def _forget_chat(cfg: Config) -> Callable[[str], Awaitable[bool]]:
     """Begin a person's chat anew, by its id, its topics' sessions too (1b-7a, F5)."""
     assert cfg.host is not None
-    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
+    layout = reference.layout_of(cfg)
 
     async def forget(key: str) -> bool:
-        return await asyncio.to_thread(sessions.begin_anew, runtime, layout, key) != "failed"
+        return await asyncio.to_thread(sessions.begin_anew, _session_call(cfg), layout, key) != "failed"
 
     return forget
 
@@ -1002,21 +1074,20 @@ def _remake_chat(cfg: Config) -> Callable[[str, bool], Awaitable[bool]]:
     """#766: the sessions of a person's chat that a gateway call created become theirs again; with `others` the rest
     begins anew too."""
     assert cfg.host is not None
-    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
+    layout = reference.layout_of(cfg)
 
     async def remake(key: str, others: bool) -> bool:
-        began = await asyncio.to_thread(sessions.begin_anew, runtime, layout, key, remake=True, others=others)
+        began = await asyncio.to_thread(
+            sessions.begin_anew, _session_call(cfg), layout, key, remake=True, others=others
+        )
         return began != "failed"
 
     return remake
 
 
 def _gateway_made(cfg: Config) -> Callable[[], Awaitable[set[str]]]:
-    assert cfg.host is not None
-    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
-
     async def made() -> set[str]:
-        return await asyncio.to_thread(sessions.gateway_made_keys, runtime, layout)
+        return await asyncio.to_thread(sessions.gateway_made_keys, _session_call(cfg))
 
     return made
 
@@ -1140,10 +1211,10 @@ def _main_prune(cfg: Config, host: HostParts, conn: sqlite3.Connection, events: 
     assert cfg.host is not None
     if not host.adapter.turns.agents.by_chat:
         return None
-    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
+    layout = reference.layout_of(cfg)
 
     async def prune() -> bool:
-        return await asyncio.to_thread(sessions.prune_person_sessions, runtime, layout)
+        return await asyncio.to_thread(sessions.prune_person_sessions, _session_call(cfg), layout)
 
     return sessions.MainPrune(conn, prune, events, ready=host.supervisor.may_release)
 
@@ -1152,8 +1223,10 @@ RETENTION_AT = dt_time(4, 45)  # local: after the snapshot (03:30) and the sessi
 
 
 async def _voice_retention(cfg: Config, store: EvidenceStore, alerts: Alerts, day: str) -> None:
-    """#392: the day's removal of voice notes' audio past `[retention] voice_days`; and of old web searches (#63)."""
+    """#392: the day's removal of voice notes' audio past `[retention] voice_days`; and of old web searches (#63) and
+    modules' calls (#635)."""
     events = store.events
+    ModuleStore(store.conn, cfg.modules_dir).forget_old()
     WebSearches(store.conn, events, zone=ZoneInfo(cfg.timezone)).forget_old()
     removed = await retention.remove_expired(
         store.conn, incoming_dir=store.incoming_dir, documents=store.documents, key=store.key,
@@ -1228,6 +1301,9 @@ async def run_service(
         try:
             events = EventLog(conn)
             crashed = _stopped_unexpectedly(conn)
+            # #635: a killed Core's modules are not Core's children any more; first, before a restore's hold too
+            if left := await asyncio.to_thread(end_leftovers, cfg.modules_dir / RUNNING):
+                events.log("module_leftovers_ended", {"count": left})
             await _sweep_snapshots(snapshots, events)
             service_token = _service_token(cfg, events)
             store = EvidenceStore(
@@ -1429,6 +1505,7 @@ async def run_service(
                     scheduler.jobs.append(DailyJob("workflows", SUMMARY_AT, runner.on_day))
                     loops_of_workflows: list[tuple[str, Loop]] = [("workflows", workflow_buttons.run)]
                     # once OpenClaw sent the answer: its buttons on it (#350), then Core's lines under it (#541)
+                    host.adapter.answered_by = answers.answered_by  # #383
                     host.adapter.answer_sent = _each(answers.attach, reminders.say_now, workflow_buttons.say_now)
                     host.adapter.run_ended = _each(reminders.run_ended, workflow_buttons.run_ended)  # #548
                     if attachments is not None:
@@ -1463,6 +1540,7 @@ async def run_service(
                         side_loops.append(("system_tab", _first_status(service_bot, topics)))
                 if host is not None:
                     side_loops += host.loops + loops_of_workflows
+                    side_loops += _modules(cfg, conn, host, service_bot, alerts, events)
                     restore_forget = _restore_forget(cfg, host, conn, events)
                     if restore_forget.pending():
                         side_loops.append(("restore_sessions", restore_forget.run))
@@ -1473,6 +1551,11 @@ async def run_service(
                     adapter, gateway = host.adapter, host.supervisor
                     silence = Silence(conn, alerts, lambda: gateway.state is GatewayState.RUNNING)
                     boot, reset_session = _ledger_parts(cfg, host)  # v3: a lost message is told to the person
+                    skipped = Skipped(conn, journal, outbox, cfg.locale, events, cfg.quiet_hours,
+                                      ZoneInfo(cfg.timezone), adapter.turns.agents, host.queue.read_ended,
+                                      boot, adapter.intake.goes_with_files)  # fmt: skip
+                    host.supervisor.skip_old = skipped.at_resume
+                    host.queue.wrote = skipped.wrote
                     ledger = Ledger(conn, journal, outbox, cfg.locale, events, silence.running,
                                     boot=boot, reset=reset_session, waits=adapter.intake.waits_for_files,
                                     owes=adapter.replay.owes, gone=adapter.replay.gone,
@@ -1488,7 +1571,7 @@ async def run_service(
                     ingress = _ingress_watch(cfg, host, api, outbox, events)
                     if ingress is not None:  # #381: a big file is told while it downloads
                         side_loops.append(("ingress", ingress.run))
-                    peek = _service_peek(cfg, host, api, journal, outbox, events)
+                    peek = _service_peek(cfg, host, api, journal, outbox, events, alerts)
                     if peek is not None:  # #322: the System tab hears the owner while the channel is closed
                         side_loops.append(("service_peek", peek.run))
                 if processing is not None:

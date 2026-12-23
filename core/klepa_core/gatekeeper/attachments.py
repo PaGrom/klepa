@@ -124,7 +124,8 @@ class Attachments:
         """A chat's batches whose reading has not ended: neither given to the host nor cancelled."""
         rows = self.conn.execute(
             "SELECT m.* FROM host_message m LEFT JOIN host_update u ON u.host_message_id = m.id "
-            "WHERE m.kind='attachment' AND m.chat_id=? AND u.update_id IS NULL AND m.answered_at IS NULL ORDER BY m.id",
+            "WHERE m.kind='attachment' AND m.chat_id=? AND u.update_id IS NULL AND m.answered_at IS NULL "
+            "AND m.missed_at IS NULL ORDER BY m.id",
             (chat_id,),
         ).fetchall()
         return [row for row in rows if not self.queue.looked_at(row)]
@@ -460,7 +461,8 @@ class Attachments:
         """Interim answers that are due, and edits of those whose reading ended."""
         due = self.conn.execute(
             "SELECT m.* FROM host_message m LEFT JOIN host_update u ON u.host_message_id = m.id "
-            "WHERE m.kind='attachment' AND m.interim_key IS NULL AND m.answered_at IS NULL AND u.update_id IS NULL "
+            "WHERE m.kind='attachment' AND m.interim_key IS NULL AND m.answered_at IS NULL "
+            "AND m.missed_at IS NULL AND u.update_id IS NULL "
             "AND m.created_at <= ? ORDER BY m.id",
             (self.clock() - self.interim_after,),  # from when the batch closed and its reading began
         ).fetchall()
