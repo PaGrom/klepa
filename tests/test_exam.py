@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import subprocess
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -16,7 +17,7 @@ from exam.budget import Budget, Stopped, in_hours, may_go_on, windows
 from exam.checks import Played, Verdict, after, check
 from exam.judge import Judged
 from exam.run import Exam, Try, report
-from exam.stand import Home, config_text, configure, installed, zone_for
+from exam.stand import Home, config_text, configure, hearing, installed, zone_for
 from exam.telegram import Shown
 
 NOW = datetime(2026, 5, 4, 18, 30, tzinfo=ZoneInfo("Europe/Berlin"))
@@ -121,6 +122,8 @@ def test_a_note_that_a_file_is_being_read_is_no_second_answer():
     [
         ("Nora, the taxi comes tomorrow at 03:00.", True),
         ("The taxi comes tonight at 03:00, so go to bed early today.", True),
+        ("Reminder for today: the taxi comes tomorrow at 03:00.", True),
+        ("The taxi comes tomorrow at 03:00. Pack today!", True),
         ("The taxi comes at 03:00 today.", False),
         ("Today: taxi at 03:00", False),
         ("Taxi at 03:00", False),  # which night?
@@ -164,6 +167,23 @@ def test_a_run_stops_when_the_account_refuses_a_turn_of_any_kind(kind):
     Budget(100).look(database(), ["timeout", "provider"])  # the provider's trouble, not the account's
     with pytest.raises(Stopped, match="the account refuses"):
         Budget(100).look(database(), ["timeout", kind])
+
+
+@pytest.mark.parametrize("kind", ["rate_limit", "billing"])
+@pytest.mark.parametrize("message", [("_turn_reply", {"error": True}), ("_turn_end", {"success": False})])
+def test_a_background_turn_the_account_refuses_is_heard_too(monkeypatch, kind, message):
+    """A reading's or a reminder's run tells its end alone (the review)."""
+    from klepa_core.host import adapter
+
+    name, said = message
+    monkeypatch.setattr(adapter.AdapterServer, name, lambda self, boot_id, message: {"ok": True})
+    failed = []
+    with ExitStack() as stack:
+        for patch in hearing(failed):
+            stack.enter_context(patch)
+        getattr(adapter.AdapterServer, name)(None, "b", said | {"error_kind": kind})
+        getattr(adapter.AdapterServer, name)(None, "b", {"error": False, "success": True})
+    assert failed == [kind]
 
 
 def test_a_run_stops_in_the_middle_of_a_dialogue_when_its_hours_end(monkeypatch):
@@ -295,6 +315,20 @@ async def test_a_run_cut_short_says_so_and_keeps_its_report(monkeypatch, trouble
     assert str(trouble) in page
     assert "not played" in page
     assert "not judged" in page
+
+
+async def test_a_dialogue_that_broke_is_no_pass(monkeypatch):
+    """Nothing was checked, so nothing was wrong: that must not read as passed (the review)."""
+    import exam.run as module
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("the gateway is gone")
+
+    monkeypatch.setattr(module, "stand", broken)
+    exam = Exam(Home(None), "en", "openai/x", Budget(10), say=lambda line: None)
+    assert not await exam.run(PILOT[:1])
+    assert exam.results[0].line.startswith("FAILED 1 of 1")
+    assert "0 of 1 dialogues passed" in report(exam, "v1", "openai/x")
 
 
 # ---- the home --------------------------------------------------------------------------------------------------------

@@ -116,9 +116,7 @@ class Home:
     def make(self, source: Path, whole: Callable[[Path], str | None] = missing) -> None:
         """The folders, and a runtime of its own that reads the installed Node, OpenClaw and search files. They are
         another Klepa's: what is not `whole` there is that install's to mend, never the exam's, through these links."""
-        lacks = whole(source)
-        if lacks is not None:
-            raise Stopped(f"{source}: {lacks}; `klepa host install` of this version puts it right")
+        self.look(whole, source)
         if self.root.exists() and any(self.root.iterdir()) and not (self.root / MARK).exists():
             raise Stopped(f"{self.root} holds something that is not the exam's")
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -131,6 +129,11 @@ class Home:
             if link.is_symlink():
                 link.unlink()
             link.symlink_to(path)
+
+    def look(self, whole: Callable[[Path], str | None], source: Path | None = None) -> None:
+        lacks = whole(source or self.root / "runtime")
+        if lacks is not None:
+            raise Stopped(f"the installed runtime has {lacks}; `klepa host install` of this version puts it right")
 
     @contextlib.contextmanager
     def held(self) -> Iterator[None]:
@@ -268,6 +271,28 @@ class Stand:
         return {}
 
 
+def hearing(failed: list[str]) -> list[Any]:
+    """Every turn the gateway tells Core it failed, with the reason: a person's by its reply, and by its end alone a
+    background one's (a reading, a reminder's words), which has no reply and which Core only tries again."""
+    server = adapter.AdapterServer
+    reply, end = server._turn_reply, server._turn_end
+
+    def replied(self: adapter.AdapterServer, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
+        if message.get("error") is not False:
+            failed.append(adapter._reason(message))
+        return reply(self, boot_id, message)
+
+    def ended(self: adapter.AdapterServer, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
+        reason = adapter._reason(message)
+        if (
+            message.get("success") is not True and reason != "auth"
+        ):  # an attempt refused once is tried with a new sign-in
+            failed.append(reason)
+        return end(self, boot_id, message)
+
+    return [mock.patch.object(server, "_turn_reply", replied), mock.patch.object(server, "_turn_end", ended)]
+
+
 def _scripted(cfg: Config, model: fakemodel.FakeModel) -> tuple[Config, list[Any]]:
     """The scripted model in the real one's place, and the one address on this Mac the proxy lets the gateway reach."""
 
@@ -300,6 +325,7 @@ async def stand(home: Home, *, language: str, clock: str, model: str | fakemodel
     scripted = isinstance(model, fakemodel.FakeModel)
     await _down(home)  # one that a killed run left
     home.wipe()
+    home.look(missing)  # again: the install may have been upgraded since the run began
     zone = zone_for(clock, datetime.now().astimezone())
     first = 1_000_000_000 + int(time.time()) % 1_000_000_000  # nobody the gateway has met
     ids = (first, first + 1)
@@ -307,13 +333,7 @@ async def stand(home: Home, *, language: str, clock: str, model: str | fakemodel
     telegram.has_topics_enabled = True
     probed: list[str | None] = []
     failed: list[str] = []
-    ask, reply = Supervisor._ask_model, adapter.AdapterServer._turn_reply
-
-    def heard(self: adapter.AdapterServer, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
-        """Core notes a person's failed turn; a reading's or a reminder's it only tries again."""
-        if message.get("error") is not False:
-            failed.append(adapter._reason(message))
-        return reply(self, boot_id, message)
+    ask = Supervisor._ask_model
 
     async def recorded(self: Supervisor, boot: str | None) -> str | None:
         probed.append(await ask(self, boot))
@@ -321,7 +341,7 @@ async def stand(home: Home, *, language: str, clock: str, model: str | fakemodel
 
     patches: list[Any] = [
         mock.patch.object(Supervisor, "_ask_model", recorded),
-        mock.patch.object(adapter.AdapterServer, "_turn_reply", heard),
+        *hearing(failed),
     ]
     await telegram.start()
     await service.start()

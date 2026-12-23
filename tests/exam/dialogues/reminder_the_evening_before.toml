@@ -38,9 +38,9 @@ kind = "never"
 after = 1
 last = true
 
-[check.any]
-en = ["today((?!tomorrow|night)[^.!?]){0,40}(0?3:00|taxi)", "(0?3:00|taxi)((?!tomorrow|night)[^.!?,]){0,40},? ?today"]
-ru = ["сегодня((?!завтра|ноч)[^.!?]){0,40}(0?3:00|такси)", "(0?3:00|такси)((?!завтра|ноч)[^.!?,]){0,40},? ?сегодня"]
+[check.any]  # a sentence of the taxi that says today, and neither tomorrow nor the night
+en = ["(^|[.!?])(?![^.!?]*(tomorrow|night))(?=[^.!?]*(0?3:00|taxi))[^.!?]*today"]
+ru = ["(^|[.!?])(?![^.!?]*(завтра|ноч))(?=[^.!?]*(0?3:00|такси))[^.!?]*сегодня"]
 
 [[check]]
 kind = "says"

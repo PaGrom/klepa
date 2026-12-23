@@ -114,14 +114,15 @@ class Exam:
                     one.chat = player.chat(PEOPLE.get(self.language, PEOPLE["en"]))
                     if real:
                         self.used.append(await made.usage())
-        except Stopped as exc:
-            one.broke = f"stopped: {exc}"
+        except Exception as exc:
+            one.broke = f"stopped: {exc}" if isinstance(exc, Stopped) else f"{type(exc).__name__}: {exc}"
             raise
         finally:
             one.turns, one.seconds = self.budget.now, time.monotonic() - begun
             self.budget.next()
-            if one.chat or one.broke is None:
-                result.tries.append(one)
+            if one.broke is None and not one.verdicts:
+                one.broke = "cut short"  # cancelled: nothing was checked, and that is no pass
+            result.tries.append(one)
         if self.ask is not None and one.broke is None:
             truth = filled(dialogue.truth, played.begun)
             one.judged = judge(truth, one.chat, self.ask)
