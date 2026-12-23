@@ -746,6 +746,7 @@ flowchart TD
   to the watchdog, below);
 - an album became private after part of it was copied;
 - the host failed its start gate or a check while running;
+- the gateway is still coming up two minutes after its start (`host_slow`, one plain line at most once an hour, #840);
 - the host's adapter has been silent for three minutes;
 - the egress proxy does not start;
 - **silence:** a person's message was issued to the host and has had no answer for ten minutes (spec 9.3,
@@ -1133,6 +1134,13 @@ a newer release (the installer design, section 6).
   too tells the owner that help is needed at the Mac (`upgrade_stuck`).
 - **The gate.** The upgrade waits up to ten minutes for the new Core's brief to carry the new `core_version`, a
   heartbeat after the switch, and the gateway `RUNNING`. A brief the old Core left never passes.
+- **What the owner reads meanwhile (#840).** The upgrade tells its own end, so the new Core keeps its alarms of a
+  gateway that failed back while the upgrade's lock is held (`upgrade_job.UnderWay`), for eleven minutes from its own
+  start at the most. An upgrade that dies halfway lets go of the lock, and Core then says the last of them if the
+  gateway still does not run. What only the owner can cure, such as a missing model token, is said at once.
+- **Why it failed.** A rollback puts the databases back, and Core's events with them. So Core names its gateway's last
+  failure in the brief (`host_reason`), and the upgrade copies it into `logs/upgrade.log`. Core writes it to its own
+  error log too.
 - **Rollback.** A gate that does not pass puts the copies back, then the old venv's agents. The `-wal`/`-shm` files
   are removed first, because the new Core may have migrated the schema. Messages that came in meanwhile may be lost,
   and the owner is told so.
@@ -1571,7 +1579,7 @@ stateDiagram-v2
     STOPPED --> STARTING: owner's Resume, or a boot other than the failed one
 ```
 
-Why a gate or a start fails (the reason the owner's alert names): `no_heartbeat` or `heartbeat:<key>` (no full heartbeat within 60 s, or one whose policy differs from Core's); `startupz`, the adapter's hooks refused in the log, or no model token stored; `probe` (the hook probe did not come back); `probe_refused` (the call of the last one failed: OpenClaw refused it); `model_auth`; `model_silent`; `start: <why>` (Core would not or could not load the gateway: OpenClaw not installed, its state not migrated, no model token, launchd refused the bootstrap five times).
+Why a gate or a start fails (the reason the owner's alert names): `no_heartbeat` or `heartbeat:<key>` (no full heartbeat within 60 s from when the gateway has started, or one whose policy differs from Core's); `startupz`, the adapter's hooks refused in the log, or no model token stored; `probe` (the hook probe did not come back); `probe_refused` (the call of the last one failed: OpenClaw refused it); `model_auth`; `model_silent`; `start: <why>` (Core would not or could not load the gateway: OpenClaw not installed, its state not migrated, no model token, launchd refused the bootstrap five times).
 
 The start gate, in order; anything that changes the state or the boot ends it, and the loop decides again:
 
@@ -1589,8 +1597,11 @@ sequenceDiagram
         C->>L: bootstrap klepa.gateway (up to 5 tries)
         L->>G: start
     end
-    G-->>C: full heartbeat (policy, plugin hash, hooks), within 60 s
-    C->>G: /startupz (up to 60 s), no hook refusal in the log since start, model token stored
+    loop while it is still coming up, 300 s in all
+        C->>G: /startupz: started?
+    end
+    G-->>C: full heartbeat (policy, plugin hash, hooks), within 60 s from "started"
+    C->>G: /startupz (within the same 300 s), no hook refusal in the log since start, model token stored
     C->>G: probe 1 (agent RPC, a session of its own)
     G-->>C: before_prompt_build, before_agent_run
     C-->>G: blocked on purpose: the proof (within 60 s, 150 s after an exit, a new boot or process, or login)
@@ -1608,10 +1619,19 @@ sequenceDiagram
         C->>C: RUNNING, one alert: people get Core's apology until the provider answers
     end
 ```
-- **STARTING.** The gateway runs but gets no messages and sends nothing until it passes the start gate: a full heartbeat within 60 seconds (the spec's 30 cut healthy gateways off on a busy Mac, #554), the gateway ready, and two probes. The probes are runs Core starts itself, each on a session of its own. For the first, the adapter must report `before_prompt_build` and `before_agent_run`, and Core's block must end the turn there, without the model. Hooks without `allowConversationAccess` never report, so such a host never gets messages. The second probe goes to the model, through the egress proxy. A token the model refuses stops the gateway at once, and the owner is told to log in again and press Resume, before a person's question meets it. OpenClaw itself retries a busy provider for about 80 seconds within a turn, so the probe waits up to 150 seconds, and a model that erred otherwise or stayed silent is asked once more after 30 seconds. If it still errs, the host runs anyway and the owner gets one alert: people get Core's apology for each message until the provider answers again, without waiting for anyone. If it stays silent, the gateway stops, because a person would meet silence.
+- **STARTING.** The gateway runs but gets no messages and sends nothing until it passes the start gate: a full heartbeat within 60 seconds (the spec's 30 cut healthy gateways off on a busy Mac, #554), the gateway ready, and two probes. A gateway that is still coming up is waited for (#840, below). The probes are runs Core starts itself, each on a session of its own. For the first, the adapter must report `before_prompt_build` and `before_agent_run`, and Core's block must end the turn there, without the model. Hooks without `allowConversationAccess` never report, so such a host never gets messages. The second probe goes to the model, through the egress proxy. A token the model refuses stops the gateway at once, and the owner is told to log in again and press Resume, before a person's question meets it. OpenClaw itself retries a busy provider for about 80 seconds within a turn, so the probe waits up to 150 seconds, and a model that erred otherwise or stayed silent is asked once more after 30 seconds. If it still errs, the host runs anyway and the owner gets one alert: people get Core's apology for each message until the provider answers again, without waiting for anyone. If it stays silent, the gateway stops, because a person would meet silence.
 - **RUNNING.** The host gets messages. A new `boot_id`, or a new gateway process that Core sees in launchd before its first heartbeat, means the gateway restarted; it passes the gate again, without alerts. The first probe of a gateway that replaces another waits up to 150 seconds; a first start waits 60.
 - **HOLD.** Three minutes without a heartbeat, or the owner's Pause. No turn starts and turns are blocked. While the owner has paused Klepa, the channel stays open: Core keeps receiving messages and files, and people get a fixed reply, once for what waits in a chat (a message that waits through a second hold is not told again), again only when a new message comes, and at most once per ten minutes per chat (#418). While the adapter is silent the channel is closed: new messages wait at Telegram, and the fixed reply goes only for what Core already had. A turn already running refuses every tool call ("Klepa is paused"), so nothing it asked for goes out.
 - **STOPPED.** A failed check: the start gate, or a heartbeat that stops matching. The channel is closed, and messages wait at Telegram, for up to a day.
+
+**A slow start** (#840). On a busy Mac a gateway may need minutes to come up, and stopping it makes it only slower.
+- **What is waited for.** The process of this start runs, and its `/startupz` does not say "started" yet. The 60
+  seconds for the first heartbeat count from "started". A heartbeat that comes before "started" does not end the wait
+  either. Everything together has 300 seconds from the start; then the check fails, as `no_heartbeat` or `startupz`.
+- **What ends the waiting.** Another process, or none: the gateway crashed. The 60 seconds count from then.
+- **What the owner reads.** After two minutes one plain line that the start takes long (`host_slow`), without a code.
+- **Whose word counts.** Core judges a gateway it started only by what it hears after that start. A heartbeat that
+  comes while Core is stopping a gateway is the last word of the one that failed, and starts nothing.
 
 **Repair, step 1** (spec 9.4, acceptance 24). Core restarts its own gateway in two cases:
 - the gateway has been STOPPED for two minutes, for any reason but a token the model refuses or a missing token:

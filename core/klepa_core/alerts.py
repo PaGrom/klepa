@@ -35,6 +35,7 @@ DEFAULT_LIMITS: dict[str, float] = {
     "album_private_after_copy": 0,
     "host_failed": 3600,
     "host_silent": 3600,
+    "host_slow": 3600,  # #840: a gateway that is still coming up after two minutes
     "host_exited": 3600,
     "host_turn_failed": 3600,
     "host_turn_refused": 3600,  # #334: a person was told the owner knows

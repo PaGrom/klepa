@@ -605,6 +605,7 @@ def _host(
         on_hold=functools.partial(queue.send_hold_replies, outbox, hold_text),
         channel=_channel(cfg, events),
     )
+    supervisor.upgrading = upgrade_job.UnderWay(cfg)
     supervisor.agent_probe, supervisor.forget_session = _agent_probes(
         cfg, events
     )  # the gate's probes, by the agent RPC
@@ -1247,6 +1248,14 @@ def _gate_of(host: HostParts | None) -> Callable[[], str | None]:
     return lambda: supervisor.state.value
 
 
+def _failure_of(host: HostParts | None) -> Callable[[], str | None]:
+    """Why its gateway failed last, for the same brief."""
+    if host is None:
+        return lambda: None
+    supervisor = host.supervisor
+    return lambda: supervisor.last_failure
+
+
 def _daily_jobs(
     cfg: Config,
     backups: Backups,
@@ -1537,7 +1546,14 @@ async def run_service(
                     ("topics_start", topics.keep_starting),  # returns at once when the start has answered
                     (
                         "beacon",
-                        Beacon(cfg, conn, events, host_state=_gate_of(host), thread=_system_tab(cfg, topics)).run,
+                        Beacon(
+                            cfg,
+                            conn,
+                            events,
+                            host_state=_gate_of(host),
+                            host_reason=_failure_of(host),
+                            thread=_system_tab(cfg, topics),
+                        ).run,
                     ),
                 ]
                 if service_bot is not None and service_outbox is not None:
