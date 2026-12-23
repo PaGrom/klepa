@@ -450,6 +450,42 @@ def test_an_earlier_payment_of_the_bill_marks_nothing(scene):
     assert messages(scene)[0][1] == "By the 20th."
 
 
+def test_a_payment_from_before_the_filing_marks_a_bill_with_no_periods_nothing(scene):
+    item, row = bill(scene)
+    scene.conn.execute("DELETE FROM due_period WHERE id = ?", (row,))
+    scene.conn.execute("INSERT INTO item_done VALUES (?, '2026-12-20', 'owner', ?, NULL)", (item, NOW - 5000))
+    effect(scene, filed(scene, "owner", said="By the 20th."), "added", item, None)
+    scene.notices.send_due()
+    assert messages(scene)[0][1] == "By the 20th."
+
+
+def test_a_dropped_first_period_is_not_the_one_paid(scene):
+    item, row = bill(scene)
+    later = periods.add_row(scene.conn, item, date(2027, 2, 20), date(2027, 2, 20), None, "rule", NOW)
+    scene.conn.execute("UPDATE due_period SET state = 'dropped' WHERE id = ?", (row,))
+    effect(scene, filed(scene, "owner", said="By the 20th."), "added", item, None)
+    pay(scene, item, later)
+    scene.notices.send_due()
+    assert messages(scene)[0][1] == "Added, already paid: pay heating"
+
+
+def test_a_period_ones_other_paper_paid_is_left_out_for_them(scene):
+    """The bill, then its receipt from the same person: Klepa closed it in their name."""
+    item, row = bill(scene, "pay water")
+    effect(scene, filed(scene, "owner", said="January: by the 20th."), "period", item, row)
+    matters.close(scene.conn, item, "2027-01-20", "klepa:owner", NOW - 10)
+    assert scene.notices.send_due() == 0
+
+
+def test_a_bill_nobody_is_reminded_to_pay_is_told_as_paid(scene):
+    item, row = bill(scene, "pay water")
+    matters.update_item(scene.conn, item, NOW, nudge=0)
+    effect(scene, filed(scene, "owner", said="By the 20th."), "added", item, row)
+    pay(scene, item, row)
+    scene.notices.send_due()
+    assert messages(scene)[0][1] == "Added, already paid: pay water"
+
+
 def test_no_question_about_a_period_paid_meanwhile(scene):
     item, row = bill(scene)
     question(scene, filed(scene, "owner"), item, row)
