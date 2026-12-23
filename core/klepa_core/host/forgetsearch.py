@@ -55,6 +55,7 @@ class ForgetSearch:
         self._last: float | None = None  # the last tick with a gateway: time without one counts for nothing
         self._waited: dict[str, float] = {}  # how long each agent's index was asked in vain
         self._next: dict[str, float] = {}  # and when it is asked again
+        self._failed: dict[str, dict[str, str]] = {}  # its last failure, written down once
 
     async def run(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
@@ -70,6 +71,7 @@ class ForgetSearch:
         lines = self.forgetting.unproven()
         self._waited = {agent: self._waited[agent] + passed if agent in self._waited else 0.0 for agent in lines}
         self._next = {agent: at for agent, at in self._next.items() if agent in lines}
+        self._failed = {agent: why for agent, why in self._failed.items() if agent in lines}
         due = [agent for agent in lines if now >= self._next.get(agent, now)]
         for agent in due:
             self._next[agent] = now + (FAST_SECONDS if self._waited[agent] < FAST_FOR else SLOW_SECONDS)
@@ -86,13 +88,19 @@ class ForgetSearch:
             try:
                 answer = await self.search(agent, asked) if asked else {"results": []}
             except Exception as exc:  # its text may hold the line
-                self.events.log("notes_search_unproven", failure(exc))
+                why = failure(exc)
+                if self._failed.get(agent) != why:
+                    self._failed[agent] = why
+                    self.events.log("notes_search_unproven", why)
                 return
             if not _fresh(answer):
                 return  # about the others it would say the same
-            if self.forgetting.stands(agent, line) or not any(same_line(text, line) for text in _lines(answer)):
+            if self.forgetting.stands(agent, line) or not any(
+                same_line(text, line) for text in _lines(answer["results"])
+            ):
                 self.forgetting.unfound(same)
         if not self.forgetting.search_off(agent):
+            self._failed.pop(agent, None)
             self.events.log("notes_search_on", None)
 
 
@@ -102,7 +110,7 @@ def _fresh(answer: Mapping[str, Any]) -> bool:
 
 
 def _lines(value: object) -> Iterator[str]:
-    """Every line of text anywhere in an answer."""
+    """Every line of text anywhere in what was found."""
     if isinstance(value, str):
         yield from value.split("\n")
     elif isinstance(value, Mapping):

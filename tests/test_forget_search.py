@@ -189,3 +189,29 @@ async def test_the_owner_hears_of_a_search_that_stays_off(scene):
     scene.answers.clear()
     await scene.tick(SLOW_SECONDS)
     assert not scene.off()
+
+
+async def test_a_gateway_that_keeps_refusing_is_written_down_once(scene):
+    scene.forget("tea", "- tea\n")
+    scene.answers["m1"] = OSError("no gateway")
+    await scene.tick(SETTLE_SECONDS)
+    for _ in range(3):
+        await scene.tick(SLOW_SECONDS)
+    assert scene.events("notes_search_unproven") == 1
+    scene.answers["m1"] = RuntimeError("refused")  # another fault
+    await scene.tick(SLOW_SECONDS)
+    assert scene.events("notes_search_unproven") == 2
+    scene.answers.clear()
+    await scene.tick(SLOW_SECONDS)
+    scene.forget("plums", "- plums\n")
+    scene.answers["m1"] = RuntimeError("refused")  # and a later forget's
+    await scene.tick(SETTLE_SECONDS)
+    assert scene.events("notes_search_unproven") == 3
+
+
+async def test_only_what_was_found_is_compared(scene):
+    """The answer also names its agent, its provider and its way of searching."""
+    scene.forget("local", "local\n")
+    scene.answers["m1"] = {**FRESH, "provider": "local"}
+    await scene.tick(SETTLE_SECONDS)
+    assert not scene.off()
