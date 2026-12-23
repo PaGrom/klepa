@@ -233,7 +233,7 @@ doubtful = [
 ]
 everyone = ["remind us", "us both", "both of us", "all of us", "us all"]
 asking = ["remind", "nudge", "ping", "notif"]
-for_all = ["for everyone", "for everybody", "for all", "for us", "for both of us", "for the whole family", "for the family", "for our family", "with everyone", "with everybody", "with the family", "let everyone know"]
+for_all = ["for everyone", "for everybody", "for all", "for us", "for both of us", "for the whole family", "for the family", "for our family", "with everyone", "with everybody", "with the family", "let everyone know", "let everybody know", "everyone should know", "so everyone knows", "tell everyone", "make it shared"]
 
 [progress]
 reading = "📄 reading: {done} of {total} {of_units}…"

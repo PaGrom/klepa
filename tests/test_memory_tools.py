@@ -128,6 +128,13 @@ def test_the_persons_own_word_keeps_a_fact_for_everyone_after_their_mailbox_was_
     turn(mem, OWNER, "run-1", "Remember for everyone: the wifi password is pine", 10)
     done = call(mem, "remember", WIFI | ALL)
     assert done["space"] == "shared"
+    assert done["say"] == "kept for the whole family, as they asked: say so in the line"
+
+
+def test_a_fact_that_would_be_shared_anyway_needs_no_word_about_it(mem):
+    turn(mem, OWNER, "run-1", "Remember for everyone: the wifi password is pine", 10)
+    done = call(mem, "remember", WIFI | ALL)
+    assert done["space"] == "shared"
     assert "say" not in done
 
 

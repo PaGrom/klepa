@@ -642,6 +642,10 @@ def test_the_part_of_the_day_may_be_the_things_name(one, other):
         "zapamti za sve",
         "запамти за целу породицу",
         "Remember the wifi password for everyone",
+        "запомни, чтобы все знали",
+        "сделай это общим",
+        "для усієї родини",
+        "let everybody know",
         "для всех \u2014 нет, только мне",  # the words are there: what they mean the model judges
     ],
 )
