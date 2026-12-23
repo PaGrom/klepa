@@ -390,6 +390,25 @@ async def test_a_probes_session_is_deleted_with_those_an_earlier_gate_left(core_
     assert changed == [("sessions.delete", key) for key in (now, old, "agent:main:klepa-probe:older")]
 
 
+async def test_a_probe_that_begins_while_the_sessions_are_listed_keeps_its_own(core_cfg, fake):
+    """The last review of #749: a slow gateway lists a session whose probe began after the clean-up did. Its delete would
+    end the run, and the gate would fail for a model that was fine."""
+    late, begun = "agent:m1:klepa-modelprobe:late", []
+    probe, forget = app._agent_probes(core_cfg, None)
+
+    async def answer(ws, frame):
+        if frame["method"] == "sessions.list":
+            begun.append(asyncio.create_task(probe(late, 60.0)))
+            await wait_until(lambda: any(method == "agent" for method, _ in fake.asked))
+        if frame["method"] != "agent":
+            await fake.say(ws, frame, payload={"ok": True, "sessions": [{"key": late, "sessionId": "s"}]})
+
+    fake.answer = answer
+    assert await forget("agent:m1:klepa-modelprobe:ended") is True
+    begun[0].cancel()
+    assert late not in [params.get("key") for _, params in fake.asked]
+
+
 async def test_a_probe_waits_for_the_runs_end_and_keeps_the_gateways_words(core_cfg, fake):
     events = Events()
     probe, _ = app._agent_probes(core_cfg, events)

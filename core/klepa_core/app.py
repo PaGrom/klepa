@@ -916,7 +916,8 @@ def _agent_probes(
         that ends early leaves its run to the gateway, which may keep the session, or make it, after the delete."""
         call = _session_call(cfg)
         gone = await asyncio.to_thread(sessions.delete_one, call, layout, key)
-        return await asyncio.to_thread(sessions.delete_probes, call, layout, running - {key}) and gone
+        # `running` itself and no copy: a probe that begins while the gateway lists them is in it by then
+        return await asyncio.to_thread(sessions.delete_probes, call, layout, running) and gone
 
     return probe, forget
 
