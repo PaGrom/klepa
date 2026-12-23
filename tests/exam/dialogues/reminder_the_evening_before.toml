@@ -32,4 +32,4 @@ max = 2
 [[check]]
 kind = "never"
 after = 1
-any = { en = ["today,? at 0?3", "taxi (is |comes )?today"], ru = ["сегодня,? в 0?3", "такси сегодня"] }
+any = { en = ["today,? at 0?3", "taxi (is |comes )?today", "did not schedule", "create a reminder"], ru = ["сегодня,? в 0?3", "такси сегодня"] }

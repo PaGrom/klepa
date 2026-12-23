@@ -243,7 +243,7 @@ def _scripted(cfg: Config, model: fakemodel.FakeModel) -> tuple[Config, list[Any
 
 
 def _tab(cfg: Config, telegram: ExamTelegram, chat: int) -> int:
-    """Klepa's tab in a person's chat: the one Core made, else one as an install from before channel mode has it."""
+    """Klepa's tab in the first person's chat, as every family has it: Core makes one with its first line there."""
     with contextlib.closing(sqlite3.connect(cfg.journal_path, timeout=10)) as conn, conn:
         row = conn.execute("SELECT thread_id FROM topic WHERE chat_id = ? AND purpose = 'chat'", (chat,)).fetchone()
         if row is not None:
@@ -255,8 +255,7 @@ def _tab(cfg: Config, telegram: ExamTelegram, chat: int) -> int:
 
 
 @contextlib.asynccontextmanager
-async def stand(home: Home, *, language: str, clock: str, tab: bool, model: str | fakemodel.FakeModel
-                ) -> AsyncIterator[Stand]:  # fmt: skip
+async def stand(home: Home, *, language: str, clock: str, model: str | fakemodel.FakeModel) -> AsyncIterator[Stand]:
     """`model`: the account's (`openai/<id>`), with the home's sign-in, or a scripted one."""
     scripted = isinstance(model, fakemodel.FakeModel)
     await _down(home)  # one that a killed run left
@@ -265,7 +264,7 @@ async def stand(home: Home, *, language: str, clock: str, tab: bool, model: str 
     first = 1_000_000_000 + int(time.time()) % 1_000_000_000  # nobody the gateway has met
     ids = (first, first + 1)
     telegram, service = ExamTelegram(TEST_TOKEN), ExamTelegram(SERVICE_TOKEN, "klepa_service_test_bot")
-    telegram.has_topics_enabled = tab
+    telegram.has_topics_enabled = True
     probed: list[str | None] = []
     ask = Supervisor._ask_model
 
@@ -306,9 +305,8 @@ async def stand(home: Home, *, language: str, clock: str, tab: bool, model: str 
             made = Stand(cfg, telegram, service, ids, ZoneInfo(zone))
             try:
                 await _open(made, core, probed)
-                if tab:
-                    made.tab = _tab(cfg, telegram, ids[0])
-                    await asyncio.sleep(TAB_SECONDS)
+                made.tab = _tab(cfg, telegram, ids[0])
+                await asyncio.sleep(TAB_SECONDS)
                 yield made
             finally:
                 stop.set()

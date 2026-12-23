@@ -1,6 +1,5 @@
 issue = 718
 title = "A document comes into Klepa's tab; a short question about it is typed in All"
-tab = true
 clock = "15:00"
 truth = """
 The document is a home insurance policy with the number NL-4512-77. The question is about that document: it is the

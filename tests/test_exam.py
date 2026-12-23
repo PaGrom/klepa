@@ -61,7 +61,7 @@ def test_placeholders_count_from_the_moment_the_words_are_sent():
 @pytest.mark.parametrize(
     "text",
     [
-        '[[step]]\nplace = "tab"\ntext = "hello"\n[[check]]\nkind = "fired"\ncount = 0',  # the chat has no tab
+        '[[step]]\nplace = "group"\ntext = "hello"\n[[check]]\nkind = "fired"\ncount = 0',
         '[[step]]\nwho = "third"\ntext = "hello"\n[[check]]\nkind = "fired"\ncount = 0',
         '[[step]]\npapers = ["bill"]\n[[check]]\nkind = "fired"\ncount = 0',
         '[[step]]\ntext = { ru = "x" }\n[[check]]\nkind = "fired"\ncount = 0',  # no English words

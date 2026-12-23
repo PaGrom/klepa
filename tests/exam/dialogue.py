@@ -41,7 +41,6 @@ class Dialogue:
     issue: int
     title: str
     clock: str  # what the family's clock says at the start
-    tab: bool  # whether the chat has Klepa's tab
     steps: tuple[Step, ...]
     papers: dict[str, dict[str, Any]]
     checks: tuple[dict[str, Any], ...]
@@ -96,9 +95,6 @@ def load(name: str, language: str, folder: Path = FOLDER) -> Dialogue:
         if number == 1 and made.after not in (None, 0):
             raise DialogueError(f"{name}: nothing comes before the first step")
         steps.append(made)
-    tab = bool(raw.get("tab", False))
-    if not tab and any(step.place == "tab" for step in steps):
-        raise DialogueError(f"{name}: a step in a tab the chat does not have")
     checks = tuple(
         {key: words(value, language) if key == "any" else value for key, value in check.items()}
         for check in raw.get("check", ())
@@ -113,7 +109,6 @@ def load(name: str, language: str, folder: Path = FOLDER) -> Dialogue:
         issue=int(raw["issue"]),
         title=str(raw["title"]),
         clock=str(raw.get("clock", "15:00")),
-        tab=tab,
         steps=tuple(steps),
         papers=papers,
         checks=checks,

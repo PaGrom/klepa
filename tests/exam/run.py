@@ -85,9 +85,7 @@ class Exam:
             raise Stopped(f"runs go at {self.hours} only")
         dialogue, one, begun = result.dialogue, Try(), time.monotonic()
         try:
-            async with stand(
-                self.home, language=self.language, clock=dialogue.clock, tab=dialogue.tab, model=self.model
-            ) as made:
+            async with stand(self.home, language=self.language, clock=dialogue.clock, model=self.model) as made:
                 real = isinstance(self.model, str)
                 if real:
                     self._usage(await made.usage())
