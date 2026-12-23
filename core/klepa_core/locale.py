@@ -506,6 +506,7 @@ class Locale:
     config_path: str = "<config>"  # its config, quoted
     months: Mapping[int, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #429: words that back a date
     common: tuple[str, ...] = ()  # #653: words that name no thing
+    day_parts: tuple[str, ...] = ()  # #781: how a text names a time of the day
     pointing: tuple[str, ...] = ()  # #728: words that point at something
     birth: tuple[str, ...] = ()  # #680: how the words of a birthday begin
     short_names: tuple[str, ...] = ()  # #786: names that are one person's, each group in one line
@@ -581,6 +582,12 @@ def common_words() -> frozenset[str]:
 
 
 @functools.cache
+def day_parts() -> frozenset[str]:
+    """#781: every locale's words for a time of the day, a phrase as one."""
+    return frozenset(words for code in available_locales() for words in load_locale(code).day_parts)
+
+
+@functools.cache
 def pointing_words() -> frozenset[str]:
     """#728: every locale's words that point at something (as `month_words`)."""
     return frozenset(word for code in available_locales() for word in load_locale(code).pointing)
@@ -651,6 +658,9 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     common = (raw.get("common") or {}).get("words") or []  # a locale without them leaves it to the others'
     if not isinstance(common, list) or not all(is_text(word) and word == word.lower() for word in common):
         raise fail("common.words must be a list of lower-case words")
+    day_parts = (raw.get("day_parts") or {}).get("words") or []  # as common
+    if not isinstance(day_parts, list) or not all(is_text(word) and word == word.lower() for word in day_parts):
+        raise fail("day_parts.words must be a list of lower-case words")
     progress = raw.get("progress") or {}
     for key, fields in PROGRESS_FIELDS.items():
         template = progress.get(key)
@@ -719,6 +729,7 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         progress_units={unit: {c: progress[unit][c] for c in PLURAL_RULES[rule][0]} for unit in PROGRESS_UNITS},
         months={int(number): tuple(names) for number, names in months.items()},
         common=tuple(common),
+        day_parts=tuple(day_parts),
         birth=tuple(birth),
         short_names=tuple(names.get("short") or []),
         name_endings={letter: tuple(those.split()) for letter, those in endings.items()},

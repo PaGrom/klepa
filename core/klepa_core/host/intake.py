@@ -375,6 +375,8 @@ class ChannelIntake:
         ).fetchone()
         if row["spooled_at"] is None or ran is not None:
             return False
+        if int(row["chat_id"]) in self.starting:  # it starts right behind the files whose turn starts just now
+            return True
         if self._file_before(row):
             return True
         if not self._file_after(row):

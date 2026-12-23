@@ -123,8 +123,11 @@ def set_state(conn: sqlite3.Connection, item: int, state: str, now: float) -> No
             "UPDATE due_period SET state = 'dropped', updated_at = ? WHERE item_id = ? AND state = 'open'", (now, item)
         )
     elif state == "open":
-        conn.execute(
-            "UPDATE due_period SET state = 'open', updated_at = ? WHERE item_id = ? AND state = 'dropped'", (now, item)
+        conn.execute(  # one paid meanwhile comes back paid
+            "UPDATE due_period SET state = CASE WHEN EXISTS (SELECT 1 FROM item_done d WHERE d.item_id = "
+            "due_period.item_id AND d.occurrence = due_period.cycle) THEN 'done' ELSE 'open' END, updated_at = ? "
+            "WHERE item_id = ? AND state = 'dropped'",
+            (now, item),
         )
 
 
