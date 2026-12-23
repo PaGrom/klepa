@@ -107,6 +107,15 @@ def reopen(conn: sqlite3.Connection, item: int, occurrence: str, now: float | No
         conn.execute("UPDATE item SET updated_at = ? WHERE id = ?", (now, item))
 
 
+def open_again(conn: sqlite3.Connection, item: int, day: date, now: float) -> None:
+    """A thing that was over is to do again on its day, for a reminder of it was asked for since (#828). One that was
+    dropped stays so."""
+    row = conn.execute("SELECT state FROM item WHERE id = ?", (item,)).fetchone()
+    if row is not None and row["state"] == "done":
+        set_state(conn, item, "open", now)
+        reopen(conn, item, day.isoformat(), now)
+
+
 def done_row(conn: sqlite3.Connection, item: int, occurrence: str) -> sqlite3.Row | None:
     row: sqlite3.Row | None = conn.execute(
         "SELECT done_by, done_at, evidence FROM item_done WHERE item_id = ? AND occurrence = ?", (item, occurrence)

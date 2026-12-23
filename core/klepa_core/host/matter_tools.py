@@ -959,6 +959,7 @@ def _add(
             at=entry.at, exact=entry.exact, night_ok=entry.night_ok, private=private, run_id=caller.run_id,
             until_done=entry.until_done, again_every=entry.every, again_times=entry.times, first_at=entry.first_at,
             item=item, days_before=entry.days_before,
+            anew=caller.filing is None,  # a document opens nothing a person has finished
         )  # fmt: skip
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
@@ -1491,6 +1492,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             touched += [reminder] if answers[-1]["status"] == "changed" else []
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
+    if row["state"] == "done" and any(reminders.still_again(int(old["id"])) for old in reminders.on_item(item)):
+        matters.set_state(box.conn, item, "open", now)  # what comes again is to do (#828)
     answers += [{"status": "ended", "reminder": int(reminder["id"])} for reminder in ended]
     if wanted is not None:  # of those named anew, the ones nothing more comes of; beside them those that still come
         named = {answer.get("reminder") for answer in answers}

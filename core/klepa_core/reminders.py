@@ -165,12 +165,15 @@ class Reminders:
         days_before: int = 0,
         replaces: Sequence[int] = (),
         asked_at: float | None = None,
+        anew: bool = True,
     ) -> Created:
         """`first_at`: a repeat's one first moment before its rule's own ("today" means today, 2026-12-11), or the only
         one of a one-off whose own time has passed: right now, or at a late press (#786). `item`:
         the reminder hangs on that item, `days_before` its occurrences (matters PR 2/4); else it gets a loose one.
         `replaces`: the reminders it takes the place of, cancelled with it or not at all; one that is gone already stays
-        as it is (#612). `asked_at`: when `first_at` was worked out, if not now: it stands for the day current then."""
+        as it is (#612). `asked_at`: when `first_at` was worked out, if not now: it stands for the day current
+        then. `anew`: a one-off `item` that is over, told once or marked done, is to do again, as after a move (#828): a
+        reminder of a thing that is not open would never come."""
         _check_again(again_every, again_times)
         people = list(dict.fromkeys(recipients))
         first = self.prepare(
@@ -186,6 +189,8 @@ class Reminders:
         if item is not None:
             space = str(self.conn.execute("SELECT space_id FROM item WHERE id = ?", (item,)).fetchone()[0])
         with transaction(self.conn):
+            if item is not None and anew and rule.kind == "once":
+                matters.open_again(self.conn, item, start + timedelta(days=days_before), now.timestamp())
             item = (
                 item
                 if item is not None
