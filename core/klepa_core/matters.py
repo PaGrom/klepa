@@ -107,6 +107,26 @@ def reopen(conn: sqlite3.Connection, item: int, occurrence: str, now: float | No
         conn.execute("UPDATE item SET updated_at = ? WHERE id = ?", (now, item))
 
 
+def open_again(conn: sqlite3.Connection, item: int, now: float) -> bool:
+    """A one-off that was over is to do again, for a reminder of it was asked for since (#828): on no day of it is it
+    done any more, or the undo of a drop would find it done. One that was dropped stays so. Whether it was over."""
+    row = conn.execute("SELECT state FROM item WHERE id = ?", (item,)).fetchone()
+    if row is None or row["state"] != "done":
+        return False
+    set_state(conn, item, "open", now)
+    not_done(conn, item, now)
+    return True
+
+
+def is_over(conn: sqlite3.Connection, item: int) -> bool:
+    return bool(conn.execute("SELECT state <> 'open' FROM item WHERE id = ?", (item,)).fetchone()[0])
+
+
+def not_done(conn: sqlite3.Connection, item: int, now: float | None = None) -> None:
+    for (occurrence,) in conn.execute("SELECT occurrence FROM item_done WHERE item_id = ?", (item,)).fetchall():
+        reopen(conn, item, str(occurrence), now)
+
+
 def done_row(conn: sqlite3.Connection, item: int, occurrence: str) -> sqlite3.Row | None:
     row: sqlite3.Row | None = conn.execute(
         "SELECT done_by, done_at, evidence FROM item_done WHERE item_id = ? AND occurrence = ?", (item, occurrence)

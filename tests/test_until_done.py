@@ -463,7 +463,8 @@ def test_an_undo_of_a_moved_one_off_does_not_bring_its_old_time_again(setup):  #
     reminders.fire_due()
     reminders.done_item("owner", 1, None, undo=False)
     reminders.move("owner", made.id, date(2027, 1, 20), time(10))
-    reminders.done_item("owner", 1, date(2027, 1, 15), undo=True)
+    with pytest.raises(ReminderRefused, match="nothing of it was marked done"):  # the move opened it already (#828)
+        reminders.done_item("owner", 1, date(2027, 1, 15), undo=True)
     at(clock, 2027, 1, 15, 11, 0, 2)
     assert reminders.repeat_due() == 0
 
