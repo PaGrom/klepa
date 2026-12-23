@@ -156,6 +156,24 @@ def still_closed(conn: sqlite3.Connection, effect: sqlite3.Row) -> bool:
     return row is not None and row["state"] == "done"
 
 
+def paid_since(conn: sqlite3.Connection, effect: sqlite3.Row) -> bool:
+    """Whether the period a filing gave a bill was paid after it, by a person or another record, not by the filing
+    itself (#784). A new bill with no period of its own: any of its days since."""
+    own = conn.execute(
+        "SELECT 1 FROM filing_effect WHERE filing_id = ? AND item_id = ? AND kind = 'closed' AND row_id IS ?",
+        (effect["filing_id"], effect["item_id"], effect["row_id"]),
+    ).fetchone()
+    if own is not None:
+        return False
+    if effect["row_id"] is not None:
+        row = conn.execute("SELECT state FROM due_period WHERE id = ?", (effect["row_id"],)).fetchone()
+        return row is not None and row["state"] == "done"
+    done = conn.execute(
+        "SELECT 1 FROM item_done WHERE item_id = ? AND done_at >= ?", (effect["item_id"], effect["created_at"])
+    ).fetchone()
+    return done is not None
+
+
 def _visible(conn: sqlite3.Connection, person: str, item: sqlite3.Row) -> bool:
     from .matters import item_visible
 

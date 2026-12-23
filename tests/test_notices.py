@@ -329,6 +329,85 @@ def test_a_turn_without_words_gets_the_plain_lines(scene):
                               scene.locale.text("filed_closed").format(text="pay water")))  # fmt: skip
 
 
+def pay(scene, item, row):
+    """The person says in the chat that it is paid, before the notice goes (#784)."""
+    cycle = scene.conn.execute("SELECT cycle FROM due_period WHERE id = ?", (row,)).fetchone()[0]
+    matters.close(scene.conn, item, cycle, "owner", NOW - 10)
+    assert scene.conn.execute("SELECT state FROM due_period WHERE id = ?", (row,)).fetchone()[0] == "done"
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_a_new_bill_paid_meanwhile_is_not_asked_for(scene, named):
+    """#784: the filing's own words ask for the money. The bill repeats, so it is told of, with its button."""
+    item, row = bill(scene, "pay water")
+    effect(
+        scene, filed(scene, "member", said="Water is to be paid by the 25th."), "added", item, row if named else None
+    )
+    pay(scene, item, row)
+    assert scene.notices.send_due() == 2
+    no = scene.locale.text("filed_no_button").format(text="pay water")
+    for _, text, buttons in messages(scene):
+        assert (text, buttons) == ("Added, already paid: pay water", [no])
+
+
+def test_the_paid_ones_line_takes_the_number(scene):
+    long, gas = "pay the bill of the Danube company for home internet", "pay gas"
+    for name in (long, gas):
+        item, row = bill(scene, name)
+        effect(scene, filed(scene, "owner"), "added", item, row)
+        if name == long:
+            pay(scene, item, row)
+    scene.notices.send_due()
+    [(_, text, _)] = messages(scene)
+    assert text.splitlines() == [f"1. Added, already paid: {long}", f"2. Added: {gas}"]
+
+
+def test_a_period_paid_meanwhile_is_left_out(scene):
+    water, water_row = bill(scene, "pay water")
+    gas, gas_row = bill(scene, "pay gas")
+    effect(scene, filed(scene, "owner", said="Water, January: by the 20th."), "period", water, water_row)
+    effect(scene, filed(scene, "owner", said="Gas, January: by the 20th."), "period", gas, gas_row)
+    pay(scene, water, water_row)
+    scene.notices.send_due()
+    assert messages(scene) == [(OWNER, "Gas, January: by the 20th.", [])]
+
+
+def test_only_a_period_paid_meanwhile_sends_nothing(scene):
+    item, row = bill(scene)
+    effect(scene, filed(scene, "owner", said="January: by the 20th."), "period", item, row)
+    pay(scene, item, row)
+    assert scene.notices.send_due() == 0
+    assert messages(scene) == []
+
+
+@pytest.mark.parametrize("kind", ["added", "period"])
+def test_a_bill_its_own_filing_marked_paid_keeps_the_filings_words(scene, kind):
+    """A receipt: nothing in them asks for money."""
+    item, row = bill(scene)
+    record = filed(scene, "owner", said="Heating for January, paid on the 5th.")
+    effect(scene, record, kind, item, row)
+    effect(scene, record, "closed", item, row)
+    scene.notices.send_due()
+    [(_, text, _)] = messages(scene)
+    assert text.splitlines()[0] == "Heating for January, paid on the 5th."
+
+
+def test_an_earlier_payment_of_the_bill_marks_nothing(scene):
+    item, _ = bill(scene)
+    scene.conn.execute("INSERT INTO item_done VALUES (?, '2026-12-20', 'owner', ?, NULL)", (item, NOW - 5000))
+    effect(scene, filed(scene, "owner", said="By the 20th."), "added", item, None)
+    scene.notices.send_due()
+    assert messages(scene)[0][1] == "By the 20th."
+
+
+def test_no_question_about_a_period_paid_meanwhile(scene):
+    item, row = bill(scene)
+    question(scene, filed(scene, "owner"), item, row)
+    pay(scene, item, row)
+    assert scene.notices.send_due() == 0
+    assert messages(scene) == []
+
+
 def test_one_question_per_notice_to_the_reminded_person(scene):
     gas, gas_row = bill(scene, "pay gas")
     water, water_row = bill(scene, "pay water")
