@@ -1554,8 +1554,16 @@ export class Masker {
       const field = '(username(?:\\\\)*"\\s*:\\s*(?:\\\\)*")' + name + '(?=(?:\\\\)*")';
       next = next.replace(pattern(field, "giu"), `$1${standIn}`);
     }
-    for (const row of rows) next = next.replace(pattern(`(?<!\\d)${row.id}(?!\\d)`, "g"), row.stand_in);
-    return next;
+    // all of them in one go, and never inside a stand-in: one after the other, the id 1 became `member2`, and then the
+    // id 2 was found in that, `membermember3` (#815). A text may come twice too: stored masked, it is in the next request
+    const ids = new Map(rows.map((row) => [row.id, row.stand_in]));
+    if (ids.size === 0) return next;
+    const numbers = new Set(rows.map((row) => row.stand_in.slice("member".length)));
+    const any = pattern(`(?<!\\d)(?:${[...ids.keys()].join("|")})(?!\\d)`, "g");
+    return next.replace(any, (id: string, at: number, whole: string) => {
+      const inStandIn = numbers.has(id) && /\b(?:member|surname|user)$/i.test(whole.slice(Math.max(0, at - 8), at));
+      return inStandIn ? id : (ids.get(id) ?? id);
+    });
   }
 
   /** The real values back, for what Core stores and acts on: a member's stand-in becomes their Telegram id. */
@@ -1954,13 +1962,17 @@ export function processMasker(): Masker {
 // OpenClaw 2026.12 removed the text transforms; before_model_request hands over the provider's own request body. Its
 // text is walked; what the provider checks or cannot read is not: the protected fields (tools, tool_choice, model…,
 // which OpenClaw refuses to see changed), replayed reasoning and signatures, and base64 data. A tool call's arguments
-// are JSON in a string, so they are parsed, walked and written back whole.
+// are JSON in a string, so they are parsed, walked and written back whole. The ids that tie a request together are the
+// provider's own, never a person's words: they go as they came, for a changed one is refused, and with it every later
+// request of the conversation (#815). Inside a tool call's arguments the same names are the model's words.
 
 const PROTECTED = new Set(["tools", "tool_choice", "toolChoice", "toolConfig", "functions", "function_call", "model", "access_programs"]);
 const OPAQUE = new Set(["encrypted_content", "signature"]);
+const WIRE_IDS = new Set(["call_id", "tool_call_id", "tool_use_id", "previous_response_id", "prompt_cache_key"]);
+const WITH_AN_ID = new Set(["message", "reasoning", "function_call", "function_call_output", "function", "tool_use"]);
 const DATA_URL = /^data:[\w.+-]+\/[\w.+-]+;base64,[A-Za-z0-9+/=\r\n]*$/;
 
-type Level = "top" | "config" | "inner";
+type Level = "top" | "config" | "inner" | "said"; // said: inside a tool call's arguments
 
 function isPlain(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
@@ -1975,16 +1987,22 @@ function guardJson(value: string, masker: Masker): string {
   } catch {
     return masker.mask(value); // not JSON: masked, never cut short
   }
-  const next = guardValue(parsed, masker, "inner");
+  const next = guardValue(parsed, masker, "said");
   return next === parsed ? value : JSON.stringify(next);
+}
+
+/** Whether a field is an id of the provider's own: a call's, its result's, an item's. */
+function isWireId(key: string, value: Record<string, unknown>): boolean {
+  return WIRE_IDS.has(key) || (key === "id" && typeof value.type === "string" && WITH_AN_ID.has(value.type));
 }
 
 function guardValue(value: unknown, masker: Masker, level: Level): unknown {
   if (typeof value === "string") return DATA_URL.test(value) ? value : masker.mask(stripFiles(value));
+  const below = level === "said" ? "said" : "inner";
   if (Array.isArray(value)) {
     let changed = false;
     const out = value.map((item) => {
-      const next = guardValue(item, masker, "inner");
+      const next = guardValue(item, masker, below);
       if (next !== item) changed = true;
       return next;
     });
@@ -1995,14 +2013,16 @@ function guardValue(value: unknown, masker: Masker, level: Level): unknown {
   const out: Record<string, unknown> = {};
   for (const [key, item] of Object.entries(value)) {
     let next: unknown = item;
-    if (level !== "inner" && PROTECTED.has(key)) next = item;
+    if ((level === "top" || level === "config") && PROTECTED.has(key)) next = item;
+    else if (level !== "said" && typeof item === "string" && isWireId(key, value)) next = item;
     else if (OPAQUE.has(key)) next = item;
     else if (key === "data" && (value.type === "redacted_thinking" || value.type === "base64")) next = item;
     // the model's own signed thinking, from masked input: a stem's chance match would break its signature
     else if (key === "thinking" && typeof value.signature === "string") next = item;
     else if (key === "arguments" && typeof item === "string") next = guardJson(item, masker);
     else if (level === "top" && (key === "config" || key === "generation_config")) next = guardValue(item, masker, "config");
-    else next = guardValue(item, masker, "inner");
+    else if (key === "input" && value.type === "tool_use") next = guardValue(item, masker, "said");
+    else next = guardValue(item, masker, below);
     if (next !== item) changed = true;
     out[key] = next;
   }
@@ -2032,7 +2052,7 @@ export function maskStored(message: Stored, masker: Masker): Stored {
   for (const field of STORED_TEXT) {  // #518: a tool result's details and error text too, not its ids
     if (!(field in message)) continue;
     const value = (message as Record<string, unknown>)[field];
-    const masked = guardValue(value, masker, "inner");
+    const masked = guardValue(value, masker, "said"); // no request's ids in here
     if (masked !== value) out = { ...out, [field]: masked };
   }
   return out;
