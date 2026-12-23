@@ -640,7 +640,10 @@ async def test_a_forget_leaves_the_tools_whatever_comes_first_after_it(stand_arg
         turns = [n for n, row in enumerate(since) if row["kind"] == "turn_registered" and str(MEMBER) in row["data"]]
         assert turns
         assert forgotten < turns[0]
-        ran = "SELECT run_id FROM host_run r JOIN host_message m ON m.id = r.host_message_id ORDER BY m.id DESC LIMIT 1"
+        ran = (
+            "SELECT r.run_id FROM host_run r JOIN host_message m ON m.id = r.host_message_id "
+            f"WHERE m.chat_id = {MEMBER} ORDER BY m.id DESC LIMIT 1"
+        )
         assert query(live.cfg, ran)[0]["run_id"].startswith("replay-")  # Core's own turn, and the first one
         assert "results" in await finds(live, 5)
 
