@@ -336,8 +336,9 @@ async def test_a_person_links_and_reads(stand_args, fake_model, tmp_path):  # no
         await told(live, "TOLD: LOOK")
         [asked] = seen(fake_model)
         assert "mail of someone@example.org" in fake_model.raw[asked].decode()
-        ours = next(item for item in live.telegram.sent if "the account is linked" in item["params"].get("text", ""))
-        quoted = live.telegram.message(MEMBER, text=ours["params"]["text"]) | {"message_id": ours["message_id"]}
+        said = [item["message"] for item in live.telegram.sent]
+        ours = next(message for message in said if "the account is linked" in message["text"])
+        quoted = live.telegram.message(MEMBER, text=ours["text"]) | {"message_id": ours["message_id"]}
         live.telegram.add_text(MEMBER, "what is this", reply_to_message=quoted)  # OpenClaw adds what stood around it
         await told(live, "ANSWER to")
         assert never_told(fake_model)
