@@ -1329,20 +1329,7 @@ def _v52(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO schema_version(version) VALUES (52)")
 
 
-# what people had forgotten before the notes were looked at (#627): the last word on each thing in the privacy journal
-# is to hide it, and it is hidden still. Marked as told, so nobody hears of a thing of weeks ago
 SCHEMA_V53: tuple[str, ...] = (
-    """INSERT INTO note_forget(item, asker, agent, state, told_at, created_at, changed_at)
-    SELECT j.item, j.person_id, 'm' || p.k, 'waiting', unixepoch(), unixepoch(), unixepoch()
-    FROM privacy_journal j
-    JOIN member_mask p ON j.space_id = 'shared' OR j.space_id = 'personal:' || p.person_id
-    WHERE j.action = 'hide' AND j.seq = (SELECT MAX(seq) FROM privacy_journal WHERE item = j.item)
-    AND (EXISTS (SELECT 1 FROM fact f WHERE 'fact:' || f.key = j.item AND f.superseded_by IS NULL
-                 AND f.status = 'hidden')
-         OR EXISTS (SELECT 1 FROM habit h WHERE 'habit:' || h.id = j.item AND h.superseded_by IS NULL
-                    AND h.status = 'hidden'))
-    AND NOT EXISTS (SELECT 1 FROM note_forget n WHERE n.item = j.item)
-    ORDER BY j.seq, p.k""",
     # sessions of people's chats that were deleted, until they are there again (host/forgetreset.py). `talk` is the
     # chat and its topic as OpenClaw names them, without the agent: no table holds a whole session key (#494)
     """CREATE TABLE talk_absent (

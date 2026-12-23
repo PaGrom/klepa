@@ -4,7 +4,6 @@ the model, what goes out of a file and comes back with an undo. The model is pla
 import pytest
 
 from helpers import Clock
-from klepa_core import db
 from klepa_core import forgetting as forgetting_module
 from klepa_core.config import Member
 from klepa_core.db import transaction
@@ -694,60 +693,6 @@ def test_a_members_sessions_are_kept_while_a_forget_of_theirs_is_not_undone(stan
     assert not stand.forgetting.keeps("m2")
     stand.undo(item)
     assert not stand.forgetting.keeps("m1")
-
-
-# ---- what was forgotten before the notes were looked at at all -------------------------------------------------------
-def test_the_migration_opens_rows_for_what_people_hid_before(core_db):
-    """They were told that it is forgotten, and their notes may still say it. Only what a person hid, and only while it
-    is hidden: a thing shown again, told anew, hidden by a new text of its record, or gone is left alone."""
-    _, conn, _ = core_db
-    for k, person in ((1, "p-a"), (2, "p-b")):
-        conn.execute("INSERT INTO member_mask(person_id, k, assigned_at) VALUES (?, ?, 0)", (person, k))
-
-    def fact(key, status, *acts, space="shared"):
-        conn.execute(
-            "INSERT INTO fact(key, version, space_id, statement, source_kind, quote, status, derived_under_external, "
-            "created_by, created_at) VALUES (?, 1, ?, ?, 'message', '', ?, 0, 'p-b', 0)",
-            (key, space, key, status),
-        )
-        for act in acts:
-            journalled(f"fact:{key}", act, space)
-
-    def journalled(item, act, space):
-        conn.execute(
-            "INSERT INTO privacy_journal(at, action, item, space_id, person_id, prev, hash, signature) "
-            "VALUES ('t', ?, ?, ?, 'p-b', '', '', '')",
-            (act, item, space),
-        )
-
-    fact("shared", "hidden", "hide", "unhide", "hide")
-    fact("private", "hidden", "hide", space="personal:p-b")
-    fact("shown-again", "confirmed", "hide", "unhide")
-    fact("told-anew", "confirmed", "hide")
-    fact("retired", "hidden")
-    fact("asked-now", "hidden", "hide")
-    journalled("fact:gone", "hide", "shared")
-    conn.execute(
-        "INSERT INTO habit(id, person_id, kind, value, quote, source_chat_id, source_message_id, status, created_at) "
-        "VALUES (5, 'p-b', 'tone', 'dry', '', 0, 0, 'hidden', 0)"
-    )
-    journalled("habit:5", "hide", "personal:p-b")
-    conn.execute(
-        "INSERT INTO note_forget(item, asker, agent, state, created_at, changed_at) "
-        "VALUES ('fact:asked-now', 'p-b', 'm1', 'done', 0, 0)"
-    )
-    conn.execute("DROP TABLE talk_absent")
-    conn.execute("DELETE FROM schema_version WHERE version = 53")
-    assert db.migrate(conn) == 53
-    rows = conn.execute(
-        "SELECT item, agent, state, asker, told_at IS NOT NULL FROM note_forget WHERE item != 'fact:asked-now'"
-    )
-    assert [tuple(row) for row in rows] == [
-        ("fact:shared", "m1", "waiting", "p-b", 1),  # nobody is told of something of weeks ago
-        ("fact:shared", "m2", "waiting", "p-b", 1),
-        ("fact:private", "m2", "waiting", "p-b", 1),
-        ("habit:5", "m2", "waiting", "p-b", 1),
-    ]
 
 
 # ---- the search still knows the line ---------------------------------------------------------------------------------
