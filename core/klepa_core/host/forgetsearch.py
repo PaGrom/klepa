@@ -95,12 +95,12 @@ class ForgetSearch:
                 return
             if not _fresh(answer):
                 return  # about the others it would say the same
-            if self.forgetting.stands(agent, line) or not any(
-                same_line(text, line) for text in _lines(answer["results"])
-            ):
+            found = any(same_line(text, line) for text in _lines(answer["results"]))
+            if not found or self.forgetting.stands(agent, line):
                 self.forgetting.unfound(same)
         if not self.forgetting.search_off(agent):
-            self._failed.pop(agent, None)
+            for kept in (self._waited, self._next, self._failed):  # the next forget's is a time of its own
+                kept.pop(agent, None)
             self.events.log("notes_search_on", None)
 
 
