@@ -168,6 +168,53 @@ birthdays = { one = "{n} rođendan", few = "{n} rođendana", other = "{n} rođen
 [birthday]
 words = ["rođen", "rodjen", "рођен"]
 
+# #786: a member named in what a person says. short: the names of one person, a line each, the full one first (and a
+# stem where a letter falls out, or a case that changes one); everyone: phrases that ask for the whole family;
+# endings: what a name's last letter becomes in its cases, "-" for a name that keeps it
+[names]
+short = [
+    "Aleksandar Alexander Aleksandr Saša Aca",
+    "Aleksandra Saša Sandra",
+    "Ana Anica",
+    "Branislav Bane",
+    "Dragan Gagi",
+    "Đorđe Djordje George Đoka",
+    "Dušan Dule Duško",
+    "Goran Goca",
+    "Ivana Iva Ivanka",
+    "Jelena Jeca Lena",
+    "Jovan Joca",
+    "Katarina Kaća Kata",
+    "Ljubica Ljuba",
+    "Marija Maria Maja Mara",
+    "Marko Mare",
+    "Milan Mića",
+    "Milica Mica",
+    "Miloš Miško",
+    "Mirjana Mira",
+    "Miroslav Mirko",
+    "Nebojša Neša",
+    "Nemanja Neša",
+    "Nikola Nidža",
+    "Olivera Olja",
+    "Petar Petr Pera",
+    "Slobodan Sloba Boban",
+    "Snežana Sneža",
+    "Stefan Stefi",
+    "Svetlana Ceca",
+    "Tatjana Tanja",
+    "Vladimir Vlada",
+    "Zoran Zoki",
+]
+everyone = ["podseti nas", "podsećaj nas", "podsjeti nas", "podsetite nas", "nas oboje", "nas dvoje", "sve nas", "подсети нас", "подсећај нас", "нас обоје", "нас двоје"]
+
+[names.endings]
+"a" = "e i u om"
+"e" = "a u em"
+"o" = "a u om"
+"ј" = "а у ем"
+"-" = "a u om em e а у ом ем е"
+
 [progress]
 reading = "📄 čitam: {done} od {total} {of_units}…"
 read = "📄 pročitala sam {total} {units}"

@@ -168,6 +168,49 @@ birthdays = { one = "{n} birthday", other = "{n} birthdays" }
 [birthday]
 words = ["birth"]
 
+# #786: a member named in what a person says. short: the names of one person, a line each, the full one first (and a
+# stem where a letter falls out, or a case that changes one); everyone: phrases that ask for the whole family;
+# endings: what a name's last letter becomes in its cases, "-" for a name that keeps it
+[names]
+short = [
+    "Alexander Alex Sasha",
+    "Alexandra Alex Sandra Sasha",
+    "Andrew Andy",
+    "Anthony Tony",
+    "Barbara Barb",
+    "Benjamin Ben",
+    "Catherine Katherine Kate Katie Cathy Kathy",
+    "Charles Charlie",
+    "Christopher Chris",
+    "Daniel Dan Danny",
+    "David Dave",
+    "Edward Ed Eddie Ted",
+    "Elizabeth Liz Lizzie Beth Betty",
+    "Gregory Greg",
+    "James Jim Jimmy",
+    "Jennifer Jen Jenny",
+    "Jessica Jess",
+    "John Johnny Jack",
+    "Joseph Joe",
+    "Joshua Josh",
+    "Margaret Maggie Meg Peggy",
+    "Matthew Matt",
+    "Michael Mike Mikey",
+    "Nicholas Nick",
+    "Patricia Pat Patty Trish",
+    "Rebecca Becky",
+    "Richard Rick",
+    "Robert Bob Bobby Rob",
+    "Samuel Sam",
+    "Stephen Steven Steve",
+    "Susan Sue Suzie",
+    "Theodore Theo Ted",
+    "Thomas Tom Tommy",
+    "Victoria Vicky",
+    "William Will Bill Billy",
+]
+everyone = ["remind us", "us both", "both of us", "all of us", "us all"]
+
 [progress]
 reading = "📄 reading: {done} of {total} {of_units}…"
 read = "📄 read {total} {units}"

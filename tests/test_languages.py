@@ -2,6 +2,7 @@
 
 import pytest
 
+from klepa_core.called import called, called_all
 from klepa_core.host.tools import _stems, names
 from klepa_core.locale import load_locale
 from klepa_core.search import find, index_names, index_pages
@@ -466,3 +467,55 @@ def test_a_vague_request_names_no_item_in_any_language(said, what):
 )
 def test_a_thing_said_by_its_word_is_named_in_any_language(said, what):
     assert names(said, what)
+
+
+@pytest.mark.parametrize(
+    ("said", "name"),
+    [
+        ("Напомни Маше заказать ужин", "Maria"),  # the config in Latin letters, a short name in Cyrillic
+        ("напомни Марии", "Мария"),
+        ("напомни Марье", "Марья"),
+        ("скажи Павлу", "Pavel"),
+        ("напомни паше прямо сейчас", "Паша"),
+        ("напомни Наташе", "Natalia"),
+        ("напомни Серёже", "Sergey"),
+        ("напомни Игорю", "Игорь"),
+        ("напомни Ане", "Anna"),
+        ("нагадай Оленці", "Олена"),
+        ("нагадай Дмитрові", "Дмитро"),
+        ("podseti Jelenu", "Jelena"),
+        ("podseti Marka", "Marko"),
+        ("подсети Јелену", "Jelena"),
+        ("podseti Sasu", "Saša"),
+        ("napomni Dashe", "Дарья"),
+    ],
+)
+def test_a_member_is_named_in_any_language(said, name):
+    assert called(said, name)
+
+
+@pytest.mark.parametrize(
+    ("said", "name"),
+    [
+        ("дашь мне справку?", "Дарья"),
+        ("что нам дал банк?", "Daria"),
+        ("оплатить 1 марта", "Марта"),
+        ("что тут за рынок?", "Мария"),
+        ("лента новостей", "Елена"),
+        ("надо заплатить", "Надежда"),
+        ("evo računa", "Eva"),
+        ("напомни ей", "Мария"),
+    ],
+)
+def test_a_word_like_a_name_names_nobody_in_any_language(said, name):
+    assert not called(said, name)
+
+
+@pytest.mark.parametrize("said", ["напомни нам в шесть", "нагадай нам", "podseti nas", "подсети нас", "нам обоим"])
+def test_all_are_called_in_any_language(said):
+    assert called_all(said)
+
+
+@pytest.mark.parametrize("said", ["что нам пишут?", "šta nam pišu?", "покажи оба письма"])
+def test_all_are_not_called_by_the_word_us_alone(said):
+    assert not called_all(said)

@@ -18,9 +18,10 @@ class OwnMessages:
         self.conn = conn
         self.journal = journal
 
-    def text(self, chat_id: int, message_id: int, telegram_id: int) -> str | None:
+    def text(self, chat_id: int, message_id: int, telegram_id: int, *, pressed: bool = True) -> str | None:
         """The person's own words in that message of the chat, or None when it is not theirs to give. A burst served
-        as one message (a comment with forwards, words sent with a file) gives what of it the person wrote or said."""
+        as one message (a comment with forwards, words sent with a file) gives what of it the person wrote or said.
+        `pressed`: a quick answer's words too, which the person chose but the model wrote."""
         carrier = self.conn.execute(
             "SELECT id FROM host_message WHERE chat_id = ? AND message_id = ? AND sender_id = ?",
             (chat_id, message_id, telegram_id),
@@ -33,7 +34,7 @@ class OwnMessages:
             (carrier["id"], carrier["id"], telegram_id),
         ).fetchall()
         # Each part of the message in its order: a typed text, or the person's own voice note; a file gives none.
-        words = [self._typed(row) if row["kind"] == "text" else self._spoken(row) for row in rows]
+        words = [self._typed(row, pressed) if row["kind"] == "text" else self._spoken(row) for row in rows]
         said = [part for part in words if part is not None]
         return "\n\n".join(said) if said else None
 
@@ -53,12 +54,14 @@ class OwnMessages:
         ).fetchall()
         return "\n".join(str(page[0]) for page in pages) if pages else None
 
-    def _typed(self, row: sqlite3.Row) -> str | None:
+    def _typed(self, row: sqlite3.Row, pressed: bool) -> str | None:
         if row["source_update_id"] is None:
             return None
         update = self.journal.get(int(row["source_update_id"])) or {}
         text = (update.get("message") or {}).get("text")
         if "callback_query" in update:  # a quick answer pressed: the person's message is the button's text
+            if not pressed:
+                return None
             from .answers import answer_text
 
             text = answer_text(self.conn, update["callback_query"])

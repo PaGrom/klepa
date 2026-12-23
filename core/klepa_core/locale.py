@@ -461,6 +461,9 @@ class Locale:
     common: tuple[str, ...] = ()  # #653: words that name no thing
     pointing: tuple[str, ...] = ()  # #728: words that point at something
     birth: tuple[str, ...] = ()  # #680: how the words of a birthday begin
+    short_names: tuple[str, ...] = ()  # #786: names that are one person's, each group in one line
+    name_endings: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # by the letter they replace
+    everyone: tuple[str, ...] = ()  # #786: phrases that ask for the whole family
     counts: Mapping[str, Mapping[str, str]] = dataclasses.field(default_factory=dict)  # #680
 
     def text(self, key: str) -> str:
@@ -538,6 +541,28 @@ def pointing_words() -> frozenset[str]:
 def birth_words() -> frozenset[str]:
     """#680: every locale's beginnings of words that call a day a birthday (as `month_words`)."""
     return frozenset(word for code in available_locales() for word in load_locale(code).birth)
+
+
+@functools.cache
+def short_names() -> tuple[str, ...]:
+    """#786: every locale's groups of names that are one person's (as `month_words`)."""
+    return tuple(group for code in available_locales() for group in load_locale(code).short_names)
+
+
+@functools.cache
+def name_endings() -> dict[str, frozenset[str]]:
+    """#786: every locale's endings of a name, by the last letter they take the place of; "-" for none."""
+    endings: dict[str, frozenset[str]] = {}
+    for code in available_locales():
+        for letter, those in load_locale(code).name_endings.items():
+            endings[letter] = endings.get(letter, frozenset()) | frozenset(those)
+    return endings
+
+
+@functools.cache
+def all_words() -> tuple[str, ...]:
+    """#786: every locale's phrases that ask for the whole family (as `month_words`)."""
+    return tuple(phrase for code in available_locales() for phrase in load_locale(code).everyone)
 
 
 def load_locale(code: str, directory: Path | None = None) -> Locale:
@@ -621,6 +646,14 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     birth = (raw.get("birthday") or {}).get("words") or []  # as common: a locale without them leaves it to the others'
     if not isinstance(birth, list) or not all(is_text(word) and word == word.lower() for word in birth):
         raise fail("birthday.words must be a list of lower-case words")
+    names = raw.get("names") or {}  # as common: a locale without them leaves it to the others'
+    for key in ("short", "everyone"):
+        lines = names.get(key) or []
+        if not isinstance(lines, list) or not all(is_text(line) for line in lines):
+            raise fail(f"names.{key} must be a list of texts")
+    endings = names.get("endings") or {}
+    if not isinstance(endings, dict) or not all(len(k) == 1 and is_text(v) for k, v in endings.items()):
+        raise fail("names.endings must give each last letter its endings in one text")
     counts = raw.get("counts") or {}
     for key, fields in COUNT_FIELDS.items():
         forms = counts.get(key)
@@ -660,5 +693,8 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         months={int(number): tuple(names) for number, names in months.items()},
         common=tuple(common),
         birth=tuple(birth),
+        short_names=tuple(names.get("short") or []),
+        name_endings={letter: tuple(those.split()) for letter, those in endings.items()},
+        everyone=tuple(names.get("everyone") or []),
         counts={key: {c: counts[key][c] for c in PLURAL_RULES[rule][0]} for key in COUNT_FIELDS},
     )
