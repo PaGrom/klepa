@@ -217,7 +217,10 @@ def call(name, args, id):
     given = os.environ["KLEPA_APP_PASSWORD"].replace(" ", "").encode()
     if hashlib.sha256(given).hexdigest() != "{hashlib.sha256(SECRETS[1]).hexdigest()}":
         return text("no", isError=True, structuredContent={{"link": "refused"}})
-    return text("" if name == "check" else "mail of " + os.environ["KLEPA_ADDRESS"] + ": {MARK}")
+    if name == "check":
+        return text("")
+    found = {{"items": ["77.9", "77.8"]}}
+    return text("mail of " + os.environ["KLEPA_ADDRESS"] + ": {MARK}", structuredContent=found)
 """
 
 
@@ -481,5 +484,5 @@ async def test_the_mails_text_is_only_in_the_turn_that_asked(stand_args, fake_mo
         live.telegram.add_text(MEMBER, "and now")
         await told(live, "ANSWER to and now")
         assert seen(fake_model, start=after) == []
-        assert seen(fake_model, STUB, start=after)
+        assert seen(fake_model, f"{STUB}: 77.9 77.8", start=after)  # "read me the second one" works
         assert rows_with(live.cfg, (MARK.encode(),)) == []

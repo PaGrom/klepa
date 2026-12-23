@@ -2514,8 +2514,16 @@ test("klepa__module: only the first block is stored (#635)", () => {
   const { hooks, cleanup } = persisting([ROW]);
   const kept = { role: "toolResult", toolCallId: "call_9", toolName: "klepa__module", isError: false };
   const stub = [{ type: "text", text: MODULE_STUB }];
+  const twenty = Array.from({ length: 20 }, (_, nth) => `4294967295.${nth}`).join(" ");
   const cases: [Record<string, unknown>, unknown][] = [
     [moduleResult([MODULE_STUB, FOUND]), { ...kept, content: stub }],
+    // the numbers of what it found, as Core writes them (hub.ITEM, MAX_ITEMS), and nothing else after the tool
+    ...["77.9 77.8", "77.9", twenty].map((items): [Record<string, unknown>, unknown] => [
+      moduleResult([`${MODULE_STUB}: ${items}`, FOUND]), { ...kept, content: [{ type: "text", text: `${MODULE_STUB}: ${items}` }] },
+    ]),
+    ...["", "77", "77.9 Quaxley", "77.9  77.8", `${twenty} 1.1`, "77.9\n77.8"].map((items): [Record<string, unknown>, unknown] => [
+      moduleResult([`${MODULE_STUB}: ${items}`, FOUND]), { ...kept, content: NOT_KEPT },
+    ]),
     [moduleResult([MODULE_STUB, FOUND], { isError: true, errorMessage: FOUND }), { ...kept, isError: true, content: stub }],
     // Core refused, failed or did not answer; or somebody joined the blocks
     [moduleResult([FOUND], { isError: true }), { ...kept, isError: true, content: NOT_KEPT }],

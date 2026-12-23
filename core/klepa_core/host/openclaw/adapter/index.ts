@@ -2267,7 +2267,8 @@ export function withoutResult(message: Stored, tool: string | undefined): Stored
 // #635: a tool of one of the person's modules, through Core's one tool. What it returns is outside text.
 const MODULE = "klepa__module";
 const MODULE_NOT_KEPT = "[klepa module] not kept";
-const MODULE_STUB = /^\[klepa module\] [a-z][a-z0-9]{1,15}_[a-z][a-z0-9_]{0,23}$/;
+// the tool, and the numbers of what it found (Core's hub.ITEM, MAX_ITEMS), by which the person's next words mean one
+const MODULE_STUB = /^\[klepa module\] [a-z][a-z0-9]{1,15}_[a-z][a-z0-9_]{0,23}(?:: \d{1,10}\.\d{1,10}(?: \d{1,10}\.\d{1,10}){0,19})?$/;
 
 /** #635: a module's result goes to the model in its own turn; the session keeps which tool it was. Core sends that as
  *  the first of two blocks, so a result is known by it even where OpenClaw names no tool. A first block that is
