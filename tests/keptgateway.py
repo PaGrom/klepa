@@ -158,7 +158,7 @@ def in_order(items: list[Any]) -> list[Any]:
 
 class FromBothEnds(LoadScheduling):
     """Every second worker takes its tests from the end, where those are that start their own gateway. With all workers
-    there at once each start waited half a minute for its turn (#478). Each has two tests at a time, no more: a batch
+    there at once each start waited half a minute for its turn (#478). Each gets two tests at a time: a longer batch
     of slow ones could not go to a worker that has nothing left."""
 
     def __init__(self, config: Any, log: Any = None) -> None:
