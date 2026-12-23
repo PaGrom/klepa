@@ -1,6 +1,6 @@
 import pytest
 
-from klepa_core.locale import LocaleError, available_locales, load_locale, plural_category
+from klepa_core.locale import LocaleError, available_locales, load_locale, plural_category, pointing_words
 
 COMPLETE = """
 plural = "one-other"
@@ -357,6 +357,15 @@ def test_complete_locale_from_a_directory_loads(tmp_path):
     (tmp_path / "xx.toml").write_text(COMPLETE, encoding="utf-8")
     assert load_locale("xx", directory=tmp_path).shared_folder
     assert load_locale("xx", directory=tmp_path).cancel_words == ("cancel", "stop")  # compared case-blind
+
+
+@pytest.mark.parametrize("code", available_locales())
+def test_each_language_names_words_that_point_at_something(code):
+    """#728: single words, compared case-blind, and every language's count for everybody."""
+    words = load_locale(code).pointing
+    assert words
+    assert all(word == word.casefold() and word.isalpha() for word in words)
+    assert set(words) <= pointing_words()
 
 
 def test_a_locale_without_cancel_words_is_refused(tmp_path):

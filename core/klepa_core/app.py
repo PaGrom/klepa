@@ -44,7 +44,7 @@ from .host.cut import Cutter
 from .host.egress import EgressProxy
 from .host.files import FileTurns
 from .host.gateway import LaunchdGateway
-from .host.ingress import IngressWatch, read_album, read_update
+from .host.ingress import IngressWatch, read_album, read_later, read_update
 from .host.instruction import instruction
 from .host.intake import ChannelIntake
 from .host.jobs import JobLauncher
@@ -479,6 +479,16 @@ def _raw_album(cfg: Config) -> Callable[[int, str], Coroutine[Any, Any, list[dic
         return await asyncio.to_thread(read_album, db_path, chat, group)
 
     return album
+
+
+def _raw_later(cfg: Config) -> Callable[[int, int], Coroutine[Any, Any, list[dict[str, Any]]]]:
+    """The raw messages of a chat behind one, which OpenClaw has not handed over yet, read off the loop."""
+    db_path = _openclaw_db(cfg)
+
+    async def later(chat: int, after: int) -> list[dict[str, Any]]:
+        return await asyncio.to_thread(read_later, db_path, chat, after)
+
+    return later
 
 
 def _ingress_watch(
@@ -1344,9 +1354,11 @@ async def run_service(
                     host.adapter.intake.agents = host.adapter.turns.agents
                     host.adapter.intake.updates = _raw_updates(cfg)  # #353, #364: a file's own name and size
                     host.adapter.intake.album = _raw_album(cfg)  # #388, #560: and an album's parts
+                    host.adapter.intake.later = _raw_later(cfg)  # #728: a file on its way behind its comment
                     host.adapter.files = _file_turns(cfg, conn, host, journal, events)  # 1b-5: and its files' turns
                     host.adapter.files.release = host.adapter.replay.press  # #718: a question asked in the other place
                     host.adapter.files.waits = functools.partial(host.adapter.intake.waits_for_files, started=True)
+                    host.adapter.files.behind = host.adapter.intake.is_comment
                     host.adapter.intake.starting = host.adapter.files.starting
                     host.adapter.intake.boot = host.adapter.replay.boot
                     host_layout = reference.layout_of(cfg)
