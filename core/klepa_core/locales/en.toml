@@ -17,6 +17,7 @@ turn_failed_owner = "I couldn't answer just now: something broke on my side. I'v
 spooled = "I saved your message and will answer as soon as I can."
 message_lost = "I didn't get to answer this message. Please send it again."
 conversation_reset = "I didn't get to answer this message, and I started our conversation afresh. Please send it again."
+skipped = "I was away for more than a day, so I haven't answered your older messages. If something still matters, please write to me again."
 original_failed = "I couldn't send the file {name}. Please ask me again a bit later."
 interim_listening = "🎧 listening…"
 interim_reading = "📄 reading…"

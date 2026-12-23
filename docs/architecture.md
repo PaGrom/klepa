@@ -2143,6 +2143,27 @@ never reaches the model:
   A turn the pause itself blocked, a text's or a batch's, does not lose the time the pause took (`ledger.after_pause`,
   #345). Still within its ten minutes when Pause was pressed (`paused_at` in `host_setting`), it is started once more
   after Resume. One the ledger told lost before is not.
+- **What waited longer than a day when the owner presses Resume** (#323, the owner's decision of 2026-12-22; `host/skipped.py`) is
+  not answered. Resume marks it as told (`missed_at`), in the transaction that ends a pause, so neither the replay, a
+  file's turn nor the ledger takes it up, and gives each person concerned one line (`skipped`) in place of the "lost"
+  notes, in Klepa's own tab, naming nothing of what they wrote. It goes by the message's age, not a pause's: the
+  gateway may have been away before Pause was pressed, or without it. A line of the last day stands for what grows old
+  after it. A file still being read has its turn when it is, with the words that belong to it. What was written in the last day is
+  answered as ever. The line waits in the outbox until the quiet hours are over, so a restart does not lose it; when
+  the person gets an answer before that, also to what they write in the night, it goes at once, before it. Files are
+  kept, read and filed as always: only their turn is left out.
+
+```mermaid
+flowchart TD
+    resume([Resume]) --> old{message older<br/>than a day?}
+    old -->|no| asever[answered as ever]
+    old -->|yes| skip["not answered: missed_at<br/>(a file is kept and filed)"]
+    skip --> also{an answer to the<br/>same person now?}
+    also -->|yes| first[one line at once,<br/>before the answer]
+    also -->|no| quiet{quiet hours?}
+    quiet -->|no| now[one line at once]
+    quiet -->|yes| morning[one line when they are over,<br/>or when the person writes]
+```
 - **The System tab has two walls.** The intake takes a message's topic from the plugin, or, for a topic Klepa made,
   from OpenClaw's session key when the plugin lost it, so the gatekeeper routes the tab's text to the service part.
   Behind it, the gate refuses a run on the session of any topic Klepa made for something but the conversation
