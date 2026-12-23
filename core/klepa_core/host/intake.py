@@ -271,8 +271,10 @@ class ChannelIntake:
             # paused, or a restore's forget waits (1b-7a): no turn; the replay answers it once the hold ends (spec §7).
             # Or its sender's file of that chat and topic is still read, or comes right behind it (#728): its words go
             # with the file's turn (#342)
-            # With a file on both sides a question is about the one before it
-            if coming is not None and not ("?" in text and self._file_before(row)):
+            # With a file on both sides a question is about the one before it, and so is a cancel word
+            attachments = self.gatekeeper.attachments
+            of_before = "?" in text or (attachments is not None and attachments.is_cancel_word(text))
+            if coming is not None and not (of_before and self._file_before(row)):
                 self._coming[int(row["id"])] = (chat, coming, self.mono() + COMING_SECONDS)
                 self._comments[int(row["id"])] = None
                 while len(self._comments) > KEEP_HELD:

@@ -6,6 +6,7 @@ import asyncio
 import functools
 import sqlite3
 from datetime import time
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -1039,6 +1040,23 @@ async def test_a_question_between_two_files_is_about_the_first(stand, known):
     assert call["idempotencyKey"] == f"replay-{first}"
     assert "what is this?" in call["message"]
     assert second != first
+
+
+async def test_a_cancel_word_between_two_files_does_not_stand_with_the_later_one(stand):
+    """The first is read already, so there is nothing left to cancel: the word is still about it."""
+    stand.files.is_comment = stand.intake.is_comment
+    stand.intake.gatekeeper.attachments = SimpleNamespace(
+        is_cancel_word=lambda text: text == "Cancel", cancel_word=lambda *args: False
+    )
+    first = await stand.photo(message_id=8, caption="")
+    Behind(stand, comes(10, after=2))
+    assert await comment(stand, "Cancel") is True
+    second = await stand.photo(message_id=10, caption="")
+    await stand.files.tick()
+    assert [(call["idempotencyKey"], "Cancel" in call["message"]) for call in stand.calls] == [
+        (f"replay-{first}", True),
+        (f"replay-{second}", False),
+    ]
 
 
 async def test_a_question_in_the_other_place_does_not_wait_for_a_later_file(stand):
