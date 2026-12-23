@@ -12,6 +12,7 @@ import fcntl
 import hashlib
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
@@ -112,16 +113,21 @@ def write_new_atomically(directory: Path, name: str, data: bytes, mode: int = 0o
     return target
 
 
-def replace_atomically(path: Path, data: bytes, mode: int = 0o600) -> None:
+def replace_atomically(path: Path, data: bytes, mode: int = 0o600, *, still: Callable[[], bool] = lambda: True) -> bool:
     """Write `path` anew through a temporary file and a rename, so it is only ever the old file or the new one whole
-    (#392: an expired record's card). Unlike `write_new_atomically`, it replaces what is there."""
+    (#392: an expired record's card). Unlike `write_new_atomically`, it replaces what is there. `still` is asked right
+    before the rename: when it says no, the file stays as it is, and the answer is False."""
     directory, name = Path(path).parent, Path(path).name
     temp = directory / partial_name(name)
     with contextlib.suppress(FileNotFoundError):
         os.unlink(temp)
     write_exclusive(directory, temp.name, data, mode)  # synced before the rename
+    if not still():
+        os.unlink(temp)
+        return False
     os.rename(temp, directory / name)
     fsync_dir(directory)
+    return True
 
 
 CLONE_NOFOLLOW = 0x0001  # clonefile(2): never through a link

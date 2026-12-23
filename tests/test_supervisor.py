@@ -96,6 +96,7 @@ def managed(**changes):
 async def running(supervisor):
     stop = asyncio.Event()
     task = asyncio.create_task(supervisor.run(stop))
+    await asyncio.sleep(0.02)  # Core's start comes first: what a gateway said before it does not count (#840)
     try:
         yield
     finally:
@@ -116,9 +117,10 @@ async def gate(supervisor, boot="boot-aaaaaaaa"):
     """Pass the start gate the way the host and the adapter would: a full heartbeat, then whatever probe is current
     answered: the hook probe's turn and the block the host writes to its chat, the model probe's answer. A gate that
     began on an earlier boot's heartbeat starts again for this one, and its probes get answered too."""
-    supervisor.on_heartbeat(boot, FULL)
 
     def answered():
+        if supervisor.gated_boot != boot:
+            supervisor.on_heartbeat(boot, FULL)  # again and again, as the plugin does
         if supervisor.probe_id is not None:
             supervisor.on_probe_turn(supervisor.probe_id)
             supervisor.on_probe_blocked()
@@ -386,6 +388,44 @@ async def test_a_gateway_core_stopped_stays_down_until_resume(make):
     assert [name for name, _ in alerts.raised] == ["host_failed"]
 
 
+async def test_the_last_beat_of_a_gateway_being_stopped_is_no_new_start(make):
+    """#840: it was slow, and its first heartbeat came while Core was stopping it. The gate then waited for a gateway
+    that was gone, and failed once more a minute later."""
+    control = FakeControl()
+    stopping, go_on = asyncio.Event(), asyncio.Event()
+    stop = control.stop
+
+    async def slow_stop():
+        stopping.set()
+        await go_on.wait()
+        await stop()
+
+    control.stop = slow_stop
+    supervisor, alerts, _ = make(control=control, timing=managed(first_heartbeat=0.2))
+    async with running(supervisor):
+        await asyncio.wait_for(stopping.wait(), 5)
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        go_on.set()
+        await asyncio.sleep(0.1)
+        assert (supervisor.state, supervisor.reason) == (GatewayState.STOPPED, "no_heartbeat")
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)  # once more: the stop gives up before a slow process is gone
+        await asyncio.sleep(0.1)
+        assert (supervisor.state, supervisor.reason) == (GatewayState.STOPPED, "no_heartbeat")
+    assert [name for name, _ in alerts.raised] == ["host_failed"]
+
+
+async def test_the_gateway_before_the_start_names_no_problem_of_the_new_one(make):
+    """#840: the old version's gateway beat until Core replaced it, and the owner read that the new one's plugin was
+    wrong. It had only said nothing yet."""
+    control = outlived()
+    supervisor, _, _ = make(control=control, timing=managed(first_heartbeat=0.2))
+    supervisor.expect = Expectations(plugin_sha256="b" * 64)
+    supervisor.on_heartbeat("boot-old-old", FULL)
+    async with running(supervisor):
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
+    assert supervisor.reason == "no_heartbeat"
+
+
 async def test_a_gateway_that_exits_while_paused_comes_back_paused(make):
     control = FakeControl()
     supervisor, _, _ = make(control=control, timing=managed())
@@ -612,6 +652,288 @@ def test_a_rejected_version_names_what_was_found_and_what_was_wanted(make, core_
     row = conn.execute("SELECT data FROM event_log WHERE kind='heartbeat_rejected'").fetchone()
     data = json.loads(row[0])
     assert (data["version"], data["wanted_version"]) == ("2026.9.4", "2026.10.33")
+
+
+# ---- a slow start, and an upgrade (#840) ----------------------------------------------------------------------------
+def slow(**changes):
+    return managed(**({"first_heartbeat": 0.2, "start_most": 5.0, "slow_start": 5.0} | changes))
+
+
+async def test_a_gateway_still_coming_up_is_waited_for(make):
+    control = FakeControl()
+    control.up = False
+    supervisor, alerts, _ = make(control=control, timing=slow())
+    async with running(supervisor):
+        await asyncio.sleep(0.6)  # three times what a gateway that is up gets for its first heartbeat
+        assert supervisor.state is GatewayState.STARTING
+        control.up = True
+        await gate(supervisor)
+    assert (alerts.raised, control.stops) == ([], 0)
+
+
+async def test_one_that_beats_before_it_has_started_is_waited_for_too(make):
+    control = FakeControl(ready="startupz")
+    control.up = False
+    supervisor, alerts, _ = make(control=control, timing=slow())
+    async with running(supervisor):
+        for _ in range(6):
+            supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+            await asyncio.sleep(0.1)
+        assert supervisor.state is GatewayState.STARTING
+        control.answer, control.up = None, True
+        await gate(supervisor)
+    assert (alerts.raised, control.stops) == ([], 0)
+
+
+@pytest.mark.parametrize("beats", [False, True])
+async def test_one_that_never_starts_fails_when_its_time_is_over(make, beats):
+    control = FakeControl(ready="startupz")
+    control.up = False
+    supervisor, alerts, _ = make(control=control, timing=slow(start_most=0.6))
+    began = time.monotonic()
+    async with running(supervisor):
+        if beats:
+            supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
+    assert time.monotonic() - began >= 0.6
+    assert alerts.raised == [("host_failed", {"reason": "startupz" if beats else "no_heartbeat"})]
+
+
+async def test_one_that_has_started_and_says_nothing_gets_no_more_than_the_first_heartbeats_time(make):
+    control = FakeControl()
+    control.up = False
+    supervisor, _, _ = make(control=control, timing=slow())
+    async with running(supervisor):
+        await asyncio.sleep(0.4)
+        control.up = True
+        up = time.monotonic()
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
+    assert 0.1 < time.monotonic() - up < 1.0
+    assert supervisor.reason == "no_heartbeat"
+
+
+async def test_one_that_answers_slowly_once_it_has_started_begins_no_new_wait(make):
+    control = FakeControl()
+    supervisor, _, _ = make(control=control, timing=slow())
+    async with running(supervisor):
+        await asyncio.sleep(0.05)
+        control.up = False
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED, timeout=2)
+
+
+@pytest.mark.parametrize("now", ["process-crashed-and-restarted", None])
+async def test_another_process_or_none_ends_the_wait(make, now):
+    control = FakeControl()
+    control.up = False
+    supervisor, _, _ = make(control=control, timing=slow())
+    async with running(supervisor):
+        await asyncio.sleep(0.05)
+        control.running = now
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED, timeout=2)
+
+
+async def test_an_answer_of_launchd_that_cannot_be_read_does_not_end_the_wait(make):
+    control = FakeControl()
+    control.up = False
+    supervisor, _, _ = make(control=control, timing=slow())
+    async with running(supervisor):
+        await asyncio.sleep(0.05)
+        process, control.running = control.running, "unknown"
+        await asyncio.sleep(0.5)
+        assert supervisor.state is GatewayState.STARTING
+        control.running, control.up = process, True
+        await gate(supervisor)
+
+
+async def test_a_heartbeat_that_comes_during_the_last_look_counts(make):
+    control = FakeControl()
+    supervisor, alerts, _ = make(control=control, timing=slow(process_check=0.15))
+    looks = []
+
+    async def process():
+        looks.append(True)
+        if len(looks) > 1 and supervisor.boot_id is None:
+            await asyncio.sleep(0.2)  # past the limit
+            supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        return control.running
+
+    control.process = process
+    async with running(supervisor):
+        await wait_until(lambda: supervisor.probe_id is not None)
+    assert alerts.raised == []
+
+
+async def test_a_gateway_that_beats_and_crashes_again_and_again_fails_in_time(make):
+    """Each new boot begins the gate anew, never the time of the start: none of them came as far as "started"."""
+    control = FakeControl()
+    control.up = False
+    supervisor, alerts, _ = make(control=control, timing=slow(start_most=0.6))
+    boots = iter(range(1000))
+
+    async def ready(within=None):
+        await asyncio.sleep(0.05)
+        control.running = f"process-crashed-{next(boots)}"
+        supervisor.on_heartbeat(f"boot-again-{next(boots)}", FULL)
+        return "startupz"
+
+    control.ready = ready
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED, timeout=3)
+    assert [name for name, _ in alerts.raised] == ["host_failed"]
+
+
+async def test_a_gateway_that_had_started_and_comes_back_has_its_whole_time_again(make):
+    """It crashed during the probes, long after the start: launchd's new one is a new start."""
+    control = FakeControl()
+    supervisor, alerts, _ = make(control=control, timing=slow(first_heartbeat=0.3, start_most=0.4, probe=5.0))
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: supervisor.probe_id is not None)
+        await asyncio.sleep(0.5)
+        control.running, control.up, control.answer = "process-crashed-and-restarted", False, "startupz"
+        supervisor.on_heartbeat("boot-bbbbbbbb", FULL)
+        await asyncio.sleep(0.2)
+        assert supervisor.state is GatewayState.STARTING
+        control.up, control.answer = True, None
+        await gate(supervisor, boot="boot-bbbbbbbb")
+    assert alerts.raised == []
+
+
+async def test_one_whose_start_only_the_readiness_check_saw_has_its_whole_time_again_too(make):
+    """Its heartbeat came before "started", so no look of the wait saw that it had started."""
+    control = FakeControl()
+    control.up = False  # a look between would say so; `ready` below says "started"
+    supervisor, alerts, _ = make(control=control, timing=slow(first_heartbeat=0.3, start_most=0.4, probe=5.0))
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: supervisor.probe_id is not None)
+        await asyncio.sleep(0.5)
+        control.running, control.answer = "process-crashed-and-restarted", "startupz"
+        supervisor.on_heartbeat("boot-bbbbbbbb", FULL)
+        await asyncio.sleep(0.2)
+        assert supervisor.state is GatewayState.STARTING
+        control.up, control.answer = True, None
+        await gate(supervisor, boot="boot-bbbbbbbb")
+    assert alerts.raised == []
+
+
+async def test_a_pause_during_the_last_look_wins(make):
+    control = FakeControl()
+    supervisor, alerts, _ = make(control=control, timing=slow(first_heartbeat=0.1))
+    looked = supervisor._stopped_by_login
+
+    async def by_login():
+        supervisor.pause()
+        return await looked()
+
+    supervisor._stopped_by_login = by_login
+    async with running(supervisor):
+        await wait_until(lambda: supervisor.state is not GatewayState.STARTING)
+        await asyncio.sleep(0.05)
+        assert (supervisor.state, supervisor.reason) == (GatewayState.HOLD, "paused")
+    assert alerts.raised == []
+
+
+async def test_a_look_that_raises_is_a_gateway_that_has_not_started(make):
+    control = FakeControl()
+
+    async def started():
+        raise RuntimeError("boom")
+
+    control.started = started
+    supervisor, alerts, _ = make(control=control, timing=slow())
+    async with running(supervisor):
+        await asyncio.sleep(0.4)
+        assert supervisor.state is GatewayState.STARTING
+        await gate(supervisor)
+    assert alerts.raised == []
+
+
+async def test_a_replaced_gateways_heartbeat_does_not_begin_the_new_ones_gate(make):
+    """Its files changed and its plugin did not: its last heartbeat was good, and said nothing of the new one."""
+    control = outlived()
+    supervisor, _, _ = make(control=control, timing=slow(first_heartbeat=0.5))
+    supervisor.on_heartbeat("boot-old-old", FULL)
+    async with running(supervisor):
+        await wait_until(lambda: control.starts == 1)
+        await asyncio.sleep(0.1)
+        assert supervisor.probe_id is None
+        await gate(supervisor, boot="boot-new-new")
+
+
+async def test_a_gateway_a_repair_could_not_stop_is_taken_back(make):
+    control = FakeControl()
+    supervisor, _, _ = make(control=control, timing=slow(repair_delay=0.05))
+
+    async def stop():
+        control.stops += 1
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)  # it runs on
+
+    control.stop = stop
+    async with running(supervisor):
+        await wait_until(lambda: control.starts == 2)
+        await gate(supervisor)
+
+
+async def test_the_owner_reads_once_that_a_start_takes_long(make):
+    control = FakeControl(ready="startupz")
+    control.up = False
+    supervisor, alerts, _ = make(control=control, timing=slow(slow_start=0.1))
+    async with running(supervisor):
+        await wait_until(lambda: alerts.raised)
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await asyncio.sleep(0.2)
+        control.answer, control.up = None, True
+        await gate(supervisor)
+    assert alerts.raised == [("host_slow", {})]
+
+
+class Upgrade:
+    """An upgrade that is under way until told otherwise."""
+
+    def __init__(self, supervisor):
+        self.on = True
+        supervisor.upgrading = lambda: self.on
+
+
+async def test_during_an_upgrade_a_failure_that_is_repaired_is_told_to_nobody(make):
+    supervisor, alerts, _ = make(timing=repairing())
+    upgrade = Upgrade(supervisor)
+    async with running(supervisor):
+        await wait_until(lambda: supervisor.reason == "repair")
+        await gate(supervisor)
+        upgrade.on = False
+        await asyncio.sleep(0.05)
+    assert alerts.raised == []
+    assert supervisor.last_failure is None
+
+
+@pytest.mark.parametrize("where", ["stopped", "at the gate"])
+async def test_an_upgrade_that_died_leaves_no_silence(make, where):
+    control = FakeControl()
+    timing = slow(repair_delay=60.0 if where == "stopped" else 0.02)
+    supervisor, alerts, _ = make(control=control, timing=timing)
+    upgrade = Upgrade(supervisor)
+    async with running(supervisor):
+        await wait_until(lambda: supervisor.last_failure is not None)
+        if where == "at the gate":
+            control.up = False
+            await wait_until(lambda: control.starts == 2)
+        assert alerts.raised == []
+        upgrade.on = False
+        await wait_until(lambda: alerts.raised)
+        await asyncio.sleep(0.05)
+    assert alerts.raised == [("host_failed", {"reason": "no_heartbeat"})]
+
+
+async def test_what_only_the_owner_cures_is_told_during_an_upgrade_too(make):
+    reason = "no model token: run klepa host login"
+    supervisor, alerts, _ = make(control=FakeControl(start=reason), timing=repairing())
+    Upgrade(supervisor)
+    async with running(supervisor):
+        await wait_until(lambda: alerts.raised)
+    assert alerts.raised == [("host_failed", {"reason": f"start: {reason}"})]
 
 
 # ---- repair step 1 (spec 9.4, acceptance 24) ------------------------------------------------------------------------
@@ -929,6 +1251,30 @@ async def test_a_channel_lost_while_paused_keeps_the_pause(make):
         assert (supervisor.state, supervisor.reason) == (GatewayState.HOLD, "paused")
 
 
+async def test_a_channel_that_keeps_dying_while_paused_is_told(make):
+    """#323: Resume comes through the channel, and nobody heard that it does not stay open."""
+    mono = Clock(1000.0)
+    channel = FakeChannel()
+    supervisor, alerts, _ = make(control=outlived(), mono=mono, channel=channel)
+    supervisor.pause()
+    async with running(supervisor):
+        for lost in range(1, 4):
+            channel.status = True
+            supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+            await wait_until(lambda: channel.is_open)
+            assert alerts.raised == []
+            closes = channel.closes
+            channel.status = False
+            mono.advance(31)
+            supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+            await wait_until(lambda before=closes: channel.closes > before)
+            if lost < 3:
+                assert alerts.raised == []
+        await wait_until(lambda: alerts.raised)
+        assert alerts.raised == [("channel_lost_paused", {})]
+        assert (supervisor.state, supervisor.reason) == (GatewayState.HOLD, "paused")
+
+
 async def test_a_new_boot_closes_the_channel_before_its_gate(make):
     channel = FakeChannel()
     supervisor, _, _ = make(channel=channel)
@@ -1191,7 +1537,7 @@ async def test_a_probe_made_again_near_the_end_gets_its_time_before_it_is_called
     async with running(supervisor):
         supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
         if asked == "the model":
-            await wait_until(lambda: supervisor.probe_key is not None)
+            await wait_until(lambda: probes.keys)  # it has begun: the refusal below is the next one's
             probes.refusals = [NOT_ADMITTED]
             supervisor.on_probe_turn(supervisor.probe_id)
             supervisor.on_probe_blocked()

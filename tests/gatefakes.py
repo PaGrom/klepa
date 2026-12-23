@@ -17,6 +17,7 @@ class FakeControl:
         self.starts = 0
         self.running: str | None = None
         self.login: str | None = None  # host login: "busy" while it runs, "stopped" once it stopped the gateway
+        self.up: Any = True  # /startupz says "started"; a slow gateway's says so later
 
     def login_state(self) -> str | None:
         state = self.login
@@ -32,7 +33,10 @@ class FakeControl:
             self.running = f"process-{self.starts}"
         return self.start_answer
 
-    async def ready(self) -> Any:
+    async def started(self) -> bool:
+        return bool(self.up)
+
+    async def ready(self, within: float | None = None) -> Any:
         if isinstance(self.answer, Exception):
             raise self.answer
         return self.answer

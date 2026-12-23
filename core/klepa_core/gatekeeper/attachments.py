@@ -31,8 +31,10 @@ from ..db import transaction
 from ..events import EventLog, utc_now_iso
 from ..fact_moves import ACTION as BACK_ACTION
 from ..fact_moves import FactMoves
+from ..forgetting import FORGET_ACTION, Forgetting
 from ..host.answers import ANSWER, QuickAnswers
-from ..host.queue import HostQueue
+from ..host.queue import PART_STRIDE, HostQueue
+from ..journal import message_of, thread_of
 from ..locale import Locale, available_locales, load_locale
 from ..notices import PAY_ACTION, Notices
 from ..nudges import NUDGE_ACTION, Nudges
@@ -69,6 +71,7 @@ _UNITS = (
 _RECORDINGS = frozenset({"voice", "audio", "video"})  # records whose reading is listening
 _GONE = ("deadline:", "fact_change:")  # the buttons of the digest's offers and of a changed deadline's question
 _CANCEL = "cancel:"
+HELD_WORDS_AMONG = 50  # the chat's last messages, among which a cancel word may wait for a file
 
 
 @dataclass(frozen=True)
@@ -116,8 +119,11 @@ class Attachments:
         self.fact_moves: FactMoves | None = None  # bills PR 2a: "Put back" under a moved deadline's message
         self.notices: Notices | None = None  # bills PR 2a: "Not needed" under a filing's message, and Yes/No
         self.nudges: Nudges | None = None  # bills PR 2b: a ✅ per bill under the morning's bills
+        self.forgetting: Forgetting | None = None  # #627: more lines of a forgotten thing than go by themselves
         self.workflow_buttons: WorkflowButtons | None = None  # stage 5: approval cards, offers and rollbacks
         self.answers: QuickAnswers | None = None  # quick answers under the model's question (the owner, 2026-12-04)
+        # the channel's: a file sent in the chat and topic before this message has no batch yet (host/intake.py)
+        self.coming: Callable[[int, int, int | None], bool] = lambda chat, message, thread: False
 
     # ---- what is being read -----------------------------------------------------------------------------------------
     def pending(self, chat_id: int) -> list[sqlite3.Row]:
@@ -245,14 +251,15 @@ class Attachments:
         self.wake.set()
         return True
 
-    def cancel_word(self, chat_id: int, message_id: int, text: str) -> bool:
+    def cancel_word(self, chat_id: int, message_id: int, text: str, thread: int | None = None) -> bool:
         """A message of only a cancel word while the chat's files are read is Core's: True when it took it, also when
         it took it before a crash and comes again."""
-        word = text.strip().strip(".!?…").strip().casefold()
-        if word not in self.words:
+        if not self.is_cancel_word(text):
             return False
         if self._word_kept(chat_id, message_id):
             return True
+        if self.coming(chat_id, message_id, thread):
+            return False  # it may mean a file whose batch is not made yet: it waits for it (`cancel_held`)
         pending = self.pending(chat_id)
         if not pending:
             return False  # nothing is read: the word is the person's to the model
@@ -261,13 +268,69 @@ class Attachments:
             return True
         return self.cancel(int(pending[0]["id"]), word=(chat_id, message_id))
 
+    def is_cancel_word(self, text: str) -> bool:
+        return text.strip().strip(".!?…").strip().casefold() in self.words
+
+    def cancel_held(self) -> None:
+        """A cancel word sent right after a file came before Core had made the file's batch, so it found nothing being
+        read and waits as a text for the file's turn (#342, #562). Once the batch is there and still read, the word does
+        what it says."""
+        chats = self.conn.execute(  # by the index of the batches not answered yet
+            "SELECT DISTINCT m.chat_id FROM host_message m WHERE m.kind = 'attachment' AND m.answered_at IS NULL"
+        ).fetchall()
+        for (chat,) in chats:
+            for row in self._held_words(int(chat)) if self.pending(int(chat)) else ():
+                message_id = int(row["message_id"])
+                if self.coming(int(chat), message_id, thread_of(self._sent(row))):
+                    continue
+                before = [
+                    batch
+                    for batch in self.pending(int(chat))  # anew: the word before this one may have ended one
+                    if batch["sender_id"] == row["sender_id"] and self._last_part(batch) < message_id
+                ]
+                if len(before) > 1:
+                    self._ask(int(chat), message_id, before)
+                elif before:
+                    self.cancel(int(before[0]["id"]), word=(int(chat), message_id))
+
+    def _last_part(self, batch: sqlite3.Row) -> int:
+        """The Telegram message of the batch's last file: one batch may take files sent before a word and after it, and
+        the word does not mean those after, so it leaves such a batch alone."""
+        keys = self.conn.execute(  # telegram:<chat>:<message id>, the sending this batch holds, not another of it
+            "SELECT arrival_key FROM host_message_item WHERE host_message_id = ? AND arrival_key IS NOT NULL",
+            (batch["id"],),
+        ).fetchall()
+        return max(int(part) % PART_STRIDE for part in (batch["message_id"], *(key.split(":")[-1] for (key,) in keys)))
+
+    def _held_words(self, chat_id: int) -> list[sqlite3.Row]:
+        """Of the chat's last messages, the person's own cancel words that wait for a file's turn."""
+        rows = self.conn.execute(
+            "SELECT m.* FROM (SELECT * FROM host_message WHERE chat_id = ? ORDER BY id DESC LIMIT ?) m "
+            "WHERE m.kind = 'text' AND m.spooled_at IS NOT NULL AND m.forwarded = 0 AND m.answered_at IS NULL "
+            "AND m.missed_at IS NULL AND m.cancelled_at IS NULL AND m.joined_to IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id) "
+            "AND NOT EXISTS (SELECT 1 FROM host_update u WHERE u.host_message_id = m.id) ORDER BY m.id",
+            (chat_id, HELD_WORDS_AMONG),
+        ).fetchall()
+        return [row for row in rows if self.is_cancel_word(str(self._sent(row).get("text") or ""))]
+
+    def _sent(self, row: sqlite3.Row) -> dict[str, Any]:
+        update = row["source_update_id"]
+        return message_of(self.queue.journal.get(update) if isinstance(update, int) else None)
+
     def _keep_word(self, chat_id: int, message_id: int) -> None:
-        """A cancel word Core took, as a message the host is never given; in the caller's transaction."""
+        """A cancel word Core took, as a message the host is never given; in the caller's transaction. One that was held
+        as a text is that word now."""
         now = self.clock()
         self.conn.execute(
             "INSERT OR IGNORE INTO host_message(source_update_id, kind, chat_id, message_id, sender_id, date, "
             "created_at, answered_at) VALUES (NULL, 'word', ?, ?, ?, ?, ?, ?)",
             (chat_id, message_id, chat_id, int(now), now, now),
+        )
+        self.conn.execute(
+            "UPDATE host_message SET kind = 'word', answered_at = ? WHERE chat_id = ? AND message_id = ? "
+            "AND kind = 'text' AND answered_at IS NULL",
+            (now, chat_id, message_id),
         )
 
     def _word_kept(self, chat_id: int, message_id: int) -> bool:
@@ -378,6 +441,12 @@ class Attachments:
                 answer = None  # bills PR 2a: a payment placed, or left open
             elif action.startswith(NUDGE_ACTION) and self.nudges is not None and self.nudges.pressed(row, c.person_id):
                 answer = None  # bills PR 2b: a bill's periods paid
+            elif (
+                action.startswith(FORGET_ACTION)
+                and self.forgetting is not None
+                and self.forgetting.pressed(row, c.person_id)
+            ):
+                answer = None  # #627: many lines of a forgotten thing go from the person's notes
             elif action.startswith(_GONE):  # bills PR 2a: the digest's offers and the fact-change question are gone
                 self._gone(row)
             elif (
@@ -458,7 +527,9 @@ class Attachments:
 
     # ---- the interim answer -----------------------------------------------------------------------------------------
     def tick(self) -> None:
-        """Interim answers that are due, and edits of those whose reading ended."""
+        """Interim answers that are due, and edits of those whose reading ended; before them, what a held cancel word
+        ends."""
+        self.cancel_held()
         due = self.conn.execute(
             "SELECT m.* FROM host_message m LEFT JOIN host_update u ON u.host_message_id = m.id "
             "WHERE m.kind='attachment' AND m.interim_key IS NULL AND m.answered_at IS NULL "

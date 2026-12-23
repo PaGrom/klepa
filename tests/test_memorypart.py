@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from klepa_core.host.memorypart import BUDGET, HINT, memory_part
+from klepa_core.host.memorypart import BUDGET, HINT, HINT_OFF, memory_part
 
 
 def test_with_nothing_stored_the_turn_gets_only_the_hint(tmp_path: Path):
@@ -13,6 +13,18 @@ def test_the_notes_then_the_skills_newest_first(tmp_path: Path):
     (tmp_path / "MEMORY.md").write_text("member1 prefers short answers.\n")
     part = memory_part(tmp_path, [("tax-letters", "How member1 files tax letters"), ("old-one", "An older skill")])
     assert part.index(HINT) < part.index("member1 prefers") < part.index("- tax-letters:") < part.index("- old-one:")
+
+
+def test_while_the_notes_are_off_nothing_of_them_is_shown_or_offered(tmp_path: Path):
+    """#627: after a restore, until what was to be forgotten is out of them."""
+    (tmp_path / "MEMORY.md").write_text("member1 prefers short answers.\n")
+    part = memory_part(tmp_path, [("tax-letters", "How member1 files tax letters")], notes_off=True)
+    assert HINT_OFF in part
+    assert "- tax-letters:" in part
+    assert "prefers" not in part
+    assert "memory_search" not in part
+    assert "klepa__recall" in part
+    assert "pre-compaction memory flush" in part  # OpenClaw runs its flush under this prompt
 
 
 def test_the_part_keeps_to_its_budget_on_a_line_boundary(tmp_path: Path):

@@ -108,11 +108,13 @@ class Call:
     tool: str
     arguments: dict[str, Any] = field(default_factory=dict)
     raw: str | None = None  # the arguments exactly as the model writes them, when a test needs odd JSON
+    delay: float = 0.0
 
 
 @dataclass
 class Fail:
     status: int  # what the provider answers instead: 401 for a token that stopped working, 529 when it is busy
+    code: str | None = None  # the provider's own word for it (#815)
 
 
 # The error type a provider gives with each status: OpenClaw's report, and so the failure's kind, depends on it.
@@ -220,11 +222,11 @@ class FakeModel:
         probe = self.answer_probes and "Klepa start check" in request.human
         decision = Say("OK") if probe else self.script(request)
         self._calls += 1
-        if isinstance(decision, Say) and decision.delay:
+        if not isinstance(decision, Fail) and decision.delay:
             await asyncio.sleep(decision.delay)
         if isinstance(decision, Fail):
             kind = ERROR_TYPES.get(decision.status, "api_error")
-            error = {"error": {"message": "refused by the test", "type": kind}}
+            error = {"error": {"message": "refused by the test", "type": kind, "code": decision.code}}
             return web.json_response(error, status=decision.status)
         if isinstance(decision, Call):
             arguments = decision.raw if decision.raw is not None else json.dumps(decision.arguments)

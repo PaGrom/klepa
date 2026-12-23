@@ -99,16 +99,19 @@ class ChannelCore:
         mp.setattr(app, "_channel", self._channel)
         mp.setattr(app, "_agent_probes", lambda cfg, events: (self._probe, self._forget))
         mp.setattr(app, "_agent_rpc", lambda cfg: self._agent_rpc)
+        mp.setattr(app, "_notes_search", lambda cfg: self._found_nothing)
         mp.setattr(app, "_raw_updates", lambda cfg: self._raw)
         mp.setattr(app, "_raw_album", lambda cfg: self._raw_album)
         mp.setattr(app, "_memory_search", lambda cfg, alerts: True)
         mp.setattr(app, "_main_prune", lambda *a, **k: None)
         mp.setattr(app, "_job_reset", lambda cfg: self._yes)
-        mp.setattr(app, "_forget_chat", lambda cfg: self._yes)
-        mp.setattr(app, "_remake_chat", lambda cfg: self._yes)
+        mp.setattr(app, "_forget_chat", lambda cfg: self._begun)
+        mp.setattr(app, "_remake_chat", lambda cfg: self._begun)
         mp.setattr(app, "_gateway_made", lambda cfg: self._none_made)
         mp.setattr(app.sessions, "delete_one", lambda *args: True)  # a reminder's words turn
-        mp.setattr(app.sessions, "begin_anew", lambda *args, **kw: "reset")  # a cut turn OpenClaw gave up
+        mp.setattr(
+            app.sessions, "begin_anew", lambda *args, **kw: app.sessions.Begun("reset")
+        )  # a cut turn OpenClaw gave up
         mp.setattr(rt, "openclaw_json", self._refused)
         mp.setattr(app.gatewaycall, "call", self._refused)
         mp.setattr(app.gatewaycall, "call_blocking", self._refused)
@@ -125,6 +128,9 @@ class ChannelCore:
 
     async def _yes(self, *args: Any) -> bool:
         return True
+
+    async def _begun(self, *args: Any) -> Any:
+        return app.sessions.Begun("reset")
 
     async def _none_made(self) -> set[str]:
         return set()
@@ -159,6 +165,9 @@ class ChannelCore:
     async def _forget(self, key: str) -> bool:
         self.calls.append(("forget", key))
         return True
+
+    async def _found_nothing(self, agent: str, query: str) -> dict[str, Any]:
+        return {"agentId": agent, "results": []}
 
     async def _agent_rpc(self, params: dict[str, object]) -> dict[str, object]:
         self.calls.append(("job", params))

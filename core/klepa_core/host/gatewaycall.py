@@ -31,7 +31,7 @@ PROTOCOL = 4
 SCOPES = {
     "channels.status": "operator.read",
     "sessions.list": "operator.read",
-    "memory.search": "operator.read",  # nothing calls it yet: the forget of a note will (#627)
+    "memory.search": "operator.read",
     "agent": "operator.write",
     "channels.start": "operator.admin",
     "channels.stop": "operator.admin",

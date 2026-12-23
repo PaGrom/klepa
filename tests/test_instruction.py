@@ -16,6 +16,7 @@ def test_the_instruction_names_exactly_cores_tools():
     from klepa_core.host.instruction import (
         EXTRACTOR_TOOLS,
         FILING_TOOLS,
+        FORGET_TOOLS,
         NUDGE_TOOLS,
         READER_TOOLS,
         REMINDER_TOOLS,
@@ -26,7 +27,8 @@ def test_the_instruction_names_exactly_cores_tools():
     text = instruction("en")
     assert all(name in text for name in TOOLS)
     assert "klepa__save_text" not in TOOLS
-    every = {*TOOLS, *READER_TOOLS, *WEEK_TOOLS, *EXTRACTOR_TOOLS, *REMINDER_TOOLS, *FILING_TOOLS, *NUDGE_TOOLS, MODULE}
+    background = {*WEEK_TOOLS, *EXTRACTOR_TOOLS, *REMINDER_TOOLS, *FILING_TOOLS, *NUDGE_TOOLS, *FORGET_TOOLS, MODULE}
+    every = {*TOOLS, *READER_TOOLS, *background}
     assert sorted(every) == sorted(f"klepa__{tool.name}" for tool in CORE_TOOLS)
     reader = reader_instruction()
     assert all(name in reader for name in READER_TOOLS)
@@ -320,7 +322,8 @@ def test_every_tool_core_allows_a_run_is_one_its_agent_is_shown():
     from klepa_core.host.reference import shown_tools
 
     source = inspect.getsource(adapter.AdapterServer._prompt_built)
-    named = set(re.findall(r"\b([A-Z]+_TOOLS|TOOLS)\b", source)) - {"FLUSH_TOOLS", "REVIEW_TOOLS"}  # OpenClaw's own
+    own = {"FLUSH_TOOLS", "REVIEW_TOOLS", "NOTES_TOOLS"}  # OpenClaw's
+    named = set(re.findall(r"\b([A-Z]+_TOOLS|TOOLS)\b", source)) - own
     of_members = {"TOOLS", "REMINDER_TOOLS"}
     assert of_members < named
     for name in named:

@@ -733,10 +733,24 @@ function promptFacts(event: HookFacts | undefined): Record<string, Json | undefi
 // ---- which message a run answers: its prompt is not always the message's text (a forward's header, a mention) ----
 const DISPATCHED = Symbol.for("klepa-adapter.dispatched");
 const ATTEMPTS = Symbol.for("klepa-adapter.attempts");
+const REFUSALS = Symbol.for("klepa-adapter.refusals");
 const KEEP_DISPATCHED = 50; // per session; a run may wait long behind another
 const DISPATCHED_MS = 3_600_000;
 const ANSWERS = Symbol.for("klepa-adapter.answers");
 const FORWARD_LINE = /^\[Forwarded from [^\n]*\]$/gm;
+
+/** The runs whose request the provider refused, and its code (#815): agent_end comes before the run's reply. */
+function runRefusals(): Map<string, string> {
+  const store = globalThis as unknown as Record<symbol, Map<string, string> | undefined>;
+  store[REFUSALS] ??= new Map();
+  return store[REFUSALS];
+}
+
+/** The refusal's code, unless OpenClaw itself names another reason of the failure with the reply. */
+function refusalOf(runId: string, payload: Record<string, unknown>): string | undefined {
+  const named = failureKind(payload.text, payload.failure);
+  return named === "request" || named === "other" ? runRefusals().get(runId) : undefined;
+}
 
 /** How many attempts OpenClaw made of each run: a prompt is built for each. */
 function runAttempts(): Map<string, number> {
@@ -1093,6 +1107,12 @@ export function remember(runs: Set<string>, runId: string, keep = KEEP_RUNS): vo
   }
 }
 
+function keepLast<T>(kept: Map<string, T>, key: string, value: T): void {
+  kept.delete(key);
+  kept.set(key, value);
+  if (kept.size > KEEP_RUNS) kept.delete(kept.keys().next().value as string);
+}
+
 // OpenClaw wraps a blocked turn's text: "Your message could not be sent: <text> (blocked by <plugin>)" (spike
 // report, point 15). The person reads Core's text alone.
 const BLOCK_WRAPPER = /^Your message could not be sent: ([\s\S]*?)(?: \(blocked by [\w.-]+\))?$/;
@@ -1114,6 +1134,23 @@ export function assistantError(messages: unknown): string | undefined {
   return undefined;
 }
 
+/** The provider refused the request itself, not its sign-in, its limits or its length (#815): the error's own code, for
+ * the owner's alert, never its text. What it dislikes may stand anywhere in the conversation, so every later message of
+ * it may be refused too. undefined: the run's last answer is no such refusal. */
+export function requestRefusal(messages: unknown): string | undefined {
+  const error = assistantError(messages);
+  if (error === undefined) return undefined;
+  const last = (messages as unknown[]).findLast((message) => isRecord(message) && message.role === "assistant") as Record<string, unknown>;
+  // a sign-in, a balance and a limit are refused so too, and no new conversation mends them
+  const kind = failureKind(error);
+  if (kind !== "request" && !(kind === "other" && last.errorType === "invalid_request_error")) return undefined;
+  const code = typeof last.errorCode === "string" && /^[a-z0-9_]{1,64}$/i.test(last.errorCode) ? last.errorCode : "invalid_request";
+  return TOO_LONG.test(code) || TOO_LONG.test(error) || ACCOUNT.test(code) ? undefined : code;
+}
+
+const ACCOUNT = /api_key|auth|billing|quota|rate_limit|credit/i;
+const TOO_LONG = /context[_ ](?:length|window)|prompt is too long|too many tokens/i; // OpenClaw compacts those itself
+
 // OpenClaw 2026.12's own reason for a failed reply (payload.failure.failoverReason, #485), as Core's kinds
 const FAILOVER_KINDS: Record<string, string> = {
   auth: "auth",
@@ -1126,6 +1163,7 @@ const FAILOVER_KINDS: Record<string, string> = {
   route_unavailable: "provider",
   timeout: "timeout",
   context_overflow: "context",
+  format: "request",
   model_not_found: "model",
 };
 
@@ -1139,6 +1177,12 @@ export function failureKind(error: unknown, failure?: unknown): string {
   if (status === "401" || status === "403") return "auth";
   if (status === "402") return "billing";
   if (status === "429") return "rate_limit";
+  if (status === "400" || status === "422") {  // #815: some providers say so of an empty balance or a spent limit too
+    if (/credit balance|billing|insufficient_quota/i.test(text)) return "billing";
+    if (/usage limit|rate limit|quota/i.test(text)) return "rate_limit";
+    if (/api key|authentication/i.test(text)) return "auth";
+    return TOO_LONG.test(text) ? "context" : "request";
+  }
   if (status !== undefined && status.startsWith("5")) return "provider";
   // auth: the owner must log in again (a refused, scope-less or expired token)
   const auth = /HTTP 401|HTTP 403|authentication|Couldn't sign in to the AI service|isn't accepting your login/i;
@@ -1146,7 +1190,8 @@ export function failureKind(error: unknown, failure?: unknown): string {
   if (auth.test(text) || access.test(text)) return "auth";
   // kinds that tell the owner what to do (the final review of 2a): the account, the conversation, the disk, the model
   if (/reported a billing problem|HTTP 402/i.test(text)) return "billing";
-  if (/couldn't accept this (?:conversation|request)/i.test(text)) return "context";
+  if (/couldn't accept this conversation/i.test(text)) return "context";
+  if (/couldn't accept this request|^LLM request rejected/i.test(text)) return TOO_LONG.test(text) ? "context" : "request";
   if (/couldn't save your conversation|permission to save your conversation/i.test(text)) return "storage";
   if (/This model was not found/i.test(text)) return "model";
   if (/HTTP 429|rate limit|needs a short break/i.test(text)) return "rate_limit";
@@ -1203,7 +1248,7 @@ export function toolAllowed(name: string, params: unknown, allowed: ReadonlySet<
       const paths = patchPaths(given.input);
       return paths.length > 0 && paths.every((path) => isNote(path, MEMORY_NOTE));
     }
-    case "memory_search":  // its corpus is pinned by before_tool_call (pinnedParams)
+    case NOTES_SEARCH:  // before_tool_call asks Core, and pins its corpus (pinnedParams)
     case WEB_SEARCH:  // Core is asked about each query (before_tool_call)
       return true;
     default:
@@ -1211,7 +1256,8 @@ export function toolAllowed(name: string, params: unknown, allowed: ReadonlySet<
   }
 }
 
-const PINNED_CORPUS = new Set(["memory_search", "memory_get"]);
+const NOTES_SEARCH = "memory_search";
+const PINNED_CORPUS = new Set([NOTES_SEARCH, "memory_get"]);
 
 /** #518: the member's notes only, never sessions or a wiki should one be turned on; with no corpus OpenClaw searches
  * every source it indexes, so the corpus is always set, not checked. */
@@ -1243,26 +1289,25 @@ export function searchParams(params: unknown): Record<string, unknown> {
 
 type Verdict = { block: true; blockReason: string } | { block?: undefined; params: Record<string, unknown> } | undefined;
 
-/** Core's word on one search (#63). Anything but its plain yes, its silence too, keeps the query here. */
-async function askSearch(
-  link: CoreLink, warn: (reason: string) => void, runId: string, toolCallId: string | undefined, written: unknown,
+/** Core's word on one search. Anything but its plain yes, its silence too, keeps it from being made. */
+async function askCore(
+  link: CoreLink, warn: (reason: string) => void, kind: string, runId: string, toolCallId: string | undefined,
+  facts: Record<string, unknown>, params: Record<string, unknown>,
 ): Promise<Verdict> {
   if (toolCallId === undefined) return { block: true, blockReason: UNCHECKED };
-  const params = searchParams(written);
   try {
-    const query = params.query as string | undefined;
-    const answer = await link.send(WEB_SEARCH, { run_id: runId, tool_call_id: toolCallId, query });
+    const answer = await link.send(kind, { run_id: runId, tool_call_id: toolCallId, ...facts });
     if (answer.allow === true) return { params };
     return { block: true, blockReason: typeof answer.reason === "string" && answer.reason ? answer.reason : UNCHECKED };
   } catch (error) {
-    warn(`web_search: ${why(error)}`);
+    warn(`${kind}: ${why(error)}`);
     return { block: true, blockReason: UNCHECKED };
   }
 }
 
-/** Only a web search waits for Core; every other call is answered at once. */
+/** Only a search waits for Core; every other call is answered at once. */
 interface BeforeToolCall {
-  (event: HookFacts & { toolName: typeof WEB_SEARCH }, ctx: HookFacts | undefined): Promise<Verdict>;
+  (event: HookFacts & { toolName: typeof WEB_SEARCH | typeof NOTES_SEARCH }, ctx: HookFacts | undefined): Promise<Verdict>;
   (event: HookFacts | undefined, ctx: HookFacts | undefined): Verdict;
 }
 
@@ -1561,7 +1606,7 @@ export class Masker {
     const numbers = new Set(rows.map((row) => row.stand_in.slice("member".length)));
     const any = pattern(`(?<!\\d)(?:${[...ids.keys()].join("|")})(?!\\d)`, "g");
     return next.replace(any, (id: string, at: number, whole: string) => {
-      const inStandIn = numbers.has(id) && /\b(?:member|surname|user)$/i.test(whole.slice(Math.max(0, at - 8), at));
+      const inStandIn = numbers.has(id) && /(?:member|surname|user)$/i.test(whole.slice(Math.max(0, at - 8), at));
       return inStandIn ? id : (ids.get(id) ?? id);
     });
   }
@@ -1991,9 +2036,11 @@ function guardJson(value: string, masker: Masker): string {
   return next === parsed ? value : JSON.stringify(next);
 }
 
-/** Whether a field is an id of the provider's own: a call's, its result's, an item's. */
+/** Whether a field is an id of the provider's own: a call's, its result's, an item's; or the name of the tool called. */
 function isWireId(key: string, value: Record<string, unknown>): boolean {
-  return WIRE_IDS.has(key) || (key === "id" && typeof value.type === "string" && WITH_AN_ID.has(value.type));
+  if (WIRE_IDS.has(key)) return true;
+  if (key === "id") return typeof value.type === "string" && WITH_AN_ID.has(value.type);
+  return key === "name" && ("arguments" in value || value.type === "tool_use"); // the called tool's: klepa__search-2
 }
 
 function guardValue(value: unknown, masker: Masker, level: Level): unknown {
@@ -2320,10 +2367,21 @@ export function hookHandlers(
     link.send("send_cancelled", { reason: kind, chat_id: chat }).catch((error: unknown) => warn(`send_cancelled: ${why(error)}`));
     return { cancel: true };
   };
+  /** The run whose reply this is, when the provider refused its request and the person has read nothing of it yet. */
+  const refusedRun = (event: HookFacts | undefined, ctx: HookFacts | undefined): Record<string, Json | undefined> | undefined => {
+    const runId = text(event?.runId ?? ctx?.runId);
+    if (runId === undefined || !isRecord(event?.payload) || event.payload.isError !== true) return undefined;
+    const code = refusalOf(runId, event.payload);
+    if (code === undefined || !passedRuns().has(runId) || internalRuns().has(runId)) return undefined;
+    return recentReplies().some((reply) => reply.runId === runId) 
+      ? undefined
+      : { run_id: runId, error_code: code, forwarded: forwardedRuns().has(runId) ? true : undefined };
+  };
   const pushSpool = () => {
     spool.push(link).catch((error: unknown) => warn(`spooled: ${why(error)}`));
   };
-  return {
+  let asBefore: (event: HookFacts | undefined, ctx: HookFacts | undefined) => unknown = () => undefined;
+  const hooks = {
     async before_dispatch(event: HookFacts | undefined, ctx: HookFacts | undefined) {
       const pressed = typeof event?.content === "string" ? BARE_PRESS.exec(event.content) : null;
       if (pressed !== null) {
@@ -2484,8 +2542,14 @@ export function hookHandlers(
         if (runId === undefined || listed === undefined || !toolAllowed(name, event?.params, listed)) {
           return { block: true, blockReason: TOOLS_ONLY };
         }
-        if (name === WEB_SEARCH) return askSearch(link, warn, runId, text(ctx?.toolCallId ?? event?.toolCallId), event?.params);
+        const callId = text(ctx?.toolCallId ?? event?.toolCallId);
+        if (name === WEB_SEARCH) {
+          const params = searchParams(event?.params);
+          return askCore(link, warn, name, runId, callId, { query: params.query }, params);
+        }
         const pinned = pinnedParams(name, event?.params);
+        // #627: OpenClaw's index may still hold a line that was to be forgotten; Core knows whose, and until when
+        if (name === NOTES_SEARCH) return askCore(link, warn, name, runId, callId, { session_key: ctx?.sessionKey }, pinned ?? {});
         return pinned === undefined ? undefined : { params: pinned };
       }
       const toolCallId = text(ctx?.toolCallId ?? event?.toolCallId);
@@ -2558,9 +2622,18 @@ export function hookHandlers(
     },
     // The reply goes as text: a MEDIA line would make OpenClaw drop the whole reply when the download fails (spike
     // report, points 11 and 18).
-    reply_payload_sending(event: HookFacts | undefined, ctx: HookFacts | undefined) {
+    reply_payload_sending(event: HookFacts | undefined, ctx: HookFacts | undefined, asked = false) {
       const incoming = event?.payload;
       if (!isRecord(incoming)) return undefined;
+      const refused = asked ? undefined : refusedRun(event, ctx);
+      if (refused !== undefined) {
+        // #815: the provider refused the request itself. Core may begin the conversation anew and answer the message
+        // again: then no words of failure leave. OpenClaw waits for this hook; what goes wrong here changes nothing
+        return link
+          .send("turn_refused", refused)
+          .then((answer) => answer.again === true, () => false)
+          .then((again) => (again ? cancelled("refused", chatOf(ctx)) : asBefore(event, ctx))) as never;
+      }
       // #485: the model's stand-ins back to real values first, before the reply is defused, kept for
       // a lost send and approved, so all of them see what the person reads
       const unmasked = typeof incoming.text === "string" ? masker.unmaskReply(incoming.text) : incoming.text;
@@ -2578,7 +2651,9 @@ export function hookHandlers(
         // the owner. OpenClaw's agent_end says success for a turn whose error it surfaced as the reply.
         const error = payload.isError === true;
         const forwarded = forwardedRuns().has(runId) ? true : undefined; // later runs see it too
-        const fields = { run_id: runId, error, error_kind: error ? failureKind(payload.text, payload.failure) : undefined, forwarded };
+        const code = error ? refusalOf(runId, payload) : undefined;
+        const kind = code !== undefined ? "request" : failureKind(payload.text, payload.failure);
+        const fields = { run_id: runId, error, error_kind: error ? kind : undefined, error_code: code, forwarded };
         void retries.send(link, "turn_reply", fields);
       }
       const failed = payload.isError === true && failure !== undefined && passed;
@@ -2710,6 +2785,9 @@ export function hookHandlers(
         const lastError = assistantError(event?.messages);
         const attempt = runId === undefined ? undefined : runAttempts().get(runId); // sent again late, it ends no later one
         const success = event?.success === true && lastError === undefined;
+        const refusal = requestRefusal(event?.messages);
+        if (runId !== undefined && refusal !== undefined) keepLast(runRefusals(), runId, refusal);
+        else if (runId !== undefined) runRefusals().delete(runId); // a later attempt ended otherwise
         const allowed = runId === undefined ? undefined : runTools().get(runId);
         if (runId !== undefined && allowed !== undefined) {
           try {  // a dead name beside a later one is no loss
@@ -2766,6 +2844,8 @@ export function hookHandlers(
     },
 
   };
+  asBefore = (event, ctx) => hooks.reply_payload_sending(event, ctx, true);
+  return hooks;
 }
 
 /** The value at a dotted key of the gateway's configuration, or undefined when any part is missing. */

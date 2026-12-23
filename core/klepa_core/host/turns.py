@@ -16,7 +16,7 @@ from typing import NamedTuple
 from ..db import transaction
 from ..topics import CHAT, topic_purpose
 from .agents import MAIN, Agents
-from .queue import HostQueue
+from .queue import PART_STRIDE, HostQueue
 
 TURN_TTL_SECONDS = 600.0  # a registration is short-lived (spec 4.5)
 JOB_PREFIX = "job-"  # Core's background jobs through the agent RPC (1b-4)
@@ -356,7 +356,8 @@ class TurnRegistry:
         if host_message_id is None:
             return None
         row = self.conn.execute("SELECT message_id FROM host_message WHERE id = ?", (host_message_id,)).fetchone()
-        return int(row[0]) if row is not None and row[0] is not None else None
+        # a later file of an album is known by an id of Core's own (queue.PART_STRIDE), which no reply may name (#344)
+        return int(row[0]) % PART_STRIDE if row is not None and row[0] is not None else None
 
     def reopen(self, run_id: str) -> int | None:
         """Channel mode: OpenClaw failed to send the run's reply, so the rows its end closed have no answer (1b-2b).
@@ -393,6 +394,20 @@ class TurnRegistry:
             "reached_model_at = COALESCE(reached_model_at, ?) WHERE run_id=?",
             (self.clock(), int(ok), self.clock(), run_id),
         )
+        row = self.conn.execute(
+            "SELECT m.kind, m.id FROM host_run r JOIN host_message m ON m.id = r.host_message_id WHERE r.run_id=?",
+            (run_id,),
+        ).fetchone()
+        return None if row is None else (str(row["kind"]), int(row["id"]))
+
+    def message_of(self, run_id: str) -> int | None:
+        """The message a run is registered on."""
+        row = self.conn.execute("SELECT host_message_id FROM host_run WHERE run_id = ?", (run_id,)).fetchone()
+        return None if row is None or row[0] is None else int(row[0])
+
+    def blocked(self, run_id: str) -> tuple[str, int] | None:
+        """A run refused at its start is over, and never reached the model: its message's kind and id, as `replied`."""
+        self.ended(run_id)
         row = self.conn.execute(
             "SELECT m.kind, m.id FROM host_run r JOIN host_message m ON m.id = r.host_message_id WHERE r.run_id=?",
             (run_id,),

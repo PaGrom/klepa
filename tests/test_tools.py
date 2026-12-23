@@ -840,6 +840,7 @@ async def test_a_persons_turn_calls_a_module_each_time_it_asks(box):
         {"extraction": (1, "r1")},
         {"week": 1},
         {"nudge": 1},
+        {"look": 1},
         {"reminder": 1},
         {"arrange": (1, ("r1",))},
         {"filing": (1, "r1", "personal:member", True)},

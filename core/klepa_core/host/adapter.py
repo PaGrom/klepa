@@ -8,7 +8,7 @@ security (spec 4.5).
 Messages: `heartbeat` every 5 s; `dispatch` from before_dispatch, `press` from a button, `spooled` for what Core
 missed; `prompt_built` from before_prompt_build; `turn_start` from before_agent_run; `turn_reply`, `turn_end` and
 `turn_sent` for how the turn went; `send_cancelled` for a text the plugin kept from leaving; `web_search` before a
-query leaves (#63).
+query leaves (#63); `memory_search` before a search of a member's notes (#627).
 """
 
 from __future__ import annotations
@@ -40,13 +40,16 @@ from ..keys import ensure_private_dir
 from ..knowledge import Knowledge
 from ..locale import Locale
 from .agents import MAIN
+from .forgetsearch import SEARCH_OFF
 from .instruction import (
     ARRANGE_TOOLS,
     EXTRACTOR_TOOLS,
     FILING_TOOLS,
     FLUSH_TOOLS,
+    FORGET_TOOLS,
     MEMBER_EXTRA,
     MODULE,
+    NOTES_TOOLS,
     NUDGE_TOOLS,
     READER_TOOLS,
     REMINDER_TOOLS,
@@ -56,6 +59,7 @@ from .instruction import (
     arrange_instruction,
     extractor_instruction,
     filing_instruction,
+    forget_instruction,
     internal_instruction,
     nudge_instruction,
     reader_instruction,
@@ -64,6 +68,8 @@ from .instruction import (
     week_instruction,
 )
 from .queue import HostQueue
+from .reader import BLOCKED
+from .repair import refusal_code
 from .runkind import INTERNAL_KINDS, RunKind, agent_of, run_kind
 from .served import clean
 from .supervisor import PROBE_BLOCK, Supervisor
@@ -81,6 +87,7 @@ SEQ_WINDOW = 256
 HABITS_MAX = 400  # the writing person's habits after Core's instruction (stage 3a)
 _BOOT_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 _RUN_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
+INTERNAL_SECONDS = 3600.0  # after this an internal run without an end counts as over (#627)
 INTERNAL_KEEP = 200  # internal runs Core remembers until their end (#494 part C)
 _CORE_TOOL = re.compile(r"klepa__([a-z_]{1,40})")
 SEARCH_KEEP = 200  # and the runs that may search the web (#63)
@@ -134,7 +141,9 @@ def _reason(message: dict[str, Any]) -> str:
     return error if isinstance(error, str) and re.fullmatch(r"[a-z_]{1,32}", error) else "other"
 
 
-SEND_CANCELLED = frozenset({"notice", "no_run", "error", "unapproved", "empty"})  # the plugin's allow-list (1b-6)
+SEND_CANCELLED = frozenset(
+    {"notice", "no_run", "error", "unapproved", "empty", "refused"}
+)  # the plugin's allow-list (1b-6)
 
 
 class BootSequence:
@@ -203,7 +212,8 @@ class AdapterServer:
         self.reader: Any = None  # the background reader (stage 2c-2): its turns' replies end its readings
         self.voice: Any = None  # reminders in the model's words (2026-12-18): their turns run beside the reader's
         self._model_probe_runs: dict[str, int] = {}  # the gate's model probe, by its run id
-        self._internal_runs: dict[str, tuple[str, str]] = {}  # #494 part C: a flush's or review's kind and agent
+        # #494 part C: a flush's or review's kind and agent, with its gateway's boot and when it started
+        self._internal_runs: dict[str, tuple[str, str, str | None, float]] = {}
         self.searches: WebSearches | None = None  # #63: the check and the log of every web search
         self.searchers: frozenset[str] = frozenset()  # the people it is on for
         self.modules: ModuleHub | None = None  # #635: what each person's modules can do
@@ -217,8 +227,12 @@ class AdapterServer:
         self.recent: Any = None  # 1b-6: what Klepa itself sent the person lately (host/recent.py)
         # #494 part C: a member agent's memory part of its turns' prompt (host/memorypart.py), by agent id
         self.memory_part: Callable[[str], str] | None = None
+        # #627: after a restore, a member's notes that may still hold what was to be forgotten
+        self.notes_off: Callable[[str], bool] = lambda agent: False
+        self.notes_search_off: Callable[[str], bool] | None = None  # #627: forgetting.py's, by agent id
         self.masks: Any = None  # 1b-6: members' ids, usernames and last names to mask (host/masks.py)
         self.files: Any = None  # the turns of a member's files, which Core starts itself (host/files.py)
+        self.repairs: Any = None  # #815: a conversation the provider refuses is begun anew (host/repair.py)
         self.tools = tools
         self.path = path
         self.key = key
@@ -301,12 +315,14 @@ class AdapterServer:
             "prompt_built": self._prompt_built,
             "turn_start": self._turn_start,
             "turn_reply": self._turn_reply,
+            "turn_refused": self._turn_refused,
             "turn_end": self._turn_end,
             "turn_sent": self._turn_sent,
             "spooled": self._spooled,
             "press": self._press,
             "send_cancelled": self._send_cancelled,
             WEB_SEARCH: self._web_search,
+            "memory_search": self._notes_search,
         }.get(kind if isinstance(kind, str) else "")
         if (
             handler is None
@@ -472,8 +488,10 @@ class AdapterServer:
             agent = agent_of(message.get("session_key"))
             if agent is None or not self._runs_internal(agent, run):  # refused at its start: no member's memory
                 return {"ok": True, "instruction": self.instruction, "tools_allow": [], "failure": ""}
-            tools = FLUSH_TOOLS if run is RunKind.FLUSH else REVIEW_TOOLS
-            return {"ok": True, "instruction": internal_instruction(run.value, agent), "tools_allow": list(tools),
+            tools = list(FLUSH_TOOLS if run is RunKind.FLUSH else REVIEW_TOOLS)
+            if run is RunKind.FLUSH and self.notes_off(agent):  # only one look comes: nothing read may be noted anew
+                tools.remove("read")
+            return {"ok": True, "instruction": internal_instruction(run.value, agent), "tools_allow": tools,
                     "failure": ""}  # fmt: skip
         sender_id, chat_id = self._member(message.get("sender_id")), self._member(message.get("chat_id"))
         if message.get("resumed") is True:  # refused at its start
@@ -487,19 +505,25 @@ class AdapterServer:
         self.turns.prompt_built(run_id, boot_id, chat_id, sender_id)
         # #494 part C: a run on a member's own agent may also use their notes and view their learned skills
         extra = list(MEMBER_EXTRA) if run is RunKind.MEMBER else []
+        own = agent_of(message.get("session_key"))
+        if extra and own is not None and self.notes_off(own):
+            extra = [tool for tool in extra if tool not in NOTES_TOOLS]
         memory = self._memory(run, message)
         words = self._words_turn(run_id)
         if words:  # 2026-12-18: a reminder message's turn, beside whatever unit the reader runs on this peer
             return {"ok": True, "instruction": reminder_instruction(self.locale.code) + memory,
                     "tools_allow": [*REMINDER_TOOLS, *extra], "failure": ""}  # fmt: skip
         if self.queue.peers.reader_space(sender_id) is not None:  # a background turn of a reader peer
-            kind = None if self.reader is None else self.reader.current_kind(sender_id)
+            kind = None if self.reader is None else self.reader.current_kind(sender_id, self.turns.message_of(run_id))
             if kind == "week":  # stage 4b part 3: the Monday summary, in Klepa's words
                 return {"ok": True, "instruction": week_instruction(self.locale.code),
                         "tools_allow": list(WEEK_TOOLS), "failure": ""}  # fmt: skip
             if kind == "nudge":  # bills PR 2b: the morning's bills to pay, in Klepa's words
                 return {"ok": True, "instruction": nudge_instruction(self.locale.code),
                         "tools_allow": list(NUDGE_TOOLS), "failure": ""}  # fmt: skip
+            if kind == "forget":  # #627: the lines of a forgotten thing in one member's notes
+                return {"ok": True, "instruction": forget_instruction(), "tools_allow": list(FORGET_TOOLS),
+                        "failure": ""}  # fmt: skip
             if kind == "arrange":  # #412: the old Klepa's photos of one document
                 return {"ok": True, "instruction": arrange_instruction(), "tools_allow": list(ARRANGE_TOOLS),
                         "failure": ""}  # fmt: skip
@@ -563,6 +587,14 @@ class AdapterServer:
         refused = self.searches.ask(person, str(run_id), call, message.get("query"))
         return {"ok": True, "allow": refused is None, "reason": "" if refused is None else REASONS[refused]}
 
+    def _notes_search(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
+        """Whether a turn may search its agent's notes now (#627): not while OpenClaw's index may still hold a line that
+        was to be forgotten."""
+        key = message.get("session_key")
+        agent = agent_of(key) if isinstance(key, str) else None
+        off = agent is None or self.notes_search_off is None or self.notes_search_off(agent)
+        return {"ok": True, "allow": not off, "reason": SEARCH_OFF if off else ""}
+
     def _turn_reply(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         run_id, ok = message.get("run_id"), message.get("error") is False
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
@@ -582,19 +614,40 @@ class AdapterServer:
         if replied is not None and kind == "reading":  # its reader decides; nobody waits for it
             if self.reader is not None:
                 self.reader.on_reply(replied[1], ok, None if ok else reason)
-        elif kind is not None and ok and self.reader is not None:
-            self.reader.on_person_ok()  # the provider answers a person: the background's pause is over (#419)
+        elif kind is not None and ok:
+            if self.reader is not None:
+                self.reader.on_person_ok()  # the provider answers a person: the background's pause is over (#419)
+            if self.repairs is not None:
+                self.repairs.worked(run_id)
         elif kind is not None and not ok:
             if self.reader is not None:
                 self.reader.on_person_error(reason)
-            self.events.log("turn_failed", {"reason": reason})
-            if self.alerts is not None:
+            request = reason == "request"  # #815: no sign-in and no balance mends it
+            code = {"code": refusal_code(message.get("error_code"))} if request else {}
+            self.events.log("turn_failed", {"reason": reason} | code)
+            if self.alerts is not None and request:
+                self.alerts.raise_("host_request_refused", reason=code["code"])
+            elif self.alerts is not None:
                 self.alerts.raise_("host_turn_failed", reason=reason)
                 if reason == "auth":  # its own class: an earlier alert of another reason must not hide it for an hour
                     self.alerts.raise_("host_model_auth", reason=reason)
             if reason == "model":
                 self.supervisor.model_gone()
         return {"ok": True}
+
+    def _turn_refused(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
+        """#815: the provider refused the request of a run, and the plugin asks before the words of failure leave.
+        `again`: they do not; Core begins the conversation anew and answers the message."""
+        run_id = message.get("run_id")
+        if not isinstance(run_id, str) or not _RUN_ID.match(run_id) or self.repairs is None:
+            return {"ok": True, "again": False}
+        if message.get("forwarded") is True:
+            self.turns.mark_forwarded(run_id)
+        again = self.repairs.refused(run_id, refusal_code(message.get("error_code")))
+        if again:
+            self._between.pop(run_id, None)  # its failed attempt was its last
+            self.events.log("turn_refused", {"again": True})
+        return {"ok": True, "again": again}
 
     def _turn_end(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         """An attempt of a run is over, and with it the run, unless it failed and OpenClaw makes another
@@ -661,23 +714,26 @@ class AdapterServer:
 
     def _run_over(self, run_id: str, message: dict[str, Any]) -> dict[str, Any]:
         self._search_runs.pop(run_id, None)
+        admitted = run_id in self._admitted
         self._admitted.pop(run_id, None)
         self._job_failures.pop(run_id, None)
         internal = self._internal_runs.pop(run_id, None)
         if internal is not None:  # #494 part C: a flush's or review's end, for the heartbeat and the System tab
-            kind, agent = internal
+            kind, agent, _, _ = internal
             self.events.log("internal_run_ended", {"kind": kind, "agent": agent, "ok": message.get("success") is True})
             return {"ok": True}
         if message.get("forwarded") is True:
             self.turns.mark_forwarded(run_id)
         if run_id.startswith(JOB_PREFIX):  # deliver: false runs no reply hook, so a job's end is its reply (1b-4)
             ok = message.get("success") is True
-            replied = self.turns.replied(run_id, ok)
+            # one blocked at its start reached no model, and is no attempt of its unit (#338); its error is of no kind
+            blocked = not ok and not admitted and _reason(message) == "other"
+            replied = self.turns.blocked(run_id) if blocked else self.turns.replied(run_id, ok)
             voice, job = self.voice, replied[1] if replied is not None and replied[0] == "reading" else None
             if voice is not None and job is not None and voice.is_turn(job):  # 2026-12-18: no words, the template
                 voice.on_end(job, ok)
             if replied is not None and replied[0] == "reading" and self.reader is not None:
-                self.reader.on_reply(replied[1], ok, None if ok else _reason(message))
+                self.reader.on_reply(replied[1], ok, None if ok else BLOCKED if blocked else _reason(message))
             return {"ok": True}
         if message.get("success") is True:
             self._closed(run_id, "ended")
@@ -849,11 +905,20 @@ class AdapterServer:
         if agent is None or not self._runs_internal(agent, kind):
             self.events.log("internal_run_refused", fields)
             return {"outcome": "block", "message": "", "internal": True}
-        self._internal_runs[run_id] = (kind.value, agent)
+        self._internal_runs[run_id] = (kind.value, agent, self.boots.boot_id, time.monotonic())
         while len(self._internal_runs) > INTERNAL_KEEP:
             self._internal_runs.pop(next(iter(self._internal_runs)))
         self.events.log("internal_run", fields)
         return {"outcome": "pass", "internal": True}
+
+    def notes_busy(self, agent: str) -> bool:
+        """Whether OpenClaw's own run on this agent may be writing its notes now (#627). One whose end never came, by a
+        gateway that is gone or after an hour, does not count."""
+        now, boot = time.monotonic(), self.boots.boot_id
+        return any(
+            on == agent and under == boot and now - since < INTERNAL_SECONDS
+            for _, on, under, since in self._internal_runs.values()
+        )
 
     def _runs_internal(self, agent: str, kind: RunKind) -> bool:
         """A flush or a review runs on a stored member's own agent only (#518): not on main, not on an agent of no

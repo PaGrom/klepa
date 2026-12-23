@@ -347,6 +347,29 @@ async def test_ready_asks_startupz_and_never_waits_for_the_stopped_channel(setup
         await runner.cleanup()
 
 
+@pytest.mark.parametrize(("startup", "up"), [("started", True), ("starting", False), (None, False)])
+async def test_one_look_says_whether_the_gateway_has_started(setup, startup, up):
+    port = free_port()
+    runner = await health_server(port, startup) if startup else None  # None: nothing listens yet
+    try:
+        assert await control(setup, FakeLaunchd(), port=port).started() is up
+    finally:
+        if runner is not None:
+            await runner.cleanup()
+
+
+@pytest.mark.parametrize(("startup", "problem"), [("started", None), ("starting", "startupz")])
+async def test_ready_takes_no_longer_than_it_is_given_and_asks_at_least_once(setup, startup, problem):
+    port = free_port()
+    runner = await health_server(port, startup)
+    try:
+        began = time.monotonic()
+        assert await control(setup, FakeLaunchd(), port=port, ready_seconds=30).ready(0.0) == problem
+        assert time.monotonic() - began < 5
+    finally:
+        await runner.cleanup()
+
+
 async def test_ready_reports_a_hook_openclaw_refused(setup):
     _, layout, _ = setup
     layout.logs_dir.mkdir(parents=True)

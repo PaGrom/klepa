@@ -29,19 +29,22 @@ from .. import filing
 from ..alerts import Alerts
 from ..db import transaction
 from ..events import EventLog
+from ..forgetting import Forgetting
 from ..knowledge import Knowledge
 from ..nudges import NUDGE_TURN_SECONDS, Nudges
 from ..week import WEEK_TURN_SECONDS, Week
 from . import arrange, extraction
+from .jobs import JOB_SECONDS  # a job's end is reported, so its time only catches a lost end (#427)
 from .ledger import LOOKBACK_SECONDS
 from .queue import HostQueue
+from .turns import JOB_PREFIX
 
 READ_SECONDS = 180.0  # a reading's turn, counted only while the host runs
-JOB_SECONDS = 900.0  # a job's end is reported, so its time only catches a lost end (#427)
 COUNTED_ATTEMPTS = 3  # turns that reached the model and saved nothing
 UNCOUNTED_ATTEMPTS = 5  # turns the gateway never started
 LAUNCH_ALERT_AFTER = 3  # launches in a row the gateway refused, before the owner hears of it
 BACKOFF_SECONDS = (60.0, 300.0, 1800.0)  # after the provider said it is busy
+PARKED_SECONDS = 86_400.0  # a refused unit waits until every other one had its try (`_park`), a day at the most
 # #419: after a background turn met a busy provider, no background turn for this long, longer each time in a row: a
 # usage limit lasts hours, and each unit trying it in turn spent a call every few minutes all the while
 BUSY_PAUSE_SECONDS = (60.0, 600.0, 1800.0, 3600.0)
@@ -51,6 +54,7 @@ PERSON_PAUSE_SECONDS = 60.0  # after a person's turn met a busy provider
 TICK_SECONDS = 1.0
 BACKFILL_SECONDS = 5.0  # how often the reader looks for what to read
 BUSY = ("rate_limit", "provider", "timeout")
+BLOCKED = "blocked"  # Core or the plugin refused the job's turn
 NOT_COUNTED = (*BUSY, "auth")  # the model was never reached: a back-off, no attempt (#94 M1)
 READABLE = ("stored", "processing", "processed", "failed")  # a record in another state is never read (#94 M3)
 NO_READER = "no_reader"  # a reading cancelled because no reader peer serves its space (#94 M8)
@@ -70,7 +74,8 @@ class Gate(Protocol):
 
 
 Reset = Callable[[int], Awaitable[bool]]
-Launch = Callable[[int], Awaitable[bool]]  # start a unit's job by its message id; False if not started
+# start a unit's job by its message id: False when the gateway did not take it, None when it was not asked
+Launch = Callable[[int], Awaitable[bool | None]]
 
 
 @dataclass
@@ -80,8 +85,8 @@ class _Current:
     peer: int
     running_seconds: float = 0.0
     reply: tuple[bool, str | None] | None = None
-    kind: str = "reading"  # "reading", "extraction", "week", "arrange" (#412), "filing" (bills PR 2a) or "nudge" (2b)
-    launched: bool = False  # Core started its job through the gateway's agent RPC (1b-4)
+    # "reading", "extraction", "week", "arrange" (#412), "filing" (bills PR 2a), "nudge" (2b) or "forget" (#627)
+    kind: str = "reading"
 
     @property
     def table(self) -> str:
@@ -91,6 +96,7 @@ class _Current:
             "nudge": "bill_nudge",
             "arrange": "import_group",
             "filing": "filing",
+            "forget": "note_look",
         }.get(self.kind, "reading")
 
     @property
@@ -131,6 +137,8 @@ class Reader:
         self._busy_until = 0.0  # no background turn before this: the account's usage limit (#419)
         self.current: _Current | None = None
         self.paused_until = 0.0
+        # units refused in this row: table, key, id -> its tries that count, this one too once another job ran
+        self._parked: dict[tuple[str, str, int], int] = {}
         self._launch_failures = 0  # in a row: the gateway refusing every job is no unit's fault (1b-4 review I2)
         self._reset_after = 0.0  # a failed reset's back-off: not kept over a restart, which tries at once
         self._next_backfill = 0.0
@@ -139,6 +147,7 @@ class Reader:
         self.knowledge: Knowledge | None = None  # stage 3b: a done extraction retires its record's older facts
         self.week: Week | None = None  # stage 4b part 3: the Monday summary, written before anything else is read
         self.nudges: Nudges | None = None  # bills PR 2b: the morning's bill nudge, right after the week
+        self.forgetting: Forgetting | None = None  # #627: a forgotten thing's lines in the members' notes
         self.failing: Callable[[int], str | None] = lambda message: None  # the adapter's: a job between two attempts
         self.quiet: Callable[[], bool] = lambda: False  # bills PR 2a: silent filings wait out quiet hours
 
@@ -184,7 +193,11 @@ class Reader:
 
     def recover(self) -> None:
         """At start: a reading a stopped Core left running is queued again, its message retired; a failed one gets
-        another round, and so does one no reader served (this start may bring its space a reader, #94 M8)."""
+        another round, and so does one no reader served (this start may bring its space a reader, #94 M8). One parked
+        waits no longer than any other back-off."""
+        latest = self.clock() + BACKOFF_SECONDS[-1]
+        for table in ("reading", "extraction", "import_group", "filing"):
+            self.conn.execute(f"UPDATE {table} SET not_before = ? WHERE not_before > ?", (latest, latest))
         for row in self.conn.execute("SELECT host_message_id FROM reading WHERE state = 'running'").fetchall():
             if row["host_message_id"] is not None:
                 self.queue.retire(int(row["host_message_id"]))
@@ -241,14 +254,22 @@ class Reader:
             (self.clock(),),
         )
 
+        for row in self.conn.execute("SELECT host_message_id FROM note_look WHERE state = 'running'").fetchall():
+            if row["host_message_id"] is not None:
+                self.queue.retire(int(row["host_message_id"]))
+        if self.forgetting is not None:  # #627: a look begins anew from its first part
+            self.forgetting.recover()
+
     # ---- what the adapter reports ------------------------------------------------------------------------------------
     def is_reading(self, host_message_id: int | None) -> bool:
         return self.current is not None and host_message_id == self.current.message_id
 
-    def current_kind(self, peer: int | None) -> str | None:
+    def current_kind(self, peer: int | None, host_message_id: int | None = None) -> str | None:
         """What the peer's running background turn is: "reading", "extraction", "week", "arrange", "filing", "nudge",
-        or None."""
+        "forget", or None; None too for a job of an earlier unit, by its message, when that is known (#338)."""
         if self.current is None or peer != self.current.peer:
+            return None
+        if host_message_id is not None and host_message_id != self.current.message_id:
             return None
         return self.current.kind
 
@@ -256,6 +277,9 @@ class Reader:
         """The reading's turn replied: it reached the model, and is over."""
         if self.current is not None and host_message_id == self.current.message_id:
             self.current.reply = (ok, kind)
+            if kind != BLOCKED:
+                self._launch_failures = 0
+                self._unpark(at_once=False)
             if ok:
                 self._busy_streak = 0  # the model answered: the next usage limit starts the pauses over (#419)
             self.wake.set()
@@ -284,19 +308,29 @@ class Reader:
             return
         if self._may_issue():
             self._issue()
+            if self.current is None and self._parked:  # each was tried, and refused: once more, from the first
+                self._unpark(at_once=True)
+                self._issue()
         current = self.current
-        if current is not None and not current.launched:
-            current.launched = True
-            if await self.launch(current.message_id):
-                self._launch_failures = 0
-            elif not self._job_ran(current):  # a job that ran though its CLI call failed is settled by what it did
-                self._launch_failed()
+        if current is not None:
+            launched = await self.launch(current.message_id)
+            # one taken may still be refused at its start: the refusals in a row end with a job that ran (`on_reply`);
+            # a job that ran though its call failed is settled by what it did
+            if not launched and not self._job_ran(current):
+                if launched is False:  # the gateway's refusal, not Core's own reason
+                    self._launch_failed()
                 self._not_started(current)
 
     def _job_ran(self, current: _Current) -> bool:
-        """The gateway ran the unit's job though its launch failed (no answer came in time): its reply came, or
-        its tools ended the unit (1b-4 review I1)."""
+        """The gateway ran the unit's job though its launch failed (no answer came in time): its reply came, its tools
+        ended the unit (1b-4 review I1), or its prompt was built, and its end is still to come (#338)."""
         if current.reply is not None:
+            return True
+        run = self.conn.execute(
+            "SELECT 1 FROM host_run WHERE run_id = ? AND prompt_built_at IS NOT NULL",
+            (f"{JOB_PREFIX}{current.message_id}",),
+        ).fetchone()
+        if run is not None:
             return True
         row = self.conn.execute(
             f"SELECT state FROM {current.table} WHERE {current.key} = ?", (current.reading_id,)
@@ -304,7 +338,7 @@ class Reader:
         return row is None or row["state"] != "running"
 
     def _launch_failed(self) -> None:
-        """Every unit waits after a refused launch, longer each time in a row; the owner hears of it once."""
+        """Every unit waits after a refused job, longer each time in a row; the owner hears of it once."""
         self._launch_failures += 1
         wait = BACKOFF_SECONDS[min(self._launch_failures, len(BACKOFF_SECONDS)) - 1]
         self.paused_until = max(self.paused_until, self.clock() + wait)
@@ -312,22 +346,40 @@ class Reader:
             self.alerts.raise_("jobs_not_starting")
 
     def _not_started(self, current: _Current) -> None:
-        """The gateway did not take the unit's job. A turn the gateway never started, counted apart and
-        backed off; a week and a nudge have their one chance (Core's template goes)."""
+        """The gateway did not take the unit's job, or its start was refused. A turn that never started, counted apart
+        and backed off; a week and a nudge have their one chance (Core's template goes). While every job is refused,
+        none of it counts against a unit: a long outage must not cost a document its facts (#338)."""
         if current.kind in ONE_CHANCE:
             self._end(current, "failed")
             return
         row = self.conn.execute(
             f"SELECT uncounted FROM {current.table} WHERE {current.key} = ?", (current.reading_id,)
         ).fetchone()
-        uncounted = (0 if row is None else int(row[0])) + 1
+        uncounted = (0 if row is None else int(row[0])) + (0 if self._launch_failures > 1 else 1)
         if uncounted >= UNCOUNTED_ATTEMPTS:
             self._end(current, "failed", uncounted=uncounted)
             if current.kind == "reading" and self.alerts is not None:
                 self.alerts.raise_("reading_stuck")
             return
-        backoff = BACKOFF_SECONDS[min(uncounted, len(BACKOFF_SECONDS)) - 1]
+        backoff = BACKOFF_SECONDS[min(max(uncounted, 1), len(BACKOFF_SECONDS)) - 1]
+        if self._launch_failures > 0:  # refused, not only unasked: every other unit is tried before it
+            self._parked[(current.table, current.key, current.reading_id)] = uncounted + int(self._launch_failures > 1)
+            backoff = PARKED_SECONDS
         self._end(current, "queued", uncounted=uncounted, not_before=self.clock() + backoff)
+
+    def _unpark(self, *, at_once: bool) -> None:
+        """The refused units may be tried again: at once when no other waits, else after their own back-off, as a
+        job ran: it was they that were refused, and that try counts. So one refused, or several, are found out and hold
+        nobody up."""
+        now = self.clock()
+        for (table, key, unit), uncounted in self._parked.items():
+            backoff = 0.0 if at_once else BACKOFF_SECONDS[min(max(uncounted, 1), len(BACKOFF_SECONDS)) - 1]
+            self.conn.execute(
+                f"UPDATE {table} SET not_before = ?, uncounted = CASE WHEN ? THEN uncounted ELSE ? END "
+                f"WHERE {key} = ? AND state = 'queued'",
+                (now + backoff, at_once, uncounted, unit),
+            )
+        self._parked.clear()
 
     def _settle(self) -> None:
         current = self.current
@@ -344,6 +396,11 @@ class Reader:
         if reading is None or reading["state"] != "running":
             self._close(current)
             return
+        if current.reply == (False, BLOCKED) and not (current.kind == "reading" and self._saved(current.reading_id)):
+            # Core or the plugin refused its start: as one the gateway did not take
+            self._launch_failed()
+            self._not_started(current)
+            return
         if current.kind in ONE_CHANCE:  # one chance: written (closed above), or failed, and the template goes
             limit = WEEK_TURN_SECONDS if current.kind == "week" else NUDGE_TURN_SECONDS
             if current.reply is not None or current.running_seconds >= limit:
@@ -351,6 +408,9 @@ class Reader:
             return
         if current.kind in ("extraction", "arrange", "filing"):  # each ends with its turn's reply
             self._settle_extraction(current, reading)
+            return
+        if current.kind == "forget":
+            self._settle_forget(current, reading)
             return
         if current.reply is not None:
             ok, kind = current.reply
@@ -391,6 +451,18 @@ class Reader:
         elif current.running_seconds >= JOB_SECONDS:
             uncounted = int(row["uncounted"]) + 1
             self._end(current, "failed" if uncounted >= UNCOUNTED_ATTEMPTS else "queued", uncounted=uncounted)
+
+    def _settle_forget(self, current: _Current, row: sqlite3.Row) -> None:
+        """A look (#627) is done once its turn named the lines, or said that there are none, however the turn ended; one
+        that ended without a word on it is a try. It is over with the turn: a second call may add lines."""
+        named = self.forgetting is not None and self.forgetting.named(current.reading_id)
+        if named and (current.reply is not None or current.running_seconds >= JOB_SECONDS):
+            self._end(current, "done")
+        elif current.reply is not None and current.reply[0]:
+            attempts = int(row["attempts"]) + 1
+            self._end(current, "failed" if attempts >= COUNTED_ATTEMPTS else "queued", attempts=attempts)
+        else:
+            self._settle_extraction(current, row)
 
     def _back_off(self, current: _Current) -> None:
         key = (current.kind, current.reading_id)
@@ -475,6 +547,8 @@ class Reader:
         if state != "queued" or not_before == 0.0:
             self._backoffs.pop((current.kind, current.reading_id), None)
         self._close(current)
+        if current.kind == "forget" and self.forgetting is not None:
+            self.forgetting.ended(current.reading_id)
 
     def _close(self, current: _Current) -> None:
         self.queue.retire(current.message_id)
@@ -544,8 +618,12 @@ class Reader:
         if self._issue_filing(fresh_only=True):  # bills PR 2a: what a person just sent is filed before the rest
             return
         row = self._next()
-        if (row is None or row["channel"] == "vault") and self._issue_extraction(people_only=True):
-            return  # a person's document has its facts found before the old Klepa's photos are read (review of #430)
+        if row is None or row["channel"] == "vault":
+            if self._issue_forget():  # #627: a person asked for it, and what was just sent is read
+                return
+            # a person's document has its facts found before the old Klepa's photos are read (review of #430)
+            if self._issue_extraction(people_only=True):
+                return
         if row is None:
             if not self._issue_extraction():  # stage 3b: the archive's facts only when no reading waits
                 self._issue_silent()
@@ -579,9 +657,10 @@ class Reader:
         busy = self.conn.execute(  # people first: their files are read and their batches given before the archive
             "SELECT 1 FROM job WHERE state IN ('queued', 'running') UNION ALL "
             "SELECT 1 FROM reading r JOIN evidence e ON e.id = r.evidence_id "
-            "WHERE r.state IN ('queued', 'running') AND e.channel != 'vault' UNION ALL "
+            "WHERE r.state IN ('queued', 'running') AND e.channel != 'vault' "
+            "AND NOT (r.state = 'queued' AND r.not_before > ?) UNION ALL "  # but not for one that is parked
             f"{FILES_WAIT} LIMIT 1",
-            (self.clock() - LOOKBACK_SECONDS,) * 2,
+            (self.clock() + BACKOFF_SECONDS[-1], *(self.clock() - LOOKBACK_SECONDS,) * 2),
         ).fetchone()
         if busy is not None:
             return False
@@ -622,14 +701,16 @@ class Reader:
         return True
 
     def _issue_silent(self) -> None:
-        """A silent filing (the catch-up's, the archive's): only when nothing else waits, outside quiet hours."""
+        """A silent filing (the catch-up's, the archive's): only when nothing else waits, outside quiet hours. A parked
+        unit waits for this one instead (`_not_started`)."""
+        waits = "state = 'running' OR (state = 'queued' AND not_before <= ?)"
         waiting = self.conn.execute(
             "SELECT 1 FROM job WHERE state IN ('queued', 'running') UNION ALL "
-            "SELECT 1 FROM reading WHERE state IN ('queued', 'running') UNION ALL "
-            "SELECT 1 FROM extraction WHERE state IN ('queued', 'running') UNION ALL "
-            "SELECT 1 FROM import_group WHERE state IN ('queued', 'running') UNION ALL "
+            f"SELECT 1 FROM reading WHERE {waits} UNION ALL "
+            f"SELECT 1 FROM extraction WHERE {waits} UNION ALL "
+            f"SELECT 1 FROM import_group WHERE {waits} UNION ALL "
             f"{FILES_WAIT} LIMIT 1",
-            (self.clock() - LOOKBACK_SECONDS,) * 2,
+            ((self.clock() + BACKOFF_SECONDS[-1],) * 3 + (self.clock() - LOOKBACK_SECONDS,) * 2),
         ).fetchone()
         if waiting is None and not self.quiet() and self._archive_room():
             self._issue_filing(fresh_only=False)
@@ -759,6 +840,29 @@ class Reader:
             self.events.log("nudge_issued", {})
             return True
         return False
+
+    def _issue_forget(self) -> bool:
+        """The next look through a member's notes for forgotten things (#627), on the shared reader: the asker need not
+        be the one whose notes they are. True when one was issued."""
+        peer = next((p for p, s in self.queue.peers.reader_peers().items() if s == "shared"), None)
+        if self.forgetting is None or peer is None:
+            return False
+        look = self.forgetting.next_look()
+        if look is None:
+            return False
+        with transaction(self.conn):
+            self.conn.execute(
+                "INSERT INTO reader_peer(peer_id, needs_reset) VALUES (?, 1) "
+                "ON CONFLICT(peer_id) DO UPDATE SET needs_reset = 1",
+                (peer,),
+            )
+            self.conn.execute(
+                "UPDATE note_look SET state = 'running', started_at = ? WHERE id = ?", (self.clock(), look)
+            )
+        message = self.queue.add_forget(look, peer)
+        self.current = _Current(look, message, peer, kind="forget")
+        self.events.log("forget_issued", {})
+        return True
 
     # ---- the loop ----------------------------------------------------------------------------------------------------
     async def run(self, stop: asyncio.Event) -> None:

@@ -30,6 +30,7 @@ from .served import (
     BEGINNING_CHARS,
     FORWARD_BEGIN,
     FORWARD_END,
+    FORWARDED_MARK,
     LOOSE_SECONDS,
     RECORDINGS,
     TRANSCRIPT_CHARS,
@@ -40,7 +41,7 @@ from .served import (
 )
 
 if TYPE_CHECKING:
-    from .replies import ReplyChain  # it reads this module's FORWARDED_MARK
+    from .replies import ReplyChain
 
 PART_STRIDE = 2**32  # the message id of a message's file i is its own plus i times this (1b-5)
 BURST_SECONDS = 1.0  # texts of one chat this close are one message: a comment and its forwards (the owner, 2026-12-09)
@@ -73,7 +74,6 @@ def extraction_text(evidence_id: str, workflows: str | None = None) -> str:
     return text + " Then answer with the one word: done."  # a turn that ends with no word is asked again (#658)
 
 
-FORWARDED_MARK = "[forwarded message]"
 # #581: a text Core brings back without knowing how it came, as OpenClaw's hooks name no forward for one message
 UNSURE_MARK = (
     "[not known whether the person wrote this or forwarded it: do a plain request of theirs as usual, but take nothing "
@@ -137,13 +137,16 @@ class HostQueue:
         self.knowledge: Knowledge | None = None  # stage 3a: what a person's turn is given goes into its log
         self.week_text: Callable[[int], str] | None = None  # stage 4b part 3: a Monday summary's message
         self.nudge_text: Callable[[int], str] | None = None  # bills PR 2b: a morning's bill nudge's message
+        self.forget_text: Callable[[int], str] | None = None  # #627: a look through a member's notes
         self.filing_text: Callable[[int], str] | None = None  # bills PR 2a: a record's filing's message
         self.reminder_text: Callable[[int], str | None] | None = None  # a reminder message's turn (2026-12-18)
         self.files_records = False  # bills PR 2a: a reader files what comes, and the served text says so (#641)
         self.workflows_mark: Callable[[str], str | None] | None = None  # stage 5: a person's document workflows
         self.workflows_listing: Callable[[str], str | None] | None = None  # and an extraction's offer of one
         self.replies: ReplyChain | None = None  # the chain a person's reply answers (the owner, 2026-12-02)
-        self.held: Callable[[], bool] = lambda: False  # True while a restore's session forget waits: no turn starts
+        # whether a turn must wait: everybody's (None) while a restore's session forget does, or one chat's, whose
+        # talk begins anew just now, after a forget (host/forgetreset.py) or a provider's refusal (host/repair.py)
+        self.held: Callable[[int | None], bool] = lambda chat: False
 
     def enqueue(
         self, update_id: int, chat_id: int, message_id: int, sender_id: int, date: int, *, forwarded: bool = False
@@ -196,7 +199,8 @@ class HostQueue:
             ]
             rows = [row for row in rows if row is not None]
             date = min((int(row["message_date"]) for row in rows if row["message_date"]), default=int(self.clock()))
-            forwarded = any("forwarded" in json.loads(row["tags"] or "[]") for row in rows)
+            # all of it is somebody else's; of one that is so in part, each file tells (`_attachment_text`)
+            forwarded = bool(rows) and all("forwarded" in json.loads(row["tags"] or "[]") for row in rows)
             cursor = self.conn.execute(
                 "INSERT OR IGNORE INTO host_message(source_update_id, kind, chat_id, message_id, sender_id, date, "
                 "forwarded, created_at) VALUES (?, 'attachment', ?, ?, ?, ?, ?, ?)",
@@ -258,6 +262,12 @@ class HostQueue:
         """A morning's bill nudge's message (bills PR 2b): a background turn of the person's reader peer."""
         message = self._background(peer)
         self.conn.execute("UPDATE bill_nudge SET host_message_id=? WHERE id=?", (message, nudge_id))
+        return message
+
+    def add_forget(self, look_id: int, peer: int) -> int:
+        """The message of a look through a member's notes (#627): a background turn of the shared reader peer."""
+        message = self._background(peer)
+        self.conn.execute("UPDATE note_look SET host_message_id=? WHERE id=?", (message, look_id))
         return message
 
     def add_reminder(self, words_id: int, peer: int) -> int:
@@ -424,26 +434,26 @@ class HostQueue:
             )
         return items
 
-    def _attachment_text(self, row: sqlite3.Row) -> str:
-        captions = [
-            str(caption[0])
-            for caption in self.conn.execute(
-                "SELECT COALESCE(a.caption, e.caption) FROM host_message_item i "
-                "JOIN evidence e ON e.id = i.evidence_id LEFT JOIN arrival a ON a.ingest_key = i.arrival_key "
-                "WHERE i.host_message_id=? AND COALESCE(a.caption, e.caption) IS NOT NULL ORDER BY i.position",
-                (row["id"],),
-            )
-        ]
-        mark = FORWARDED_MARK if row["forwarded"] else None
+    def _attachment_text(self, row: sqlite3.Row, joined: bool = False) -> str:
+        sent = self.conn.execute(  # this sending's words, or none: never those the document came with before (#62)
+            "SELECT CASE WHEN a.ingest_key IS NULL THEN e.caption ELSE a.caption END AS caption, "
+            "COALESCE(a.tags, e.tags) AS tags FROM host_message_item i "
+            "JOIN evidence e ON e.id = i.evidence_id LEFT JOIN arrival a ON a.ingest_key = i.arrival_key "
+            "WHERE i.host_message_id=? ORDER BY i.position",
+            (row["id"],),
+        ).fetchall()
         items = self._items(int(row["id"]))
         member = self.members.get(int(row["sender_id"]))
         workflows = None
         if self.workflows_mark is not None and member is not None:
             workflows = self.workflows_mark(member.person_id)
         return attachment_text(
-            captions,
+            [str(sending["caption"] or "") for sending in sent],
             items,
-            forwarded_mark=mark,
+            forwarded=[
+                bool(row["forwarded"]) or "forwarded" in json.loads(sending["tags"] or "[]") for sending in sent
+            ],
+            forward_ends=joined,
             draft=self._draft(row),
             loose=self._loose(row, items),
             workflows=workflows,
@@ -623,6 +633,11 @@ class HostQueue:
         ).fetchone()
         if nudge is not None and self.nudge_text is not None:
             return self.nudge_text(int(nudge["id"]))
+        look = self.conn.execute(  # #627: or a look through a member's notes
+            "SELECT id FROM note_look WHERE host_message_id=?", (host_message_id,)
+        ).fetchone()
+        if look is not None and self.forget_text is not None:
+            return self.forget_text(int(look["id"]))
         return None
 
     def _message(self, row: sqlite3.Row) -> dict[str, Any] | None:
@@ -637,8 +652,8 @@ class HostQueue:
             member = self.members.get(sender_id)
             if member is None:
                 return None
-            name, text = member.name, self._attachment_text(row)
             joined = list(self.conn.execute("SELECT * FROM host_message WHERE joined_to=? ORDER BY id", (row["id"],)))
+            name, text = member.name, self._attachment_text(row, bool(joined))
             first = self.conn.execute(
                 "SELECT COALESCE(a.update_id, e.update_id) FROM host_message_item i "
                 "JOIN evidence e ON e.id = i.evidence_id LEFT JOIN arrival a ON a.ingest_key = i.arrival_key "

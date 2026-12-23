@@ -325,6 +325,7 @@ async def test_cores_tools_are_listed_and_a_signed_call_runs(server, short_dir):
         "cut_pdf",
         "done",
         "drop",
+        "drop_note_lines",
         "forget",
         "get",
         "label_record",
@@ -1087,7 +1088,7 @@ class KindReader:
     def __init__(self, peer, kind):
         self.peer, self.kind, self.replies = peer, kind, []
 
-    def current_kind(self, sender):
+    def current_kind(self, sender, host_message_id=None):
         return self.kind if sender == self.peer else None
 
     def on_reply(self, host_message_id, ok, kind):
@@ -1095,17 +1096,19 @@ class KindReader:
 
 
 # 1b-4: in channel mode a background unit is an agent-RPC job on its own session; its hooks name no chat or sender
-@pytest.mark.parametrize("kind", ["reading", "extraction", "week", "filing", "nudge"])
+@pytest.mark.parametrize("kind", ["reading", "extraction", "week", "filing", "nudge", "forget"])
 async def test_a_job_run_on_its_own_session_is_admitted_with_its_units_instruction_and_tools(channel, kind):
     from helpers import reader_of
     from klepa_core.host.instruction import (
         EXTRACTOR_TOOLS,
         FILING_TOOLS,
+        FORGET_TOOLS,
         NUDGE_TOOLS,
         READER_TOOLS,
         WEEK_TOOLS,
         extractor_instruction,
         filing_instruction,
+        forget_instruction,
         nudge_instruction,
         reader_instruction,
         week_instruction,
@@ -1124,6 +1127,7 @@ async def test_a_job_run_on_its_own_session_is_admitted_with_its_units_instructi
         "week": (week_instruction(adapter_server.locale.code), WEEK_TOOLS),
         "filing": (filing_instruction(adapter_server.locale.code), FILING_TOOLS),
         "nudge": (nudge_instruction(adapter_server.locale.code), NUDGE_TOOLS),
+        "forget": (forget_instruction(), FORGET_TOOLS),
     }[kind]
     assert (built["instruction"], built["tools_allow"]) == (instruction, list(tools))
     assert (await adapter.send("turn_start", run_id=f"job-{message}", **ids))[1]["outcome"] == "pass"
@@ -1133,7 +1137,7 @@ async def test_a_job_run_on_its_own_session_is_admitted_with_its_units_instructi
 
 
 @pytest.mark.parametrize(
-    ("error_kind", "reason"), [("rate_limit", "rate_limit"), (None, "other"), ("Bad Kind!", "other")]
+    ("error_kind", "reason"), [("rate_limit", "rate_limit"), (None, "blocked"), ("Bad Kind!", "blocked")]
 )
 async def test_a_failed_jobs_end_tells_the_reader_its_kind_and_closes_no_row(channel, error_kind, reason):
     from helpers import reader_of
@@ -1146,6 +1150,8 @@ async def test_a_failed_jobs_end_tells_the_reader_its_kind_and_closes_no_row(cha
     ids = {"session_key": f"agent:main:klepa-job:{message}"}
     await adapter.send("turn_end", run_id=f"job-{message}", **ids, success=False, error_kind=error_kind)
     assert reader.replies == [(message, False, reason)]
+    reached = conn.execute("SELECT reached_model_at IS NOT NULL FROM host_run").fetchone()[0]
+    assert bool(reached) is (reason != "blocked")  # a turn refused at its start was no attempt of the model's (#338)
     assert conn.execute("SELECT answered_at FROM host_message WHERE id = ?", (message,)).fetchone()[0] is None
     assert "turn_failed" not in [r[0] for r in conn.execute("SELECT kind FROM event_log")]  # the reader's to tell
 
@@ -1442,6 +1448,10 @@ async def test_a_channel_turn_passes_with_the_telegram_message_it_answers(channe
     channel_row(adapter_server, journal, 1, 10, "first")
     answer = await channel_turn(adapter, "run-1", "first")
     assert (answer["outcome"], answer["reply_to"]) == ("pass", 10)  # a queued message's answer quotes it too
+    # an album whose first file was refused is known by the id Core gave its second (#344)
+    row = channel_row(adapter_server, journal, 2, 11, "second")
+    adapter_server.queue.conn.execute("UPDATE host_message SET message_id = ? WHERE id = ?", (11 + 2**32, row))
+    assert (await channel_turn(adapter, "run-2", "second"))["reply_to"] == 11
 
 
 async def test_a_channel_runs_reply_telegram_took_is_marked_on_its_run(channel):
@@ -1524,6 +1534,29 @@ async def test_a_refused_channel_turn_of_a_person_alerts_the_owner(channel):
     _, turn = await adapter.send("turn_start", run_id="run-1", **CHANNEL_IDS)
     assert (turn["outcome"], turn["message"]) == ("block", adapter_server.locale.text("turn_failed"))
     assert adapter_server.alerts.raised == [("host_turn_refused", {"reason": "no_issued_message"})]
+
+
+async def test_a_refused_request_is_told_with_its_code_and_no_advice_to_sign_in(channel):
+    """#815: "other" told the owner to sign in again or to look at the balance."""
+    adapter_server, adapter, conn, journal = channel
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS)
+    await adapter.send("turn_start", run_id="run-1", **CHANNEL_IDS)
+    failed = {"error": True, "error_kind": "request", "error_code": "string_above_max_length"}
+    await adapter.send("turn_reply", run_id="run-1", **failed)
+    assert adapter_server.alerts.raised == [("host_request_refused", {"reason": "string_above_max_length"})]
+    row = conn.execute("SELECT data FROM event_log WHERE kind = 'turn_failed'").fetchone()
+    assert json.loads(row[0]) == {"reason": "request", "code": "string_above_max_length"}
+
+
+async def test_the_plugin_hears_whether_a_refused_message_is_answered_again(channel):
+    adapter_server, adapter, _, _ = channel
+    _, answer = await adapter.send("turn_refused", run_id="run-1", error_code="x")
+    assert answer["again"] is False  # no repairs here
+    asked = []
+    adapter_server.repairs = SimpleNamespace(refused=lambda run, code: asked.append((run, code)) or True)
+    _, answer = await adapter.send("turn_refused", run_id="run-1", error_code="words of theirs")
+    assert (answer["again"], asked) == (True, [("run-1", "invalid_request")])
 
 
 async def test_the_owner_is_never_told_that_the_owner_knows(channel):
@@ -1634,7 +1667,7 @@ async def test_a_reminders_words_job_gets_its_instruction_and_one_tool_while_the
     )
     await adapter.send("turn_end", run_id=f"job-{message}", **ids, success=False)
     assert voice.ended == [(message, False)]
-    assert reader.replies == [(message, False, "other")]  # the reader's own check ignores what is not its unit
+    assert reader.replies == [(message, False, "blocked")]  # the reader's own check ignores what is not its unit
 
 
 MEMBER_IDS = {"chat_id": str(MEMBER), "sender_id": str(MEMBER), "session_key": f"agent:m1:telegram:direct:{MEMBER}"}
@@ -1651,12 +1684,53 @@ async def test_a_members_turn_on_their_agent_may_use_their_memory_and_view_skill
     assert MEMBER_EXTRA == ("memory_search", "memory_get", "skill_workshop:list", "skill_workshop:view")
 
 
+async def test_while_a_members_notes_are_off_their_turn_cannot_search_them(channel):
+    """#627: after a restore, until what was to be forgotten is out of them. A flush only adds to them."""
+    from klepa_core.host.instruction import FLUSH_TOOLS, TOOLS
+
+    adapter_server, adapter, _, _ = channel
+    adapter_server.turns.agents = Agents({MEMBER: "m1"})
+    asked = []
+    adapter_server.notes_off = lambda agent: asked.append(agent) or True
+    built = (await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS))[1]
+    assert built["tools_allow"] == [*TOOLS, "skill_workshop:list", "skill_workshop:view"]
+    assert asked == ["m1"]
+    flush = (await adapter.send("prompt_built", run_id="run-2", **FLUSH_IDS))[1]
+    assert FLUSH_TOOLS == ("read", "write")
+    assert flush["tools_allow"] == ["write"]
+
+
 async def test_a_turn_on_main_gets_no_memory_tool(channel):
     from klepa_core.host.instruction import MEMBER_EXTRA
 
     _, adapter, _, _ = channel
     built = (await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS))[1]
     assert not set(MEMBER_EXTRA) & set(built["tools_allow"])
+
+
+async def test_a_members_notes_are_not_searched_while_the_index_knows_a_forgotten_line(channel):
+    """#627: asked at each call, so a turn that began before the line went is refused too."""
+    from klepa_core.host.forgetsearch import SEARCH_OFF
+
+    adapter_server, adapter, _, _ = channel
+    off = set()
+
+    async def allowed(**facts):
+        answer = (await adapter.send("memory_search", run_id="run-1", tool_call_id="call-1", **facts))[1]
+        return {key: answer[key] for key in ("ok", "allow", "reason")}
+
+    mine, theirs = MEMBER_IDS["session_key"], f"agent:m2:telegram:direct:{OWNER}"
+    assert (await allowed(session_key=mine))["allow"] is False  # nobody to say that the index is clean
+    adapter_server.notes_search_off = off.__contains__
+    await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS)
+    assert await allowed(session_key=mine) == {"ok": True, "allow": True, "reason": ""}
+    off.add("m1")
+    assert await allowed(session_key=mine) == {"ok": True, "allow": False, "reason": SEARCH_OFF}
+    assert (await allowed(session_key=theirs))["allow"] is True
+    for unknown in (None, 5, "main", ""):
+        assert (await allowed(session_key=unknown))["allow"] is False
+    off.clear()
+    assert (await allowed(session_key=mine))["allow"] is True
 
 
 FLUSH_IDS = {"session_key": "agent:m1:internal-session-effects:3f2a9c1e-77aa-ab12cd", "trigger": "memory"}
@@ -1684,7 +1758,9 @@ async def test_a_flush_gets_cores_internal_instruction_and_may_write_notes_only(
     turn = (await adapter.send("turn_start", run_id="flush-1", **FLUSH_IDS))[1]
     assert (turn["outcome"], turn.get("internal")) == ("pass", True)
     assert conn.execute("SELECT COUNT(*) FROM host_run").fetchone()[0] == 0
+    assert (adapter_server.notes_busy("m1"), adapter_server.notes_busy("m2")) == (True, False)  # #627: a look waits
     await adapter.send("turn_end", run_id="flush-1", session_key=FLUSH_IDS["session_key"], success=True)
+    assert not adapter_server.notes_busy("m1")
     assert events_of(conn, "internal_run") == [{"kind": "flush", "agent": "m1"}]
     assert events_of(conn, "internal_run_ended") == [{"kind": "flush", "agent": "m1", "ok": True}]
 

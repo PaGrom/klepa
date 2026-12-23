@@ -81,6 +81,22 @@ def test_a_stale_or_other_versions_brief_never_passes_the_gate(brief, has_host, 
     assert upgrade.gate_passed(brief, "0.3.0", SINCE, has_host) is passed
 
 
+@pytest.mark.parametrize(
+    ("brief", "reason"),
+    [
+        (_brief(host="STOPPED", host_reason="no_heartbeat"), "no_heartbeat"),
+        (_brief(host="STARTING", host_reason=None), None),
+        (_brief(host="STARTING"), None),
+        (_brief(host_reason=["x"]), None),
+        (_brief(beat_at=SINCE - 1, host_reason="old"), None),  # the old Core's
+        (_brief(core_version="0.2.0", host_reason="old"), None),
+        (None, None),
+    ],
+)
+def test_the_reason_is_the_new_cores_own(brief, reason):
+    assert upgrade.gate_reason(brief, "0.3.0", SINCE) == reason
+
+
 def test_waiting_for_the_gate_gives_up_after_ten_minutes(tmp_path):
     now = [SINCE]
     sleeps = []
@@ -555,6 +571,15 @@ def test_a_gate_that_never_passes_puts_the_old_venv_and_the_databases_back(world
     since = datetime.fromtimestamp(SINCE, ZoneInfo(w.cfg.timezone)).strftime("%H:%M")
     log = w.cfg.data_dir / "logs" / "upgrade.log"
     assert text == w.cfg.locale.service_text("upgrade_rolled_back", version=NEW, previous=OLD, since=since, log=log)
+
+
+def test_the_log_says_why_the_gate_did_not_pass(world):
+    w = world(gate=False, own_gateway=True)
+    failed = {"version": 1, "chat_id": 4242, "core_version": NEW, "host": "STOPPED", "host_reason": "no_heartbeat"}
+    w.pending = failed
+    assert w.go() is upgrade.Outcome.ROLLED_BACK
+    log = (w.cfg.data_dir / "logs" / "upgrade.log").read_text()
+    assert f"Klepa {NEW} did not pass its start gate: no_heartbeat" in log
 
 
 def test_a_service_install_that_fails_is_rolled_back_at_once(world):
