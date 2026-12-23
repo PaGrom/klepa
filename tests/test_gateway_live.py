@@ -3905,8 +3905,6 @@ async def test_after_a_restore_a_forgotten_thing_is_neither_found_nor_said_again
             answer = drops(request, "ZEBRA42")
             answer.delay = 0.0 if request.tool_results else 20.0  # a turn of the member's comes in between
             return answer
-        if "WHERE-IS-IT" in request.human and "memory_search" not in request.tools:
-            return fakemodel.Say("FOUND: no search")
         if "WHERE-IS-IT" in request.human and not request.tool_results:
             return fakemodel.Call("memory_search", {"query": asks[-1]})
         if "WHERE-IS-IT" in request.human:
@@ -3946,7 +3944,7 @@ async def test_after_a_restore_a_forgotten_thing_is_neither_found_nor_said_again
         live.telegram.add_text(MEMBER, "WHERE-IS-IT?")
         await wait_until(lambda: len(found()) == 2, timeout=120)
         assert [row["state"] for row in query(cfg, "SELECT state FROM note_forget")] == ["waiting"]
-        assert found()[1] == "FOUND: no search"
+        assert "memory_search is not available in this turn" in found()[1]  # listed as before, and refused
         assert "plumber" not in turns()[-1].body  # MEMORY.md, with what may stay in it, is not in the prompt
         await wait_until(
             lambda: [row["state"] for row in query(cfg, "SELECT state FROM note_forget")] == ["done"], timeout=180
