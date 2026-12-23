@@ -622,7 +622,14 @@ async def test_a_forget_leaves_the_tools_whatever_comes_first_after_it(stand_arg
 
         await core_down(live)  # a restore: what waited is started by Core once the conversations were begun anew
         live.telegram.add_text(MEMBER, "a message that waited")
-        await wait_until(lambda: list(live.cfg.spool_dir.glob("*.json")), timeout=60)
+        forget = core_app._forget_chat(live.cfg)
+
+        async def once_the_message_is_there(key):
+            waits = "SELECT 1 FROM host_message WHERE spooled_at IS NOT NULL AND answered_at IS NULL"
+            await wait_until(lambda: query(live.cfg, waits), timeout=60)
+            return await forget(key)
+
+        stand_args[-1].setattr(core_app, "_forget_chat", lambda cfg: once_the_message_is_there)
         with contextlib.closing(sqlite3.connect(live.cfg.core_db_path)) as conn, conn:
             conn.execute("INSERT INTO host_setting(key, value) VALUES (?, '1')", (sessions.RESTORE_MARK,))
         before = query(live.cfg, "SELECT MAX(id) AS id FROM event_log")[0]["id"]
@@ -633,6 +640,8 @@ async def test_a_forget_leaves_the_tools_whatever_comes_first_after_it(stand_arg
         turns = [n for n, row in enumerate(since) if row["kind"] == "turn_registered" and str(MEMBER) in row["data"]]
         assert turns
         assert forgotten < turns[0]
+        ran = "SELECT run_id FROM host_run r JOIN host_message m ON m.id = r.host_message_id ORDER BY m.id DESC LIMIT 1"
+        assert query(live.cfg, ran)[0]["run_id"].startswith("replay-")  # Core's own turn, and the first one
         assert "results" in await finds(live, 5)
 
         assert used == {number: ["klepa__search"] for number in range(1, 6)}  # under its own name, and no other
