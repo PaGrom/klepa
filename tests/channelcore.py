@@ -104,9 +104,10 @@ class ChannelCore:
         mp.setattr(app, "_memory_search", lambda cfg, alerts: True)
         mp.setattr(app, "_main_prune", lambda *a, **k: None)
         mp.setattr(app, "_job_reset", lambda cfg: self._yes)
-        mp.setattr(app, "_forget_chat", lambda cfg: self._yes)
+        mp.setattr(app, "_forget_chat", lambda cfg, remake=False: self._yes)
+        mp.setattr(app, "_gateway_made", lambda cfg: self._none_made)
         mp.setattr(app.sessions, "delete_one", lambda *args: True)  # a reminder's words turn
-        mp.setattr(app.sessions, "reset", lambda *args: True)  # a cut turn OpenClaw gave up
+        mp.setattr(app.sessions, "begin_anew", lambda *args, **kw: "reset")  # a cut turn OpenClaw gave up
         mp.setattr(rt, "openclaw_json", self._refused)
         mp.setattr(rt, "gateway_call", self._refused)
 
@@ -121,6 +122,9 @@ class ChannelCore:
 
     async def _yes(self, *args: Any) -> bool:
         return True
+
+    async def _none_made(self) -> set[str]:
+        return set()
 
     def _channel(self, cfg: Any, events: Any) -> ChannelGate:
         async def rpc(method: str, params: dict[str, object]) -> dict[str, object]:
