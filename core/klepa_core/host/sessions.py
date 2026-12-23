@@ -15,7 +15,7 @@ import asyncio
 import logging
 import sqlite3
 import time
-from collections.abc import Awaitable, Callable, Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from datetime import datetime
 from datetime import time as time_of_day
 from pathlib import Path
@@ -129,13 +129,15 @@ def _reset(call: Call, row: Mapping[str, Any], timeout: float) -> bool:
     return answer.get("ok", True) is not False
 
 
-def _delete(call: Call, layout: HostLayout, key: str, *, session: object = None) -> bool:
+def _delete(
+    call: Call, layout: HostLayout, key: str, *, session: object = None, again: Sequence[float] = DELETE_AGAIN_SECONDS
+) -> bool:
     """Delete one session with its transcript and unlink the archive the gateway names, inside its state folder.
     `session`: its id, so that one made anew meanwhile stays. Core asks as soon as a turn has ended, and the gateway,
     which still puts its run away, answers "still active; try again in a moment" (#803): so it is asked again."""
     expected = {"expectedSessionId": session} if isinstance(session, str) else {}
     params = {"key": key, "deleteTranscript": True} | expected
-    for pause in (*DELETE_AGAIN_SECONDS, None):
+    for pause in (*again, None):
         try:
             deleted = call("sessions.delete", params, CALL_SECONDS)
             break
@@ -163,10 +165,10 @@ def _sweep(layout: HostLayout) -> None:
             path.unlink(missing_ok=True)
 
 
-def delete_one(call: Call, layout: HostLayout, key: str) -> bool:
+def delete_one(call: Call, layout: HostLayout, key: str, *, again: Sequence[float] = DELETE_AGAIN_SECONDS) -> bool:
     """Delete one finished turn's session with its transcript (a reminder message's, 2026-12-18): True once gone."""
     try:
-        if not _delete(call, layout, key):
+        if not _delete(call, layout, key, again=again):
             return False
         _sweep(layout)
     except (rt.HostRuntimeError, OSError):

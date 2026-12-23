@@ -224,6 +224,11 @@ def test_a_delete_refused_for_good_is_asked_once(tmp_path, monkeypatch):
     assert module.delete_one(gateway, layout, KEY) is False
     assert len(gateway.calls) == 1
 
+    def busy(method, params, seconds):
+        raise GatewayCallError(method, "UNAVAILABLE", "still active; try again in a moment", sent=True)
+
+    assert module.delete_one(busy, layout, KEY, again=()) is False  # a reminder's: its loop has others to serve
+
 
 def test_a_delete_never_unlinks_a_path_outside_the_state_folder_or_not_deleted(tmp_path):
     outside = tmp_path / "x.jsonl.deleted.1.zst"

@@ -870,7 +870,7 @@ def _voice(
         return open_ and not host.queue.held()
 
     async def delete(key: str) -> bool:
-        return await asyncio.to_thread(sessions.delete_one, _session_call(cfg), layout, key)
+        return await asyncio.to_thread(sessions.delete_one, _session_call(cfg), layout, key, again=())
 
     key = adapter.turns.say_key  # #494: on the recipient's agent
     launch = JobLauncher(adapter.turns, host.queue, _agent_rpc(cfg), lambda: adapter.boots.boot_id, events, key=key)

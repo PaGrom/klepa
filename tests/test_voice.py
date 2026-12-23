@@ -145,12 +145,17 @@ def test_sessions_are_deleted_only_while_the_host_runs_and_a_failed_delete_waits
     asyncio.run(voice_.step())
     asyncio.run(voice_.step())
     assert len(sessions.deleted) == 1  # not again at once
-    clock.now += 61
+    clock.now += 2.1  # soon: the gateway puts the run away a moment after the turn's end (#803)
+    asyncio.run(voice_.step())
+    clock.now += 2.1
+    asyncio.run(voice_.step())
+    assert len(sessions.deleted) == 2  # then longer each time
     sessions.ok = True
+    clock.now += 2.0
     asyncio.run(voice_.step())
-    assert len(sessions.deleted) == 2
+    assert len(sessions.deleted) == 3
     asyncio.run(voice_.step())
-    assert len(sessions.deleted) == 2
+    assert len(sessions.deleted) == 3
 
 
 def test_a_message_that_fails_holds_no_other(voice):

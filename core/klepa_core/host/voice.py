@@ -25,7 +25,9 @@ from .turns import say_key
 
 TICK_SECONDS = 1.0
 SESSION_GRACE_SECONDS = 600.0  # a turn whose end never came is surely over by then, and its session goes
-DELETE_WAIT_SECONDS = 60.0  # a failed session delete waits this long, doubled each time up to an hour
+# a failed session delete waits this long, doubled each time up to an hour. Short at first: right after a turn's end the
+# gateway still puts its run away (#803). This loop waits, and not the delete, which would hold the other reminders
+DELETE_WAIT_SECONDS = 2.0
 DELETE_WAIT_MAX_SECONDS = 3600.0
 LAUNCHES_AT_ONCE = 4
 
