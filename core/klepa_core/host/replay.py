@@ -152,6 +152,8 @@ class Replay:
         # an entry Core cannot take, put aside: its person was promised an answer, so they and the owner are told
         # (#307, #371); (chat, message id) from the entry's name, None for a name not of the plugin's; its topic
         self.held: Callable[[int | None, int | None, int | None], None] | None = None
+        # #815: the chat's conversation, which the provider refused, begins anew now: nothing of it is started meanwhile
+        self.repairing: Callable[[object], bool] = lambda chat: False
         self._untidy: set[str] = set()  # names of the spool folder's files that could not be read or moved
         self._failing: dict[str, tuple[int, float]] = {}  # entry name: (failed tries, monotonic time of the first)
         # row id: the calls made for its replay that failed, and when (monotonic) the next is due
@@ -362,7 +364,7 @@ class Replay:
             ),
         ).fetchall()
         # #342: a text whose sender's file is still read goes with the file's turn
-        return [row for row in rows if not self.intake.waits_for_files(row)]
+        return [row for row in rows if not (self.repairing(row["chat_id"]) or self.intake.waits_for_files(row))]
 
     def _window_over(self) -> bool:
         """OpenClaw had its time to resume and to deliver what a dead gateway left."""
@@ -392,7 +394,7 @@ class Replay:
         """Whether an answer to the row is still to come, so that nobody is told it was lost: its replay is due or asked
         for again, its first turn ended a moment ago, or its chat's live turn is before it. Or it is a batch of files
         whose first turn died with its gateway: the file loop starts it once more."""
-        if int(row["id"]) in self._again or self.due(int(row["id"]), soon=True):
+        if int(row["id"]) in self._again or self.repairing(row["chat_id"]) or self.due(int(row["id"]), soon=True):
             return True
         if not self._window_over() and self._dead_run(row):
             return True  # the new gateway's channel is not open yet, or OpenClaw may still send what the dead one left
@@ -540,7 +542,8 @@ class Replay:
             return True
         run_id = self._run_of(row_id)
         tries, _ = self._again.pop(row_id, (0, 0.0))
-        if tries == 0 and self._died(run_id):  # its gateway died under it (`due`)
+        # its gateway died under it (`due`), or the provider refused it and its conversation began anew (host/repair.py)
+        if tries == 0 and (self._died(run_id) or self.turns.send_failed(run_id)):
             run_id = f"{REPLAY_PREFIX}{row_id}{AGAIN}"
         if tries == 0:  # before the call: a stop in the middle, or a call that times out, leaves the ledger waiting
             self.conn.execute("UPDATE host_message SET replayed_at = ? WHERE id = ?", (self.clock(), row_id))

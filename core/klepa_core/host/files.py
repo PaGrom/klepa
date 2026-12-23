@@ -71,6 +71,7 @@ class FileTurns:
         self.clock = clock
         self.mono = mono
         self.zone = zone
+        self.repairing: Callable[[object], bool] = lambda chat: False  # #815: its conversation begins anew now
         self.release: Callable[[int], Awaitable[bool]] | None = None  # the replay runs a held text now (Replay.press)
         # the text is a comment on a file behind it (ChannelIntake.is_comment)
         self.is_comment: Callable[[sqlite3.Row], bool] = lambda row: False
@@ -103,6 +104,8 @@ class FileTurns:
                     await self._release_held(row)
         window_over = self.mono() - self._ready_since[1] >= RESUME_WINDOW_SECONDS
         for row in self._unanswered(boot, window_over):
+            if self.repairing(row["chat_id"]):
+                continue
             first = f"{REPLAY_PREFIX}{int(row['id'])}"
             run_id = f"{first}{AGAIN}"
             if first in self._refused:  # its start's call failed: the gateway may have taken it all the same
@@ -136,7 +139,7 @@ class FileTurns:
         due = []
         for row in rows:
             chat = int(row["chat_id"])
-            if chat in behind or not self.queue.ready(row):
+            if chat in behind or self.repairing(chat) or not self.queue.ready(row):
                 behind.add(chat)
                 continue
             due.append(row)

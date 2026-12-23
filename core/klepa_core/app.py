@@ -57,6 +57,7 @@ from .host.pictures import Pictures
 from .host.queue import BURST_SECONDS, MODEL_PROBE_TEXT, PROBE_TEXT, HostQueue
 from .host.reader import Reader
 from .host.recent import Recent
+from .host.repair import Repairs
 from .host.replay import Replay
 from .host.replies import ReplyChain
 from .host.runtime import OPENCLAW_VERSION, Runtime, adapter_sha256
@@ -1298,6 +1299,7 @@ async def run_service(
         documents = DocumentsFolder(cfg.documents_dir)
         conn = db.connect(cfg.core_db_path)
         journal = InboundJournal(cfg.journal_path)
+        repairs: Repairs | None = None
         try:
             events = EventLog(conn)
             crashed = _stopped_unexpectedly(conn)
@@ -1415,9 +1417,19 @@ async def run_service(
                     host.adapter.files.behind = host.adapter.intake.is_comment
                     host.adapter.intake.starting = host.adapter.files.starting
                     host.adapter.intake.boot = host.adapter.replay.boot
+                    host.adapter.repairs = repairs = Repairs(  # #815: a conversation the provider refuses is begun anew
+                        conn, host.adapter.turns, _forget_chat(cfg), events, alerts=alerts
+                    )
+                    host.adapter.replay.repairing = repairs.repairing
+                    host.adapter.files.repairing = repairs.repairing
                     host_layout = reference.layout_of(cfg)
                     host.adapter.masks = Masks(  # 1b-6: what the provider never sees; #494: stable indexes
-                        cfg.members, api, events, conn=conn, roots=(host_layout.state_dir, host_layout.host_dir)
+                        cfg.members,
+                        api,
+                        events,
+                        alerts=alerts,
+                        conn=conn,
+                        roots=(host_layout.state_dir, host_layout.host_dir),
                     )
                 if cfg.service_in_family and service_bot is not None:
                     gatekeeper.service = service_bot.handle
@@ -1615,6 +1627,8 @@ async def run_service(
                 events.log("core_stopped")
                 return restart
         finally:
+            if repairs is not None:
+                await repairs.stop()
             journal.close()
             conn.close()
     finally:

@@ -25,9 +25,10 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from ..aio import sleep_or_stop
+from ..alerts import Alerts
 from ..config import Member
 from ..events import EventLog
-from ..telegram.client import BadRequest
+from ..telegram.client import Ambiguous, BadRequest, NotSent
 from . import standins
 
 log = logging.getLogger(__name__)
@@ -35,6 +36,7 @@ log = logging.getLogger(__name__)
 REFRESH_SECONDS = 3600.0
 RETRY_SECONDS = 30.0  # while a member was never read
 CALL_SECONDS = 10.0
+UNREAD_ALERT_AFTER = 4  # rounds, half a minute apart: a start that is slow is no news to the owner
 
 
 class ChatReader(Protocol):
@@ -52,6 +54,7 @@ class Masks:
         api: ChatReader,
         events: EventLog,
         *,
+        alerts: Alerts | None = None,
         conn: sqlite3.Connection | None = None,
         roots: tuple[Path, ...] = (),
     ) -> None:
@@ -61,6 +64,8 @@ class Masks:
         self.members = sorted(members, key=lambda member: member.telegram_id)
         self.api = api
         self.events = events
+        self.alerts = alerts
+        self._unread = 0  # rounds in a row with a member's chat not read
         self.conn = conn
         self.roots = roots
         self.read: dict[int, tuple[str, str]] = {}  # telegram id -> (last name, username)
@@ -73,23 +78,30 @@ class Masks:
         self.gone: list[tuple[Member, int]] = []  # who left, with their index
 
     async def refresh(self) -> None:
-        unread = False
+        unread = reached = False
         for member in self.members:
             try:
                 chat = await self.api.call("getChat", {"chat_id": member.telegram_id}, timeout=CALL_SECONDS)
             except BadRequest:  # a chat Telegram does not know: no names to mask, unless some were read before
                 self.read.setdefault(member.telegram_id, ("", ""))
+                reached = True
                 continue
             except Exception as exc:  # the Bot API is away or refuses: keep what was read before
                 log.warning("getChat failed: %s", type(exc).__name__)
                 unread = True
+                reached = reached or not isinstance(exc, (NotSent, Ambiguous))
                 continue
+            reached = True
             chat = chat if isinstance(chat, dict) else {}
             self.read[member.telegram_id] = (_text(chat.get("last_name")), _text(chat.get("username")))
             if self.conn is not None:
                 standins.see(self.conn, member.person_id, *self.read[member.telegram_id], time.time())
-        if unread:
+        self._unread = self._unread + 1 if unread else 0
+        if self._unread == 1:
             self.events.log("names_unread", None)
+        # only while Telegram itself is there: a word of a network that was away would come once it is back, and wrong
+        if reached and self._unread >= UNREAD_ALERT_AFTER and not self.complete() and self.alerts is not None:
+            self.alerts.raise_("names_unread")  # no table: every turn is refused until it comes (#349)
         if self.conn is not None:
             taken = standins.taken_on_disk(*self.roots)
             indexes = standins.assign(self.conn, self.members, taken=taken)
