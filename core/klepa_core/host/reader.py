@@ -670,14 +670,16 @@ class Reader:
         return True
 
     def _issue_silent(self) -> None:
-        """A silent filing (the catch-up's, the archive's): only when nothing else waits, outside quiet hours."""
+        """A silent filing (the catch-up's, the archive's): only when nothing else waits, outside quiet hours. A parked
+        unit waits for this one instead (`_not_started`)."""
+        waits = "state = 'running' OR (state = 'queued' AND not_before <= ?)"
         waiting = self.conn.execute(
             "SELECT 1 FROM job WHERE state IN ('queued', 'running') UNION ALL "
-            "SELECT 1 FROM reading WHERE state IN ('queued', 'running') UNION ALL "
-            "SELECT 1 FROM extraction WHERE state IN ('queued', 'running') UNION ALL "
-            "SELECT 1 FROM import_group WHERE state IN ('queued', 'running') UNION ALL "
+            f"SELECT 1 FROM reading WHERE {waits} UNION ALL "
+            f"SELECT 1 FROM extraction WHERE {waits} UNION ALL "
+            f"SELECT 1 FROM import_group WHERE {waits} UNION ALL "
             f"{FILES_WAIT} LIMIT 1",
-            (self.clock() - LOOKBACK_SECONDS,) * 2,
+            ((self.clock() + BACKOFF_SECONDS[-1],) * 3 + (self.clock() - LOOKBACK_SECONDS,) * 2),
         ).fetchone()
         if waiting is None and not self.quiet() and self._archive_room():
             self._issue_filing(fresh_only=False)

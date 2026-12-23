@@ -267,6 +267,26 @@ def test_a_file_nobody_will_answer_holds_up_no_silent_filing(worker):  # noqa: F
     assert filings(conn) == [("s1", 0, "running")]
 
 
+def test_a_photo_whose_job_is_always_refused_holds_up_no_silent_filing(worker):  # noqa: F811
+    """Only the filing waits beside it: it is tried between the photo's tries, and the photo is found out by that."""
+    reader, conn, clock, _, _, _, _ = worker
+    launched = []
+
+    async def launch(message):
+        refused = conn.execute("SELECT 1 FROM reading WHERE host_message_id = ?", (message,)).fetchone() is not None
+        launched.append("photo" if refused else "filing")
+        return not refused
+
+    reader.launch = launch
+    photo(conn, "p1", "owner")
+    reader.queue_reading("p1", 1)
+    queued_filing(conn, "s1", fresh=False, message_id=50, received=clock() - 30 * 86400)
+    for _ in range(5):
+        asyncio.run(reader.step())
+        clock.advance(60)
+    assert launched[:2] == ["photo", "filing"]
+
+
 def test_silent_filings_keep_the_archive_pace(worker):  # noqa: F811
     """The final review's I3: the catch-up counts in the archive's turns an hour (#419); what people send does not."""
     reader, conn, clock, _, _, _, _ = worker

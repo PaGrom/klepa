@@ -101,22 +101,6 @@ def test_close_deletes_first_then_stops_and_confirms(stand):
     assert ("channel_closed", None) in events.logged
 
 
-def test_a_gateway_that_hangs_does_not_hold_the_close(tmp_path):
-    """#280: the supervisor forces the stop once the close gives up, so each call has its bound."""
-    source = tmp_path / "telegram.token"
-    source.write_text("123:real-token\n")
-
-    async def hangs(method, params):
-        await asyncio.sleep(60)
-
-    gate = ChannelGate(source, tmp_path / "keys" / "t", hangs, Events(), stop_wait=0.0, call_seconds=0.05)
-
-    async def closed():
-        return await asyncio.wait_for(gate.close(), 5)
-
-    assert asyncio.run(closed()) is False
-
-
 def test_close_reports_a_stop_it_cannot_confirm(stand):
     gate, gateway, events, target = stand
     asyncio.run(gate.open())

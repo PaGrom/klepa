@@ -1720,8 +1720,8 @@ sequenceDiagram
   after the gate.
 - **Closing.** A stop counts as done once `channels.status` shows it, or once the gateway process the channel ran in
   is gone, since the token lived only in its memory. Core closes the channel when it stops itself, too.
-  Each call has 20 s. A gateway that answers slowly is asked twice; one that answers nothing is given up after 40 s
-  to a minute, and stopped (#280).
+  Each call has 10 s. A gateway that answers slowly is asked twice; one that hangs is given up after 20 to 30 s, and
+  stopped (#280).
 - **Failures.** A channel that will not start is tried again after 10 s and 20 s. On the third failure the host
   stops with an alert, and repair takes over. Three losses of a running channel within 10 minutes do the same.
   While Klepa is paused the channel only opens again, and the owner hears of it (`channel_lost_paused`, #323).
@@ -1754,7 +1754,7 @@ sequenceDiagram
     Note over C,G: every 30 s: channels.status — not running → close, gate again
     P--xC: heartbeat stale (15 s)
     C->>C: delete channel-bot.token
-    C->>G: channels.stop, then channels.status ≤ 10 s<br/>(each call 15 s at most)
+    C->>G: channels.stop, then channels.status ≤ 10 s<br/>(each call 10 s at most)
     C->>G: not confirmed: stop the gateway (host_failed)
 ```
 
