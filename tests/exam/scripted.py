@@ -64,10 +64,10 @@ def _plan(request: fakemodel.Request) -> fakemodel.Say | fakemodel.Call:
     if _tools(request):
         return fakemodel.Say("I will remind you this evening.")
     clocks = CLOCK.findall(request.human)
-    day = re.search(r"\d{4}-\d{2}-\d{2}", request.system + request.human)
-    if len(clocks) < 2 or day is None:
+    today = re.findall(r"Current date: (\d{4}-\d{2}-\d{2})", json.dumps(request.messages))  # OpenClaw's own line
+    if len(clocks) < 2 or not today:
         return fakemodel.Say("When is it?")
-    on = date.fromisoformat(day.group()) + timedelta(days=1)
+    on = date.fromisoformat(today[-1]) + timedelta(days=1)
     return fakemodel.Call(
         "klepa__plan",
         {"text": "Taxi", "date": on.isoformat(), "time": clocks[0], "todo": False,

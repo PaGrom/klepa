@@ -43,4 +43,5 @@ async def test_a_dialogue_is_played_in_both_places_and_the_next_starts_from_noth
         assert "Policy.pdf" not in later
     finally:
         await model.stop()
-    assert 2 <= exam.budget.total < 40
+    asked_for = {request.human for request in model.requests}  # one turn asks more than once: a tool's answer too
+    assert len(asked_for) <= exam.budget.total < 40  # no turn of the model is left out of the count

@@ -116,14 +116,14 @@ def test_what_was_stored():
 
 # ---- the limits ------------------------------------------------------------------------------------------------------
 def test_a_run_stops_at_its_count_of_turns_over_all_dialogues():
-    conn, budget = database(), Budget(3)
+    conn, budget = database(), Budget(5)
     conn.execute("INSERT INTO host_message VALUES (1, 'probe'), (2, 'text')")
     conn.execute("INSERT INTO host_run VALUES ('a', 1), ('b', 2)")  # the gate's hook probe never reaches the model
     budget.look(conn)
-    assert budget.total == 1
+    assert budget.total == 2  # the message, and the gate's question to the model, which has no row
     budget.next()
     conn.execute("INSERT INTO event_log VALUES ('internal_run', '{}')")
-    with pytest.raises(Stopped, match="3 turns"):
+    with pytest.raises(Stopped, match="5 turns"):
         budget.look(conn)
 
 

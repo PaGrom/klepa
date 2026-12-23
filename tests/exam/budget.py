@@ -15,6 +15,7 @@ class Stopped(Exception):
 
 
 # The gate's hook probe is blocked before the model; every other run costs. `internal_run`: OpenClaw's own memory turns.
+# Core keeps no row of the gate's model probe: one for each start of the gateway, and so one for each dialogue.
 TURNS = (
     "SELECT (SELECT COUNT(*) FROM host_run r LEFT JOIN host_message m ON m.id = r.host_message_id "
     "WHERE COALESCE(m.kind, '') != 'probe' AND r.run_id NOT LIKE 'klepa-probe%') "
@@ -35,7 +36,7 @@ class Budget:
 
     def look(self, conn: sqlite3.Connection) -> None:
         """Count this dialogue's turns, and stop at the limit or when the account says it is at its own."""
-        self.now = int(conn.execute(TURNS).fetchone()[0])
+        self.now = 1 + int(conn.execute(TURNS).fetchone()[0])
         for (data,) in conn.execute("SELECT data FROM event_log WHERE kind = 'turn_failed'"):
             if any(f'"{kind}"' in (data or "") for kind in LIMIT_KINDS):
                 raise Stopped("the account answers that its limit is reached")
