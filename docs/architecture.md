@@ -2558,8 +2558,8 @@ flowchart TD
 - **An album's ids.** OpenClaw hands an album over as one message, under its last part's id. Its first file has that
   id, a later one the same plus its index times 2³² (`PART_STRIDE`); whatever Core sends in reply to one names the
   message itself (#344). A person's reply to any photo of the album therefore brings the whole album into the reply
-  chain, by the `media_group_id` of its files' arrivals (#552): all of it, also past the chain's five. An album sent in reply to a photo keeps as many files as its raw parts
-  tell: what OpenClaw appended after them is the quote's.
+  chain, by the `media_group_id` of its files' arrivals (#552): all of it, also past the chain's five. An album sent
+  in reply to a photo keeps as many files as its raw parts tell: what OpenClaw appended after them is the quote's.
 
 ```mermaid
 sequenceDiagram
