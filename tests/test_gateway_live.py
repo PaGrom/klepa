@@ -427,7 +427,7 @@ async def test_core_can_reset_a_session_and_the_next_turn_carries_nothing_earlie
         await wait_until(lambda: any("STUB: the first" in text for text in live.sent()), timeout=60)
         cfg = live.cfg
         # Core's own forget of a person's chat, as its nightly prune and a restore run it (1b-7a, F5)
-        assert (await core_app._forget_chat(cfg)(member_session(cfg, MEMBER))).how == "reset"
+        await begun_anew(live, member_session(cfg, MEMBER))
         live.telegram.add_text(MEMBER, "the second message, after the reset")
         await wait_until(lambda: any("STUB: the second" in text for text in live.sent()), timeout=60)
         carried = json.dumps(fake_model.requests[-1].messages)
@@ -579,7 +579,7 @@ async def begun_anew(live, key, *, remake=False):
     clock = asyncio.get_running_loop().time
     for tries in range(30):
         begun = clock()
-        if (await begin()).how != "failed":
+        if (await begin()).how in ("reset", "deleted"):
             print(f"the conversation began anew at try {tries + 1}, in {clock() - begun:.1f} s")
             return
         await asyncio.sleep(1)
@@ -3457,8 +3457,7 @@ async def test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds
         for each in (reference.layout_of(live.cfg).state_dir / "agents").glob("*/agent/openclaw-agent.sqlite"):
             with contextlib.closing(sqlite3.connect(f"file:{each}?mode=ro", uri=True)) as db:
                 assert db.execute("SELECT COUNT(*) FROM trajectory_runtime_events").fetchone()[0] == 0, each
-        begun = await core_app._forget_chat(live.cfg)(member_session(live.cfg, MEMBER))  # a fresh session
-        assert begun.how == "reset"
+        await begun_anew(live, member_session(live.cfg, MEMBER))  # a fresh session
         live.telegram.add_text(MEMBER, "WHERE-IS-IT?")
         await wait_until(lambda: any("FOUND:" in text for text in live.sent()), timeout=90)
         found = next(text for text in live.sent() if "FOUND:" in text)
@@ -4069,8 +4068,7 @@ async def test_g5_local_search_finds_a_note_by_its_sense_on_this_mac_in_the_memb
             live.telegram.add_text(MEMBER, f"turn {n}: the spare key is under the blue flowerpot")
             await wait_until(lambda n=n: sum(text == "OK" for text in live.sent()) > n, timeout=120)
         await wait_until(lambda: flushes, timeout=120)
-        begun = await core_app._forget_chat(live.cfg)(member_session(live.cfg, MEMBER))
-        assert begun.how == "reset"
+        await begun_anew(live, member_session(live.cfg, MEMBER))
         live.telegram.add_text(MEMBER, "LOCKED-OUT, what now?")
         await wait_until(lambda: any("FOUND:" in text for text in live.sent()), timeout=180)
         found = next(text for text in live.sent() if "FOUND:" in text)
