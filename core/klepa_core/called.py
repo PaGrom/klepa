@@ -22,7 +22,8 @@ KEPT = "-"  # the endings of a name that keeps its last letter
 _SPELT = (("sh", "s"), ("zh", "z"), ("kh", "h"), ("ch", "c"), ("ts", "c"), ("x", "ks"), ("w", "v"), ("y", "i"),
           ("j", "i"))  # fmt: skip
 _LINK = re.compile(r"\S*(?:://|@|www\.)\S*|\b[\w-]+\.[a-z]{2,}\b\S*", re.ASCII)  # an address names nobody
-_SENTENCE = re.compile(r"(?<=[.!?\u2026])\s+|\n+")
+# a full stop inside a sentence ("e.g. about") ends none: what follows one begins with no small letter and no digit
+_SENTENCE = re.compile(r"(?<=[!?])\s+|(?<=[.\u2026])\s+(?![^\W\d_A-Z\u0400-\u042f]|\d)")
 _WORD = re.compile(r"[^\W\d_]+")
 _INSIDE = re.compile(
     r"[\w,;)\"'\u00bb\u201d\u2019-]\s*[\"'(\u00ab\u201c\u201e\u2018]?$"

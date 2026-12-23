@@ -643,7 +643,8 @@ def _day_of_now(
     nows = [raw for raw in entries if raw.get("time") == NOW]
     if rule.kind != "once" and (nows or params.get("time") == NOW):
         timed = [raw for raw in entries if raw.get("time", params.get("time")) != NOW or "part" in raw]
-        if there or timed or any(raw.get("days_before") for raw in entries) or day not in (None, today):
+        own = params.get("time", NOW) != NOW or "part" in params  # the thing's own time, which would be lost
+        if there or own or timed or any(raw.get("days_before") for raw in entries) or day not in (None, today):
             raise ToolRefused(NOW_ONCE)
     if params.get("time") == NOW and day is not None and day != today:
         raise ToolRefused(_now_of(day, today))
@@ -1202,15 +1203,15 @@ def _beside(box: ToolBox, caller: Caller, items: list[int], text: str, rule: Rul
         )
     }
     theirs = [old for old in have if str(old["run_id"]) in made]
-    if any(entry.now for entry in entries) and any(_was_now(reminders, old) for old in theirs):
+    if any(entry.now for entry in entries) and any(_was_now(old) for old in theirs):
         return False
     return bool(theirs)
 
 
-def _was_now(reminders: Reminders, reminder: sqlite3.Row) -> bool:
-    """Whether it was set for the minute it was made in."""
-    made = datetime.fromtimestamp(float(reminder["created_at"]), reminders.zone)
-    return (made.date().isoformat(), made.strftime("%H:%M")) == (reminder["start_date"], reminder["at_time"])
+def _was_now(reminder: sqlite3.Row) -> bool:
+    """Whether it was set to go at once, however its minute was written."""
+    soon = first_time.FIRST_AT_ONCE_SECONDS
+    return reminder["first_at"] is not None and float(reminder["first_at"]) - float(reminder["created_at"]) <= soon
 
 
 def _open_matter(box: ToolBox, caller: Caller, value: object) -> sqlite3.Row:

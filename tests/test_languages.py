@@ -552,6 +552,8 @@ def test_all_are_not_called_by_the_word_us_alone(said):
     [
         ("Что пишет Маша?", False),
         ("Напомнишь Маше?", True),
+        ("Что пишет Маша про кв. 5?", False),
+        ("Маше надо оплатить. Да?", True),
         ("Можешь нагадати Маші?", True),
         ("Možeš li da podsetiš Mašu?", True),
         ("Шта пише Маша?", False),

@@ -289,6 +289,16 @@ def test_a_new_repeat_takes_no_second_time_from_now(box, day, wanted):  # noqa: 
     assert rows(box[0].conn, "SELECT COUNT(*) FROM item") == [(0,)]
 
 
+@pytest.mark.parametrize("own", [{"time": "18:00"}, {"part": "evening"}])
+def test_a_new_repeat_with_a_time_of_its_own_takes_no_now(box, own):  # noqa: F811
+    """It came every day at the minute of the "now", and never at 18:00."""
+    turn(box, OWNER, "run-1", "remind Member now and every day at 18:00", 10)
+    params = {"text": "water the plants", "date": "2027-01-15", "repeat": {"kind": "daily"}} | own
+    with pytest.raises(ToolRefused, match="an item of its own"):
+        call(box, "plan", params | {"remind": [{"for": "member", "time": "now"}]})
+    assert rows(box[0].conn, "SELECT COUNT(*) FROM item") == [(0,)]
+
+
 def test_a_new_repeat_from_now_for_two_people_is_set(box):  # noqa: F811
     turn(box, OWNER, "run-1", "remind us now and every day", 10)
     params = {"text": "drink", "date": "2027-01-15", "repeat": {"kind": "daily"}}
@@ -361,6 +371,15 @@ def test_a_part_of_the_day_that_has_begun_is_not_right_now(box):  # noqa: F811
     at(box, 2027, 1, 15, hour, 2)
     remind(box, TODAY | {"part": "evening"})
     assert sent(box, 60) == []
+
+
+def test_the_minute_it_was_and_then_now_is_one_message(box):  # noqa: F811
+    """The model wrote the minute the message came in, then "now" in the same turn."""
+    turn(box, OWNER, "run-1", "remind Member now", 10)
+    at(box, 2027, 1, 15, 9, 2)
+    assert remind(box, TODAY | {"time": "09:00"})["status"] == "set"
+    assert remind(box, TODAY | {"time": "now"})["status"] == "already there"
+    assert len(sent(box)) == 1
 
 
 def test_once_more_now_comes_again(box):  # noqa: F811
@@ -544,6 +563,11 @@ def test_a_word_that_only_looks_like_a_name_names_nobody(said, name):
         ("What does Kate's letter say? And remind me about it", False),
         ("What does it say? Remind Kate of it", True),
         ("Kate should pay https://a.bc/x?id=1", True),
+        ("What does Kate write, e.g. about the fee?", False),
+        ("What does Kate's letter say\nabout the fee?", False),
+        ("Kate wrote... what does it say?", False),
+        ("What does it say! Remind Kate of it", True),
+        ("Kate should pay this. Is it much?", True),
     ],
 )
 def test_a_mere_question_asks_for_no_reminder(said, asks):
