@@ -733,19 +733,6 @@ def test_channel_mode_puts_each_member_on_their_agent_and_probes_the_model_on_on
         conn.close()
 
 
-async def test_a_probes_session_is_deleted_not_reset(make_config, short_dir, tmp_path, monkeypatch):
-    """Review of #513: a reset after the delete makes the session again, so every gate would leave an empty probe
-    session on the first member's agent; a probe carries no Telegram cache that a reset would clear."""
-    from klepa_core.host import sessions
-
-    calls = []
-    monkeypatch.setattr(sessions, "delete_one", lambda runtime, layout, key: calls.append(("delete_one", key)) or True)
-    monkeypatch.setattr(sessions, "forget", lambda runtime, layout, key: calls.append(("forget", key)) or True)
-    _, forget = app._agent_probes(channel_cfg(make_config, short_dir, tmp_path))
-    assert await forget("agent:m1:klepa-modelprobe:ab12cd34ef56") is True
-    assert calls == [("delete_one", "agent:m1:klepa-modelprobe:ab12cd34ef56")]
-
-
 def test_core_says_once_at_start_when_a_members_search_is_keyword_only(make_config, short_dir, tmp_path, monkeypatch):
     """#494 part C (spec 5.4): the local search's files missing or changed: the owner hears why and what to run."""
     from klepa_core.host import memoryassets

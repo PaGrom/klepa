@@ -9,10 +9,22 @@ import pytest
 
 from helpers import OWNER, Clock
 from klepa_core import db
+from klepa_core import forgetting as forgetting_module
 from klepa_core.config import Member
 from klepa_core.db import transaction
 from klepa_core.events import EventLog
-from klepa_core.forgetting import CAP, NIGHT_SECONDS, PART_CHARS, QUESTION_SECONDS, THINGS, Forgetting, Question
+from klepa_core.forgetting import (
+    ASKED,
+    CAP,
+    NIGHT_SECONDS,
+    PART_CHARS,
+    QUESTION_SECONDS,
+    SETTLE_SECONDS,
+    THINGS,
+    Forgetting,
+    Question,
+    same_line,
+)
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.knowledge import Refused
 
@@ -253,7 +265,7 @@ def test_after_a_press_the_talk_begins_anew_once_more(asked, stand):
     """It ran on while the lines were still in the notes."""
     item = stand.words("tea")
     assert stand.begin() is None  # no notes yet
-    stand.forgetting.begun_anew("m1", stand.forgetting.owes_reset("m1"))
+    stand.forgetting.begun_anew("m1", stand.forgetting.owes_reset("m1"), ())
     asked.many()
     stand.look("tea")
     assert stand.states(item) == {"m1": "asked"}
@@ -905,6 +917,102 @@ def test_asked_again_the_talk_has_its_reset_still_to_come(stand):
     assert stand.states(item) == {"m1": "cleaned"}
 
 
+# ---- a session that was not there (host/forgetreset.py) --------------------------------------------------------------
+TALK, TOPIC = "agent:m1:telegram:direct:1", "agent:m1:telegram:direct:1:thread:1:9"
+
+
+def absent(stand):
+    return {f"agent:m1:{row[0]}": row[1] for row in stand.conn.execute("SELECT talk, since FROM talk_absent")}
+
+
+def through(stand, text="tea", *, reset=True):
+    """A forget that is at its end: its talk began anew, and its notes were looked through twice."""
+    stand.note("m1", "- a line\n")
+    item = stand.words(text)
+    stand.look()
+    if reset:
+        stand.forgetting.begun_anew("m1", stand.forgetting.owes_reset("m1"), ())
+        stand.look()
+    return item
+
+
+def test_a_session_that_is_there_again_owes_a_reset_only_for_what_was_forgotten_since(stand):
+    before = through(stand, "plums")
+    stand.clock.now += 1
+    stand.forgetting.absent("m1", [TALK, TOPIC])
+    since = stand.clock.now
+    assert stand.forgetting.appeared("m1", [TALK]) == []
+    assert absent(stand) == {TOPIC: since}  # it is there, and nothing was forgotten since
+    stand.clock.now += 1
+    after = through(stand)
+    stand.forgetting.absent("m1", [TOPIC])
+    assert absent(stand) == {TOPIC: since}  # it stays as old as it is
+    assert stand.forgetting.appeared("m1", [TALK, TOPIC]) == [TOPIC]
+    assert stand.forgetting.appeared("m1", []) == []
+    assert stand.forgetting.struck("m1", [TOPIC]) is True
+    assert (stand.states(before), stand.states(after)) == ({"m1": "done"}, {"m1": "reset"})
+    assert absent(stand) == {}
+    stand.look()
+    assert stand.states(after) == {"m1": "done"}
+
+
+def test_a_session_waits_for_the_reset_a_forget_has_still_to_come(stand):
+    stand.note("m1", "- a line\n")
+    stand.forgetting.absent("m1", [TALK])
+    stand.words("tea")
+    assert stand.forgetting.appeared("m1", [TALK]) == []
+    assert set(absent(stand)) == {TALK}
+    stand.look()
+    stand.forgetting.begun_anew("m1", stand.forgetting.owes_reset("m1"), [TALK])
+    assert absent(stand) == {}
+
+
+def test_what_was_undone_since_needs_no_reset(stand):
+    stand.forgetting.absent("m1", [TALK])
+    stand.undo(through(stand))
+    assert stand.forgetting.appeared("m1", [TALK]) == []
+    assert absent(stand) == {}
+
+
+def test_the_same_thing_forgotten_twice_is_looked_for_once_more_only_once(stand):
+    stand.forgetting.absent("m1", [TALK])
+    item = through(stand)
+    through(stand)
+    assert stand.forgetting.struck("m1", [TALK]) is True
+    states = [row[0] for row in stand.conn.execute("SELECT state FROM note_forget WHERE item = ? ORDER BY id", (item,))]
+    assert states == ["done", "reset"]
+
+
+def test_a_thing_that_is_forgotten_anew_just_now_has_its_own_look(stand):
+    stand.forgetting.absent("m1", [TALK, TOPIC])
+    item = through(stand)
+    stand.words("tea")  # in force again
+    assert stand.forgetting.struck("m1", [TALK]) is False
+    states = [row[0] for row in stand.conn.execute("SELECT state FROM note_forget WHERE item = ? ORDER BY id", (item,))]
+    assert states == ["done", "waiting"]
+
+
+def test_one_sessions_reset_is_not_the_whole_talks(stand):
+    """The ledger resets one topic: the other may still hold the words."""
+    item = through(stand, reset=False)
+    stand.conn.execute("UPDATE note_forget SET away = 1")
+    stand.forgetting.absent("m1", [TOPIC])
+    assert stand.forgetting.struck("m1", [TOPIC]) is False
+    assert stand.states(item) == {"m1": "cleaned"}
+    assert stand.forgetting.away("m1")
+
+
+def test_a_members_sessions_are_kept_while_a_forget_of_theirs_is_not_undone(stand):
+    assert not stand.forgetting.keeps("m1")
+    item = stand.words("tea")
+    for state in ("waiting", "cleaned", "reset", "asked", "failed", "done"):
+        stand.conn.execute("UPDATE note_forget SET state = ?", (state,))
+        assert stand.forgetting.keeps("m1"), state
+    assert not stand.forgetting.keeps("m2")
+    stand.undo(item)
+    assert not stand.forgetting.keeps("m1")
+
+
 # ---- what was forgotten before the notes were looked at at all -------------------------------------------------------
 def test_the_migration_opens_rows_for_what_people_hid_before(core_db):
     """They were told that it is forgotten, and their notes may still say it. Only what a person hid, and only while it
@@ -945,6 +1053,7 @@ def test_the_migration_opens_rows_for_what_people_hid_before(core_db):
         "INSERT INTO note_forget(item, asker, agent, state, created_at, changed_at) "
         "VALUES ('fact:asked-now', 'p-b', 'm1', 'done', 0, 0)"
     )
+    conn.execute("DROP TABLE talk_absent")
     conn.execute("DELETE FROM schema_version WHERE version = 53")
     assert db.migrate(conn) == 53
     rows = conn.execute(
@@ -1030,3 +1139,100 @@ def test_an_undo_whose_note_cannot_be_written_fails_as_a_whole(stand, monkeypatc
     assert states == ["cleaned"]
     stand.undo(item)
     assert "likes tea" in path.read_text()
+
+
+# ---- the search still knows the line ---------------------------------------------------------------------------------
+def unproven(stand):
+    return {agent: [row["line"] for row in rows] for agent, rows in stand.forgetting.unproven().items()}
+
+
+def test_the_notes_search_is_off_from_a_lines_removal_until_it_is_proven_gone(stand):
+    """OpenClaw's index knows a line for a while after it left its file, over a restart of Core too."""
+    stand.note("m1", "- likes tea\n")
+    stand.note("m2", "- likes plums\n")
+    stand.words("tea")
+    assert not stand.forgetting.search_off("m1")
+    stand.look("tea")
+    assert (stand.forgetting.search_off("m1"), stand.forgetting.search_off("m2")) == (True, False)
+    stand.start()
+    assert stand.forgetting.search_off("m1")
+    assert unproven(stand) == {}  # too fresh: the index may not have noticed
+    stand.clock.now += SETTLE_SECONDS
+    assert unproven(stand) == {"m1": ["- likes tea"]}
+    stand.forgetting.unfound(stand.forgetting.unproven()["m1"])
+    assert (stand.forgetting.search_off("m1"), unproven(stand)) == (False, {})
+
+
+def test_the_search_is_off_before_the_line_leaves_the_file(stand, monkeypatch):
+    stand.note("m1", "- likes tea\n")
+    stand.words("tea")
+    seen = []
+    whole = forgetting_module.replace_atomically
+
+    def replacing(*args, **kwargs):
+        seen.append(stand.forgetting.search_off("m1"))
+        return whole(*args, **kwargs)
+
+    monkeypatch.setattr(forgetting_module, "replace_atomically", replacing)
+    stand.look("tea")
+    assert seen == [True]
+
+
+def test_a_line_taken_out_again_after_its_proof_needs_another(stand, monkeypatch):
+    """Core stopped between its record and the note's change; the index was asked while the line still stood."""
+    stand.note("m1", "- likes tea\n")
+    stand.words("tea")
+    look = stand.begin()
+    stand.forgetting.name(look, [[*at, 1] for at in stand.numbered(look, "tea")])
+
+    def stopped(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(forgetting_module, "replace_atomically", stopped)
+        with pytest.raises(KeyboardInterrupt):
+            stand.end(look)
+    stand.clock.now += SETTLE_SECONDS
+    stand.forgetting.unfound(stand.forgetting.unproven()["m1"])
+    assert not stand.forgetting.search_off("m1")
+    stand.start()
+    stand.look("tea")
+    assert stand.path("m1").read_text() == ""
+    assert stand.forgetting.search_off("m1")
+
+
+def test_an_undo_needs_no_proof(stand):
+    stand.note("m1", "- likes tea\n")
+    item = stand.words("tea")
+    stand.look("tea")
+    stand.undo(item)
+    stand.clock.now += SETTLE_SECONDS
+    assert (stand.forgetting.search_off("m1"), unproven(stand)) == (False, {})
+
+
+def test_a_leavers_line_waits_for_them(stand):
+    """The gateway has no agent of theirs to ask; their search is off when they are back."""
+    stand.note("m7", "- likes tea\n")
+    stand.words("tea", space="shared")
+    while (look := stand.begin()) is not None:
+        stand.forgetting.name(look, [[*at, 1] for at in stand.numbered(look, "tea")])
+        stand.end(look)
+    stand.clock.now += SETTLE_SECONDS
+    assert stand.path("m7").read_text() == ""
+    assert (stand.forgetting.search_off("m7"), unproven(stand)) == (True, {})
+    stand.forgetting.members = [A.person_id, B.person_id, GONE.person_id]
+    assert unproven(stand) == {"m7": ["- likes tea"]}
+
+
+def test_a_line_stands_only_as_itself(stand):
+    stand.note("m1", "- likes tea with milk\n")
+    stand.note("m1", "  - plums \n", "memory/2026-12-01.md")
+    assert not stand.forgetting.stands("m1", "- likes tea")
+    assert stand.forgetting.stands("m1", "- plums")
+    assert not stand.forgetting.stands("m2", "- plums")
+
+
+def test_a_long_line_is_known_by_its_beginning():
+    line = "x" * ASKED
+    assert same_line(line + "a", f"  {line}b")
+    assert not same_line(line, line[:-1])

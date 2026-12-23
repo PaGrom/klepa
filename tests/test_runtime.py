@@ -2,7 +2,6 @@ import hashlib
 import io
 import json
 import os
-import shutil
 import stat
 import subprocess
 import tarfile
@@ -319,113 +318,6 @@ def test_token_stored_lists_the_provider(tmp_path):
     assert rt.model_token_stored(runtime, layout, "openai", run=run) is True
     assert seen[-1][seen[-1].index("--provider") + 1] == "openai"
     assert rt.model_token_stored(runtime, layout, run=run) is False  # anthropic:klepa is not listed
-
-
-# ---- #310, #337: the gateway's RPC without the params on a command line ----
-def test_a_gateway_call_hands_its_params_through_stdin_never_argv(tmp_path):
-    """macOS shows every process's arguments to every local user: a person's words never go there."""
-    runtime = rt.Runtime(tmp_path / "runtime")
-    layout = HostLayout(runtime_dir=runtime.root, host_dir=tmp_path / "host")
-    seen = {}
-
-    def answering(argv, *, env=None, timeout=600.0, input=None):
-        seen.update(argv=argv, env=env, input=input, timeout=timeout)
-        return subprocess.CompletedProcess(argv, 0, json.dumps({"status": "accepted"}), "")
-
-    params = {"message": "a private word", "sessionKey": "agent:main:x"}
-    answer = rt.gateway_call(runtime, layout, "agent", params, timeout_ms=30000, run=answering, timeout=45)
-    assert answer == {"status": "accepted"}
-    assert "a private word" not in " ".join(seen["argv"])
-    assert seen["argv"][:2] == [str(runtime.node), str(rt.GATEWAY_CALL)]
-    assert seen["argv"][2] == str(runtime.openclaw_entry.parent)
-    assert json.loads(seen["input"]) == {"method": "agent", "params": params, "timeoutMs": 30000}
-    assert seen["env"]["OPENCLAW_PROFILE"] == rt.PROFILE
-    assert seen["env"]["OPENCLAW_STATE_DIR"] == str(layout.state_dir)
-    assert seen["timeout"] == 45
-    assert rt.GATEWAY_CALL.is_file()
-
-
-@pytest.mark.parametrize(
-    ("code", "stdout", "stderr"),
-    [(1, "", "Error: a private word was refused"), (0, "not json", ""), (0, "[1]", "")],
-)
-def test_a_failed_gateway_call_raises_naming_its_method(tmp_path, code, stdout, stderr):
-    runtime = rt.Runtime(tmp_path / "runtime")
-    layout = HostLayout(runtime_dir=runtime.root, host_dir=tmp_path / "host")
-
-    def failing(argv, **kwargs):
-        return subprocess.CompletedProcess(argv, code, stdout, stderr)
-
-    with pytest.raises(rt.HostRuntimeError) as raised:
-        rt.gateway_call(runtime, layout, "agent", {"message": "a private word"}, timeout_ms=1, run=failing)
-    assert "agent" in str(raised.value)
-
-
-def test_a_gateway_call_that_does_not_run_raises(tmp_path):
-    runtime = rt.Runtime(tmp_path / "runtime")
-    layout = HostLayout(runtime_dir=runtime.root, host_dir=tmp_path / "host")
-
-    def slow(argv, **kwargs):
-        raise subprocess.TimeoutExpired(argv, 1)
-
-    with pytest.raises(rt.HostRuntimeError, match="did not run"):
-        rt.gateway_call(runtime, layout, "agent", {}, timeout_ms=1, run=slow)
-
-
-NODE = shutil.which("node")
-
-
-def stub_sdk(root: Path, body: str) -> Path:
-    """An openclaw package folder whose public gateway runtime is `body`."""
-    sdk = root / "openclaw" / "dist" / "plugin-sdk"
-    sdk.mkdir(parents=True)
-    (sdk / "gateway-runtime.js").write_text(body)
-    return root / "openclaw"
-
-
-@pytest.mark.skipif(NODE is None, reason="needs node")
-@pytest.mark.parametrize(
-    ("body", "answer"),
-    [
-        (
-            "export async function callGatewayFromCli(method, opts, params, extra) {\n"
-            '  console.log("config warning"); process.stdout.write("noise without a newline");\n'
-            "  return {method, params, timeout: opts.timeout, mode: extra.sharedStateMode};\n}\n",
-            {"method": "agent", "params": {"message": "hi"}, "timeout": "1500", "mode": "read-only"},
-        ),
-        (
-            "export async function callGatewayFromCli() {\n"
-            "  setInterval(() => {}, 1000); return {ok: true};\n}\n",  # a handle left open: still ends at once
-            {"ok": True},
-        ),
-        (
-            'export async function callGatewayFromCli() { return {text: "a\u2028b"}; }\n',  # JSON leaves it raw
-            {"text": "a\u2028b"},
-        ),
-    ],
-)
-def test_the_gateway_call_script_answers_through_whatever_the_sdk_prints(tmp_path, body, answer):
-    package = stub_sdk(tmp_path, body)
-    runtime = rt.Runtime(tmp_path / "runtime")
-    layout = HostLayout(runtime_dir=runtime.root, host_dir=tmp_path / "host")
-
-    def real(argv, **kwargs):
-        return rt._run([NODE, argv[1], str(package)], **kwargs)
-
-    assert rt.gateway_call(runtime, layout, "agent", {"message": "hi"}, timeout_ms=1500, run=real, timeout=10) == answer
-
-
-@pytest.mark.skipif(NODE is None, reason="needs node")
-def test_the_gateway_call_script_fails_when_the_sdk_throws(tmp_path):
-    package = stub_sdk(tmp_path, 'export async function callGatewayFromCli() { throw new Error("gateway closed"); }\n')
-    runtime = rt.Runtime(tmp_path / "runtime")
-    layout = HostLayout(runtime_dir=runtime.root, host_dir=tmp_path / "host")
-
-    def real(argv, **kwargs):
-        return rt._run([NODE, argv[1], str(package)], **kwargs)
-
-    with pytest.raises(rt.HostRuntimeError, match="gateway closed"):
-        rt.gateway_call(runtime, layout, "agent", {}, timeout_ms=1, run=real, timeout=10)
 
 
 def test_the_upgrades_key_changes_with_the_memory_assets_pins_and_the_openclaw_folder_does_not(monkeypatch, tmp_path):

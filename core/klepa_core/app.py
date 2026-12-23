@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import fcntl
 import functools
-import json
 import logging
 import os
 import resource
@@ -37,8 +36,7 @@ from .gatekeeper.outbox import Outbox, tell_failed_original
 from .gatekeeper.receipts import ReceiptBatcher
 from .gatekeeper.service import Gatekeeper
 from .health import Health, check_documents
-from .host import memoryassets, memorypart, reference, sessions, standins
-from .host import runtime as rt
+from .host import gatewaycall, memoryassets, memorypart, reference, sessions, standins
 from .host.adapter import AdapterServer
 from .host.agents import MAIN, Agents
 from .host.answers import QuickAnswers
@@ -47,8 +45,9 @@ from .host.cut import Cutter
 from .host.egress import EgressProxy
 from .host.files import FileTurns
 from .host.forgetreset import ForgetReset
+from .host.forgetsearch import ForgetSearch
 from .host.gateway import LaunchdGateway
-from .host.ingress import IngressWatch, read_album, read_update
+from .host.ingress import IngressWatch, read_album, read_later, read_update
 from .host.instruction import instruction
 from .host.intake import ChannelIntake
 from .host.jobs import JobLauncher
@@ -63,7 +62,7 @@ from .host.reader import Reader
 from .host.recent import Recent
 from .host.replay import Replay
 from .host.replies import ReplyChain
-from .host.runtime import OPENCLAW_VERSION, Runtime, adapter_sha256
+from .host.runtime import OPENCLAW_VERSION, HostRuntimeError, Runtime, adapter_sha256
 from .host.supervisor import Expectations, GatewayControl, GatewayState, GatewayUnknown, HostTiming, Supervisor
 from .host.tools import ToolBox
 from .host.turns import TurnRegistry
@@ -87,7 +86,7 @@ from .servicebot import ServiceBot, tell_dead
 from .silence import Silence
 from .snapshot import SnapshotError, Snapshotter
 from .telegram.client import BotApi
-from .topics import CHAT, SERVICE, Topics, tab_of
+from .topics import CHAT, SERVICE, Topics, tab_of, threads_of
 from .week import WEEK_AT, Week
 from .workflow_buttons import WorkflowButtons
 from .workflows import SUMMARY_AT, Runner, Workflows
@@ -485,6 +484,16 @@ def _raw_album(cfg: Config) -> Callable[[int, str], Coroutine[Any, Any, list[dic
     return album
 
 
+def _raw_later(cfg: Config) -> Callable[[int, int], Coroutine[Any, Any, list[dict[str, Any]]]]:
+    """The raw messages of a chat behind one, which OpenClaw has not handed over yet, read off the loop."""
+    db_path = _openclaw_db(cfg)
+
+    async def later(chat: int, after: int) -> list[dict[str, Any]]:
+        return await asyncio.to_thread(read_later, db_path, chat, after)
+
+    return later
+
+
 def _ingress_watch(
     cfg: Config, host: HostParts | None, api: BotApi, outbox: Outbox, events: EventLog
 ) -> IngressWatch | None:
@@ -587,7 +596,9 @@ def _host(
         on_hold=functools.partial(queue.send_hold_replies, outbox, hold_text),
         channel=_channel(cfg, events),
     )
-    supervisor.agent_probe, supervisor.forget_session = _agent_probes(cfg)  # the gate's probes, by the agent RPC
+    supervisor.agent_probe, supervisor.forget_session = _agent_probes(
+        cfg, events
+    )  # the gate's probes, by the agent RPC
     # #494: the model probe on a member's agent, whose sign-in is inherited from main (spec 5.1)
     supervisor.model_probe_agent = next(iter(agents.by_chat.values()), MAIN)
     persons = {member.telegram_id: member.person_id for member in cfg.members}
@@ -638,6 +649,9 @@ def _host(
         alerts=alerts,
     )
     forgetting.busy = adapter.notes_busy
+    adapter.notes_search_off = forgetting.search_off
+    running = lambda: supervisor.state is GatewayState.RUNNING  # noqa: E731
+    notes_search = ForgetSearch(forgetting, _notes_search(cfg), running, alerts.raise_, events)
     adapter.knowledge = knowledge  # each person's habits after Core's instruction (stage 3a)
     # 1b-6: Core's own lines reach a person past OpenClaw, so its turns are told of them
     adapter.recent = Recent(conn, ZoneInfo(cfg.timezone))
@@ -654,6 +668,7 @@ def _host(
         ("adapter", adapter.serve_forever),
         ("egress", egress.serve_forever),
         ("supervisor", supervisor.run),
+        ("notes_search", notes_search.run),
     ]
     return HostParts(queue, supervisor, tools, loops, adapter)
 
@@ -728,39 +743,71 @@ def _offer_models_when_gone(
     supervisor.model_offered = functools.partial(model_offered, cfg)
 
 
+# how long each kind of call to Core's own gateway may take in all
+CHANNEL_CALL_SECONDS = 10.0  # the supervisor's loop and Core's stop wait for these
+AGENT_CALL_SECONDS = 30.0  # until the gateway has taken the run
+NOTES_CALL_SECONDS = 15.0  # a search of one member's notes; asked again when it took longer
+# a probe's call outlives the gate's own time for it, and the gate ends it: one that gave up at the same moment would
+# read as OpenClaw's refusal where the hooks were silent
+PROBE_EXTRA_SECONDS = 5.0
+
+
+def _own_gateway(cfg: Config) -> gatewaycall.Gateway:
+    assert cfg.host is not None
+    return gatewaycall.Gateway(cfg.host.gateway_port, reference.layout_of(cfg).gateway_token)
+
+
+def _session_call(cfg: Config) -> sessions.Call:
+    """The gateway's session methods, for the worker threads of host/sessions.py."""
+    gateway = _own_gateway(cfg)
+
+    def made(method: str, params: dict[str, object], seconds: float) -> dict[str, Any]:
+        return gatewaycall.call_blocking(gateway, method, params, seconds=seconds)
+
+    return made
+
+
 def _channel(cfg: Config, events: EventLog) -> ChannelGate:
     """The gate on the family bot's token, which only Core gives OpenClaw (v3 phase 1b)."""
-    assert cfg.host is not None
-    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
+    gateway = _own_gateway(cfg)
 
     async def rpc(method: str, params: dict[str, object]) -> dict[str, object]:
-        args = ("gateway", "call", method, "--params", json.dumps(params))
-        return await asyncio.to_thread(rt.openclaw_json, runtime, layout, *args, timeout=30)
+        return await gatewaycall.call(gateway, method, params, seconds=CHANNEL_CALL_SECONDS)
 
     return ChannelGate(cfg.token_file, cfg.channel_token_path, rpc, events)
 
 
 def _agent_rpc(cfg: Config) -> Callable[[dict[str, object]], Awaitable[dict[str, object]]]:
-    """The gateway's agent RPC, off the event loop (a call starts Node): Core's replays (1b-2b) and background jobs
-    (1b-4). The words go through the call's stdin, never a command line `ps` shows to every local user of the Mac
-    (#310, #337). Its error may name them, so callers log only the error's kind."""
-    assert cfg.host is not None
-    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
+    """The gateway's agent RPC: Core's replays (1b-2b) and background jobs (1b-4). Its error may name a person's
+    words, so callers log only the error's kind."""
+    gateway = _own_gateway(cfg)
 
     async def rpc(params: dict[str, object]) -> dict[str, object]:
-        return await asyncio.to_thread(rt.gateway_call, runtime, layout, "agent", params, timeout_ms=30000, timeout=45)
+        return await gatewaycall.call(gateway, "agent", params, seconds=AGENT_CALL_SECONDS)
 
     return rpc
+
+
+def _notes_search(cfg: Config) -> Callable[[str, str], Awaitable[dict[str, Any]]]:
+    """The gateway's own search of an agent's notes (#627). `minScore`: a piece that holds the line but scores low must
+    not be left out, or it would read as gone."""
+    gateway = _own_gateway(cfg)
+
+    async def search(agent: str, query: str) -> dict[str, Any]:
+        params = {"agentId": agent, "query": query, "maxResults": 20, "minScore": 0}
+        return await gatewaycall.call(gateway, "memory.search", params, seconds=NOTES_CALL_SECONDS)
+
+    return search
 
 
 def _job_reset(cfg: Config) -> Callable[[int], Awaitable[bool]]:
     """Before a reader peer's next unit, every background job's session is deleted with its
     transcript. Only one unit runs at a time, so each is over."""
     assert cfg.host is not None
-    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
+    layout = reference.layout_of(cfg)
 
     async def reset(peer: int) -> bool:
-        return await asyncio.to_thread(sessions.delete_jobs, runtime, layout)
+        return await asyncio.to_thread(sessions.delete_jobs, _session_call(cfg), layout)
 
     return reset
 
@@ -824,7 +871,7 @@ def _voice(
     reader's units; while the gate is shut or Core holds the host, the template goes at once."""
     assert cfg.host is not None
     supervisor, adapter = host.supervisor, host.adapter
-    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
+    layout = reference.layout_of(cfg)
 
     def ready() -> bool:
         gate = supervisor.channel
@@ -832,7 +879,7 @@ def _voice(
         return open_ and not host.queue.held(None)
 
     async def delete(key: str) -> bool:
-        return await asyncio.to_thread(sessions.delete_one, runtime, layout, key)
+        return await asyncio.to_thread(sessions.delete_one, _session_call(cfg), layout, key)
 
     key = adapter.turns.say_key  # #494: on the recipient's agent
     launch = JobLauncher(adapter.turns, host.queue, _agent_rpc(cfg), lambda: adapter.boots.boot_id, events, key=key)
@@ -861,14 +908,14 @@ def _file_turns(
 
 def _ledger_parts(
     cfg: Config, host: HostParts | None
-) -> tuple[Callable[[], str | None], Callable[[str], Awaitable[bool]] | None]:
+) -> tuple[Callable[[], str | None], Callable[[str], Awaitable[sessions.Begun]] | None]:
     """The gateway's boot now, and the reset of a session whose cut turn OpenClaw gave up (1b-2b)."""
     if cfg.host is None or host is None:
         return (lambda: None), None
-    runtime, layout, adapter = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg), host.adapter
+    layout, adapter = reference.layout_of(cfg), host.adapter
 
-    async def reset(key: str) -> bool:
-        return await asyncio.to_thread(sessions.reset, runtime, layout, key)
+    async def reset(key: str) -> sessions.Begun:  # one that is gone has no cut turn any more: no failure
+        return await asyncio.to_thread(sessions.begin_anew, _session_call(cfg), layout, key, topics=False)
 
     return (lambda: adapter.boots.boot_id), reset
 
@@ -889,21 +936,35 @@ def _each(*calls: Callable[..., object]) -> Callable[..., None]:
 
 
 def _agent_probes(
-    cfg: Config,
+    cfg: Config, events: EventLog
 ) -> tuple[Callable[[str, float], Awaitable[dict[str, object]]], Callable[[str], Awaitable[bool]]]:
     """One run of the gate's probe on its own session (deliver: false), and the session's forget."""
     assert cfg.host is not None
-    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
+    layout, gateway = reference.layout_of(cfg), _own_gateway(cfg)
+
+    running: set[str] = set()
 
     async def probe(key: str, budget: float) -> dict[str, object]:
         text = MODEL_PROBE_TEXT if ":klepa-modelprobe:" in key else PROBE_TEXT
         params = {"message": text, "sessionKey": key, "deliver": False, "idempotencyKey": key.rsplit(":", 1)[-1]}
-        timeout_ms = str(int(budget * 1000))
-        args = ("gateway", "call", "agent", "--params", json.dumps(params), "--expect-final", "--timeout", timeout_ms)
-        return await asyncio.to_thread(rt.openclaw_json, runtime, layout, *args, timeout=budget + 15)
+        running.add(key)
+        try:
+            seconds = budget + PROBE_EXTRA_SECONDS
+            return await gatewaycall.call(gateway, "agent", params, seconds=seconds, expect_final=True)
+        except gatewaycall.GatewayCallError as exc:
+            if not exc.sent:  # the gate only sees that no turn came: a refused token, or no gateway, is told here
+                events.log("probe_not_sent", {"code": exc.code})
+            raise
+        finally:
+            running.discard(key)
 
-    async def forget(key: str) -> bool:  # deleted, not reset: a reset would make the probe's session again
-        return await asyncio.to_thread(sessions.delete_one, runtime, layout, key)
+    async def forget(key: str) -> bool:
+        """Deleted, not reset: a reset would make the probe's session again. With it every one an earlier gate left: one
+        that ends early leaves its run to the gateway, which may keep the session, or make it, after the delete."""
+        call = _session_call(cfg)
+        gone = await asyncio.to_thread(sessions.delete_one, call, layout, key)
+        # `running` itself and no copy: a probe that begins while the gateway lists them is in it by then
+        return await asyncio.to_thread(sessions.delete_probes, call, layout, running) and gone
 
     return probe, forget
 
@@ -1006,15 +1067,34 @@ def _processing(cfg: Config, conn: sqlite3.Connection, alerts: Alerts, events: E
     return ProcessingParts(jobs, workers, loops, readers)
 
 
-def _forget_chat(cfg: Config) -> Callable[[str], Awaitable[bool]]:
-    """Forget a person's chat, by its id, its topics' sessions too (1b-7a, F5)."""
+def _forget_chat(cfg: Config) -> Callable[[str], Awaitable[sessions.Begun]]:
+    """Begin a person's chat anew, by its id, its topics' sessions too (1b-7a, F5)."""
     assert cfg.host is not None
-    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
+    layout = reference.layout_of(cfg)
 
-    async def forget(key: str) -> bool:
-        return await asyncio.to_thread(sessions.forget_chat, runtime, layout, key)
+    async def forget(key: str) -> sessions.Begun:
+        return await asyncio.to_thread(sessions.begin_anew, _session_call(cfg), layout, key)
 
     return forget
+
+
+def _remake_chat(cfg: Config) -> Callable[[str, Collection[str], bool], Awaitable[sessions.Begun]]:
+    """#766: the sessions of a person's chat that a gateway call created, `made`, become theirs again; with `others` the
+    rest begins anew too."""
+    assert cfg.host is not None
+    layout = reference.layout_of(cfg)
+
+    async def remake(key: str, made: Collection[str], others: bool) -> sessions.Begun:
+        return await asyncio.to_thread(sessions.begin_anew, _session_call(cfg), layout, key, remake=made, others=others)
+
+    return remake
+
+
+def _gateway_made(cfg: Config) -> Callable[[], Awaitable[set[str]]]:
+    async def made() -> set[str]:
+        return await asyncio.to_thread(sessions.gateway_made_keys, _session_call(cfg))
+
+    return made
 
 
 def _drafts(
@@ -1138,24 +1218,26 @@ def _restore_forget(
     return forget
 
 
-def _forget_reset(cfg: Config, host: HostParts, events: EventLog, alerts: Alerts) -> ForgetReset:
+def _forget_reset(
+    cfg: Config, host: HostParts, journal: InboundJournal, events: EventLog, alerts: Alerts
+) -> ForgetReset:
     """#627: after a forget each member's talk begins anew in Core's own gateway, at its next quiet hour."""
     assert cfg.host is not None
     replay = host.adapter.replay
     assert host.tools.forgetting is not None
     assert replay is not None
-    runtime, layout, agents = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg), host.adapter.turns.agents
+    layout, agents = reference.layout_of(cfg), host.adapter.turns.agents
 
     async def listed() -> list[str] | None:
         try:
-            return await asyncio.to_thread(sessions.listed_keys, runtime, layout)
-        except (rt.HostRuntimeError, OSError):
+            return await asyncio.to_thread(sessions.listed_keys, _session_call(cfg))
+        except (HostRuntimeError, OSError):
             return None
 
     async def reset(key: str) -> bool:
-        return await asyncio.to_thread(sessions.reset, runtime, layout, key)
+        return await asyncio.to_thread(sessions.reset, _session_call(cfg), layout, key)
 
-    return ForgetReset(
+    made = ForgetReset(
         host.tools.forgetting,
         {agent: (chat, agents.person_key(chat)) for chat, agent in agents.by_chat.items()},
         listed,
@@ -1169,6 +1251,13 @@ def _forget_reset(cfg: Config, host: HostParts, events: EventLog, alerts: Alerts
         alerts=alerts,
         wake=(lambda: None) if host.reader is None else host.reader.wake.set,
     )
+    made.expect(
+        {
+            agent: {agents.person_key(chat, thread) for thread in (None, *threads_of(journal.conn, chat))}
+            for chat, agent in agents.by_chat.items()
+        }
+    )
+    return made
 
 
 def _main_prune(cfg: Config, host: HostParts, conn: sqlite3.Connection, events: EventLog) -> sessions.MainPrune | None:
@@ -1176,10 +1265,10 @@ def _main_prune(cfg: Config, host: HostParts, conn: sqlite3.Connection, events: 
     assert cfg.host is not None
     if not host.adapter.turns.agents.by_chat:
         return None
-    runtime, layout = Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
+    layout = reference.layout_of(cfg)
 
     async def prune() -> bool:
-        return await asyncio.to_thread(sessions.prune_person_sessions, runtime, layout)
+        return await asyncio.to_thread(sessions.prune_person_sessions, _session_call(cfg), layout)
 
     return sessions.MainPrune(conn, prune, events, ready=host.supervisor.may_release)
 
@@ -1226,12 +1315,12 @@ def _daily_jobs(
         jobs.append(DailyJob("daily_line", cfg.daily_line_at, service_bot.send_daily_line))
     if cfg.release_check_at is not None and service_bot is not None:
         jobs.append(DailyJob("release_check", cfg.release_check_at, service_bot.check_releases))
-    if host is not None and conn is not None:  # Core's own gateway (#93), with or without a reader
-        forget = _forget_chat(cfg)
+    if host is not None and conn is not None and forget_reset is not None:  # with or without a reader (#93)
+        agents, keeps = host.adapter.turns.agents, forget_reset.forgetting.keeps
         pruner = sessions.SessionPruner(
-            conn, _member_sessions(cfg, host), forget if forget_reset is None else forget_reset.put_away(forget),
-            cfg.timezone, EventLog(conn),
-            ready=host.supervisor.may_release,
+            conn, _member_sessions(cfg, host), forget_reset.put_away(_forget_chat(cfg)), cfg.timezone, EventLog(conn),
+            ready=host.supervisor.may_release, made=_gateway_made(cfg), remake=forget_reset.remade(_remake_chat(cfg)),
+            keeps=lambda person: keeps(agents.by_person.get(person, MAIN)),
         )  # fmt: skip
         jobs.append(DailyJob("forget_sessions", sessions.PRUNE_AT, pruner.run))
     # stage 4c: a test file through the live queue, reader and search, then deleted. Last: a catch-up run waits for
@@ -1371,9 +1460,11 @@ async def run_service(
                     host.adapter.intake.agents = host.adapter.turns.agents
                     host.adapter.intake.updates = _raw_updates(cfg)  # #353, #364: a file's own name and size
                     host.adapter.intake.album = _raw_album(cfg)  # #388, #560: and an album's parts
+                    host.adapter.intake.later = _raw_later(cfg)  # #728: a file on its way behind its comment
                     host.adapter.files = _file_turns(cfg, conn, host, journal, events)  # 1b-5: and its files' turns
                     host.adapter.files.release = host.adapter.replay.press  # #718: a question asked in the other place
                     host.adapter.files.waits = functools.partial(host.adapter.intake.waits_for_files, started=True)
+                    host.adapter.files.behind = host.adapter.intake.is_comment
                     host.adapter.intake.starting = host.adapter.files.starting
                     host.adapter.intake.boot = host.adapter.replay.boot
                     host_layout = reference.layout_of(cfg)
@@ -1388,7 +1479,7 @@ async def run_service(
                     full_path = FullPath(
                         conn, processing.jobs, cfg.incoming_dir, events, alerts, owner, locale=cfg.locale
                     )
-                forget_reset = None if host is None else _forget_reset(cfg, host, events, alerts)
+                forget_reset = None if host is None else _forget_reset(cfg, host, journal, events, alerts)
                 daily = _daily_jobs(
                     cfg, backups, service_bot, host, conn, full_path=full_path, forget_reset=forget_reset
                 )
@@ -1514,12 +1605,11 @@ async def run_service(
                 if host is not None:  # stage 4c: a person's message without an answer for ten minutes
                     adapter, gateway = host.adapter, host.supervisor
                     silence = Silence(conn, alerts, lambda: gateway.state is GatewayState.RUNNING)
-                    boot, reset_session = _ledger_parts(cfg, host)  # v3: a lost message is told to the person
-                    if reset_session is not None and forget_reset is not None:
-                        reset_session = forget_reset.alone(reset_session)
+                    boot, begin = _ledger_parts(cfg, host)  # v3: a lost message is told to the person
+                    alone = None if begin is None or forget_reset is None else forget_reset.alone(begin)
                     ledger = Ledger(conn, journal, outbox, cfg.locale, events, silence.running,
-                                    boot=boot, reset=reset_session, waits=adapter.intake.waits_for_files,
-                                    owes=adapter.replay.owes,
+                                    boot=boot, reset=alone, waits=adapter.intake.waits_for_files,
+                                    owes=adapter.replay.owes, gone=adapter.replay.gone,
                                     agents=adapter.turns.agents)  # fmt: skip
                     side_loops += [
                         ("silence", silence.run),
