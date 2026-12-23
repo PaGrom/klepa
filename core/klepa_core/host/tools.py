@@ -16,7 +16,7 @@ import re
 import sqlite3
 import time
 import unicodedata
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -29,8 +29,10 @@ from ..gatekeeper.outbox import Outbox
 from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused, normalize
 from ..locale import common_words
 from ..merge import reindex, resolve
+from ..modules.schema import is_typed, wanted, yes_or_no
 from ..nudges import NudgeRefused, Nudges
 from ..originals import READABLE, SENDABLE, original_document, stems
+from ..periods import settled_between, settled_of_fact, settled_of_record
 from ..processing.jobs import KINDS, job_kind
 from ..recurrence import KINDS as REPEAT_KINDS
 from ..recurrence import WEEKDAY_NAMES
@@ -46,6 +48,7 @@ from .served import clean
 if TYPE_CHECKING:
     from ..gatekeeper.drafts import Drafts
     from ..knowledge import Knowledge
+    from ..modules.hub import ModuleHub
     from ..workflow_buttons import WorkflowButtons
     from ..workflows import Workflows
     from .cut import Cutter
@@ -108,6 +111,16 @@ class Picture:
     meta: dict[str, Any]
     data: bytes
     mime: str = "image/jpeg"
+
+
+@dataclass(frozen=True)
+class Outside:
+    """A tool's answer that others wrote (#635). The model reads `text` once; the session keeps `stub` alone, which the
+    adapter sends first and the plugin stores."""
+
+    stub: str
+    text: str
+    error: bool = False
 
 
 class ToolRefused(Exception):
@@ -179,6 +192,12 @@ class Caller:
     row_id: int | None = None  # the ledger row (host_message) of the message the turn answers
     attempt: str = ""  # the run and when it was registered: OpenClaw retries a resume under the same run id
 
+    @property
+    def background(self) -> bool:
+        """The turn answers no words of a person's: Core started it."""
+        jobs = (self.reading, self.extraction, self.week, self.nudge, self.reminder, self.arrange, self.filing)
+        return any(job is not None for job in jobs)
+
 
 @dataclass(frozen=True)
 class Tool:
@@ -210,41 +229,11 @@ class Tool:
         missing = [name for name in self.required if name not in params]
         if missing:
             raise ToolRefused(f"missing parameters: {', '.join(missing)}")
-        params = {name: _yes_or_no(value, self.properties[name]) for name, value in params.items()}
+        params = {name: yes_or_no(value, self.properties[name]) for name, value in params.items()}
         for name, value in params.items():
-            schema = self.properties[name]
-            if not _typed(value, schema):
-                kind = schema["type"]
-                what = f"a list of {schema['items']['type']}s" if kind == "array" else f"a {kind}"
-                if "enum" in schema:
-                    what = "one of " + ", ".join(str(choice) for choice in schema["enum"])
-                raise ToolRefused(f"{name} must be {what}")
+            if not is_typed(value, self.properties[name]):
+                raise ToolRefused(f"{name} must be {wanted(self.properties[name])}")
         return dict(params)
-
-
-def _yes_or_no(value: Any, schema: Mapping[str, Any]) -> Any:
-    """A yes or no the model wrote as a word is taken as one (the owner's test, 2026-12-04: "true" was refused and the
-    model gave up)."""
-    if schema["type"] == "boolean" and isinstance(value, str) and value.strip().lower() in ("true", "false"):
-        return value.strip().lower() == "true"
-    return value
-
-
-def _typed(value: Any, schema: Mapping[str, Any]) -> bool:
-    kind = schema["type"]
-    if "enum" in schema and value not in schema["enum"]:
-        return False
-    if kind == "string":
-        return isinstance(value, str)
-    if kind == "integer":
-        return isinstance(value, int) and not isinstance(value, bool)
-    if kind == "boolean":
-        return isinstance(value, bool)
-    if kind == "array":
-        return isinstance(value, list) and all(_typed(item, schema["items"]) for item in value)
-    if kind == "object":  # its own content is checked by the tool (a reminder's repeat: recurrence.Rule.parse)
-        return isinstance(value, dict)
-    return False
 
 
 class ToolBox:
@@ -284,6 +273,7 @@ class ToolBox:
         self.answers: QuickAnswers | None = None  # buttons under the model's question (the owner, 2026-12-04)
         self.workflows: Workflows | None = None  # stage 5: the procedures the family taught
         self.workflow_buttons: WorkflowButtons | None = None  # their cards, offers and runs
+        self.modules: ModuleHub | None = None  # #635: None where Core runs no modules
         self.tools = {tool.name: tool for tool in TOOLS}
 
     def specs(self) -> list[dict[str, Any]]:
@@ -298,6 +288,8 @@ class ToolBox:
         params = dict(arguments)
         klepa = params.pop("_klepa", None)
         caller = self._authorize(name, klepa, params)
+        if name == "module" and caller.background:  # before the parameters say anything (#635)
+            raise ToolRefused("only a person's own turn calls a module")
         if (caller.reminder is not None) != (name in REMINDER_TOOLS):  # before the parameters say anything
             if caller.reminder is not None:
                 raise ToolRefused("a reminder's turn may only say it")
@@ -679,6 +671,7 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             result["version"] = version
         if record_id in pages:  # found by its text: which page, and the words around
             result |= {"page": pages[record_id].page, "snippet": _clean(pages[record_id].snippet)}
+        _settle_record(box, caller, result)
         found.append(result)
         _disclose(box, caller, "search", "record", record_id, str(row["space_id"]))
     facts: list[dict[str, Any]] = []
@@ -686,7 +679,8 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         facts = [_cleaned(fact) for fact in box.knowledge.facts_matching(caller.spaces, stems, SEARCH_FACTS)]
         for fact in facts:
             _disclose(box, caller, "search", "fact", fact["id"], _fact_space(box, fact["id"]))
-    return {"facts": facts, "results": found}
+            _settle_fact(box, caller, fact)
+    return {"facts": facts, "results": found} | _say_settled([*facts, *found])
 
 
 def _disclose(box: ToolBox, caller: Caller, tool: str, kind: str, item: str, space: str) -> None:
@@ -768,6 +762,8 @@ def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         "state": row["state"],
         "space": "shared" if row["space_id"] == "shared" else "personal",
     }
+    _settle_record(box, caller, record)
+    record |= _say_settled([record])
     version = _version(box, row["id"])
     if version is not None:
         record["version"] = version
@@ -1082,6 +1078,8 @@ def _week(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     today = datetime.fromtimestamp(box.clock(), box.week.zone).date()
     sunday = today + timedelta(days=6 - today.weekday())
     items = [item.as_data() for item in box.week.items(caller.person_id, today, sunday, left=False)]
+    monday = today - timedelta(days=today.weekday())
+    settled = settled_between(box.conn, caller.person_id, monday, sunday, box.week.zone)
     other = sum(  # #484: the model answered "what reminders are set" from this week alone; none is in it (PR 3)
         1
         for row in box.conn.execute(
@@ -1093,10 +1091,12 @@ def _week(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     return {
         "today": today.isoformat(),
         "items": items,
+        **settled,
         "other_reminders": other,
         "summary": box.week.mode(caller.person_id),
         "say": "Answer from these in your own words, by day; never show ids. This is what awaits this week, never "
-        "the reminders: asked which reminders are set, do not answer from this, call klepa__matters and list every one",
+        "the reminders: asked which reminders are set, do not answer from this, call klepa__matters and list every one"
+        + (f". {SAID_SETTLED}" if settled else ""),
     }
 
 
@@ -1268,7 +1268,35 @@ def _recall(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     for item in items:
         space = f"personal:{caller.person_id}" if item["kind"] == "habit" else _fact_space(box, item["id"])
         _disclose(box, caller, "recall", item["kind"], item["id"], space)
-    return {"items": items}
+        _settle_fact(box, caller, item)
+    return {"items": items} | _say_settled(items)
+
+
+# #729: the bill was paid, and an answer from the document's text still called its day "the last day to pay"
+SAID_SETTLED = (
+    "paid and done list what is paid or done already: say so of that thing and that day, whatever a deadline in a fact "
+    "or a document says; they tell nothing of another day or thing, and what is under open or items is still to pay or "
+    "do"
+)
+
+
+def _settle_fact(box: ToolBox, caller: Caller, item: dict[str, Any]) -> None:
+    if item["kind"] == "fact" and box.knowledge is not None:
+        zone = box.knowledge.zone
+        key, today = item["id"].partition(":")[2], datetime.fromtimestamp(box.clock(), zone).date()
+        item |= settled_of_fact(box.conn, caller.person_id, key, today, zone)
+
+
+def _settle_record(box: ToolBox, caller: Caller, item: dict[str, Any]) -> None:
+    """For a person's own turn only: a background reading takes the document as it is."""
+    if box.knowledge is not None and caller.reading is None and caller.extraction is None:
+        zone = box.knowledge.zone
+        today = datetime.fromtimestamp(box.clock(), zone).date()
+        item |= settled_of_record(box.conn, caller.person_id, item["id"], today, zone)
+
+
+def _say_settled(items: Sequence[dict[str, Any]]) -> dict[str, str]:
+    return {"say": SAID_SETTLED} if any("paid" in item or "done" in item for item in items) else {}
 
 
 def _fact_space(box: ToolBox, item: str) -> str:
@@ -1545,6 +1573,13 @@ STEP_SCHEMA: dict[str, Any] = {
 }
 FILLS_SCHEMA: dict[str, Any] = {"type": "object", "additionalProperties": {"type": "string"}}
 
+
+def _module(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Awaitable[Outside]:
+    if box.modules is None:
+        raise ToolRefused("They have no modules.")
+    return box.modules.call(caller.person_id, caller.run_id, params["tool"], params["args"])
+
+
 TOOLS: tuple[Tool, ...] = (
     Tool(
         "search",
@@ -1704,7 +1739,10 @@ TOOLS: tuple[Tool, ...] = (
                 "enum": ["yearly", "monthly"],
                 "description": "A date that comes back: a birthday or anniversary yearly, a bill's day monthly",
             },
-            "private": {"type": "boolean"},
+            "private": {
+                "type": "boolean",
+                "description": "true for a gift or a surprise for someone too, unless they say who may know",
+            },
         },
         ("statement", "quote"),
         _remember,
@@ -1817,6 +1855,14 @@ TOOLS: tuple[Tool, ...] = (
         {"about": {"type": "string"}, "mine": {"type": "boolean"}},
         (),
         _recall,
+    ),
+    Tool(
+        "module",
+        "Call a tool of one of the person's modules (listed under Modules). args: its arguments as a JSON object, in "
+        "a string.",
+        {"tool": {"type": "string"}, "args": {"type": "string"}},
+        ("tool", "args"),
+        _module,
     ),
     Tool(
         "forget",

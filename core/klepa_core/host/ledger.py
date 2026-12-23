@@ -78,6 +78,7 @@ class Ledger:
         reset: Callable[[str], Awaitable[bool]] | None = None,
         waits: Callable[[sqlite3.Row], bool] = lambda row: False,
         owes: Callable[[sqlite3.Row], bool] = lambda row: False,
+        gone: Callable[[sqlite3.Row], bool] = lambda row: False,
         agents: Agents | None = None,
     ) -> None:
         self.conn = conn
@@ -95,6 +96,7 @@ class Ledger:
         self.boot = boot  # the adapter's boot now: a run of another boot died with its gateway
         self.reset = reset  # the gateway's sessions.reset of one session
         self.owes = owes  # an answer to the row is still to come, from the replay or behind its chat's live turn
+        self.gone = gone  # Core ran it twice and the gateway died under both: told at once (Replay.gone)
         self.waits = waits  # a text held for its sender's file (#342): its ten minutes start once it goes on
 
     def sweep(self) -> int:
@@ -102,16 +104,16 @@ class Ledger:
         if not self.running():
             self._first_seen.clear()
             return 0
-        now, mono = self.clock(), self.mono()
+        now, mono, boot = self.clock(), self.mono(), self.boot()
         rows = self.conn.execute(  # a batch of files counts from Core's start of its turn, never while it is read
-            f"SELECT m.id, m.kind, m.chat_id, m.sender_id, m.message_id, m.source_update_id, m.created_at, "
+            f"SELECT m.id, m.kind, m.chat_id, m.sender_id, m.message_id, m.source_update_id, m.created_at, m.date, "
             f"{SINCE} AS since, m.replayed_at, EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id "
-            "AND r.expires_at > ? AND r.ended_at IS NULL) AS live "
+            "AND r.expires_at > ? AND r.ended_at IS NULL AND (? IS NULL OR r.boot_id = ?)) AS live "
             "FROM host_message m WHERE (m.kind = 'text' OR (m.kind = 'attachment' AND EXISTS (SELECT 1 FROM "
             "host_update u WHERE u.host_message_id = m.id))) AND m.answered_at IS NULL AND m.missed_at IS NULL "
             f"AND m.cancelled_at IS NULL AND m.joined_to IS NULL AND {SINCE} > ? "
             "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id AND r.succeeded = 1)",
-            (now, now - LOOKBACK_SECONDS),
+            (now, boot, boot, now - LOOKBACK_SECONDS),
         ).fetchall()
         open_ids = {int(row["id"]) for row in rows}
         self._first_seen = {key: at for key, at in self._first_seen.items() if key in open_ids}
@@ -121,6 +123,10 @@ class Ledger:
                 self._first_seen.pop(int(row["id"]), None)
                 continue
             seen = self._first_seen.setdefault(int(row["id"]), mono)
+            if not row["live"] and self.gone(row):
+                self._miss(row, now)
+                missed += 1
+                continue
             if mono - seen < self.miss_after or now - float(row["since"]) < self.miss_after:
                 continue
             if row["replayed_at"] is not None and now - float(row["replayed_at"]) < self.miss_after:

@@ -22,7 +22,7 @@ from .. import instance
 from ..config import Config
 from . import memoryassets, standins
 from .agents import MAIN
-from .instruction import BACKGROUND_TOOLS, REMINDER_TOOLS, TOOLS
+from .instruction import BACKGROUND_TOOLS, MODULE, REMINDER_TOOLS, TOOLS
 from .memoryassets import MemoryAssets
 from .supervisor import (
     CHANNEL_HOOKS,
@@ -87,6 +87,7 @@ FIXED: dict[str, Any] = {
         "klepa__make_pdf",
         "klepa__matter",
         "klepa__matters",
+        "klepa__module",
         "klepa__offer_answers",
         "klepa__offer_workflow",
         "klepa__plan",
@@ -118,6 +119,7 @@ FIXED: dict[str, Any] = {
         "klepa__make_pdf",
         "klepa__matter",
         "klepa__matters",
+        "klepa__module",
         "klepa__offer_answers",
         "klepa__offer_workflow",
         "klepa__plan",
@@ -397,8 +399,8 @@ LLAMA_PLUGIN = "llama-cpp"
 def shown_tools(agent: str) -> list[str]:
     """Core's tools an agent is shown (#621). OpenClaw shows an agent all its tools in every turn, whatever the turn may
     call, so each has only what its turns use: a member's, a person's turn and a reminder's words; main's, the
-    background jobs."""
-    turns = BACKGROUND_TOOLS if agent == MAIN else (*TOOLS, *REMINDER_TOOLS)
+    background jobs. A member's has the modules' one tool always (#635), so that a first module restarts nothing."""
+    turns = BACKGROUND_TOOLS if agent == MAIN else (*TOOLS, *REMINDER_TOOLS, MODULE)
     return [name for name in FIXED["tools.alsoAllow"] if name in turns]
 
 

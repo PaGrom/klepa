@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import secrets
@@ -31,6 +32,7 @@ from klepa_core.host import standins
 from klepa_core.host.agents import Agents
 from klepa_core.host.channel import ChannelGate
 from klepa_core.host.supervisor import Expectations, HostTiming
+from klepa_core.topics import tab_of
 
 CHANNEL_SECTION = (
     '\n[host]\nmode = "channel"\nmodel = "anthropic/claude-test"\nsocket = "{socket}"\n'
@@ -95,7 +97,7 @@ class ChannelCore:
         mp = self.monkeypatch
         mp.setattr(app, "_gateway", self._gateway)
         mp.setattr(app, "_channel", self._channel)
-        mp.setattr(app, "_agent_probes", lambda cfg: (self._probe, self._forget))
+        mp.setattr(app, "_agent_probes", lambda cfg, events: (self._probe, self._forget))
         mp.setattr(app, "_agent_rpc", lambda cfg: self._agent_rpc)
         mp.setattr(app, "_raw_updates", lambda cfg: self._raw)
         mp.setattr(app, "_raw_album", lambda cfg: self._raw_album)
@@ -103,10 +105,13 @@ class ChannelCore:
         mp.setattr(app, "_main_prune", lambda *a, **k: None)
         mp.setattr(app, "_job_reset", lambda cfg: self._yes)
         mp.setattr(app, "_forget_chat", lambda cfg: self._yes)
+        mp.setattr(app, "_remake_chat", lambda cfg: self._yes)
+        mp.setattr(app, "_gateway_made", lambda cfg: self._none_made)
         mp.setattr(app.sessions, "delete_one", lambda *args: True)  # a reminder's words turn
-        mp.setattr(app.sessions, "reset", lambda *args: True)  # a cut turn OpenClaw gave up
+        mp.setattr(app.sessions, "begin_anew", lambda *args, **kw: "reset")  # a cut turn OpenClaw gave up
         mp.setattr(rt, "openclaw_json", self._refused)
-        mp.setattr(rt, "gateway_call", self._refused)
+        mp.setattr(app.gatewaycall, "call", self._refused)
+        mp.setattr(app.gatewaycall, "call_blocking", self._refused)
 
     def _gateway(self, cfg: Any, *, indexes: Any = None) -> tuple[Expectations, FakeControl]:
         """The gate holds the plugin to the reference table, as in production (#564); launchd is faked."""
@@ -114,11 +119,15 @@ class ChannelCore:
         return self.expect, self.control
 
     def _refused(self, *args: Any, **kw: Any) -> Any:
-        self.unexpected.append(tuple(str(a) for a in args[2:5]))
+        # openclaw_json(runtime, layout, *words), or gatewaycall.call(gateway, method, params): the words name the call
+        self.unexpected.append(tuple(a for a in args if isinstance(a, str))[:3])
         raise rt.HostRuntimeError("the plain suite has no OpenClaw")
 
     async def _yes(self, *args: Any) -> bool:
         return True
+
+    async def _none_made(self) -> set[str]:
+        return set()
 
     def _channel(self, cfg: Any, events: Any) -> ChannelGate:
         async def rpc(method: str, params: dict[str, object]) -> dict[str, object]:
@@ -322,7 +331,9 @@ class ChannelCore:
         if chat not in {member.telegram_id for member in self.cfg.members}:
             return main_session_key(chat, thread)
         agents = Agents.of_members(self.cfg.members, standins.stored(self.cfg.core_db_path))
-        return agents.person_key(chat, thread)
+        with contextlib.closing(sqlite3.connect(self.cfg.journal_path)) as topics:  # bound, as the plugin does (#718)
+            agents.tab_of = functools.partial(tab_of, topics)
+            return agents.person_key(chat, thread)
 
     async def send(self, update: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         """The plugin's hand-over of one update: a press, or a message's dispatch (its raw message kept first)."""

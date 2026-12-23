@@ -29,7 +29,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
@@ -46,6 +46,7 @@ from .instruction import (
     FILING_TOOLS,
     FLUSH_TOOLS,
     MEMBER_EXTRA,
+    MODULE,
     NUDGE_TOOLS,
     READER_TOOLS,
     REMINDER_TOOLS,
@@ -66,9 +67,12 @@ from .queue import HostQueue
 from .runkind import INTERNAL_KINDS, RunKind, agent_of, run_kind
 from .served import clean
 from .supervisor import PROBE_BLOCK, Supervisor
-from .tools import ANSWER_MAX, Picture, ToolBox, ToolRefused, parse_call
+from .tools import ANSWER_MAX, Outside, Picture, ToolBox, ToolRefused, parse_call
 from .turns import JOB_PREFIX, REPLAY_PREFIX, Prompt, Turn, TurnRegistry
 from .websearch import REASONS, WEB_SEARCH, WebSearches
+
+if TYPE_CHECKING:
+    from ..modules.hub import ModuleHub
 
 SIGNATURE_HEADER = "X-Klepa-Signature"
 MAX_MESSAGE_BYTES = 64 * 1024
@@ -78,12 +82,14 @@ HABITS_MAX = 400  # the writing person's habits after Core's instruction (stage 
 _BOOT_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 _RUN_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 INTERNAL_KEEP = 200  # internal runs Core remembers until their end (#494 part C)
+_CORE_TOOL = re.compile(r"klepa__([a-z_]{1,40})")
 SEARCH_KEEP = 200  # and the runs that may search the web (#63)
 # An attempt of a run failed: OpenClaw may make another, under the same run id. It waits up to a minute before it asks a
 # busy provider again (longer only when the provider names a time), and compacts a conversation in between; past this
 # the run is taken as over
 ATTEMPT_SECONDS = 120.0
 ATTEMPT_CHECK_SECONDS = 5.0
+TABS_GRACE_SECONDS = 120.0  # a tab not bound for this long, with the gateway running, is a fault and not a start
 FINAL_KINDS = frozenset({"billing", "model"})  # and never after one of these; a refused sign-in may be renewed
 CALL_ID_MAX = 256
 # #577: Core's runs of a person's message (a quick answer pressed, a message no run answered, a file batch, a quoted
@@ -200,6 +206,7 @@ class AdapterServer:
         self._internal_runs: dict[str, tuple[str, str]] = {}  # #494 part C: a flush's or review's kind and agent
         self.searches: WebSearches | None = None  # #63: the check and the log of every web search
         self.searchers: frozenset[str] = frozenset()  # the people it is on for
+        self.modules: ModuleHub | None = None  # #635: what each person's modules can do
         self._search_runs: dict[str, str] = {}  # the runs Core offered it to, and whose they are
         # 1b-8 (#350): OpenClaw sent the answer to (chat, the person's message) as this Telegram message
         self.answer_sent: Callable[[int, int, int | None], object] | None = None
@@ -223,7 +230,10 @@ class AdapterServer:
         self.mono = mono
         self.boots = BootSequence()
         self._rejected_at: dict[str, float] = {}
+        self._tools_told: dict[tuple[str, str], None] = {}  # runs whose tools were told of, the newest
         self._admitted: dict[str, None] = {}  # the runs this Core let through to the model, the newest INTERNAL_KEEP
+        self._tabs_since: float | None = None  # a tab is not bound since then (#718), and whether the owner was told
+        self._tabs_told = False
         self._between: dict[str, tuple[float, dict[str, Any]]] = {}  # a failed attempt's end: when, and the message
         self._job_failures: dict[str, str] = {}  # how a job's last attempt that ended failed, until the job is over
         self._attempts: dict[str, int] = {}  # the latest attempt of each run, as the plugin counts them
@@ -239,13 +249,16 @@ class AdapterServer:
         app.router.add_post("/v1/tool", self._tool_call)
         runner = web.AppRunner(app, access_log=None, shutdown_timeout=1.0)
         await runner.setup()
+        starting = asyncio.ensure_future(web.UnixSite(runner, str(self.path)).start())
         try:
-            await web.UnixSite(runner, str(self.path)).start()
+            await asyncio.shield(starting)
             os.chmod(self.path, 0o600)
             while not stop.is_set():
                 self.settle_attempts()
                 await sleep_or_stop(stop, ATTEMPT_CHECK_SECONDS)
         finally:
+            # A start cut half-way leaves a socket nobody closes, which goes on answering with Core's databases closed
+            await asyncio.wait({starting})
             await runner.cleanup()
 
     def _rejected(self, reason: str) -> bool:
@@ -349,6 +362,9 @@ class AdapterServer:
             content = [{"type": "text", "text": meta}, {"type": "image", "data": image, "mimeType": result.mime}]
             return web.json_response({"isError": False, "content": content})
         self.events.log("tool_called", {"tool": name})
+        if isinstance(result, Outside):  # #635: the plugin stores the first block alone
+            content = [{"type": "text", "text": result.stub}, {"type": "text", "text": result.text}]
+            return web.json_response({"isError": result.error, "content": content})
         text = json.dumps(result, ensure_ascii=False)
         return web.json_response({"isError": False, "content": [{"type": "text", "text": text}]})
 
@@ -375,13 +391,30 @@ class AdapterServer:
 
     def _heartbeat(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         problems = self.supervisor.on_heartbeat(boot_id, message)
+        self._tabs(message.get("tabs"))
         answer: dict[str, Any] = {"ok": not problems, "problems": problems}
         table = self.masks.table() if self.masks is not None else None
         if table is not None:  # 1b-6: what the plugin masks in every model request; none yet: turns wait
             answer["mask"] = table
         # #297: what the plugin says itself, with Core down, of a message it spooled
         answer["spooled_text"] = self.locale.text("spooled")
+        answer["tabs"] = self.turns.tabs()  # #718: Klepa's tab and the chat itself are one conversation
         return answer
+
+    def _tabs(self, problem: object) -> None:
+        """#718: the plugin could not bind a tab to its chat's session. For a moment at a start or a stop of the channel
+        that is nothing; the owner hears of one that stays, once. Messages in the tab go through the replay then."""
+        if not isinstance(problem, str) or not self.supervisor.may_release():
+            self._tabs_since = None
+            return
+        now = self.mono()
+        if self._tabs_since is None:
+            self._tabs_since = now
+        elif now - self._tabs_since >= TABS_GRACE_SECONDS and not self._tabs_told:
+            self._tabs_told = True  # once for this Core; the alert's own limit keeps it from coming at each restart
+            self.events.log("tabs_unbound", {"reason": problem[:200]})
+            if self.alerts is not None:
+                self.alerts.raise_("tabs_unbound")
 
     def _dispatch(self, boot_id: str, message: dict[str, Any]) -> Any:
         """Every issued message goes on to a turn; before_agent_run decides whether it reaches the model. OpenClaw
@@ -484,26 +517,39 @@ class AdapterServer:
             }
         recent = self.recent.block(sender_id) if self.recent is not None else ""  # 1b-6
         replayed = REPLAYED_SENDER if run_id.startswith(REPLAY_PREFIX) else ""  # #577
-        searching = ""
-        if run is RunKind.MEMBER and self._offer_search(run_id, sender_id, message):
+        searching = modules = ""
+        own = self._own_turn(run_id, sender_id, message) if run is RunKind.MEMBER else None
+        if own is not None and self._offer_search(run_id, own):
             searching = web_search_part()
             extra.append(WEB_SEARCH)
+        if own is not None and self.modules is not None and (modules := self.modules.part(own)):
+            extra.append(MODULE)
         return {
             "ok": True,
-            "instruction": self.instruction + searching + self._habits(sender_id) + recent + replayed + memory,
+            "instruction": self.instruction
+            + searching
+            + modules
+            + self._habits(sender_id)
+            + recent
+            + replayed
+            + memory,
             "tools_allow": [*TOOLS, *extra],
             "failure": self._failure_text(sender_id),  # what a person reads instead of OpenClaw's error
         }
 
-    def _offer_search(self, run_id: str, sender_id: int | None, message: dict[str, Any]) -> bool:
-        """Whether this turn of a person may search the web (#63); if so, whose run it is, for its searches. Never a
-        background job, some of which run on a member's agent (a reminder's words), and only on the person's own."""
+    def _own_turn(self, run_id: str, sender_id: int | None, message: dict[str, Any]) -> str | None:
+        """The person whose own turn this is, on their own agent. Never a background job, some of which run on a
+        member's agent (a reminder's words)."""
         member = None if sender_id is None else self.queue.members.get(sender_id)
-        if self.searches is None or member is None or member.person_id not in self.searchers:
+        if sender_id is None or member is None or run_id.startswith(JOB_PREFIX):
+            return None
+        return member.person_id if agent_of(message.get("session_key")) == self.turns.agents.of(sender_id) else None
+
+    def _offer_search(self, run_id: str, person_id: str) -> bool:
+        """Whether this person's turn may search the web (#63); if so, whose run it is, for its searches."""
+        if self.searches is None or person_id not in self.searchers:
             return False
-        if run_id.startswith(JOB_PREFIX) or agent_of(message.get("session_key")) != self.turns.agents.of(sender_id):
-            return False
-        self._search_runs[run_id] = member.person_id
+        self._search_runs[run_id] = person_id
         while len(self._search_runs) > SEARCH_KEEP:
             self._search_runs.pop(next(iter(self._search_runs)))
         return True
@@ -559,6 +605,7 @@ class AdapterServer:
         run_id = message.get("run_id")
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": True}
+        self._tools(run_id, message)
         failed, attempt = message.get("success") is not True, message.get("attempt")
         if isinstance(attempt, int) and attempt < self._attempts.get(run_id, 0):
             return {"ok": True}  # sent again late: the run is on with a later attempt
@@ -573,6 +620,30 @@ class AdapterServer:
                 self.turns.mark_forwarded(run_id)
             return {"ok": True}
         return self._run_over(run_id, message)
+
+    def _tools(self, run_id: str, message: dict[str, Any]) -> None:
+        """#766: Core's tools the turn may use and could not, and those OpenClaw offered under a later name alone. These
+        work, so the owner hears only of the first."""
+        for kind in ("tools_missing", "tools_renamed"):
+            given = message.get(kind)
+            found = (
+                [_CORE_TOOL.fullmatch(name) for name in given if isinstance(name, str)] if type(given) is list else []
+            )
+            names = sorted({match[1] for match in found if match is not None})
+            if names and self._first_time(run_id, kind):
+                self.events.log(kind, {"tools": names})
+            # a background job tries again by itself; and so does OpenClaw after an attempt that failed
+            told = kind == "tools_missing" and message.get("success") is True and not run_id.startswith(JOB_PREFIX)
+            if names and told and self.alerts is not None and self._first_time(run_id, "alert"):
+                self.alerts.raise_(kind, tools=", ".join(names[:5]) + (" ..." if len(names) > 5 else ""))
+
+    def _first_time(self, run_id: str, what: str) -> bool:
+        if (run_id, what) in self._tools_told:
+            return False
+        self._tools_told[run_id, what] = None
+        while len(self._tools_told) > INTERNAL_KEEP:
+            self._tools_told.pop(next(iter(self._tools_told)))
+        return True
 
     def failing(self, host_message_id: int) -> str | None:
         """How the last attempt of a background unit's job failed, while OpenClaw may make another, or makes it."""

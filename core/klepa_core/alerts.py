@@ -42,12 +42,17 @@ DEFAULT_LIMITS: dict[str, float] = {
     "service_peek_full": 6 * 3600,  # #375: the owner's presses may not be seen while the gateway is down
     "spool_held": 3600,  # #371: a spooled message Core could not take; its person was asked to send it again
     "host_update_unread": 86400,  # #331
+    "tools_missing": 86400,  # #766: a turn had not all of its tools; the person was answered without them
+    "tabs_unbound": 30 * 86400,  # #718: said once; nothing is lost by it
     "host_model_auth": 3600,
     "host_model_unavailable": 3600,
     "egress_failed": 3600,
     "processing_unavailable": 6 * 3600,
     "memory_search_degraded": 7 * 24 * 3600,  # #494 part C: said at a start; restarts do not repeat it
     "web_search_no_key": 7 * 24 * 3600,  # #63: the same
+    "module_missing": 24 * 3600,  # #635: each names every module it is true of
+    "module_changed": 24 * 3600,
+    "module_data_emptied": 24 * 3600,
     "reading_stuck": 6 * 3600,  # stage 2c-2: the background reader
     "reader_reset_failed": 3600,
     "jobs_not_starting": 6 * 3600,  # v3 1b-4: the gateway refuses the background units' jobs

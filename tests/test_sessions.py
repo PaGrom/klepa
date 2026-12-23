@@ -1,137 +1,239 @@
-"""#93: Core forgets the gateway's sessions itself: delete with the transcript, remove the archive the gateway names,
-then reset, so no earlier turn reaches the next one."""
+"""#93, #766: Core begins people's conversations in the gateway anew itself: a session that is there is reset, one that
+is not is left alone, and only one a gateway call created may be deleted."""
 
-import json
-import subprocess
+import pytest
 
-from klepa_core.host import runtime as rt
+from klepa_core.host import sessions as module
+from klepa_core.host.gatewaycall import GatewayCallError
 from klepa_core.host.reference import HostLayout
-from klepa_core.host.sessions import forget
+from klepa_core.host.sessions import begin_anew, gateway_made, gateway_made_keys, reset
 
 KEY = "agent:main:telegram:direct:42"
+TOPIC = f"{KEY}:thread:42:777"
+# as sessions.list gives them (OpenClaw 2026.12.16)
+A_PERSONS = {"createdVia": "channel", "createdActor": {"type": "human", "id": "42", "identity": {"type": "legacy"}}}
+THE_GATEWAYS = {
+    "createdVia": "operator",
+    "createdActor": {"type": "human", "id": "gateway-owner", "identity": {"type": "profile", "id": "gateway-owner"}},
+}
 
 
 class Gateway:
-    """The CLI's `gateway call` as forget uses it: records each call and answers from a script."""
+    """The gateway's session methods as Core calls them: lists its sessions, records each call, answers by a script."""
 
-    def __init__(self, delete=None, *, delete_code=0, reset_code=0):
+    def __init__(self, rows=(), *, delete=None, refuses=None, page=None):
         self.calls = []
-        self.delete = {"ok": True, "key": KEY, "deleted": True, "archived": []} if delete is None else delete
-        self.delete_code = delete_code
-        self.reset_code = reset_code
+        self.timeouts = []
+        self.rows = [{"sessionId": f"id-{n}"} | row for n, row in enumerate(rows)]
+        self.delete = {"ok": True, "deleted": True, "archived": []} if delete is None else delete
+        self.refuses = refuses  # the method it refuses
+        self.page = page  # the gateway's own bound on a list, if the test sets one
 
-    def __call__(self, argv, *, env=None, timeout=600.0, input=None):
-        method = argv[argv.index("call") + 1]
-        params = json.loads(argv[argv.index("--params") + 1])
+    def __call__(self, method, params, seconds):
         self.calls.append((method, params))
+        self.timeouts.append(seconds)
+        if method == self.refuses:
+            raise GatewayCallError(method, "INVALID_REQUEST", f"{KEY} changed before reset", sent=True)
         if method == "sessions.delete":
-            return subprocess.CompletedProcess(argv, self.delete_code, json.dumps(self.delete), "")
-        return subprocess.CompletedProcess(argv, self.reset_code, json.dumps({"ok": True, "key": KEY}), "")
+            return self.delete
+        if method == "sessions.reset":
+            return {"ok": True}
+        assert method == "sessions.list"
+        offset = int(params.get("offset", 0))
+        size = min(int(params.get("limit", 100)), self.page or 10**9)
+        return {"sessions": self.rows[offset : offset + size], "hasMore": offset + size < len(self.rows)}
+
+    @property
+    def changes(self):
+        return [(method.split(".")[1], params["key"]) for method, params in self.calls if method != "sessions.list"]
 
 
 def setup(tmp_path):
-    runtime = rt.Runtime(tmp_path / "runtime")
-    layout = HostLayout(runtime_dir=runtime.root, host_dir=tmp_path / "host")
+    layout = HostLayout(runtime_dir=tmp_path / "runtime", host_dir=tmp_path / "host")
     sessions = layout.host_dir / "state" / "agents" / "main" / "sessions"
     sessions.mkdir(parents=True)
-    return runtime, layout, sessions
+    return layout, sessions
 
 
-def test_forget_deletes_with_the_transcript_removes_its_archive_then_resets(tmp_path):
-    runtime, layout, sessions = setup(tmp_path)
+def test_a_persons_conversation_begins_anew_by_a_reset_of_the_very_session_that_is_there(tmp_path):
+    """#766: deleted and reset, it would be created anew in the gateway owner's name."""
+    layout, _ = setup(tmp_path)
+    others = [f"{KEY}2", "agent:main:telegram:direct:4", "agent:main:klepa-job:7"]
+    gateway = Gateway([{"key": KEY} | A_PERSONS, {"key": TOPIC} | A_PERSONS, *({"key": key} for key in others)])
+    assert begin_anew(gateway, layout, KEY) == "reset"
+    assert gateway.calls[1:] == [
+        ("sessions.reset", {"key": KEY, "reason": "reset", "expectedSessionId": "id-0"}),
+        ("sessions.reset", {"key": TOPIC, "reason": "reset", "expectedSessionId": "id-1"}),
+    ]
+
+
+def test_where_there_is_no_session_none_is_made(tmp_path):
+    layout, _ = setup(tmp_path)
+    gateway = Gateway([{"key": "agent:main:telegram:direct:9"} | A_PERSONS])
+    assert begin_anew(gateway, layout, KEY, remake=True) == "missing"
+    assert reset(gateway, layout, KEY) is False  # nothing was reset
+    assert gateway.changes == []
+
+
+def test_a_session_a_gateway_call_created_is_deleted_only_where_the_caller_says_so(tmp_path):
+    layout, sessions = setup(tmp_path)
     archive = sessions / "abc.jsonl.deleted.2026-12-02T07-43-46.788Z.fd84.zst"
     archive.write_bytes(b"pictures")
-    gateway = Gateway({"ok": True, "key": KEY, "deleted": True, "archived": [str(archive)]})
-    assert forget(runtime, layout, KEY, run=gateway) is True
-    assert gateway.calls == [
-        ("sessions.delete", {"key": KEY, "deleteTranscript": True}),
-        ("sessions.reset", {"key": KEY, "reason": "reset"}),
-    ]
+    rows = [{"key": KEY} | THE_GATEWAYS, {"key": TOPIC} | A_PERSONS]
+    gateway = Gateway(rows)
+    assert begin_anew(gateway, layout, KEY) == "reset"
+    assert gateway.changes == [("reset", KEY), ("reset", TOPIC)]
+    gateway = Gateway(rows, delete={"ok": True, "deleted": True, "archived": [str(archive)]})
+    assert begin_anew(gateway, layout, KEY, remake=True) == "deleted"
+    assert gateway.changes == [("delete", KEY), ("reset", TOPIC)]  # and no reset after the delete: it would create it
+    assert gateway.calls[1][1] == {"key": KEY, "deleteTranscript": True, "expectedSessionId": "id-0"}
     assert not archive.exists()
 
 
-def test_forget_never_unlinks_a_path_outside_the_state_folder_or_not_deleted(tmp_path):
-    runtime, layout, sessions = setup(tmp_path)
-    outside = tmp_path / "x.jsonl.deleted.1.zst"
-    kept = sessions / "abc.jsonl"
-    for path in (outside, kept):
-        path.write_bytes(b"keep")
-    gateway = Gateway({"ok": True, "key": KEY, "deleted": True, "archived": [str(outside), str(kept)]})
-    assert forget(runtime, layout, KEY, run=gateway) is True
-    assert outside.exists()
-    assert kept.exists()
+def test_one_session_alone(tmp_path):
+    """The ledger's: a turn died with the gateway; and "forget this" (#627), which never deletes."""
+    layout, _ = setup(tmp_path)
+    gateway = Gateway([{"key": KEY} | THE_GATEWAYS, {"key": TOPIC} | A_PERSONS])
+    assert begin_anew(gateway, layout, KEY, topics=False) == "reset"
+    assert reset(gateway, layout, KEY) is True
+    assert gateway.changes == [("reset", KEY)] * 2
 
 
-def test_a_missing_session_is_still_reset(tmp_path):
-    runtime, layout, _ = setup(tmp_path)
-    gateway = Gateway({"ok": True, "key": KEY, "deleted": False, "archived": []})  # as the gateway answers it live
-    assert forget(runtime, layout, KEY, run=gateway) is True
-    assert [method for method, _ in gateway.calls] == ["sessions.delete", "sessions.reset"]
+@pytest.mark.parametrize("fails", ["sessions.list", "sessions.reset", "sessions.delete", None])
+def test_what_fails_is_a_failure(tmp_path, fails):
+    layout, _ = setup(tmp_path)
+    row = {"key": KEY} | (A_PERSONS if fails == "sessions.reset" else THE_GATEWAYS)
+    gateway = Gateway([row], refuses=fails, delete={"ok": False})  # None: an answer that says no
+    assert begin_anew(gateway, layout, KEY, remake=True) == "failed"
+    if fails in ("sessions.list", "sessions.reset"):
+        assert reset(gateway, layout, KEY) is False
 
 
-def test_a_failed_delete_is_no_reset_and_fails(tmp_path):
-    runtime, layout, _ = setup(tmp_path)
-    gateway = Gateway({"ok": False, "error": "gateway closed"}, delete_code=1)
-    assert forget(runtime, layout, KEY, run=gateway) is False
-    assert [method for method, _ in gateway.calls] == ["sessions.delete"]
+def test_the_look_and_the_reset_share_one_limit(tmp_path, monkeypatch):
+    """A caller that holds a chat's messages meanwhile counts on it (#627)."""
+    layout, _ = setup(tmp_path)
+    now = [100.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
+    gateway = Gateway([{"key": KEY} | A_PERSONS])
+
+    def slow(*args):
+        now[0] += 20.0
+        return gateway(*args)
+
+    assert reset(slow, layout, KEY) is True
+    assert gateway.timeouts == [30.0, 10.0]
+    now[0], gateway.calls = 100.0, []
+
+    def slower(*args):
+        now[0] += 31.0
+        return gateway(*args)
+
+    assert reset(slower, layout, KEY) is False
+    assert gateway.changes == []
 
 
-def test_a_failed_reset_fails(tmp_path):
-    runtime, layout, _ = setup(tmp_path)
-    assert forget(runtime, layout, KEY, run=Gateway(reset_code=1)) is False
+def test_a_chat_of_many_topics_on_a_slow_gateway_begins_anew_all_the_same(tmp_path, monkeypatch):
+    """The review of #766: with one limit for all of it a restore would try again for ever, and hold everybody's
+    messages meanwhile."""
+    layout, _ = setup(tmp_path)
+    now = [100.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
+    gateway = Gateway([{"key": KEY} | A_PERSONS, *({"key": f"{KEY}:thread:42:{n}"} | A_PERSONS for n in range(25))])
+
+    def slow(*args):
+        now[0] += 5.0
+        return gateway(*args)
+
+    assert begin_anew(slow, layout, KEY) == "reset"
+    assert len(gateway.changes) == 26
 
 
-def test_an_answer_that_is_not_ok_fails_with_no_reset(tmp_path):
-    runtime, layout, _ = setup(tmp_path)
-    gateway = Gateway({"ok": False, "error": "refused"})  # exit code 0, as a gateway call may answer
-    assert forget(runtime, layout, KEY, run=gateway) is False
-    assert [method for method, _ in gateway.calls] == ["sessions.delete"]
+def test_only_the_sessions_a_gateway_call_created_when_the_others_are_not_due(tmp_path):
+    layout, _ = setup(tmp_path)
+    rows = [{"key": KEY} | A_PERSONS, {"key": TOPIC} | THE_GATEWAYS]
+    gateway = Gateway(rows)
+    assert begin_anew(gateway, layout, KEY, remake=True, others=False) == "deleted"
+    assert gateway.changes == [("delete", TOPIC)]
 
 
-def test_an_archive_that_cannot_be_removed_fails_with_no_reset(tmp_path):
-    runtime, layout, sessions = setup(tmp_path)
-    stuck = sessions / "abc.jsonl.deleted.1.zst"
-    stuck.mkdir()  # unlink raises
-    gateway = Gateway({"ok": True, "key": KEY, "deleted": True, "archived": [str(stuck)]})
-    assert forget(runtime, layout, KEY, run=gateway) is False
-    assert [method for method, _ in gateway.calls] == ["sessions.delete"]
+def test_a_list_that_is_none_is_no_empty_one_and_the_log_names_no_chat(tmp_path, caplog):
+    layout, _ = setup(tmp_path)
+    assert begin_anew(lambda *args: {"ok": True}, layout, KEY) == "failed"
+    refuses = Gateway([{"key": KEY} | A_PERSONS], refuses="sessions.reset")
+    assert begin_anew(refuses, layout, KEY) == "failed"
+    assert reset(refuses, layout, KEY) is False
+    assert "INVALID_REQUEST" in caplog.text
+    assert KEY not in caplog.text
 
 
-def test_a_path_that_climbs_or_links_out_of_the_state_folder_is_never_unlinked(tmp_path):
-    runtime, layout, sessions = setup(tmp_path)
+@pytest.mark.parametrize(
+    ("row", "made"),
+    [
+        (A_PERSONS, False),
+        (THE_GATEWAYS, True),
+        (THE_GATEWAYS | {"createdVia": "run"}, True),  # Core's own turn came first
+        (A_PERSONS | {"owner": {"actor": {"type": "human", "id": "somebody"}}}, True),
+        (A_PERSONS | {"owner": {"actor": {"type": "agent", "id": "m1"}}}, False),
+        ({}, False),  # an older session, of nobody: OpenClaw keeps its tools' names
+        ({"createdActor": "?", "owner": 7}, False),
+    ],
+)
+def test_whose_a_session_is(row, made):
+    assert gateway_made(row) is made
+
+
+def test_the_sessions_a_gateway_call_created_are_known_or_none():
+    rows = [{"key": KEY} | THE_GATEWAYS, {"key": TOPIC} | A_PERSONS]
+    assert gateway_made_keys(Gateway(rows)) == {KEY}
+    assert gateway_made_keys(Gateway(rows, refuses="sessions.list")) == set()
+
+
+# ---- a delete's archive: a finished job's or reminder's session, or one made anew -----------------------------------
+def deleted(tmp_path, archived):
+    layout, sessions = setup(tmp_path)
+    gateway = Gateway(delete={"ok": True, "deleted": True, "archived": [str(path) for path in archived(sessions)]})
+    return module.delete_one(gateway, layout, KEY), layout, sessions
+
+
+def test_a_delete_never_unlinks_a_path_outside_the_state_folder_or_not_deleted(tmp_path):
     outside = tmp_path / "x.jsonl.deleted.1.zst"
     outside.write_bytes(b"keep")
-    climbing = sessions / ".." / ".." / ".." / ".." / "x.jsonl.deleted.1.zst"
-    link = sessions / "y.jsonl.deleted.1.zst"
-    link.symlink_to(outside)
-    gateway = Gateway({"ok": True, "key": KEY, "deleted": True, "archived": [str(climbing), str(link)]})
-    assert forget(runtime, layout, KEY, run=gateway) is True
+
+    def archived(sessions):
+        (sessions / "abc.jsonl").write_bytes(b"keep")
+        (sessions / "y.jsonl.deleted.1.zst").symlink_to(outside)
+        climbing = sessions / ".." / ".." / ".." / ".." / "x.jsonl.deleted.1.zst"
+        return [outside, sessions / "abc.jsonl", climbing, sessions / "y.jsonl.deleted.1.zst"]
+
+    done, _, sessions = deleted(tmp_path, archived)
+    assert done is True
     assert outside.exists()
+    assert (sessions / "abc.jsonl").exists()
 
 
-def test_an_archive_an_earlier_forget_left_is_swept_after_the_next_one(tmp_path):
-    """The final review's I1: a forget cut short after the gateway's delete (a timeout, a crash) left its archive, and
-    the retry's delete names none. Every forget sweeps the gateway's .deleted. archives."""
-    runtime, layout, sessions = setup(tmp_path)
-    left = sessions / "old.jsonl.deleted.2026-12-01T00-00-00.000Z.ab.zst"
-    other = layout.host_dir / "state" / "agents" / "other" / "sessions"
-    other.mkdir(parents=True)
-    also = other / "old.jsonl.deleted.2.zst"
-    live = sessions / "current.jsonl"
-    for path in (left, also, live):
-        path.write_bytes(b"x")
-    gateway = Gateway({"ok": True, "key": KEY, "deleted": False, "archived": []})
-    assert forget(runtime, layout, KEY, run=gateway) is True
-    assert not left.exists()
-    assert not also.exists()
-    assert live.exists()
+def test_an_archive_that_cannot_be_removed_fails_and_one_already_gone_does_not(tmp_path):
+    def stuck(sessions):
+        (sessions / "abc.jsonl.deleted.1.zst").mkdir()  # unlink raises
+        return [sessions / "abc.jsonl.deleted.1.zst"]
+
+    assert deleted(tmp_path / "stuck", stuck)[0] is False
+    assert deleted(tmp_path / "gone", lambda sessions: [sessions / "gone.jsonl.deleted.1.zst"])[0] is True
 
 
-def test_an_archive_already_gone_is_no_failure(tmp_path):
-    runtime, layout, sessions = setup(tmp_path)
-    gone = sessions / "abc.jsonl.deleted.1.zst"
-    gateway = Gateway({"ok": True, "key": KEY, "deleted": True, "archived": [str(gone)]})
-    assert forget(runtime, layout, KEY, run=gateway) is True
+def test_an_archive_an_earlier_delete_left_is_swept_after_the_next_one(tmp_path):
+    """The final review's I1: one cut short after the gateway's delete (a timeout, a crash) left its archive, and the
+    retry's delete names none. Every delete sweeps the gateway's .deleted. archives."""
+
+    def archived(sessions):
+        other = sessions.parent.parent / "other" / "sessions"
+        other.mkdir(parents=True)
+        for path in (sessions / "old.jsonl.deleted.1.zst", other / "old.jsonl.deleted.2.zst", sessions / "now.jsonl"):
+            path.write_bytes(b"x")
+        return []
+
+    done, layout, _ = deleted(tmp_path, archived)
+    assert done is True
+    assert [path.name for path in (layout.host_dir / "state").rglob("*.*")] == ["now.jsonl"]
 
 
 # ---- people's sessions, weekly at night ---------------------------------------------------------------------------
@@ -188,6 +290,62 @@ def test_one_forgotten_six_days_ago_is_kept_and_seven_days_ago_forgotten(core_db
     asyncio.run(pruner(conn, forgets, clock).run("2026-12-02"))
     assert forgets.keys == ["session-member"]
     assert forgotten(conn, "owner") == clock() - 6 * DAY
+
+
+@pytest.mark.parametrize("waits", ["nothing", "a message", "one of last week", "one joined to a file", "a file"])
+def test_a_conversation_a_gateway_call_created_is_made_anew_at_the_next_night_unless_something_waits(core_db, waits):
+    """#766: a message Core starts itself in the empty place would create it as the gateway's once more. What will
+    never be answered any more does not hold it back for ever."""
+    import asyncio
+
+    from helpers import Clock
+    from klepa_core.events import EventLog
+    from klepa_core.host.sessions import SessionPruner
+
+    _, conn, _ = core_db
+    clock, forgets, remakes = Clock(NIGHT), Forgets(), []
+    ages = {"owner": 1, "member": 7, "third": 1}  # the member's week is over
+    conn.executemany(
+        "INSERT INTO host_setting(key, value) VALUES (?, ?)",
+        [(f"session_forgotten:{who}", str(clock() - days * DAY)) for who, days in ages.items()],
+    )
+    message = (
+        "INSERT INTO host_message(kind, chat_id, message_id, sender_id, date, created_at, joined_to) "
+        "VALUES ('text', 1001, ?, 1001, 0, ?, ?)"
+    )
+    if waits in ("a message", "one of last week"):
+        conn.execute(message, (5, clock() - (60 if waits == "a message" else 7 * DAY), None))
+    elif waits == "one joined to a file":
+        batch = conn.execute(message, (4, clock() - 60, None)).lastrowid
+        conn.execute("UPDATE host_message SET missed_at = 1 WHERE id = ?", (batch,))  # told lost: the batch alone
+        conn.execute(message, (5, clock() - 60, batch))
+    elif waits == "a file":
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.execute("INSERT INTO job(evidence_id, kind, state, created_at) VALUES ('ev1', 'pdf', 'running', 0)")
+
+    async def made():
+        return {"session-owner", "session-member:thread:1002:7"}
+
+    async def remake(key, others):
+        remakes.append((key, others))
+        return True
+
+    members = {"owner": (1001, "session-owner"), "member": (1002, "session-member"), "third": (1003, "session-third")}
+    pruner = SessionPruner(
+        conn, members, forgets, "Europe/Berlin", EventLog(conn), clock=clock, made=made, remake=remake
+    )
+    asyncio.run(pruner.run("2026-12-02"))
+    owners, members_ = ("session-owner", False), ("session-member", True)
+    held = [row[0] for row in conn.execute("SELECT kind FROM event_log WHERE kind = 'session_remake_waits'")]
+    if waits == "a message":
+        assert (remakes, forgets.keys, len(held)) == ([members_], [], 1)
+    elif waits == "a file":  # whose it is does not matter; the week's forget comes all the same
+        assert (remakes, forgets.keys, len(held)) == ([], ["session-member"], 1)
+    else:
+        assert (remakes, forgets.keys, held) == ([owners, members_], [], [])
+    assert forgotten(conn, "owner") == clock() - DAY  # the others of the chat keep their week
+    assert forgotten(conn, "member") == clock()
+    assert forgotten(conn, "third") == clock() - DAY
 
 
 def test_a_member_whose_turn_is_live_waits_for_the_next_night(core_db):
@@ -286,6 +444,8 @@ def test_the_nightly_forget_covers_each_members_chat(core_db, monkeypatch):
     from klepa_core.host.agents import Agents
     from klepa_core.host.sessions import PRUNE_AT
 
+    monkeypatch.setattr(app, "_gateway_made", lambda cfg: Forgets())
+    monkeypatch.setattr(app, "_remake_chat", lambda cfg: Forgets())
     monkeypatch.setattr(app, "_forget_chat", lambda cfg: Forgets())
     cfg, conn, _ = core_db
     backups = SimpleNamespace(daily=None)
@@ -401,34 +561,21 @@ PAGE = {"limit": 100, "offset": 0}  # sessions.list is bounded (100 newest by de
 
 
 class Jobs(Gateway):
-    """The gateway with sessions listed: Core's background jobs and others (1b-4)."""
+    """The gateway with sessions listed by their keys alone: Core's background jobs and others (1b-4)."""
 
-    def __init__(self, keys, *, delete_code=0, delete=None, page=None):
-        super().__init__(delete, delete_code=delete_code)
-        self.keys = keys
-        self.page = page  # the gateway's own bound on a list, if the test sets one
-
-    def __call__(self, argv, *, env=None, timeout=600.0, input=None):
-        if argv[argv.index("call") + 1] == "sessions.list":
-            params = json.loads(argv[argv.index("--params") + 1])
-            self.calls.append(("sessions.list", params))
-            offset = int(params.get("offset", 0))
-            size = min(int(params.get("limit", 100)), self.page or 10**9)
-            rows = self.keys[offset : offset + size]
-            listed = {"sessions": [{"key": k} for k in rows], "hasMore": offset + size < len(self.keys)}
-            return subprocess.CompletedProcess(argv, 0, json.dumps(listed), "")
-        return super().__call__(argv, env=env, timeout=timeout, input=input)
+    def __init__(self, keys, **kw):
+        super().__init__([{"key": key} for key in keys], **kw)
 
 
 def test_delete_jobs_deletes_every_job_session_with_its_transcript_and_no_reset(tmp_path):
     from klepa_core.host.sessions import delete_jobs
 
-    runtime, layout, sessions = setup(tmp_path)
+    layout, sessions = setup(tmp_path)
     archive = sessions / "abc.jsonl.deleted.2026-12-15T20-47-27.424Z.fd9e.zst"
     archive.write_bytes(b"a page")
     jobs = ["agent:main:klepa-job:7", "agent:main:klepa-job:8"]
     gateway = Jobs([*jobs, KEY, "agent:main:klepa-probe:ab"], delete={"ok": True, "archived": [str(archive)]})
-    assert delete_jobs(runtime, layout, run=gateway) is True
+    assert delete_jobs(gateway, layout) is True
     assert gateway.calls == [
         ("sessions.list", PAGE),
         *[("sessions.delete", {"key": key, "deleteTranscript": True}) for key in jobs],
@@ -439,44 +586,12 @@ def test_delete_jobs_deletes_every_job_session_with_its_transcript_and_no_reset(
 def test_delete_jobs_with_none_listed_is_done_and_a_failed_delete_fails(tmp_path):
     from klepa_core.host.sessions import delete_jobs
 
-    runtime, layout, _ = setup(tmp_path)
-    assert delete_jobs(runtime, layout, run=Jobs([KEY])) is True
-    assert delete_jobs(runtime, layout, run=Jobs(["agent:main:klepa-job:7"], delete_code=1)) is False
+    layout, _ = setup(tmp_path)
+    assert delete_jobs(Jobs([KEY]), layout) is True
+    assert delete_jobs(Jobs(["agent:main:klepa-job:7"], refuses="sessions.delete"), layout) is False
 
 
 # ---- 1b-7a: channel mode keys a person's sessions by their chat, one more per topic ----------------------------------
-def test_forget_chat_forgets_the_chats_session_and_each_of_its_topics_and_no_other_chat(tmp_path):
-    from klepa_core.host.sessions import forget_chat
-
-    runtime, layout, _ = setup(tmp_path)
-    base = "agent:main:telegram:direct:22"
-    mine = [base, f"{base}:thread:22:777"]
-    others = ["agent:main:telegram:direct:222", "agent:main:telegram:direct:2", "agent:main:klepa-job:7"]
-    gateway = Jobs([*mine, *others])
-    assert forget_chat(runtime, layout, base, run=gateway) is True
-    deleted = [params["key"] for method, params in gateway.calls if method == "sessions.delete"]
-    reset = [params["key"] for method, params in gateway.calls if method == "sessions.reset"]
-    assert deleted == mine
-    assert reset == mine
-
-
-def test_forget_chat_with_no_session_listed_still_resets_the_chats_own(tmp_path):
-    from klepa_core.host.sessions import forget_chat
-
-    runtime, layout, _ = setup(tmp_path)
-    gateway = Jobs(["agent:main:telegram:direct:9"])
-    assert forget_chat(runtime, layout, "agent:main:telegram:direct:22", run=gateway) is True
-    assert ("sessions.reset", {"key": "agent:main:telegram:direct:22", "reason": "reset"}) in gateway.calls
-
-
-def test_forget_chat_fails_when_one_forget_fails(tmp_path):
-    from klepa_core.host.sessions import forget_chat
-
-    runtime, layout, _ = setup(tmp_path)
-    gateway = Jobs(["agent:main:telegram:direct:22"], delete_code=1)
-    assert forget_chat(runtime, layout, "agent:main:telegram:direct:22", run=gateway) is False
-
-
 def test_the_nightly_and_restore_forgets_take_each_members_own_chat(core_db, monkeypatch):
     """Channel mode (1b-7a, F5): OpenClaw keys a person's session by their chat id, not v2's stand-in; Core forgets
     that chat's sessions, its topics' too, and holds people's turns while a restore's forget waits."""
@@ -488,13 +603,11 @@ def test_the_nightly_and_restore_forgets_take_each_members_own_chat(core_db, mon
     from klepa_core.events import EventLog
     from klepa_core.host.agents import Agents
 
-    chats = []
+    forgets, remakes = Forgets(), Forgets()
 
-    async def forgets(key):
-        chats.append(key)
-        return True
-
+    monkeypatch.setattr(app, "_gateway_made", lambda cfg: Forgets())
     monkeypatch.setattr(app, "_forget_chat", lambda cfg: forgets)
+    monkeypatch.setattr(app, "_remake_chat", lambda cfg: remakes)
     cfg, conn, _ = core_db
     mark(conn)
     peers = host_peers()
@@ -510,22 +623,22 @@ def test_the_nightly_and_restore_forgets_take_each_members_own_chat(core_db, mon
     expected = [f"agent:m1:telegram:direct:{first.telegram_id}"]
     expected += [f"agent:main:telegram:direct:{m.telegram_id}" for m in rest]
     assert [key for _, key in forget.members.values()] == expected
-    assert forget.forget is forgets
+    assert forget.forget is forgets  # never the one that may delete: the person must not see the turns after
     jobs = {job.name: job for job in app._daily_jobs(channel, SimpleNamespace(daily=None), None, host, conn)}
     pruner = jobs["forget_sessions"].run.__self__
     assert [key for _, key in pruner.members.values()] == expected
-    assert pruner.forget is forgets
+    assert (pruner.forget, pruner.remake) == (forgets, remakes)
 
 
 # ---- #494: after the upgrade into members' agents, people's sessions left on main go once ----------------------------
 def test_person_sessions_on_main_are_pruned(tmp_path):
     from klepa_core.host.sessions import prune_person_sessions
 
-    runtime, layout, _ = setup(tmp_path)
+    layout, _ = setup(tmp_path)
     people = ["agent:main:telegram:direct:111", "agent:main:telegram:direct:111:thread:111:7"]
     others = ["agent:main:klepa-job:5", "agent:m1:telegram:direct:111", "agent:m1:klepa-say:9"]
     gateway = Jobs([*people, *others], delete={"ok": True, "archived": []})
-    assert prune_person_sessions(runtime, layout, run=gateway) is True
+    assert prune_person_sessions(gateway, layout) is True
     assert gateway.calls == [
         ("sessions.list", PAGE),
         *[("sessions.delete", {"key": key, "deleteTranscript": True}) for key in people],
@@ -584,10 +697,10 @@ def test_a_list_past_one_page_is_read_to_its_end(tmp_path):
     """Review of #513: sessions.list gives the newest 100 by default; Core pages, so no session is left behind."""
     from klepa_core.host.sessions import prune_person_sessions
 
-    runtime, layout, _ = setup(tmp_path)
+    layout, _ = setup(tmp_path)
     people = [f"agent:main:telegram:direct:{n}" for n in range(150)]
     gateway = Jobs(people, delete={"ok": True, "archived": []}, page=100)
-    assert prune_person_sessions(runtime, layout, run=gateway) is True
+    assert prune_person_sessions(gateway, layout) is True
     lists = [params for call, params in gateway.calls if call == "sessions.list"]
     assert lists == [{"limit": 100, "offset": 0}, {"limit": 100, "offset": 100}]
     assert len([call for call, _ in gateway.calls if call == "sessions.delete"]) == 150
@@ -597,8 +710,8 @@ def test_reminder_words_left_on_main_go_with_the_prune(tmp_path):
     """Review of #513: a reminder's words that ended just before the upgrade ran on main; their session goes too."""
     from klepa_core.host.sessions import prune_person_sessions
 
-    runtime, layout, _ = setup(tmp_path)
+    layout, _ = setup(tmp_path)
     gateway = Jobs(["agent:main:klepa-say:9", "agent:m1:klepa-say:10"], delete={"ok": True, "archived": []})
-    assert prune_person_sessions(runtime, layout, run=gateway) is True
+    assert prune_person_sessions(gateway, layout) is True
     deleted = [params["key"] for call, params in gateway.calls if call == "sessions.delete"]
     assert deleted == ["agent:main:klepa-say:9"]

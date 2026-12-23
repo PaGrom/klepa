@@ -22,6 +22,7 @@ from typing import Any, Protocol
 
 from ..durable import write_new_atomically
 from ..keys import ensure_private_dir
+from . import gatewaycall
 
 CHANNEL = "telegram"
 STOP_WAIT_SECONDS = 10.0  # how long a stopped channel may take to say so before the gateway is stopped instead
@@ -80,8 +81,8 @@ class ChannelGate:
         write_new_atomically(self.token_file.parent, self.token_file.name, token, mode=0o600)
         try:
             await self.rpc("channels.start", {"channel": CHANNEL})
-        except Exception as exc:  # the CLI may have failed after the gateway started the channel: it is stopped
-            self.events.log("channel_start_failed", {"error": type(exc).__name__})
+        except Exception as exc:  # the call may have failed after the gateway started the channel: it is stopped
+            self.events.log("channel_start_failed", gatewaycall.failure(exc))
             self.is_open = not await self.close()  # still open, as far as Core knows, until a stop is confirmed
             return False
         self.is_open = True

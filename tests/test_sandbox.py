@@ -3,9 +3,11 @@ reads no attachment at all."""
 
 import asyncio
 import dataclasses
+import fcntl
 import os
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -26,6 +28,7 @@ from klepa_core.processing.sandbox import (
     Sandbox,
     sandbox_available,
     sandbox_for,
+    usage,
     user_folder,
 )
 
@@ -438,3 +441,22 @@ def test_a_reader_gets_cores_five_variables_and_its_steps_own_alone(tmp_path, mo
     result = asyncio.run(sandbox.run([PYTHON, "-c", code], job, timeout=30, env={"READER_DATA": "/nowhere"}))
     names = [name for name in json.loads(result.stdout) if name != "__CF_USER_TEXT_ENCODING"]  # macOS adds it
     assert names == ["HOME", "LANG", "LC_ALL", "PATH", "READER_DATA", "TMPDIR"]
+
+
+def test_a_folder_counts_what_it_takes_and_not_what_it_says(tmp_path):
+    """#635: what is written past a file's end, and what a module closes to Core, is counted all the same."""
+    with open(tmp_path / "ahead", "wb") as file:  # 42: F_PREALLOCATE, which fcntl does not name
+        fcntl.fcntl(file, 42, struct.pack("=IiqqQ", 4, 3, 0, 5 << 20, 0))
+        file.flush()
+        assert os.fstat(file.fileno()).st_size == 0
+        assert usage(tmp_path, 100)[0] >= 5 << 20
+    assert usage(tmp_path / "none", 100) == (0, 0)
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    (closed / "big").touch()
+    for mode in (0o000, 0o400):  # it cannot be opened; it can be listed, and its files not asked
+        closed.chmod(mode)
+        try:
+            assert usage(tmp_path, 100)[1] > 100
+        finally:
+            closed.chmod(0o700)

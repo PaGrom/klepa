@@ -6,7 +6,7 @@ follows Telegram id order, as the masks numbered members before, unless agents' 
 core.db from before the table, restored beside them: an order could hand a member someone else's agent); every later
 one is greater than any index ever
 assigned and than any `m<k>` folder on disk (an agent's state may outlive its row, as after a restore). A member who
-leaves keeps their index retired, and gets it back if they return.
+leaves keeps their index, and so do their agent's memory and notes: all of it is there if they return (#703).
 
 Every last name and username a member was read with is kept too: text stored under an old one still masks and
 unmasks.
@@ -62,7 +62,7 @@ def stored(path: Path) -> dict[str, int]:
 
 
 def assign(conn: sqlite3.Connection, members: Sequence[Member], *, taken: Iterable[int] = ()) -> dict[str, int]:
-    """Each current member's index, assigning the missing ones (a returning member's retirement ends)."""
+    """Each current member's index, assigning the missing ones; a returning member has theirs."""
     with transaction(conn):
         rows = {row[0]: int(row[1]) for row in conn.execute("SELECT person_id, k FROM member_mask")}
         now = time.time()
@@ -82,19 +82,23 @@ def assign(conn: sqlite3.Connection, members: Sequence[Member], *, taken: Iterab
                 "INSERT INTO member_mask(person_id, k, assigned_at) VALUES (?, ?, ?)", (member.person_id, top, now)
             )
             rows[member.person_id] = top
-        current = [m.person_id for m in members]
-        conn.executemany(
-            "UPDATE member_mask SET retired_at = NULL WHERE person_id = ? AND retired_at IS NOT NULL",
-            [(person,) for person in current],
-        )
-    return {person: rows[person] for person in current}
+    return {member.person_id: rows[member.person_id] for member in members}
 
 
-def retire(conn: sqlite3.Connection, person_id: str, now: float) -> None:
-    with transaction(conn):
-        conn.execute(
-            "UPDATE member_mask SET retired_at = ? WHERE person_id = ? AND retired_at IS NULL", (now, person_id)
-        )
+def gone(conn: sqlite3.Connection, members: Sequence[Member], *, taken: Iterable[int] = ()) -> list[tuple[Member, int]]:
+    """Everyone core.db knows who is no member now, with their index (#703): old texts name them still. One who left
+    before the indexes were stored gets one here."""
+    current = {member.person_id for member in members}
+    people = [
+        Member(str(row[0]), int(row[1]), str(row[2]), str(row[3]))
+        for row in conn.execute("SELECT person_id, telegram_id, name, role FROM member ORDER BY telegram_id")
+        if row[0] not in current
+    ]
+    known = {str(row[0]): int(row[1]) for row in conn.execute("SELECT person_id, k FROM member_mask")}
+    new = [person for person in people if person.person_id not in known]
+    if new:
+        known |= assign(conn, new, taken=taken)
+    return [(person, known[person.person_id]) for person in people]
 
 
 def see(conn: sqlite3.Connection, person_id: str, last_name: str, username: str, now: float) -> None:

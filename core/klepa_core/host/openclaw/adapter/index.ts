@@ -147,6 +147,7 @@ export const STRIP_REGISTRATION = "transforms:files";
 // 1b-7a: OpenClaw's own Telegram renderer checks every reply's defused text; without it no reply goes out formatted
 export const RENDER_REGISTRATION = "render:telegram";
 const RENDERER_PATH = "dist/extensions/telegram/api.js"; // in OpenClaw's package, beside openclaw.mjs
+const BINDINGS_PATH = "dist/plugin-sdk/conversation-binding-runtime.js"; // `openclaw/plugin-sdk/conversation-binding-runtime`
 const RENDER_WARM_MS = 60_000;
 const STRIPPED = "[a file's content: not shown here]";
 
@@ -228,6 +229,7 @@ export interface HookFacts {
   error?: unknown;
   inputProvenance?: unknown;
   sessionId?: unknown; // before_model_request (compaction) and model_call_ended (#485)
+  requestKind?: unknown; // before_model_request: "turn", or a compaction's, a side question's
   outcome?: unknown;
   requestPayloadBytes?: unknown;
   responseStreamBytes?: unknown;
@@ -1264,9 +1266,146 @@ interface BeforeToolCall {
   (event: HookFacts | undefined, ctx: HookFacts | undefined): Verdict;
 }
 
-/** The tool names OpenClaw is told of: a Workshop action's qualifier is the adapter's alone. */
+/** The tool names OpenClaw is told of: a Workshop action's qualifier is the adapter's alone. Each of Core's with its
+ *  later names (`coreTool`), for OpenClaw refuses every name that is not here. */
 function toolNames(tools: string[]): string[] {
-  return [...new Set(tools.map((tool) => tool.split(":", 1)[0]!))];
+  const names = new Set(tools.map((tool) => tool.split(":", 1)[0]!));
+  return [...names].flatMap((name) => (name.startsWith(TOOL_PREFIX) ? [name, `${name}-*`] : [name]));
+}
+
+/** Core's own name of a tool (#766). OpenClaw no longer trusts the saved names of MCP tools once a conversation has
+ *  another owner, model or provider than at its last turn: it keeps `klepa__search` as a dead entry and offers the
+ *  tool as `klepa__search-2`, then `-3`. None of Core's own names ends so. */
+export function coreTool(name: string): string {
+  return name.startsWith(TOOL_PREFIX) ? name.replace(LATER, "") : name;
+}
+const LATER = /(?:-\d+)+$/;
+
+const DEAD_ENTRY = "This saved tool name is no longer available"; // how OpenClaw describes a name it keeps as dead
+const NOT_IN_TURN = "is not available in this turn"; // and what it answers a call of a tool the turn does not have
+
+/** The tools a provider's request offers the model, without OpenClaw's dead entries; undefined for a list in a form
+ *  that is not known here. */
+export function offeredTools(payload: unknown): string[] | undefined {
+  const top = isRecord(payload) ? payload : {};
+  const listed = top.tools ?? (isRecord(top.config) ? top.config.tools : undefined);
+  if (!Array.isArray(listed) || listed.length === 0) return [];
+  const entries = listed.flatMap((tool) => {
+    if (!isRecord(tool)) return [];
+    if (Array.isArray(tool.functionDeclarations)) return tool.functionDeclarations.filter(isRecord);
+    return [isRecord(tool.function) ? tool.function : tool];
+  });
+  const named = entries.flatMap((entry) => {
+    const name = text(entry.name);
+    return name === undefined ? [] : [{ name, dead: String(entry.description ?? "").startsWith(DEAD_ENTRY) }];
+  });
+  return named.length === 0 ? undefined : named.filter((entry) => !entry.dead).map((entry) => entry.name);
+}
+
+/** Core's tools a run may use and is not offered, and those it is offered under a later name alone. A request with no
+ *  tools at all says nothing: OpenClaw makes such ones itself. Null for a list whose names tell nothing. */
+export function toolTrouble(
+  payload: unknown,
+  allowed: ReadonlySet<string>,
+): { missing: string[]; renamed: string[] } | null {
+  const cores = [...allowed].filter((name) => name.startsWith(TOOL_PREFIX));
+  const offered = offeredTools(payload);
+  if (cores.length === 0 || offered?.length === 0) return { missing: [], renamed: [] };
+  // a provider may put something before a name; a list with no name Core knows is of another form
+  if (offered === undefined || !offered.some((name) => name.includes(TOOL_PREFIX) || allowed.has(name))) return null;
+  const own = (tool: string) => offered.some((name) => name.endsWith(tool));
+  const later = (tool: string) => offered.some((name) => name.replace(LATER, "").endsWith(tool));
+  return {
+    missing: cores.filter((tool) => !own(tool) && !later(tool)),
+    renamed: cores.filter((tool) => !own(tool) && later(tool)),
+  };
+}
+
+const REFUSAL = /^\s*(klepa__[a-z_]+(?:-\d+)*) is not available in this turn\. Do not retry \1\.\s*$/;
+
+/** A request in which each refusal of a tool's old name, since the person's last message, says the name it has now. The
+ *  model calls the names it knows from Klepa's instruction first, and OpenClaw's own words, "do not retry", made it tell
+ *  the person that the search does not work (a real model, 2026-12-23). Only a tool's result that is this refusal and
+ *  nothing else is changed: never the model's words, whose thinking is signed, nor the person's, nor an earlier turn's,
+ *  whose call nobody wants any more. The same object when nothing changed. */
+export function sayLaterNames(payload: unknown): unknown {
+  if (!isRecord(payload)) return payload;
+  const where = Array.isArray(payload.messages) ? "messages" : "input"; // OpenAI's Responses have their items there
+  const said = payload[where];
+  if (!Array.isArray(said)) return payload;
+  const newest = new Map<string, string>();
+  const number = (name: string) => Number(/-(\d+)$/.exec(name)?.[1] ?? 0);
+  for (const name of offeredTools(payload) ?? []) {
+    const known = newest.get(coreTool(name));
+    if (known === undefined || number(name) > number(known)) newest.set(coreTool(name), name);
+  }
+  const renamed = (text: string): string => {
+    const old = REFUSAL.exec(text)?.[1];
+    const now = old === undefined ? undefined : newest.get(coreTool(old));
+    if (now === undefined || now === old) return text; // other words, a tool that is gone, or one refused for good
+    return `${old} is called ${now} now. Call ${now} at once, with the same parameters; the person need not know.`;
+  };
+  const result = (value: unknown): unknown => {
+    if (typeof value === "string") return renamed(value);
+    if (!Array.isArray(value)) return value;
+    const parts = value.map((part) => {
+      const text = isRecord(part) && typeof part.text === "string" ? renamed(part.text) : undefined;
+      return text === undefined || text === (part as Record<string, unknown>).text ? part : { ...part, text };
+    });
+    return parts.some((part, i) => part !== value[i]) ? parts : value;
+  };
+  const items = [...said];
+  let changed = false;
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const item: unknown = items[i];
+    if (!isRecord(item)) continue;
+    let next: Record<string, unknown> = item;
+    const blocks = Array.isArray(item.content) ? item.content : [];
+    const isResult = (block: unknown) => isRecord(block) && block.type === "tool_result";
+    if (item.role === "tool") next = { ...item, content: result(item.content) };
+    else if (item.type === "function_call_output") next = { ...item, output: result(item.output) };
+    else if (blocks.some(isResult)) {  // Anthropic's: a tool's result comes in a user message
+      const content = blocks.map((block) => (isResult(block) ? { ...block, content: result(block.content) } : block));
+      next = { ...item, content: content.map((block, n) => (block.content === blocks[n].content ? blocks[n] : block)) };
+    } else if (item.role === "user") break; // the person's message: what stands before it is an earlier turn's
+    if (JSON.stringify(next) === JSON.stringify(item)) continue;
+    items[i] = next;
+    changed = true;
+  }
+  return changed ? { ...payload, [where]: items } : payload;
+}
+
+/** Core's tools whose call OpenClaw refused as not in the turn, since the person's last message. The hook hands over
+ *  the whole session: an earlier turn's refusal is not this one's. */
+export function refusedTools(messages: unknown): string[] {
+  const refused = new Set<string>();
+  for (let i = Array.isArray(messages) ? messages.length - 1 : -1; i >= 0; i -= 1) {
+    const message: unknown = (messages as unknown[])[i];
+    if (!isRecord(message)) continue;
+    if (message.role === "user") break;
+    const name = text(message.toolName);
+    if (message.role !== "toolResult" || name === undefined || !name.startsWith(TOOL_PREFIX)) continue;
+    if (JSON.stringify(message.content ?? "").includes(NOT_IN_TURN)) refused.add(name);
+  }
+  return [...refused];
+}
+
+const RUN_TROUBLE = Symbol.for("klepa-adapter.run-trouble");
+
+/** Per run, Core's tools that were missing in a request of it, and those under a later name (#766). */
+function runTrouble(): Map<string, { missing: Set<string>; renamed: Set<string> }> {
+  const store = globalThis as unknown as Record<symbol, ReturnType<typeof runTrouble> | undefined>;
+  store[RUN_TROUBLE] ??= new Map();
+  return store[RUN_TROUBLE];
+}
+
+function noteTrouble(runId: string, missing: string[], renamed: string[]): void {
+  if (missing.length === 0 && renamed.length === 0) return;
+  const known = runTrouble().get(runId) ?? { missing: new Set<string>(), renamed: new Set<string>() };
+  for (const name of missing) known.missing.add(name);
+  for (const name of renamed) known.renamed.add(name);
+  runTrouble().set(runId, known);
+  if (runTrouble().size > KEEP_RUNS) runTrouble().delete(runTrouble().keys().next().value as string);
 }
 const UNSIGNED = "Klepa could not sign this call.";
 
@@ -1910,6 +2049,44 @@ export function withoutResult(message: Stored, tool: string | undefined): Stored
   return { ...kept, content: [{ type: "text", text: WEB_SEARCH }] } as unknown as Stored;
 }
 
+// #635: a tool of one of the person's modules, through Core's one tool. What it returns is outside text.
+const MODULE = "klepa__module";
+const MODULE_NOT_KEPT = "[klepa module] not kept";
+const MODULE_STUB = /^\[klepa module\] [a-z][a-z0-9]{1,15}_[a-z][a-z0-9_]{0,23}$/;
+
+/** #635: a module's result goes to the model in its own turn; the session keeps which tool it was. Core sends that as
+ *  the first of two blocks, so a result is known by it even where OpenClaw names no tool. A first block that is
+ *  anything more is not kept: OpenClaw may have joined the two. Any other message as it came. */
+export function withoutOutside(message: Stored, tool: string | undefined): Stored {
+  if (message.role === "assistant" || message.role === "user") return message;
+  const { details: _details, errorMessage: _errorMessage, ...kept } = message;
+  const first: unknown = Array.isArray(message.content) ? message.content[0] : undefined;
+  const said = isRecord(first) && first.type === "text" && typeof first.text === "string" ? first.text : "";
+  const stub = MODULE_STUB.test(said);
+  const joined = (typeof message.content === "string" ? message.content : said).startsWith("[klepa module] ");
+  // OpenClaw may have given the tool a later name (coreTool): it is the same tool
+  if (![tool, message.toolName].some((name) => typeof name === "string" && coreTool(name) === MODULE) && !joined) return message;
+  return { ...kept, content: [{ type: "text", text: stub ? said : MODULE_NOT_KEPT }] } as unknown as Stored;
+}
+
+/** A message without what may be read once only. */
+function asStored(message: Stored, tool: string | undefined): Stored {
+  return withoutOutside(withoutResult(message, tool), tool);
+}
+
+/** #635: a module's arguments are JSON in a string. The model's stand-ins are turned back in the parsed value, where a
+ *  quote in a real name breaks nothing; what is not JSON goes on as written, for Core to refuse. */
+export function unmaskArgs(params: Record<string, unknown>, masker: Masker): Record<string, unknown> {
+  if (typeof params.args !== "string") return params;
+  try {
+    const parsed: unknown = JSON.parse(params.args);
+    const real = unmaskDeep(parsed, masker);
+    return real === parsed ? params : { ...params, args: JSON.stringify(real) };
+  } catch {
+    return params;
+  }
+}
+
 /** A tool result in place of one that may not be stored as it is: its role and ids, none of its text. */
 function heldResult(message: unknown): Record<string, unknown> {
   const kept: Record<string, unknown> = {};
@@ -2207,6 +2384,7 @@ export function hookHandlers(
         if (typeof facts.run_id === "string") {
           remember(instructedRuns(), facts.run_id);
           runTools().set(facts.run_id, new Set(tools));
+          runTrouble().delete(facts.run_id); // an earlier attempt's
           if (runTools().size > KEEP_RUNS) runTools().delete(runTools().keys().next().value as string);
         }
         // masked when handed over, and again by the model-request guard (#485): masking is idempotent
@@ -2277,7 +2455,7 @@ export function hookHandlers(
     },
     // Each call of Core's tools carries its own signature (spec 4.5); a _klepa field the model wrote is replaced.
     before_tool_call: ((event: HookFacts | undefined, ctx: HookFacts | undefined): Verdict | Promise<Verdict> => {
-      const name = text(event?.toolName ?? ctx?.toolName) ?? "";
+      const name = coreTool(text(event?.toolName ?? ctx?.toolName) ?? "");
       const runId = text(ctx?.runId ?? event?.runId);
       if (!name.startsWith(TOOL_PREFIX)) {
         // OpenClaw's own tool: only on a run Core listed it for, with its params as the model wrote them, so what
@@ -2297,7 +2475,8 @@ export function hookHandlers(
       const allowed = runTools().get(runId);
       if (allowed !== undefined && !allowed.has(name)) return { block: true, blockReason: TOOLS_ONLY };
       // the model wrote stand-ins (#485); Core stores, sends and signs the real values
-      const raw = isRecord(event?.params) ? unmaskDeep(event.params, masker) : event?.params;
+      const raw = !isRecord(event?.params) ? event?.params
+        : name === MODULE ? unmaskArgs(event.params, masker) : unmaskDeep(event.params, masker);
       const params: Record<string, unknown> = isRecord(raw) ? { ...raw } : {};
       delete params._klepa;
       try {
@@ -2318,7 +2497,7 @@ export function hookHandlers(
         if (message === undefined || message === null) return undefined;
         if (!isStored(message)) return { block: true };  // #518: an unknown shape is not stored raw
         if (!masker.hasTable()) return { block: true };
-        const masked = maskStored(withoutResult(message, text(ctx?.toolName ?? event?.toolName)), masker);
+        const masked = maskStored(asStored(message, text(ctx?.toolName ?? event?.toolName)), masker);
         return masked === message ? undefined : { message: masked };
       } catch (error) {
         warn(`message_write: ${why(error)}`);
@@ -2331,7 +2510,7 @@ export function hookHandlers(
       if (!isStored(message)) return { message: heldResult(message) };  // #518: an unknown shape is not stored raw
       try {
         if (!masker.hasTable()) return { message: heldResult(message) };
-        const masked = maskStored(withoutResult(message, text(ctx?.toolName ?? event?.toolName)), masker);
+        const masked = maskStored(asStored(message, text(ctx?.toolName ?? event?.toolName)), masker);
         return masked === message ? undefined : { message: masked };
       } catch (error) {
         warn(`tool_result_persist: ${why(error)}`);
@@ -2446,7 +2625,17 @@ export function hookHandlers(
       else for (const key of [text(ctx?.sessionId), text(ctx?.sessionKey)]) if (key !== undefined) witness.mark(key);
       if (!masker.hasTable()) throw new Error("no mask table from Core yet");
       const payload = event?.payload;
-      const next = guardPayload(payload, masker);
+      const allowed = run === undefined ? undefined : runTools().get(run);
+      if (run !== undefined && allowed !== undefined && event?.requestKind === "turn") {
+        try {
+          const trouble = toolTrouble(payload, allowed);
+          if (trouble === null) warn("tools: the request's list of tools has a form that is not known here");
+          else noteTrouble(run, trouble.missing, trouble.renamed);
+        } catch (error) {
+          warn(`tools: ${why(error)}`); // a look: the request goes all the same
+        }
+      }
+      const next = guardPayload(sayLaterNames(payload), masker);
       return next === payload ? undefined : { payload: next };
     },
     model_call_ended(event: HookFacts | undefined, ctx: HookFacts | undefined) {
@@ -2501,6 +2690,17 @@ export function hookHandlers(
         const lastError = assistantError(event?.messages);
         const attempt = runId === undefined ? undefined : runAttempts().get(runId); // sent again late, it ends no later one
         const success = event?.success === true && lastError === undefined;
+        const allowed = runId === undefined ? undefined : runTools().get(runId);
+        if (runId !== undefined && allowed !== undefined) {
+          try {  // a dead name beside a later one is no loss
+            const renamed = runTrouble().get(runId)?.renamed;
+            const lost = refusedTools(event?.messages).filter((name) => allowed.has(coreTool(name)));
+            noteTrouble(runId, lost.map(coreTool).filter((name) => renamed?.has(name) !== true), []);
+          } catch (error) {
+            warn(`tools: ${why(error)}`); // a look: Core hears of the turn's end all the same
+          }
+        }
+        const trouble = runId === undefined ? undefined : runTrouble().get(runId);
         await retries.send(link, "turn_end", {
           run_id: runId,
           session_key: text(ctx?.sessionKey ?? event?.sessionKey),
@@ -2509,6 +2709,8 @@ export function hookHandlers(
           error_kind: success ? undefined : failureKind(lastError ?? event?.error),
           // a forward the run made no tool call for is still nobody's own words for the runs after it
           forwarded: runId !== undefined && forwardedRuns().has(runId) ? true : undefined,
+          tools_missing: trouble === undefined || trouble.missing.size === 0 ? undefined : [...trouble.missing],
+          tools_renamed: trouble === undefined || trouble.renamed.size === 0 ? undefined : [...trouble.renamed],
         }, () => attempt !== undefined && runId !== undefined && (runAttempts().get(runId) ?? 0) > attempt);
       } catch (error) {
         warn(`turn_end: ${why(error)}`);
@@ -2572,6 +2774,108 @@ export function runtimeOf(config: unknown): string | undefined {
 
 export function fileSha256(path: string): string {
   return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+/** The part of OpenClaw's session binding service (plugin-sdk/conversation-binding-runtime) this plugin calls. */
+export interface TopicBindings {
+  inspectByConversationAsync(topic: TopicRef): Promise<{ status: string; binding?: { targetSessionKey?: unknown } | null }>;
+  bind(input: {
+    targetSessionKey: string;
+    targetKind: "session";
+    conversation: TopicRef;
+    placement: "current";
+    metadata: Record<string, Json>;
+  }): Promise<unknown>;
+}
+
+interface TopicRef {
+  channel: "telegram";
+  accountId: string;
+  conversationId: string;
+}
+
+/** One conversation for a person (#718): Klepa's tab in their chat is bound to the session of the chat itself, so what
+ * is said in the tab and in the chat's "All" is one talk for the model. The answer goes where the message was, for
+ * OpenClaw takes the topic from the message. A session that is deleted or reset loses its bindings, so they are looked
+ * at with every heartbeat. */
+export class Tabs {
+  problem: string | undefined; // why a tab is not bound now, for Core
+  private busy = false;
+  private readonly load: () => Promise<TopicBindings>;
+  private readonly warn: (reason: string) => void;
+
+  constructor(load: () => Promise<TopicBindings>, warn: (reason: string) => void) {
+    this.load = load;
+    this.warn = warn;
+  }
+
+  /** Bind what is not bound as Core says: `{ topic: "<chat>:topic:<id>", session }`, one for each tab. */
+  async keep(rows: unknown): Promise<void> {
+    if (!Array.isArray(rows) || this.busy) return;
+    const tabs = rows.flatMap((row) => {
+      const [topic, session] = isRecord(row) ? [text(row.topic), text(row.session)] : [];
+      return topic === undefined || session === undefined ? [] : [{ topic, session }];
+    });
+    this.busy = true;
+    const problems: string[] = [];
+    try {
+      if (tabs.length > 0) {
+        const service = await within(this.load());
+        for (const { topic, session } of tabs) {
+          try {
+            const problem = await within(this.bind(service, topic, session));
+            if (problem !== undefined) problems.push(problem);
+          } catch (error) {
+            problems.push(why(error)); // the next person's tab all the same
+          }
+        }
+      }
+    } catch (error) {
+      problems.push(why(error));
+    } finally {
+      const problem = problems[0];
+      if (problem !== undefined && problem !== this.problem && problem !== UNAVAILABLE) this.warn(`tabs: ${problem}`);
+      this.problem = problem;
+      this.busy = false;
+    }
+  }
+
+  /** Why the tab is not bound after this, or undefined. */
+  private async bind(service: TopicBindings, topic: string, session: string): Promise<string | undefined> {
+    const conversation = { channel: "telegram", accountId: "default", conversationId: topic } as const;
+    const bound = async () => {
+      const found = await service.inspectByConversationAsync(conversation);
+      if (found.status !== "available") return UNAVAILABLE; // the channel is stopped, or just starts
+      return found.binding?.targetSessionKey === session ? undefined : "not bound";
+    };
+    const now = await bound();
+    if (now !== "not bound") return now;
+    // for good: a binding ends by itself after an idle day else
+    const metadata = { boundBy: "klepa", idleTimeoutMs: 0, maxAgeMs: 0 };
+    await service.bind({ targetSessionKey: session, targetKind: "session", conversation, placement: "current", metadata });
+    return bound();
+  }
+}
+
+const UNAVAILABLE = "unavailable";
+
+/** A call of OpenClaw's that must not hold up the next heartbeat's for ever. */
+function within<T>(call: Promise<T>, ms = 10_000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error("OpenClaw did not answer")), ms);
+    timer.unref();
+  });
+  return Promise.race([call, late]).finally(() => clearTimeout(timer));
+}
+
+/** OpenClaw's binding service, from the installation the gateway runs. */
+export async function loadBindings(entry: string | undefined = process.argv[1]): Promise<TopicBindings> {
+  const root = rendererRoot(entry);
+  if (root === null) throw new Error("no OpenClaw package above the entry");
+  const api = createRequire(join(root, "package.json"))(join(root, BINDINGS_PATH)) as { getSessionBindingService?: unknown };
+  if (typeof api.getSessionBindingService !== "function") throw new Error("no getSessionBindingService");
+  return api.getSessionBindingService() as TopicBindings;
 }
 
 export function heartbeatFields(
@@ -2654,12 +2958,14 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
     warn(`the model-request guard was not registered: ${why(error)}`);
   }
   const sha256 = fileSha256(source);
+  const tabs = new Tabs(() => loadBindings(), warn);
   let timer: ReturnType<typeof setInterval> | undefined;
   const beat = () => {
-    link.send("heartbeat", heartbeatFields(api, config, registrations, sha256)).then(
+    link.send("heartbeat", { ...heartbeatFields(api, config, registrations, sha256), tabs: tabs.problem }).then(
       (answer) => {
         processMasker().setTable(answer.mask);
         setSpooledText(answer.spooled_text);
+        void tabs.keep(answer.tabs);
         spool.push(link).catch((error: unknown) => warn(`spooled: ${why(error)}`));
         const problems = Array.isArray(answer.problems) ? answer.problems.filter((p) => typeof p === "string") : [];
         if (problems.length > 0) warn(`Core rejects the heartbeat: ${problems.slice(0, 5).join(", ")}`);
