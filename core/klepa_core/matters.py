@@ -118,6 +118,10 @@ def open_again(conn: sqlite3.Connection, item: int, now: float) -> bool:
     return True
 
 
+def is_over(conn: sqlite3.Connection, item: int) -> bool:
+    return bool(conn.execute("SELECT state <> 'open' FROM item WHERE id = ?", (item,)).fetchone()[0])
+
+
 def not_done(conn: sqlite3.Connection, item: int, now: float | None = None) -> None:
     for (occurrence,) in conn.execute("SELECT occurrence FROM item_done WHERE item_id = ?", (item,)).fetchall():
         reopen(conn, item, str(occurrence), now)

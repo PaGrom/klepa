@@ -172,6 +172,7 @@ class Reminders:
         asked_at: float | None = None,
         anew: bool = True,
         keeps: Sequence[int] = (),
+        must_come: bool = False,
     ) -> Created:
         """`first_at`: a repeat's one first moment before its rule's own ("today" means today, 2026-12-11), or the only
         one of a one-off whose own time has passed: right now, or at a late press (#786). `item`:
@@ -181,7 +182,7 @@ class Reminders:
         then. `anew`: a one-off `item` that is over, told once or marked done, is to do again, as after a move, with
         this reminder alone: what it had was over with it (#828), but for `keeps`. One of a thing that is not open would
         never come, so it is refused. What it gives is when the reminder really comes: on no day of a repeat that is
-        done."""
+        done; with `must_come`, one with no day left is refused."""
         _check_again(again_every, again_times)
         people = list(dict.fromkeys(recipients))
         first = self.prepare(
@@ -252,6 +253,8 @@ class Reminders:
             comes: datetime | None = first
             if rule.kind != "once":
                 comes = self.to_come(self.conn.execute("SELECT * FROM reminder WHERE id = ?", (reminder,)).fetchone())
+                if comes is None and must_come:
+                    raise ReminderRefused("the days left of it are done already")
             if fact is not None:
                 matters.bind_fact(self.conn, reminder, fact[0], fact[1])
             gone = [
@@ -1304,9 +1307,8 @@ class Reminders:
                 days_before=int(payload.get("days_before", 0)),
                 replaces=payload.get("replaces") or (),
                 asked_at=asked_at,
+                must_come=True,
             )
-            if not created.comes:
-                raise ReminderRefused("the days left of it are done already")
         except ReminderRefused as exc:  # told, never silent (the final review's I5)
             self.events.log("reminder_refused_at_press", {"reason": str(exc)})
             why = self.locale.text("reminder_not_set_dropped" if isinstance(exc, ItemOver) else "reminder_not_set")

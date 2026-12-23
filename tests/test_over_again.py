@@ -270,3 +270,73 @@ def test_a_document_does_not_make_a_thing_that_is_over_to_do(fb):  # noqa: F811
     filing_run(fb[0].conn, "r1")
     with pytest.raises(ToolRefused, match="is over"):
         fcall(fb, "plan", {"id": "i1", "todo": True})
+
+
+def rent(box, **again):  # noqa: F811
+    """Due on the 16th, told of the day before, which has come at 10:00."""
+    turn(box, OWNER, "run-1", "the rent on the 16th", 10)
+    early = {"for": "me", "days_before": 1, "time": "10:00"} | again
+    call(box, "plan", {"text": "pay the rent", "date": "2027-01-16", "remind": [early, {"for": "me"} | again]})
+    at(box, 2027, 1, 15, 10, 0)
+    assert len(sent(box, 60)) == 1
+    at(box, 2027, 1, 15, 10, 30)
+    return [early, {"for": "me"} | again]
+
+
+MONTHLY = {"repeat": {"kind": "monthly", "day": 16}}
+
+
+@pytest.mark.parametrize("first", [{}, MONTHLY])
+def test_the_day_before_named_again_comes_every_month(box, first):  # noqa: F811
+    """Once told as a one-off, it was called ended however often it was asked for."""
+    both = rent(box)
+    if not first:
+        call(box, "plan", {"id": "i1"} | MONTHLY)
+    call(box, "plan", {"id": "i1", "remind": both} | first)
+    call(box, "done", {"id": "i1", "date": "2027-01-16"})
+    before = len(sent(box))
+    at(box, 2027, 2, 15, 10, 0)
+    assert len(sent(box, 0)) == before + 1
+
+
+def test_made_monthly_the_one_that_came_is_said_not_to_repeat(box):  # noqa: F811
+    rent(box)
+    answers = call(box, "plan", {"id": "i1"} | MONTHLY)["reminders"]
+    assert [(one["status"], "offer" in str(one.get("say"))) for one in answers] == [("moved", False), ("ended", True)]
+
+
+def test_moved_a_monthly_thing_ends_what_came_before_it_repeated(box):  # noqa: F811
+    """It stood for a day the thing no longer has, so no done ended it: it came every hour for days."""
+    rent(box, comes_again={"every": "hour", "until_done": True})
+    call(box, "plan", {"id": "i1"} | MONTHLY)
+    call(box, "plan", {"id": "i1", "date": "2027-01-18"})
+    before = len(sent(box))
+    assert told(box, 20, 0) == before
+    at(box, 2027, 1, 17, 12, 0)
+    assert len(sent(box)) == before
+
+
+def test_a_press_with_no_day_left_sets_and_takes_nothing(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "vitamins until today", 10)
+    vitamins = {"text": "vitamins", "date": "2027-01-15", "time": "18:00", "until": "2027-01-15"}
+    call(box, "plan", vitamins | {"repeat": {"kind": "daily"}, "remind": [{"for": "me"}]})
+    turn(box, OWNER, "run-3", "what does the letter say?", 12)
+    a_letter(box)
+    also = [{"for": "me"}, {"for": "member"}]
+    assert WAITS in [
+        one["status"] for one in call(box, "plan", {"id": "i1", "remind": also}, run_id="run-3")["reminders"]
+    ]
+    before = rows(box[0].conn, "SELECT id, state FROM reminder")
+    call(box, "done", {"id": "i1"}, run_id="run-3")
+    press(box)
+    assert rows(box[0].conn, "SELECT id, state FROM reminder") == before
+
+
+def test_of_a_thing_that_stays_over_nothing_is_said_to_stay(box):  # noqa: F811
+    ticked_early(box, "member")
+    turn(box, OWNER, "run-3", "what does the letter say?", 12)
+    a_letter(box)
+    big = {"id": "i1", "text": "order a big dinner", "remind": [{"for": "member", "time": "19:00"}]}
+    answers = call(box, "plan", big, run_id="run-3")["reminders"]
+    assert state(box) == "done"
+    assert "stays as it was" not in str(answers)
