@@ -25,7 +25,7 @@ from klepa_core.host import runtime as rt
 from . import dialogue, judge, scripted
 from .budget import Budget, Stopped
 from .run import Exam, report, write
-from .stand import DRY, Home, config_text, configure
+from .stand import Home, config_text, configure, installed
 
 MODEL = "openai/gpt-5.6-sol"  # the family's
 HOME = Path.home() / "KlepaData-exam"
@@ -42,7 +42,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--model", default=MODEL)
     parser.add_argument("--judge", default="claude-opus-5-5", help="the judge's model, or none")
     parser.add_argument("--turns", type=int, default=60, help="the most turns of the model in this run")
-    parser.add_argument("--most-used", type=float, default=50.0, help="stop at this share of the plan's limit, percent")
+    parser.add_argument("--most-used", default="50", help="stop at this share of the plan's limits, in percent, or any")
     parser.add_argument("--hours", default="01:00-06:00", help="when it may run, by this Mac's clock, or any")
     parser.add_argument("--again", type=int, default=2, help="how often a failed dialogue is played once more")
     return parser
@@ -66,7 +66,7 @@ def _signin(args: argparse.Namespace) -> int:
         )  # fmt: skip
         cfg = configure(home, text)
         app.init_layout(cfg)
-        host.install(cfg, say=print)
+        installed(cfg)
         host.login_device(cfg)
     print("Signed in. Nothing else is needed for `python -m exam run`.")
     return 0
@@ -83,10 +83,9 @@ async def _played(args: argparse.Namespace, home: Home) -> int:
         home=home,
         language=args.language,
         model=fake if dry else args.model,
-        budget=Budget(args.turns),
+        budget=Budget(args.turns, None if dry or args.hours == "any" else args.hours),
         ask=None if dry or args.judge == "none" else judge.claude(args.judge),
-        hours=None if dry or args.hours == "any" else args.hours,
-        most_used=args.most_used,
+        most_used=None if args.most_used == "any" else float(args.most_used),
         again=0 if dry else args.again,
     )
     try:
@@ -120,7 +119,7 @@ def main() -> int:
         if args.language != "en":
             raise Stopped("the scripted model knows the English words only")
         with tempfile.TemporaryDirectory(prefix="klepa-exam-", dir="/tmp") as folder:
-            home = Home(Path(folder).resolve() / "home", DRY)
+            home = Home(Path(folder).resolve() / "home")
             home.make(args.runtime)
             return asyncio.run(_played(args, home))
     except (Stopped, dialogue.DialogueError, rt.HostRuntimeError) as exc:

@@ -10,10 +10,10 @@ from pathlib import Path
 
 import fakemodel
 
-from .budget import Budget, Stopped, in_hours, may_go_on
+from .budget import Budget, Stopped, may_go_on
 from .checks import Verdict, check
-from .dialogue import Dialogue
-from .judge import Ask, Judged, judge
+from .dialogue import Dialogue, filled
+from .judge import Ask, Judged, answers, judge
 from .player import Player
 from .stand import PEOPLE, Home, stand
 
@@ -30,8 +30,18 @@ class Try:
     broke: str | None = None  # the dialogue could not be played to its end
 
     @property
+    def right(self) -> bool:
+        """The facts alone."""
+        return self.broke is None and all(one.ok for one in self.verdicts)
+
+    @property
+    def unjudged(self) -> bool:
+        """The facts are right, and the judge did not answer: no pass, and no reason to play it again."""
+        return self.right and self.judged is not None and self.judged.answers is None
+
+    @property
     def ok(self) -> bool:
-        return self.broke is None and all(one.ok for one in self.verdicts) and (self.judged is None or self.judged.ok)
+        return self.right and (self.judged is None or self.judged.ok)
 
 
 @dataclass
@@ -45,8 +55,9 @@ class Result:
 
     @property
     def line(self) -> str:
-        failed = sum(not one.ok for one in self.tries)
-        how = "passed" if self.ok else f"FAILED {failed} of {len(self.tries)}" if self.tries else "not played"
+        failed = sum(not one.ok and not one.unjudged for one in self.tries)
+        how = "passed" if self.ok else f"FAILED {failed} of {len(self.tries)}" if failed else "NOT JUDGED"
+        how = how if self.tries else "not played"
         return f"{how}: {self.dialogue.name} (#{self.dialogue.issue})"
 
 
@@ -57,8 +68,7 @@ class Exam:
     model: str | fakemodel.FakeModel
     budget: Budget
     ask: Ask | None = None  # None: no judge
-    hours: str | None = None
-    most_used: float = 100.0
+    most_used: float | None = None  # percent of the plan; None: any
     again: int = AGAIN
     say: Callable[[str], None] = print
     results: list[Result] = field(default_factory=list)
@@ -66,23 +76,26 @@ class Exam:
     stopped: str | None = None
 
     async def run(self, dialogues: list[Dialogue]) -> bool:
+        self.results = [Result(dialogue) for dialogue in dialogues]
         try:
-            for dialogue in dialogues:
-                result = Result(dialogue)
-                self.results.append(result)
+            if self.ask is not None and (asked := answers(self.ask)).answers is None:
+                raise Stopped(asked.why)
+            for result in self.results:
                 await self._try(result)
-                if not result.ok:
+                if not result.ok and not result.tries[-1].unjudged:
                     for _ in range(self.again):
                         await self._try(result)
                 self.say(result.line)
         except Stopped as exc:
             self.stopped = str(exc)
-            self.say(f"STOPPED: {exc}")
+        except Exception as exc:  # what was played before it is still worth a report
+            self.stopped = f"the exam itself broke: {type(exc).__name__}: {exc}"
+        if self.stopped is not None:
+            self.say(f"STOPPED: {self.stopped}")
         return self.stopped is None and all(result.ok for result in self.results)
 
     async def _try(self, result: Result) -> None:
-        if not in_hours(self.hours, datetime.now()):
-            raise Stopped(f"runs go at {self.hours} only")
+        self.budget.on_time()
         dialogue, one, begun = result.dialogue, Try(), time.monotonic()
         try:
             async with stand(self.home, language=self.language, clock=dialogue.clock, model=self.model) as made:
@@ -93,7 +106,7 @@ class Exam:
                 try:
                     played = await player.play()
                     with made.core() as conn:
-                        self.budget.look(conn)
+                        self.budget.look(conn, made.failed)
                         one.verdicts = [check(wanted, played, conn) for wanted in dialogue.checks]
                 except LookupError as exc:
                     one.broke = str(exc)
@@ -110,7 +123,10 @@ class Exam:
             if one.chat or one.broke is None:
                 result.tries.append(one)
         if self.ask is not None and one.broke is None:
-            one.judged = judge(dialogue.truth, one.chat, self.ask)
+            truth = filled(dialogue.truth, played.begun)
+            one.judged = judge(truth, one.chat, self.ask)
+            if one.judged.answers is None:
+                one.judged = judge(truth, one.chat, self.ask)
 
     def _usage(self, used: dict[str, float]) -> None:
         self.used.append(used)
@@ -122,6 +138,8 @@ def report(exam: Exam, build: str, model: str) -> str:
     passed = sum(result.ok for result in exam.results)
     lines = [f"# Exam of {build}: {passed} of {len(exam.results)} dialogues passed", ""]
     lines += [f"Model {model}, language {exam.language}, {exam.budget.total} turns of {exam.budget.turns}."]
+    if exam.ask is None:
+        lines += ["", "The wording was not judged: the facts alone were checked."]
     if exam.stopped:
         lines += ["", f"**Stopped: {exam.stopped}**"]
     known = [used for used in exam.used if used]
@@ -134,7 +152,7 @@ def report(exam: Exam, build: str, model: str) -> str:
     for result in exam.results:
         lines += ["", f"## {result.dialogue.name} (#{result.dialogue.issue})", "", result.dialogue.title]
         for number, one in enumerate(result.tries, 1):
-            state = "passed" if one.ok else "FAILED"
+            state = "passed" if one.ok else "NOT JUDGED" if one.unjudged else "FAILED"
             lines += ["", f"### Try {number}: {state}, {one.seconds:.0f} s, {one.turns} turns", ""]
             if one.broke:
                 lines.append(f"- broke: {one.broke}")

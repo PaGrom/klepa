@@ -4,7 +4,7 @@ limit leaves them without answers (#419): so a run counts its turns, reads the p
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, time
 from typing import Any
@@ -21,12 +21,14 @@ TURNS = (
     "WHERE COALESCE(m.kind, '') != 'probe' AND r.run_id NOT LIKE 'klepa-probe%') "
     "+ (SELECT COUNT(*) FROM event_log WHERE kind = 'internal_run')"
 )
-LIMIT_KINDS = ("rate_limit", "billing")
+
+ACCOUNT = {"rate_limit": "its limit is reached", "billing": "its limit is reached", "auth": "its sign-in is gone"}
 
 
 @dataclass
 class Budget:
     turns: int  # the most turns of the model in this run
+    hours: str | None = None  # when it may run, by this Mac's clock: `01:00-06:00`; None: any time
     used: int = 0  # by the dialogues before this one
     now: int = 0  # by this one
 
@@ -34,16 +36,20 @@ class Budget:
     def total(self) -> int:
         return self.used + self.now
 
-    def look(self, conn: sqlite3.Connection) -> None:
-        """Count this dialogue's turns, and stop at the limit or when the account says it is at its own."""
+    def look(self, conn: sqlite3.Connection, failed: Sequence[str] = ()) -> None:
+        """Count this dialogue's turns, and stop at the limit, at the end of the hours, or when a turn of any kind
+        `failed` for the account: a person's, a reading's, a reminder's words."""
+        self.on_time()
         self.now = 1 + int(conn.execute(TURNS).fetchone()[0])
-        for (data,) in conn.execute("SELECT data FROM event_log WHERE kind = 'turn_failed'"):
-            if any(f'"{kind}"' in (data or "") for kind in LIMIT_KINDS):
-                raise Stopped("the account answers that its limit is reached")
-        if conn.execute("SELECT 1 FROM event_log WHERE kind = 'background_paused' LIMIT 1").fetchone():
-            raise Stopped("the account answers that its limit is reached (a background turn)")
+        for kind in failed:
+            if kind in ACCOUNT:
+                raise Stopped(f"the account refuses a turn: {ACCOUNT[kind]}")
         if self.total >= self.turns:
             raise Stopped(f"{self.total} turns of the model: this run's limit is {self.turns}")
+
+    def on_time(self) -> None:
+        if not in_hours(self.hours, datetime.now()):
+            raise Stopped(f"runs go at {self.hours} only")
 
     def next(self) -> None:
         self.used, self.now = self.total, 0
@@ -61,7 +67,12 @@ def windows(answer: Mapping[str, Any]) -> dict[str, float]:
     return found
 
 
-def may_go_on(used: Mapping[str, float], most: float) -> None:
+def may_go_on(used: Mapping[str, float], most: float | None) -> None:
+    """`most`: the share a run may use the plan up to, in percent; None: the owner lets it run without knowing."""
+    if most is None:
+        return
+    if not used:
+        raise Stopped("the gateway cannot say how much of the account's limits is used; --most-used any goes on")
     for label, percent in used.items():
         if percent >= most:
             raise Stopped(f"{percent:.0f} % of the account's {label} limit is used: this run goes to {most:.0f} %")

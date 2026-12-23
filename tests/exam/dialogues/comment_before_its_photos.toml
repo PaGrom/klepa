@@ -44,4 +44,9 @@ max = 1
 [[check]]
 kind = "says"
 after = 1
-any = ["17:15", "5550 ?142"]
+any = ["17:15"]
+
+[[check]]
+kind = "says"
+after = 1
+any = ["5550 ?142"]

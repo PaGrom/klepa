@@ -1,19 +1,21 @@
 """The stand: the real Core and the real gateway on the fake Telegram, as tests/test_gateway_live.py has it, with one
 difference: with the real model its home stays, for the sign-in in it. What a dialogue leaves is wiped before the next.
 
-The install is named `exam`, so its launchd agents, ports and folders are its own and never another Klepa's."""
+The install has a name of its own, so its launchd agents, ports and folders are never another Klepa's."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import shutil
 import sqlite3
+import subprocess
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -25,7 +27,7 @@ import fakemodel
 from helpers import SERVICE_TOKEN, TEST_TOKEN, free_gateway_port, free_port, wait_until
 from klepa_core import app, botapi, db, instance
 from klepa_core.config import OPENAI_HOSTS, Config, load_config
-from klepa_core.host import gateway, reference
+from klepa_core.host import adapter, gateway, memoryassets, reference, sessions
 from klepa_core.host import install as host
 from klepa_core.host import runtime as rt
 from klepa_core.host.supervisor import Supervisor
@@ -33,7 +35,6 @@ from klepa_core.host.supervisor import Supervisor
 from .budget import Stopped, windows
 from .telegram import ExamTelegram
 
-INSTANCE, DRY = "exam", "examdry"  # a dry run never meets the signed-in home's gateway
 MARK = ".klepa-exam"  # only a folder with it is ever wiped
 SCRIPTED_TOKEN = "sk-ant-oat01-TEST-ONLY-NOT-A-TOKEN-" + "x" * 64
 PEOPLE = {"en": ("Nora", "Felix"), "ru": ("Nora", "Felix")}
@@ -61,10 +62,43 @@ def zone_for(clock: str, now: datetime) -> str:
     return min(ZONES, key=off)
 
 
+def missing(source: Path) -> str | None:
+    """What an installed runtime lacks of what this build pins; None when it is whole."""
+    real = rt.Runtime(source)
+    if rt._node_version(real, rt._run) != f"v{rt.NODE_VERSION}":
+        return f"no Node {rt.NODE_VERSION} that answers"
+    for name in rt.RUNTIME_FILES:
+        theirs = real.openclaw_dir / name
+        if not theirs.exists() or theirs.read_bytes() != rt.packaged("runtime", name).read_bytes():
+            return f"another {name} than this build's"
+    if rt._openclaw_version(real, rt._run) != rt.OPENCLAW_VERSION:
+        return f"no OpenClaw {rt.OPENCLAW_VERSION} that answers"
+    return None if memoryassets.ready(source) is not None else "no search files of this build"
+
+
+def installed(cfg: Config) -> None:
+    """`host install` for the exam's home. It mends what it finds broken, and here that is another install's: a
+    download or an npm run ends the exam instead."""
+
+    def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if any(Path(part).name in ("npm", "npm-cli.js") for part in argv[:2]):
+            raise Stopped("the installed OpenClaw does not answer: its own install mends it, not the exam")
+        return rt._run(argv, **kwargs)
+
+    def fetch(url: str, target: Path, most: int) -> None:
+        raise Stopped("the installed runtime is not whole: its own install mends it, not the exam")
+
+    host.install(cfg, say=lambda line: None, run=run, fetch=fetch)
+
+
 @dataclass(frozen=True)
 class Home:
     root: Path
-    instance: str = INSTANCE
+
+    @property
+    def instance(self) -> str:
+        """The install's name, and so its launchd agent's: this folder's alone. No run stops another's gateway."""
+        return f"exam-{hashlib.sha256(str(self.root.resolve()).encode()).hexdigest()[:6]}"
 
     @property
     def label(self) -> str:
@@ -79,8 +113,12 @@ class Home:
     def data(self) -> Path:
         return self.root / "data"
 
-    def make(self, source: Path) -> None:
-        """The folders, and a runtime of its own that reads the installed Node, OpenClaw and search files."""
+    def make(self, source: Path, whole: Callable[[Path], str | None] = missing) -> None:
+        """The folders, and a runtime of its own that reads the installed Node, OpenClaw and search files. They are
+        another Klepa's: what is not `whole` there is that install's to mend, never the exam's, through these links."""
+        lacks = whole(source)
+        if lacks is not None:
+            raise Stopped(f"{source}: {lacks}; `klepa host install` of this version puts it right")
         if self.root.exists() and any(self.root.iterdir()) and not (self.root / MARK).exists():
             raise Stopped(f"{self.root} holds something that is not the exam's")
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -90,8 +128,6 @@ class Home:
         mine.root.mkdir(mode=0o700, exist_ok=True)
         for path in (real.node_dir, real.openclaw_dir, source / "memory"):
             link = mine.root / path.name
-            if not path.exists():
-                raise Stopped(f"{source} has no {path.name}: `klepa host install` of this version fills it")
             if link.is_symlink():
                 link.unlink()
             link.symlink_to(path)
@@ -111,6 +147,9 @@ class Home:
         agents go with what they remember; the next people have ids of their own."""
         if not (self.root / MARK).exists():
             raise Stopped(f"{self.root} is not the exam's")
+        for path in (self.data, self.data / "host", self.data / "host" / "state", self.data / "host/state/agents"):
+            if path.is_symlink():
+                raise Stopped(f"{path} is a link: what it leads to is not the exam's")
         for path in [*self.data.glob("*"), self.root / "documents"]:
             if path.name != "host":
                 shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink(missing_ok=True)
@@ -198,6 +237,7 @@ class Stand:
     service: ExamTelegram
     ids: tuple[int, int]
     zone: ZoneInfo
+    failed: list[str]  # why turns failed, of any kind, as the gateway told Core
     tab: int | None = None
 
     @contextlib.contextmanager
@@ -266,13 +306,23 @@ async def stand(home: Home, *, language: str, clock: str, model: str | fakemodel
     telegram, service = ExamTelegram(TEST_TOKEN), ExamTelegram(SERVICE_TOKEN, "klepa_service_test_bot")
     telegram.has_topics_enabled = True
     probed: list[str | None] = []
-    ask = Supervisor._ask_model
+    failed: list[str] = []
+    ask, reply = Supervisor._ask_model, adapter.AdapterServer._turn_reply
+
+    def heard(self: adapter.AdapterServer, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
+        """Core notes a person's failed turn; a reading's or a reminder's it only tries again."""
+        if message.get("error") is not False:
+            failed.append(adapter._reason(message))
+        return reply(self, boot_id, message)
 
     async def recorded(self: Supervisor, boot: str | None) -> str | None:
         probed.append(await ask(self, boot))
         return probed[-1]
 
-    patches: list[Any] = [mock.patch.object(Supervisor, "_ask_model", recorded)]
+    patches: list[Any] = [
+        mock.patch.object(Supervisor, "_ask_model", recorded),
+        mock.patch.object(adapter.AdapterServer, "_turn_reply", heard),
+    ]
     await telegram.start()
     await service.start()
     try:
@@ -295,16 +345,20 @@ async def stand(home: Home, *, language: str, clock: str, model: str | fakemodel
             botapi.set_mode(conn, "local", "use")
             conn.close()
             telegram.local_dir = cfg.botapi_dir
-            await asyncio.to_thread(host.install, cfg, say=lambda line: None)
+            await asyncio.to_thread(installed, cfg)
             if scripted:
                 await asyncio.to_thread(host.login, cfg, SCRIPTED_TOKEN)
             elif not await asyncio.to_thread(host.has_model_access, cfg):
                 raise Stopped("this home is not signed in: python -m exam signin")
             stop = asyncio.Event()
             core = asyncio.create_task(app.run_service(cfg, stop, documents_grace=0.0))
-            made = Stand(cfg, telegram, service, ids, ZoneInfo(zone))
+            made = Stand(cfg, telegram, service, ids, ZoneInfo(zone), failed)
             try:
                 await _open(made, core, probed)
+                # a job the last dialogue's end cut left its session, and this one's first job may have its number
+                runtime, layout = rt.Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
+                if not await asyncio.to_thread(sessions.delete_jobs, runtime, layout):
+                    raise Stopped("the last dialogue's sessions could not be deleted")
                 made.tab = _tab(cfg, telegram, ids[0])
                 await asyncio.sleep(TAB_SECONDS)
                 yield made

@@ -51,7 +51,10 @@ class Player:
             since=self.sent[-1], quiet=END_SECONDS, least=int(end.get("messages", 1)),
             within=float(end.get("within", ANSWER_SECONDS)),
         )  # fmt: skip
-        return Played(tuple(self.sent), begun, tuple(self.shown()), self.stand.tab)
+        with self.stand.core() as conn:
+            rows = conn.execute("SELECT telegram_message_id FROM outbound WHERE idempotency_key LIKE 'interim:%'")
+            notices = frozenset(int(row[0]) for row in rows if row[0] is not None)
+        return Played(tuple(self.sent), begun, tuple(self.shown()), self.stand.tab, notices)
 
     async def _sleep(self, seconds: float) -> None:
         until = time.monotonic() + seconds
@@ -61,7 +64,7 @@ class Player:
 
     def _look(self) -> int:
         with self.stand.core() as conn:
-            self.budget.look(conn)
+            self.budget.look(conn, self.stand.failed)
             return int(conn.execute(OWED).fetchone()[0])
 
     async def _answered(self, *, since: float, quiet: float, least: int = 1, within: float = ANSWER_SECONDS) -> None:

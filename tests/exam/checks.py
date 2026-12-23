@@ -20,6 +20,7 @@ class Played:
     begun: datetime  # by the family's clock
     shown: tuple[Shown, ...]  # Klepa's messages to the people of the dialogue
     tab: int | None
+    notices: frozenset[int] = frozenset()  # the messages that only said a file is being read, by their ids
 
 
 @dataclass(frozen=True)
@@ -55,16 +56,22 @@ def check(one: dict[str, Any], played: Played, conn: sqlite3.Connection) -> Verd
     if kind in ("messages", "says", "never", "place"):
         step = int(one["after"])
         said = after(played, step)
-        texts = [message.text for message in said]
+        if one.get("last"):  # the last of them alone: a reminder, after the answer that promised it
+            said = said[-1:]
+        texts, which = [message.text for message in said], "the last " if one.get("last") else ""
         if kind == "messages":
+            said = [message for message in said if message.message.get("message_id") not in played.notices]
             return Verdict(f"messages after step {step}: {_wanted(one)}", _count(one, len(said)), str(len(said)))
         if kind == "says":
             missing = [pattern for pattern in one["any"] if _any([pattern], texts) is None]
             ok = len(missing) < len(one["any"])
-            return Verdict(f"after step {step} says one of {one['any']}", ok, "said" if ok else "none of them")
+            return Verdict(f"after step {step} {which}says one of {one['any']}", ok, "said" if ok else "none of them")
         if kind == "never":
             hit = _any(one["any"], texts)
-            return Verdict(f"after step {step} never says {one['any']}", hit is None, hit or "not said")
+            ok = hit is None and bool(texts)  # silence is no good answer
+            return Verdict(
+                f"after step {step} {which}never says {one['any']}", ok, hit or ("not said" if ok else "nothing")
+            )
         wanted = played.tab if one["place"] == "tab" else None
         ok = bool(said) and all(message.thread == wanted for message in said)
         return Verdict(f"answered in {one['place']}", ok, "yes" if ok else str([message.thread for message in said]))
@@ -74,6 +81,9 @@ def check(one: dict[str, Any], played: Played, conn: sqlite3.Connection) -> Verd
     if kind == "fired":
         [found] = conn.execute("SELECT COUNT(*) FROM reminder_firing WHERE state = 'sent'").fetchone()
         return Verdict(f"reminders sent: {_wanted(one)}", _count(one, found), str(found))
+    if kind == "worded":  # by the model, and not Core's own template, which goes when the model's turn fails
+        [found] = conn.execute("SELECT COUNT(*) FROM reminder_words WHERE state = 'said'").fetchone()
+        return Verdict(f"reminders in the model's words: {_wanted(one)}", _count(one, found), str(found))
     if kind == "item":
         rows = conn.execute("SELECT on_date, at_time FROM item WHERE state = 'open'").fetchall()
         day = (played.begun.date() + timedelta(days=int(one["day"]))).isoformat()

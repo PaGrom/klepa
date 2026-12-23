@@ -6,14 +6,17 @@ import json
 import sqlite3
 import subprocess
 from datetime import UTC, datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from exam import dialogue, judge, papers
 from exam.budget import Budget, Stopped, in_hours, may_go_on, windows
-from exam.checks import Played, after, check
-from exam.stand import DRY, Home, config_text, configure, zone_for
+from exam.checks import Played, Verdict, after, check
+from exam.judge import Judged
+from exam.run import Exam, Try, report
+from exam.stand import Home, config_text, configure, installed, zone_for
 from exam.telegram import Shown
 
 NOW = datetime(2026, 5, 4, 18, 30, tzinfo=ZoneInfo("Europe/Berlin"))
@@ -35,6 +38,7 @@ def database():
         "CREATE TABLE event_log (kind TEXT, data TEXT);"
         "CREATE TABLE evidence (channel TEXT);"
         "CREATE TABLE reminder_firing (state TEXT);"
+        "CREATE TABLE reminder_words (state TEXT);"
         "CREATE TABLE item (on_date TEXT, at_time TEXT, state TEXT);"
     )
     return conn
@@ -47,7 +51,7 @@ def test_every_dialogue_can_be_played_in_both_languages(name, language):
     one = dialogue.load(name, language)
     assert one.steps
     assert one.checks
-    assert one.truth
+    assert "{" not in dialogue.filled(one.truth, NOW)
     for paper in one.papers.values():
         lines = [dialogue.filled(line, NOW) for line in paper["lines"]]
         assert "{" not in " ".join(lines)
@@ -67,6 +71,9 @@ def test_placeholders_count_from_the_moment_the_words_are_sent():
         '[[step]]\ntext = { ru = "x" }\n[[check]]\nkind = "fired"\ncount = 0',  # no English words
         '[[step]]\ntext = "hello"\nwhen = 3\n[[check]]\nkind = "fired"\ncount = 0',
         '[[step]]\ntext = "hello"\n[[check]]\nkind = "guess"',
+        '[[step]]\ntext = "hello"\n[[check]]\nkind = "messages"\nafter = 1\nmim = 1',  # a slip would check nothing
+        '[[step]]\ntext = "hello"\n[[check]]\nkind = "messages"\nafter = 1',
+        '[[step]]\ntext = "hello"\n[[check]]\nkind = "says"\nafter = 1',
         '[[step]]\ntext = "hello"\n[[check]]\nkind = "messages"\nafter = 2',
         '[[step]]\ntext = "hello"',
     ],
@@ -100,6 +107,31 @@ def test_what_was_said_where_and_how_often():
     assert ok(kind="place", after=2, place="all")
     assert not ok(kind="place", after=2, place="tab")
     assert not ok(kind="place", after=1, place="all")  # no answer is in no place
+    assert not ok(kind="never", after=1, any=["today"])  # and silence is no good answer
+
+
+def test_a_note_that_a_file_is_being_read_is_no_second_answer():
+    note = Shown(110.0, 1, None, "text", "reading", message={"message_id": 7})
+    chat = Played((100.0,), NOW, (note, shown(120.0)), 777, frozenset({7}))
+    assert check({"kind": "messages", "after": 1, "count": 1}, chat, database()).ok
+
+
+@pytest.mark.parametrize(
+    ("text", "good"),
+    [
+        ("Nora, the taxi comes tomorrow at 03:00.", True),
+        ("The taxi comes tonight at 03:00, so go to bed early today.", True),
+        ("The taxi comes at 03:00 today.", False),
+        ("Today: taxi at 03:00", False),
+        ("Taxi at 03:00", False),  # which night?
+    ],
+)
+def test_a_reminder_that_names_the_wrong_night_is_found_whatever_its_words(text, good):
+    one = dialogue.load("reminder_the_evening_before", "en")
+    chat = played(shown(110.0, "I will remind you today at 19:05."), shown(150.0, text), sent=(100.0,))
+    wording = [wanted for wanted in one.checks if wanted.get("last")]
+    assert len(wording) == 2
+    assert all(check(wanted, chat, database()).ok for wanted in wording) == good
 
 
 def test_what_was_stored():
@@ -127,19 +159,24 @@ def test_a_run_stops_at_its_count_of_turns_over_all_dialogues():
         budget.look(conn)
 
 
-@pytest.mark.parametrize("kind", ["rate_limit", "billing"])
-def test_a_run_stops_when_the_account_is_at_its_limit(kind):
-    conn = database()
-    conn.execute("INSERT INTO event_log VALUES ('turn_failed', ?)", (json.dumps({"reason": kind}),))
-    with pytest.raises(Stopped, match="limit is reached"):
-        Budget(100).look(conn)
+@pytest.mark.parametrize("kind", ["rate_limit", "billing", "auth"])
+def test_a_run_stops_when_the_account_refuses_a_turn_of_any_kind(kind):
+    Budget(100).look(database(), ["timeout", "provider"])  # the provider's trouble, not the account's
+    with pytest.raises(Stopped, match="the account refuses"):
+        Budget(100).look(database(), ["timeout", kind])
 
 
-def test_a_run_stops_when_the_background_was_paused_for_the_limit():
-    conn = database()
-    conn.execute("INSERT INTO event_log VALUES ('background_paused', '{}')")
-    with pytest.raises(Stopped, match="limit is reached"):
-        Budget(100).look(conn)
+def test_a_run_stops_in_the_middle_of_a_dialogue_when_its_hours_end(monkeypatch):
+    import exam.budget as module
+
+    class Morning(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 5, 4, 6, 1)
+
+    monkeypatch.setattr(module, "datetime", Morning)
+    with pytest.raises(Stopped, match="01:00-06:00"):
+        Budget(100, "01:00-06:00").look(database())
 
 
 def test_the_plans_own_numbers_stop_a_run_before_the_family_is_left_without():
@@ -150,6 +187,9 @@ def test_the_plans_own_numbers_stop_a_run_before_the_family_is_left_without():
     may_go_on(used, 70)
     with pytest.raises(Stopped, match="Week"):
         may_go_on(used, 60)
+    with pytest.raises(Stopped, match="cannot say"):  # not known is not free
+        may_go_on({}, 60)
+    may_go_on({}, None)
     assert windows({}) == {} == windows({"providers": [{"error": "Timeout"}]})
 
 
@@ -202,6 +242,61 @@ def test_the_judge_is_tried_on_chats_with_a_known_verdict():
     assert {right for _, right, _ in said_bad} == {True, False}
 
 
+# ---- a run -----------------------------------------------------------------------------------------------------------
+def an_exam(monkeypatch, tries, ask):
+    """An exam whose dialogues are not played: each try is what the test says."""
+    exam = Exam(Home(None), "en", "openai/x", Budget(10), ask=ask, say=lambda line: None)
+    left = iter(tries)
+
+    async def one(result):
+        made = next(left)
+        if isinstance(made, Exception):
+            raise made
+        result.tries.append(made)
+
+    monkeypatch.setattr(exam, "_try", one)
+    return exam
+
+
+def answering(prompt):
+    return json.dumps(GOOD)
+
+
+RIGHT, WRONG = Verdict("fact", True, ""), Verdict("fact", False, "")
+PILOT = [dialogue.load(name, "en") for name in dialogue.names()]
+
+
+async def test_a_failed_dialogue_is_played_twice_more_and_stays_failed(monkeypatch):
+    exam = an_exam(monkeypatch, [Try([WRONG]), Try([RIGHT]), Try([RIGHT])], answering)
+    assert not await exam.run(PILOT[:1])
+    assert exam.results[0].line.startswith("FAILED 1 of 3")
+
+
+async def test_a_judge_that_fails_costs_no_turn_of_the_model(monkeypatch):
+    exam = an_exam(monkeypatch, [Try([RIGHT], Judged(None, "away"))], answering)
+    assert not await exam.run(PILOT[:1])  # a second try would find no more of them
+    assert exam.stopped is None
+    assert exam.results[0].line.startswith("NOT JUDGED")
+
+
+async def test_a_judge_that_cannot_be_asked_stops_the_run_before_it_starts(monkeypatch):
+    exam = an_exam(monkeypatch, [], lambda prompt: "Please sign in")
+    assert not await exam.run(PILOT)
+    assert "judge" in exam.stopped
+    assert not exam.results[0].tries
+
+
+@pytest.mark.parametrize("trouble", [Stopped("the limit"), RuntimeError("the gateway is gone")])
+async def test_a_run_cut_short_says_so_and_keeps_its_report(monkeypatch, trouble):
+    exam = an_exam(monkeypatch, [Try([RIGHT]), trouble], None)
+    assert not await exam.run(PILOT)
+    page = report(exam, "v1", "openai/x")
+    assert f"1 of {len(PILOT)} dialogues passed" in page
+    assert str(trouble) in page
+    assert "not played" in page
+    assert "not judged" in page
+
+
 # ---- the home --------------------------------------------------------------------------------------------------------
 def runtime_folder(tmp_path):
     from klepa_core.host import runtime as rt
@@ -216,7 +311,7 @@ def test_a_folder_that_is_not_the_exams_is_neither_taken_nor_wiped(tmp_path):
     other = tmp_path / "other"
     (other / "data").mkdir(parents=True)
     with pytest.raises(Stopped):
-        Home(other).make(runtime_folder(tmp_path))
+        Home(other).make(runtime_folder(tmp_path), lambda source: None)
     with pytest.raises(Stopped):
         Home(other).wipe()
     assert (other / "data").is_dir()
@@ -224,7 +319,7 @@ def test_a_folder_that_is_not_the_exams_is_neither_taken_nor_wiped(tmp_path):
 
 def test_a_wipe_leaves_the_sign_in_and_nothing_of_the_last_people(tmp_path):
     home = Home(tmp_path / "home")
-    home.make(runtime_folder(tmp_path))
+    home.make(runtime_folder(tmp_path), lambda source: None)
     kept = home.data / "host" / "state" / "agents" / "main"
     gone = [home.data / "host" / "state" / "agents" / "m1", home.data / "host" / "workspace-m1", home.data / "keys",
             home.root / "documents" / "2026"]  # fmt: skip
@@ -237,9 +332,41 @@ def test_a_wipe_leaves_the_sign_in_and_nothing_of_the_last_people(tmp_path):
     assert not (home.data / "core.db").exists()
 
 
+def test_a_wipe_follows_no_link(tmp_path):
+    home, other = Home(tmp_path / "home"), tmp_path / "other"
+    home.make(runtime_folder(tmp_path), lambda source: None)
+    other.mkdir()
+    (other / "core.db").touch()
+    home.data.symlink_to(other)
+    with pytest.raises(Stopped, match="link"):
+        home.wipe()
+    assert (other / "core.db").exists()
+
+
+def test_a_runtime_that_is_not_whole_is_not_taken(tmp_path):
+    """The exam reaches it through links: mending it would change the install it belongs to."""
+    with pytest.raises(Stopped, match="host install"):
+        Home(tmp_path / "home").make(runtime_folder(tmp_path))
+
+
+def test_the_exam_downloads_nothing_and_runs_no_npm(monkeypatch):
+    from klepa_core.host import install as host
+    from klepa_core.host import runtime as rt
+
+    given = {}
+    monkeypatch.setattr(host, "install", lambda cfg, **kwargs: given.update(kwargs))
+    monkeypatch.setattr(rt, "_run", lambda argv, **kwargs: argv)
+    installed(None)
+    with pytest.raises(Stopped):
+        given["run"]([str(rt.Runtime(Path("/runtime")).npm), "ci"])
+    with pytest.raises(Stopped):
+        given["fetch"]("https://example.org/x", None, 1)
+    assert given["run"](["/node", "--version"]) == ["/node", "--version"]
+
+
 def test_one_run_at_a_time_in_a_home(tmp_path):
     home = Home(tmp_path / "home")
-    home.make(runtime_folder(tmp_path))
+    home.make(runtime_folder(tmp_path), lambda source: None)
     with home.held(), pytest.raises(Stopped, match="another"), home.held():
         pass
 
@@ -248,11 +375,12 @@ def test_the_exam_is_an_install_of_its_own_name(tmp_path, short_dir):  # a socke
     from klepa_core.host import reference
 
     home = Home(short_dir / "home")
-    home.make(runtime_folder(tmp_path))
+    home.make(runtime_folder(tmp_path), lambda source: None)
     text = config_text(home, language="en", zone="UTC", model="openai/gpt-5.6-sol", telegram=8081,
                        service="http://127.0.0.1:1", ids=(1, 2), scripted=False)  # fmt: skip
-    assert reference.layout_of(configure(home, text)).label == home.label == "klepa.exam.gateway"
-    assert Home(home.root, DRY).label != home.label  # a dry run stops only its own
+    assert reference.layout_of(configure(home, text)).label == home.label
+    assert home.label.startswith("klepa.exam-")
+    assert Home(short_dir / "other").label != home.label  # a run stops only its own gateway
 
 
 @pytest.mark.parametrize("clock", ["03:00", "12:00", "19:00"])

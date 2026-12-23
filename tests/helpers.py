@@ -304,7 +304,8 @@ def silent_hang(environ, seconds) -> str | None:
 
 def agents_left_behind(launchctl_list: str) -> list[str]:
     """The live tests' gateway agents still loaded, from `launchctl list`."""
-    return [line.split("\t")[-1] for line in launchctl_list.splitlines() if "\tklepa.gateway.test-" in line]
+    ours = ("\tklepa.gateway.test-", "\tklepa.exam-")  # the second: the exam's (tests/exam)
+    return [line.split("\t")[-1] for line in launchctl_list.splitlines() if any(name in line for name in ours)]
 
 
 def at_schema_30(path):

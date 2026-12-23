@@ -15,7 +15,19 @@ from typing import Any
 
 FOLDER = Path(__file__).parent / "dialogues"
 PLACES = ("all", "tab")
-CHECKS = ("messages", "says", "never", "place", "files", "item", "fired")
+_COUNTS = {"count", "min", "max"}
+CHECKS: dict[str, set[str]] = {  # what each may say
+    "messages": {"after", *_COUNTS},
+    "says": {"after", "any", "last"},
+    "never": {"after", "any", "last"},
+    "place": {"after", "place"},
+    "files": _COUNTS,
+    "item": {"day", "time", *_COUNTS},
+    "fired": _COUNTS,
+    "worded": _COUNTS,
+}
+NEEDS = {"says": {"after", "any"}, "never": {"after", "any"}, "place": {"after", "place"}, "messages": {"after"},
+         "item": {"day"}}  # fmt: skip
 _PLACEHOLDER = re.compile(r"\{(time|date|iso)([+-]\d+)?\}")
 
 
@@ -100,8 +112,13 @@ def load(name: str, language: str, folder: Path = FOLDER) -> Dialogue:
         for check in raw.get("check", ())
     )
     for check in checks:
-        if check.get("kind") not in CHECKS or not 1 <= check.get("after", 1) <= len(steps):
+        kind = check.get("kind")
+        if kind not in CHECKS or set(check) - CHECKS[kind] - {"kind"} or NEEDS.get(kind, set()) - set(check):
             raise DialogueError(f"{name}: a check nobody knows: {check}")
+        if not 1 <= check.get("after", 1) <= len(steps) or check.get("place", "all") not in PLACES:
+            raise DialogueError(f"{name}: a check of a step or a place that is not there: {check}")
+        if CHECKS[kind] & _COUNTS and not set(check) & _COUNTS:
+            raise DialogueError(f"{name}: a check that counts to nothing: {check}")
     if not checks:
         raise DialogueError(f"{name}: nothing is checked")
     return Dialogue(

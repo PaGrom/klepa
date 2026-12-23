@@ -39,6 +39,7 @@ def test_agents_a_live_run_left_behind_fail_the_run():
     assert agents_left_behind("123\t0\tklepa.gateway.test-ab12cd34\n-\t0\tklepa.core\n") == [
         "klepa.gateway.test-ab12cd34"
     ]
+    assert agents_left_behind("1\t0\tklepa.exam-ab12cd.gateway\n") == ["klepa.exam-ab12cd.gateway"]  # the exam's
     assert agents_left_behind("-\t0\tklepa.core\n-\t0\tklepa.gateway\n") == []
 
 
