@@ -1409,11 +1409,12 @@ async def run_service(
                     host.adapter.intake.updates = _raw_updates(cfg)  # #353, #364: a file's own name and size
                     host.adapter.intake.album = _raw_album(cfg)  # #388, #560: and an album's parts
                     host.adapter.intake.later = _raw_later(cfg)  # #728: a file on its way behind its comment
-                    host.adapter.files = _file_turns(cfg, conn, host, journal, events)  # 1b-5: and its files' turns
-                    host.adapter.files.release = host.adapter.replay.press  # #718: a question asked in the other place
-                    host.adapter.files.waits = functools.partial(host.adapter.intake.waits_for_files, started=True)
-                    host.adapter.files.behind = host.adapter.intake.is_comment
-                    host.adapter.intake.starting = host.adapter.files.starting
+                    files = _file_turns(cfg, conn, host, journal, events)  # 1b-5: and its files' turns
+                    host.adapter.files = files  # by its own name here, so that the type check sees what is set
+                    files.release = host.adapter.replay.press  # #718: a question asked in the other place
+                    files.waits = functools.partial(host.adapter.intake.waits_for_files, started=True)
+                    files.is_comment = host.adapter.intake.is_comment  # #728: not with a file before it
+                    host.adapter.intake.starting = files.starting
                     host.adapter.intake.boot = host.adapter.replay.boot
                     host_layout = reference.layout_of(cfg)
                     host.adapter.masks = Masks(  # 1b-6: what the provider never sees; #494: stable indexes
