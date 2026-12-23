@@ -464,8 +464,10 @@ def test_a_question_a_restart_lost_does_not_wait(box):
 
 
 def test_a_new_name_goes_into_the_reminder_that_waits_for_its_button(box):
+    """In a turn whose own words name the other person; else a document may have given it (the review of #805)."""
     _, buttons = for_both_after_a_letter(box, [{"for": "both"}])
-    answer = call(box, "plan", {"id": "i1", "text": "Anna's birthday"})
+    turn(box, OWNER, "run-name", "Call the one for Member and me Anna's birthday", 90)
+    answer = call(box, "plan", {"id": "i1", "text": "Anna's birthday"}, run_id="run-name")
     assert not [entry for entry in answer["reminders"] if entry["status"] == "button_off"]
     assert box[0].reminders.pressed(buttons[0], "owner")
     assert rows(box[0].conn, "SELECT text FROM reminder WHERE state = 'active'") == [("Anna's birthday",)]
