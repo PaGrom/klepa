@@ -1676,7 +1676,7 @@ comes through the plugin.
     supervisor's loop and Core's stop wait for these calls. Each call has one limit for all its steps: 10 s for the
     channel, 30 s for a launch and for a session. A forget is a list and a call for each session, a prune or the jobs'
     cleaning at least one, so a batch may take longer: a stop in the middle of one waits for it, until launchd ends Core
-    after 20 s, and what was left is tried again. Only a probe's session is deleted once and not tried again.
+    after 20 s, and what was left is tried again. A probe's session is deleted at once, and again after 10 and 160 seconds, for a gate that ends early leaves its run to the gateway.
     The start gate ends its probes itself when their time is over; their calls have 5 s more, so silent hooks are
     not taken for a refusal.
   - *Nothing private outside it.* The words never stand on a command line, which `ps` shows to every local user (#310,

@@ -714,6 +714,7 @@ AGENT_CALL_SECONDS = 30.0  # until the gateway has taken the run
 # a probe's call outlives the gate's own time for it, and the gate ends it: one that gave up at the same moment would
 # read as OpenClaw's refusal where the hooks were silent
 PROBE_EXTRA_SECONDS = 5.0
+PROBE_GONE_SECONDS = (0.0, 10.0, 150.0)  # between the deletes of a probe's session: past the longest model probe
 
 
 def _own_gateway(cfg: Config) -> gatewaycall.Gateway:
@@ -906,8 +907,14 @@ def _agent_probes(
                 events.log("probe_not_sent", {"code": exc.code})
             raise
 
-    async def forget(key: str) -> bool:  # deleted, not reset: a reset would make the probe's session again
-        return await asyncio.to_thread(sessions.delete_one, _session_call(cfg), layout, key)
+    async def forget(key: str) -> bool:
+        """Deleted, not reset: a reset would make the probe's session again. And deleted again a little later: a gate
+        that ends early leaves its run to the gateway, which may make the session, or keep it, after the first one."""
+        gone = False
+        for pause in PROBE_GONE_SECONDS:
+            await asyncio.sleep(pause)
+            gone = await asyncio.to_thread(sessions.delete_one, _session_call(cfg), layout, key)
+        return gone
 
     return probe, forget
 

@@ -705,8 +705,10 @@ async def test_a_probes_session_is_deleted_not_reset(make_config, short_dir, tmp
     for other in ("reset", "begin_anew"):
         monkeypatch.setattr(sessions, other, lambda *args, **kw: calls.append(args))
     _, forget = app._agent_probes(channel_cfg(make_config, short_dir, tmp_path), None)
+    monkeypatch.setattr(app, "PROBE_GONE_SECONDS", (0.0, 0.0, 0.0))
     assert await forget("agent:m1:klepa-modelprobe:ab12cd34ef56") is True
-    assert calls == [("delete_one", "agent:m1:klepa-modelprobe:ab12cd34ef56")]
+    # again later: a gate cut short leaves the run to the gateway, which kept the session (seen live, #749)
+    assert calls == [("delete_one", "agent:m1:klepa-modelprobe:ab12cd34ef56")] * 3
 
 
 def test_core_says_once_at_start_when_a_members_search_is_keyword_only(make_config, short_dir, tmp_path, monkeypatch):
