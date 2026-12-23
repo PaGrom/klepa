@@ -38,6 +38,7 @@ TEXT_KEYS = (
     "original_failed",
     "migrated_by",
     "reminder_fire",
+    "reminder_when",
     "reminder_from",
     "reminder_late",
     "reminder_missed",
