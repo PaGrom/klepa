@@ -35,7 +35,7 @@ log = logging.getLogger(__name__)
 RESET_SECONDS = 30.0  # for the look at one session and its reset together
 CALL_SECONDS = 30.0  # for each call where nobody holds a clock on the whole: a chat may have many topics
 
-# before the next try of a delete the gateway cannot do yet, for a job whose turn has just ended; and no try is begun
+# before the next try of a delete the gateway cannot do yet, for a job whose turn has just ended; and no pause is begun
 # after this long in all. Never for a person's session: a delete ends its running turn, and one may have begun meanwhile
 DELETE_AGAIN_SECONDS = (0.5, 1.0, 2.0, 4.0)
 DELETE_WITHIN_SECONDS = 10.0
