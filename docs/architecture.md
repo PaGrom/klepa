@@ -2810,6 +2810,11 @@ the provider. First names go through, as the owner chose (spec §13):
   `member<k>`. What it leaves alone: the fields OpenClaw forbids a hook to change (`tools`, `tool_choice`, `model`…),
   replayed reasoning (`encrypted_content`) and signatures, and base64 data (a `data:…;base64,` URL, an image
   block's `source.data`). A tool call's `arguments` are JSON in a string: parsed, walked and written back whole.
+  The ids that tie a request together go as they came too: a call's `call_id`, `tool_call_id` or `tool_use_id`, an
+  item's `id`, `previous_response_id`, `prompt_cache_key`. They are the provider's own and no person's words, and a
+  changed one costs the whole conversation (#815: a member whose id was `3` made `member3` of every lone 3 in them,
+  until one was longer than the provider's 64 characters). In a call's arguments the same names are the model's words.
+  Masking twice is masking once: OpenClaw runs the hook for each registration of the plugin, one after the other.
   The hook is off unless the config allows it (`plugins.entries.klepa-adapter.hooks.allowModelRequest`, a key the
   heartbeat checks). A hook that throws or times out stops the request; with no table yet it throws.
 - **Proof it runs.** OpenClaw only warns about a hook its config does not allow (`typed hook "before_model_request"
