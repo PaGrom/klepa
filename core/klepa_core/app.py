@@ -1199,7 +1199,7 @@ def _restore_forget(
         conn, _member_sessions(cfg, host), reset.put_away(_forget_chat(cfg)), events, ready=host.supervisor.may_release
     )
     reset.ready = lambda: host.supervisor.may_release() and not forget.pending()
-    host.queue.held = lambda chat=None: forget.pending() or (chat is not None and reset.holds(chat))
+    host.queue.held = lambda chat: forget.pending() or (chat is not None and reset.holds(chat))
     return forget
 
 

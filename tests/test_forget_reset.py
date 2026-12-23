@@ -723,6 +723,27 @@ async def test_the_gateway_is_not_asked_for_a_session_while_nobody_writes(stand)
     assert len(lists) == 2
 
 
+async def test_a_session_deleted_while_the_look_waits_is_not_taken_for_there(stand):
+    """A list from before the delete would strike it off, and nothing would know that it is missing."""
+    stand.forgetting.absent("m2", [MINE])
+    going_on, begun = asyncio.Event(), asyncio.Event()
+
+    async def remake(key, made, others):
+        begun.set()
+        await going_on.wait()
+        stand.sessions.remove(MINE)
+        return Begun("deleted")
+
+    night = asyncio.create_task(stand.reset.remade(remake)(MINE, {MINE}, False))
+    await begun.wait()
+    look = asyncio.create_task(stand.reset.tick())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    going_on.set()
+    await asyncio.gather(night, look)
+    assert stand.absent() == {MINE}
+
+
 async def test_a_returned_member_without_a_session_is_served_at_once(stand):
     stand.cleaned(space="shared")
     stand.start(BACK)

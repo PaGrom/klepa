@@ -145,7 +145,7 @@ class HostQueue:
         self.replies: ReplyChain | None = None  # the chain a person's reply answers (the owner, 2026-12-02)
         # whether a turn must wait: everybody's (None) while a restore's session forget does, or one chat's, whose
         # talk begins anew just now (host/forgetreset.py)
-        self.held: Callable[..., bool] = lambda chat=None: False
+        self.held: Callable[[int | None], bool] = lambda chat: False
 
     def enqueue(
         self, update_id: int, chat_id: int, message_id: int, sender_id: int, date: int, *, forwarded: bool = False
