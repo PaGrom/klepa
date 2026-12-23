@@ -1134,6 +1134,13 @@ async def test_an_old_text_is_not_drawn_into_a_photos_turn(stand):
     assert ["an old question" in call["message"] for call in stand.calls] == [False]
 
 
+def resume_of(stand, cfg):
+    return Skipped(
+        stand.conn, stand.journal, stand.outbox, cfg.locale, stand.events, (time(23), time(8)), ZoneInfo("UTC"),
+        stand.turns.agents, lambda row: stand.queue.read_ended(row), lambda: stand.boot, stand.intake.goes_with_files,
+    )  # fmt: skip
+
+
 @pytest.mark.parametrize("read", [False, True], ids=["still read", "read"])
 @pytest.mark.parametrize("message_id", [9, 11], ids=["a comment before it", "words after it"])
 async def test_words_of_days_ago_go_as_their_file_goes_at_resume(stand, core_db, message_id, read):
@@ -1142,10 +1149,7 @@ async def test_words_of_days_ago_go_as_their_file_goes_at_resume(stand, core_db,
     replay = stand.replay()
     one_talk(stand, replay)
     stand.files.is_comment = stand.intake.is_comment
-    skipped = Skipped(
-        stand.conn, stand.journal, stand.outbox, core_db[0].locale, stand.events, (time(23), time(8)), ZoneInfo("UTC"),
-        stand.turns.agents, lambda row: stand.queue.read_ended(row), lambda: stand.boot, stand.intake.goes_with_files,
-    )  # fmt: skip
+    skipped = resume_of(stand, core_db[0])
     reading = stand.queue.read_ended
     stand.queue.read_ended = lambda row: False
     stand.intake.holding = lambda: stand.paused
@@ -1169,3 +1173,26 @@ async def test_words_of_days_ago_go_as_their_file_goes_at_resume(stand, core_db,
     stand.queue.read_ended = reading
     await stand.files.tick()
     assert ["what does it say" in call["message"] for call in stand.calls] == ([] if read else [True])
+
+
+@pytest.mark.parametrize("why", ["a run in vain", "never held"])
+@pytest.mark.parametrize("message_id", [9, 11], ids=["before the file", "after it"])
+async def test_a_text_no_files_turn_can_take_is_told_unanswered_at_resume(stand, core_db, message_id, why):
+    """OpenClaw had it when things broke: the file still being read does not take it, so its person hears of it."""
+    stand.queue.read_ended = lambda row: False
+    if message_id == 11:
+        await stand.photo(message_id=10, caption="")
+    stand.queue.enqueue(5000 + message_id, MEMBER, message_id, MEMBER, SENT)
+    row_id = stand.conn.execute("SELECT id FROM host_message WHERE message_id = ?", (message_id,)).fetchone()[0]
+    if message_id == 9:
+        await stand.photo(message_id=10, caption="")
+    if why == "a run in vain":
+        stand.conn.execute("UPDATE host_message SET spooled_at = ? WHERE id = ?", (stand.clock(), row_id))
+        stand.turns.preregister("run-1", BOOT, row_id)
+        stand.turns.ended("run-1")
+    now = stand.clock() + 2 * 86_400
+    stand.later(2 * 86_400)
+    with transaction(stand.conn):
+        assert resume_of(stand, core_db[0]).at_resume(now - 2 * 86_400, now) == 1
+    lines = stand.conn.execute("SELECT COUNT(*) FROM outbound WHERE idempotency_key LIKE 'skipped:%'").fetchone()[0]
+    assert lines == 1
