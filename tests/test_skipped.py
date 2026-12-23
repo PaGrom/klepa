@@ -13,7 +13,7 @@ from klepa_core.db import transaction
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.host.queue import HostQueue
-from klepa_core.host.skipped import Skipped
+from klepa_core.host.skipped import RUN_SECONDS, Skipped
 from klepa_core.host.supervisor import Supervisor
 
 DAY = 86_400
@@ -301,3 +301,40 @@ def test_an_old_text_openclaw_was_just_given_is_left_to_its_turn(paused):
     assert skipped.sweep(NOON) == 0
     run(conn, row, ended=NOON + 3)  # it was in vain: nothing answers one of days ago any more
     assert skipped.sweep(NOON + 5) == 1
+
+
+def test_the_line_waits_for_the_morning_when_only_a_dead_turn_is_left(paused):
+    """Its answer may come and mostly does not: that is no reason to wake anybody."""
+    skipped, wrote, conn, _ = paused
+    skipped.sweep(NIGHT - 5 * DAY)
+    wrote(10, NIGHT - 3 * DAY)
+    run(conn, wrote(11, NIGHT - 3 * DAY + 5))
+    skipped.settled = lambda: False
+    assert skipped.sweep(NIGHT) == 1
+    [(_, _, held)] = lines(conn)
+    assert held is not None
+
+
+def test_a_turn_that_slept_with_the_mac_has_some_minutes_to_end(paused):
+    """The same gateway, days later: by the clock its registration is over, and it may still answer."""
+    skipped, wrote, conn, _ = paused
+    skipped.mono, skipped.boot = Clock(0.0), lambda: "gone"  # the boot of `run`
+    skipped.sweep(NOON - 4 * DAY)
+    run(conn, wrote(10, NOON - 3 * DAY))
+    assert skipped.sweep(NOON) == 0
+    skipped.mono.advance(RUN_SECONDS - 1)
+    assert skipped.sweep(NOON + RUN_SECONDS - 1) == 0
+    skipped.mono.advance(1)
+    assert skipped.sweep(NOON + RUN_SECONDS) == 1
+
+
+@pytest.mark.parametrize("kind", ["text", "attachment"])
+def test_what_the_gateway_was_given_and_never_ran_is_told_after_a_day(paused, kind):
+    skipped, wrote, conn, _ = paused
+    skipped.sweep(NOON - 4 * DAY)
+    row = wrote(10, NOON - 2 * DAY, held=False)
+    if kind == "attachment":  # issued, and its start was cut
+        conn.execute("UPDATE host_message SET kind = 'attachment' WHERE id = ?", (row,))
+        conn.execute("INSERT INTO host_update(host_message_id, issued_at) VALUES (?, ?)", (row, NOON - 2 * DAY))
+    assert skipped.sweep(NOON - DAY - 60) == 0
+    assert skipped.sweep(NOON) == 1

@@ -2156,7 +2156,8 @@ never reaches the model:
 - **When the gateway is back by itself after more than a day** (#714: the Mac was off or asleep) the same holds. The replay
   and the file loop look for it before they start anything (`Skipped.sweep`), not at a start, for a sleep is none. It
   takes what is open for over a day, whatever left it so: the replay and the ledger look a day back, and nothing else
-  would answer it or tell its person. A turn cut by the gateway's death has its two minutes first. Messages from before
+  would answer it or tell its person. A file whose reading ended in the last day still has its turn, with its words. A
+  turn cut by the gateway's death has its two minutes first, one that slept with the Mac ten. Messages from before
   the first such look (`skipped_since` in `host_setting`) are passed over, so an update tells nobody of what was given
   up weeks ago.
 

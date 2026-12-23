@@ -1230,3 +1230,45 @@ async def test_after_days_without_the_gateway_nothing_old_is_answered_first(stan
         stand.later(5)
     assert [call["message"] for call in stand.calls] == ["a new question"]
     assert stand.conn.execute(lines).fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("pressed", [False, True], ids=["by itself", "after Resume"])
+async def test_a_file_read_for_days_has_its_turn_with_its_words_when_it_is(stand, core_db, pressed):
+    """Nothing Klepa does by itself takes the turn from it at the moment its reading ends."""
+    replay = stand.replay()
+    one_talk(stand, replay)
+    stand.files.is_comment = stand.intake.is_comment
+    skipped = resume_of(stand, core_db[0])
+    skipped.settled = replay.window_over
+    replay.sweep_old = stand.files.sweep_old = skipped.sweep
+    await stand.files.tick()
+    stand.later(5)
+    reading = stand.queue.read_ended
+    stand.queue.read_ended = lambda row: False
+    row_id = await stand.photo(message_id=10, caption="")
+    await stand.text("what does it say", message_id=11)
+    # both were written now, by this stand's clock
+    stand.conn.execute("UPDATE host_message SET date = ?", (int(stand.clock()),))
+    stand.later(2 * 86_400)
+    stand.intake.running_time = lambda: 0.0  # the Mac was off for most of it: the text's hold is not over
+    if pressed:
+        with transaction(stand.conn):
+            assert skipped.at_resume(stand.clock(), stand.clock()) == 0
+    for _ in range(3):
+        await replay.tick()
+        await stand.files.tick()
+        stand.later(5)
+    assert stand.calls == []
+    evidence = stand.conn.execute(
+        "SELECT evidence_id FROM host_message_item WHERE host_message_id = ?", (row_id,)
+    ).fetchone()[0]
+    stand.conn.execute("DELETE FROM job WHERE evidence_id = ?", (evidence,))
+    stand.conn.execute(
+        "INSERT INTO job(evidence_id, kind, state, created_at, ended_at) VALUES (?, 'image', 'done', ?, ?)",
+        (evidence, stand.clock() - 60, stand.clock()),
+    )
+    stand.queue.read_ended = reading
+    await replay.tick()
+    await stand.files.tick()
+    assert ["what does it say" in call["message"] for call in stand.calls] == [True]
+    assert stand.lost_notes() == []
