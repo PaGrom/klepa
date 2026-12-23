@@ -282,18 +282,19 @@ def _next(rule: Rule, on_date: date, today: date, zone: Any) -> date | None:
 
 def _waits(conn: sqlite3.Connection, item: int) -> str | None:
     """The occurrence its latest ✅ still waits for, if any: older unmarked times are over, the latest stands for the
-    thing (#255 I1). A one-off moved since is over at its old time (#257); a repeat's day is still to be done."""
+    thing (#255 I1), under any reminder of it that still comes (#825). A one-off moved since is over at its old time
+    (#257); a repeat's day is still to be done."""
     row = conn.execute(
-        "SELECT f.item_occurrence, r.until_done, r.state, "
-        "f.version = r.version OR json_extract(r.rule, '$.kind') != 'once' AS current, "
-        f"CASE WHEN {matters.FIRING_OPEN} THEN 1 ELSE 0 END AS open FROM reminder_firing f "
-        "JOIN reminder r ON r.id = f.reminder_id WHERE r.item_id = ? AND f.state = 'sent' "
-        "ORDER BY f.due_at DESC, f.id DESC LIMIT 1",
-        (item,),
+        "SELECT f.item_occurrence, MAX(r.until_done AND r.state != 'cancelled' "
+        "AND (f.version = r.version OR json_extract(r.rule, '$.kind') != 'once') "
+        f"AND {matters.FIRING_OPEN}) AS waits FROM reminder_firing f "
+        "JOIN reminder r ON r.id = f.reminder_id WHERE r.item_id = ? AND f.state = 'sent' AND f.item_occurrence = "
+        "(SELECT g.item_occurrence FROM reminder_firing g JOIN reminder q ON q.id = g.reminder_id "
+        "WHERE q.item_id = ? AND g.state = 'sent' AND q.state != 'cancelled' "
+        "ORDER BY g.due_at DESC, g.id DESC LIMIT 1)",
+        (item, item),
     ).fetchone()
-    if row is None or not row["open"] or not row["until_done"] or row["state"] == "cancelled" or not row["current"]:
-        return None
-    return str(row[0])
+    return str(row["item_occurrence"]) if row["waits"] else None
 
 
 TAKEN_OFF = "its reminders were taken off: nothing of it is to come, so never list it; it is there only to be found"
@@ -1545,6 +1546,12 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             for reminder_id, (reminder, moment) in comes.items() if (spent or opened) and moment is not None
         ]  # fmt: skip
     answers += added
+    said = {answer.get("reminder") for answer in answers}
+    for reminder in reminders.on_item(item) if touched else ():  # one that another had taken over from (#825)
+        on = None if int(reminder["id"]) in said else reminders.goes_on(int(reminder["id"]))
+        if on is not None:
+            answers.append({"status": "comes again", "reminder": int(reminder["id"]),
+                            "when": reminders.moment(on[0]), "for": reminders.names(on[1])})  # fmt: skip
     if caller.filing is None:  # a filing's change is told by its own notice
         reminders.tell_authors(row, caller.person_id, touched)
     changed: dict[str, Any] = {
