@@ -53,7 +53,7 @@ class FakeImap:
         self.mails: dict[int, Mail] = {}
         self.uidvalidity = 77
         self.folders = LIST
-        self.asked: list[str] = []  # every command, its literals in it, without the password
+        self.asked: list[str] = []  # every command of the module's, its literals in it, without the password
         self.fetched: list[str] = []
         self.sign_ins = 0
         self.user = "someone@gmail.com"
@@ -115,6 +115,10 @@ class FakeImap:
             tag, _, rest = text.partition(" ")
             verb = rest.split(" ")[0].upper()
             verb = rest.upper() if verb == "UID" else verb
+            if verb == "CAPABILITY":  # imaplib's own, once or again after a sign-in by its version: never the module's
+                for answer in (*self._capability(rest), f"{tag} OK done"):
+                    say(answer)
+                continue
             self.asked.append("LOGIN" if verb == "LOGIN" else rest)
             if self.stall_on is not None and verb.startswith(self.stall_on):
                 while not self._closing.wait(0.3):
