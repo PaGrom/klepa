@@ -667,7 +667,8 @@ async def test_a_conversation_a_gateway_call_created_keeps_its_tools_and_is_the_
         assert "tools_missing" not in events(cfg)
         assert host_alerts(live) == []
         # OpenClaw's own tools keep their names: the plugin knows the web search, whose results it stores nowhere, by it
-        own = [name for name in fake_model.requests[-1].tools if not name.startswith("klepa__")]
+        last = next(request for request in reversed(fake_model.requests) if "find 2" in request.human)
+        own = [name for name in last.tools if not name.startswith("klepa__")]
         assert own
         assert not [name for name in own if re.search(r"-\d+$", name)]
 
