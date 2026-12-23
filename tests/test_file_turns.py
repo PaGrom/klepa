@@ -6,6 +6,7 @@ import asyncio
 import functools
 import sqlite3
 from datetime import time
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -496,6 +497,18 @@ async def test_a_question_in_all_waits_for_the_file_in_the_tab_and_is_answered_w
     assert (turn["sessionKey"], turn.get("threadId")) == (chat, file_in)
     assert "what is the number?" in asked["message"]
     assert (asked["sessionKey"], asked.get("threadId")) == (chat, text_in)
+
+
+@pytest.mark.parametrize(("file_in", "word_in"), [("77", None), (None, 77)], ids=["file in the tab", "file in all"])
+async def test_a_cancel_word_knows_of_a_file_still_coming_in_the_other_place_of_the_conversation(
+    stand, file_in, word_in
+):
+    """#562 with #718: said in the chat, it may mean the file just sent into the tab, and the other way round."""
+    topic_table(stand.journal.conn, (MEMBER, "chat", 77))
+    await stand.take_only(message_id=10, thread_id=file_in)
+    assert stand.intake.file_coming(MEMBER, 11, word_in) is True
+    assert stand.intake.file_coming(MEMBER, 11, 5) is False  # another topic
+    assert stand.intake.file_coming(MEMBER, 9, word_in) is False  # said before the file
 
 
 async def test_what_is_written_while_the_files_turn_is_being_started_goes_behind_it_in_order(stand, monkeypatch):
@@ -1027,6 +1040,23 @@ async def test_a_question_between_two_files_is_about_the_first(stand, known):
     assert call["idempotencyKey"] == f"replay-{first}"
     assert "what is this?" in call["message"]
     assert second != first
+
+
+async def test_a_cancel_word_between_two_files_does_not_stand_with_the_later_one(stand):
+    """The first is read already, so there is nothing left to cancel: the word is still about it."""
+    stand.files.is_comment = stand.intake.is_comment
+    stand.intake.gatekeeper.attachments = SimpleNamespace(
+        is_cancel_word=lambda text: text == "Cancel", cancel_word=lambda *args: False
+    )
+    first = await stand.photo(message_id=8, caption="")
+    Behind(stand, comes(10, after=2))
+    assert await comment(stand, "Cancel") is True
+    second = await stand.photo(message_id=10, caption="")
+    await stand.files.tick()
+    assert [(call["idempotencyKey"], "Cancel" in call["message"]) for call in stand.calls] == [
+        (f"replay-{first}", True),
+        (f"replay-{second}", False),
+    ]
 
 
 async def test_a_question_in_the_other_place_does_not_wait_for_a_later_file(stand):

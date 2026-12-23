@@ -16,7 +16,7 @@ from typing import NamedTuple
 from ..db import transaction
 from ..topics import CHAT, topic_purpose
 from .agents import MAIN, Agents
-from .queue import HostQueue
+from .queue import PART_STRIDE, HostQueue
 
 TURN_TTL_SECONDS = 600.0  # a registration is short-lived (spec 4.5)
 JOB_PREFIX = "job-"  # Core's background jobs through the agent RPC (1b-4)
@@ -356,7 +356,8 @@ class TurnRegistry:
         if host_message_id is None:
             return None
         row = self.conn.execute("SELECT message_id FROM host_message WHERE id = ?", (host_message_id,)).fetchone()
-        return int(row[0]) if row is not None and row[0] is not None else None
+        # a later file of an album is known by an id of Core's own (queue.PART_STRIDE), which no reply may name (#344)
+        return int(row[0]) % PART_STRIDE if row is not None and row[0] is not None else None
 
     def reopen(self, run_id: str) -> int | None:
         """Channel mode: OpenClaw failed to send the run's reply, so the rows its end closed have no answer (1b-2b).
