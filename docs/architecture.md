@@ -511,6 +511,31 @@ sequenceDiagram
   - *The later names work.* The plugin tells OpenClaw each of Core's tools with its later names (`klepa__search-*`), and takes a call of one for the tool itself, with the same check and signature. So a conversation whose names changed goes on. Until 0.3.77 the owner's pick of another model took the tools from every open conversation in the same way, until OpenClaw's own reset the next night.
   - *Core sees it.* The plugin compares the tools in each request of a turn with those the run may use, and reads which calls OpenClaw refused as not in the turn. With the turn's end Core hears of tools that were missing (event `tools_missing`, and an alert to the owner at most once a day when a person was answered without them) and of those under a later name alone (event `tools_renamed`).
   - *What is left.* In a session the gateway's owner has, the names grow at each change between Core's turns and the person's, until OpenClaw's own reset at four each night. The model sees the dead name beside the later one and calls it first (a real model, 2026-12-23). OpenClaw answers "not available in this turn. Do not retry", and the plugin turns that, in the request the model reads, into the tool's name now and the word to call it at once (`sayLaterNames`). A new member whose first message comes into Klepa's tab before it is bound gets such a session until the next night.
+- **A conversation the provider refuses (#815).** The provider reads the whole conversation with each request. When it refuses the request itself (status 400 or 422, `invalid_request_error`, and not for its length, which OpenClaw compacts), what it dislikes mostly stands in the history, so every later message of the conversation fails too. `host/repair.py` begins such a conversation anew, by the same reset, and the message gets its answer:
+
+  ```mermaid
+  sequenceDiagram
+      participant P as Klepa plugin
+      participant C as Core
+      participant G as OpenClaw gateway
+      G->>P: agent_end: the last answer is a refused request
+      G->>P: reply_payload_sending (OpenClaw's words of failure)
+      P->>C: turn_refused (run, the provider's code, never its text)
+      alt begun anew
+          C-->>P: again: true
+          P-->>G: cancel: nobody reads "I could not answer"
+          C->>G: sessions.reset of the chat and its topics (3 tries)
+          C->>C: conversation_repaired, host_conversation_begun_anew to the owner
+          C->>G: agent RPC: the message once more (replay, or the file loop)
+      else it would not help
+          C-->>P: again: false
+          P->>C: turn_reply (error, kind request, the code)
+          C->>C: host_request_refused to the owner, with the code
+          P-->>G: Core's words of failure
+      end
+  ```
+
+  While it begins anew nothing of that chat is started, and further messages refused meanwhile wait for the same beginning. A message is run once more at the most. When the new conversation is refused too, or the reset fails, the fault lies in the message or in what every request carries (the instruction, the tools): the person reads the words of failure, and for an hour no conversation is begun anew, so that such a fault costs one conversation and not everybody's. A code that names a parameter or the model begins none anew either. The model no longer has the last turns in mind; the text stays in the gateway's store, and records, reminders and files are found as before.
 - **What stays, on purpose** (the owner, 2026-12-22: conversations may be kept, just in case). The weekly forget starts a person's session afresh for the model; it is no promise that the text is gone. The turns before a reset stay in the session, with the pictures the model saw: about 0.25 GB a year for the busiest member, by the family's first days. OpenClaw keeps a compressed copy of a deleted conversation in its own database (#702), and copies of an older state from a runtime upgrade stay too (#647). All are on this Mac only. OpenClaw's limit is 10 GB for each agent: past it the copies of deleted sessions go first, the oldest first, and a conversation in use never goes. The agent of Core's own jobs fills first, with copies nobody needs.
 
 ```mermaid
