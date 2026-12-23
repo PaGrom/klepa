@@ -59,6 +59,7 @@ import {
   signedBy,
   stripFiles,
   guardPayload,
+  maskStored,
   unmaskDeep,
   Witness,
   Tabs,
@@ -3537,6 +3538,75 @@ test("guard: an Anthropic-shaped request keeps its signatures, redacted thinking
 test("guard: a request with nothing to mask comes back as the same object", () => {
   const payload = { input: [{ role: "user", content: "hello" }], tools: [] };
   assert.equal(guardPayload(payload, tableMasker()), payload);
+});
+
+// #815: a member's id of one digit was put into the ids of tool calls, once for each registration of the hook, until
+// the provider refused every request of the conversation: "string too long … maximum length 64, but got … 73"
+const SHORT = { id: "3", stand_in: "member3", name: "Kid", last_name: "", username: "" };
+const CALL = "call_0a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d";
+
+test("guard: the ids of tool calls go as they came, whatever a member's id is (#815)", () => {
+  const masker = new Masker();
+  masker.setTable([ROW, SHORT]);
+  const responses = {
+    previous_response_id: "resp_a3b",
+    prompt_cache_key: "agent-3-key",
+    input: [
+      { type: "message", id: "msg_a3b", role: "assistant", content: [{ type: "output_text", text: "at 3" }] },
+      { type: "function_call", id: "fc_a3b", call_id: CALL, name: "klepa__plan", arguments: '{"id":"3","call_id":"3"}' },
+      { type: "function_call_output", call_id: CALL, output: "for 3" },
+    ],
+  };
+  const out = guardPayload(responses, masker) as { [key: string]: unknown; input: Record<string, unknown>[] };
+  assert.equal(out.previous_response_id, "resp_a3b");
+  assert.equal(out.prompt_cache_key, "agent-3-key");
+  assert.equal(out.input[0]?.id, "msg_a3b");
+  assert.deepEqual([out.input[1]?.id, out.input[1]?.call_id, out.input[2]?.call_id], ["fc_a3b", CALL, CALL]);
+  assert.deepEqual(JSON.parse(out.input[1]?.arguments as string), { id: "member3", call_id: "member3" }); // said by the model
+  assert.equal(out.input[2]?.output, "for member3");
+
+  const completions = {
+    messages: [
+      { role: "assistant", content: null, tool_calls: [{ id: CALL, type: "function", function: { name: "f", arguments: '{"id":"3"}' } }] },
+      { role: "tool", tool_call_id: CALL, content: "for 3" },
+    ],
+  };
+  const said = guardPayload(completions, masker) as unknown as typeof completions;
+  assert.equal(said.messages[0]?.tool_calls?.[0]?.id, CALL);
+  assert.equal(said.messages[0]?.tool_calls?.[0]?.function.arguments, '{"id":"member3"}');
+  assert.deepEqual(said.messages[1], { role: "tool", tool_call_id: CALL, content: "for member3" });
+
+  const anthropic = {
+    messages: [
+      { role: "assistant", content: [{ type: "tool_use", id: "toolu_a3b", name: "f", input: { id: "3", type: "message", tool_use_id: "3" } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_a3b", content: "for 3" }] },
+    ],
+  };
+  const used = guardPayload(anthropic, masker) as { messages: { content: Record<string, unknown>[] }[] };
+  assert.equal(used.messages[0]?.content[0]?.id, "toolu_a3b");
+  assert.deepEqual(used.messages[0]?.content[0]?.input, { id: "member3", type: "message", tool_use_id: "member3" });
+  assert.deepEqual(used.messages[1]?.content[0], { type: "tool_result", tool_use_id: "toolu_a3b", content: "for member3" });
+});
+
+test("guard: an id that is no wire id is masked: in a text, a tool's result, a field of its own", () => {
+  const payload = { input: [{ role: "user", content: "x", id: "222222" }, { type: "text", text: '{"id":"222222"}' }], id: "222222" };
+  const out = guardPayload(payload, tableMasker());
+  assert.ok(!JSON.stringify(out).includes("222222"), JSON.stringify(out));
+});
+
+test("a stored message has no wire ids: an id in a tool's details is masked whatever its type (#815)", () => {
+  const stored = { role: "toolResult", toolCallId: CALL, content: [], details: { type: "message", id: "222222" } };
+  const out = maskStored(stored, tableMasker()) as unknown as typeof stored;
+  assert.deepEqual([out.toolCallId, out.details.id], [CALL, "member1"]);
+});
+
+test("masking again changes nothing, whatever a member's id is (#815)", () => {
+  const masker = new Masker();
+  masker.setTable([{ ...ROW, stand_in: "member3" }, { ...SHORT, stand_in: "member1" }, { ...SHORT, id: "1", stand_in: "member2" }]);
+  const once = masker.mask("222222 and 3 and 1, Quaxley, @wombat");
+  assert.equal(once, "member3 and member1 and member2, Surname3, @user3");
+  assert.equal(masker.mask(masker.mask(once)), once);
+  assert.equal(masker.mask("user222222, member222222"), "usermember3, membermember3"); // a real id behind such a word
 });
 
 test("guard: tool-call arguments that are not JSON are masked but not stripped", () => {
