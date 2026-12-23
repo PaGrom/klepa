@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING
 from ..aio import sleep_or_stop
 from ..db import transaction
 from ..events import EventLog
-from .ledger import LOOKBACK_SECONDS
+from .ledger import LOOKBACK_SECONDS, RESET
 from .sessions import Begun, chat_keys
 
 if TYPE_CHECKING:
@@ -170,6 +170,8 @@ class ForgetReset:
             if begun.how == "failed":  # the gateway may be at it all the same
                 self._held[chat] = self.mono() + AFTER_FAILURE_SECONDS
         if begun.how != "failed":
+            # one the ledger still owes these sessions is done with it, or it came right after the talk's first answer
+            self.conn.executemany("DELETE FROM host_setting WHERE key = ?", [(RESET + key,) for key in begun.keys])
             after(begun)
             if not more:
                 await self._let_go(chat)
