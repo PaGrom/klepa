@@ -3614,7 +3614,7 @@ test("guard: an Anthropic-shaped request keeps its signatures, redacted thinking
   assert.equal(content[3]?.text, "member1");
 });
 
-test("guard: a number is no text: a member's id as one would go out, so none may be put into a request (#496)", () => {
+test("guard: a member's id written as a number is not masked, as things stand (#496)", () => {
   const masker = tableMasker();
   const payload = { messages: [{ role: "user", content: `from ${ROW.id}` }], user: Number(ROW.id) };
   const guarded = guardPayload(payload, masker) as typeof payload;

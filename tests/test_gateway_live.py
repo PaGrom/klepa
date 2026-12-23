@@ -2263,6 +2263,8 @@ async def test_channel_a_gateway_killed_before_core_has_the_message_brings_it_ag
         await wait_until(lambda: answers_to(live, "said just before"), timeout=300)
         await asyncio.sleep(20)
         assert len(answers_to(live, "said just before")) == 1
+        [row] = query(live.cfg, "SELECT spooled_at FROM host_message WHERE kind = 'text'")
+        assert row["spooled_at"] is None  # OpenClaw brought it, not the spool between two looks into its folder
 
 
 async def test_channel_a_text_written_in_a_pause_is_answered_in_its_topic_after_resume(stand_args, fake_model):
@@ -2283,9 +2285,6 @@ async def test_channel_a_text_written_in_a_pause_is_answered_in_its_topic_after_
         [held] = [item["params"] for item in live.telegram.sent if item["params"].get("text") == hold]
         assert str(held["message_thread_id"]) == str(thread)
         assert not answers_to(live, "written meanwhile")
-        # a pause longer than the ledger waits
-        with contextlib.closing(sqlite3.connect(live.cfg.core_db_path)) as conn, conn:
-            conn.execute("UPDATE host_message SET created_at = created_at - 660, spooled_at = spooled_at - 660")
         await press_status(live, live.cfg.locale.service_text("resume_button"))
         await wait_until(lambda: answers_to(live, "written meanwhile"), timeout=180)
         await asyncio.sleep(15)
@@ -2294,6 +2293,7 @@ async def test_channel_a_text_written_in_a_pause_is_answered_in_its_topic_after_
         ]
         assert len(answers) == 1
         assert (str(answers[0]["chat_id"]), str(answers[0]["message_thread_id"])) == (str(OWNER), str(thread))
+        assert live.cfg.locale.text("message_lost") not in live.sent()
 
 
 async def test_channel_a_forward_and_a_text_behind_a_running_turn_are_each_answered(stand_args, fake_model):
