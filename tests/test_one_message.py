@@ -9,9 +9,12 @@ import pytest
 
 from helpers import MEMBER, OWNER, record
 from klepa_core.called import asks_for, called, called_all
+from klepa_core.host.answers import QuickAnswers
 from klepa_core.host.tools import TOOLS, ToolRefused
+from klepa_core.recurrence import FLEXIBLE
 from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture box needs)
 from test_plan_tools import ZONE, at, box, remind, rows, texts  # noqa: F401  (box is a fixture)
+from test_quick_answers import offered
 from test_tools import read_as, store
 
 TODAY = {"text": "order dinner", "date": "2027-01-15", "for": "member"}
@@ -98,11 +101,16 @@ def test_a_button_whose_words_the_model_wrote_is_no_word_of_theirs(box):  # noqa
     turn(box, OWNER, "run-1", "what does it say?", 10)
     a_letter(box)
     conn, journal = box[0].conn, box[2]
-    markup = {"inline_keyboard": [[{"text": "Remind Member", "callback_data": "klepa:abc"}]]}
+    answers = QuickAnswers(conn, box[0].reminders.outbox, None)
+    markup = offered(answers, conn, ["Remind Member"])
+    data = markup["inline_keyboard"][0][0]["callback_data"]
     journal.append_batch([{"update_id": 9000, "callback_query": {
-        "id": "cb", "data": "klepa:abc", "from": {"id": OWNER},
+        "id": "cb", "data": data, "from": {"id": OWNER},
         "message": {"message_id": 900, "chat": {"id": OWNER}, "reply_markup": markup}}}], "t")  # fmt: skip
     conn.execute("UPDATE host_message SET source_update_id = 9000 WHERE message_id = 10")
+    own = box[0].messages
+    assert own.text(OWNER, 10, OWNER) == "Remind Member"  # their message, by its words
+    assert own.text(OWNER, 10, OWNER, strict=True) is None
     assert remind(box, TODAY | {"time": "12:00"})["status"] == WAITS
 
 
@@ -272,6 +280,8 @@ def test_now_called_twice_in_one_turn_sends_one_message(box):  # noqa: F811
 @pytest.mark.parametrize("params", [
     {"text": "order the dinner", "time": "09:05"},
     {"date": "2027-01-15", "repeat": {"kind": "weekly", "weekdays": ["mon", "fri"]}},
+    {"remind": [{"for": "member", "time": "09:05"}]},
+    {"text": "order the dinner", "remind": [{"for": "member", "time": "09:05"}, {"for": "member", "time": "18:00"}]},
 ])  # fmt: skip
 @pytest.mark.parametrize("repeat", [{}, {"repeat": {"kind": "daily"}}])
 def test_a_reminder_that_just_came_does_not_come_again_when_its_item_changes(box, params, repeat):  # noqa: F811
@@ -283,6 +293,14 @@ def test_a_reminder_that_just_came_does_not_come_again_when_its_item_changes(box
     with contextlib.suppress(ToolRefused):  # a one-off's time has passed: refused, as it was
         call(box, "plan", {"id": "i1"} | params)
     assert len(sent(box, 30)) == 1
+
+
+def test_a_part_of_the_day_that_has_begun_is_not_right_now(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "remind Member this evening", 10)
+    hour = FLEXIBLE["evening"].hour
+    at(box, 2027, 1, 15, hour, 2)
+    remind(box, TODAY | {"part": "evening"})
+    assert sent(box, 60) == []
 
 
 def test_once_more_now_comes_again(box):  # noqa: F811
@@ -425,6 +443,7 @@ def test_a_member_is_named(said, name):
         ("see kate.example.com or kate@example.com", "Kate"),
         ("send it to https://example.com/kate", "Kate"),
         ("pat the dog", "Pat"),
+        ("Quarrel wrote again", "Zebulon Quarrel"),  # a surname the family shares
     ],
 )
 def test_a_word_that_only_looks_like_a_name_names_nobody(said, name):
