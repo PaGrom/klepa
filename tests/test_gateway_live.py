@@ -427,7 +427,7 @@ async def test_core_can_reset_a_session_and_the_next_turn_carries_nothing_earlie
         await wait_until(lambda: any("STUB: the first" in text for text in live.sent()), timeout=60)
         cfg = live.cfg
         # Core's own forget of a person's chat, as its nightly prune and a restore run it (1b-7a, F5)
-        assert await core_app._forget_chat(cfg)(member_session(cfg, MEMBER))
+        assert (await core_app._forget_chat(cfg)(member_session(cfg, MEMBER))).how == "reset"
         live.telegram.add_text(MEMBER, "the second message, after the reset")
         await wait_until(lambda: any("STUB: the second" in text for text in live.sent()), timeout=60)
         carried = json.dumps(fake_model.requests[-1].messages)
