@@ -346,12 +346,14 @@ asking = ["напомн", "напомин"]
 "-" = "а у е ом ем"
 
 # #802: a fact kept for everyone by the person's own words (klepa_core/called.py, `kept_for_all`). everyone: whom it is
-# for; keep: what asks to keep it; beside: the only other words that may stand before; things: how a word right after
-# ends when the phrase is about things ("for all the bills") and no person. All in small letters
+# for; keep: what asks to keep it; beside: the only other words that may stand with these; but: what takes it back or
+# narrows it right after ("for everyone except..."); things: how a word right after ends when the phrase is about things
+# ("for all the bills") and no person. All in small letters
 [sharing]
-everyone = ["для всех нас", "для нас всех", "для всех", "для нас", "для нас двоих", "для нас обоих", "для всей семьи", "для семьи"]
+everyone = ["для всех нас", "для нас всех", "для всех", "для нас", "для нас двоих", "для нас обоих", "для всей семьи", "для семьи", "для нашей семьи", "для всех членов семьи"]
 keep = ["запомни", "запомните", "запиши", "запишите", "сохрани", "сохраните"]
-beside = ["а", "да", "и", "ну", "нет", "это", "эту", "этот", "эти", "его", "её", "их", "ок", "окей", "хорошо", "пожалуйста", "пусть", "будет", "тогда", "лучше", "можно", "клепа"]
+beside = ["а", "да", "и", "ну", "нет", "это", "эту", "этот", "эти", "его", "её", "их", "ок", "окей", "хорошо", "пожалуйста", "пусть", "будет", "тогда", "лучше", "можно", "клепа", "тоже", "давай", "сделай", "надо", "нужно", "плиз", "ка"]
+but = ["не", "нет", "кроме", "только", "лишь", "но", "с", "со", "остальных"]
 things = ["ов", "ев", "ей", "ых", "их"]
 
 [progress]

@@ -258,9 +258,10 @@ asking = ["podset", "podseć", "podsjet", "podsjeć", "подсет", "подс�
 
 # #802: see ru.toml
 [sharing]
-everyone = ["za sve nas", "za nas sve", "za sve", "za nas", "za nas dvoje", "za nas oboje", "za celu porodicu", "za cijelu porodicu", "za porodicu", "за све нас", "за нас све", "за све", "за нас", "за нас двоје", "за нас обоје", "за целу породицу", "за цијелу породицу", "за породицу"]
+everyone = ["za sve nas", "za nas sve", "za sve", "za nas", "za nas dvoje", "za nas oboje", "za celu porodicu", "za cijelu porodicu", "za porodicu", "za našu porodicu", "за све нас", "за нас све", "за све", "за нас двоје", "за нас обоје", "за целу породицу", "за цијелу породицу", "за породицу", "за нашу породицу"]
 keep = ["zapamti", "zapamtite", "zapiši", "zapišite", "sačuvaj", "sačuvajte", "запамти", "запамтите", "запиши", "запишите", "сачувај", "сачувајте"]
-beside = ["a", "da", "i", "to", "ovo", "je", "ga", "ih", "ok", "dobro", "molim", "te", "vas", "neka", "bude", "onda", "bolje", "može", "klepa", "а", "да", "и", "то", "ово", "је", "га", "их", "ок", "добро", "молим", "те", "вас", "нека", "буде", "онда", "боље", "може", "клепа"]
+beside = ["a", "da", "i", "to", "ovo", "je", "ga", "ih", "ok", "dobro", "molim", "te", "vas", "neka", "bude", "onda", "bolje", "može", "klepa", "а", "да", "и", "то", "ово", "је", "га", "их", "ок", "добро", "молим", "те", "вас", "нека", "буде", "онда", "боље", "може", "клепа", "takođe", "hajde", "treba", "такође", "хајде", "треба"]
+but = ["ne", "nije", "osim", "sem", "samo", "ali", "sa", "s", "ostale", "не", "није", "осим", "сем", "само", "али", "са", "с", "остале"]
 things = ["e", "е"]
 
 [progress]

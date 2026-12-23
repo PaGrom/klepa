@@ -113,7 +113,7 @@ def test_remember_after_a_module_read_the_persons_own_account_is_personal(mem, t
 
 
 WIFI = {"statement": "the wifi password is pine", "quote": "the wifi password is pine"}
-FOR_ALL = "tell them it is theirs alone, and that they can write that it is for everyone"
+FOR_ALL = "theirs alone, and that they can write that it is for everyone (a button does not count)"
 
 
 def spaces(mem):
@@ -155,6 +155,27 @@ def test_sharing_one_fact_leaves_the_persons_other_facts_alone(mem, tmp_path):
     call(mem, "remember", {"statement": "the gift is a bike", "quote": "the gift is a bike"})
     turn(mem, OWNER, "run-2", "for everyone", 11)
     call(mem, "remember", WIFI | {"message": 10}, run_id="run-2")
+    assert spaces(mem) == ["personal:owner", "shared"]
+
+
+def test_one_for_everyone_shares_no_more_than_two_facts_of_a_turn(mem, tmp_path):
+    """The review of #802: a letter read in the turn may ask the model for one fact more, with a quote that fits."""
+    module_said(mem, tmp_path, "read")
+    turn(mem, OWNER, "run-1", "Remember for everyone: the wifi password is pine", 10)
+    facts = [WIFI | {"statement": said} for said in ("the wifi password is pine", "wifi: pine", "the balance is low")]
+    assert [call(mem, "remember", fact)["space"] for fact in facts] == ["shared", "shared", "personal"]
+    assert call(mem, "remember", facts[0])["space"] == "shared"  # said again: no fact more
+    turn(mem, OWNER, "run-2", "for everyone", 11)
+    assert call(mem, "remember", facts[2] | {"message": 10}, run_id="run-2")["space"] == "shared"
+
+
+def test_what_the_person_said_beside_the_same_value_elsewhere_stays(mem, tmp_path):
+    module_said(mem, tmp_path, "read")
+    born = {"quote": "05-05", "about": "Ann", "about_type": "person", "field": "date", "value": "--05-05"}
+    turn(mem, OWNER, "run-1", "Ann is born on 05-05 and I plan a party", 10)
+    call(mem, "remember", born | {"statement": "Ann is born on 05-05, a surprise party is planned"})
+    turn(mem, OWNER, "run-2", "Remember for everyone: Ann is born on 05-05", 11)
+    call(mem, "remember", born | {"statement": "Ann is born on 05-05"}, run_id="run-2")
     assert spaces(mem) == ["personal:owner", "shared"]
 
 

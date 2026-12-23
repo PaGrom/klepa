@@ -236,9 +236,10 @@ asking = ["remind", "nudge", "ping", "notif"]
 
 # #802: see ru.toml
 [sharing]
-everyone = ["for all of us", "for us all", "for both of us", "for everyone", "for everybody", "for us", "for the whole family", "for all the family", "for the family"]
+everyone = ["for all of us", "for us all", "for both of us", "for everyone", "for everybody", "for us", "for the whole family", "for all the family", "for the family", "for our family"]
 keep = ["remember", "save", "keep", "note", "store"]
-beside = ["and", "but", "yes", "no", "ok", "okay", "it", "this", "that", "these", "them", "s", "is", "please", "then", "just", "make", "can", "be", "klepa"]
+beside = ["and", "but", "yes", "no", "ok", "okay", "it", "this", "that", "these", "them", "s", "is", "please", "then", "just", "make", "can", "be", "one", "too", "also", "let", "pls", "klepa"]
+but = ["not", "no", "except", "but", "else", "only", "just", "with", "besides"]
 things = []
 
 [progress]

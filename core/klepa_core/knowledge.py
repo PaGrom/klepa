@@ -717,10 +717,17 @@ class Knowledge:
     def restore(self, spaces: Sequence[str], person: str, item: str) -> None:
         self._set_hidden(spaces, person, item, hidden=False)
 
+    def shared_in(self, run_id: str, *, besides: str) -> int:
+        """How many facts of people's messages a turn has shared, but for one that says the same as this."""
+        rows = self.conn.execute(
+            "SELECT statement FROM fact WHERE run_id = ? AND space_id = 'shared' AND source_kind = 'message'", (run_id,)
+        ).fetchall()
+        return sum(normalize(row["statement"]) != normalize(besides) for row in rows)
+
     def drop_own_copies(self, person: str, key: str) -> None:
         """#802: the person asked that this fact is for everyone, so the same one they had for themself is hidden: two
-        would drift apart. The same is one of the same words, or of the same field and value of the same thing. One an
-        item stands on stays."""
+        would drift apart. The same is one of the same words, or one from the same message with the same field and value
+        of the same thing: another message may have said more. One an item stands on stays."""
         with transaction(self.conn):
             shared = self._fact_row(["shared"], key)
             if shared is None:
@@ -735,6 +742,8 @@ class Knowledge:
             for row in own:
                 same_field = (
                     row["field_kind"] is not None
+                    and row["source_chat_id"] == shared["source_chat_id"]
+                    and row["source_message_id"] == shared["source_message_id"]
                     and row["field_kind"] == shared["field_kind"]
                     and _value_key(row["field_value"], row["field_kind"])
                     == _value_key(shared["field_value"], shared["field_kind"])

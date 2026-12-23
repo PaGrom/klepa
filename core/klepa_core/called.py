@@ -24,7 +24,7 @@ _SPELT = (("sh", "s"), ("zh", "z"), ("kh", "h"), ("ch", "c"), ("ts", "c"), ("x",
 _LINK = re.compile(r"\S*(?:://|@|www\.)\S*|\b[\w-]+\.[a-z]{2,}\b\S*", re.ASCII)  # an address names nobody
 # a full stop inside a sentence ("e.g. about") ends none: what follows one begins with no small letter and no digit
 _SENTENCE = re.compile(r"(?<=[!?])\s+|(?<=[.\u2026])\s+(?![^\W\d_A-Z\u0400-\u042f]|\d)")
-_CLAUSE = re.compile(r"[,;:()\n\u2013\u2014]|\s-\s|(?<=[.!\u2026])\s")
+_TOKEN = re.compile(r"[^\W\d_]+|[,:;()\u2013\u2014]|(?<=\s)-(?=\s)")
 _WORD = re.compile(r"[^\W\d_]+")
 _INSIDE = re.compile(
     r"[\w,;)\"'\u00bb\u201d\u2019-]\s*[\"'(\u00ab\u201c\u201e\u2018]?$"
@@ -176,31 +176,49 @@ def _for_all() -> tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]:
 
 
 @functools.cache
-def _beside_it(key: str) -> frozenset[str]:
-    """Every locale's words of that list: "keep", what asks to keep a fact, or "beside", what may stand next to it."""
+def _sharing_words(key: str) -> frozenset[str]:
+    """Every locale's words of that list of [sharing]."""
     return frozenset(word for code in available_locales() for entry in load_locale(code).sharing.get(key, ())
                      for word in _words(entry))  # fmt: skip
 
 
-def _clause_shares(words: list[str]) -> bool:
-    keep, beside = _beside_it("keep"), _beside_it("beside")
-    for phrase, things in _for_all():
-        for at in range(len(words) - len(phrase) + 1):
-            before, after = words[:at], words[at + len(phrase) :]
-            if tuple(words[at : at + len(phrase)]) != phrase or not (keep | beside).issuperset(before):
-                continue
-            if keep.isdisjoint(before):  # "for everyone", "for everyone please remember that..."
-                asked = next((nth for nth, word in enumerate(after) if word in keep), len(after))
-                if beside.issuperset(after[:asked]):
-                    return True
-            elif not after or after[0] in beside or not after[0].endswith(things):
-                return True
-    return False
+def _shares(tokens: list[str], at: int, size: int, things: tuple[str, ...], *, alone: bool) -> bool:
+    """Whether the phrase of this size at this place asks to keep a fact for everyone: as all that was said, or beside
+    a word that asks to keep it. `tokens` are words and marks."""
+    keep, beside, but = _sharing_words("keep"), _sharing_words("beside"), _sharing_words("but")
+    after = tokens[at + size :]
+    following = [word for word in after[: after.index(":") if ":" in after else None] if word[0].isalpha()]
+    first = next((word for word in following if word in but or word not in beside), "")
+    if first in but or (after and after[0] not in beside and after[0].endswith(things)):
+        return False
+    left = at
+    while left and (tokens[left - 1] in beside or tokens[left - 1] == ","):
+        left -= 1
+    if left == 0:
+        rest = [word for word in after if word[0].isalpha()]
+        return first in keep or (alone and beside.issuperset(rest) and but.isdisjoint(rest))
+    if tokens[left - 1] not in keep:
+        return False
+    while left and (tokens[left - 1] in beside or tokens[left - 1] in keep):
+        left -= 1
+    return left == 0 or tokens[left - 1] == ","  # "it says: remember for everyone" is somebody else's
 
 
 def kept_for_all(said: str) -> bool:
-    """#802: whether a person asks that a fact is for everyone: "remember for us that...", or "for everyone" said
-    alone. What else stands before it in the clause must be such words too: "buy presents for everyone" says for whom
-    the presents are, "not for everyone" the opposite, and a question asks. A miss only leaves the fact theirs."""
-    sentences = [one for one in _SENTENCE.split(_unlinked(said)) if "?" not in one]
-    return any(_clause_shares(_words(clause)) for one in sentences for clause in _CLAUSE.split(one))
+    """#802: whether a person asks that a fact is for everyone: "remember for us that...", or "for everyone" as the
+    whole message. "Buy presents for everyone" says for whom the presents are, "not for everyone" and "for everyone
+    except..." something else, and a question asks. A pasted text that ends in "for everyone" is no request either. A
+    miss only leaves the fact theirs."""
+    text = _unlinked(said)
+    sentences = [one for line in text.splitlines() for one in _SENTENCE.split(line) if one.strip()]
+    for one in sentences:
+        if "?" in one:
+            continue
+        tokens = [_folded(found) for found in _TOKEN.findall(one)]
+        for phrase, things in _for_all():
+            for at in range(len(tokens) - len(phrase) + 1):
+                if tuple(tokens[at : at + len(phrase)]) == phrase and _shares(
+                    tokens, at, len(phrase), things, alone=len(sentences) == 1
+                ):
+                    return True
+    return False

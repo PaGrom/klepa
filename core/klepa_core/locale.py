@@ -489,7 +489,7 @@ def plural_category(rule: str, n: int) -> str:
     return PLURAL_RULES[rule][1](n)
 
 
-SHARING = ("everyone", "keep", "beside", "things")  # #802: the word lists of [sharing]
+SHARING = ("everyone", "keep", "beside", "but", "things")  # #802: the word lists of [sharing]
 
 
 @dataclass(frozen=True)

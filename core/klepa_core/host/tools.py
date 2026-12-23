@@ -928,8 +928,12 @@ def _own_message(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Messag
 
 KEPT_BY_CORE = (
     "kept for this person alone, as they were given things of their own before: in the line tell them it is theirs "
-    "alone, and that they can write that it is for everyone; if they do, remember it again with message {message}"
+    "alone, and that they can write that it is for everyone (a button does not count); "
+    "if they do, remember it again with message {message}"
 )
+
+
+SHARED_BY_WORD = 2  # facts a turn; the rest wait for another "for everyone"
 
 
 def _for_everyone(box: ToolBox, caller: Caller, source: int) -> bool:
@@ -966,9 +970,12 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         source, external = _own_message(box, caller, params), False
         private = params.get("private", False)
         for_all = not private and _for_everyone(box, caller, source.message_id)
-        by_core = not private and not for_all and knowledge.saw_own_personal(
+        by_core = not private and knowledge.saw_own_personal(
             caller.person_id, session_start(box.conn, caller.person_id)
-        )  # fmt: skip
+        )
+        if by_core and for_all:  # a letter may ask for one fact more, with a quote that fits: their word is not for all
+            for_all = knowledge.shared_in(str(caller.run_id), besides=params["statement"]) < SHARED_BY_WORD
+        by_core = by_core and not for_all
         space = f"personal:{caller.person_id}" if private or by_core else "shared"
     try:
         done = knowledge.remember(
