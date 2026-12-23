@@ -2,12 +2,13 @@
 what only a document or a forwarded text said still waits for their press (spec 6.3). "Right now" goes out at once, and
 a time that passed while a button waited is sent at the press."""
 
+import contextlib
 from datetime import datetime
 
 import pytest
 
 from helpers import MEMBER, OWNER, record
-from klepa_core.called import called, called_all
+from klepa_core.called import asks_for, called, called_all
 from klepa_core.host.tools import TOOLS, ToolRefused
 from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture box needs)
 from test_plan_tools import ZONE, at, box, remind, rows, texts  # noqa: F401  (box is a fixture)
@@ -28,7 +29,10 @@ def with_a_letter(box, said, **how):  # noqa: F811
     a_letter(box)
 
 
-def sent(box):  # noqa: F811
+def sent(box, after=11):  # noqa: F811
+    """What went out for the reminders, some seconds from now."""
+    stamp = box[0].reminders.clock() + after
+    box[0].reminders.clock = lambda: stamp
     box[0].reminders.step()
     return texts(box[0].conn, "reminder:")
 
@@ -93,15 +97,24 @@ def test_a_button_whose_words_the_model_wrote_is_no_word_of_theirs(box):  # noqa
     """A quick answer's text is the model's, which a document may have steered."""
     turn(box, OWNER, "run-1", "what does it say?", 10)
     a_letter(box)
-    box[0].messages = type("Pressed", (), {
-        "text": lambda self, chat, message, sender, pressed=True: "Yes, remind Member" if pressed else None,
-    })()  # fmt: skip
+    conn, journal = box[0].conn, box[2]
+    markup = {"inline_keyboard": [[{"text": "Remind Member", "callback_data": "klepa:abc"}]]}
+    journal.append_batch([{"update_id": 9000, "callback_query": {
+        "id": "cb", "data": "klepa:abc", "from": {"id": OWNER},
+        "message": {"message_id": 900, "chat": {"id": OWNER}, "reply_markup": markup}}}], "t")  # fmt: skip
+    conn.execute("UPDATE host_message SET source_update_id = 9000 WHERE message_id = 10")
     assert remind(box, TODAY | {"time": "12:00"})["status"] == WAITS
 
 
 def test_both_waits_unless_the_message_asks_for_both(box):  # noqa: F811
     with_a_letter(box, "remind me to pay this")
     assert remind(box, TODAY | {"for": "both", "time": "12:00"})["status"] == WAITS
+
+
+def test_us_covers_an_entry_for_each(box):  # noqa: F811
+    with_a_letter(box, "remind us to pay this at 12")
+    params = {"text": "pay", "date": "2027-01-15", "time": "12:00", "remind": [{}, {"for": "member"}]}
+    assert [one["status"] for one in call(box, "plan", params)["reminders"]] == ["set", "set"]
 
 
 @pytest.mark.parametrize("said", ["remind us to pay this", "remind me and Member to pay this", "for both of us at 12"])
@@ -117,6 +130,23 @@ def test_the_message_a_night_question_was_for_still_names_them(box):  # noqa: F8
     assert remind(box, asked)["status"] == "not_set"
     turn(box, OWNER, "run-2", "yes", 11)
     assert remind(box, asked | {"night": True}, run_id="run-2")["status"] == "set"
+
+
+def test_another_time_in_answer_to_the_night_question_needs_no_name(box):  # noqa: F811
+    with_a_letter(box, "Remind Member at 23:30 to check the oven")
+    asked = {"text": "check the oven", "date": "2027-01-15", "for": "member"}
+    remind(box, asked | {"time": "23:30"})
+    turn(box, OWNER, "run-2", "at 22:00 then", 11)
+    assert remind(box, asked | {"time": "22:00"}, run_id="run-2")["status"] == "set"
+
+
+def test_a_yes_to_one_thing_names_nobody_for_another(box):  # noqa: F811
+    """The letter's reminder rode on the yes to the oven's."""
+    with_a_letter(box, "Remind Member at 23:30 to check the oven")
+    remind(box, {"text": "check the oven", "date": "2027-01-15", "time": "23:30", "for": "member"})
+    turn(box, OWNER, "run-2", "yes, and what does this letter say?", 11)
+    letters = {"text": "pay account X", "date": "2027-01-15", "time": "23:33", "for": "member", "night": True}
+    assert remind(box, letters, run_id="run-2")["status"] == WAITS
 
 
 def test_a_night_question_about_a_documents_reminder_leads_to_the_press(box):  # noqa: F811
@@ -136,7 +166,7 @@ def test_right_now_goes_out_at_once_and_comes_again(box):  # noqa: F811
     at(box, 2027, 1, 15, 9, 0, 40)
     answer = remind(box, TODAY | {"time": "now", "comes_again": EVERY_HOUR})
     assert answer["status"] == "set"
-    assert "at once" in answer["say_when"]
+    assert "on its way" in answer["say_when"]
     [(chat, text)] = sent(box)
     assert chat == MEMBER
     assert "order dinner" in text
@@ -152,10 +182,20 @@ def test_now_needs_no_date(box):  # noqa: F811
     assert len(sent(box)) == 1
 
 
-def test_now_on_another_day_is_refused(box):  # noqa: F811
-    turn(box, OWNER, "run-1", "remind Member now", 10)
-    with pytest.raises(ToolRefused, match="now is today"):
-        remind(box, TODAY | {"date": "2027-01-16", "time": "now"})
+def test_now_about_a_thing_of_another_day_leaves_the_thing_on_its_day(box):  # noqa: F811
+    """The refusal told the model to give today's date, which moved the visit."""
+    turn(box, OWNER, "run-1", "remind Member now about the dentist", 10)
+    visit = {"text": "dentist", "date": "2027-01-17", "time": "15:00", "todo": False}
+    call(box, "plan", visit | {"remind": [{"for": "member"}]})
+    for params in ({"time": "now"}, {"remind": [{"for": "member", "time": "now"}]}):
+        with pytest.raises(ToolRefused, match="days_before: 2") as refused:
+            call(box, "plan", {"id": "i1"} | params)
+        assert "leave the item on its date" in str(refused.value)
+    both = [{"for": "member"}, {"for": "member", "time": "now", "days_before": 2}]
+    call(box, "plan", {"id": "i1", "remind": both})
+    assert rows(box[0].conn, "SELECT on_date, at_time FROM item") == [("2027-01-17", "15:00")]
+    assert len(sent(box)) == 1
+    assert rows(box[0].conn, "SELECT COUNT(*) FROM reminder WHERE state = 'active'") == [(1,)]
 
 
 def test_the_minute_it_is_goes_out_at_once_too(box):  # noqa: F811
@@ -188,8 +228,72 @@ def test_a_repeat_from_now_comes_now_and_then_by_its_rule(box):  # noqa: F811
     at(box, 2027, 1, 15, 9, 5, 20)
     answer = remind(box, TODAY | {"time": "now", "repeat": {"kind": "daily"}})
     assert (answer["when"]["days_from_today"], answer["then"]["days_from_today"]) == (0, 1)
-    at(box, 2027, 1, 15, 9, 5, 40)
     assert len(sent(box)) == 1
+
+
+def test_now_and_a_repeat_of_other_days_are_two_things(box):  # noqa: F811
+    """Today is a Friday: the "now" was dropped in silence."""
+    turn(box, OWNER, "run-1", "remind Member now and every Monday", 10)
+    with pytest.raises(ToolRefused, match="an item of its own"):
+        remind(box, TODAY | {"time": "now", "repeat": {"kind": "weekly", "weekdays": ["mon"]}})
+
+
+def test_now_and_every_day_at_night_goes_now_after_the_yes(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "remind Member now and every day", 10)
+    at(box, 2027, 1, 15, 23, 10)
+    asked = TODAY | {"time": "now", "repeat": {"kind": "daily"}}
+    assert remind(box, asked)["when"]["days_from_today"] == 0
+    turn(box, OWNER, "run-2", "yes", 11)
+    at(box, 2027, 1, 15, 23, 11)
+    answer = remind(box, asked | {"night": True}, run_id="run-2")
+    assert (answer["when"]["days_from_today"], answer["then"]["days_from_today"]) == (0, 1)
+    assert len(sent(box)) == 1
+
+
+def test_the_minute_asked_about_at_night_is_set_once(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "remind Member at 23:12", 10)
+    at(box, 2027, 1, 15, 23, 11, 30)
+    assert remind(box, TODAY | {"time": "23:12"})["status"] == "not_set"
+    turn(box, OWNER, "run-2", "yes", 11)
+    at(box, 2027, 1, 15, 23, 14)
+    answer = remind(box, TODAY | {"time": "23:12", "night": True}, run_id="run-2")
+    assert answer["status"] == "set"
+    assert "then" not in answer
+
+
+def test_now_called_twice_in_one_turn_sends_one_message(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "remind Member now", 10)
+    assert remind(box, TODAY | {"time": "now"})["status"] == "set"
+    assert len(sent(box, 70)) == 1
+    assert remind(box, TODAY | {"time": "now"})["status"] == "already there"
+    assert len(sent(box)) == 1
+
+
+@pytest.mark.parametrize("params", [
+    {"text": "order the dinner", "time": "09:05"},
+    {"date": "2027-01-15", "repeat": {"kind": "weekly", "weekdays": ["mon", "fri"]}},
+])  # fmt: skip
+@pytest.mark.parametrize("repeat", [{}, {"repeat": {"kind": "daily"}}])
+def test_a_reminder_that_just_came_does_not_come_again_when_its_item_changes(box, params, repeat):  # noqa: F811
+    turn(box, OWNER, "run-1", "remind Member at 9:05", 10)
+    remind(box, TODAY | {"time": "09:05"} | repeat)
+    at(box, 2027, 1, 15, 9, 5, 1)
+    assert len(sent(box, 0)) == 1
+    at(box, 2027, 1, 15, 9, 7)
+    with contextlib.suppress(ToolRefused):  # a one-off's time has passed: refused, as it was
+        call(box, "plan", {"id": "i1"} | params)
+    assert len(sent(box, 30)) == 1
+
+
+def test_once_more_now_comes_again(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "remind Member at 9:05", 10)
+    remind(box, TODAY | {"time": "09:05"})
+    at(box, 2027, 1, 15, 9, 5, 1)
+    assert len(sent(box, 0)) == 1
+    at(box, 2027, 1, 15, 9, 20)
+    answer = call(box, "plan", {"id": "i1", "time": "now"})
+    assert "on its way" in answer["reminders"][0]["say_when"]
+    assert len(sent(box)) == 2
 
 
 def test_a_time_that_passed_while_the_button_waited_is_sent_at_the_press(box):  # noqa: F811
@@ -201,6 +305,52 @@ def test_a_time_that_passed_while_the_button_waited_is_sent_at_the_press(box):  
     assert texts(box[0].conn, "reminder_not_set:") == []
     [(chat, _)] = sent(box)
     assert chat == MEMBER
+
+
+def test_a_late_press_calls_nothing_late(box):  # noqa: F811
+    """It said "late by 0:40", and the words' turn heard that Klepa was off."""
+    with_a_letter(box, "do what it says")
+    remind(box, TODAY | {"time": "09:10"})
+    at(box, 2027, 1, 15, 9, 50)
+    press(box)
+    [(_, text)] = sent(box)
+    assert "late" not in text
+    [(_, said)] = texts(box[0].conn, "reminder_set:")
+    assert "15.01 09:50" in said
+
+
+@pytest.mark.parametrize(("moment", "goes"), [((21, 50), "01-15 21:50"), ((23, 10), "01-16 08:00")])
+def test_a_repeats_time_that_passed_meanwhile_goes_at_the_press_too(box, moment, goes):  # noqa: F811
+    with_a_letter(box, "do what it says")
+    asked_at = "21:20" if moment[0] == 21 else "22:50"
+    remind(box, TODAY | {"time": asked_at, "repeat": {"kind": "weekly", "weekdays": ["fri"]}})
+    at(box, 2027, 1, 15, *moment)
+    press(box)
+    [(due,)] = rows(box[0].conn, "SELECT next_due FROM reminder")
+    assert datetime.fromtimestamp(due, ZONE).strftime("%m-%d %H:%M") == goes
+    [(created,)] = rows(box[0].conn, "SELECT fired_until FROM reminder")
+    assert datetime.fromtimestamp(created, ZONE).date().isoformat() == "2027-01-15"  # it stands for that day
+
+
+def test_a_repeat_done_while_its_button_waited_does_not_come_at_the_press(box):  # noqa: F811
+    with_a_letter(box, "do what it says")
+    planned = remind(box, TODAY | {"time": "09:10", "repeat": {"kind": "daily"}})
+    call(box, "done", {"id": planned["id"]})
+    at(box, 2027, 1, 15, 9, 30)
+    press(box)
+    [(due,)] = rows(box[0].conn, "SELECT next_due FROM reminder")
+    assert datetime.fromtimestamp(due, ZONE).strftime("%m-%d %H:%M") == "01-16 09:10"
+
+
+def test_a_night_they_allowed_is_kept_at_the_press(box):  # noqa: F811
+    with_a_letter(box, "do what it says")
+    asked = TODAY | {"time": "23:30"}
+    remind(box, asked)
+    turn(box, OWNER, "run-2", "yes", 11)
+    assert remind(box, asked | {"night": True}, run_id="run-2")["status"] == WAITS
+    at(box, 2027, 1, 15, 23, 31)
+    press(box)
+    assert len(sent(box)) == 1
 
 
 def test_a_time_an_hour_past_at_the_press_is_not_sent(box):  # noqa: F811
@@ -219,7 +369,9 @@ def test_a_press_in_the_quiet_hours_sends_nothing_at_night(box):  # noqa: F811
     press(box)
     assert sent(box) == []
     at(box, 2027, 1, 16, 8, 0, 1)
-    assert len(sent(box)) == 1
+    [(_, text)] = sent(box, 0)
+    assert "late" not in text
+    assert rows(box[0].conn, "SELECT item_occurrence FROM reminder_firing") == [("2027-01-15",)]  # its own day
 
 
 # ---- (4) the button ----------------------------------------------------------------------------------------------
@@ -245,6 +397,8 @@ def test_the_model_chooses_the_hour_itself():
         ("Remind Kate's dentist to call", "Kate"),
         ("remind Bob now", "Robert"),
         ("remind Aunt Polly", "Aunt Polly"),
+        ("Remind Kate, please", "Kate Jones"),
+        ("and tell Pat about it", "Pat"),
     ],
 )
 def test_a_member_is_named(said, name):
@@ -262,10 +416,40 @@ def test_a_member_is_named(said, name):
         ("remind them", "Kate"),
         ("", "Kate"),
         ("remind al", "Al"),
+        ("it is due at nine", "Nina"),
+        ("a mile away", "Ludmila"),
+        ("the hotel in Rome", "Roman"),
+        ("what is in the wiki", "Vika"),
+        ("a sony tv", "Sonia"),
+        ("Mr Jones wrote", "Kate Jones"),
+        ("see kate.example.com or kate@example.com", "Kate"),
+        ("send it to https://example.com/kate", "Kate"),
+        ("pat the dog", "Pat"),
     ],
 )
 def test_a_word_that_only_looks_like_a_name_names_nobody(said, name):
     assert not called(said, name)
+
+
+@pytest.mark.parametrize(
+    ("said", "asks"),
+    [
+        ("What does Kate's letter say?", False),
+        ("What do they want from both of us?", False),
+        ("Can you remind Kate?", True),
+        ("Remind Kate to pay. Is it much?", True),
+        ("Kate has to pay this", True),
+        ("remind me", False),
+    ],
+)
+def test_a_mere_question_asks_for_no_reminder(said, asks):
+    assert asks_for(said, ["Kate"]) is asks
+
+
+def test_every_one_of_them_is_named():
+    assert asks_for("remind Kate and Bob", ["Kate", "Robert"])
+    assert not asks_for("remind Kate", ["Kate", "Robert"])
+    assert not asks_for("remind Kate", [])
 
 
 def test_all_are_called_only_by_words_that_say_so():

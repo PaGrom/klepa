@@ -9,13 +9,13 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
 from .. import first_time, matters, periods
-from ..called import called, called_all
+from ..called import asks_for
 from ..db import transaction
 from ..filing import still_closed
 from ..recurrence import (
@@ -45,7 +45,8 @@ ADDED_DAYS = 30  # what a catch-up of so many days back did is still shown (#680
 # ---- timing, people and the night (from the retired remind; stage 4a, #200, #217) ------------------------------
 SAID_SET = (
     "Set. Confirm it in your own words, warmly, as the person's friend: what you will remind of and when, from `when` "
-    "(and `then`); Core adds nothing. Only what Core set comes: never promise a reminder it did not set"
+    "(and `then`), or as `say_when` says; Core adds nothing. Only what Core set comes: never promise a reminder it did "
+    "not set"
 )
 
 
@@ -87,9 +88,6 @@ def _today(
     now = reminders.zone_now()
     if not (day == now.date() and at <= now.time() and _first_day(rule, day, at, reminders.zone) == day):
         return day, at, exact, None
-    if exact and reminders.just_begun(place(day, at, reminders.zone)):  # right now (#786)
-        quiet = rule.kind == "once" or in_quiet_hours(now, reminders.quiet, reminders.zone)
-        return day, at, exact, None if quiet else first_time.at_once(now, reminders.quiet, reminders.zone)
     following = next_occurrence(rule, day, at, reminders.zone, now)
     slip = None if following is None else (following.date() - day).days
     soon, night = first_time.soon(now, reminders.quiet, reminders.zone)
@@ -563,8 +561,7 @@ SAME_ANSWERED = (
     "times: call again as it was, with again: true and night: true."
 )
 NOW = "now"  # a time: at once (#786)
-NOW_IS_TODAY = "now is today: give today's date and no days_before, or a time"
-AT_ONCE = "it goes out at once, within seconds: say that it is on its way, and name no time for it"
+AT_ONCE = "goes out within seconds: say that it is on its way now, not a time for it"
 REPEAT_UNDATED = "a repeat needs its date: its first day"
 NOT_TODO = "comes_again is for something to do (todo): something that just happens is told once"
 
@@ -587,7 +584,7 @@ class _Entry:
     night_ok: bool = False
     quiet: bool = False  # its first time is in the person's quiet hours
     night_key: str | None = None  # the asked moment the person's answer allows it by (#571)
-    night_message: int | None = None  # and the person's message that moment was asked about (#786)
+    asked_in: list[int] = field(default_factory=list)  # their messages whose night question this turn's answers (#786)
     rule: Rule | None = None  # a moved reminder's rule, anchored on its new day
     new_rule: Rule | None = None  # another repeat, which a moved reminder takes as it is (#597)
     chosen: bool = False  # Core chose its moment today: no time that was asked for
@@ -608,27 +605,63 @@ def _day(value: object, name: str) -> date:
         raise ToolRefused(f"{name} must be YYYY-MM-DD") from None
 
 
-def _clock(params: dict[str, Any], reminders: Reminders) -> tuple[time, bool] | None:
-    """A time asked: exact, or a part of the day. "now" (#786) is the minute it is, which goes out at once."""
+class _Clock(NamedTuple):
+    at: time
+    exact: bool
+    now: bool = False  # right now (#786)
+
+
+def _clock(params: dict[str, Any], reminders: Reminders, caller: Caller) -> _Clock | None:
+    """A time asked: exact, or a part of the day; "now" (#786) is the minute it is, never a background filing's: no
+    person asked for it, and its notice has to come first."""
     if params.get("time") == NOW:
-        return reminders.zone_now().time().replace(second=0, microsecond=0), True
+        if caller.filing is not None:
+            raise ToolRefused("a filing sets nothing for now: a time of the record's, or none")
+        return _Clock(reminders.zone_now().time().replace(second=0, microsecond=0), True, True)
     if "time" in params:
         try:
-            return time.fromisoformat(str(params["time"])), True
+            return _Clock(time.fromisoformat(str(params["time"])), True)
         except ValueError:
             raise ToolRefused("time must be HH:MM, or now") from None
     if "part" in params:
-        return FLEXIBLE[str(params["part"])], False
+        return _Clock(FLEXIBLE[str(params["part"])], False)
     return None
 
 
 def _day_of_now(reminders: Reminders, params: dict[str, Any], day: date | None) -> date | None:
     """The item's day: today's when a time asked is "now" and no day is given (#786)."""
     today = reminders.zone_now().date()
-    if params.get("time") == NOW and day not in (None, today):
-        raise ToolRefused(NOW_IS_TODAY)
+    if params.get("time") == NOW and day is not None and day != today:
+        raise ToolRefused(_now_of(day, today))
     asked = [params, *(raw for raw in params.get("remind") or () if isinstance(raw, dict))]
     return today if day is None and any(part.get("time") == NOW for part in asked) else day
+
+
+def _now_of(day: date, today: date) -> str:
+    """How to remind right now of a thing of another day: the thing stays on its day."""
+    if day < today:
+        return "now is today, and this thing's day has passed: a new item for today, with time: now, does it"
+    return (
+        f"now is today: leave the item on its date and its time, and put in remind an entry with time: now and "
+        f"days_before: {(day - today).days}, beside the reminders it has"
+    )
+
+
+def _begun(reminders: Reminders, caller: Caller, rule: Rule, start: date, clock: _Clock) -> bool:
+    """A new one-off's own time that has just begun is right now: the model wrote the minute it is (#786). Never a
+    filing's, nor one of an item that is there, whose reminder at that time may have come already."""
+    moment = place(start, clock.at, reminders.zone)
+    return caller.filing is None and rule.kind == "once" and clock.exact and reminders.begun(moment)
+
+
+def _right_now(reminders: Reminders, rule: Rule, start: date, lead: int) -> datetime:
+    """The moment of a reminder for right now (#786), refused on a day that is not one of its repeat's."""
+    today = reminders.zone_now().date()
+    if start != today and rule.kind == "once":
+        raise ToolRefused(_now_of(start + timedelta(days=lead), today))
+    if rule.kind != "once" and occurrence_for(rule, start, lead, today) != today + timedelta(days=lead):
+        raise ToolRefused("today is none of the repeat's days: plan the one for now as an item of its own, once")
+    return reminders.right_now()
 
 
 def _entries(
@@ -637,7 +670,7 @@ def _entries(
     wanted: list[Any],
     rule: Rule,
     day: date | None,
-    item_clock: tuple[time, bool] | None,
+    item_clock: _Clock | None,
     todo: bool,
     item: int | None = None,
     was: tuple[Rule, date] | None = None,
@@ -664,9 +697,7 @@ def _entries(
         every, times = _comes_again(raw.get("comes_again"))
         if caller.filing is not None and "time" in raw:  # bills PR 2a: parts of the day only
             raise ToolRefused("a filing sets reminders by part of the day")
-        if raw.get("time") == NOW and day - timedelta(days=lead) != reminders.zone_now().date():
-            raise ToolRefused(NOW_IS_TODAY)
-        clock = _clock(raw, reminders) or item_clock or (DEFAULT_TIME, False)
+        clock = _clock(raw, reminders, caller) or item_clock or _Clock(DEFAULT_TIME, False)
         untimed = "time" not in raw and "part" not in raw and item_clock is None and not timed
         if raw.get("night") and untimed and reminders.night_answered(
             caller.person_id, caller.chat_id, caller.message_id
@@ -675,6 +706,8 @@ def _entries(
         start = day - timedelta(days=lead)
         if caller.filing is not None and not caller.filing[3]:  # a silent filing: its regular moment, never soon (R2.5)
             at, exact, first_at = clock[0], clock[1], None
+        elif clock.now or (item is None and _begun(reminders, caller, rule, start, clock)):
+            at, exact, first_at = clock.at, True, _right_now(reminders, rule, start, lead)
         else:
             moved = item is not None and was is not None and reminders.current_done(
                 item, was[0], was[1] - timedelta(days=lead), lead
@@ -706,6 +739,8 @@ def _checked(
     """Every check the reminder's making would make, now; a time in quiet hours is marked on the entry and settled
     for the whole call by _nights_settled. One whose first time comes after the item's last day (`until`) would never
     come: refused, not promised (#588). `author`: a moved reminder's, when it is not the caller's."""
+    # before an answered night is used up
+    entry.asked_in = reminders.night_just_asked(caller.person_id, caller.chat_id, caller.message_id, text)
     try:
         entry.first = reminders.prepare(
             author or caller.person_id,
@@ -717,6 +752,7 @@ def _checked(
             entry.exact,
             False,
             lead=entry.days_before,
+            first_at=entry.first_at,
         )
     except QuietHours as exc:  # settled for the whole call at once: _nights_settled
         entry.first = exc.moment
@@ -727,8 +763,6 @@ def _checked(
             else None
         )
         entry.night_ok = entry.night_key is not None
-        if entry.night_key is not None:
-            entry.night_message = reminders.night_message(caller.person_id, caller.chat_id, entry.night_key)
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
     if until is None or rule.kind == "once" or entry.first is None:
@@ -754,15 +788,15 @@ def _waits_for_the_press(box: ToolBox, caller: Caller, entry: _Entry) -> bool:
 
 def _asked_in_their_words(box: ToolBox, caller: Caller, entry: _Entry, others: list[str]) -> bool:
     """#786: the person's own message of this turn names everyone else the reminder is for, or asks for the whole
-    family: typed or spoken, never forwarded, a file's, or a quick answer's, whose words the model wrote. After a night
-    question the message it was for speaks too: this turn's is only their yes."""
+    family: only what is surely theirs (`OwnMessages.text`, strict). The one a night question about this same thing was
+    asked for speaks too, as this turn's only answers it: a yes, or another time."""
     telegram_id = next((tid for tid, person in box.members.items() if person == caller.person_id), None)
     if box.messages is None or telegram_id is None:
         return False
-    everyone = box.reminders is not None and set(entry.recipients) == set(box.reminders.members)
-    for message in (caller.message_id, entry.night_message):
-        said = None if message is None else box.messages.text(caller.chat_id, message, telegram_id, pressed=False)
-        if said and (all(called(said, box.names.get(who, "")) for who in others) or (everyone and called_all(said))):
+    names = [box.names.get(who, "") for who in others]
+    for message in (caller.message_id, *entry.asked_in):
+        said = None if message is None else box.messages.text(caller.chat_id, message, telegram_id, strict=True)
+        if said and asks_for(said, names):
             return True
     return False
 
@@ -851,11 +885,16 @@ def _add(
     answer = {"status": "set", "reminder": created.id, "when": reminders.moment(created.first),
               "for": reminders.names(entry.recipients),
               "comes_again": {"every": entry.every, "times": entry.times} if entry.until_done else None}  # fmt: skip
-    if created.first <= reminders.zone_now() + timedelta(seconds=first_time.FIRST_AT_ONCE_SECONDS):
-        answer["say_when"] = AT_ONCE
-    if entry.first is not None and created.first != entry.first and not entry.only_soon:  # today, then the rule's
-        answer["then"] = reminders.moment(entry.first)
-    return answer
+    if created.first == entry.first_at and rule.kind != "once" and not entry.only_soon:  # today, then the rule's
+        then = next_occurrence(rule, entry.start, entry.at, reminders.zone, reminders.zone_now(), entry.days_before)
+        answer |= {} if then is None else {"then": reminders.moment(then)}
+    return answer | _said_now(reminders, created.first)
+
+
+def _said_now(reminders: Reminders, first: datetime) -> dict[str, str]:
+    """For one that goes out within seconds: the model names no time for it (#786)."""
+    soon = reminders.zone_now() + timedelta(seconds=first_time.FIRST_AT_ONCE_SECONDS)
+    return {"say_when": AT_ONCE} if first <= soon else {}
 
 
 def _item_row(box: ToolBox, caller: Caller, value: object) -> sqlite3.Row:
@@ -1020,7 +1059,7 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     todo = bool(params.get("todo", True))
     kind = _kind(params)
     _bill_check(params, rule, kind or matters.default_kind(todo, "person"), False)
-    clock = _clock(params, reminders)
+    clock = _clock(params, reminders, caller)
     day = _day_of_now(reminders, params, day)
     private = bool(params.get("private", False))
     matter = None if params.get("matter") is None else _open_matter(box, caller, params["matter"])
@@ -1049,7 +1088,7 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         for entry in entries:
             try:
                 reminders.prepare(caller.person_id, entry.recipients, text, rule, entry.start, entry.at, entry.exact,
-                                  False, lead=entry.days_before)  # fmt: skip
+                                  False, lead=entry.days_before, first_at=entry.first_at)  # fmt: skip
             except QuietHours as exc:  # one question for both: their yes allows the night (the owner, 2026-12-04)
                 if entry.night and reminders.night_match(caller.person_id, caller.chat_id, exc.moment,
                                                          caller.message_id, text):  # fmt: skip
@@ -1179,9 +1218,9 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if until is not None and (day is None or until < day):
         raise ToolRefused("until is the last day of a span: on or after its date")
     todo = bool(params.get("todo", bool(row["todo"])))
-    clock = _clock(params, reminders)
+    clock = _clock(params, reminders, caller)
     day = _day_of_now(reminders, params, day)
-    item_clock = clock or (None if row["at_time"] is None else (time.fromisoformat(str(row["at_time"])), True))
+    item_clock = clock or (None if row["at_time"] is None else _Clock(time.fromisoformat(str(row["at_time"])), True))
     matter = None if params.get("matter") is None else _open_matter(box, caller, params["matter"])
     _keeps_private(caller, params, _in_family(box, row) if matter is None else matter["space_id"] == "shared")
     if text != row["text"] and row["space_id"] == "shared":
@@ -1228,9 +1267,13 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                 ended.append(reminder)
                 continue
         own = item_clock[0] if item_clock is not None and item_clock[1] else None
-        start, at, exact, first_at = _first(
-            reminders, anchored, start, int(reminder["days_before"]), at, exact, item, own, reminders.day_done(reminder)
-        )
+        if clock is not None and clock.now and follows and start == reminders.zone_now().date():
+            first_at: datetime | None = _right_now(reminders, anchored, start, int(reminder["days_before"]))
+        else:
+            start, at, exact, first_at = _first(
+                reminders, anchored, start, int(reminder["days_before"]), at, exact, item, own,
+                reminders.day_done(reminder),
+            )  # fmt: skip
         entry = _Entry(int(reminder["days_before"]), json.loads(reminder["recipients"]), start, at, exact,
                        first_at, todo, str(reminder["again_every"]), reminder["again_times"],
                        bool(params.get("night", False)))  # fmt: skip
@@ -1307,7 +1350,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             first, _ = reminders.move(_actor(caller, reminder), int(reminder["id"]), entry.start, entry.at, entry.exact,
                                       night_ok=entry.night_ok, first_at=entry.first_at,
                                       rule=entry.new_rule)  # fmt: skip
-            moved = {"status": "moved", "reminder": int(reminder["id"]), "when": reminders.moment(first)}
+            moved = {"status": "moved", "reminder": int(reminder["id"]), "when": reminders.moment(first),
+                     **_said_now(reminders, first)}  # fmt: skip
             following = None if entry.rule is None else next_occurrence(
                 entry.rule, entry.start, entry.at, reminders.zone, reminders.zone_now(), entry.days_before
             )  # fmt: skip
@@ -1469,8 +1513,8 @@ REMIND_ENTRY: dict[str, Any] = {
         "time": {
             "type": "string",
             "description": "HH:MM, or now: it goes out at once. A day with no hour said is enough: never ask for the "
-            "hour, choose one that suits the thing (ordering dinner: 12:00), set it, say which, and that another is "
-            "fine too",
+            "hour, choose one still ahead that suits the thing (ordering dinner: noon), set it, say which, and that "
+            "another is fine too",
         },
         "part": PART_FIELD,
         "for": {"type": "string", "description": "me (default), a member or both"},

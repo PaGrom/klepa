@@ -9,8 +9,16 @@ Message text is read from the inbound journal, as the host queue reads it: core.
 from __future__ import annotations
 
 import sqlite3
+from typing import Any
 
 from ..journal import InboundJournal
+
+
+def _read_there(message: dict[str, Any]) -> bool:
+    """Whether Core read Telegram's own copy of the message, so a forward would be known (as in `Replay._replay`)."""
+    return any(message.get(key) is True for key in ("as_sent", "core_turn")) or "first_name" in (
+        message.get("from") or {}
+    )
 
 
 class OwnMessages:
@@ -18,10 +26,11 @@ class OwnMessages:
         self.conn = conn
         self.journal = journal
 
-    def text(self, chat_id: int, message_id: int, telegram_id: int, *, pressed: bool = True) -> str | None:
+    def text(self, chat_id: int, message_id: int, telegram_id: int, *, strict: bool = False) -> str | None:
         """The person's own words in that message of the chat, or None when it is not theirs to give. A burst served
         as one message (a comment with forwards, words sent with a file) gives what of it the person wrote or said.
-        `pressed`: a quick answer's words too, which the person chose but the model wrote."""
+        `strict` (#786): only what is surely theirs: no quick answer's text, which the model wrote, none of an inline
+        bot, and none joined to a file's turn whose own copy at Telegram Core could not read, so it may be a forward."""
         carrier = self.conn.execute(
             "SELECT id FROM host_message WHERE chat_id = ? AND message_id = ? AND sender_id = ?",
             (chat_id, message_id, telegram_id),
@@ -29,12 +38,12 @@ class OwnMessages:
         if carrier is None:
             return None
         rows = self.conn.execute(
-            "SELECT id, kind, source_update_id FROM host_message WHERE (id = ? OR joined_to = ?) AND sender_id = ? "
-            "AND forwarded = 0 ORDER BY id",
+            "SELECT id, kind, source_update_id, joined_to FROM host_message WHERE (id = ? OR joined_to = ?) "
+            "AND sender_id = ? AND forwarded = 0 ORDER BY id",
             (carrier["id"], carrier["id"], telegram_id),
         ).fetchall()
         # Each part of the message in its order: a typed text, or the person's own voice note; a file gives none.
-        words = [self._typed(row, pressed) if row["kind"] == "text" else self._spoken(row) for row in rows]
+        words = [self._typed(row, strict) if row["kind"] == "text" else self._spoken(row) for row in rows]
         said = [part for part in words if part is not None]
         return "\n\n".join(said) if said else None
 
@@ -54,13 +63,16 @@ class OwnMessages:
         ).fetchall()
         return "\n".join(str(page[0]) for page in pages) if pages else None
 
-    def _typed(self, row: sqlite3.Row, pressed: bool) -> str | None:
+    def _typed(self, row: sqlite3.Row, strict: bool) -> str | None:
         if row["source_update_id"] is None:
             return None
         update = self.journal.get(int(row["source_update_id"])) or {}
-        text = (update.get("message") or {}).get("text")
+        message = update.get("message") or {}
+        text = message.get("text")
+        if strict and (message.get("via_bot") or (row["joined_to"] is not None and not _read_there(message))):
+            return None
         if "callback_query" in update:  # a quick answer pressed: the person's message is the button's text
-            if not pressed:
+            if strict:
                 return None
             from .answers import answer_text
 

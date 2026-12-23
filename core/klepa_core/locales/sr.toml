@@ -168,9 +168,11 @@ birthdays = { one = "{n} rođendan", few = "{n} rođendana", other = "{n} rođen
 [birthday]
 words = ["rođen", "rodjen", "рођен"]
 
-# #786: a member named in what a person says. short: the names of one person, a line each, the full one first (and a
-# stem where a letter falls out, or a case that changes one); everyone: phrases that ask for the whole family;
-# endings: what a name's last letter becomes in its cases, "-" for a name that keeps it
+# #786: a member named in what a person says (klepa_core/called.py). short: the names of one person, a line each (with a
+# stem where a letter falls out, or a case that changes one); doubtful: a name's forms that are everyday words too, here
+# or in another of the family's languages, and count only with a capital inside a sentence; everyone: phrases that ask
+# for the whole family; asking: how the words that ask for a reminder begin; endings: what takes the place of a name's
+# last letter in its cases, by how the name ends, "-" for one that keeps it
 [names]
 short = [
     "Aleksandar Alexander Aleksandr Saša Aca",
@@ -186,7 +188,7 @@ short = [
     "Jovan Joca",
     "Katarina Kaća Kata",
     "Ljubica Ljuba",
-    "Marija Maria Maja Mara",
+    "Marija Maria Maša Mara",
     "Marko Mare",
     "Milan Mića",
     "Milica Mica",
@@ -205,15 +207,52 @@ short = [
     "Tatjana Tanja",
     "Vladimir Vlada",
     "Zoran Zoki",
+    "Andrej",
+    "Luka",
+    "Filip",
+    "Teodora Tea",
+    "Sofija",
+    "Lazar Laza",
+    "Dragana Gaga",
+    "Vesna",
+    "Biljana Bilja",
+    "Gordana Goca",
+    "Ljiljana Ljilja",
+    "Nenad Neša",
+    "Predrag Peđa",
+    "Dejan",
+    "Igor",
+    "Uroš",
+    "Vuk",
+    "Jovana Joka",
+]
+doubtful = [
+    "masa mase masi masu",
+    "zora zore zori zoru",
+    "marka marke marku",
+    "vlada vlade vladi vladu vladom",
+    "mira mire miri miru mirom",
+    "pera pere peri peru perom",
+    "mare mari",
+    "mila milo mile",
+    "luka luke luku lukom",
+    "vuk vuka vuku",
+    "ljuba ljube",
+    "bane bana",
+    "sam dan tom",
 ]
 everyone = ["podseti nas", "podsećaj nas", "podsjeti nas", "podsetite nas", "nas oboje", "nas dvoje", "sve nas", "подсети нас", "подсећај нас", "нас обоје", "нас двоје"]
+asking = ["podset", "podseć", "podsjet", "podsjeć", "подсет", "подсећ", "подсјет", "подсјећ"]
 
 [names.endings]
 "a" = "e i u om"
 "e" = "a u em"
 "o" = "a u om"
-"ј" = "а у ем"
-"-" = "a u om em e а у ом ем е"
+"а" = "е и у ом"
+"е" = "а у ем"
+"о" = "а у ом"
+"ј" = "ја ју јем"
+"-" = "a u om em а у ом ем"
 
 [progress]
 reading = "📄 čitam: {done} od {total} {of_units}…"

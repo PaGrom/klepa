@@ -168,9 +168,11 @@ birthdays = { one = "{n} день народження", few = "{n} дні на�
 [birthday]
 words = ["народжен"]
 
-# #786: a member named in what a person says. short: the names of one person, a line each, the full one first (and a
-# stem where a letter falls out, or a case that changes one); everyone: phrases that ask for the whole family;
-# endings: what a name's last letter becomes in its cases, "-" for a name that keeps it
+# #786: a member named in what a person says (klepa_core/called.py). short: the names of one person, a line each (with a
+# stem where a letter falls out, or a case that changes one); doubtful: a name's forms that are everyday words too, here
+# or in another of the family's languages, and count only with a capital inside a sentence; everyone: phrases that ask
+# for the whole family; asking: how the words that ask for a reminder begin; endings: what takes the place of a name's
+# last letter in its cases, by how the name ends, "-" for one that keeps it
 [names]
 short = [
     "Анастасія Настя",
@@ -207,11 +209,55 @@ short = [
     "Тетяна Таня",
     "Юлія Юля",
     "Юрій Юра Юрко",
+    "Ігор",
+    "Роман",
+    "Тарас",
+    "Остап",
+    "Віра",
+    "Віктор Вітя",
+    "Вікторія Віка",
+    "Лариса",
+    "Людмила Люда",
+    "Марина",
+    "Максим",
+    "Артем",
+    "Денис",
+    "Оксана Ксеня",
+    "Ярослав Славко",
+    "Зоряна",
+    "Назар",
+    "Павлина",
+]
+doubtful = [
+    "має",
+    "віра віри вірі віру вірою",
+    "надія надії надію надією",
+    "любов",
+    "світла світлу",
+    "світа світу світі світи",
+    "люба любу любі любою",
+    "слава",
+    "роман романа роману романові романом",
+    "солі солю",
+    "галі галю",
+    "колі",
+    "жені",
+    "леся",
+    "тарас",
 ]
 everyone = ["нагадай нам", "нагадуй нам", "нагадайте нам", "нам обом", "нам двом", "нам усім", "нам всім"]
+asking = ["нагад"]
 
 [names.endings]
-"а" = "и і у е ою ею"
+"ка" = "и у ою"
+"га" = "и у ою"
+"ха" = "и у ою"
+"ша" = "і у ею"
+"жа" = "і у ею"
+"ча" = "і у ею"
+"ща" = "і у ею"
+"ца" = "і у ею"
+"а" = "и і у ою"
 "я" = "і ї ю е ею єю"
 "о" = "а у і ові ом"
 "й" = "я ю ї єві єм"
