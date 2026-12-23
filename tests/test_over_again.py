@@ -340,3 +340,61 @@ def test_of_a_thing_that_stays_over_nothing_is_said_to_stay(box):  # noqa: F811
     answers = call(box, "plan", big, run_id="run-3")["reminders"]
     assert state(box) == "done"
     assert "stays as it was" not in str(answers)
+
+
+@pytest.mark.parametrize("text", [{}, {"text": "pay the big rent"}])
+def test_after_a_letter_the_set_named_anew_loses_no_one_their_reminder(box, text):  # noqa: F811
+    """The old one was cancelled at once and the new one waited for a press."""
+    hourly = {"for": "member", "comes_again": {"every": "hour", "until_done": True}}
+    turn(box, OWNER, "run-1", "remind Member of the rent on the 16th", 10)
+    early, own = hourly | {"days_before": 1, "time": "10:00"}, hourly | {"time": "10:00"}
+    call(box, "plan", {"text": "pay the rent", "date": "2027-01-16", "remind": [early, own]})
+    at(box, 2027, 1, 15, 10, 0)
+    assert len(sent(box, 60)) == 1
+    call(box, "plan", {"id": "i1"} | MONTHLY)
+    turn(box, OWNER, "run-3", "what does the letter say? And the day before at 12:00", 12)
+    a_letter(box)
+    both = [early | {"time": "12:00"}, own]
+    answers = call(box, "plan", {"id": "i1", "remind": both} | text, run_id="run-3")["reminders"]
+    assert (WAITS in [one["status"] for one in answers]) is bool(text)  # another text needs the press
+    before = len(sent(box))
+    at(box, 2027, 1, 15, 12, 5)
+    assert len(sent(box)) > before
+
+
+def weekly_class(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "the class on the 16th", 10)
+    both = [{"for": "me", "days_before": 1, "time": "10:00"}, {"for": "me", "time": "10:00"}]
+    call(box, "plan", {"text": "the class", "date": "2027-01-16", "todo": False, "remind": both})
+    at(box, 2027, 1, 15, 10, 0)
+    assert len(sent(box, 60)) == 1
+    return both, {"repeat": {"kind": "weekly", "weekdays": ["sat"]}}
+
+
+@pytest.mark.parametrize("off", [True, False])
+def test_what_came_before_the_repeat_is_not_woken_by_todo(box, off):  # noqa: F811
+    _, weekly = weekly_class(box)
+    call(box, "plan", {"id": "i1"} | weekly)
+    if off:
+        call(box, "plan", {"id": "i1", "remind": []})
+    call(box, "plan", {"id": "i1", "todo": True})
+    before = len(sent(box))
+    assert told(box, 15, 0) == before
+
+
+def test_one_set_anew_is_not_offered_at_the_next_repeat(box):  # noqa: F811
+    both, weekly = weekly_class(box)
+    call(box, "plan", {"id": "i1", "remind": both} | weekly)
+    answers = call(box, "plan", {"id": "i1", "repeat": {"kind": "weekly", "every": 2, "weekdays": ["sat"]}})
+    assert "ended" not in [one["status"] for one in answers["reminders"]]
+
+
+def test_a_repeat_with_no_reminders_asked_for_offers_none(box):  # noqa: F811
+    _, weekly = weekly_class(box)
+    assert "offer" not in str(call(box, "plan", {"id": "i1", "remind": []} | weekly))
+
+
+def test_made_a_bill_what_came_before_goes_too(box):  # noqa: F811
+    rent(box, comes_again={"every": "hour", "until_done": True})
+    call(box, "plan", {"id": "i1", "kind": "due", "nudge": True} | MONTHLY)
+    assert rows(box[0].conn, "SELECT DISTINCT state FROM reminder") == [("cancelled",)]
