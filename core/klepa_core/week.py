@@ -116,6 +116,19 @@ def _weekly(rule: Rule) -> bool:
     return (rule.kind in ("weekly", "weeks") and rule.every == 1) or (rule.kind == "days" and rule.every == OFTEN_DAYS)
 
 
+def taken_off(conn: sqlite3.Connection, item: sqlite3.Row) -> bool:
+    """A to-do of every day or week whose reminders were taken off, with none set since (#781, the owner: a course that
+    was over was still named). It waits for nobody: no list names it as still to come. One that comes less often stays,
+    for a payment is due all the same, and so do a bill, what happens by itself, and what never had a reminder."""
+    if not item["todo"] or item["nudge"] or item["rule"] is None:
+        return False
+    rule = Rule.from_json(str(item["rule"]))
+    if not (_often(rule) or _weekly(rule)):
+        return False
+    states = {str(row[0]) for row in conn.execute("SELECT state FROM reminder WHERE item_id = ?", (item["id"],))}
+    return "cancelled" in states and "active" not in states
+
+
 def _weekdays(rule: Rule, first: date) -> tuple[int, ...]:
     """A weekly rule's days: a `weekly` rule's own, else its first day's (`weeks` and `days` step from the start and
     ignore any weekdays they carry, the review of #608)."""
@@ -197,6 +210,8 @@ class Week:
             return []
         if row["nudge"]:
             return self._bill(ident, text, start, end, left=left)
+        if taken_off(self.conn, row):
+            return []
         event = kind == "event"
         if rule is not None and rule.kind != "once" and (_often(rule) or (month and _weekly(rule))):
             days = self._days(rule, first, start, end, last)

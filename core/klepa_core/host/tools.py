@@ -211,6 +211,8 @@ class Tool:
     # what the call takes off, in words: named in the person's own message, it goes with others (the owner, 2026-12-22)
     # with its list as it stands: a word that many of it share is a kind of thing, no name
     named: Callable[[ToolBox, Caller, dict[str, Any]], tuple[str, list[str]] | None] | None = None
+    # whether what the call takes off is one thing with what this turn has taken off already (#781: a course's times)
+    along: Callable[[ToolBox, Caller, dict[str, Any]], bool] | None = None
 
     def spec(self) -> dict[str, Any]:
         schema = {
@@ -452,15 +454,17 @@ class ToolBox:
 
     def _named(self, tool: Tool, caller: Caller, params: dict[str, Any]) -> bool:
         """A removal after the turn's first: the person's own message (not a forwarded one, not a file) holds a word of
-        what goes, one that few on its list hold, and few have gone yet."""
-        found = None if tool.named is None else tool.named(self, caller, params)
-        if found is None or self._removed(caller.run_id) >= NAMED_REMOVALS:
-            return False
-        what, listed = found
+        what goes, one that few on its list hold, and few have gone yet; or it is one thing with what went."""
         try:
             said = _own_message(self, caller, {}).text
         except ToolRefused:
             return False
+        if tool.along is not None and tool.along(self, caller, params):
+            return True
+        found = None if tool.named is None else tool.named(self, caller, params)
+        if found is None or self._removed(caller.run_id) >= NAMED_REMOVALS:
+            return False
+        what, listed = found
         return any(sum(bool(names(word, text)) for text in listed) <= NAMED_REMOVALS for word in names(said, what))
 
     def _remembered(self, run_id: str) -> int:
