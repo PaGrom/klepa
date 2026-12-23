@@ -556,7 +556,7 @@ async def test_an_album_in_klepas_tab_is_no_reply_and_loses_no_photo(ch):
     """Telegram marks every message of a topic as a reply to the topic itself, which has no file to leave out: with one
     of the album's rows gone from OpenClaw's, both photos stay."""
     intake, conn, _, inbound, _ = ch
-    mark = {"photo": [], "message_thread_id": 77, "reply_to_message": {"message_id": 77}}
+    mark = {"photo": [], "message_thread_id": 77, "is_topic_message": True, "reply_to_message": {"message_id": 77}}
     raw_album(intake, (5002, 6, mark))
     pair = [
         saved(inbound, f"file_{n}---9a1{n}.jpg", b"\xff\xd8 %d" % n, content_type="image/jpeg", kind="image")
@@ -909,14 +909,16 @@ def runs_now(intake):
     return pressed
 
 
-async def test_a_text_in_reply_to_a_photo_is_cores_turn_and_the_quoted_file_is_kept_from_the_model(ch):
+@pytest.mark.parametrize("thread", [{}, {"message_thread_id": 9}], ids=["no thread id", "the photo's as thread id"])
+async def test_a_text_in_reply_to_a_photo_is_cores_turn_and_the_quoted_file_is_kept_from_the_model(ch, thread):
     """Seen live, 2026-12-20: the owner's text in reply to a message about a photo came with that photo's file, and
     was answered as unsupported. The raw message has no file of its own: OpenClaw's turn would show the model the
     quoted picture, so Core takes the text, removes the quoted copy, and runs the person's turn itself at once; the
-    journal keeps what it replies to, so the turn gets its reply chain. Nothing is stored again, no "unsupported"."""
+    journal keeps what it replies to, so the turn gets its reply chain. Nothing is stored again, no "unsupported".
+    A plain reply may carry a thread id, with no topic (gatekeeper/intake.py)."""
     intake, conn, journal, inbound, _ = ch
     pressed = runs_now(intake)
-    intake.updates, _ = raw_updates({"text": "a wrong nickname", "reply_to_message": QUOTED})
+    intake.updates, _ = raw_updates({"text": "a wrong nickname", "reply_to_message": QUOTED} | thread)
     assert await intake.dispatch(facts([quoted_photo(inbound)], text="a wrong nickname")) is True
     await settled(intake)
     assert evidence(conn) == []

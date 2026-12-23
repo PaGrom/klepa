@@ -961,9 +961,10 @@ def _sent_name(raw: dict[str, Any] | None) -> str | None:
 
 
 def _answers(message: Mapping[str, Any]) -> bool:
-    """Whether the message replies to another. In a topic Telegram marks every one as a reply to the topic itself."""
-    quoted = message.get("reply_to_message")
-    if isinstance(quoted, dict) and quoted.get("message_id") == message.get("message_thread_id"):
+    """Whether the message replies to another. In a topic Telegram marks every one as a reply to the topic itself; a
+    plain reply in the chat has a thread id too, and is one."""
+    quoted, topic = message.get("reply_to_message"), thread_of(message)
+    if topic is not None and isinstance(quoted, dict) and quoted.get("message_id") == topic:
         quoted = None
     return quoted is not None or "external_reply" in message
 
