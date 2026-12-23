@@ -71,6 +71,10 @@ from .host.websearch import WebSearches
 from .journal import InboundJournal
 from .keys import KeyFileError, ensure_private_dir, load_or_create_key
 from .knowledge import Knowledge
+from .modules.desk import ModuleDesk, forbidden_hosts
+from .modules.hub import ModuleHub
+from .modules.process import end_leftovers
+from .modules.store import RUNNING, ModuleStore
 from .notices import Notices
 from .nudges import NUDGE_AT, Nudges
 from .privacy import PrivacyJournal, PrivacyJournalError, mirror_pending
@@ -646,6 +650,33 @@ def _host(
     return HostParts(queue, supervisor, tools, loops, adapter)
 
 
+def _modules(
+    cfg: Config,
+    conn: sqlite3.Connection,
+    host: HostParts,
+    bot: ServiceBot | None,
+    alerts: Alerts,
+    events: EventLog,
+) -> list[tuple[str, Loop]]:
+    """#635: the modules the owner installed, for the people who have them; and the desk where the owner allows one."""
+    store = ModuleStore(conn, cfg.modules_dir)
+    masks = host.adapter.masks
+    hub = ModuleHub(
+        store,
+        events,
+        alerts,
+        masks=lambda: None if masks is None else masks.table(),
+        forbidden_hosts=forbidden_hosts(cfg),
+    )
+    host.tools.modules = host.adapter.modules = hub
+    loops: list[tuple[str, Loop]] = [("modules", hub.run)]
+    if bot is not None:
+        desk = ModuleDesk(cfg, store, bot, events)
+        desk.on_drop, bot.on_module = hub.drop, desk.pressed
+        loops.append(("module_desk", desk.run))
+    return loops
+
+
 ZONE_CHECK_SECONDS = 300.0
 
 
@@ -1160,8 +1191,10 @@ RETENTION_AT = dt_time(4, 45)  # local: after the snapshot (03:30) and the sessi
 
 
 async def _voice_retention(cfg: Config, store: EvidenceStore, alerts: Alerts, day: str) -> None:
-    """#392: the day's removal of voice notes' audio past `[retention] voice_days`; and of old web searches (#63)."""
+    """#392: the day's removal of voice notes' audio past `[retention] voice_days`; and of old web searches (#63) and
+    modules' calls (#635)."""
     events = store.events
+    ModuleStore(store.conn, cfg.modules_dir).forget_old()
     WebSearches(store.conn, events, zone=ZoneInfo(cfg.timezone)).forget_old()
     removed = await retention.remove_expired(
         store.conn, incoming_dir=store.incoming_dir, documents=store.documents, key=store.key,
@@ -1236,6 +1269,9 @@ async def run_service(
         try:
             events = EventLog(conn)
             crashed = _stopped_unexpectedly(conn)
+            # #635: a killed Core's modules are not Core's children any more; first, before a restore's hold too
+            if left := await asyncio.to_thread(end_leftovers, cfg.modules_dir / RUNNING):
+                events.log("module_leftovers_ended", {"count": left})
             await _sweep_snapshots(snapshots, events)
             service_token = _service_token(cfg, events)
             store = EvidenceStore(
@@ -1472,6 +1508,7 @@ async def run_service(
                         side_loops.append(("system_tab", _first_status(service_bot, topics)))
                 if host is not None:
                     side_loops += host.loops + loops_of_workflows
+                    side_loops += _modules(cfg, conn, host, service_bot, alerts, events)
                     restore_forget = _restore_forget(cfg, host, conn, events)
                     if restore_forget.pending():
                         side_loops.append(("restore_sessions", restore_forget.run))

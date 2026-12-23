@@ -1947,6 +1947,44 @@ export function withoutResult(message: Stored, tool: string | undefined): Stored
   return { ...kept, content: [{ type: "text", text: WEB_SEARCH }] } as unknown as Stored;
 }
 
+// #635: a tool of one of the person's modules, through Core's one tool. What it returns is outside text.
+const MODULE = "klepa__module";
+const MODULE_NOT_KEPT = "[klepa module] not kept";
+const MODULE_STUB = /^\[klepa module\] [a-z][a-z0-9]{1,15}_[a-z][a-z0-9_]{0,23}$/;
+
+/** #635: a module's result goes to the model in its own turn; the session keeps which tool it was. Core sends that as
+ *  the first of two blocks, so a result is known by it even where OpenClaw names no tool. A first block that is
+ *  anything more is not kept: OpenClaw may have joined the two. Any other message as it came. */
+export function withoutOutside(message: Stored, tool: string | undefined): Stored {
+  if (message.role === "assistant" || message.role === "user") return message;
+  const { details: _details, errorMessage: _errorMessage, ...kept } = message;
+  const first: unknown = Array.isArray(message.content) ? message.content[0] : undefined;
+  const said = isRecord(first) && first.type === "text" && typeof first.text === "string" ? first.text : "";
+  const stub = MODULE_STUB.test(said);
+  const joined = (typeof message.content === "string" ? message.content : said).startsWith("[klepa module] ");
+  // OpenClaw may have given the tool a later name (coreTool): it is the same tool
+  if (![tool, message.toolName].some((name) => typeof name === "string" && coreTool(name) === MODULE) && !joined) return message;
+  return { ...kept, content: [{ type: "text", text: stub ? said : MODULE_NOT_KEPT }] } as unknown as Stored;
+}
+
+/** A message without what may be read once only. */
+function asStored(message: Stored, tool: string | undefined): Stored {
+  return withoutOutside(withoutResult(message, tool), tool);
+}
+
+/** #635: a module's arguments are JSON in a string. The model's stand-ins are turned back in the parsed value, where a
+ *  quote in a real name breaks nothing; what is not JSON goes on as written, for Core to refuse. */
+export function unmaskArgs(params: Record<string, unknown>, masker: Masker): Record<string, unknown> {
+  if (typeof params.args !== "string") return params;
+  try {
+    const parsed: unknown = JSON.parse(params.args);
+    const real = unmaskDeep(parsed, masker);
+    return real === parsed ? params : { ...params, args: JSON.stringify(real) };
+  } catch {
+    return params;
+  }
+}
+
 /** A tool result in place of one that may not be stored as it is: its role and ids, none of its text. */
 function heldResult(message: unknown): Record<string, unknown> {
   const kept: Record<string, unknown> = {};
@@ -2335,7 +2373,8 @@ export function hookHandlers(
       const allowed = runTools().get(runId);
       if (allowed !== undefined && !allowed.has(name)) return { block: true, blockReason: TOOLS_ONLY };
       // the model wrote stand-ins (#485); Core stores, sends and signs the real values
-      const raw = isRecord(event?.params) ? unmaskDeep(event.params, masker) : event?.params;
+      const raw = !isRecord(event?.params) ? event?.params
+        : name === MODULE ? unmaskArgs(event.params, masker) : unmaskDeep(event.params, masker);
       const params: Record<string, unknown> = isRecord(raw) ? { ...raw } : {};
       delete params._klepa;
       try {
@@ -2356,7 +2395,7 @@ export function hookHandlers(
         if (message === undefined || message === null) return undefined;
         if (!isStored(message)) return { block: true };  // #518: an unknown shape is not stored raw
         if (!masker.hasTable()) return { block: true };
-        const masked = maskStored(withoutResult(message, text(ctx?.toolName ?? event?.toolName)), masker);
+        const masked = maskStored(asStored(message, text(ctx?.toolName ?? event?.toolName)), masker);
         return masked === message ? undefined : { message: masked };
       } catch (error) {
         warn(`message_write: ${why(error)}`);
@@ -2369,7 +2408,7 @@ export function hookHandlers(
       if (!isStored(message)) return { message: heldResult(message) };  // #518: an unknown shape is not stored raw
       try {
         if (!masker.hasTable()) return { message: heldResult(message) };
-        const masked = maskStored(withoutResult(message, text(ctx?.toolName ?? event?.toolName)), masker);
+        const masked = maskStored(asStored(message, text(ctx?.toolName ?? event?.toolName)), masker);
         return masked === message ? undefined : { message: masked };
       } catch (error) {
         warn(`tool_result_persist: ${why(error)}`);
