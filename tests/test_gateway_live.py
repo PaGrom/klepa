@@ -2116,7 +2116,8 @@ async def test_channel_what_waited_over_a_day_is_not_answered_after_resume_and_i
         await channel_open(live)
         await press_status(live, live.cfg.locale.service_text("pause_button"))
         await wait_until(lambda: live.state() == "HOLD", timeout=60)
-        live.telegram.add_text(MEMBER, "written long ago", date=int(time.time()) - 2 * 86_400)
+        live.telegram.add_text(MEMBER, "written long ago", date=int(datetime.now(UTC).timestamp()) - 2 * 86_400)
+        await asyncio.sleep(2)  # OpenClaw joins two texts sent at once
         live.telegram.add_text(MEMBER, "written just now")
         await wait_until(lambda: unanswered_texts(live) == 2, timeout=60)
         await press_status(live, live.cfg.locale.service_text("resume_button"))

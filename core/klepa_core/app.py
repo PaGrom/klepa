@@ -1451,7 +1451,8 @@ async def run_service(
                     silence = Silence(conn, alerts, lambda: gateway.state is GatewayState.RUNNING)
                     boot, reset_session = _ledger_parts(cfg, host)  # v3: a lost message is told to the person
                     skipped = Skipped(conn, journal, outbox, cfg.locale, events, cfg.quiet_hours,
-                                      ZoneInfo(cfg.timezone), adapter.turns.agents, host.queue.read_ended, boot)  # fmt: skip
+                                      ZoneInfo(cfg.timezone), adapter.turns.agents, host.queue.read_ended,
+                                      boot)  # fmt: skip
                     host.supervisor.skip_old = skipped.at_resume
                     host.queue.wrote = skipped.wrote
                     ledger = Ledger(conn, journal, outbox, cfg.locale, events, silence.running,
