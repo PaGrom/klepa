@@ -334,7 +334,7 @@ def test_every_tool_core_allows_a_run_is_one_its_agent_is_shown():
     from klepa_core.host.reference import shown_tools
 
     source = inspect.getsource(adapter.AdapterServer._prompt_built)
-    named = set(re.findall(r"\b([A-Z]+_TOOLS|TOOLS)\b", source)) - {"FLUSH_TOOLS", "REVIEW_TOOLS"}  # OpenClaw's own
+    named = set(re.findall(r"\b([A-Z]+_TOOLS|TOOLS)\b", source)) - {"FLUSH_TOOLS", "REVIEW_TOOLS", "NOTES_TOOLS"}  # OpenClaw's own
     of_members = {"TOOLS", "REMINDER_TOOLS"}
     assert of_members < named
     for name in named:
