@@ -25,8 +25,7 @@ from typing import Any
 from ..config import Member
 from ..journal import InboundJournal
 from ..processing.jobs import job_kind
-from .queue import FORWARDED_MARK
-from .served import CLOSE, OPEN, Item, clean, label
+from .served import CLOSE, FORWARDED_MARK, OPEN, Item, clean, label
 
 MAX_LINKS = 5
 LINK_CHARS = 300
@@ -158,7 +157,7 @@ class ReplyChain:
 
     def _files(self, chat_id: int, message_id: int) -> tuple[list[Link], int | None] | None:
         rows = self.conn.execute(  # any sending of a document leads to it, with that sending's caption (#62)
-            "SELECT e.id, e.kind, e.original_name, e.mime, a.caption, a.update_id FROM arrival a "
+            "SELECT e.id, e.kind, e.original_name, e.mime, a.caption, a.update_id, a.tags FROM arrival a "
             "JOIN evidence e ON e.id = a.evidence_id WHERE a.chat_id = ? AND a.message_id = ? ORDER BY e.rowid",
             (chat_id, message_id),
         ).fetchall()
@@ -172,7 +171,7 @@ class ReplyChain:
             return None
         rows = self.conn.execute(
             # by its arrivals, as _files: a photo that is one with an older record keeps only that. Newest link first
-            "SELECT e.id, e.kind, e.original_name, e.mime, a.caption, a.update_id FROM arrival a "
+            "SELECT e.id, e.kind, e.original_name, e.mime, a.caption, a.update_id, a.tags FROM arrival a "
             "JOIN evidence e ON e.id = a.evidence_id WHERE a.chat_id = ? AND a.media_group_id = ? "
             "GROUP BY e.id ORDER BY MAX(a.message_id) DESC",
             (chat_id, group),
@@ -196,7 +195,8 @@ class ReplyChain:
             )
             text = f"{label(item)} · record {row['id']}"
             if row["caption"]:
-                text += "\n" + _cut(str(row["caption"]))
+                mark = f"{FORWARDED_MARK} " if "forwarded" in json.loads(row["tags"] or "[]") else ""
+                text += "\n" + _cut(mark + str(row["caption"]))
             links.append(Link(who, text, str(row["id"])))
         update = self.journal.get(int(rows[0]["update_id"])) or {}
         return links, _reply_id(update.get("message"))
