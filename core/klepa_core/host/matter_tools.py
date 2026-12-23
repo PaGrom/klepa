@@ -1176,7 +1176,7 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             entry.recipients = [person for person in entry.recipients if person not in served]
         entries = [entry for entry in entries if entry.recipients]
         if not entries:
-            thing = _stands_beside(box, caller, params, already, text, day, everyone)
+            thing = _stands_beside(box, caller, already, text, day, everyone)
             row = box.conn.execute("SELECT * FROM item WHERE id = ?", (thing,)).fetchone()
             return {"status": "already there", "id": f"i{thing}", "item": item_view(box, row), "say": SAME_NOW}
     alike = [] if params.get("again") else matters.same_items(box.conn, caller.person_id, text, day)
@@ -1272,18 +1272,17 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 
 
 def _stands_beside(
-    box: ToolBox, caller: Caller, params: dict[str, Any], item: int | None, text: str, day: date | None,
-    entries: list[_Entry],
+    box: ToolBox, caller: Caller, item: int | None, text: str, day: date | None, entries: list[_Entry]
 ) -> int | None:  # fmt: skip
     """The thing the small one sent at once is about (`matters.AT_ONCE`), found as it was then; else the item itself.
     Its id is the next to be changed: another's thing of the same words, or another dose, is never named."""
-    row = box.conn.execute(f"SELECT 1 FROM item i WHERE i.id = ? AND {matters.AT_ONCE}", (item,)).fetchone()
+    row = box.conn.execute(f"SELECT text FROM item i WHERE i.id = ? AND {matters.AT_ONCE}", (item,)).fetchone()
     if row is None:
         return item
     reminders = _reminders(box)
     others = [other for other in matters.same_items(box.conn, caller.person_id, text, day) if other != item]
     about = [other for other in others if _among_its_people(reminders, other, entries)]
-    thing = _once_more(box, caller, params, about, text, entries)
+    thing = _once_more(box, caller, {}, about, str(row["text"]), entries)  # what this call says else is not applied
     return item if thing is None else int(thing["id"])
 
 

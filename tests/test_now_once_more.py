@@ -123,6 +123,37 @@ def test_the_second_calls_answer_never_names_another_thing(box, first, now):  # 
     assert remind(box, NOW | now | HOURLY, run_id="run-2")["id"] == "i2"
 
 
+@pytest.mark.parametrize("more", [{"private": True}, {"text": "order dinner!"}, {"matter": "m9"}])
+def test_what_the_second_call_says_else_does_not_change_the_thing_it_names(box, more):  # noqa: F811
+    there(box)
+    assert remind(box, NOW, run_id="run-2")["id"] == "i1"
+    assert len(sent(box)) == 1
+    if "matter" in more:
+        box[0].conn.execute("INSERT INTO matter(id, space_id, title, state, created_by, created_at, updated_at) "
+                            "VALUES (9, 'shared', 'an evening', 'open', 'owner', 0, 0)")  # fmt: skip
+    assert remind(box, NOW | HOURLY | more, run_id="run-2")["id"] == "i1"
+
+
+def test_of_two_doses_the_second_calls_answer_names_the_one_meant(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "both syrups at 17:00", 10)
+    for dose in ("syrup 1.5 ml", "syrup 15 ml"):
+        remind(box, TODAY | {"text": dose, "time": "17:00", "again": True})
+    again(box)
+    for call_again in ({}, HOURLY):
+        assert remind(box, NOW | {"text": "syrup 15 ml"} | call_again, run_id="run-2")["id"] == "i2"
+        sent(box)
+
+
+def test_it_says_no_time_of_the_thing_that_is_past(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "the parcel came at 9:00, ask Member at 16:00 to fetch it", 10)
+    call(box, "plan", {"text": "fetch the parcel", "date": "2027-01-15", "time": "09:00",
+                       "remind": [{"for": "member", "time": "16:00"}]})  # fmt: skip
+    again(box)
+    remind(box, NOW | {"text": "fetch the parcel"}, run_id="run-2")
+    [(_, text)] = sent(box)
+    assert "09:00" not in text
+
+
 def test_of_a_repeat_the_second_calls_answer_names_the_same_as_the_first(box):  # noqa: F811
     there(box, repeat={"kind": "daily"})
     assert remind(box, NOW | HOURLY, run_id="run-2")["id"] == "i2"
