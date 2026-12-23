@@ -34,6 +34,7 @@ class _Forms(NamedTuple):
     written: frozenset[str]  # every form, in its own script
     bases: frozenset[str]  # the names themselves, by sound: for a Latin word against a Cyrillic name
     cases: frozenset[str]  # every form of a Latin name, by sound: for a Cyrillic word
+    own: frozenset[str]  # the name as the config has it, by sound: for a name given alone
 
 
 def _folded(text: str) -> str:
@@ -111,6 +112,7 @@ def _forms_of(name: str) -> _Forms:
         frozenset(written),
         frozenset(_sound(word) for word in forms if word in written and has_cyrillic(word)),
         frozenset(_sound(form) for form in written if not has_cyrillic(form)),
+        frozenset(_sound(word) for word in bases),
     )
 
 
@@ -133,6 +135,21 @@ def called(said: str, name: str) -> bool:
         if word not in _doubtful() or (capital and _INSIDE.search(text[: found.start()])):
             return True
     return False
+
+
+def is_name_of(given: str, name: str) -> bool:
+    """Whether a name given alone, not in a sentence, is this member's: in any form or script `called` knows. Nothing
+    else may stand beside it but the rest of their name, so neither "Kate Jones" nor "Kate's aunt" is Kate Smith."""
+    forms = _forms_of(name)
+    rest = {_sound(word) for word in _words(name)}
+
+    def first(word: str) -> bool:
+        across = forms.cases if has_cyrillic(word) else forms.bases
+        sound = _sound(word)
+        return word in forms.written or sound in forms.own or (len(sound) >= SHORTEST_ACROSS and sound in across)
+
+    words = _words(given)
+    return any(first(word) for word in words) and all(first(word) or _sound(word) in rest for word in words)
 
 
 def called_all(said: str) -> bool:

@@ -15,7 +15,7 @@ from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
 from .. import first_time, matters, periods
-from ..called import asks_for
+from ..called import asks_for, is_name_of
 from ..db import transaction
 from ..filing import still_closed
 from ..recurrence import (
@@ -34,6 +34,7 @@ from ..reminders import EVERY, MAX_REPEATS, QuietHours, ReminderRefused, Reminde
 from . import tools
 from .messages import session_start
 from .tools import REPEAT_SCHEMA, Caller, Tool, ToolBox, ToolRefused, _record
+from .turns import JOB_PREFIX
 
 KINDS = {"m": "a matter", "i": "an item", "p": "a period"}
 MATTERS_SHOWN = 20
@@ -138,6 +139,10 @@ def _first(
     return start, at, exact, reminders.soon_in_lead(rule, start, lead, at, item=item, own=own)
 
 
+# the names come after what the event log keeps of a refusal (its first 80 characters)
+FOR_WHOM = "for is me (the default), both, or one member of the family by the name written here: "
+
+
 def _recipients(box: ToolBox, caller: Caller, who: str) -> list[str]:
     everyone = list(box.reminders.members) if box.reminders is not None else [caller.person_id]
     if who == "me":
@@ -148,7 +153,12 @@ def _recipients(box: ToolBox, caller: Caller, who: str) -> list[str]:
     for person in everyone:
         if person.casefold() == wanted or box.names.get(person, "").casefold() == wanted:
             return [person]
-    raise ToolRefused("no such member")
+    meant = [person for person in everyone if is_name_of(who, box.names.get(person, ""))]
+    if len(meant) == 1:  # as the family says it, in either script: "Dasha" for Daria (#786)
+        return meant
+    refused = "no such member" if not meant else "more than one member may be meant"
+    listed = ", ".join(box.names.get(person, person) for person in everyone)
+    raise ToolRefused(f"{refused}: {FOR_WHOM}{listed}")
 
 
 def _saw_a_record(box: ToolBox, caller: Caller) -> bool:
@@ -594,6 +604,7 @@ class _Entry:
     chosen: bool = False  # Core chose its moment today: no time that was asked for
     beside: bool = False  # another time of a thing asked for in the same message (#645)
     now: bool = False  # for right now (#786)
+    allowed: bool = False  # the same person set this thing for the same people before: another time or repeat (#786)
     only_soon: bool = False  # it comes soon and never again: the rule's next is past the item's end (#588)
 
     def key(self) -> tuple[object, ...]:
@@ -796,9 +807,20 @@ def _waits_for_the_press(box: ToolBox, caller: Caller, entry: _Entry) -> bool:
     """A reminder for another person after a record (spec 6.3), unless the person's own words ask for it (#786). A
     filing's go: its notice tells them."""
     others = [person for person in entry.recipients if person != caller.person_id]
-    if not others or caller.filing is not None or not _saw_a_record(box, caller):
+    if not others or caller.filing is not None or entry.allowed or not _saw_a_record(box, caller):
         return False
     return not _asked_in_their_words(box, caller, entry, others)
+
+
+def _set_by_them_before(reminders: Reminders, caller: Caller, item: int) -> set[str]:
+    """Whom the item reminds, or did when it came, by this person's own reminders (#786): each was theirs to allow when
+    it was set, by their words or their press. Not one a document's filing made in their name."""
+    return {
+        str(who)
+        for old in reminders.on_item(item)
+        if old["created_by"] == caller.person_id and not str(old["run_id"] or JOB_PREFIX).startswith(JOB_PREFIX)
+        for who in json.loads(old["recipients"])
+    }
 
 
 def _asked_in_their_words(box: ToolBox, caller: Caller, entry: _Entry, others: list[str]) -> bool:
@@ -1327,7 +1349,10 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         if any(str(matter["space_id"]) != f"personal:{who}" for who in reminded):
             raise ToolRefused("it reminds someone else too, who would no longer see it: keep it in a family thing, or "
                               "name its reminders for the person alone with remind in the same call")  # fmt: skip
+    # another time or repeat of what they set for these people needs no press; another text or person does (#786)
+    before = _set_by_them_before(reminders, caller, item) if matters.gist(text) == matters.gist(row["text"]) else set()
     for entry in plan["new"]:
+        entry.allowed = before >= set(entry.recipients) - {caller.person_id}
         _checked(reminders, caller, text, rule, entry, until)
     if caller.filing is not None:  # nobody answers in the reader's chat (#602); a night allowed before stays allowed
         nights = [entry for reminder, entry in moves if entry.quiet and not reminder["night_ok"]]

@@ -1,0 +1,141 @@
+"""#786, tried on a real chat (2026-12-23): "remind Kate today to buy bread", then "right now, and every hour until she
+does" asked for a press, for a letter had been read. A new time or repeat of a reminder the same person set needs none;
+a new text or another recipient does. And `for` finds a member as a family says the name."""
+
+import pytest
+
+from helpers import MEMBER, OWNER
+from klepa_core.host.tools import ToolRefused
+from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture box needs)
+from test_one_message import EVERY_HOUR, TODAY, WAITS, a_letter, press, sent
+from test_plan_tools import at, box, remind, rows  # noqa: F401  (box is a fixture)
+
+BREAD = {"text": "buy bread", "date": "2027-01-15", "remind": [{"for": "member", "time": "16:00"}]}
+
+
+def bread_and_a_letter(box, who=OWNER):  # noqa: F811
+    """Set for Member in the person's own words; then a letter is read, and they go on in a message with no name."""
+    turn(box, who, "run-1", "Remind Member today to buy bread", 10)
+    call(box, "plan", BREAD)
+    turn(box, who, "run-2", "yes, right now, and every hour until it is done", 11)
+    a_letter(box)
+
+
+def changed(box, params, run_id="run-2"):  # noqa: F811
+    """The answer for each reminder of the changed item."""
+    return [one["status"] for one in call(box, "plan", {"id": "i1"} | params, run_id=run_id)["reminders"]]
+
+
+@pytest.mark.parametrize("text", [{}, {"text": "buy bread"}, {"text": "Buy bread"}])
+def test_another_time_and_repeat_of_ones_own_reminder_needs_no_press(box, text):  # noqa: F811
+    bread_and_a_letter(box)
+    now = {"for": "member", "time": "now", "comes_again": EVERY_HOUR}
+    assert WAITS not in changed(box, text | {"remind": [now]})
+    assert rows(box[0].conn, "SELECT COUNT(*) FROM pending_reminder") == [(0,)]
+    assert len(sent(box)) == 1
+    left = rows(box[0].conn, "SELECT recipients, again_every, until_done FROM reminder WHERE state != 'cancelled'")
+    assert left == [('["member"]', "hour", 1)]  # the one for 16:00 is gone
+    assert rows(box[0].conn, "SELECT COUNT(*) FROM reminder_firing WHERE next_repeat_at IS NOT NULL") == [(1,)]
+
+
+def test_so_does_one_that_has_come(box):  # noqa: F811
+    bread_and_a_letter(box)
+    at(box, 2027, 1, 15, 16, 0, 5)
+    box[0].reminders.step()
+    assert changed(box, {"remind": [{"for": "member", "time": "18:00"}]})[-1] == "set"
+
+
+def test_another_text_still_waits_for_the_press(box):  # noqa: F811
+    bread_and_a_letter(box)
+    params = {"text": "pay account 1234", "remind": [{"for": "member", "time": "17:00"}]}
+    assert WAITS in changed(box, params)
+
+
+def test_another_recipient_still_waits_for_the_press(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "Remind me today to buy bread", 10)
+    call(box, "plan", BREAD | {"remind": [{"for": "me", "time": "16:00"}]})
+    turn(box, OWNER, "run-2", "yes, right now", 11)
+    a_letter(box)
+    assert WAITS in changed(box, {"remind": [{"for": "both", "time": "17:00"}]})
+
+
+def test_a_reminder_somebody_else_set_still_waits_for_the_press(box):  # noqa: F811
+    """What Member set for both is no word of Owner's."""
+    turn(box, MEMBER, "run-0", "Remind us both to buy bread", 20)
+    call(box, "plan", BREAD | {"remind": [{"for": "both", "time": "16:00"}]}, run_id="run-0")
+    turn(box, OWNER, "run-1", "what does this letter say?", 10)
+    a_letter(box)
+    assert WAITS in changed(box, {"remind": [{"for": "both", "time": "17:00"}]}, "run-1")
+
+
+@pytest.mark.parametrize("made_by", ["job-7", None])
+def test_one_a_document_or_a_workflow_made_still_waits_for_the_press(box, made_by):  # noqa: F811
+    """A filing's reminder is its document's, though it carries the person's name."""
+    bread_and_a_letter(box)
+    box[0].conn.execute("UPDATE reminder SET run_id = ?", (made_by,))
+    assert WAITS in changed(box, {"remind": [{"for": "member", "time": "17:00"}]})
+
+
+def test_one_taken_off_allows_nothing_any_more(box):  # noqa: F811
+    bread_and_a_letter(box)
+    assert changed(box, {"remind": []}) == []
+    assert WAITS in changed(box, {"remind": [{"for": "member", "time": "17:00"}]})
+
+
+def test_one_set_by_the_press_is_theirs_too(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "do what it says", 10)
+    a_letter(box)
+    assert remind(box, TODAY | {"time": "12:00"})["status"] == WAITS
+    press(box)
+    turn(box, OWNER, "run-2", "better at two", 11)
+    assert WAITS not in changed(box, {"remind": [{"for": "member", "time": "14:00"}]})
+
+
+# ---- who it is for -----------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("who", ["Kate", "kate", "Katie", "member", "Kate Smith"])
+def test_a_member_is_found_as_the_family_says_the_name(box, who):  # noqa: F811
+    box[0].names["member"] = "Kate Smith" if " " in who else "Kate"
+    turn(box, OWNER, "run-1", "remind Kate to buy bread", 10)
+    remind(box, TODAY | {"for": who, "time": "16:00"})
+    assert rows(box[0].conn, "SELECT recipients FROM reminder") == [('["member"]',)]
+
+
+@pytest.mark.parametrize("who", ["Mark", "Kate Jones", "the family of Kate", ""])
+def test_nobody_else_is_taken_for_a_member_and_the_refusal_names_who_there_is(box, who):  # noqa: F811
+    box[0].names["member"] = "Kate"
+    turn(box, OWNER, "run-1", "remind them to buy bread", 10)
+    with pytest.raises(ToolRefused, match="no such member") as refused:
+        remind(box, TODAY | {"for": who, "time": "16:00"})
+    assert "Kate" in str(refused.value)
+    assert box[0].names["owner"] in str(refused.value)
+    assert "Kate" not in str(refused.value)[:80]  # what the event log keeps names nobody
+
+
+def test_a_name_two_members_share_is_refused(box):  # noqa: F811
+    box[0].names |= {"owner": "Katherine", "member": "Kate"}
+    turn(box, OWNER, "run-1", "remind Katie to buy bread", 10)
+    with pytest.raises(ToolRefused, match="more than one"):
+        remind(box, TODAY | {"for": "Katie", "time": "16:00"})
+    remind(box, TODAY | {"for": "Kate", "time": "16:00"})  # the name as it is written goes first
+    assert rows(box[0].conn, "SELECT recipients FROM reminder") == [('["member"]',)]
+
+
+# ---- "now" and a repeat: checks no test noticed were gone (the mutants of #786) ------------------------------
+DAILY = {"kind": "daily"}
+
+
+@pytest.mark.parametrize("params", [{"time": "now"}, {"remind": [{"for": "member", "time": "now"}]}])
+def test_now_never_becomes_the_time_of_a_repeat_that_is_there(box, params):  # noqa: F811
+    turn(box, OWNER, "run-1", "remind Member of the plants every day, and now", 10)
+    call(box, "plan", BREAD | {"time": "18:00", "repeat": DAILY, "remind": [{"for": "member"}]})
+    with pytest.raises(ToolRefused, match="an item of its own"):
+        call(box, "plan", {"id": "i1"} | params)
+    assert rows(box[0].conn, "SELECT at_time, state FROM reminder") == [("18:00", "active")]
+
+
+def test_now_beside_another_time_of_a_repeat_is_refused(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "remind Member now and every day at 18", 10)
+    both = [{"for": "member", "time": "now"}, {"for": "member", "time": "18:00"}]
+    with pytest.raises(ToolRefused, match="an item of its own"):
+        call(box, "plan", BREAD | {"repeat": DAILY, "remind": both})
+    assert rows(box[0].conn, "SELECT COUNT(*) FROM reminder") == [(0,)]
