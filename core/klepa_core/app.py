@@ -29,6 +29,7 @@ from .documents import DocumentsFolder
 from .events import EventLog, utc_now_iso
 from .evidence import EvidenceStore
 from .fact_moves import FactMoves
+from .forgetting import Forgetting, unsure
 from .gatekeeper.attachments import Attachments
 from .gatekeeper.drafts import Drafts
 from .gatekeeper.outbox import Outbox, tell_failed_original
@@ -43,6 +44,7 @@ from .host.channel import ChannelGate
 from .host.cut import Cutter
 from .host.egress import EgressProxy
 from .host.files import FileTurns
+from .host.forgetsearch import ForgetSearch
 from .host.gateway import LaunchdGateway
 from .host.ingress import IngressWatch, read_album, read_later, read_update
 from .host.instruction import instruction
@@ -619,6 +621,20 @@ def _host(
     knowledge = Knowledge(conn, events, zone=ZoneInfo(cfg.timezone))  # Klepa's memory (stage 3a)
     knowledge.journal = PrivacyJournal(conn, key)  # a person's hides are journalled (stage 4c part 4A)
     tools.knowledge, tools.messages, queue.knowledge = knowledge, OwnMessages(conn, journal), knowledge
+    forgetting = Forgetting(  # #627: a forgotten thing leaves the notes of every member it concerns
+        conn,
+        layout.host_dir,
+        [member.person_id for member in cfg.members],
+        unsure=unsure(
+            outbox,
+            cfg.locale.text("forget_unsure"),
+            {member.person_id: member.telegram_id for member in cfg.members},
+            cfg.quiet_hours,
+            ZoneInfo(cfg.timezone),
+        ),
+    )
+    knowledge.forgetting = tools.forgetting = forgetting
+    queue.forget_text = forgetting.prompt
     queue.replies = ReplyChain(conn, journal, cfg.members_by_telegram_id())  # a reply's chain (the owner, 2026-12-02)
     # send_original answers once Core has queued the file: a send that then fails is told to the person.
     outbox.on_failed = functools.partial(tell_failed_original, outbox, cfg.locale.text("original_failed"))
@@ -634,6 +650,10 @@ def _host(
         tools,
         alerts=alerts,
     )
+    forgetting.busy = adapter.notes_busy
+    adapter.notes_search_off = forgetting.search_off
+    running = lambda: supervisor.state is GatewayState.RUNNING  # noqa: E731
+    notes_search = ForgetSearch(forgetting, _notes_search(cfg), running, alerts.raise_, events)
     adapter.knowledge = knowledge  # each person's habits after Core's instruction (stage 3a)
     # 1b-6: Core's own lines reach a person past OpenClaw, so its turns are told of them
     adapter.recent = Recent(conn, ZoneInfo(cfg.timezone))
@@ -646,6 +666,7 @@ def _host(
         ("adapter", adapter.serve_forever),
         ("egress", egress.serve_forever),
         ("supervisor", supervisor.run),
+        ("notes_search", notes_search.run),
     ]
     return HostParts(queue, supervisor, tools, loops, adapter)
 
@@ -750,6 +771,7 @@ def _offer_models_when_gone(
 # how long each kind of call to Core's own gateway may take in all
 CHANNEL_CALL_SECONDS = 10.0  # the supervisor's loop and Core's stop wait for these
 AGENT_CALL_SECONDS = 30.0  # until the gateway has taken the run
+NOTES_CALL_SECONDS = 15.0  # a search of one member's notes; asked again when it took longer
 # a probe's call outlives the gate's own time for it, and the gate ends it: one that gave up at the same moment would
 # read as OpenClaw's refusal where the hooks were silent
 PROBE_EXTRA_SECONDS = 5.0
@@ -789,6 +811,18 @@ def _agent_rpc(cfg: Config) -> Callable[[dict[str, object]], Awaitable[dict[str,
         return await gatewaycall.call(gateway, "agent", params, seconds=AGENT_CALL_SECONDS)
 
     return rpc
+
+
+def _notes_search(cfg: Config) -> Callable[[str, str], Awaitable[dict[str, Any]]]:
+    """The gateway's own search of an agent's notes (#627). `minScore`: a piece that holds the line but scores low must
+    not be left out, or it would read as gone."""
+    gateway = _own_gateway(cfg)
+
+    async def search(agent: str, query: str) -> dict[str, Any]:
+        params = {"agentId": agent, "query": query, "maxResults": 20, "minScore": 0}
+        return await gatewaycall.call(gateway, "memory.search", params, seconds=NOTES_CALL_SECONDS)
+
+    return search
 
 
 def _job_reset(cfg: Config) -> Callable[[int], Awaitable[bool]]:
@@ -1133,6 +1167,7 @@ def _drafts(
         archive_per_hour=cfg.archive_per_hour,  # #419
     )
     host.reader.failing = adapter.failing
+    host.reader.forgetting = host.tools.forgetting
     host.reader.knowledge = host.tools.knowledge  # stage 3b: a new text version retires older extracted facts
     drafts = Drafts(
         conn,

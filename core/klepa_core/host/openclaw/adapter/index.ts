@@ -1203,7 +1203,7 @@ export function toolAllowed(name: string, params: unknown, allowed: ReadonlySet<
       const paths = patchPaths(given.input);
       return paths.length > 0 && paths.every((path) => isNote(path, MEMORY_NOTE));
     }
-    case "memory_search":  // its corpus is pinned by before_tool_call (pinnedParams)
+    case NOTES_SEARCH:  // before_tool_call asks Core, and pins its corpus (pinnedParams)
     case WEB_SEARCH:  // Core is asked about each query (before_tool_call)
       return true;
     default:
@@ -1211,7 +1211,8 @@ export function toolAllowed(name: string, params: unknown, allowed: ReadonlySet<
   }
 }
 
-const PINNED_CORPUS = new Set(["memory_search", "memory_get"]);
+const NOTES_SEARCH = "memory_search";
+const PINNED_CORPUS = new Set([NOTES_SEARCH, "memory_get"]);
 
 /** #518: the member's notes only, never sessions or a wiki should one be turned on; with no corpus OpenClaw searches
  * every source it indexes, so the corpus is always set, not checked. */
@@ -1243,26 +1244,25 @@ export function searchParams(params: unknown): Record<string, unknown> {
 
 type Verdict = { block: true; blockReason: string } | { block?: undefined; params: Record<string, unknown> } | undefined;
 
-/** Core's word on one search (#63). Anything but its plain yes, its silence too, keeps the query here. */
-async function askSearch(
-  link: CoreLink, warn: (reason: string) => void, runId: string, toolCallId: string | undefined, written: unknown,
+/** Core's word on one search. Anything but its plain yes, its silence too, keeps it from being made. */
+async function askCore(
+  link: CoreLink, warn: (reason: string) => void, kind: string, runId: string, toolCallId: string | undefined,
+  facts: Record<string, unknown>, params: Record<string, unknown>,
 ): Promise<Verdict> {
   if (toolCallId === undefined) return { block: true, blockReason: UNCHECKED };
-  const params = searchParams(written);
   try {
-    const query = params.query as string | undefined;
-    const answer = await link.send(WEB_SEARCH, { run_id: runId, tool_call_id: toolCallId, query });
+    const answer = await link.send(kind, { run_id: runId, tool_call_id: toolCallId, ...facts });
     if (answer.allow === true) return { params };
     return { block: true, blockReason: typeof answer.reason === "string" && answer.reason ? answer.reason : UNCHECKED };
   } catch (error) {
-    warn(`web_search: ${why(error)}`);
+    warn(`${kind}: ${why(error)}`);
     return { block: true, blockReason: UNCHECKED };
   }
 }
 
-/** Only a web search waits for Core; every other call is answered at once. */
+/** Only a search waits for Core; every other call is answered at once. */
 interface BeforeToolCall {
-  (event: HookFacts & { toolName: typeof WEB_SEARCH }, ctx: HookFacts | undefined): Promise<Verdict>;
+  (event: HookFacts & { toolName: typeof WEB_SEARCH | typeof NOTES_SEARCH }, ctx: HookFacts | undefined): Promise<Verdict>;
   (event: HookFacts | undefined, ctx: HookFacts | undefined): Verdict;
 }
 
@@ -2484,8 +2484,14 @@ export function hookHandlers(
         if (runId === undefined || listed === undefined || !toolAllowed(name, event?.params, listed)) {
           return { block: true, blockReason: TOOLS_ONLY };
         }
-        if (name === WEB_SEARCH) return askSearch(link, warn, runId, text(ctx?.toolCallId ?? event?.toolCallId), event?.params);
+        const callId = text(ctx?.toolCallId ?? event?.toolCallId);
+        if (name === WEB_SEARCH) {
+          const params = searchParams(event?.params);
+          return askCore(link, warn, name, runId, callId, { query: params.query }, params);
+        }
         const pinned = pinnedParams(name, event?.params);
+        // #627: OpenClaw's index may still hold a line that was to be forgotten; Core knows whose, and until when
+        if (name === NOTES_SEARCH) return askCore(link, warn, name, runId, callId, { session_key: ctx?.sessionKey }, pinned ?? {});
         return pinned === undefined ? undefined : { params: pinned };
       }
       const toolCallId = text(ctx?.toolCallId ?? event?.toolCallId);

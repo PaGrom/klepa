@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..db import transaction
 from ..events import EventLog
+from ..forgetting import Forgetting
 from ..gatekeeper.drafts import DraftRefused
 from ..gatekeeper.outbox import Outbox
 from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused, normalize
@@ -75,6 +76,7 @@ ARRANGE_TOOLS = ("make_pdf", "view_page")  # what an imported group's turn may c
 FILING_TOOLS = ("matters", "matter", "plan", "done", "ask_payment", "say_filed")  # a filing's turn (bills PR 2a)
 WEEK_TOOLS = ("write_week",)  # what a Monday summary's turn may call (stage 4b part 3)
 NUDGE_TOOLS = ("write_nudge",)  # what a morning's bill nudge's turn may call (bills PR 2b)
+FORGET_TOOLS = ("drop_note_lines",)  # what a look through a member's notes may call (#627)
 REMINDER_TOOLS = ("say_reminder",)  # what a reminder message's turn may call (2026-12-18)
 SAY_CHARS = 1000
 READ_LATER = (
@@ -183,6 +185,7 @@ class Caller:
     extraction: tuple[int, str] | None = None  # an extraction's turn (stage 3b): its id and its record
     week: int | None = None  # a Monday summary's turn (stage 4b part 3): its id
     nudge: int | None = None  # a morning's bill nudge's turn (bills PR 2b): its id
+    look: int | None = None  # a look through a member's notes for forgotten things (#627): its id
     reminder: int | None = None  # a reminder message's turn (2026-12-18): its reminder_words row
     arrange: tuple[int, tuple[str, ...]] | None = None  # an imported group's turn (#412): its id and its photos
     filing: tuple[int, str, str, bool] | None = (
@@ -195,8 +198,8 @@ class Caller:
     @property
     def background(self) -> bool:
         """The turn answers no words of a person's: Core started it."""
-        jobs = (self.reading, self.extraction, self.week, self.nudge, self.reminder, self.arrange, self.filing)
-        return any(job is not None for job in jobs)
+        jobs = (self.reading, self.extraction, self.week, self.nudge, self.look, self.reminder, self.arrange)
+        return any(job is not None for job in (*jobs, self.filing))
 
 
 @dataclass(frozen=True)
@@ -272,6 +275,7 @@ class ToolBox:
         self.reminders: Reminders | None = None  # stage 4a: the reminders Core keeps and sends
         self.week: Week | None = None  # stage 4b part 3: what's on this week
         self.nudges: Nudges | None = None  # bills PR 2b: the morning's bill nudges
+        self.forgetting: Forgetting | None = None  # #627: a forgotten thing's lines in the members' notes
         self.answers: QuickAnswers | None = None  # buttons under the model's question (the owner, 2026-12-04)
         self.workflows: Workflows | None = None  # stage 5: the procedures the family taught
         self.workflow_buttons: WorkflowButtons | None = None  # their cards, offers and runs
@@ -303,6 +307,12 @@ class ToolBox:
                 raise ToolRefused("a nudge may only write the nudge")
             raise ToolRefused("only a nudge writes it")
         if caller.nudge is not None:
+            return tool.run(self, caller, tool.check(params))
+        if (caller.look is not None) != (name in FORGET_TOOLS):  # before the parameters say anything (#627)
+            if caller.look is not None:
+                raise ToolRefused("a look through the notes may only name lines")
+            raise ToolRefused("only a look through the notes names lines")
+        if caller.look is not None:
             return tool.run(self, caller, tool.check(params))
         if (caller.week is not None) != (name in WEEK_TOOLS):  # before the parameters say anything
             if caller.week is not None:
@@ -600,8 +610,8 @@ class ToolBox:
             "JOIN import_group g ON g.host_message_id = h.host_message_id WHERE h.run_id = ?",
             (run_id,),
         ).fetchone()
-        if row is None:  # 2026-12-18: the background turn may be a reminder message's
-            return self._reminder(run_id, chat_id, message_id)
+        if row is None:  # #627: the background turn may be a look through a member's notes
+            return self._look(run_id, chat_id, message_id)
         if row["state"] != "running":
             raise ToolRefused("the arrange turn is over")
         records = tuple(
@@ -613,6 +623,22 @@ class ToolBox:
         mid = None if message_id is None else int(str(message_id))
         return Caller(run_id, str(row["person_id"]), chat_id, (str(row["space_id"]),), mid,
                       arrange=(int(row["id"]), records))  # fmt: skip
+
+    def _look(self, run_id: str, chat_id: int, message_id: object) -> Caller:
+        """A look through a member's notes (#627) acts for who asked first and sees no space: it may only name lines;
+        one that ended may do nothing."""
+        row = self.conn.execute(
+            "SELECT l.id, l.state, (SELECT f.asker FROM note_forget f WHERE f.look_no = l.look_no ORDER BY f.look_n "
+            "LIMIT 1) AS asker FROM host_run h JOIN note_look l ON l.host_message_id = h.host_message_id "
+            "WHERE h.run_id = ?",
+            (run_id,),
+        ).fetchone()
+        if row is None:  # 2026-12-18: the background turn may be a reminder message's
+            return self._reminder(run_id, chat_id, message_id)
+        if row["state"] != "running" or row["asker"] is None:
+            raise ToolRefused("the look is over")
+        mid = None if message_id is None else int(str(message_id))
+        return Caller(run_id, str(row["asker"]), chat_id, (), mid, look=int(row["id"]))
 
     def _reminder(self, run_id: str, chat_id: int, message_id: object) -> Caller:
         """A reminder message's turn (2026-12-18) acts for its recipient and may only say it, once; a turn no message is
@@ -1105,6 +1131,15 @@ def _write_nudge(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     return {"status": "written"}
 
 
+def _drop_note_lines(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    if box.forgetting is None or caller.look is None:
+        raise ToolRefused("no look here")
+    try:
+        return {"status": "noted", "lines": box.forgetting.name(caller.look, params["lines"])}
+    except Refused as exc:
+        raise ToolRefused(str(exc)) from None
+
+
 def _week(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     """The person's week from today to Sunday, for «what's on this week» on any day."""
     if box.week is None:
@@ -1347,7 +1382,13 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         (knowledge.restore if undo else knowledge.forget)(caller.spaces, caller.person_id, params["item"])
     except Refused as exc:
         raise ToolRefused(str(exc)) from None
-    return {"status": "restored" if undo else "hidden", "item": params["item"]}
+    if undo:
+        return {"status": "restored", "item": params["item"]}
+    return {
+        "status": "hidden",
+        "item": params["item"],
+        "note": "out of use from now on; the notes are cleaned in the background",
+    }
 
 
 def _job_kind(row: sqlite3.Row) -> str | None:
@@ -1846,6 +1887,19 @@ TOOLS: tuple[Tool, ...] = (
         _write_nudge,
     ),
     Tool(
+        "drop_note_lines",
+        "Name the lines of the notes that state a thing to forget; Core takes them out.",
+        {
+            "lines": {
+                "type": "array",
+                "items": {"type": "array", "items": {"type": "integer"}},
+                "description": "[file, line, thing] by their numbers, one for each line; empty if there is none",
+            }
+        },
+        ("lines",),
+        _drop_note_lines,
+    ),
+    Tool(
         "week",
         "What awaits the person from today to Sunday, by day; reminders are in klepa__matters. summary: whether "
         "their summaries come.",
@@ -1900,7 +1954,9 @@ TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         "forget",
-        "Hide a fact or a habit Klepa remembers, by the id recall or remember gave; undo brings it back.",
+        "Stop using a fact or a habit Klepa remembers, by the id recall or remember gave; undo brings it back. It is "
+        "out of use, not erased: do not bring this up, but if the person asks whether the text is erased, say that it "
+        "is not.",
         {"item": {"type": "string"}, "undo": {"type": "boolean"}},
         ("item",),
         _forget,

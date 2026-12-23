@@ -137,6 +137,7 @@ class HostQueue:
         self.knowledge: Knowledge | None = None  # stage 3a: what a person's turn is given goes into its log
         self.week_text: Callable[[int], str] | None = None  # stage 4b part 3: a Monday summary's message
         self.nudge_text: Callable[[int], str] | None = None  # bills PR 2b: a morning's bill nudge's message
+        self.forget_text: Callable[[int], str] | None = None  # #627: a look through a member's notes
         self.filing_text: Callable[[int], str] | None = None  # bills PR 2a: a record's filing's message
         self.reminder_text: Callable[[int], str | None] | None = None  # a reminder message's turn (2026-12-18)
         self.files_records = False  # bills PR 2a: a reader files what comes, and the served text says so (#641)
@@ -259,6 +260,12 @@ class HostQueue:
         """A morning's bill nudge's message (bills PR 2b): a background turn of the person's reader peer."""
         message = self._background(peer)
         self.conn.execute("UPDATE bill_nudge SET host_message_id=? WHERE id=?", (message, nudge_id))
+        return message
+
+    def add_forget(self, look_id: int, peer: int) -> int:
+        """The message of a look through a member's notes (#627): a background turn of the shared reader peer."""
+        message = self._background(peer)
+        self.conn.execute("UPDATE note_look SET host_message_id=? WHERE id=?", (message, look_id))
         return message
 
     def add_reminder(self, words_id: int, peer: int) -> int:
@@ -624,6 +631,11 @@ class HostQueue:
         ).fetchone()
         if nudge is not None and self.nudge_text is not None:
             return self.nudge_text(int(nudge["id"]))
+        look = self.conn.execute(  # #627: or a look through a member's notes
+            "SELECT id FROM note_look WHERE host_message_id=?", (host_message_id,)
+        ).fetchone()
+        if look is not None and self.forget_text is not None:
+            return self.forget_text(int(look["id"]))
         return None
 
     def _message(self, row: sqlite3.Row) -> dict[str, Any] | None:

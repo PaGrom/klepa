@@ -37,6 +37,7 @@ TEXT_KEYS = (
     "conversation_reset",
     "skipped",  # #323: what waited through a long pause is not answered
     "original_failed",
+    "forget_unsure",
     "migrated_by",
     "reminder_fire",
     "reminder_when",
@@ -333,6 +334,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "attention_repeat": (),
     "attention_set_aside_button": (),
     "attention_set_aside_done": ("count",),
+    "daily_forget_failed": ("count",),
     "full_path_failed": ("step",),
     "full_path_step_save": (),
     "full_path_step_read": (),
@@ -393,6 +395,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_processing_unavailable": ("missing",),
     "alert_memory_search_degraded": ("command", "config"),
     "alert_web_search_no_key": ("command", "config"),
+    "alert_notes_search_off": ("klepa", "config"),
     "module_card_needed_by": ("modules",),
     "module_card_needs": ("modules",),
     "module_needs_changed": ("title",),

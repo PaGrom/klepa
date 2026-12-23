@@ -18,7 +18,7 @@ import uuid
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, tzinfo
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from .db import transaction
 from .events import EventLog
@@ -26,6 +26,9 @@ from .locale import month_words
 from .privacy import PrivacyJournal
 from .recurrence import REPEATS, date_parts, ends_short_month, next_date
 from .search import fold, plain
+
+if TYPE_CHECKING:
+    from .forgetting import Forgetting
 
 QUOTE_MAX = 300
 ASKED_REMINDER_KINDS = "date:reminder%"  # a date someone asked to be reminded of: no deadline
@@ -341,6 +344,7 @@ class Knowledge:
     ) -> None:
         self.conn = conn
         self.journal: PrivacyJournal | None = None  # set by the app: a person's hides go into the privacy journal
+        self.forgetting: Forgetting | None = None  # #627: what the members' notes say of a forgotten thing
         self.events = events
         self.clock = clock
         self.zone = zone  # the family's: `since` is a date there (the final review's M8)
@@ -790,6 +794,11 @@ class Knowledge:
             raise Refused("name a fact or a habit by its id")
         if self.journal is not None:  # the signed privacy journal (stage 4c part 4A): a restore re-applies it
             self.journal.record("hide" if hidden else "unhide", item, space, person, source, detail=detail)
+        if self.forgetting is not None:  # #627: out of the notes too, or back into them
+            if hidden:
+                self.forgetting.open(item, person, space)
+            else:
+                self.forgetting.undo(item)
         self.events.log("memory_hidden" if hidden else "memory_restored", {"item": item})
 
     # ---- habits -----------------------------------------------------------------------------------------------------

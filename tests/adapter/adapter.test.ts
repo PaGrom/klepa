@@ -615,7 +615,7 @@ test("a patch passes only when every file it touches is a note under memory/", (
 });
 
 test("before_tool_call passes a run's memory tool unchanged: no unmasking, no signature (#494)", async () => {
-  const core = fakeCore(() => ({ ok: true, instruction: "I", tools_allow: [...PERSON] }));
+  const core = fakeCore(() => ({ ok: true, instruction: "I", allow: true, tools_allow: [...PERSON] }));
   const { link: one, cleanup } = link(core.post);
   try {
     const hooks = hookHandlers(one, () => {});
@@ -624,17 +624,45 @@ test("before_tool_call passes a run's memory tool unchanged: no unmasking, no si
     assert.deepEqual(prompt?.toolsAllow, ["klepa__search", "klepa__search-*", "memory_search", "memory_get", "skill_workshop"]);
     // #518: pinned to the member's notes, whatever corpus the model named or left out (none would search sessions
     // too, were they indexed)
-    assert.deepEqual(hooks.before_tool_call({ toolName: "memory_search", params: { query: "member1" } }, ctx), {
+    assert.deepEqual(await hooks.before_tool_call({ toolName: "memory_search", params: { query: "member1" } }, ctx), {
       params: { query: "member1", corpus: "memory" },
     });
-    assert.deepEqual(hooks.before_tool_call({ toolName: "memory_search", params: { query: "x", corpus: "all" } }, ctx), {
+    assert.deepEqual(await hooks.before_tool_call({ toolName: "memory_search", params: { query: "x", corpus: "all" } }, ctx), {
       params: { query: "x", corpus: "memory" },
     });
     assert.deepEqual(hooks.before_tool_call({ toolName: "memory_get", params: { path: "MEMORY.md", corpus: "wiki" } }, ctx), {
       params: { path: "MEMORY.md", corpus: "memory" },
     });
     assert.equal(hooks.before_tool_call({ toolName: "memory_get", params: { path: "AGENTS.md" } }, ctx)?.block, true);
-    assert.equal(hooks.before_tool_call({ toolName: "memory_search", params: {} }, { toolCallId: "c" })?.block, true);
+    assert.equal((await hooks.before_tool_call({ toolName: "memory_search", params: {} }, { toolCallId: "c" }))?.block, true);
+  } finally {
+    cleanup();
+  }
+});
+
+test("a search of the notes asks Core each time, and anything but its yes keeps it from being made (#627)", async () => {
+  const call = { toolName: "memory_search", params: { query: "bike" } } as const;
+  const ctx = { runId: "run-s", toolCallId: "call-s", sessionKey: "agent:m1:telegram:direct:1" };
+  let answer: () => Record<string, unknown> = () => ({ ok: true, allow: true, reason: "" });
+  const { hooks, cleanup, sent } = await searchHooks(() => answer(), ["klepa__search", "memory_search", "memory_get"]);
+  try {
+    assert.deepEqual(await hooks.before_tool_call(call, ctx), { params: { query: "bike", corpus: "memory" } });
+    const { type, run_id, tool_call_id, session_key, query } = sent().at(-1)!;
+    assert.deepEqual({ type, run_id, tool_call_id, session_key, query }, {
+      type: "memory_search", run_id: "run-s", tool_call_id: "call-s", session_key: ctx.sessionKey, query: undefined,
+    });
+    answer = () => ({ ok: true, allow: false, reason: "Not now." });
+    assert.deepEqual(await hooks.before_tool_call(call, ctx), { block: true, blockReason: "Not now." });
+    for (const silent of [() => { throw new Error("no answer in time"); }, () => ({ ok: true }), () => ({ ok: true, allow: 1 })]) {
+      answer = silent;
+      assert.equal((await hooks.before_tool_call(call, ctx))?.block, true);
+    }
+    const asked = sent().length;
+    assert.equal((await hooks.before_tool_call(call, { ...ctx, toolCallId: undefined }))?.block, true);
+    assert.deepEqual(hooks.before_tool_call({ toolName: "memory_get", params: { path: "MEMORY.md" } }, ctx), {
+      params: { path: "MEMORY.md", corpus: "memory" },
+    });
+    assert.equal(sent().length, asked);
   } finally {
     cleanup();
   }

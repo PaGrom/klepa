@@ -307,6 +307,12 @@ def agents_left_behind(launchctl_list: str) -> list[str]:
     return [line.split("\t")[-1] for line in launchctl_list.splitlines() if "\tklepa.gateway.test-" in line]
 
 
+def schemas_from(module, first):
+    """The names of every migration's statements from `first` on, whatever the newest version is."""
+    found = [name.removeprefix("SCHEMA_V") for name in vars(module) if name.startswith("SCHEMA_V")]
+    return [f"SCHEMA_V{n}" for n in sorted(int(n) for n in found if n.isdigit()) if n >= first]
+
+
 def at_schema_30(path):
     """A db migrated up to 30, before matters: reminders still hold their fact binding and their firings' done."""
     from unittest import mock
@@ -314,7 +320,7 @@ def at_schema_30(path):
     import klepa_core.db as module
 
     conn = module.connect(path)
-    names = ["SCHEMA_V31", "SCHEMA_V31_DROP", *(f"SCHEMA_V{n}" for n in range(32, 54))]
+    names = ["SCHEMA_V31_DROP", *schemas_from(module, 31)]
     saved = [getattr(module, name) for name in names]
     for name in names:
         setattr(module, name, ())
@@ -338,7 +344,7 @@ def at_schema_45(path):
     import klepa_core.db as module
 
     conn = module.connect(path)
-    names = [f"SCHEMA_V{version}" for version in range(46, 54)]
+    names = schemas_from(module, 46)
     saved = {name: getattr(module, name) for name in names}
     for name in names:
         setattr(module, name, ())

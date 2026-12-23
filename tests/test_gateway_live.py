@@ -47,11 +47,13 @@ from helpers import (
 from klepa_core import app as core_app
 from klepa_core import db, instance
 from klepa_core.app import init_layout, run_service
+from klepa_core.forgetting import Forgetting
 from klepa_core.host import gateway as gw
 from klepa_core.host import install as host
-from klepa_core.host import memoryassets, reference, sessions
+from klepa_core.host import memoryassets, reference, sessions, standins
 from klepa_core.host import runtime as rt
 from klepa_core.host.adapter import AdapterServer
+from klepa_core.host.forgetsearch import SEARCH_OFF
 from klepa_core.host.instruction import BACKGROUND_TOOLS, MODULE, REMINDER_TOOLS, TOOLS
 from klepa_core.host.served import RUNTIME_CARRIER as CARRIER
 
@@ -3654,6 +3656,153 @@ async def test_g4_notes_a_restore_put_back_are_found_by_the_member_they_belong_t
         live.telegram.add_text(OWNER, "WHERE-IS-IT?")
         await wait_until(lambda: sum("FOUND:" in text for text in live.sent()) == 2, timeout=90)
         assert "ZEBRA42" not in [text for text in live.sent() if "FOUND:" in text][1]
+
+
+async def test_a_forgotten_thing_leaves_the_notes(stand_args, fake_model, tmp_path):
+    """#627: a member asks to forget a thing of the family's; a job of the agent RPC names its lines in each member's
+    notes, Core takes them out, and the search no longer finds them; an undo brings them back."""
+    fact = {
+        "statement": "the bike lock's code is ZEBRA42",
+        "quote": "the bike lock's code is ZEBRA42",
+        "about": "the bike lock",
+        "about_type": "other",
+    }
+    looks, item = [], []
+
+    def script(request):
+        if "# Klepa forgets" in request.system:
+            if request.tool_results:
+                return fakemodel.Say("done")
+            looks.append(request.human)
+            file, named = 0, []
+            for line in request.human.splitlines():
+                if line.startswith("File "):
+                    file = int(line.split()[1].rstrip(":"))
+                elif file and "ZEBRA42" in line:
+                    named.append([file, int(line.split(":")[0].lstrip("*")), 1])
+            return fakemodel.Call("klepa__drop_note_lines", {"lines": named})
+        if "REMEMBER-ME" in request.human and not request.tool_results:
+            return fakemodel.Call("klepa__remember", fact)
+        if "FORGET-IT" in request.human and not request.tool_results:
+            return fakemodel.Call("klepa__recall", {"about": "bike lock"})
+        if "FORGET-IT" in request.human and len(request.tool_results) == 1:
+            item.append(json.loads(request.tool_results[0])["items"][0]["id"])
+            return fakemodel.Call("klepa__forget", {"item": item[0]})
+        if "BRING-IT-BACK" in request.human and not request.tool_results:
+            return fakemodel.Call("klepa__forget", {"item": item[0], "undo": True})
+        if "WHERE-IS-IT" in request.human and not request.tool_results:
+            return fakemodel.Call("memory_search", {"query": "bike lock code"})
+        if request.tool_results:
+            return fakemodel.Say("TOOL: " + request.tool_results[-1])
+        return fakemodel.Say("OK")
+
+    fake_model.script = script
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        index = {row["person_id"]: row["k"] for row in query(live.cfg, "SELECT person_id, k FROM member_mask")}
+        filler = [f"- shelf {n} holds jars of plums and a box of nails\n" for n in range(500)]  # most of a part
+        plain = "".join(filler)
+        texts = {
+            "owner": ("MEMORY.md", f"{plain}- the two-wheeler opens with ZEBRA42\n- the parcel is next door\n"),
+            "member": ("memory/2026-12-01.md", "- bike: ZEBRA42\n- the plumber comes on Friday\n"),
+        }
+        notes = {}
+        for person, (name, text) in texts.items():
+            notes[person] = live.cfg.host_dir / f"workspace-m{index[person]}" / name
+            notes[person].parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            notes[person].write_text(text)
+        answers = lambda: [text for text in live.sent() if "TOOL:" in text]  # noqa: E731
+        live.telegram.add_text(MEMBER, "REMEMBER-ME: the bike lock's code is ZEBRA42")
+        await wait_until(lambda: len(answers()) == 1, timeout=60)
+        live.telegram.add_text(MEMBER, "WHERE-IS-IT?")
+        await wait_until(lambda: len(answers()) == 2, timeout=90)
+        assert "ZEBRA42" in answers()[1]  # the search does find it before
+        live.telegram.add_text(MEMBER, "FORGET-IT")
+        await wait_until(lambda: len(answers()) == 3, timeout=60)
+        assert '"hidden"' in answers()[2]
+        states = lambda: [row["state"] for row in query(live.cfg, "SELECT state FROM note_forget")]  # noqa: E731
+        await wait_until(lambda: states() == ["cleaned"] * len(index), timeout=180)
+        assert notes["owner"].read_text() == f"{plain}- the parcel is next door\n"
+        assert notes["member"].read_text() == "- the plumber comes on Friday\n"
+        assert len(looks) == 2
+        assert not [text for text in looks if "parcel" in text and "plumber" in text]  # one member's notes at a time
+        live.telegram.add_text(MEMBER, "WHERE-IS-IT?")
+        await wait_until(lambda: len(answers()) == 4, timeout=90)
+        assert "ZEBRA42" not in answers()[3]  # at once: refused, or the index is refreshed already
+        await wait_until(lambda: events(live.cfg).count("notes_search_on") == 2, timeout=60)  # each of the two members'
+        live.telegram.add_text(MEMBER, "WHERE-IS-IT?")
+        await wait_until(lambda: len(answers()) == 5, timeout=90)
+        assert SEARCH_OFF not in answers()[4]
+        assert "ZEBRA42" not in answers()[4]
+        live.telegram.add_text(MEMBER, "BRING-IT-BACK")
+        await wait_until(lambda: len(answers()) == 6, timeout=60)
+        assert notes["owner"].read_text().endswith("- the parcel is next door\n- the two-wheeler opens with ZEBRA42\n")
+        assert notes["member"].read_text() == "- the plumber comes on Friday\n- bike: ZEBRA42\n"
+        assert set(states()) == {"undone"}
+
+
+def took_out(cfg, agent, note, line):
+    """What a look that named the line leaves behind, written past the running Core: the record first, then the note."""
+    conn = db.connect(cfg.core_db_path)
+    try:
+        forgetting = Forgetting(conn, cfg.host_dir, [member.person_id for member in cfg.members])
+        with db.transaction(conn):
+            person = conn.execute("SELECT person_id FROM member_mask WHERE 'm' || k = ?", (agent,)).fetchone()[0]
+            forgetting.open("words:bike", person, f"personal:{person}", words="the bike lock's code")
+            look = conn.execute(
+                "INSERT INTO note_look(look_no, agent, start_path, start_line, state, queued_at) "
+                "VALUES (1, ?, 'MEMORY.md', 1, 'done', 0) RETURNING id",
+                (agent,),
+            ).fetchone()[0]
+            path = str(note.relative_to(cfg.host_dir / f"workspace-{agent}"))
+            conn.execute(
+                "INSERT INTO note_line(forget_id, look_id, path, line, nth, equal, removed_at) "
+                "SELECT id, ?, ?, ?, 1, 1, ? FROM note_forget",
+                (look, path, line, time.time()),
+            )
+            conn.execute("UPDATE note_forget SET state = 'cleaned'")
+        note.write_text(note.read_text().replace(f"{line}\n", ""))
+    finally:
+        conn.close()
+
+
+async def test_a_line_that_left_after_a_restart_is_not_found(stand_args, fake_model):
+    """#627: after a start of the gateway only a search has OpenClaw's index refreshed, and that one still answers from
+    the old index: a line gone for 25 seconds was found (measured 2026-12-23). So Core asks first."""
+
+    def script(request):
+        if "WHERE-IS-IT" in request.human and not request.tool_results:
+            return fakemodel.Call("memory_search", {"query": "bike lock code"})
+        if request.tool_results:
+            return fakemodel.Say("FOUND: " + request.tool_results[-1])
+        return fakemodel.Say("OK")
+
+    fake_model.script = script
+    async with stand(stand_args, fake_model) as live:
+        await ready(live)
+        agent = f"m{standins.stored(live.cfg.core_db_path)['member']}"
+        note = live.cfg.host_dir / f"workspace-{agent}" / "memory" / "2026-12-01.md"
+        note.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        note.write_text("- the plumber comes on Friday\n- the bike lock opens with ZEBRA42\n")
+        answers = lambda: [text for text in live.sent() if "FOUND:" in text]  # noqa: E731
+
+        async def person(n):
+            live.telegram.add_text(MEMBER, "WHERE-IS-IT?")
+            await wait_until(lambda: len(answers()) == n, timeout=90)
+            return answers()[-1]
+
+        assert "ZEBRA42" in await person(1)
+        opened = events(live.cfg).count("channel_opened")
+        os.kill(live.agent().process.pid, signal.SIGKILL)
+        await wait_until(lambda: events(live.cfg).count("channel_opened") > opened, timeout=240)
+        took_out(live.cfg, agent, note, "- the bike lock opens with ZEBRA42")
+        await wait_until(lambda: "notes_search_on" in events(live.cfg), timeout=60)
+        found = await person(2)
+        assert SEARCH_OFF not in found
+        assert "ZEBRA42" not in found
+        for raw in fake_model.raw:
+            assert str(MEMBER).encode() not in raw
+            assert str(OWNER).encode() not in raw
 
 
 async def test_g7_every_request_of_a_turn_a_flush_a_compaction_and_a_search_passes_the_guard(stand_args, fake_model):

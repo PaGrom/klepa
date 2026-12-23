@@ -1321,6 +1321,69 @@ def _v53(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO schema_version(version) VALUES (53)")
 
 
+# #627: what was forgotten and must leave the members' notes (forgetting.py). A row for each thing and agent; the looks
+# through the notes, each part a unit of the reader; the lines that were named, kept for an undo once they went.
+SCHEMA_V54: tuple[str, ...] = (
+    """CREATE TABLE note_forget (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        item TEXT NOT NULL,
+        words TEXT,
+        asker TEXT NOT NULL,
+        agent TEXT NOT NULL,
+        state TEXT NOT NULL
+            CHECK (state IN ('waiting', 'cleaned', 'reset', 'asked', 'done', 'undone', 'failed')),
+        reason TEXT,
+        look_no INTEGER,
+        look_n INTEGER,
+        away INTEGER NOT NULL DEFAULT 0,
+        restored INTEGER NOT NULL DEFAULT 0,
+        not_before REAL NOT NULL DEFAULT 0,
+        told_at REAL,
+        reset_at REAL,
+        created_at REAL NOT NULL,
+        changed_at REAL NOT NULL)""",
+    "CREATE UNIQUE INDEX note_forget_open ON note_forget(item, agent) "
+    "WHERE state IN ('waiting', 'cleaned', 'reset', 'asked', 'failed')",
+    """CREATE TABLE note_look (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        look_no INTEGER NOT NULL,
+        agent TEXT NOT NULL,
+        start_path TEXT NOT NULL,
+        start_line INTEGER NOT NULL,
+        given TEXT,
+        named INTEGER NOT NULL DEFAULT 0,
+        state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'done', 'failed', 'cancelled')),
+        host_message_id INTEGER,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        uncounted INTEGER NOT NULL DEFAULT 0,
+        not_before REAL NOT NULL DEFAULT 0,
+        queued_at REAL NOT NULL,
+        started_at REAL,
+        ended_at REAL,
+        error TEXT)""",
+    "CREATE INDEX note_look_message ON note_look(host_message_id)",
+    """CREATE TABLE note_line (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        forget_id INTEGER NOT NULL REFERENCES note_forget(id),
+        look_id INTEGER NOT NULL REFERENCES note_look(id),
+        path TEXT NOT NULL,
+        line TEXT NOT NULL,
+        nth INTEGER NOT NULL,
+        equal INTEGER NOT NULL DEFAULT 0,
+        removed_at REAL,
+        returned_at REAL,
+        unfound_at REAL,
+        UNIQUE (forget_id, look_id, path, line, nth))""",
+)
+
+
+def _v54(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V54:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (54)")
+
+
 def _v48(conn: sqlite3.Connection) -> None:
     with transaction(conn):
         for statement in SCHEMA_V48:
@@ -1653,6 +1716,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 53:
         _v53(conn)
         current = 53
+    if current < 54:
+        _v54(conn)
+        current = 54
     return current
 
 

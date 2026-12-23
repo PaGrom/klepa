@@ -50,6 +50,7 @@ DEFAULT_LIMITS: dict[str, float] = {
     "processing_unavailable": 6 * 3600,
     "memory_search_degraded": 7 * 24 * 3600,  # #494 part C: said at a start; restarts do not repeat it
     "web_search_no_key": 7 * 24 * 3600,  # #63: the same
+    "notes_search_off": 7 * 24 * 3600,  # #627: OpenClaw's index still holds a line that was to be forgotten
     "module_missing": 24 * 3600,  # #635: each names every module it is true of
     "module_changed": 24 * 3600,
     "module_data_emptied": 24 * 3600,
