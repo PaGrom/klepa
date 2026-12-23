@@ -78,6 +78,7 @@ TEXT_KEYS = (
     "fact_reminder_dropped",
     "fact_button_off",
     "filed_added",  # bills PR 2a: what a fresh filing did
+    "filed_added_paid",  # paid before the notice went (#784)
     "filed_closed",
     "filed_period",
     "nudge_header",
