@@ -3,6 +3,7 @@ the module asked of it. It answers from the mails' own bytes, as a real server w
 
 from __future__ import annotations
 
+import contextlib
 import re
 import socket
 import ssl
@@ -72,6 +73,8 @@ class FakeImap:
 
     def stop(self) -> None:
         self._closing.set()
+        with contextlib.suppress(OSError):  # Linux: a waiting accept() would take one more after the close
+            self._socket.shutdown(socket.SHUT_RDWR)
         self._socket.close()
 
     def add(self, uid: int, raw: bytes, **more: Any) -> Mail:
