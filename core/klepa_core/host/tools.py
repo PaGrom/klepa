@@ -1032,15 +1032,26 @@ def _day_part() -> re.Pattern[str]:
     return re.compile(rf"\b(?:{'|'.join(map(re.escape, phrases))})\b")
 
 
-def same_but_for_the_time(one: str, other: str) -> bool:
-    """Two texts of one thing at its times of the day: the same words once those times are out ("Eye drops, morning",
-    "Eye drops 14:00"). Nothing else is set aside: "A" in "vitamin A" is an article too (the review of #806)."""
+_STOPS = re.compile(
+    r"[,.;:!?()\"'\u00ab\u00bb\u201c\u201d\u201e\u2013\u2014\ufe0f]"
+)  # any other sign may tell two things apart
 
-    def told(text: str) -> list[str]:
-        clock = re.sub(r"\b\d{1,2}:\d{2}\b", " ", text)
-        return _day_part().sub(" ", " ".join(_plain(clock)).casefold()).split()
 
-    return bool(told(one)) and told(one) == told(other)
+def same_but_for_the_time(one: str, other: str, at: tuple[str | None, str | None], *, day_parts: bool) -> bool:
+    """Two texts of one thing at its times of the day: the same words once each one's own clock time is out ("Eye drops
+    14:00", set for 14:00) and, with `day_parts`, the part of the day ("Eye drops, morning"). Nothing else is set aside:
+    "A" in "vitamin A" is an article too, "1:10" a ratio, and an emoji or a sign may be all the difference."""
+
+    def told(text: str, time: str | None) -> str:
+        apart = unicodedata.normalize("NFD", text).casefold()
+        plain = "".join(ch for ch in apart if not unicodedata.combining(ch))
+        if time is not None:
+            plain = re.sub(rf"\b0?{re.escape(time.removeprefix('0'))}\b", " ", plain)
+        plain = " ".join(_STOPS.sub(" ", plain).split())
+        return " ".join((_day_part().sub(" ", plain) if day_parts else plain).split())
+
+    said = told(one, at[0]), told(other, at[1])
+    return bool(said[0]) and said[0] == said[1]
 
 
 ONE_AT_A_TIME = (

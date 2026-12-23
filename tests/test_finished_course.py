@@ -102,6 +102,7 @@ def test_its_times_may_be_named_each_its_way(box, texts):  # noqa: F811
         ("Eye drops", "Drops, tablets"),
         ("Clean the kitchen", "Clean the cat's box"),
         ("Every day", "In the evening"),
+        ("Drops for the eye \U0001f441", "Drops for the eye \U0001f442"),
     ],
 )
 def test_two_things_of_the_same_days_are_not_one_course(box, texts, thing, until):  # noqa: F811
@@ -157,6 +158,58 @@ def test_nor_one_that_is_in_another_thing(box):  # noqa: F811
     assert "course" not in drop(box, ours)
     with pytest.raises(ToolRefused, match="One removal per message"):
         drop(box, other)
+
+
+def test_morning_and_evening_pills_for_good_are_two_things(box):  # noqa: F811
+    """With no last day the part of the day may be what tells two medicines apart; the clock time never is."""
+    turn(box, OWNER, "run-0", "my pills, every day", 9)
+    ids = course(box, "Morning pills", "Evening pills", until=None)
+    same = course(box, "Take the iron", "Take the iron", until=None)
+    said(box, "I have finished it")
+    assert "course" not in drop(box, ids[0])
+    with pytest.raises(ToolRefused, match="One removal per message"):
+        drop(box, ids[1])
+    turn(box, OWNER, "run-2", "and the other one too", 11)
+    assert [call(box, "drop", {"id": item}, run_id="run-2")["status"] for item in same] == ["dropped"] * 2
+
+
+@pytest.mark.parametrize("off_first", [True, False])
+def test_whom_it_reminded_long_ago_does_not_count(box, off_first):  # noqa: F811
+    """The review of #806: a dropped item was compared with everybody it had ever reminded."""
+    turn(box, OWNER, "run-0", "the eye drops for Member", 9)
+    [mine] = course(box, "Take the eye drops", remind=[{"for": "member"}])
+    [both] = course(box, "Take the eye drops", remind=[{"for": "both"}])
+    turn(box, OWNER, "run-m", "the first one is for me, not for Member", 10)
+    call(box, "plan", {"id": mine, "remind": [{}]}, run_id="run-m")
+    turn(box, OWNER, "run-1", "I have finished it", 11)
+    if off_first:
+        call(box, "plan", {"id": mine, "remind": []})
+    assert "course" not in drop(box, mine)
+    with pytest.raises(ToolRefused, match="One removal per message"):
+        drop(box, both)
+
+
+@pytest.mark.parametrize("off_first", [True, False])
+def test_one_that_was_for_both_before_goes_whole(box, off_first):  # noqa: F811
+    turn(box, OWNER, "run-0", "the eye drops for us both", 9)
+    ids = course(box, remind=[{"for": "both"}])
+    turn(box, OWNER, "run-m", "only for me", 10)
+    for item in ids:
+        call(box, "plan", {"id": item, "remind": [{}]}, run_id="run-m")
+    turn(box, OWNER, "run-1", "I have finished it", 11)
+    if off_first:
+        call(box, "plan", {"id": ids[0], "remind": []})
+    assert [drop(box, item)["status"] for item in ids] == ["dropped"] * 4
+
+
+def test_a_run_taken_up_again_ends_the_rest(drops):
+    """OpenClaw may start the same run anew in the middle of a course."""
+    box, ids = drops  # noqa: F811
+    said(box, "I have finished it")
+    drop(box, ids[0])
+    drop(box, ids[1])
+    box[0].conn.execute("UPDATE host_run SET prompt_built_at = prompt_built_at + 5 WHERE run_id = 'run-1'")
+    assert [drop(box, item)["status"] for item in ids] == ["dropped"] * 4
 
 
 def test_what_went_in_another_turn_opens_no_course(drops):

@@ -1770,23 +1770,30 @@ def _item_named(box: ToolBox, caller: Caller, params: dict[str, Any]) -> tuple[s
 
 
 def _reminded(box: ToolBox, item: int) -> frozenset[str]:
-    """Whom the item reminds; once its reminders are off, whom they reminded."""
+    """Whom the item reminds; once its reminders are off, whom the last set of them reminded: those a drop took, else
+    those set together with the newest. Whom it reminded before that does not count (the review of #806)."""
     reminders = _reminders(box)
-    kept = reminders.on_item(item) or reminders.on_item(item, ("cancelled",))
+    kept = reminders.on_item(item)
+    if not kept:
+        off = reminders.on_item(item, ("cancelled",))
+        kept = [old for old in off if old["dropped"]] or [old for old in off if old["run_id"] == off[-1]["run_id"]]
     return frozenset(who for reminder in kept for who in json.loads(reminder["recipients"]))
 
 
 def _one_course(box: ToolBox, one: sqlite3.Row, other: sqlite3.Row) -> bool:
     """Two items of one course (#781: one for each time of its day): the same words but for the time of day, the same
     repeat to the same last day, set by the same person for the same people. Anything less and a medicine still wanted
-    may go along with one that is over (the review of #806)."""
+    may go along with one that is over (the review of #806). With no last day not even the part of the day is set
+    aside: "Morning pills" and "Evening pills" may be two medicines."""
     if any(one[name] != other[name] for name in ("created_by", "end_date", "matter_id")):
         return False
     rules = [Rule("once") if row["rule"] is None else Rule.from_json(str(row["rule"])) for row in (one, other)]
     return (
         rules[0].kind != "once"
         and rules[0] == rules[1]
-        and tools.same_but_for_the_time(str(one["text"]), str(other["text"]))
+        and tools.same_but_for_the_time(
+            str(one["text"]), str(other["text"]), (one["at_time"], other["at_time"]), day_parts=bool(one["end_date"])
+        )
         and _reminded(box, int(one["id"])) == _reminded(box, int(other["id"]))
     )
 
@@ -1802,21 +1809,22 @@ def _course(box: ToolBox, caller: Caller, item: sqlite3.Row) -> list[dict[str, A
 
 
 def _with_its_course(box: ToolBox, caller: Caller, params: dict[str, Any]) -> bool:
-    """Whether the item is of one course with one that this turn has dropped already, and not brought back."""
+    """Whether the item is of one course with one dropped for this message already, and not brought back; a run that
+    was started anew in the middle goes on."""
     row = box.conn.execute("SELECT * FROM item WHERE id = ?", (_ident(params["id"], "i"),)).fetchone()
     return row is not None and any(
         _one_course(box, gone, row)
         for gone in box.conn.execute(
             "SELECT i.* FROM host_tool_effect e JOIN item i ON 'i' || i.id = json_extract(e.result, '$.id') "
-            "WHERE e.run_id = ? AND e.tool = 'drop' AND i.state = 'cancelled'",
-            (caller.attempt,),
+            "WHERE e.host_message_id = ? AND e.tool = 'drop' AND i.state = 'cancelled'",
+            (caller.row_id,),
         )
     )
 
 
 WHOLE_COURSE = (
-    ". course: its other times of the day. If what is over for good is all of it, drop these too, now and without "
-    "asking, then say it is over in one line"
+    ". course: the same words at other times of the day; a different medicine is no part of it. If what is over for "
+    "good is all of it, drop these too, now and without asking, then say it is over in one line"
 )
 STILL_THERE = (
     ". Its reminders are off, but the thing itself is still there. If the person said that it is over for good "
