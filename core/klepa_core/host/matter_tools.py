@@ -612,7 +612,7 @@ NOW_ONCE = (
     "time: now, again: true"
 )
 AT_ONCE = "goes out within seconds: say that it is on its way now, not a time for it"
-TAKEN_OFF = "it comes to them no more, today neither: say so, unless they asked for just that"
+REMINDED_NO_MORE = "it comes to them no more, today neither: say so, unless they asked for just that"
 STILL_TODAY = (
     "it came before the thing repeated: it still comes again for that day, but does not repeat with the thing. Say so "
     "and offer it; on their yes name the whole set in remind"
@@ -1707,9 +1707,9 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             for reminder_id, (reminder, moment) in comes.items() if (spent or opened) and moment is not None
         ]  # fmt: skip
     answers += added
-    answers += _taken_off(reminders, item, plan["new"], was_on, old) if wanted != [] else []
-    said = {answer.get("reminder") for answer in answers}
     earlier = {int(one["id"]) for one in outlived}
+    answers += _taken_off(reminders, item, plan["new"], [*was_on, *old], earlier) if wanted != [] else []
+    said = {answer.get("reminder") for answer in answers}
     for reminder in reminders.on_item(item) if touched or earlier else ():  # one another had taken over from (#825)
         goes_on = None if int(reminder["id"]) in said else reminders.goes_on(int(reminder["id"]))
         if goes_on is not None:
@@ -1749,7 +1749,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 
 
 def _taken_off(
-    reminders: Reminders, item: int, new: list[_Entry], gone: list[sqlite3.Row], old: list[sqlite3.Row]
+    reminders: Reminders, item: int, new: list[_Entry], gone: list[sqlite3.Row], earlier: set[int]
 ) -> list[dict[str, Any]]:
     """Whom nothing of the thing reminds any more, now that a set was named without theirs; and of one from before the
     repeat, that it stops for the day it came for: neither was asked for in so many words."""
@@ -1758,12 +1758,12 @@ def _taken_off(
         if one["next_due"] is not None or reminders.still_again(int(one["id"])):
             left |= set(json.loads(one["recipients"]))
     answers = []
-    for reminder in [*gone, *old]:
-        before = reminder["next_due"] is None and Rule.from_json(str(reminder["rule"])).kind == "once"
-        people = [who for who in json.loads(reminder["recipients"]) if before or who not in left]
+    for reminder in gone:
+        stops = int(reminder["id"]) in earlier
+        people = [who for who in json.loads(reminder["recipients"]) if stops or who not in left]
         if people:
             answers.append({"status": "taken off", "reminder": int(reminder["id"]), "for": reminders.names(people),
-                            "say": TAKEN_OFF})  # fmt: skip
+                            "say": REMINDED_NO_MORE})  # fmt: skip
     return answers
 
 
