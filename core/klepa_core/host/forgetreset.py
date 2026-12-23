@@ -225,11 +225,12 @@ class ForgetReset:
 
     async def _look_for_missing(self) -> None:
         """A message makes a missing session. So the gateway is asked only once somebody wrote and the chat is quiet."""
+        at = self.clock()  # before any wait: a message that comes during one is looked after the next time
         looks = [agent for agent, (chat, _) in self.chats.items() if self._may_be_back(agent, chat)]
         if not looks or not self.ready():
             return
         async with self.lock:  # the list too: one from before a delete would strike off what is missing now
-            at, listed = self.clock(), await self.listed()
+            listed = await self.listed()
             for agent in looks:
                 if listed is None or not await self._reset_missing(agent, chat_keys(listed, self.chats[agent][1])):
                     self._look_again[agent] = self.clock() + QUIET_SECONDS

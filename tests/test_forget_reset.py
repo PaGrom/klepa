@@ -744,6 +744,29 @@ async def test_a_session_deleted_while_the_look_waits_is_not_taken_for_there(sta
     assert stand.absent() == {MINE}
 
 
+async def test_a_message_that_came_while_the_look_waited_is_looked_after(stand):
+    """Its session is there only after the list was taken."""
+    stand.sessions.remove(MINE)
+    stand.forgetting.absent("m2", [MINE])
+    stand.cleaned()
+    await stand.reset.tick()
+    stand.look()
+    stand.message()
+    stand.later(QUIET_SECONDS + 1)
+    async with stand.reset.lock:
+        look = asyncio.create_task(stand.reset.tick())
+        for _ in range(5):
+            await asyncio.sleep(0)
+        stand.later(1)
+        stand.message()
+        stand.later(1)
+    await look
+    stand.sessions.append(MINE)
+    stand.later(QUIET_SECONDS + 1)
+    await stand.reset.tick()
+    assert stand.resets == [MINE]
+
+
 async def test_a_returned_member_without_a_session_is_served_at_once(stand):
     stand.cleaned(space="shared")
     stand.start(BACK)
