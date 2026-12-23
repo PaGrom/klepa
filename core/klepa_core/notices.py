@@ -24,7 +24,7 @@ from .buttons import callback_data, named_labels
 from .config import Member
 from .db import transaction
 from .events import EventLog
-from .filing import _KEPT, DOCUMENTS, FRESH_SECONDS, _age, still_closed
+from .filing import _KEPT, DOCUMENTS, FRESH_SECONDS, _age, paid_since, still_closed
 from .gatekeeper.outbox import Outbox
 from .locale import Locale, birth_words, month_words
 from .periods import end_day
@@ -345,9 +345,11 @@ class Notices:
                     MESSAGE_CHARS - MORE_ROOM - len("\n".join(lines)),
                 )
                 for item, line in zip(shown, numbered, strict=False):  # Core's own line takes the number
-                    plain = str(self.locale.text("filed_added").format(text=item["text"]))
-                    if plain in lines:
-                        lines[lines.index(plain)] = f"{line.split(' ', 1)[0]} {plain}"
+                    keys = ("filed_added", "filed_added_paid")
+                    plain = [str(self.locale.text(key).format(text=item["text"])) for key in keys]
+                    at = next((n for n, each in enumerate(lines) if each in plain), None)
+                    if at is not None:
+                        lines[at] = f"{line.split(' ', 1)[0]} {lines[at]}"
                     else:
                         lines.append(line)
                 for item, label in zip(shown, labels, strict=True):
@@ -376,7 +378,8 @@ class Notices:
         """The filings' own lines, or Core's plain ones. Another person's copy takes a filing's own line only when the
         record is the family's and all the filing did concerns them, so a personal record stays its sender's (the final
         review's I7). An added item someone dropped since is left out (M2), and a payment someone undid (#680); a new
-        period is told with no button (I9)."""
+        period is told with no button (I9). What was paid since is not asked for (#784): its filing's own line is not
+        taken; a new bill, whose next days still come, is told as paid, and a period only to who did not pay it."""
         lines: list[str] = []
         added: list[sqlite3.Row] = []
         by_filing: dict[int, list[sqlite3.Row]] = {}
@@ -388,10 +391,14 @@ class Notices:
                 int(row["item_id"]): self.conn.execute("SELECT * FROM item WHERE id = ?", (row["item_id"],)).fetchone()
                 for row in rows
             }
+            since = {int(row["id"]): paid_since(self.conn, row) for row in rows if row["kind"] != "closed"}
+            paid = {effect: payer for effect, payer in since.items() if payer is not None}
             kept = [
                 row
                 for row in rows
-                if (row["kind"] != "added" or items[int(row["item_id"])]["state"] == "open")
+                if (row["kind"] != "period" or paid.get(int(row["id"])) != person)
+                and (int(row["id"]) not in paid or matters.item_visible(self.conn, person, items[int(row["item_id"])]))
+                and (row["kind"] != "added" or items[int(row["item_id"])]["state"] == "open")
                 and (row["kind"] != "closed" or still_closed(self.conn, row))
             ]
             everything = self.conn.execute(
@@ -400,35 +407,41 @@ class Notices:
             mine = person == (sender or rows[0]["sender"])
             said = rows[0]["said"]
             family = rows[0]["record_space"] == "shared" and len(rows) == everything
-            own = bool(said) and len(kept) == len(rows) and (mine or family)
+            own = bool(said) and not paid and len(kept) == len(rows) and (mine or family)
             if own:
                 lines.append(str(said))
             for row in kept:
                 item = items[int(row["item_id"])]
                 if not own:
-                    lines.append(self._plain(row, item))
+                    lines.append(self._plain(row, item, paid=int(row["id"]) in paid))
                 if row["kind"] == "added":
                     added.append(item)
         return lines, added
 
-    def _plain(self, effect: sqlite3.Row, item: sqlite3.Row) -> str:
+    def _plain(self, effect: sqlite3.Row, item: sqlite3.Row, *, paid: bool = False) -> str:
         if effect["kind"] == "period":
             period = self.conn.execute(
                 "SELECT COALESCE(label, due_on) FROM due_period WHERE id = ?", (effect["row_id"],)
             ).fetchone()
             named = "" if period is None else str(period[0])
+            if paid:
+                return str(self.locale.text("filed_added_paid").format(text=f"{item['text']}, {named}"))
             return str(self.locale.text("filed_period").format(text=item["text"], period=named))
-        key = "filed_added" if effect["kind"] == "added" else "filed_closed"
+        bill = item["nudge"] or effect["row_id"] is not None  # else a thing done, which nobody pays for
+        added = "filed_added_paid" if paid and bill else "filed_added"
+        key = added if effect["kind"] == "added" else "filed_closed"
         return str(self.locale.text(key).format(text=item["text"]))
 
     def _ask(self, person: str, chat: int, effects: list[sqlite3.Row], now: float) -> int:
-        """The oldest question among these effects, if none of them was asked yet; the others are never asked."""
+        """The oldest question among these effects, if none of them was asked yet; the others are never asked, nor one
+        whose period was paid meanwhile (#784)."""
         filings = sorted({int(row["filing_id"]) for row in effects if row["kind"] == "asked"})
         if not filings:
             return 0
         marks = ", ".join("?" * len(filings))
         question = self.conn.execute(
             f"SELECT * FROM payment_question WHERE filing_id IN ({marks}) AND person_id = ? AND state = 'pending' "
+            "AND NOT EXISTS (SELECT 1 FROM due_period d WHERE d.id = row_id AND d.state = 'done') "
             "ORDER BY created_at, id LIMIT 1",
             (*filings, person),
         ).fetchone()
