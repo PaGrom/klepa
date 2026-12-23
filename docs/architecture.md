@@ -2620,8 +2620,11 @@ plugin lets out only what an admitted run or Core wrote:
 - **A reply that did not leave.** An admitted run's reply cancelled because its approval ran out is no answer: the
   plugin tells Core `turn_sent {success: false}`, Core opens the message again, and its replay answers it. A second
   send of a reply that already left is only cancelled.
-- **Everything else** is cancelled. Core hears its kind (`notice`, `no_run`, `error`, `unapproved`) and chat, never
-  its text, and logs `send_cancelled`.
+- **Everything else** is cancelled. Core hears its kind (`notice`, `no_run`, `error`, `unapproved`, `empty`) and chat,
+  never its text, and logs `send_cancelled`. `empty` is an answer that was only a record's id: nothing of it may reach
+  the person, so it counts as a failed send, and the message is answered once more (#357): an ordinary text by its
+  replay, files by their second start. A text whose first run was Core's own has no further try yet (#797): its person
+  is told after ten minutes that it got no answer.
 - **Defused (1b-7a).** A model's reply leaves with no live address. OpenClaw
   renders the Markdown after the hooks, so the plugin's `defuse` first reads the text as Markdown will: record ids
   (`ev` and 20 hex digits) go, HTML entities are decoded (one it does not know is shown as written), backslash
@@ -2631,7 +2634,9 @@ plugin lets out only what an admitted run or Core wrote:
   emphasis (`leak.**invalid**/x`, `_evil.example_`) is joined first. An address that is whole inside the emphasis
   and has a marker character of its own (`**@user_name**`, `(@user_name)`) stays as written and is coded where it
   stands, so it keeps its underscore (#550); when that emphasis is an underscore (`_@user_name_`), Telegram would
-  read it as part of the address, so it goes and the address is coded whole. Code the model wrote stays code. A last check
+  read it as part of the address, so it goes and the address is coded whole. A file's own name (`invoice.pdf`: one dot,
+  and an ending that is no top-level domain, `FILE_NAME`) is no address and stays as written; `archive.zip` or
+  `notes.md` may be one, and is coded (#356). Code the model wrote stays code. A last check
   fails closed, and its last word is OpenClaw's own renderer (`markdownToTelegramHtml`, found at the plugin's start in the
   package of `openclaw.mjs` and loaded a minute later or at the first reply, off the gateway's timed startup; it renders
   in every table mode, and a reply over 30,000 characters is not rendered but sent flat): a link in its HTML, or anything outside code that looks live (a scheme, `www.`, a
@@ -2796,7 +2801,10 @@ the provider. First names go through, as the owner chose (spec §13):
   hour, and gives every heartbeat answer the table: id, stand-in `member<k>`, name in Klepa, last name, username, and
   the last names and usernames the member was read with before. A member whose chat cannot be read keeps what was
   read before (`names_unread`). There is no table until every member was read once, and an unread member is asked
-  again every 30 s. A chat Telegram does not know (a member who never wrote the bot) is read as one with no names.
+  again every 30 s; without the table no turn runs, so after four such rounds the owner gets an alert (#349). A chat Telegram does not know (a member who never wrote the bot) is read as one with no names.
+- **A stand-in the model declined.** A model writing in a language with cases may add an ending to `Surname1`. In a reply
+  the stand-in goes with up to three letters after it, and the person reads the name as the member has it (#349); in
+  what Core's tools take, only the exact stand-in counts.
 - **A member who left** (#703) stays in the table, after the current ones: old conversations, notes and facts name them
   still. Their id, name and index come from `core.db`, which keeps the row of everyone who was ever a member. Telegram
   is not asked about them; the last names and usernames they were read with go as past ones, so a current member with

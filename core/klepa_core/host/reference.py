@@ -170,6 +170,10 @@ FIXED: dict[str, Any] = {
     "channels.telegram.groupPolicy": "disabled",
     "channels.telegram.streaming.mode": "off",
     "channels.telegram.linkPreview": False,
+    # how a reply's Markdown becomes Telegram's HTML, OpenClaw's defaults: the plugin's last check of a reply renders it
+    # the same way (#360)
+    "channels.telegram.richMessages": False,
+    "channels.telegram.markdown.tables": "code",
     # on by default: OpenClaw would name a new DM topic from its first message through an isolated completion, which
     # bypasses before_model_request (its documented scope), so a member's text would reach the provider unmasked.
     # Core names its own tabs (topics.py).
