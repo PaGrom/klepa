@@ -471,6 +471,12 @@ class Reminders:
             self._tell_author(row, by or person, "reminder_cancelled_by", "cancelled")
         self.events.log("reminder_cancelled", {"reminder": int(row["id"])})
 
+    def forget(self, item: int, over: Sequence[int]) -> None:
+        """Of a thing opened again, those that came and were over before it: no undo brings them back (#828)."""
+        for row in self.on_item(item, ("done",)):
+            if int(row["id"]) in over:
+                self._cancelled(row, False)
+
     def _cancelled(self, row: sqlite3.Row, dropped: bool) -> None:
         self.conn.execute(
             "UPDATE reminder SET state = 'cancelled', next_due = NULL, version = version + 1, dropped = ? WHERE id = ?",
@@ -1835,13 +1841,14 @@ class Reminders:
         taken off.
         One that came before the thing repeated has no next time of its own to end it: the thing's next day does.
         With no new one (`newer` 0) the occurrence is done, for everybody."""
-        reached, buttons, repeats = None, False, False
+        reached, buttons = None, False
+        new = self.conn.execute(
+            "SELECT recipients, until_done, rule FROM reminder WHERE id = ?", (reminder,)
+        ).fetchone()
+        repeats = not _once(new["rule"])
         if newer:
-            new = self.conn.execute(
-                "SELECT recipients, until_done, rule FROM reminder WHERE id = ?", (reminder,)
-            ).fetchone()
             reached = set(json.loads(new["recipients"]))
-            buttons, repeats = bool(new["until_done"]), not _once(new["rule"])
+            buttons = bool(new["until_done"])
         for row in self.conn.execute(
             "SELECT f.id, f.repeats, f.reminder_id, f.item_occurrence, r.recipients, r.again_times "
             "FROM reminder_firing f "

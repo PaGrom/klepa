@@ -135,7 +135,7 @@ def test_the_list_shows_how_each_reminder_comes_again(box):  # noqa: F811
     loose = call(box, "matters", {})["loose"]
     assert {item["text"]: item["reminders"][0]["comes_again"] for item in loose} == {
         "pay the bill": {"every": "hour", "times": 3},
-        "dog pill": {"every": "day", "times": None},
+        "dog pill": {"every": "day", "until_done": True},
         "call grandma": None,
     }
 

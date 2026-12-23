@@ -13,6 +13,7 @@ DAILY = {"repeat": {"kind": "daily"}}
 WEDNESDAY = TUESDAY + timedelta(days=1)
 THURSDAY = TUESDAY + timedelta(days=2)
 EVENING = {"time": "18:00"}
+MONTHLY = {"repeat": {"kind": "monthly", "day": 19}}
 
 
 def said(answers):
@@ -129,5 +130,109 @@ def test_moved_away_what_still_came_today_is_said_to_stop(box):  # noqa: F811
     came(box, TUESDAY.replace(hour=9, minute=30))
     monthly = {"repeat": {"kind": "monthly", "day": 19}, "date": "2027-02-19"}
     answers = call(box, "plan", {"id": "i1", "remind": [BOTH | HOURLY]} | monthly)
-    assert ("taken off", ["Owner", "Member"]) in said(answers)
+    assert ("stopped", ["Owner", "Member"]) in said(answers)
     assert came(box, TUESDAY.replace(hour=17, minute=55)) == (1, 1)
+
+
+def test_adding_a_person_to_the_set_as_shown_doubles_nobody(box):  # noqa: F811
+    """The old one and its daily twin were shown side by side; named so, the twin was set twice, for good."""
+    planned(box, [MINE | HOURLY])
+    came(box, TUESDAY.replace(hour=9, minute=30))
+    call(box, "plan", {"id": "i1", "remind": [MINE | HOURLY]} | DAILY)
+    [thing] = loose(box)
+    assert [one["next"]["days_from_today"] for one in thing["reminders"]] == [1]
+    assert [(one["for"], one["next"]["time"]) for one in thing["still_coming"]["now"]] == [(["Owner"], "10:00")]
+    shown = [MINE | {"time": one["time"], "comes_again": one["comes_again"]} for one in thing["reminders"]]
+    call(box, "plan", {"id": "i1", "remind": [*shown, *shown, THEIRS | HOURLY | EVENING]})
+    assert came(box, TUESDAY.replace(hour=11, minute=30)) == (3, 0)  # today's goes on
+    mine, _ = came(box, WEDNESDAY.replace(hour=8, minute=55))
+    assert came(box, WEDNESDAY.replace(hour=9, minute=30))[0] == mine + 1
+
+
+@pytest.mark.parametrize("left", [[], [THEIRS | HOURLY | EVENING]])
+def test_todays_goes_with_the_person_it_was_for(box, left):  # noqa: F811
+    planned(box, [MINE | HOURLY, THEIRS | HOURLY | EVENING])
+    came(box, TUESDAY.replace(hour=9, minute=30))
+    call(box, "plan", {"id": "i1", "remind": [MINE | HOURLY, THEIRS | HOURLY | EVENING]} | DAILY)
+    answers = call(box, "plan", {"id": "i1", "remind": left})
+    assert [status for status, _ in said(answers)].count("taken off") == (1 if left else 0)
+    assert came(box, WEDNESDAY.replace(hour=12))[0] == 1
+
+
+def test_one_that_goes_on_can_be_named_as_shown(box):  # noqa: F811
+    """At a time Core chose it was refused, "that time has passed"; and until done was read back as three times."""
+    planned(box, [MINE | HOURLY | {"part": "morning"}])
+    came(box, TUESDAY.replace(hour=11, minute=30))
+    [one] = loose(box)[0]["reminders"]
+    assert one["comes_again"] == HOURLY["comes_again"]
+    shown = MINE | {"time": one["time"], "comes_again": one["comes_again"]}
+    before, _ = came(box, TUESDAY.replace(hour=11, minute=35))
+    answers = call(box, "plan", {"id": "i1", "remind": [shown, THEIRS | HOURLY | EVENING]})
+    assert [status for status, _ in said(answers)] == ["set"]
+    assert came(box, TUESDAY.replace(hour=17, minute=55))[0] >= before + 5
+
+
+def test_the_next_day_marked_done_ends_the_one_before_the_repeat(box):  # noqa: F811
+    planned(box, [MINE | HOURLY])
+    came(box, TUESDAY.replace(hour=9, minute=30))
+    call(box, "plan", {"id": "i1", "remind": [MINE | HOURLY, THEIRS | HOURLY | EVENING]} | DAILY)
+    came(box, WEDNESDAY.replace(hour=8, minute=30))
+    call(box, "done", {"id": "i1", "date": "2027-01-20"})
+    mine, _ = came(box, WEDNESDAY.replace(hour=18, minute=10))
+    assert came(box, THURSDAY.replace(hour=8, minute=55))[0] == mine
+
+
+@pytest.mark.parametrize("way", ["done", "drop"])
+def test_opened_by_another_what_was_over_stays_over(box, way):  # noqa: F811
+    """The one still to come opened the thing, not the new one: an undo brought the ticked one back."""
+    set_so = [MINE | HOURLY, THEIRS | HOURLY | EVENING]
+    planned(box, set_so)
+    came(box, TUESDAY.replace(hour=9, minute=30))
+    press(box, "owner")
+    turn(box, OWNER, "run-2", "and Member at 12", 11)
+    call(box, "plan", {"id": "i1", "remind": [*set_so, THEIRS | HOURLY | {"time": "12:00"}]}, run_id="run-2")
+    came(box, TUESDAY.replace(hour=12, minute=30))
+    call(box, way, {"id": "i1"}, run_id="run-2")
+    call(box, way, {"id": "i1", "undo": True}, run_id="run-2")
+    assert came(box, TUESDAY.replace(hour=22))[0] == 1
+
+
+@pytest.mark.parametrize("again", [{}, MONTHLY])
+def test_the_offer_of_a_monthly_one_can_be_taken(box, again):  # noqa: F811
+    """On their yes it was refused: today's time had passed."""
+    planned(box, [MINE | HOURLY])
+    came(box, TUESDAY.replace(hour=9, minute=30))
+    call(box, "plan", {"id": "i1"} | MONTHLY)
+    answers = call(box, "plan", {"id": "i1", "remind": [MINE | HOURLY]} | again)["reminders"]
+    assert [(one["status"], one["when"]["date"]) for one in answers] == [
+        ("set", "2027-02-19"),
+        ("comes again", "2027-01-19"),
+    ]
+    assert came(box, TUESDAY.replace(hour=11, minute=30))[0] == 3
+
+
+def test_the_next_months_early_one_named_anew_still_comes_soon(box):  # noqa: F811
+    """Only the day it was told of is left out, not every later one."""
+    early = MINE | {"days_before": 1, "time": "10:00"}
+    planned(box, [early])
+    came(box, TUESDAY - timedelta(hours=13))
+    call(box, "plan", {"id": "i1"} | MONTHLY)
+    came(box, TUESDAY.replace(month=2, day=18, hour=10, minute=30), step=60)
+    [one] = call(box, "plan", {"id": "i1", "remind": [early]})["reminders"]
+    assert (one["status"], one["when"]["date"]) == ("set", "2027-02-18")
+
+
+def test_one_dropped_beside_another_of_theirs_is_not_said_to_leave_them_without(box):  # noqa: F811
+    planned(box, [THEIRS | HOURLY, THEIRS | HOURLY | EVENING])
+    came(box, TUESDAY.replace(hour=9, minute=30))
+    answers = call(box, "plan", {"id": "i1", "remind": [THEIRS | HOURLY | EVENING]} | DAILY)
+    assert [one for one in said(answers) if one[0] in ("stopped", "taken off")] == [("stopped", ["Member"])]
+
+
+def test_a_person_is_said_to_be_left_without_once(box):  # noqa: F811
+    planned(box, [MINE | HOURLY, THEIRS | HOURLY | EVENING])
+    came(box, TUESDAY.replace(hour=9, minute=30))
+    weekly = {"repeat": {"kind": "weekly", "weekdays": ["tue"]}}
+    call(box, "plan", {"id": "i1", "remind": [MINE | HOURLY, THEIRS | HOURLY | EVENING]} | weekly)
+    answers = call(box, "plan", {"id": "i1", "remind": [THEIRS | HOURLY | EVENING]})
+    assert [one for one in said(answers) if one[0] in ("stopped", "taken off")] == [("taken off", ["Owner"])]

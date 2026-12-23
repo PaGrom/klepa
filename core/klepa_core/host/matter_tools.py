@@ -132,9 +132,13 @@ def _first(
     item: int | None = None,
     own: time | None = None,
     moved: bool = False,
+    came: bool = False,
 ) -> tuple[date, time, bool, datetime | None]:
     """`_today`, or for a repeat with a lead (#265): a day of it already inside the lead when the reminder is set
-    comes once soon, not skipped. `own`: the item's own time; `moved`: the day was done before this call moved it."""
+    comes once soon, not skipped. `own`: the item's own time; `moved`: the day was done before this call moved it;
+    `came`: they were told of the day already, at that time, before the thing repeated."""
+    if came and rule.kind != "once":
+        return start, at, exact, None
     if lead == 0 or rule.kind == "once":
         return _today(reminders, rule, start, at, exact)
     if moved:  # moved after it was done: the next one (#460)
@@ -202,6 +206,11 @@ def _comes_again(value: object) -> tuple[str, int | None]:
     if times is not None and (not isinstance(times, int) or isinstance(times, bool) or times < 1):
         raise ToolRefused("comes_again: times is a number from 1, or none for until done")
     return str(every), times
+
+
+def _again_as_given(every: str, times: int | None) -> dict[str, Any]:
+    """As `plan` takes it, so that what is shown can be named again: with times null it was read as three."""
+    return {"every": every} | ({"until_done": True} if times is None else {"times": times})
 
 
 def _times(value: object) -> Any:
@@ -298,6 +307,7 @@ def _waits(conn: sqlite3.Connection, item: int) -> str | None:
     return str(row["item_occurrence"]) if row["waits"] else None
 
 
+STILL_COMING = "from before it repeated: until done or its next day. It stays by itself: never name it in remind"
 TAKEN_OFF = "its reminders were taken off: nothing of it is to come, so never list it; it is there only to be found"
 
 
@@ -309,7 +319,8 @@ def item_view(box: ToolBox, item: sqlite3.Row) -> dict[str, Any]:
     following = None if on_date is None else _next(rule, on_date, today, reminders.zone)
     if following is not None and rule.kind != "once" and item["end_date"] is not None:
         following = None if following > date.fromisoformat(str(item["end_date"])) else following  # #586
-    shown = []
+    shown: list[dict[str, Any]] = []
+    still_coming: list[dict[str, Any]] = []
     end = item_end(box.conn, item["id"])
     for row in box.conn.execute(
         "SELECT * FROM reminder WHERE item_id = ? AND state IN ('active', 'done') ORDER BY days_before DESC, id",
@@ -320,6 +331,9 @@ def item_view(box: ToolBox, item: sqlite3.Row) -> dict[str, Any]:
             if not reminders.still_again(int(row["id"])):
                 continue
             on = reminders.goes_on(int(row["id"]))
+            if rule.kind != "once" and Rule.from_json(str(row["rule"])).kind == "once":  # from before it repeated
+                still_coming += [] if on is None else [{"for": reminders.names(on[1]), "next": reminders.moment(on[0])}]
+                continue
             due = None if on is None else on[0]
         soon = row["first_at"] is not None and row["next_due"] == row["first_at"]  # it comes, for a day in its lead
         if due and end and not soon and past_end(due, int(row["days_before"]), end, reminders.zone):
@@ -329,9 +343,7 @@ def item_view(box: ToolBox, item: sqlite3.Row) -> dict[str, Any]:
                 "days_before": int(row["days_before"]),
                 "time": str(row["at_time"]),
                 "for": reminders.names(json.loads(row["recipients"])),
-                "comes_again": {"every": row["again_every"], "times": row["again_times"]}
-                if row["until_done"]
-                else None,
+                "comes_again": _again_as_given(row["again_every"], row["again_times"]) if row["until_done"] else None,
                 "next": None if due is None else reminders.moment(due),
             }
         )
@@ -352,6 +364,8 @@ def item_view(box: ToolBox, item: sqlite3.Row) -> dict[str, Any]:
             "reminders": shown,
         }
     )
+    if still_coming:
+        view["still_coming"] = {"now": still_coming, "say": STILL_COMING}
     asked = reminders.waiting(int(item["id"]))
     if asked:  # #614: not set until the person presses
         view["waits_for_button"] = [_asked_view(reminders, entry) for entry in asked]
@@ -612,6 +626,7 @@ NOW_ONCE = (
     "time: now, again: true"
 )
 AT_ONCE = "goes out within seconds: say that it is on its way now, not a time for it"
+STOPS_TODAY = "it came before the thing repeated and comes no more for that day; what else is set stays: say so"
 REMINDED_NO_MORE = "it comes to them no more, today neither: say so, unless they asked for just that"
 STILL_TODAY = (
     "it came before the thing repeated: it still comes again for that day, but does not repeat with the thing. Say so "
@@ -744,8 +759,9 @@ def _entries(
     todo: bool,
     item: int | None = None,
     was: tuple[Rule, date] | None = None,
+    came: Sequence[sqlite3.Row] = (),
 ) -> list[_Entry]:
-    """`was`: a changed item's rule and day before the change."""
+    """`was`: a changed item's rule and day before the change; `came`: its reminders that came before it repeated."""
     reminders = _reminders(box)
     timed = any(isinstance(raw, dict) and raw.get("time") is not None for raw in wanted)
     own = item_clock[0] if item_clock is not None and item_clock[1] else None
@@ -782,7 +798,16 @@ def _entries(
             moved = item is not None and was is not None and reminders.current_done(
                 item, was[0], was[1] - timedelta(days=lead), lead
             )  # fmt: skip
-            start, at, exact, first_at = _first(reminders, rule, start, lead, clock[0], clock[1], item, own, moved)
+            told = any(
+                (int(old["days_before"]), str(old["at_time"])) == (lead, clock[0].strftime("%H:%M"))
+                and set(json.loads(old["recipients"])) >= set(_recipients(box, caller, str(raw.get("for", "me"))))
+                and date.fromisoformat(str(old["start_date"])) + timedelta(days=lead)
+                == occurrence_for(rule, start, lead, reminders.zone_now().date())
+                for old in came
+            )
+            start, at, exact, first_at = _first(
+                reminders, rule, start, lead, clock[0], clock[1], item, own, moved, told
+            )  # fmt: skip
         shifted = first_at is not None or (start, at) != (day - timedelta(days=lead), clock[0])
         entries.append(
             _Entry(
@@ -1004,7 +1029,7 @@ def _add(
         return {"status": "ended", "reminder": created.id}
     answer = {"status": "set", "reminder": created.id, "when": reminders.moment(created.first),
               "for": reminders.names(entry.recipients),
-              "comes_again": {"every": entry.every, "times": entry.times} if entry.until_done else None}  # fmt: skip
+              "comes_again": _again_as_given(entry.every, entry.times) if entry.until_done else None}  # fmt: skip
     if created.first == entry.first_at and rule.kind != "once" and not entry.only_soon:  # today, then the rule's
         then = next_occurrence(rule, entry.start, entry.at, reminders.zone, reminders.zone_now(), entry.days_before)
         answer |= {} if then is None else {"then": reminders.moment(then)}
@@ -1542,6 +1567,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     wanted = None if "remind" not in params else _entries(
         box, caller, list(params["remind"]), rule, day, item_clock, todo, item,
         None if old_day is None else (Rule.from_json(row["rule"]) if row["rule"] else Rule("once"), old_day),
+        came=outlived,
     )  # fmt: skip
     plan = _reconciled(reminders, item, moves, wanted, {int(reminder["id"]) for reminder in outlived})
     going = {int(reminder["id"]) for reminder in plan["gone"]}
@@ -1657,6 +1683,10 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         still = {int(one["id"]) for one in outlived if reminders.still_again(int(one["id"]))}
         old = [one for one in outlived if wanted is None and not stands and int(one["id"]) in still]
         stay = {reminder_id for reminder_id in plan["stay"] if reminder_id in still and stands}
+        if wanted and new_rule is None:  # it repeated already: a day from before goes only with its people
+            people = {who for entry in wanted for who in entry.recipients}
+            stay |= {int(one["id"]) for one in outlived if int(one["id"]) in still and stands
+                     and people & set(json.loads(one["recipients"]))}  # fmt: skip
         goes = [one for one in plan["gone"] if int(one["id"]) not in {*waiting, *stay}]
         was_on = [one for one in goes if one["next_due"] is not None or reminders.still_again(int(one["id"]))]
         for reminder in [*goes, *ended, *replaced, *old]:
@@ -1691,6 +1721,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             {"status": "ended", "reminder": int(reminder["id"]), "say": NOT_REPEATED}
             for reminder in outlived if not stands or reminders.goes_on(int(reminder["id"])) is None
         ]  # fmt: skip
+    if row["state"] == "done" and rule.kind == "once" and not matters.is_over(box.conn, item):
+        reminders.forget(item, [reminder_id for reminder_id in over if reminder_id not in waiting])
     if matters.is_over(box.conn, item):  # nothing of it comes, what a waiting one would replace neither
         added = [one | {"say": WAITS_FOR_PRESS} if one["status"] == WAITS else one for one in added]
     if wanted is not None or opened:  # those nothing more comes of; beside them those that still come
@@ -1757,13 +1789,17 @@ def _taken_off(
     for one in reminders.on_item(item):
         if one["next_due"] is not None or reminders.still_again(int(one["id"])):
             left |= set(json.loads(one["recipients"]))
-    answers = []
+    answers, told = [], set(left)
     for reminder in gone:
-        stops = int(reminder["id"]) in earlier
-        people = [who for who in json.loads(reminder["recipients"]) if stops or who not in left]
-        if people:
-            answers.append({"status": "taken off", "reminder": int(reminder["id"]), "for": reminders.names(people),
+        people = json.loads(reminder["recipients"])
+        without = [who for who in people if who not in told]
+        told |= set(without)
+        if without:
+            answers.append({"status": "taken off", "reminder": int(reminder["id"]), "for": reminders.names(without),
                             "say": REMINDED_NO_MORE})  # fmt: skip
+        elif int(reminder["id"]) in earlier and left.issuperset(people):
+            answers.append({"status": "stopped", "reminder": int(reminder["id"]), "for": reminders.names(people),
+                            "say": STOPS_TODAY})  # fmt: skip
     return answers
 
 
@@ -1779,7 +1815,7 @@ def _cadence(
     applies = {"now": "now: the last one comes again", "stopped": "now: it comes no more"}.get(
         meaning, "from its next time"
     )
-    again = None if every == "never" else {"every": every, "times": times}
+    again = None if every == "never" else _again_as_given(every, times)
     return {"status": "changed", "reminder": int(reminder["id"]), "comes_again": again, "applies": applies}
 
 
@@ -1820,8 +1856,18 @@ def _reconciled(
         have.append((reminder, key, cadence))
     gone, cadence_changes, new = [], [], []
     left = list(have)
+    once: dict[tuple[object, ...], _Entry] = {}  # one named twice is one
     for entry in wanted:
-        match = next((found for found in left if found[1] == entry.key()), None)
+        once.setdefault((entry.key(), entry.cadence()), entry)
+
+    def is_of(found: tuple[sqlite3.Row, tuple[object, ...], object], entry: _Entry) -> bool:
+        """One that came is meant by its time, whoever chose that: the view does not say."""
+        came = found[0]["state"] == "done" and int(found[0]["id"]) not in moved
+        _, _, exact, _ = found[1]
+        return found[1] == (replace(entry, exact=bool(exact)) if came else entry).key()
+
+    for entry in once.values():
+        match = next((found for found in left if is_of(found, entry)), None)
         if match is None:
             new.append(entry)
             continue
