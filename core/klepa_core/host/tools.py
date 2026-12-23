@@ -1705,7 +1705,10 @@ TOOLS: tuple[Tool, ...] = (
                 "enum": ["yearly", "monthly"],
                 "description": "A date that comes back: a birthday or anniversary yearly, a bill's day monthly",
             },
-            "private": {"type": "boolean"},
+            "private": {
+                "type": "boolean",
+                "description": "true for a gift or a surprise for someone too, unless they say who may know",
+            },
         },
         ("statement", "quote"),
         _remember,
