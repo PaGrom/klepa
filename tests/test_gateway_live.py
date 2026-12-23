@@ -514,16 +514,20 @@ def searcher(used):
     """A script for the tests of #766: asked to "find <n>" the model calls Core's search by the newest name it is
     offered, and `used` keeps the names there were; it answers anything else at once."""
 
+    def offered(request, tool):
+        return [name for name in request.tools if re.fullmatch(rf"{tool}(-\d+)?", name)]
+
     def script(request):
         if reading_of(request):
             return read_the_page(request)
         asked = re.search(r"find (\d+)", request.human)
         if asked is None:
             if "remind me" in request.human and not request.tool_results:
-                return fakemodel.Call("klepa__offer_answers", {"answers": ["Tonight", "Tomorrow"]})
+                newest = offered(request, "klepa__offer_answers")[-1]
+                return fakemodel.Call(newest, {"answers": ["Tonight", "Tomorrow"]})
             return fakemodel.Say(f"GOT {request.human}")
         if not request.tool_results:
-            names = [name for name in request.tools if re.fullmatch(r"klepa__search(-\d+)?", name)]
+            names = offered(request, "klepa__search")
             used[int(asked.group(1))] = names
             return fakemodel.Call(names[-1], {"query": "package"})
         return fakemodel.Say(f"FOUND {asked.group(1)}: {request.tool_results[-1][:80]}")
@@ -541,6 +545,22 @@ async def finds(live, number, **where):
 
 async def got(live, words):
     await wait_until(lambda: any(text.startswith("GOT") and words in text for text in live.sent()), timeout=120)
+
+
+async def question_with_buttons(live, number):
+    """The model asks with quick answers; the message and its first button. Asked anew for each press: the person's next
+    words disable the buttons."""
+    live.telegram.add_text(MEMBER, f"remind me, {number}")
+    words = f"GOT remind me, {number}"
+    await wait_until(lambda: words in live.sent(), timeout=90)
+    asked = next(item["message"] for item in live.telegram.sent if item["params"].get("text") == words)
+
+    def rows():
+        edits = [edit for edit in live.telegram.unbuttoned if edit.get("message_id") == asked["message_id"]]
+        return edits[0]["reply_markup"]["inline_keyboard"] if edits else None
+
+    await wait_until(rows, timeout=30)
+    return asked, rows()[0][0]["callback_data"]
 
 
 async def begun_anew(live, key, *, remake=False):
@@ -582,11 +602,6 @@ async def test_a_forget_leaves_the_tools_whatever_comes_first_after_it(stand_arg
         await ready(live)
         key = member_session(live.cfg, MEMBER)
         tab = {"message_thread_id": seed_chat_topic(live), "is_topic_message": True}
-        live.telegram.add_text(MEMBER, "remind me about the dentist")
-        await got(live, "remind me about the dentist")
-        await wait_until(lambda: live.telegram.unbuttoned, timeout=30)
-        question = next(item for item in live.telegram.sent if "GOT remind me" in item["params"].get("text", ""))
-        button = live.telegram.unbuttoned[0]["reply_markup"]["inline_keyboard"][0][0]
         assert "results" in await finds(live, 1)
 
         await begun_anew(live, key)
@@ -594,8 +609,9 @@ async def test_a_forget_leaves_the_tools_whatever_comes_first_after_it(stand_arg
         await got(live, "a file first")
         assert "results" in await finds(live, 2)
 
+        question, answer = await question_with_buttons(live, 1)
         await begun_anew(live, key)
-        live.telegram.press(MEMBER, question["message"], button["callback_data"])
+        live.telegram.press(MEMBER, question, answer)
         await got(live, "Tonight")
         assert "results" in await finds(live, 3)
 
@@ -606,7 +622,14 @@ async def test_a_forget_leaves_the_tools_whatever_comes_first_after_it(stand_arg
 
         await core_down(live)  # a restore: what waited is started by Core once the conversations were begun anew
         live.telegram.add_text(MEMBER, "a message that waited")
-        await wait_until(lambda: list(live.cfg.spool_dir.glob("*.json")), timeout=60)
+        forget = core_app._forget_chat(live.cfg)
+
+        async def once_the_message_is_there(key):
+            waits = "SELECT 1 FROM host_message WHERE spooled_at IS NOT NULL AND answered_at IS NULL"
+            await wait_until(lambda: query(live.cfg, waits), timeout=60)
+            return await forget(key)
+
+        stand_args[-1].setattr(core_app, "_forget_chat", lambda cfg: once_the_message_is_there)
         with contextlib.closing(sqlite3.connect(live.cfg.core_db_path)) as conn, conn:
             conn.execute("INSERT INTO host_setting(key, value) VALUES (?, '1')", (sessions.RESTORE_MARK,))
         before = query(live.cfg, "SELECT MAX(id) AS id FROM event_log")[0]["id"]
@@ -617,6 +640,11 @@ async def test_a_forget_leaves_the_tools_whatever_comes_first_after_it(stand_arg
         turns = [n for n, row in enumerate(since) if row["kind"] == "turn_registered" and str(MEMBER) in row["data"]]
         assert turns
         assert forgotten < turns[0]
+        ran = (
+            "SELECT r.run_id FROM host_run r JOIN host_message m ON m.id = r.host_message_id "
+            f"WHERE m.chat_id = {MEMBER} ORDER BY m.id DESC LIMIT 1"
+        )
+        assert query(live.cfg, ran)[0]["run_id"].startswith("replay-")  # Core's own turn, and the first one
         assert "results" in await finds(live, 5)
 
         assert used == {number: ["klepa__search"] for number in range(1, 6)}  # under its own name, and no other
@@ -642,11 +670,6 @@ async def test_a_conversation_a_gateway_call_created_keeps_its_tools_and_is_the_
             rt.openclaw_json, runtime, layout, "gateway", "call", "sessions.reset", "--params", params
         )
         assert key in await core_app._gateway_made(cfg)()
-        live.telegram.add_text(MEMBER, "remind me about the dentist")
-        await got(live, "remind me about the dentist")
-        await wait_until(lambda: live.telegram.unbuttoned, timeout=30)
-        question = next(item for item in live.telegram.sent if "GOT remind me" in item["params"].get("text", ""))
-        button = live.telegram.unbuttoned[0]["reply_markup"]["inline_keyboard"][0][0]
         for number in (1, 2):
             live.telegram.add_document(MEMBER, f"{number}.pdf", f"the file {number}".encode(), caption=f"file {number}")
             await got(live, f"file {number}")
@@ -655,9 +678,15 @@ async def test_a_conversation_a_gateway_call_created_keeps_its_tools_and_is_the_
         await wait_until(lambda: "tools_renamed" in events(cfg), timeout=30)
         assert "tools_missing" not in events(cfg)
         assert host_alerts(live) == []
+        # OpenClaw's own tools keep their names: the plugin knows the web search, whose results it stores nowhere, by it
+        last = next(request for request in reversed(fake_model.requests) if "find 2" in request.human)
+        own = [name for name in last.tools if not name.startswith("klepa__")]
+        assert own
+        assert not [name for name in own if re.search(r"-\d+$", name)]
 
+        question, answer = await question_with_buttons(live, 2)
         await begun_anew(live, key, remake=True)
-        live.telegram.press(MEMBER, question["message"], button["callback_data"])  # Core's own turn comes first again
+        live.telegram.press(MEMBER, question, answer)  # Core's own turn comes first again
         await got(live, "Tonight")
         print("after a delete and a press the session is the gateway's:", key in await core_app._gateway_made(cfg)())
         assert "results" in await finds(live, 3)
