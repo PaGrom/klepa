@@ -552,6 +552,21 @@ async def test_an_album_in_reply_to_a_photo_keeps_only_its_own_files(ch):
     assert not any(inbound.iterdir())  # the copy is removed, and no model sees it
 
 
+async def test_an_album_in_klepas_tab_is_no_reply_and_loses_no_photo(ch):
+    """Telegram marks every message of a topic as a reply to the topic itself, which has no file to leave out: with one
+    of the album's rows gone from OpenClaw's, both photos stay."""
+    intake, conn, _, inbound, _ = ch
+    mark = {"photo": [], "message_thread_id": 77, "reply_to_message": {"message_id": 77}}
+    raw_album(intake, (5002, 6, mark))
+    pair = [
+        saved(inbound, f"file_{n}---9a1{n}.jpg", b"\xff\xd8 %d" % n, content_type="image/jpeg", kind="image")
+        for n in (1, 2)
+    ]
+    await intake.dispatch(facts(pair, message_id=6, update_id="5002", thread_id="77"))
+    await settled(intake)
+    assert len(evidence(conn)) == 2
+
+
 async def test_a_file_given_up_leaves_no_copy_and_its_note_answers_a_real_message(ch, monkeypatch):
     """#344: a later file of an album is known by an id of Core's own, which no reply may name."""
     intake, conn, _, inbound, kept = ch

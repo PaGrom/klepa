@@ -19,7 +19,7 @@ import sqlite3
 import stat
 import time
 import unicodedata
-from collections.abc import Callable, Collection, Coroutine
+from collections.abc import Callable, Collection, Coroutine, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -194,8 +194,7 @@ class ChannelIntake:
         raw = _alone(sent_as, message_id)
         group = _group(sent_as)
         parts = await self._parts(chat, group) if group is not None else []
-        replies = raw is not None and any(key in raw for key in ("reply_to_message", "external_reply"))
-        if isinstance(files, list) and files and raw is not None and replies:
+        if isinstance(files, list) and files and raw is not None and _answers(raw):
             # #550: OpenClaw 2026.12 appends a quoted message's media after a reply's own, with no mark the plugin
             # sees. The raw message says what is its own: one file, or none. Another message's copy is removed, so
             # OpenClaw stages nothing of it for the model, and nothing is stored twice
@@ -210,9 +209,9 @@ class ChannelIntake:
                     return await self._quoting(update_id, chat, sender, message_id, text, facts, raw)  # the quote
         large = {int(part["message_id"]) for part in parts if _oversize(part) is not None}
         kept = [int(part["message_id"]) for part in parts if int(part["message_id"]) not in large]
-        answers = any(key in part for part in parts for key in ("reply_to_message", "external_reply"))
-        if isinstance(files, list) and answers and len(files) > len(kept):  # #552: an album in reply to a photo: the
-            self._drop_quoted(files[len(kept) :], first=self.journal.get(update_id) is None)  # quote's file comes last
+        if isinstance(files, list) and len(files) > len(kept) and any(_answers(part) for part in parts):
+            # #552: an album in reply to a photo: the quote's file comes last
+            self._drop_quoted(files[len(kept) :], first=self.journal.get(update_id) is None)
             files = files[: len(kept)]
         if isinstance(files, list) and files and self.inbound is not None and self.kept is not None:
             known_parts = [raw] if raw is not None and len(files) == 1 else parts
@@ -476,10 +475,7 @@ class ChannelIntake:
     def _points(self, text: str, raw: dict[str, Any]) -> bool:
         """Whether the words point at something that is not there: "add this too". No question, which is answered at
         once, and no reply, which points at the message it answers."""
-        quoted = raw.get("reply_to_message")
-        if isinstance(quoted, dict) and quoted.get("message_id") == raw.get("message_thread_id"):
-            quoted = None  # Telegram's own mark of a message in a topic
-        if len(text) > POINTING_MAX or "?" in text or quoted is not None or "external_reply" in raw:
+        if len(text) > POINTING_MAX or "?" in text or _answers(raw):
             return False
         words = set(re.findall(r"\w+", text.casefold()))
         return not words.isdisjoint(self.pointing)
@@ -962,6 +958,14 @@ def _sent_name(raw: dict[str, Any] | None) -> str | None:
     sent = _sent_file(raw)
     name = sent[1].get("file_name") if sent is not None else None
     return name if isinstance(name, str) and name.strip() and "/" not in name else None
+
+
+def _answers(message: Mapping[str, Any]) -> bool:
+    """Whether the message replies to another. In a topic Telegram marks every one as a reply to the topic itself."""
+    quoted = message.get("reply_to_message")
+    if isinstance(quoted, dict) and quoted.get("message_id") == message.get("message_thread_id"):
+        quoted = None
+    return quoted is not None or "external_reply" in message
 
 
 def _oversize(raw: dict[str, Any] | None) -> dict[str, Any] | None:
