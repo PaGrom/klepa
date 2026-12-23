@@ -106,7 +106,7 @@ class Ledger:
             return 0
         now, mono, boot = self.clock(), self.mono(), self.boot()
         rows = self.conn.execute(  # a batch of files counts from Core's start of its turn, never while it is read
-            f"SELECT m.id, m.kind, m.chat_id, m.sender_id, m.message_id, m.source_update_id, m.created_at, "
+            f"SELECT m.id, m.kind, m.chat_id, m.sender_id, m.message_id, m.source_update_id, m.created_at, m.date, "
             f"{SINCE} AS since, m.replayed_at, EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id "
             "AND r.expires_at > ? AND r.ended_at IS NULL AND (? IS NULL OR r.boot_id = ?)) AS live "
             "FROM host_message m WHERE (m.kind = 'text' OR (m.kind = 'attachment' AND EXISTS (SELECT 1 FROM "

@@ -201,6 +201,35 @@ def read_album(db_path: Path, chat: int, group: str) -> list[dict[str, Any]]:
     return sorted(parts, key=lambda message: int(message["message_id"]))
 
 
+def read_later(db_path: Path, chat: int, after: int) -> list[dict[str, Any]]:
+    """#728: the messages of a chat behind `after` that OpenClaw took from Telegram and has not handed over yet, in the
+    order sent. It keeps each update here before it looks at it, so a file is known while its comment is handed over."""
+    if not db_path.exists():
+        return []
+    try:
+        conn = _connect(db_path)
+    except sqlite3.Error:
+        return []
+    try:
+        rows = conn.execute(
+            "SELECT payload_json FROM channel_ingress_events WHERE channel_id = 'telegram' "
+            "AND status NOT IN ('completed', 'failed')"
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+    later = [
+        message
+        for message in (_message(row[0]) for row in rows)
+        if message is not None
+        and (message.get("chat") or {}).get("id") == chat
+        and isinstance(message.get("message_id"), int)
+        and int(message["message_id"]) > after
+    ]
+    return sorted(later, key=lambda message: int(message["message_id"]))
+
+
 def _connect(db_path: Path) -> sqlite3.Connection:
     """OpenClaw's state database, read-only (a path with ?, # or % is quoted, as a URI needs)."""
     return sqlite3.connect(f"file:{urllib.parse.quote(str(db_path))}?mode=ro", uri=True, timeout=0.2)
