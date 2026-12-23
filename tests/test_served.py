@@ -108,7 +108,7 @@ def test_a_batch_shares_one_budget_and_the_files_beyond_it_are_read_with_get():
 
 
 def test_the_caption_comes_first_and_a_forwarded_batch_is_marked():
-    text = attachment_text(["what is this?"], [item()], forwarded_mark="[forwarded message]")
+    text = attachment_text(["what is this?"], [item()], forwarded=[True])
     assert text.startswith("[forwarded message]\nwhat is this?\n⟦voice message")
 
 

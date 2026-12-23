@@ -339,7 +339,7 @@ class Gatekeeper:
         if (
             word
             and self.attachments is not None
-            and self.attachments.cancel_word(c.chat_id, c.message_id, c.text or "")
+            and self.attachments.cancel_word(c.chat_id, c.message_id, c.text or "", c.thread_id)
         ):
             self.events.log("cancel_word", {"update_id": update_id})
             self.journal.mark(update_id, "done", "cancel")
@@ -591,6 +591,10 @@ class Gatekeeper:
         assert c.chat_id is not None
         assert c.message_id is not None
         self._settled(update_id)
+        att = c.attachment
+        if att is not None and att.file_id.startswith(CHANNEL_FILE) and self.channel_files is not None:
+            with contextlib.suppress(OSError):  # the sender is asked to send it again: this copy is nobody's (#344)
+                (self.channel_files / att.file_id.removeprefix(CHANNEL_FILE)).unlink()
         self.batcher.release(c.chat_id)  # the file will not come: the batch closes on what it has
         self.events.log("attachment_failed", {"update_id": update_id, "reason": reason})
         self.outbox.enqueue_text(
