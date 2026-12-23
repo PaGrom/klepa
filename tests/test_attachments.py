@@ -174,6 +174,95 @@ def test_the_word_cancels_the_one_file_being_read_and_core_answers_it(setup):
     )
 
 
+def held_text(queue, conn, message_id, text, *, forwarded=False, chat_id=OWNER):
+    """A text kept for its sender's file, as the channel intake leaves it."""
+    message = {"message_id": message_id, "date": 1, "chat": {"id": chat_id}, "from": {"id": chat_id}, "text": text}
+    queue.journal.append_batch([{"update_id": message_id, "message": message}], "t")
+    queue.enqueue(message_id, chat_id, message_id, chat_id, 1, forwarded=forwarded)
+    conn.execute("UPDATE host_message SET spooled_at = 1 WHERE message_id = ?", (message_id,))
+
+
+def test_a_cancel_word_that_came_before_its_files_batch_was_made_still_cancels(setup):
+    """#562: within a second of the voice note it found nothing being read yet, and was held for the file's turn."""
+    attachments, queue, conn, _, stopped = setup
+    held_text(queue, conn, 11, "Cancel!")
+    attachments.tick()
+    assert conn.execute("SELECT kind FROM host_message WHERE message_id = 11").fetchone()[0] == "text"  # no file yet
+    voice = batch(queue, conn)
+    attachments.tick()
+    attachments.tick()
+    assert len(stopped) == 1
+    assert conn.execute("SELECT cancelled_at FROM host_message WHERE id = ?", (voice,)).fetchone()[0] is not None
+    word = conn.execute("SELECT kind, answered_at FROM host_message WHERE message_id = 11").fetchone()
+    assert (word["kind"], word["answered_at"] is not None) == ("word", True)  # never the model's
+    assert outbound(conn, f"cancelled:{OWNER}:11")[2]["reply_to"] == 11
+
+
+@pytest.mark.parametrize("why", ["another's words", "more words", "sent before the file", "the file is read"])
+def test_a_held_text_that_cancels_nothing_stays_the_persons(setup, why):
+    attachments, queue, conn, _, stopped = setup
+    message_id = 9 if why == "sent before the file" else 11
+    held_text(queue, conn, message_id, "Cancel the dentist" if why == "more words" else "Cancel",
+              forwarded=why == "another's words")  # fmt: skip
+    batch(queue, conn, state="done" if why == "the file is read" else "running")
+    attachments.tick()
+    assert stopped == []
+    assert conn.execute("SELECT kind FROM host_message WHERE message_id = ?", (message_id,)).fetchone()[0] == "text"
+
+
+def test_a_held_cancel_word_leaves_a_batch_with_a_file_sent_after_it(setup):
+    """Both files came within the batcher's two seconds, the word between them: the second may well be the right one."""
+    attachments, queue, conn, _, stopped = setup
+    held_text(queue, conn, 11, "Cancel")
+    for index, message_id in enumerate((10, 12)):
+        record(conn, f"ev{index}", chat_id=OWNER, message_id=message_id, kind="voice")
+        job_of(conn, f"ev{index}", "voice", "running")
+    queue.enqueue_attachment(OWNER, [(10, 10, "ev0"), (12, 12, "ev1")])
+    attachments.tick()
+    assert stopped == []
+    assert conn.execute("SELECT kind FROM host_message WHERE message_id = 11").fetchone()[0] == "text"
+
+
+def test_a_cancel_word_waits_for_a_file_whose_batch_is_not_made_yet(setup):
+    """An older file is still read: the word more likely means the one just sent, so Core asks once it knows both."""
+    attachments, queue, conn, _, stopped = setup
+    batch(queue, conn, "ev1")
+    coming = [True]
+    attachments.coming = lambda chat, message_id, thread: coming[0]
+    assert attachments.cancel_word(OWNER, 13, "Cancel") is False
+    held_text(queue, conn, 13, "Cancel")
+    attachments.tick()
+    assert stopped == []
+    batch(queue, conn, "ev2", message_id=12)
+    coming[0] = False
+    attachments.tick()
+    assert stopped == []
+    assert outbound(conn, f"cancel_which:{OWNER}:13") is not None
+
+
+def test_two_held_cancel_words_each_end_their_own_file(setup):
+    attachments, queue, conn, _, stopped = setup
+    held_text(queue, conn, 11, "Cancel")
+    held_text(queue, conn, 13, "Cancel")
+    batch(queue, conn, "ev1")
+    batch(queue, conn, "ev2", message_id=12)
+    attachments.tick()
+    assert len(stopped) == 2
+    assert outbound(conn, f"cancel_which:{OWNER}:13") is None
+
+
+def test_a_held_cancel_word_after_two_files_asks_which(setup):
+    attachments, queue, conn, _, stopped = setup
+    held_text(queue, conn, 13, "Cancel")
+    batch(queue, conn, "ev1")
+    batch(queue, conn, "ev2", message_id=12)
+    attachments.tick()
+    attachments.tick()
+    assert stopped == []
+    assert outbound(conn, f"cancel_which:{OWNER}:13") is not None
+    assert conn.execute("SELECT kind FROM host_message WHERE message_id = 13").fetchone()[0] == "word"
+
+
 def test_a_cancel_word_right_after_a_file_that_is_read_already_is_the_persons(setup):
     """#201: the batch still waits a moment for words sent after the file, but nothing of it is being read."""
     attachments, queue, conn, _, _ = setup
@@ -311,7 +400,7 @@ def test_the_tick_finds_its_messages_by_index_however_many_core_keeps(setup):
     attachments.tick()
     conn.set_trace_callback(None)
     selects = [statement for statement in statements if statement.lstrip().upper().startswith("SELECT")]
-    assert len(selects) == 2
+    assert len(selects) == 3  # what is due, what is shown, and a batch a held cancel word may be for (#562)
     for statement in selects:
         plan = " ".join(str(row[3]) for row in conn.execute("EXPLAIN QUERY PLAN " + statement))
         assert "INDEX host_message_" in plan, plan

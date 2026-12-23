@@ -14,7 +14,7 @@ from klepa_core.host.tools import TOOLS, ToolRefused
 from klepa_core.periods import Keeper
 from klepa_core.recurrence import Rule
 from klepa_core.reminders import Reminders, skip_through
-from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture)
+from test_memory_tools import call, mem, module_said, turn  # noqa: F401  (mem is a fixture)
 from test_tools import NOW, read_as, store
 
 ZONE = ZoneInfo("Europe/Berlin")  # NOW is Friday 2027-01-15 09:00 there; quiet hours 23:00-08:00
@@ -729,6 +729,39 @@ def test_after_a_record_a_reminder_for_another_waits_for_the_button(box):
     assert chat == OWNER
     assert "pay" in text
     assert conn.execute("SELECT action FROM button_action").fetchone()[0].startswith("remind:")
+
+
+def web_said(box, *, person="owner", refused=None):
+    box[0].conn.execute(
+        "INSERT INTO web_search_log(person_id, at, day, run_id, tool_call_id, query, refused) "
+        "VALUES (?, ?, '2027-01-15', 'run-1', 'a', 'q', ?)",
+        (person, NOW, refused),
+    )
+
+
+@pytest.mark.parametrize("source", ["read", "query", "web"])
+def test_after_outside_text_a_reminder_for_another_waits_for_the_button(box, tmp_path, source):
+    """#794: anybody can write a letter or a web page, and it may say "remind Member now"."""
+    turn(box, OWNER, "run-1", "what is new?", 10)
+    if source == "web":
+        web_said(box)
+    else:
+        module_said(box, tmp_path, source)
+    asked = {"text": "pay account Y", "date": "2027-01-15", "time": "18:00"}
+    assert remind(box, asked | {"for": "member"})["status"] == "waits_for_the_persons_button"
+    conn = box[0].conn
+    assert rows(conn, "SELECT COUNT(*) FROM reminder") == [(0,)]
+    box[0].reminders.say_unsaid(older_than=0)
+    assert [chat for chat, _ in texts(conn, "")] == [OWNER]  # nothing goes to the other person
+
+
+def test_outside_text_that_never_came_asks_for_no_button(box, tmp_path):
+    turn(box, OWNER, "run-1", "remind Member to pay", 10)
+    module_said(box, tmp_path, "read", outcome="failed", size=0)
+    module_said(box, tmp_path, "read", person="member")
+    web_said(box, refused="digits")
+    asked = {"text": "pay", "date": "2027-01-15", "time": "18:00", "for": "member"}
+    assert remind(box, asked)["status"] != "waits_for_the_persons_button"
 
 
 def test_only_the_creators_press_sets_it(box):
@@ -3241,7 +3274,7 @@ def test_one_past_a_nearer_end_has_ended_too(box):
     assert [entry["status"] for entry in answer["reminders"]] == ["ended", "ended"]
 
 
-def test_nothing_is_kept_for_a_thing_already_done(box):
+def test_of_a_thing_already_done_only_what_is_still_ahead_is_kept(box):
     owner(box)
     both = [{"days_before": 1}, {}]
     call(box, "plan", {"text": "pay", "date": "2027-01-18", "remind": both})
@@ -3249,7 +3282,9 @@ def test_nothing_is_kept_for_a_thing_already_done(box):
     call(box, "done", {"id": "i1"})
     at(box, 2027, 1, 18, 8, 30)
     answer = call(box, "plan", {"id": "i1", "remind": both})
-    assert [entry["status"] for entry in answer["reminders"]] == ["ended", "ended"]
+    # named again, the one with a time ahead of it is wanted: it comes, and the answer says so (#828)
+    assert [entry["status"] for entry in answer["reminders"]] == ["ended", "kept"]
+    fired_at(box, 2027, 1, 18, 9, 0, 1)
 
 
 def bins_with_one_day_left(box):

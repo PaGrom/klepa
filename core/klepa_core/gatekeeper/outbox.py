@@ -44,6 +44,12 @@ def tell_failed_original(outbox: Outbox, text: str, key: str, chat_id: int, payl
 _RETIRED = "retired:"  # the idempotency keys of the edits that grey a message's buttons
 
 
+def _sent_message(reply_to: int | None) -> int | None:
+    """The Telegram message a reply names: a later file of an album is known by its message's id plus its index times
+    2**32 (host.queue.PART_STRIDE), which is no message of Telegram's (#344)."""
+    return None if reply_to is None else reply_to % 2**32
+
+
 class Outbox:
     def __init__(
         self,
@@ -83,7 +89,7 @@ class Outbox:
     ) -> bool:
         """With `not_before`, it waits in the outbox until then, or until release()."""
         now = utc_now_iso()
-        payload: dict[str, Any] = {"text": text, "reply_to": reply_to}
+        payload: dict[str, Any] = {"text": text, "reply_to": _sent_message(reply_to)}
         if reply_markup is not None:
             payload["reply_markup"] = reply_markup
         if thread is not None:  # a tab Core chose; otherwise the family bot sends into the chat's own
@@ -102,7 +108,7 @@ class Outbox:
     def enqueue_document(self, key: str, chat_id: int, document: dict[str, Any], reply_to: int | None = None) -> bool:
         """A stored original to send: its path, sha256, size, MIME and the name it came with (spec 6.5)."""
         now = utc_now_iso()
-        payload = document | {"reply_to": reply_to}
+        payload = document | {"reply_to": _sent_message(reply_to)}
         cursor = self.conn.execute(
             """INSERT OR IGNORE INTO outbound(idempotency_key, origin, bot, method, chat_id, payload, state,
                    created_at, updated_at)
@@ -122,7 +128,7 @@ class Outbox:
         reply_markup: dict[str, Any] | None = None,
     ) -> bool:
         """A picture Core drew, by its path, sha256 and size: what is sent is checked to be those bytes."""
-        payload = photo | {"caption": caption, "reply_to": reply_to, "reply_markup": reply_markup}
+        payload = photo | {"caption": caption, "reply_to": _sent_message(reply_to), "reply_markup": reply_markup}
         return self._enqueue(key, "sendPhoto", chat_id, payload)
 
     def enqueue_unbutton(

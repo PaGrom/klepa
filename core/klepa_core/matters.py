@@ -108,6 +108,26 @@ def reopen(conn: sqlite3.Connection, item: int, occurrence: str, now: float | No
         conn.execute("UPDATE item SET updated_at = ? WHERE id = ?", (now, item))
 
 
+def open_again(conn: sqlite3.Connection, item: int, now: float) -> bool:
+    """A one-off that was over is to do again, for a reminder of it was asked for since (#828): on no day of it is it
+    done any more, or the undo of a drop would find it done. One that was dropped stays so. Whether it was over."""
+    row = conn.execute("SELECT state FROM item WHERE id = ?", (item,)).fetchone()
+    if row is None or row["state"] != "done":
+        return False
+    set_state(conn, item, "open", now)
+    not_done(conn, item, now)
+    return True
+
+
+def is_over(conn: sqlite3.Connection, item: int) -> bool:
+    return bool(conn.execute("SELECT state <> 'open' FROM item WHERE id = ?", (item,)).fetchone()[0])
+
+
+def not_done(conn: sqlite3.Connection, item: int, now: float | None = None) -> None:
+    for (occurrence,) in conn.execute("SELECT occurrence FROM item_done WHERE item_id = ?", (item,)).fetchall():
+        reopen(conn, item, str(occurrence), now)
+
+
 def done_row(conn: sqlite3.Connection, item: int, occurrence: str) -> sqlite3.Row | None:
     row: sqlite3.Row | None = conn.execute(
         "SELECT done_by, done_at, evidence FROM item_done WHERE item_id = ? AND occurrence = ?", (item, occurrence)
@@ -124,8 +144,11 @@ def set_state(conn: sqlite3.Connection, item: int, state: str, now: float) -> No
             "UPDATE due_period SET state = 'dropped', updated_at = ? WHERE item_id = ? AND state = 'open'", (now, item)
         )
     elif state == "open":
-        conn.execute(
-            "UPDATE due_period SET state = 'open', updated_at = ? WHERE item_id = ? AND state = 'dropped'", (now, item)
+        conn.execute(  # one paid meanwhile comes back paid
+            "UPDATE due_period SET state = CASE WHEN EXISTS (SELECT 1 FROM item_done d WHERE d.item_id = "
+            "due_period.item_id AND d.occurrence = due_period.cycle) THEN 'done' ELSE 'open' END, updated_at = ? "
+            "WHERE item_id = ? AND state = 'dropped'",
+            (now, item),
         )
 
 
@@ -196,7 +219,10 @@ def came_last(conn: sqlite3.Connection, reminder: int, now: datetime) -> None:
         if last > now.date() or (last == now.date() and clock > now.strftime("%H:%M")):
             return
     others = conn.execute(
-        "SELECT 1 FROM reminder WHERE item_id = ? AND id <> ? AND state = 'active'", (row["item_id"], reminder)
+        "SELECT 1 FROM reminder r WHERE r.item_id = ? AND r.id <> ? AND (r.state = 'active' OR (r.state = 'done' "
+        "AND EXISTS (SELECT 1 FROM reminder_firing f WHERE f.reminder_id = r.id AND f.next_repeat_at IS NOT NULL "
+        f"AND {FIRING_OPEN})))",  # one that still comes again to somebody else (#825)
+        (row["item_id"], reminder),
     ).fetchone()
     if others is None:
         set_state(conn, int(row["item_id"]), "done", now.timestamp())

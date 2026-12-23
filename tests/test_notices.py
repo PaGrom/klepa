@@ -781,6 +781,20 @@ def test_a_bill_nothing_reminds_of_is_told_paid_and_with_its_new_period(scene, k
     ]
 
 
+def test_a_bill_moved_past_a_passed_end_by_its_paper_is_reminded_of(scene):
+    """#760: still owed, so the morning's message comes for it, and this one says so."""
+    for n in range(3):
+        item, row = bill(scene, f"water {n}")
+        label(scene, row, "January", due="2027-01-18")
+        scene.conn.execute("UPDATE due_period SET cycle = '2027-01-10' WHERE id = ?", (row,))
+        matters.update_item(scene.conn, item, NOW, end_date="2027-01-12")
+        silent(scene, "period", item, row)
+    assert told(scene) == [
+        "I went through the old documents: 3. I will remind of 3 bills.",
+        'Say "show what you added" if you want to check.',
+    ]
+
+
 def test_a_final_bill_is_named_while_the_contract_still_runs(scene):
     """The third look's T1: its last month is reminded of, its final bill after the end is not."""
     for n in range(3):

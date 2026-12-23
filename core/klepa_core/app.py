@@ -954,7 +954,8 @@ def _agent_probes(
         """Deleted, not reset: a reset would make the probe's session again. With it every one an earlier gate left: one
         that ends early leaves its run to the gateway, which may keep the session, or make it, after the delete."""
         call = _session_call(cfg)
-        gone = await asyncio.to_thread(sessions.delete_one, call, layout, key)
+        again = sessions.DELETE_AGAIN_SECONDS  # its run has only just ended
+        gone = await asyncio.to_thread(sessions.delete_one, call, layout, key, again=again)
         # `running` itself and no copy: a probe that begins while the gateway lists them is in it by then
         return await asyncio.to_thread(sessions.delete_probes, call, layout, running) and gone
 
@@ -1409,15 +1410,21 @@ async def run_service(
                     host.adapter.intake.updates = _raw_updates(cfg)  # #353, #364: a file's own name and size
                     host.adapter.intake.album = _raw_album(cfg)  # #388, #560: and an album's parts
                     host.adapter.intake.later = _raw_later(cfg)  # #728: a file on its way behind its comment
-                    host.adapter.files = _file_turns(cfg, conn, host, journal, events)  # 1b-5: and its files' turns
-                    host.adapter.files.release = host.adapter.replay.press  # #718: a question asked in the other place
-                    host.adapter.files.waits = functools.partial(host.adapter.intake.waits_for_files, started=True)
-                    host.adapter.files.behind = host.adapter.intake.is_comment
-                    host.adapter.intake.starting = host.adapter.files.starting
+                    files = _file_turns(cfg, conn, host, journal, events)  # 1b-5: and its files' turns
+                    host.adapter.files = files  # by its own name here, so that the type check sees what is set
+                    files.release = host.adapter.replay.press  # #718: a question asked in the other place
+                    files.waits = functools.partial(host.adapter.intake.waits_for_files, started=True)
+                    files.is_comment = host.adapter.intake.is_comment  # #728: not with a file before it
+                    host.adapter.intake.starting = files.starting
                     host.adapter.intake.boot = host.adapter.replay.boot
                     host_layout = reference.layout_of(cfg)
                     host.adapter.masks = Masks(  # 1b-6: what the provider never sees; #494: stable indexes
-                        cfg.members, api, events, conn=conn, roots=(host_layout.state_dir, host_layout.host_dir)
+                        cfg.members,
+                        api,
+                        events,
+                        alerts=alerts,
+                        conn=conn,
+                        roots=(host_layout.state_dir, host_layout.host_dir),
                     )
                 if cfg.service_in_family and service_bot is not None:
                     gatekeeper.service = service_bot.handle
@@ -1556,6 +1563,8 @@ async def run_service(
                                       boot, adapter.intake.goes_with_files)  # fmt: skip
                     host.supervisor.skip_old = skipped.at_resume
                     host.queue.wrote = skipped.wrote
+                    skipped.settled = adapter.replay.window_over
+                    adapter.replay.sweep_old = adapter.files.sweep_old = skipped.sweep
                     ledger = Ledger(conn, journal, outbox, cfg.locale, events, silence.running,
                                     boot=boot, reset=reset_session, waits=adapter.intake.waits_for_files,
                                     owes=adapter.replay.owes, gone=adapter.replay.gone,

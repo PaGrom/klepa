@@ -3,6 +3,7 @@
 import asyncio
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -10,7 +11,7 @@ import pytest
 from klepa_core import db
 from klepa_core.config import Member
 from klepa_core.host import standins
-from klepa_core.host.masks import REFRESH_SECONDS, RETRY_SECONDS, Masks
+from klepa_core.host.masks import REFRESH_SECONDS, RETRY_SECONDS, UNREAD_ALERT_AFTER, Masks
 from klepa_core.telegram.client import BadRequest, NotSent
 
 OWNER = Member("p-owner", 111111, "Owner", "owner")
@@ -125,6 +126,32 @@ def test_a_failed_get_chat_keeps_what_was_read_before_and_is_logged_without_the_
     assert rows["111111"]["last_name"] == "Quaxley"  # kept
     assert rows["22222"]["last_name"] == "Newname"  # read anew
     assert events.logged == [("names_unread", None)]
+
+
+@pytest.mark.parametrize("known", [False, True])
+def test_the_owner_hears_when_nobody_can_be_answered_for_want_of_names(known):
+    """#349: without everyone's names there is no mask table, and the plugin refuses every turn."""
+    api, events, raised = Api(chats()), Events(), []
+    masks = Masks([OWNER, MEMBER], api, events, alerts=SimpleNamespace(raise_=raised.append))  # type: ignore[arg-type]
+    if known:
+        asyncio.run(masks.refresh())  # read once: its names stay, and turns go on
+    api.failing.add(111111)
+    for _ in range(UNREAD_ALERT_AFTER - 1):
+        asyncio.run(masks.refresh())
+    assert raised == []
+    asyncio.run(masks.refresh())
+    assert raised == ([] if known else ["names_unread"])
+    assert events.logged == [("names_unread", None)]  # the change, not every round
+
+
+def test_a_network_away_at_the_start_is_no_word_to_the_owner():
+    """It would come once the network is back, as the names are read."""
+    api, raised = Api(chats()), []
+    masks = Masks([OWNER, MEMBER], api, Events(), alerts=SimpleNamespace(raise_=raised.append))  # type: ignore[arg-type]
+    api.failing.update((111111, 22222))
+    for _ in range(UNREAD_ALERT_AFTER + 3):
+        asyncio.run(masks.refresh())
+    assert raised == []
 
 
 def test_an_odd_answer_is_read_as_no_names():

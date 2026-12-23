@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -21,6 +22,10 @@ OTHER_MODEL = f"{PROVIDER}/scripted-two"  # the same script answers: for a chang
 INTERNAL = "OPENCLAW_INTERNAL_CONTEXT"  # OpenClaw's own context messages are not the person's
 CARRIER = "OpenClaw runtime context:"  # since 2026.10 OpenClaw's context comes as a user message starting so
 SYSTEM_UPDATE = "System prompt update."  # since 2026.12: a changed instruction's sections, after the person's message
+
+
+def _plain(call_id: object) -> str:
+    return re.sub(r"[^A-Za-z0-9]", "", str(call_id))
 
 
 def text_of(content: Any) -> str:
@@ -157,6 +162,10 @@ class FakeModel:
         # what each answer says its prompt took: a high count puts the session near compaction, so OpenClaw runs the
         # memory flush before the next turn (#494 part C; the spike's way, as a flush by transcript size aborts)
         self.prompt_tokens = 10
+        self.call_ids: Callable[[int], str] = lambda n: f"call_{n}_{int(time.time() * 1000)}"
+        self.own_ids_only = False  # as OpenAI: a request whose tool calls bear an id it never gave is refused (#815)
+        self.refused: list[str] = []  # and the ids it was refused for
+        self._given: set[str] = set()
         self.requests: list[Request] = []
         self.raw: list[bytes] = []  # every request body exactly as it left the gateway
         self.searched: list[dict[str, str]] = []  # #63: what the web search provider's plugin asked, stood in for here
@@ -198,6 +207,15 @@ class FakeModel:
         names = [name for name in tools if isinstance(name, str)]
         request = Request(list(body.get("messages") or []), names, json.dumps(body, ensure_ascii=False))
         self.requests.append(request)
+        ids = [call.get("id") for m in request.messages for call in m.get("tool_calls") or []]
+        ids += [m["tool_call_id"] for m in request.messages if "tool_call_id" in m]
+        # OpenClaw itself takes everything but letters and digits out of an id for this API
+        foreign = [str(call_id) for call_id in ids if _plain(call_id) not in self._given]
+        if self.own_ids_only and foreign:
+            self.refused += foreign
+            return web.json_response(
+                {"error": {"message": f"Invalid call id: {foreign[0]}", "type": "invalid_request_error"}}, status=400
+            )
         # The gate's model probe gets its answer whatever the test scripts for people.
         probe = self.answer_probes and "Klepa start check" in request.human
         decision = Say("OK") if probe else self.script(request)
@@ -210,7 +228,8 @@ class FakeModel:
             return web.json_response(error, status=decision.status)
         if isinstance(decision, Call):
             arguments = decision.raw if decision.raw is not None else json.dumps(decision.arguments)
-            call = {"id": f"call_{self._calls}_{int(time.time() * 1000)}", "type": "function"}
+            call = {"id": self.call_ids(self._calls), "type": "function"}
+            self._given.add(_plain(call["id"]))
             message: dict[str, Any] = {
                 "role": "assistant",
                 "content": None,
