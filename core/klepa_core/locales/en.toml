@@ -71,6 +71,7 @@ fact_moved_back = "Put back on {date}."
 fact_reminder_dropped = "Its reminder went: it would have come after that day. Tell me when to remind you."
 fact_button_off = "The question with a button about reminding the other of you is off now. If it is still wanted, tell me again."
 filed_added = "Added: {text}"
+filed_added_paid = "Added, already paid: {text}"
 filed_closed = "Marked paid: {text}"
 filed_period = "Added the bill: {text}, {period}"
 nudge_header = "To pay:"
@@ -171,6 +172,70 @@ birthdays = { one = "{n} birthday", other = "{n} birthdays" }
 # #680: how the words that call a day a birthday begin; lower case
 [birthday]
 words = ["birth"]
+
+# #786: a member named in what a person says (klepa_core/called.py). short: the names of one person, a line each (with a
+# stem where a letter falls out, or a case that changes one); doubtful: a name's forms that are everyday words too, here
+# or in another of the family's languages, and count only with a capital inside a sentence; everyone: phrases that ask
+# for the whole family; asking: how the words that ask for a reminder begin; endings: what takes the place of a name's
+# last letter in its cases, by how the name ends, "-" for one that keeps it
+[names]
+short = [
+    "Alexander Alex Sasha",
+    "Alexandra Alex Sandra Sasha",
+    "Andrew Andy",
+    "Anthony Tony",
+    "Barbara Barb",
+    "Benjamin Ben",
+    "Catherine Katherine Kate Katie Cathy Kathy",
+    "Charles Charlie",
+    "Christopher Chris",
+    "Daniel Dan Danny",
+    "David Dave",
+    "Edward Ed Eddie Ted",
+    "Elizabeth Liz Lizzie Beth Betty",
+    "Gregory Greg",
+    "James Jim Jimmy",
+    "Jennifer Jen Jenny",
+    "Jessica Jess",
+    "John Johnny Jack",
+    "Joseph Joe",
+    "Joshua Josh",
+    "Margaret Maggie Meg Peggy",
+    "Matthew Matt",
+    "Michael Mike Mikey",
+    "Nicholas Nick",
+    "Patricia Pat Patty Trish",
+    "Rebecca Becky",
+    "Richard Rick",
+    "Robert Bob Bobby Rob",
+    "Samuel Sam",
+    "Stephen Steven Steve",
+    "Susan Sue Suzie",
+    "Theodore Theo Ted",
+    "Thomas Tom Tommy",
+    "Victoria Vicky",
+    "William Will Bill Billy",
+    "Mark",
+    "Nina",
+    "Max",
+    "Grace",
+    "Rose",
+    "Sophia Sophie Sofia",
+    "Emma",
+    "Oliver Olly",
+    "Laura",
+    "Peter Pete",
+    "Paul",
+    "George",
+    "Martha",
+    "Julia Julie",
+]
+doubtful = [
+    "ace german grits joke jury massa mice stash tea tee vitally",
+    "mark max grace rose rob sue pat rick jack peg jess ted dan sam tom ben will",
+]
+everyone = ["remind us", "us both", "both of us", "all of us", "us all"]
+asking = ["remind", "nudge", "ping", "notif"]
 
 [progress]
 reading = "📄 reading: {done} of {total} {of_units}…"
@@ -283,6 +348,7 @@ alert_host_silent = "⚠️ The host's adapter has been silent for three minutes
 alert_host_exited = "⚠️ The host's gateway stopped by itself. Core starts it again; until it passes its check, new messages wait and are answered after."
 alert_host_turn_failed = "⚠️ A person's message got no answer: the model failed ({reason}). If the reason is auth, the model's token stopped working: run\n{klepa} host login --config {config}\nIf it is billing, check the model account's credit and limits."
 alert_host_turn_refused = "⚠️ A person's message was refused before it reached the model ({reason}): they were asked to try again later, and the message got no answer."
+alert_names_unread = "⚠️ Telegram does not tell me the names of everyone in the family, and the model must not see last names, so nobody gets an answer until I know which to hide. I ask again every half minute. If this goes on, restart me\n{klepa} service restart --config {config}"
 alert_service_peek_full = "⚠️ The gateway is down, and a hundred messages or more wait for it at Telegram, so I may not see what you press or write here. Check it on the Mac\n{klepa} host status --config {config}"
 alert_spool_held = "⚠️ A message the family bot kept while Core was away could not be taken. Its sender was asked to send it again. The entry is kept in {folder} as a .held file."
 alert_tools_missing = "⚠️ Klepa just answered somebody without some of its tools ({tools}), so it may have said that it cannot find or note a thing. The next message tries again. If this comes back, check the gateway:\n{klepa} host status --config {config}"
@@ -369,6 +435,16 @@ words = [
     "until", "very", "want", "wants", "was", "wednesday", "week", "weekend", "weekly", "weeks", "well", "were",
     "what", "when", "where", "which", "while", "who", "whole", "will", "with", "without", "work", "would", "year",
     "yearly", "years", "yes", "yesterday", "you", "your",
+]
+
+# #781: how a text names a time of the day; a phrase is one entry
+[day_parts]
+words = [
+    "morning", "in the morning", "noon", "at noon", "midday", "afternoon", "in the afternoon", "evening",
+    "in the evening", "night", "at night", "for the night", "bedtime", "at bedtime", "before bed", "before bedtime",
+    "before sleep", "before breakfast", "after breakfast", "with breakfast", "at breakfast", "before lunch",
+    "after lunch", "with lunch", "at lunch", "before dinner", "after dinner", "with dinner", "at dinner", "lunch",
+    "midnight", "at midnight",
 ]
 
 # #728: words that point at something: a file may come right behind them, so Klepa looks for one a moment longer

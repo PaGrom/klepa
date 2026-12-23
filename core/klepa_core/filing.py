@@ -156,6 +156,36 @@ def still_closed(conn: sqlite3.Connection, effect: sqlite3.Row) -> bool:
     return row is not None and row["state"] == "done"
 
 
+def paid_since(conn: sqlite3.Connection, effect: sqlite3.Row) -> str | None:
+    """Who paid the period a filing gave a bill, when not the filing itself (#784): None while it is open, "" when
+    nobody is known. A new bill told with no period is its first one's; one with no periods, any of its days since."""
+    item, row = effect["item_id"], effect["row_id"]
+    if row is None:
+        first = conn.execute(
+            "SELECT id FROM due_period WHERE item_id = ? AND state != 'dropped' ORDER BY cycle LIMIT 1", (item,)
+        ).fetchone()
+        row = None if first is None else first["id"]
+    if conn.execute(
+        "SELECT 1 FROM filing_effect WHERE filing_id = ? AND item_id = ? AND kind = 'closed' AND row_id IS ?",
+        (effect["filing_id"], item, row),
+    ).fetchone():
+        return None
+    if row is None:
+        done = conn.execute(
+            "SELECT done_by FROM item_done WHERE item_id = ? AND done_at >= ? ORDER BY done_at LIMIT 1",
+            (item, effect["created_at"]),
+        ).fetchone()
+        return None if done is None else str(done["done_by"]).removeprefix("klepa:")
+    period = conn.execute(
+        "SELECT r.state, n.done_by FROM due_period r LEFT JOIN item_done n ON n.item_id = r.item_id "
+        "AND n.occurrence = r.cycle WHERE r.id = ?",
+        (row,),
+    ).fetchone()
+    if period is None or period["state"] != "done":
+        return None
+    return str(period["done_by"] or "").removeprefix("klepa:")
+
+
 def _visible(conn: sqlite3.Connection, person: str, item: sqlite3.Row) -> bool:
     from .matters import item_visible
 

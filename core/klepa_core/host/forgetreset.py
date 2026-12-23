@@ -52,8 +52,7 @@ EXPECTED = "talk_absent_since"  # host_setting: Core's record of deleted session
 class ForgetReset:
     """`chats`: each agent's private chat and its session's key; `listed`: every session of the gateway, None when it
     does not say; `reset`: one session begun anew; `busy`: whether a memory flush of the agent runs; `boot`: the
-    gateway's now; `release`: starts the first of a chat's messages that waited, True when there was one; `keep`: a
-    chat's messages wait on, and none of them grows too old for an answer."""
+    gateway's now; `release`: starts the first of a chat's messages that waited, True when there was one."""
 
     def __init__(
         self,
@@ -67,7 +66,6 @@ class ForgetReset:
         busy: Callable[[str], bool] = lambda agent: False,
         boot: Callable[[], str | None] = lambda: None,
         release: Callable[[int], Awaitable[bool]] | None = None,
-        keep: Callable[[int], object] = lambda chat: None,
         alerts: Alerts | None = None,
         wake: Callable[[], None] = lambda: None,
         clock: Callable[[], float] = time.time,
@@ -84,7 +82,6 @@ class ForgetReset:
         self.busy = busy
         self.boot = boot
         self.release = release
-        self.keep = keep
         self.alerts = alerts
         self.wake = wake
         self.clock = clock
@@ -104,8 +101,6 @@ class ForgetReset:
         return self.mono() < self._held.get(chat, 0.0) or self.agents.get(chat) in self._kept
 
     async def tick(self) -> None:
-        for agent in self._kept:  # also while the gateway is away
-            self.keep(self.chats[agent][0])
         for agent, (chat, base) in self.chats.items():
             if not self.ready():
                 return
