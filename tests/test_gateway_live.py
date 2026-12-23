@@ -1769,6 +1769,38 @@ async def test_channel_gateway_kill_mid_turn_is_answered_once(stand_args, fake_m
         assert live.telegram.refused == []
 
 
+async def test_channel_gateway_kill_under_a_files_turn_is_answered_once(stand_args, fake_model, tmp_path):
+    """A file's turn is Core's own run. The gateway dies while the model thinks over it: Core starts it once more, in
+    the tab it was sent in, and nothing answers twice."""
+    slow, asked = {"on": True}, []
+
+    def script(request):
+        if reading_of(request):
+            return read_the_page(request)
+        if "Find the facts of record" in request.human or not re.search(r"record ev\w+", request.human):
+            return fakemodel.Say("done")
+        asked.append(request)
+        return fakemodel.Say("ABOUT THE FILE", delay=40 if slow["on"] else 0)
+
+    fake_model.script = script
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        topic = {"message_thread_id": seed_chat_topic(live), "is_topic_message": True}
+        live.telegram.add_photo(MEMBER, page_photo("a receipt", "red"), **topic)
+        await wait_until(lambda: asked, timeout=180)
+        slow["on"] = False
+        os.kill(live.agent().process.pid, signal.SIGKILL)
+        answers = lambda: [i for i in live.telegram.sent if i["params"].get("text") == "ABOUT THE FILE"]  # noqa: E731
+        await wait_until(answers, timeout=300)
+        await asyncio.sleep(30)  # nothing answers it again
+        [answer] = answers()
+        assert answer["params"].get("message_thread_id") == topic["message_thread_id"]
+        row = query(live.cfg, "SELECT answered_at, missed_at FROM host_message WHERE kind = 'attachment'")[0]
+        assert row["answered_at"] is not None
+        assert row["missed_at"] is None
+        no_notices(live)
+
+
 async def test_channel_a_gateway_kill_with_a_second_message_waiting_answers_each_once(stand_args, fake_model):
     """The person wrote twice, and the gateway dies while the model thinks over the first. Whatever OpenClaw resumes
     or brings again, each message gets its own answer."""
@@ -2886,7 +2918,17 @@ async def test_channel_a_failed_turn_gives_the_person_cores_words_and_nothing_of
     async with channel_stand(stand_args, fake_model) as live:
         await channel_open(live)
         live.telegram.add_text(MEMBER, "hello?")
-        await wait_until(lambda: any("something broke on my side" in text for text in live.sent()), timeout=90)
+        # OpenClaw asks the provider again by itself for about 90 s, and Klepa is seen typing meanwhile
+        last, longest, loop = len(live.telegram.actions), 0.0, asyncio.get_running_loop()
+        started = since = loop.time()
+        while not any("something broke on my side" in text for text in live.sent()):
+            assert loop.time() - started < 240, events(live.cfg)
+            await asyncio.sleep(0.5)
+            if len(live.telegram.actions) > last:
+                last, since = len(live.telegram.actions), loop.time()
+            longest = max(longest, loop.time() - since)
+        print(f"the words came after {loop.time() - started:.0f} s, with {last} typings, {longest:.0f} s apart at most")
+        assert last > 0
         await asyncio.sleep(5)
         assert not [text for text in live.sent() if "⚠" in text or "AI service" in text], live.sent()
         no_notices(live)
