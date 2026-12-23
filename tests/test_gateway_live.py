@@ -3894,6 +3894,62 @@ async def test_a_deleted_conversation_that_is_there_again_is_begun_anew_after_a_
         assert not [request for request in await say(OWNER, "what is new?") if "ZEBRA42" in request.body]
 
 
+async def test_after_a_restore_a_forgotten_thing_is_neither_found_nor_said_again(stand_args, fake_model, tmp_path):
+    """#627: the restored notes and the running conversation still hold what was to be forgotten. The notes are off, the
+    conversation begins anew, and one look takes the line out. Then the search works again, without it."""
+    from klepa_core.forgetting import after_restore
+
+    def script(request):
+        if "# Klepa forgets" in request.system:
+            return drops(request, "ZEBRA42")
+        if "WHERE-IS-IT" in request.human and not request.tool_results:
+            return fakemodel.Call("memory_search", {"query": "bike lock code"})
+        if "WHERE-IS-IT" in request.human:
+            return fakemodel.Say("FOUND: " + request.tool_results[-1])
+        return fakemodel.Say("OK")
+
+    fake_model.script = script
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        cfg, key = live.cfg, member_session(live.cfg, MEMBER)
+        agent = key.split(":")[1]
+        note = cfg.host_dir / f"workspace-{agent}" / "MEMORY.md"
+        note.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        note.write_text("- bike: the lock's code is ZEBRA42\n- the plumber comes on Friday\n")
+        found = lambda: [text for text in live.sent() if "FOUND:" in text]  # noqa: E731
+        live.telegram.add_text(MEMBER, "the bike lock's code is ZEBRA42")
+        await wait_until(lambda: "OK" in live.sent(), timeout=90)
+        live.telegram.add_text(MEMBER, "WHERE-IS-IT?")
+        await wait_until(lambda: len(found()) == 1, timeout=90)
+        assert "ZEBRA42" in found()[0]  # else this test shows nothing
+
+        await core_down(live)
+        people = [member.person_id for member in cfg.members]
+        person = next(member.person_id for member in cfg.members if member.telegram_id == MEMBER)
+        with contextlib.closing(db.connect(cfg.core_db_path)) as conn, db.transaction(conn):  # as the restore does
+            Forgetting(conn, cfg.host_dir, people).open(
+                "words:bike", person, f"personal:{person}", words="the bike lock's code"
+            )
+            after_restore(conn, cfg.host_dir, people, [], time.time(), {agent: {key}})
+            conn.execute("INSERT INTO host_setting(key, value) VALUES (?, '1')", (sessions.RESTORE_MARK,))
+        asked = len(fake_model.requests)
+        await core_up(live)
+        live.telegram.add_text(MEMBER, "WHERE-IS-IT?")
+        await wait_until(lambda: len(found()) == 2, timeout=120)
+        await wait_until(
+            lambda: [row["state"] for row in query(cfg, "SELECT state FROM note_forget")] == ["done"], timeout=180
+        )
+        assert note.read_text() == "- the plumber comes on Friday\n"
+        assert query(cfg, "SELECT 1 FROM talk_absent WHERE talk = ?", key.removeprefix(f"agent:{agent}:")) == []
+        await wait_until(lambda: "notes_search_on" in events(cfg), timeout=60)
+        live.telegram.add_text(MEMBER, "WHERE-IS-IT?")
+        await wait_until(lambda: len(found()) == 3, timeout=90)
+        assert SEARCH_OFF not in found()[2]
+        later = [request for request in fake_model.requests[asked:] if "# Klepa forgets" not in request.system]
+        assert later
+        assert not [request.human for request in later if "ZEBRA42" in request.body]
+
+
 async def test_g7_every_request_of_a_turn_a_flush_a_compaction_and_a_search_passes_the_guard(stand_args, fake_model):
     """G7: the provider-side requests equal the guarded ones: OpenClaw's own runs (a flush, a compaction's summary, a
     search's turn) go through before_model_request like a person's turn, so the guard's witness never misses one and
