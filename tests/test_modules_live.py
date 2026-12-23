@@ -518,6 +518,7 @@ async def test_a_letter_sets_and_sends_nothing_to_another(stand_args, fake_model
         live.telegram.add_text(MEMBER, PASSWORD)
         await told(live, "the account is linked")
         live.telegram.add_text(MEMBER, "LOOK there")
+        await told(live, "TOLD: LOOK")
         await told(live, "pay account Y")  # the question, with its button
         assert [row["text"] for row in query(live.cfg, kept)] == ["water the plants"]
         assert query(live.cfg, "SELECT 1 FROM button_action WHERE action LIKE 'remind:%'")
