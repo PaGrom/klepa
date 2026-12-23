@@ -101,3 +101,36 @@ async def test_a_gateway_is_kept_only_after_a_test_that_left_nothing(core_db, mo
     assert await keptgateway.quiet(live, model)
     monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: (_ for _ in ()).throw(sqlite3.OperationalError("locked")))
     assert not await keptgateway.quiet(live, model)  # not known is not quiet
+
+
+class Sessions:
+    """The gateway's sessions, as far as the emptying calls them."""
+
+    def __init__(self, *keys, owners=(), comes_back=None):
+        self.keys, self.owners, self.comes_back, self.changes = list(keys), owners, comes_back, []
+
+    def __call__(self, method, params, seconds):
+        key = params.get("key")
+        if method == "sessions.list":
+            made = {"createdActor": {"identity": {"type": "profile"}}}
+            rows = [{"key": each, "sessionId": "s"} | (made if each in self.owners else {}) for each in self.keys]
+            return {"sessions": rows}
+        self.changes.append((method, key))
+        if method == "sessions.delete":
+            self.keys.remove(key)
+            if self.comes_back == key:
+                self.keys.append(key)
+        return {"ok": True}
+
+
+def test_a_chat_is_reset_and_every_other_session_deleted(tmp_path):
+    """#766: a chat deleted and made again is the gateway owner's, and its tools change their names: the next test's
+    model did not find the search."""
+    layout = SimpleNamespace(host_dir=tmp_path)
+    chat, tab, job = "agent:m2:telegram:direct:2", "agent:m2:telegram:direct:2:thread:2:7", "agent:main:klepa-job:4"
+    gateway = Sessions(chat, tab, job, "agent:main:main")
+    assert keptgateway._emptied(gateway, layout) is None
+    assert gateway.changes == [("sessions.reset", chat), ("sessions.reset", tab), ("sessions.delete", job)]
+    assert keptgateway._emptied(Sessions(chat, owners=[chat]), layout) == "a chat is the gateway owner's"
+    assert keptgateway._emptied(Sessions(job, comes_back=job), layout) == "a session came back"
+    assert "did not answer" in keptgateway._emptied(lambda *args: {}, layout)

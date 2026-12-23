@@ -26,7 +26,6 @@ import logging
 import os
 import shutil
 import sqlite3
-import subprocess
 import tempfile
 from collections.abc import AsyncIterator, Callable
 from contextlib import closing

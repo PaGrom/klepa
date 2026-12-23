@@ -574,7 +574,7 @@ async def test_a_reset_alone_carries_nothing_over_and_keeps_the_text(stand_args,
         await wait_until(lambda: live.sent().count("OK") > answers, timeout=90)
         return sent, [request.body for request in fake_model.requests[asked:]]
 
-    async with stand(stand_args, fake_model) as live:
+    async with stand(stand_args, fake_model, kept=True) as live:
         await ready(live)
         topic = {"message_thread_id": seed_chat_topic(live), "is_topic_message": True} if "tab" in first else {}
         older, _ = await say("the tea is green")
@@ -1436,7 +1436,7 @@ async def test_a_caption_that_is_openclaws_command_resets_nothing(stand_args, fa
 
     fake_model.script = script
     readers = processing_section(processing_config(tmp_path / "readers"))
-    async with stand(stand_args, fake_model, extra=readers) as live:
+    async with stand(stand_args, fake_model, extra=readers, kept=True) as live:
         await ready(live)
         live.telegram.add_text(MEMBER, "the parrot is green")
         await wait_until(lambda: "HEARD 0, before: False" in live.sent(), timeout=60)
@@ -2223,7 +2223,7 @@ async def test_channel_a_comment_and_the_photos_forwarded_with_it_are_one_messag
     """#728: Telegram delivers the comment first. It is answered with the photos, once, not by "I see nothing here"."""
     turns = []
     fake_model.script = file_turns_script(turns)
-    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+    async with channel_readers_stand(stand_args, fake_model, tmp_path, kept=True) as live:
         await channel_open(live)
         live.telegram.add_text(MEMBER, words)
         if gap:
