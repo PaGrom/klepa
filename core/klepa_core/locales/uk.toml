@@ -6,6 +6,7 @@ start = "Привіт! Поки що я лише приймаю файли: до
 no_commands = "Команд у мене немає — пиши словами."
 unsupported = "Таке я поки що не зберігаю. Надішли, будь ласка, файл, фото або голосове."
 too_large = "Цей файл більший за 20 МБ, а такі Telegram ботам не віддає. Надішли його, будь ласка, інакше: частинами або стиснутим."
+album_left_shared = "🔒 Частина того, що прийшло разом із цим, лишилася спільною для родини (файлів: {count}), і сама я цього не виправлю."
 big_file_downloading = "Отримала великий файл, завантажую: це займе кілька хвилин. Решту відповім одразу після."
 too_large_local = "Цей файл більший за 2 ГБ, а такі Telegram не віддає навіть моєму власному серверу. Надішли його, будь ласка, інакше: частинами або стиснутим."
 failed = "Не змогла забрати цей файл із Telegram. Надішли його, будь ласка, ще раз."
@@ -27,6 +28,7 @@ interim_cancelled = "Скасувала. Файл збережено."
 cancelled_named = "Скасувала: {what}. Файл збережено."
 migrated_by = "{name} (перенесено)"
 reminder_fire = "Нагадую: {text}"
+reminder_when = "Коли: {when}"
 reminder_from = "від {name}"
 reminder_late = "(запізнилася на {late})"
 reminder_missed = "(ще {count} пропущено, поки я не працювала)"
@@ -38,6 +40,8 @@ reminder_not_set = "Не вдалося поставити нагадуванн�
 reminder_for_you = "тобі"
 reminder_for_both = "вам обом"
 reminder_cancelled_by = "{who} скасовує твоє нагадування: {text}"
+reminder_changed_by = "{who} змінює твоє нагадування: {text}. Наступне: {when}."
+reminder_changed_now = "{who} змінює твоє нагадування: {text}."
 reminder_restored_by = "{who} повертає твоє нагадування: {text}"
 bill_dropped_by = "{who} прибирає рахунок: {text}"
 bill_restored_by = "{who} повертає рахунок: {text}"
@@ -77,17 +81,29 @@ filed_no_button = "Не треба — {text}"
 filed_no_alone = "Не треба"
 filed_dropped_by = "{name} прибрав(ла)"
 filed_already = "Вже прибрано."
+unfiled = "Не змогла до кінця розібрати те, що ти тут надіслав(ла). Якщо там є що оплатити або важлива дата, напиши мені, і я нагадаю."
+unfiled_named = "Не змогла до кінця розібрати {files}. Якщо там є що оплатити або важлива дата, напиши мені, і я нагадаю."
 pay_yes_button = "Так"
 pay_no_button = "Ні"
-catchup_header = "Розібрала документи: що завела і що закрила"
-catchup_doubles = "Схоже на дублі: {pairs}"
+month_names = "січень, лютий, березень, квітень, травень, червень, липень, серпень, вересень, жовтень, листопад, грудень"
+catchup_header = "Розібрала старі документи: {n}."
+catchup_paid_one = ", він уже сплачений{month}"
+catchup_paid_all = ", усі вже сплачені{month}"
+catchup_month = " за {month}"
+catchup_waiting = "Чекають на сплату: {items}."
+catchup_period = "{text}, {period}"
+catchup_alone = "Без нагадування: {items}."
+catchup_closed = "Позначила сплаченим: {items}."
+catchup_added = "Завела {items}."
+catchup_added_too = "Ще завела {items}."
+catchup_ask = "Скажи «покажи, що завела», якщо хочеш перевірити."
 cancel_button = "Скасувати"
 cancel_which = "Що скасувати?"
 cancel_all = "Усе"
 button_expired = "Ця кнопка вже не діє."
 topic_chat = "Клепа"
 topic_service = "Система"
-topic_unknown = "Ця вкладка більше не використовується — пиши у вкладці «Клепа»."
+topic_unknown = "Ця вкладка більше не використовується — пиши у вкладці «{tab}»."
 label_voice = "голосове"
 label_photo = "фото"
 label_video = "відео"
@@ -140,6 +156,17 @@ workflow_kind_send = "переслати"
 workflow_kind_remind = "нагадування"
 workflow_kind_pack = "документи"
 workflow_kind_summary = "зведення"
+
+# #680: what the catch-up's message counts, in each form of its number
+[counts]
+bills = { one = "Нагадуватиму про {n} рахунок", few = "Нагадуватиму про {n} рахунки", many = "Нагадуватиму про {n} рахунків" }
+paid = { one = ", {n} з них уже сплачений{month}", few = ", {n} з них уже сплачені{month}", many = ", {n} з них уже сплачені{month}" }
+dates = { one = "{n} дату", few = "{n} дати", many = "{n} дат" }
+birthdays = { one = "{n} день народження", few = "{n} дні народження", many = "{n} днів народження" }
+
+# #680: how the words that call a day a birthday begin; lower case
+[birthday]
+words = ["народжен"]
 
 [progress]
 reading = "📄 розбираю: {done} з {total} {of_units}…"
@@ -253,6 +280,8 @@ alert_host_exited = "⚠️ Шлюз хоста зупинився сам. Яд�
 alert_host_turn_failed = "⚠️ Повідомлення людини лишилося без відповіді: модель не спрацювала ({reason}). Якщо причина auth, токен моделі перестав працювати: виконай\n{klepa} host login --config {config}\nЯкщо причина billing, перевір баланс і ліміти акаунта моделі."
 alert_host_turn_refused = "⚠️ Повідомлення людини не дійшло до моделі ({reason}): людину попросили спитати пізніше, повідомлення лишилося без відповіді."
 alert_spool_held = "⚠️ Повідомлення, яке сімейний бот зберіг, поки Ядро було недоступне, не вдалося прийняти. Відправника попросили надіслати його ще раз. Запис лежить у {folder}, файл .held."
+alert_tools_missing = "⚠️ Клепа щойно відповіла комусь без частини своїх інструментів ({tools}) і могла сказати, що не може щось знайти чи записати. З наступним повідомленням спробує знову. Якщо це повториться, перевір шлюз:\n{klepa} host status --config {config}"
+alert_tabs_unbound = "⚠️ OpenClaw більше не дає мені з’єднати мою вкладку й решту чату в одну розмову. Для мене це, як і раніше, одна розмова, але в моїй вкладці відповіді приходять трохи пізніше. Нічого не губиться."
 alert_host_update_unread = "⚠️ Хост передав те, що Core не зміг прочитати ({shape}), і ніхто на це не відповів. Можливо, оновлення шлюзу змінило формат чатів."
 alert_host_model_auth = "⚠️ Модель не прийняла вхід: доки він не запрацює, люди отримують фіксовану відповідь. Виконай\n{klepa} host login --config {config}\nновий setup-token для Claude або знову увійди в ChatGPT. Якщо хост зупинено, натисни Resume."
 alert_host_model_unavailable = "⚠️ Модель не відповіла на стартову перевірку ({reason}). Хост однаково працює: на кожне повідомлення люди отримують вибачення, доки модель знову не відповість."
@@ -333,6 +362,10 @@ words = [
     "хочу", "хто", "цей", "цих", "цього", "цієї", "через", "четвер", "четверга", "чим", "щоб", "щодня", "щомісячний",
     "який", "якщо", "які",
 ]
+
+# #728: words that point at something: a file may come right behind them, so Klepa looks for one a moment longer
+[pointing]
+words = ["це", "цей", "ця", "цю", "ці", "цих", "цієї", "цього", "цьому", "цим", "ось", "тут"]
 
 [cancel]
 words = ["скасувати", "скасуй", "відміна", "стоп", "cancel", "stop"]

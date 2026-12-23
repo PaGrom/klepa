@@ -33,6 +33,7 @@ from ..knowledge import Knowledge
 from ..nudges import NUDGE_TURN_SECONDS, Nudges
 from ..week import WEEK_TURN_SECONDS, Week
 from . import arrange, extraction
+from .ledger import LOOKBACK_SECONDS
 from .queue import HostQueue
 
 READ_SECONDS = 180.0  # a reading's turn, counted only while the host runs
@@ -53,6 +54,15 @@ BUSY = ("rate_limit", "provider", "timeout")
 NOT_COUNTED = (*BUSY, "auth")  # the model was never reached: a back-off, no attempt (#94 M1)
 READABLE = ("stored", "processing", "processed", "failed")  # a record in another state is never read (#94 M3)
 NO_READER = "no_reader"  # a reading cancelled because no reader peer serves its space (#94 M8)
+
+
+# People first: a file whose answer is still to come. Not one told lost, nor one of more than a day ago, which nothing
+# answers and nobody is told of any more (host/ledger.py): it would hold up everybody's facts for ever
+FILES_WAIT = (
+    "SELECT 1 FROM host_message m WHERE m.kind = 'attachment' AND m.answered_at IS NULL AND m.cancelled_at IS NULL "
+    "AND m.missed_at IS NULL AND (m.created_at > ? OR EXISTS (SELECT 1 FROM host_update u "
+    "WHERE u.host_message_id = m.id AND u.issued_at > ?))"
+)
 
 
 class Gate(Protocol):
@@ -129,6 +139,7 @@ class Reader:
         self.knowledge: Knowledge | None = None  # stage 3b: a done extraction retires its record's older facts
         self.week: Week | None = None  # stage 4b part 3: the Monday summary, written before anything else is read
         self.nudges: Nudges | None = None  # bills PR 2b: the morning's bill nudge, right after the week
+        self.failing: Callable[[int], str | None] = lambda message: None  # the adapter's: a job between two attempts
         self.quiet: Callable[[], bool] = lambda: False  # bills PR 2a: silent filings wait out quiet hours
 
     # ---- the queue ---------------------------------------------------------------------------------------------------
@@ -321,6 +332,12 @@ class Reader:
     def _settle(self) -> None:
         current = self.current
         assert current is not None
+        limit = READ_SECONDS if current.kind == "reading" else JOB_SECONDS
+        if current.reply is None and current.running_seconds >= limit:
+            failed = self.failing(current.message_id)
+            saving = current.kind == "reading" and self._saved(current.reading_id)  # an attempt that works, only long
+            if failed is not None and not saving:  # out of time while OpenClaw asks a busy provider again: its end
+                current.reply = (False, failed)
         reading = self.conn.execute(
             f"SELECT * FROM {current.table} WHERE {current.key} = ?", (current.reading_id,)
         ).fetchone()
@@ -563,8 +580,8 @@ class Reader:
             "SELECT 1 FROM job WHERE state IN ('queued', 'running') UNION ALL "
             "SELECT 1 FROM reading r JOIN evidence e ON e.id = r.evidence_id "
             "WHERE r.state IN ('queued', 'running') AND e.channel != 'vault' UNION ALL "
-            "SELECT 1 FROM host_message WHERE kind = 'attachment' AND answered_at IS NULL AND cancelled_at IS NULL "
-            "LIMIT 1"
+            f"{FILES_WAIT} LIMIT 1",
+            (self.clock() - LOOKBACK_SECONDS,) * 2,
         ).fetchone()
         if busy is not None:
             return False
@@ -611,8 +628,8 @@ class Reader:
             "SELECT 1 FROM reading WHERE state IN ('queued', 'running') UNION ALL "
             "SELECT 1 FROM extraction WHERE state IN ('queued', 'running') UNION ALL "
             "SELECT 1 FROM import_group WHERE state IN ('queued', 'running') UNION ALL "
-            "SELECT 1 FROM host_message WHERE kind = 'attachment' AND answered_at IS NULL AND cancelled_at IS NULL "
-            "LIMIT 1"
+            f"{FILES_WAIT} LIMIT 1",
+            (self.clock() - LOOKBACK_SECONDS,) * 2,
         ).fetchone()
         if waiting is None and not self.quiet() and self._archive_room():
             self._issue_filing(fresh_only=False)

@@ -19,6 +19,9 @@ FRESH_SECONDS = 86400
 AGAIN_SECONDS = 7 * 86400 - 3600  # a failed filing is taken again a week later, not every day (#602)
 _BACK_DAYS = 62  # before the current month's first day (R3.0.1, the owner's "from the current month")
 _AHEAD_DAYS = 365
+DOCUMENTS = frozenset({"pdf", "image", "document", "sheet", "text"})  # readers whose record a filing takes
+_NAME_CHARS = 200
+_WORDS_CHARS, _WORDS_SHOWN = 500, 5  # of what was written with a record: of each sending, and of how many
 _KEPT = ("stored", "processing", "processed", "failed")  # a record in another state is never filed (as reader.READABLE)
 _DATES = (
     "SELECT field_value, repeat FROM fact WHERE source_evidence_id = ? AND superseded_by IS NULL "
@@ -140,6 +143,19 @@ _SHOWN = (
 )
 
 
+def still_closed(conn: sqlite3.Connection, effect: sqlite3.Row) -> bool:
+    """Whether what a filing closed is closed yet: its period, or the one-off itself; nobody undid it since."""
+    if effect["row_id"] is not None:
+        row = conn.execute("SELECT state FROM due_period WHERE id = ?", (effect["row_id"],)).fetchone()
+    else:
+        row = conn.execute(  # a repeat's day with no period is taken as it was told
+            "SELECT CASE WHEN rule IS NULL OR rule LIKE '%\"once\"%' THEN state ELSE 'done' END AS state FROM item "
+            "WHERE id = ?",
+            (effect["item_id"],),
+        ).fetchone()
+    return row is not None and row["state"] == "done"
+
+
 def _visible(conn: sqlite3.Connection, person: str, item: sqlite3.Row) -> bool:
     from .matters import item_visible
 
@@ -183,25 +199,63 @@ def _item_lines(conn: sqlite3.Connection, item: sqlite3.Row, names: Mapping[str,
     return lines
 
 
+def _words_sent(conn: sqlite3.Connection, record: sqlite3.Row, names: Mapping[str, str]) -> list[str]:
+    """What people wrote with the record, each once, the newest last (#727: they say what the paper means to the
+    family): with every sending of it, and with the other files of an album it came in with no words of its own, for
+    Telegram keeps an album's caption with one of them. Only from the record's space. Somebody else's are told so: a
+    forward's, and those of another sender by name."""
+    from .host.recent import one_line  # it reads DOCUMENTS from here
+
+    words: dict[str, None] = {}
+    for sent in conn.execute(
+        "WITH sending AS (SELECT id AS record, space_id, chat_id, media_group_id, received_at, authenticated_subject, "
+        "caption, tags FROM evidence WHERE id NOT IN (SELECT evidence_id FROM arrival) "
+        "UNION ALL SELECT e.id, e.space_id, a.chat_id, a.media_group_id, a.received_at, a.authenticated_subject, "
+        "a.caption, a.tags FROM arrival a JOIN evidence e ON e.id = a.evidence_id) "
+        "SELECT * FROM sending WHERE space_id = :space AND caption IS NOT NULL AND (record = :record OR EXISTS ("
+        "SELECT 1 FROM sending own WHERE own.record = :record AND own.chat_id = sending.chat_id "
+        "AND own.media_group_id = sending.media_group_id AND TRIM(COALESCE(own.caption, '')) = '')) "
+        "ORDER BY received_at, record",
+        {"space": record["space_id"], "record": record["id"]},
+    ):
+        said = one_line(sent["caption"], _WORDS_CHARS).replace('"', "'")
+        if not said:
+            continue
+        who = str(sent["authenticated_subject"])
+        if "forwarded" in json.loads(sent["tags"] or "[]"):
+            said = f'"{said}" (forwarded, somebody else\'s)'
+        elif who == str(record["authenticated_subject"]):
+            said = f'"{said}"'
+        else:
+            said = f'"{said}" ({names.get(who, who)})'
+        words.pop(said, None)  # said again: it is the newest
+        words[said] = None
+    return list(words)[-_WORDS_SHOWN:]
+
+
 def filing_text(conn: sqlite3.Connection, extraction_id: int, names: Mapping[str, str], today: date) -> str:
-    """The message of a record's filing turn: the record and all its current facts with their quotes; the open things
-    its sender sees in the record's space (and the family's, whose bills a personal receipt may close), each with its
-    items, their periods and reminders and its cancelled items; the loose items the sender sees, theirs and the
-    family's (R2.4); the family's names."""
+    """The message of a record's filing turn: the record, the words sent with it (#727) and all its current facts with
+    their quotes; the open things its sender sees in the record's space (and the family's, whose bills a personal
+    receipt may close), each with its items, their periods and reminders and its cancelled items; the loose items the
+    sender sees, theirs and the family's (R2.4); the family's names."""
     row = conn.execute(
         "SELECT f.fresh, e.id, e.space_id, e.authenticated_subject, e.received_at, "
-        "COALESCE(e.label, e.original_name, e.caption, e.kind) AS name FROM filing f "
+        "COALESCE(e.label, e.original_name, e.kind) AS name, e.kind FROM filing f "
         "JOIN evidence e ON e.id = f.evidence_id WHERE f.extraction_id = ?",
         (extraction_id,),
     ).fetchone()
     if row is None:
         return ""
+    from .host.recent import one_line  # it reads DOCUMENTS from here
+
     sender, space = str(row["authenticated_subject"]), str(row["space_id"])
     since = (today - timedelta(days=_LINKED_DAYS)).isoformat()
+    name = one_line(row["name"], _NAME_CHARS) or row["kind"]
     lines = [
-        f"Filing record {row['id']} ({row['name']}), sent by {names.get(sender, sender)}, in the "
+        f"Filing record {row['id']} ({name}), sent by {names.get(sender, sender)}, in the "
         f"{'family' if space == 'shared' else 'personal'} space; {'fresh' if row['fresh'] else 'silent'} filing. "
         f"Today is {today.isoformat()}.",
+        "Sent with the words: " + ("; ".join(_words_sent(conn, row, names)) or "none"),
         "",
         "Its facts:",
     ]

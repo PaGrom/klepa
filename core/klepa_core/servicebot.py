@@ -469,10 +469,19 @@ class ServiceBot:
         env = await asyncio.to_thread(self.health.environment)
         text, ok = self.health.line(await self.probe(), env)
         row = self.conn.execute("SELECT last_sent_at FROM alert_state WHERE class = ?", (STATUS_SENT,)).fetchone()
-        if ok and row is not None and 0 <= self.clock() - float(row["last_sent_at"]) < DAILY_LINE_QUIET_SECONDS:
+        fresh = row is not None and 0 <= self.clock() - float(row["last_sent_at"]) < DAILY_LINE_QUIET_SECONDS
+        if ok and fresh and self._status_arrived():
             self.events.log("daily_line_skipped", {"day": day})
             return
         self._send_with_buttons(f"daily:{day}", chat_id, text, alert=STATUS_SENT)
+
+    def _status_arrived(self) -> bool:
+        """Telegram took the last status line: one still waiting (no network at the boot) was seen by nobody (#252)."""
+        row = self.conn.execute(
+            "SELECT state FROM outbound WHERE bot='service' AND (idempotency_key LIKE 'status:%' "
+            "OR idempotency_key LIKE 'daily:%') ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        return row is not None and row["state"] == "CONFIRMED"
 
     async def handle(self, update: dict[str, Any]) -> None:
         if "callback_query" in update:

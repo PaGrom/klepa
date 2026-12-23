@@ -20,9 +20,10 @@ import time
 from collections.abc import Awaitable, Callable
 
 from ..aio import sleep_or_stop
+from ..db import transaction
 from ..events import EventLog
 from ..gatekeeper.outbox import Outbox
-from ..journal import InboundJournal
+from ..journal import InboundJournal, message_of, thread_of
 from ..locale import Locale
 from .agents import Agents
 
@@ -30,6 +31,7 @@ MISS_SECONDS = 600.0
 TICK_SECONDS = 30.0
 # a row from before (v2's, at the switchover) is never told: a v2 turn may end with no words, and it was long ago
 LOOKBACK_SECONDS = 24 * 3600.0
+RESET = "reset_session:"  # host_setting: a session to reset, by its key, until the gateway did
 # when a row's ten minutes start: a text's arrival; a batch of files' issue, Core's start of its turn (1b-5)
 SINCE = (
     "CASE WHEN m.kind = 'attachment' THEN COALESCE((SELECT MIN(u.issued_at) FROM host_update u "
@@ -75,6 +77,8 @@ class Ledger:
         boot: Callable[[], str | None] = lambda: None,
         reset: Callable[[str], Awaitable[bool]] | None = None,
         waits: Callable[[sqlite3.Row], bool] = lambda row: False,
+        owes: Callable[[sqlite3.Row], bool] = lambda row: False,
+        gone: Callable[[sqlite3.Row], bool] = lambda row: False,
         agents: Agents | None = None,
     ) -> None:
         self.conn = conn
@@ -91,24 +95,25 @@ class Ledger:
         self._first_seen: dict[int, float] = {}  # row id -> monotonic time this Core first saw it open
         self.boot = boot  # the adapter's boot now: a run of another boot died with its gateway
         self.reset = reset  # the gateway's sessions.reset of one session
+        self.owes = owes  # an answer to the row is still to come, from the replay or behind its chat's live turn
+        self.gone = gone  # Core ran it twice and the gateway died under both: told at once (Replay.gone)
         self.waits = waits  # a text held for its sender's file (#342): its ten minutes start once it goes on
-        self._resets: set[str] = set()  # sessions to reset, tried again until the gateway does
 
     def sweep(self) -> int:
         """Tell the misses not told yet; how many were told now."""
         if not self.running():
             self._first_seen.clear()
             return 0
-        now, mono = self.clock(), self.mono()
+        now, mono, boot = self.clock(), self.mono(), self.boot()
         rows = self.conn.execute(  # a batch of files counts from Core's start of its turn, never while it is read
-            f"SELECT m.id, m.kind, m.chat_id, m.sender_id, m.message_id, m.source_update_id, m.created_at, "
-            f"{SINCE} AS since, m.replayed_at "
+            f"SELECT m.id, m.kind, m.chat_id, m.sender_id, m.message_id, m.source_update_id, m.created_at, m.date, "
+            f"{SINCE} AS since, m.replayed_at, EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id "
+            "AND r.expires_at > ? AND r.ended_at IS NULL AND (? IS NULL OR r.boot_id = ?)) AS live "
             "FROM host_message m WHERE (m.kind = 'text' OR (m.kind = 'attachment' AND EXISTS (SELECT 1 FROM "
             "host_update u WHERE u.host_message_id = m.id))) AND m.answered_at IS NULL AND m.missed_at IS NULL "
-            "AND m.cancelled_at IS NULL AND m.joined_to IS NULL AND NOT EXISTS (SELECT 1 FROM host_run r "
-            "WHERE r.host_message_id = m.id AND ((r.expires_at > ? AND r.ended_at IS NULL) OR r.succeeded = 1)) "
-            f"AND {SINCE} > ?",
-            (now, now - LOOKBACK_SECONDS),
+            f"AND m.cancelled_at IS NULL AND m.joined_to IS NULL AND {SINCE} > ? "
+            "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id AND r.succeeded = 1)",
+            (now, boot, boot, now - LOOKBACK_SECONDS),
         ).fetchall()
         open_ids = {int(row["id"]) for row in rows}
         self._first_seen = {key: at for key, at in self._first_seen.items() if key in open_ids}
@@ -118,30 +123,38 @@ class Ledger:
                 self._first_seen.pop(int(row["id"]), None)
                 continue
             seen = self._first_seen.setdefault(int(row["id"]), mono)
+            if not row["live"] and self.gone(row):
+                self._miss(row, now)
+                missed += 1
+                continue
             if mono - seen < self.miss_after or now - float(row["since"]) < self.miss_after:
                 continue
             if row["replayed_at"] is not None and now - float(row["replayed_at"]) < self.miss_after:
                 continue  # a replay has its own ten minutes
+            if row["live"] or self.owes(row):  # its time goes on: a replay that keeps failing must not put it off
+                continue
             self._miss(row, now)
             missed += 1
         return missed
 
     def _miss(self, row: sqlite3.Row, now: float) -> None:
-        message = (self.journal.get(int(row["source_update_id"])) or {}).get("message") or {}
-        thread = message.get("message_thread_id") if message.get("is_topic_message") is True else None
+        thread = thread_of(message_of(self.journal.get(int(row["source_update_id"]))))
         chat, message_id = int(row["chat_id"]), int(row["message_id"])
-        thread = thread if isinstance(thread, int) else None
         died = self._died(int(row["id"]))
-        self.conn.execute("UPDATE host_message SET missed_at = ? WHERE id = ?", (now, row["id"]))
-        if died:  # its session may be tombstoned: start it afresh before the person writes again
-            self._resets.add(self.agents.person_key(chat, thread))
-        self.outbox.enqueue_text(
-            f"lost:{chat}:{message_id}",
-            chat,
-            self.locale.text("conversation_reset" if died else "message_lost"),  # it replies: no word of it kept
-            reply_to=message_id,
-            thread=thread,
-        )
+        with transaction(self.conn):  # marked and told together: a stop in between would leave the person untold
+            self.conn.execute("UPDATE host_message SET missed_at = ? WHERE id = ?", (now, row["id"]))
+            if died:  # its session may be tombstoned: start it afresh before the person writes again
+                self.conn.execute(
+                    "INSERT INTO host_setting(key, value) VALUES (?, '1') ON CONFLICT(key) DO NOTHING",
+                    (RESET + self.agents.person_key(chat, thread),),
+                )
+            self.outbox.enqueue_text(
+                f"lost:{chat}:{message_id}",
+                chat,
+                self.locale.text("conversation_reset" if died else "message_lost"),  # it replies: no word of it kept
+                reply_to=message_id,
+                thread=thread,
+            )
         self.events.log("message_lost", {"chat_id": chat})
         self._first_seen.pop(int(row["id"]), None)
 
@@ -155,13 +168,29 @@ class Ledger:
         ).fetchone()
         return found is not None
 
+    def _talking(self, key: str) -> bool:
+        """A run of the session's chat is live."""
+        parts = key.split(":")  # agent:<agent>:telegram:direct:<chat>..., as Agents.person_key makes it
+        found = self.conn.execute(
+            "SELECT 1 FROM host_run WHERE chat_id = ? AND ended_at IS NULL AND expires_at > ? AND boot_id = ?",
+            (int(parts[4]), self.clock(), self.boot()),
+        ).fetchone()
+        return found is not None
+
     async def reset_sessions(self) -> None:
-        """Reset the sessions of misses whose run died; one the gateway did not reset is tried at the next tick."""
-        if self.reset is None:
+        """Reset the sessions of misses whose run died; one the gateway did not reset is tried at the next tick, after
+        a restart of Core too: the person was told that the conversation starts afresh (#298)."""
+        if self.reset is None or not self.running():
             return
-        for key in sorted(self._resets):
+        marks = self.conn.execute(
+            "SELECT key FROM host_setting WHERE substr(key, 1, ?) = ? ORDER BY key", (len(RESET), RESET)
+        ).fetchall()
+        for (mark,) in marks:
+            key = str(mark).removeprefix(RESET)
+            if self._talking(key):
+                continue  # never under a turn of theirs
             if await self.reset(key):
-                self._resets.discard(key)
+                self.conn.execute("DELETE FROM host_setting WHERE key = ?", (mark,))
                 self.events.log("session_reset", None)
 
     async def run(self, stop: asyncio.Event) -> None:

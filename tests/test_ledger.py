@@ -1,6 +1,7 @@
 """Channel mode (v3 phase 1b-2): a person's text that no run answered is told to the person, once."""
 
 import json
+import sqlite3
 
 import pytest
 
@@ -67,17 +68,19 @@ def test_a_ten_minute_old_unanswered_text_with_no_live_run_is_a_miss_once(ledger
     assert "insurance" not in (logged[0][1] or "")  # the event carries no text
 
 
-def test_a_running_turns_row_is_not_a_miss(ledger):
+@pytest.mark.parametrize(("boot", "misses"), [("boot-now-1", 0), ("boot-dead-0", 1)], ids=["running", "dead"])
+def test_a_running_turns_row_is_not_a_miss(ledger, boot, misses):
+    """A run of a gateway that died runs no more, however long its registration lasts."""
     book, queue, journal, conn, clocks, _, _ = ledger
     row_id = row(queue, journal)
     book.sweep()
     conn.execute(
-        "INSERT INTO host_run(run_id, boot_id, host_message_id, expires_at) VALUES ('r', 'b', ?, ?)",
-        (row_id, clocks[0].now + 2 * MISS_SECONDS),
+        "INSERT INTO host_run(run_id, boot_id, host_message_id, expires_at) VALUES ('r', ?, ?, ?)",
+        (boot, row_id, clocks[0].now + 2 * MISS_SECONDS),
     )
     later(clocks, MISS_SECONDS)
-    assert book.sweep() == 0
-    assert told(conn) == []
+    assert book.sweep() == misses
+    assert len(told(conn)) == misses
 
 
 def test_an_answered_row_is_never_a_miss(ledger):
@@ -181,6 +184,74 @@ async def test_a_session_reset_that_fails_is_tried_again(ledger):
     await book.reset_sessions()
     await book.reset_sessions()
     assert resets == [f"agent:main:telegram:direct:{MEMBER}"] * 2
+
+
+async def test_a_reset_the_person_was_told_of_outlives_a_restart_of_core(ledger):
+    """#298: they read that the conversation starts afresh, and Core stopped before the gateway did it."""
+    book, queue, journal, conn, clocks, running, cfg = ledger
+    resets = []
+
+    async def reset(key):
+        resets.append(key)
+        return True
+
+    book.reset = reset
+    row_id = row(queue, journal)
+    conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, host_message_id, expires_at) VALUES ('r', 'boot-dead-0', ?, 0)",
+        (row_id,),
+    )
+    book.sweep()
+    later(clocks, MISS_SECONDS)
+    book.sweep()
+    again = Ledger(conn, journal, book.outbox, cfg.locale, book.events, lambda: running["on"], clock=clocks[0],
+                   mono=clocks[1], boot=lambda: "boot-now-1", reset=reset)  # fmt: skip
+    running["on"] = False
+    await again.reset_sessions()
+    assert resets == []  # no gateway to ask
+    running["on"] = True
+    conn.execute(  # the person wrote again, and their turn runs on that session
+        "INSERT INTO host_run(run_id, boot_id, chat_id, expires_at) VALUES ('live', 'boot-now-1', ?, ?)",
+        (MEMBER, clocks[0].now + 60),
+    )
+    await again.reset_sessions()
+    assert resets == []
+    conn.execute("UPDATE host_run SET ended_at = 1 WHERE run_id = 'live'")
+    await again.reset_sessions()
+    await again.reset_sessions()
+    assert resets == [f"agent:main:telegram:direct:{MEMBER}"]
+
+
+def test_a_lost_press_is_told_in_the_topic_of_its_button(ledger):
+    """#384: the topic of a pressed quick answer is in the message that carries the button."""
+    book, queue, journal, conn, clocks, _, _ = ledger
+    button = {"message_id": 10, "chat": {"id": MEMBER}, "message_thread_id": 77, "is_topic_message": True}
+    press = {"id": "cb", "from": {"id": MEMBER}, "message": button, "data": "klepa:x"}
+    journal.append_batch([{"update_id": 1, "callback_query": press}], "t")
+    queue.enqueue(1, MEMBER, 10, MEMBER, 1)
+    book.sweep()
+    later(clocks, MISS_SECONDS)
+    assert book.sweep() == 1
+    ((_, payload),) = told(conn)
+    assert payload["thread"] == 77
+
+
+def test_a_miss_is_marked_only_with_its_note(ledger, monkeypatch):
+    book, queue, journal, conn, clocks, _, _ = ledger
+    row_id = row(queue, journal)
+    book.sweep()
+    later(clocks, MISS_SECONDS)
+
+    def full(*args, **kwargs):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    with monkeypatch.context() as failing:
+        failing.setattr(book.outbox, "enqueue_text", full)
+        with pytest.raises(sqlite3.OperationalError):
+            book.sweep()
+    assert conn.execute("SELECT missed_at FROM host_message WHERE id = ?", (row_id,)).fetchone()[0] is None
+    assert book.sweep() == 1
+    assert len(told(conn)) == 1
 
 
 async def test_a_died_run_resets_the_members_own_session(ledger):

@@ -11,6 +11,7 @@ import contextlib
 import dataclasses
 import time
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +47,10 @@ SERVICE_GRACE_SECONDS = 5.0  # at stop, the service part's update in hand may fi
 # Channel mode (v3 1b-5): a file Core took from OpenClaw at dispatch, kept in its own folder under its update's id.
 CHANNEL_FILE = "channel:"
 OVERSIZE_FILE = "oversize:"  # channel mode (#364): a file OpenClaw could not take, over the own server's 2000 MB
+# #657: the album of a file whose raw update could not be read: the key of its own dispatch, never one of Telegram's
+UNREAD_ALBUM = "channel:"
+CLOCKS_APART_SECONDS = 3600  # Telegram's clock and this Mac's
+ALBUM_SECONDS = 1  # Telegram gives an album's parts one time; a second for one that falls between two
 MAX_FILE_ATTEMPTS = 5  # failed downloads or saves of one file before the sender is asked to send it again
 CONFLICT_RETRY_SECONDS = 30.0  # after Telegram said another getUpdates holds the bot
 # Conflicts in a row before the owner is told (~2 minutes): one right after a poll the network dropped is Core's own
@@ -222,12 +227,24 @@ class Gatekeeper:
             except Exception as exc:  # the service part's failure never holds up the family's updates
                 self.events.log("service_failed", {"update_id": update_id, "error": type(exc).__name__})
             self.journal.mark(update_id, "done", "service")
+        except asyncio.CancelledError:  # a stop: a press whose button was taken took effect, and served again at the
+            if self._press_taken(update):  # next start it would read "button expired" (#238)
+                self.journal.mark(update_id, "done", "service_cancelled")
+            raise
         except Exception as exc:  # the journal or the database: as when the poller itself fails, Core stops
             self.events.log("service_unsettled", {"update_id": update_id, "error": type(exc).__name__})
             self._service_failure = exc
             self._service_failed.set()
         finally:
             self._serving.pop(update_id, None)
+
+    def _press_taken(self, update: dict[str, Any]) -> bool:
+        """The update is a press of a button already used."""
+        used = self.outbox.conn.execute(
+            "SELECT 1 FROM button_action WHERE id = ? AND used_at IS NOT NULL",
+            (button_id((update.get("callback_query") or {}).get("data")),),
+        ).fetchone()
+        return used is not None
 
     async def process(self, update_id: int, update: dict[str, Any]) -> None:
         if self._for_service(update):
@@ -255,6 +272,11 @@ class Gatekeeper:
         elif c.action == "text":
             self._text_for_host(update_id, c)
         elif c.action == "unsupported":
+            if is_private_caption(
+                c.caption, self.cfg.private_keywords
+            ):  # its file is not kept, its word still is (#657)
+                self._space_for(c)
+                self._tell_left_shared(c)
             self._reply(update_id, c, "unsupported")
         else:
             await self._ingest(update_id, c)
@@ -264,14 +286,14 @@ class Gatekeeper:
         (docs/architecture.md: Topics)."""
         if self.topics is None or c.thread_id is None or c.chat_id is None or c.message_id is None:
             return False
-        if c.action in ("ignore", "reject", "press"):
+        if c.action in ("ignore", "reject", "press") or not self.topics.tabs(c.chat_id):  # no tabs there (#393)
             return False
         if self.topics.purpose_of(c.chat_id, c.thread_id) in self.topics.names:  # a System tab after one-bot mode
             return False  # is not one (the final review's I2)
         self.outbox.enqueue_text(
             f"topic:{c.chat_id}:{c.message_id}",
             c.chat_id,
-            self.cfg.locale.text("topic_unknown"),
+            self.cfg.locale.text("topic_unknown").format(tab=self.cfg.locale.text("topic_chat")),
             reply_to=c.message_id,
             thread=c.thread_id,
         )
@@ -344,28 +366,63 @@ class Gatekeeper:
         space_id = decide_space(c.caption, c.person_id, self.cfg.default_space, self.cfg.private_keywords)
         if c.media_group_id is None:
             return space_id
+        albums = self._albums_of(c)
         if space_id != personal and (
-            self._album_caption_is_private(c.chat_id, c.media_group_id)
-            or personal in self.store.album_spaces(c.chat_id, c.media_group_id)
+            self._album_caption_is_private(c)
+            or any(personal in self.store.album_spaces(c.chat_id, album) for album in albums)
         ):
             space_id = personal
         if space_id == personal:
-            self.store.move_album(c.chat_id, c.media_group_id, personal)
-            copied = self.store.album_copied_count(c.chat_id, c.media_group_id)
-            if copied and self.alerts is not None and (c.chat_id, c.media_group_id) not in self._album_alerted:
-                self._album_alerted.add((c.chat_id, c.media_group_id))
-                self.alerts.raise_("album_private_after_copy", count=copied)
+            for album in albums:
+                self.store.move_album(c.chat_id, album, personal)
+                copied = self.store.album_copied_count(c.chat_id, album)
+                if copied and self.alerts is not None and (c.chat_id, album) not in self._album_alerted:
+                    self._album_alerted.add((c.chat_id, album))
+                    self.alerts.raise_("album_private_after_copy", count=copied)
         return space_id
 
-    def _album_caption_is_private(self, chat_id: int, media_group_id: str) -> bool:
-        """Look at every journaled item of the album, including ones whose download has not succeeded yet."""
-        for _, update in self.journal.pending():
+    def _albums_of(self, c: Classified) -> list[str]:
+        """The albums this item is of, its own first. #657: an item whose raw update could not be read does not know
+        its album (UNREAD_ALBUM). Telegram gives an album's items one time, so it may be of any album the person sent
+        then, and any of them may have its private caption: they are all kept as private as the most private one."""
+        if c.media_group_id is None or c.chat_id is None:
+            return []
+        mine = c.media_group_id
+        if c.date is None:
+            return [mine]
+        then = self.store.albums_sent(c.chat_id, c.date - ALBUM_SECONDS, c.date + ALBUM_SECONDS)
+        return [mine, *(album for album in then if album != mine and _may_be_one(album, mine))]
+
+    def _tell_left_shared(self, c: Classified) -> None:
+        """A private caption that came too late for some of its album (copied, or merged into a document the family
+        has): the person is told how many of the files the family still sees (#657)."""
+        if c.chat_id is None or c.message_id is None or not is_private_caption(c.caption, self.cfg.private_keywords):
+            return
+        left = self.store.albums_left_shared(c.chat_id, self._albums_of(c))
+        if left:
+            self.outbox.enqueue_text(
+                f"left_shared:{c.chat_id}:{c.message_id}",
+                c.chat_id,
+                self.cfg.locale.text("album_left_shared").format(count=left),
+                reply_to=c.message_id % PART_STRIDE,
+                thread=c.thread_id,
+            )
+
+    def _album_caption_is_private(self, c: Classified) -> bool:
+        """Look at every journaled item of the album: one not kept yet, and one whose file was lost or could not be
+        taken, too. None came before it was sent, but for a clock that is off."""
+        since = datetime.fromtimestamp(max(0, (c.date or 0) - CLOCKS_APART_SECONDS), UTC).strftime("%Y-%m-%dT%H:%M:%S")
+        for update in self.journal.received_since(since):
             msg = update.get("message") or {}
+            album, sent = msg.get("media_group_id"), msg.get("date")
             if (
-                msg.get("media_group_id") == media_group_id
-                and (msg.get("chat") or {}).get("id") == chat_id
-                and is_private_caption(msg.get("caption"), self.cfg.private_keywords)
+                album is None
+                or (msg.get("chat") or {}).get("id") != c.chat_id
+                or not is_private_caption(msg.get("caption"), self.cfg.private_keywords)
             ):
+                continue
+            together = c.date is not None and sent is not None and abs(sent - c.date) <= ALBUM_SECONDS
+            if album == c.media_group_id or (together and _may_be_one(album, str(c.media_group_id))):
                 return True
         return False
 
@@ -414,6 +471,7 @@ class Gatekeeper:
         assert c.chat_id is not None
         assert c.message_id is not None
         space_id = self._space_for(c)  # before the download: a failed download must not reopen the album
+        self._tell_left_shared(c)
         if att.file_id.startswith(CHANNEL_FILE):
             await self._ingest_taken(update_id, c, space_id)
             return
@@ -492,6 +550,8 @@ class Gatekeeper:
         except OSError as exc:  # a full or failing data disk: keep the update and try again later
             self._retry_later(update_id, c, exc)
             return
+        if row["space_id"] == "shared":  # a private word that came while it was written (#657)
+            self._space_for(c)
         if source is not None:
             with contextlib.suppress(OSError):  # the server's copy, or the one taken from OpenClaw: Core keeps its own
                 source.unlink()
@@ -647,6 +707,11 @@ class Gatekeeper:
                 elif copied:
                     self.alerts.documents_ok()
             await sleep_or_stop(stop, self.copy_interval)
+
+
+def _may_be_one(album: str, other: str) -> bool:
+    """Two of Telegram's own ids are two albums; the key of an item that could not be read may stand for any (#657)."""
+    return album.startswith(UNREAD_ALBUM) or other.startswith(UNREAD_ALBUM)
 
 
 def taken_at_dispatch(update: dict[str, Any]) -> bool:

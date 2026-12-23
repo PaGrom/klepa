@@ -26,6 +26,7 @@ TEXT_KEYS = (
     "too_large",
     "too_large_local",
     "big_file_downloading",
+    "album_left_shared",
     "failed",
     "hold",
     "closed_channel",  # #557: written to while OpenClaw's channel is closed
@@ -37,6 +38,7 @@ TEXT_KEYS = (
     "original_failed",
     "migrated_by",
     "reminder_fire",
+    "reminder_when",
     "reminder_from",
     "reminder_late",
     "reminder_missed",
@@ -48,6 +50,8 @@ TEXT_KEYS = (
     "reminder_for_you",
     "reminder_for_both",
     "reminder_cancelled_by",
+    "reminder_changed_by",
+    "reminder_changed_now",
     "reminder_restored_by",
     "bill_dropped_by",
     "bill_restored_by",
@@ -87,10 +91,22 @@ TEXT_KEYS = (
     "filed_no_alone",
     "filed_dropped_by",
     "filed_already",
+    "unfiled",  # #646: what Klepa could not finish filing
+    "unfiled_named",
     "pay_yes_button",
     "pay_no_button",
-    "catchup_header",
-    "catchup_doubles",
+    "month_names",
+    "catchup_header",  # #680: the catch-up in counts (with COUNT_KEYS)
+    "catchup_paid_one",
+    "catchup_paid_all",
+    "catchup_month",
+    "catchup_waiting",
+    "catchup_period",
+    "catchup_alone",
+    "catchup_closed",
+    "catchup_added",
+    "catchup_added_too",
+    "catchup_ask",
     "interim_listening",
     "interim_reading",
     "interim_listened",
@@ -160,8 +176,13 @@ TEXT_KEYS = (
     "workflow_summary_empty",
 )
 TEXT_FIELDS: dict[str, tuple[str, ...]] = {
+    "reminder_changed_by": ("who", "text", "when"),
+    "reminder_changed_now": ("who", "text"),
+    "unfiled_named": ("files",),
     "cancelled_named": ("what",),
     "original_failed": ("name",),
+    "topic_unknown": ("tab",),
+    "album_left_shared": ("count",),
     "draft_built": ("n",),
     "draft_name": ("date",),
     "draft_name_version": ("date", "version"),
@@ -169,6 +190,16 @@ TEXT_FIELDS: dict[str, tuple[str, ...]] = {
     "draft_name_titled_version": ("title", "date", "version"),
     "fact_moved": ("text", "date"),
     "fact_moved_back": ("date",),
+    "catchup_header": ("n",),
+    "catchup_paid_one": ("month",),
+    "catchup_paid_all": ("month",),
+    "catchup_month": ("month",),
+    "catchup_waiting": ("items",),
+    "catchup_period": ("text", "period"),
+    "catchup_alone": ("items",),
+    "catchup_closed": ("items",),
+    "catchup_added": ("items",),
+    "catchup_added_too": ("items",),
     "workflow_done": ("name", "steps"),
     "workflow_already_done": ("name",),
     "workflow_unavailable": ("name",),
@@ -347,6 +378,8 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_host_turn_refused": ("reason",),
     "alert_spool_held": ("folder",),
     "alert_host_update_unread": ("shape",),
+    "alert_tools_missing": ("tools", "klepa", "config"),
+    "alert_tabs_unbound": (),
     "alert_host_model_auth": ("klepa", "config"),
     "alert_host_model_unavailable": ("reason",),
     "alert_host_silent": (),
@@ -411,6 +444,13 @@ PROGRESS_FIELDS: dict[str, tuple[str, ...]] = {
 }
 PROGRESS_UNITS = ("pages", "pages_of", "photos", "photos_of")
 _PROGRESS_ALL = ("done", "total", "failed", "units", "of_units")
+# #680: what is said with a number, whole, in each form the number takes: the fields each form must name
+COUNT_FIELDS: dict[str, tuple[str, ...]] = {
+    "bills": ("n",),
+    "paid": ("n", "month"),
+    "dates": ("n",),
+    "birthdays": ("n",),
+}
 _CODE = re.compile(r"^[a-z]{2,3}$")
 
 
@@ -460,12 +500,19 @@ class Locale:
     config_path: str = "<config>"  # its config, quoted
     months: Mapping[int, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #429: words that back a date
     common: tuple[str, ...] = ()  # #653: words that name no thing
+    pointing: tuple[str, ...] = ()  # #728: words that point at something
+    birth: tuple[str, ...] = ()  # #680: how the words of a birthday begin
+    counts: Mapping[str, Mapping[str, str]] = dataclasses.field(default_factory=dict)  # #680
 
     def text(self, key: str) -> str:
         return self.texts[key]
 
     def service_text(self, key: str, **fields: object) -> str:
         return self.service[key].format(**({"klepa": self.command, "config": self.config_path} | fields))
+
+    def count(self, key: str, n: int, **fields: object) -> str:
+        """A thing counted, in the form its number takes."""
+        return self.counts[key][plural_category(self.plural, n)].format(n=n, **fields)
 
     def run(self, words: str) -> str:
         """A command of this install, whole and ready to paste (#466)."""
@@ -522,6 +569,18 @@ def common_words() -> frozenset[str]:
     return frozenset(word for code in available_locales() for word in load_locale(code).common)
 
 
+@functools.cache
+def pointing_words() -> frozenset[str]:
+    """#728: every locale's words that point at something (as `month_words`)."""
+    return frozenset(word for code in available_locales() for word in load_locale(code).pointing)
+
+
+@functools.cache
+def birth_words() -> frozenset[str]:
+    """#680: every locale's beginnings of words that call a day a birthday (as `month_words`)."""
+    return frozenset(word for code in available_locales() for word in load_locale(code).birth)
+
+
 def load_locale(code: str, directory: Path | None = None) -> Locale:
     if not isinstance(code, str) or not _CODE.match(code):
         raise LocaleError(f"bad locale code: {code!r}")
@@ -575,6 +634,9 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
             raise fail(f"months.{number} must be a non-empty list of lower-case words")
         if any("." in name or not name.isalpha() for name in names):
             raise fail(f"months.{number}: a month word is letters only, without its dot")
+    pointing = (raw.get("pointing") or {}).get("words") or []  # a locale without them leaves it to the others'
+    if not isinstance(pointing, list) or not all(is_text(word) for word in pointing):
+        raise fail("pointing.words must be a list of words")
     common = (raw.get("common") or {}).get("words") or []  # a locale without them leaves it to the others'
     if not isinstance(common, list) or not all(is_text(word) and word == word.lower() for word in common):
         raise fail("common.words must be a list of lower-case words")
@@ -597,6 +659,22 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         for category in PLURAL_RULES[rule][0]:
             if not is_text(forms.get(category)):
                 raise fail(f"progress.{unit} needs {category}")
+    birth = (raw.get("birthday") or {}).get("words") or []  # as common: a locale without them leaves it to the others'
+    if not isinstance(birth, list) or not all(is_text(word) and word == word.lower() for word in birth):
+        raise fail("birthday.words must be a list of lower-case words")
+    counts = raw.get("counts") or {}
+    for key, fields in COUNT_FIELDS.items():
+        forms = counts.get(key)
+        if not isinstance(forms, dict):
+            raise fail(f"missing counts.{key}")
+        for category in PLURAL_RULES[rule][0]:
+            form = forms.get(category)
+            if not isinstance(form, str) or not all("{" + name + "}" in form for name in fields):
+                raise fail(f"counts.{key} needs {category} with {fields}")
+            try:
+                form.format(**dict.fromkeys(fields, "x"))
+            except (KeyError, IndexError, ValueError):
+                raise fail(f"counts.{key} has an unknown placeholder") from None
     service = raw.get("service") or {}
     for key, fields in SERVICE_FIELDS.items():
         template = service.get(key)
@@ -617,8 +695,11 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         shared_folder=spaces["shared_folder"],
         private_keywords=tuple(keywords),
         cancel_words=tuple(word.casefold() for word in words),
+        pointing=tuple(word.casefold() for word in pointing),
         progress_texts={key: progress[key] for key in PROGRESS_FIELDS},
         progress_units={unit: {c: progress[unit][c] for c in PLURAL_RULES[rule][0]} for unit in PROGRESS_UNITS},
         months={int(number): tuple(names) for number, names in months.items()},
         common=tuple(common),
+        birth=tuple(birth),
+        counts={key: {c: counts[key][c] for c in PLURAL_RULES[rule][0]} for key in COUNT_FIELDS},
     )

@@ -16,7 +16,7 @@ import re
 import sqlite3
 import time
 import unicodedata
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -32,6 +32,7 @@ from ..merge import reindex, resolve
 from ..modules.schema import is_typed, wanted, yes_or_no
 from ..nudges import NudgeRefused, Nudges
 from ..originals import READABLE, SENDABLE, original_document, stems
+from ..periods import settled_between, settled_of_fact, settled_of_record
 from ..processing.jobs import KINDS, job_kind
 from ..recurrence import KINDS as REPEAT_KINDS
 from ..recurrence import WEEKDAY_NAMES
@@ -395,7 +396,7 @@ class ToolBox:
         now = self.clock()
         with transaction(self.conn):
             run = self.conn.execute(
-                "SELECT r.chat_id, r.sender_id, r.host_message_id, r.registered_at, m.message_id FROM host_run r "
+                "SELECT r.chat_id, r.sender_id, r.host_message_id, r.prompt_built_at, m.message_id FROM host_run r "
                 "LEFT JOIN host_message m ON m.id = r.host_message_id "
                 "WHERE r.run_id=? AND r.host_message_id IS NOT NULL AND r.expires_at > ?",
                 (run_id, now),
@@ -432,7 +433,7 @@ class ToolBox:
             message_id,
             call_id=call_id,
             row_id=int(run["host_message_id"]),
-            attempt=f"{run_id}@{run['registered_at']}",
+            attempt=f"{run_id}@{run['prompt_built_at']}",
         )
 
     @staticmethod
@@ -671,6 +672,7 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             result["version"] = version
         if record_id in pages:  # found by its text: which page, and the words around
             result |= {"page": pages[record_id].page, "snippet": _clean(pages[record_id].snippet)}
+        _settle_record(box, caller, result)
         found.append(result)
         _disclose(box, caller, "search", "record", record_id, str(row["space_id"]))
     facts: list[dict[str, Any]] = []
@@ -678,7 +680,8 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         facts = [_cleaned(fact) for fact in box.knowledge.facts_matching(caller.spaces, stems, SEARCH_FACTS)]
         for fact in facts:
             _disclose(box, caller, "search", "fact", fact["id"], _fact_space(box, fact["id"]))
-    return {"facts": facts, "results": found}
+            _settle_fact(box, caller, fact)
+    return {"facts": facts, "results": found} | _say_settled([*facts, *found])
 
 
 def _disclose(box: ToolBox, caller: Caller, tool: str, kind: str, item: str, space: str) -> None:
@@ -760,6 +763,8 @@ def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         "state": row["state"],
         "space": "shared" if row["space_id"] == "shared" else "personal",
     }
+    _settle_record(box, caller, record)
+    record |= _say_settled([record])
     version = _version(box, row["id"])
     if version is not None:
         record["version"] = version
@@ -1074,6 +1079,8 @@ def _week(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     today = datetime.fromtimestamp(box.clock(), box.week.zone).date()
     sunday = today + timedelta(days=6 - today.weekday())
     items = [item.as_data() for item in box.week.items(caller.person_id, today, sunday, left=False)]
+    monday = today - timedelta(days=today.weekday())
+    settled = settled_between(box.conn, caller.person_id, monday, sunday, box.week.zone)
     other = sum(  # #484: the model answered "what reminders are set" from this week alone; none is in it (PR 3)
         1
         for row in box.conn.execute(
@@ -1085,10 +1092,12 @@ def _week(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     return {
         "today": today.isoformat(),
         "items": items,
+        **settled,
         "other_reminders": other,
         "summary": box.week.mode(caller.person_id),
         "say": "Answer from these in your own words, by day; never show ids. This is what awaits this week, never "
-        "the reminders: asked which reminders are set, do not answer from this, call klepa__matters and list every one",
+        "the reminders: asked which reminders are set, do not answer from this, call klepa__matters and list every one"
+        + (f". {SAID_SETTLED}" if settled else ""),
     }
 
 
@@ -1260,7 +1269,35 @@ def _recall(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     for item in items:
         space = f"personal:{caller.person_id}" if item["kind"] == "habit" else _fact_space(box, item["id"])
         _disclose(box, caller, "recall", item["kind"], item["id"], space)
-    return {"items": items}
+        _settle_fact(box, caller, item)
+    return {"items": items} | _say_settled(items)
+
+
+# #729: the bill was paid, and an answer from the document's text still called its day "the last day to pay"
+SAID_SETTLED = (
+    "paid and done list what is paid or done already: say so of that thing and that day, whatever a deadline in a fact "
+    "or a document says; they tell nothing of another day or thing, and what is under open or items is still to pay or "
+    "do"
+)
+
+
+def _settle_fact(box: ToolBox, caller: Caller, item: dict[str, Any]) -> None:
+    if item["kind"] == "fact" and box.knowledge is not None:
+        zone = box.knowledge.zone
+        key, today = item["id"].partition(":")[2], datetime.fromtimestamp(box.clock(), zone).date()
+        item |= settled_of_fact(box.conn, caller.person_id, key, today, zone)
+
+
+def _settle_record(box: ToolBox, caller: Caller, item: dict[str, Any]) -> None:
+    """For a person's own turn only: a background reading takes the document as it is."""
+    if box.knowledge is not None and caller.reading is None and caller.extraction is None:
+        zone = box.knowledge.zone
+        today = datetime.fromtimestamp(box.clock(), zone).date()
+        item |= settled_of_record(box.conn, caller.person_id, item["id"], today, zone)
+
+
+def _say_settled(items: Sequence[dict[str, Any]]) -> dict[str, str]:
+    return {"say": SAID_SETTLED} if any("paid" in item or "done" in item for item in items) else {}
 
 
 def _fact_space(box: ToolBox, item: str) -> str:
@@ -1703,7 +1740,10 @@ TOOLS: tuple[Tool, ...] = (
                 "enum": ["yearly", "monthly"],
                 "description": "A date that comes back: a birthday or anniversary yearly, a bill's day monthly",
             },
-            "private": {"type": "boolean"},
+            "private": {
+                "type": "boolean",
+                "description": "true for a gift or a surprise for someone too, unless they say who may know",
+            },
         },
         ("statement", "quote"),
         _remember,

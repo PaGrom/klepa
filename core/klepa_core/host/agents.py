@@ -7,7 +7,7 @@ learns never mixes people. Everything else stays on `main`: Core's background jo
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 
 from ..config import Member
 from .standins import agent_id
@@ -19,6 +19,7 @@ class Agents:
     def __init__(self, by_chat: Mapping[int, str] | None = None, *, by_person: Mapping[str, str] | None = None) -> None:
         self.by_chat = dict(by_chat or {})  # a member's Telegram id (their private chat) -> agent
         self.by_person = dict(by_person or {})  # a member's person id -> agent
+        self.tab_of: Callable[[int], int | None] = lambda chat: None  # Klepa's own tab in a chat (topics.tab_of)
 
     @classmethod
     def of_members(cls, members: Iterable[Member], indexes: Mapping[str, int]) -> Agents:
@@ -33,9 +34,11 @@ class Agents:
         return self.by_chat.get(chat_id, MAIN) if chat_id is not None else MAIN
 
     def person_key(self, chat_id: int, thread: int | None = None) -> str:
-        """OpenClaw's session of a person's private chat, or of one of its topics (the phase-1b live capture)."""
+        """OpenClaw's session of a person's private chat, or of one of its topics (the phase-1b live capture). Klepa's
+        own tab is one conversation with the chat itself (#718): the plugin binds it to the chat's session."""
         base = f"agent:{self.of(chat_id)}:telegram:direct:{chat_id}"
-        return base if thread is None else f"{base}:thread:{chat_id}:{thread}"
+        own = thread is None or thread == self.tab_of(chat_id)
+        return base if own else f"{base}:thread:{chat_id}:{thread}"
 
     def say_key(self, host_message_id: int, person_id: str | None) -> str:
         """The session of one reminder message's words (2026-12-18), on the recipient's agent: its wording may use

@@ -6,6 +6,7 @@ start = "Hi! For now I only accept files: documents, photos and voice messages."
 no_commands = "I have no commands. Just write to me in words."
 unsupported = "I can't save this yet. Please send a file, a photo or a voice message."
 too_large = "This file is larger than 20 MB, and Telegram does not give such files to bots. Please send it another way: in parts or compressed."
+album_left_shared = "🔒 Some of what came together with this is still shared with the family (files: {count}), and I can't take that back myself."
 big_file_downloading = "Got a big file, I'm downloading it: this takes a few minutes. I'll answer the rest right after."
 too_large_local = "This file is larger than 2 GB, and Telegram does not give such files even to my own server. Please send it another way: in parts or compressed."
 failed = "I couldn't get this file from Telegram. Please send it again."
@@ -27,6 +28,7 @@ interim_cancelled = "Cancelled. The file is saved."
 cancelled_named = "Cancelled: {what}. The file is saved."
 migrated_by = "{name} (moved over)"  # stage 3c: who sent an original the old Klepa kept
 reminder_fire = "Reminder: {text}"
+reminder_when = "When: {when}"
 reminder_from = "from {name}"
 reminder_late = "(late by {late})"
 reminder_missed = "({count} more were missed while I was off)"
@@ -38,6 +40,8 @@ reminder_not_set = "Couldn't set the reminder: that time has passed."
 reminder_for_you = "for you"
 reminder_for_both = "for you both"
 reminder_cancelled_by = "{who} cancelled your reminder: {text}"
+reminder_changed_by = "{who} changed your reminder: {text}. Next: {when}."
+reminder_changed_now = "{who} changed your reminder: {text}."
 reminder_restored_by = "{who} brought back your reminder: {text}"
 bill_dropped_by = "{who} removed a bill: {text}"
 bill_restored_by = "{who} brought back a bill: {text}"
@@ -77,17 +81,29 @@ filed_no_button = "Not needed — {text}"
 filed_no_alone = "Not needed"
 filed_dropped_by = "{name} removed it"
 filed_already = "Already removed."
+unfiled = "I couldn't get through what you sent here. If there is something to pay or a date there, tell me and I will remind you."
+unfiled_named = "I couldn't get through {files}. If there is something to pay or a date there, tell me and I will remind you."
 pay_yes_button = "Yes"
 pay_no_button = "No"
-catchup_header = "I went through the documents: what I added and what I closed"
-catchup_doubles = "These look like doubles: {pairs}"
+month_names = "January, February, March, April, May, June, July, August, September, October, November, December"
+catchup_header = "I went through the old documents: {n}."
+catchup_paid_one = ", paid{month} already"
+catchup_paid_all = ", all paid{month} already"
+catchup_month = " for {month}"
+catchup_waiting = "Waiting to be paid: {items}."
+catchup_period = "{text}, {period}"
+catchup_alone = "No reminder is set for: {items}."
+catchup_closed = "Marked paid: {items}."
+catchup_added = "I added {items}."
+catchup_added_too = "I also added {items}."
+catchup_ask = "Say \"show what you added\" if you want to check."
 cancel_button = "Cancel"
 cancel_which = "What should I cancel?"
 cancel_all = "All"
 button_expired = "This button no longer works."
 topic_chat = "Klepa"
 topic_service = "System"
-topic_unknown = "This tab is no longer used — write in «Klepa»."
+topic_unknown = "This tab is no longer used — write in «{tab}»."
 label_voice = "voice message"
 label_photo = "photo"
 label_video = "video"
@@ -140,6 +156,17 @@ workflow_kind_send = "forward"
 workflow_kind_remind = "reminder"
 workflow_kind_pack = "documents"
 workflow_kind_summary = "summary"
+
+# #680: what the catch-up's message counts, in each form of its number
+[counts]
+bills = { one = "I will remind of {n} bill", other = "I will remind of {n} bills" }
+paid = { one = ", {n} of them is paid{month} already", other = ", {n} of them are paid{month} already" }
+dates = { one = "{n} date", other = "{n} dates" }
+birthdays = { one = "{n} birthday", other = "{n} birthdays" }
+
+# #680: how the words that call a day a birthday begin; lower case
+[birthday]
+words = ["birth"]
 
 [progress]
 reading = "📄 reading: {done} of {total} {of_units}…"
@@ -252,6 +279,8 @@ alert_host_exited = "⚠️ The host's gateway stopped by itself. Core starts it
 alert_host_turn_failed = "⚠️ A person's message got no answer: the model failed ({reason}). If the reason is auth, the model's token stopped working: run\n{klepa} host login --config {config}\nIf it is billing, check the model account's credit and limits."
 alert_host_turn_refused = "⚠️ A person's message was refused before it reached the model ({reason}): they were asked to try again later, and the message got no answer."
 alert_spool_held = "⚠️ A message the family bot kept while Core was away could not be taken. Its sender was asked to send it again. The entry is kept in {folder} as a .held file."
+alert_tools_missing = "⚠️ Klepa just answered somebody without some of its tools ({tools}), so it may have said that it cannot find or note a thing. The next message tries again. If this comes back, check the gateway:\n{klepa} host status --config {config}"
+alert_tabs_unbound = "⚠️ OpenClaw no longer lets me join my tab and the rest of the chat into one conversation. I still treat them as one, but answers in my tab take a little longer. Nothing is lost."
 alert_host_update_unread = "⚠️ The host handed over something Core could not read ({shape}), so nobody answered it. A gateway update may have changed how it names chats."
 alert_host_model_auth = "⚠️ The model refused its sign-in: people get a fixed reply until it works again. Run\n{klepa} host login --config {config}\na new setup-token for Claude, or sign in to ChatGPT again. If the host stopped, press Resume."
 alert_host_model_unavailable = "⚠️ The model did not answer the start check ({reason}). The host runs anyway: people get an apology for each message until the model answers again."
@@ -332,6 +361,10 @@ words = [
     "what", "when", "where", "which", "while", "who", "whole", "will", "with", "without", "work", "would", "year",
     "yearly", "years", "yes", "yesterday", "you", "your",
 ]
+
+# #728: words that point at something: a file may come right behind them, so Klepa looks for one a moment longer
+[pointing]
+words = ["this", "these", "here"]
 
 [cancel]
 words = ["cancel", "stop"]

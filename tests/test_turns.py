@@ -1,8 +1,12 @@
+import functools
+
 import pytest
 
-from helpers import MEMBER, OWNER, Clock, host_peers, issue_waiting, job_of, mark_answered, record
+from helpers import MEMBER, OWNER, Clock, host_peers, issue_waiting, job_of, mark_answered, record, topic_table
+from klepa_core.host.agents import Agents
 from klepa_core.host.queue import HostQueue, text_digest
 from klepa_core.host.turns import TURN_TTL_SECONDS, Prompt, TurnRegistry
+from klepa_core.topics import tab_of
 
 PEER = 2**51 + 7
 BOOT = "boot-aaaaaaaa"
@@ -215,3 +219,25 @@ def test_a_turn_on_another_agents_session_is_refused():
     assert not channel_session_of("agent:m2:telegram:direct:111", 111, "m1")
     assert not channel_session_of("agent:main:telegram:direct:111", 111, "m1")
     assert channel_session_of("agent:main:telegram:direct:111", 111)  # no agent of their own: main, as before
+
+
+def test_klepas_tab_and_the_chat_are_one_session_and_any_other_topic_its_own(core_db):
+    """#718: what the plugin binds, and the key of every turn Core starts itself."""
+    cfg, conn, journal = core_db
+    topic_table(journal.conn, (MEMBER, "chat", 77), (MEMBER, "week", 88))
+    agents = Agents({MEMBER: "m2"})
+    agents.tab_of = functools.partial(tab_of, journal.conn)
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers())
+    turns = TurnRegistry(conn, queue, topics=journal.conn, agents=agents)
+    chat = f"agent:m2:telegram:direct:{MEMBER}"
+    assert turns.tabs() == [{"topic": f"{MEMBER}:topic:77", "session": chat}]
+    keys = [agents.person_key(MEMBER, thread) for thread in (None, 77, 88)]
+    assert keys == [chat, chat, f"{chat}:thread:{MEMBER}:88"]
+
+
+def test_an_install_without_tabs_binds_nothing(core_db):
+    cfg, conn, journal = core_db
+    queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers())
+    assert TurnRegistry(conn, queue).tabs() == []
+    assert TurnRegistry(conn, queue, topics=journal.conn).tabs() == []
+    assert tab_of(journal.conn, MEMBER) is None

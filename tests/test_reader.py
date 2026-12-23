@@ -332,6 +332,41 @@ def test_a_week_whose_job_wrote_it_is_not_failed_by_a_late_launch_error(worker):
     assert conn.execute("SELECT state FROM week_summary").fetchone()[0] == "sent"
 
 
+def test_a_reading_out_of_time_while_the_provider_is_asked_again_backs_off(worker):
+    """OpenClaw asks a busy provider again for longer than a reading has: its end came too late, and the reading was
+    started anew at once, five times, then given up."""
+    from klepa_core.host import reader as reader_module
+
+    reader, conn, _, _, _, alerts, _ = worker
+    photo(conn, "p1", "owner")
+    reader.queue_reading("p1", 1)
+    asyncio.run(reader.step())
+    message = reader.current.message_id
+    reader.failing = lambda asked: "provider" if asked == message else None
+    reader.current.running_seconds = reader_module.READ_SECONDS
+    asyncio.run(reader.step())
+    row = conn.execute("SELECT state, uncounted, attempts, not_before FROM reading").fetchone()
+    assert (row["state"], row["uncounted"], row["attempts"]) == ("queued", 0, 0)
+    assert row["not_before"] > reader.clock()
+    assert "reading_stuck" not in alerts.raised
+
+
+def test_a_long_page_saved_in_part_after_a_failed_attempt_is_read_again(worker):
+    """The provider was busy once, then the second attempt ran out of time while it saved: a part is not the page."""
+    from klepa_core.host import reader as reader_module
+
+    reader, conn, _, _, _, _, _ = worker
+    photo(conn, "p1", "owner")
+    reader.queue_reading("p1", 1)
+    asyncio.run(reader.step())
+    saved(conn, conn.execute("SELECT id FROM reading").fetchone()[0], "p1")
+    reader.failing = lambda asked: "provider"
+    reader.current.running_seconds = reader_module.READ_SECONDS
+    asyncio.run(reader.step())
+    row = conn.execute("SELECT state, attempts FROM reading").fetchone()
+    assert (row["state"], row["attempts"]) == ("running", 1)  # another attempt, issued at once
+
+
 def test_failed_launches_pause_every_unit_and_tell_the_owner_once(worker):
     """Review I2: a gateway that refuses every job is no unit's fault: the reader waits as a whole, and says so."""
     from klepa_core.host import reader as reader_module
@@ -844,7 +879,7 @@ def test_the_served_task_names_the_record_and_the_tool(worker):
     update = {"message": message}
     assert update["message"]["text"] == (
         "Find the facts of record d1 that matter to the family and remember each with klepa__remember, quoting the "
-        "record. Write nothing else."
+        "record. Then answer with the one word: done."
     )
 
 
@@ -1000,6 +1035,46 @@ def test_no_extraction_starts_while_a_persons_file_is_still_being_read(worker):
     conn.execute("UPDATE job SET state = 'done' WHERE evidence_id = 'v1'")
     asyncio.run(reader.step())
     assert extractions(conn)[0] == ("d1", "running")
+
+
+def waiting_file(conn, at):
+    """A person's file whose answer is still to come, sent at `at`."""
+    conn.execute(
+        "INSERT INTO host_message(source_update_id, kind, chat_id, message_id, sender_id, date, created_at) "
+        "VALUES (1, 'attachment', ?, 12, ?, 1, ?)",
+        (OWNER, OWNER, at),
+    )
+
+
+@pytest.mark.parametrize("why", ["told lost", "a day old"])
+def test_a_file_nobody_will_answer_holds_up_no_later_facts(worker, why):
+    """It is never answered, so it counted as waiting for ever: no document's facts were found again. One is told lost;
+    one whose turn died before the Mac slept for more than a day is not even that."""
+    reader, conn, clock, _, _, _, _ = worker
+    document(conn)
+    waiting_file(conn, clock())
+    asyncio.run(reader.step())
+    assert extractions(conn) == [("d1", "queued")]  # people first: its answer is still to come
+    if why == "told lost":
+        conn.execute("UPDATE host_message SET missed_at = ? WHERE kind = 'attachment'", (clock(),))
+    else:
+        clock.advance(86_401)
+    asyncio.run(reader.step())
+    assert extractions(conn)[0] == ("d1", "running")
+
+
+def test_an_old_file_whose_turn_just_started_is_waited_for(worker):
+    """After a pause of days: it was kept all along, and its answer is on its way now."""
+    reader, conn, clock, _, _, _, _ = worker
+    document(conn)
+    waiting_file(conn, clock() - 2 * 86_400)
+    conn.execute(
+        "INSERT INTO host_update(update_id, host_message_id, issued_at) "
+        "SELECT 1, id, ? FROM host_message WHERE kind = 'attachment'",
+        (clock() - 60,),
+    )
+    asyncio.run(reader.step())
+    assert extractions(conn) == [("d1", "queued")]
 
 
 def _extraction_run(conn, clock):

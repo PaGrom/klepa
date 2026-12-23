@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import re
+import threading
 import time
 
 import pytest
@@ -54,7 +55,15 @@ def make(core_db):
             alerts=alerts,
             control=control or FakeControl(),
             timing=timing
-            or HostTiming(first_heartbeat=1.0, probe=1.0, model_probe=1.0, tick=0.01, model_retries=(0.05, 0.05)),
+            or HostTiming(
+                first_heartbeat=1.0,
+                probe=1.0,
+                model_probe=1.0,
+                tick=0.01,
+                model_retries=(0.05, 0.05),
+                probe_again=0.02,
+                probe_fair=1.0,
+            ),
             on_hold=on_hold,
             channel=channel or FakeChannel(),
             **({"mono": mono} if mono is not None else {}),
@@ -77,6 +86,7 @@ def managed(**changes):
     """Timings for Core's own gateway: its process is checked at every step."""
     timing = {"first_heartbeat": 1.0, "probe": 1.0, "probe_after_exit": 1.0, "model_probe": 1.0, "process_check": 0.01}
     timing["tick"] = 0.01
+    timing["probe_fair"] = 1.0
     timing["model_retries"] = (0.05,)
     return HostTiming(**(timing | changes))
 
@@ -964,7 +974,11 @@ async def test_a_channel_that_stopped_by_itself_is_noticed(make):
 class AgentProbes:
     """The agent RPC as the channel-mode gate uses it: it records each probe's session and answers as told."""
 
-    def __init__(self, answer=None, model_error=None):
+    def __init__(self, answer=None, model_error=None, refusals=()):
+        self.refusals = list(refusals)  # how OpenClaw refuses the next runs, whichever probe's
+        self.refusing = asyncio.Event()  # cleared: it takes its time to
+        self.refusing.set()
+        self.refused = lambda: None  # called in the moment a refusal is there, before anyone can look
         self.keys = []
         self.forgotten = []
         self.answer = answer
@@ -973,6 +987,10 @@ class AgentProbes:
 
     async def run(self, key, budget):
         self.keys.append(key)
+        if self.refusals:
+            await self.refusing.wait()
+            self.refused()
+            raise HostRuntimeError(self.refusals.pop(0))
         if self.model_error is not None and ":klepa-modelprobe:" in key:
             raise HostRuntimeError(self.model_error)
         if self.answer is None:
@@ -1107,6 +1125,157 @@ async def test_a_probe_turn_that_never_comes_fails_the_channel_gate(make):
         await wait_until(lambda: supervisor.state is GatewayState.STOPPED, timeout=5)
     assert supervisor.reason == "probe"
     assert supervisor.probe_key is None
+
+
+# OpenClaw 2026.12.16's answer to a call that came seconds after its start (#706)
+NOT_ADMITTED = REFUSED_TOKEN.replace(
+    "\u26a0\ufe0f Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run "
+    "`openclaw configure`. | 401",
+    "agent turn was not durably admitted",
+)
+
+
+async def test_a_probe_openclaw_refuses_is_made_again_at_once(make):
+    """#706: Core waited out the minute, stopped the host, and the repair came two minutes later."""
+    assert "not durably admitted" in NOT_ADMITTED
+    supervisor, alerts, _ = make(timing=managed(probe=30.0, probe_after_exit=30.0, probe_again=0.02))
+    supervisor.model_offered = lambda: pytest.fail("the refusal says nothing of the model")
+    probes = AgentProbes(refusals=[NOT_ADMITTED, NOT_ADMITTED])
+    supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: len(probes.keys) == 3)
+        assert supervisor.probe_key == probes.keys[-1]  # a session of its own
+        probes.refusals = [NOT_ADMITTED]  # and the model probe's first
+        supervisor.on_probe_turn(supervisor.probe_id)
+        supervisor.on_probe_blocked()
+        await wait_until(lambda: len(probes.keys) == 5)
+        supervisor.on_model_probe_reply(supervisor.model_probe_id, True, None)
+        await wait_until(lambda: supervisor.state is GatewayState.RUNNING)
+        await wait_until(lambda: len(probes.forgotten) == 5)
+    assert sorted(probes.forgotten) == sorted(probes.keys)
+    assert alerts.raised == []
+    assert supervisor.events.kinds().count("probe_refused") == 3
+
+
+async def test_a_probe_openclaw_keeps_refusing_stops_the_host_by_that_name(make):
+    supervisor, alerts, _ = make()
+    supervisor.model_offered = lambda: False  # as on a stand whose model no list has
+    probes = AgentProbes(refusals=[NOT_ADMITTED] * 200)
+    supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED, timeout=5)
+    assert supervisor.reason == "probe_refused"
+    assert alerts.raised == [("host_failed", {"reason": "probe_refused"})]  # never "the model is gone"
+    assert 2 < len(probes.keys) < 10
+
+
+@pytest.mark.parametrize("late", [0, 60], ids=["in time", "as its time ends"])
+@pytest.mark.parametrize("asked", ["the hooks", "the model"])
+async def test_a_probe_made_again_near_the_end_gets_its_time_before_it_is_called_silent(make, asked, late):
+    """On a slow Mac the last try had begun and had no answer yet when the time was up: that was read as silence, and
+    the owner was told that the model is gone, or silent. An answer that is there counts, however late it is seen."""
+    mono = Clock(1000.0)
+    timing = managed(
+        probe=10.0, probe_after_exit=10.0, model_probe=10.0, probe_again=3.0, probe_fair=5.0, model_retries=()
+    )
+    supervisor, _, _ = make(mono=mono, timing=timing)
+    supervisor.model_offered = lambda: False
+    probes = AgentProbes(refusals=[NOT_ADMITTED] if asked == "the hooks" else [])
+    supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        if asked == "the model":
+            await wait_until(lambda: supervisor.probe_key is not None)
+            probes.refusals = [NOT_ADMITTED]
+            supervisor.on_probe_turn(supervisor.probe_id)
+            supervisor.on_probe_blocked()
+        await wait_until(lambda: supervisor.events.kinds().count("probe_refused") == 1)
+        tries = len(probes.keys)
+        probes.refusals = [NOT_ADMITTED] * 99
+        probes.refusing.clear()
+        mono.advance(11)  # the wait took longer than the time there was
+        await wait_until(lambda: len(probes.keys) == tries + 1)
+        await asyncio.sleep(0.2)
+        assert supervisor.state is GatewayState.STARTING
+        probes.refused = lambda: mono.advance(late)  # both at once: the next look finds the answer and the time over
+        probes.refusing.set()
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED, timeout=5)
+    assert supervisor.reason == "probe_refused"
+
+
+async def test_a_probe_refused_for_a_model_that_is_gone_is_known_as_that(make):
+    supervisor, _, _ = make()
+    looks = [None, False]  # the list cannot be read at first
+    supervisor.model_offered = lambda: looks.pop(0)
+    probes = AgentProbes(refusals=["openclaw gateway call agent failed: Unknown model: anthropic/claude-test"] * 99)
+    supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED, timeout=5)
+    assert supervisor.reason == "model"
+    assert looks == []
+
+
+async def test_a_probe_call_that_failed_once_blames_no_model(make):
+    supervisor, alerts, _ = make(timing=managed(probe=30.0, probe_after_exit=30.0, probe_again=0.02))
+    supervisor.model_offered = lambda: False  # as on a stand whose model no list has
+    probes = AgentProbes(refusals=["openclaw gateway call agent failed: gateway closed (1006)"])
+    supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: len(probes.keys) == 2)
+        supervisor.on_probe_turn(supervisor.probe_id)
+        supervisor.on_probe_blocked()
+        await model_answers(supervisor)
+        await wait_until(lambda: supervisor.state is GatewayState.RUNNING)
+    assert alerts.raised == []
+
+
+async def test_a_turn_that_comes_while_the_list_is_asked_is_not_thrown_away(make):
+    supervisor, alerts, _ = make()
+    asked, answer = threading.Event(), threading.Event()
+
+    def slow():
+        asked.set()
+        answer.wait(5)
+        return True
+
+    supervisor.model_offered = slow
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(asked.is_set)
+        supervisor.on_probe_turn(supervisor.probe_id)
+        supervisor.on_probe_blocked()
+        answer.set()
+        await model_answers(supervisor)
+        await wait_until(lambda: supervisor.state is GatewayState.RUNNING)
+    assert alerts.raised == []
+
+
+async def test_hooks_that_stay_silent_after_a_refusal_are_not_called_refused(make):
+    supervisor, _, _ = make()
+    probes = AgentProbes(refusals=[NOT_ADMITTED])
+    supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED, timeout=5)
+    assert supervisor.reason == "probe"
+    assert len(probes.keys) == 2
+
+
+async def test_a_model_probe_openclaw_keeps_refusing_is_no_silence_of_the_models(make):
+    supervisor, _, _ = make()
+    probes = AgentProbes(model_error=NOT_ADMITTED)
+    supervisor.agent_probe, supervisor.forget_session = probes.run, probes.forget
+    async with running(supervisor):
+        supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
+        await wait_until(lambda: supervisor.probe_key is not None)
+        supervisor.on_probe_turn(supervisor.probe_id)
+        supervisor.on_probe_blocked()
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED, timeout=10)
+    assert supervisor.reason == "probe_refused"
 
 
 async def test_an_unconfirmed_stop_at_cores_start_restarts_the_gateway_quietly(make):

@@ -9,10 +9,12 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import {
   Approvals,
+  assistantError,
   defuse,
   lazyRenderer,
   loadRenderer,
   RENDER_REGISTRATION,
+  RESTART_SOURCE,
   type Render,
   Masker,
   CHANNEL_HOOKS,
@@ -24,6 +26,7 @@ import {
   Spool,
   TOOL_DOMAIN,
   canonical,
+  coreTool,
   failureKind,
   pressHandler,
   toolSignature,
@@ -35,6 +38,9 @@ import {
   UNREACHABLE,
   heartbeatFields,
   hookHandlers,
+  offeredTools,
+  refusedTools,
+  toolTrouble,
   lookup,
   newBoot,
   parseReply,
@@ -54,6 +60,9 @@ import {
   guardPayload,
   unmaskDeep,
   Witness,
+  Tabs,
+  loadBindings,
+  type TopicBindings,
 } from "../../core/klepa_core/host/openclaw/adapter/index.ts";
 
 const KEY = Buffer.alloc(32, 7);
@@ -610,7 +619,7 @@ test("before_tool_call passes a run's memory tool unchanged: no unmasking, no si
     const hooks = hookHandlers(one, () => {});
     const ctx = { runId: "run-m", toolCallId: "call-m", sessionKey: "agent:m1:telegram:direct:1" };
     const prompt = await hooks.before_prompt_build({}, ctx);
-    assert.deepEqual(prompt?.toolsAllow, ["klepa__search", "memory_search", "memory_get", "skill_workshop"]);
+    assert.deepEqual(prompt?.toolsAllow, ["klepa__search", "klepa__search-*", "memory_search", "memory_get", "skill_workshop"]);
     // #518: pinned to the member's notes, whatever corpus the model named or left out (none would search sessions
     // too, were they indexed)
     assert.deepEqual(hooks.before_tool_call({ toolName: "memory_search", params: { query: "member1" } }, ctx), {
@@ -637,7 +646,7 @@ test("before_prompt_build hands over Core's instruction and only its tool names"
     const ctx = { runId: "run-1", chatId: "1", senderId: "1", sessionKey: "agent:main:telegram:direct:1" };
     assert.deepEqual(await hooks.before_prompt_build({}, ctx), {
       systemPrompt: "INSTRUCTION",
-      toolsAllow: ["klepa__search"],
+      toolsAllow: ["klepa__search", "klepa__search-*"],
     });
   } finally {
     cleanup();
@@ -865,6 +874,115 @@ test("a forwarded signature adds one line to what is signed, and nothing else ch
   assert.equal(toolSignature(KEY, "run-1", "call-1", "search", { query: "x" }, true), signed.digest("hex"));
 });
 
+// ---- Core's tools under a later name, or not there (#766) --------------------------------------------------------
+const DEAD = "This saved tool name is no longer available. Choose a current tool.";
+const openai = (...tools: [string, string?][]) => ({
+  tools: tools.map(([name, description = "a tool"]) => ({ type: "function", function: { name, description } })),
+});
+
+test("a later name of Core's tool is Core's tool, and nothing else is", () => {
+  assert.equal(coreTool("klepa__search-2"), "klepa__search");
+  assert.equal(coreTool("klepa__week_summary-13"), "klepa__week_summary");
+  assert.equal(coreTool("klepa__search-2-3"), "klepa__search");
+  for (const name of ["klepa__search", "klepa__week-day", "memory_get", "other__search-2"]) assert.equal(coreTool(name), name);
+});
+
+test("OpenClaw is told each of Core's tools with its later names, and no other tool's", async () => {
+  const core = fakeCore(() => ({ ok: true, instruction: "I", tools_allow: ["klepa__search", "memory_get", "skill_workshop:list"] }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const answer = await hookHandlers(one, () => {}, { masker: tableMasker() }).before_prompt_build({}, { runId: "run-names" });
+    assert.deepEqual(answer?.toolsAllow, ["klepa__search", "klepa__search-*", "memory_get", "skill_workshop"]);
+  } finally {
+    cleanup();
+  }
+});
+
+test("a call under a later name is signed as Core's tool, and only where the run may use that one", async () => {
+  const core = fakeCore(() => ({ ok: true, instruction: "I", tools_allow: ["klepa__search"] }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, { masker: tableMasker() });
+    await hooks.before_prompt_build({}, { runId: "run-later" });
+    const call = (toolName: string) =>
+      hooks.before_tool_call({ toolName, params: { query: "x" } }, { runId: "run-later", toolCallId: "call-1" }) as {
+        block?: boolean;
+        params?: { _klepa: { sig: string } };
+      };
+    const signed = call("klepa__search-2").params?._klepa.sig;
+    assert.equal(signed, toolSignature(KEY, "run-later", "call-1", "search", { query: "x" }, false));
+    assert.equal(signed, call("klepa__search").params?._klepa.sig);
+    assert.equal(call("klepa__forget-2").block, true);
+  } finally {
+    cleanup();
+  }
+});
+
+test("the tools a request offers are read in each provider's form, without the dead names", () => {
+  assert.deepEqual(offeredTools(openai(["klepa__search", DEAD], ["klepa__search-2"])), ["klepa__search-2"]);
+  assert.deepEqual(offeredTools({ tools: [{ name: "klepa__get", input_schema: {} }] }), ["klepa__get"]);
+  assert.deepEqual(offeredTools({ config: { tools: [{ functionDeclarations: [{ name: "read" }] }] } }), ["read"]);
+  assert.deepEqual(offeredTools({ tools: [] }), []);
+  assert.deepEqual(offeredTools({}), []);
+  assert.equal(offeredTools({ tools: [{ kind: "new" }] }), undefined);
+});
+
+test("a tool that is missing is told from one with a later name, and from a request that says nothing", () => {
+  const allowed = new Set(["klepa__search", "klepa__get", "memory_get", "skill_workshop:list"]);
+  const trouble = (payload: unknown) => toolTrouble(payload, allowed);
+  assert.deepEqual(trouble(openai(["klepa__search"], ["klepa__get"], ["memory_get"])), { missing: [], renamed: [] });
+  assert.deepEqual(trouble(openai(["klepa__search", DEAD], ["klepa__search-3"], ["klepa__get"])), {
+    missing: [],
+    renamed: ["klepa__search"],
+  });
+  assert.deepEqual(trouble(openai(["klepa__search", DEAD], ["klepa__get"])), { missing: ["klepa__search"], renamed: [] });
+  // the MCP server did not come up: OpenClaw's own tools alone
+  assert.deepEqual(trouble(openai(["memory_get"])), { missing: ["klepa__search", "klepa__get"], renamed: [] });
+  assert.deepEqual(trouble({ tools: [] }), { missing: [], renamed: [] });
+  assert.equal(trouble(openai(["Search"], ["Get"])), null); // names Core does not know: not a loss
+  assert.deepEqual(trouble(openai(["mcp__klepa__search"], ["mcp__klepa__get"])), { missing: [], renamed: [] });
+  assert.deepEqual(trouble(openai(["mcp__klepa__search-2"], ["mcp__klepa__get"])), { missing: [], renamed: ["klepa__search"] });
+  assert.deepEqual(toolTrouble(openai(["read"]), new Set(["memory_get"])), { missing: [], renamed: [] });
+});
+
+test("a refused call counts for its own turn alone", () => {
+  const result = (toolName: string, said: string) => ({ role: "toolResult", toolName, content: [{ type: "text", text: said }] });
+  const refused = (name: string) => result(name, `${name} is not available in this turn. Do not retry ${name}.`);
+  const user = { role: "user", content: "hello" };
+  assert.deepEqual(refusedTools([user, refused("klepa__search"), user, result("klepa__get", "found")]), []);
+  assert.deepEqual(refusedTools([user, refused("klepa__search"), refused("read"), { role: "assistant" }]), ["klepa__search"]);
+  assert.deepEqual(refusedTools(undefined), []);
+});
+
+test("Core hears at a turn's end which of its tools were missing or had a later name", async () => {
+  const core = fakeCore((m) =>
+    m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: ["klepa__search", "klepa__get"] } : { ok: true },
+  );
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, { masker: tableMasker() });
+    const turn = async (runId: string, payload: unknown, messages: unknown[] = [], requestKind = "turn") => {
+      await hooks.before_prompt_build({}, { runId });
+      await hooks.before_model_request({ payload, requestKind }, { runId });
+      await hooks.agent_end({ runId, success: true, messages }, { runId, sessionKey: MEMBER_SESSION });
+      const { tools_missing, tools_renamed } = core.seen.at(-1)!;
+      return [tools_missing, tools_renamed];
+    };
+    const later = openai(["klepa__search", DEAD], ["klepa__search-2"], ["klepa__get"]);
+    const refusal = { role: "toolResult", toolName: "klepa__search", content: "klepa__search is not available in this turn." };
+    assert.deepEqual(await turn("t1", openai(["klepa__search"], ["klepa__get"])), [undefined, undefined]);
+    assert.deepEqual(await turn("t2", openai(["klepa__get"])), [["klepa__search"], undefined]);
+    assert.deepEqual(await turn("t3", later), [undefined, ["klepa__search"]]);
+    assert.deepEqual(await turn("t4", later, [refusal]), [undefined, ["klepa__search"]]); // the dead name was tried first
+    // offered, and refused all the same: OpenClaw serves a saved definition whose server is gone
+    assert.deepEqual(await turn("t5", openai(["klepa__search"], ["klepa__get"]), [refusal]), [["klepa__search"], undefined]);
+    assert.deepEqual(await turn("t6", openai(["klepa__get"]), [], "compaction"), [undefined, undefined]);
+    assert.deepEqual(await turn("t2", openai(["klepa__search"], ["klepa__get"])), [undefined, undefined]); // its next attempt
+  } finally {
+    cleanup();
+  }
+});
+
 test("agent_end tells Core how the run ended", async () => {
   const core = fakeCore(() => ({ ok: true }));
   const { link: one, cleanup } = link(core.post);
@@ -906,14 +1024,14 @@ test("a job whose provider call failed ends as a failure of its kind, whatever a
     await hooks.agent_end(failed("529 busy"), { runId: "job-3" });
     const answered = { success: true, messages: [{ role: "assistant", content: "ok", stopReason: "stop" }] };
     await hooks.agent_end(answered, { runId: "job-4" });
-    // a person's run keeps OpenClaw's word: its failure comes with its reply, which closes its row (re-review R1)
+    // a person's run too: OpenClaw may ask again as the same run, so its message is not answered yet
     await hooks.agent_end(failed("429 slow down"), { runId: "77", sessionKey: MEMBER_SESSION });
     assert.deepEqual(core.seen.map((m) => [m.run_id, m.success, m.error_kind]), [
       ["job-1", false, "auth"],
       ["job-2", false, "rate_limit"],
       ["job-3", false, "provider"],
       ["job-4", true, undefined],
-      ["77", true, undefined],
+      ["77", false, "rate_limit"],
     ]);
     assert.ok(!JSON.stringify(core.seen).includes("words of a record"));
   } finally {
@@ -1008,7 +1126,7 @@ test("a run OpenClaw resumes after a restart says so when its prompt is built an
     masker.setTable([]); // Core's heartbeat answer came (1b-6)
     const hooks = hookHandlers(one, () => {}, { masker });
     const resumed = { runId: "41", chatId: "222222", senderId: "222222", sessionKey: MEMBER_SESSION,
-      inputProvenance: { kind: "internal_system", sourceTool: "main_session_restart_recovery" } };
+      inputProvenance: { kind: "internal_system", sourceTool: RESTART_SOURCE, runId: "run-cut" } };
     const own = { runId: "run-2", chatId: "222222", senderId: "222222", sessionKey: MEMBER_SESSION };
     for (const ctx of [resumed, own]) {
       await hooks.before_prompt_build({}, ctx);
@@ -1026,6 +1144,160 @@ test("a run OpenClaw resumes after a restart says so when its prompt is built an
   } finally {
     cleanup();
   }
+});
+
+test("a run says which dispatched message its prompt is of, whatever OpenClaw put before it", async () => {
+  const core = fakeCore((m) =>
+    m.type === "dispatch" ? { handled: m.text === "/start" } : m.type === "prompt_built" ? { ok: true, instruction: "I" } : { outcome: "pass" },
+  );
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const masker = new Masker();
+    masker.setTable([]);
+    const hooks = hookHandlers(one, () => {}, { masker });
+    const session = "agent:main:telegram:direct:222222:thread:222222:61";
+    const texts: [string, string][] = [
+      ["7001", "/start"],
+      ["7002", "the plumber comes on Friday"],
+      ["7003", "is   that right,"],
+      ["7004", "ok"],
+      ["7005", "ok"],
+      ["7006", "one\ntwo"],
+    ];
+    for (const [id, content] of texts) {
+      await hooks.before_dispatch({ messageId: id, senderId: "222222", sessionKey: session, content, timestamp: 5 }, { conversationId: "222222" });
+    }
+    const prompts: [string, string | undefined][] = [
+      ["[Forwarded from Other Person at 2026-12-22T10:00:00Z]\nthe plumber comes on Friday", "7002"],
+      ["is @someone that right,", "7003"], // before_dispatch had spaces for the mention
+      ["ok", "7004"],
+      ["an unanswered text before it\nok", "7005"],
+      ["[Forwarded from A]\none\n[Forwarded from B]\ntwo", "7006"],
+      ["ok", undefined], // each is one run's
+      ["/start", undefined], // Core answered it: no run is of it
+    ];
+    // a later attempt of a run is of its message, whatever OpenClaw asks then, and takes no other's
+    const again = { runId: "answers-2", chatId: "222222", senderId: "222222", sessionKey: session };
+    for (const [index, [prompt]] of prompts.entries()) {
+      const ctx = { runId: `answers-${index}`, chatId: "222222", senderId: "222222", sessionKey: session };
+      await hooks.before_prompt_build({}, ctx);
+      await hooks.before_agent_run({ prompt }, ctx);
+    }
+    assert.deepEqual(core.seen.filter((m) => m.type === "turn_start").map((m) => m.answers), prompts.map(([, id]) => id));
+    await hooks.before_prompt_build({}, again);
+    await hooks.before_agent_run({ prompt: "Continue the current task" }, again);
+    assert.equal(core.seen.at(-1)?.answers, "7004");
+  } finally {
+    cleanup();
+  }
+});
+
+test("of two waiting texts that end a prompt the longer is its message", async () => {
+  const core = fakeCore((m) => (m.type === "dispatch" ? { handled: false } : m.type === "prompt_built" ? { ok: true, instruction: "I" } : { outcome: "pass" }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const masker = new Masker();
+    masker.setTable([]);
+    const hooks = hookHandlers(one, () => {}, { masker });
+    const session = "agent:main:telegram:direct:222222:thread:222222:62";
+    for (const [id, content] of [["7101", "ok"], ["7102", "Buy milk\nok"]] as const) {
+      await hooks.before_dispatch({ messageId: id, senderId: "222222", sessionKey: session, content, timestamp: 5 }, { conversationId: "222222" });
+    }
+    const ctx = { runId: "longer-1", chatId: "222222", senderId: "222222", sessionKey: session };
+    await hooks.before_prompt_build({}, ctx);
+    await hooks.before_agent_run({ prompt: "a note\nBuy milk\nok" }, ctx);
+    assert.equal(core.seen.at(-1)?.answers, "7102");
+  } finally {
+    cleanup();
+  }
+});
+
+test("each attempt of a run needs Core's instruction and Core's pass of its own", async () => {
+  let [away, held] = [false, false];
+  const core = fakeCore((m) =>
+    m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: [], failure: "BROKE" } : held ? { outcome: "block", message: "HELD" } : { outcome: "pass" },
+  );
+  const post: Post = async (socket, body, signature) => {
+    if (away) throw new Error("connect ENOENT");
+    return core.post(socket, body, signature);
+  };
+  const { link: one, cleanup } = link(post);
+  try {
+    const masker = new Masker();
+    masker.setTable([]);
+    const hooks = hookHandlers(one, () => {}, { masker, approvals: new Approvals() });
+    const ctx = { runId: "attempts-1", chatId: "333081", senderId: "333081", sessionKey: "agent:main:telegram:direct:333081" };
+    const start = async () => (await hooks.before_agent_run({ prompt: "p" }, ctx)).outcome;
+    await hooks.before_prompt_build({}, ctx);
+    assert.equal(await start(), "pass");
+    away = true; // Core is slow or away while the second attempt's prompt is built
+    assert.equal(await hooks.before_prompt_build({}, ctx), undefined);
+    away = false;
+    assert.equal(await start(), "block");
+    held = true; // the owner paused Klepa between two attempts: the person reads that, and no failure closes the message
+    await hooks.before_prompt_build({}, ctx);
+    assert.equal(await start(), "block");
+    const wrapped = { text: "Your message could not be sent: HELD (blocked by klepa-adapter)", isError: true };
+    const sent = hooks.reply_payload_sending({ payload: wrapped, runId: "attempts-1" }, { conversationId: "telegram:333081" });
+    assert.equal((sent as { payload?: { text?: string } }).payload?.text, "HELD");
+    await settle();
+    assert.ok(!core.seen.some((m) => m.type === "turn_reply"));
+  } finally {
+    cleanup();
+  }
+});
+
+test("the text of a hold is no answer: its send is told to nobody, whether OpenClaw names its run or not", async () => {
+  const { core, hooks, admit, cleanup } = sending("SAVED, answer later");
+  try {
+    for (const [runId, named] of [["held-1", undefined], ["replay-9", "replay-9"]] as const) {
+      assert.equal((await admit(runId, "333082"))?.outcome, "block");
+      const wrapped = { text: "Your message could not be sent: SAVED, answer later (blocked by klepa-adapter)", isError: true };
+      hooks.reply_payload_sending({ payload: wrapped, runId }, { conversationId: "telegram:333082" });
+      for (const success of [true, false]) {
+        await hooks.message_sent({ success, content: "SAVED, answer later", to: "333082", runId: named }, { conversationId: "333082" });
+      }
+    }
+    await settle();
+    assert.ok(!core.seen.some((m) => m.type === "turn_sent"));
+  } finally {
+    cleanup();
+  }
+});
+
+test("an attempt's end Core missed is not told once the run's next attempt began", async () => {
+  let down = false;
+  const core = fakeCore((m) => (m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: [] } : { ok: true, outcome: "pass" }));
+  const post: Post = async (socket, body, signature) => {
+    if (down) throw new Error("connect ENOENT");
+    return core.post(socket, body, signature);
+  };
+  const { link: one, cleanup } = link(post);
+  try {
+    const retries = new Retries(() => {}, Date.now, false);
+    const hooks = hookHandlers(one, () => {}, { retries, masker: tableMasker() });
+    const ctx = { runId: "late-end", chatId: "1", senderId: "1", sessionKey: "agent:main:telegram:direct:1" };
+    await hooks.before_prompt_build({}, ctx);
+    down = true;
+    await hooks.agent_end({ success: true }, ctx);
+    down = false;
+    assert.equal(retries.size, 1);
+    await hooks.before_prompt_build({}, ctx);
+    await retries.flush();
+    assert.equal(retries.size, 0);
+    assert.ok(!core.seen.some((m) => m.type === "turn_end"));
+    await hooks.agent_end({ success: true }, ctx);
+    assert.equal(core.seen.at(-1)?.type, "turn_end");
+  } finally {
+    cleanup();
+  }
+});
+
+test("an error of an earlier turn in the session is not this attempt's", () => {
+  const old = { role: "assistant", content: [], stopReason: "error", errorMessage: "401 refused" };
+  const question = { role: "user", content: "and now?" };
+  assert.equal(assistantError([question, old, question]), undefined);
+  assert.equal(assistantError([question, old]), "401 refused");
 });
 
 test("a turn's end Core missed is resent as the same message until Core has it, then dropped", async () => {
@@ -1193,7 +1465,7 @@ function refusal(body: Buffer, status: number, error: string): Reply {
   return { status, body: reply, signature: sign(KEY, reply) };
 }
 
-test("a message Core calls stale goes again under a new seq, once; stale still, it is dropped with a warning (#303)", async () => {
+test("a message Core calls stale goes again under a new seq; stale still, it is dropped with a warning (#303)", async () => {
   for (const again of ["taken", "stale"]) {
     const seqs: number[] = [];
     const warned: string[] = [];
@@ -1211,9 +1483,9 @@ test("a message Core calls stale goes again under a new seq, once; stale still, 
       await retries.send(one, "turn_end", { run_id: "r1", success: true });
       await retries.flush();
       assert.equal(retries.size, 0);
-      assert.deepEqual(seqs, [1, 1, 2]);
+      assert.deepEqual(seqs, again === "taken" ? [1, 1, 2] : [1, 1, 2, 3, 4]);
       assert.deepEqual(core.seen.map((m) => [m.type, m.run_id]), again === "taken" ? [["turn_end", "r1"]] : []);
-      assert.equal(warned.some((w) => w.startsWith("turn_end (1): dropped")), again === "stale");
+      assert.equal(warned.some((w) => w.startsWith("turn_end: dropped")), again === "stale");
     } finally {
       cleanup();
     }
@@ -1230,11 +1502,11 @@ test("a message the resend queue drops is warned of (#296)", async () => {
     const warned: string[] = [];
     const retries = new Retries((reason) => warned.push(reason), () => now, false);
     for (let i = 0; i < 101; i += 1) await retries.send(one, i === 0 ? "turn_reply" : "turn_end", { run_id: `r${i}` });
-    assert.deepEqual(warned.filter((w) => w.includes("dropped")), ["turn_reply (1): dropped, over 100 messages wait for Core"]);
+    assert.deepEqual(warned.filter((w) => w.includes("dropped")), ["turn_reply: dropped, over 100 messages wait for Core (1 since the start)"]);
     now += 600_001;
     await retries.flush();
     // one line for them all: the log takes one line a minute of each reason
-    assert.deepEqual(warned.filter((w) => w.includes("10 minutes")), ["turn_end (100): dropped, Core did not take it for 10 minutes"]);
+    assert.deepEqual(warned.filter((w) => w.includes("10 minutes")), ["turn_end: dropped, Core did not take it for 10 minutes (100 since the start)"]);
   } finally {
     cleanup();
   }
@@ -1288,6 +1560,38 @@ test("entries Core refuses do not keep the push from those behind them (#447)", 
     await assert.rejects(spool.push(one), /500/);
     assert.equal(core.seen.length, 10); // what Core takes is bounded as before
     assert.equal((core.seen[0]?.facts as { message_id: string }).message_id, "20");
+  } finally {
+    cleanup();
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("a turn whose message is known is promised nothing by another's mark", async () => {
+  const dir = spoolDir();
+  const core = fakeCore((m) => (m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: [] } : { outcome: "block", message: "x" }));
+  const { link: one, cleanup } = link(failingDispatch(core));
+  try {
+    const masker = new Masker();
+    masker.setTable([]);
+    const hooks = hookHandlers(one, () => {}, { spool: new Spool(dir), masker });
+    const session = "agent:main:telegram:direct:222222:thread:222222:9";
+    const say = (id: string, conversationId = "222222") =>
+      hooks.before_dispatch({ messageId: id, senderId: "222222", sessionKey: session, content: `text ${id}`, timestamp: 5 }, { conversationId });
+    await say("5601");
+    await say("5602", "not-a-chat"); // the spool could not keep it
+    const ctx = { runId: "k1", chatId: "222222", senderId: "222222", sessionKey: session };
+    await hooks.before_prompt_build({}, ctx);
+    await hooks.before_agent_run({ prompt: "text 5602" }, ctx);
+    const start = core.seen.find((m) => m.type === "turn_start");
+    assert.deepEqual([start?.answers, start?.spooled], ["5602", undefined]);
+    // nor does the plugin itself promise it with Core away; and the first message's own turn still finds its mark
+    const away = hookHandlers(link(async () => { throw new Error("connect ENOENT"); }).link, () => {}, { spool: new Spool(dir), masker });
+    setSpooledText("SAVED, answer soon");
+    await say("5603", "not-a-chat");
+    const lost = { ...ctx, runId: "k2" };
+    assert.equal(((await away.before_agent_run({ prompt: "text 5603" }, lost)) as { message: string }).message, UNREACHABLE);
+    const kept = { ...ctx, runId: "k3" };
+    assert.equal(((await away.before_agent_run({ prompt: "text 5601" }, kept)) as { message: string }).message, "SAVED, answer soon");
   } finally {
     cleanup();
     rmSync(dir, { recursive: true });
@@ -1374,10 +1678,11 @@ test("a message that could not be spooled is warned of beside why Core missed it
 });
 
 test("a failed send with no run is told by the run whose reply it was, else not at all", async () => {
-  const core = fakeCore(() => ({ ok: true, outcome: "pass" }));
+  const core = fakeCore(() => ({ ok: true, instruction: "I", tools_allow: [], outcome: "pass" }));
   const { link: one, cleanup } = link(core.post);
   try {
-    const hooks = hookHandlers(one, () => {}, { retries: new Retries(() => {}, Date.now, false) });
+    const hooks = hookHandlers(one, () => {}, { retries: new Retries(() => {}, Date.now, false), masker: tableMasker() });
+    await hooks.before_prompt_build({}, { runId: "r1", sessionKey: "agent:main:telegram:direct:42" });
     await hooks.before_agent_run({ prompt: "hi" }, { runId: "r1", sessionKey: "agent:main:telegram:direct:42" });
     hooks.reply_payload_sending(
       { payload: { text: "the first part. the second part." } },
@@ -1826,6 +2131,27 @@ test("an internal run Core refuses is blocked with no text let out for its chat 
     assert.deepEqual(hooks.message_sending({ content: "", to: "telegram:333011" }, {}), { cancel: true });
     const payload = { payload: { text: "anything" }, runId: "run-7" };
     assert.deepEqual(hooks.reply_payload_sending(payload, { conversationId: "telegram:333011" }), { cancel: true });
+  } finally {
+    cleanup();
+  }
+});
+
+test("a run blocked in silence leaves its id free: the next one of that id says Core's words", async () => {
+  const answers = [{ outcome: "block", message: "", internal: true }, { outcome: "block", message: "SAVED" }];
+  const core = fakeCore((m) => (m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: [] } : m.type === "turn_start" ? answers.shift()! : { ok: true }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const masker = new Masker();
+    masker.setTable([]);
+    const hooks = hookHandlers(one, () => {}, { masker, approvals: new Approvals() });
+    for (const chat of ["333071", "333072"]) {
+      const ctx = { runId: "silent-10", chatId: chat, senderId: chat, sessionKey: `agent:main:telegram:direct:${chat}` };
+      await hooks.before_prompt_build({}, ctx);
+      await hooks.before_agent_run({}, ctx);
+    }
+    const wrapped = { text: "Your message could not be sent: SAVED (blocked by klepa-adapter)", isError: true };
+    const sent = hooks.reply_payload_sending({ payload: wrapped, runId: "silent-10" }, { conversationId: "telegram:333072" });
+    assert.equal((sent as { payload?: { text?: string } }).payload?.text, "SAVED");
   } finally {
     cleanup();
   }
@@ -3292,4 +3618,90 @@ test("guard: signed thinking stays as it is; a data URL with spaces is text", ()
 
 test("failureKind reads OpenClaw's sign-in copy with a curly apostrophe too", () => {
   assert.equal(failureKind("This assistant couldn’t sign in to the AI service."), "auth");
+});
+
+// ---- #718: Klepa's tab and the chat itself are one conversation ----
+test("a tab is bound to its chat's session for good, again after its session went, and not twice", async () => {
+  const bound = new Map<string, string>();
+  const calls: unknown[] = [];
+  const service: TopicBindings = {
+    async inspectByConversationAsync(topic) {
+      const session = bound.get(topic.conversationId);
+      return { status: "available", binding: session === undefined ? null : { targetSessionKey: session } };
+    },
+    async bind(input) {
+      calls.push(input);
+      bound.set(input.conversation.conversationId, input.targetSessionKey);
+    },
+  };
+  const tabs = new Tabs(async () => service, () => {});
+  const rows = [{ topic: "222222:topic:77", session: "agent:m2:telegram:direct:222222" }, { topic: 5 }, null];
+  await tabs.keep(rows);
+  await tabs.keep(rows);
+  assert.deepEqual(calls, [
+    {
+      targetSessionKey: "agent:m2:telegram:direct:222222",
+      targetKind: "session",
+      conversation: { channel: "telegram", accountId: "default", conversationId: "222222:topic:77" },
+      placement: "current",
+      metadata: { boundBy: "klepa", idleTimeoutMs: 0, maxAgeMs: 0 },
+    },
+  ]);
+  bound.clear(); // the weekly forget deleted the session, and OpenClaw its bindings
+  await tabs.keep(rows);
+  bound.set("222222:topic:77", "agent:main:telegram:direct:222222"); // the person has an agent of their own now
+  await tabs.keep(rows);
+  assert.equal(calls.length, 3);
+  assert.equal(tabs.problem, undefined);
+  await tabs.keep(undefined); // a Core that names no tabs
+  assert.equal(calls.length, 3);
+});
+
+test("a tab that cannot be bound is told to Core, tried again, and holds up no other", async () => {
+  const warned: string[] = [];
+  const bound = new Map<string, string>();
+  let how = "gone";
+  let loads = 0;
+  const service: TopicBindings = {
+    inspectByConversationAsync: async (topic) => ({
+      status: how === "unavailable" ? how : "available",
+      binding: { targetSessionKey: bound.get(topic.conversationId) },
+    }),
+    bind: async (input) => {
+      if (how === "refused" && input.conversation.conversationId === "1:topic:2") throw new Error("refused");
+      if (how !== "idle") bound.set(input.conversation.conversationId, input.targetSessionKey);
+    },
+  };
+  const tabs = new Tabs(
+    async () => {
+      loads += 1;
+      if (how === "gone") throw new Error("no getSessionBindingService");
+      return service;
+    },
+    (reason) => warned.push(reason),
+  );
+  await tabs.keep([]); // no tabs, no trouble: an OpenClaw without the service is nobody's then
+  assert.deepEqual([tabs.problem, loads], [undefined, 0]);
+  const rows = [1, 3].map((chat) => ({ topic: `${chat}:topic:2`, session: `agent:main:telegram:direct:${chat}` }));
+  for (const [now, problem, ones] of [
+    ["gone", "no getSessionBindingService", []],
+    ["unavailable", "unavailable", []], // the channel is stopped
+    ["idle", "not bound", []], // the call came back, and nothing is bound
+    ["refused", "refused", ["3:topic:2"]],
+    ["fine", undefined, ["3:topic:2", "1:topic:2"]],
+  ] as const) {
+    how = now;
+    await tabs.keep(rows);
+    await tabs.keep(rows);
+    assert.deepEqual([tabs.problem, [...bound.keys()]], [problem, ones], now);
+  }
+  assert.deepEqual(warned, ["tabs: no getSessionBindingService", "tabs: not bound", "tabs: refused"]); // each once
+});
+
+test("OpenClaw's own package has the binding service", { skip: entry === undefined && "no KLEPA_TEST_RUNTIME" }, async () => {
+  const service = await loadBindings(entry);
+  assert.equal(typeof service.bind, "function");
+  // no channel runs here: OpenClaw says so, and binds nothing
+  const found = await service.inspectByConversationAsync({ channel: "telegram", accountId: "default", conversationId: "1:topic:2" });
+  assert.ok(["available", "unavailable"].includes(found.status));
 });

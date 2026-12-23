@@ -12,6 +12,8 @@ from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.gatekeeper.receipts import ReceiptBatcher
 from klepa_core.gatekeeper.service import Gatekeeper
+from klepa_core.host.agents import Agents
+from klepa_core.host.answers import PRESS_SPOOLED_AGO
 from klepa_core.host.intake import ChannelIntake, synthetic_update_id
 from klepa_core.host.queue import HostQueue
 from klepa_core.host.turns import Prompt, TurnRegistry, channel_session_of
@@ -527,3 +529,117 @@ async def test_an_unreadable_chat_name_is_masked_too(intake):
     channel, conn, _, _ = intake
     assert await channel.dispatch({**facts("hello"), "chat_id": "telegram:@someone_42"}) is True
     assert unread_events(conn) == [("channel_dispatch_unread", {"missing": ["chat"], "chat": "telegram:@x_N"})]
+
+
+# ---- #238: the service part's press at a stop ----
+
+
+def service_press(gatekeeper, conn, service, monkeypatch):
+    """The owner's press of a service button, handed to `service` and still in hand when Core stops."""
+    monkeypatch.setattr("klepa_core.gatekeeper.service.SERVICE_GRACE_SECONDS", 0.05)
+    gatekeeper.service = service
+    Outbox(conn, None, EventLog(conn), bot="service").enqueue_text("status:1", OWNER, "line")
+    conn.execute(
+        "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) "
+        "VALUES ('b1', 'pause', ?, 'status:1', 9e12)",
+        (OWNER,),
+    )
+    update = {
+        "update_id": 7001,
+        "callback_query": {
+            "id": "cb",
+            "from": {"id": OWNER},
+            "message": {"message_id": 5, "chat": {"id": OWNER, "type": "private"}},
+            "data": "klepa:b1",
+        },
+    }
+    gatekeeper.journal.append_batch([update], "t")
+    return update
+
+
+@pytest.mark.parametrize("claimed", [True, False])
+async def test_a_press_cut_off_at_a_stop_is_not_called_expired_later(intake, monkeypatch, claimed):
+    """Its button was taken, so the pause took effect; served again, it would read "button expired". One not taken yet
+    waits for the next start."""
+    _, conn, _, gatekeeper = intake
+
+    async def slow(_update):
+        if claimed:
+            conn.execute("UPDATE button_action SET used_at = 't' WHERE id = 'b1'")
+        await asyncio.sleep(60)
+
+    await gatekeeper.process(7001, service_press(gatekeeper, conn, slow, monkeypatch))
+    await asyncio.sleep(0.01)
+    stop = asyncio.Event()
+    stop.set()
+    await gatekeeper.serve_forever(stop)
+    assert gatekeeper.journal.state(7001) == ("done" if claimed else "new")
+
+
+# ---- #393: an untabbed chat has no unknown tab ----
+
+
+async def test_a_members_old_tab_is_no_unknown_tab_where_none_are_made(intake):
+    """The answer said to write in the "Klepa" tab, which her chat does not have."""
+    _, conn, _, gatekeeper = intake
+    gatekeeper.topics = Topics(
+        gatekeeper.journal.conn, None, {"chat": "K"}, {OWNER, MEMBER}, gatekeeper.events, tabbed={OWNER}
+    )
+    message = {"message_id": 5, "date": 1, "text": "hello", "message_thread_id": 77, "is_topic_message": True}
+    for number, person in ((7002, MEMBER), (7003, OWNER)):
+        chat = {"id": person, "type": "private"}
+        update = {"update_id": number, "message": {**message, "from": {"id": person}, "chat": chat}}
+        gatekeeper.journal.append_batch([update], "t")
+        await gatekeeper.process(number, update)
+    assert sent(conn) == [f"topic:{OWNER}:5"]
+
+
+# ---- #718: Klepa's tab and the chat itself are one conversation ----
+async def test_a_message_on_a_session_of_the_tabs_own_opens_no_second_conversation(intake):
+    """The tab is not bound just now (a start, a forget): Core's turn runs it at once on the chat's session."""
+    channel, conn, _, gatekeeper = intake
+    topic_table(channel.journal.conn, (MEMBER, "chat", 77))
+    replayed = []
+
+    async def pressed(update_id):
+        replayed.append(update_id)
+
+    channel.pressed = pressed
+    stray = facts(thread_id="77") | {"session_key": f"{SESSION}:thread:{MEMBER}:77"}
+    assert await channel.dispatch(stray) is True  # OpenClaw runs no turn of it
+    await asyncio.sleep(0)
+    assert replayed == [5001]
+    row = conn.execute("SELECT spooled_at, answered_at FROM host_message").fetchone()
+    assert (row["spooled_at"], row["answered_at"]) == (NOW - PRESS_SPOOLED_AGO, None)
+    assert gatekeeper.events.kinds().count("tab_message_joined") == 1
+
+
+@pytest.mark.parametrize("thread", ["77", "4321"], ids=["bound", "a thread of another"])
+async def test_a_message_of_the_chats_session_or_of_another_thread_is_openclaws_turn(intake, thread):
+    channel, _, _, _ = intake
+    topic_table(channel.journal.conn, (MEMBER, "chat", 77))
+    key = SESSION if thread == "77" else f"{SESSION}:thread:{MEMBER}:{thread}"
+    assert await channel.dispatch(facts(thread_id=thread) | {"session_key": key}) is False
+
+
+async def test_a_tab_bound_to_an_agent_the_person_had_before_is_not_theirs(intake):
+    channel, _, _, _ = intake
+    topic_table(channel.journal.conn, (MEMBER, "chat", 77))
+    channel.agents = Agents({MEMBER: "m2"})
+    assert await channel.dispatch(facts(thread_id="77")) is True  # it came on main's session, whose run Core refuses
+    mine = facts(thread_id="77", message_id=11, update_id="5002")
+    assert await channel.dispatch(mine | {"session_key": SESSION.replace("main", "m2")}) is False
+
+
+async def test_a_message_handed_over_again_while_cores_turn_of_it_is_on_is_that_turns(intake):
+    channel, conn, queue, _ = intake
+    topic_table(channel.journal.conn, (MEMBER, "chat", 77))
+    stray = facts(thread_id="77") | {"session_key": f"{SESSION}:thread:{MEMBER}:77"}
+    assert await channel.dispatch(stray) is True
+    [row] = conn.execute("SELECT id FROM host_message").fetchone()
+    turns = TurnRegistry(conn, queue, clock=lambda: NOW)
+    turns.preregister(f"replay-{row}", "boot-1", row)
+    channel.boot = lambda: "boot-1"
+    assert await channel.dispatch(facts(thread_id="77")) is True  # the tab is bound by now
+    channel.boot = lambda: "boot-2"  # that gateway died, and its turn with it: OpenClaw's own answers
+    assert await channel.dispatch(facts(thread_id="77")) is False

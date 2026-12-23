@@ -1018,7 +1018,7 @@ SCHEMA_V44: tuple[str, ...] = (
         person_id TEXT PRIMARY KEY,
         k INTEGER NOT NULL UNIQUE,
         assigned_at REAL NOT NULL,
-        retired_at REAL)""",
+        retired_at REAL)""",  # never used: whatever a member who left had stays (#703)
     """CREATE TABLE member_mask_form (
         person_id TEXT NOT NULL,
         kind TEXT NOT NULL CHECK (kind IN ('last_name', 'username')),
