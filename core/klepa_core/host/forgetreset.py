@@ -8,6 +8,11 @@ notes a second time.
 OpenClaw ends a session's running work when it resets it, so that chat's messages wait meanwhile, as every chat's do
 after a restore. What waited is started before the chat goes on, so nothing written later passes it. A member who was
 away when something was forgotten finds their old talk: theirs is reset before anything of theirs is served.
+
+A session that is not there is not made for this, and nothing waits for it. Only a session's start keeps earlier
+messages out of its first prompt, though: the Telegram plugin's cache would bring some back. A session of a chat goes
+missing only when Core deletes it, which is written down (`talk_absent`). Once it is there again, and something was
+forgotten since, it is reset too, at the next quiet hour.
 """
 
 from __future__ import annotations
@@ -15,13 +20,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from typing import TYPE_CHECKING
 
 from ..aio import sleep_or_stop
+from ..db import transaction
 from ..events import EventLog
 from .ledger import LOOKBACK_SECONDS
-from .sessions import RESET_SECONDS, chat_keys
+from .sessions import Begun, chat_keys
 
 if TYPE_CHECKING:
     from ..alerts import Alerts
@@ -30,12 +36,17 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 QUIET_SECONDS = 3600.0  # since the chat's last message; and until the next try after a failed one
-CALL_SECONDS = float(RESET_SECONDS)  # a reset that took this long was given up, and may still come
 HOLD_SECONDS = 60.0  # past this nobody waits for one session's reset
+RENEW_SECONDS = 20.0  # how often the hold is renewed while a whole chat is reset, which may take longer
+AFTER_FAILURE_SECONDS = 30.0  # the gateway may still carry out a call that failed
+LEDGER_SECONDS = 300.0  # until the ledger's next try for a session: it asks every half minute, and each try holds
 TICK_SECONDS = 30.0  # also between the tries for a member who came back, who waits
 ALERT_AFTER = 5  # failed tries for them before the owner is told
 
 Reset = Callable[[str], Awaitable[bool]]
+Begin = Callable[[str], Awaitable[Begun]]
+Remake = Callable[[str, Collection[str], bool], Awaitable[Begun]]
+EXPECTED = "talk_absent_since"  # host_setting: Core's record of deleted sessions began
 
 
 class ForgetReset:
@@ -83,6 +94,9 @@ class ForgetReset:
         self._kept = {agent for agent in chats if forgetting.away(agent)}  # held since they came back: to be let go
         self._again: dict[str, float] = {}  # agent: when a failed reset is tried again
         self._failures: dict[str, int] = {}  # agent: failed tries in a row
+        self._looked: dict[str, float] = {}  # agent: when its missing sessions were last looked for
+        self._look_again: dict[str, float] = {}  # agent: when a failed look is made again
+        self._refused: dict[str, float] = {}  # session: when the ledger may try it again (monotonic)
 
     def holds(self, chat: int) -> bool:
         """Whether that chat's messages wait: while a session of it is reset, and from Core's start on for a member who
@@ -102,22 +116,25 @@ class ForgetReset:
             ):
                 async with self.lock:
                     await self._begin_anew(agent, chat, base)
+        await self._look_for_missing()
 
     async def _begin_anew(self, agent: str, chat: int, base: str) -> None:
         listed = await self.listed()  # slow, so before the last look at the chat
         rows = self.forgetting.owes_reset(agent)
-        for key in chat_keys(listed, base) if listed is not None else ():
+        keys = chat_keys(listed, base) if listed is not None else []
+        for key in keys:
             # in one step with the hold: no message comes between. One that came goes first: it waited for one session
             if not self._due(agent, chat):
                 break
-            if not await self._alone(chat, self.reset, key, more=agent in self._kept):
+            if (await self._alone(chat, self._one(key), more=agent in self._kept)).how == "failed":
                 listed = None
                 break
         else:
-            if listed is not None:
+            # with no session there, a message that came meanwhile makes one
+            if listed is not None and (keys or self._due(agent, chat)):
                 self._again.pop(agent, None)
                 self._failures.pop(agent, None)
-                self._begun(agent, rows)
+                self._begun(agent, rows, keys)
         if listed is None:
             self._failed(agent)
         if agent in self._kept and not self.forgetting.away(agent):  # begun anew, or the forget was undone
@@ -128,20 +145,45 @@ class ForgetReset:
         """Still: a forget may be undone, and a message come, while another session is reset."""
         return self.forgetting.away(agent) or (bool(self.forgetting.owes_reset(agent)) and self._quiet(agent, chat))
 
-    async def _alone(self, chat: int, reset: Reset, key: str, *, more: bool = False) -> bool:
-        """One reset while the chat waits; then what waited goes, unless there is `more` to wait for."""
-        began = self.mono()
-        self._held[chat] = began + HOLD_SECONDS
-        late = False
+    def _one(self, key: str) -> Callable[[], Awaitable[Begun]]:
+        async def one() -> Begun:
+            return Begun("reset", (key,)) if await self.reset(key) else Begun("failed")
+
+        return one
+
+    async def _alone(
+        self,
+        chat: int,
+        begin: Callable[[], Awaitable[Begun]],
+        *,
+        more: bool = False,
+        renew: bool = False,
+        after: Callable[[Begun], None] = lambda begun: None,
+    ) -> Begun:
+        """One reset while the chat waits, and what it means (`after`); then what waited goes, unless there is `more` to
+        wait for. `renew`: a call with no limit on the whole."""
+        self._held[chat] = self.mono() + HOLD_SECONDS
+        begun = Begun("failed")
         try:
-            done = await reset(key)
-            late = not done and self.mono() - began >= CALL_SECONDS
-            if not late and not more:
-                await self._let_go(chat)
-            return done
+            begun = await (self._renewed(chat, begin) if renew else begin())
         finally:
-            if not late:  # else the gateway may still be at it: the minute is waited out
-                self._held.pop(chat, None)
+            if begun.how == "failed":  # the gateway may be at it all the same
+                self._held[chat] = self.mono() + AFTER_FAILURE_SECONDS
+        if begun.how != "failed":
+            after(begun)
+            if not more:
+                await self._let_go(chat)
+            self._held.pop(chat, None)
+        return begun
+
+    async def _renewed(self, chat: int, begin: Callable[[], Awaitable[Begun]]) -> Begun:
+        call = asyncio.ensure_future(begin())
+        try:
+            while not (await asyncio.wait({call}, timeout=RENEW_SECONDS))[0]:
+                self._held[chat] = self.mono() + HOLD_SECONDS
+            return call.result()
+        finally:
+            call.cancel()
 
     async def _let_go(self, chat: int) -> None:
         """Start what waited, one after another, and only then let the chat go on."""
@@ -159,10 +201,66 @@ class ForgetReset:
         if self.alerts is not None and self.forgetting.away(agent) and self._failures[agent] >= ALERT_AFTER:
             self.alerts.raise_("talk_reset_failed")
 
-    def _begun(self, agent: str, rows: Sequence[int]) -> None:
-        self.forgetting.begun_anew(agent, rows)
+    def _begun(self, agent: str, rows: Sequence[int], keys: Collection[str]) -> None:
+        self.forgetting.begun_anew(agent, rows, keys)
         self.events.log("talk_begun_anew", {"agent": agent})
         self.wake()
+
+    def _struck(self, agent: str, keys: Collection[str]) -> None:
+        if self.forgetting.struck(agent, keys):
+            self.wake()
+
+    # ---- sessions that were not there --------------------------------------------------------------------------------
+    def expect(self, possible: Mapping[str, Collection[str]]) -> None:
+        """At the first start: what was deleted before Core kept a record of it is not known, so every session of each
+        agent's that could be missing is written down. The next list strikes off those that are there."""
+        with transaction(self.conn):
+            known = self.conn.execute(
+                "INSERT INTO host_setting(key, value) VALUES (?, ?) ON CONFLICT DO NOTHING RETURNING key",
+                (EXPECTED, repr(self.clock())),
+            ).fetchone()
+            if known is not None:
+                for agent, keys in possible.items():
+                    self.forgetting.absent(agent, keys)
+
+    async def _look_for_missing(self) -> None:
+        """A message makes a missing session. So the gateway is asked only once somebody wrote and the chat is quiet."""
+        looks = [agent for agent, (chat, _) in self.chats.items() if self._may_be_back(agent, chat)]
+        if not looks or not self.ready():
+            return
+        at, listed = self.clock(), await self.listed()
+        for agent in looks:
+            async with self.lock:
+                if listed is None or not await self._reset_missing(agent, chat_keys(listed, self.chats[agent][1])):
+                    self._look_again[agent] = self.clock() + QUIET_SECONDS
+                    continue
+            self._looked[agent] = at
+            self._look_again.pop(agent, None)
+
+    def _may_be_back(self, agent: str, chat: int) -> bool:
+        if agent in self._kept or not self.forgetting.absentees(agent):
+            return False
+        if self.clock() < self._look_again.get(agent, 0.0) or not self._quiet(agent, chat):
+            return False
+        wrote = self.conn.execute(
+            "SELECT 1 FROM host_message WHERE chat_id = ? AND created_at >= ? LIMIT 1",
+            (chat, self._looked.get(agent, 0.0)),
+        ).fetchone()
+        return wrote is not None or agent not in self._looked
+
+    async def _reset_missing(self, agent: str, there: Collection[str]) -> bool:
+        """Whether every session that was missing and needs a reset had it."""
+        chat = self.chats[agent][0]
+        for key in self.forgetting.appeared(agent, there):
+            if not self._quiet(agent, chat):
+                return False
+            if not self.forgetting.appeared(agent, [key]):
+                continue  # undone while another was reset
+            begun = await self._alone(chat, self._one(key), after=lambda begun: self._struck(agent, begun.keys))
+            if begun.how == "failed":
+                self.events.log("talk_reset_failed", {"agent": agent})
+                return False
+        return True
 
     def _quiet(self, agent: str, chat: int) -> bool:
         """The chat's last message is an hour old, nothing of it is answered or still to be, and OpenClaw writes no
@@ -191,36 +289,75 @@ class ForgetReset:
         return found is not None
 
     # ---- the other resets, never beside this one -------------------------------------------------------------------
-    def put_away(self, forget: Reset) -> Reset:
+    def put_away(self, forget: Begin) -> Reset:
         """The weekly forget and a restore's, of a chat by its session's key: the talk begins anew with it too."""
 
         async def one(key: str) -> bool:
             async with self.lock:
                 agent = self._agent_of(key)
                 if agent is None:
-                    return await forget(key)
-                chat = self.chats[agent][0]
-                if self._live(chat):  # a turn began while this waited
-                    return False
-                rows = self.forgetting.owes_reset(agent)
-                if not await self._alone(chat, forget, key, more=agent in self._kept):
-                    return False
-                if rows or self.forgetting.away(agent):
-                    self._begun(agent, rows)
-                return True
+                    return (await forget(key)).how != "failed"
+                return await self._whole(agent, lambda: forget(key))
 
         return one
 
-    def alone(self, reset: Reset) -> Reset:
+    def remade(self, remake: Remake) -> Callable[[str, Collection[str], bool], Awaitable[bool]]:
+        """The nightly job's delete of the sessions a gateway call made (#766), `made`; with `others` the week is over
+        and the rest of the chat is reset. Each is written down before it is deleted, and nothing is once something was
+        forgotten."""
+
+        async def one(key: str, made: Collection[str], others: bool) -> bool:
+            async with self.lock:
+                agent = self._agent_of(key)
+                if agent is None:
+                    return (await remake(key, made, others)).how != "failed"
+                if self.forgetting.keeps(agent):  # since the job looked
+                    if not others:
+                        return True
+                    made = ()
+                return await self._whole(agent, lambda: remake(key, made, others), gone=made, all_of_it=others)
+
+        return one
+
+    async def _whole(
+        self, agent: str, begin: Callable[[], Awaitable[Begun]], *, gone: Collection[str] = (), all_of_it: bool = True
+    ) -> bool:
+        chat = self.chats[agent][0]
+        if self._live(chat):  # a turn began while this waited
+            return False
+        rows = self.forgetting.owes_reset(agent)  # before the call: one cleaned during it gets a reset of its own
+        self.forgetting.absent(agent, gone)
+
+        def after(begun: Begun) -> None:
+            if all_of_it and (rows or self.forgetting.away(agent)):
+                self._begun(agent, rows, begun.keys)
+            else:
+                self._struck(agent, begun.keys)
+
+        return (await self._alone(chat, begin, more=agent in self._kept, renew=True, after=after)).how != "failed"
+
+    def alone(self, reset: Begin) -> Reset:
         """The ledger's reset of one session whose run died."""
 
         async def one(key: str) -> bool:
             async with self.lock:
                 agent = self._agent_of(key)
                 if agent is None:
-                    return await reset(key)
+                    return (await reset(key)).how != "failed"
                 chat = self.chats[agent][0]
-                return not self._live(chat) and await self._alone(chat, reset, key, more=agent in self._kept)
+                if self.mono() < self._refused.get(key, 0.0) or self._live(chat):
+                    return False
+                begun = await self._alone(
+                    chat,
+                    lambda: reset(key),
+                    more=agent in self._kept,
+                    after=lambda begun: self._struck(agent, begun.keys),
+                )
+                if begun.how == "failed":
+                    self._refused[key] = self.mono() + LEDGER_SECONDS
+                    return False
+                self._refused.pop(key, None)
+                return True
 
         return one
 

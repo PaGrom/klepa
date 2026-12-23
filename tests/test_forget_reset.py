@@ -11,8 +11,17 @@ from helpers import MEMBER, OWNER, Clock, topic_table
 from klepa_core.db import transaction
 from klepa_core.events import EventLog
 from klepa_core.forgetting import Forgetting
-from klepa_core.host.forgetreset import ALERT_AFTER, CALL_SECONDS, HOLD_SECONDS, QUIET_SECONDS, ForgetReset
+from klepa_core.host import forgetreset
+from klepa_core.host.forgetreset import (
+    AFTER_FAILURE_SECONDS,
+    ALERT_AFTER,
+    HOLD_SECONDS,
+    LEDGER_SECONDS,
+    QUIET_SECONDS,
+    ForgetReset,
+)
 from klepa_core.host.replay import SPOOL_GRACE_SECONDS
+from klepa_core.host.sessions import Begun
 
 NOW = 1_800_000_000.0
 MINE, OWNERS = f"agent:m2:telegram:direct:{MEMBER}", f"agent:m1:telegram:direct:{OWNER}"
@@ -76,6 +85,12 @@ class Stand:
             self.asked.set()
             await self.go_on.wait()
         return key not in self.broken
+
+    def events(self, kind):
+        return self.conn.execute("SELECT COUNT(*) FROM event_log WHERE kind = ?", (kind,)).fetchone()[0]
+
+    def absent(self):
+        return {row[0] for row in self.conn.execute("SELECT 'agent:' || agent || ':' || talk FROM talk_absent")}
 
     def later(self, seconds):
         self.clock.advance(seconds)
@@ -147,11 +162,16 @@ async def test_the_reset_waits_for_a_quiet_hour(stand):
     assert len(stand.resets) == 2
 
 
-async def test_a_chat_that_is_not_listed_is_reset_all_the_same(stand):
-    stand.sessions.clear()
-    stand.cleaned()
+async def test_a_forget_does_not_wait_for_a_session_that_is_not_there(stand):
+    """No session is made for it (#766), and there is no talk that could hold the thing."""
+    stand.sessions.remove(MINE)
+    item = stand.cleaned()
     await stand.reset.tick()
-    assert stand.resets == [MINE]
+    assert stand.resets == []
+    assert stand.rows() == {"m2": ("reset", True)}
+    assert stand.events("talk_reset_failed") == 0
+    stand.look()
+    assert stand.rows(item) == {"m2": ("done", True)}
 
 
 async def test_with_nothing_forgotten_or_the_notes_not_looked_through_nothing_is_reset(stand):
@@ -237,10 +257,18 @@ async def test_only_that_chat_waits_and_only_while_the_reset_runs(stand):
     assert not stand.reset.holds(MEMBER)
 
 
-async def test_the_hold_ends_when_the_reset_fails(stand):
+async def test_after_a_reset_that_failed_the_chat_waits_half_a_minute(stand):
+    """The gateway may be at it all the same: a turn that began now could be ended by it."""
     stand.cleaned()
     stand.broken.add(MINE)
-    await stand.reset.tick()
+    stand.pausing = True
+    task = asyncio.create_task(stand.reset.tick())
+    await stand.asked.wait()
+    stand.mono.advance(HOLD_SECONDS - 1)  # counted from the end, not from the beginning
+    stand.go_on.set()
+    await task
+    assert stand.reset.holds(MEMBER)
+    stand.mono.advance(AFTER_FAILURE_SECONDS)
     assert not stand.reset.holds(MEMBER)
     assert stand.rows() == {"m2": ("cleaned", False)}
 
@@ -281,21 +309,6 @@ async def test_a_message_that_came_while_the_sessions_were_listed_stops_the_rese
     stand.reset.listed = listed
     await stand.reset.tick()
     assert stand.resets == []
-
-
-async def test_after_a_reset_that_timed_out_the_chat_waits_its_minute_out(stand):
-    """The call was given up, and the gateway may still be at it: a turn that began now could be ended by it."""
-    stand.cleaned()
-    stand.broken.add(MINE)
-    stand.pausing = True
-    task = asyncio.create_task(stand.reset.tick())
-    await stand.asked.wait()
-    stand.mono.advance(CALL_SECONDS)
-    stand.go_on.set()
-    await task
-    assert stand.reset.holds(MEMBER)
-    stand.mono.advance(HOLD_SECONDS - CALL_SECONDS)
-    assert not stand.reset.holds(MEMBER)
 
 
 async def test_an_undo_between_two_topics_stops_the_reset(stand):
@@ -391,6 +404,7 @@ BACK = CHATS | {"m7": (GONE, f"agent:m7:telegram:direct:{GONE}")}
 
 
 async def test_a_returned_member_is_held_until_the_reset_worked(stand):
+    stand.sessions.append(BACK["m7"][1])
     stand.cleaned(space="shared")
     await stand.reset.tick()
     assert stand.rows()["m7"] == ("cleaned", False)
@@ -425,6 +439,7 @@ async def test_a_thing_forgotten_before_a_member_left_holds_their_return(stand):
 
 async def test_a_return_before_the_first_look_is_let_go_after_the_reset_and_gets_another(stand):
     """Their notes may still say it, and the new talk with them."""
+    stand.sessions.append(BACK["m7"][1])
     stand.forget(space="shared")
     stand.start(BACK)
     assert stand.reset.holds(GONE)
@@ -451,7 +466,7 @@ async def test_the_weekly_forget_counts_as_the_reset(stand):
 
     async def forget(key):
         assert key == MINE
-        return True
+        return Begun("reset", (MINE,))
 
     assert await stand.reset.put_away(forget)(MINE) is True
     assert stand.rows() == {"m2": ("reset", True)}
@@ -463,7 +478,7 @@ async def test_a_weekly_forget_that_failed_does_not_count(stand):
     stand.cleaned()
 
     async def forget(key):
-        return False
+        return Begun("failed")
 
     assert await stand.reset.put_away(forget)(MINE) is False
     assert stand.rows() == {"m2": ("cleaned", False)}
@@ -484,7 +499,7 @@ async def test_no_two_resets_run_at_once_and_none_under_a_turn_that_began_meanwh
 
     async def other(key):
         done.append(key)
-        return True
+        return Begun("reset", (key,))
 
     weekly = asyncio.create_task(stand.reset.put_away(other)(OWNERS))
     ledgers = asyncio.create_task(stand.reset.alone(other)(f"{OWNERS}:thread:{OWNER}:5"))
@@ -502,12 +517,229 @@ async def test_a_chat_waits_while_another_reset_of_it_runs(stand):
 
     async def other(key):
         seen.append((stand.reset.holds(MEMBER), stand.reset.holds(OWNER)))
-        return True
+        return Begun("reset", (key,))
 
     await stand.reset.put_away(other)(MINE)
     await stand.reset.alone(other)(MINE)
     assert seen == [(True, False)] * 2
     assert not stand.reset.holds(MEMBER)
+
+
+async def test_a_long_call_of_the_week_holds_the_chat_all_the_while(stand, monkeypatch):
+    """It has no limit on the whole: a chat may have many topics."""
+    monkeypatch.setattr(forgetreset, "RENEW_SECONDS", 0.001)
+    stand.cleaned()
+    seen = []
+
+    async def forget(key):
+        for _ in range(5):
+            stand.later(HOLD_SECONDS - 1)
+            await asyncio.sleep(0.02)
+            seen.append(stand.reset.holds(MEMBER))
+        return Begun("failed")
+
+    assert await stand.reset.put_away(forget)(MINE) is False
+    assert seen == [True] * 5
+    assert stand.reset.holds(MEMBER)
+    stand.later(AFTER_FAILURE_SECONDS)
+    assert not stand.reset.holds(MEMBER)
+
+
+async def test_a_row_cleaned_during_the_weeks_call_gets_its_own_reset(stand):
+    async def forget(key):
+        stand.cleaned()
+        return Begun("reset", (MINE,))
+
+    assert await stand.reset.put_away(forget)(MINE) is True
+    assert stand.rows() == {"m2": ("cleaned", False)}
+
+
+async def test_what_waited_for_the_week_goes_once_the_talk_counts_as_begun_anew(stand):
+    stand.cleaned()
+    seen = []
+
+    async def release(chat):
+        seen.append(stand.rows())
+        return False
+
+    async def forget(key):
+        return Begun("reset", (MINE,))
+
+    stand.release = release
+    await stand.reset.put_away(forget)(MINE)
+    assert seen == [{"m2": ("reset", True)}]
+
+
+async def test_the_ledgers_reset_of_one_topic_is_not_the_talks(stand):
+    async def one(key):
+        return Begun("reset", (key,))
+
+    stand.cleaned()
+    assert await stand.reset.alone(one)(MINE) is True
+    assert stand.rows() == {"m2": ("cleaned", False)}
+    stand.sessions.append(BACK["m7"][1])
+    stand.cleaned("words:plums", space="shared")
+    stand.start(BACK)
+    assert await stand.reset.alone(one)(BACK["m7"][1]) is True
+    assert stand.forgetting.away("m7")
+    assert stand.reset.holds(GONE)
+
+
+async def test_a_gateway_that_refuses_the_ledgers_reset_keeps_nobody_waiting(stand):
+    """The ledger tries every half minute, and each try would hold the chat for as long again."""
+    tries = []
+
+    async def one(key):
+        tries.append(key)
+        return Begun("failed")
+
+    ledgers = stand.reset.alone(one)
+    held = 0
+    for _ in range(20):
+        assert await ledgers(MINE) is False
+        held += stand.reset.holds(MEMBER)
+        stand.later(30)
+    assert len(tries) == 600 // LEDGER_SECONDS
+    assert held == len(tries)
+    assert await ledgers(f"{MINE}:thread:{MEMBER}:9") is False  # another session has a try of its own
+    assert len(tries) == 600 // LEDGER_SECONDS + 1
+
+
+# ---- a session the nightly job deleted -------------------------------------------------------------------------------
+TOPIC = f"{MINE}:thread:{MEMBER}:9"
+
+
+async def test_the_nightly_delete_is_written_down_before_it_is_made(stand):
+    seen = []
+
+    async def remake(key, made, others):
+        seen.append((key, set(made), others, stand.absent(), stand.reset.holds(MEMBER)))
+        return Begun("deleted")
+
+    assert await stand.reset.remade(remake)(MINE, {TOPIC}, False) is True
+    assert seen == [(MINE, {TOPIC}, False, {TOPIC}, True)]
+    stand.run()
+    assert await stand.reset.remade(remake)(MINE, {TOPIC}, False) is False  # not under a turn
+
+
+async def test_a_forget_made_while_the_nightly_job_waited_keeps_the_session(stand):
+    asked = []
+
+    async def remake(key, made, others):
+        asked.append((set(made), others))
+        return Begun("reset", (MINE,))
+
+    async with stand.reset.lock:
+        waiting = asyncio.create_task(stand.reset.remade(remake)(MINE, {MINE}, True))
+        nothing_due = asyncio.create_task(stand.reset.remade(remake)(MINE, {MINE}, False))
+        await asyncio.sleep(0)
+        stand.forget()
+    assert (await waiting, await nothing_due) == (True, True)
+    assert asked == [(set(), True)]  # reset with the week, not deleted
+    assert stand.absent() == set()
+
+
+async def test_a_deleted_session_is_reset_once_it_is_there_again(stand):
+    """Its first prompt may have carried the last messages from before."""
+    stand.sessions.remove(MINE)
+    stand.forgetting.absent("m2", [MINE])
+    item = stand.cleaned()
+    await stand.reset.tick()
+    stand.look()
+    assert stand.rows(item) == {"m2": ("done", True)}
+    stand.later(QUIET_SECONDS + 1)
+    await stand.reset.tick()
+    stand.sessions.append(MINE)
+    stand.message()
+    await stand.reset.tick()
+    assert stand.resets == []  # not before the chat is quiet
+    stand.later(QUIET_SECONDS + 1)
+    await stand.reset.tick()
+    assert stand.resets == [MINE]
+    assert stand.rows(item) == {"m2": ("reset", True)}
+    assert stand.absent() == set()
+    stand.look()
+    for _ in range(3):
+        stand.later(QUIET_SECONDS + 1)
+        await stand.reset.tick()
+    assert (stand.resets, stand.rows(item)) == ([MINE], {"m2": ("done", True)})
+
+
+async def test_a_missing_talk_beside_a_topic_does_not_reset_the_topic_again(stand):
+    stand.sessions[1] = TOPIC
+    stand.forgetting.absent("m2", [MINE])
+    item = stand.cleaned()
+    for _ in range(4):
+        await stand.reset.tick()
+        stand.look()
+        stand.message()
+        stand.later(QUIET_SECONDS + 1)
+    assert (stand.resets, stand.rows(item)) == ([TOPIC], {"m2": ("done", True)})
+    assert stand.absent() == {MINE}
+
+
+@pytest.mark.parametrize("what", ["the list", "the reset"])
+async def test_a_failed_try_for_a_session_that_is_back_is_made_again_with_no_message_between(stand, what):
+    stand.forgetting.absent("m2", [MINE])
+    stand.sessions.remove(MINE)
+    stand.cleaned()
+    await stand.reset.tick()
+    stand.look()
+    stand.sessions.append(MINE)
+    stand.message()
+    stand.later(QUIET_SECONDS + 1)
+    stand.unlisted = what == "the list"
+    stand.broken = {MINE} if what == "the reset" else set()
+    await stand.reset.tick()
+    stand.unlisted, stand.broken = False, set()
+    stand.resets.clear()
+    await stand.reset.tick()
+    assert stand.resets == []  # an hour between
+    stand.later(QUIET_SECONDS + 1)
+    await stand.reset.tick()
+    assert stand.resets == [MINE]
+    assert stand.absent() == set()
+
+
+async def test_the_gateway_is_not_asked_for_a_session_while_nobody_writes(stand):
+    lists = []
+    real = stand.listed
+
+    async def listed():
+        lists.append(1)
+        return await real()
+
+    stand.sessions.remove(MINE)
+    stand.forgetting.absent("m2", [MINE])
+    stand.reset.listed = listed
+    for _ in range(5):
+        await stand.reset.tick()
+        stand.later(QUIET_SECONDS + 1)
+    assert len(lists) == 1
+    stand.message()
+    await stand.reset.tick()
+    stand.later(QUIET_SECONDS + 1)
+    await stand.reset.tick()
+    assert len(lists) == 2
+
+
+async def test_a_returned_member_without_a_session_is_served_at_once(stand):
+    stand.cleaned(space="shared")
+    stand.start(BACK)
+    assert stand.reset.holds(GONE)
+    await stand.reset.tick()
+    assert not stand.reset.holds(GONE)
+    assert stand.rows()["m7"] == ("reset", True)
+
+
+async def test_at_the_first_start_every_session_that_could_be_missing_is_written_down(stand):
+    """The nightly job deleted some before Core kept a record of it (#770)."""
+    stand.reset.expect({"m1": [OWNERS], "m2": [MINE, TOPIC]})
+    assert stand.absent() == {OWNERS, MINE, TOPIC}
+    stand.conn.execute("DELETE FROM talk_absent")
+    stand.start()
+    stand.reset.expect({"m1": [OWNERS]})
+    assert stand.absent() == set()
 
 
 # ---- messages, through the intake, the replay and the file turns -----------------------------------------------------
@@ -702,7 +934,7 @@ async def test_a_message_nobody_answers_any_more_stays_so(talk, how):
     stand.cleaned()
 
     async def forget(key):
-        return True
+        return Begun("reset", (key,))
 
     if how == "a forget":
         await stand.reset.tick()

@@ -574,12 +574,12 @@ async def question_with_buttons(live, number):
 
 async def begun_anew(live, key, *, remake=False):
     """The forget as the night makes it. OpenClaw may refuse it for a moment after an answer (#769)."""
-    begin = functools.partial(core_app._remake_chat(live.cfg), key, True)
+    begin = functools.partial(core_app._remake_chat(live.cfg), key, {key}, True)
     begin = begin if remake else functools.partial(core_app._forget_chat(live.cfg), key)
     clock = asyncio.get_running_loop().time
     for tries in range(30):
         begun = clock()
-        if await begin():
+        if (await begin()).how != "failed":
             print(f"the conversation began anew at try {tries + 1}, in {clock() - begun:.1f} s")
             return
         await asyncio.sleep(1)
@@ -1917,7 +1917,8 @@ async def test_channel_a_question_soon_after_a_document_names_it_to_the_model(st
         await wait_until(lambda: "FILE TURN 1" in live.sent(), timeout=180)
         [base] = talks(live)
         layout = reference.layout_of(live.cfg)
-        assert await asyncio.to_thread(sessions.begin_anew, core_app._session_call(live.cfg), layout, base) == "reset"
+        begun = await asyncio.to_thread(sessions.begin_anew, core_app._session_call(live.cfg), layout, base)
+        assert begun.how == "reset"
         live.telegram.add_text(MEMBER, "what is the number?")
         await wait_until(lambda: "ANSWER to it" in live.sent(), timeout=90)
         [record] = query(live.cfg, "SELECT id FROM evidence")
@@ -1942,9 +1943,8 @@ async def test_channel_a_message_in_a_tab_not_bound_yet_opens_no_second_conversa
         [base] = talks(live)
         if after == "the weekly forget":
             layout = reference.layout_of(live.cfg)
-            assert (
-                await asyncio.to_thread(sessions.begin_anew, core_app._session_call(live.cfg), layout, base) == "reset"
-            )
+            begun = await asyncio.to_thread(sessions.begin_anew, core_app._session_call(live.cfg), layout, base)
+            assert begun.how == "reset"
         else:
             opened = events(live.cfg).count("channel_opened")
             os.kill(live.agent().process.pid, signal.SIGKILL)
@@ -2373,7 +2373,8 @@ async def test_channel_a_press_after_the_weekly_forget_is_answered_in_its_chat_a
         layout = reference.layout_of(live.cfg)
         listed = await asyncio.to_thread(sessions.listed_keys, core_app._session_call(live.cfg))
         base = next(key for key in listed if f":direct:{MEMBER}" in key).split(":thread:")[0]
-        assert await asyncio.to_thread(sessions.begin_anew, core_app._session_call(live.cfg), layout, base) == "reset"
+        begun = await asyncio.to_thread(sessions.begin_anew, core_app._session_call(live.cfg), layout, base)
+        assert begun.how == "reset"
         live.telegram.press(MEMBER, {**question["message"], **topic}, button["callback_data"])
         await wait_until(lambda: answers_to(live, "Tonight"), timeout=90)
         answer = next(

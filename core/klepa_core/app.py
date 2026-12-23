@@ -86,7 +86,7 @@ from .servicebot import ServiceBot, tell_dead
 from .silence import Silence
 from .snapshot import SnapshotError, Snapshotter
 from .telegram.client import BotApi
-from .topics import CHAT, SERVICE, Topics, tab_of
+from .topics import CHAT, SERVICE, Topics, tab_of, threads_of
 from .week import WEEK_AT, Week
 from .workflow_buttons import WorkflowButtons
 from .workflows import SUMMARY_AT, Runner, Workflows
@@ -895,15 +895,14 @@ def _file_turns(
 
 def _ledger_parts(
     cfg: Config, host: HostParts | None
-) -> tuple[Callable[[], str | None], Callable[[str], Awaitable[bool]] | None]:
+) -> tuple[Callable[[], str | None], Callable[[str], Awaitable[sessions.Begun]] | None]:
     """The gateway's boot now, and the reset of a session whose cut turn OpenClaw gave up (1b-2b)."""
     if cfg.host is None or host is None:
         return (lambda: None), None
     layout, adapter = reference.layout_of(cfg), host.adapter
 
-    async def reset(key: str) -> bool:
-        began = await asyncio.to_thread(sessions.begin_anew, _session_call(cfg), layout, key, topics=False)
-        return began != "failed"  # a session that is gone has no cut turn any more
+    async def reset(key: str) -> sessions.Begun:  # one that is gone has no cut turn any more: no failure
+        return await asyncio.to_thread(sessions.begin_anew, _session_call(cfg), layout, key, topics=False)
 
     return (lambda: adapter.boots.boot_id), reset
 
@@ -1055,28 +1054,25 @@ def _processing(cfg: Config, conn: sqlite3.Connection, alerts: Alerts, events: E
     return ProcessingParts(jobs, workers, loops, readers)
 
 
-def _forget_chat(cfg: Config) -> Callable[[str], Awaitable[bool]]:
+def _forget_chat(cfg: Config) -> Callable[[str], Awaitable[sessions.Begun]]:
     """Begin a person's chat anew, by its id, its topics' sessions too (1b-7a, F5)."""
     assert cfg.host is not None
     layout = reference.layout_of(cfg)
 
-    async def forget(key: str) -> bool:
-        return await asyncio.to_thread(sessions.begin_anew, _session_call(cfg), layout, key) != "failed"
+    async def forget(key: str) -> sessions.Begun:
+        return await asyncio.to_thread(sessions.begin_anew, _session_call(cfg), layout, key)
 
     return forget
 
 
-def _remake_chat(cfg: Config) -> Callable[[str, bool], Awaitable[bool]]:
-    """#766: the sessions of a person's chat that a gateway call created become theirs again; with `others` the rest
-    begins anew too."""
+def _remake_chat(cfg: Config) -> Callable[[str, Collection[str], bool], Awaitable[sessions.Begun]]:
+    """#766: the sessions of a person's chat that a gateway call created, `made`, become theirs again; with `others` the
+    rest begins anew too."""
     assert cfg.host is not None
     layout = reference.layout_of(cfg)
 
-    async def remake(key: str, others: bool) -> bool:
-        began = await asyncio.to_thread(
-            sessions.begin_anew, _session_call(cfg), layout, key, remake=True, others=others
-        )
-        return began != "failed"
+    async def remake(key: str, made: Collection[str], others: bool) -> sessions.Begun:
+        return await asyncio.to_thread(sessions.begin_anew, _session_call(cfg), layout, key, remake=made, others=others)
 
     return remake
 
@@ -1207,7 +1203,9 @@ def _restore_forget(
     return forget
 
 
-def _forget_reset(cfg: Config, host: HostParts, events: EventLog, alerts: Alerts) -> ForgetReset:
+def _forget_reset(
+    cfg: Config, host: HostParts, journal: InboundJournal, events: EventLog, alerts: Alerts
+) -> ForgetReset:
     """#627: after a forget each member's talk begins anew in Core's own gateway, at its next quiet hour."""
     assert cfg.host is not None
     replay = host.adapter.replay
@@ -1224,7 +1222,7 @@ def _forget_reset(cfg: Config, host: HostParts, events: EventLog, alerts: Alerts
     async def reset(key: str) -> bool:
         return await asyncio.to_thread(sessions.reset, _session_call(cfg), layout, key)
 
-    return ForgetReset(
+    made = ForgetReset(
         host.tools.forgetting,
         {agent: (chat, agents.person_key(chat)) for chat, agent in agents.by_chat.items()},
         listed,
@@ -1238,6 +1236,13 @@ def _forget_reset(cfg: Config, host: HostParts, events: EventLog, alerts: Alerts
         alerts=alerts,
         wake=(lambda: None) if host.reader is None else host.reader.wake.set,
     )
+    made.expect(
+        {
+            agent: {agents.person_key(chat, thread) for thread in (None, *threads_of(journal.conn, chat))}
+            for chat, agent in agents.by_chat.items()
+        }
+    )
+    return made
 
 
 def _main_prune(cfg: Config, host: HostParts, conn: sqlite3.Connection, events: EventLog) -> sessions.MainPrune | None:
@@ -1295,12 +1300,12 @@ def _daily_jobs(
         jobs.append(DailyJob("daily_line", cfg.daily_line_at, service_bot.send_daily_line))
     if cfg.release_check_at is not None and service_bot is not None:
         jobs.append(DailyJob("release_check", cfg.release_check_at, service_bot.check_releases))
-    if host is not None and conn is not None:  # Core's own gateway (#93), with or without a reader
-        forget = _forget_chat(cfg)
+    if host is not None and conn is not None and forget_reset is not None:  # with or without a reader (#93)
+        agents, keeps = host.adapter.turns.agents, forget_reset.forgetting.keeps
         pruner = sessions.SessionPruner(
-            conn, _member_sessions(cfg, host), forget if forget_reset is None else forget_reset.put_away(forget),
-            cfg.timezone, EventLog(conn),
-            ready=host.supervisor.may_release, made=_gateway_made(cfg), remake=_remake_chat(cfg),
+            conn, _member_sessions(cfg, host), forget_reset.put_away(_forget_chat(cfg)), cfg.timezone, EventLog(conn),
+            ready=host.supervisor.may_release, made=_gateway_made(cfg), remake=forget_reset.remade(_remake_chat(cfg)),
+            keeps=lambda person: keeps(agents.by_person.get(person, MAIN)),
         )  # fmt: skip
         jobs.append(DailyJob("forget_sessions", sessions.PRUNE_AT, pruner.run))
     # stage 4c: a test file through the live queue, reader and search, then deleted. Last: a catch-up run waits for
@@ -1459,7 +1464,7 @@ async def run_service(
                     full_path = FullPath(
                         conn, processing.jobs, cfg.incoming_dir, events, alerts, owner, locale=cfg.locale
                     )
-                forget_reset = None if host is None else _forget_reset(cfg, host, events, alerts)
+                forget_reset = None if host is None else _forget_reset(cfg, host, journal, events, alerts)
                 daily = _daily_jobs(
                     cfg, backups, service_bot, host, conn, full_path=full_path, forget_reset=forget_reset
                 )
@@ -1584,11 +1589,10 @@ async def run_service(
                 if host is not None:  # stage 4c: a person's message without an answer for ten minutes
                     adapter, gateway = host.adapter, host.supervisor
                     silence = Silence(conn, alerts, lambda: gateway.state is GatewayState.RUNNING)
-                    boot, reset_session = _ledger_parts(cfg, host)  # v3: a lost message is told to the person
-                    if reset_session is not None and forget_reset is not None:
-                        reset_session = forget_reset.alone(reset_session)
+                    boot, begin = _ledger_parts(cfg, host)  # v3: a lost message is told to the person
+                    alone = None if begin is None or forget_reset is None else forget_reset.alone(begin)
                     ledger = Ledger(conn, journal, outbox, cfg.locale, events, silence.running,
-                                    boot=boot, reset=reset_session, waits=adapter.intake.waits_for_files,
+                                    boot=boot, reset=alone, waits=adapter.intake.waits_for_files,
                                     owes=adapter.replay.owes, gone=adapter.replay.gone,
                                     agents=adapter.turns.agents)  # fmt: skip
                     side_loops += [

@@ -19,7 +19,7 @@ from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from datetime import datetime
 from datetime import time as time_of_day
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 from zoneinfo import ZoneInfo
 
 from ..aio import sleep_or_stop
@@ -45,7 +45,11 @@ RESTORE_MARK = "restore_forget_sessions"  # set by a restore: people's sessions 
 SLACK_SECONDS = 12 * 3_600.0  # last week's forget ended a little after 04:15, or the clock moved an hour (DST)
 
 
-Began = Literal["reset", "deleted", "missing", "failed"]
+class Begun(NamedTuple):
+    """How a conversation began anew, and the sessions that were reset: not the deleted ones."""
+
+    how: Literal["reset", "deleted", "missing", "failed"]
+    keys: tuple[str, ...] = ()
 
 
 def reset(call: Call, layout: HostLayout, key: str) -> bool:
@@ -67,35 +71,35 @@ def begin_anew(
     base: str,
     *,
     topics: bool = True,
-    remake: bool = False,
+    remake: Collection[str] = (),
     others: bool = True,
-) -> Began:
+) -> Begun:
     """Begin a person's conversation anew: the chat's session (`base`) and, with `topics`, each of its topics'
-    (`<base>:thread:...`). "missing": there is none, and none is made. With `remake` a session a gateway call created
+    (`<base>:thread:...`). "missing": there is none, and none is made. Of `remake` a session a gateway call created
     is deleted, and the person's next message creates it as theirs; the turn of that message may carry the last few
     messages from the Telegram plugin's cache. Without `others` only such sessions are touched."""
-    began: Began = "missing"
+    deleted, keys = False, []
     try:
         for row in listed(call):
             key = str(row.get("key", ""))
             if key != base and not (topics and key.startswith(base + ":")):
                 continue
-            if remake and gateway_made(row):
+            if key in remake and gateway_made(row):
                 if not _delete(call, layout, key, session=row.get("sessionId")):
-                    return "failed"
-                began = "deleted"
+                    return Begun("failed")
+                deleted = True
             elif not others:
                 continue
             elif not _reset(call, row, CALL_SECONDS):
-                return "failed"
-            elif began == "missing":
-                began = "reset"
-        if began == "deleted":
+                return Begun("failed")
+            else:
+                keys.append(key)
+        if deleted:
             _sweep(layout)
     except (rt.HostRuntimeError, OSError) as exc:
         log.warning("a conversation did not begin anew: %s", _why(exc))
-        return "failed"
-    return began
+        return Begun("failed")
+    return Begun("deleted" if deleted else "reset" if keys else "missing", tuple(keys))
 
 
 def _why(exc: Exception) -> str:
@@ -243,7 +247,8 @@ class SessionPruner:
     everything stays findable through Core. `members`: each person's Telegram id and session key. `made`: the
     sessions a gateway call created (#766). A person's among them is due at once, and `remake` takes it, with the chat's
     others when the week is over, once nothing of theirs waits: a message Core started itself in the empty place would
-    create it as the gateway's again."""
+    create it as the gateway's again. `keeps`: something was forgotten for that person, so nothing of theirs is deleted:
+    the reset after the forget would go with the session, and earlier messages could come back (#627)."""
 
     def __init__(
         self,
@@ -256,9 +261,10 @@ class SessionPruner:
         ready: Callable[[], bool] = lambda: True,
         clock: Callable[[], float] = time.time,
         made: Callable[[], Awaitable[set[str]]] | None = None,
-        remake: Callable[[str, bool], Awaitable[bool]] | None = None,
+        remake: Callable[[str, Collection[str], bool], Awaitable[bool]] | None = None,
+        keeps: Callable[[str], bool] = lambda person: False,
     ) -> None:
-        self.made, self.remake = made, remake
+        self.made, self.remake, self.keeps = made, remake, keeps
         self.tz = ZoneInfo(timezone)
         self.events = events
         self.ready = ready
@@ -277,11 +283,11 @@ class SessionPruner:
             name = f"session_forgotten:{person}"
             row = self.conn.execute("SELECT value FROM host_setting WHERE key = ?", (name,)).fetchone()
             due = row is None or self.clock() - float(row[0]) >= KEEP_SECONDS - SLACK_SECONDS
-            theirs = any(each == key or each.startswith(key + ":") for each in made)
+            theirs = [] if self.keeps(person) else chat_keys(made, key)
             if self._live(telegram_id):
                 continue  # the person is talking: the next night
             if theirs and self.remake is not None and self._quiet(telegram_id):
-                done = await self.remake(key, due)
+                done = await self.remake(key, theirs, due)
             elif due:
                 done = await self.forget(key)
             else:

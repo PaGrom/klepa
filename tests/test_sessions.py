@@ -60,7 +60,7 @@ def test_a_persons_conversation_begins_anew_by_a_reset_of_the_very_session_that_
     layout, _ = setup(tmp_path)
     others = [f"{KEY}2", "agent:main:telegram:direct:4", "agent:main:klepa-job:7"]
     gateway = Gateway([{"key": KEY} | A_PERSONS, {"key": TOPIC} | A_PERSONS, *({"key": key} for key in others)])
-    assert begin_anew(gateway, layout, KEY) == "reset"
+    assert begin_anew(gateway, layout, KEY).how == "reset"
     assert gateway.calls[1:] == [
         ("sessions.reset", {"key": KEY, "reason": "reset", "expectedSessionId": "id-0"}),
         ("sessions.reset", {"key": TOPIC, "reason": "reset", "expectedSessionId": "id-1"}),
@@ -70,7 +70,7 @@ def test_a_persons_conversation_begins_anew_by_a_reset_of_the_very_session_that_
 def test_where_there_is_no_session_none_is_made(tmp_path):
     layout, _ = setup(tmp_path)
     gateway = Gateway([{"key": "agent:main:telegram:direct:9"} | A_PERSONS])
-    assert begin_anew(gateway, layout, KEY, remake=True) == "missing"
+    assert begin_anew(gateway, layout, KEY, remake={KEY}).how == "missing"
     assert reset(gateway, layout, KEY) is False  # nothing was reset
     assert gateway.changes == []
 
@@ -81,10 +81,10 @@ def test_a_session_a_gateway_call_created_is_deleted_only_where_the_caller_says_
     archive.write_bytes(b"pictures")
     rows = [{"key": KEY} | THE_GATEWAYS, {"key": TOPIC} | A_PERSONS]
     gateway = Gateway(rows)
-    assert begin_anew(gateway, layout, KEY) == "reset"
+    assert begin_anew(gateway, layout, KEY).how == "reset"
     assert gateway.changes == [("reset", KEY), ("reset", TOPIC)]
     gateway = Gateway(rows, delete={"ok": True, "deleted": True, "archived": [str(archive)]})
-    assert begin_anew(gateway, layout, KEY, remake=True) == "deleted"
+    assert begin_anew(gateway, layout, KEY, remake={KEY}).how == "deleted"
     assert gateway.changes == [("delete", KEY), ("reset", TOPIC)]  # and no reset after the delete: it would create it
     assert gateway.calls[1][1] == {"key": KEY, "deleteTranscript": True, "expectedSessionId": "id-0"}
     assert not archive.exists()
@@ -94,7 +94,7 @@ def test_one_session_alone(tmp_path):
     """The ledger's: a turn died with the gateway; and "forget this" (#627), which never deletes."""
     layout, _ = setup(tmp_path)
     gateway = Gateway([{"key": KEY} | THE_GATEWAYS, {"key": TOPIC} | A_PERSONS])
-    assert begin_anew(gateway, layout, KEY, topics=False) == "reset"
+    assert begin_anew(gateway, layout, KEY, topics=False).how == "reset"
     assert reset(gateway, layout, KEY) is True
     assert gateway.changes == [("reset", KEY)] * 2
 
@@ -104,7 +104,7 @@ def test_what_fails_is_a_failure(tmp_path, fails):
     layout, _ = setup(tmp_path)
     row = {"key": KEY} | (A_PERSONS if fails == "sessions.reset" else THE_GATEWAYS)
     gateway = Gateway([row], refuses=fails, delete={"ok": False})  # None: an answer that says no
-    assert begin_anew(gateway, layout, KEY, remake=True) == "failed"
+    assert begin_anew(gateway, layout, KEY, remake={KEY}).how == "failed"
     if fails in ("sessions.list", "sessions.reset"):
         assert reset(gateway, layout, KEY) is False
 
@@ -144,7 +144,7 @@ def test_a_chat_of_many_topics_on_a_slow_gateway_begins_anew_all_the_same(tmp_pa
         now[0] += 5.0
         return gateway(*args)
 
-    assert begin_anew(slow, layout, KEY) == "reset"
+    assert begin_anew(slow, layout, KEY).how == "reset"
     assert len(gateway.changes) == 26
 
 
@@ -152,15 +152,28 @@ def test_only_the_sessions_a_gateway_call_created_when_the_others_are_not_due(tm
     layout, _ = setup(tmp_path)
     rows = [{"key": KEY} | A_PERSONS, {"key": TOPIC} | THE_GATEWAYS]
     gateway = Gateway(rows)
-    assert begin_anew(gateway, layout, KEY, remake=True, others=False) == "deleted"
+    assert begin_anew(gateway, layout, KEY, remake={TOPIC}, others=False).how == "deleted"
     assert gateway.changes == [("delete", TOPIC)]
+
+
+def test_only_a_session_that_was_written_down_is_deleted_and_what_was_reset_is_told(tmp_path):
+    """#627: one the gateway made after the list was read is not in Core's record of what it deletes."""
+    layout, _ = setup(tmp_path)
+    rows = [{"key": KEY} | THE_GATEWAYS, {"key": TOPIC} | THE_GATEWAYS]
+    gateway = Gateway(rows)
+    assert begin_anew(gateway, layout, KEY, remake={TOPIC}) == ("deleted", (KEY,))
+    assert gateway.changes == [("reset", KEY), ("delete", TOPIC)]
+    gateway = Gateway(rows)
+    assert begin_anew(gateway, layout, KEY, remake={TOPIC}, others=False) == ("deleted", ())
+    assert gateway.changes == [("delete", TOPIC)]
+    assert begin_anew(Gateway(rows), layout, KEY) == ("reset", (KEY, TOPIC))
 
 
 def test_a_list_that_is_none_is_no_empty_one_and_the_log_names_no_chat(tmp_path, caplog):
     layout, _ = setup(tmp_path)
-    assert begin_anew(lambda *args: {"ok": True}, layout, KEY) == "failed"
+    assert begin_anew(lambda *args: {"ok": True}, layout, KEY).how == "failed"
     refuses = Gateway([{"key": KEY} | A_PERSONS], refuses="sessions.reset")
-    assert begin_anew(refuses, layout, KEY) == "failed"
+    assert begin_anew(refuses, layout, KEY).how == "failed"
     assert reset(refuses, layout, KEY) is False
     assert "INVALID_REQUEST" in caplog.text
     assert KEY not in caplog.text
@@ -326,8 +339,8 @@ def test_a_conversation_a_gateway_call_created_is_made_anew_at_the_next_night_un
     async def made():
         return {"session-owner", "session-member:thread:1002:7"}
 
-    async def remake(key, others):
-        remakes.append((key, others))
+    async def remake(key, made, others):
+        remakes.append((key, set(made), others))
         return True
 
     members = {"owner": (1001, "session-owner"), "member": (1002, "session-member"), "third": (1003, "session-third")}
@@ -335,7 +348,8 @@ def test_a_conversation_a_gateway_call_created_is_made_anew_at_the_next_night_un
         conn, members, forgets, "Europe/Berlin", EventLog(conn), clock=clock, made=made, remake=remake
     )
     asyncio.run(pruner.run("2026-12-02"))
-    owners, members_ = ("session-owner", False), ("session-member", True)
+    owners = ("session-owner", {"session-owner"}, False)
+    members_ = ("session-member", {"session-member:thread:1002:7"}, True)
     held = [row[0] for row in conn.execute("SELECT kind FROM event_log WHERE kind = 'session_remake_waits'")]
     if waits == "a message":
         assert (remakes, forgets.keys, len(held)) == ([members_], [], 1)
@@ -346,6 +360,33 @@ def test_a_conversation_a_gateway_call_created_is_made_anew_at_the_next_night_un
     assert forgotten(conn, "owner") == clock() - DAY  # the others of the chat keep their week
     assert forgotten(conn, "member") == clock()
     assert forgotten(conn, "third") == clock() - DAY
+
+
+def test_nothing_is_deleted_of_a_member_who_had_something_forgotten(core_db):
+    """#627: the reset after a forget would go with the session. It is reset with the week, as every other."""
+    import asyncio
+
+    from helpers import Clock
+    from klepa_core.events import EventLog
+    from klepa_core.host.sessions import SessionPruner
+
+    _, conn, _ = core_db
+    clock, forgets, remakes = Clock(NIGHT), Forgets(), []
+    conn.execute("INSERT INTO host_setting(key, value) VALUES ('session_forgotten:owner', ?)", (str(clock() - DAY),))
+
+    async def made():
+        return {"session-owner", "session-member"}
+
+    async def remake(key, made, others):
+        remakes.append(key)
+        return True
+
+    members = {"owner": (1001, "session-owner"), "member": (1002, "session-member")}
+    pruner = SessionPruner(conn, members, forgets, "Europe/Berlin", EventLog(conn), clock=clock, made=made,
+                           remake=remake, keeps=lambda person: True)  # fmt: skip
+    asyncio.run(pruner.run("2026-12-02"))
+    assert (remakes, forgets.keys) == ([], ["session-member"])  # whose week is over
+    assert conn.execute("SELECT 1 FROM event_log WHERE kind = 'session_remake_waits'").fetchone() is None
 
 
 def test_a_member_whose_turn_is_live_waits_for_the_next_night(core_db):
@@ -452,7 +493,8 @@ def test_the_nightly_forget_covers_each_members_chat(core_db, monkeypatch):
     agents = Agents({cfg.members[0].telegram_id: "m1"})
     host = SimpleNamespace(reader=None, adapter=SimpleNamespace(turns=SimpleNamespace(agents=agents)),
                            supervisor=SimpleNamespace(may_release=bool))  # fmt: skip
-    jobs = {job.name: job for job in _daily_jobs(cfg, backups, None, host, conn)}
+    reset = SimpleNamespace(put_away=bool, remade=bool, forgetting=SimpleNamespace(keeps=bool))
+    jobs = {job.name: job for job in _daily_jobs(cfg, backups, None, host, conn, forget_reset=reset)}
     assert jobs["forget_sessions"].at == PRUNE_AT
     keys = [key for _, key in jobs["forget_sessions"].run.__self__.members.values()]
     first, second = (m.telegram_id for m in cfg.members)
@@ -620,7 +662,9 @@ def test_the_nightly_and_restore_forgets_take_each_members_own_chat(core_db, mon
     peers = host_peers()
     queue = SimpleNamespace(peers=peers, held=lambda chat: False)
     first, *rest = cfg.members
-    agents = Agents({first.telegram_id: "m1"})  # #494: a member with an agent of their own, the rest still on main
+    agents = Agents(
+        {first.telegram_id: "m1"}, by_person={first.person_id: "m1"}
+    )  # #494: a member with an agent of their own, the rest still on main
     turns = SimpleNamespace(agents=agents)
     host = SimpleNamespace(
         queue=queue, supervisor=SimpleNamespace(may_release=bool), adapter=SimpleNamespace(turns=turns)
@@ -632,7 +676,10 @@ def test_the_nightly_and_restore_forgets_take_each_members_own_chat(core_db, mon
         wrapped.append(forget)
         return forget
 
-    reset = SimpleNamespace(put_away=put_away, holds=lambda chat: False)
+    kept = []
+    reset = SimpleNamespace(
+        put_away=put_away, remade=put_away, holds=lambda chat: False, forgetting=SimpleNamespace(keeps=kept.append)
+    )
     forget = app._restore_forget(channel, host, conn, EventLog(conn), reset)
     expected = [f"agent:m1:telegram:direct:{first.telegram_id}"]
     expected += [f"agent:main:telegram:direct:{m.telegram_id}" for m in rest]
@@ -643,7 +690,10 @@ def test_the_nightly_and_restore_forgets_take_each_members_own_chat(core_db, mon
     pruner = jobs["forget_sessions"].run.__self__
     assert [key for _, key in pruner.members.values()] == expected
     assert (pruner.forget, pruner.remake) == (forgets, remakes)
-    assert wrapped == [forgets, forgets]
+    assert wrapped == [forgets, forgets, remakes]
+    for member in cfg.members:
+        pruner.keeps(member.person_id)  # by the member's agent
+    assert kept == ["m1"] + ["main"] * len(rest)
 
 
 # ---- #494: after the upgrade into members' agents, people's sessions left on main go once ----------------------------
