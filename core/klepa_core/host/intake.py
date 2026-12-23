@@ -243,7 +243,11 @@ class ChannelIntake:
             if oversize is not None:  # #364: OpenClaw could not take it: too large, said as v2 said it
                 facts = facts | {"oversize": oversize}
         # what a text answers and whether it was forwarded no hook tells (#558, #561): read while OpenClaw has it
-        sent_text = _alone(await self._read(facts, chat), message_id) if facts.get("media") is not True else None
+        text_as_sent = await self._read(facts, chat) if facts.get("media") is not True else None
+        sent_text = _alone(text_as_sent, message_id)
+        if sent_text is None and text_as_sent is not None and "forward_origin" in text_as_sent:
+            # several forwards made one, as for files: held for a file, no run of OpenClaw's would mark them (#755)
+            sent_text = {key: text_as_sent[key] for key in ("forward_origin", "via_bot") if key in text_as_sent}
         coming = (
             None
             if facts.get("media") is True

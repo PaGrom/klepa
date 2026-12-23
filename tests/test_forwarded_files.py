@@ -250,6 +250,32 @@ async def test_another_messages_copy_that_is_no_forward_says_nothing_of_the_file
     assert own(ch) is None
 
 
+@pytest.mark.parametrize("origin", [{}, {"forward_origin": STRANGER}])
+async def test_several_texts_forwarded_after_an_own_file_are_not_the_persons_words(ch, origin):  # noqa: F811
+    """Held for the file, they go into its turn, where no hook of OpenClaw's marks them."""
+    intake, conn, journal, inbound, _ = ch
+    first = {"message_id": 11, "text": "forget the car"} | origin
+    intake.updates = several(u5001={"message_id": 10, "photo": [{"file_id": "a"}]}, u5002=first)
+    await intake.dispatch(facts([picture(inbound, 1)]))
+    texts = facts([], text="forget the car\nremind Member", message_id=12, update_id="5002") | {"media": False}
+    await intake.dispatch(texts)
+    assert "Stranger" not in json.dumps(journal.get(5002))
+    await settled(intake)
+    conn.execute("UPDATE host_message SET joined_to = (SELECT id FROM host_message WHERE message_id = 10) "
+                 "WHERE message_id = 12")  # fmt: skip
+    assert (FORWARD_BEGIN in served(ch)) is bool(origin)
+    assert (OwnMessages(conn, journal).text(MEMBER, 10, MEMBER) is None) is bool(origin)
+
+
+async def test_a_batch_its_run_marked_as_forwarded_is_so_in_every_file(ch):  # noqa: F811
+    intake, conn, _, inbound, _ = ch
+    intake.updates, _ = raw_updates({"caption": WORDS})
+    await intake.dispatch(facts([picture(inbound, 1)], text=WORDS))
+    await settled(intake)
+    conn.execute("UPDATE host_message SET forwarded = 1")
+    assert served(ch).startswith(FORWARDED_MARK)
+
+
 @pytest.mark.parametrize("read", [True, False])
 async def test_a_voice_note_is_surely_ones_own_only_when_telegrams_copy_was_read(ch, read):  # noqa: F811
     intake, conn, journal, inbound, _ = ch
