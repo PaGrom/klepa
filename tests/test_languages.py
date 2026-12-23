@@ -2,7 +2,7 @@
 
 import pytest
 
-from klepa_core.called import asks_for, called, called_all
+from klepa_core.called import asks_for, called, called_all, is_name_of
 from klepa_core.host.tools import _stems, names
 from klepa_core.locale import load_locale
 from klepa_core.search import find, index_names, index_pages
@@ -531,10 +531,37 @@ def test_a_member_is_named_in_any_language(said, name):
         ("счёт Ивановой", "Дарья Иванова"),
         ("напомни жене", "Женя"),
         ("напомни ей", "Мария"),
+        ("они были дома", "William"),  # these four sound like the name: only the everyday words keep them off
+        ("били в колокол", "Bill"),
+        ("оплатить до 5 июля", "Юлия"),
+        ("оплатить до 5 июля", "Julia"),
     ],
 )
 def test_a_word_like_a_name_names_nobody_in_any_language(said, name):
     assert not called(said, name)
+
+
+@pytest.mark.parametrize(
+    ("given", "name"),
+    [("Вера", "Vera"), ("вера", "Vera"), ("Vera", "Вера"), ("Даша", "Daria"), ("Лев", "Lev"),
+     ("Вера Иванова", "Vera Ivanova"), ("Май", "Май")],
+)  # fmt: skip
+def test_a_name_given_alone_is_found_in_either_script(given, name):
+    """2026-12-23: "no such member" for a member written in Latin letters in the config. Alone it is no other word."""
+    assert is_name_of(given, name)
+
+
+@pytest.mark.parametrize(
+    ("given", "name"),
+    [("Мария", "Vera"), ("тётя Веры", "Vera"), ("Вера Петрова", "Vera Ivanova"), ("Иванова", "Vera Ivanova"),
+     ("Верба", "Vera"), ("🌿", "Vera"), ("Вера", ""), ("Вере", "Vera"),
+     # a man's name in another case is a woman's: her reminder went to him (the review of #805)
+     ("Александра", "Alexander"), ("Александра", "Александр"), ("Ивана", "Иван"), ("Aleksandra", "Aleksandar"),
+     ("Marina", "Marin"), ("Erica", "Eric"), ("Валентина", "Валентин"), ("Евгения", "Евгений"), ("Яна", "Ян"),
+     ("Jovana", "Jovan"), ("Carla", "Carl"), ("Maria", "Mario")],
+)  # fmt: skip
+def test_a_name_given_alone_is_nobody_elses(given, name):
+    assert not is_name_of(given, name)
 
 
 @pytest.mark.parametrize("said", ["напомни нам в шесть", "нагадай нам", "podseti nas", "подсети нас", "нам обоим"])
