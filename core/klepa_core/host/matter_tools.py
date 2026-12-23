@@ -1682,11 +1682,21 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         stands = day is not None and day == old_day and occurrence_for(rule, day, 0, day) == day
         still = {int(one["id"]) for one in outlived if reminders.still_again(int(one["id"]))}
         old = [one for one in outlived if wanted is None and not stands and int(one["id"]) in still]
-        stay = {reminder_id for reminder_id in plan["stay"] if reminder_id in still and stands}
-        if wanted and new_rule is None:  # it repeated already: a day from before goes only with its people
-            people = {who for entry in wanted for who in entry.recipients}
-            stay |= {int(one["id"]) for one in outlived if int(one["id"]) in still and stands
-                     and people & set(json.loads(one["recipients"]))}  # fmt: skip
+        stay: set[int] = set()
+        for one in outlived if wanted and stands else ():
+            if int(one["id"]) not in still:
+                continue
+            alike = [
+                entry for entry in wanted or () if _for_same_moment(one, entry.days_before, entry.at, entry.recipients)
+            ]
+            twins = [each for each in plan["gone"] if each["next_due"] is not None and _for_same_moment(
+                one, int(each["days_before"]), str(each["at_time"]), json.loads(each["recipients"]))]  # fmt: skip
+            if alike or (new_rule is None and not twins):  # the view shows it apart: a set without it says nothing
+                stay.add(int(one["id"]))
+            theirs = [entry for entry in alike if set(entry.recipients) == set(json.loads(one["recipients"]))]
+            if theirs and theirs[0].cadence() != (True, str(one["again_every"]), one["again_times"]):
+                every = theirs[0].every if theirs[0].until_done else "never"
+                answers.append(_cadence(reminders, caller, one, every, theirs[0].times))
         goes = [one for one in plan["gone"] if int(one["id"]) not in {*waiting, *stay}]
         was_on = [one for one in goes if one["next_due"] is not None or reminders.still_again(int(one["id"]))]
         for reminder in [*goes, *ended, *replaced, *old]:
@@ -1780,6 +1790,13 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     return changed
 
 
+def _for_same_moment(old: sqlite3.Row, lead: int, at: time | str, people: list[str]) -> bool:
+    """A reminder of the same lead and time, for somebody the old one is for."""
+    clock = at if isinstance(at, str) else at.strftime("%H:%M")
+    same = (int(old["days_before"]), str(old["at_time"])) == (lead, clock)
+    return same and bool(set(people) & set(json.loads(old["recipients"])))
+
+
 def _taken_off(
     reminders: Reminders, item: int, new: list[_Entry], gone: list[sqlite3.Row], earlier: set[int]
 ) -> list[dict[str, Any]]:
@@ -1837,9 +1854,9 @@ def _reconciled(
     """§5.9 call 5: the wanted set against what the item has. Same day, time and people: kept, its cadence changed
     in place if it differs; the rest of what it has goes; the rest of what is wanted comes."""
     if wanted is None:
-        return {"gone": [], "cadence": [], "new": [], "stay": []}
+        return {"gone": [], "cadence": [], "new": []}
     moved = {int(reminder["id"]): entry for reminder, entry in moves}
-    have, old, stay = [], [], []
+    have, old = [], []
     for reminder in reminders.on_item(item):  # one that came its last time may still wait for its ✅
         entry = moved.get(int(reminder["id"]))
         key = entry.key() if entry is not None else (
@@ -1850,8 +1867,6 @@ def _reconciled(
                    reminder["again_times"] if reminder["until_done"] else None)  # fmt: skip
         if int(reminder["id"]) in outlived:  # named again it is set anew, with the repeat: the old one goes
             old.append(reminder)
-            if any((key, cadence) == (entry.key(), entry.cadence()) for entry in wanted):
-                stay.append(int(reminder["id"]))  # but for the day it came for, when just that is named
             continue
         have.append((reminder, key, cadence))
     gone, cadence_changes, new = [], [], []
@@ -1875,7 +1890,7 @@ def _reconciled(
         if match[2] != entry.cadence():
             cadence_changes.append((match[0], entry))
     gone = [*old, *(found[0] for found in left)]
-    return {"gone": gone, "cadence": cadence_changes, "new": new, "stay": stay}
+    return {"gone": gone, "cadence": cadence_changes, "new": new}
 
 
 COMES_AGAIN: dict[str, Any] = {

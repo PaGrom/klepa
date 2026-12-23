@@ -236,3 +236,54 @@ def test_a_person_is_said_to_be_left_without_once(box):  # noqa: F811
     call(box, "plan", {"id": "i1", "remind": [MINE | HOURLY, THEIRS | HOURLY | EVENING]} | weekly)
     answers = call(box, "plan", {"id": "i1", "remind": [THEIRS | HOURLY | EVENING]})
     assert [one for one in said(answers) if one[0] in ("stopped", "taken off")] == [("taken off", ["Owner"])]
+
+
+@pytest.mark.parametrize(
+    ("was", "named", "goes_on"),
+    [
+        (MINE, MINE | HOURLY, ["Owner"]),
+        (BOTH | HOURLY, MINE | HOURLY, ["Owner", "Member"]),
+        (MINE | HOURLY, MINE | {"comes_again": {"every": "hour", "times": 5}}, ["Owner"]),
+    ],
+)
+def test_made_monthly_in_other_words_todays_goes_on(box, was, named, goes_on):  # noqa: F811
+    """The new one began with the next month, and the old one of today stopped, with no word of it."""
+    planned(box, [was])
+    came(box, TUESDAY.replace(hour=9, minute=30))
+    answers = call(box, "plan", {"id": "i1", "remind": [named]} | MONTHLY)["reminders"]
+    assert [one["when"]["date"] for one in answers if one["status"] == "set"] == ["2027-02-19"]
+    assert "taken off" not in str(answers)
+    assert "stopped" not in str(answers)
+    mine, theirs = came(box, TUESDAY.replace(hour=11, minute=30))
+    assert (mine, theirs) == (3, 3 if "Member" in goes_on else 0)
+
+
+@pytest.mark.parametrize("times", [None, 4])
+def test_the_new_repeat_of_the_message_holds_for_todays_too(box, times):  # noqa: F811
+    """ "Monthly, until I pay": today's too; "monthly, four times at the most": today's hourly one ends as well."""
+    counted = {"comes_again": {"every": "hour", "times": 4}}
+    was, named = (MINE | counted, MINE | HOURLY) if times is None else (MINE | HOURLY, MINE | counted)
+    planned(box, [was])
+    came(box, TUESDAY.replace(hour=9, minute=30))
+    call(box, "plan", {"id": "i1", "remind": [named]} | MONTHLY)
+    assert came(box, TUESDAY.replace(hour=20, minute=30))[0] == (12 if times is None else 5)
+
+
+def test_a_person_added_beside_one_shown_apart_stops_nothing(box):  # noqa: F811
+    """The view says never to name it in the set; the set without it took it off."""
+    planned(box, [MINE | HOURLY])
+    came(box, TUESDAY.replace(hour=9, minute=30))
+    call(box, "plan", {"id": "i1"} | DAILY)
+    answers = call(box, "plan", {"id": "i1", "remind": [THEIRS | HOURLY | EVENING]})
+    assert ("comes again", ["Owner"]) in said(answers)
+    assert came(box, TUESDAY.replace(hour=11, minute=30)) == (3, 0)
+
+
+def test_another_time_for_the_daily_one_ends_todays_old_time(box):  # noqa: F811
+    planned(box, [MINE | HOURLY])
+    came(box, TUESDAY.replace(hour=9, minute=30))
+    call(box, "plan", {"id": "i1", "remind": [MINE | HOURLY]} | DAILY)
+    answers = call(box, "plan", {"id": "i1", "remind": [MINE | HOURLY | EVENING]})
+    assert ("stopped", ["Owner"]) in said(answers)
+    assert came(box, TUESDAY.replace(hour=17, minute=55)) == (1, 0)
+    assert came(box, TUESDAY.replace(hour=18, minute=5)) == (2, 0)
