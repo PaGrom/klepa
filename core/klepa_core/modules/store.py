@@ -165,7 +165,7 @@ class ModuleStore:
                 run_id,
                 tool,
                 hashlib.sha256(said).hexdigest(),
-                said.decode() if cls == "query" else None,
+                said.decode() if cls == "query" else None,  # none: the person's own account (saw_own_personal)
                 outcome,
                 size,
                 self.clock(),

@@ -1182,3 +1182,16 @@ async def test_the_journal_never_keeps_whom_a_forward_came_from(stand):
     stand.intake.updates = updates
     await stand.intake.dispatch(facts("hello"))
     assert stand.journal.get(5010)["message"]["forward_origin"] == {"type": "user"}
+
+
+async def test_whoever_starts_what_waited_can_have_the_too_old_skipped_first(stand):
+    """One rule for every hold: the replay's own tick, and one that ends elsewhere (#627)."""
+    looked = []
+    stand.replay.sweep_old = looked.append
+    stand.ready = False
+    stand.replay.skip_too_old()
+    assert looked == []  # not while the gateway is away
+    stand.ready = True
+    stand.replay.skip_too_old()
+    await stand.replay.tick()
+    assert looked == [stand.clock()] * 2
