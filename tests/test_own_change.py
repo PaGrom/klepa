@@ -142,7 +142,8 @@ def test_nor_does_it_when_somebody_else_renames_the_thing(box):  # noqa: F811
     assert rows(box[0].conn, "SELECT COUNT(*) FROM pending_reminder") == [(0,)]
 
 
-def test_a_filing_leaves_a_waiting_button_as_it_was_shown(fb):  # noqa: F811
+def renamed_by_a_filing(fb):  # noqa: F811
+    """A button that shows "buy bread" waits; then a letter's filing gives the thing another name."""
     turn(fb, OWNER, "run-1", "what does this letter say?", 10)
     a_letter(fb)
     assert call(fb, "plan", BREAD)["reminders"][0]["status"] == WAITS
@@ -150,7 +151,35 @@ def test_a_filing_leaves_a_waiting_button_as_it_was_shown(fb):  # noqa: F811
     store(conn, "r1", "owner", "bill.pdf")
     filing_run(conn, "r1")
     call(fb, "plan", {"id": "i1", "text": "pay account 1234"}, run_id="fil-1")
+    return conn
+
+
+LATER = [{"in_summary": False}, {"kind": "due"}, {"text": "Pay account 1234."}]
+
+
+@pytest.mark.parametrize("later", [None, *LATER])
+@pytest.mark.parametrize("run_id", ["run-1", "fil-1"])
+def test_after_a_filings_new_name_a_button_sets_what_it_showed(fb, later, run_id):  # noqa: F811
+    conn = renamed_by_a_filing(fb)
+    if later:
+        call(fb, "plan", {"id": "i1"} | later, run_id=run_id)
     assert rows(conn, "SELECT json_extract(payload, '$.text') FROM pending_reminder") == [("buy bread",)]
+
+
+@pytest.mark.parametrize("later", LATER)
+def test_and_what_it_set_keeps_its_text(fb, later):  # noqa: F811
+    conn = renamed_by_a_filing(fb)
+    press(fb)
+    call(fb, "plan", {"id": "i1"} | later, run_id="run-1")
+    assert rows(conn, "SELECT text FROM reminder WHERE state = 'active'") == [("buy bread",)]
+
+
+def test_another_time_of_what_the_press_set_is_not_the_new_name(fb):  # noqa: F811
+    renamed_by_a_filing(fb)
+    press(fb)
+    turn(fb, OWNER, "run-2", "right now, and every hour until it is done", 11)
+    call(fb, "get", {"id": "ev-letter"}, run_id="run-2")
+    assert WAITS in changed(fb, {"remind": [{"for": "member", "time": "now", "comes_again": EVERY_HOUR}]})
 
 
 def test_a_text_that_stays_and_one_from_an_older_klepa_keep_their_mark(box):  # noqa: F811
