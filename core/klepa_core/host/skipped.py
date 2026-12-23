@@ -1,5 +1,6 @@
-"""What waited longer than a day is not answered: when the owner presses Resume (#323, the owner, 2026-12-22), and when
-the gateway is back by itself, after the Mac was off or asleep for days (#714). To a person the two are one thing.
+"""What waited longer than a day is not answered, whatever made it wait. This is the one place of that rule: when the
+owner presses Resume (#323, the owner, 2026-12-22), when the gateway is back by itself after the Mac was off or asleep
+for days (#714), and before anybody starts what waited (`Replay.skip_too_old`). To a person they are one thing.
 
 Nobody wants an answer to last week's question, and a person who got none must not wait for it. So Resume marks those
 messages as told, in the transaction that ends a pause, and gives each person concerned one line for all of them, in

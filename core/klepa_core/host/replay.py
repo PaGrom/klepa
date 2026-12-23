@@ -357,6 +357,13 @@ class Replay:
         # #342: a text whose sender's file is still read goes with the file's turn
         return [row for row in rows if not self.intake.waits_for_files(row)]
 
+    def skip_too_old(self) -> None:
+        """Before anything that waited is started, here or by whoever ends a hold: what is older than a day gets no
+        answer, and its person the one line. The rule is `Skipped.sweep`."""
+        self.due()  # it notes since when the gateway is ready
+        if self.sweep_old is not None and self.ready() and self.boot() is not None:
+            self.sweep_old(self.clock())
+
     def window_over(self) -> bool:
         """OpenClaw had its time to resume and to deliver what a dead gateway left."""
         since = self._ready_since
@@ -464,9 +471,7 @@ class Replay:
             self.turns.prune()
         await self.drain()
         await self.intake.look_again()
-        self.due()  # it notes since when the gateway is ready
-        if self.sweep_old is not None and self.ready() and self.boot() is not None:
-            self.sweep_old(self.clock())
+        self.skip_too_old()
         for row in self._retries():
             if not await self._replay(row):
                 return  # the gateway does not take calls now: the rest waits for the next tick, in its order
