@@ -510,7 +510,7 @@ sequenceDiagram
   - *A session the gateway's owner has* is told by `sessions.list` (`gateway_made`: its creator or owner has a profile). The nightly job deletes it at once, whatever its age, when no message of the chat's last day waits and no file is being read (else the event `session_remake_waits`, and the next night), and the person's next message creates it as theirs. That turn may carry up to three earlier messages (`dmHistoryLimit`) from the Telegram plugin's cache, which only a session's reset time cuts off. So a restore, and whatever a person asks to have forgotten, never deletes, and the job deletes nothing of a member who had something forgotten and did not undo it (#627): theirs waits for its week and is reset. What is deleted is written down first (`talk_absent`, Forgetting a thing below).
   - *The later names work.* The plugin tells OpenClaw each of Core's tools with its later names (`klepa__search-*`), and takes a call of one for the tool itself, with the same check and signature. So a conversation whose names changed goes on. Until 0.3.77 the owner's pick of another model took the tools from every open conversation in the same way, until OpenClaw's own reset the next night.
   - *Core sees it.* The plugin compares the tools in each request of a turn with those the run may use, and reads which calls OpenClaw refused as not in the turn. With the turn's end Core hears of tools that were missing (event `tools_missing`, and an alert to the owner at most once a day when a person was answered without them) and of those under a later name alone (event `tools_renamed`).
-  - *What is left.* In a session the gateway's owner has, the names grow at each change between Core's turns and the person's, until OpenClaw's own reset at four each night. The model sees the dead name beside the later one and may try it first, though the dead entry's description tells it to choose a current tool. A new member whose first message comes into Klepa's tab before it is bound gets such a session until the next night.
+  - *What is left.* In a session the gateway's owner has, the names grow at each change between Core's turns and the person's, until OpenClaw's own reset at four each night. The model sees the dead name beside the later one and calls it first (a real model, 2026-12-23). OpenClaw answers "not available in this turn. Do not retry", and the plugin turns that, in the request the model reads, into the tool's name now and the word to call it at once (`sayLaterNames`). A new member whose first message comes into Klepa's tab before it is bound gets such a session until the next night.
 - **What stays, on purpose** (the owner, 2026-12-22: conversations may be kept, just in case). The weekly forget starts a person's session afresh for the model; it is no promise that the text is gone. The turns before a reset stay in the session, with the pictures the model saw: about 0.25 GB a year for the busiest member, by the family's first days. OpenClaw keeps a compressed copy of a deleted conversation in its own database (#702), and copies of an older state from a runtime upgrade stay too (#647). All are on this Mac only. OpenClaw's limit is 10 GB for each agent: past it the copies of deleted sessions go first, the oldest first, and a conversation in use never goes. The agent of Core's own jobs fills first, with copies nobody needs.
 
 ```mermaid
@@ -1850,10 +1850,21 @@ Core's own memory (the facts and habits below, under "Memory") stays Core's; thi
   `openclawDeliveryMirror`, ruled acceptable on #518: they never reach the model) and the per-turn runtime-context
   block, which OpenClaw stores past every hook (#524); both stay on this Mac, and requests to the model are masked. OpenClaw's debug recorder ("trajectory", on by default) would keep every tool call and result
   as it came, so it is off: `OPENCLAW_TRAJECTORY=0` in the gateway's environment (`runtime.gateway_env`, #644). What an
-  older version recorded goes with its session when Core deletes that: a person's chat weekly, on a night the Mac is
-  awake (`host/sessions.py`), a job's before the next one. Neither hook throws (OpenClaw would store the
-  original). Core's gate requires both hooks. So transcripts, the session corpus the search indexes, and the notes hold
-  stand-ins only.
+  older version recorded stays with a person's conversation, which is kept; a job's goes with its session before the
+  next job. Neither hook throws (OpenClaw would store the
+  original). Core's gate requires both hooks. So what people
+  write, what the tools give and what the model writes is stored with stand-ins, and so are the notes.
+- **OpenClaw's copies of a sent answer hold real names** (#723, seen live; accepted on 2026-12-23). They are made from
+  the text that went out, so after the plugin put a member's last name or username back, as `assistant` messages of
+  the provider `openclaw`. A turn of OpenClaw's own leaves one in the chat's session (`delivery-mirror`), at least for
+  every answer with such a name. A run of Core's own that answers into Klepa's tab leaves one under the tab's own key,
+  where nobody talks (`automation-result`). By OpenClaw's code these copies pass no hook, and no setting turns them
+  off. The real name never reaches the model: every request is masked as it leaves (`before_model_request`), and the
+  plugin lets `memory_search` search the notes only. The copies stay on this Mac with the conversations, which are
+  kept (the owner, 2026-12-22): a forget begins the talk anew for the model and removes none of them. Where the
+  nightly job deletes a session the gateway's owner had (#766), OpenClaw keeps a compressed copy (#702). The live test
+  `test_channel_where_openclaw_stores_an_answer_with_the_real_last_name` lists every stored message whose content
+  holds the name, so a change of OpenClaw's shows.
 - **The search, local or by keyword.** `host install` fetches llama.cpp's `llama-server` (release b12774, macOS arm64)
   and the EmbeddingGemma 2 model (Q8_0, about 310 MB) into the program folder, each checked against the SHA-256
   OpenClaw itself pins, like Node. Then OpenClaw starts `llama-server` on loopback (the gateway's port + 5) and embeds
@@ -1883,9 +1894,10 @@ flowchart TB
 ```mermaid
 flowchart LR
   M[a message, a tool result] --> W{before_message_write<br/>tool_result_persist}
-  W -->|mask table| S[stand-ins only] --> DB[(the agent's transcript<br/>and session corpus)]
+  W -->|mask table| S[stand-ins only] --> DB[(the agent's transcript)]
   W -->|no table yet| B[blocked, or held]
   DB --> Q[memory_search<br/>once Core allows it]
+  O["OpenClaw's copy of a sent answer:<br/>past the hooks, may hold real names"] --> DB
   N[flush: write memory/*.md<br/>from masked context] --> F[(workspace-m&lt;k&gt;/memory)] --> Q
   Q --> E{memory.search.provider}
   E -->|local| L[llama-server on loopback]
@@ -1937,11 +1949,13 @@ OpenClaw reads the message, and Core learns of it only from the plugin's `before
   backs off and is not started at once. A blocked run leaves the row open and is ended
   (`ended_at`), so its row is recovery's. `agent_end` comes *before* the reply is sent, so a send that then fails
   (the plugin's `message_sent` with `success: false`, as `turn_sent`) reopens the rows that run closed. The text of a
-  hold is sent too, and is no answer: the plugin tells of no send of a blocked run, and Core closes nothing by one. The run keeps
-  the failure, so its reply or end coming in later closes nothing and never counts as a success. OpenClaw's Telegram
-  reply path names no run: the plugin finds the run whose reply in the same chat held the failed text (the text the
-  person is sent, Core's failure text included), among the gateway's last 50 replies of the last ten minutes, kept
-  in memory only. A failed send that was no run's reply (a hold notice) reopens nothing.
+  hold is sent too, and is no answer: the plugin tells of no send of a blocked run, and Core closes nothing by one. The
+  run keeps the failure, so its reply or end coming in later closes nothing and never counts as a success. OpenClaw
+  names no run when it answers an ordinary text: the plugin takes the reply it says the text of (as the person is sent
+  it, Core's failure text included) in the same chat, the oldest it was not told of yet (#355), among the gateway's last
+  50 replies of the last ten minutes, kept in memory only. One older than a minute never left, so a newer one of the
+  same words is meant; a cancelled reply is not among them, and a replay's, whose send is named, only when no other
+  fits. A failed send that was no run's reply reopens nothing.
 - **A miss.** A row still open ten minutes on, with no run alive in the present gateway, is told to the person once, under their message and
   in its tab (`message_lost`, which quotes none of it), and marked `missed_at`. No run claims it after that, and a
   replay of it is handled. Rows older than a day, or whose run finished, are never told. The owner hears of it from the silence alert. Time with the
@@ -2173,6 +2187,27 @@ never reaches the model:
   A turn the pause itself blocked, a text's or a batch's, does not lose the time the pause took (`ledger.after_pause`,
   #345). Still within its ten minutes when Pause was pressed (`paused_at` in `host_setting`), it is started once more
   after Resume. One the ledger told lost before is not.
+- **What waited longer than a day when the owner presses Resume** (#323, the owner's decision of 2026-12-22; `host/skipped.py`) is
+  not answered. Resume marks it as told (`missed_at`), in the transaction that ends a pause, so neither the replay, a
+  file's turn nor the ledger takes it up, and gives each person concerned one line (`skipped`) in place of the "lost"
+  notes, in Klepa's own tab, naming nothing of what they wrote. It goes by the message's age, not a pause's: the
+  gateway may have been away before Pause was pressed, or without it. A line of the last day stands for what grows old
+  after it. A file still being read has its turn when it is, with the words that belong to it. What was written in the last day is
+  answered as ever. The line waits in the outbox until the quiet hours are over, so a restart does not lose it; when
+  the person gets an answer before that, also to what they write in the night, it goes at once, before it. Files are
+  kept, read and filed as always: only their turn is left out.
+
+```mermaid
+flowchart TD
+    resume([Resume]) --> old{message older<br/>than a day?}
+    old -->|no| asever[answered as ever]
+    old -->|yes| skip["not answered: missed_at<br/>(a file is kept and filed)"]
+    skip --> also{an answer to the<br/>same person now?}
+    also -->|yes| first[one line at once,<br/>before the answer]
+    also -->|no| quiet{quiet hours?}
+    quiet -->|no| now[one line at once]
+    quiet -->|yes| morning[one line when they are over,<br/>or when the person writes]
+```
 - **The System tab has two walls.** The intake takes a message's topic from the plugin, or, for a topic Klepa made,
   from OpenClaw's session key when the plugin lost it, so the gatekeeper routes the tab's text to the service part.
   Behind it, the gate refuses a run on the session of any topic Klepa made for something but the conversation
@@ -2250,8 +2285,10 @@ sequenceDiagram
   delivery of the same update changes nothing. A peek asks Telegram under the gate's lock, and `open` takes the lock
   first, so the channel never opens while a peek runs. Limits: with no offset Telegram gives the oldest 100 updates,
   so after a long outage with a busy family the owner's newer press may lie past them until OpenClaw polls again
-  (`service_peek_full` is logged); and the peek asks only for messages and presses, which for that call narrows the
-  kinds Telegram keeps (OpenClaw names its own on every poll).
+  (`service_peek_full`, logged, and told the owner once the channel is closed for two minutes, #375; asking for presses alone would make Telegram drop the
+  messages that come meanwhile); and the peek asks only for messages and presses, which for that call narrows the
+  kinds Telegram keeps (OpenClaw names its own on every poll). Of a message too old for Telegram to say more of it, a
+  press names only the chat and the message: Core then knows the service part's by its button (#376).
 - **A message while the channel is closed (#557).** In one-bot mode the same peek also sees that somebody of the family
   has written meanwhile. Once the channel has been closed for two minutes (the Mac's sleep not counted, so what came
   in the night gets its answer after the start and no word before it) and the message is as old, the person gets one
@@ -2617,7 +2654,8 @@ Code: `QuickAnswers.attach` in `klepa_core/host/answers.py`, `AdapterServer._tur
 itself, so Core puts the offered buttons on it after it is sent, with its own edit:
 
 - **The offer.** The model calls `klepa__offer_answers` in its turn. Core keeps the labels under the
-  person's message.
+  person's message, with the run that offered them: they go on that run's answer alone, never on the one a replay
+  gives after the first was lost (#383). A replay that offers the same ones offers them anew, for its own answer.
 - **On the sent answer.** The plugin's `message_sent` names the Telegram message OpenClaw sent
   (`turn_sent {message_id}`). Core finds the person's message the run answers and queues an `editMessageReplyMarkup`
   of the sent message under the key `answers:<chat>:<sent message>`. Each button's row names that key. Only the
@@ -2972,6 +3010,75 @@ sequenceDiagram
 - **No other way to the web.** With search off OpenClaw's `tools.web.search.enabled` is false, with it on the provider is pinned, and ChatGPT's hosted search is off either way: otherwise the model's provider could run a search of its own, past the plugin (#617). OpenClaw's `web_fetch` stays off, so no page is opened.
 
 What this does not stop is in the [security model](#security-model).
+
+## Modules
+
+Code: `klepa_core/modules/`, the tool `module` in `klepa_core/host/tools.py`, `_offer_search` and `_own_turn` in `klepa_core/host/adapter.py`, `withoutOutside` and `unmaskArgs` in the adapter plugin, `module_profile` in `klepa_core/processing/sandbox.py` (#635). For who writes one: [Writing a module](modules.md). The commands: [configuration](configuration.md#commands).
+
+A module is an ability added without changing Core: a folder with an MCP server and a manifest. The owner installs it, each person has their own, and it runs only for them. One comes with Klepa: `weather`, from Open-Meteo.com.
+
+```mermaid
+flowchart LR
+    OW[owner at the Mac] -->|klepa module install| RQ[("modules/_requests/")]
+    subgraph core[Core]
+        DK["desk<br>checks, card, press"]
+        ST[("store<br>module, module_person,<br>module_call; files")]
+        HB["hub<br>who may call, limits,<br>starts and ends processes"]
+        TL[tool klepa__module]
+        P1["egress listener<br>its hosts only"]
+    end
+    RQ --> DK
+    DK <-->|card and buttons| SB[owner's service chat]
+    DK --> ST
+    ST --> HB
+    M[model] -->|signed call| TL --> HB
+    subgraph box["sandbox-exec: one process for each module and person"]
+        MP["the module's MCP server<br>Core's Python"]
+    end
+    HB <-->|stdin, stdout| MP
+    MP -->|HTTPS_PROXY| P1 --> NET[the hosts of its manifest]
+    MP <--> DT[("modules/&lt;id&gt;/data/&lt;person&gt;")]
+```
+
+**One tool for all.** Every member's agent has `klepa__module {tool, args}` always, so installing a module or turning one on restarts nothing. What a person has is said in their turn's instruction, one line a tool, after Core's. All of it, with Core's tools and web search, stays within the person's 10,000 tokens: an install or a turning on that would pass them is refused, and the card says by how much.
+
+```mermaid
+sequenceDiagram
+    participant P as Person
+    participant M as Model
+    participant A as Adapter plugin
+    participant H as Core: hub
+    participant S as Module (sandbox)
+    participant W as Its service
+    P->>M: will it rain tomorrow?
+    M->>A: klepa__module {weather_forecast, {"place": "Porto"}}
+    A->>H: signed, stand-ins turned back into names
+    H->>H: the person's own turn? their module? the arguments fit?<br>a query tool: nothing that names the family?
+    alt no
+        H-->>M: why, in one line
+    else yes
+        opt no process yet
+            H->>S: start: the files' hash and the tools are as approved
+        end
+        H->>S: tools/call
+        S->>W: through its own egress listener
+        W-->>S: answer
+        S-->>H: text
+        H-->>M: "Text from outside…" and at most 12,000 characters
+        M->>P: the answer
+    end
+    A->>A: the session keeps "[klepa module] weather_forecast" in place of the text
+```
+
+- **Installing.** `klepa module install` only leaves a request; Core reads it, starts the module once with no network, and sends the owner a card with its hosts, its tools and every word the model will be told. The buttons carry a hash of all the card showed, so what is installed is what was seen; a changed file, or a tool described otherwise, is not run later either, and the owner is told (`module_changed`). An update is a new card.
+- **A module that needs another** brings it: a card for each, one press, all or none. Neither is offered while the needed one does not work. A need gives no access: the modules never see each other.
+- **When it may be called.** Only in a person's own turn on their own agent: not in a reminder's words, a background reading, a memory flush or a skill review.
+- **What a `query` tool may send** is held to the rules of a [web search](#web-search), and members' names are looked for too, since the stand-ins are real names by then.
+- **What is kept.** The model reads a result once. The session stores a stub, so no outside text stays in it, in its memory or in its files. `core.db` keeps each call for 30 days (`module_call`, schema 52): which tool, how it ended and how much it returned, and a `query` tool's arguments; the text never.
+- **Limits.** A call has 20 seconds with its start, a turn 45,000 bytes of outside text, searches included. A process is ended after 5 idle minutes or over 512 MB. Its folder is emptied over 100 MB or 10,000 files, and the owner told (`module_data_emptied`). Core ends all of them when it stops, and at its start those that a killed Core left.
+- **After a restore** the snapshot has the rows and not the files: such modules are named to the owner (`module_missing`), who installs them again.
+
+What a module could still do is in the [security model](#security-model).
 
 ## Memory
 
@@ -3781,6 +3888,9 @@ flowchart LR
     EP -->|"host.egress_allow only (api.anthropic.com:443)"| API[model provider]
     EP -->|"with web search on: a query Core let go"| BR[Brave Search]
     EP -.->|anything else: refused| NET[internet]
+    T -->|"a person's own turn, their module"| MD["module in sandbox-exec<br>its own folder only"]
+    MD -->|its own listener| MH[the hosts of its manifest]
+    MD -->|"text, marked, once"| MO
     MO -->|its answer| PG["the plugin: only an admitted run's text,<br>links inactive, no record ids"]
     PG --> TG[member's own chat]
     MO -.->|no message tool,<br>no files, no other chat| X[cancelled by the plugin]
@@ -3802,6 +3912,12 @@ flowchart LR
 
   A reader broken by a planted file could still put what it may read into the text it returns. That is not the family's data, the keys or anyone's home, but it is the system's and Homebrew's folders (with what Homebrew's services keep in `/opt/homebrew/var` and `/opt/homebrew/etc`) and other processes' command lines and environments (see [Processing](#processing)).
 - **Web search.** Off by default, on for each person apart ([Web search](#web-search)). Core stops identifiers that slip into a query, not meaning: a query can still say something private in plain words ("symptoms of …", a small town's name, a first name), a number can be split by odd signs, and Brave gets it with the Mac's address, under the family's key. The results are text by strangers, and a page may try to instruct the model. It is told that they are data; what it could do on them is what the person's own turn may do, with Core's checks and confirmations.
+- **Modules.** Installed only by the owner's press, on for each person apart ([Modules](#modules)). A module is somebody else's code, so it runs with nothing: no file of the family's or of Core's, no other process, no host but those of its manifest, never Telegram's or the model's. What stays:
+  - its author and its hosts get what it sends, and one address may serve many accounts;
+  - a `query` can say something private in plain words, as a web search can;
+  - its text may try to instruct the model, which is told that it is data and whose tools act for that person alone;
+  - it can learn that a path exists, with its size and times, and the numbers of the processes that run;
+  - until Core ends its process it can fill up to about 25 GB with files it has deleted and keeps open, which no look at its folder sees.
 - **Pictures the model saw.** The gateway keeps every picture it was shown, and every text a reading saved, in its session database under `host/` (out of Time Machine and snapshots): a reset or the daily new session marks a boundary but keeps the rows, and OpenClaw prunes them only at its 10 GB session budget. They are the family's photos at the size the model saw them; Core-side pruning is a later task. A background reading never sees another (its session is reset in between, and each space has its own reader peer), and its text goes only into its own record and the PDFs made of it.
 - **Per-call signatures.** Every call of a Core tool is signed by the adapter for exactly its parameters, its run and its call, and the model never sees the key (see [Core's tools](#cores-tools)).
 - **The model's replies.** They leave as text only, with every address inactive; the adapter drops media before OpenClaw would fetch them, and Core sends files itself.
@@ -3844,6 +3960,30 @@ flowchart LR
   - `tests/test_gateway_live.py` may run on up to four workers, `-n 4`; the owner agreed to this on 2026-12-05. Every test loads a launchd agent under a label of its own, with its own ports and folders. The whole suite took about ten minutes instead of 25 then; it is about 27 minutes on four workers now (2026-12-20). More workers would starve the gateways, so the run refuses `-n auto` and anything over four (`tests/test_suite_rules.py`).
   - The check that no test's agent stays loaded runs once every worker is done (`pytest_sessionfinish`), and fails the run if one did.
   - Running on four workers found a real bug: OpenClaw's restart notice was taken for an answer (#148).
+- **The exam** (`tests/exam`, #730) plays whole dialogues, as a family really talks, to the real Core and the real gateway with the **real model**. The suites above answer with a scripted model, one clean message at a time, and so miss the faults at the seams of a conversation.
+  - A dialogue is a file in `tests/exam/dialogues`: who writes what, in the plain chat or in Klepa's tab, how long after the step before (`after = 0`: the same second, in one batch from Telegram), made-up papers, what must be true afterwards, and what is true, for the judge. Each has its words in English and Russian.
+
+```mermaid
+flowchart LR
+    D["dialogue file"] --> P["player: timing, places, files"]
+    P --> T["fake Telegram"]
+    T <--> G["real gateway + real Core"]
+    G <--> M["real model<br/>(dry run: scripted)"]
+    G --> C["checks by code:<br/>what was stored, how many messages, where"]
+    T --> C
+    T --> J["judge: another model,<br/>four questions"]
+    C --> R["report"]
+    J --> R
+    B["limits: turns, the plan's share, hours"] -. "stop the run" .-> P
+```
+
+  - **Judged is what a person gets.** Code checks the facts: files and dates stored, reminders sent, how many messages came, where, and what they say or must not say. A second model (`claude -p`, no tools, this Mac's own Claude Code sign-in) answers four questions about the chat: understood at once, right, nothing asked twice, no needless message. A judge that does not answer is no pass; it is asked before a run spends anything, and a dialogue is not played again for its sake. `exam judge` tries the judge on chats with a known verdict.
+  - **A failed dialogue is played twice more** and reported as "FAILED n of 3". A pass on a repeat is not a pass.
+  - **No clock is faked.** The family of a dialogue lives in a time zone where it is the dialogue's hour now, and a reminder is asked for a few minutes ahead.
+  - **It has a home of its own**, `~/KlepaData-exam`, an install with a name of its own: its launchd agents, ports and folders are no other Klepa's. It reads the Node, the OpenClaw and the search files of an installed Klepa through links; when they are not whole for this build it stops, and mends nothing there. Only the gateway's folder stays between dialogues, for the sign-in in it; Core's data, the documents and the members' agents are wiped, and the next people have new Telegram ids. The owner signs it in once with `exam signin`; no token of another install is read or copied.
+  - **Limits**, for the account may be the family's: a run stops after `--turns` turns of the model (60), when its `--hours` end (01:00-06:00, by the Mac's clock), and at once when the account refuses a turn because its limit is reached, a person's or a background one, or a person's because the sign-in is gone; it does not start then either. Before each try it asks the gateway how much of the plan is used, and stops at `--most-used` (50 %), or when the gateway cannot say; `any` lifts it.
+  - **`exam dry`** plays the dialogues with a scripted model in a throwaway home. It costs nothing. That model answers honestly from what it is given, so a dry run already tells a build that hands it the right things from one that does not; it says nothing about wording. A run of either kind starts a gateway: the live suites' rules hold for it. Its test is `tests/test_exam_live.py`.
+  - The command, from the repo's root: `PYTHONPATH=tests .venv/bin/python -m exam signin|dry|run|judge [dialogue ...]`. To examine an older build, copy `tests/exam` into a worktree of it. The exit code is 0 when all passed, 1 when one failed, 2 when the run was stopped.
 - **When the live suites run** (the owner, 2026-12-05):
   - A pull request that changes the host (`core/klepa_core/host/`, the adapter plugin, the gateway's config or OpenClaw's version) runs the gateway suite's tests for what it changes, plus the smoke set: `-m smoke`, seven tests, a few minutes. The smoke set checks that the gateway passes the gate and answers, that a model refusing the token stops the host at the gate, that the model has only Core's tools, that a person's text reaches the model with Core's instruction, that a stored file is found through a signed tool, that Core restarts under a running gateway, and that a memory flush's note is found by the member's fresh session and not by another member's (G8).
   - Nearly all of the whole gateway suite's time is spent starting a real gateway for each test: about 27 minutes on four workers (`-n 4`; 2026-12-20). It runs at each stage's acceptance, and before a large or risky host change: OpenClaw's version, the gateway's config or the adapter plugin.
@@ -4047,6 +4187,7 @@ A stage is done when its acceptance scenarios pass on the test stand.
 | 4 | 4a: reminders delivered by Core (**done**). 4b: "until done", fact binding, "this week", expiry (**done**). 4c: watchdog (**done**), self-checks: silence, the daily line's journal, readings, disk and sleep, and the daily full path in the `test` space (**done**), repair step 1 (**done**), fenced delivery (**closed**: rules kept by one sender, a blocked bot shown; leases wait for a second sender), the signed privacy journal and restore from a snapshot, with the gateway's sessions forgotten after it (**done**) (a restored row whose file a merge removed is relinked through `merged_record`, #62). |
 | 5 | Workflows the family teaches by example, with versions, owner approval and rollback: on a document, a pack on request, a yearly summary, names by a pattern (**done**). Auto-run without a press waits. |
 | 6 | The move from the old Klepa: its reminders, habits, facts and archive, in one evening, with a way back for a week. **Done.** |
+| Modules | Abilities added without a change to Core ([Modules](#modules)). The hub, the owner's card, needs between modules, `weather`: **done**. Next: linking an account and mail; then a proactive look twice a day, spreadsheets, a catalog. |
 | 7 | Maintenance agent. |
 | 8 | Setup and settings dialog for other families. |
 | 9 | Metrics (Prometheus, Grafana). |

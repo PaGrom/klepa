@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from klepa_core.events import EventLog
-from klepa_core.host.websearch import DAY_LIMIT, LOG_DAYS, REASONS, RUN_LIMIT, WebSearches, problem
+from klepa_core.host.websearch import DAY_LIMIT, LOG_DAYS, REASONS, RUN_LIMIT, WebSearches, problem, unhidden
 from test_tools import NOW
 
 ZONE = ZoneInfo("Europe/Berlin")  # NOW is Fri 2027-01-15 09:00 there
@@ -176,3 +176,9 @@ def test_every_reason_is_a_line_for_the_model():
         "empty", "long", "stand_in", "email", "digits", "changed", "day_limit", "run_limit", "off",
     }  # fmt: skip
     assert all(reason.isascii() and reason.endswith(".") and len(reason) <= 200 for reason in REASONS.values())
+
+
+@pytest.mark.parametrize("hidden", ["\u034f", "\ufe0f", "\U000e0101", "\u115f", "\u1160", "\u3164", "\uffa0", "\u180b"])
+def test_what_no_eye_sees_hides_no_number(hidden):
+    assert problem(f"call 5551{hidden}23{hidden}4567") == "digits"
+    assert unhidden(f"Quax{hidden}ley") == "Quaxley"

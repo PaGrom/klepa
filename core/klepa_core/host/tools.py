@@ -16,7 +16,7 @@ import re
 import sqlite3
 import time
 import unicodedata
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -30,6 +30,7 @@ from ..gatekeeper.outbox import Outbox
 from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused, normalize
 from ..locale import common_words
 from ..merge import reindex, resolve
+from ..modules.schema import is_typed, wanted, yes_or_no
 from ..nudges import NudgeRefused, Nudges
 from ..originals import READABLE, SENDABLE, original_document, stems
 from ..periods import settled_between, settled_of_fact, settled_of_record
@@ -48,6 +49,7 @@ from .served import clean
 if TYPE_CHECKING:
     from ..gatekeeper.drafts import Drafts
     from ..knowledge import Knowledge
+    from ..modules.hub import ModuleHub
     from ..workflow_buttons import WorkflowButtons
     from ..workflows import Workflows
     from .cut import Cutter
@@ -94,7 +96,6 @@ ONCE_PER_MESSAGE = frozenset(
         "learn_habit",
         "forget",
         "offer_workflow",
-        "offer_answers",
         "matter",
         "plan",
         "done",
@@ -112,6 +113,16 @@ class Picture:
     meta: dict[str, Any]
     data: bytes
     mime: str = "image/jpeg"
+
+
+@dataclass(frozen=True)
+class Outside:
+    """A tool's answer that others wrote (#635). The model reads `text` once; the session keeps `stub` alone, which the
+    adapter sends first and the plugin stores."""
+
+    stub: str
+    text: str
+    error: bool = False
 
 
 class ToolRefused(Exception):
@@ -184,6 +195,12 @@ class Caller:
     row_id: int | None = None  # the ledger row (host_message) of the message the turn answers
     attempt: str = ""  # the run and when it was registered: OpenClaw retries a resume under the same run id
 
+    @property
+    def background(self) -> bool:
+        """The turn answers no words of a person's: Core started it."""
+        jobs = (self.reading, self.extraction, self.week, self.nudge, self.reminder, self.arrange, self.filing)
+        return any(job is not None for job in jobs)
+
 
 @dataclass(frozen=True)
 class Tool:
@@ -215,41 +232,11 @@ class Tool:
         missing = [name for name in self.required if name not in params]
         if missing:
             raise ToolRefused(f"missing parameters: {', '.join(missing)}")
-        params = {name: _yes_or_no(value, self.properties[name]) for name, value in params.items()}
+        params = {name: yes_or_no(value, self.properties[name]) for name, value in params.items()}
         for name, value in params.items():
-            schema = self.properties[name]
-            if not _typed(value, schema):
-                kind = schema["type"]
-                what = f"a list of {schema['items']['type']}s" if kind == "array" else f"a {kind}"
-                if "enum" in schema:
-                    what = "one of " + ", ".join(str(choice) for choice in schema["enum"])
-                raise ToolRefused(f"{name} must be {what}")
+            if not is_typed(value, self.properties[name]):
+                raise ToolRefused(f"{name} must be {wanted(self.properties[name])}")
         return dict(params)
-
-
-def _yes_or_no(value: Any, schema: Mapping[str, Any]) -> Any:
-    """A yes or no the model wrote as a word is taken as one (the owner's test, 2026-12-04: "true" was refused and the
-    model gave up)."""
-    if schema["type"] == "boolean" and isinstance(value, str) and value.strip().lower() in ("true", "false"):
-        return value.strip().lower() == "true"
-    return value
-
-
-def _typed(value: Any, schema: Mapping[str, Any]) -> bool:
-    kind = schema["type"]
-    if "enum" in schema and value not in schema["enum"]:
-        return False
-    if kind == "string":
-        return isinstance(value, str)
-    if kind == "integer":
-        return isinstance(value, int) and not isinstance(value, bool)
-    if kind == "boolean":
-        return isinstance(value, bool)
-    if kind == "array":
-        return isinstance(value, list) and all(_typed(item, schema["items"]) for item in value)
-    if kind == "object":  # its own content is checked by the tool (a reminder's repeat: recurrence.Rule.parse)
-        return isinstance(value, dict)
-    return False
 
 
 class ToolBox:
@@ -290,6 +277,7 @@ class ToolBox:
         self.answers: QuickAnswers | None = None  # buttons under the model's question (the owner, 2026-12-04)
         self.workflows: Workflows | None = None  # stage 5: the procedures the family taught
         self.workflow_buttons: WorkflowButtons | None = None  # their cards, offers and runs
+        self.modules: ModuleHub | None = None  # #635: None where Core runs no modules
         self.tools = {tool.name: tool for tool in TOOLS}
 
     def specs(self) -> list[dict[str, Any]]:
@@ -304,6 +292,8 @@ class ToolBox:
         params = dict(arguments)
         klepa = params.pop("_klepa", None)
         caller = self._authorize(name, klepa, params)
+        if name == "module" and caller.background:  # before the parameters say anything (#635)
+            raise ToolRefused("only a person's own turn calls a module")
         if (caller.reminder is not None) != (name in REMINDER_TOOLS):  # before the parameters say anything
             if caller.reminder is not None:
                 raise ToolRefused("a reminder's turn may only say it")
@@ -1267,7 +1257,7 @@ def _offer_answers(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if box.answers is None or caller.message_id is None:
         raise ToolRefused("no buttons here")
     try:
-        box.answers.offer(caller.chat_id, caller.message_id, params["answers"])
+        box.answers.offer(caller.chat_id, caller.message_id, params["answers"], caller.run_id)
     except ValueError as exc:
         raise ToolRefused(str(exc)) from None
     return {"status": "offered", "say": "Ask your question in your answer; the buttons go under it"}
@@ -1624,6 +1614,13 @@ STEP_SCHEMA: dict[str, Any] = {
 }
 FILLS_SCHEMA: dict[str, Any] = {"type": "object", "additionalProperties": {"type": "string"}}
 
+
+def _module(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Awaitable[Outside]:
+    if box.modules is None:
+        raise ToolRefused("They have no modules.")
+    return box.modules.call(caller.person_id, caller.run_id, params["tool"], params["args"])
+
+
 TOOLS: tuple[Tool, ...] = (
     Tool(
         "search",
@@ -1912,6 +1909,14 @@ TOOLS: tuple[Tool, ...] = (
         {"about": {"type": "string"}, "mine": {"type": "boolean"}},
         (),
         _recall,
+    ),
+    Tool(
+        "module",
+        "Call a tool of one of the person's modules (listed under Modules). args: its arguments as a JSON object, in "
+        "a string.",
+        {"tool": {"type": "string"}, "args": {"type": "string"}},
+        ("tool", "args"),
+        _module,
     ),
     Tool(
         "forget",
