@@ -5,6 +5,7 @@ import os
 import plistlib
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -168,6 +169,27 @@ def test_the_queue_is_cleaned_before_the_server_starts_and_never_holds_it(
     said = capsys.readouterr()
     assert ("left: RuntimeError" if broken else "cleaned") in said.err
     assert "words" not in said.err + said.out
+
+
+def test_a_log_that_cannot_be_written_does_not_hold_the_server(make_config, tmp_path, monkeypatch):
+    """A full disk."""
+    cfg = make_config()
+    botapi.write_keys(cfg, "1234567", "0123456789abcdef0123456789abcdef")
+    binary = tmp_path / botapi.COMMIT / "bin" / "telegram-bot-api"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("")
+
+    class Full:
+        def write(self, text):
+            raise OSError(28, "No space left on device")
+
+        def flush(self):
+            raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(sys, "stderr", Full())
+    started = []
+    botapi.serve(cfg, build_root=tmp_path, execve=lambda *_: started.append(True))
+    assert started == [True]
 
 
 def test_the_servers_folder_and_logs_stay_out_of_time_machine(make_config):

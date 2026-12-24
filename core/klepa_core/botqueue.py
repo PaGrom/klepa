@@ -73,6 +73,8 @@ def tidy(path: Path) -> str:
                 fcntl.lockf(file, fcntl.LOCK_EX | fcntl.LOCK_NB)  # the server's own lock; held until the file is new
             except OSError:
                 return "left: in use"
+            # the server's own, of a rewriting it did not finish: it takes that one only when the queue is not there
+            path.with_name(f"{path.name}.new").unlink(missing_ok=True)
             raw = file.read()
             live = _live(raw)
             if live is None:
@@ -81,11 +83,8 @@ def tidy(path: Path) -> str:
             if anew == raw:
                 return "clean"
 
-            def same() -> bool:
-                written = temp.read_bytes()
-                return written == anew and list((_live(written) or {}).items()) == list(live.items())
-
-            if not replace_atomically(path, anew, stat.S_IMODE(info.st_mode), still=same):
+            mode = stat.S_IMODE(info.st_mode)
+            if not replace_atomically(path, anew, mode, still=lambda: temp.read_bytes() == anew):
                 raise ValueError("not what was written")
             return "cleaned"
     except FileNotFoundError:

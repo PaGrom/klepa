@@ -10,6 +10,7 @@ stays on the cloud: it is the channel that says the own server is down.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import plistlib
 import re
@@ -189,7 +190,8 @@ def serve(
         went = tidy(cfg.botapi_dir / QUEUE_FILE)  # #893: the words of handled messages, while nobody has the file
     except Exception as exc:  # the server starts all the same
         went = f"left: {type(exc).__name__}"
-    print(f"klepa: the Bot API server's queue file: {went}", file=sys.stderr, flush=True)
+    with contextlib.suppress(Exception):  # a full disk
+        print(f"klepa: the Bot API server's queue file: {went}", file=sys.stderr, flush=True)
     env = {"PATH": "/usr/bin:/bin", "TELEGRAM_API_ID": api_id, "TELEGRAM_API_HASH": api_hash}
     execve(str(program), argv, env)
 

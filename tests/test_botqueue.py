@@ -77,6 +77,38 @@ def test_the_last_number_is_kept_when_all_is_handled(queue):
     assert queue.read_bytes() == done
 
 
+def several():
+    """Two bots' updates in turns, one with more to it; the first handled after the others came. And what stays."""
+    *_, one = records(WRITTEN)
+    made = []
+    for number, bot, kind in ((1, 42, 2314), (2, 43, 2315), (3, 42, 2314), (4, 43, 2314)):
+        held = struct.pack("<qii", bot, 7000 + number, 2000000000) + one[44:-4] + (bytes(8) if kind == 2315 else b"")
+        raw = struct.pack("<IQiiQ", 32 + len(held), number, kind, 0, 0) + held
+        made.append(raw + struct.pack("<I", zlib.crc32(raw)))
+    done = mark(made[0], held=made[0][28:44] + bytes(4))
+    return b"".join(made) + done, b"".join([done, *made[1:]])
+
+
+def test_the_order_stays_and_a_mark_stands_where_its_message_was(queue):
+    """The server stops at a number that comes after a higher one, and cuts the file there."""
+    raw, left = several()
+    queue.write_bytes(raw)
+    assert tidy(queue) == "cleaned"
+    assert queue.read_bytes() == left
+    assert tidy(queue) == "clean"
+
+
+def test_what_the_server_left_of_its_own_rewriting_goes_too(queue):
+    """It takes that file only when the queue itself is not there."""
+    beside = queue.with_name("tqueue.binlog.new")
+    beside.write_bytes(WRITTEN)
+    assert tidy(queue) == "cleaned"
+    assert names(queue) == [queue.name]
+    queue.rename(beside)
+    assert tidy(queue) == "clean"
+    assert names(queue) == [beside.name]
+
+
 def test_an_erased_record_goes_whole(queue):
     first, *_ = records(WRITTEN)
     second = first[:4] + struct.pack("<Q", struct.unpack_from("<Q", first, 4)[0] + 1) + first[12:-4]
@@ -159,6 +191,7 @@ def test_the_real_server_takes_the_file(queue, tmp_path, unused_tcp_port):
     program = botapi.binary(Path(runtime).parent / "botapi") if runtime else None
     if program is None or not program.exists():
         pytest.skip("no built Bot API server here")
+    queue.write_bytes(several()[0])
     assert tidy(queue) == "cleaned"
     raw, log = queue.read_bytes(), tmp_path / "log"
     with log.open("wb") as out:
@@ -175,6 +208,7 @@ def test_the_real_server_takes_the_file(queue, tmp_path, unused_tcp_port):
             code = server.wait(20)
     said = log.read_text(errors="replace")
     assert code == 0
-    assert "Loaded 1 TQueue events" in said
+    assert "Loaded 4 TQueue events" in said
     assert "Truncate" not in said
+    assert "Failed" not in said
     assert queue.read_bytes() == raw
