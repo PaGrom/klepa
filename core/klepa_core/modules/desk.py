@@ -68,6 +68,7 @@ class Request:
     modules: tuple[str, ...]  # of an install: the whole plan, the one the owner asked for last
     sources: tuple[str, ...] = ()  # the name of the folder each came from; empty for a module shipped with Klepa
     person: str = ""
+    offered: bool = False  # Core made it itself, for an update of Klepa's own module (#882)
 
 
 def forbidden_hosts(cfg: Config) -> set[str]:
@@ -247,6 +248,7 @@ class ModuleDesk:
             if new.sha256 == module.sha256 or self._offered_at(_version_mark(new)) is not None:
                 return False
             what = {"action": "install", "modules": [one.id for one in bundles], "sources": [""] * len(bundles)}
+            what["offered"] = "yes"
             name = await asyncio.to_thread(leave_request, self.store.root, what, bundles)
             request = _read_request(self.requests / name)
         except NeedsRefused:  # it may be met later, by the update of another
@@ -287,6 +289,9 @@ class ModuleDesk:
         except (RequestRefused, OSError):
             self.events.log("module_request_refused")
             await self._forget(path)
+            return
+        if request.offered and self._card(request) == "none":
+            await self._forget(path)  # Core was stopped before the card went out: it is offered anew, by the rules
             return
         if owner_service_chat(self.bot.conn, self.bot.cfg) is None:
             return  # nobody to ask or tell yet
@@ -594,6 +599,7 @@ def _read_request(folder: Path) -> Request:
         raise RequestRefused("no request")
     action = what.pop("action", None)
     sources, person = what.pop("sources", []), what.pop("person", "")
+    offered = what.pop("offered", "")
     modules = what.pop("modules", None) if action == "install" else [what.pop("module", None)]
     if (
         what
@@ -606,9 +612,10 @@ def _read_request(folder: Path) -> Request:
         or len(sources) != (len(modules) if action == "install" else 0)
         or not all(isinstance(one, str) and len(one) <= SOURCE_CHARS and plain(one) for one in sources)
         or not isinstance(person, str)
+        or offered not in ("", "yes")
     ):
         raise RequestRefused("no request")
-    return Request(folder.name, folder, action, tuple(modules), tuple(sources), person)
+    return Request(folder.name, folder, action, tuple(modules), tuple(sources), person, offered == "yes")
 
 
 def _read_json(path: Path) -> Any:

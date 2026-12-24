@@ -3429,7 +3429,7 @@ A mail is text by strangers. It reaches the model in the turn that asked and no 
   - *Whose it is* is told by the hash of the installed files: `modules/released.py` lists every version that ever came with a released Klepa. A stranger's module is not looked at, even under the name of one of Klepa's.
   - *Once for each version.* `alert_state` keeps which one was on a card (`module_offer:<id>:<hash>`), whether the owner asked for that card or not. So a No stays until the next version. `klepa module install <id>` brings the card back at any time.
   - *When.* Not in `reminders.quiet_hours`, one card a day at most, not while a card of that module waits, and not while an upgrade of Klepa runs, since a rollback puts the database back.
-  - *A new version that does not start* is written to the log (`module_update_failed`) and not told: the owner asked for nothing, and the old version runs on.
+  - *A new version that does not start* is written to the log (`module_update_failed`) and not told: the owner asked for nothing, and the old version runs on. Each start of Core tries it once more. A request that Core left itself and was stopped before the card went out is dropped, and offered anew.
 
 ```mermaid
 flowchart TD

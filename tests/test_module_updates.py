@@ -1,5 +1,6 @@
 """Klepa offers the updates of her own modules by herself (#882)."""
 
+import asyncio
 import os
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -187,6 +188,32 @@ async def test_a_module_that_does_not_start_is_not_told_and_holds_up_no_other(ow
     assert len(own.stand.sent()) == 1  # the owner asked for nothing: no word that it failed
     [name] = own.stand.requests()
     assert (own.stand.store.root / "_requests" / name / "bb").is_dir()
+
+
+async def test_a_core_stopped_before_the_card_went_out_offers_it_again_by_the_same_rules(own):
+    """What is left on disk is no request of the owner's: no card at night, and no word that a module failed."""
+    own.install()
+    own.ship()
+
+    async def stopped(bundle):
+        raise asyncio.CancelledError
+
+    own.stand.desk.lister = stopped
+    with pytest.raises(asyncio.CancelledError):
+        await own.stand.desk.look()
+    assert len(own.stand.requests()) == 1
+
+    own.at(own.moment.replace(hour=23, minute=30))
+    own.stand.desk = own.stand.new_desk()
+    await own.stand.desk.look()
+    assert (own.cards(), own.stand.requests()) == ([], [])
+    own.at(own.moment.replace(hour=9, minute=0) + timedelta(days=1))
+    await own.stand.desk.look()
+    assert len(own.cards()) == 1
+    own.stand.desk = own.stand.new_desk()  # once the card is out, it waits like any other
+    await own.stand.desk.look()
+    await own.stand.press("Update")
+    assert own.stand.text_of_installed("demo") == "new"
 
 
 async def test_while_a_card_of_it_waits_there_is_no_second(own):
