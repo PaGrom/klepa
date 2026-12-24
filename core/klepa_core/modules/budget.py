@@ -16,6 +16,7 @@ from .store import Installed
 TOKEN_BUDGET = 10_000  # spec 10: instruction plus tools (owner: 7000 on 2026-12-04, 8000 on 2026-12-07, 10,000 on
 # 2026-12-22, for web search and modules)
 WEB_SEARCH_TOOL_TOKENS = 600  # #63: what OpenClaw's web_search says of itself, at most
+SAY_TOOL_TOKENS = 163  # #789: what the plugin's `say` says of itself (index.ts, SAY_TOOL), at most
 
 _PART = """
 
@@ -77,4 +78,4 @@ def person_cost(*, search: bool, modules: str) -> int:
     shown = {*TOOLS, *REMINDER_TOOLS, MODULE}
     described = json.dumps([tool.spec() for tool in CORE_TOOLS if f"klepa__{tool.name}" in shown])
     text = instruction("en") + (web_search_part() if search else "") + modules
-    return tokens(text) + tokens(described) + (WEB_SEARCH_TOOL_TOKENS if search else 0)
+    return tokens(text) + tokens(described) + SAY_TOOL_TOKENS + (WEB_SEARCH_TOOL_TOKENS if search else 0)

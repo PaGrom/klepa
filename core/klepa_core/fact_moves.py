@@ -27,7 +27,7 @@ from .recurrence import (
     next_occurrence,
     occurrence_for,
 )
-from .reminders import ReminderRefused, Reminders
+from .reminders import ReminderRefused, Reminders, for_right_now
 
 ACTION = "fact_back:"
 BACK_TTL_SECONDS = 7 * 86400  # "Put back" works for a week
@@ -210,10 +210,13 @@ class FactMoves:
         matters.update_item(self.conn, item, self.clock(), **fields)
         zone, dropped = self.reminders.zone, False
         for reminder in self.conn.execute(
-            "SELECT id, created_by, start_date, days_before, rule FROM reminder WHERE item_id = ? "
-            "AND state = 'active' ORDER BY id",
+            "SELECT * FROM reminder WHERE item_id = ? AND state = 'active' ORDER BY id",
             (item,),
         ).fetchall():
+            if for_right_now(reminder):  # it goes out in a moment, wherever its thing is (#824); a repeat's is of today
+                if not repeat:
+                    self.reminders.leave_behind(int(reminder["id"]), target)
+                continue
             lead, own = int(reminder["days_before"]), None
             if repeat:
                 start = first - timedelta(days=lead)
