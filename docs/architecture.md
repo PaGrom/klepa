@@ -1579,13 +1579,12 @@ sequenceDiagram
         O->>OC: models auth list (until it can tell)
         OC-->>O: profile listed
         O->>K: release the lock
-        C->>C: the gate's 60 s wait for a heartbeat runs out
-        C->>K: mark says "stopped" (read once, honoured within 120 s of the end of login)
+        C->>K: asked every 2 s: mark says "stopped" (read once, honoured within 120 s of the end of login)
         C->>L: bootstrap, then the start gate (probe up to 150 s)
     end
 ```
 
-The mark counts from the end of login, however long its retries took. One older than 120 seconds explains nothing: Core then stops the gateway with an alert, as for any failed gate.
+The dead gateway's last heartbeat counts for nothing from then on, and while login goes on no start's time runs, so a sign-in that takes minutes brings no alert. The mark counts from the end of login, however long its retries took. One older than 120 seconds explains nothing: Core then stops the gateway with an alert, as for any failed gate.
 
 
 **Supervision** (`host/supervisor.py`, D26):
