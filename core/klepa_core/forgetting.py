@@ -817,7 +817,7 @@ class Forgetting:
         self.conn.execute("UPDATE note_forget SET told_at = ? WHERE item = ? AND told_at IS NULL", (self.clock(), item))
 
     def failed(self) -> int:
-        """For the owner's daily line."""
+        """For the owner's status card."""
         return int(self.conn.execute("SELECT COUNT(*) FROM note_forget WHERE state = 'failed'").fetchone()[0])
 
 

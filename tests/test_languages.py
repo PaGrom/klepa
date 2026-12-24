@@ -67,43 +67,24 @@ def test_workflow_texts_render_in_the_familys_language(code):
 
 @pytest.mark.parametrize("code", ["ru", "uk", "sr"])
 def test_service_texts_render(code):
-    loc = load_locale(code)
-    line = loc.service_text(
-        "line",
-        headline=loc.service_text("attention"),
-        host=loc.service_text("host_paused"),
-        last_intake=loc.service_text("never"),
-        snapshot=loc.service_text("no_snapshot"),
-        documents=loc.service_text("unavailable", error="PermissionError"),
-        pending_copies=2,
-        failed_copies=1,
-        unknown_sends=0,
-        inbox=0,
-        stuck=0,
-        unread=0,
-        undelivered=0,
-        disk=loc.service_text("disk_free", gb=50),
-        sleep=loc.service_text("sleep_off"),
-        privacy=loc.service_text("privacy_head", seq=2, hash="0f0f0f0f"),
-        watchdog=loc.service_text("watchdog_seen", minutes=4),
-        full_path=loc.service_text("full_path_failed", step=loc.service_text("full_path_step_find")),
-        blocked=loc.service_text("blocked_none"),
-    )
-    assert "PermissionError" in line
-    assert "4" in line
-    assert "{" not in line
-    assert loc.service_text("status_button")
-    for key in (
-        "watchdog_down",
-        "watchdog_hung_restarted",
-        "watchdog_looping",
-        "watchdog_back",
-        "watchdog_never",
-        "disk_unknown",
-        "sleep_on",
-        "sleep_unknown",
-    ):
-        assert loc.service_text(key)
+    """#858: every text of the status card is the language's own, with its fields filled."""
+    from klepa_core.locale import SERVICE_FIELDS
+
+    loc, en = load_locale(code), load_locale("en")
+    keys = [key for key in SERVICE_FIELDS if key.startswith(("card_", "trouble_", "watchdog_"))]
+    assert len(keys) == 35
+    for key in keys:
+        values = dict.fromkeys(SERVICE_FIELDS[key], "7")
+        text = loc.service_text(key, **values)
+        assert text.strip()
+        assert "{" not in text
+        if key != "card_moment":
+            assert text != en.service_text(key, **values), key
+
+
+@pytest.mark.parametrize("code", ["en", "ru", "uk", "sr"])
+def test_the_card_names_all_twelve_months(code):
+    assert len(set(load_locale(code).service_text("card_months").split(", "))) == 12
 
 
 def _record(conn, record_id, *, name=None, caption=None, pages=()):

@@ -139,7 +139,7 @@ A hand-made install has no `klepa` command (install.sh writes it), so these step
    «The steps»), with the same config and tokens. Type the signing
    key back in from paper: `"$KLEPA_HOME/venv/bin/python" -m klepa_core keys restore --config <config>`.
 2. Stop Core if it runs: `"$KLEPA_HOME/venv/bin/python" -m klepa_core service uninstall`.
-3. Open the latest daily line, in the service bot or, with one bot, in the System tab of your chat with the family bot: you will type its snapshot number and privacy journal.
+3. Open the pinned status card, in the service bot or, with one bot, in the System tab of your chat with the family bot: you will type its snapshot number and privacy journal. If no card is pinned there, take them from the latest status message or daily line.
 4. Run `"$KLEPA_HOME/venv/bin/python" -m klepa_core restore --config <config> --snapshot <documents>/_klepa/snapshots/<day>-g<number>`
    and answer its questions. It refuses an older snapshot, or a privacy journal that is short or broken, unless you
    type `ROLLBACK`.

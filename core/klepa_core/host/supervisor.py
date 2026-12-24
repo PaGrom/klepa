@@ -487,7 +487,7 @@ class Supervisor:
         return self.state in (GatewayState.HOLD, GatewayState.STOPPED)
 
     def describe(self) -> str:
-        """The service text key of the state, for the status line."""
+        """The service text key of the state, for the status card."""
         if self.state is GatewayState.HOLD:
             return "host_paused" if self.paused else "host_hold"
         return f"host_{self.state.value.lower()}"

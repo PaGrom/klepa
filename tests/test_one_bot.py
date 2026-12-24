@@ -50,16 +50,17 @@ def journal_notes(cfg):
         return [row[0] for row in conn.execute("SELECT note FROM inbound_update ORDER BY update_id")]
 
 
-async def test_the_daily_line_comes_into_the_system_tab(fake_tg, make_config, channel_config, monkeypatch):
-    from klepa_core import servicebot
-
-    monkeypatch.setattr(
-        servicebot, "DAILY_LINE_QUIET_SECONDS", 0
-    )  # the first start's line does not stand for it (#251)
+async def test_the_status_card_comes_into_the_system_tab_and_is_pinned(
+    fake_tg, make_config, channel_config, monkeypatch
+):
+    """The first start brings one card, whether the daily check or the tab's first status comes first."""
     cfg = one_bot_cfg(channel_config)
-    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: len(lines(fake_tg)) == 2)
-    assert query(cfg, "SELECT COUNT(*) FROM outbound WHERE idempotency_key LIKE 'daily:%'")[0][0] == 1
-    assert {line["params"]["message_thread_id"] for line in lines(fake_tg)} == {system_tab(fake_tg)}
+    monkeypatch.setattr("klepa_core.servicebot.CARD_CHECK_SECONDS", 0.05)
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: bool(fake_tg.pins))
+    (card,) = lines(fake_tg)
+    assert card["params"]["message_thread_id"] == system_tab(fake_tg)
+    assert not card["params"]["text"].startswith("🔧")
+    assert [params["message_id"] for _, params in fake_tg.pins] == [card["message"]["message_id"]]
     assert [name for _, name in fake_tg.created_topics] == ["System"]
     assert [icon for _, _, icon in fake_tg.topic_icons] == ["c2"]
 
@@ -255,6 +256,9 @@ async def test_the_first_status_line_waits_for_the_gateway():
             self.sent = []
             self.supervisor = type("S", (), {"state": GatewayState.STARTING})()
 
+        def has_card(self):
+            return False
+
         async def send_status(self, key):
             self.sent.append((key, self.supervisor.state))
             return True
@@ -285,6 +289,9 @@ async def test_the_first_status_line_waits_for_the_tabs():
         def __init__(self):
             self.sent = []
 
+        def has_card(self):
+            return False
+
         async def send_status(self, key):
             self.sent.append(key)
             return True
@@ -312,6 +319,9 @@ async def test_the_first_status_line_goes_out_when_the_tabs_never_start():
 
         def __init__(self):
             self.sent = []
+
+        def has_card(self):
+            return False
 
         async def send_status(self, key):
             self.sent.append(key)

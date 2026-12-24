@@ -1,4 +1,4 @@
-"""The service bot: the owner's narrow channel for alerts, the status line and buttons
+"""The service bot: the owner's narrow channel for alerts, the status card and buttons
 (docs/architecture.md: Service bot)."""
 
 from __future__ import annotations
@@ -11,16 +11,17 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from . import __version__, releases
+from . import __version__, releases, statuscard
 from .aio import sleep_or_stop, until_stopped
 from .buttons import button_id, callback_data, used_lately
 from .config import Config, ConfigError
 from .db import owner_service_chat, transaction
 from .events import EventLog, utc_now_iso
-from .gatekeeper.outbox import Outbox
-from .health import Health, Probe
+from .gatekeeper.outbox import GONE, Outbox
+from .health import Check, Health, Probe
 from .host.supervisor import GatewayState, Supervisor
 from .releases import Release, newer
+from .statuscard import StatusCard
 from .telegram.client import (
     Ambiguous,
     BadRequest,
@@ -118,8 +119,7 @@ async def bind_owner_chat(
 
 
 BUTTON_TTL_SECONDS = 7 * 24 * 3600
-STATUS_SENT = "status_line"  # alert_state class: when a status line was last queued
-DAILY_LINE_QUIET_SECONDS = 12 * 3600  # a status line this fresh makes the morning one needless
+CARD_CHECK_SECONDS = 15.0  # how soon the status card is pinned after its send, or sent again when it is gone
 ATTENTION = "attention"  # alert_state class: when the list was last told (#398)
 ATTENTION_ITEM = "attention_item"  # alert_state class prefix: each item last told, by its digest (#401)
 ATTENTION_EVERY = 24 * 3600  # the list again a day later, like the old Klepa's; at once only for a new item
@@ -204,14 +204,129 @@ class ServiceBot:
         """A send of this key is in the outbox already, in whatever state."""
         return self.conn.execute("SELECT 1 FROM outbound WHERE idempotency_key = ?", (key,)).fetchone() is not None
 
-    async def send_status(self, key: str) -> bool:
-        """Queue the status line with fresh one-time buttons. Idempotent by key."""
-        chat_id = owner_service_chat(self.conn)
-        if chat_id is None:
-            return False
+    async def _look(self) -> Check:
         env = await asyncio.to_thread(self.health.environment)  # pmset may take its whole timeout
-        text, _ = self.health.line(await self.probe(), env)
-        return self._send_with_buttons(key, chat_id, text, alert=STATUS_SENT)
+        return self.health.check(await self.probe(), env)
+
+    async def send_status(self, key: str) -> bool:
+        """Answer the owner with how things are, under fresh one-time buttons; the card says the same from now on.
+        With no card yet, the answer becomes it. Idempotent by key."""
+        chat_id = owner_service_chat(self.conn)
+        if chat_id is None or self.queued(key):
+            return False
+        text = (await self._look()).card
+        if self._keeps_card():
+            if self._card(chat_id) is None:
+                return self._put_card(chat_id, text, key=key, silent=False)
+            self._put_card(chat_id, text)
+        return self._send_with_buttons(key, chat_id, text)
+
+    # ---- the status card (#858) ----------------------------------------------------------------------------------
+    def _keeps_card(self) -> bool:
+        """Not without the daily check that keeps it true, nor in the HOLD of restore, which has a report instead."""
+        return self.cfg.daily_line_at is not None and self.on_restore_done is None
+
+    def _card(self, chat_id: int) -> StatusCard | None:
+        return statuscard.load(self.conn, self.api.bot_id, chat_id)
+
+    def has_card(self) -> bool:
+        chat_id = owner_service_chat(self.conn)
+        return chat_id is not None and self._keeps_card() and self._card(chat_id) is not None
+
+    def _starting(self) -> bool:
+        return self.supervisor is not None and self.supervisor.state is GatewayState.STARTING
+
+    def _is_card(self, chat_id: int, message_id: object) -> bool:
+        """The message is the card, though its loop may not have looked since it arrived."""
+        card = self._card(chat_id) if self._keeps_card() else None
+        if card is None or card.key is None or message_id is None:
+            return False
+        return message_id == (card.message_id or self.outbox.message_id(card.key))
+
+    def _put_card(
+        self, chat_id: int, text: str, *, new: bool = False, key: str | None = None, silent: bool = True
+    ) -> bool:
+        """The card says `text`: by an edit, which notifies nobody, or as a new silent message when there is none, or
+        one is wanted (`new`). The state is read and written in the one transaction."""
+        fresh = statuscard.KEY + secrets.token_hex(8)
+        with transaction(self.conn):
+            if key is not None and self.queued(key):
+                return False  # the same press or message once more
+            card = self._card(chat_id)
+            if card is not None:
+                self._arrived(card)
+            gone = card is not None and card.key is not None and self.outbox.error(card.key) == GONE
+            here = card is not None and (card.tab == self.outbox.tab(chat_id) or not self.outbox.tabs_known())
+            if card is not None and card.message_id is not None and here and not gone and not new:
+                self.outbox.withdraw_edits(chat_id, card.message_id)
+                card.key = fresh
+                queued = self._queue_with_buttons(fresh, chat_id, text, edit=card.message_id, marked=card.tab is None)
+                self._pin(card)
+            else:
+                old = None
+                if card is not None:
+                    if card.key is not None and card.message_id is None:
+                        if self.outbox.state(card.key) == "SENDING":
+                            return False  # it is on its way this very moment
+                        self.outbox.withdraw(card.key)
+                    old = card.old if gone or card.message_id is None else card.message_id
+                card = StatusCard(self.api.bot_id, chat_id, key or fresh, old=old)
+                queued = self._queue_with_buttons(key or fresh, chat_id, text, silent=silent)
+            if queued:
+                card.starting = self._starting()
+                statuscard.save(self.conn, card)
+        return queued
+
+    def _arrived(self, card: StatusCard) -> bool:
+        """The card's send is confirmed: it is known by its message now, pinned, and the one before it unpinned."""
+        if card.message_id is not None or card.key is None or self.outbox.state(card.key) != "CONFIRMED":
+            return False
+        card.message_id = self.outbox.message_id(card.key)
+        card.tab = self.outbox.tab(card.chat_id)
+        self._pin(card)
+        if card.old is not None:
+            unpin = f"{statuscard.KEY}unpin:{secrets.token_hex(8)}"
+            self.outbox.enqueue_pin(unpin, card.chat_id, card.old, pinned=False)
+            card.old = None
+        return True
+
+    def _pin(self, card: StatusCard) -> None:
+        """Once; again only when Telegram refused it or may not have heard it."""
+        if card.message_id is None:
+            return
+        if card.pin is None or self.outbox.state(card.pin) in (None, "FAILED", "UNKNOWN"):
+            card.pin = f"{statuscard.KEY}pin:{secrets.token_hex(8)}"
+            self.outbox.enqueue_pin(card.pin, card.chat_id, card.message_id)
+
+    async def tend_card(self) -> None:
+        """What came of the card's last send or edit. A card that is gone, or was a snapshot's, comes anew; one made
+        during a start is edited when it is over."""
+        chat_id = owner_service_chat(self.conn)
+        if chat_id is None or not self._keeps_card():
+            return
+        card = self._card(chat_id)
+        if card is None:
+            return
+        if card.key is None:  # after a restore: not while a start is under way, or the card would say so all day
+            if self._starting():
+                return
+        elif card.message_id is None:
+            with transaction(self.conn):
+                if self._arrived(card):
+                    statuscard.save(self.conn, card)
+            return
+        else:
+            self.outbox.withdraw_edits(chat_id, card.message_id, keep=card.key)
+            if self.outbox.error(card.key) != GONE and (not card.starting or self._starting()):
+                return
+        text = (await self._look()).card
+        if self._card(chat_id) == card:  # nobody put another one meanwhile
+            self._put_card(chat_id, text)
+
+    async def card_forever(self, stop: asyncio.Event) -> None:
+        while not stop.is_set():
+            await until_stopped(stop, self.tend_card())
+            await sleep_or_stop(stop, CARD_CHECK_SECONDS)
 
     def _send_with_buttons(
         self,
@@ -226,6 +341,27 @@ class ServiceBot:
     ) -> bool:
         """`rows` of (label, action); by default one row of the status actions. With `alert`, its class is marked sent
         in the same transaction."""
+        with transaction(self.conn):
+            queued = self._queue_with_buttons(key, chat_id, text, reply_to, rows=rows, ttl=ttl)
+            if queued and alert is not None:
+                self._mark_alert(alert)
+        return queued
+
+    def _queue_with_buttons(
+        self,
+        key: str,
+        chat_id: int,
+        text: str,
+        reply_to: int | None = None,
+        *,
+        rows: list[list[tuple[str, str]]] | None = None,
+        ttl: float = BUTTON_TTL_SECONDS,
+        edit: int | None = None,
+        marked: bool = False,
+        silent: bool = False,
+    ) -> bool:
+        """In the caller's transaction: a new message, or the text and buttons of the message `edit`, which is `marked`
+        when it stands outside the service part's tab."""
         if rows is None:
             rows = [[(self.cfg.locale.service_text(f"{action}_button"), action) for action in self._actions()]]
         buttons = [[(secrets.token_hex(16), label, action) for label, action in row] for row in rows]  # 128 bits each
@@ -233,18 +369,21 @@ class ServiceBot:
             [{"text": label, "callback_data": callback_data(action_id)} for action_id, label, _ in row]
             for row in buttons
         ]
-        with transaction(self.conn):
-            if not self.outbox.enqueue_text(key, chat_id, text, reply_to, reply_markup={"inline_keyboard": keyboard}):
-                return False
-            for row in buttons:
-                for action_id, _, action in row:
-                    self.conn.execute(
-                        "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) "
-                        "VALUES (?, ?, ?, ?, ?)",
-                        (action_id, action, chat_id, key, self.clock() + ttl),
-                    )
-            if alert is not None:
-                self._mark_alert(alert)
+        markup = {"inline_keyboard": keyboard}
+        if edit is None:
+            queued = self.outbox.enqueue_text(key, chat_id, text, reply_to, reply_markup=markup, silent=silent)
+        else:
+            queued = self.outbox.enqueue_edit(key, chat_id, edit, text, markup, marked=marked)
+            # known before Telegram answers: its buttons are this message's even when the answer never comes
+            self.conn.execute("UPDATE outbound SET telegram_message_id=? WHERE idempotency_key=?", (edit, key))
+        if not queued:
+            return False
+        for row in buttons:
+            for action_id, _, action in row:
+                self.conn.execute(
+                    "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) VALUES (?, ?, ?, ?, ?)",
+                    (action_id, action, chat_id, key, self.clock() + ttl),
+                )
         return True
 
     def say(self, key: str, text: str) -> bool:
@@ -461,27 +600,15 @@ class ServiceBot:
             await sleep_or_stop(stop, ATTENTION_CHECK_SECONDS)
 
     async def send_daily_line(self, day: str) -> None:
-        """The morning line, unless all is well and a status line went out lately: the owner has just seen one (owner,
-        2026-12-14). One that needs attention always goes."""
+        """The daily check (#858): the card says how things are, silently. The owner is written to only when something
+        is wrong, and only about that."""
         chat_id = owner_service_chat(self.conn)
         if chat_id is None:
             return
-        env = await asyncio.to_thread(self.health.environment)
-        text, ok = self.health.line(await self.probe(), env)
-        row = self.conn.execute("SELECT last_sent_at FROM alert_state WHERE class = ?", (STATUS_SENT,)).fetchone()
-        fresh = row is not None and 0 <= self.clock() - float(row["last_sent_at"]) < DAILY_LINE_QUIET_SECONDS
-        if ok and fresh and self._status_arrived():
-            self.events.log("daily_line_skipped", {"day": day})
-            return
-        self._send_with_buttons(f"daily:{day}", chat_id, text, alert=STATUS_SENT)
-
-    def _status_arrived(self) -> bool:
-        """Telegram took the last status line: one still waiting (no network at the boot) was seen by nobody (#252)."""
-        row = self.conn.execute(
-            "SELECT state FROM outbound WHERE bot='service' AND (idempotency_key LIKE 'status:%' "
-            "OR idempotency_key LIKE 'daily:%') ORDER BY id DESC LIMIT 1"
-        ).fetchone()
-        return row is not None and row["state"] == "CONFIRMED"
+        seen = await self._look()
+        self._put_card(chat_id, seen.card)
+        if seen.message is not None:
+            self._send_with_buttons(f"daily:{day}", chat_id, seen.message)
 
     async def handle(self, update: dict[str, Any]) -> None:
         if "callback_query" in update:
@@ -497,7 +624,12 @@ class ServiceBot:
             return
         words = (msg.get("text") or "").split()
         if words[:1] in (["/status"], ["/start"]):
-            await self.send_status(f"status:msg:{msg['message_id']}")
+            key = f"status:msg:{msg['message_id']}"
+            if words[0] == "/start" and self._keeps_card():
+                # a cleared chat begins so, and Telegram tells no bot of the clearing: an edit might be seen by nobody
+                self._put_card(int(chat["id"]), (await self._look()).card, new=True, key=key, silent=False)
+            else:
+                await self.send_status(key)
             return
         # The buttons come with the reply, so a person who types "pause" finds Pause one tap away.
         self._send_with_buttons(
@@ -514,6 +646,7 @@ class ServiceBot:
         action_id = button_id(callback.get("data"))
         valid, expired, double_tap = False, False, False
         action, outbound_key = "status", ""
+        on_card = self._is_owner(chat, sender) and self._is_card(int(chat["id"]), msg.get("message_id"))
         if self._is_owner(chat, sender):
             row = self.conn.execute("SELECT * FROM button_action WHERE id=?", (action_id,)).fetchone()
             double_tap = row is not None and used_lately(row["used_at"], self.clock())  # #377
@@ -532,9 +665,12 @@ class ServiceBot:
                 expired = float(row["expires_at"]) <= self.clock()
                 valid = claimed.rowcount > 0 and not expired
                 action = str(row["action"])
-                self.outbox.retire_buttons(outbound_key, int(chat["id"]), None if expired else action_id)
+                if not on_card:  # the card gets new ones with its text
+                    self.outbox.retire_buttons(outbound_key, int(chat["id"]), None if expired else action_id)
         else:
             self._rejected(sender)
+        if on_card and not valid:  # spent, void or a week old: the card never keeps a dead button, it shows the status
+            valid, action = True, "status"
         if valid and action.startswith((_UPGRADE_ACTION, _LATER_ACTION)):
             await self._answer_release(action, action_id, outbound_key, int(chat["id"]))
         elif valid and action.startswith(_MODEL_ACTION):
@@ -556,7 +692,10 @@ class ServiceBot:
             elif self.supervisor is not None and action == "resume":
                 self.supervisor.resume()
             try:
-                await self.send_status(f"status:press:{action_id}")
+                if on_card:
+                    self._put_card(int(chat["id"]), (await self._look()).card)
+                else:
+                    await self.send_status(f"status:press:{action_id}")
             except Exception as exc:  # the press is still answered (stage 1b's deferred minor)
                 self.events.log("status_failed", {"error": type(exc).__name__})
         if self.channel:

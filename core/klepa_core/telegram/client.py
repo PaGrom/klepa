@@ -83,6 +83,7 @@ class BotApi:
         self._base = api_root.rstrip("/")
         self.local_dir = local_dir  # an own Bot API server's folder (2026-12-05): files are taken from its disk
         self._token = token
+        self.bot_id = token.split(":", 1)[0]  # the bot's public number
         self.topics: Topics | None = None  # the family bot's tabs (docs/architecture.md: Topics); never the service bot
 
     async def call(
@@ -202,8 +203,11 @@ class BotApi:
         parse_mode: str | None = None,
         thread: int | None = None,
         auto_topic: bool = True,
+        silent: bool = False,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {"chat_id": chat_id, "text": text, "link_preview_options": {"is_disabled": True}}
+        if silent:
+            params["disable_notification"] = True
         if thread is not None:  # a tab Core chose itself; otherwise the chat's own (docs/architecture.md: Topics)
             params["message_thread_id"] = thread
         elif not auto_topic:  # the service part without its tab: never the conversation's
@@ -310,6 +314,14 @@ class BotApi:
         if reply_markup is not None:
             params["reply_markup"] = reply_markup
         await self.call("editMessageText", params, timeout=30)
+
+    async def pin_message(self, chat_id: int, message_id: int) -> None:
+        """Pin one of the chat's messages, in the tab it stands in. In a private chat Telegram notifies of no pin."""
+        params = {"chat_id": chat_id, "message_id": message_id, "disable_notification": True}
+        await self.call("pinChatMessage", params, timeout=30)
+
+    async def unpin_message(self, chat_id: int, message_id: int) -> None:
+        await self.call("unpinChatMessage", {"chat_id": chat_id, "message_id": message_id}, timeout=30)
 
     async def get_me(self) -> dict[str, Any]:
         return await self._call_for_object("getMe", {}, timeout=30)

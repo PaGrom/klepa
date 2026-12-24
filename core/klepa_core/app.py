@@ -334,7 +334,7 @@ FIRST_STATUS_PATIENCE_SECONDS = 600.0  # the start gate's own limit: after it th
 def _first_status(
     bot: ServiceBot, topics: Topics | None = None, *, tick: float = 1.0, patience: float = FIRST_STATUS_PATIENCE_SECONDS
 ) -> Loop:
-    """One-bot mode: a status line once for good (its key is fixed), so the owner's System tab is made at the first
+    """One-bot mode: a status once for good (its key is fixed), so the owner's System tab is made at the first
     start and the owner has somewhere to write. It waits for the gateway to pass its start gate, or it would say
     "Needs attention" about a start that is going well (the final review's I1), and for the tabs to start, or it
     lands in the plain chat (family trial 2026-12-14)."""
@@ -350,7 +350,7 @@ def _first_status(
             if stop.is_set() or loop.time() >= deadline:
                 break
             await sleep_or_stop(stop, tick)
-        if not stop.is_set():
+        if not stop.is_set() and not bot.has_card():  # the daily check may have brought it first
             await bot.send_status(FIRST_STATUS)
 
     return send
@@ -376,7 +376,8 @@ def _bind_in_family(cfg: Config, conn: sqlite3.Connection) -> None:
 
 def _service_loops(cfg: Config, bot: ServiceBot, service_outbox: Outbox) -> list[tuple[str, Loop]]:
     """The service bot polls its own bot; in one-bot mode the family poller hands it its updates instead."""
-    loops: list[tuple[str, Loop]] = [("service_outbox", service_outbox.run), ("attention", bot.attention_forever)]
+    loops: list[tuple[str, Loop]] = [("service_outbox", service_outbox.run), ("attention", bot.attention_forever),
+                                    ("status_card", bot.card_forever)]  # fmt: skip
     if not cfg.service_in_family:
         loops.insert(0, ("service_bot", bot.poll_forever))
     return loops
@@ -1696,7 +1697,7 @@ async def run_service(
                 ]
                 if service_bot is not None and service_outbox is not None:
                     side_loops += _service_loops(cfg, service_bot, service_outbox)
-                    if cfg.service_in_family:  # the System tab is there from the first start, with a status line
+                    if cfg.service_in_family:  # the System tab is there from the first start, with the status card
                         side_loops.append(("system_tab", _first_status(service_bot, topics)))
                 if host is not None:
                     side_loops += host.loops + loops_of_workflows

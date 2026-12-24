@@ -80,7 +80,7 @@ def _bound(cfg):
 def all_good(text):
     """A status line with nothing wrong. Channel mode: a line sent while Core's gateway still starts says so, and
     only so (v2 had no host to wait for)."""
-    return text.startswith("✅ All good") or text.startswith("⚠️ Needs attention · host: starting ·")
+    return text.startswith("✅ All good") or "• Klepa is starting" in text
 
 
 def documents_alerts(service_tg):
@@ -93,8 +93,8 @@ async def test_snapshot_and_daily_line_come_once_a_day_even_across_a_restart(
     cfg = channel_service_cfg(channel_config, install, service_tg, snapshot_at="00:00", daily_line_at="00:00")
     await channel_run_until(cfg, monkeypatch, fake_tg, lambda: any(all_good(t) for t in sent_texts(service_tg)))
     line = next(t for t in sent_texts(service_tg) if all_good(t))
-    assert "snapshot: #1 " in line
-    assert "documents folder: ok" in line
+    assert "\nsnapshot 1, journal 0 00000000" in line
+    assert "documents folder" not in line
     key = load_or_create_key(cfg.signing_key_path)
     local = next((cfg.data_dir / "snapshots").iterdir())
     assert verify_snapshot(local, key)["generation"] == 1
@@ -150,7 +150,7 @@ async def test_documents_folder_gone_mid_run_alerts_once_and_intake_goes_on(
     await channel_run_until(cfg, monkeypatch, fake_tg, progress)
     assert len(documents_alerts(service_tg)) == 1  # one alert, not one per failed copy
     status = next(t for t in sent_texts(service_tg) if t.startswith("⚠️ Needs attention"))
-    assert "unavailable (FileNotFoundError: ENOENT)" in status
+    assert "not available (FileNotFoundError: ENOENT)" in status
 
 
 # Channel mode: OpenClaw polls the family bot; Core's own poller is a restore hold's (#442): these run on a held Core
@@ -329,5 +329,5 @@ async def test_a_hanging_documents_folder_never_blocks_intake_or_the_service_bot
     finally:
         release.set()
     status = next(t for t in sent_texts(service_tg) if t.startswith("⚠️ Needs attention"))
-    assert "unavailable (DocumentsTimeout: ETIMEDOUT)" in status
+    assert "not available (DocumentsTimeout: ETIMEDOUT)" in status
     assert "prompt" in hang_alerts()[0]
