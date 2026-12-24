@@ -14,6 +14,7 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -21,6 +22,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from .alerts import DENIED, FULL
 from .blocked import blocked_people
 from .config import Config
 from .documents import DocumentsFolder, DocumentsTimeout
@@ -255,7 +257,7 @@ class Health:
         good, snapshot = self._snapshot(now)
         troubles = [
             *self._host(),
-            *([] if probe.ok else [self._trouble("documents", error=probe.label)]),
+            *([] if probe.ok else [self._documents(probe)]),
             *([] if snapshot is None else [snapshot]),
             *self._machine(now, env),
             *self._counted(now),
@@ -300,7 +302,7 @@ class Health:
         """What the owner may want to know when all is well; what is zero or not known is left out."""
         loc = self.cfg.locale
         facts: list[str] = []
-        if last := self.journal.last_received_at():
+        if last := self.journal.last_message_at():
             facts.append(loc.service_text("card_last_message", at=self._moment(last)))
         if good is not None:
             facts.append(loc.service_text("card_copy", at=self._moment(str(good["created_at"]))))
@@ -312,6 +314,15 @@ class Health:
         if forgets := self._count("SELECT COUNT(*) FROM note_forget WHERE state = 'failed'"):
             facts.append(loc.service_text("card_forgets", count=forgets))
         return facts
+
+    def _documents(self, probe: Probe) -> Trouble:
+        """In words, as the alerts say it (Alerts.documents_failed): the code is in the log (#865)."""
+        if probe.code in DENIED:
+            interpreter = str(Path(sys.executable).resolve())  # the binary macOS asks about
+            return self._trouble("documents_denied", restart=True, interpreter=interpreter)
+        if probe.code == errno.ETIMEDOUT:
+            return self._trouble("documents_timeout")
+        return self._trouble("documents_full" if probe.code in FULL else "documents")
 
     def _host(self) -> list[Trouble]:
         state = "host_off" if self.host_state is None else self.host_state()
@@ -385,14 +396,11 @@ class Health:
         items: list[str] = []
         window = datetime.fromtimestamp(self.clock() - UNKNOWN_WINDOW_SECONDS, UTC).isoformat(timespec="milliseconds")
         for row in self.conn.execute(
-            f"SELECT chat_id, last_error, updated_at FROM outbound WHERE {UNDELIVERED} "
-            "ORDER BY updated_at DESC, id DESC",
+            f"SELECT chat_id, updated_at FROM outbound WHERE {UNDELIVERED} ORDER BY updated_at DESC, id DESC",
             (window,),
         ):
             person = by_chat.get(int(row[0]), loc.service_text("attention_somebody"))
-            items.append(
-                loc.service_text("attention_undelivered", person=person, when=self._local(row[2]), error=row[1] or "?")
-            )
+            items.append(loc.service_text("attention_undelivered", person=person, when=self._local(row[1])))
         for row in self.conn.execute(
             "SELECT e.original_name, e.received_at, e.authenticated_subject, s.kind, s.owner_person_id "
             "FROM evidence e JOIN space s ON s.space_id = e.space_id "

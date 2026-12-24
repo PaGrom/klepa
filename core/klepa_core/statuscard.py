@@ -21,6 +21,7 @@ class StatusCard:
     pin: str | None = None  # the outbox key of its pin
     starting: bool = False  # it was made while Klepa was starting: true for a minute only
     old: int | None = None  # the card it replaces, to be unpinned
+    answer: str | None = None  # the outbox key of the answer sent with its last edit: the next card if this one is gone
 
 
 def _read(conn: sqlite3.Connection) -> StatusCard | None:

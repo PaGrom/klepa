@@ -771,7 +771,7 @@ flowchart TD
 - every send is an event in the log.
 
 **Alerts,** at most one per class per period:
-- the documents folder is unavailable, macOS denies access, or the folder does not answer (the last two name the interpreter to allow; a folder that hangs often means a macOS prompt is waiting for an answer). It is told once the problem has lasted the grace period; a failure nothing followed for two grace periods is an old one, and a new blip starts its own clock. Alerts and the status card name the errno with the class ("OSError: ENOSPC"). A copy pass stops at the first error of the folder itself;
+- the documents folder is unavailable, macOS denies access, or the folder does not answer (the last two name the interpreter to allow; a folder that hangs often means a macOS prompt is waiting for an answer). It is told once the problem has lasted the grace period; a failure nothing followed for two grace periods is an old one, and a new blip starts its own clock. Alerts and the status card tell a full disk, a denied access and a silent folder apart in words. No text for the owner names an exception or an errno (#865): the code ("OSError: ENOSPC") is in the event log, under `alert_queued`, `alert_unsent` or `documents_unavailable`. Only a refused poll keeps its word (`channel_dead`: Unauthorized or Conflict), since the two are mended differently. A copy pass stops at the first error of the folder itself;
 - Telegram refuses the family bot's polling: a revoked token at once; a Conflict (another program polls the bot) only when four come in a row, about two minutes, since one right after a poll the network dropped is Core's own request Telegram still holds;
 - the daily snapshot failed (one that failed with an error Core caught is taken again from the copier's loop, every five minutes, three times in all);
 - the privacy journal cannot be mirrored into the documents folder, because another file is there under an entry's name (`privacy_mirror_failed`; mirroring goes on independently of snapshot copies);
@@ -887,7 +887,8 @@ Core does not run:
 - the headline, "All good" or "Needs attention", and when it was last checked. A time older than this morning's means
   that Core does not run;
 - what is wrong, one point each, and once under them how to restart when one asks for it: the host paused, held,
-  stopped or starting; the documents folder away; copies that met other files; the newest snapshot damaged, or none for
+  stopped or starting; the documents folder away, silent, closed by macOS or on a full disk, in words and without the
+  code (#865); copies that met other files; the newest snapshot damaged, or none for
   48 hours; sends left unconfirmed, and family messages Core failed to send, in the last 48 hours (a send, not an edit,
   an unbutton or a pin, which lose nothing; nor a status, which comes again; not the host's answers, whose refusal has its own
   alert; not a member who blocked the bot, said apart, or a message taken back); inbound updates still unhandled an hour
@@ -895,7 +896,8 @@ Core does not run:
   than 5 GB free where Core keeps its data; the Mac allowed to sleep (`pmset -g`: `SleepDisabled 1`; unknown is no
   trouble; probed in a thread, since `pmset` may take its whole five-second timeout); the watchdog silent for 15
   minutes; the daily full path (below); the members who blocked the family bot;
-- the last message from the family, the newest good snapshot's time, the free disk space, and what is not zero of:
+- the last message from the family: what a person wrote to Klepa, so not a press, not a stranger's update, and not what
+  the owner writes in System, `/status` included (`InboundJournal.last_message_at`, #865); the newest good snapshot's time, the free disk space, and what is not zero of:
   copies that wait, notes not yet cleared of what was forgotten;
 - for a restore, last: that snapshot's number and the privacy journal's head, `seq` and the first 8 hex of its hash.
   They are on Telegram because the Mac may be gone. The owner types them.
@@ -912,7 +914,9 @@ flowchart TD
     W -- yes --> M[a new message:<br>what is wrong, what to do]
     W -- no --> Q[nothing is written]
     P[a button on the card] --> E
+    A["/status, or a press under<br>another message"] --> EA[edit the card,<br>and answer below]
     E -- Telegram: not found,<br>or cannot be edited --> N
+    EA -- the card is gone --> AC[the answer is the card now:<br>pinned, and no other is sent]
     ST["/start"] --> S[a new card below,<br>the old one unpinned]
     R[restore from a snapshot] --> H[HOLD over, host up] --> S2[a new silent card,<br>the snapshot's one unpinned]
 ```
@@ -927,7 +931,9 @@ flowchart TD
   did not answer. The bot's own line is no message for Core or the model.
 - **Gone.** The Bot API sets no time limit for a bot's edits of its own messages. Only an edit refused with "message to
   edit not found", "message can't be edited" or `MESSAGE_ID_INVALID` means that the card is gone, and then a new one
-  comes silently. Another refusal, or no answer, brings no second card. An owner who cleared the chat on their side only
+  comes silently. When the owner had just asked for the status, the answer to them went out with that edit, and it
+  becomes the card instead of a second message (#865; `StatusCard.answer`, the answer sent with the last edit; not an
+  older one, which says how things were then, nor one Telegram refused or may not have heard). Another refusal, or no answer, brings no second card. An owner who cleared the chat on their side only
   is not told to the bot, and its edits go on; `/start` brings a new card.
 - **No old text over a new one.** A newer text takes back the edits of the card that still wait. One that was on its way
   just then and comes back to be tried again is dropped by the outbox, which sends no edit of a message once a newer one

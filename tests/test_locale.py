@@ -249,7 +249,10 @@ card_forgets = "forgets {count}"
 card_restore = "restore {generation} {seq} {hash}"
 card_more = "more {count}"
 card_restart = "restart {klepa} {config}"
-trouble_documents = "documents {error}"
+trouble_documents = "documents"
+trouble_documents_full = "full"
+trouble_documents_denied = "denied {interpreter}"
+trouble_documents_timeout = "timeout"
 trouble_copies = "copies {count}"
 trouble_unknown = "unknown {count}"
 trouble_undelivered = "undelivered {count}"
@@ -273,7 +276,7 @@ attention_head = "head"
 attention_unread = "{name} {when}"
 attention_unread_private = "{person} {when}"
 attention_unnamed = "unnamed"
-attention_undelivered = "{person} {when} {error}"
+attention_undelivered = "{person} {when}"
 attention_somebody = "somebody"
 attention_more = "{count}"
 attention_unread_hint = "hint"
@@ -284,7 +287,8 @@ full_path_step_save = "save"
 full_path_step_read = "read"
 full_path_step_find = "find"
 full_path_step_delete = "delete"
-alert_documents_unavailable = "docs {error}"
+alert_documents_unavailable = "docs"
+alert_documents_full = "full"
 alert_silence = "silence {count}"
 alert_repair_done = "repaired {reason}"
 alert_repair_gave_up = "gave up {reason} {attempts}"
@@ -293,12 +297,12 @@ watchdog_down = "down"
 watchdog_hung_restarted = "hung"
 watchdog_looping = "looping"
 watchdog_back = "back"
-alert_documents_timeout = "timeout {error} {interpreter}"
-alert_permission_denied = "denied {error} {interpreter}"
+alert_documents_timeout = "timeout {interpreter}"
+alert_permission_denied = "denied {interpreter}"
 alert_channel_dead = "dead {error}"
-alert_snapshot_failed = "snapshot {error}"
-alert_notes_not_saved = "notes {count} {error}"
-alert_privacy_mirror_failed = "privacy {error}"
+alert_snapshot_failed = "snapshot"
+alert_notes_not_saved = "notes {count}"
+alert_privacy_mirror_failed = "privacy"
 alert_full_path_failed = "full path {step}"
 alert_member_blocked = "blocked {person}"
 alert_restarted = "restarted"
@@ -320,7 +324,7 @@ alert_tools_missing = "missing {tools} {klepa} {config}"
 alert_tabs_unbound = "tabs"
 alert_host_model_auth = "token {klepa} {config}"
 alert_host_model_unavailable = "model {reason}"
-alert_egress_failed = "egress {error}"
+alert_egress_failed = "egress"
 alert_processing_unavailable = "unread {missing}"
 alert_memory_search_degraded = "keywords {command} {config}"
 alert_web_search_no_key = "no key {command} {config}"
@@ -474,7 +478,7 @@ def test_english_service_texts():
     assert en.service_text("card_restore", generation=3, seq=2, hash="0f0f0f0f") == (
         "To restore on another Mac:\nsnapshot 3, journal 2 0f0f0f0f"
     )
-    denied = en.service_text("alert_permission_denied", error="PermissionError", interpreter="/Applications/X")
+    denied = en.service_text("alert_permission_denied", interpreter="/Applications/X")
     assert "/Applications/X" in denied
 
 
@@ -495,7 +499,7 @@ def test_english_service_texts():
             ),
             "needs {reason}",
         ),
-        (lambda t: t.replace('trouble_documents = "documents {error}"', 'trouble_documents = "gone"'), "needs {error}"),
+        (lambda t: t.replace('"denied {interpreter}"', '"denied"'), "needs {interpreter}"),
         (lambda t: t.replace('trouble_sleep = "sleep"', 'trouble_sleep = "{surprise}"'), "unknown placeholder"),
     ],
 )

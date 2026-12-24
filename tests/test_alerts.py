@@ -71,7 +71,7 @@ def test_documents_problem_names_the_permission_when_macos_denies_access(setup):
     denied, missing = (text for _, text in queued(conn))
     assert "Full Disk Access" in denied
     assert "python" in denied.lower()
-    assert missing.startswith("⚠️ The documents folder is not available (FileNotFoundError: ENOENT)")
+    assert missing.startswith("⚠️ The documents folder is not available. Files")
 
 
 def test_a_documents_problem_is_reported_only_once_it_has_lasted_the_grace_period(setup):
@@ -102,7 +102,7 @@ def test_a_folder_that_does_not_answer_points_at_a_waiting_macos_prompt(setup):
     # The live run: macOS waited 13 hours for an answer, and the alert gave no hint.
     assert alerts.documents_failed("DocumentsTimeout", errno.ETIMEDOUT)
     (text,) = (text for _, text in queued(conn))
-    assert text.startswith("⚠️ The documents folder does not answer (DocumentsTimeout: ETIMEDOUT)")
+    assert text.startswith("⚠️ The documents folder does not answer. macOS")
     assert "prompt" in text
     assert "python" in text.lower()
 
@@ -146,10 +146,20 @@ def test_a_blip_long_after_a_stale_failure_waits_its_own_grace_period(setup):
     assert alerts.documents_failed("FileNotFoundError", errno.ENOENT) is True
 
 
-def test_an_alert_names_the_errno_not_only_the_class(setup):
-    """Stage 1b's deferred minor: a full disk read "(OSError)"."""
+def test_an_alert_says_a_full_disk_in_words_and_the_log_keeps_the_code(setup):
+    """Stage 1b's deferred minor: a full disk read "(OSError)"; #865: no code in what the owner reads."""
     cfg, conn, events, outbox, now = setup
     bind(conn)
     alerts = Alerts(conn, outbox, events, cfg.locale, clock=lambda: now[0], documents_grace=0)
     assert alerts.documents_failed("OSError", errno.ENOSPC) is True
-    assert "(OSError: ENOSPC)" in queued(conn)[0][1]
+    (text,) = (text for _, text in queued(conn))
+    assert text.startswith("⚠️ The disk with the documents folder is full. Files")
+    (logged,) = conn.execute("SELECT data FROM event_log WHERE kind = 'alert_queued'").fetchone()
+    assert json.loads(logged) == {"alert": "documents_full", "error": "OSError: ENOSPC"}
+
+
+def test_no_text_for_the_owner_takes_an_exceptions_name():
+    """#865. A refused poll keeps its word: a revoked token and a second program are different troubles."""
+    from klepa_core.locale import SERVICE_FIELDS
+
+    assert [key for key, fields in SERVICE_FIELDS.items() if "error" in fields] == ["alert_channel_dead"]

@@ -72,7 +72,7 @@ def test_service_texts_render(code):
 
     loc, en = load_locale(code), load_locale("en")
     keys = [key for key in SERVICE_FIELDS if key.startswith(("card_", "trouble_", "watchdog_"))]
-    assert len(keys) == 35
+    assert len(keys) == 38
     for key in keys:
         values = dict.fromkeys(SERVICE_FIELDS[key], "7")
         text = loc.service_text(key, **values)
@@ -80,6 +80,19 @@ def test_service_texts_render(code):
         assert "{" not in text
         if key != "card_moment":
             assert text != en.service_text(key, **values), key
+
+
+@pytest.mark.parametrize("code", ["en", "ru", "uk", "sr"])
+def test_the_way_to_allow_the_folder_is_never_cut(code):
+    """#865: the program to allow is a long path, and what to do with it stands after it."""
+    from klepa_core.health import TROUBLE_CUT
+
+    path = (
+        "/Users/"
+        + "n" * 20
+        + "/Library/Application Support/Klepa/python/cpython-3.13.12-macos-aarch64-none/bin/python3.13"
+    )
+    assert len(load_locale(code).service_text("trouble_documents_denied", interpreter=path)) <= TROUBLE_CUT
 
 
 @pytest.mark.parametrize("code", ["en", "ru", "uk", "sr"])

@@ -81,6 +81,23 @@ async def test_a_message_in_the_system_tab_reaches_the_service_part(fake_tg, mak
     assert query(cfg, "SELECT COUNT(*) FROM event_log WHERE kind = 'unknown_topic'")[0][0] == 0
 
 
+async def test_a_status_in_the_system_tab_is_no_message_from_the_family(
+    fake_tg, make_config, channel_config, monkeypatch
+):
+    """#865: the card is written while the question it answers is still being served."""
+    cfg = one_bot_cfg(channel_config, daily_line_at="off")
+    asked: list[int] = []
+
+    def progress():
+        if lines(fake_tg) and not asked:
+            asked.append(system_tab(fake_tg))
+            fake_tg.add_text(OWNER, "/status", message_thread_id=asked[0], is_topic_message=True)
+        return len(lines(fake_tg)) == 2
+
+    await channel_run_until(cfg, monkeypatch, fake_tg, progress)
+    assert not [item for item in lines(fake_tg) if "Last message from the family" in item["params"]["text"]]
+
+
 async def test_a_service_button_press_reaches_the_service_part(fake_tg, make_config, channel_config, monkeypatch):
     cfg = one_bot_cfg(channel_config, daily_line_at="off")  # the first start's status line is the one
     pressed: list[str] = []
