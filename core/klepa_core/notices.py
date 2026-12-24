@@ -585,7 +585,7 @@ class Notices:
         repeats = item["rule"] is not None and '"once"' not in str(item["rule"])
         if item["end_date"] is not None and not repeats:
             return span(self.locale, first, date.fromisoformat(str(item["end_date"])), today, item["at_time"])
-        when = day_word(self.locale, self.reminders.day_ahead(item) or first, today)
+        when = day_word(self.locale, self._day_of(item) or first, today)
         if item["at_time"]:
             when = text("day_at").format(day=when, time=item["at_time"])
         if repeats and item["end_date"] is not None:
@@ -593,24 +593,36 @@ class Notices:
             return str(text("day_repeats_until").format(when=when, last=last))
         return str(text("day_repeats").format(when=when)) if repeats else when
 
-    def _day_of(self, item: sqlite3.Row) -> date:
-        return self.reminders.day_ahead(item) or date.fromisoformat(str(item["on_date"]))
+    def _day_of(self, item: sqlite3.Row) -> date | None:
+        """Its next day, or None: a thing may have none. One whose repeat cannot be read is told with its first."""
+        if not item["on_date"]:
+            return None
+        first = date.fromisoformat(str(item["on_date"]))
+        try:
+            return self.reminders.day_ahead(item) or first
+        except (KeyError, TypeError, ValueError):  # it must not keep everybody's notices back
+            return first
+
+    def _moment(self, item: sqlite3.Row) -> tuple[date | None, str | None]:
+        return self._day_of(item), item["at_time"]
 
     def _says_it(self, said: str, person: str, move: _Move) -> bool:
         """Whether the filing's own line tells this person of the move: it alone moved the thing and nobody changed it
         since, the line has the new day (and last day) with its month and the thing's hour, and their reminders of it
         are as before, for it may promise the old ones."""
         item, rows = move.item, move.rows
-        if len({int(row["filing_id"]) for row in rows}) > 1 or not move.moved or not item["on_date"]:
+        if len({int(row["filing_id"]) for row in rows}) > 1 or not move.moved:
             return False
         if rows[-1]["ended"] is None or float(item["updated_at"]) > float(rows[-1]["ended"]):
             return False
         if move.now != move.after or _reminds_of(move.before, person) != _reminds_of(move.now, person):
             return False
-        last = item["end_date"]
+        day, last = self._day_of(item), item["end_date"]
+        if day is None:
+            return False
         if last is not None and last != move.before["end"] and not _names_day(said, date.fromisoformat(str(last))):
             return False
-        return _names_day(said, self._day_of(item)) and (not item["at_time"] or _names_time(said, str(item["at_time"])))
+        return _names_day(said, day) and (not item["at_time"] or _names_time(said, str(item["at_time"])))
 
     def _reminded(self, item: int) -> set[str]:
         row = self.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
@@ -741,8 +753,9 @@ class Notices:
             own = bool(said) and not paid and not changed and len(kept) == len(rows) == everything
             own = own and (mine or of["record_space"] == "shared")
             own = own and all(self._says_it(str(said), person, move) for move in its_moves)
-            when = {(self._day_of(move.item), move.item["at_time"]) for move in its_moves}
-            own = own and len(when) == len(its_moves)  # of two of the same moment the words may name one
+            # of two of the same moment the words may name one alone
+            when = [self._moment(item) for item in (*(move.item for move in its_moves), *items.values())]
+            own = own and all(when.count(self._moment(move.item)) == 1 for move in its_moves)
             own = own and not self._waits(filing, effects)
             if own:
                 lines.append(str(said))

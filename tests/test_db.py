@@ -668,18 +668,23 @@ def test_v57_starts_with_a_row_that_points_at_nothing(tmp_path, monkeypatch, mak
     db.seed(conn, make_config())
     item = matters.new_item(conn, space_id="shared", created_by="owner", text="t", on_date=date(2027, 1, 10),
                             rule=Rule("once"), todo=True, kind="due", now=1.0)  # fmt: skip
+    there = conn.execute(
+        "INSERT INTO due_period(item_id, cycle, due_on, state, made_by, created_at, updated_at) "
+        "VALUES (?, '2027-01', '2027-01-10', 'open', 'filing', 1, 1)",
+        (item,),
+    ).lastrowid
     conn.execute("PRAGMA foreign_keys = OFF")
     conn.execute(
         "INSERT INTO filing(extraction_id, evidence_id, fresh, state, queued_at) VALUES (1, 'e', 1, 'done', 1)"
     )
-    for filing, thing, period in ((1, item, None), (1, item, 99), (2, item, None), (1, 99, None)):
+    for filing, thing, period in ((1, item, there), (1, item, 99), (2, item, None), (1, 99, None)):
         conn.execute(
             "INSERT INTO filing_effect(filing_id, kind, item_id, row_id, created_at) VALUES (?, 'added', ?, ?, 2)",
             (filing, thing, period),
         )
     conn.execute("PRAGMA foreign_keys = ON")
     assert db.migrate(conn) == 57
-    assert [tuple(row) for row in conn.execute("SELECT id, row_id FROM filing_effect")] == [(1, None), (2, None)]
+    assert [tuple(row) for row in conn.execute("SELECT id, row_id FROM filing_effect")] == [(1, there), (2, None)]
     assert conn.execute("PRAGMA foreign_key_check(filing_effect)").fetchall() == []
 
 

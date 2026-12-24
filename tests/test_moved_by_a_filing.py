@@ -1023,3 +1023,43 @@ def test_a_refused_call_that_changed_nothing_leaves_nothing(chat):  # noqa: F811
     with pytest.raises(ToolRefused):
         call(chat.box, "plan", {"id": visit, "date": "2020-02-05"}, run_id=run)
     assert chat.conn.execute("SELECT COUNT(*) FROM filing_effect").fetchone()[0] == 0
+
+
+# ---- the second review ---------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("said", [None, "The call is at 10:00."])
+def test_a_thing_with_no_day_keeps_nobodys_notice_back(chat, said):  # noqa: F811
+    visit = there(chat)
+    [bank] = says(chat, "I have to call the bank", ("plan", {"text": "Call the bank"}))
+    chat.clock.now += 1000
+    filing(chat, {"id": bank["id"], "time": "10:00"}, said=said)
+    filing(chat, {"id": visit, "date": "2027-02-05"}, said=None)
+    lines = [text for who, text in texts(chat) if who == OWNER]
+    assert any("Call the bank" in text for text in lines)
+    assert any(MOVED in text for text in lines)
+
+
+def test_words_of_an_added_thing_of_the_same_moment(chat):  # noqa: F811
+    visit = there(chat)
+    filing(chat, {"id": visit, "date": "2027-02-05"}, CONCERT | EVENING | {"date": "2027-02-05", "time": "10:00"},
+           said="I added the concert on 5 February at 10:00.")  # fmt: skip
+    said = "\n".join(text for _, text in texts(chat))
+    assert MOVED in said
+    assert "Added" in said
+
+
+def test_words_need_not_name_a_last_day_that_stayed(chat):  # noqa: F811
+    trip = there(chat, until="2027-02-10")
+    said = "The trip begins on 5 February at 10:00."
+    filing(chat, {"id": trip, "date": "2027-02-05", "until": "2027-02-10"}, said=said)
+    assert texts(chat) == [(OWNER, said)]
+
+
+def test_a_repeat_nobody_can_read_keeps_nobodys_notice_back(chat):  # noqa: F811
+    visit = there(chat)
+    drops = there(chat, text="Drops", repeat={"kind": "daily"}, remind=[{}])
+    filing(chat, {"id": drops, "time": "21:00"}, said="The drops are on 3 February at 21:00.")
+    filing(chat, {"id": visit, "date": "2027-02-05"}, said=None)
+    chat.conn.execute("UPDATE item SET rule = '{}' WHERE id = ?", (int(drops[1:]),))
+    said = "\n".join(text for _, text in texts(chat))
+    assert MOVED in said
+    assert "“Drops” is now on 3 February at 21:00" in said
