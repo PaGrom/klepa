@@ -244,13 +244,15 @@ asking = ["remind", "nudge", "ping", "notif"]
 # at_once, again: with a request; alone: a request by itself, also before every or until; them: another person, no name
 # self, past, refusing: the words around ask for nothing, but a refusing one after until, or before forget
 # can: a question with one of these is a request; polite: says nothing here
+# tell: a verb that with "now" sends somebody word; also: with a person and "now" alone, "and her now too"
+# about: "remind again what it says" asks to be told
 [asks]
 at_once = ["now", "right away", "at once", "immediately"]
 alone = ["now", "now too", "now as well", "right now", "right now too", "right now as well", "and now", "one more now", "now again", "right away", "at once", "immediately"]
 every = ["and every", "and then every"]
 again = ["again", "once more", "one more time"]
 them = ["her", "him", "them"]
-self = ["me", "myself", "i am", "i m", "i will", "i ll", "i have", "i ve", "i already", "i just", "i told"]
+self = ["me", "myself", "i am", "i m", "im sad", "im at", "im busy", "i will", "i ll", "i have", "i ve", "i already", "i just", "i told"]
 past = ["reminded", "pinged", "nudged", "notified"]
 noun = ["reminder"]
 refusing = ["not", "no", "don", "dont", "never", "stop", "enough", "cancel", "remove", "delete"]
@@ -258,6 +260,9 @@ until = ["until", "till"]
 forget = ["forget"]
 can = ["can you", "could you", "will you", "would you"]
 polite = ["please", "pls", "yes", "yeah", "ok", "okay"]
+tell = ["tell", "ping", "nudge"]
+also = ["and", "too", "also", "as well", "right", "again"]
+about = ["what", "when", "where", "how", "who", "which", "why"]
 
 [progress]
 reading = "📄 reading: {done} of {total} {of_units}…"

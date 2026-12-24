@@ -276,6 +276,8 @@ asking = ["нагад"]
 # at_once, again: with a request; alone: a request by itself, also before every or until; them: another person, no name
 # self, past, refusing: the words around ask for nothing, but a refusing one after until, or before forget
 # can: a question with one of these is a request; polite: says nothing here
+# tell: a verb that with "now" sends somebody word; also: with a person and "now" alone, "and her now too"
+# about: "remind again what it says" asks to be told
 [asks]
 at_once = ["зараз", "одразу", "негайно"]
 alone = ["зараз", "прямо зараз", "і зараз", "зараз теж", "зараз також", "негайно"]
@@ -290,6 +292,9 @@ until = ["поки", "доки"]
 forget = ["забудь", "забудьте"]
 can = ["можеш", "можете", "можна"]
 polite = ["так", "будь", "ласка", "добре", "гаразд"]
+tell = ["скажи", "скажіть", "передай", "передайте", "повідом"]
+also = ["і", "й", "та", "теж", "також", "прямо", "знову"]
+about = ["що", "коли", "де", "як", "про", "хто", "скільки"]
 
 [progress]
 reading = "📄 розбираю: {done} з {total} {of_units}…"

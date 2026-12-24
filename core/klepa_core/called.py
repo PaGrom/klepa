@@ -201,10 +201,17 @@ def _asks_here(words: Sequence[str]) -> bool:
     the person themself ("I will remind her", "remind me now"), or about what was ("you reminded her")."""
     if _has(words, "self") or any(_begins(word, "past") for word in words) or _refused(words):
         return False
-    asking = [word for word in words if word.startswith(_asking())]
-    if _has(words, "them"):
-        return bool(asking) or _has(words, "at_once")
-    return any(not _begins(word, "noun") for word in asking) and (_has(words, "at_once") or _has(words, "again"))
+    asking = any(word.startswith(_asking()) and not _begins(word, "noun") for word in words)
+    if not _has(words, "them"):  # "remind again what the letter says" is for the person
+        return asking and (_has(words, "at_once") or _has(words, "again")) and not _has(words, "about")
+    # "call her now" and "she is at her mother's now" ask for no reminder
+    return asking or (_has(words, "at_once") and (_has(words, "tell") or _nothing_else(words)))
+
+
+def _nothing_else(words: Sequence[str]) -> bool:
+    """Whether the clause is "and her now too" and no more."""
+    small = {one[0] for key in ("them", "at_once", "also") for one in _table(key) if len(one) == 1}
+    return all(word in small for word in words)
 
 
 def _now_alone(words: Sequence[str]) -> bool:
@@ -229,6 +236,11 @@ def asks(said: str) -> bool:
         split = [[word for word in _words(clause) if (word,) not in _table("polite")]
                  for clause in _CLAUSE.split(sentence)]  # fmt: skip
         clauses = [words for words in split if words]
-        if clauses and (_now_alone(clauses[0]) or any(_asks_here(words) for words in clauses)):
+        if not clauses:
+            continue
+        if _now_alone(clauses[0]):
             return True
+        for words, after in zip(clauses, [*clauses[1:], []], strict=True):
+            if _asks_here(words) and (_has(words, "them") or not _has(after[:1], "about")):
+                return True
     return False

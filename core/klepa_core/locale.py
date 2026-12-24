@@ -506,7 +506,7 @@ def plural_category(rule: str, n: int) -> str:
 
 # what the words of a request for somebody with no name are told by (`called.asks`)
 ASKS = ("at_once", "alone", "every", "again", "them", "self", "past", "noun", "refusing", "until", "forget", "can",
-        "polite")  # fmt: skip
+        "polite", "tell", "also", "about")  # fmt: skip
 
 
 @dataclass(frozen=True)
