@@ -3,12 +3,14 @@ import json
 import re
 import time
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 
 from gatefakes import supervisor_of
 from helpers import MEMBER, OWNER, STRANGER, host_peers, wait_until
 from klepa_core import __version__, db, upgrade_job
+from klepa_core.alerts import Alerts
 from klepa_core.buttons import button_id
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
@@ -1006,3 +1008,24 @@ async def test_the_list_waits_for_the_owners_service_chat(running, setup):
     assert conn.execute("SELECT COUNT(*) FROM alert_state WHERE class LIKE 'attention%'").fetchone()[0] == 0
     conn.execute("INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES ('owner', ?, 't')", (OWNER,))
     assert bot.send_attention()
+
+
+async def test_the_call_for_help_after_crashes_brings_its_button(running, service_tg, service_api):
+    """The owner reads "press Resume": it hangs under that very message."""
+    bot, outbox, events, _ = running
+    resumed = []
+    bot.supervisor = SimpleNamespace(
+        paused=False, state=GatewayState.STOPPED, resume=lambda: resumed.append(1), describe=lambda: ("STOPPED", None)
+    )
+    alerts = Alerts(bot.conn, outbox, events, bot.cfg.locale)
+    alerts.with_resume = bot.queue_with_resume
+    assert alerts.raise_("host_crashes_go_on")
+    assert alerts.raise_("host_crashing")
+    await outbox.send_due()
+    help_, other = service_tg.sent
+    [[button]] = help_["params"]["reply_markup"]["inline_keyboard"]
+    assert button["text"] == "Resume"
+    assert "reply_markup" not in other["params"]
+    service_tg.press(OWNER, help_["message"], button["callback_data"])
+    await deliver(service_api, bot)
+    assert resumed == [1]
