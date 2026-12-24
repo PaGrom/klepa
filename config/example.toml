@@ -37,9 +37,9 @@ role = "member"
 
 [schedule]
 snapshot_at = "03:30"      # local time; "off" disables
-daily_line_at = "09:00"    # the service bot's daily line; "off" disables
+daily_line_at = "09:00"    # the daily check behind the service bot's status card; "off" disables
 
-# The service bot: alerts, the daily line and a Status button, for the owner only.
+# The service bot: alerts, the status card and a Status button, for the owner only.
 [service_bot]
 token_file = "/Users/you/KlepaData/keys/service-bot.token"   # 0600, typed via stdin, not the family bot's
 # in_family = true   # instead of token_file: one bot, the service part in the owner's System tab

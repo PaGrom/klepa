@@ -277,9 +277,18 @@ def asked_bill(fb, *, fresh):
     return conn, answer["id"], answer["period"]["row"]
 
 
-def test_ask_payment_in_a_silent_filing_asks_nothing(fb):
+def test_ask_payment_in_a_silent_filing_keeps_the_doubt_and_tells_nobody(fb):  # asked with the bill (#851)
     conn, item, row = asked_bill(fb, fresh=False)
     answer = fcall(fb, "ask_payment", {"item": item, "row": row, "question": "Paid 3 202 RSD: is it January?"})
+    assert answer["status"].startswith("kept")
+    assert conn.execute("SELECT state FROM payment_question").fetchone()[0] == "pending"
+    assert "asked" not in [kind for kind, _, _ in effects(conn)]
+
+
+def test_a_silent_doubt_about_a_thing_core_does_not_remind_of_is_not_kept(fb):
+    conn, item, row = asked_bill(fb, fresh=False)
+    conn.execute("UPDATE item SET nudge = 0, created_by = 'member' WHERE id = ?", (int(item[1:]),))
+    answer = fcall(fb, "ask_payment", {"item": item, "row": row, "question": "Is it January?"})
     assert answer == {"status": "not asked: a silent filing; it stays open"}
     assert conn.execute("SELECT COUNT(*) FROM payment_question").fetchone()[0] == 0
 

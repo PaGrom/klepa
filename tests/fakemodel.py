@@ -108,11 +108,13 @@ class Call:
     tool: str
     arguments: dict[str, Any] = field(default_factory=dict)
     raw: str | None = None  # the arguments exactly as the model writes them, when a test needs odd JSON
+    delay: float = 0.0
 
 
 @dataclass
 class Fail:
     status: int  # what the provider answers instead: 401 for a token that stopped working, 529 when it is busy
+    code: str | None = None  # the provider's own word for it (#815)
 
 
 # The error type a provider gives with each status: OpenClaw's report, and so the failure's kind, depends on it.
@@ -172,6 +174,9 @@ class FakeModel:
         self.found: list[dict[str, Any]] = []  # and what it is answered
         self.url = ""
         self.port = 0
+        self.busy = 0  # requests not answered yet
+        self.failed = 0  # and those answered with an error
+        self.crashes: list[str] = []  # what a test's script broke on
         self._calls = 0
         self._runner: web.AppRunner | None = None
 
@@ -182,10 +187,16 @@ class FakeModel:
         app.router.add_get("/brave/{path:.*}", self._search)
         self._runner = web.AppRunner(app, access_log=None)
         await self._runner.setup()
-        site = web.TCPSite(self._runner, "127.0.0.1", 0)
+        site = web.TCPSite(self._runner, "127.0.0.1", self.port)
         await site.start()
         self.port = self._runner.addresses[0][1]
         self.url = f"http://127.0.0.1:{self.port}"
+
+    async def move(self, port: int) -> None:
+        """To the port a kept gateway asks (tests/keptgateway.py)."""
+        await self.stop()
+        self.port = port
+        await self.start()
 
     async def stop(self) -> None:
         if self._runner is not None:
@@ -200,6 +211,13 @@ class FakeModel:
         return web.json_response({"web": {"results": self.found}})
 
     async def _complete(self, http: web.Request) -> web.StreamResponse:
+        self.busy += 1
+        try:
+            return await self._answer(http)
+        finally:
+            self.busy -= 1
+
+    async def _answer(self, http: web.Request) -> web.StreamResponse:
         raw = await http.read()
         self.raw.append(raw)
         body = json.loads(raw)
@@ -218,13 +236,19 @@ class FakeModel:
             )
         # The gate's model probe gets its answer whatever the test scripts for people.
         probe = self.answer_probes and "Klepa start check" in request.human
-        decision = Say("OK") if probe else self.script(request)
+        try:
+            decision = Say("OK") if probe else self.script(request)
+        except Exception as exc:  # the script did not expect this: the provider's 500 alone would not say what
+            self.failed += 1
+            self.crashes.append(f"{exc!r} on {request.human[:80]!r} after {request.tool_results[-1:]}"[:600])
+            raise
         self._calls += 1
-        if isinstance(decision, Say) and decision.delay:
+        if not isinstance(decision, Fail) and decision.delay:
             await asyncio.sleep(decision.delay)
         if isinstance(decision, Fail):
+            self.failed += 1
             kind = ERROR_TYPES.get(decision.status, "api_error")
-            error = {"error": {"message": "refused by the test", "type": kind}}
+            error = {"error": {"message": "refused by the test", "type": kind, "code": decision.code}}
             return web.json_response(error, status=decision.status)
         if isinstance(decision, Call):
             arguments = decision.raw if decision.raw is not None else json.dumps(decision.arguments)

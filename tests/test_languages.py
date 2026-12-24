@@ -2,7 +2,7 @@
 
 import pytest
 
-from klepa_core.called import asks_for, called, called_all, is_name_of, says_for_all
+from klepa_core.called import asks, asks_for, called, called_all, is_name_of, says_for_all
 from klepa_core.host.tools import _stems, names, same_but_for_the_time
 from klepa_core.locale import load_locale
 from klepa_core.search import find, index_names, index_pages
@@ -67,43 +67,24 @@ def test_workflow_texts_render_in_the_familys_language(code):
 
 @pytest.mark.parametrize("code", ["ru", "uk", "sr"])
 def test_service_texts_render(code):
-    loc = load_locale(code)
-    line = loc.service_text(
-        "line",
-        headline=loc.service_text("attention"),
-        host=loc.service_text("host_paused"),
-        last_intake=loc.service_text("never"),
-        snapshot=loc.service_text("no_snapshot"),
-        documents=loc.service_text("unavailable", error="PermissionError"),
-        pending_copies=2,
-        failed_copies=1,
-        unknown_sends=0,
-        inbox=0,
-        stuck=0,
-        unread=0,
-        undelivered=0,
-        disk=loc.service_text("disk_free", gb=50),
-        sleep=loc.service_text("sleep_off"),
-        privacy=loc.service_text("privacy_head", seq=2, hash="0f0f0f0f"),
-        watchdog=loc.service_text("watchdog_seen", minutes=4),
-        full_path=loc.service_text("full_path_failed", step=loc.service_text("full_path_step_find")),
-        blocked=loc.service_text("blocked_none"),
-    )
-    assert "PermissionError" in line
-    assert "4" in line
-    assert "{" not in line
-    assert loc.service_text("status_button")
-    for key in (
-        "watchdog_down",
-        "watchdog_hung_restarted",
-        "watchdog_looping",
-        "watchdog_back",
-        "watchdog_never",
-        "disk_unknown",
-        "sleep_on",
-        "sleep_unknown",
-    ):
-        assert loc.service_text(key)
+    """#858: every text of the status card is the language's own, with its fields filled."""
+    from klepa_core.locale import SERVICE_FIELDS
+
+    loc, en = load_locale(code), load_locale("en")
+    keys = [key for key in SERVICE_FIELDS if key.startswith(("card_", "trouble_", "watchdog_"))]
+    assert len(keys) == 35
+    for key in keys:
+        values = dict.fromkeys(SERVICE_FIELDS[key], "7")
+        text = loc.service_text(key, **values)
+        assert text.strip()
+        assert "{" not in text
+        if key != "card_moment":
+            assert text != en.service_text(key, **values), key
+
+
+@pytest.mark.parametrize("code", ["en", "ru", "uk", "sr"])
+def test_the_card_names_all_twelve_months(code):
+    assert len(set(load_locale(code).service_text("card_months").split(", "))) == 12
 
 
 def _record(conn, record_id, *, name=None, caption=None, pages=()):
@@ -268,7 +249,7 @@ def test_serbian_cyrillic_becomes_gajs_latin():
 
     assert latin("љубав њива џеп ђак ћерка чај шума жаба") == "ljubav njiva džep djak ćerka čaj šuma žaba"
     assert latin("Паркинг сервис Београд") == "Parking servis Beograd"
-    assert latin("щука, явка, юла, съезд, Громов") == "ščuka, javka, jula, sezd, Gromov"
+    assert latin("щука, явка, юла, съезд, Орлов") == "ščuka, javka, jula, sezd, Orlov"
     assert latin("parking 2026") == "parking 2026"
 
 
@@ -279,7 +260,7 @@ def test_serbian_cyrillic_becomes_gajs_latin():
         ("Parking servis, uplatom do 03.12.2026", "паркинг"),
         ("Решење о боравку", "resenje"),
         ("Rešenje o boravku", "решење"),
-        ("Громов Павел", "gromov"),
+        ("Орлов Иван", "orlov"),
     ],
 )
 def test_cyrillic_and_latin_find_each_other(core_db, written, stem):
@@ -588,6 +569,158 @@ def test_all_are_not_called_by_the_word_us_alone(said):
 )
 def test_a_mere_question_asks_for_no_reminder_in_any_language(said, asks):
     assert asks_for(said, ["Maria"]) is asks
+
+
+ASKED_WITH_NO_NAME = [
+    "remind her now too",
+    "Right now, and every hour until she does",
+    "Can you ping her?",
+    "yes, now",
+    "ok, right now",
+    "now please",
+    "right now please",
+    "right now and every hour until she does",
+    "remind again now",
+    "remind my wife now",
+    "don't forget to remind her now",
+    "she has not done it, remind her now",
+    "remind her now, not at six",
+    "remind her now, she never answers",
+    "no, remind her now",
+    "remind her now and once more tonight",
+    "remind her of both now",
+    "remind her tomorrow instead",
+    "напомни сейчас",
+    "напомни ещё раз",
+    "сейчас напомни",
+    "напомни жене сейчас",
+    "да, сейчас",
+    "да, прямо сейчас",
+    "прямо сейчас и каждый час пока не сделает",
+    "она ещё не заказала, напомни ей сейчас",
+    "напомни ей сейчас, а то не успеет",
+    "напомни ей прямо сейчас, не забудь",
+    "напоминай ей каждый час, пока она всё это не сделает",
+    "не забудь напомнить ей",
+    "Напомни ей и сейчас",
+    "odmah i svaki sat dok ne uradi",
+    "podseti sada",
+    "da, odmah",
+    "podseti je sada, nije još uradila",
+    "reci joj sad",
+    "так, зараз",
+    "нагадай ще раз",
+    "вона ще не зробила, нагадай їй зараз",
+    "Podseti je odmah",
+    "Одмах и њој",
+    "Подсећај је сваки сат док не уради",
+    "Нагадуй їй щогодини, поки не зробить",
+    "можешь напомнить ей сейчас?",
+    "Now.",
+    "and her now too",
+    "ей тоже сейчас",
+    "напомни сейчас про ужин",
+    "напомни ещё раз о лекарстве",
+    "нагадай зараз про вечерю",
+    "нагадай ще раз про ліки",
+    "і їй зараз теж",
+    "i njoj odmah",
+    "tell her now",
+    "скажи ей сейчас",
+    "напомни сейчас про ужин ей",
+    "ping her again",
+]
+NOT_ASKED = [
+    "not now",
+    "I am at home now",
+    "do not remind her",
+    "don't ping her now",
+    "ok, now do what the letter says",
+    "the reminder came, thanks",
+    "the reminder came again",
+    "stop reminding her",
+    "cancel her reminder",
+    "remove the reminder for her",
+    "no need to remind her",
+    "I'll read her letter now",
+    "I already reminded her",
+    "I'll remind her myself",
+    "you reminded her twice!",
+    "tell them I am busy now",
+    "did you remind her?",
+    "why did you remind her now?",
+    "what did you remind her of?",
+    "remind me now",
+    "remind me tomorrow to call her",
+    "yes",
+    "thank you",
+    "do what it says",
+    "убери ей напоминание",
+    "отмени напоминание ей",
+    "я ей сейчас позвоню",
+    "я сам ей напомню",
+    "ей уже напомнили",
+    "ты ей напомнила?",
+    "пока не напоминай ей",
+    "пока не надо ей напоминать",
+    "Не сейчас",
+    "Я сейчас занят",
+    "Сделай сразу как в письме",
+    "Напоминание пришло, спасибо",
+    "Напомни мне завтра позвонить в банк",
+    "Nemoj da je podsećaš",
+    "obriši joj podsetnik",
+    "Немој сада",
+    "Не нагадуй їй",
+    "скасуй їй нагадування",
+    "я їй зараз подзвоню",
+    "їй вже нагадали",
+    "Что там в письме сейчас?",
+    "Šta piše u pismu?",
+    "Да",
+    "call her now",
+    "pick her up now",
+    "she is at her mother's now",
+    "she has her exam now",
+    "позвони ей сейчас",
+    "ей сейчас некогда",
+    "им сейчас некогда",
+    "дай ей сейчас трубку",
+    "отправь ей письмо сразу",
+    "sad im nije do toga",
+    "подзвони їй зараз",
+    "їй зараз ніколи",
+    "her reminder came",
+    "she got her reminder",
+    "show her reminders",
+    "ей пришло напоминание",
+    "покажи ей напоминания",
+    "stigao joj je podsetnik",
+    "їй прийшло нагадування",
+    "напомни ещё раз, что в письме",
+    "напомни ещё раз что там в письме",
+    "напомни снова, когда платить",
+    "remind again what the letter says",
+    "podseti opet šta piše u pismu",
+    "нагадай ще раз, що в листі",
+    "im at home now",
+    "im busy now",
+    "im sad",
+    "so sad for her",
+    "that is sad for them",
+    "Sad.",
+    "Сад",
+]
+
+
+@pytest.mark.parametrize("said", ASKED_WITH_NO_NAME)
+def test_one_more_is_asked_for_with_no_name_in_any_language(said):
+    assert asks(said)
+
+
+@pytest.mark.parametrize("said", NOT_ASKED)
+def test_a_word_of_a_request_alone_asks_for_nothing(said):
+    assert not asks(said)
 
 
 # ---- one course, one item for each time of its day (#781) ----------------------------------------------------------

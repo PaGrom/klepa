@@ -70,6 +70,7 @@ def test_the_adapter_reports_every_value_but_the_unreported():
                 "klepa__cut_pdf",
                 "klepa__done",
                 "klepa__drop",
+                "klepa__drop_note_lines",
                 "klepa__forget",
                 "klepa__get",
                 "klepa__label_record",
@@ -104,6 +105,7 @@ def test_the_adapter_reports_every_value_but_the_unreported():
                 "klepa__cut_pdf",
                 "klepa__done",
                 "klepa__drop",
+                "klepa__drop_note_lines",
                 "klepa__forget",
                 "klepa__get",
                 "klepa__label_record",
@@ -255,6 +257,7 @@ def test_cores_tools_come_through_the_adapters_mcp_server():
     from klepa_core.host.instruction import (
         EXTRACTOR_TOOLS,
         FILING_TOOLS,
+        FORGET_TOOLS,
         MODULE,
         NUDGE_TOOLS,
         READER_TOOLS,
@@ -263,7 +266,10 @@ def test_cores_tools_come_through_the_adapters_mcp_server():
     )
 
     assert sorted(table["tools.alsoAllow"]) == sorted(
-        {*TOOLS, *READER_TOOLS, *WEEK_TOOLS, *EXTRACTOR_TOOLS, *REMINDER_TOOLS, *FILING_TOOLS, *NUDGE_TOOLS, MODULE}
+        {
+            *(*TOOLS, *READER_TOOLS, *WEEK_TOOLS, *EXTRACTOR_TOOLS, *REMINDER_TOOLS),
+            *(*FILING_TOOLS, *NUDGE_TOOLS, *FORGET_TOOLS, MODULE),
+        }
     )  # exact names (spec 4.3)
     # never through /tools/invoke, web search too: such a call has no turn (#63)
     assert table["gateway.tools.deny"] == [*table["tools.alsoAllow"], "web_search"]

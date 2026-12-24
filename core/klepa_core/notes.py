@@ -42,12 +42,22 @@ def _agents(conn: sqlite3.Connection) -> set[str]:
     return {f"m{int(row[0])}" for row in conn.execute("SELECT k FROM member_mask")}
 
 
-def _folder(path: Path) -> bool:
+def is_folder(path: Path) -> bool:
     """A folder of its own, no link to one."""
     return path.is_dir() and not path.is_symlink()
 
 
-def _read(path: Path) -> bytes:
+def names(workspace: Path) -> list[str]:
+    """The notes in an agent's workspace, in order; a link among them is refused when it is read."""
+    if not is_folder(workspace):
+        return []
+    found = ["MEMORY.md"] if os.path.lexists(workspace / "MEMORY.md") else []
+    if is_folder(workspace / "memory"):
+        found += [f"memory/{path.name}" for path in sorted((workspace / "memory").glob("*.md"))]
+    return found
+
+
+def read(path: Path) -> bytes:
     """A note's bytes: a plain file with one name, opened without following a link or waiting for a pipe."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as handle:
@@ -70,14 +80,9 @@ def save(host_dir: Path, copy: sqlite3.Connection) -> Taken:
     why = ""
     for agent in sorted(_agents(copy)):
         workspace = host_dir / f"workspace-{agent}"
-        if not _folder(workspace):
-            continue
-        names = ["MEMORY.md"] if os.path.lexists(workspace / "MEMORY.md") else []
-        if _folder(workspace / "memory"):
-            names += [f"memory/{path.name}" for path in sorted((workspace / "memory").glob("*.md"))]
-        for name in names:
+        for name in names(workspace):
             try:
-                data = _read(workspace / name)
+                data = read(workspace / name)
                 if total + len(data) > MAX_TOTAL:
                     raise ValueError("too large together")
                 copy.execute(f"INSERT INTO {TABLE}(path, data) VALUES (?, ?)", (f"{agent}/{name}", data))
@@ -117,7 +122,7 @@ def bring_back(host_dir: Path, snapshot_db: Path) -> Taken:
             ensure_private_dir(host_dir)
             for folder in (host_dir / f"workspace-{match[1]}", target.parent):
                 folder.mkdir(mode=0o700, exist_ok=True)
-                if not _folder(folder):
+                if not is_folder(folder):
                     raise OSError("a link stands where a folder was")
             write_exclusive(target.parent, target.name, bytes(data))
         except (OSError, KeyFileError) as exc:

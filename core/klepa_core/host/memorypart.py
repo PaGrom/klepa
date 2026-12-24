@@ -9,14 +9,23 @@ from collections.abc import Sequence
 from pathlib import Path
 
 BUDGET = 2000  # characters, apart from Core's instruction's own MAX_CHARS
-HINT = (
+_BEFORE = (
     "Before a practical answer that may touch what this member told Klepa earlier (where a thing is, a code, a plan, "
-    "who someone is), look first: klepa__recall for what Klepa knows, memory_search for the notes, and answer from "
-    "what they return. "  # #525: a locked-out question got no look at memory
-    "Earlier notes of this member are found with memory_search; read one with memory_get. A message that asks for a "
+    "who someone is), look first: klepa__recall for what Klepa knows"
+)  # #525: a locked-out question got no look at memory
+_FLUSH = (
+    "A message that asks for a "
     "pre-compaction memory flush is OpenClaw's, not the person's: write what is worth keeping to the memory/ file it "
-    "names, in stand-ins only; nothing of that run is sent."
+    "names, in stand-ins only, one thing a line; nothing of that run is sent."
 )  # live (G8): OpenClaw runs its flush under the session's prompt, this part included
+HINT = (
+    f"{_BEFORE}, memory_search for the notes, and answer from what they return. "
+    f"Earlier notes of this member are found with memory_search; read one with memory_get. {_FLUSH}"
+)
+HINT_OFF = (  # #627: after a restore, until what was to be forgotten is out of the notes
+    f"{_BEFORE}, and answer from what it returns. The notes of earlier talks cannot be looked at for the moment: when "
+    f"it matters, say that you cannot look there now, not that nothing was noted. {_FLUSH}"
+)
 _READ_AT_MOST = BUDGET * 4  # bytes of MEMORY.md read: what could fit, with room for multi-byte letters
 
 
@@ -28,11 +37,14 @@ def _notes(workspace: Path) -> str:
         return handle.read(_READ_AT_MOST).decode("utf-8", errors="ignore").strip()
 
 
-def memory_part(workspace: Path, skills: Sequence[tuple[str, str]] = (), *, budget: int = BUDGET) -> str:
+def memory_part(
+    workspace: Path, skills: Sequence[tuple[str, str]] = (), *, budget: int = BUDGET, notes_off: bool = False
+) -> str:
     """The part for one member's agent; `skills` are (name, description) of their applied learned skills, newest
-    first. Cut to `budget` characters at a line's end; the heading and the hint always stay."""
-    lines = ["# This member's memory", HINT]
-    notes = _notes(workspace)
+    first. Cut to `budget` characters at a line's end; the heading and the hint always stay. `notes_off`: nothing of
+    their notes is shown or offered now."""
+    lines = ["# This member's memory", HINT_OFF if notes_off else HINT]
+    notes = "" if notes_off else _notes(workspace)
     if notes:
         lines += ["", "## Notes", *notes.splitlines()]
     if skills:

@@ -47,7 +47,7 @@ class ChannelGate:
         self,
         token_source: Path,
         token_file: Path,
-        rpc: Rpc,
+        rpc: Rpc,  # ends by itself, in 10 s as Core gives it: a hanging gateway must not hold `close` (#280)
         events: _Events,
         *,
         mono: Callable[[], float] = time.monotonic,
@@ -101,15 +101,19 @@ class ChannelGate:
         self.scrub()
         self.is_open = False
         self.quiet = False
+        answered = False
         with contextlib.suppress(Exception):  # the status below decides
             await self.rpc("channels.stop", {"channel": CHANNEL})
-        deadline = self.mono() + self.stop_wait
+            answered = True
+        deadline, looks = self.mono() + self.stop_wait, 0
         while True:
-            if await self.running() is False:
+            running, looks = await self.running(), looks + 1
+            if running is False:
                 self.quiet = True
                 self.events.log("channel_closed", None)
                 return True
-            if self.mono() >= deadline:
+            # a gateway that answers, however slowly, is looked at twice; one that does not, once
+            if self.mono() >= deadline and (looks > 1 or not (answered or running)):
                 self.events.log("channel_stop_unconfirmed", None)
                 return False
             await self.sleep(STATUS_EVERY_SECONDS)

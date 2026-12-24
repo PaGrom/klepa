@@ -1,7 +1,7 @@
 """Restore from a snapshot (docs/architecture.md: Storage, Restore; spec 9.1, D22, D24, acceptance 22).
 
 The owner runs it in the Mac's terminal while Core is stopped. It checks the snapshot's signature and the privacy
-journal's mirror against the numbers the owner types from the daily line; loads the snapshot under a new epoch; applies
+journal's mirror against the numbers the owner types from the status card; loads the snapshot under a new epoch; applies
 what the journal hid or showed after the snapshot; recreates the originals that came after it from their signed cards;
 and never sends again what may already have gone out. Core then holds until the owner leaves the hold by a button.
 """
@@ -9,6 +9,7 @@ and never sends again what may already have gone out. Core then holds until the 
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import os
 import re
@@ -16,21 +17,23 @@ import secrets
 import shutil
 import sqlite3
 import time
-from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass, field
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from . import cards, notes
+from . import cards, notes, statuscard
 from .config import Config
 from .db import VOICE_SUFFIXES, connect, migrate, seed, transaction
 from .durable import fsync_dir, sha256_of
 from .events import EventLog, utc_now_iso
 from .evidence import ingest_key
+from .forgetting import Forgetting, after_restore
 from .gatekeeper.outbox import Outbox
 from .host import arrange
+from .host.agents import Agents
 from .host.sessions import RESTORE_MARK
 from .locale import Locale
 from .privacy import MIRROR_SUBDIR, ZERO, PrivacyJournal, entry_hash, mirror_name, read_mirror, verify_entry
@@ -38,6 +41,7 @@ from .reminders import restart_repeats, skip_through
 from .search import index_names, index_pages
 from .signing import verify
 from .snapshot import DOCUMENTS_SUBDIR, SnapshotError, verify_snapshot
+from .topics import tab_of, threads_of
 
 HOLD_ANSWER_SECONDS = 3600.0  # a member hears the fixed answer once an hour at most
 _HEAD = re.compile(r"^\s*(?:#|№|br\.)?\s*(\d+)\s+([0-9a-fA-F]{8})\s*$")
@@ -45,7 +49,7 @@ _HEAD = re.compile(r"^\s*(?:#|№|br\.)?\s*(\d+)\s+([0-9a-fA-F]{8})\s*$")
 
 @dataclass(frozen=True)
 class Typed:
-    """What the owner typed from the latest daily line."""
+    """What the owner typed from the status card."""
 
     generation: int
     seq: int
@@ -62,12 +66,12 @@ class Chain:
 
 
 def parse_typed(generation: str, head: str) -> Typed:
-    """The owner's numbers: a generation, and the journal's head as `<seq> <8 hex>` with the line's prefix or not."""
+    """The owner's numbers: a generation, and the journal's head as `<seq> <8 hex>` with a # before it or not."""
     if not generation.strip().isdigit() or int(generation) < 1:
         raise ValueError("the snapshot number is a positive whole number")
     match = _HEAD.match(head)
     if match is None:
-        raise ValueError("the journal is a number and 8 characters, as in the daily line")
+        raise ValueError("the journal is a number and 8 characters, as on the status card")
     return Typed(int(generation), int(match.group(1)), match.group(2).lower())
 
 
@@ -461,6 +465,18 @@ def _insert(conn: sqlite3.Connection, card: dict[str, Any], incoming: str, docum
     )  # fmt: skip
 
 
+def _talks(cfg: Config, conn: sqlite3.Connection) -> dict[str, set[str]]:
+    """#627: the sessions the gateway can have of each member's chat, by the members' agents of the restored db and the
+    topics Core knows now."""
+    indexes = {str(row[0]): int(row[1]) for row in conn.execute("SELECT person_id, k FROM member_mask")}
+    agents = Agents.of_members(cfg.members, indexes)
+    if not cfg.journal_path.exists():
+        return agents.talks(lambda chat: ())
+    with contextlib.closing(sqlite3.connect(f"{cfg.journal_path.resolve().as_uri()}?mode=ro", uri=True)) as journal:
+        agents.tab_of = functools.partial(tab_of, journal)
+        return agents.talks(functools.partial(threads_of, journal))
+
+
 def _window_messages(cfg: Config, since: str) -> dict[str, int]:
     """Member messages that came in after the snapshot: counted per person, never their text."""
     if not cfg.journal_path.exists():
@@ -488,6 +504,7 @@ def prepare(
     _swap_in(cfg.core_db_path, snapshot_dir / "core.db", manifest["sha256"], aside)
     epoch_floor = _last_epoch(aside / cfg.core_db_path.name)
     moves: Moves = []
+    shown: list[str] = []
     try:
         report = _restore_db(
             cfg,
@@ -499,6 +516,7 @@ def prepare(
             now=now,
             stamp=stamp,
             moves=moves,
+            shown=shown,
             epoch_floor=epoch_floor,
         )
     except BaseException:
@@ -512,7 +530,24 @@ def prepare(
         report.notes = notes.bring_back(cfg.host_dir, snapshot_dir / "core.db")
     except (OSError, sqlite3.Error) as exc:
         report.notes = notes.Taken(failed=1, why=type(exc).__name__)
+    _put_back(cfg, shown, report)
     return report
+
+
+def _put_back(cfg: Config, shown: Sequence[str], report: Report) -> None:
+    """#627: the notes' lines about things that were forgotten and then, after the snapshot, wanted back."""
+    with contextlib.closing(connect(cfg.core_db_path)) as conn:
+        forgetting = Forgetting(conn, cfg.host_dir, [member.person_id for member in cfg.members])
+        lost: list[str] = []
+        for item in shown:
+            try:
+                with transaction(conn):
+                    forgetting.undo(item, lost=lost)
+            except sqlite3.Error as exc:
+                lost.append(type(exc).__name__)
+    if lost:
+        failed, why = report.notes.failed + len(lost), report.notes.why or lost[0]
+        report.notes = replace(report.notes, failed=failed, why=why)
 
 
 def _restore_db(
@@ -526,6 +561,7 @@ def _restore_db(
     now: float,
     stamp: str,
     moves: Moves,
+    shown: list[str],
     epoch_floor: int = 0,
 ) -> Report:
     """The restored db's own changes, in one transaction; file moves are only collected."""
@@ -570,10 +606,14 @@ def _restore_db(
                 (RESTORE_MARK, str(epoch)),
             )
             conn.execute("UPDATE reader_peer SET needs_reset = 1")
+            statuscard.restored(conn)
             report.reminders_skipped = skip_through(conn, zone, now, events)
             restart_repeats(conn, zone, now)
             _settle_daily_jobs(conn, cfg, zone, now)
             _apply_journal(conn, key, chain, report, quarantine, moves)
+            people = [member.person_id for member in cfg.members]
+            entries = [*chain.apply, *chain.extra_hides]
+            shown += after_restore(conn, cfg.host_dir, people, entries, now, _talks(cfg, conn))
             _recreate(conn, cfg, key, report, quarantine, moves, now)
             # C1: an extraction the snapshot queued would remember again a fact hidden since
             conn.execute(
@@ -600,9 +640,9 @@ def _restore_db(
 
 # ---- the owner's command -------------------------------------------------------------------------------------------
 _PROBLEMS = {
-    "generation_lower": "This snapshot is older than the last one the daily line named: restoring it rolls Klepa back "
+    "generation_lower": "This snapshot is older than the last one the status card named: restoring it rolls Klepa back "
     "further than the last snapshot.",
-    "journal_short": "The privacy journal in the documents folder does not reach the entry the daily line named: it "
+    "journal_short": "The privacy journal in the documents folder does not reach the entry the status card named: it "
     "may have been cut short or swapped for an older one.",
     "journal_broken": "The privacy journal in the documents folder breaks: an entry does not verify. Entries after "
     "the break are set aside; only the hides among them are kept.",
@@ -641,7 +681,10 @@ def run_cli(
             f"Snapshot #{manifest['generation']} of {manifest['day']}, privacy journal "
             f"#{start['seq']} {start['hash'][:8]}."
         )
-        say(f"Open {_service_place(cfg)} and find its latest daily line.")
+        say(
+            f"Open {_service_place(cfg)} and find the pinned status card, or the latest status message or daily line "
+            "if none is pinned."
+        )
         typed = _ask_typed(ask, say)
         chain = check_chain(key, cfg.documents_dir, start)
         found = problems(manifest, typed, chain, start)
@@ -718,8 +761,8 @@ def leave_hold(cfg: Config, *, say: Callable[[str], object] = print, agent_loade
 
 def _ask_typed(ask: Callable[[str], str], say: Callable[[str], object]) -> Typed:
     while True:
-        generation = ask("Snapshot number from that line: ")
-        head = ask("Privacy journal from that line (number and 8 characters): ")
+        generation = ask("Snapshot number from there: ")
+        head = ask("Privacy journal from there (number and 8 characters): ")
         try:
             return parse_typed(generation, head)
         except ValueError as exc:

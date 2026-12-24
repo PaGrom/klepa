@@ -30,6 +30,9 @@ link_held = "I could not take that message just now. Please delete it and send i
 conversation_reset = "I didn't get to answer this message, and I started our conversation afresh. Please send it again."
 skipped = "I was away for more than a day, so I haven't answered your older messages. If something still matters, please write to me again."
 original_failed = "I couldn't send the file {name}. Please ask me again a bit later."
+forget_unsure = "About what you asked me to forget: I may not have cleared all of it from my notes, so it could still come up."
+forget_many = "On {when} you asked me to forget something. My notes mention it in many lines: {lines}. Clear them all? If you don't press within a day, they stay, and it could still come up."
+forget_many_button = "Clear all ({lines})"
 interim_listening = "🎧 listening…"
 interim_reading = "📄 reading…"
 interim_listened = "🎧 listened"
@@ -49,6 +52,8 @@ reminder_set = "Done, it is set: {when}, {who}."
 reminder_ask = "Set this reminder? {text} · {who} · {when}"
 reminder_button = "Set it"
 reminder_not_set = "Couldn't set the reminder: that time has passed."
+reminder_not_set_dropped = "Couldn't set the reminder: that was dropped in the meantime."
+reminder_not_set_done = "Couldn't set the reminder: that is done already."
 reminder_for_you = "for you"
 reminder_for_both = "for you both"
 reminder_cancelled_by = "{who} cancelled your reminder: {text}"
@@ -184,8 +189,8 @@ words = ["birth"]
 # #786: a member named in what a person says (klepa_core/called.py). short: the names of one person, a line each (with a
 # stem where a letter falls out, or a case that changes one); doubtful: a name's forms that are everyday words too, here
 # or in another of the family's languages, and count only with a capital inside a sentence; everyone: phrases that ask
-# for the whole family; asking: how the words that ask for a reminder begin; endings: what takes the place of a name's
-# last letter in its cases, by how the name ends, "-" for one that keeps it
+# for the whole family; asking: how the words that ask for a reminder begin; at_once: phrases for right now (#832);
+# endings: what takes the place of a name's last letter in its cases, by how the name ends, "-" for one that keeps it
 [names]
 short = [
     "Alexander Alex Sasha",
@@ -246,6 +251,31 @@ everyone = ["remind us", "us both", "both of us", "all of us", "us all"]
 asking = ["remind", "nudge", "ping", "notif"]
 for_all = ["for everyone", "for everybody", "for all", "for us", "for both of us", "for the whole family", "for the family", "for our family", "with everyone", "with everybody", "with the family", "let everyone know", "let everybody know", "everyone should know", "so everyone knows", "tell everyone", "make it shared"]
 
+# whether what a person said asks for a reminder of somebody they do not name ("remind her now too", #832; with asking
+# of names): whole words or phrases, but past and noun, which are how a word begins
+# at_once, again: with a request; alone: a request by itself, also before every or until; them: another person, no name
+# self, past, refusing: the words around ask for nothing, but a refusing one after until, or before forget
+# can: a question with one of these is a request; polite: says nothing here
+# tell: a verb that with "now" sends somebody word; also: with a person and "now" alone, "and her now too"
+# about: "remind again what it says" asks to be told
+[asks]
+at_once = ["now", "right away", "at once", "immediately"]
+alone = ["now", "now too", "now as well", "right now", "right now too", "right now as well", "and now", "one more now", "now again", "right away", "at once", "immediately"]
+every = ["and every", "and then every"]
+again = ["again", "once more", "one more time"]
+them = ["her", "him", "them"]
+self = ["me", "myself", "i am", "i m", "im sad", "im at", "im busy", "i will", "i ll", "i have", "i ve", "i already", "i just", "i told"]
+past = ["reminded", "pinged", "nudged", "notified"]
+noun = ["reminder"]
+refusing = ["not", "no", "don", "dont", "never", "stop", "enough", "cancel", "remove", "delete"]
+until = ["until", "till"]
+forget = ["forget"]
+can = ["can you", "could you", "will you", "would you"]
+polite = ["please", "pls", "yes", "yeah", "ok", "okay"]
+tell = ["tell", "ping", "nudge"]
+also = ["and", "too", "also", "as well", "right", "again"]
+about = ["what", "when", "where", "how", "who", "which", "why"]
+
 [progress]
 reading = "📄 reading: {done} of {total} {of_units}…"
 read = "📄 read {total} {units}"
@@ -270,7 +300,7 @@ move_report = "📦 The move is done: the old Klepa was silent {minutes} min.\nR
 restore_done_button = "Leave the restore"
 restore_left = "Restore is done; Klepa is working again."
 resume_button = "Resume"
-not_yet = "The mechanic arrives in a later stage. For now I send alerts and the daily line, and the Status button shows how things are."
+not_yet = "The mechanic arrives in a later stage. For now I send alerts, and the pinned card and the Status button show how things are."
 model_gone = "⚠️ The account no longer has the model {model}: people get an apology until you pick another. Pick one the account offers:"
 model_gone_unlisted = "⚠️ The account no longer has the model {model}: people get an apology until you pick another. The account's models could not be read: run\n{klepa} host models --config {config}\nput one in host.model, then\n{klepa} service restart --config {config}"
 model_switching = "Switching to {model}: Klepa restarts and checks it, a few minutes."
@@ -290,13 +320,37 @@ upgrade_stuck = "🆘 The upgrade to {version} failed, and going back failed too
 button_expired = "This button no longer works."
 all_good = "✅ All good"
 attention = "⚠️ Needs attention"
-line = "{headline} · host: {host} · last intake: {last_intake} · snapshot: {snapshot} · documents folder: {documents} · waiting to copy: {pending_copies} · copy conflicts: {failed_copies} · unconfirmed sends in 48 h: {unknown_sends} · not delivered in 48 h: {undelivered} · unprocessed: {inbox} · stuck readings: {stuck} · not read: {unread} · disk: {disk} · Mac sleep: {sleep} · privacy: {privacy} · watchdog: {watchdog} · full path: {full_path} · bot blocked by: {blocked}"
-full_path_ok = "ok {at}"
-full_path_waited = "waited for the queue"
-full_path_waited_runs = "waited for the queue {runs} nights in a row"
-full_path_stale = "not run since {at}"
-full_path_off = "off"
-blocked_none = "nobody"
+card_months = "January, February, March, April, May, June, July, August, September, October, November, December"
+card_moment = "{day} {month}, {time}"
+card_checked = "Checked {at}"
+card_last_message = "Last message from the family: {at}"
+card_copy = "Copy of the data: {at}"
+card_disk = "Free on the disk: {gb} GB"
+card_pending = "Waiting to be copied into the documents folder: {count}"
+card_forgets = "Forgotten, but not fully cleared from the notes yet: {count}"
+card_restore = "To restore on another Mac:\nsnapshot {generation}, journal {seq} {hash}"
+card_more = "• And {count} more."
+card_restart = "To restart Klepa (in the Mac's Terminal):\n{klepa} service restart --config {config}"
+trouble_documents = "The documents folder is not available ({error}). New files are kept on the Mac and will be copied when it is back. Check that its disk is connected."
+trouble_copies = "Not copied into the documents folder: {count}. Other files already have their names there. Move those away and restart Klepa."
+trouble_unknown = "It is not known whether Klepa's messages arrived in the last two days: {count}. She will not repeat them by herself. Ask the family whether everything came."
+trouble_undelivered = "Messages not delivered in the last two days: {count}. A separate list says to whom and when."
+trouble_unread = "Files that could not be read: {count}. A separate list names them."
+trouble_snapshot_broken = "The last copy of the data is damaged. Klepa makes a new one at night; if this comes back, check the Mac's disk."
+trouble_snapshot_old = "There has been no fresh copy of the data for more than two days. Check that the disk has room, and restart Klepa."
+trouble_host_starting = "Klepa is starting and does not answer yet. There is nothing you need to do."
+trouble_host_hold = "Klepa does not answer now: she waits for her link to the model. Messages are not lost. If it takes long, restart her."
+trouble_host_paused = "Klepa is paused and answers nobody. To bring her back, press Resume."
+trouble_host_stopped = "Klepa has stopped and answers nobody. Press Resume; if that does not help, restart her."
+trouble_watchdog = "The Watchdog, which looks after Klepa, has been silent since {at}. Bring it back:\n{klepa} service install --config {config}"
+trouble_inbox = "Messages that have waited for more than an hour: {count}. Restart Klepa."
+trouble_stuck = "Files whose reading is stuck: {count}. Restart Klepa."
+trouble_disk = "The Mac's disk is almost full: {gb} GB left. Free at least {need} GB."
+trouble_sleep = "The Mac may fall asleep, and then Klepa goes silent. Keep it awake:\nsudo pmset -a disablesleep 1"
+trouble_full_path_failed = "A test file did not go the way a document goes; it failed at {step}. New files may not be read or found. Restart Klepa."
+trouble_full_path_stale = "The way of a document has not been checked since {at}. Restart Klepa."
+trouble_full_path_waited = "The check of a document's way waited for the queue {runs} nights in a row: something keeps the reading of files busy. Restart Klepa."
+trouble_blocked = "The bot is blocked by: {people}. Reminders and answers do not arrive there. Ask them to unblock the bot and write to it."
 attention_head = "Needs attention:"
 attention_unread = "Not read: {name} (received {when}): the file is kept, but nothing in it can be found."
 attention_unread_private = "Not read: a private file of {person} (received {when})."
@@ -308,23 +362,10 @@ attention_unread_hint = "To read a file again, send it to Klepa again."
 attention_repeat = "I will say it again in a day, or at once when something new comes up."
 attention_set_aside_button = "Stop listing these files"
 attention_set_aside_done = "Done: {count} unread file(s) left the list. They are still kept; to read one again, send it to Klepa again."
-full_path_failed = "failed at {step}"
 full_path_step_save = "saving"
 full_path_step_read = "reading"
 full_path_step_find = "search"
 full_path_step_delete = "deleting"
-snapshot = "#{generation} {hash} ({integrity})"
-privacy_head = "#{seq} {hash}"
-never = "none yet"
-no_snapshot = "none yet"
-ok = "ok"
-unavailable = "unavailable ({error})"
-host_off = "not connected"
-host_starting = "starting"
-host_running = "running"
-host_hold = "on hold: the adapter is silent"
-host_paused = "paused"
-host_stopped = "stopped"
 alert_documents_unavailable = "⚠️ The documents folder is not available ({error}). Files are still received and will be copied when it is back."
 alert_documents_timeout = "⚠️ The documents folder does not answer ({error}). macOS may be waiting for you to allow {interpreter}: look for a prompt on the Mac. Files are still received and will be copied when the folder answers."
 alert_permission_denied = "⚠️ macOS denies Core access to the documents folder ({error}). Allow {interpreter} in System Settings → Privacy & Security → Full Disk Access, or accept the macOS prompt. Then restart Core."
@@ -343,17 +384,14 @@ watchdog_down = "⚠️ Watchdog: Klepa has not been working for more than 10 mi
 watchdog_hung_restarted = "⚠️ Watchdog: Klepa hung for more than 10 minutes; I restarted her."
 watchdog_looping = "⚠️ Watchdog: Klepa keeps restarting."
 watchdog_back = "✅ Watchdog: Klepa is working again."
-watchdog_seen = "{minutes} min ago"
-watchdog_never = "not run yet"
-disk_free = "{gb} GB free"
-disk_unknown = "unknown"
-sleep_off = "disabled"
-sleep_on = "allowed"
-sleep_unknown = "unknown"
 alert_album_private_after_copy = "⚠️ An album became private after some of its files had been copied to the shared folder. Copied files: {count}. Please move them by hand."
 alert_host_failed = "⚠️ The host did not pass its check ({reason}). Until it does, nobody gets answers: new messages wait and are answered after."
 alert_host_silent = "⚠️ The host's adapter has been silent for three minutes, so the host is on hold. Until it is back, nobody gets answers: new messages wait and are answered after."
+alert_host_slow = "⏳ Klepa is taking longer than usual to start. She will answer as soon as she is up; messages wait until then. There is nothing you need to do."
 alert_host_exited = "⚠️ The host's gateway stopped by itself. Core starts it again; until it passes its check, new messages wait and are answered after."
+alert_host_request_refused = "⚠️ A person's message got no answer: the model's provider refused the request itself ({reason}). It is not the sign-in or the balance. If this comes back with other messages, it is a fault of mine: pass the word in brackets on to whoever looks after me."
+alert_host_conversation_begun_anew = "⚠️ The model's provider refused a request of one conversation ({reason}), and what it dislikes may stand in the conversation itself, where it would stop every later message too. I began that conversation anew and try the message again. My notes, reminders and files are all there; what was said in it before is no longer in my head."
+alert_channel_lost_paused = "⚠️ I am paused, and my link to Telegram keeps breaking off, so your Resume may not reach me. If it does not help, restart me\n{klepa} service restart --config {config}"
 alert_host_turn_failed = "⚠️ A person's message got no answer: the model failed ({reason}). If the reason is auth, the model's token stopped working: run\n{klepa} host login --config {config}\nIf it is billing, check the model account's credit and limits."
 alert_host_turn_refused = "⚠️ A person's message was refused before it reached the model ({reason}): they were asked to try again later, and the message got no answer."
 alert_names_unread = "⚠️ Telegram does not tell me the names of everyone in the family, and the model must not see last names, so nobody gets an answer until I know which to hide. I ask again every half minute. If this goes on, restart me\n{klepa} service restart --config {config}"
@@ -368,6 +406,7 @@ alert_egress_failed = "⚠️ The egress proxy does not start ({error}). The hos
 alert_processing_unavailable = "⚠️ Attachments are kept but not read ({missing}). They wait: once what is missing is installed and Core restarts, they are read."
 alert_memory_search_degraded = "⚠️ Memory search works by keywords only: the files of the local search are missing or changed. Notes are still kept. To fetch the files again: {command} host install --config {config}"
 alert_web_search_no_key = "⚠️ Web search is off: there is no Brave key. To store one: {command} web-search key --config {config}"
+alert_notes_search_off = "⚠️ What was to be forgotten is out of a member's notes, but OpenClaw's search still knows the old notes. So that member's notes are not searched for now; everything else works. Core keeps trying. Check the gateway:\n{klepa} host status --config {config}"
 module_card_needed_by = "Needed by: {modules}"
 module_card_needs = "It works only with: {modules}. What is missing comes with it; it gets nothing of theirs."
 module_needs_changed = "What the module {title} needs is not as it was when you asked. Nothing was installed: install it again."
@@ -413,6 +452,8 @@ module_unknown = "There is no such module or person; nothing changed."
 module_failed = "This did not work, and Core's log says why. Try again."
 alert_reading_stuck = "⚠️ The gateway did not take up a photo's or a scanned page's reading, five times. It waits until Core restarts; meanwhile search does not find that page."
 alert_reader_reset_failed = "⚠️ Core cannot reset the background reader's session in the gateway, so no photo or scan is read for now. Check the gateway:\n{klepa} host status --config {config}"
+alert_talk_reset_failed = "⚠️ Core cannot begin the talk of a member who came back anew in the gateway, so their messages wait without an answer. It is tried every half a minute; check the gateway:\n{klepa} host status --config {config}"
+alert_notes_still_off = "⚠️ After the restore Core could not look through a member's notes for what was to be forgotten, so Klepa does not use those notes for now. It is tried again every night; check the gateway:\n{klepa} host status --config {config}"
 alert_jobs_not_starting = "⚠️ The gateway refuses to start Klepa's background work: reading photos and scans, finding facts and deadlines in documents, the week's summary. It is tried again later; check the gateway:\n{klepa} host status --config {config}"
 alert_botapi_down = "⚠️ Klepa's own Telegram server does not answer, so messages to the family bot wait at Telegram, for up to a day. macOS is restarting the server. If it does not come back by itself, restart the Mac."
 alert_topics_unavailable = "⚠️ Tabs in the chats with Klepa did not turn on: messages go without tabs."

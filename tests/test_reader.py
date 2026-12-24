@@ -249,10 +249,8 @@ def test_a_launched_unit_is_launched_once_and_ends_with_its_turn(worker):
     assert states(conn) == {"p1#1": "done"}
 
 
-def test_a_unit_whose_launch_failed_counts_apart_backs_off_and_ends_held_with_an_alert(worker):
-    from klepa_core.host import reader as reader_module
-
-    reader, conn, clock, _, _, alerts, _ = worker
+def test_a_unit_whose_launch_failed_counts_apart_and_backs_off(worker):
+    reader, conn, _, _, _, _, _ = worker
     launches = []
 
     async def launch(message):
@@ -267,12 +265,136 @@ def test_a_unit_whose_launch_failed_counts_apart_backs_off_and_ends_held_with_an
     assert tuple(conn.execute("SELECT uncounted, attempts FROM reading").fetchone()) == (1, 0)
     asyncio.run(reader.step())
     assert len(launches) == 1  # backed off: not tried again at once
-    for _ in range(reader_module.UNCOUNTED_ATTEMPTS - 1):
-        clock.advance(max(reader_module.BACKOFF_SECONDS) + 1)
+
+
+@pytest.mark.parametrize("bad", [1, 3])
+@pytest.mark.parametrize("how", ["not taken", "refused at its start"])
+def test_units_that_are_always_refused_hold_no_other_up_and_are_given_up(worker, how, bad):
+    """Its own trouble, not the gateway's: the others are launched between its tries, and only then do these count."""
+    from klepa_core.host import reader as reader_module
+
+    reader, conn, clock, _, _, alerts, _ = worker
+    launches = []
+
+    async def launch(message):
+        row = conn.execute("SELECT evidence_id FROM reading WHERE host_message_id = ?", (message,)).fetchone()
+        name = "facts" if row is None else row[0]  # an extraction waits for the readings, not for a refused one
+        launches.append(name)
+        if not name.startswith("bad"):
+            if row is not None:
+                saved(conn, reader.current.reading_id, name)
+            reader.on_reply(message, ok=True, kind=None)
+        elif how == "refused at its start":
+            reader.on_reply(message, ok=False, kind=reader_module.BLOCKED)
+        return not name.startswith("bad") or how == "refused at its start"
+
+    reader.launch = launch
+    for index in range(bad):
+        photo(conn, f"bad{index}", "owner")
+        conn.execute("UPDATE evidence SET received_at = 'z' WHERE id = ?", (f"bad{index}",))  # the newest: first
+        reader.queue_reading(f"bad{index}", 1)
+    for minute in range(900):
+        if minute % 20 == 0:  # a photo now and then
+            photo(conn, f"p{minute}", "owner")
+            reader.queue_reading(f"p{minute}", 1)
         asyncio.run(reader.step())
-    assert len(launches) == reader_module.UNCOUNTED_ATTEMPTS
-    assert states(conn) == {"p1#1": "failed"}
+        clock.advance(60)
+    state = states(conn)
+    for index in range(bad):
+        assert state.pop(f"bad{index}#1") == "failed"
+        assert launches.count(f"bad{index}") <= 4 * reader_module.UNCOUNTED_ATTEMPTS
+    assert set(state.values()) == {"done"}
     assert "reading_stuck" in alerts.raised
+
+
+def test_a_parked_unit_waits_no_day_after_a_restart(worker):
+    from klepa_core.host import reader as reader_module
+
+    reader, conn, clock, _, _, _, _ = worker
+
+    async def launch(message):
+        return False
+
+    reader.launch = launch
+    photo(conn, "p1", "owner")
+    reader.queue_reading("p1", 1)
+    asyncio.run(reader.step())
+    reader.recover()
+    assert conn.execute("SELECT not_before FROM reading").fetchone()[0] <= clock() + reader_module.BACKOFF_SECONDS[-1]
+
+
+def test_a_gateway_that_refuses_every_job_costs_no_unit_its_tries(worker):
+    """#338: in a long outage the one waiting document was given up, and its facts never found."""
+    from klepa_core.host import reader as reader_module
+
+    reader, conn, clock, _, _, alerts, _ = worker
+
+    async def launch(message):
+        return False
+
+    reader.launch = launch
+    photo(conn, "p1", "owner")
+    reader.queue_reading("p1", 1)
+    for _ in range(3 * reader_module.UNCOUNTED_ATTEMPTS):
+        asyncio.run(reader.step())
+        clock.advance(max(reader_module.BACKOFF_SECONDS) + 1)
+    assert states(conn) == {"p1#1": "queued"}
+    assert "reading_stuck" not in alerts.raised
+    assert alerts.raised.count("jobs_not_starting") == 1
+
+
+def test_a_job_core_did_not_ask_for_is_no_refusal_of_the_gateways(worker):
+    from klepa_core.host import reader as reader_module
+
+    reader, conn, clock, _, _, alerts, _ = worker
+
+    async def launch(message):
+        return None  # no gateway runs
+
+    reader.launch = launch
+    photo(conn, "p1", "owner")
+    reader.queue_reading("p1", 1)
+    for _ in range(reader_module.LAUNCH_ALERT_AFTER):
+        asyncio.run(reader.step())
+        clock.advance(max(reader_module.BACKOFF_SECONDS) + 1)
+    assert "jobs_not_starting" not in alerts.raised
+
+
+def test_a_job_whose_prompt_was_built_runs_though_its_launch_failed(worker):
+    reader, conn, _, _, _, _, _ = worker
+
+    async def launch(message):
+        conn.execute(
+            "INSERT INTO host_run(run_id, boot_id, host_message_id, prompt_built_at) VALUES (?, 'b', ?, 1)",
+            (f"job-{message}", message),
+        )
+        return False  # no answer came in time
+
+    reader.launch = launch
+    photo(conn, "p1", "owner")
+    reader.queue_reading("p1", 1)
+    asyncio.run(reader.step())
+    assert states(conn) == {"p1#1": "running"}  # its end is still to come
+
+
+def test_a_late_reply_of_an_attempt_already_queued_again_changes_nothing(worker):
+    from klepa_core.host import reader as reader_module
+
+    reader, conn, clock, _, _, _, _ = worker
+    photo(conn, "p1", "owner")
+    reader.queue_reading("p1", 1)
+    asyncio.run(reader.step())
+    first = reader.current.message_id
+    reader.current.running_seconds = reader_module.READ_SECONDS
+    asyncio.run(reader.step())
+    clock.advance(1)
+    asyncio.run(reader.step())
+    assert reader.current is None or reader.current.message_id != first
+    before = states(conn)
+    reader.on_reply(first, False, "other")
+    asyncio.run(reader.step())
+    assert states(conn) == before
+    assert conn.execute("SELECT attempts FROM reading").fetchone()[0] == 0
 
 
 def test_a_week_whose_launch_failed_has_had_its_one_chance(worker):

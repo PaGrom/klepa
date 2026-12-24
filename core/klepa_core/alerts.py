@@ -35,7 +35,11 @@ DEFAULT_LIMITS: dict[str, float] = {
     "album_private_after_copy": 0,
     "host_failed": 3600,
     "host_silent": 3600,
+    "host_slow": 3600,  # #840: a gateway that is still coming up after two minutes
     "host_exited": 3600,
+    "host_request_refused": 3600,  # #815: the provider takes no request of the conversation, or of this message
+    "host_conversation_begun_anew": 3600,  # and what Core did about it
+    "channel_lost_paused": 6 * 3600,  # #323: Resume and every message come through the channel
     "host_turn_failed": 3600,
     "host_turn_refused": 3600,  # #334: a person was told the owner knows
     "names_unread": 6 * 3600,  # #349: without the names to mask nobody gets an answer
@@ -50,11 +54,14 @@ DEFAULT_LIMITS: dict[str, float] = {
     "processing_unavailable": 6 * 3600,
     "memory_search_degraded": 7 * 24 * 3600,  # #494 part C: said at a start; restarts do not repeat it
     "web_search_no_key": 7 * 24 * 3600,  # #63: the same
+    "notes_search_off": 7 * 24 * 3600,  # #627: OpenClaw's index still holds a line that was to be forgotten
     "module_missing": 24 * 3600,  # #635: each names every module it is true of
     "module_changed": 24 * 3600,
     "module_data_emptied": 24 * 3600,
     "reading_stuck": 6 * 3600,  # stage 2c-2: the background reader
     "reader_reset_failed": 3600,
+    "talk_reset_failed": 6 * 3600,  # #627: a member who came back waits for their talk to begin anew
+    "notes_still_off": 7 * 24 * 3600,  # #627: after a restore, notes that cannot be looked through; tried each night
     "jobs_not_starting": 6 * 3600,  # v3 1b-4: the gateway refuses the background units' jobs
     "botapi_down": 3600,  # an own Bot API server (#137)
     "topics_unavailable": 24 * 3600,  # the family bot's tabs could not be turned on or read

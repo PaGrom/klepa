@@ -256,6 +256,8 @@ def test_schema_51_to_52_keeps_everything(tmp_path, monkeypatch, make_config):
     with monkeypatch.context() as older:
         older.setattr(db, "_v52", lambda conn: None)
         older.setattr(db, "_v53", lambda conn: None)
+        older.setattr(db, "_v54", lambda conn: None)
+        older.setattr(db, "_v55", lambda conn: None)
         older.setattr(db, "_v56", lambda conn: None)
         db.migrate(conn)
     db.seed(conn, cfg)

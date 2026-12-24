@@ -1382,7 +1382,7 @@ def test_remind_takes_how_it_comes_again(box):
     turn(box, OWNER, "run-1", "remind me to give the dog its pill", 10)
     answer = remind(box, {"text": "dog pill", "date": "2027-01-16",
                           "comes_again": {"every": "day", "until_done": True}})  # fmt: skip
-    assert answer["comes_again"] == {"every": "day", "times": None}
+    assert answer["comes_again"] == {"every": "day", "until_done": True}
     remind(box, {"text": "oven", "date": "2027-01-15", "time": "18:00", "comes_again": {"every": "hour", "times": 2}})
     remind(box, {"text": "bins", "date": "2027-01-15", "time": "19:00"})
     remind(box, {"text": "pay", "date": "2027-01-15", "time": "20:00", "comes_again": {"every": "day"}})
@@ -1408,9 +1408,9 @@ def test_how_a_set_reminder_comes_again_changes_and_the_answer_says_so(box):
     answer = call(box, "plan", {"id": item, "remind": [{"comes_again": {"every": "day", "until_done": True}}]})
     [changed] = answer["reminders"]
     assert changed["status"] == "changed"
-    assert changed["comes_again"] == {"every": "day", "times": None}
+    assert changed["comes_again"] == {"every": "day", "until_done": True}
     assert changed["applies"] == "from its next time"  # nothing of it came yet: no promise of a repeat now
-    assert loose(box)[0]["reminders"][0]["comes_again"] == {"every": "day", "times": None}
+    assert loose(box)[0]["reminders"][0]["comes_again"] == {"every": "day", "until_done": True}
     assert call(box, "plan", {"id": item, "todo": False})["reminders"][0]["comes_again"] is None
     assert again_of(box[0].conn)[0][0] == 0
 
@@ -1450,7 +1450,8 @@ def test_a_change_says_when_an_occurrence_waiting_comes_again(box):
     reminders.clock = lambda: NOW + 3600  # 10:00: it came at 09:30
     reminders.fire_due()
     [listed] = loose(box)
-    assert (listed["reminders"], listed["waits_done"]) == ([], "2027-01-15")  # came, not done
+    [goes_on] = listed["reminders"]  # came, not done: it still comes
+    assert (goes_on["next"]["time"], listed["waits_done"]) == ("11:00", "2027-01-15")
     answer = call(box, "plan", {"id": item, "remind": [{"comes_again": {"every": "day", "until_done": True}}]})
     assert answer["reminders"][0]["applies"] == "now: the last one comes again"
 
@@ -3274,7 +3275,7 @@ def test_one_past_a_nearer_end_has_ended_too(box):
     assert [entry["status"] for entry in answer["reminders"]] == ["ended", "ended"]
 
 
-def test_nothing_is_kept_for_a_thing_already_done(box):
+def test_of_a_thing_already_done_only_what_is_still_ahead_is_kept(box):
     owner(box)
     both = [{"days_before": 1}, {}]
     call(box, "plan", {"text": "pay", "date": "2027-01-18", "remind": both})
@@ -3282,7 +3283,9 @@ def test_nothing_is_kept_for_a_thing_already_done(box):
     call(box, "done", {"id": "i1"})
     at(box, 2027, 1, 18, 8, 30)
     answer = call(box, "plan", {"id": "i1", "remind": both})
-    assert [entry["status"] for entry in answer["reminders"]] == ["ended", "ended"]
+    # named again, the one with a time ahead of it is wanted: it comes, and the answer says so (#828)
+    assert [entry["status"] for entry in answer["reminders"]] == ["ended", "kept"]
+    fired_at(box, 2027, 1, 18, 9, 0, 1)
 
 
 def bins_with_one_day_left(box):

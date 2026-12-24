@@ -18,17 +18,20 @@ import time
 import unicodedata
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .. import payments
 from ..called import says_for_all
 from ..db import transaction
 from ..events import EventLog
+from ..forgetting import Forgetting
 from ..gatekeeper.drafts import DraftRefused
 from ..gatekeeper.outbox import Outbox
 from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused, normalize
 from ..locale import common_words, day_parts
+from ..matters import item_visible
 from ..merge import reindex, resolve
 from ..modules.schema import is_typed, wanted, yes_or_no
 from ..nudges import NudgeRefused, Nudges
@@ -76,6 +79,7 @@ ARRANGE_TOOLS = ("make_pdf", "view_page")  # what an imported group's turn may c
 FILING_TOOLS = ("matters", "matter", "plan", "done", "ask_payment", "say_filed")  # a filing's turn (bills PR 2a)
 WEEK_TOOLS = ("write_week",)  # what a Monday summary's turn may call (stage 4b part 3)
 NUDGE_TOOLS = ("write_nudge",)  # what a morning's bill nudge's turn may call (bills PR 2b)
+FORGET_TOOLS = ("drop_note_lines",)  # what a look through a member's notes may call (#627)
 REMINDER_TOOLS = ("say_reminder",)  # what a reminder message's turn may call (2026-12-18)
 SAY_CHARS = 1000
 READ_LATER = (
@@ -184,6 +188,7 @@ class Caller:
     extraction: tuple[int, str] | None = None  # an extraction's turn (stage 3b): its id and its record
     week: int | None = None  # a Monday summary's turn (stage 4b part 3): its id
     nudge: int | None = None  # a morning's bill nudge's turn (bills PR 2b): its id
+    look: int | None = None  # a look through a member's notes for forgotten things (#627): its id
     reminder: int | None = None  # a reminder message's turn (2026-12-18): its reminder_words row
     arrange: tuple[int, tuple[str, ...]] | None = None  # an imported group's turn (#412): its id and its photos
     filing: tuple[int, str, str, bool] | None = (
@@ -196,8 +201,8 @@ class Caller:
     @property
     def background(self) -> bool:
         """The turn answers no words of a person's: Core started it."""
-        jobs = (self.reading, self.extraction, self.week, self.nudge, self.reminder, self.arrange, self.filing)
-        return any(job is not None for job in jobs)
+        jobs = (self.reading, self.extraction, self.week, self.nudge, self.look, self.reminder, self.arrange)
+        return any(job is not None for job in (*jobs, self.filing))
 
 
 @dataclass(frozen=True)
@@ -273,6 +278,7 @@ class ToolBox:
         self.reminders: Reminders | None = None  # stage 4a: the reminders Core keeps and sends
         self.week: Week | None = None  # stage 4b part 3: what's on this week
         self.nudges: Nudges | None = None  # bills PR 2b: the morning's bill nudges
+        self.forgetting: Forgetting | None = None  # #627: a forgotten thing's lines in the members' notes
         self.answers: QuickAnswers | None = None  # buttons under the model's question (the owner, 2026-12-04)
         self.workflows: Workflows | None = None  # stage 5: the procedures the family taught
         self.workflow_buttons: WorkflowButtons | None = None  # their cards, offers and runs
@@ -304,6 +310,12 @@ class ToolBox:
                 raise ToolRefused("a nudge may only write the nudge")
             raise ToolRefused("only a nudge writes it")
         if caller.nudge is not None:
+            return tool.run(self, caller, tool.check(params))
+        if (caller.look is not None) != (name in FORGET_TOOLS):  # before the parameters say anything (#627)
+            if caller.look is not None:
+                raise ToolRefused("a look through the notes may only name lines")
+            raise ToolRefused("only a look through the notes names lines")
+        if caller.look is not None:
             return tool.run(self, caller, tool.check(params))
         if (caller.week is not None) != (name in WEEK_TOOLS):  # before the parameters say anything
             if caller.week is not None:
@@ -601,8 +613,8 @@ class ToolBox:
             "JOIN import_group g ON g.host_message_id = h.host_message_id WHERE h.run_id = ?",
             (run_id,),
         ).fetchone()
-        if row is None:  # 2026-12-18: the background turn may be a reminder message's
-            return self._reminder(run_id, chat_id, message_id)
+        if row is None:  # #627: the background turn may be a look through a member's notes
+            return self._look(run_id, chat_id, message_id)
         if row["state"] != "running":
             raise ToolRefused("the arrange turn is over")
         records = tuple(
@@ -614,6 +626,22 @@ class ToolBox:
         mid = None if message_id is None else int(str(message_id))
         return Caller(run_id, str(row["person_id"]), chat_id, (str(row["space_id"]),), mid,
                       arrange=(int(row["id"]), records))  # fmt: skip
+
+    def _look(self, run_id: str, chat_id: int, message_id: object) -> Caller:
+        """A look through a member's notes (#627) acts for who asked first and sees no space: it may only name lines;
+        one that ended may do nothing."""
+        row = self.conn.execute(
+            "SELECT l.id, l.state, (SELECT f.asker FROM note_forget f WHERE f.look_no = l.look_no ORDER BY f.look_n "
+            "LIMIT 1) AS asker FROM host_run h JOIN note_look l ON l.host_message_id = h.host_message_id "
+            "WHERE h.run_id = ?",
+            (run_id,),
+        ).fetchone()
+        if row is None:  # 2026-12-18: the background turn may be a reminder message's
+            return self._reminder(run_id, chat_id, message_id)
+        if row["state"] != "running" or row["asker"] is None:
+            raise ToolRefused("the look is over")
+        mid = None if message_id is None else int(str(message_id))
+        return Caller(run_id, str(row["asker"]), chat_id, (), mid, look=int(row["id"]))
 
     def _reminder(self, run_id: str, chat_id: int, message_id: object) -> Caller:
         """A reminder message's turn (2026-12-18) acts for its recipient and may only say it, once; a turn no message is
@@ -1140,6 +1168,15 @@ def _write_nudge(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     return {"status": "written"}
 
 
+def _drop_note_lines(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    if box.forgetting is None or caller.look is None:
+        raise ToolRefused("no look here")
+    try:
+        return {"status": "noted", "lines": box.forgetting.name(caller.look, params["lines"])}
+    except Refused as exc:
+        raise ToolRefused(str(exc)) from None
+
+
 def _week(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     """The person's week from today to Sunday, for «what's on this week» on any day."""
     if box.week is None:
@@ -1356,16 +1393,45 @@ def _settle_fact(box: ToolBox, caller: Caller, item: dict[str, Any]) -> None:
         item |= settled_of_fact(box.conn, caller.person_id, key, today, zone)
 
 
+def _also_paid(box: ToolBox, caller: Caller, match: payments.Match, zone: tzinfo) -> list[dict[str, str]]:
+    return [
+        {"due_on": str(row["due_on"]), "on": datetime.fromtimestamp(marked, zone).date().isoformat()}
+        for row, _, marked in payments.paid_alike(box.conn, match)
+        if item_visible(box.conn, caller.person_id, row)
+    ]
+
+
 def _settle_record(box: ToolBox, caller: Caller, item: dict[str, Any]) -> None:
     """For a person's own turn only: a background reading takes the document as it is."""
     if box.knowledge is not None and caller.reading is None and caller.extraction is None:
         zone = box.knowledge.zone
         today = datetime.fromtimestamp(box.clock(), zone).date()
         item |= settled_of_record(box.conn, caller.person_id, item["id"], today, zone)
+        may = [
+            {"id": f"i{one.row['id']}", "row": f"p{one.row['period']}", "text": clean(str(one.row["text"])),
+             "due_on": str(one.row["due_on"]), "record": one.record}
+            | ({"sum": " and ".join(one.sums)} if one.sums else {})
+            | ({"also_paid": also} if (also := _also_paid(box, caller, one, zone)) else {})
+            for one in payments.may_pay(box.conn, item["id"], caller.spaces)
+            if item_visible(box.conn, caller.person_id, one.row)
+        ]  # fmt: skip
+        if may:
+            item["may_be_paid"] = may
+
+
+# #851: a receipt filed without a word left its bill open; asked, Klepa said that it was paid and left it so
+SAID_MAY_BE_PAID = (
+    "may_be_paid lists open bills that a document here may have paid (sum: what both papers name). When record shows "
+    "that very bill paid (the same supplier, after the bill), close it with done (id, row, evidence: record) as you "
+    "say so. also_paid: periods it may be the receipt of as well, marked paid that day: a payment made by then is "
+    "theirs. In doubt ask the person; never say it is paid and leave it open"
+)
 
 
 def _say_settled(items: Sequence[dict[str, Any]]) -> dict[str, str]:
-    return {"say": SAID_SETTLED} if any("paid" in item or "done" in item for item in items) else {}
+    said = [SAID_SETTLED] if any("paid" in item or "done" in item for item in items) else []
+    said += [SAID_MAY_BE_PAID] if any("may_be_paid" in item for item in items) else []
+    return {"say": ". ".join(said)} if said else {}
 
 
 def _fact_space(box: ToolBox, item: str) -> str:
@@ -1375,14 +1441,49 @@ def _fact_space(box: ToolBox, item: str) -> str:
     return "shared" if row is None else str(row[0])
 
 
+WORDS_MIN = 3  # characters: fewer stand in too many lines
+
+
+def _forget_words(box: ToolBox, caller: Caller, words: str) -> str:
+    """#627: something that is only in the asker's notes. It must stand in the message this turn answers, so that no
+    letter and no earlier message can have it forgotten."""
+    if box.forgetting is None:
+        raise ToolRefused("Klepa's memory is not available here")
+    wanted = normalize(words)
+    if len(wanted) < WORDS_MIN or not any(ch.isalnum() for ch in wanted):
+        raise ToolRefused(f"words need {WORDS_MIN} characters or more")
+    said = normalize(_own_message(box, caller, {}).text)
+    if re.search(rf"(?<!\w){re.escape(wanted)}(?!\w)", said) is None:
+        raise ToolRefused(
+            "the words are not in the person's message: copy them from it, or ask the person to say in their own words "
+            "what to forget"
+        )
+    with transaction(box.conn):
+        return box.forgetting.open_words(words.strip(), caller.person_id)
+
+
 def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     knowledge = _memory(box)
     undo = params.get("undo", False)
+    if ("item" in params) == ("words" in params) or (undo and "words" in params):
+        raise ToolRefused("give item or words, not both; undo takes the item")
     try:
-        (knowledge.restore if undo else knowledge.forget)(caller.spaces, caller.person_id, params["item"])
+        if "words" in params:
+            params = params | {"item": _forget_words(box, caller, params["words"])}
+        elif undo and params["item"].startswith("words:") and box.forgetting is not None:
+            with transaction(box.conn):
+                box.forgetting.undo_words(params["item"], caller.person_id)
+        else:
+            (knowledge.restore if undo else knowledge.forget)(caller.spaces, caller.person_id, params["item"])
     except Refused as exc:
         raise ToolRefused(str(exc)) from None
-    return {"status": "restored" if undo else "hidden", "item": params["item"]}
+    if undo:
+        return {"status": "restored", "item": params["item"]}
+    return {
+        "status": "hidden",
+        "item": params["item"],
+        "note": "out of use from now on; the notes are cleaned in the background",
+    }
 
 
 def _job_kind(row: sqlite3.Row) -> str | None:
@@ -1886,6 +1987,19 @@ TOOLS: tuple[Tool, ...] = (
         _write_nudge,
     ),
     Tool(
+        "drop_note_lines",
+        "Name the lines of the notes that state a thing to forget; Core takes them out.",
+        {
+            "lines": {
+                "type": "array",
+                "items": {"type": "array", "items": {"type": "integer"}},
+                "description": "[file, line, thing] by their numbers, one for each line; empty if there is none",
+            }
+        },
+        ("lines",),
+        _drop_note_lines,
+    ),
+    Tool(
         "week",
         "What awaits the person from today to Sunday, by day; reminders are in klepa__matters. summary: whether "
         "their summaries come.",
@@ -1940,9 +2054,12 @@ TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         "forget",
-        "Hide a fact or a habit Klepa remembers, by the id recall or remember gave; undo brings it back.",
-        {"item": {"type": "string"}, "undo": {"type": "boolean"}},
-        ("item",),
+        "Stop using a fact or a habit Klepa remembers, by the id recall or remember gave (item); undo brings it back. "
+        "Something that is only in the notes: by words, as the person said them in this message. It is "
+        "out of use, not erased: do not bring this up, but if the person asks whether the text is erased, say that it "
+        "is not.",
+        {"item": {"type": "string"}, "words": {"type": "string"}, "undo": {"type": "boolean"}},
+        (),
         _forget,
         removes=lambda params: not params.get("undo", False),
     ),

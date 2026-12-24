@@ -29,8 +29,8 @@ def rows(cfg, sql, *params):
 
 def test_an_original_becomes_a_stored_record_with_its_arrival(setup):
     cfg, root = setup
-    original(root, "raw/pasha/2026/11/Invoice.pdf", data=b"%PDF invoice", telegram_user_id=str(OWNER))
-    original(root, "raw/dasha/2026/11/Card.pdf", data=b"%PDF card", telegram_user_id="999", submitted_by="Dasha")
+    original(root, "raw/anton/2026/11/Invoice.pdf", data=b"%PDF invoice", telegram_user_id=str(OWNER))
+    original(root, "raw/nina/2026/11/Card.pdf", data=b"%PDF card", telegram_user_id="999", submitted_by="Nina")
     report = importer.run(cfg, root)
     assert (report.originals_new, report.problems) == (2, [])
     records = {row["original_name"]: row for row in rows(cfg, "SELECT * FROM evidence")}
@@ -43,12 +43,12 @@ def test_an_original_becomes_a_stored_record_with_its_arrival(setup):
     )
     assert json.loads(invoice["tags"]) == ["migrated"]
     assert invoice["authenticated_subject"] == "owner"
-    assert card["authenticated_subject"] == "owner"  # Dasha is no member here: the owner, and her name claimed
-    assert card["claimed_subject"] == cfg.locale.text("migrated_by").format(name="Dasha")
+    assert card["authenticated_subject"] == "owner"  # Nina is no member here: the owner, and her name claimed
+    assert card["claimed_subject"] == cfg.locale.text("migrated_by").format(name="Nina")
     assert (cfg.incoming_dir / invoice["incoming_path"]).read_bytes() == b"%PDF invoice"
     [arrival] = rows(cfg, "SELECT * FROM arrival WHERE evidence_id = ?", invoice["id"])
     assert (arrival["ingest_key"], arrival["chat_id"], arrival["message_id"]) == (
-        "vault:raw/pasha/2026/11/Invoice.pdf",
+        "vault:raw/anton/2026/11/Invoice.pdf",
         0,
         42,
     )
@@ -79,7 +79,7 @@ def test_a_note_is_a_read_text_record_that_is_never_copied(setup):
 
 def test_a_second_run_adds_only_what_changed(setup):
     cfg, root = setup
-    original(root, "raw/pasha/2026/11/Invoice.pdf")
+    original(root, "raw/anton/2026/11/Invoice.pdf")
     permit = note(root, "wiki/documents/Permit.md")
     note(root, "memory/2026-11-10.md", text="# Session\nPaid the bill.\n")
     importer.run(cfg, root)
@@ -100,8 +100,8 @@ def test_a_second_run_adds_only_what_changed(setup):
 
 def test_the_same_original_twice_is_one_record_with_two_arrivals(setup):
     cfg, root = setup
-    original(root, "raw/pasha/2026/11/Invoice.pdf", data=b"%PDF same")
-    original(root, "raw/pasha/2026/11/Invoice (1).pdf", data=b"%PDF same", telegram_message_id="43")
+    original(root, "raw/anton/2026/11/Invoice.pdf", data=b"%PDF same")
+    original(root, "raw/anton/2026/11/Invoice (1).pdf", data=b"%PDF same", telegram_message_id="43")
     report = importer.run(cfg, root)
     assert (report.originals_new, report.originals_known) == (1, 1)
     assert len(rows(cfg, "SELECT id FROM evidence")) == 1
@@ -110,7 +110,7 @@ def test_the_same_original_twice_is_one_record_with_two_arrivals(setup):
 
 def test_a_dry_run_writes_nothing(setup):
     cfg, root = setup
-    original(root, "raw/pasha/2026/11/Invoice.pdf")
+    original(root, "raw/anton/2026/11/Invoice.pdf")
     note(root, "wiki/documents/Permit.md")
     report = importer.run(cfg, root, dry_run=True)
     assert (report.originals_new, report.notes_new) == (1, 1)
@@ -132,7 +132,7 @@ def test_the_import_refuses_while_core_runs(setup):
 
 def test_the_vault_is_never_written(setup):
     cfg, root = setup
-    original(root, "raw/pasha/2026/11/Invoice.pdf")
+    original(root, "raw/anton/2026/11/Invoice.pdf")
     note(root, "wiki/documents/Permit.md")
     before = {path: path.stat().st_mtime_ns for path in root.rglob("*")}
     importer.run(cfg, root)
@@ -144,14 +144,14 @@ def test_the_command_prints_counts_and_problems_but_never_a_notes_text(setup, ca
 
     _, root = setup
     note(root, "wiki/documents/Permit.md")
-    (root / "raw/pasha/2026/11").mkdir(parents=True)
-    (root / "raw/pasha/2026/11/lonely.pdf").write_bytes(b"%PDF")
+    (root / "raw/anton/2026/11").mkdir(parents=True)
+    (root / "raw/anton/2026/11/lonely.pdf").write_bytes(b"%PDF")
     config = tmp_path / "config.toml"
     assert config.exists()
     assert main(["import-vault", "--config", str(config), "--vault", str(root), "--dry-run"]) == 0
     out = capsys.readouterr().out
     assert "notes 1 new" in out
-    assert "raw/pasha/2026/11/lonely.pdf: no sidecar" in out
+    assert "raw/anton/2026/11/lonely.pdf: no sidecar" in out
     assert "Valid until" not in out
 
 
@@ -189,9 +189,9 @@ def test_one_picture_kept_twice_as_photos_is_one_record(setup):
 
     cfg, root = setup
     first = jpeg(bill(), 87)
-    original(root, "raw/pasha/2026/12/photo.jpg", data=first)
-    original(root, "raw/pasha/2026/12/photo (1).jpg", data=recompressed(first), telegram_message_id="43")
-    original(root, "raw/pasha/2026/12/other.jpg", data=jpeg(bill("9 120,00"), 87), telegram_message_id="44")
+    original(root, "raw/anton/2026/12/photo.jpg", data=first)
+    original(root, "raw/anton/2026/12/photo (1).jpg", data=recompressed(first), telegram_message_id="43")
+    original(root, "raw/anton/2026/12/other.jpg", data=jpeg(bill("9 120,00"), 87), telegram_message_id="44")
     report = importer.run(cfg, root)
     assert (report.originals_new, report.originals_known) == (2, 1)
     assert len(rows(cfg, "SELECT ingest_key FROM arrival")) == 3
@@ -201,11 +201,11 @@ def test_photos_sent_within_a_minute_are_grouped_for_their_pdf(setup):
     """#412: the old Klepa kept a document photographed page by page as separate photos; the import groups them."""
     cfg, root = setup
     photo = {"mime_type": "image/jpeg", "telegram_user_id": str(OWNER)}
-    original(root, "raw/pasha/2026/12/report 1.jpg", data=b"jpeg one", received_at="2026-12-01T10:00:00+01:00",
+    original(root, "raw/anton/2026/12/report 1.jpg", data=b"jpeg one", received_at="2026-12-01T10:00:00+01:00",
              telegram_message_id="50", **photo)  # fmt: skip
-    original(root, "raw/pasha/2026/12/report 2.jpg", data=b"jpeg two", received_at="2026-12-01T10:00:20+01:00",
+    original(root, "raw/anton/2026/12/report 2.jpg", data=b"jpeg two", received_at="2026-12-01T10:00:20+01:00",
              telegram_message_id="51", **photo)  # fmt: skip
-    original(root, "raw/pasha/2026/12/Invoice.pdf", data=b"%PDF invoice", received_at="2026-12-01T10:00:30+01:00")
+    original(root, "raw/anton/2026/12/Invoice.pdf", data=b"%PDF invoice", received_at="2026-12-01T10:00:30+01:00")
     assert importer.run(cfg, root, dry_run=True).groups == 0
     report = importer.run(cfg, root)
     assert report.groups == 1
@@ -220,7 +220,7 @@ def test_the_importer_sets_imported_at(setup):
     import time
 
     cfg, root = setup
-    original(root, "raw/pasha/2026/11/voice.ogg", data=b"OggS", mime_type="audio/ogg")
+    original(root, "raw/anton/2026/11/voice.ogg", data=b"OggS", mime_type="audio/ogg")
     before = time.time()
     importer.run(cfg, root)
     [record] = rows(cfg, "SELECT kind, imported_at FROM evidence WHERE channel = 'vault'")

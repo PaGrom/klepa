@@ -1,7 +1,7 @@
 """Daily jobs at a local time of day, with one catch-up run after sleep or downtime.
 
 A job is marked as run for the day before it starts, so a job that brings Core down is not repeated in a
-loop; a missed day is visible in the daily line instead.
+loop; a missed day is visible on the status card instead.
 """
 
 from __future__ import annotations

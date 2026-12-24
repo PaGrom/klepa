@@ -65,3 +65,43 @@ def test_no_second_job_while_an_upgrade_runs(make_config, tmp_path):
     finally:
         os.close(held)
     assert calls == []
+
+
+def test_core_sees_an_upgrade_that_began_before_it_until_it_is_over(make_config):
+    """#840: the upgrade tells its own end, so Core keeps its alarms of the gateway back while it runs."""
+    from klepa_core.app import acquire_lock
+    from klepa_core.upgrade import LOCK_NAME
+
+    cfg = make_config()
+    now = [0.0]
+    lock = cfg.data_dir / LOCK_NAME
+    assert not upgrade_job.UnderWay(cfg, mono=lambda: now[0])()
+    assert not lock.exists()  # a look makes nothing
+
+    held = acquire_lock(lock)
+    under_way = upgrade_job.UnderWay(cfg, mono=lambda: now[0])
+    assert under_way()
+    os.close(held)
+    assert not under_way()
+    held = acquire_lock(lock)  # the look let it go, and the next upgrade is not one that Core began in
+    try:
+        assert not under_way()
+    finally:
+        os.close(held)
+
+
+def test_an_upgrade_that_hangs_keeps_the_alarms_back_no_longer_than_its_gate_lasts(make_config):
+    from klepa_core.app import acquire_lock
+    from klepa_core.upgrade import GATE_SECONDS, LOCK_NAME
+
+    cfg = make_config()
+    now = [0.0]
+    held = acquire_lock(cfg.data_dir / LOCK_NAME)
+    try:
+        under_way = upgrade_job.UnderWay(cfg, mono=lambda: now[0])
+        now[0] = GATE_SECONDS + 30
+        assert under_way()
+        now[0] = GATE_SECONDS + 61
+        assert not under_way()
+    finally:
+        os.close(held)

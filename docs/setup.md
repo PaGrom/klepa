@@ -89,7 +89,7 @@ flowchart TD
     ST["start<br/>installs the launchd agents, waits until the model answers (up to 10 minutes)"]
 ```
 
-- One bot or two (`--service-bot family|separate` without a terminal). With one bot, alerts, the daily line and the
+- One bot or two (`--service-bot family|separate` without a terminal). With one bot, alerts, the status card and the
   Status button come to a "System" tab in the owner's chat with the family bot: no second token, no code. Only the
   owner's chat gets tabs ("Klepa" and "System"); every other member's chat stays a plain chat. Its price:
   a broken family bot (a revoked token, another program polling it) cannot say so itself. With two bots, a second bot

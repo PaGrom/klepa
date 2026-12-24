@@ -122,68 +122,6 @@ async def test_status_button_works_once_and_only_for_the_owner(running, service_
     assert [answer.get("text") for answer in service_tg.answered] == [EXPIRED, None, EXPIRED]
 
 
-async def test_daily_line_waits_when_a_status_went_out_lately(running):
-    bot, outbox, events, now = running
-    assert await bot.send_status("status:system-tab")  # the first start's line, 13 minutes before 09:00
-    await outbox.send_due()
-    now[0] += 13 * 60
-    await bot.send_daily_line("2026-10-05")
-    assert not bot.queued("daily:2026-10-05")
-    assert "daily_line_skipped" in events.kinds()
-    now[0] += 12 * 3600  # a day later the line is due again
-    await bot.send_daily_line("2026-10-06")
-    assert bot.queued("daily:2026-10-06")
-
-
-@pytest.mark.parametrize(("hours", "skipped"), [(12 - 1 / 3600, True), (12, False)])
-async def test_the_quiet_after_a_status_line_ends_at_twelve_hours(running, hours, skipped):
-    bot, outbox, _, now = running
-    now[0] = float(int(now[0]))
-    assert await bot.send_status("status:press:x")
-    await outbox.send_due()
-    now[0] += hours * 3600
-    await bot.send_daily_line("2026-10-05")
-    assert bot.queued("daily:2026-10-05") is not skipped
-
-
-async def test_a_status_line_that_never_arrived_does_not_silence_the_morning(running, service_tg):
-    """#252: queued at a boot without a network, it silenced the 09:00 line; the owner had seen neither."""
-    bot, outbox, _, now = running
-    service_tg.fail("sendMessage", status=400, description="Bad Request: no")
-    assert await bot.send_status("status:system-tab")
-    now[0] += 60
-    await bot.send_daily_line("2026-10-05")  # still queued
-    assert bot.queued("daily:2026-10-05")
-    await outbox.send_due()  # the first is refused, the morning's arrives
-    now[0] += 60
-    await bot.send_daily_line("2026-10-06")
-    assert not bot.queued("daily:2026-10-06")
-
-
-async def test_a_morning_line_that_needs_attention_goes_all_the_same(running):
-    """#251 I2: the owner pressed Status in the evening; overnight something went wrong."""
-    bot, outbox, _, now = running
-    assert await bot.send_status("status:press:x")
-    await outbox.send_due()
-    now[0] += 11 * 3600
-
-    async def unwell():
-        return Probe(False, "OSError")
-
-    bot.probe = unwell
-    await bot.send_daily_line("2026-10-05")
-    assert bot.queued("daily:2026-10-05")
-
-
-async def test_a_status_from_the_future_does_not_silence_the_morning(running):
-    bot, outbox, _, now = running
-    assert await bot.send_status("status:press:x")
-    await outbox.send_due()
-    now[0] -= 3600  # the wall clock went back
-    await bot.send_daily_line("2026-10-05")
-    assert bot.queued("daily:2026-10-05")
-
-
 async def test_moved_group_and_expired_presses_do_nothing(running, service_tg, service_api):
     bot, outbox, _, now = running
     assert await bot.send_status("daily:2026-10-05")
@@ -264,7 +202,7 @@ async def test_pause_and_resume_buttons_hold_and_restart_the_host(running, setup
     await outbox.send_due()
     assert (bot.supervisor.state, bot.supervisor.paused) == (GatewayState.HOLD, True)
     second = service_tg.sent[-1]
-    assert "host: paused" in second["params"]["text"]
+    assert "Klepa is paused" in second["params"]["text"]
     buttons = second["params"]["reply_markup"]["inline_keyboard"][0]
     assert [button["text"] for button in buttons] == ["Status", "Resume"]
     service_tg.press(OWNER, second["message"], buttons[1]["callback_data"])
@@ -910,7 +848,7 @@ async def test_only_messages_core_failed_to_send_are_told(running, setup):
     _failed_send(conn, "host", 222222, "held_expired", at, origin="host")
     _failed_send(conn, "copy", 222222, "snapshot", at)
     assert not bot.send_attention()
-    assert "not delivered in 48 h: 0" in bot.health.line(Probe(True))[0]
+    assert "not delivered" not in bot.health.check(Probe(True)).card
     _failed_send(conn, "card", 222222, "400", at, method="sendDocument")
     assert bot.send_attention()
 

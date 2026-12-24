@@ -48,6 +48,7 @@ def test_the_brief_holds_what_the_watchdog_needs_and_never_the_token(beacon):
         "texts": {key: cfg.locale.service_text(key) for key in ALERT_KEYS},
         "core_version": __version__,
         "host": None,
+        "host_reason": None,
         "thread": None,
         "mark": None,
     }
@@ -111,6 +112,17 @@ def test_the_brief_names_cores_version_and_the_gate(make_config):
     brief = json.loads((cfg.data_dir / BRIEF_NAME).read_text())
     assert brief["core_version"] == __version__
     assert brief["host"] == "RUNNING"
+
+
+def test_the_brief_names_why_the_gateway_failed_last(make_config):
+    """#840: a rollback puts the databases back, and the events with them. The upgrade's log keeps the reason."""
+    cfg = make_config()
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    db.seed(conn, cfg)
+    Beacon(cfg, conn, EventLog(conn), host_state=lambda: "STARTING", host_reason=lambda: "no_heartbeat").write()
+    brief = json.loads((cfg.data_dir / BRIEF_NAME).read_text())
+    assert (brief["host"], brief["host_reason"]) == ("STARTING", "no_heartbeat")
 
 
 def test_the_brief_without_a_host_has_no_gate(make_config):

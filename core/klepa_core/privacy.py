@@ -3,7 +3,7 @@
 Every hide and unhide a person asks for is an entry of a hash chain: each entry's hash covers the previous one's, and
 the entry with its hash is signed with the snapshot key. The rows live in core.db, written in the same transaction as
 the change. Each entry is also mirrored as a file into the documents folder, so a restore from an older snapshot can
-apply what was hidden after it; the chain's head is in every snapshot manifest and in the daily line, so a journal cut
+apply what was hidden after it; the chain's head is in every snapshot manifest and on the status card, so a journal cut
 short or swapped for an older one is seen. Entries hold ids, actions and spaces only, never a family's text.
 """
 

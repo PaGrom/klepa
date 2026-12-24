@@ -26,7 +26,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 from zoneinfo import ZoneInfo
 
 from . import releases
@@ -110,12 +110,20 @@ def runtime_pins(python: Path, run: Runner) -> str:
 def gate_passed(brief: Mapping[str, Any] | None, version: str, since: float, has_host: bool) -> bool:
     """The new Core's own brief, written after the switch, with its gateway RUNNING: a brief the old Core left never
     passes."""
+    return _of_the_new_core(brief, version, since) and (not has_host or brief.get("host") == "RUNNING")
+
+
+def gate_reason(brief: Mapping[str, Any] | None, version: str, since: float) -> str | None:
+    """Why the new Core's gateway failed last, by its own brief: the rollback puts its events away (#840)."""
+    reason = brief.get("host_reason") if _of_the_new_core(brief, version, since) else None
+    return reason if isinstance(reason, str) else None
+
+
+def _of_the_new_core(brief: Mapping[str, Any] | None, version: str, since: float) -> TypeGuard[Mapping[str, Any]]:
     if not isinstance(brief, Mapping) or brief.get("core_version") != version:
         return False
     beat = brief.get("beat_at")
-    if not isinstance(beat, int | float) or beat <= since:
-        return False
-    return not has_host or brief.get("host") == "RUNNING"
+    return isinstance(beat, int | float) and beat > since
 
 
 def _read_brief(data_dir: Path) -> Any:
@@ -549,7 +557,8 @@ class _Switch:
                     self.owner.tell("upgrade_done", version=self.to)
                     passed = True
                 else:
-                    steps(f"Klepa {self.to} did not pass its start gate")
+                    reason = gate_reason(_read_brief(cfg.data_dir), self.to, since)
+                    steps(f"Klepa {self.to} did not pass its start gate" + (f": {reason}" if reason else ""))
         except BaseException as exc:  # anything at all: Core must not stay down
             steps(f"the upgrade stopped: {type(exc).__name__}: {exc}")
         if not passed:

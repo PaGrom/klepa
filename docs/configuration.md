@@ -110,14 +110,14 @@ Optional (#63). [Architecture](architecture.md#web-search) says what a search ma
 |---|---|---|
 | `snapshot_at` | `"03:30"` | Local time (`HH:MM`) of the daily signed snapshot of `core.db`. `"off"` disables it. |
 | `full_path_at` | `"03:50"` | Local time of the daily full path: a test file saved, read, found and deleted in the service space `test`. `"off"` disables it. Needs processing. |
-| `daily_line_at` | `"09:00"` | Local time of the service bot's daily line. `"off"` disables it. The line needs the service bot. |
+| `daily_line_at` | `"09:00"` | Local time of the daily check: the service bot's [status card](architecture.md#service-bot-and-health) is brought up to date, silently, and the owner gets a message only when something is wrong. `"off"` disables the check, its message and the card; the Status button still answers. Needs the service bot. |
 | `release_check_at` | `"10:30"` | Local time of the daily look for a newer Klepa release on GitHub (a plain GET of the public releases API; nothing about the install is sent). A newer one is offered once, with «Upgrade» and «Not now». `"off"` disables it. Needs the service bot. |
 
 ## `[service_bot]`
 
 Optional. Without it Core runs without a service bot, and alerts are only logged. It has two forms:
 
-- **One bot:** `in_family = true` and nothing else. Alerts, the daily line and the Status button come to a "System"
+- **One bot:** `in_family = true` and nothing else. Alerts, the status card and the Status button come to a "System"
   tab in the owner's chat with the family bot ([architecture](architecture.md#service-bot-and-health)). No binding
   is needed, and `service-bot bind` refuses to run. A broken family bot cannot report itself.
 - **Two bots:** the keys below.

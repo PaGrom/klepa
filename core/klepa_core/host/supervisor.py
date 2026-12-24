@@ -17,6 +17,7 @@ sleeps, so a sleep never looks like a silent adapter.
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import secrets
 import sqlite3
@@ -35,6 +36,8 @@ from ..signing import canonical_json
 from .agents import MAIN
 from .ledger import after_pause
 from .queue import HostQueue
+
+log = logging.getLogger(__name__)
 
 REQUIRED_HOOKS = frozenset(
     {
@@ -94,6 +97,10 @@ class HostTiming:
     # a full heartbeat within this of the start. The spec's 30 s (4.6) cut healthy gateways off on a busy Mac: four
     # starting at once took up to 30.2 s, one alone 7 to 13 (#554)
     first_heartbeat: float = 60.0
+    # A gateway that is still coming up is no failure (#840): its 60 s count from when it has started, and all of it,
+    # its first heartbeat and "started", has this long. A busy Mac took 32 s for one import of OpenClaw's alone
+    start_most: float = 300.0
+    slow_start: float = 120.0  # after this long the owner reads that it takes longer than usual
     probe: float = 60.0  # the live probe: a gateway back from a long outage may wait 30 s before it polls again
     # A gateway that replaces a dead one (OpenClaw 2026.10) holds the probe chat for about a minute while the dead
     # process's lease on its interrupted send runs out; its owner record goes stale after 90 s.
@@ -144,8 +151,11 @@ class GatewayControl(Protocol):
         """The running gateway process, as something that compares equal only to itself; None when none runs.
         Raises GatewayUnknown when the answer cannot be read."""
 
-    async def ready(self) -> str | None:
-        """None once the gateway reports ready, else the reason it is not."""
+    async def started(self) -> bool:
+        """One look: the gateway says that it has started."""
+
+    async def ready(self, within: float | None = None) -> str | None:
+        """None once the gateway reports ready, else the reason it is not, after so many seconds at the most."""
 
     def login_state(self) -> str | None:
         """ "busy" while the owner's host login holds OpenClaw's state, "stopped" once after it stopped the gateway,
@@ -312,6 +322,7 @@ class Supervisor:
         # adapter knows them by these keys. Set by the app.
         self.agent_probe: Callable[[str, float], Awaitable[Mapping[str, Any] | None]] | None = None
         self.forget_session: Callable[[str], Awaitable[object]] | None = None
+        self._forgets: set[asyncio.Task[Any]] = set()
         self.probe_key: str | None = None
         self.model_probe_key: str | None = None
         # #494: the agent the model probe runs on: a member's, whose sign-in is inherited from main
@@ -348,9 +359,27 @@ class Supervisor:
         self._repairing: str | None = None  # why the gateway failed, while a repair of it is under way
         self._gave_up = False  # the attempts are spent: the owner's Resume decides
         self._held_since: float | None = None
+        self._stopping = False  # Core stops its gateway now
+        self.last_failure: str | None = None  # why the gate failed last, until it runs: the brief's, for an upgrade
+        self.upgrading: Callable[[], bool] = lambda: False  # an upgrade that began before Core did is under way
+        self._untold: tuple[str, dict[str, object]] | None = None  # what the owner was not told during it
+        self._new_start()
+
+    def _new_start(self) -> None:
+        """A start begins: how long it takes counts from here."""
+        self._start_began = self.mono()
+        self._start_process: object | None = None  # the first process seen in it
+        self._start_looked = float("-inf")
+        self._coming_up_at = self._start_began  # when it was last seen coming up
+        self._has_started = False
+        self._start_over = False  # it has started, or that process is gone: nothing more to wait for
+        self._slow_told = False
 
     # ---- inputs --------------------------------------------------------------------------------------------------
     def on_heartbeat(self, boot_id: str, payload: Mapping[str, Any]) -> list[str]:
+        if self._stopping:  # the last word of the one that failed, and maybe not its very last (#840)
+            self.failed_boot = boot_id
+            return []
         self.seen_boot = boot_id
         problems = check_heartbeat(payload, self.expect)
         if problems != self._problems.get(boot_id):  # log a change, not every beat
@@ -371,6 +400,8 @@ class Supervisor:
                 self._stop_reason = f"heartbeat:{problems[0]}"
             return problems
         self.last_heartbeat = self.mono()
+        if self.state is GatewayState.STARTING and self._has_started and self.boot_id not in (None, boot_id):
+            self._new_start()  # it had started, and another came in its place
         self.boot_id = boot_id
         if self.paused:
             return []
@@ -430,6 +461,7 @@ class Supervisor:
         self.failed_boot = None
         self.gated_boot = None
         self._repairs.clear()  # the owner looked: repair gets its attempts back
+        self._channel_losses.clear()  # those of the pause do not count against the host now
         self._gave_up = False
         self._repairing = None
         if self._stopped:
@@ -455,7 +487,7 @@ class Supervisor:
         return self.state in (GatewayState.HOLD, GatewayState.STOPPED)
 
     def describe(self) -> str:
-        """The service text key of the state, for the status line."""
+        """The service text key of the state, for the status card."""
         if self.state is GatewayState.HOLD:
             return "host_paused" if self.paused else "host_hold"
         return f"host_{self.state.value.lower()}"
@@ -473,6 +505,7 @@ class Supervisor:
     async def _loop(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
             await self._sync_channel()
+            self._tell_kept()
             if self._stop_reason is not None:
                 reason, self._stop_reason = self._stop_reason, None
                 await self._fail(reason)
@@ -499,6 +532,10 @@ class Supervisor:
             await self._fail(f"start: {problem}")
             return
         self._stopped = False
+        # what runs now is judged by what it says from here on; one that was not replaced beats again within seconds
+        self.seen_boot = self.boot_id = self.failed_boot = None
+        self.last_heartbeat = None
+        self._new_start()
 
     async def _watch_process(self) -> bool:
         """Core's own gateway: one that exited is started again, and a new process passes the gate again (spec
@@ -519,7 +556,7 @@ class Supervisor:
             # Core starts nothing; once it is done, the gateway starts again with the token.
             self._start_wanted = login == "stopped"
             if not self.paused:
-                self.gated_boot = None
+                self._forget_boots()  # its last heartbeat is still fresh, and no word of a gateway that runs
                 self._set(GatewayState.STARTING, "login")
             return True
         if process is None:
@@ -529,8 +566,7 @@ class Supervisor:
             if len(self._exits) >= RESTARTS_AFTER_EXIT:
                 self._stop_reason = "exited_repeatedly"  # STOPPED until Resume: starting it again does not help
                 return True
-            if self.alerts is not None:
-                self.alerts.raise_("host_exited")
+            self._tell("host_exited")
             self._start_wanted = True
             if not self.paused:
                 self.gated_boot = None
@@ -594,13 +630,17 @@ class Supervisor:
                 if not await self._close_channel():
                     self._stop_reason = "channel_stop_unconfirmed"
                     return
-                if self.paused:  # a channel lost while paused opens again; it is no failure of the gate's gateway
-                    return
                 self._channel_losses.append(now)
                 while now - self._channel_losses[0] > CHANNEL_LOSS_WINDOW_SECONDS:
                     self._channel_losses.popleft()
-                if len(self._channel_losses) >= CHANNEL_LOSSES:
+                again = len(self._channel_losses) >= CHANNEL_LOSSES
+                if again:
                     self._channel_losses.clear()
+                if self.paused:  # a channel lost while paused opens again; it is no failure of the gate's gateway
+                    if again and self.alerts is not None:  # but Resume comes through it: the owner hears (#323)
+                        self.alerts.raise_("channel_lost_paused")
+                    return
+                if again:
                     self._stop_reason = "channel_lost"
                     return
                 self.gated_boot = None
@@ -682,8 +722,7 @@ class Supervisor:
             reason = self.reason or self._repairing or "unknown"  # the failure there now (#161)
             self._repairing = None  # a later recovery is no repair of Core's
             self.events.log("repair_gave_up", {"reason": reason, "attempts": len(self._repairs)})
-            if self.alerts is not None:
-                self.alerts.raise_("repair_gave_up", reason=reason, attempts=len(self._repairs))
+            self._tell("repair_gave_up", reason=reason, attempts=len(self._repairs))
             return False
         await self._repair(now)
         return True
@@ -697,7 +736,7 @@ class Supervisor:
         self.events.log("repair_attempt", {"reason": self.reason, "attempt": len(self._repairs)})
         self.failed_boot = None
         self.gated_boot = None
-        await self.control.stop()
+        await self._stop_gateway()
         if self.paused:  # the owner pressed Pause while it stopped: Pause wins, and the gateway stays down
             self._stopped = True
             self._repairing = None
@@ -716,21 +755,38 @@ class Supervisor:
 
     async def _gate(self) -> None:
         """The start gate (spec 4.6). Anything that changes the state or the boot ends it; the loop decides again."""
-        started = self.mono()
         while not self._candidate():
             if self.state is not GatewayState.STARTING or self._stop_reason is not None:
                 return
-            if self.mono() - started >= self.timing.first_heartbeat:
+            if await self._login_over():
+                return
+            if not await self._still_time():
+                if self._candidate() or self.state is not GatewayState.STARTING or self._stop_reason is not None:
+                    continue  # it came during the look
                 problems = self._problems.get(self.seen_boot or "")
-                await self._fail(f"heartbeat:{problems[0]}" if problems else "no_heartbeat")
+                await self._fail(f"heartbeat:{problems[0]}" if problems else "no_heartbeat", waited=True)
                 return
             await asyncio.sleep(_GATE_STEP_SECONDS)
         boot = self.boot_id
-        try:
-            problem = await self.control.ready()
-        except Exception as exc:  # a check that could not run has not passed
-            problem = f"ready: {type(exc).__name__}"
-        if self.state is not GatewayState.STARTING or self.boot_id != boot:
+        while True:
+            try:
+                left = self._start_began + self.timing.start_most - self.mono()
+                problem = await self.control.ready(max(left, 0.0))
+            except Exception as exc:  # a check that could not run has not passed
+                problem = f"ready: {type(exc).__name__}"
+            if self.state is not GatewayState.STARTING:
+                return
+            if problem is None:  # seen here alone when its first heartbeat came before "started"
+                self._start_over = self._has_started = True
+            in_time = problem is None or await self._still_time()
+            if self.state is not GatewayState.STARTING:
+                return
+            if self.boot_id != boot and in_time:  # another boot begins the gate anew, never the time of the start
+                return
+            if problem != "startupz" or not in_time:
+                break
+            await asyncio.sleep(_GATE_STEP_SECONDS)
+        if self.state is not GatewayState.STARTING:
             return
         if problem is not None:
             await self._fail(problem)
@@ -769,7 +825,44 @@ class Supervisor:
         except GatewayUnknown:  # the next readable answer is a process the gate has not seen: it runs once more
             self.gated_process = None
         self.gated_boot = boot
+        self._channel_failures, self._channel_retry_at = 0, float("-inf")  # an earlier gateway's failed starts (#280)
         self._set(GatewayState.RUNNING, None)
+
+    async def _still_time(self) -> bool:
+        """This start is not over its time. It gets the first heartbeat's from when it has started, or was last seen
+        coming up, and never more than `start_most` in all."""
+        await self._look_at_start()
+        self._tell_kept()
+        now = self.mono()
+        if not self._start_over and not self._slow_told and now - self._start_began >= self.timing.slow_start:
+            self._slow_told = True
+            if self.alerts is not None:
+                self.alerts.raise_("host_slow")
+        return now < min(self._coming_up_at + self.timing.first_heartbeat, self._start_began + self.timing.start_most)
+
+    async def _look_at_start(self) -> None:
+        """The process this start brought up, the first one seen, runs and has not said that it has started: it is
+        coming up. Launchd's answer that cannot be read stands for the last one."""
+        now = self.mono()
+        if self._start_over or now - self._start_looked < self.timing.process_check:
+            return
+        self._start_looked = now
+        try:
+            process = await self.control.process()
+        except GatewayUnknown:
+            process = self._start_process
+        if process is None and self._start_process is None:
+            return  # launchd has not brought it up yet
+        if self._start_process is None:
+            self._start_process = process
+        if process != self._start_process:
+            self._start_over = True
+            return
+        try:
+            self._start_over = self._has_started = await self.control.started()
+        except Exception as exc:  # a look that could not be taken has seen nothing
+            log.warning("cannot see whether the gateway has started: %s", type(exc).__name__)
+        self._coming_up_at = self.mono()
 
     async def _hooks_answer(self, boot: str | None) -> bool:
         """The hook probe: the plugin saw its turn, and blocked it. One OpenClaw refused is made again, soon, within the
@@ -881,8 +974,9 @@ class Supervisor:
         key = self.probe_key if kind == "probe" else self.model_probe_key
         run.cancel()
         if key is not None and self.forget_session is not None:  # the probe's session is no history of anyone
-            forget = self.forget_session
-            asyncio.get_running_loop().create_task(_quietly(forget(key)))
+            task = asyncio.get_running_loop().create_task(_quietly(self.forget_session(key)))
+            self._forgets.add(task)  # the loop holds a task only weakly
+            task.add_done_callback(self._forgets.discard)
         if kind == "probe":
             self.probe_id, self.probe_key = None, None
         else:
@@ -898,16 +992,46 @@ class Supervisor:
         except Exception:  # a list that could not be read tells nothing
             return None
 
-    async def _fail(self, reason: str, alert: str | None = "host_failed") -> None:
+    async def _fail(self, reason: str, alert: str | None = "host_failed", *, waited: bool = False) -> None:
         if await self._stopped_by_login():
             return  # host login stopped the gateway under the gate: it starts again, quietly
+        if waited and (self._candidate() or self.state is not GatewayState.STARTING):
+            return  # the heartbeat the gate waited for came during that look, or the owner's Pause
+        self.last_failure = reason
+        log.warning("the gateway did not pass its check: %s", reason)  # a rollback of an upgrade puts the events back
         self.failed_boot = self.boot_id
         self.gated_boot = None
         self._set(GatewayState.STOPPED, reason)
-        if self.alerts is not None and alert is not None:
-            self.alerts.raise_(alert, reason=reason)
+        if alert is not None:
+            self._tell(alert, reason=reason)
         self._stopped = True
-        await self.control.stop()
+        await self._stop_gateway()
+
+    async def _stop_gateway(self) -> None:
+        self._stopping = True
+        try:
+            await self.control.stop()
+        finally:
+            self._stopping = False
+
+    def _tell(self, alert: str, **fields: object) -> None:
+        """An alert of the gateway's failure. During an upgrade it is kept back, for the upgrade tells its own end
+        (#840), unless only the owner can cure it."""
+        if self.alerts is None:
+            return
+        reason = fields.get("reason")
+        if self.upgrading() and not _owner_cures(reason if isinstance(reason, str) else None):
+            self._untold = (alert, fields)
+            return
+        self._untold = None
+        self.alerts.raise_(alert, **fields)
+
+    def _tell_kept(self) -> None:
+        """The upgrade is over and the gateway still does not run: the owner hears it now."""
+        if self.upgrading() or self._untold is None or self.alerts is None:  # asked first: once over, it stays over
+            return
+        (alert, fields), self._untold = self._untold, None
+        self.alerts.raise_(alert, **fields)
 
     async def _stopped_by_login(self) -> bool:
         try:
@@ -918,19 +1042,51 @@ class Supervisor:
         if login is None:
             return False
         self._start_wanted = login == "stopped"
-        self.gated_boot = None
-        self._process_checked = 0.0  # the watch looks at once, and starts it when login is done
+        self._forget_boots()
+        self._process_checked = 0.0  # the gate looks at once, and has it started when login is done
         self._set(GatewayState.STARTING, "login")
+        self._new_start()
         return True
+
+    def _forget_boots(self) -> None:
+        """The gateway is gone: what it said last is not the word of the next one."""
+        self.seen_boot = self.boot_id = self.failed_boot = self.gated_boot = None
+        self.last_heartbeat = None
+
+    async def _login_over(self) -> bool:
+        """The gate waits after host login stopped the gateway, and nobody has started one yet: Core starts it as soon
+        as login is done, not after the whole time of a start. While login goes on (a sign-in by a device code takes
+        minutes) no start's time runs."""
+        now = self.mono()
+        if self.reason != "login" or self._start_process is not None:
+            return False
+        if now - self._process_checked < self.timing.process_check:
+            return False
+        self._process_checked = now
+        try:
+            gone = await self.control.process() is None
+        except GatewayUnknown:
+            return False
+        if not gone or self.state is not GatewayState.STARTING:
+            return False
+        login = self.control.login_state()
+        if login is not None:
+            self._new_start()
+        if login == "stopped":
+            self._start_wanted = True
+        return login == "stopped"
 
     def _set(self, state: GatewayState, reason: str | None) -> None:
         if state is GatewayState.RUNNING and self.state is not GatewayState.RUNNING:
             self._gave_up = False  # it works again: a later failure gets repair again, the 6 h window still counts
             if self._repairing is not None:
                 self.events.log("repair_done", {"reason": self._repairing})
-                if self.alerts is not None:
+                if self.alerts is not None and self._untold is None:  # else nobody was told that it had failed
                     self.alerts.raise_("repair_done", reason=self._repairing)
                 self._repairing = None
+            self._untold = self.last_failure = None
+        if state is GatewayState.STARTING and self.state is not GatewayState.STARTING:
+            self._new_start()
         if (state, reason) != (self.state, self.reason):  # a new failure starts its own repair clock
             self._held_since = self.mono() if state in (GatewayState.HOLD, GatewayState.STOPPED) else None
         if (state, reason) != (self.state, self.reason):

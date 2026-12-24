@@ -22,6 +22,38 @@ from .macos import Runner, _load, _runner
 STARTING_KEY = "upgrade_starting:"  # the outbox key of Core's "upgrading" line, unsent when Core stops: withdrawn
 
 
+OVER_AFTER = 660.0  # the ten minutes an upgrade waits for Core's gate, and one more
+
+
+class UnderWay:
+    """An upgrade that began before this Core did is still under way (#840): it holds its lock for its whole run. Not
+    for ever, for one that hangs, or that builds for half an hour while Core restarts, says nothing of the gateway."""
+
+    def __init__(self, cfg: Config, mono: Callable[[], float] = time.monotonic) -> None:
+        from .upgrade import LOCK_NAME
+
+        self.lock, self.mono = cfg.data_dir / LOCK_NAME, mono
+        self.until = mono() + OVER_AFTER
+        self.on = self._held()
+
+    def __call__(self) -> bool:
+        self.on = self.on and self.mono() < self.until and self._held()
+        return self.on
+
+    def _held(self) -> bool:
+        from .app import AlreadyRunning, acquire_lock
+
+        if not self.lock.exists():
+            return False
+        try:
+            os.close(acquire_lock(self.lock))
+        except AlreadyRunning:
+            return True
+        except OSError:  # nobody can tell: the alarms are said
+            return False
+        return False
+
+
 class UpgradeRunning(Exception):
     """An upgrade holds its lock: loading the job again would boot it out halfway."""
 
