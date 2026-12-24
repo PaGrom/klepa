@@ -1266,9 +1266,10 @@ def _workflows(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         if not own:
             raise ToolRefused("a workflow is named in the person's own words: ask them what to call it")
         space = f"personal:{caller.person_id}" if params.get("private") else "shared"
+        steps = [_to_one_member(box, caller, step) for step in params["steps"]]
         try:
             workflow_id, version = flows.propose(caller.person_id, space, str(params["name"]), str(params["trigger"]),
-                                                 params.get("describe"), params["steps"])  # fmt: skip
+                                                 params.get("describe"), steps)  # fmt: skip
         except WorkflowError as exc:
             raise ToolRefused(str(exc)) from None
         buttons.card(workflow_id, version, caller.person_id, caller.chat_id, caller.message_id)
@@ -1308,6 +1309,16 @@ def _workflows(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     results = buttons.runner.run(workflow_id, caller.person_id, caller.chat_id)
     return {"status": "done", "steps": [{"kind": r.kind, "ok": r.ok} for r in results],
             "say": "Core told the person what was done; do not repeat it"}  # fmt: skip
+
+
+def _to_one_member(box: ToolBox, caller: Caller, step: Any) -> Any:
+    """A workflow's step with the member it names, as `plan` finds them (#872), by Core's own person id."""
+    if not isinstance(step, dict) or not isinstance(step.get("to"), str):
+        return step
+    people = matter_tools.recipients(box, caller, step["to"])
+    if len(people) != 1:
+        raise ToolRefused("a step is for one member: give each their own step")
+    return step | {"to": people[0]}
 
 
 def _offer_workflow(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -1934,7 +1945,7 @@ TOOLS: tuple[Tool, ...] = (
         "workflows",
         "Procedures the family taught you. propose: only when the person's own message asks you to remember how to "
         "do something, named in their words; steps are {kind: label, text (may hold {date} {year} {sender} or a "
-        "fill-in like {child})}, {kind: send, to: person id}, {kind: remind, to, before_days}, {kind: summary, "
+        "fill-in like {child})}, {kind: send, to: a member}, {kind: remind, to, before_days}, {kind: summary, "
         "on: MM-DD} for a document; {kind: pack, queries} for a request. offer: a file is one of the workflows its "
         "mark names (fills: the fill-ins, from the file). run: a request workflow the person's own message names. "
         "list. rollback: back to the version before.",
@@ -2071,4 +2082,4 @@ def specs(tools: Iterable[Tool] | None = None) -> list[dict[str, Any]]:
     return [tool.spec() for tool in {tool.name: tool for tool in (TOOLS if tools is None else tools)}.values()]
 
 
-from . import matter_tools  # noqa: E402, F401  (it builds on the names above and adds its tools to TOOLS, #286)
+from . import matter_tools  # noqa: E402  (it builds on the names above and adds its tools to TOOLS, #286)

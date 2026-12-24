@@ -2997,6 +2997,9 @@ the provider. First names go through, as the owner chose (spec §13):
   - plugins that call `llm.complete` (deep-research, llm-task, logbook, reef) stay out of `plugins.allow`.
 - **Coming out.** The model writes stand-ins; the person and Core get the real values. A member's `member<k>` comes
   back as their Telegram id in a tool call (Core acts on ids), and as their name in Klepa in the model's reply (#494).
+  Where a tool takes a member (`for` in `plan`, `to` in a workflow's step), Core finds them by that id as well as by name
+  (#872). The id only says who is meant: whether a reminder for somebody else needs a press is still judged by the
+  person's own words. A stand-in left as written is read by its number, never as a person id of Core's.
   `before_tool_call` unmasks
   a tool call's params before it signs them, so Core stores and sends real names. `reply_payload_sending` unmasks a
   reply first, before it is defused, kept and approved; `message_sending` unmasks again as a backstop (unmasked text

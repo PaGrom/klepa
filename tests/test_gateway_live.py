@@ -3729,7 +3729,8 @@ async def test_channel_a_turn_knows_what_klepa_itself_sent_the_person_and_what_t
 
 async def test_channel_a_reminder_comes_in_the_models_words_from_a_job(stand_args, fake_model, tmp_path):
     """2026-12-18: as a reminder fires, a job on its own session writes the message with its one tool, and Core sends
-    those words with the buttons instead of its template."""
+    those words with the buttons instead of its template. The call names the person by the stand-in the model sees
+    (#872)."""
     from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
 
@@ -3745,7 +3746,7 @@ async def test_channel_a_reminder_comes_in_the_models_words_from_a_job(stand_arg
             return fakemodel.Call(
                 "klepa__plan",
                 {"text": "water the plants", "date": target.date().isoformat(), "time": target.strftime("%H:%M"),
-                 "remind": [{}]},
+                 "remind": [{"for": "member2"}]},  # the plugin makes it their Telegram id
             )  # fmt: skip
         if "Write the reminder message" in request.human:
             seen.append(request.system)
@@ -3763,6 +3764,7 @@ async def test_channel_a_reminder_comes_in_the_models_words_from_a_job(stand_arg
         await wait_until(lambda: "OK" in live.sent(), timeout=90)
         await wait_until(lambda: "WORDS: time to water the plants" in live.sent(), timeout=240)
         assert query(live.cfg, "SELECT state FROM reminder_words")[0]["state"] == "said"
+        assert query(live.cfg, "SELECT recipients FROM reminder")[0]["recipients"] == '["member"]'
         assert seen
         assert all("# Klepa reminder" in system for system in seen)
         assert not any(text.startswith("Reminder: water the plants") for text in live.sent())

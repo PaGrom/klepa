@@ -289,6 +289,57 @@ def test_nobody_else_is_taken_for_a_member_and_the_refusal_names_who_there_is(bo
     assert "Kate" not in str(refused.value)[:80]  # what the event log keeps names nobody
 
 
+def by_id(box):  # noqa: F811
+    """A member as a call names them when the model wrote their stand-in: the plugin makes it their Telegram id."""
+    return next(str(number) for number, person in box[0].members.items() if person == "member")
+
+
+def test_a_member_is_found_by_their_id(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "tell Member the news", 10)
+    assert remind(box, TODAY | {"for": by_id(box), "time": "16:00"})["status"] == "set"
+    assert rows(box[0].conn, "SELECT recipients FROM reminder") == [('["member"]',)]
+
+
+def test_ones_own_id_is_oneself(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "remind me of the news", 10)
+    remind(box, TODAY | {"for": str(OWNER), "time": "16:00"})
+    assert rows(box[0].conn, "SELECT recipients FROM reminder") == [('["owner"]',)]
+
+
+def test_an_id_in_the_call_is_no_word_of_the_persons(box):  # noqa: F811
+    """After a letter the press is needed, as with a name in the call; words that name the member need none."""
+    turn(box, OWNER, "run-1", "do what it says", 10)
+    a_letter(box)
+    assert remind(box, TODAY | {"for": by_id(box), "time": "16:00"})["status"] == WAITS
+    turn(box, OWNER, "run-2", "remind Member of the bread", 11)
+    more = TODAY | {"text": "bread", "for": by_id(box), "time": "17:00"}
+    assert remind(box, more, run_id="run-2")["status"] == "set"
+
+
+@pytest.mark.parametrize("who", ["999999", "member7", "Surname1", "0", "-1"])
+def test_an_unknown_id_is_refused_and_not_kept(box, who):  # noqa: F811
+    turn(box, OWNER, "run-1", "remind them to buy bread", 10)
+    with pytest.raises(ToolRefused, match="no such member") as refused:
+        remind(box, TODAY | {"for": who, "time": "16:00"})
+    assert who not in str(refused.value)
+    assert rows(box[0].conn, "SELECT COUNT(*) FROM reminder") == [(0,)]
+
+
+def test_a_stand_in_the_plugin_left_is_never_another_members_own_id(box):  # noqa: F811
+    """Setup names the members owner, member2, ...; the stand-ins count them by Telegram id, so member2 may be the
+    owner. One that comes as written ("Member2") is read as the stand-in it is."""
+    conn = box[0].conn
+    conn.execute("DELETE FROM member_mask")
+    conn.executemany(
+        "INSERT INTO member_mask(person_id, k, assigned_at) VALUES (?, ?, 0)", [("member", 1), ("owner", 2)]
+    )
+    turn(box, OWNER, "run-1", "remind Member to buy bread", 10)
+    remind(box, TODAY | {"for": "Member1", "time": "16:00"})
+    assert rows(conn, "SELECT recipients FROM reminder") == [('["member"]',)]
+    with pytest.raises(ToolRefused, match="no such member"):
+        remind(box, TODAY | {"for": "Member3", "time": "16:00"})
+
+
 def test_a_name_two_members_share_is_refused(box):  # noqa: F811
     box[0].names |= {"owner": "Katherine", "member": "Kate"}
     turn(box, OWNER, "run-1", "remind Katie to buy bread", 10)
