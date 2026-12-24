@@ -816,9 +816,9 @@ class FakeHub:
     def __init__(self):
         self.asked = []
 
-    async def call(self, *asked, chat_id, said):
+    async def call(self, *asked, chat_id, said, chosen):
         self.asked.append((*asked, chat_id))
-        self.said = said()
+        self.said, self.chosen = said(), chosen()
         return Outside("[klepa module] demo_look", "seen")
 
 
@@ -841,14 +841,18 @@ async def test_a_module_can_ask_what_the_person_wrote_themselves(box):
         def text(self, chat_id, message_id, telegram_id, *, strict=False):
             return f"{(chat_id, telegram_id)} {strict}" if message_id == ours else None
 
+        def chosen(self, chat_id, message_id, telegram_id):
+            return f"chosen {(chat_id, telegram_id)}" if message_id == ours else None
+
     hub = box.modules = FakeHub()
     issue(box.conn, MEMBER, "run-1")
     ours = box.conn.execute("SELECT message_id FROM host_message").fetchone()[0]
     await box.call("module", signed("module", {"tool": "demo_link", "args": "{}"}))
-    assert hub.said is None
+    assert (hub.said, hub.chosen) == (None, None)
     box.messages = Messages()
     await box.call("module", signed("module", {"tool": "demo_link", "args": "{}"}, call_id="call-2"))
     assert hub.said == f"{(MEMBER, MEMBER)} True"
+    assert hub.chosen == f"chosen {(MEMBER, MEMBER)}"
 
 
 @pytest.mark.parametrize(

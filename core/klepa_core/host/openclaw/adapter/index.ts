@@ -25,6 +25,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -33,7 +34,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { connect } from "node:net";
 import { fileURLToPath } from "node:url";
 
@@ -707,7 +708,7 @@ interface Wait {
  * The chats whose person was asked for a secret (#635), as Core last said. Core takes the secret before anything of it
  * is written; while Core is down the plugin holds the same messages back, so none lands in the spool. Kept in a file
  * of Core's folder, as the gateway may restart with Core down. No file: nobody was asked. One that cannot be read:
- * anybody may have been, and every text is held back until Core answers.
+ * anybody may have been, and every message is held back until Core answers.
  */
 export class Waits {
   private readonly path: string | undefined;
@@ -723,7 +724,7 @@ export class Waits {
       if (existsSync(this.path)) unlinkSync(this.path);
       return;
     }
-    const whole = JSON.stringify({ text: said.text, chats: said.chats });
+    const whole = JSON.stringify({ text: said.text, files: said.files, chats: said.chats });
     try {
       if (readFileSync(this.path, "utf8") === whole) return;
     } catch {} // none yet, or not readable: written anew
@@ -733,22 +734,46 @@ export class Waits {
     renameSync(temporary, this.path);
   }
 
-  /** What to tell the person of a message Core would have taken as the secret; undefined for any other. */
+  /** What to tell the person of a message Core would have taken as the secret, or of a picture that may show it
+   * (#890); undefined for any other. */
   holds(facts: Record<string, Json | undefined>): string | undefined {
-    if (this.path === undefined || typeof facts.text !== "string" || facts.media === true) return undefined;
-    let said: string;
-    let waits: Wait[];
+    const files = Array.isArray(facts.files) ? facts.files : [];
+    const media = facts.media === true || files.length > 0;
+    if (this.path === undefined || (typeof facts.text !== "string" && !media)) return undefined;
+    let said: { text: string; files: Record<string, unknown>; waits: Wait[] };
     try {
       if (!existsSync(this.path)) return undefined;
-      [said, waits] = Waits.read(JSON.parse(readFileSync(this.path, "utf8")));
+      said = Waits.read(JSON.parse(readFileSync(this.path, "utf8")));
     } catch {
       return NOT_TAKEN;
     }
-    const wait = waits.find((one) => one.chat === facts.chat_id);
-    return wait !== undefined && Waits.claims(wait, facts.text, facts.date) ? said : undefined;
+    const wait = said.waits.find((one) => one.chat === facts.chat_id);
+    if (wait === undefined) return undefined;
+    const words = Waits.unmarked(typeof facts.text === "string" ? facts.text : "");
+    if (!media) return Waits.claims(wait, words, facts.date) ? said.text : undefined;
+    if (Waits.under(wait, words, facts.date)) return said.text;
+    const voice = files.length > 0 && files.every((one) => isRecord(one) && one.kind === "audio"); // a person asks by it
+    if (voice || wait.pressed === false || !Waits.isNow(wait, facts.date)) return undefined;
+    const kinds = new Set(files.map((one) => (isRecord(one) ? one.kind : undefined)));
+    const text = said.files[kinds.size === 1 && (kinds.has("image") || kinds.has("document")) ? String([...kinds][0]) : "other"];
+    return typeof text === "string" ? text : said.text;
   }
 
-  private static read(kept: unknown): [string, Wait[]] {
+  /** What OpenClaw saved of a message that is held back: it may show the password, and nobody needs it any more. Only a
+   * file straight in its folder of saved files. */
+  static drop(files: Json | undefined, warn: (reason: string) => void): void {
+    for (const one of Array.isArray(files) ? files : []) {
+      const path = isRecord(one) ? one.path : undefined;
+      if (typeof path !== "string" || !isAbsolute(path) || basename(dirname(path)) !== "inbound") continue;
+      try {
+        if (lstatSync(path).isFile()) unlinkSync(path);
+      } catch (error) {
+        warn(`held file: ${(error as { code?: string }).code ?? "not removed"}`); // never its name
+      }
+    }
+  }
+
+  private static read(kept: unknown): { text: string; files: Record<string, unknown>; waits: Wait[] } {
     if (!isRecord(kept) || typeof kept.text !== "string" || !Array.isArray(kept.chats)) throw new Error("not the waits");
     const waits = kept.chats.map((one: unknown): Wait => {
       if (!isRecord(one) || !Number.isInteger(one.chat) || typeof one.pattern !== "string") throw new Error("not a wait");
@@ -761,29 +786,83 @@ export class Waits {
       if (typeof one.pressed !== "boolean" || typeof one.form !== "string") throw new Error("not a wait");
       return { ...wait, pressed: one.pressed, form: one.form };
     });
-    return [kept.text, waits];
+    return { text: kept.text, files: isRecord(kept.files) ? kept.files : {}, waits };
+  }
+
+  private static sent(date: unknown): number {
+    return Math.floor((typeof date === "number" ? date : Date.now()) / 1000);
+  }
+
+  private static isNow(wait: Wait, date: unknown): boolean {
+    const sent = Waits.sent(date);
+    return wait.asked <= sent && sent <= wait.until;
+  }
+
+  /** The secret itself stands under a picture (Core's _kind_of_file): in the form its service gives, or of letters. */
+  private static under(wait: Wait, words: string, date: unknown): boolean {
+    const line = Waits.plain(words).replace(/\s+/g, " ").trim();
+    const sent = Waits.sent(date);
+    if (sent < wait.since || sent > wait.late) return false;
+    if (wait.pressed === false && !Waits.isNow(wait, date)) return false;
+    if (wait.form === undefined) {
+      try {
+        return (/^[\x20-\x7e]+$/.test(line) && Waits.matches(wait.pattern, line)) || (!Waits.isNow(wait, date) && Waits.among(wait.pattern, Waits.plain(words), false));
+      } catch {
+        return true;
+      }
+    }
+    return (wait.form === "pattern" || wait.pressed === false || sent < wait.asked) && Waits.matches(ANY_LETTERS, line);
+  }
+
+  /** Core's unmarked(): OpenClaw writes the formatting into the text, and a password copied from a page may be bold. */
+  private static unmarked(text: string): string {
+    if (text.length > MARKED_CHARS) return text;
+    const texts = text.replace(new RegExp(LINK, "g"), "$1").replace(/`{3,}[^\n`]*\n/g, "").replace(/^ *> ?/gm, "");
+    const loose = Waits.plain(texts.replace(/[*_~|`]/g, "")).replace(/\s+/g, " ").trim(); // each group may have marks
+    if (Waits.matches(ANY_LETTERS, loose)) return loose;
+    let bare = text;
+    for (let inner = Waits.inside(bare.trim()); inner !== undefined; inner = Waits.inside(bare.trim())) bare = inner;
+    return bare;
+  }
+
+  private static inside(text: string): string | undefined {
+    const lines = text.split("\n");
+    if (lines.every((line) => line.startsWith(">"))) return lines.map((line) => line.replace(/^> ?/, "")).join("\n");
+    const link = new RegExp(`^${LINK}$`).exec(text);
+    if (link !== null) return (link[1] ?? "").replace(/\\([\\[\]])/g, "$1");
+    const code = /^(`{3,})[^\n`]*\n(.+?)\n?\1$/s.exec(text) ?? /^(`+)(?!`)(.+?)(?<!`)\1$/s.exec(text);
+    if (code !== null) return (code[2] ?? "").trim();
+    const [, mark, inner] = /^(\*\*|__|~~|\|\||_)(.+)\1$/s.exec(text) ?? [];
+    return mark === undefined || inner?.includes(mark) ? undefined : inner;
+  }
+
+  /** As Core's spaced(). */
+  private static plain(written: string): string {
+    return written.replace(/\p{Cf}/gu, "").replace(/\p{Zs}/gu, " ").replace(/\p{Pd}/gu, "-").replace(/(?!\t)\p{Cc}/gu, "\n");
   }
 
   /** Core's own rule (Linking._kind and _kind_of_mail), but for a cancel word, which is no secret. */
   private static claims(wait: Wait, written: string, date: unknown): boolean {
-    const plain = written.replace(/\p{Cf}/gu, "").replace(/\p{Zs}/gu, " ").replace(/(?!\t)\p{Cc}/gu, "\n"); // as Core's spaced()
+    const plain = Waits.plain(written);
     const line = plain.trim();
-    const sent = Math.floor((typeof date === "number" ? date : Date.now()) / 1000);
+    const sent = Waits.sent(date);
     const ascii = /^[\x20-\x7e]+$/.test(line);
-    const now = wait.asked <= sent && sent <= wait.until;
+    const now = Waits.isNow(wait, date);
     const late = wait.since <= sent && sent <= wait.late;
-    const known = () => ascii && Waits.matches(wait.pattern, line);
+    const one = line.replace(/\s+/g, " "); // an app password of letters may come with any spaces, over two lines too
+    const known = () => /^[\x20-\x7e]+$/.test(one) && Waits.matches(wait.pattern, one);
     if (wait.pressed === false) return now && (Waits.isMixed(line) || known());
     // sent before the yes: held back as then, whatever the service's own form is
-    if (wait.pressed && wait.since <= sent && sent < wait.asked) return Waits.isMixed(line) || Waits.matches(ANY_LETTERS, line);
+    if (wait.pressed && wait.since <= sent && sent < wait.asked) return Waits.isMixed(line) || Waits.matches(ANY_LETTERS, one);
     if (wait.form === "word") return now ? Waits.isWord(line) || Waits.holdsMixed(plain) : late && Waits.isMixed(line);
-    if (wait.form !== undefined && !now) return late && known();
+    if (wait.form !== undefined && (!now || known())) return late && known();
     let whole = true; // a pattern this side cannot read: anything may be it
     try {
       whole = (ascii && new RegExp(`^(?:${wait.pattern})$`).test(line)) || Waits.among(wait.pattern, plain, now);
     } catch {}
     if (whole) return late;
-    const mistyped = ascii && line.length <= MISTYPED_CHARS && !line.includes("?") && !line.startsWith("/");
+    const asOne = wait.form === undefined ? line : one; // the groups of letters may stand in two lines
+    const mistyped = /^[\x20-\x7e]+$/.test(asOne) && asOne.length <= MISTYPED_CHARS && !line.includes("?") && !line.startsWith("/");
     return mistyped && now;
   }
 
@@ -819,7 +898,7 @@ export class Waits {
     const latin = plain.replace(/[^\x00-\x7f]+/g, " ");
     for (const lines of [latin, plain.replace(/\S+/g, (word) => (/^[\x00-\x7f]+$/.test(word) ? word : " "))]) {
       for (const line of lines.split(/[\n\u2028\u2029]/)) {
-        const after = [":", "=", " - "].filter((mark) => line.includes(mark)).map((mark) => line.slice(line.indexOf(mark) + mark.length));
+        const after = [":", "=", " - ", "?"].filter((mark) => line.includes(mark)).map((mark) => line.slice(line.indexOf(mark) + mark.length));
         for (const part of [line, ...after]) {
           if (taken(part) || taken(part.replace(/^[ \t!-/:-@[-`{-~]+|[ \t!-/:-@[-`{-~]+$/g, ""))) return true;
         }
@@ -829,8 +908,11 @@ export class Waits {
   }
 }
 
+const LINK = "\\[((?:[^\\[\\]\\\\]|\\\\.)*)\\]\\((?:[^()\\\\\\s]|\\\\.)*\\)"; // as OpenClaw writes one
+const MARKED_CHARS = 1000; // modules/linkwords.py's
 const MISTYPED_CHARS = 100; // modules/link.py's
-const ANY_LETTERS = "[a-z]{4}[ -]?[a-z]{4}[ -]?[a-z]{4}[ -]?[a-z]{4}"; // Core's, too
+// Core's LETTERS (modules/mailserver.py): a phone makes the first letter a capital, and any spaces may stand between
+const ANY_LETTERS = "[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}";
 
 const MESSAGE_CACHE = Symbol.for("openclaw.telegram.messageCacheBuckets"); // OpenClaw 2026.12.16's own name
 const SECRETS = Symbol.for("klepa-adapter.secrets");
@@ -862,19 +944,24 @@ class ChatMemory {
     this.warn = warn;
   }
 
-  /** Forget the message, and those before it whose text is part of it: OpenClaw joins what is sent in one go. Never
+  /** Forget the message, those before it whose text is part of it (OpenClaw joins what is sent in one go), and the
+   * rest of its album: the words stand under one picture, and the album comes under its last one's id. Never
    * throws: the message is handled whatever its cache is. */
   async forget(chat: unknown, messageId: unknown, said: unknown): Promise<void> {
     if (typeof chat !== "string" || typeof messageId !== "string") return;
     const secrets = runSet(SECRETS);
     remember(secrets, `${chat}:${messageId}`);
     try {
-      const mine = this.cached().filter((one) => one.chat === chat && one.id <= Number(messageId)).sort((a, b) => b.id - a.id);
+      const cached = this.cached().filter((one) => one.chat === chat);
+      const mine = cached.filter((one) => one.id <= Number(messageId)).sort((a, b) => b.id - a.id);
+      const album = mine[0]?.id === Number(messageId) ? mine[0].message.media_group_id : undefined;
+      for (const one of cached) if (album !== undefined && one.message.media_group_id === album) remember(secrets, `${chat}:${one.id}`);
+      const bare = (written: string) => written.replace(/[^\p{L}\p{N}]/gu, ""); // `said` has the marks of its formatting
       if (mine[0]?.id !== Number(messageId)) this.warn("OpenClaw's message cache does not hold a message Core took as a secret");
       for (const one of mine) {
         if (one.id === Number(messageId) || (isRecord(one.message.from) && one.message.from.is_bot === true)) continue;
-        const part = (text(one.message.text) ?? "").trim();
-        if (part === "" || typeof said !== "string" || !said.includes(part)) break;
+        const part = bare(text(one.message.text) ?? "");
+        if (part === "" || typeof said !== "string" || !bare(said).includes(part)) break;
         remember(secrets, `${chat}:${one.id}`);
       }
     } catch (error) {
@@ -2673,6 +2760,7 @@ export function hookHandlers(
           if (said !== undefined) {
             warn(`dispatch: ${why(error)}`);
             await memory.forget(facts.chat_id, facts.message_id, facts.text);
+            Waits.drop(facts.files, warn);
             approvals.issued(said, bare(ctx?.conversationId));
             return { handled: true, text: said };
           }

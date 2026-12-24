@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import filecmp
 import hashlib
 import logging
 import os
@@ -132,6 +133,7 @@ class ChannelIntake:
         self.botapi = botapi  # the own Bot API server's folder, whose copies OpenClaw read (swept at settle)
         if gatekeeper.attachments is not None:
             gatekeeper.attachments.coming = self.file_coming
+        self._served_at = 0.0  # when the server's copies were last looked through
         self.files_waiting = asyncio.Event()  # a dispatch took files: the file loop keeps them
         self._files_lock = asyncio.Lock()
         self._lock = asyncio.Lock()  # one message at a time through the gatekeeper, as its own loop takes them
@@ -191,18 +193,30 @@ class ChannelIntake:
         if thread is None:
             thread = thread_of_session(facts.get("session_key"), chat)
         purpose = None if thread is None else topic_purpose(self.journal.conn, chat, thread)
-        if self.claim is not None and purpose in (None, CHAT) and await self.claim(facts):
-            return True  # #635: a secret the person was asked for: nothing of it is read, written or answered here
+        # what OpenClaw's facts do not say, while it still has the message as Telegram sent it
+        as_sent = await self._read(facts, chat)
+        sent_as = as_sent if facts.get("media") is True else None
+        raw = _alone(sent_as, message_id)
+        group = _group(sent_as)
+        parts = await self._parts(chat, group) if group is not None else []
+        if self.claim is not None and purpose in (None, CHAT):
+            # a text that answers a picture comes with the picture's file (#550), and is a text all the same
+            texts = raw is not None and not any(key in raw for key in OWN_FILE)
+            mine = _alone(as_sent, message_id)
+            if mine is None:  # an album comes under its last part's id, and its words stand under another
+                mine = next((part for part in parts if _typed(part)), None)
+            known = {"typed": _typed(mine), "typed_in": None if mine is None else mine.get("message_id")} | (
+                {"media": None, "files": None} if texts else {}
+            )
+            if await self.claim(facts | known):
+                self._drop_held(facts.get("files"))
+                return True  # #635: a secret the person was asked for: nothing of it is read, written or answered here
         facts = facts | {"thread_id": thread if purpose is not None else None}
         update_id = as_id(facts.get("update_id"))
         synthetic = synthetic_update_id(chat, message_id)
         if update_id is None or not self._same(update_id, chat, message_id) or self.journal.get(synthetic) is not None:
             update_id = synthetic  # also when the message came first without its real id: a peek (#322), a lost memory
         files = facts.get("files")
-        sent_as = await self._read(facts, chat) if facts.get("media") is True else None
-        raw = _alone(sent_as, message_id)
-        group = _group(sent_as)
-        parts = await self._parts(chat, group) if group is not None else []
         # an album is forwarded whole, so one part tells it of all; and OpenClaw makes several forwards one message,
         # under the last one's id with the first one's update. Any other message's copy says nothing of these files
         theirs = sent_as is not None and (raw is not None or group is not None or "forward_origin" in sent_as)
@@ -251,7 +265,7 @@ class ChannelIntake:
             if oversize is not None:  # #364: OpenClaw could not take it: too large, said as v2 said it
                 facts = facts | {"oversize": oversize}
         # what a text answers and whether it was forwarded no hook tells (#558, #561): read while OpenClaw has it
-        text_as_sent = await self._read(facts, chat) if facts.get("media") is not True else None
+        text_as_sent = as_sent if facts.get("media") is not True else None
         sent_text = _alone(text_as_sent, message_id)
         if sent_text is None and text_as_sent is not None and "forward_origin" in text_as_sent:
             # several forwards made one, as for files: held for a file, no run of OpenClaw's would mark them (#755)
@@ -727,6 +741,8 @@ class ChannelIntake:
     async def process_files(self) -> None:
         """One pass of the file loop: the files taken at dispatch go through the gatekeeper, one at a time, while
         people's texts go on (they wait on the intake's lock, never on this one)."""
+        if self.clock() - self._served_at > SERVED_SECONDS:  # with no new file too: one may show a password (#890)
+            self._sweep_served()
         if self.gatekeeper.holding is not None:  # in the HOLD of restore what came in waits in the journal
             return
         async with self._files_lock:
@@ -804,6 +820,31 @@ class ChannelIntake:
                     removed += 1
         if first:  # once: a dispatch of it again finds the same (review M7)
             self.gatekeeper.events.log("channel_quote_dropped", {"files": len(quoted), "removed": removed})
+
+    def _drop_held(self, files: Any) -> None:
+        """A picture that came while a password was waited for (#890) may show it: OpenClaw's copy goes, and the own Bot
+        API server's, which is the same file."""
+        if self.inbound is None or not isinstance(files, list):
+            return
+        for source in (path for path in map(self._saved, files) if path is not None):
+            for served in self._served_files():
+                with contextlib.suppress(OSError):  # one that is gone meanwhile keeps no other
+                    if filecmp.cmp(source, served, shallow=False):
+                        served.unlink()
+            with contextlib.suppress(OSError):
+                source.unlink()
+
+    def _served_files(self) -> list[Path]:
+        if self.botapi is None:
+            return []
+        kinds = (kind for bot in _folders(self.botapi) for kind in _folders(bot) if kind.name != "temp")
+        found = []
+        with contextlib.suppress(OSError):
+            for path in (path for kind in kinds for path in kind.iterdir()):
+                with contextlib.suppress(OSError):
+                    if stat.S_ISREG(path.lstat().st_mode):
+                        found.append(path)
+        return found
 
     def _take(self, part_update: int, fact: Any) -> int | None:
         """Move one file into Core's folder; its size, or None if it is not one OpenClaw saved. A file moved before a
@@ -901,7 +942,7 @@ class ChannelIntake:
         its folder for downloads under way, nor what a link points to."""
         if self.botapi is None or not self.botapi.is_dir():
             return
-        now = self.clock()
+        now = self._served_at = self.clock()
         for kind in (kind for bot in _folders(self.botapi) for kind in _folders(bot) if kind.name != "temp"):
             with contextlib.suppress(OSError):
                 for path in kind.iterdir():
@@ -1066,6 +1107,13 @@ def _alone(raw: dict[str, Any] | None, message_id: int) -> dict[str, Any] | None
     part's (final review of 1b-5, I1)."""
     own = raw is not None and raw.get("message_id") == message_id and raw.get("media_group_id") is None
     return raw if own else None
+
+
+def _typed(raw: dict[str, Any] | None) -> str | None:
+    """The person's own words, with no marks of their formatting: in `text` bold is **...**, and that is no part of a
+    password (#890)."""
+    words = None if raw is None else raw.get("text", raw.get("caption"))
+    return words if isinstance(words, str) else None
 
 
 def _group(raw: dict[str, Any] | None) -> str | None:

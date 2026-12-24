@@ -116,7 +116,7 @@ class Field:
             re.sub(r"\S+", lambda word: word[0] if word[0].isascii() else " ", text),
         ):  # "\u0161ifra" is no word less its first letter
             for line in lines.splitlines():
-                for part in (line, *(line.partition(mark)[2] for mark in (":", "=", " - "))):
+                for part in (line, *(line.partition(mark)[2] for mark in (":", "=", " - ", "?"))):
                     if self.taken(part) is not None or self.taken(part.strip(" \t" + string.punctuation)) is not None:
                         return True
         found = anywhere and "?" not in text and re.search(rf"(?<![A-Za-z0-9])(?:{self.pattern})(?![A-Za-z0-9])", latin)
@@ -127,13 +127,13 @@ _FOREIGN = re.compile(r"[^\x00-\x7f]+")
 
 
 def spaced(text: str) -> str:
-    """With plain spaces for all others, without what cannot be seen, and with a new line for a control character: a
-    person copies them with a secret."""
+    """With plain spaces and hyphens for all others, without what cannot be seen, and with a new line for a control
+    character: a person copies them with a secret, and a phone writes dashes of its own."""
     found = []
     for char in text:
         kind = unicodedata.category(char)
         if kind != "Cf":
-            found.append(" " if kind == "Zs" else "\n" if kind == "Cc" and char != "\t" else char)
+            found.append({"Zs": " ", "Pd": "-", "Cc": "\n" if char != "\t" else char}.get(kind, char))
     return "".join(found)
 
 

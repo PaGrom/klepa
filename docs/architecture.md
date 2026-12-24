@@ -3271,7 +3271,10 @@ sequenceDiagram
     end
 ```
 
-- **What counts as the secret** is the manifest's pattern, in the person's own chat, by the time the message was sent. One short line that only looks mistyped, and a text that holds the secret among other words ("password: …"), are taken out of the chat too, and the person is asked to send it alone. A question, a longer text, a file or a word like "cancel" is what it always was. For a day after the wait a text of that form is still caught and deleted, but not used.
+- **What counts as the secret** is the manifest's pattern, in the person's own chat, by the time the message was sent. One short line that only looks mistyped, and a text that holds the secret among other words ("password: …"), are taken out of the chat too, and the person is asked to send it alone. For a mailbox Core says what was wrong (how many letters came, a digit, words around it), never repeating it. A question, a longer text, a voice note or a word like "cancel" is what it always was. For a day after the wait a text of that form is still caught and deleted, but not used.
+- **Formatting is no part of it.** OpenClaw writes a message's formatting into its text (bold is `**...**`), and a password copied from a page often has some. Core reads the words as Telegram sent them, from the update OpenClaw keeps; if that is gone, and in the plugin, the marks are taken off: all of them from 16 letters, and from any other text those around the whole of it. The tests have every kind of formatting as OpenClaw itself renders it.
+- **A picture or a file is not opened** while a secret is waited for (#890), for a mailbox from the Yes on; what counts is when it was sent: people send a picture of the password, and the model would read and remember it. Core answers in fixed text, deletes OpenClaw's copy and the same file of the own Bot API server, and leaves the message in the chat, as it may be something else. With Core down the plugin does the same, but for the Bot API server's copy, which goes within two hours, as every file does. A voice note goes its usual way: a person asks by it. A text that answers a picture is a text, unless OpenClaw no longer has the message as it was sent: then it cannot be told from a picture with words, and is held.
+- **What the model knows of it.** It sees none of these messages, so it would guess. While a linking is under way, and for a day after one that came to nothing, Core adds a line to that person's instruction (`klepa_core/modules/linkwords.py`): what is waited for, how many messages were refused and why, how many pictures were not opened, and the next step. `core.db` keeps only a code for each, such as `letters:15`.
 - **What is kept:** the file in `keys/modules/`, and in `core.db` (schema 56) that a wait was, with the address, and the numbers of the messages taken, both for a day or two. Never the secret. OpenClaw writes each message down twice before Core sees it: in its inbound queue, which it clears after the dispatch, and in its Telegram plugin's message cache (the last 3000 messages, no time limit, given to the model as the chat's context). Core's answer to the dispatch says `secret: true`, and the adapter then deletes the message from that cache, in memory and in the database, through the cache's own store; so it does for one it holds back itself while Core is down. An edit or an answer that quotes the message brings the text back, so the adapter sweeps again after 5 and 30 seconds and at every later answer of Core. OpenClaw has no hook for this: the adapter reaches the cache by the name OpenClaw gives it, warns in the gateway's log when the message is not there, and the live tests look for the secret in every row of every database, on each new OpenClaw. **Known limits:** which messages to sweep is in the gateway's memory, so a restart ends the later sweeps; a secret Core took from the spool stays in the cache; and the bytes of a deleted row can stay in SQLite's free pages and its write-ahead log until they are reused.
 - **How the module gets it:** in its environment at its start (`KLEPA_ADDRESS`, `KLEPA_APP_PASSWORD`), for that person's process only.
 - **When it ends:** the person asks to unlink, the module is turned off or removed, or the service refuses the sign-in later: then Core deletes the file, and Klepa tells the person and offers to link again. The app password itself lives on at Google or Yandex until the person deletes it there. Core cannot do that, so the answer to `<id>_unlink` has Klepa remind them, and say where. It matters for the known limit above too: once deleted at the service, bytes left in OpenClaw's database open nothing.
@@ -3289,6 +3292,10 @@ sequenceDiagram
     P->>M: link my mail, anna@example.org
     M->>C: mail_link {address, server?}
     C->>C: both words stand in the person's own message?<br>this turn read no outside text?
+    opt the model put the address right, or it has a slip
+        C->>P: this address? [anna@example.org]
+        P->>C: one press: as good as writing it
+    end
     C-->>M: Klepa's own messages do the rest
     C->>N: where is it? (the domain only)
     C->>N: is it public, is its certificate good?
@@ -3296,7 +3303,11 @@ sequenceDiagram
     Note over P,C: a password sent now is deleted and not tried
     P->>C: Yes
     C->>P: how to make a password, for this service
-    P->>C: the password, as above
+    P->>C: a picture of the password
+    C->>P: not opened: I need it as text
+    P->>M: why?
+    M->>P: from Core's line on where the linking stands
+    P->>C: the password, as above, however a phone writes it
     C->>C: kept in one file with the server and the name
 ```
 
@@ -3314,7 +3325,7 @@ flowchart TD
     L -->|yes| ASK
     L -->|only by the browser| NO
     L -->|no| NEAR{"one slip from a large service?<br>gmial.com"}
-    NEAR -->|yes| DID["did you mean gmail.com?"]
+    NEAR -->|yes| DID["did you mean …@gmail.com?<br>the address is a button"]
     NEAR -->|no| G["imap.‹domain›, mail.‹domain›, or theirs:<br>public, TLS, answers as IMAP?"]
     G -->|yes| GUESS["ask: a guess, check the name"]
     G -->|no| NONE["ask for the server's name"]
@@ -3322,9 +3333,9 @@ flowchart TD
 
 - **A slip of a large service's name is never guessed at.** Whoever holds `gmial.com` could run a mail server with a good certificate, and would get the password. The person can still insist, by writing the server's name.
 - **Who learns of it.** For a domain outside the table, its name goes to Cloudflare (MX over HTTPS, as plain DNS can be forged on the way) and to Mozilla (Thunderbird's list). Never the part before the @.
-- **What a letter could do.** Nothing: the model may only pass on an address and a server that stand as whole words in the person's own message of this turn (or the address of their last ask, for a day), and not in a turn that read outside text. When it asks for the same again, the question and the Yes stay as they are. What Core sends is fixed text.
+- **What a letter could do.** At most, one read in an earlier turn can have an address put on a button; the person sees the whole of it, and nothing happens before they press. A server must stand as a whole word in the person's own message of this turn. So must an address (or it is that of their last ask, for a day, or the whole text of an answer button they pressed). Any other address, as one the model put right, goes on a button of Core's first: until the person presses it nothing is looked up, so not even a domain leaves the Mac. It never takes the place of a question about an address they wrote themselves, or of a server they said yes to, and after three such addresses they have to write theirs. A turn that read outside text links nothing. When it asks for the same again, the question and the Yes stay as they are. What Core sends is fixed text.
 - **Whose server.** The egress listener and the forwarder are made for one process, so its one host is the one of that person's link. Without a link it has none. A server that turns to a private address later is refused at the connection. Unlinking deletes password and permission in one file.
-- **Passwords of unknown form.** Gmail, Yandex and iCloud say what theirs look like; for others Core takes one word that comes after the Yes. What it cannot tell from ordinary words is in [Writing a module](modules.md#a-mailbox-at-whatever-server-it-is).
+- **Passwords of unknown form.** Gmail, Yandex and iCloud give 16 letters, which Core takes in any case and with any spaces or hyphens, and brings to the service's own plain form before it keeps and tries them. For others Core takes one word that comes after the Yes. What it cannot tell from ordinary words is in [Writing a module](modules.md#a-mailbox-at-whatever-server-it-is).
 - **Links made before 0.3.85** were of Gmail and Yandex only, so Core fills in the server from its table when it reads them. Nobody links again.
 - **Not yet:** a server in the home network, STARTTLS or another port, a sign-in in the browser, and a service outside the lists that wants another name than the address (the refusal says which name was used).
 

@@ -56,6 +56,21 @@ class OwnMessages:
             said += [part for part in words if part is not None]
         return "\n\n".join(said) if said else None
 
+    def chosen(self, chat_id: int, message_id: int, telegram_id: int) -> str | None:
+        """The text of the quick answer they pressed, when that message is a press (#890). The model wrote it and they
+        saw the whole of it: what one press may stand for is the asker's to say."""
+        row = self.conn.execute(
+            "SELECT source_update_id FROM host_message WHERE chat_id = ? AND message_id = ? AND sender_id = ? "
+            "AND kind = 'text' ORDER BY id DESC",
+            (chat_id, message_id, telegram_id),
+        ).fetchone()
+        update = None if row is None or row[0] is None else self.journal.get(int(row[0]))
+        if update is None or "callback_query" not in update:
+            return None
+        from .answers import answer_text
+
+        return answer_text(self.conn, update["callback_query"])
+
     def _captions(self, row: sqlite3.Row) -> list[str]:
         """What the person typed under the files of this message (#795): under each only when Core read Telegram's own
         copy of it, which was no forward and no inline bot's. A file taken without it may be a forward."""

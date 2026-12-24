@@ -13,6 +13,7 @@ from klepa_core.gatekeeper.attachments import Attachments
 from klepa_core.gatekeeper.intake import Classified
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.host.answers import OFFER_SECONDS, QuickAnswers, answer_text
+from klepa_core.host.messages import OwnMessages
 from klepa_core.host.queue import HostQueue
 from klepa_core.host.tools import ToolRefused
 from klepa_core.processing.jobs import Jobs
@@ -154,6 +155,19 @@ def test_the_persons_own_words_disable_the_buttons(setup):
         "inline_keyboard": [[{"text": "Yes", "disabled": {}}, {"text": "No", "disabled": {}}]]
     }
     assert conn.execute("SELECT COUNT(*) FROM button_action WHERE used_at IS NULL").fetchone()[0] == 0
+
+
+async def test_core_tells_a_pressed_answer_from_what_was_typed(setup):
+    """#890: an address on a button is one the person confirmed, though the model wrote it."""
+    answers, attachments, _, journal, conn = setup
+    messages = OwnMessages(conn, journal)
+    extra = offered(answers, conn, ["ann@example.org", "No"])
+    await attachments.press(press(journal, extra, 0), update_id=77)
+    [(message_id,)] = conn.execute("SELECT message_id FROM host_message").fetchall()
+    assert messages.chosen(OWNER, message_id, OWNER) == "ann@example.org"
+    assert messages.text(OWNER, message_id, OWNER, strict=True) is None
+    assert messages.chosen(OWNER, message_id, MEMBER) is None
+    assert messages.chosen(OWNER, 11, OWNER) is None
 
 
 def test_the_model_offers_answers_through_its_tool(mem):  # noqa: F811

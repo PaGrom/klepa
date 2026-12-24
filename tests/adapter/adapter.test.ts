@@ -1,7 +1,7 @@
 // Tests of the adapter plugin, run by Node's own test runner: node --test tests/adapter/adapter.test.ts
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -4268,14 +4268,152 @@ test("in the day after a wait only what holds a whole secret is held back, and t
   rmSync(later, { recursive: true });
 });
 
-test("a file from a waiting chat goes to the spool as before", async () => {
+/** A message with a file OpenClaw saved in its folder, from a chat. */
+function withFile(hooks: ReturnType<typeof hookHandlers>, folder: string, kind = "image", more: Record<string, unknown> = {}) {
+  const path = join(folder, `file_1---9a10.${kind}`);
+  writeFileSync(path, "abcd efgh");
+  const [messageId, chat] = [`99${Math.floor(Math.random() * 1e6)}`, "222222"];
+  hooks.message_received({ messageId, media: [{ path, contentType: `${kind}/x`, kind }] }, { conversationId: `telegram:${chat}` });
+  const event = { messageId, senderId: chat, sessionKey: MEMBER_SESSION, content: "[Telegram Member id:222222] <media>", timestamp: Date.now(), ...more };
+  return { path, sent: hooks.before_dispatch(event, { conversationId: chat }) };
+}
+
+/** OpenClaw's own folder of saved files. */
+function inboundDir(): string {
+  const folder = join(spoolDir(), "inbound");
+  mkdirSync(folder);
+  return folder;
+}
+
+test("a picture from a chat that waits for a password is neither spooled nor kept, and the person is told", async () => {
+  const waits = { ...chatWaits(), files: { image: "NOT OPENED", document: "NOT OPENED", other: "NOT OPENED" } };
+  const [mail] = waits.chats;
+  for (const more of [{}, { pressed: true, form: "pattern" }, { pressed: true, form: "word" }]) {
+    const [dir, folder] = [spoolDir(), inboundDir()];
+    await waiting(dir, { ...waits, chats: [{ ...mail, ...more }] }, async ({ hooks, spooled }) => {
+      for (const kind of ["image", "document", "video"]) {
+        const { path, sent } = withFile(hooks, folder, kind);
+        assert.deepEqual(await sent, { handled: true, text: "NOT OPENED" }, kind);
+        assert.equal(existsSync(path), false, kind);
+      }
+      const to = { conversationId: "222222", channelId: "telegram" };
+      assert.equal(hooks.reply_payload_sending({ payload: { text: "NOT OPENED" } }, to), undefined);
+      assert.equal(hooks.message_sending({ content: "NOT OPENED", to: "222222" }, to), undefined);
+      assert.equal(spooled(), 0);
+      const form = (more as { form?: string }).form;
+      const content = form === undefined ? "abcd efgh" : "Abcd efgh ijkl mnop"; // the password under it
+      const { path, sent } = withFile(hooks, folder, "image", { content });
+      assert.deepEqual(await sent, { handled: true, text: form === "word" ? "NOT OPENED" : "SEND AGAIN" });
+      assert.equal(existsSync(path), false);
+    });
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("a voice note, and a file before the yes or after the half hour, go to the spool as before", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  for (const [kind, more] of [["audio", {}], ["image", { pressed: false, form: "pattern" }], ["image", { until: now - 10 }]] as const) {
+    const [dir, folder] = [spoolDir(), inboundDir()];
+    await waiting(dir, chatWaits(more), async ({ hooks, spooled }) => {
+      const { path, sent } = withFile(hooks, folder, kind);
+      assert.deepEqual(await sent, { handled: true });
+      assert.equal(existsSync(path), true);
+      assert.equal(spooled(), 1);
+    });
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("a held picture's file is removed only from OpenClaw's folder of saved files", async () => {
+  const [dir, elsewhere] = [spoolDir(), spoolDir()];
+  await waiting(dir, chatWaits(), async ({ hooks }) => {
+    const { path, sent } = withFile(hooks, elsewhere);
+    assert.deepEqual(await sent, { handled: true, text: "SEND AGAIN" }); // a Core of before has no text for files
+    assert.equal(existsSync(path), true);
+  });
+  rmSync(dir, { recursive: true });
+});
+
+test("a password pasted with its formatting is held back too", async () => {
+  const cases = JSON.parse(readFileSync(new URL("./word_cases.json", import.meta.url), "utf8"));
+  const marked = [...cases.marked, ...cases.rendered.map((one: { rendered: string; text: string }) => ({ text: one.rendered, typed: one.text }))];
+  const letters = "[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}";
+  const own = "[A-Z][0-9][!-~]{3,14}"; // another module's
+  for (const more of [{ pattern: letters, form: "pattern", pressed: true }, { pattern: "[!-~]{8,64}", form: "word", pressed: true }, { pattern: own }]) {
+    const dir = spoolDir();
+    await waiting(dir, chatWaits(more), async ({ say }) => {
+      for (const one of marked) {
+        const [as, plain] = [(await say(one.text))?.handled, (await say(one.typed))?.handled];
+        assert.equal(as, plain, JSON.stringify([more, one.text]));
+      }
+    });
+    rmSync(dir, { recursive: true });
+  }
   const dir = spoolDir();
-  await waiting(dir, chatWaits(), async ({ hooks, spooled }) => {
-    const file = { path: "/in/scan---a.pdf", contentType: "application/pdf", kind: "document" };
-    hooks.message_received({ messageId: "9900", media: [file] }, { conversationId: "telegram:222222" });
-    const event = { messageId: "9900", senderId: "222222", sessionKey: MEMBER_SESSION, content: "abcd efgh" };
-    assert.deepEqual(await hooks.before_dispatch(event, { conversationId: "222222" }), { handled: true });
-    assert.equal(spooled(), 1);
+  await waiting(dir, chatWaits({ pattern: letters, form: "pattern", pressed: true }), async ({ say }) => {
+    assert.equal((await say("**Abcd efgh ijkl mnop**"))?.handled, true);
+    assert.notEqual((await say("**where** do I find it?"))?.handled, true);
+  });
+  rmSync(dir, { recursive: true });
+});
+
+test("every formatting is as OpenClaw writes it, and hides no password", { skip: entry === undefined && "no KLEPA_TEST_RUNTIME" }, async () => {
+  const dist = join(dirname(entry as string), "dist");
+  const named = (name: string) => /renderTelegramTextEntities as (\w+)/.exec(readFileSync(join(dist, name), "utf8"))?.[1];
+  const file = readdirSync(dist).find((name) => /^helpers-.*\.mjs$/.test(name) && named(name) !== undefined) as string;
+  const render = (await import(join(dist, file)))[named(file) as string];
+  const { rendered } = JSON.parse(readFileSync(new URL("./word_cases.json", import.meta.url), "utf8"));
+  const more = { text_link: { url: "https://example.org/a_(b)?c=d e" }, pre: { language: "text" } };
+  for (const one of rendered) {
+    const [type, each] = one.how.split(" ");
+    if (one.how.includes(" in ") || one.how.includes(" and ") || one.how.includes(",")) continue; // of two kinds
+    const spans = each === undefined ? [[0, one.text.length]] : [[0, 4], [5, 4], [10, 4], [15, 4]];
+    const entities = spans.map(([offset, length]) => ({ type, offset, length, ...(more as Record<string, object>)[type] }));
+    assert.equal(render(one.text, entities), one.rendered, one.how);
+  }
+});
+
+test("a file is named as what it is", async () => {
+  const files = { image: "PICTURE", document: "FILE", other: "THIS" };
+  for (const [kind, text] of [["image", "PICTURE"], ["document", "FILE"], ["video", "THIS"]]) {
+    const [dir, folder] = [spoolDir(), inboundDir()];
+    await waiting(dir, { ...chatWaits(), files }, async ({ hooks }) => {
+      assert.deepEqual(await withFile(hooks, folder, kind).sent, { handled: true, text });
+    });
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("a slip in a password over two lines is held back too", async () => {
+  const dir = spoolDir();
+  const pattern = "[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}";
+  await waiting(dir, chatWaits({ pattern, form: "pattern", pressed: true }), async ({ say }) => {
+    for (const text of ["abcd efgh ijkl\nmnopq", "is this it? abcd efgh ijkl mnop"]) assert.equal((await say(text))?.handled, true, text);
+    assert.notEqual((await say("where do I\nfind it?"))?.handled, true);
+  });
+  rmSync(dir, { recursive: true });
+});
+
+test("an app password of letters is held back however a phone writes it", async () => {
+  const { letters } = JSON.parse(readFileSync(new URL("./word_cases.json", import.meta.url), "utf8"));
+  const now = Math.floor(Date.now() / 1000);
+  const pattern = "[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}";
+  const stages = [
+    { pressed: false }, // before the yes
+    { pressed: true, asked: now + 60, form: "word", pattern: "[!-~]{8,64}" }, // sent before it
+    { pressed: true, until: now - 10 }, // the day after
+  ];
+  for (const more of stages) {
+    const dir = spoolDir();
+    await waiting(dir, chatWaits({ pattern, form: "pattern", ...more }), async ({ say }) => {
+      for (const one of letters) assert.equal((await say(one.text))?.handled === true, one.plain !== null, JSON.stringify([more, one.text]));
+    });
+    rmSync(dir, { recursive: true });
+  }
+  const dir = spoolDir();
+  await waiting(dir, chatWaits({ pattern, form: "pattern", pressed: true }), async ({ say }) => {
+    for (const one of letters.filter((one: { plain: string | null }) => one.plain !== null)) assert.equal((await say(one.text))?.handled, true, one.text);
+    assert.equal((await say("Abcdefgh ijk lmnop"))?.handled, true);
   });
   rmSync(dir, { recursive: true });
 });
@@ -4426,6 +4564,50 @@ test("a secret leaves OpenClaw's own memory of the chat, and nothing else does",
   assert.match(warned.join(), /message cache/);
   assert.ok(!warned.join().includes("abcd"));
   cleanup();
+});
+
+test("a secret under an album's first picture leaves OpenClaw's memory with the whole album", async () => {
+  for (const down of [false, true]) {
+    const dir = spoolDir();
+    const cache = messageCache({ "222222:37": "hello", "222222:41": "later" });
+    const part = (caption?: string) => ({ sourceMessage: { media_group_id: "g", ...(caption === undefined ? {} : { caption }) } }) as never;
+    cache.messages.set("scope:default:222222:38", part("Abcd efgh ijkl mnop"));
+    cache.messages.set("scope:default:222222:39", part());
+    cache.messages.set("scope:default:222222:40", part());
+    const event = { messageId: "40", senderId: "222222", sessionKey: MEMBER_SESSION, content: "Abcd efgh ijkl mnop", timestamp: Date.now() };
+    if (down) {
+      await waiting(dir, chatWaits({ pattern: "[A-Za-z]{4}( [A-Za-z]{4}){3}" }), async ({ hooks }) => {
+        await hooks.before_dispatch(event, { conversationId: "222222" });
+      });
+    } else {
+      const { link: one, cleanup } = link(fakeCore((message) => ({ ok: true, ...(message.type === "dispatch" ? { handled: true, secret: true } : {}) })).post);
+      await hookHandlers(one, () => {}).before_dispatch(event, { conversationId: "222222" });
+      cleanup();
+    }
+    assert.deepEqual(cache.left().sort(), ["222222:37", "222222:41"], String(down));
+    rmSync(dir, { recursive: true });
+  }
+  delete (globalThis as unknown as Record<symbol, unknown>)[CACHE];
+});
+
+test("joined messages leave OpenClaw's memory whatever their formatting", async () => {
+  const cache = messageCache({ "222222:19": "hello", "222222:20": "abcd efgh", "222222:21": "done" });
+  const { link: one, cleanup } = link(fakeCore((message) => ({ ok: true, ...(message.type === "dispatch" ? { handled: true, secret: true } : {}) })).post);
+  const event = { messageId: "21", senderId: "222222", sessionKey: MEMBER_SESSION, content: "**abcd** `efgh`\n_done_" };
+  await hookHandlers(one, () => {}).before_dispatch(event, { conversationId: "222222" });
+  assert.deepEqual(cache.left(), ["222222:19"]);
+  cleanup();
+  delete (globalThis as unknown as Record<symbol, unknown>)[CACHE];
+});
+
+test("a late picture with the secret among words of another script is held back", async () => {
+  const [dir, folder] = [spoolDir(), inboundDir()];
+  const now = Math.floor(Date.now() / 1000);
+  await waiting(dir, chatWaits({ until: now - 10 }), async ({ hooks }) => {
+    for (const content of ["\u043f\u0430\u0440\u043e\u043b\u044c abcd efgh", "password: abcd efgh"])
+      assert.deepEqual(await withFile(hooks, folder, "image", { content }).sent, { handled: true, text: "SEND AGAIN" }, content);
+  });
+  rmSync(dir, { recursive: true });
 });
 
 test("a secret's row written just after the sweep goes with the next one, and a quote of it with Core down too", async (t) => {
