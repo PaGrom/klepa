@@ -810,8 +810,8 @@ flowchart LR
 
 **Alerts that say "press Resume"** (`alerts.WITH_RESUME`, #904) bring that button: `host_crashes_go_on`,
 `repair_gave_up`, `channel_lost_paused` and `host_model_auth`. A test holds the list to the texts, in every language.
-The button stays for a week, so a press does nothing to a gateway that runs or starts by then; the owner reads the
-status either way.
+The button stays for a week, so a press does something only while Klepa is paused or stopped, or repair gave up (then
+the gateway may be on hold); the owner reads the status either way. The status card offers Resume in the same cases.
 
 **Silence.**
 - **What counts.** A message counts when it is a text or an attachment, has a `host_update` row, is not answered,

@@ -1017,7 +1017,11 @@ async def test_the_call_for_help_after_crashes_brings_its_button(running, servic
     bot, outbox, events, _ = running
     resumed = []
     bot.supervisor = SimpleNamespace(
-        paused=False, state=GatewayState.STOPPED, resume=lambda: resumed.append(1), describe=lambda: ("STOPPED", None)
+        paused=False,
+        gave_up=False,
+        state=GatewayState.STOPPED,
+        resume=lambda: resumed.append(1),
+        describe=lambda: ("STOPPED", None),
     )
     alerts = Alerts(bot.conn, outbox, events, bot.cfg)
     alerts.with_resume = bot.queue_with_resume
@@ -1059,6 +1063,25 @@ async def test_resume_under_an_alert_does_nothing_to_a_host_that_runs(
     service_tg.press(OWNER, alert["message"], button["callback_data"])
     await deliver(service_api, bot)
     assert supervisor.state is GatewayState.RUNNING
+
+
+async def test_resume_helps_a_silent_gateway_that_repair_gave_up_on(running, setup, service_tg, service_api, tmp_path):
+    """It is on hold, not stopped: the button under "repair did not help" and the card's bring it back too."""
+    bot, outbox, events, _ = running
+    supervisor = with_host(bot, setup, events, tmp_path)
+    supervisor._set(GatewayState.HOLD, "silent")
+    assert bot._actions() == ["status", "pause"]  # repair is at it
+    supervisor._gave_up = True
+    assert bot._actions() == ["status", "resume"]
+    alerts = Alerts(bot.conn, outbox, events, bot.cfg)
+    alerts.with_resume = bot.queue_with_resume
+    assert alerts.raise_("repair_gave_up", reason="silent", attempts=3)
+    await outbox.send_due()
+    alert = service_tg.sent[-1]
+    [[button]] = alert["params"]["reply_markup"]["inline_keyboard"]
+    service_tg.press(OWNER, alert["message"], button["callback_data"])
+    await deliver(service_api, bot)
+    assert (supervisor.state, supervisor.reason, supervisor.gave_up) == (GatewayState.STARTING, "resumed", False)
 
 
 # ---- a service bot that is not bound to the config's owner (#903) --------------------------------------------------

@@ -1732,6 +1732,8 @@ async def run_service(
                     side_loops += _service_loops(cfg, service_bot, service_outbox)
                     news = upgrade_job.News(cfg, conn, service_outbox, events)
                     news.with_resume = service_bot.queue_with_resume
+                    if supervisor is not None:
+                        news.paused = functools.partial(getattr, supervisor, "paused")
                     side_loops.append(("upgrade_news", news.run))
                     if cfg.service_in_family:  # the System tab is there from the first start, with the status card
                         side_loops.append(("system_tab", _first_status(service_bot, topics)))

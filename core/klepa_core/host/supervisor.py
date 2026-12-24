@@ -548,6 +548,11 @@ class Supervisor:
     def turns_blocked(self) -> bool:
         return self.state in (GatewayState.HOLD, GatewayState.STOPPED)
 
+    @property
+    def gave_up(self) -> bool:
+        """Repair's attempts are spent: only the owner's Resume brings the gateway back, also from HOLD."""
+        return self._gave_up
+
     def describe(self) -> str:
         """The service text key of the state, for the status card."""
         if self.state is GatewayState.HOLD:

@@ -94,6 +94,7 @@ class News:
         self.path = cfg.data_dir / NEWS_NAME
         self._unread = False
         self.with_resume: Callable[[str, int, str], bool] | None = None  # as for an alert that names Resume (#904)
+        self.paused: Callable[[], bool] = lambda: True  # whether Klepa still is, for the word that says so
 
     def tell(self) -> bool:
         """What was kept is queued now, and its file goes. Not while an upgrade runs: a rollback would undo it."""
@@ -114,6 +115,8 @@ class News:
             at = float(news["at"])
             fresh = self.clock() - at < NEWS_OLD_SECONDS
             named = str(news["key"])
+            if named == NEWS_WITH_RESUME and not self.paused():  # the owner pressed Resume meanwhile
+                named = "upgrade_done"
             text = self._text(named, dict(news["values"])) if fresh else None
         except (ValueError, KeyError, TypeError, OverflowError) as exc:
             self.events.log("upgrade_news_unread", {"error": type(exc).__name__})

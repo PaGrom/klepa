@@ -219,7 +219,8 @@ class ServiceBot:
 
     def _held(self) -> bool:
         """Whether Resume has something to do."""
-        return self.supervisor is not None and (self.supervisor.paused or self.supervisor.state is GatewayState.STOPPED)
+        host = self.supervisor
+        return host is not None and (host.paused or host.gave_up or host.state is GatewayState.STOPPED)
 
     def queued(self, key: str) -> bool:
         """A send of this key is in the outbox already, in whatever state."""
