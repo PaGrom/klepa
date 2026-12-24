@@ -139,6 +139,8 @@ def test_the_list_says_the_server_and_the_name(net):
         listed(socket="STARTTLS"),
         listed("%REALNAME%.example.org"),
         listed(user="%REALNAME%"),
+        listed(user='a" "b'),
+        listed(user="a\nb"),
         listed("localhost"),
         listed("10.0.0.1"),
         listed("api.klepa.example"),

@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 import ssl
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
@@ -63,6 +64,7 @@ SERVICES = (
     Service("mailru", "imap.mail.ru", ("mail.ru", "inbox.ru", "list.ru", "bk.ru", "internet.ru"), mx=(".mail.ru",)),
 )
 OTHER = Service("other", "", ())
+LOGIN = re.compile(r"[!#-\[\]-~]{1,200}")  # it goes to the server between quotes
 # those that let nobody in with a password: only by a sign-in in the browser, or not by IMAP at all
 CLOSED = {
     "browser": ("outlook.com", "hotmail.com", "live.com", "msn.com", "windowslive.com"),
@@ -241,7 +243,7 @@ class Finder:
             host, login = (_filled(said[name], domain, part) for name in ("hostname", "username"))
             if "password-cleartext" not in ways:
                 browser = browser or "OAuth2" in ways
-            elif host is not None and login is not None and self._may_be(host.lower()):
+            elif host is not None and login is not None and LOGIN.fullmatch(login) and self._may_be(host.lower()):
                 return f"{host.lower()}:{PORT}", login
         return "browser" if browser else "none"
 
