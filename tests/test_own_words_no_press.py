@@ -106,30 +106,55 @@ def test_what_a_document_or_an_older_klepa_set_waits_for_the_press(box, made_by)
     assert remind(box, UNDATED, run_id="run-2")["status"] == WAITS
 
 
-def test_many_more_wait_for_the_press(box):  # noqa: F811
-    """One more was asked for, not ten."""
+def test_of_many_more_three_go_and_the_rest_wait(box):  # noqa: F811
+    """The one that was there stays till the press."""
     a_thing(box)
     many = [{"for": "member", "time": f"{hour}:30"} for hour in range(12, 22)]
     answer = call(box, "plan", {"id": "i1", "remind": many}, run_id="run-2")
-    assert {one["status"] for one in answer["reminders"] if one["status"] != "ended"} == {WAITS}
+    assert [one["status"] for one in answer["reminders"]].count(WAITS) == 7
+    assert sorted(time for _, time in kept(box)) == ["12:30", "13:30", "14:30", "17:00"]
 
 
-def test_a_message_asks_for_one_more_not_for_one_a_call(box):  # noqa: F811
+def test_three_for_a_message_and_the_fourth_waits(box):  # noqa: F811
+    """Call by call, each with one more."""
     a_thing(box)
-    for hour in ("12:00", "13:00", "14:00"):
-        stay = [{"for": "member", "time": time} for _, time in kept(box) if time != hour]
-        call(box, "plan", {"id": "i1", "remind": [*stay, {"for": "member", "time": hour}]}, run_id="run-2")
-    assert sorted(time for _, time in kept(box)) == ["12:00", "17:00"]
-    assert pending(box) >= 1
+    said = []
+    for hour in ("12:00", "13:00", "14:00", "15:00"):
+        stay = [{"for": "member", "time": time} for _, time in kept(box)]
+        answer = call(box, "plan", {"id": "i1", "remind": [*stay, {"for": "member", "time": hour}]}, run_id="run-2")
+        said.append(WAITS in [one["status"] for one in answer["reminders"]])
+    assert said == [False, False, False, True]
+    assert sorted(time for _, time in kept(box)) == ["12:00", "13:00", "14:00", "17:00"]
 
 
-def test_nor_for_two_things(box):  # noqa: F811
+def test_now_and_once_more_tonight(box):  # noqa: F811
+    a_thing(box, "remind her now and once more tonight")
+    assert remind(box, UNDATED, run_id="run-2")["status"] == "set"
+    entries = [{"for": "member", "time": "17:00"}, {"for": "member", "time": "20:00"}]
+    answer = call(box, "plan", {"id": "i1", "remind": entries}, run_id="run-2")
+    assert WAITS not in [one["status"] for one in answer["reminders"]]
+    assert len(sent(box)) == 1
+    assert pending(box) == 0
+
+
+def test_now_of_two_things(box):  # noqa: F811
+    turn(box, OWNER, "run-3", "remind Member to pay the rent", 9)
+    remind(box, TODAY | {"time": "18:00", "text": "pay the rent"}, run_id="run-3")
+    a_thing(box, "remind her of both now")
+    assert remind(box, UNDATED, run_id="run-2")["status"] == "set"
+    assert remind(box, UNDATED | {"text": "pay the rent"}, run_id="run-2")["status"] == "set"
+    assert len(sent(box)) == 2
+
+
+def test_the_three_are_over_all_things(box):  # noqa: F811
     turn(box, OWNER, "run-3", "remind Member to pay the rent", 9)
     remind(box, TODAY | {"time": "18:00", "text": "pay the rent"}, run_id="run-3")
     a_thing(box)
-    assert remind(box, UNDATED, run_id="run-2")["status"] == "set"
+    three = [{"for": "member", "time": time} for time in ("12:00", "13:00", "14:00", "17:00")]
+    call(box, "plan", {"id": "i2", "remind": three}, run_id="run-2")
+    assert pending(box) == 0
     assert remind(box, UNDATED | {"text": "pay the rent"}, run_id="run-2")["status"] == WAITS
-    assert len(sent(box)) == 1
+    assert sent(box) == []
 
 
 # ---- (2) one thing, not two --------------------------------------------------------------------------------------

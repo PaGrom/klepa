@@ -911,32 +911,46 @@ def _theirs(caller: Caller, reminders: Sequence[sqlite3.Row], text: str) -> list
     ]
 
 
-def _already_theirs(box: ToolBox, caller: Caller, item: int, plan: dict[str, Any], text: str) -> set[str]:
-    """Whom the person may set another time or repeat of the item for with no press, their words naming nobody: those
-    whom their own reminders of it that go remind, when no more come for others instead (#786); and whom any of theirs
-    reminds, when one more comes and their message asks for it: "remind her now too" (#832)."""
+def _allow_theirs(box: ToolBox, caller: Caller, item: int, plan: dict[str, Any], text: str) -> None:
+    """Marks the new reminders of the item that need no press, though the person's words name nobody: another time or
+    repeat for those whom their own reminders of it that go remind, when no more come for others instead (#786); and
+    when more come and their message asks for it ("remind her now too"), as many more as it may still set (`_room`),
+    for whom any of theirs reminds (#832)."""
     mine = {caller.person_id}
-    go = _theirs(caller, plan["gone"], text)
-    more = sum(bool(set(entry.recipients) - mine) for entry in plan["new"]) - sum(bool(people - mine) for people in go)
-    if more == 1 and _asks(box, caller, text):
+    go = [people for people in _theirs(caller, plan["gone"], text) if people - mine]
+    new = [entry for entry in plan["new"] if set(entry.recipients) - mine]
+    if len(new) > len(go):
+        room = _room(box, caller, text)
+        if not room:
+            return
+        if len(new) > len(go) + room:  # some wait, and so what they take the place of stays till the press
+            new = new[:room]
         go = _theirs(caller, _reminders(box).on_item(item), text)
-    elif more > 0:
-        return set()
-    return {who for people in go for who in people}
+    _allow(caller, new, go)
 
 
-def _asks(box: ToolBox, caller: Caller, text: str) -> bool:
-    """Whether the person's own message of this turn, or the one a night question about this was asked for, asks for a
-    reminder of somebody it does not name. It asks for one: once this message set somebody else a reminder, the next
-    waits for the press, whatever a document would have the model add."""
-    runs = sorted(_runs_for(box, caller, {caller.message_id} - {None}) | {caller.run_id})
-    for (people,) in box.conn.execute(
-        f"SELECT recipients FROM reminder WHERE run_id IN ({', '.join('?' * len(runs))}) AND state != 'cancelled'", runs
-    ):
-        if set(json.loads(people)) - {caller.person_id}:
-            return False
+def _allow(caller: Caller, entries: Sequence[_Entry], theirs: Sequence[set[str]]) -> None:
+    people = {who for each in theirs for who in each}
+    for entry in entries:
+        entry.allowed = people >= set(entry.recipients) - {caller.person_id}
+
+
+ASKED_FOR = 3  # reminders for others that one message sets with no press and no name in it (#832)
+
+
+def _room(box: ToolBox, caller: Caller, text: str) -> int:
+    """How many more reminders for others the person's own message of this turn, or the one a night question about this
+    was asked for, may set with no press: it asks for one of somebody it does not name, "now and once more tonight" or
+    "of both now". A few, over all things: a document would have the model add more."""
     asked_in = _reminders(box).night_just_asked(caller.person_id, caller.chat_id, caller.message_id, text)
-    return any(asks(said) for said in _own_words(box, caller, asked_in))
+    if not any(asks(said) for said in _own_words(box, caller, asked_in)):
+        return 0
+    runs = sorted(_runs_for(box, caller, {caller.message_id} - {None}) | {caller.run_id})
+    marks = ", ".join("?" * len(runs))
+    set_by_it = box.conn.execute(
+        f"SELECT recipients FROM reminder WHERE run_id IN ({marks}) AND state != 'cancelled'", runs
+    ).fetchall()
+    return max(0, ASKED_FOR - sum(bool(set(json.loads(one[0])) - {caller.person_id}) for one in set_by_it))
 
 
 def _same_text(one: str, other: str) -> bool:
@@ -1283,10 +1297,9 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         thing_id, today = int(once_more["id"]), reminders.zone_now().date()
         thing_day = reminders.day_ahead(once_more)
         lead = 0 if thing_day is None else (thing_day - today).days
-        if _asks(box, caller, text):  # they set this for these people before, and ask for one more
-            people = {who for each in _theirs(caller, reminders.on_item(thing_id), text) for who in each}
-            for entry in entries:
-                entry.allowed = people >= set(entry.recipients) - {caller.person_id}
+        others = [entry for entry in entries if set(entry.recipients) - {caller.person_id}]
+        # they set this for these people before, and ask for one more
+        _allow(caller, others[: _room(box, caller, text)], _theirs(caller, reminders.on_item(thing_id), text))
         if not told_once and _once_rule(once_more):  # to do until they tick it: that is the thing itself, changed
             return {"status": "already there", "id": f"i{thing_id}", "item": item_view(box, once_more),
                     "say": SAME_COMES.format(lead=f", days_before: {lead}" if lead else "")}  # fmt: skip
@@ -1665,9 +1678,9 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     # another time or repeat of what they set for these people needs no press, nor does one more they ask for; another
     # text or person does, and so do more of them
     same_text = _same_text(text, str(row["text"]))
-    asked_before = _already_theirs(box, caller, item, plan, text) if same_text else set()
+    if same_text:
+        _allow_theirs(box, caller, item, plan, text)
     for entry in plan["new"]:
-        entry.allowed = same_text and asked_before >= set(entry.recipients) - {caller.person_id}
         _checked(reminders, caller, text, rule, entry, until)
     again = bool(plan["new"]) or todo > row["todo"]
     if caller.filing is not None and row["state"] == "done" and again and not moves and new_rule is None:
