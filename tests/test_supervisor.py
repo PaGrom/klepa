@@ -615,6 +615,41 @@ async def test_a_gateway_the_owners_login_stopped_comes_back_without_an_alert(ma
     assert alerts.raised == []
 
 
+async def test_the_gateway_starts_as_soon_as_a_login_is_done_not_after_the_time_of_a_start(make):
+    """Core sees the gateway gone while login still holds the state, so it starts nothing. It then waited for the first
+    heartbeat of a gateway nobody had started, a minute without Klepa, before it looked at the login again."""
+    control = FakeControl()
+    supervisor, alerts, _ = make(control=control, timing=managed(first_heartbeat=60.0))
+    async with running(supervisor):
+        await gate(supervisor)
+        control.answer = "startupz"  # a gateway that is gone answers nothing, however fresh its last heartbeat is
+        control.login = "busy"
+        control.running = None
+        await wait_until(lambda: (supervisor.state, supervisor.reason) == (GatewayState.STARTING, "login"))
+        await asyncio.sleep(0.3)  # the gate waits now
+        assert control.starts == 1
+        control.login = "stopped"
+        await wait_until(lambda: control.starts == 2, timeout=3.0)
+        control.answer = None
+        await gate(supervisor, boot="boot-bbbbbbbb")
+    assert alerts.raised == []
+
+
+async def test_a_long_login_is_no_slow_start(make):
+    """A sign-in by a device code takes the owner minutes: the time of a start counts from its end."""
+    control = FakeControl()
+    supervisor, alerts, _ = make(control=control, timing=managed(first_heartbeat=0.4, slow_start=0.2))
+    async with running(supervisor):
+        await gate(supervisor)
+        control.answer = "startupz"
+        control.login = "busy"
+        control.running = None
+        await wait_until(lambda: (supervisor.state, supervisor.reason) == (GatewayState.STARTING, "login"))
+        await asyncio.sleep(1.0)
+        assert (control.starts, supervisor.state) == (1, GatewayState.STARTING)
+        assert alerts.raised == []
+
+
 async def test_a_login_during_the_start_gate_restarts_quietly(make):
     """The gate fails because login stopped the gateway under it: that is no failure of the gateway."""
     control = FakeControl()
