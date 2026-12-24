@@ -19,7 +19,7 @@ from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.gatekeeper.receipts import ReceiptBatcher
 from klepa_core.gatekeeper.service import Gatekeeper
 from klepa_core.host.intake import ChannelIntake
-from klepa_core.host.ledger import Ledger
+from klepa_core.host.ledger import MISS_MOST_SECONDS, Ledger
 from klepa_core.host.queue import FORWARDED_MARK, UNSURE_MARK, HostQueue
 from klepa_core.host.replay import (
     HELD_SECONDS,
@@ -563,6 +563,78 @@ async def test_a_person_whose_second_replay_died_too_is_told_soon(stand, core_db
     assert ledger.sweep() == 1
 
 
+@pytest.mark.parametrize("kind", ["text", "attachment"])
+async def test_a_gateway_that_keeps_crashing_puts_lost_off_for_twenty_minutes_of_running(stand, core_db, kind):
+    """#762: each gateway began the two minutes OpenClaw gets anew, and none lived that long: nobody was told for a day,
+    and then in silence. The ledger's own ten minutes began anew as well."""
+    row_id = await stand.message()
+    stand.conn.execute("UPDATE host_message SET kind = ? WHERE id = ?", (kind, row_id))
+    stand.run("run-1", row_id)
+    ledger = ledger_of(stand, core_db[0])
+    ledger.gone, ledger.ran = stand.replay.gone, stand.replay.running_time
+    ran = told = 0
+    for crash in range(40):
+        stand.boot, stand.ready = f"boot-newer-{crash}", True
+        for _ in range(3):
+            await stand.replay.tick()
+            told += ledger.sweep()
+            if told:
+                break
+            stand.later(30)
+            ran += 30
+        if told:
+            break
+        stand.ready = False
+        await stand.replay.tick()
+        ledger.sweep()
+        stand.later(30)
+    assert told == 1
+    assert MISS_MOST_SECONDS <= ran <= MISS_MOST_SECONDS + 120
+    assert stand.calls == []
+
+
+@pytest.mark.parametrize("waited", ["behind the chat's turns", "in a turn of its own"])
+async def test_the_time_a_message_waited_its_turn_is_none_of_the_twenty_minutes(stand, core_db, waited):
+    """Review of #844: one restart after a long wait told the person "lost" at once, and began their talk anew."""
+    ledger = ledger_of(stand, core_db[0])
+    ledger.gone, ledger.ran = stand.replay.gone, stand.replay.running_time
+    first = await stand.message("first", message_id=9) if waited.startswith("behind") else None
+    row_id = await stand.message()
+    stand.run("run-1", first or row_id)
+    for _ in range(45):  # each lease is ten minutes: the turn goes on
+        stand.conn.execute("UPDATE host_run SET expires_at = ?", (stand.clock() + 600,))
+        await stand.replay.tick()
+        assert ledger.sweep() == 0
+        stand.later(30)
+    if first is not None:
+        stand.conn.execute("UPDATE host_run SET ended_at = ?, succeeded = 1", (stand.clock(),))
+        stand.conn.execute("UPDATE host_message SET answered_at = ? WHERE id = ?", (stand.clock(), first))
+        stand.run("run-2", row_id)
+        stand.later(30)
+    stand.boot = "boot-newer-1"
+    for _ in range(int(RESUME_WINDOW_SECONDS // 30) + 1):
+        assert ledger.sweep() == 0
+        await stand.replay.tick()
+        stand.later(30)
+    assert len(stand.calls) == 1
+
+
+async def test_a_gateway_that_stays_up_after_its_crashes_still_answers(stand, core_db):
+    """The twenty minutes are over, and the present gateway has had its two: its replay is due, and none hears lost."""
+    row_id = await stand.message()
+    stand.run("run-1", row_id)
+    ledger = ledger_of(stand, core_db[0])
+    ledger.ran = lambda: stand.mono()
+    ledger.sweep()
+    stand.later(MISS_MOST_SECONDS)
+    stand.boot = "boot-newer-1"
+    stand.replay.due()
+    stand.later(RESUME_WINDOW_SECONDS)
+    assert ledger.sweep() == 0
+    await stand.replay.tick()
+    assert len(stand.calls) == 1
+
+
 @pytest.mark.parametrize("last", ["", "-again"], ids=["its own run", "its second replay"])
 async def test_nobody_hears_lost_before_the_new_gateway_had_its_time(stand, core_db, last):
     """The ledger's ten minutes are over, and the gateway is back before it looked: first its channel is not open yet,
@@ -1057,8 +1129,11 @@ def test_a_held_entry_asks_its_person_again_in_its_topic_once_and_tells_the_owne
     cfg = make_config()
     outbox = Outbox(stand.conn, None, stand.events)
     service = Outbox(stand.conn, None, stand.events, bot="service")
-    stand.conn.execute("INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES ('owner', 1, 't')")
-    alerts = Alerts(stand.conn, service, stand.events, cfg.locale, clock=lambda: NOW)
+    stand.conn.execute(
+        "INSERT INTO service_binding(person_id, chat_id, bound_at) "
+        "SELECT person_id, telegram_id, 't' FROM member WHERE role = 'owner'"
+    )
+    alerts = Alerts(stand.conn, service, stand.events, cfg, clock=lambda: NOW)
     for _ in range(2):
         app._spool_held(cfg, outbox, alerts, MEMBER, 11, 7)
     app._spool_held(cfg, outbox, alerts, None, None, None)  # a name not of the plugin's: the owner only

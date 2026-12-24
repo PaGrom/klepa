@@ -744,6 +744,9 @@ Code: `klepa_core/servicebot.py`, `klepa_core/alerts.py`, `klepa_core/health.py`
   - **Setup** asks one bot or two, one bot by default, and states the price ([setup](setup.md)).
   - **Binding.** None: the owner's chat with the family bot is the service chat, and `service-bot bind` refuses to
     run (it would poll the family bot and lose the family's messages).
+    With either number of bots the service chat is that of the config's owner (`db.owner_service_chat`), never of a
+    stored role: when the config names another owner, the former one gets no alerts and no daily card, and a service bot
+    of its own is silent until the new owner has bound it (#710).
   - **Back to two bots.** The old System tab stays in Telegram but becomes an unknown tab: a message there gets the
     `topic_unknown` answer and never reaches the model. **Back to one bot again**, the same tab is the System tab
     again; the first start's status, sent once for good, does not come a second time.
@@ -1227,6 +1230,12 @@ a newer release (the installer design, section 6).
   too tells the owner that help is needed at the Mac (`upgrade_stuck`).
 - **The gate.** The upgrade waits up to ten minutes for the new Core's brief to carry the new `core_version`, a
   heartbeat after the switch, and the gateway `RUNNING`. A brief the old Core left never passes.
+- **While Klepa is paused (#842).** The start gate waits for Resume then, so a paused gateway never got to `RUNNING`,
+  and each upgrade was rolled back though nothing was wrong. The new Core now looks at what can be seen without a turn:
+  one gateway process sends full heartbeats for 30 seconds, says it has started, and refused no hook. Core then writes
+  `RUNNING` into the brief, the word an older version's upgrade knows too, and `paused`. The upgrade passes, Klepa stays
+  paused, and the owner reads so (`upgrade_done_paused`). The hook probe and the model probe still come only with
+  Resume. If they fail then, the owner gets the usual alert, and nothing is rolled back.
 - **What the owner reads meanwhile (#840).** The upgrade tells its own end, so the new Core keeps its alarms of a
   gateway that failed back while the upgrade's lock is held (`upgrade_job.UnderWay`), for eleven minutes from its own
   start at the most. An upgrade that dies halfway lets go of the lock, and Core then says the last of them if the
@@ -1239,6 +1248,24 @@ a newer release (the installer design, section 6).
   and the owner is told so.
 - **The report.** The upgrade tells the owner the outcome with the service bot's `sendMessage`, as the watchdog does,
   because Core is stopped or restarting meanwhile. The chat comes from the brief. The steps go to `logs/upgrade.log`.
+- **When Telegram does not take the report (#841).** The upgrade keeps it in `data_dir/upgrade_news.json`, readable by
+  the user only. Core looks for it every 30 seconds (`upgrade_job.News`), puts it into the service bot's outbox, which
+  tries until Telegram takes it, and removes the file. It waits while an upgrade runs, since a rollback would put the
+  outbox back too, and while the owner has no chat with the bot. A report that is true no more is dropped: another
+  version runs by now, or it is a week old. `upgrade_stuck` is kept as `upgrade_rolled_back`, for Core can only say it
+  once the old version runs after all. Told on a later day, the text names the day Klepa stopped, not the hour alone.
+
+```mermaid
+flowchart TD
+    E[the upgrade ends] --> S{sendMessage works?}
+    S -->|yes| D[told; an older kept report goes]
+    S -->|no| F[upgrade_news.json]
+    F --> C{Core runs, no upgrade does,<br/>the owner's chat is known}
+    C -->|not yet| C
+    C -->|yes| T{still true, and younger than a week?}
+    T -->|yes| O[service bot's outbox, once]
+    T -->|no| X[dropped]
+```
 - **Pruning.** Only the old and the new venv are kept, and the last two copies aside. In the unnamed install's root,
   `PROGRAMS_HOME`, nothing but `venv` and `venv-<d>.<d>.<d>` is touched. Instance names have no dots, so an
   instance's folder never matches. A failure here is only logged: the owner was told the upgrade is done.
@@ -1288,12 +1315,13 @@ sequenceDiagram
     L->>C: start
     C-->>U: brief: core_version X, beat, host RUNNING
     alt gate passed within 10 min
-        U->>O: upgrade_done
+        U->>O: upgrade_done (upgrade_done_paused while Klepa is paused)
         U->>U: prune old venvs, copies and gateway runtimes
     else no gate
         U->>L: bootout, copies back, old venv: [host install], service install
         U->>O: upgrade_rolled_back (version, since when, log)
     end
+    Note over U,O: not sent? kept in upgrade_news.json, and Core tells it
 ```
 
 ### The setup run
@@ -1569,7 +1597,7 @@ flowchart TD
 - **The gateway's folder** is `host/` in the data folder: config, state, workspace, logs and the gateway's own HOME, so OpenClaw finds nothing of the owner's by its default paths. It holds the model's token and the host's sessions, so Core keeps it out of Time Machine every time it starts the gateway, and no snapshot includes it. The console goes to launchd's files at the error level only; the gateway's own log rotates at 20 MB.
 - **launchd.** The agent `klepa.gateway` runs under external supervision and never respawns itself; launchd brings it back after a crash but not after a clean exit. Its plist lives in the gateway's folder, not in `~/Library/LaunchAgents`, so only Core starts it. Stopping is always `launchctl bootout`.
 - **Start.** Core writes the gateway's files and keeps a digest of what it loaded: config, adapter, plist and Core's tools. The tools are in it since 2026-12-11 (#212): the gateway asks the adapter's MCP server for them once, at its own start, and validates every call against that list, so an upgrade that changed a tool's fields but no gateway file had left the old gateway refusing calls by the old fields. A gateway whose files and Core's tools still match the digest keeps running across a restart of Core; files that changed since, whoever wrote them, are validated by OpenClaw and loaded. The gateway is ready when `/startupz` says started, its log since this start shows no refusal of the adapter's hooks, and a model token is stored. Since OpenClaw 2026.10 nothing may read its state while a gateway owns it, so Core looks for the token before it loads the gateway, and while one runs "cannot tell" is not "missing".
-- **Watch.** A gateway that exits by itself, or is unloaded behind Core's back, is started again with an alert; the third time in ten minutes Core stops it instead. A new gateway process, after a crash too, passes the start gate before it gets messages. An answer from launchd that Core cannot read changes nothing. After a failed check Core stops the gateway, and it stays down until Resume or until Core itself starts again.
+- **Watch.** A gateway that exits by itself, or is unloaded behind Core's back, is started again with an alert; the third time in ten minutes Core stops it instead. A gateway that crashes is brought back by launchd before Core sees it gone, so Core counts those by the new `boot_id` ("Crash after crash", below). A new gateway process, after a crash too, passes the start gate before it gets messages. An answer from launchd that Core cannot read changes nothing. After a failed check Core stops the gateway, and it stays down until Resume or until Core itself starts again.
 - **Model access.** `klepa host login` reads the model's setup-token (from `claude setup-token`) without echo, the whole paste even when the display broke it into lines or framed it, or from a pipe, and gives it to OpenClaw on stdin, for the `main` agent; the gateway keeps it in its own state. Members' agents (#494) read `main`'s, and with more than one agent OpenClaw stores a token only for a named one (#539). OpenClaw stores the token and then fails to write its config, which stays Core's. Since 2026.10 OpenClaw stores a token only while no gateway runs, so `host login` stops Core's gateway, stores the token, and leaves a mark (`host/login.pending`). Login holds a lock on the mark the whole time, and Core starts no gateway while it is held (OpenClaw lets one command at a time have its state); once login is done, Core starts the gateway again and gates it, with no alert for what the owner did himself, also when the login came in the middle of a start gate. A state that another OpenClaw owns, not Core's gateway, is named and left alone. A gateway that was not running reads the token when Core starts it. Whether the token works only a model call shows: the start gate makes one.
 - **ChatGPT instead of Claude.** With `host.model = "openai/<id>"` the gateway uses OpenClaw's `openai` provider on its
   own runtime, signed in to a ChatGPT account (OpenClaw's Codex login) as the profile `openai:klepa`. `host login`
@@ -1662,12 +1690,13 @@ stateDiagram-v2
     RUNNING --> STARTING: host login stopped it ("login"), quietly
     RUNNING --> HOLD: 3 min without a heartbeat ("silent"), alert
     RUNNING --> HOLD: owner's Pause
-    RUNNING --> STOPPED: heartbeat no longer matches, or 3 exits in 10 min
+    RUNNING --> STOPPED: heartbeat no longer matches, or 3 exits or crashes in 10 min
+    STARTING --> STOPPED: 3 exits or crashes in 10 min, or 3 in a row before the gate passed
     HOLD --> RUNNING: heartbeat of the gated boot again
     HOLD --> STARTING: heartbeat of another boot
     HOLD --> STARTING: gateway exited, or host login (not while paused)
     HOLD --> STARTING: owner's Resume
-    HOLD --> STOPPED: heartbeat no longer matches, or 3 exits in 10 min
+    HOLD --> STOPPED: heartbeat no longer matches, or 3 exits or crashes in 10 min
     STOPPED --> STARTING: owner's Resume, or a boot other than the failed one
 ```
 
@@ -1725,6 +1754,42 @@ sequenceDiagram
 - **Whose word counts.** Core judges a gateway it started only by what it hears after that start. A heartbeat that
   comes while Core is stopping a gateway is the last word of the one that failed, and starts nothing.
 
+**Crash after crash** (#844, #762). launchd starts a crashed gateway again within seconds, so Core never saw one gone:
+it met a new `boot_id`, began the gate anew, and could do so for ever without a word.
+- **What counts.** A new `boot_id` in place of one that Core did not stop itself. It counts while Klepa is paused too.
+- **What the owner reads.** Nothing about one crash that heals. After the second within an hour one line that Klepa keeps
+  shutting down (`host_crashing`), once per trouble and at most every six hours; no separate alert per crash.
+- **When Core stops it.** The third crash in ten minutes, or the third in a row before the gate passed, stops the gateway
+  (`exited_repeatedly`). On a busy Mac the start's time is over before that. A start that ends so after a crash, or
+  that fails in any way while the owner knows of the crashes, is the same trouble: the same reason, the same one text,
+  and the event `host_start_failed` keeps what the check said. Told by itself is only what names its own cure: a
+  token the model refuses, a start that could not be made (a full disk, say), a gateway that is not the right one. Repair then takes over. An hour without a crash ends the row. While Klepa is paused nothing is
+  repaired, so the owner reads at once, and only, what to press (`host_crashes_go_on`).
+- **How it ends.** After an hour without a crash the owner reads that it is over (`host_crashes_over`), if they had read
+  of the trouble; else nothing is said. When repair gives up they read that Klepa cannot mend it, and what to try
+  (`host_crashes_go_on`), with a Resume button under that message. With one bot the press arrives too: while the channel
+  is closed Core looks for the owner's presses itself (`host/peek.py`). The text promises no more than is so: what
+  people write waits at Telegram for a day, through a restart of the Mac too, and is gone after that.
+- **The people who wrote.** Whoever's turn was cut, a text's or a file's, gets the fixed "on hold" reply while the
+  gateway is STOPPED, once. One whose answer nobody can bring any more is told it is lost after twenty minutes of
+  running in all, though each new gateway begins the ten minutes anew (the ledger, below).
+
+```mermaid
+flowchart TD
+    B[a heartbeat with a new boot_id] --> Q{did Core stop the last one itself?}
+    Q -->|yes| G[the start gate, as ever]
+    Q -->|no: it crashed| N{how many?}
+    N -->|the first within an hour| G
+    N -->|the second| W[host_crashing, once] --> G
+    G -->|the start fails after a crash| S
+    N -->|3 in 10 min, or 3 in a row<br/>before the gate passed| S[STOPPED; people whose turn<br/>was cut get the hold reply]
+    S --> R{repair, 3 attempts in 6 h}
+    R -->|works| H{an hour without a crash?}
+    H -->|yes| O["host_crashes_over,<br/>if the owner had read of it"]
+    H -->|no| N
+    R -->|spent, or paused| X["host_crashes_go_on,<br/>with a Resume button"]
+```
+
 **Repair, step 1** (spec 9.4, acceptance 24). Core restarts its own gateway in two cases:
 - the gateway has been STOPPED for two minutes, for any reason but a token the model refuses or a missing token:
   those need the owner's `host login`;
@@ -1738,7 +1803,8 @@ How it works:
 - **Limits.** At most three attempts within six hours. After that Core sends the owner `repair_gave_up` with the
   reason and the count, and stops trying until he presses Resume. Resume gives repair its attempts back. The
   mechanic of stage 7 (step 2) will sit between these two steps.
-- **When it works,** the owner gets `repair_done` with the reason the gateway had failed.
+- **When it works,** the owner gets `repair_done` with the reason the gateway had failed. After crashes that word would
+  come too soon: `host_crashes_over` comes instead, after an hour of staying up.
 - **Each failure's delay counts from when that failure began.**
 - **After a give-up,** a gateway that works again on its own re-arms repair. If the attempts of the last six hours
   are still spent, the owner hears `repair_gave_up` again instead of nothing.
@@ -2090,7 +2156,9 @@ OpenClaw reads the message, and Core learns of it only from the plugin's `before
   note are written together, so a stop in between leaves nobody untold. Nobody is told lost while an answer is still to
   come (`Replay.owes`): the replay is due or asked for again, or the chat's live turn is before it. The ten minutes go
   on through a run or a failing replay, so a gateway that takes no replay does not put the note off for ever; of
-  several waiting messages of a chat, each waits for the one before it.
+  several waiting messages of a chat, each waits for the one before it. Each new gateway begins the ten minutes anew, so
+  one that crashes again and again would put the note off for ever: twenty minutes of running in all, since the
+  message's turn died, end the wait (#762). The time it waited behind the chat's other turns is not counted.
 
 ```mermaid
 sequenceDiagram
@@ -3421,6 +3489,24 @@ A mail is text by strangers. It reaches the model in the turn that asked and no 
 ### The rules
 
 - **Installing.** `klepa module install` only leaves a request; Core reads it, starts the module once with no network, and sends the owner a card (#879): what the module can do and reach, in plain words. "Details" adds its hosts, its tools and every word the model will be told, and spends no button. A module that comes with Klepa, known by its files, speaks for itself on the card; of a stranger's Core says what it can reach, and the author's words are a quotation. The card names whose model reads what the module brings. The buttons carry a hash of all of this, so what is installed is what was seen; a changed file, or a tool described otherwise, is not run later either, and the owner is told (`module_changed`). An update is a new card.
+- **Updates of Klepa's own modules (#882).** A module is copied when it is installed, so an upgrade of Klepa does not change it. Core therefore looks every ten minutes for one that came with Klepa and whose shipped files are others now, and sends its update card by itself. The press is the permission, as ever; nothing is updated without it.
+  - *Whose it is* is told by the hash of the installed files: `modules/released.py` lists every version that ever came with a released Klepa. A stranger's module is not looked at, even under the name of one of Klepa's.
+  - *Once for each version.* `alert_state` keeps which one was on a card (`module_offer:<id>:<hash>`), whether the owner asked for that card or not. So a No stays until the next version. `klepa module install <id>` brings the card back at any time.
+  - *When.* Not in `reminders.quiet_hours`, one card a day at most, not while a card of that module waits, and not while an upgrade of Klepa runs, since a rollback puts the database back.
+  - *A new version that does not start* is written to the log (`module_update_failed`) and not told: the owner asked for nothing, and the old version runs on. Each start of Core tries it once more. A request that Core left itself and was stopped before the card went out is dropped, and offered anew.
+
+```mermaid
+flowchart TD
+    L[every ten minutes] --> Q{night, an upgrade of Klepa runs,<br/>or a card went out today?}
+    Q -->|yes| L
+    Q -->|no| K{an installed module whose hash<br/>is in released.py?}
+    K -->|no| L
+    K -->|yes| D{the shipped files are others,<br/>and this version was on no card yet?}
+    D -->|no| L
+    D -->|yes| R["a request in modules/_requests/, the version noted,<br/>the update card: Update, No, Details"]
+    R -->|Update| U[installed, for the same people]
+    R -->|No, or no answer for a week| N[nothing until the next version]
+```
 - **A module that needs another** brings it: a card for each, one press, all or none. Neither is offered while the needed one does not work. A need gives no access: the modules never see each other.
 - **When it may be called.** Only in a person's own turn on their own agent: not in a reminder's words, a background reading, a memory flush or a skill review.
 - **What a `query` tool may send** is held to the rules of a [web search](#web-search), and members' names are looked for too, since the stand-ins are real names by then.

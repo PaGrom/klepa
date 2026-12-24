@@ -82,7 +82,7 @@ def test_a_person_hears_in_the_installs_language_when_an_original_did_not_go(mak
     outbox = Outbox(conn, None, events)
     journal = InboundJournal(tmp_path / "journal.db")
     try:
-        alerts = Alerts(conn, None, events, cfg.locale)
+        alerts = Alerts(conn, None, events, cfg)
         app._host(cfg, conn, journal, None, outbox, alerts, events, "123:abc", None, frozenset)
         assert outbox.on_failed is not None
         outbox.on_failed("original:run-1:ev-1", MEMBER, {"name": "scan.pdf"})
@@ -112,7 +112,7 @@ def processing_setup(make_config, tmp_path, monkeypatch, **changes):
     app.init_layout(cfg)
     conn = db.connect(cfg.core_db_path)
     events = EventLog(conn)
-    return cfg, conn, Alerts(conn, None, events, cfg.locale), events
+    return cfg, conn, Alerts(conn, None, events, cfg), events
 
 
 def test_the_notes_a_restore_put_back_are_off_in_every_way_to_them(make_config, short_dir, tmp_path):
@@ -135,7 +135,7 @@ def test_the_notes_a_restore_put_back_are_off_in_every_way_to_them(make_config, 
     events = EventLog(conn)
     journal = InboundJournal(tmp_path / "journal.db")
     try:
-        alerts = Alerts(conn, None, events, cfg.locale)
+        alerts = Alerts(conn, None, events, cfg)
         parts = app._host(cfg, conn, journal, None, Outbox(conn, None, events), alerts, events, "1:a", None, frozenset)
         for k in (1, 2):
             workspace = cfg.host_dir / f"workspace-m{k}"
@@ -242,7 +242,7 @@ def test_the_tools_learn_what_core_reads_now(make_config, short_dir, tmp_path):
     events = EventLog(conn)
     journal = InboundJournal(tmp_path / "journal.db")
     try:
-        alerts = Alerts(conn, None, events, cfg.locale)
+        alerts = Alerts(conn, None, events, cfg)
         outbox = Outbox(conn, None, events)
         readable = lambda: frozenset({"pdf"})  # noqa: E731
         host = app._host(cfg, conn, journal, None, outbox, alerts, events, "123:abc", None, readable)
@@ -581,7 +581,7 @@ def test_channel_mode_refuses_a_bot_that_fell_back_to_the_cloud(make_config, sho
     events = EventLog(conn)
     journal = InboundJournal(tmp_path / "journal.db")
     try:
-        alerts = Alerts(conn, None, events, cfg.locale)
+        alerts = Alerts(conn, None, events, cfg)
         with pytest.raises(ConfigError) as refused:
             app._host(cfg, conn, journal, None, Outbox(conn, None, events), alerts, events, "123:abc", None, frozenset)
         said = str(refused.value)  # review of #570, M6: a fresh hand install never fell back, and v2 is gone
@@ -720,7 +720,7 @@ def test_channel_mode_puts_each_member_on_their_agent_and_probes_the_model_on_on
     events = EventLog(conn)
     journal = InboundJournal(tmp_path / "journal.db")
     try:
-        alerts = Alerts(conn, None, events, cfg.locale)
+        alerts = Alerts(conn, None, events, cfg)
         host = app._host(
             cfg, conn, journal, None, Outbox(conn, None, events), alerts, events, "123:abc", None, frozenset
         )

@@ -328,13 +328,16 @@ def test_a_turn_that_slept_with_the_mac_has_some_minutes_to_end(paused):
     assert skipped.sweep(NOON + RUN_SECONDS) == 1
 
 
-@pytest.mark.parametrize("kind", ["text", "attachment"])
+@pytest.mark.parametrize("kind", ["text", "attachment", "attachment whose turn died"])
 def test_what_the_gateway_was_given_and_never_ran_is_told_after_a_day(paused, kind):
+    """Files whose turn died with its gateway passed the ledger's day with no word to their sender (#762)."""
     skipped, wrote, conn, _ = paused
     skipped.sweep(NOON - 4 * DAY)
     row = wrote(10, NOON - 2 * DAY, held=False)
-    if kind == "attachment":  # issued, and its start was cut
+    if kind != "text":  # issued, and its start was cut
         conn.execute("UPDATE host_message SET kind = 'attachment' WHERE id = ?", (row,))
         conn.execute("INSERT INTO host_update(host_message_id, issued_at) VALUES (?, ?)", (row, NOON - 2 * DAY))
+    if kind == "attachment whose turn died":
+        run(conn, row, expires=NOON - DAY)
     assert skipped.sweep(NOON - DAY - 60) == 0
     assert skipped.sweep(NOON) == 1

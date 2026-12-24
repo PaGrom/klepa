@@ -36,7 +36,7 @@ from .events import utc_now_iso
 from .instance import label, program_root
 from .keys import ensure_private_dir
 from .macos import _load
-from .upgrade_job import STARTING_KEY
+from .upgrade_job import NEWS_NAME, STARTING_KEY, keep_news
 from .watchdog import BRIEF_NAME, _send, note_planned_restart, send_to
 
 GATE_SECONDS = 600.0  # the new Core passes its start gate within ten minutes, or is rolled back
@@ -108,8 +108,8 @@ def runtime_pins(python: Path, run: Runner) -> str:
 
 
 def gate_passed(brief: Mapping[str, Any] | None, version: str, since: float, has_host: bool) -> bool:
-    """The new Core's own brief, written after the switch, with its gateway RUNNING: a brief the old Core left never
-    passes."""
+    """The new Core's own brief, written after the switch, with its gateway RUNNING, or paused and well, which it calls
+    the same (app._gate_of): a brief the old Core left never passes."""
     return _of_the_new_core(brief, version, since) and (not has_host or brief.get("host") == "RUNNING")
 
 
@@ -361,19 +361,34 @@ class _Owner:
         self.mark = brief.get("mark") if isinstance(brief, dict) else None
 
     def tell(self, key: str, **values: object) -> None:
+        """What cannot be sent is kept for Core (#841), which says it once it runs."""
+        if self._send(key, **values):
+            with contextlib.suppress(OSError):  # an older upgrade's is no news any more
+                (self.cfg.data_dir / NEWS_NAME).unlink(missing_ok=True)
+            return
+        try:
+            # by the time Core can say it, the old version runs again after all: no call for help then
+            later = "upgrade_rolled_back" if key == "upgrade_stuck" else key
+            keep_news(self.cfg, later, values, self.steps.clock())
+        except OSError as exc:
+            self.steps(f"nor can it be kept for later: {type(exc).__name__}")
+
+    def _send(self, key: str, **values: object) -> bool:
         if not isinstance(self.chat, int) or self.cfg.service_token_file is None:
             self.steps("the owner is not told: no service bot bound")
-            return
+            return False
         withdraw_starting(self.cfg)
         try:
             token = read_service_token(self.cfg)
         except ConfigError as exc:
             self.steps(f"the owner is not told: {exc}")
-            return
+            return False
         text = self.cfg.locale.service_text(key, **values)
         url = f"{self.api_root.rstrip('/')}/bot{token}/sendMessage"
-        if not send_to(self.send, url, self.chat, text, self.thread, self.mark):
-            self.steps("the owner could not be told: sendMessage failed")
+        if send_to(self.send, url, self.chat, text, self.thread, self.mark):
+            return True
+        self.steps("the owner could not be told: sendMessage failed; Core tells them once it can")
+        return False
 
 
 def withdraw_starting(cfg: Config) -> None:
@@ -531,11 +546,12 @@ class _Switch:
         self.old_py, self.new_py, self.current, self.to, self.pins_changed, self.root = (
             old_py, new_py, current, to, pins_changed, root,
         )  # fmt: skip
+        self.stopped_at = clock()
 
     def go(self) -> Outcome:
         steps, cfg = self.steps, self.cfg
         steps("stopping Core")
-        stopped_at = self.clock()
+        self.stopped_at = self.clock()
         aside: Path | None = None
         passed = False
         try:
@@ -554,7 +570,8 @@ class _Switch:
                 if wait_for_gate(cfg.data_dir, self.to, since, cfg.host is not None, clock=self.clock,
                                  sleep=self.sleep, started=self.clock()):  # fmt: skip
                     steps(f"Klepa {self.to} passed its start gate")
-                    self.owner.tell("upgrade_done", version=self.to)
+                    paused = (_read_brief(cfg.data_dir) or {}).get("paused") is True
+                    self.owner.tell("upgrade_done_paused" if paused else "upgrade_done", version=self.to)
                     passed = True
                 else:
                     reason = gate_reason(_read_brief(cfg.data_dir), self.to, since)
@@ -562,7 +579,7 @@ class _Switch:
         except BaseException as exc:  # anything at all: Core must not stay down
             steps(f"the upgrade stopped: {type(exc).__name__}: {exc}")
         if not passed:
-            return self._roll_back(aside, stopped_at)
+            return self._roll_back(aside)
         self._prune()  # outside the try: nothing here may take back an upgrade the owner was told is done
         return Outcome.UPGRADED
 
@@ -582,7 +599,7 @@ class _Switch:
                 with contextlib.suppress(Exception):  # a full disk refuses the log too
                     self.steps(f"some old files stay: {type(exc).__name__}: {exc}")
 
-    def _roll_back(self, aside: Path | None, stopped_at: float) -> Outcome:
+    def _roll_back(self, aside: Path | None) -> Outcome:
         steps = self.steps
         steps(f"rolling back to {self.current}")
         try:
@@ -596,8 +613,7 @@ class _Switch:
         except BaseException as exc:
             steps(f"the rollback stopped: {type(exc).__name__}: {exc}")
             return self._stuck()
-        local = datetime.fromtimestamp(stopped_at, ZoneInfo(self.cfg.timezone)).strftime("%H:%M")
-        self.owner.tell("upgrade_rolled_back", version=self.to, previous=self.current, since=local, log=steps.path)
+        self.owner.tell("upgrade_rolled_back", **self._undone())
         failed = self.new_py.parent.parent
         if (  # the klepa command's fallback takes the newest venv that imports Core: never the one that failed (#242)
             failed.parent.resolve() == self.root.resolve()  # Klepa's own venv-X only, never one --venv named
@@ -610,8 +626,13 @@ class _Switch:
             steps(f"removed {failed}")
         return Outcome.ROLLED_BACK
 
+    def _undone(self) -> dict[str, object]:
+        since = datetime.fromtimestamp(self.stopped_at, ZoneInfo(self.cfg.timezone)).strftime("%H:%M")
+        return {"version": self.to, "previous": self.current, "since": since, "stopped_at": self.stopped_at,
+                "log": self.steps.path}  # fmt: skip
+
     def _stuck(self) -> Outcome:
-        self.owner.tell("upgrade_stuck", version=self.to, log=self.steps.path)
+        self.owner.tell("upgrade_stuck", **self._undone())
         return Outcome.STUCK
 
     def _stop(self) -> bool:

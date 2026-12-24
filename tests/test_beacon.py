@@ -32,7 +32,10 @@ def beacon(make_config, tmp_path):
 def test_the_brief_holds_what_the_watchdog_needs_and_never_the_token(beacon):
     b, cfg, conn, now = beacon
     owner = next(m for m in cfg.members if m.role == "owner")
-    conn.execute("INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES (?, 4242, 'x')", (owner.person_id,))
+    conn.execute(
+        "INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES (?, ?, 'x')",
+        (owner.person_id, owner.telegram_id),
+    )
     b.write()
     path = cfg.data_dir / BRIEF_NAME
     raw = path.read_text()
@@ -42,13 +45,14 @@ def test_the_brief_holds_what_the_watchdog_needs_and_never_the_token(beacon):
     assert brief == {
         "version": 1,
         "beat_at": now[0],
-        "chat_id": 4242,
+        "chat_id": owner.telegram_id,
         "token_file": str(cfg.service_token_file),
         "api_root": cfg.service_api_root,
         "texts": {key: cfg.locale.service_text(key) for key in ALERT_KEYS},
         "core_version": __version__,
         "host": None,
         "host_reason": None,
+        "paused": False,
         "thread": None,
         "mark": None,
     }
@@ -123,6 +127,15 @@ def test_the_brief_names_why_the_gateway_failed_last(make_config):
     Beacon(cfg, conn, EventLog(conn), host_state=lambda: "STARTING", host_reason=lambda: "no_heartbeat").write()
     brief = json.loads((cfg.data_dir / BRIEF_NAME).read_text())
     assert (brief["host"], brief["host_reason"]) == ("STARTING", "no_heartbeat")
+
+
+def test_the_brief_says_that_the_owners_pause_lasts(make_config):
+    cfg = make_config()
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    db.seed(conn, cfg)
+    Beacon(cfg, conn, EventLog(conn), paused=lambda: True).write()
+    assert json.loads((cfg.data_dir / BRIEF_NAME).read_text())["paused"] is True
 
 
 def test_the_brief_without_a_host_has_no_gate(make_config):
