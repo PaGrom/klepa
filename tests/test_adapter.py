@@ -24,6 +24,7 @@ from klepa_core.host.adapter import (
 )
 from klepa_core.host.agents import Agents
 from klepa_core.host.instruction import TOOLS, instruction
+from klepa_core.host.matter_tools import SAID_DONE_ITEM
 from klepa_core.host.queue import HostQueue, text_digest
 from klepa_core.host.supervisor import PROBE_BLOCK, HostTiming
 from klepa_core.host.tools import ToolBox, signature
@@ -242,6 +243,19 @@ async def test_a_tool_that_breaks_tells_the_model_and_core_goes_on(server, short
         answer = (response.status, await response.json())
     assert answer == (200, {"isError": True, "content": [{"type": "text", "text": "Klepa's tool failed."}]})
     assert EventLog(conn).kinds().count("tool_failed") == 1
+
+
+async def test_a_change_done_as_asked_bears_its_mark_to_the_plugin(server, short_dir, monkeypatch):
+    """#789: the plugin sends the model's words by it. A replay is given the kept answer, and so the mark again."""
+    adapter_server, _, _, _ = server
+    dropped = {"status": "dropped", "id": "i1", "say": SAID_DONE_ITEM}
+    for answer, bears in ((dropped, True), (dropped | {"course": []}, False)):
+        monkeypatch.setattr(adapter_server.tools, "call", lambda name, arguments, answer=answer: answer)
+        call = {"name": "drop", "arguments": {"id": "i1", "_klepa": {"run_id": "run-1"}}}
+        for _ in range(2):
+            status, said = await post_tool(short_dir, call)
+            assert (status, said["isError"]) == (200, False)
+            assert json.loads(said["content"][0]["text"]) == ({"as_asked": True} | answer if bears else answer)
 
 
 async def post_tool(short_dir, call):

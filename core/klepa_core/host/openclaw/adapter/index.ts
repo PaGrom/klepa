@@ -131,7 +131,7 @@ export interface PluginApi {
   registerService(service: Service): void;
   registerTool?(tool: Record<string, unknown>): void; // #789: `say`
   registerAgentToolResultMiddleware?(
-    handler: (event: Record<string, unknown> | undefined) => unknown,
+    handler: (event: Record<string, unknown> | undefined, ctx: { sessionKey?: unknown } | undefined) => unknown,
     options: { runtimes: string[] },
   ): void;
   // presses of Core's buttons, by the namespace before the data's first ":" (OpenClaw 2026.10)
@@ -1204,20 +1204,20 @@ export const SAY = "say";
 const AS_ASKED = "as_asked"; // Core's mark (host/asked.py)
 const STEPS_KEEP = 200;
 const STEPS = Symbol.for("klepa-adapter.steps");
-// what the model reads if its turn goes on; kept so unless the words went out
+// What the model reads under its words, in the same turn or in a later one. It holds whatever came of the step: the
+// result is stored as soon as `say` ran, which may be before the other calls did.
 export const SAID_IF =
-  "These words go to the person only if every other call of this step was done exactly as asked. If you read this and " +
-  "they have not written again, nothing was sent: answer them now, by the results.";
-export const SAID = "The person was sent these words.";
+  "The person got these words only if every other answer of this step has as_asked. If one has not, nothing was sent: " +
+  "answer them now, by the results.";
+export const NOT_SAID = "Nothing was sent: a step has one say, with words in it. Answer them now.";
 // counted in the budget of a person's tools (SAY_TOOL_TOKENS in modules/budget.py)
 export const SAY_TOOL = {
   name: SAY,
   label: "say",
   description:
-    "Your answer, in the step of the changes it tells of: a step less to wait. Sent only if every other call of the " +
-    "step went exactly as asked; else answer after the results. With done, drop, remember, learn_habit, " +
-    "offer_answers, or plan of a new item with its date and each reminder's time. Promise only what the " +
-    "calls hold.",
+    "Your answer, in the step of the changes it tells of: a step less to wait. Sent only if every other call of it " +
+    "went exactly as asked; else answer after the results. With done, drop, remember, learn_habit, offer_answers, or " +
+    "plan of a new item for today or tomorrow with each reminder's time. Promise only what the calls hold.",
   parameters: {
     type: "object",
     properties: { text: { type: "string" } },
@@ -1226,31 +1226,27 @@ export const SAY_TOOL = {
   },
 };
 
-interface Step {
-  others: Set<string>;
-  says: number;
-  asked: Set<string>; // of the others, those Core did exactly as asked
-}
-
-/** The model's steps that say something, by the id of each call in them; both registrations share it. */
-function steps(): Map<string, Step> {
-  const store = globalThis as unknown as Record<symbol, Map<string, Step> | undefined>;
-  store[STEPS] ??= new Map();
+/** The calls of the model's steps that hold one `say`, by conversation and call id; both registrations share it. */
+function withSay(): Set<string> {
+  const store = globalThis as unknown as Record<symbol, Set<string> | undefined>;
+  store[STEPS] ??= new Set();
   return store[STEPS];
 }
 
-/** The model's own message, as it is stored before any of its calls runs. */
-export function noteStep(message: Record<string, unknown>): void {
+const callKey = (session: unknown, id: unknown): string => JSON.stringify([String(session), String(id)]);
+
+/** The model's own message, as it is stored before any of its calls runs. A provider may give an id again in a later
+ *  step: what was known of it goes, or a change with no `say` beside it would end its run in silence. */
+export function noteStep(message: Record<string, unknown>, session: unknown): void {
   if (message.role !== "assistant" || !Array.isArray(message.content)) return;
   const calls = message.content.filter(
-    (part): part is Record<string, unknown> => isRecord(part) && part.type === "toolCall" && typeof part.id === "string",
+    (part): part is Record<string, unknown> => isRecord(part) && part.type === "toolCall",
   );
-  const says = calls.filter((call) => call.name === SAY).length;
-  if (says === 0) return;
-  const others = new Set(calls.filter((call) => call.name !== SAY).map((call) => call.id as string));
-  const step: Step = { others, says, asked: new Set() };
-  for (const call of calls) steps().set(call.id as string, step);
-  while (steps().size > STEPS_KEEP) steps().delete(steps().keys().next().value as string);
+  const one = calls.filter((call) => call.name === SAY).length === 1;
+  for (const call of calls) {
+    withSay().delete(callKey(session, call.id));
+    if (one) remember(withSay(), callKey(session, call.id), STEPS_KEEP);
+  }
 }
 
 function doneAsAsked(result: Record<string, unknown>): boolean {
@@ -1265,31 +1261,21 @@ function doneAsAsked(result: Record<string, unknown>): boolean {
 }
 
 /** Each tool's result before OpenClaw looks whether the step ends the run. */
-export function toolResult(event: Record<string, unknown> | undefined): unknown {
+export function toolResult(event: Record<string, unknown> | undefined, ctx: { sessionKey?: unknown } | undefined): unknown {
   const result = event?.result;
   if (event === undefined || !isRecord(result)) return undefined;
-  const id = String(event.toolCallId);
-  const step = steps().get(id);
+  const known = withSay().has(callKey(ctx?.sessionKey, event.toolCallId));
   if (event.toolName === SAY) {
     // two answers in one step, or a step this plugin did not see: no words leave, and the model answers
-    if (step?.says === 1) return undefined;
-    return { result: { ...result, details: { ok: true } } };
+    return known ? undefined : { result: { ...result, ...notSaid() } };
   }
-  if (step === undefined || event.isError === true || !doneAsAsked(result)) return undefined;
-  if (coreTool(String(event.toolName)).startsWith(TOOL_PREFIX) && step.others.has(id)) {
-    step.asked.add(id);
-    return { result: { ...result, terminate: true } };
-  }
-  return undefined;
+  const core = coreTool(String(event.toolName)).startsWith(TOOL_PREFIX);
+  if (!known || !core || event.isError === true || !doneAsAsked(result)) return undefined;
+  return { result: { ...result, terminate: true } };
 }
 
-/** What later turns read under a `say` whose words went out. OpenClaw stores a step's results when all of them are
- *  there; if one is not yet, the careful words stay. */
-function asSaid<T extends Record<string, unknown>>(message: T): T {
-  if (message.role !== "toolResult" || message.toolName !== SAY || message.isError === true) return message;
-  const step = steps().get(String(message.toolCallId));
-  if (step?.says !== 1 || step.asked.size !== step.others.size) return message;
-  return { ...message, content: [{ type: "text", text: SAID }] };
+function notSaid() {
+  return { content: [{ type: "text", text: NOT_SAID }], details: { ok: true } };
 }
 
 function runFailures(): Map<string, string> {
@@ -2568,9 +2554,9 @@ export function withoutOutside(message: Stored, tool: string | undefined): Store
   return { ...kept, content: [{ type: "text", text: stub ? said : MODULE_NOT_KEPT }] } as unknown as Stored;
 }
 
-/** A message without what may be read once only, and a `say` with what became of it. */
+/** A message without what may be read once only. */
 function asStored(message: Stored, tool: string | undefined): Stored {
-  return withoutOutside(withoutResult(asSaid(message), tool), tool);
+  return withoutOutside(withoutResult(message, tool), tool);
 }
 
 /** #635: a module's arguments are JSON in a string. The model's stand-ins are turned back in the parsed value, where a
@@ -3033,7 +3019,7 @@ export function hookHandlers(
         const message = event?.message;
         if (message === undefined || message === null) return undefined;
         if (!isStored(message)) return { block: true };  // #518: an unknown shape is not stored raw
-        noteStep(message);
+        noteStep(message, ctx?.sessionKey);
         if (!masker.hasTable()) return { block: true };
         const masked = maskStored(asStored(message, text(ctx?.toolName ?? event?.toolName)), masker);
         return masked === message ? undefined : { message: masked };
@@ -3516,8 +3502,8 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
       catalogMode: "direct-only",
       async execute(_id: string, params: unknown) {
         const said = isRecord(params) && typeof params.text === "string" ? params.text.trim() : "";
-        const details = said === "" ? { ok: true } : { ok: true, sourceReply: { text: said } };
-        return { content: [{ type: "text", text: SAID_IF }], details };
+        if (said === "") return notSaid();
+        return { content: [{ type: "text", text: SAID_IF }], details: { ok: true, sourceReply: { text: said } } };
       },
     });
   } catch (error) {

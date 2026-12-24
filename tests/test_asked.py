@@ -10,12 +10,13 @@ import pytest
 import klepa_core.host as host
 from helpers import MEMBER, OWNER
 from klepa_core.host.asked import CHECKS, MARK, marked
+from klepa_core.host.matter_tools import SAID_DONE_ITEM
 from klepa_core.host.tools import TOOLS
 from klepa_core.modules.budget import SAY_TOOL_TOKENS, tokens
 from test_memory_tools import PERMIT, call, mem, turn  # noqa: F401  (mem is a fixture)
 from test_plan_tools import box, owner, waiting  # noqa: F401  (box is a fixture)
 
-DAY = {"text": "Go to the dentist", "date": "2027-01-20", "todo": False}
+DAY = {"text": "Go to the dentist", "date": "2027-01-16", "todo": False}  # tomorrow
 AT_NOON = {"days_before": 1, "time": "12:00"}
 
 
@@ -30,7 +31,13 @@ def asked(stand, tool, params):
         DAY | {"time": "15:00", "remind": [AT_NOON]},
         DAY | {"time": "15:00", "remind": [{"days_before": 0}, AT_NOON | {"for": "me"}]},  # at its own time
         DAY | {"remind": [{"time": "09:00"}]},
-        DAY | {"date": "2027-01-18", "repeat": {"kind": "weekly", "weekdays": ["mon"]}, "remind": [{"time": "10:00"}]},
+        DAY
+        | {
+            "date": "2027-01-15",
+            "todo": True,
+            "remind": [{"time": "12:00", "comes_again": {"every": "day", "times": 2}}],
+        },
+        DAY | {"repeat": {"kind": "weekly", "weekdays": ["sat"]}, "until": "2027-02-27", "remind": [{"time": "10:00"}]},
     ],
 )
 def test_a_new_thing_reminded_at_the_named_day_and_time_is_as_asked(box, params):  # noqa: F811
@@ -45,10 +52,11 @@ def test_a_new_thing_reminded_at_the_named_day_and_time_is_as_asked(box, params)
         DAY | {"time": "15:00"},  # no reminder was made: "I will remind you" would be false
         DAY | {"remind": [{}]},  # Core chose the hour
         DAY | {"remind": [{"part": "evening"}]},
-        DAY | {"date": "2027-01-15", "remind": [{"time": "now"}]},
+        DAY | {"date": "2027-01-15", "todo": True, "remind": [{"time": "now"}]},
         DAY | {"remind": [AT_NOON | {"for": "both"}]},  # somebody else is told
         DAY | {"private": True, "remind": [AT_NOON]},  # who sees it is to be said
         DAY | {"remind": [{"time": "23:30"}]},  # quiet hours: not set, and asked
+        DAY | {"date": "2027-01-17", "remind": [AT_NOON]},  # a later day: "on Sunday" is right only if Core says so
         # its first day is not the one the words may name
         DAY | {"repeat": {"kind": "weekly", "weekdays": ["mon"]}, "remind": [{"time": "10:00"}]},
     ],
@@ -81,6 +89,17 @@ def test_done_is_as_asked_for_the_day_named_or_the_one_that_came(box):  # noqa: 
     [came] = [one["id"] for one in call(box, "matters", {})["loose"] if one["text"] == "pay the house bill"]
     done, answer = asked(box, "done", {"id": came})
     assert done, answer
+
+
+def test_a_day_of_a_repeat_is_as_asked_when_no_other_waits(box):  # noqa: F811
+    owner(box)
+    daily = {"text": "Water the plants", "date": "2027-01-15", "repeat": {"kind": "daily"}}
+    item = call(box, "plan", daily)["id"]
+    assert not asked(box, "done", {"id": item})[0]
+    assert asked(box, "done", {"id": item, "date": "2027-01-16"})[0]
+    last = {"status": "done", "id": "i1", "text": "x", "occurrence": "2027-01-15", "came": "2027-01-15"}
+    assert CHECKS["done"]({"id": "i1"}, last | {"say": SAID_DONE_ITEM})
+    assert not CHECKS["done"]({"id": "i1"}, last | {"say": SAID_DONE_ITEM, "next_open": "2027-01-16"})
 
 
 def test_drop_is_as_asked_unless_more_of_its_course_is_there(box):  # noqa: F811
@@ -123,6 +142,17 @@ def test_no_look_and_nothing_unknown_is_ever_as_asked(box):  # noqa: F811
     assert marked("forget", {}, {"status": "hidden"}) == {"status": "hidden"}
     assert marked("offer_answers", {}, {"status": "taken back"}) == {"status": "taken back"}
     assert marked("get", {}, "text") == "text"
+
+
+def test_the_mark_is_cores_alone_and_a_check_that_breaks_gives_none(monkeypatch):
+    assert marked("module", {}, {MARK: True, "x": 1}) == {"x": 1}
+    assert marked("plan", {}, {MARK: True, "status": "not_set"}) == {"status": "not_set"}
+
+    def broken(_, answer):
+        raise KeyError("a bug")
+
+    monkeypatch.setattr("klepa_core.host.asked.CHECKS", {"drop": broken})
+    assert marked("drop", {"id": "i1"}, {"status": "dropped"}) == {"status": "dropped"}  # it is dropped all the same
 
 
 def test_what_the_say_tool_tells_of_itself_is_counted_in_the_budget():

@@ -1848,8 +1848,8 @@ TOOLS: tuple[Tool, ...] = (
         "seems missing, if any. If they are no document, pass not_a_document instead, and no PDF is made. When "
         "the person asks to reorder, drop or add pages, or sends a missing page, call this with the draft: add "
         "lists records of more photos, numbered after the draft's pages; order, the pages to keep in their new "
-        "order; Core sends the new version once you have answered. Without a draft, add starts a new one. Over "
-        "50 MB no PDF is made: if the person says so, make two drafts. Never show the draft's "
+        "order; Core sends the new version once you have answered. Without a draft, add starts a new one. A PDF "
+        "over 50 MB is not made: if the person says so, split the pages into two drafts. Never show the draft's "
         "id.",
         {
             "draft": {"type": "integer", "description": "The draft to change; none for a new one."},
@@ -2054,7 +2054,7 @@ TOOLS: tuple[Tool, ...] = (
     Tool(
         "offer_answers",
         "Buttons under your answer when you ask what they can answer in a word or two (Yes, Set it, At 22:00): up "
-        "to 3, short. Call it in one step with the change you ask about, unless its answer raises the question. A "
+        "to 3, short. In one step with the change you ask about, unless its answer raises the question. A "
         "press is their message with that text; their own words take the buttons away.",
         {"answers": {"type": "array", "items": {"type": "string"}}},
         ("answers",),

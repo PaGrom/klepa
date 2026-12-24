@@ -2627,8 +2627,8 @@ async def test_channel_looks_and_buttons_go_in_one_step(stand_args, fake_model):
 
 
 def plan_call(text, **more):
-    """A new thing with a reminder at a named day and time: Core does it exactly as asked."""
-    day = (datetime.now().date() + timedelta(days=30)).isoformat()
+    """A new thing for tomorrow with a reminder at a named time: Core does it exactly as asked."""
+    day = (datetime.now().date() + timedelta(days=1)).isoformat()
     remind = [{"days_before": 0, "time": "12:00"}]
     return fakemodel.Call("klepa__plan", {"text": text, "date": day, "todo": False, "remind": remind, **more})
 
@@ -2653,8 +2653,9 @@ async def test_channel_an_answer_said_with_the_change_goes_out_only_when_all_was
         if asked is None or request.tool_results:
             return fakemodel.Say(f"ANSWER to {request.human}")
         said = fakemodel.Call("say", {"text": f"SAID to {asked}, member2 Surname2"})
-        # before its changes or after them: OpenClaw waits for the whole step
-        return fakemodel.Calls([said, *steps[asked]] if asked == "one change" else [*steps[asked], said])
+        if asked == "one change":  # before its change: OpenClaw waits for the whole step. The text beside is not sent
+            return fakemodel.Calls([said, *steps[asked]], text="BESIDE")
+        return fakemodel.Calls([*steps[asked], said])
 
     fake_model.script = script
     who = {"id": MEMBER, "is_bot": False, "first_name": "Zorka", "last_name": "Quaxley", "username": "wombatuser"}
@@ -2680,16 +2681,22 @@ async def test_channel_an_answer_said_with_the_change_goes_out_only_when_all_was
             else:
                 assert answer.startswith("ANSWER to "), (asked, answer)
                 assert len(fake_model.requests) - requests == 2
-        # what a later turn knows of them: the words, and whether they went out
+        # what a later turn knows: the words, and by Core's marks beside them whether they went out
         live.telegram.add_text(MEMBER, "the last one", **{"from": who})
         await wait_until(lambda: "ANSWER to the last one" in live.sent(), timeout=90)
-        later = fake_model.requests[-1].messages
-        words = [json.loads(call["function"]["arguments"])["text"] for message in later
-                 for call in message.get("tool_calls") or [] if call["function"]["name"] == "say"]  # fmt: skip
-        assert [text.removeprefix("SAID to ").split(",")[0] for text in words] == list(steps)
-        told = [fakemodel.text_of(message["content"]) for message in later if message.get("role") == "tool"]
-        assert told.count("The person was sent these words.") == len(whole), told
-        assert len([text for text in told if "nothing was sent" in text]) == len(steps) - len(whole), told
+        known = {}
+        for request in fake_model.requests:
+            earlier = request.messages[: request.human_index]
+            results = {message.get("tool_call_id"): fakemodel.text_of(message["content"]) for message in earlier}
+            for calls in (message["tool_calls"] for message in earlier if message.get("tool_calls")):
+                said = [
+                    json.loads(call["function"]["arguments"]) for call in calls if call["function"]["name"] == "say"
+                ]
+                others = [results[call["id"]] for call in calls if call["function"]["name"] != "say"]
+                if said:
+                    asked = said[0]["text"].removeprefix("SAID to ").split(",")[0]
+                    known[asked] = all('"as_asked": true' in result for result in others)
+        assert known == {asked: asked in whole for asked in steps}
         assert query(live.cfg, "SELECT COUNT(*) AS n FROM host_message WHERE answered_at IS NULL")[0]["n"] == 0
         assert [row["text"] for row in query(live.cfg, "SELECT text FROM item ORDER BY id")] == [
             "Dentist", "Vet", "Barber", "Cinema", "Cinema tonight"]  # fmt: skip

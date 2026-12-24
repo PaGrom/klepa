@@ -172,7 +172,7 @@ def test_the_instruction_asks_for_few_steps():
     assert "the changes that need no other's answer" in text  # a new thing's id goes into its item: the thing first
     assert f"with {OFFER_ANSWERS} if you ask" in text  # not under every change
     [offer] = [tool for tool in CORE_TOOLS if tool.name == "offer_answers"]
-    assert "in one step with the change" in offer.description
+    assert "In one step with the change" in offer.description
 
 
 def test_the_instruction_says_how_memory_works():

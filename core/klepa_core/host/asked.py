@@ -7,13 +7,16 @@ It reads the call and its answer alone, so the answer a replay is given again (`
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Mapping
 from datetime import date, time, timedelta
 from typing import Any
 
 from .matter_tools import ALONE, SAID_DONE_ITEM, SAID_SET
 
-MARK = "as_asked"  # the plugin reads it in the tool's answer (index.ts, `Steps`)
+log = logging.getLogger(__name__)
+
+MARK = "as_asked"  # the plugin reads it in the tool's answer (index.ts, `doneAsAsked`)
 
 Given = Mapping[str, Any]
 
@@ -24,7 +27,9 @@ def _named(value: object) -> dict[str, Any]:
 
 
 def _plan(asked: Given, answer: Given) -> bool:
-    """A new thing with reminders for the person alone, each at the day and the time the call names."""
+    """A new thing with reminders for the person alone, each at the day and the time the call names. For today or
+    tomorrow only: of a later day the words name the weekday, and the model has it right or wrong before Core has said
+    which it is (`moment`). A person would hear "on Friday" of a thing that stands on Thursday."""
     if set(asked) - {"text", "date", "time", "todo", "kind", "repeat", "until", "remind"}:
         return False  # an id changes a thing that is there; a matter or `private` has somebody to name
     if set(answer) != {"status", "reminders", "say", "id", "matter"} or answer["matter"] is not None:
@@ -44,6 +49,8 @@ def _at_its_time(asked: Given, entry: Given, made: Given) -> bool:
         day = date.fromisoformat(asked["date"]) - timedelta(days=int(entry.get("days_before", 0)))
         at = time.fromisoformat(entry.get("time", asked.get("time")))
     except (KeyError, TypeError, ValueError, OverflowError):  # a part of the day, "now", none: Core chose the time
+        return False
+    if made["when"]["days_from_today"] + int(entry.get("days_before", 0)) not in (0, 1):
         return False
     return (made["when"]["date"], made["when"]["time"]) == (day.isoformat(), at.strftime("%H:%M"))
 
@@ -82,8 +89,16 @@ CHECKS: Mapping[str, Callable[[Given, Given], bool]] = {
 
 def marked(tool: str, arguments: Given, answer: Any) -> Any:
     """The answer, with the mark when the call was done exactly as asked."""
+    if not isinstance(answer, dict):
+        return answer
+    answer = {name: value for name, value in answer.items() if name != MARK}  # nobody else gives it
     check = CHECKS.get(tool)
-    if check is None or not isinstance(answer, dict):
+    if check is None:
         return answer
     asked = {name: value for name, value in _named(arguments).items() if name != "_klepa"}
-    return {MARK: True} | answer if check(asked, answer) else answer
+    try:
+        exactly = check(asked, answer)
+    except Exception as exc:  # the change is made: a look at it must not say that it failed
+        log.warning("a change could not be compared with its call: %s", type(exc).__name__)
+        return answer
+    return {MARK: True} | answer if exactly else answer

@@ -2814,18 +2814,20 @@ tell.
   (`canDeliverSourceReply`) hand over a finished reply. Core lists it for a person's own turn on their own agent alone.
 - **When the run ends.** OpenClaw ends a run, and sends the words, when every other call of that step is terminal. A call
   is so only when Core marked its answer `as_asked`, the plugin saw the call beside one `say` in the model's own message,
-  and it did not fail. With no `say` in its step nothing is terminal: the run would end in silence.
-- **What Core marks.** `asked.py` reads the call and its answer. A new item whose reminders are all for the person alone,
+  and it did not fail. The step is known by its conversation and the call's id, and forgotten when an id comes again. With no `say` in its step nothing is terminal: the run would end in silence.
+- **What Core marks.** `asked.py` reads the call and its answer. A new item for today or tomorrow whose reminders are all for the person alone,
   each at the day and the time the call names; a thing dropped; a day of a thing done that the call names, or that its
   last reminder came for; a fact that is new; a habit; buttons; a change of a thing only this person sees. Not marked:
-  Core chose the hour or the day, it was there already, somebody else is told, a button or the night question waits, more
-  of a course is there, no reminder was made, or the answer holds any field that is not known here. A look never is.
+  Core chose the hour or the day, the day is a later one (its weekday is the model's reckoning until Core has
+  said it), it was there already, somebody else is told, a button or the night question waits, more
+  of a course is there, no reminder was made, or the answer holds any field that is not known here. A look never is. That others
+  see a thing that is done or dropped is no reason: Core tells the model nothing of it either.
 - **Everything else is as before.** The words stay here, the model reads the results and answers. Its `say` told it so.
 - **On their way out** the words are the run's ordinary reply: the names come back, addresses are defused, the reply is
   approved, the buttons go under it, the message is closed, and a send that fails is replayed. The replay's changes give
   the answer they gave (`host_tool_effect`), mark and all, so nothing is made twice.
 - **What later turns know.** OpenClaw keeps the words in the call; its copy of the sent text is not shown to the model.
-  The plugin stores the result of a `say` that went out as "The person was sent these words."
+  Under the call stands that the person got the words only if every other answer of that step has `as_asked`.
 
 ```mermaid
 sequenceDiagram

@@ -16,7 +16,7 @@ from .store import Installed
 TOKEN_BUDGET = 10_000  # spec 10: instruction plus tools (owner: 7000 on 2026-12-04, 8000 on 2026-12-07, 10,000 on
 # 2026-12-22, for web search and modules)
 WEB_SEARCH_TOOL_TOKENS = 600  # #63: what OpenClaw's web_search says of itself, at most
-SAY_TOOL_TOKENS = 165  # #789: what the plugin's `say` says of itself (index.ts, SAY_TOOL), at most
+SAY_TOOL_TOKENS = 163  # #789: what the plugin's `say` says of itself (index.ts, SAY_TOOL), at most
 
 _PART = """
 
