@@ -68,6 +68,7 @@ RESTART_WINDOW_SECONDS = 600.0
 CRASHES_SECONDS = 3600.0  # a second crash within this of the first is told; and that it is over, once it was up as long
 CRASHES_TOLD_SECONDS = 6 * 3600.0  # and not again for this long, unless it had stayed up in between
 CRASHES = "exited_repeatedly"
+NOT_UP = ("startupz", "no_heartbeat")  # the start's time was over before the gateway was up
 PAUSED_STEADY_SECONDS = 30.0  # about what the gate takes: a paused gateway that beats this long is well (#842)
 PAUSED_LOOK_SECONDS = 10.0
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -386,6 +387,7 @@ class Supervisor:
         self._has_started = False
         self._start_over = False  # it has started, or that process is gone: nothing more to wait for
         self._slow_told = False
+        self._start_crashes = 0
 
     # ---- inputs --------------------------------------------------------------------------------------------------
     def on_heartbeat(self, boot_id: str, payload: Mapping[str, Any]) -> list[str]:
@@ -435,6 +437,7 @@ class Supervisor:
         launchd had the next up, maybe before Core looked (#762, #844). One such crash heals by itself, and is only
         logged; the owner hears of the second, and too many stop the gateway, in the gate as after it."""
         self.events.log("host_crashed", {"state": self.state.value})
+        self._start_crashes += 1
         if self._gone_again():
             self._stop_reason = CRASHES
         elif len(self._exits) > 1:
@@ -453,8 +456,19 @@ class Supervisor:
         lately = sum(now - at <= RESTART_WINDOW_SECONDS for at in self._exits)
         return max(lately, self._in_a_row) >= RESTARTS_AFTER_EXIT
 
+    def _of_the_crashes(self, reason: str) -> bool:
+        """A start that failed belongs to the crashes: on a busy Mac its time is over before the third of them. The
+        owner reads of one trouble, whichever came first; what only they can cure is told as ever."""
+        if _owner_cures(reason) or self.state is not GatewayState.STARTING:
+            return False
+        if reason in NOT_UP and self._start_crashes:
+            return True
+        return self._crashes_told is not None and (self._in_a_row > 0 or self._repairing == CRASHES)
+
     def _tell_crashes(self) -> None:
         now = self.mono()
+        if self._repairing is not None:
+            self._repairing = CRASHES  # whatever failed first: it is well again only once it stays up
         if self._crashes_told is None or now - self._crashes_told > CRASHES_TOLD_SECONDS:
             self._crashes_told = now
             self._tell("host_crashing")
@@ -1079,6 +1093,9 @@ class Supervisor:
             return  # the heartbeat the gate waited for came during that look, or the owner's Pause
         self.last_failure = reason
         log.warning("the gateway did not pass its check: %s", reason)  # a rollback of an upgrade puts the events back
+        if reason != CRASHES and self._of_the_crashes(reason):
+            self.events.log("host_start_failed", {"reason": reason, "crashes": self._start_crashes})
+            reason = CRASHES
         self.failed_boot = self.boot_id
         self.gated_boot = None
         self._set(GatewayState.STOPPED, reason)
