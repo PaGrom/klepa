@@ -213,8 +213,9 @@ class FactMoves:
             "SELECT * FROM reminder WHERE item_id = ? AND state = 'active' ORDER BY id",
             (item,),
         ).fetchall():
-            if for_right_now(reminder):  # it goes out in a moment, wherever its thing is (#824)
-                self.reminders.leave_behind(int(reminder["id"]), target)
+            if for_right_now(reminder):  # it goes out in a moment, wherever its thing is (#824); a repeat's is of today
+                if not repeat:
+                    self.reminders.leave_behind(int(reminder["id"]), target)
                 continue
             lead, own = int(reminder["days_before"]), None
             if repeat:

@@ -330,7 +330,7 @@ def _waits(conn: sqlite3.Connection, item: int) -> str | None:
     (#257), and so is one for right now of the day it was on (#824); a repeat's day is still to be done."""
     row = conn.execute(
         "SELECT f.item_occurrence, MAX(r.until_done AND r.state != 'cancelled' "
-        "AND (json_extract(r.rule, '$.kind') != 'once' "
+        "AND (json_extract(r.rule, '$.kind') != 'once' OR json_extract(i.rule, '$.kind') != 'once' "
         "OR f.item_occurrence = COALESCE(i.on_date, f.item_occurrence)) "
         "AND (f.version = r.version OR json_extract(r.rule, '$.kind') != 'once') "
         f"AND {matters.FIRING_OPEN}) AS waits FROM reminder_firing f "
@@ -2005,7 +2005,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if new_rule is not None and row["state"] == "done":  # it repeats now: it is to come again
         matters.set_state(box.conn, item, "open", now)
     if alone and row["state"] == "done":  # a document's too, which opens no other finished thing
-        matters.set_state(box.conn, item, "open", now)
+        matters.open_again(box.conn, item, now)
     opened = opened or (row["state"] == "done" and bool(moves))  # a move opens it, with all it has
     over = [int(one["id"]) for one in reminders.on_item(item, ("done",)) if not reminders.still_again(int(one["id"]))]
     # what stays for today is not the press's to take

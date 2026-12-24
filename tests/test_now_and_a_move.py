@@ -75,6 +75,33 @@ def test_its_tick_waits_no_more(box):  # noqa: F811
     assert [each["next"]["date"] for each in thing["reminders"]] == ["2027-01-16"]
 
 
+def pills(box, day):  # noqa: F811
+    """Every day at 17:00 from the 15th, and "now" beside it on that later day."""
+    turn(box, OWNER, "run-1", "remind Member of the pills every day at 17:00", 10)
+    call(box, "plan", {"text": "pills", "date": "2027-01-15", "time": "17:00", "repeat": {"kind": "daily"},
+                       "remind": [{"for": "member"}]})  # fmt: skip
+    for earlier in range(15, day):
+        at(box, 2027, 1, earlier, 17, 0)
+        sent(box)
+    turn(box, OWNER, "run-2", "remind Member now", 11)
+    at(box, 2027, 1, day, 9, 30)
+    call(box, "plan", {"text": "pills", "time": "now", "remind": [{"for": "member", "comes_again": {"every": "hour"}}]},
+         run_id="run-2")  # fmt: skip
+
+
+def test_a_now_of_a_repeat_from_earlier_waits_for_its_tick(box):  # noqa: F811
+    """The day the repeat began on is not the day it is on (the re-review's B)."""
+    pills(box, 18)
+    sent(box)
+    [thing] = call(box, "matters", {}, run_id="run-2")["loose"]
+    assert "2027-01-18" in str(thing["waits_done"])
+
+
+def pressed(box, action):  # noqa: F811
+    button = box[0].conn.execute("SELECT * FROM button_action WHERE action LIKE ?", (f"{action}%",)).fetchone()
+    return box[0].reminders.marked(button, "member")
+
+
 def test_a_repeats_waits_on_its_later_days(box):  # noqa: F811
     turn(box, OWNER, "run-1", "remind me of the pills every day at 19:00", 10)
     call(box, "plan", {"text": "pills", "date": "2027-01-15", "time": "19:00", "repeat": {"kind": "daily"},
@@ -107,9 +134,7 @@ def test_put_off_after_the_move_it_comes(box):  # noqa: F811
     change(box, remind=[FIVE, NOW])
     sent(box)
     change(box, date="2027-01-16")
-    conn = box[0].conn
-    button = conn.execute("SELECT * FROM button_action WHERE action LIKE ?", (f"{LATER}%",)).fetchone()
-    assert box[0].reminders.marked(button, "member")
+    assert pressed(box, LATER)
     at(box, 2027, 1, 15, 10, 31)
     box[0].reminders.repeat_due()
     assert len(sent(box)) == 2
@@ -362,6 +387,32 @@ def test_a_document_that_moves_a_done_thing_opens_it(box, fb):  # noqa: F811
     call(box, "plan", {"id": "i1", "date": "2027-01-16", "time": "18:00"}, run_id="job-1")
     assert to_come(box) == one("2027-01-16 18:00:00")
     assert rows(box[0].conn, "SELECT state FROM item") == [("open",)]
+
+
+@pytest.mark.parametrize("run", ["run-2", "job-1"])
+def test_and_later_the_same_day_too(box, fb, run):  # noqa: F811
+    """The tick was of the day it is still on: left there, the promised reminder never came (the re-review's A)."""
+    alone(box, True)
+    call(box, "done", {"id": "i1"}, run_id="run-2")
+    store(box[0].conn, "ev-letter", "owner", "letter.pdf")
+    filing_run(box[0].conn, "ev-letter", run_id="job-1", fresh=True)
+    box[0].conn.execute("UPDATE host_run SET expires_at = expires_at + 1e9 WHERE run_id = 'job-1'")
+    call(box, "plan", {"id": "i1", "time": "18:00"}, run_id=run)
+    assert to_come(box) == one("2027-01-15 18:00:00")
+    at(box, 2027, 1, 15, 18, 0)
+    assert len(sent(box)) == 2
+
+
+def test_a_document_that_moves_a_repeat_leaves_the_now_to_its_day(box):  # noqa: F811
+    """What goes out today, and its tick, are of today and not of the day the repeat begins on anew."""
+    pills(box, 15)
+    tools = box[0]
+    moves = FactMoves(tools.conn, tools.outbox, tools.reminders.locale, tools.reminders.members, tools.reminders,
+                      tools.reminders.events, clock=tools.reminders.clock)  # fmt: skip
+    tools.conn.execute("UPDATE item SET fact_key = 'k', fact_version = 1")
+    assert moves.changed("k", 1, "k", 2, "2027-01-20") == 1
+    assert len(sent(box)) == 1
+    assert rows(tools.conn, "SELECT item_occurrence FROM reminder_firing") == [("2027-01-15",)]
 
 
 def test_a_document_that_puts_the_thing_in_the_past(box):  # noqa: F811
