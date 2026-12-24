@@ -271,3 +271,139 @@ def test_an_old_effect_costs_nothing(chat):
     chat.clock.now += EFFECT_SECONDS + 1
     says(chat, "drop the concert", ("drop", {"id": concert}))
     assert chat.conn.execute("SELECT COUNT(*) FROM filing_notice").fetchone()[0] == 0
+
+
+# ---- the review ----------------------------------------------------------------------------------------------------
+def failed(chat):
+    """The last turn's answer never came to the person."""
+    chat.conn.execute(
+        "UPDATE host_run SET ended_at = ?, succeeded = 0 WHERE run_id = ?", (chat.clock.now, f"run-{chat.n}")
+    )
+
+
+def test_a_turn_whose_answer_never_came_told_nothing(chat):
+    [concert] = filing(chat, CONCERT | EVENING)
+    says(chat, "move everything of the 20th to the 21st", ("plan", {"id": concert, "date": "2027-01-21"}))
+    failed(chat)
+    [(_, text, _)] = told(chat)
+    assert "21.01 19:00" in text
+    assert len(told(chat, 3600)) == 1
+
+
+def test_the_next_turn_that_answers_tells(chat):
+    [concert] = filing(chat, CONCERT | EVENING)
+    says(chat, "make it at 20", ("plan", {"id": concert, "time": "20:00"}))
+    failed(chat)
+    says(chat, "well?", ("plan", {"id": concert, "time": "20:30"}))
+    assert told(chat) == []
+
+
+def test_a_bill_dropped_by_another_after_a_failed_turn_waits_for_no_notice(chat):
+    """`Reminders._untold` counts as the notices do."""
+    [concert] = filing(chat, CONCERT | EVENING)
+    item = int(concert[1:])
+    assert chat.reminders._untold(item, "owner")
+    says(chat, "make it at 20", ("plan", {"id": concert, "time": "20:00"}))
+    dealt = chat.reminders._untold(item, "owner")
+    failed(chat)
+    assert not dealt
+    assert chat.reminders._untold(item, "owner")
+
+
+HEATING = {"text": "pay heating", "date": "2027-01-20", "repeat": {"kind": "monthly", "day": 20}, "kind": "due",
+           "nudge": True}  # fmt: skip
+
+
+@pytest.mark.parametrize(("month", "count"), [({"date": "2027-01-20"}, 1), ({"row": "p2"}, 0)])
+def test_a_month_marked_paid_says_nothing_of_another(chat, month, count):
+    [heating] = says(chat, "remind me of the heating", ("plan", {k: v for k, v in HEATING.items() if k != "nudge"}))
+    february = {"id": heating["id"], "period": {"due_on": "2027-02-20", "label": "February"}}
+    filing(chat, february, said=None)
+    says(chat, "I paid the heating", ("done", {"id": heating["id"]} | month))
+    assert len(told(chat)) == count
+
+
+def running(chat, *plans):
+    """A filing that has not ended: its extraction, its run and its first thing."""
+    chat.n += 1
+    record, run = f"r{chat.n}", f"job-{chat.n}"
+    store(chat.conn, record, "owner", f"{record}.pdf")
+    extraction = filing_run(chat.conn, record, run_id=run)
+    chat.conn.execute("UPDATE filing SET started_at = ? WHERE extraction_id = ?", (chat.clock.now, extraction))
+    chat.conn.execute("UPDATE host_run SET expires_at = ? WHERE run_id = ?", (chat.clock.now + 600, run))
+    return extraction, run, [call(chat.box, "plan", plan, run_id=run)["id"] for plan in plans]
+
+
+def ends(chat, extraction, run, line=SAID):
+    call(chat.box, "say_filed", {"line": line}, run_id=run)
+    chat.clock.now += 1
+    chat.conn.execute(
+        "UPDATE filing SET state = 'done', ended_at = ? WHERE extraction_id = ?", (chat.clock.now, extraction)
+    )
+
+
+def test_dealt_with_while_the_filing_still_ran(chat):
+    """As it was: seven seconds after its line, the filing had not ended."""
+    extraction, run, [concert] = running(chat, CONCERT | EVENING)
+    says(chat, "remind me at 16", ("plan", {"id": concert, "remind": [{"time": "16:00"}]}))
+    ends(chat, extraction, run)
+    assert told(chat) == []
+
+
+def test_what_the_filing_did_after_the_chat_is_told(chat):
+    extraction, run, [concert] = running(chat, CONCERT | {"remind": []})
+    says(chat, "what is with the concert?", ("matters", {}))
+    chat.clock.now += 5
+    call(chat.box, "plan", {"id": concert, "date": "2027-01-25"} | EVENING, run_id=run)
+    ends(chat, extraction, run, "The concert is on the 25th.")
+    assert [text for _, text, _ in told(chat)] == ["The concert is on the 25th."]
+
+
+def test_what_a_later_filing_did_after_the_chat_is_told(chat):
+    [concert] = filing(chat, CONCERT | EVENING)
+    says(chat, "and at 16", ("plan", {"id": concert, "remind": [{"time": "16:00"}]}))
+    chat.clock.now += 5
+    extraction, run, _ = running(chat, {"id": concert, "date": "2027-01-21", "time": "20:30"})
+    ends(chat, extraction, run)
+    [(_, text, _)] = told(chat)
+    assert "21.01 20:30" in text
+
+
+def test_a_later_filing_that_changes_nothing_brings_no_notice(chat):
+    [concert] = filing(chat, CONCERT | EVENING)
+    says(chat, "make it at 20", ("plan", {"id": concert, "time": "20:00"}))
+    chat.clock.now += 5
+    extraction, run, _ = running(chat, {"id": concert, "time": "20:00"}, {"id": concert, "text": "Concert, a seat"})
+    ends(chat, extraction, run)
+    assert told(chat) == []
+
+
+def test_a_filing_that_touches_its_thing_twice_keeps_its_line(chat):
+    extraction, run, [concert] = running(chat, CONCERT | EVENING)
+    chat.clock.now += 2
+    matter = call(chat.box, "matter", {"title": "Evenings out"}, run_id=run)["id"]
+    call(chat.box, "plan", {"id": concert, "matter": matter}, run_id=run)
+    ends(chat, extraction, run)
+    assert [text for _, text, _ in told(chat)] == [SAID]
+
+
+def test_a_members_change_while_the_filing_ran_makes_its_line_old(chat):
+    extraction, run, [concert] = running(chat, CONCERT | {"remind": [{"days_before": 1, "part": "evening",
+                                                                       "for": "both"}]})  # fmt: skip
+    says(chat, "make it at 20", ("plan", {"id": concert, "time": "20:00"}), who=MEMBER)
+    ends(chat, extraction, run)
+    [(who, text, _)] = told(chat)
+    assert (who, "20.01 20:00" in text) == (OWNER, True)
+
+
+@pytest.mark.parametrize(
+    ("thing", "words", "count"),
+    [
+        ("Shopping for the party", "show me my list", 1), ("Telekom invoice", "tell me the plan", 1),
+        ("Party at noon", "when is the party?", 0), ("Concert at the hall", "which concerts are there?", 0),
+    ],
+)  # fmt: skip
+def test_a_short_word_matches_whole(chat, thing, words, count):
+    filing(chat, CONCERT | {"text": thing} | EVENING)
+    says(chat, words, ("matters", {}))
+    assert len(told(chat)) == count

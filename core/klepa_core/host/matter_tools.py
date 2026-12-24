@@ -21,7 +21,7 @@ from ..called import asks, asks_for, is_name_of
 from ..db import transaction
 from ..filing import still_closed
 from ..locale import common_words
-from ..notices import TOLD, dealt_with
+from ..notices import TOLD, dealt_with, not_as_told
 from ..originals import stems
 from ..recurrence import (
     DEFAULT_TIME,
@@ -2068,16 +2068,32 @@ def _in_chat(run: Run, kinds: Sequence[str]) -> Run:
     (#867): Core sends them no notice of it. A thing that was there already was only shown."""
 
     def dealt(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+        by_filing = caller.filing is not None and caller.filing[3] and "id" in params
+        before = _stands(box, params["id"]) if by_filing else None
         answer = run(box, caller, params)
+        if by_filing and _stands(box, params["id"]) != before:
+            not_as_told(box.conn, _ident(params["id"], "i"))
         if caller.background or not isinstance(answer, dict) or answer.get("status") == "not_set" or "id" not in answer:
             return answer
         if answer["status"] == "already there":
             _shown(box, caller, answer["item"])
         else:
-            dealt_with(box.conn, caller.person_id, _ident(answer["id"], "i"), kinds, box.clock())
+            item, day = _ident(answer["id"], "i"), answer.get("occurrence")  # `done`: one of its days
+            dealt_with(box.conn, caller.person_id, item, caller.run_id, box.clock(), kinds=kinds, day=day)
         return answer
 
     return dealt
+
+
+def _stands(box: ToolBox, value: object) -> list[tuple[object, ...]]:
+    """When the thing is and when it reminds whom: what a person was told of it."""
+    item = _ident(value, "i")
+    of_item = "SELECT on_date, end_date, at_time, rule, state FROM item WHERE id = ?"
+    reminds = (
+        "SELECT start_date, at_time, days_before, rule, first_at, recipients FROM reminder WHERE item_id = ? "
+        "AND state = 'active' ORDER BY 1, 2, 3, 4, 5, 6"
+    )
+    return [tuple(row) for query in (of_item, reminds) for row in box.conn.execute(query, (item,))]
 
 
 def _shown(box: ToolBox, caller: Caller, value: object) -> None:
@@ -2088,16 +2104,13 @@ def _shown(box: ToolBox, caller: Caller, value: object) -> None:
         or box.conn.execute("SELECT 1 FROM host_message_item WHERE host_message_id = ?", (caller.row_id,)).fetchone()
     ):
         return
-    said = {
-        stems(word)[0]
-        for text in _own_words(box, caller, ())
-        for word in re.findall(r"[^\W\d_]{4,}", text.casefold())
-        if word not in common_words()
-    }
+    own = {word for text in _own_words(box, caller, ()) for word in re.findall(r"[^\W\d_]{4,}", text.casefold())}
+    said = own - common_words()
+    stem = tuple(stems(word)[0] for word in said if len(word) >= 6)  # the beginning of a short one is in many words
     for item in _items_in(value) if said else ():
         words = re.findall(r"[^\W\d_]{4,}", str(item["text"]).casefold())
-        if any(word.startswith(stem) for word in words for stem in said):
-            dealt_with(box.conn, caller.person_id, _ident(item["id"], "i"), ("added",), box.clock())
+        if any(word in said or word.startswith(stem) for word in words):
+            dealt_with(box.conn, caller.person_id, _ident(item["id"], "i"), caller.run_id, box.clock())
 
 
 def _items_in(value: object) -> Iterable[dict[str, Any]]:

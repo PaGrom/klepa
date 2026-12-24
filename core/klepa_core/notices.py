@@ -93,29 +93,42 @@ _MADE = """
 _TOLD_SQL = ", ".join(f"'{kind}'" for kind in TOLD)
 LOOP_SECONDS = 30.0
 _DID = (
-    "SELECT e.*, ev.authenticated_subject AS sender, ev.space_id AS record_space, f.said FROM filing_effect e "
+    "SELECT e.*, ev.authenticated_subject AS sender, ev.space_id AS record_space, f.said, f.ended_at AS ended "
+    "FROM filing_effect e "
     "JOIN filing f ON f.extraction_id = e.filing_id JOIN evidence ev ON ev.id = f.evidence_id "
     "WHERE f.fresh = 1 AND f.state = 'done' AND e.created_at >= ?"
 )
 
 
-def dealt_with(conn: sqlite3.Connection, person: str, item: int, kinds: Collection[str], now: float) -> None:
+def dealt_with(
+    conn: sqlite3.Connection, person: str, item: int, run: str, now: float, *, kinds: Collection[str] = ("added",),
+    day: str | None = None,
+) -> None:  # fmt: skip
     """The person's own turn dealt with a thing: what fresh filings did to it so far, of these kinds, counts as told to
-    them (#867). Kept as a notice that sent nothing, as those of `unfiled` are."""
-    rows = conn.execute(
-        "SELECT e.id FROM filing_effect e JOIN filing f ON f.extraction_id = e.filing_id WHERE e.item_id = ? "
-        "AND f.fresh = 1 AND e.created_at >= ? AND e.kind IN (SELECT value FROM json_each(?)) AND NOT EXISTS ("
-        "SELECT 1 FROM filing_notice n, json_each(n.effects) j WHERE n.person_id = ? AND n.mode = 'fresh' "
-        "AND j.value = e.id) ORDER BY e.id",
-        (item, now - EFFECT_SECONDS, json.dumps(list(kinds)), person),
-    ).fetchall()
-    if rows:
-        effects = [int(row[0]) for row in rows]
-        conn.execute(
-            "INSERT INTO filing_notice(person_id, mode, effects, outbound_key, state, created_at, sent_at) "
-            "VALUES (?, 'fresh', ?, ?, 'sent', ?, ?)",
-            (person, json.dumps(effects), f"in_chat:{person}:{effects[0]}", now, now),
-        )
+    them (#867), a period or a payment only of this day when one is given. Kept as a notice for each effect that sent
+    nothing, as those of `unfiled` are; one of a turn whose answer never came does not count (`matters.IN_VAIN`)."""
+    conn.execute(
+        "INSERT OR IGNORE INTO filing_notice(person_id, mode, effects, outbound_key, state, created_at, sent_at) "
+        "SELECT :person, 'fresh', json_array(e.id), :key || e.id || ':' || :run, 'sent', :now, :now "
+        "FROM filing_effect e JOIN filing f ON f.extraction_id = e.filing_id JOIN item i ON i.id = e.item_id "
+        "LEFT JOIN due_period p ON p.id = e.row_id WHERE e.item_id = :item AND f.fresh = 1 AND e.created_at >= :since "
+        "AND e.kind IN (SELECT value FROM json_each(:kinds)) "
+        "AND (e.kind = 'added' OR :day IS NULL OR COALESCE(p.cycle, i.on_date) = :day) AND NOT EXISTS ("
+        "SELECT 1 FROM filing_notice n, json_each(n.effects) j WHERE n.person_id = :person AND n.mode = 'fresh' "
+        f"AND j.value = e.id AND NOT {matters.IN_VAIN})",
+        {"person": person, "key": f"{matters.IN_CHAT}{person}:", "run": run, "now": now, "item": item,
+         "since": now - EFFECT_SECONDS, "kinds": json.dumps(list(kinds)), "day": day},
+    )  # fmt: skip
+
+
+def not_as_told(conn: sqlite3.Connection, item: int) -> None:
+    """A fresh filing changed the thing after somebody dealt with it in the chat: that it was added is told after all,
+    as the thing is now (#867)."""
+    conn.execute(
+        f"DELETE FROM filing_notice WHERE outbound_key LIKE '{matters.IN_CHAT}%' AND json_extract(effects, '$[0]') IN "
+        "(SELECT id FROM filing_effect WHERE item_id = ? AND kind = 'added')",
+        (item,),
+    )
 
 
 class Notices:
@@ -340,7 +353,7 @@ class Notices:
             int(value)
             for (value,) in self.conn.execute(
                 "SELECT j.value FROM filing_notice n, json_each(n.effects) j "
-                "WHERE n.person_id = ? AND n.mode = 'fresh'",
+                f"WHERE n.person_id = ? AND n.mode = 'fresh' AND NOT {matters.IN_VAIN}",
                 (person,),
             )
         }
@@ -441,11 +454,20 @@ class Notices:
         return lines, added
 
     def _changed(self, effect: sqlite3.Row, item: sqlite3.Row) -> bool:
-        """A thing the filing added is not as it left it: changed since, or given a reminder by somebody's turn."""
+        """A thing the filing added is not as it left it: changed since, or given a reminder by somebody's turn. Until
+        it ended it changed the thing itself, unless somebody dealt with it in the chat meanwhile."""
         if effect["kind"] != "added":
             return False
         made = max(float(effect["created_at"]), float(item["created_at"]))
-        return float(item["updated_at"]) > made or any(
+        updated = float(item["updated_at"])
+        if updated > max(made, float(effect["ended"] or 0)):
+            return True
+        in_chat = self.conn.execute(
+            f"SELECT 1 FROM filing_notice WHERE outbound_key LIKE '{matters.IN_CHAT}%' "
+            "AND json_extract(effects, '$[0]') = ? LIMIT 1",
+            (effect["id"],),
+        ).fetchone()
+        return (updated > made and in_chat is not None) or any(
             float(row["created_at"]) > made for row in self._set_in_chat(int(item["id"]))
         )
 
@@ -560,8 +582,8 @@ class Notices:
         rows = [
             row
             for row in self.conn.execute(
-                "SELECT e.*, ev.authenticated_subject AS sender, ev.space_id AS record_space, f.said "
-                "FROM filing_effect e JOIN filing f ON f.extraction_id = e.filing_id "
+                "SELECT e.*, ev.authenticated_subject AS sender, ev.space_id AS record_space, f.said, "
+                "f.ended_at AS ended FROM filing_effect e JOIN filing f ON f.extraction_id = e.filing_id "
                 "JOIN evidence ev ON ev.id = f.evidence_id "
                 f"WHERE f.fresh = 0 AND f.state = 'done' AND e.kind IN ({_TOLD_SQL}) ORDER BY e.id"
             )

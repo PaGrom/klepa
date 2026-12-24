@@ -981,7 +981,8 @@ class Reminders:
         return bool(
             self.conn.execute(
                 "SELECT 1 FROM filing_effect e WHERE e.item_id = ? AND e.kind = 'added' AND NOT EXISTS ("
-                "SELECT 1 FROM filing_notice n, json_each(n.effects) j WHERE n.person_id = ? AND j.value = e.id)",
+                "SELECT 1 FROM filing_notice n, json_each(n.effects) j WHERE n.person_id = ? AND j.value = e.id "
+                f"AND NOT {matters.IN_VAIN})",
                 (item, person),
             ).fetchone()
         )
