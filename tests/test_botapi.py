@@ -135,12 +135,39 @@ def test_serve_passes_the_keys_in_the_environment(make_config, tmp_path):
     assert seen["path"] == str(binary)
     assert "--local" in seen["argv"]
     assert "--http-ip-address=127.0.0.1" in seen["argv"]
+    # #893: it writes its log from memory into botapi.err.log when it crashes, at 3 with the messages it received
+    assert "--memory-verbosity=1" in seen["argv"]
     assert f"--http-port={cfg.bot_api_port}" in seen["argv"]
     assert f"--dir={cfg.botapi_dir}" in seen["argv"]
     assert (seen["env"]["TELEGRAM_API_ID"], seen["env"]["TELEGRAM_API_HASH"]) == (
         "1234567", "0123456789abcdef0123456789abcdef")  # fmt: skip
     assert not any("0123456789abcdef" in word for word in seen["argv"])
     assert stat.S_IMODE(os.stat(cfg.botapi_dir).st_mode) == 0o700
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_the_queue_is_cleaned_before_the_server_starts_and_never_holds_it(
+    make_config, tmp_path, monkeypatch, broken, capsys
+):
+    cfg = make_config()
+    botapi.write_keys(cfg, "1234567", "0123456789abcdef0123456789abcdef")
+    binary = tmp_path / botapi.COMMIT / "bin" / "telegram-bot-api"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("")
+    done = []
+
+    def tidy(path):
+        done.append(path)
+        if broken:
+            raise RuntimeError("words of a message")
+        return "cleaned"
+
+    monkeypatch.setattr(botapi, "tidy", tidy)
+    botapi.serve(cfg, build_root=tmp_path, execve=lambda *_: done.append("server"))
+    assert done == [cfg.botapi_dir / "tqueue.binlog", "server"]
+    said = capsys.readouterr()
+    assert ("left: RuntimeError" if broken else "cleaned") in said.err
+    assert "words" not in said.err + said.out
 
 
 def test_the_servers_folder_and_logs_stay_out_of_time_machine(make_config):

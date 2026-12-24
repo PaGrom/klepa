@@ -192,6 +192,13 @@ Your server gets the values in its environment, `KLEPA_` and the field's name in
 
 and Core deletes what it kept and tells the person. Say that only of a refused sign-in: a service that does not answer is an ordinary error. When the person unlinks, Klepa reminds them to delete the secret at the service too, with the words of its `help`.
 
+**What may stay of a secret, on this Mac only.** Klepa deletes the message and keeps the secret in one file, for your server. Copies of the words can outlast that for a while, in files only the owner of the Mac can read:
+
+- in the queue file of the family's own Telegram server (`botapi/tqueue.binlog`), until enough later messages came, or until that server starts again, as it does in each update of Klepa;
+- in the unused parts of OpenClaw's database until they are written over, and so in the copy of OpenClaw's state that an update takes when it brings a new OpenClaw (the last two copies are kept).
+
+So a secret that was wrong, or is not used any more, is best deleted at the service: then what is left opens nothing. [More on both](architecture.md#linking-an-account).
+
 #### A mailbox, at whatever server it is
 
 ```toml

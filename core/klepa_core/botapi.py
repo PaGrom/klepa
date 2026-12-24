@@ -17,6 +17,7 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import sys
 import time
 import tomllib
 import urllib.error
@@ -28,6 +29,7 @@ from typing import Any
 import aiohttp
 
 from .aio import sleep_or_stop
+from .botqueue import QUEUE_FILE, tidy
 from .config import Config
 from .db import transaction
 from .instance import label, program_root
@@ -180,7 +182,14 @@ def serve(
         f"--temp-dir={cfg.botapi_dir / 'tmp'}",
         f"--log={cfg.data_dir / 'logs' / 'botapi.log'}",
         "--verbosity=1",
+        # what it prints into botapi.err.log when it crashes: at 3, its default, the messages it received too (#893)
+        "--memory-verbosity=1",
     ]
+    try:
+        went = tidy(cfg.botapi_dir / QUEUE_FILE)  # #893: the words of handled messages, while nobody has the file
+    except Exception as exc:  # the server starts all the same
+        went = f"left: {type(exc).__name__}"
+    print(f"klepa: the Bot API server's queue file: {went}", file=sys.stderr, flush=True)
     env = {"PATH": "/usr/bin:/bin", "TELEGRAM_API_ID": api_id, "TELEGRAM_API_HASH": api_hash}
     execve(str(program), argv, env)
 
