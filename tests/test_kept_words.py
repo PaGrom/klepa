@@ -34,7 +34,13 @@ END = "If you do not need it at all, tell me and I will remove it."
         ("(moved) Concert of the city orchestra", "(moved) Concert of the city orchestra"),
         ('An inch is 2.54 cm, 12" are a foot, so measure', "An inch is 2.54 cm"),  # a lone quote opens nothing
         ("Concert\nof the city orchestra\nin the park", "Concert of the city orchestra in the park"),
-        ("", ""),
+        ("Prof. Dr. Smith, yearly check at the clinic in town", "Prof. Dr. Smith"),
+        ("Dept. of Motor Vehicles: renew the driving licence", "Dept. of Motor Vehicles: renew the driving licence"),
+        ("Pay - electricity bill for January 2027, house", "Pay - electricity bill for January 2027"),
+        ("Appointment, the clinic in the centre of the town", "Appointment"),  # a comma ends one word too
+        ("...", "..."),  # never nothing
+        ('Tickets "' + "a long name " * 6 + '"', "Tickets\u2026"),  # no half of a quoted name
+        ('"' + "a long name " * 6 + '" tickets', "a long name a long name a long name a long name a long\u2026"),
     ],
 )
 def test_a_thing_goes_by_its_short_name(text, name):
@@ -159,13 +165,37 @@ def test_the_last_time_of_a_repeat_promises_no_more(chat):  # noqa: F811
     assert ": you asked for a reminder on 20 January. " in answer(chat)
 
 
-def test_one_that_comes_again_today(chat):  # noqa: F811
+@pytest.mark.parametrize(
+    ("times", "hours", "said"),
+    [
+        ({"until_done": True}, 0, "today at 10:04 and more after that. "),
+        ({"until_done": True}, 3, "today at 13:04 and more after that. "),
+        ({"times": 3}, 0, "today at 10:04 and more after that. "),
+        ({"times": 3}, 1, "today at 11:04 and more after that. "),
+        ({"times": 3}, 2, "today at 12:04. "),  # its last
+    ],
+)
+def test_one_that_comes_again_today(chat, times, hours, said):  # noqa: F811
     todo = {"text": "Buy the tickets", "date": "2027-01-15", "todo": True, "remind": [{"part": "evening"}]}
     [thing] = filing(chat, todo)
     assert len(told(chat)) == 1
-    now = {"time": "now", "comes_again": {"every": "hour", "until_done": True}}
+    now = {"time": "now", "comes_again": {"every": "hour"} | times}
     says(chat, "remind me now and every hour", ("plan", {"id": thing, "remind": [now]}))
     chat.clock.now += 60
     chat.reminders.step()
+    for _ in range(hours):
+        chat.clock.now += 3600
+        chat.reminders.step()
     press(chat, OWNER)
-    assert ": you asked for a reminder today at 10:0" in answer(chat)
+    assert f": you asked for a reminder {said}" in answer(chat)
+
+
+def test_one_who_is_no_member_now_is_not_named(chat):  # noqa: F811
+    [concert] = filing(chat, CONCERT | EVENING)
+    assert len(told(chat)) == 1
+    kept = {"remind": [*EVENING["remind"], {"time": "16:00"}]}
+    says(chat, "and at 16", ("plan", {"id": concert} | kept))
+    chat.conn.execute("INSERT INTO member(person_id, telegram_id, name, role) VALUES ('gone', 9, 'Gone', 'member')")
+    chat.conn.execute("UPDATE reminder SET created_by = 'gone' WHERE at_time = '16:00'")
+    press(chat, OWNER)
+    assert ": the family asked for a reminder on 20 January. " in answer(chat)

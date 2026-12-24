@@ -514,6 +514,17 @@ class Reminders:
         following = next_occurrence(rule, start, at, self.zone, moment, lead)
         return following is not None and (end is None or not past_end(following, lead, end, self.zone))
 
+    def again_after(self, reminder: int) -> bool:
+        """Whether a reminder that came and is to come again (`goes_on`) does so more than once (as `repeat_due`)."""
+        row = self.conn.execute(
+            "SELECT r.until_done, r.again_times, f.repeats FROM reminder_firing f JOIN reminder r "
+            "ON r.id = f.reminder_id WHERE r.id = ? AND f.next_repeat_at IS NOT NULL ORDER BY f.id DESC LIMIT 1",
+            (reminder,),
+        ).fetchone()
+        if row is None or not row["until_done"]:
+            return False
+        return row["again_times"] is None or int(row["repeats"]) + 1 < int(row["again_times"])
+
     def set_again(self, person: str, reminder: int, every: str, times: int | None) -> str:
         """How the reminder comes again, changed (#200: "the same for the bank ones"): hourly or daily, a number of
         times or until done, or never. Its latest occurrence nobody marked done takes the new way at once, even one

@@ -858,9 +858,11 @@ class Notices:
             coming = [self.reminders.to_come(one), None if again is None else again[0]]
             moments += [moment for moment in coming if moment is not None]
             more = more or self.reminders.repeats_after(one, coming[0])
+            more = more or (again is not None and self.reminders.again_after(int(one["id"])))
         why, askers = "", {str(one["created_by"]) for one in theirs}
         if moments:
-            key = "yours" if askers == {person} else "theirs" if len(askers) == 1 else "ours"
+            one_known = len(askers) == 1 and askers <= self.members.keys()
+            key = "yours" if askers == {person} else "theirs" if one_known else "ours"
             when = days(self.locale, moments, self.reminders.zone_now(), more)
             who = ", ".join(self.reminders.names(sorted(askers)))
             why = self.locale.text(f"filed_kept_{key}").format(who=who, when=when)

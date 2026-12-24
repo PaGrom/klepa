@@ -22,17 +22,26 @@ _LETTER = re.compile(r"[^\W\d_]")
 
 def brief(text: str) -> str:
     """A thing's short name: a long text up to its first detail ("the play, the theatre, the row and the seat"), but
-    never from inside quotes and never figures alone."""
-    whole = " ".join(text.split()).rstrip(" .,;")
+    never from inside quotes, never figures alone, and one word alone only before a comma or a bracket: "Prof." and
+    "Pay - the bill" go on."""
+    whole = " ".join(text.split())
+    whole = whole.rstrip(" .,;") or whole
     if len(whole) <= SHORT:
         return whole
     quoted = [found.span() for found in _QUOTED.finditer(whole)]
     name = whole
     for stop in _STOP.finditer(whole):
-        if _LETTER.search(whole[: stop.start()]) and not any(a < stop.start() < b for a, b in quoted):
-            name = whole[: stop.start()].rstrip(" .,;")
+        before = whole[: stop.start()]
+        goes_on = " " not in before and stop.group().strip() not in tuple(",;(")
+        if _LETTER.search(before) and not goes_on and not any(a < stop.start() < b for a, b in quoted):
+            name = before.rstrip(" .,;")
             break
-    return name if len(name) <= LONGEST else name[: LONGEST - 1].rsplit(" ", 1)[0].rstrip(" .,;") + "\u2026"
+    if len(name) <= LONGEST:
+        return name
+    name = name[: LONGEST - 1].rsplit(" ", 1)[0]
+    for start in (a for a, b in quoted if a < len(name) < b):  # no half of what is in quotes
+        name = name[:start] or name[1:]
+    return name.rstrip(" .,;") + "\u2026"
 
 
 def nested(name: str, pair: str) -> str:
