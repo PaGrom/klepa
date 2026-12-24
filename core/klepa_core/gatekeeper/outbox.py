@@ -22,7 +22,16 @@ from ..blocked import member_of_chat
 from ..buttons import button_id
 from ..db import transaction
 from ..events import EventLog, utc_now_iso
-from ..telegram.client import Ambiguous, BadRequest, BotApi, Conflict, NotSent, TooManyRequests, Unauthorized
+from ..telegram.client import (
+    Ambiguous,
+    BadRequest,
+    BotApi,
+    Conflict,
+    NotSent,
+    TelegramError,
+    TooManyRequests,
+    Unauthorized,
+)
 
 MAX_ATTEMPTS = 20
 
@@ -40,6 +49,9 @@ def tell_failed_original(outbox: Outbox, text: str, key: str, chat_id: int, payl
     named = html.escape(text, quote=False).format(name=f"<code>{html.escape(str(payload['name']), quote=False)}</code>")
     outbox.enqueue_text(f"failed:{key}", chat_id, named, parse_mode="HTML")
 
+
+GONE = "gone"  # last_error of an edit whose message is no longer there, or can no longer be edited
+_GONE_WORDS = ("message to edit not found", "message can't be edited", "message_id_invalid")
 
 _RETIRED = "retired:"  # the idempotency keys of the edits that grey a message's buttons
 
@@ -86,8 +98,9 @@ class Outbox:
         parse_mode: str | None = None,
         thread: int | None = None,
         not_before: float | None = None,
+        silent: bool = False,
     ) -> bool:
-        """With `not_before`, it waits in the outbox until then, or until release()."""
+        """With `not_before`, it waits in the outbox until then, or until release(). `silent`: it notifies nobody."""
         now = utc_now_iso()
         payload: dict[str, Any] = {"text": text, "reply_to": _sent_message(reply_to)}
         if reply_markup is not None:
@@ -96,6 +109,8 @@ class Outbox:
             payload["thread"] = thread
         if parse_mode is not None:
             payload["parse_mode"] = parse_mode
+        if silent:
+            payload["silent"] = True
         cursor = self.conn.execute(
             """INSERT OR IGNORE INTO outbound(idempotency_key, origin, bot, method, chat_id, payload, state,
                    next_attempt_at, created_at, updated_at)
@@ -215,11 +230,21 @@ class Outbox:
         return cursor.rowcount == 1
 
     def enqueue_edit(
-        self, key: str, chat_id: int, message_id: int, text: str, reply_markup: dict[str, Any] | None = None
+        self,
+        key: str,
+        chat_id: int,
+        message_id: int,
+        text: str,
+        reply_markup: dict[str, Any] | None = None,
+        *,
+        marked: bool = False,
     ) -> bool:
-        """Rewrite a message Core sent, by Telegram's id for it; its buttons go unless `reply_markup` keeps them."""
+        """Rewrite a message Core sent, by Telegram's id for it; its buttons go unless `reply_markup` keeps them.
+        `marked`: it was sent with this part's mark, outside its tab, and keeps it."""
         now = utc_now_iso()
         payload: dict[str, Any] = {"text": text, "message_id": message_id}
+        if marked:
+            payload["marked"] = True
         if reply_markup is not None:
             payload["reply_markup"] = reply_markup
         cursor = self.conn.execute(
@@ -230,6 +255,51 @@ class Outbox:
         )
         self._wake.set()
         return cursor.rowcount == 1
+
+    def enqueue_pin(self, key: str, chat_id: int, message_id: int, *, pinned: bool = True) -> bool:
+        """Pin a message Core sent, or take its pin away."""
+        method = "pinChatMessage" if pinned else "unpinChatMessage"
+        return self._enqueue(key, method, chat_id, {"message_id": message_id})
+
+    def withdraw_edits(self, chat_id: int, message_id: int, keep: str | None = None) -> None:
+        """Edits of a message that have not left yet: a newer one says more, and none may land over it later."""
+        self.conn.execute(
+            "UPDATE outbound SET state='FAILED', last_error='withdrawn', updated_at=? WHERE bot=? AND chat_id=? "
+            "AND state IN ('PENDING','RETRY_WAIT') AND method IN ('editMessageText','editMessageReplyMarkup') "
+            "AND json_extract(payload, '$.message_id')=? AND idempotency_key IS NOT ?",
+            (utc_now_iso(), self.bot, chat_id, message_id, keep),
+        )
+
+    def tab(self, chat_id: int) -> int | None:
+        """The tab this part's sends go into, if it is made (one-bot mode) and tabs are not off."""
+        topics = None if self.api is None or self.topic is None else self.api.topics
+        if topics is None or self.topic is None or (topics.started and not topics.enabled):
+            return None
+        return topics.stored(chat_id, self.topic)
+
+    def tabs_known(self) -> bool:
+        """False until Telegram has said in this run whether there are tabs."""
+        topics = None if self.api is None or self.topic is None else self.api.topics
+        return topics is None or topics.started
+
+    def _outdated(self, row: sqlite3.Row, payload: dict[str, Any]) -> bool:
+        """A newer text of the same message is queued, sent or perhaps sent: this one would cover it."""
+        return (
+            row["method"] == "editMessageText"
+            and self.conn.execute(
+                "SELECT 1 FROM outbound WHERE id > ? AND bot = ? AND chat_id = ? AND method = 'editMessageText' "
+                "AND state != 'FAILED' AND json_extract(payload, '$.message_id') = ?",
+                (row["id"], self.bot, row["chat_id"], payload["message_id"]),
+            ).fetchone()
+            is not None
+        )
+
+    def error(self, key: str) -> str | None:
+        """Why the send or edit of this key failed, once it did."""
+        row = self.conn.execute(
+            "SELECT last_error FROM outbound WHERE idempotency_key=? AND state='FAILED'", (key,)
+        ).fetchone()
+        return None if row is None else str(row[0])
 
     def state(self, key: str) -> str | None:
         row = self.conn.execute("SELECT state FROM outbound WHERE idempotency_key=?", (key,)).fetchone()
@@ -272,6 +342,7 @@ class Outbox:
                 parse_mode=payload.get("parse_mode"),
                 thread=thread,
                 auto_topic=False,
+                silent=payload.get("silent") is True,
             )
             return thread, result
 
@@ -324,6 +395,9 @@ class Outbox:
                 continue
             payload = json.loads(row["payload"])
             attempts = row["attempts"] + 1
+            if self._outdated(row, payload):
+                self._set(row["id"], "FAILED", last_error="withdrawn")
+                continue
             try:
                 if row["method"] == "sendDocument":
                     result = await self._send_document(row["chat_id"], payload)
@@ -333,6 +407,12 @@ class Outbox:
                     result = await self._edit(row["chat_id"], payload)
                 elif row["method"] == "editMessageReplyMarkup":
                     result = await self._unbutton(row["chat_id"], payload)
+                elif row["method"] == "pinChatMessage":
+                    await self.api.pin_message(row["chat_id"], payload["message_id"])
+                    result = {"message_id": payload["message_id"]}
+                elif row["method"] == "unpinChatMessage":
+                    await self.api.unpin_message(row["chat_id"], payload["message_id"])
+                    result = {"message_id": payload["message_id"]}
                 elif self.topic is not None and payload.get("thread") is None:
                     result = await self._send_in_tab(int(row["chat_id"]), payload, self.topic)
                 else:
@@ -343,6 +423,7 @@ class Outbox:
                         payload.get("reply_markup"),
                         parse_mode=payload.get("parse_mode"),
                         thread=payload.get("thread"),
+                        silent=payload.get("silent") is True,
                     )
             except (NotSent, Unauthorized) as exc:
                 state = "FAILED" if attempts >= MAX_ATTEMPTS else "RETRY_WAIT"
@@ -366,7 +447,7 @@ class Outbox:
                     self._set(row["id"], "FAILED", last_error="blocked")
                     self._told(row, payload)
                     continue
-                self._set(row["id"], "FAILED", last_error=str(exc.code))
+                self._set(row["id"], "FAILED", last_error=GONE if _is_gone(row["method"], exc) else str(exc.code))
                 self.events.log("outbound_failed", {"outbound_id": row["id"], "code": exc.code})
                 self._told(row, payload)
             except Ambiguous as exc:
@@ -387,9 +468,10 @@ class Outbox:
 
     async def _edit(self, chat_id: int, payload: dict[str, Any]) -> dict[str, Any]:
         assert self.api is not None
+        text = f"{self.mark}{payload['text']}" if self.mark and payload.get("marked") else payload["text"]
         try:
             await self.api.edit_message_text(
-                chat_id, payload["message_id"], payload["text"], reply_markup=payload.get("reply_markup")
+                chat_id, payload["message_id"], text, reply_markup=payload.get("reply_markup")
             )
         except BadRequest as exc:
             if "not modified" not in exc.description.lower():  # already says so: the edit is done
@@ -473,6 +555,10 @@ class Outbox:
             await self.send_due()
             self._wake.clear()
             await wake_or_stop(self._wake, stop, 1.0)
+
+
+def _is_gone(method: str, exc: TelegramError) -> bool:
+    return method == "editMessageText" and any(words in exc.description.lower() for words in _GONE_WORDS)
 
 
 def _checked(payload: dict[str, Any], method: str) -> bytes:

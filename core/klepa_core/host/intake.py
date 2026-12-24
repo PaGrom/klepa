@@ -43,7 +43,9 @@ SYNTHETIC_BASE = 2**62
 # i > 0 has this id plus i strides, above any Telegram message id, and part 0 the real one that the answer replies to.
 log = logging.getLogger(__name__)
 
+UNKNOWN_SECONDS = 600.0  # after a reset or a tab's binding, a message whose coming is not known may be from before
 RAW_SECONDS = 1.0  # for the raw message at a dispatch, which OpenClaw waits for only 5 s
+RECEIVED_SECONDS = 0.5  # and for when it came
 FILE_TICK_SECONDS = 5.0  # the file loop looks again for a file whose keep waits for its retry
 ORPHAN_SECONDS = 24 * 3600.0  # a file Core took and never journaled: its message's spooled copy came long ago
 # #342: the most a text waits for its sender's file before it goes on alone, through the replay: well under the
@@ -143,6 +145,9 @@ class ChannelIntake:
         self._replays: set[asyncio.Task[object]] = set()  # kept till they end: the loop holds tasks only weakly
         # #353, #364: the raw Telegram message OpenClaw keeps until the dispatch ends (host/ingress.read_update)
         self.updates: Callable[[int], Coroutine[Any, Any, dict[str, Any] | None]] | None = None
+        # #859: when OpenClaw took an update in (read_received), and when a chat's last reset was over
+        self.received: Callable[[int], Coroutine[Any, Any, float | None]] | None = None
+        self.begun: Callable[[int], float | None] = lambda chat: None
         # #388, #560: the raw messages of an album's parts, by its chat and Telegram's media_group_id (read_album)
         self.album: Callable[[int, str], Coroutine[Any, Any, list[dict[str, Any]]]] | None = None
         # #728: the raw messages of a chat behind one, which OpenClaw has not handed over yet (read_later)
@@ -260,6 +265,9 @@ class ChannelIntake:
                 again=facts.get("spooled") is not True,
             )
         )
+        # only where it matters. A reset that ends from here on finds the time not known, which counts as before it
+        known_reset = self._new_since(chat, facts.get("tab_bound_at")) is not None
+        received = await self._received(facts) if known_reset else None
         async with self._lock:
             if self.journal.get(update_id) is None:
                 update = self._update(update_id, chat, sender, message_id, text, facts)
@@ -301,10 +309,12 @@ class ChannelIntake:
                 return True
             if self._replaying(row):
                 return True  # handed over again while Core's own turn of it is on: that turn answers it
-            if self._stray(facts.get("session_key"), chat, thread):
+            stray = self._stray(facts.get("session_key"), chat, thread)
+            if stray or self._looked_up_before(chat, received, facts.get("tab_bound_at")):
                 # Klepa's tab is not bound to the chat's session just now (a start, a forget): OpenClaw's own turn would
-                # open a second conversation. Core's runs it on the one there is, and answers in the tab (#718)
-                self.gatekeeper.events.log("tab_message_joined", None)
+                # open a second conversation. Core's runs it on the one there is, and answers in the tab (#718). Or the
+                # turn would bring messages from before the talk began anew: Core's brings none (#859)
+                self.gatekeeper.events.log("tab_message_joined" if stray else "old_context_left_out", None)
                 self.queue.conn.execute(
                     "UPDATE host_message SET spooled_at = ? WHERE id = ?", (self.clock() - PRESS_SPOOLED_AGO, row["id"])
                 )
@@ -331,6 +341,32 @@ class ChannelIntake:
         agent the person had before."""
         in_tab = thread is not None and thread == tab_of(self.journal.conn, chat)
         return in_tab and session_key != self.agents.person_key(chat)
+
+    def _looked_up_before(self, chat: int, received: float | None, bound_at: object) -> bool:
+        """#859: OpenClaw's plugin puts the chat's last messages before a message, from the session's start on. It looks
+        that start up when the message comes, and starts the turn later: it waits for more texts, 0.3 seconds or more.
+        So a message that came before the chat's last reset was over, or before Klepa's tab was bound again (the tab's
+        own session has no start), would bring what was forgotten into the new talk."""
+        since = self._new_since(chat, bound_at)
+        if since is None:
+            return False
+        return self.clock() < since + UNKNOWN_SECONDS if received is None else received <= since
+
+    def _new_since(self, chat: int, bound_at: object) -> float | None:
+        """The later of the end of the chat's last reset and the tab's last binding, which the plugin tells."""
+        bound = bound_at / 1000 if isinstance(bound_at, int | float) else None
+        return max((at for at in (self.begun(chat), bound) if at is not None), default=None)
+
+    async def _received(self, facts: dict[str, Any]) -> float | None:
+        """When OpenClaw took the message in; of several it joined, the first."""
+        update_id = as_id(facts.get("update_id"))
+        if self.received is None or update_id is None:
+            return None
+        try:
+            return await asyncio.wait_for(self.received(update_id), RECEIVED_SECONDS)
+        except Exception:  # OpenClaw's table, not a contract
+            log.warning("when OpenClaw took a message in could not be read")
+            return None
 
     def _talk(self, chat: int, thread: int | None) -> int | None:
         """The conversation of a chat and topic: Klepa's own tab and the chat itself are one (#718)."""

@@ -42,6 +42,7 @@ reminder_ask = "Da postavim podsetnik? {text} · {who} · {when}"
 reminder_button = "Postavi"
 reminder_not_set = "Nisam uspela da postavim podsetnik: to vreme je već prošlo."
 reminder_not_set_dropped = "Nisam uspela da postavim podsetnik: to je u međuvremenu uklonjeno."
+reminder_not_set_done = "Nisam uspela da postavim podsetnik: to je već urađeno."
 reminder_for_you = "tebi"
 reminder_for_both = "vama oboma"
 reminder_cancelled_by = "{who} otkazuje tvoj podsetnik: {text}"
@@ -177,8 +178,8 @@ words = ["rođen", "rodjen", "рођен"]
 # #786: a member named in what a person says (klepa_core/called.py). short: the names of one person, a line each (with a
 # stem where a letter falls out, or a case that changes one); doubtful: a name's forms that are everyday words too, here
 # or in another of the family's languages, and count only with a capital inside a sentence; everyone: phrases that ask
-# for the whole family; asking: how the words that ask for a reminder begin; endings: what takes the place of a name's
-# last letter in its cases, by how the name ends, "-" for one that keeps it
+# for the whole family; asking: how the words that ask for a reminder begin; at_once: phrases for right now (#832);
+# endings: what takes the place of a name's last letter in its cases, by how the name ends, "-" for one that keeps it
 [names]
 short = [
     "Aleksandar Alexander Aleksandr Saša Aca",
@@ -249,6 +250,7 @@ doubtful = [
 ]
 everyone = ["podseti nas", "podsećaj nas", "podsjeti nas", "podsetite nas", "nas oboje", "nas dvoje", "sve nas", "подсети нас", "подсећај нас", "нас обоје", "нас двоје"]
 asking = ["podset", "podseć", "podsjet", "podsjeć", "подсет", "подсећ", "подсјет", "подсјећ"]
+for_all = ["za sve", "za nas", "za celu porodicu", "za cijelu porodicu", "za porodicu", "za našu porodicu", "sa svima", "neka svi znaju", "da svi znaju", "svima nama", "celoj porodici", "за све", "за нас", "за целу породицу", "за цијелу породицу", "за породицу", "за нашу породицу", "са свима", "нека сви знају", "да сви знају", "свима нама", "целој породици"]
 
 [names.endings]
 "a" = "e i u om"
@@ -259,6 +261,31 @@ asking = ["podset", "podseć", "podsjet", "podsjeć", "подсет", "подс�
 "о" = "а у ом"
 "ј" = "ја ју јем"
 "-" = "a u om em а у ом ем"
+
+# whether what a person said asks for a reminder of somebody they do not name ("remind her now too", #832; with asking
+# of names): whole words or phrases, but past and noun, which are how a word begins
+# at_once, again: with a request; alone: a request by itself, also before every or until; them: another person, no name
+# self, past, refusing: the words around ask for nothing, but a refusing one after until, or before forget
+# can: a question with one of these is a request; polite: says nothing here
+# tell: a verb that with "now" sends somebody word; also: with a person and "now" alone, "and her now too"
+# about: "remind again what it says" asks to be told
+[asks]
+at_once = ["sada", "sad", "odmah", "сада", "сад", "одмах"]
+alone = ["sada", "odmah", "i sada", "i sad", "i odmah", "baš sada", "odmah sada", "сада", "одмах", "и сада", "и сад", "и одмах"]
+every = ["i svaki", "i svakih", "i svaka", "и сваки", "и сваких", "и свака"]
+again = ["opet", "ponovo", "još jednom", "опет", "поново", "још једном"]
+them = ["joj", "njoj", "mu", "njemu", "im", "njima", "podseti je", "podseti ga", "podseti ih", "podsećaj je", "podsećaj ga", "podsećaj ih", "je podsetiš", "ga podsetiš", "podsjeti je", "podsjeti ga", "јој", "њој", "му", "њему", "им", "њима", "подсети је", "подсети га", "подсети их", "подсећај је", "подсећај га", "подсећај их", "је подсетиш", "га подсетиш"]
+self = ["ja", "mi", "meni", "mene", "ја", "ми", "мени", "мене"]
+past = ["podsetio", "podsetila", "podsetili", "podsećao", "podsećala", "podsjetio", "podsjetila", "подсетио", "подсетила", "подсетили", "подсећао", "подсећала"]
+noun = ["podsetni", "podsjetni", "подсетни"]
+refusing = ["ne", "nemoj", "nemojte", "prestani", "dosta", "obriši", "otkaži", "ukloni", "не", "немој", "немојте", "престани", "доста", "обриши", "откажи", "уклони"]
+until = ["dok", "док"]
+forget = ["zaboravi", "zaboravite", "заборави", "заборавите"]
+can = ["možeš", "možete", "hoćeš", "можеш", "можете", "хоћеш"]
+polite = ["molim", "te", "da", "važi", "молим", "те", "важи"]
+tell = ["reci", "javi", "kaži", "реци", "јави", "кажи"]
+also = ["i", "takođe", "baš", "opet", "и", "такође", "баш", "опет"]
+about = ["šta", "što", "kada", "kad", "gde", "kako", "ko", "шта", "што", "када", "кад", "где", "како", "ко"]
 
 [progress]
 reading = "📄 čitam: {done} od {total} {of_units}…"
@@ -285,7 +312,7 @@ move_report = "📦 Selidba je gotova: stara Klepa je ćutala {minutes} min.\nPr
 restore_done_button = "Izađi iz vraćanja"
 restore_left = "Vraćanje je završeno, Klepa ponovo radi."
 resume_button = "Nastavi"
-not_yet = "Mehaničar stiže kasnije. Za sada šaljem upozorenja i dnevni izveštaj, a dugme „Status“ pokazuje kako stoje stvari."
+not_yet = "Mehaničar stiže kasnije. Za sada šaljem upozorenja, a zakačeni pregled stanja i dugme „Status“ pokazuju kako stoje stvari."
 model_gone = "⚠️ Nalog više nema model {model}: dok ne izabereš drugi, ljudi dobijaju izvinjenje. Izaberi jedan od modela naloga:"
 model_gone_unlisted = "⚠️ Nalog više nema model {model}: dok ne izabereš drugi, ljudi dobijaju izvinjenje. Spisak modela naloga nije mogao da se pročita: pokreni\n{klepa} host models --config {config}\nupiši jedan u host.model, pa\n{klepa} service restart --config {config}"
 model_switching = "Prelazim na {model}: Klepa se ponovo pokreće i proverava ga, nekoliko minuta."
@@ -305,14 +332,37 @@ upgrade_stuck = "🆘 Ažuriranje na {version} nije uspelo, a ni vraćanje na pr
 button_expired = "Ovo dugme više ne važi."
 all_good = "✅ Sve je u redu"
 attention = "⚠️ Potrebna je pažnja"
-line = "{headline} · host: {host} · prijem: {last_intake} · snimak: {snapshot} · fascikla dokumenata: {documents} · čeka kopiranje: {pending_copies} · sukoba pri kopiranju: {failed_copies} · nepotvrđenih slanja za 48 h: {unknown_sends} · nedostavljeno za 48 h: {undelivered} · neobrađeno: {inbox} · zaglavljenih čitanja: {stuck} · nepročitano: {unread} · disk: {disk} · spavanje Maca: {sleep} · dnevnik privatnosti: {privacy} · stražar: {watchdog} · pun put: {full_path} · bot blokirao: {blocked}"
-daily_forget_failed = "zaboravljeno, a ne do kraja uklonjeno iz beleški: {count}"
-full_path_ok = "ok {at}"
-full_path_waited = "čekao red"
-full_path_waited_runs = "čekao red, noći zaredom: {runs}"
-full_path_stale = "nije pokretan od {at}"
-full_path_off = "isključen"
-blocked_none = "niko"
+card_months = "januara, februara, marta, aprila, maja, juna, jula, avgusta, septembra, oktobra, novembra, decembra"
+card_moment = "{day}. {month}, {time}"
+card_checked = "Provereno {at}"
+card_last_message = "Poslednja poruka porodice: {at}"
+card_copy = "Kopija podataka: {at}"
+card_disk = "Slobodno na disku: {gb} GB"
+card_pending = "Čeka kopiranje u fasciklu dokumenata: {count}"
+card_forgets = "Zaboravljeno, ali još ne do kraja uklonjeno iz beleški: {count}"
+card_restore = "Za vraćanje na drugom Mac-u:\nsnimak {generation}, dnevnik {seq} {hash}"
+card_more = "• I još: {count}."
+card_restart = "Ponovno pokretanje Klepe (u Terminalu na Mac-u):\n{klepa} service restart --config {config}"
+trouble_documents = "Fascikla dokumenata nije dostupna ({error}). Novi fajlovi se čuvaju na Mac-u i biće kopirani kad se vrati. Proveri da li je njen disk priključen."
+trouble_copies = "Nije kopirano u fasciklu dokumenata: {count}. Tamo već stoje drugi fajlovi sa tim imenima. Skloni ih odatle i ponovo pokreni Klepu."
+trouble_unknown = "Ne zna se da li su Klepine poruke stigle u poslednja dva dana: {count}. Sama ih neće ponoviti. Pitaj porodicu da li je sve stiglo."
+trouble_undelivered = "Nedostavljenih poruka u poslednja dva dana: {count}. Kome i kada, kaže poseban spisak."
+trouble_unread = "Fajlovi koji nisu mogli da se pročitaju: {count}. Koji su, kaže poseban spisak."
+trouble_snapshot_broken = "Poslednja kopija podataka je oštećena. Klepa noću pravi novu; ako se ovo ponovi, proveri disk Mac-a."
+trouble_snapshot_old = "Sveže kopije podataka nema duže od dva dana. Proveri da li na disku ima mesta i ponovo pokreni Klepu."
+trouble_host_starting = "Klepa se pokreće i još ne odgovara. Ne treba ništa da radiš."
+trouble_host_hold = "Klepa sada ne odgovara: čeka da se vrati veza sa modelom. Poruke se neće izgubiti. Ako potraje, ponovo je pokreni."
+trouble_host_paused = "Klepa je na pauzi i nikome ne odgovara. Da je vratiš, pritisni „Nastavi“."
+trouble_host_stopped = "Klepa je stala i nikome ne odgovara. Pritisni „Nastavi“; ako ne pomogne, ponovo je pokreni."
+trouble_watchdog = "Stražar, koji pazi na Klepu, ćuti od {at}. Vrati ga:\n{klepa} service install --config {config}"
+trouble_inbox = "Poruke koje duže od sat vremena čekaju obradu: {count}. Ponovo pokreni Klepu."
+trouble_stuck = "Fajlovi čije je čitanje zaglavljeno: {count}. Ponovo pokreni Klepu."
+trouble_disk = "Na disku Mac-a je ostalo malo mesta: {gb} GB. Oslobodi bar {need} GB."
+trouble_sleep = "Mac može da zaspi, i tada Klepa zaćuti. Zabrani mu spavanje:\nsudo pmset -a disablesleep 1"
+trouble_full_path_failed = "Probni fajl nije prošao put dokumenta, korak: {step}. Novi fajlovi možda neće biti pročitani ili pronađeni. Ponovo pokreni Klepu."
+trouble_full_path_stale = "Put dokumenta nije proveren od {at}. Ponovo pokreni Klepu."
+trouble_full_path_waited = "Provera puta dokumenta nije dočekala red, noći zaredom: {runs}. Čitanje fajlova je nečim zauzeto. Ponovo pokreni Klepu."
+trouble_blocked = "Bota su blokirali: {people}. Podsetnici i odgovori tamo ne stižu. Zamoli da odblokiraju bota i da mu pišu."
 attention_head = "Potrebna je pažnja:"
 attention_unread = "Nije pročitano: {name} (primljeno {when}) — fajl je sačuvan, ali ono što u njemu piše ne može da se pronađe."
 attention_unread_private = "Nije pročitano: lični fajl, {person} (primljeno {when})."
@@ -324,23 +374,10 @@ attention_unread_hint = "Da bi Klepa ponovo pročitala fajl, pošaljite ga ponov
 attention_repeat = "Ponoviću za dan, ili odmah ako se pojavi nešto novo."
 attention_set_aside_button = "Ne podsećaj više na ove fajlove"
 attention_set_aside_done = "Gotovo: nepročitanih fajlova uklonjeno sa spiska: {count}. I dalje su sačuvani; da bi Klepa ponovo pročitala fajl, pošaljite ga ponovo."
-full_path_failed = "greška: {step}"
 full_path_step_save = "čuvanje"
 full_path_step_read = "prepoznavanje"
 full_path_step_find = "pretraga"
 full_path_step_delete = "brisanje"
-snapshot = "br. {generation} {hash} ({integrity})"
-privacy_head = "br. {seq} {hash}"
-never = "još nije bilo"
-no_snapshot = "još nema"
-ok = "u redu"
-unavailable = "nedostupna ({error})"
-host_off = "nije povezan"
-host_starting = "pokreće se"
-host_running = "radi"
-host_hold = "na čekanju: adapter ćuti"
-host_paused = "pauziran"
-host_stopped = "zaustavljen"
 alert_documents_unavailable = "⚠️ Fascikla dokumenata nije dostupna ({error}). Fajlovi se i dalje primaju i biće kopirani kad se vrati."
 alert_documents_timeout = "⚠️ Fascikla dokumenata ne odgovara ({error}). Možda macOS čeka tvoju dozvolu za {interpreter}: proveri da li na Mac-u stoji zahtev. Fajlovi se i dalje primaju i biće kopirani kad fascikla odgovori."
 alert_permission_denied = "⚠️ macOS ne pušta jezgro u fasciklu dokumenata ({error}). Dozvoli {interpreter} u „Podešavanja sistema → Privatnost i bezbednost → Pun pristup disku“ ili potvrdi zahtev macOS-a. Zatim ponovo pokreni jezgro."
@@ -359,13 +396,6 @@ watchdog_down = "⚠️ Stražar: Klepa ne radi duže od 10 minuta."
 watchdog_hung_restarted = "⚠️ Stražar: Klepa se zaglavila duže od 10 minuta, ponovo sam je pokrenuo."
 watchdog_looping = "⚠️ Stražar: Klepa se stalno ponovo pokreće."
 watchdog_back = "✅ Stražar: Klepa ponovo radi."
-watchdog_seen = "pre {minutes} min"
-watchdog_never = "još nije pokrenut"
-disk_free = "{gb} GB slobodno"
-disk_unknown = "nepoznato"
-sleep_off = "zabranjeno"
-sleep_on = "dozvoljeno"
-sleep_unknown = "nepoznato"
 alert_album_private_after_copy = "⚠️ Album je postao privatan tek posle kopiranja u zajedničku fasciklu. Kopirano fajlova: {count}. Premesti ih ručno."
 alert_host_failed = "⚠️ Host nije prošao proveru ({reason}). Dok je ne prođe, niko ne dobija odgovore: nove poruke čekaju, odgovor stiže kasnije."
 alert_host_silent = "⚠️ Adapter hosta ćuti već tri minuta, pa je host na čekanju. Dok se ne vrati, niko ne dobija odgovore: nove poruke čekaju, odgovor stiže kasnije."

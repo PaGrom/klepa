@@ -156,8 +156,9 @@ def test_it_says_no_time_of_the_thing_that_is_past(box):  # noqa: F811
 
 def test_of_a_repeat_the_second_calls_answer_names_the_same_as_the_first(box):  # noqa: F811
     there(box, repeat={"kind": "daily"})
-    assert remind(box, NOW | HOURLY, run_id="run-2")["id"] == "i2"
-    assert remind(box, NOW | HOURLY, run_id="run-2")["id"] == "i2"
+    assert remind(box, NOW | HOURLY, run_id="run-2")["id"] == "i1"
+    assert remind(box, NOW | HOURLY, run_id="run-2")["id"] == "i1"
+    assert len(sent(box)) == 1
 
 
 def test_a_persons_own_task_in_no_summary_is_not_over_before_its_day(box):  # noqa: F811
@@ -331,13 +332,14 @@ def test_a_repeating_thing_keeps_its_repeat_and_now_is_a_thing_of_its_own(box): 
     assert rows(box[0].conn, "SELECT json_extract(rule, '$.kind') FROM item WHERE id = 1") == [("daily",)]
 
 
-def test_a_repeating_thing_and_now_every_hour_are_two(box):  # noqa: F811
-    """The repeat takes no "now" (it keeps its own times), so that is a thing of its own to tick, by its own id."""
+def test_a_repeating_thing_and_now_every_hour_are_one(box):  # noqa: F811
+    """The repeat keeps its own times, and the one for now is a reminder of today's (#832): one tick ends both."""
     there(box, repeat={"kind": "daily"})
     answer = remind(box, NOW | HOURLY, run_id="run-2")
-    assert (answer["status"], answer["id"]) == ("set", "i2")
+    assert (answer["status"], answer["id"]) == ("set", "i1")
     assert len(sent(box)) == 1
-    assert items(box) == [(1, "open"), (2, "open")]
+    assert items(box) == [(1, "open")]
+    assert (1, "17:00") in kept(box)
 
 
 def test_another_dose_is_asked_about_as_before(box):  # noqa: F811

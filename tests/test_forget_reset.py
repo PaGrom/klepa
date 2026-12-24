@@ -1282,3 +1282,36 @@ async def test_a_file_and_the_questions_behind_it_wait_and_go_in_order(core_db, 
     assert len(made.calls) == 3
     assert "the gas meter" in made.calls[0]["message"]
     assert ["first" in made.calls[1]["message"], "second" in made.calls[2]["message"]] == [True, True]
+
+
+# ---- #859: when a chat's last reset was over -------------------------------------------------------------------------
+async def test_the_end_of_a_chats_last_reset_is_known_and_a_forgets_over_a_start_of_core(stand):
+    assert stand.reset.begun(MEMBER) is None
+    stand.cleaned()
+    stand.pausing = True
+    ticking = asyncio.create_task(stand.reset.tick())
+    await stand.asked.wait()
+    stand.later(3)  # the reset takes this long, and what comes meanwhile may still find the old session
+    stand.go_on.set()
+    await ticking
+    assert stand.reset.begun(MEMBER) == NOW + 3
+    assert stand.reset.begun(OWNER) is None
+    stand.start()
+    assert stand.reset.begun(MEMBER) == NOW + 3
+
+
+async def test_a_reset_that_failed_may_still_be_carried_out(stand):
+    stand.broken.add(MINE)
+    stand.cleaned()
+    await stand.reset.tick()
+    assert stand.reset.begun(MEMBER) == NOW + AFTER_FAILURE_SECONDS
+
+
+async def test_every_other_reset_of_the_chat_counts_too(stand):
+    async def begin(key):
+        return Begun("reset", (key,))
+
+    for number, one in enumerate((stand.reset.put_away, stand.reset.alone, stand.reset.repaired)):
+        stand.later(10)
+        assert await one(begin)(MINE)
+        assert stand.reset.begun(MEMBER) == NOW + 10 * (number + 1)

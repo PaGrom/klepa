@@ -15,6 +15,13 @@ MAX_BOT_FILE = 20 * 1024 * 1024
 LOCAL_MAX_FILE = 2000 * 1024 * 1024
 
 
+def _in_its_topic(message: dict[str, Any], params: dict[str, Any]) -> dict[str, Any]:
+    """The sent message names its topic, as Telegram says it: OpenClaw checks the topic it landed in."""
+    if params.get("message_thread_id") is not None:
+        message.update(message_thread_id=int(params["message_thread_id"]), is_topic_message=True)
+    return message
+
+
 class FakeTelegram:
     def __init__(self, token: str, username: str = "test_bot") -> None:
         self.token = token
@@ -39,6 +46,7 @@ class FakeTelegram:
         self.by_id: list[dict[str, Any]] = []  # files Core sent by Telegram's id for them, without an upload
         self.photos: list[dict[str, Any]] = []  # the pictures Core sent: a draft's sheets
         self.unbuttoned: list[dict[str, Any]] = []  # editMessageReplyMarkup calls
+        self.pins: list[tuple[str, dict[str, Any]]] = []  # pinChatMessage and unpinChatMessage calls
         self.calls: list[str] = []
         self.refused: list[tuple[str, dict[str, Any]]] = []  # calls refused for a thread not in their chat
         # topics in private chats (Bot API 9.3, setMySettings 10.5): a test turns this off for a Telegram that refuses
@@ -71,6 +79,18 @@ class FakeTelegram:
         await site.start()
         self._port = self._runner.addresses[0][1]
         self.url = f"http://127.0.0.1:{self._port}"
+
+    async def move(self, port: int) -> None:
+        """To the port a kept gateway polls (tests/keptgateway.py)."""
+        await self.stop()
+        self._closing, self._port = False, port
+        await self.start()
+
+    def later(self, tests: int) -> None:
+        """Ids past those of the tests before: OpenClaw keeps its offset, and the ids it has dispatched."""
+        for name in ("update", "message", "sent", "thread", "callback"):
+            attribute = f"_next_{name}_id"
+            setattr(self, attribute, getattr(self, attribute) + tests * 10_000)
 
     async def stop(self) -> None:
         self._closing = True  # a long poll Core walked away from ends now, not after its timeout (#71)
@@ -240,6 +260,8 @@ class FakeTelegram:
             "editMessageReplyMarkup": self._edit_markup,
             "answerCallbackQuery": self._answer_callback,
             "editMessageText": self._edit_message,
+            "pinChatMessage": self._pin("pinChatMessage"),
+            "unpinChatMessage": self._pin("unpinChatMessage"),
             "getMe": self._get_me,
             "getChat": self._get_chat,
             "getUserProfilePhotos": self._profile_photos,
@@ -397,15 +419,23 @@ class FakeTelegram:
             "chat": {"id": params["chat_id"], "type": "private"},
             "text": params.get("text", ""),
         }
-        if params.get("message_thread_id") is not None:  # as Telegram says it: OpenClaw checks the topic it landed in
-            message.update(message_thread_id=int(params["message_thread_id"]), is_topic_message=True)
-        self.sent.append({"params": params, "message": message})
+        self.sent.append({"params": params, "message": _in_its_topic(message, params)})
         return message
 
     async def _edit_message(self, params: dict[str, Any]) -> dict[str, Any]:
         self.edited.append(params)
         message = {"message_id": params["message_id"], "date": int(time.time()), "text": params.get("text", "")}
-        return message | {"chat": {"id": params["chat_id"], "type": "private"}}
+        edited = next(
+            (item["message"] for item in self.sent if item["message"]["message_id"] == message["message_id"]), {}
+        )
+        return _in_its_topic(message, edited) | {"chat": {"id": params["chat_id"], "type": "private"}}
+
+    def _pin(self, method: str) -> Any:
+        async def pin(params: dict[str, Any]) -> bool:
+            self.pins.append((method, params))
+            return True
+
+        return pin
 
     def _by_id(self, method: str, field: str) -> Any:
         async def send(params: dict[str, Any]) -> dict[str, Any]:
@@ -416,7 +446,7 @@ class FakeTelegram:
                 "chat": {"id": int(params["chat_id"]), "type": "private"},
                 field: {"file_id": params[field]},
             }
-            self.by_id.append({"method": method, "params": params, "message": message})
+            self.by_id.append({"method": method, "params": params, "message": _in_its_topic(message, params)})
             return message
 
         return send
@@ -436,7 +466,9 @@ class FakeTelegram:
                 "file_id": f"uploaded-{self._next_sent_id}",
             },
         }
-        self.documents.append({"params": params, "message": message, "name": name, "data": params.get("document")})
+        self.documents.append(
+            {"params": params, "message": _in_its_topic(message, params), "name": name, "data": params.get("document")}
+        )
         return message
 
     async def _send_photo(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -451,7 +483,9 @@ class FakeTelegram:
             "photo": [{"file_id": f"SENT{self._next_sent_id}", "width": 1, "height": 1}],
             "caption": params.get("caption"),
         }
-        self.photos.append({"params": params, "message": message, "data": params.get("photo"), "markup": markup})
+        self.photos.append(
+            {"params": params, "message": _in_its_topic(message, params), "data": params.get("photo"), "markup": markup}
+        )
         return message
 
     async def _edit_markup(self, params: dict[str, Any]) -> bool:

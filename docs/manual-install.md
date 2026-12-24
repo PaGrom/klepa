@@ -60,7 +60,7 @@ Run Klepa against a **separate test bot**, never against a bot that is already i
       and refreshes the sign-in itself. A new sign-in may sign out another program on the same ChatGPT account.
    3. **Pick the model.** `"$KLEPA_HOME/venv/bin/python" -m klepa_core host models --config ~/KlepaData-test/config.toml`
       lists the models the account offers; put the one you want under `[host]` as `model = "<provider/id>"`.
-8. **The service bot.** One bot is enough: add `[service_bot]` with `in_family = true`. Alerts and the daily line then
+8. **The service bot.** One bot is enough: add `[service_bot]` with `in_family = true`. Alerts and the status card then
    come to a "System" tab in the owner's chat with the family bot, but a broken family bot cannot report itself. For
    two bots, create a second bot with [@BotFather](https://t.me/BotFather), turn off `/setjoingroups`, put its token
    into `~/KlepaData-test/keys/service-bot.token` the same way as the family bot's token, add a `[service_bot]`
@@ -78,8 +78,8 @@ Run Klepa against a **separate test bot**, never against a bot that is already i
 12. **Keep a paper copy of the signing key.** In your own terminal run `klepa keys paper-backup --config …`, write
     the lines on paper and clear the terminal. `keys restore` types them back in.
 13. **Check it.** Send the bot a PDF, an album or a voice message. Press Status in the service bot (with one bot, in
-    the System tab); `host status` shows the runtime, the gateway, the model's token and Core's view. The daily line
-    comes at 09:00; a missing line means trouble. `service status` shows whether launchd runs Core;
+    the System tab); `host status` shows the runtime, the gateway, the model's token and Core's view. The status card
+    is pinned there and says when it was last checked, every day at 09:00: an older time means trouble. `service status` shows whether launchd runs Core;
     `service uninstall` stops it for good.
 
 **A second Klepa on the same Mac** (for example a test one beside the family's) needs `instance = "<name>"` at the

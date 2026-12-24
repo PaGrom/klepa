@@ -209,7 +209,7 @@ class Gatekeeper:
         return row is not None
 
     def _to_service(self, update_id: int, update: dict[str, Any]) -> None:
-        """Handed over, not awaited: the status line probes the disk and pmset, and the family's updates and presses
+        """Handed over, not awaited: a status probes the disk and pmset, and the family's updates and presses
         do not wait for it; the other loop never takes the same update meanwhile (#232 M1, M2)."""
         if update_id not in self._serving:
             task = asyncio.create_task(self._serve(update_id, update, self._last_served))

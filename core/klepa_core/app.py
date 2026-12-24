@@ -47,7 +47,7 @@ from .host.files import FileTurns
 from .host.forgetreset import ForgetReset
 from .host.forgetsearch import ForgetSearch
 from .host.gateway import LaunchdGateway
-from .host.ingress import IngressWatch, read_album, read_later, read_update
+from .host.ingress import IngressWatch, read_album, read_later, read_received, read_update
 from .host.instruction import instruction
 from .host.intake import ChannelIntake
 from .host.jobs import JobLauncher
@@ -334,7 +334,7 @@ FIRST_STATUS_PATIENCE_SECONDS = 600.0  # the start gate's own limit: after it th
 def _first_status(
     bot: ServiceBot, topics: Topics | None = None, *, tick: float = 1.0, patience: float = FIRST_STATUS_PATIENCE_SECONDS
 ) -> Loop:
-    """One-bot mode: a status line once for good (its key is fixed), so the owner's System tab is made at the first
+    """One-bot mode: a status once for good (its key is fixed), so the owner's System tab is made at the first
     start and the owner has somewhere to write. It waits for the gateway to pass its start gate, or it would say
     "Needs attention" about a start that is going well (the final review's I1), and for the tabs to start, or it
     lands in the plain chat (family trial 2026-12-14)."""
@@ -350,7 +350,7 @@ def _first_status(
             if stop.is_set() or loop.time() >= deadline:
                 break
             await sleep_or_stop(stop, tick)
-        if not stop.is_set():
+        if not stop.is_set() and not bot.has_card():  # the daily check may have brought it first
             await bot.send_status(FIRST_STATUS)
 
     return send
@@ -376,7 +376,8 @@ def _bind_in_family(cfg: Config, conn: sqlite3.Connection) -> None:
 
 def _service_loops(cfg: Config, bot: ServiceBot, service_outbox: Outbox) -> list[tuple[str, Loop]]:
     """The service bot polls its own bot; in one-bot mode the family poller hands it its updates instead."""
-    loops: list[tuple[str, Loop]] = [("service_outbox", service_outbox.run), ("attention", bot.attention_forever)]
+    loops: list[tuple[str, Loop]] = [("service_outbox", service_outbox.run), ("attention", bot.attention_forever),
+                                    ("status_card", bot.card_forever)]  # fmt: skip
     if not cfg.service_in_family:
         loops.insert(0, ("service_bot", bot.poll_forever))
     return loops
@@ -468,6 +469,16 @@ async def _restore_hold(
 def _openclaw_db(cfg: Config) -> Path:
     """OpenClaw's state database, where it admits each raw Telegram update (#381, #353, #364)."""
     return reference.layout_of(cfg).state_dir / "state" / "openclaw.sqlite"
+
+
+def _received_at(cfg: Config) -> Callable[[int], Coroutine[Any, Any, float | None]]:
+    """When OpenClaw took an update in, read off the loop (#859)."""
+    db_path = _openclaw_db(cfg)
+
+    async def received(update_id: int) -> float | None:
+        return await asyncio.to_thread(read_received, db_path, update_id)
+
+    return received
 
 
 def _raw_updates(cfg: Config) -> Callable[[int], Coroutine[Any, Any, dict[str, Any] | None]]:
@@ -1320,6 +1331,8 @@ def _forget_reset(
         wake=(lambda: None) if host.reader is None else host.reader.wake.set,
     )
     made.expect(agents.talks(functools.partial(threads_of, journal.conn)))
+    assert host.adapter.intake is not None
+    host.adapter.intake.begun = made.begun  # what OpenClaw looked up before a reset is not for the new talk (#859)
     return made
 
 
@@ -1536,6 +1549,7 @@ async def run_service(
                     host.adapter.intake.running_time = host.adapter.replay.running_time
                     host.adapter.intake.agents = host.adapter.turns.agents
                     host.adapter.intake.updates = _raw_updates(cfg)  # #353, #364: a file's own name and size
+                    host.adapter.intake.received = _received_at(cfg)  # #859
                     host.adapter.intake.album = _raw_album(cfg)  # #388, #560: and an album's parts
                     host.adapter.intake.later = _raw_later(cfg)  # #728: a file on its way behind its comment
                     files = _file_turns(cfg, conn, host, journal, events)  # 1b-5: and its files' turns
@@ -1683,7 +1697,7 @@ async def run_service(
                 ]
                 if service_bot is not None and service_outbox is not None:
                     side_loops += _service_loops(cfg, service_bot, service_outbox)
-                    if cfg.service_in_family:  # the System tab is there from the first start, with a status line
+                    if cfg.service_in_family:  # the System tab is there from the first start, with the status card
                         side_loops.append(("system_tab", _first_status(service_bot, topics)))
                 if host is not None:
                     side_loops += host.loops + loops_of_workflows

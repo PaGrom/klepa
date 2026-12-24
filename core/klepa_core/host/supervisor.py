@@ -487,7 +487,7 @@ class Supervisor:
         return self.state in (GatewayState.HOLD, GatewayState.STOPPED)
 
     def describe(self) -> str:
-        """The service text key of the state, for the status line."""
+        """The service text key of the state, for the status card."""
         if self.state is GatewayState.HOLD:
             return "host_paused" if self.paused else "host_hold"
         return f"host_{self.state.value.lower()}"
@@ -556,7 +556,7 @@ class Supervisor:
             # Core starts nothing; once it is done, the gateway starts again with the token.
             self._start_wanted = login == "stopped"
             if not self.paused:
-                self.gated_boot = None
+                self._forget_boots()  # its last heartbeat is still fresh, and no word of a gateway that runs
                 self._set(GatewayState.STARTING, "login")
             return True
         if process is None:
@@ -757,6 +757,8 @@ class Supervisor:
         """The start gate (spec 4.6). Anything that changes the state or the boot ends it; the loop decides again."""
         while not self._candidate():
             if self.state is not GatewayState.STARTING or self._stop_reason is not None:
+                return
+            if await self._login_over():
                 return
             if not await self._still_time():
                 if self._candidate() or self.state is not GatewayState.STARTING or self._stop_reason is not None:
@@ -1040,11 +1042,39 @@ class Supervisor:
         if login is None:
             return False
         self._start_wanted = login == "stopped"
-        self.gated_boot = None
-        self._process_checked = 0.0  # the watch looks at once, and starts it when login is done
+        self._forget_boots()
+        self._process_checked = 0.0  # the gate looks at once, and has it started when login is done
         self._set(GatewayState.STARTING, "login")
         self._new_start()
         return True
+
+    def _forget_boots(self) -> None:
+        """The gateway is gone: what it said last is not the word of the next one."""
+        self.seen_boot = self.boot_id = self.failed_boot = self.gated_boot = None
+        self.last_heartbeat = None
+
+    async def _login_over(self) -> bool:
+        """The gate waits after host login stopped the gateway, and nobody has started one yet: Core starts it as soon
+        as login is done, not after the whole time of a start. While login goes on (a sign-in by a device code takes
+        minutes) no start's time runs."""
+        now = self.mono()
+        if self.reason != "login" or self._start_process is not None:
+            return False
+        if now - self._process_checked < self.timing.process_check:
+            return False
+        self._process_checked = now
+        try:
+            gone = await self.control.process() is None
+        except GatewayUnknown:
+            return False
+        if not gone or self.state is not GatewayState.STARTING:
+            return False
+        login = self.control.login_state()
+        if login is not None:
+            self._new_start()
+        if login == "stopped":
+            self._start_wanted = True
+        return login == "stopped"
 
     def _set(self, state: GatewayState, reason: str | None) -> None:
         if state is GatewayState.RUNNING and self.state is not GatewayState.RUNNING:

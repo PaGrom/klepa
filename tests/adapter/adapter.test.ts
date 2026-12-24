@@ -3699,6 +3699,14 @@ test("guard: an Anthropic-shaped request keeps its signatures, redacted thinking
   assert.equal(content[3]?.text, "member1");
 });
 
+test("guard: a member's id written as a number is not masked, as things stand (#496)", () => {
+  const masker = tableMasker();
+  const payload = { messages: [{ role: "user", content: `from ${ROW.id}` }], user: Number(ROW.id) };
+  const guarded = guardPayload(payload, masker) as typeof payload;
+  assert.equal(guarded.messages[0]?.content, "from member1");
+  assert.equal(guarded.user, Number(ROW.id)); // pinned: whoever finds such a path must guard it too
+});
+
 test("guard: a request with nothing to mask comes back as the same object", () => {
   const payload = { input: [{ role: "user", content: "hello" }], tools: [] };
   assert.equal(guardPayload(payload, tableMasker()), payload);
@@ -4077,6 +4085,36 @@ test("a tab is bound to its chat's session for good, again after its session wen
   assert.equal(tabs.problem, undefined);
   await tabs.keep(undefined); // a Core that names no tabs
   assert.equal(calls.length, 3);
+});
+
+test("a message in a tab tells Core when the tab was last bound (#859)", async () => {
+  const core = fakeCore((m) => (m.type === "dispatch" ? { handled: true } : { ok: true }));
+  const bound = new Map<string, string>();
+  const service: TopicBindings = {
+    inspectByConversationAsync: async (topic) => {
+      const session = bound.get(topic.conversationId);
+      return { status: "available", binding: session === undefined ? null : { targetSessionKey: session } };
+    },
+    bind: async (input) => {
+      bound.set(input.conversation.conversationId, input.targetSessionKey);
+      await say("859859:topic:77"); // bound already, and the call is not back yet
+    },
+  };
+  const { link: one, cleanup } = link(core.post);
+  const hooks = hookHandlers(one, () => {});
+  const say = (conversationId: string) =>
+    hooks.before_dispatch({ content: "hello", messageId: "9", senderId: "859859" }, { conversationId });
+  await say("859859:topic:77"); // bound before this process: nothing to tell
+  const before = Date.now();
+  await new Tabs(async () => service, () => {}).keep([{ topic: "859859:topic:77", session: "agent:m9:telegram:direct:859859" }]);
+  await say("859859:topic:77");
+  await say("859859:topic:78");
+  await say("859859");
+  const told = core.seen.filter((m) => m.type === "dispatch").map((m) => m.tab_bound_at);
+  assert.deepEqual([told[0], told[3], told[4]], [undefined, undefined, undefined]);
+  assert.ok(typeof told[1] === "number" && told[1] > Date.now() + 86_400_000); // whatever comes until the call is back
+  assert.ok(typeof told[2] === "number" && told[2] >= before && told[2] <= Date.now());
+  cleanup();
 });
 
 test("a tab that cannot be bound is told to Core, tried again, and holds up no other", async () => {

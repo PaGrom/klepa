@@ -104,49 +104,81 @@ def add_snapshot(conn, generation, created_at, integrity="ok"):
     )
 
 
+def look(checker, probe=Probe(True)):  # noqa: B008
+    """The card, and whether all is well."""
+    seen = checker.check(probe)
+    return seen.card, seen.ok
+
+
 def test_fresh_install_is_all_good(health_check):
     checker, _, _, _ = health_check
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert ok
-    assert text.startswith("✅ All good")
-    assert "last intake: none yet" in text
-    assert "snapshot: none yet" in text
+    assert text == "✅ All good\nChecked 5 October, 09:00\n\nFree on the disk: 50 GB"  # nothing yet: not listed
+    assert checker.check(Probe(True)).message is None
 
 
 def test_line_reports_intake_snapshot_and_problems(health_check):
     checker, conn, journal, now = health_check
     journal.append_batch([{"update_id": 1}], "2026-10-05T06:30:00.000+00:00")
     add_snapshot(conn, 3, utc(5, 1))
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert ok
-    assert "last intake: 2026-10-05 08:30" in text
-    assert "#3 a1b2c3d4 (ok)" in text
-    text, ok = checker.line(Probe(False, "PermissionError", errno.EACCES))
+    assert text == (
+        "✅ All good\n"
+        "Checked 5 October, 09:00\n"
+        "\n"
+        "Last message from the family: 5 October, 08:30\n"
+        "Copy of the data: 5 October, 03:00\n"
+        "Free on the disk: 50 GB\n"
+        "\n"
+        "To restore on another Mac:\n"
+        "snapshot 3, journal 0 00000000"
+    )
+    text, ok = look(checker, Probe(False, "PermissionError", errno.EACCES))
     assert not ok
-    assert text.startswith("⚠️ Needs attention")
-    assert "unavailable (PermissionError: EACCES)" in text
+    trouble = (
+        "• The documents folder is not available (PermissionError: EACCES). New files are kept on the Mac and will be "
+        "copied when it is back. Check that its disk is connected."
+    )
+    assert text.startswith(f"⚠️ Needs attention\nChecked 5 October, 09:00\n\n{trouble}\n\nLast message from")
+    assert text.endswith("snapshot 3, journal 0 00000000")
+    # the message says only what is wrong
+    message = checker.check(Probe(False, "PermissionError", errno.EACCES)).message
+    assert message == f"⚠️ Needs attention\n\n{trouble}"
     now[0] += 3 * 24 * 3600  # the snapshot is three days old
-    assert checker.line(Probe(True))[1] is False
+    assert look(checker)[1] is False
 
 
 def test_no_snapshot_two_days_after_the_first_start_needs_attention(health_check):
     checker, conn, _, _ = health_check
     conn.execute("INSERT INTO event_log(at, kind, data) VALUES (?, 'core_started', '{}')", (utc(4, 7),))
-    assert checker.line(Probe(True))[1] is True  # one day after the first start: not yet
+    assert look(checker)[1] is True  # one day after the first start: not yet
     conn.execute("DELETE FROM event_log")
     conn.execute("INSERT INTO event_log(at, kind, data) VALUES (?, 'core_started', '{}')", (utc(2, 7),))
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert not ok
-    assert "snapshot: none yet" in text
+    assert "no fresh copy of the data for more than two days" in text
+    assert "To restore" not in text  # there is nothing to restore from
 
 
 def test_a_broken_newest_snapshot_needs_attention(health_check):
     checker, conn, _, _ = health_check
     add_snapshot(conn, 1, utc(4, 1))
     add_snapshot(conn, 2, utc(5, 1), integrity="row 3 missing from index")
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert not ok
-    assert "#2 a1b2c3d4 (row 3 missing from index)" in text
+    assert "The last copy of the data is damaged." in text
+    assert "row 3" not in text
+    assert "Copy of the data: 4 October, 03:00" in text  # the good one: only it can be restored
+    assert "snapshot 1, journal" in text
+
+
+def test_a_broken_snapshot_older_than_a_good_one_is_no_trouble(health_check):
+    checker, conn, _, _ = health_check
+    add_snapshot(conn, 1, utc(4, 1), integrity="row 3 missing from index")
+    add_snapshot(conn, 2, utc(5, 1))
+    assert look(checker)[1]
 
 
 def test_only_recent_unconfirmed_sends_and_copy_conflicts_count(health_check):
@@ -161,20 +193,28 @@ def test_only_recent_unconfirmed_sends_and_copy_conflicts_count(health_check):
         )
 
     unknown("old", utc(2, 7))  # three days ago: already reported in earlier lines
-    assert checker.line(Probe(True))[1] is True
+    assert look(checker)[1] is True
     unknown("new", utc(5, 6))
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert not ok
-    assert "unconfirmed sends in 48 h: 1" in text
+    assert "arrived in the last two days: 1. " in text
     conn.execute("DELETE FROM outbound")
+    for method, key in (
+        ("editMessageText", "e"), ("editMessageReplyMarkup", "b"), ("pinChatMessage", "p"), ("unpinChatMessage", "u"),
+        ("sendMessage", "card:1"),
+    ):  # fmt: skip
+        unknown(key, utc(5, 6))  # nothing of the family's is lost with these, the card itself included
+        conn.execute("UPDATE outbound SET bot = 'service', method = ? WHERE idempotency_key = ?", (method, key))
+    assert look(checker)[1] is True
     conn.execute(
         """INSERT INTO evidence(id, space_id, kind, received_at, channel, chat_id, message_id, update_id,
                authenticated_subject, ingest_key, state, copy_state)
            VALUES ('ev1', 'shared', 'file', 't', 'telegram', 1, 1, 1, 'owner', 'k', 'stored', 'failed')"""
     )
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert not ok
-    assert "copy conflicts: 1" in text
+    assert "Not copied into the documents folder: 1. " in text
+    assert text.count("service restart --config") == 1
 
 
 def test_line_carries_no_family_data(health_check):
@@ -185,10 +225,10 @@ def test_line_carries_no_family_data(health_check):
            VALUES ('ev1', 'shared', 'file', 'Secret-diagnosis.pdf', 't', 'telegram', 1, 1, 1, 'owner', 'k',
                    'stored', 'just for me')"""
     )
-    text, _ = checker.line(Probe(True))
+    text, _ = look(checker)
     assert "Secret" not in text
     assert "just for me" not in text
-    assert "waiting to copy: 1" in text
+    assert "Waiting to be copied into the documents folder: 1" in text
 
 
 def test_a_probe_file_left_by_a_stopped_core_is_cleaned_up(tmp_path):
@@ -204,35 +244,75 @@ def test_a_probe_file_left_by_a_stopped_core_is_cleaned_up(tmp_path):
 
 def test_the_line_names_the_hosts_state_and_only_running_is_good(health_check):
     checker, _, _, _ = health_check
-    assert "host: not connected" in checker.line(Probe(True))[0]
     checker.host_state = lambda: "host_running"
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert ok
-    assert "✅ All good · host: running · " in text
-    for state, words in (("host_stopped", "stopped"), ("host_paused", "paused"), ("host_starting", "starting")):
+    assert text.startswith("✅ All good\n")
+    for state, words in (
+        ("host_stopped", "Klepa has stopped and answers nobody."),
+        ("host_paused", "Klepa is paused and answers nobody."),
+        ("host_hold", "Klepa does not answer now"),
+        ("host_starting", "Klepa is starting"),
+    ):
         checker.host_state = lambda state=state: state
-        text, ok = checker.line(Probe(True))
+        text, ok = look(checker)
         assert not ok
-        assert f"host: {words}" in text
+        assert f"• {words}" in text
+
+
+def test_a_start_is_on_the_card_and_no_reason_to_write(health_check):
+    """After a boot late in the morning the check comes while Klepa starts; a slow start has an alert of its own."""
+    checker, _, _, _ = health_check
+    checker.host_state = lambda: "host_starting"
+    assert checker.check(Probe(True)).message is None
+
+
+def test_troubles_that_do_not_fit_are_counted(health_check, monkeypatch):
+    checker, *_ = health_check
+    checker.host_state = lambda: "host_stopped"
+    checker.sleep_disabled = lambda: False
+    monkeypatch.setattr("klepa_core.health.TROUBLES_CUT", 150)
+    text = checker.check(Probe(False, "OSError")).message
+    assert text.count("• ") == 2
+    assert "\n• And 2 more.\n\nTo restart Klepa" in text
+
+
+def test_the_message_tells_the_restart_once_and_the_card_too(health_check):
+    checker, _, journal, now = health_check
+    checker.host_state = lambda: "host_stopped"
+    journal.append_batch([{"update_id": 1, "message": {}}], _iso(now[0] - 7200))
+    seen = checker.check(Probe(True))
+    for text in (seen.card, seen.message):
+        assert text.count("•") == 2
+        assert text.count("service restart --config") == 1
+
+
+def test_an_endless_list_of_troubles_still_fits_one_message(health_check):
+    checker, _, _, _ = health_check
+    seen = checker.check(Probe(False, "x" * 9000))
+    assert len(seen.card) < 4000
+    assert len(seen.message) < 4000
+    assert "Free on the disk: 50 GB" in seen.card
 
 
 def test_the_daily_line_shows_when_the_watchdog_last_ran(health_check):
     checker, _, _, now = health_check
     state = checker.cfg.data_dir / STATE_NAME
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert ok
-    assert "watchdog: not run yet" in text
+    assert "Watchdog" not in text
     state.write_text(json.dumps({"last_run": now[0] - 240}))
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert ok
-    assert "watchdog: 4 min ago" in text
+    assert "Watchdog" not in text
     state.write_text(json.dumps({"last_run": now[0] - 1200}))
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert not ok
     assert text.startswith("⚠️")
-    assert "watchdog: 20 min ago" in text
+    assert "has been silent since 5 October, 08:40" in text
+    assert "service install --config" in text
     state.write_text("{")
-    assert "watchdog: not run yet" in checker.line(Probe(True))[0]
+    assert "Watchdog" not in look(checker)[0]
 
 
 def _iso(ts: float) -> str:
@@ -243,13 +323,13 @@ def test_the_line_counts_unprocessed_updates_and_stuck_jobs(health_check):
     checker, conn, journal, now = health_check
     journal.append_batch([{"update_id": 1, "message": {}}], _iso(now[0] - 7200))
     journal.append_batch([{"update_id": 2, "message": {}}], _iso(now[0] - 600))
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert not ok
-    assert "unprocessed: 1" in text
+    assert "waited for more than an hour: 1." in text
     journal.mark(1, "done")
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert ok
-    assert "unprocessed: 0" in text
+    assert "waited for" not in text
 
     def job(evidence_id: str, state: str, created: float, started: float | None) -> None:
         conn.execute(
@@ -265,47 +345,48 @@ def test_the_line_counts_unprocessed_updates_and_stuck_jobs(health_check):
 
     job("a", "running", now[0] - 3600, now[0] - 3600)
     job("b", "queued", now[0] - 3600, None)
-    assert checker.line(Probe(True))[1]
+    assert look(checker)[1]
     job("c", "running", now[0] - 8 * 3600, now[0] - 7 * 3600)
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert not ok
-    assert "stuck readings: 1" in text
+    assert "reading is stuck: 1." in text
     job("d", "queued", now[0] - 25 * 3600, None)
-    assert "stuck readings: 2" in checker.line(Probe(True))[0]
+    assert "reading is stuck: 2." in look(checker)[0]
 
 
 def test_low_disk_needs_attention(health_check):
     checker, _, _, _ = health_check
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert ok
-    assert "disk: 50 GB free" in text
+    assert "Free on the disk: 50 GB" in text
     checker.probes["disk"][0] = 4 * 10**9 + 999
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert not ok
-    assert "disk: 4 GB free" in text
+    assert "almost full: 4 GB left. Free at least 5 GB." in text
+    assert "Free on the disk" not in text
     checker.probes["disk"][0] = None
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert ok
-    assert "disk: unknown" in text
+    assert "disk" not in text
 
 
 def test_sleep_allowed_needs_attention(health_check):
     checker, _, _, _ = health_check
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert ok
-    assert "Mac sleep: disabled" in text
+    assert "asleep" not in text
     checker.probes["sleep"][0] = False
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert not ok
-    assert "Mac sleep: allowed" in text
+    assert "The Mac may fall asleep" in text
 
 
 def test_an_unknown_sleep_setting_does_not_need_attention(health_check):
     checker, _, _, _ = health_check
     checker.probes["sleep"][0] = None
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert ok
-    assert "Mac sleep: unknown" in text
+    assert "asleep" not in text
 
 
 def test_sleep_disabled_parses_pmset():
@@ -329,17 +410,18 @@ def test_sleep_probe_survives_a_missing_or_hanging_pmset(monkeypatch):
 
 
 def test_the_line_shows_the_privacy_head(health_check):
-    """Stage 4c part 4A: the owner reads the journal's head off the daily line, to type it at a restore."""
+    """Stage 4c part 4A: the owner reads the journal's head off the card, to type it at a restore."""
     from klepa_core.db import transaction
     from klepa_core.privacy import PrivacyJournal
 
     checker, conn, _, _ = health_check
-    assert "privacy: #0 00000000" in checker.line(Probe(True))[0]
+    add_snapshot(conn, 3, utc(5, 1))
+    assert look(checker)[0].endswith("snapshot 3, journal 0 00000000")
     journal = PrivacyJournal(conn, b"k" * 32)
     with transaction(conn):
         journal.record("hide", "fact:a", "shared", "owner")
-    text, _ = checker.line(Probe(True))
-    assert f"privacy: #1 {journal.head()['hash'][:8]}" in text
+    text, _ = look(checker)
+    assert text.endswith(f"snapshot 3, journal 1 {journal.head()['hash'][:8]}")
 
 
 def test_the_line_shows_the_daily_full_path(health_check):
@@ -347,15 +429,15 @@ def test_the_line_shows_the_daily_full_path(health_check):
     from klepa_core.selfcheck import record_result
 
     checker, conn, _, now = health_check
-    assert "full path: none yet" in checker.line(Probe(True))[0]
+    assert look(checker)[1]
     record_result(conn, now[0] - 3600, "ok", None, 4.2)
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert ok
-    assert "full path: ok 2026-10-05 08:00" in text
+    assert "test file" not in text
     record_result(conn, now[0], "failed", "find", 3.0)
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert not ok
-    assert "full path: failed at search" in text
+    assert "it failed at search." in text
 
 
 def test_a_full_path_that_waited_three_nights_in_a_row_needs_attention(health_check):
@@ -364,13 +446,13 @@ def test_a_full_path_that_waited_three_nights_in_a_row_needs_attention(health_ch
 
     checker, conn, _, now = health_check
     record_result(conn, now[0] - 3600, "waited", None, 1800.0, waited_runs=2)
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert ok
-    assert "full path: waited for the queue ·" in text + " ·"
+    assert "queue" not in text
     record_result(conn, now[0] - 3600, "waited", None, 1800.0, waited_runs=3)
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert not ok
-    assert "full path: waited for the queue 3 nights in a row" in text
+    assert "waited for the queue 3 nights in a row" in text
 
 
 def test_a_full_path_result_older_than_two_days_needs_attention(health_check):
@@ -379,15 +461,15 @@ def test_a_full_path_result_older_than_two_days_needs_attention(health_check):
 
     checker, conn, _, now = health_check
     record_result(conn, now[0] - 47 * 3600, "ok", None, 4.2)
-    assert checker.line(Probe(True))[1]
+    assert look(checker)[1]
     record_result(conn, now[0] - 49 * 3600, "ok", None, 4.2)
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert not ok
-    assert "full path: not run since 2026-10-03 08:00" in text
+    assert "not been checked since 3 October, 08:00" in text
 
 
-def test_a_full_path_turned_off_is_shown_as_off(health_check):
-    """#163 minor: with `full_path_at = "off"` an old result is neither shown as current nor an alarm."""
+def test_a_full_path_turned_off_is_no_alarm(health_check):
+    """#163 minor: with `full_path_at = "off"` an old result is no alarm."""
     import dataclasses
 
     from klepa_core.selfcheck import record_result
@@ -395,22 +477,22 @@ def test_a_full_path_turned_off_is_shown_as_off(health_check):
     checker, conn, _, now = health_check
     record_result(conn, now[0] - 49 * 3600, "ok", None, 4.2)
     checker.cfg = dataclasses.replace(checker.cfg, full_path_at=None)
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert ok
-    assert "full path: off" in text
+    assert "checked since" not in text
 
 
 def test_the_line_counts_forgets_that_are_not_through_and_stays_good(health_check):
     """#627: the owner sees that they are there; nothing is broken, so the line calls nobody."""
     checker, conn, _, _ = health_check
-    assert "forgets" not in checker.line(Probe(True))[0]
+    assert "Forgotten" not in look(checker)[0]
     conn.execute(
         "INSERT INTO note_forget(item, asker, agent, state, created_at, changed_at) "
         "VALUES ('fact:1', 'owner', 'm1', 'failed', 0, 0)"
     )
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert ok
-    assert text.endswith("forgets not fully cleared from the notes: 1")
+    assert "Forgotten, but not fully cleared from the notes yet: 1" in text
 
 
 def test_the_line_names_who_blocked_the_bot(health_check):
@@ -418,13 +500,13 @@ def test_the_line_names_who_blocked_the_bot(health_check):
     from klepa_core.blocked import clear, mark
 
     checker, conn, _, _ = health_check
-    assert "bot blocked by: nobody" in checker.line(Probe(True))[0]
+    assert "blocked" not in look(checker)[0]
     mark(conn, 222222, "member")
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert not ok
-    assert "bot blocked by: Member" in text
+    assert "The bot is blocked by: Member." in text
     clear(conn, 222222)
-    assert checker.line(Probe(True))[1]
+    assert look(checker)[1]
 
 
 def test_the_line_counts_unread_originals_and_undelivered_sends(health_check):
@@ -436,9 +518,10 @@ def test_the_line_counts_unread_originals_and_undelivered_sends(health_check):
         "authenticated_subject, ingest_key, state) VALUES ('ev1', 'shared', 'file', 'Secret.pdf', 't', 'telegram', 1, "
         "1, 1, 'owner', 'k', 'failed')"
     )
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert not ok
-    assert "not read: 1" in text
+    assert "Files that could not be read: 1." in text
+    assert checker.check(Probe(True)).message is None  # the "needs attention" list tells it, by name
     assert "Secret" not in text
     conn.execute("UPDATE evidence SET state = 'processed'")
 
@@ -453,10 +536,11 @@ def test_the_line_counts_unread_originals_and_undelivered_sends(health_check):
     failed("withdrawn", "withdrawn", utc(5, 6))  # taken back on purpose
     failed("old", "400", utc(2, 7))  # three days ago: already in earlier lines
     failed("service", "400", utc(5, 6), bot="service")  # the owner's own System tab, not a family message
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert ok, text
-    assert "not delivered in 48 h: 0" in text
+    assert "not delivered" not in text
     failed("new", "NotSent", utc(5, 6))
-    text, ok = checker.line(Probe(True))
+    text, ok = look(checker)
     assert not ok
-    assert "not delivered in 48 h: 1" in text
+    assert "Messages not delivered in the last two days: 1." in text
+    assert checker.check(Probe(True)).message is None

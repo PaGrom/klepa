@@ -52,6 +52,7 @@ TEXT_KEYS = (
     "reminder_button",
     "reminder_not_set",
     "reminder_not_set_dropped",
+    "reminder_not_set_done",
     "reminder_for_you",
     "reminder_for_both",
     "reminder_cancelled_by",
@@ -301,32 +302,37 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "service_mark": (),
     "all_good": (),
     "attention": (),
-    "line": (
-        "headline",
-        "host",
-        "last_intake",
-        "snapshot",
-        "documents",
-        "pending_copies",
-        "failed_copies",
-        "unknown_sends",
-        "undelivered",
-        "inbox",
-        "stuck",
-        "unread",
-        "disk",
-        "sleep",
-        "privacy",
-        "watchdog",
-        "full_path",
-        "blocked",
-    ),
-    "full_path_ok": ("at",),
-    "full_path_waited": (),
-    "full_path_waited_runs": ("runs",),
-    "full_path_stale": ("at",),
-    "full_path_off": (),
-    "blocked_none": (),
+    "card_months": (),
+    "card_moment": ("day", "month", "time"),
+    "card_checked": ("at",),
+    "card_last_message": ("at",),
+    "card_copy": ("at",),
+    "card_disk": ("gb",),
+    "card_pending": ("count",),
+    "card_forgets": ("count",),
+    "card_restore": ("generation", "seq", "hash"),
+    "card_more": ("count",),
+    "card_restart": ("klepa", "config"),
+    "trouble_documents": ("error",),
+    "trouble_copies": ("count",),
+    "trouble_unknown": ("count",),
+    "trouble_undelivered": ("count",),
+    "trouble_unread": ("count",),
+    "trouble_snapshot_broken": (),
+    "trouble_snapshot_old": (),
+    "trouble_host_starting": (),
+    "trouble_host_hold": (),
+    "trouble_host_paused": (),
+    "trouble_host_stopped": (),
+    "trouble_watchdog": ("at", "klepa", "config"),
+    "trouble_inbox": ("count",),
+    "trouble_stuck": ("count",),
+    "trouble_disk": ("gb", "need"),
+    "trouble_sleep": (),
+    "trouble_full_path_failed": ("step",),
+    "trouble_full_path_stale": ("at",),
+    "trouble_full_path_waited": ("runs",),
+    "trouble_blocked": ("people",),
     "attention_head": (),
     "attention_unread": ("name", "when"),
     "attention_unread_private": ("person", "when"),
@@ -338,24 +344,10 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "attention_repeat": (),
     "attention_set_aside_button": (),
     "attention_set_aside_done": ("count",),
-    "daily_forget_failed": ("count",),
-    "full_path_failed": ("step",),
     "full_path_step_save": (),
     "full_path_step_read": (),
     "full_path_step_find": (),
     "full_path_step_delete": (),
-    "host_off": (),
-    "host_starting": (),
-    "host_running": (),
-    "host_hold": (),
-    "host_paused": (),
-    "host_stopped": (),
-    "snapshot": ("generation", "hash", "integrity"),
-    "privacy_head": ("seq", "hash"),
-    "never": (),
-    "no_snapshot": (),
-    "ok": (),
-    "unavailable": ("error",),
     "alert_documents_unavailable": ("error",),
     "alert_documents_timeout": ("error", "interpreter"),
     "alert_permission_denied": ("error", "interpreter"),
@@ -374,13 +366,6 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "watchdog_hung_restarted": (),
     "watchdog_looping": (),
     "watchdog_back": (),
-    "watchdog_seen": ("minutes",),
-    "watchdog_never": (),
-    "disk_free": ("gb",),
-    "disk_unknown": (),
-    "sleep_off": (),
-    "sleep_on": (),
-    "sleep_unknown": (),
     "alert_album_private_after_copy": ("count",),
     "alert_host_failed": ("reason",),
     "alert_host_request_refused": ("reason",),
@@ -503,6 +488,11 @@ def plural_category(rule: str, n: int) -> str:
     return PLURAL_RULES[rule][1](n)
 
 
+# what the words of a request for somebody with no name are told by (`called.asks`)
+ASKS = ("at_once", "alone", "every", "again", "them", "self", "past", "noun", "refusing", "until", "forget", "can",
+        "polite", "tell", "also", "about")  # fmt: skip
+
+
 @dataclass(frozen=True)
 class Locale:
     code: str
@@ -526,6 +516,8 @@ class Locale:
     doubtful: tuple[str, ...] = ()  # #786: a name's forms that are everyday words too
     everyone: tuple[str, ...] = ()  # #786: phrases that ask for the whole family
     asking: tuple[str, ...] = ()  # #786: how the words that ask for a reminder begin
+    for_all: tuple[str, ...] = ()  # #802: phrases that say a fact is for everyone
+    asks: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #832: by `ASKS`
     counts: Mapping[str, Mapping[str, str]] = dataclasses.field(default_factory=dict)  # #680
 
     def text(self, key: str) -> str:
@@ -696,10 +688,16 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     if not isinstance(birth, list) or not all(is_text(word) and word == word.lower() for word in birth):
         raise fail("birthday.words must be a list of lower-case words")
     names = raw.get("names") or {}  # as common: a locale without them leaves it to the others'
-    for key in ("short", "doubtful", "everyone", "asking"):
+    for key in ("short", "doubtful", "everyone", "asking", "for_all"):
         lines = names.get(key) or []
         if not isinstance(lines, list) or not all(is_text(line) for line in lines):
             raise fail(f"names.{key} must be a list of texts")
+    asks = raw.get("asks") or {}  # as common
+    if not isinstance(asks, dict) or not asks.keys() <= set(ASKS):
+        raise fail(f"asks may have {', '.join(ASKS)}")
+    for key, lines in asks.items():
+        if not isinstance(lines, list) or not all(is_text(line) for line in lines):
+            raise fail(f"asks.{key} must be a list of texts")
     endings = names.get("endings") or {}
     if not isinstance(endings, dict) or not all(is_text(k) and is_text(v) for k, v in endings.items()):
         raise fail("names.endings must give what a name ends in its endings, in one text")
@@ -748,5 +746,7 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         doubtful=tuple(word for line in names.get("doubtful") or [] for word in line.split()),
         everyone=tuple(names.get("everyone") or []),
         asking=tuple(names.get("asking") or []),
+        for_all=tuple(names.get("for_all") or []),
+        asks={key: tuple(asks.get(key) or []) for key in ASKS},
         counts={key: {c: counts[key][c] for c in PLURAL_RULES[rule][0]} for key in COUNT_FIELDS},
     )

@@ -159,6 +159,24 @@ def test_calls_older_than_30_days_go(store):
     assert CALL_LOG_SECONDS == 30 * 86_400
 
 
+def test_the_last_answer_a_person_was_given_is_known_as_long_as_their_session(store):
+    """#802: a session may be older than the log, and what it was given still stands in it. Without the words."""
+    now = [0.0]
+    store.clock = lambda: now[0]
+    for run, cls, size in (("r1", "read", 5), ("r2", "read", 7), ("q1", "query", 9), ("r3", "read", 0)):
+        store.log("demo", "owner", run, "look", cls, {"place": "Someplace"}, "ok", size)
+        now[0] += 1
+    now[0] = CALL_LOG_SECONDS + 100
+
+    assert store.forget_old() == 2
+    left = [tuple(row) for row in store.conn.execute("SELECT run_id, args, args_sha256 FROM module_call ORDER BY id")]
+    assert left == [("r2", None, ""), ("q1", "", "")]
+    assert store.forget_old() == 0
+    since = "INSERT INTO host_setting(key, value) VALUES ('session_forgotten:owner', ?)"
+    store.conn.execute(since, (str(now[0]),))
+    assert store.forget_old() == 2  # the session that was given them is gone
+
+
 def test_schema_51_to_52_keeps_everything(tmp_path, monkeypatch, make_config):
     cfg = make_config()
     conn = db.connect(cfg.core_db_path)

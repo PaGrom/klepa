@@ -1,7 +1,7 @@
 """Restore from a snapshot (docs/architecture.md: Storage, Restore; spec 9.1, D22, D24, acceptance 22).
 
 The owner runs it in the Mac's terminal while Core is stopped. It checks the snapshot's signature and the privacy
-journal's mirror against the numbers the owner types from the daily line; loads the snapshot under a new epoch; applies
+journal's mirror against the numbers the owner types from the status card; loads the snapshot under a new epoch; applies
 what the journal hid or showed after the snapshot; recreates the originals that came after it from their signed cards;
 and never sends again what may already have gone out. Core then holds until the owner leaves the hold by a button.
 """
@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from . import cards, notes
+from . import cards, notes, statuscard
 from .config import Config
 from .db import VOICE_SUFFIXES, connect, migrate, seed, transaction
 from .durable import fsync_dir, sha256_of
@@ -49,7 +49,7 @@ _HEAD = re.compile(r"^\s*(?:#|№|br\.)?\s*(\d+)\s+([0-9a-fA-F]{8})\s*$")
 
 @dataclass(frozen=True)
 class Typed:
-    """What the owner typed from the latest daily line."""
+    """What the owner typed from the status card."""
 
     generation: int
     seq: int
@@ -66,12 +66,12 @@ class Chain:
 
 
 def parse_typed(generation: str, head: str) -> Typed:
-    """The owner's numbers: a generation, and the journal's head as `<seq> <8 hex>` with the line's prefix or not."""
+    """The owner's numbers: a generation, and the journal's head as `<seq> <8 hex>` with a # before it or not."""
     if not generation.strip().isdigit() or int(generation) < 1:
         raise ValueError("the snapshot number is a positive whole number")
     match = _HEAD.match(head)
     if match is None:
-        raise ValueError("the journal is a number and 8 characters, as in the daily line")
+        raise ValueError("the journal is a number and 8 characters, as on the status card")
     return Typed(int(generation), int(match.group(1)), match.group(2).lower())
 
 
@@ -606,6 +606,7 @@ def _restore_db(
                 (RESTORE_MARK, str(epoch)),
             )
             conn.execute("UPDATE reader_peer SET needs_reset = 1")
+            statuscard.restored(conn)
             report.reminders_skipped = skip_through(conn, zone, now, events)
             restart_repeats(conn, zone, now)
             _settle_daily_jobs(conn, cfg, zone, now)
@@ -639,9 +640,9 @@ def _restore_db(
 
 # ---- the owner's command -------------------------------------------------------------------------------------------
 _PROBLEMS = {
-    "generation_lower": "This snapshot is older than the last one the daily line named: restoring it rolls Klepa back "
+    "generation_lower": "This snapshot is older than the last one the status card named: restoring it rolls Klepa back "
     "further than the last snapshot.",
-    "journal_short": "The privacy journal in the documents folder does not reach the entry the daily line named: it "
+    "journal_short": "The privacy journal in the documents folder does not reach the entry the status card named: it "
     "may have been cut short or swapped for an older one.",
     "journal_broken": "The privacy journal in the documents folder breaks: an entry does not verify. Entries after "
     "the break are set aside; only the hides among them are kept.",
@@ -680,7 +681,10 @@ def run_cli(
             f"Snapshot #{manifest['generation']} of {manifest['day']}, privacy journal "
             f"#{start['seq']} {start['hash'][:8]}."
         )
-        say(f"Open {_service_place(cfg)} and find its latest daily line.")
+        say(
+            f"Open {_service_place(cfg)} and find the pinned status card, or the latest status message or daily line "
+            "if none is pinned."
+        )
         typed = _ask_typed(ask, say)
         chain = check_chain(key, cfg.documents_dir, start)
         found = problems(manifest, typed, chain, start)
@@ -757,8 +761,8 @@ def leave_hold(cfg: Config, *, say: Callable[[str], object] = print, agent_loade
 
 def _ask_typed(ask: Callable[[str], str], say: Callable[[str], object]) -> Typed:
     while True:
-        generation = ask("Snapshot number from that line: ")
-        head = ask("Privacy journal from that line (number and 8 characters): ")
+        generation = ask("Snapshot number from there: ")
+        head = ask("Privacy journal from there (number and 8 characters): ")
         try:
             return parse_typed(generation, head)
         except ValueError as exc:

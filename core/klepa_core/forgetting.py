@@ -725,6 +725,11 @@ class Forgetting:
             self.conn.execute("UPDATE note_forget SET away = 0 WHERE agent = ? AND away = 1", (agent,))
             self._strike(agent, keys)
 
+    def last_reset(self, agent: str) -> float | None:
+        """When the agent's talk last began anew for something forgotten."""
+        row = self.conn.execute("SELECT MAX(reset_at) FROM note_forget WHERE agent = ?", (agent,)).fetchone()
+        return None if row[0] is None else float(row[0])
+
     # ---- a session that is not there (host/forgetreset.py) -----------------------------------------------------------
     def keeps(self, agent: str) -> bool:
         """Something was forgotten, at any time, and not undone: a session of the agent's must not be deleted, for its
@@ -812,7 +817,7 @@ class Forgetting:
         self.conn.execute("UPDATE note_forget SET told_at = ? WHERE item = ? AND told_at IS NULL", (self.clock(), item))
 
     def failed(self) -> int:
-        """For the owner's daily line."""
+        """For the owner's status card."""
         return int(self.conn.execute("SELECT COUNT(*) FROM note_forget WHERE state = 'failed'").fetchone()[0])
 
 
