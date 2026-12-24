@@ -3988,6 +3988,30 @@ test("a reply's stand-ins are unmasked before it is approved, and message_sendin
   }
 });
 
+test("a reply's reminder note that no reminder was scheduled is taken off before it is sent", async () => {
+  const { hooks, admit, cleanup } = sending(undefined, [ROW]);
+  try {
+    await admit("rn-1", "333011");
+    const ctx = { runId: "rn-1", conversationId: "telegram:333011" };
+    const said = "I will remind you this evening.";
+    const notes = [
+      "Note: I did not schedule a reminder in this turn, so this will not trigger automatically.",
+      "Note: I didn\u2019t create a reminder or automation in this turn, so this will not trigger automatically.",
+    ];
+    for (const note of notes) {
+      const out = hooks.reply_payload_sending({ payload: { text: `${said}\n\n${note}` }, runId: "rn-1" }, ctx) as {
+        payload: { text: string };
+      };
+      assert.equal(out.payload.text, said);
+    }
+    await hooks.agent_end({ runId: "rn-1", success: true }, { runId: "rn-1", sessionKey: "agent:main:telegram:direct:333011" });
+    // the approval is of the text without the note, so message_sending lets the same text out
+    assert.deepEqual(hooks.message_sending({ content: said, to: "telegram:333011" }, {}), undefined);
+  } finally {
+    cleanup();
+  }
+});
+
 test("before_tool_call refuses a tool Core did not allow its run, as OpenClaw 2026.12 shows every tool every turn", async () => {
   const core = fakeCore((m) =>
     m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: ["klepa__search"], failure: "" } : { ok: true },
