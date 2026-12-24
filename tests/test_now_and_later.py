@@ -90,31 +90,75 @@ def test_once_more_is_once(box, day, todo):  # noqa: F811
     a_thing(box, SAID, TODAY | {"date": day, "time": "10:00"})
     remind(box, UNDATED, run_id="run-2")
     plan(box, AT_EIGHT | todo)
-    sent(box)
-    at(box, 2027, 1, 15, 19, 30)
-    sent(box, 0)
-    call(box, "matters", {}, run_id="run-2")
-    before = len(sent(box, 0))
-    for hour, minute in ((20, 0), (21, 1), (22, 2)):
-        at(box, 2027, 1, 15, hour, minute)
-        assert len(sent(box, 0)) == before + 1
-    at(box, 2027, 1, 16, 8, 1)
-    assert len(sent(box, 0)) == before + 1
+    for hour, minute in ((19, 30), (20, 0), (21, 1), (22, 2), (32, 1)):  # the last is 8:01 the next morning
+        at(box, 2027, 1, 15 + hour // 24, hour % 24, minute)
+        sent(box, 0)
+    came = "SELECT f.repeats, f.next_repeat_at FROM reminder_firing f JOIN reminder r ON r.id = f.reminder_id "
+    assert rows(box[0].conn, came + "WHERE r.at_time = '20:00'") == [(0, None)]
     assert items(box)[0] == (1, "open")
 
 
 def test_once_more_beside_one_that_comes_every_hour(box):  # noqa: F811
-    """It goes on coming every hour; the one more is a message of its own."""
+    """One message at that hour, and it goes on coming every hour (#871)."""
     a_thing(box, SAID, TODAY | {"time": "17:00"} | HOURLY)
     remind(box, UNDATED, run_id="run-2")
     plan(box)
     assert len(sent(box)) == 1
-    for hour, count in ((17, 2), (18, 3), (19, 4), (20, 6), (21, 7), (22, 8)):
+    for hour, count in ((17, 2), (18, 3), (19, 4), (20, 5), (21, 6), (22, 7)):
         at(box, 2027, 1, 15, hour, 1)
         assert len(sent(box, 0)) == count
     call(box, "done", {"id": "i1"}, run_id="run-2")
     at(box, 2027, 1, 16, 9, 0)
-    assert len(sent(box, 0)) == 8
+    assert len(sent(box, 0)) == 7
+
+
+def test_once_more_between_its_own_repeats_ends_none_of_them(box):  # noqa: F811
+    """The to-do fell silent after it, open as it was."""
+    a_thing(box, SAID, TODAY | {"time": "17:00"})
+    remind(box, UNDATED, run_id="run-2")
+    plan(box, AT_EIGHT | {"time": "18:30", "remind": [EIGHT | {"time": "18:30"}]})
+    assert len(sent(box)) == 1
+    for hour, minute, count in ((17, 1, 2), (18, 1, 3), (18, 31, 4), (19, 1, 5), (20, 1, 6), (21, 1, 6), (22, 1, 6)):
+        at(box, 2027, 1, 15, hour, minute)
+        assert len(sent(box, 0)) == count
+
+
+def test_once_more_at_the_hour_of_a_repeat_is_one_message(box):  # noqa: F811
+    """The repeat gives way, and none of the three is lost."""
+    a_thing(box, SAID, TODAY | {"time": "17:00"})
+    remind(box, UNDATED, run_id="run-2")
+    plan(box, AT_EIGHT | {"time": "18:00", "remind": [EIGHT | {"time": "18:00"}]})
+    assert len(sent(box)) == 1
+    for hour, count in ((17, 2), (18, 3), (19, 4), (20, 5), (21, 6), (22, 6)):
+        at(box, 2027, 1, 15, hour, 1)
+        assert len(sent(box, 0)) == count
+
+
+SPAN = TODAY | {"time": "17:00", "until": "2027-01-20", "todo": False}
+
+
+@pytest.mark.parametrize(("thing", "day"), [(SPAN, 17), (TODAY | {"time": "17:00"} | DAILY, 15)])
+@pytest.mark.parametrize("before", [True, False])
+def test_both_in_one_call_beside_what_keeps_its_own_times(box, thing, day, before):  # noqa: F811
+    """One "now" for each message, and once more is once here too."""
+    a_thing(box, SAID, thing)
+    at(box, 2027, 1, day, 9, 30)
+    had = len(sent(box, 0))
+    if before:
+        remind(box, UNDATED, run_id="run-2")
+    plan(box, BOTH | {"date": f"2027-01-{day}"})
+    assert pending(box) == 0
+    assert len(sent(box)) == had + 1
+    new = "SELECT COUNT(*) FROM outbound WHERE idempotency_key LIKE 'reminder:%'"
+    for hour in (10, 11, 12, 13):
+        at(box, 2027, 1, day, hour, 31)
+        assert len(sent(box, 0)) == had + 1
+    count = box[0].conn.execute(new).fetchone()[0]
+    assert plan(box, BOTH | {"date": f"2027-01-{day}"})["status"] == "already there"
+    assert box[0].conn.execute(new).fetchone()[0] == count
+    at(box, 2027, 1, day, 20, 0)
+    sent(box, 0)
+    assert [state for ident, state in items(box) if ident != 1 and state == "open"] == []
 
 
 def test_a_to_do_whose_reminders_are_all_told_once_is_over_with_the_last(box):  # noqa: F811

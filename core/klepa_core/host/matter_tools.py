@@ -1314,7 +1314,11 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         once_more = _once_more(box, caller, params, there, text, entries)
     if not now_only and caller.filing is None and rule.kind == "once" and entries:  # beside a "now" (#866)
         once_more = _more_with_the_now(box, caller, params, for_them, text, entries)
-        if once_more is not None and _joins(once_more, entries):
+        if once_more is not None:
+            if not _joins(once_more, entries) and not any(entry.comes_again for entry in entries):
+                todo = False  # an extra time of its own, told once as beside a one-off: the thing itself is to do
+                for entry in entries:
+                    entry.until_done = False
             entries = _not_there_yet(box, caller, once_more, entries)
             if not entries:
                 return {"status": "already there", "id": f"i{once_more['id']}",
@@ -1527,8 +1531,8 @@ def _of_the_now(
 
 def _not_there_yet(box: ToolBox, caller: Caller, thing: sqlite3.Row, entries: list[_Entry]) -> list[_Entry]:
     """Without those the thing has already, set or waiting for the press, and without whom this message's "now" has
-    served: a call made twice sets one."""
-    reminders, item = _reminders(box), int(thing["id"])
+    served: a call made twice sets one. A time that is to be a thing of its own is none of its."""
+    reminders, item, joins = _reminders(box), int(thing["id"]), _joins(thing, entries)
     have = [(int(old["days_before"]), str(old["at_time"]), set(json.loads(old["recipients"])))
             for old in reminders.on_item(item, ("active",))]  # fmt: skip
     have += [(int(old.get("days_before", 0)), str(old["at"]), set(old["recipients"]))
@@ -1538,7 +1542,7 @@ def _not_there_yet(box: ToolBox, caller: Caller, thing: sqlite3.Row, entries: li
     for entry in entries:
         if entry.now:
             entry.recipients = [person for person in entry.recipients if person not in served]
-        else:
+        elif joins:
             lead = (date.fromisoformat(str(thing["on_date"])) - entry.start).days
             same = [people for *when, people in have if when == [lead, entry.at.strftime("%H:%M")]]
             entry.recipients = [who for who in entry.recipients if not any(who in people for people in same)]
