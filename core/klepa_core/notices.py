@@ -781,10 +781,14 @@ class Notices:
         return True
 
     def lapse(self) -> int:
-        """A week unanswered: the question goes, its buttons retired; nothing changes."""
+        """A week unanswered: the question goes, its buttons retired; nothing changes. A silent filing's doubt waits for
+        the bill's reminder however long that is, and goes when the period is open no more (#851)."""
         limit = self.clock() - QUESTION_SECONDS
         old = self.conn.execute(
-            "SELECT * FROM payment_question WHERE state IN ('pending', 'asked') AND created_at <= ?", (limit,)
+            "SELECT q.* FROM payment_question q JOIN filing f ON f.extraction_id = q.filing_id "
+            "JOIN due_period d ON d.id = q.row_id WHERE q.state IN ('pending', 'asked') AND CASE WHEN f.fresh "
+            "THEN q.created_at <= :limit ELSE d.state != 'open' OR q.asked_at <= :limit END",
+            {"limit": limit},
         ).fetchall()
         for question in old:
             with transaction(self.conn):

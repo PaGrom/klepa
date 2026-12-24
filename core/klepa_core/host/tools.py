@@ -18,10 +18,11 @@ import time
 import unicodedata
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .. import payments
 from ..called import says_for_all
 from ..db import transaction
 from ..events import EventLog
@@ -30,6 +31,7 @@ from ..gatekeeper.drafts import DraftRefused
 from ..gatekeeper.outbox import Outbox
 from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused, normalize
 from ..locale import common_words, day_parts
+from ..matters import item_visible
 from ..merge import reindex, resolve
 from ..modules.schema import is_typed, wanted, yes_or_no
 from ..nudges import NudgeRefused, Nudges
@@ -1391,16 +1393,45 @@ def _settle_fact(box: ToolBox, caller: Caller, item: dict[str, Any]) -> None:
         item |= settled_of_fact(box.conn, caller.person_id, key, today, zone)
 
 
+def _also_paid(box: ToolBox, caller: Caller, match: payments.Match, zone: tzinfo) -> list[dict[str, str]]:
+    return [
+        {"due_on": str(row["due_on"]), "on": datetime.fromtimestamp(marked, zone).date().isoformat()}
+        for row, _, marked in payments.paid_alike(box.conn, match)
+        if item_visible(box.conn, caller.person_id, row)
+    ]
+
+
 def _settle_record(box: ToolBox, caller: Caller, item: dict[str, Any]) -> None:
     """For a person's own turn only: a background reading takes the document as it is."""
     if box.knowledge is not None and caller.reading is None and caller.extraction is None:
         zone = box.knowledge.zone
         today = datetime.fromtimestamp(box.clock(), zone).date()
         item |= settled_of_record(box.conn, caller.person_id, item["id"], today, zone)
+        may = [
+            {"id": f"i{one.row['id']}", "row": f"p{one.row['period']}", "text": clean(str(one.row["text"])),
+             "due_on": str(one.row["due_on"]), "record": one.record}
+            | ({"sum": " and ".join(one.sums)} if one.sums else {})
+            | ({"also_paid": also} if (also := _also_paid(box, caller, one, zone)) else {})
+            for one in payments.may_pay(box.conn, item["id"], caller.spaces)
+            if item_visible(box.conn, caller.person_id, one.row)
+        ]  # fmt: skip
+        if may:
+            item["may_be_paid"] = may
+
+
+# #851: a receipt filed without a word left its bill open; asked, Klepa said that it was paid and left it so
+SAID_MAY_BE_PAID = (
+    "may_be_paid lists open bills that a document here may have paid (sum: what both papers name). When record shows "
+    "that very bill paid (the same supplier, after the bill), close it with done (id, row, evidence: record) as you "
+    "say so. also_paid: periods it may be the receipt of as well, marked paid that day: a payment made by then is "
+    "theirs. In doubt ask the person; never say it is paid and leave it open"
+)
 
 
 def _say_settled(items: Sequence[dict[str, Any]]) -> dict[str, str]:
-    return {"say": SAID_SETTLED} if any("paid" in item or "done" in item for item in items) else {}
+    said = [SAID_SETTLED] if any("paid" in item or "done" in item for item in items) else []
+    said += [SAID_MAY_BE_PAID] if any("may_be_paid" in item for item in items) else []
+    return {"say": ". ".join(said)} if said else {}
 
 
 def _fact_space(box: ToolBox, item: str) -> str:
