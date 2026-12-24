@@ -398,13 +398,20 @@ async def test_a_picture_that_comes_while_the_password_is_tried(phone):
 
 
 @pytest.mark.parametrize(
-    ("found", "address", "first", "second", "slip"),
+    ("found", "address", "first", "second", "slips", "answered"),
     [
-        (GMAIL, "ann@gmail.com", LETTERS, "Qrst uvwx yzab cdef", "qrst uvwx yzab cde"),
-        (OTHER, ANN, "K9q7Zt4w", "Zz9-other-one", "other-one-of-letters"),
+        (
+            GMAIL,
+            "ann@gmail.com",
+            LETTERS,
+            "Qrst uvwx yzab cdef",
+            ["qrst uvwx yzab cde", "password: qrst uvwx yzab cdef", "see you tomorrow"],
+            3,
+        ),
+        (OTHER, ANN, "K9q7Zt4w", "Zz9-other-one", ["pass: Zx9q7Kt4w"], 1),
     ],
 )
-async def test_another_password_that_comes_while_one_is_tried(phone, found, address, first, second, slip):
+async def test_another_password_that_comes_while_one_is_tried(phone, found, address, first, second, slips, answered):
     await phone.wait_for_password(found, address)
 
     async def slow(process):
@@ -412,16 +419,16 @@ async def test_another_password_that_comes_while_one_is_tried(phone, found, addr
         assert await phone.channel.dispatch(
             {**facts(second, message_id=41, update_id="5041"), "date": int(phone.time * 1000)}
         )
-        assert await phone.channel.dispatch(
-            {**facts(slip, message_id=43, update_id="5043"), "date": int(phone.time * 1000)}
-        )
-        for message_id, text in ((44, "ok, thanks"), (45, "cancel")):  # nothing would be said of it
-            await phone.channel.dispatch(
+        for message_id, text in enumerate(slips, 50):
+            assert await phone.channel.dispatch(
                 {
                     **facts(text, message_id=message_id, update_id=str(5000 + message_id)),
                     "date": int(phone.time * 1000),
                 }
             )
+        await phone.channel.dispatch(  # there is nothing to leave any more
+            {**facts("cancel", message_id=45, update_id="5045"), "date": int(phone.time * 1000)}
+        )
         await phone.channel.dispatch(
             {**facts("is it done?", message_id=42, update_id="5042"), "date": int(phone.time * 1000)}
         )
@@ -429,9 +436,10 @@ async def test_another_password_that_comes_while_one_is_tried(phone, found, addr
 
     phone.check = slow
     await phone.send(first)
-    assert phone.model_had() == [42, 44, 45]
+    assert phone.model_had() == [42, 45]
+    assert len([one for one in phone.said() if one.startswith("That did not fit")]) == answered
     assert second not in phone.written()
-    assert slip not in phone.written()
+    assert not any(slip in phone.written() for slip in slips)
     assert (MEMBER, 41) in phone.deleted
 
 

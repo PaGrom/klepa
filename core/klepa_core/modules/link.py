@@ -497,7 +497,7 @@ class Linking:
         """What a message is to this wait: secret, mistyped, stop, late, or None, an ordinary one."""
         secret, state = _secret(wait), _state(wait)
         now = wait["ended_at"] is None and int(wait["asked_at"]) <= sent <= wait["until"]
-        if now and text.strip().strip(".!?\u2026").strip().casefold() in self.words:
+        if now and self._is_cancel(text):
             return "stop"
         if state is not None:
             late = int(wait["since"]) <= sent <= _end(wait) + LATE_SECONDS
@@ -516,25 +516,26 @@ class Linking:
         """The same for a mailbox: nothing is taken before Yes, and a password may look like any word. So of what comes
         too early or too late only what can hardly be anything else is kept from the model."""
         secret, by_word = _secret(wait), _form(state) == "word"
-        if wait["person_id"] in self._trying:  # another one while the first is tried: that one's answer says the rest
-            line = " ".join(spaced(text).split())
-            near = abs(sum(map(str.isalnum, line)) - LETTERS_LONG) <= 4  # not "ok": nothing is said of it
-            return "late" if (is_word(text) if by_word else near and looks_mistyped(line)) else None
+        trying = wait["person_id"] in self._trying
+        matches = is_word(text) if by_word else letters(text, any_groups=now or trying) is not None
+        if trying and matches:
+            return "late"  # another one while the first is tried: that one's answer says the rest
+        if trying:
+            return "mistyped" if not self._is_cancel(text) and _has_slip(secret, text, by_word) else None
         if self._done(wait, state):
             values = self.store.linked(wait["module_id"], wait["person_id"]) or {}
             return "late" if _given(state, text) == values.get(secret.name, "") else None  # sent twice
-        matches = is_word(text) if by_word else letters(text, any_groups=now) is not None
         before = wait["ended_at"] is None and int(wait["since"]) <= sent < int(wait["asked_at"])
         if not state["pressed"] or before:
             return "early" if (now or before) and (letters(text) is not None or is_mixed(text)) else None
         if now and matches:
             return "secret"
-        if now and by_word:
-            return "mistyped" if holds_mixed(text) else None
         if now:
-            line = " ".join(spaced(text).split())  # the groups may stand in two lines
-            return "mistyped" if looks_mistyped(line) or secret.among(text, anywhere=True) else None
+            return "mistyped" if _has_slip(secret, text, by_word) else None
         return "late" if late and (is_mixed(text) if by_word else matches) else None
+
+    def _is_cancel(self, text: str) -> bool:
+        return text.strip().strip(".!?\u2026").strip().casefold() in self.words
 
     def _done(self, wait: sqlite3.Row, state: Mapping[str, Any]) -> bool:
         """Linked, being tried, or left by the person: no password is on its way any more."""
@@ -740,6 +741,14 @@ def _secret(wait: sqlite3.Row) -> Field:
     return replace(
         secret, pattern=(service_named(state["service"]).pattern or ANY_WORD) if state["pressed"] else LETTERS
     )
+
+
+def _has_slip(secret: Field, text: str, by_word: bool) -> bool:
+    """A mailbox's password with a slip in it, or among other words."""
+    if by_word:
+        return holds_mixed(text)
+    line = " ".join(spaced(text).split())  # the groups may stand in two lines
+    return looks_mistyped(line) or secret.among(text, anywhere=True)
 
 
 def _kind_of_all(files: object) -> str:
