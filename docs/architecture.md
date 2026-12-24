@@ -1760,7 +1760,10 @@ it met a new `boot_id`, began the gate anew, and could do so for ever without a 
 - **What the owner reads.** Nothing about one crash that heals. After the second within an hour one line that Klepa keeps
   shutting down (`host_crashing`), once per trouble and at most every six hours; no separate alert per crash.
 - **When Core stops it.** The third crash in ten minutes, or the third in a row before the gate passed, stops the gateway
-  (`exited_repeatedly`). Repair then takes over. An hour without a crash ends the row. While Klepa is paused nothing is
+  (`exited_repeatedly`). On a busy Mac the start's time is over before that. A start that ends so after a crash, or
+  that fails in any way while the owner knows of the crashes, is the same trouble: the same reason, the same one text,
+  and the event `host_start_failed` keeps what the check said. Only what the owner alone can cure, a token the model
+  refuses, is told by itself. Repair then takes over. An hour without a crash ends the row. While Klepa is paused nothing is
   repaired, so the owner reads at once, and only, what to press (`host_crashes_go_on`).
 - **How it ends.** After an hour without a crash the owner reads that it is over (`host_crashes_over`), if they had read
   of the trouble; else nothing is said. When repair gives up they read that Klepa cannot mend it, and what to try
@@ -1778,6 +1781,7 @@ flowchart TD
     Q -->|no: it crashed| N{how many?}
     N -->|the first within an hour| G
     N -->|the second| W[host_crashing, once] --> G
+    G -->|the start fails after a crash| S
     N -->|3 in 10 min, or 3 in a row<br/>before the gate passed| S[STOPPED; people whose turn<br/>was cut get the hold reply]
     S --> R{repair, 3 attempts in 6 h}
     R -->|works| H{an hour without a crash?}
