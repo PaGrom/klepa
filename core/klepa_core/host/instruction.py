@@ -55,6 +55,7 @@ REMINDER_TOOLS = (SAY_REMINDER,)  # a reminder message's turn (2026-12-18)
 # the member's notes and a Workshop action to the ones named here ("skill_workshop:<action>")
 NOTES_TOOLS = ("memory_search", "memory_get")  # what a member's turn finds and reads their notes with
 MEMBER_EXTRA = (*NOTES_TOOLS, "skill_workshop:list", "skill_workshop:view")  # their turns, read only
+SAY = "say"  # #789: the plugin's own tool, for a person's own turn: the answer in the same step as the change
 FLUSH_TOOLS = ("read", "write")  # the memory flush: OpenClaw gives it these two, the adapter only memory/*.md
 REVIEW_TOOLS = ("skill_workshop:list", "skill_workshop:view", "skill_workshop:draft")  # the Workshop review: drafts
 

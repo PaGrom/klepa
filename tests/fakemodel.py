@@ -117,6 +117,7 @@ class Calls:
 
     calls: list[Call]
     delay: float = 0.0
+    text: str | None = None  # what it writes beside them
 
 
 @dataclass
@@ -266,7 +267,8 @@ class FakeModel:
                 call = {"id": self.call_ids(self._calls), "type": "function"}
                 self._given.add(_plain(call["id"]))
                 calls.append(call | {"function": {"name": wanted.tool, "arguments": arguments}})
-            message: dict[str, Any] = {"role": "assistant", "content": None, "tool_calls": calls}
+            beside = decision.text if isinstance(decision, Calls) else None
+            message: dict[str, Any] = {"role": "assistant", "content": beside, "tool_calls": calls}
             finish = "tool_calls"
         else:
             message = {"role": "assistant", "content": decision.text}
@@ -288,7 +290,7 @@ class FakeModel:
             await response.write(f"data: {json.dumps(data | {'choices': [choice]}, ensure_ascii=False)}\n\n".encode())
 
         if finish == "tool_calls":
-            await chunk({"role": "assistant", "content": None})
+            await chunk({"role": "assistant", "content": message["content"]})
             for index, call in enumerate(message["tool_calls"]):
                 head = {"index": index, "id": call["id"], "type": "function"}
                 await chunk({"tool_calls": [head | {"function": {"name": call["function"]["name"], "arguments": ""}}]})

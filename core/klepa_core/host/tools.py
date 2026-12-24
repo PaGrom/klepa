@@ -1792,12 +1792,12 @@ TOOLS: tuple[Tool, ...] = (
         "search",
         "Find the family's stored records (files, photos, voice messages) by words in their names, captions and "
         "texts: what a document says, what was said in a voice message, what is written on a photo. A word matches "
-        "by its beginning, so other forms of it are found; the best matches come first. A record found by its text "
+        "by its beginning, so other forms of it are found. A record found by its text "
         "names the page and quotes the words around. Without words: the latest records. Facts Klepa remembered come "
         "first, each with its source.",
         {
             "query": {"type": "string", "description": "A few key words, or nothing for the latest records."},
-            "limit": {"type": "integer", "description": "How many records, 1 to 50; 10 when not given."},
+            "limit": {"type": "integer", "description": "1 to 50; 10 when not given."},
         },
         (),
         _search,
@@ -1813,7 +1813,7 @@ TOOLS: tuple[Tool, ...] = (
         "whose text could not be read: look at it). being_read on a PDF lists its scanned pages still read.",
         {
             "id": {"type": "string"},
-            "page": {"type": "integer", "description": "Which page of the text, from 1; 1 when not given."},
+            "page": {"type": "integer", "description": "1 when not given."},
         },
         ("id",),
         _get,
@@ -1867,7 +1867,7 @@ TOOLS: tuple[Tool, ...] = (
             "title": {
                 "type": "string",
                 "description": 'What the document is, in a few words of the person\'s language ("Lease of the flat", '
-                '"Passport"): its file\'s name, with the date. Kept by later versions.',
+                '"Passport"): its file\'s name, with the date.',
             },
             "not_a_document": {
                 "type": "boolean",
@@ -1888,7 +1888,7 @@ TOOLS: tuple[Tool, ...] = (
         "10 pictures a turn.",
         {
             "id": {"type": "string"},
-            "page": {"type": "integer", "description": "Which page, from 1; 1 when not given."},
+            "page": {"type": "integer", "description": "1 when not given."},
             "size": {"type": "string", "enum": ["small", "large"], "description": "large when not given."},
         },
         ("id",),
@@ -1916,7 +1916,7 @@ TOOLS: tuple[Tool, ...] = (
         {
             "draft": {"type": "integer"},
             "layout": {"type": "string", "enum": ["overview", "strips"], "description": "overview when not given."},
-            "sheet": {"type": "integer", "description": "Which sheet of that layout, from 1; 1 when not given."},
+            "sheet": {"type": "integer", "description": "Which sheet; 1 when not given."},
         },
         ("draft",),
         _view_draft,
@@ -2054,8 +2054,8 @@ TOOLS: tuple[Tool, ...] = (
     Tool(
         "offer_answers",
         "Buttons under your answer when you ask what they can answer in a word or two (Yes, Set it, At 22:00): up "
-        "to 3, short. Call it in one step with the change you ask about, unless the question comes from what that "
-        "change answers. A press is their message with that text; their own words take the buttons away.",
+        "to 3, short. In one step with the change you ask about, unless its answer raises the question. A "
+        "press is their message with that text; their own words take the buttons away.",
         {"answers": {"type": "array", "items": {"type": "string"}}},
         ("answers",),
         _offer_answers,
@@ -2077,7 +2077,7 @@ TOOLS: tuple[Tool, ...] = (
     Tool(
         "recall",
         "What Klepa remembers: facts, with their sources and dates, about something (about), or all; mine adds how the "
-        "person likes to be answered. Use it when asked what Klepa knows or has learned.",
+        "person likes to be answered. Use it when asked what Klepa knows.",
         {"about": {"type": "string"}, "mine": {"type": "boolean"}},
         (),
         _recall,

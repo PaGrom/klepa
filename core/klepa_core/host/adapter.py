@@ -39,6 +39,7 @@ from ..events import EventLog
 from ..keys import ensure_private_dir
 from ..knowledge import Knowledge
 from ..locale import Locale
+from . import asked
 from .agents import MAIN
 from .forgetsearch import SEARCH_OFF
 from .instruction import (
@@ -54,6 +55,7 @@ from .instruction import (
     READER_TOOLS,
     REMINDER_TOOLS,
     REVIEW_TOOLS,
+    SAY,
     TOOLS,
     WEEK_TOOLS,
     arrange_instruction,
@@ -361,6 +363,7 @@ class AdapterServer:
             result = self.tools.call(name, arguments)
             if inspect.isawaitable(result):  # a page drawn in the sandbox (stage 2c-2)
                 result = await result
+            result = asked.marked(name, arguments, result)
         except ToolRefused as exc:
             self.events.log("tool_refused", {"reason": exc.reason[:80]})
             return web.json_response({"isError": True, "content": [{"type": "text", "text": str(exc)}]})
@@ -557,6 +560,8 @@ class AdapterServer:
         replayed = REPLAYED_SENDER if run_id.startswith(REPLAY_PREFIX) else ""  # #577
         searching = modules = ""
         own = self._own_turn(run_id, sender_id, message) if run is RunKind.MEMBER else None
+        if own is not None:
+            extra.append(SAY)
         if own is not None and self._offer_search(run_id, own):
             searching = web_search_part()
             extra.append(WEB_SEARCH)
