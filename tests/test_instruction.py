@@ -168,8 +168,9 @@ def test_the_instruction_tells_the_model_to_look_at_pictures_and_name_documents(
 def test_the_instruction_asks_for_few_steps():
     """#789: half of an answer's time was a step of its own for a second look, or for the buttons after the change."""
     text = instruction("en")
-    assert "call all the looks you need together" in text
-    assert f"then the changes together with {OFFER_ANSWERS}" in text
+    assert "all looks you need in one step" in text
+    assert "the changes that need no other's answer" in text  # a new thing's id goes into its item: the thing first
+    assert f"with {OFFER_ANSWERS} if you ask" in text  # not under every change
     [offer] = [tool for tool in CORE_TOOLS if tool.name == "offer_answers"]
     assert "in one step with the change" in offer.description
 

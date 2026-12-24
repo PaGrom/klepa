@@ -1346,7 +1346,7 @@ def _offer_answers(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if box.answers is None or caller.message_id is None:
         raise ToolRefused("no buttons here")
     if not params["answers"]:
-        box.answers.take_back(caller.chat_id, caller.message_id)
+        box.answers.take_back(caller.chat_id, caller.message_id, caller.run_id)
         return {"status": "taken back"}
     try:
         box.answers.offer(caller.chat_id, caller.message_id, params["answers"], caller.run_id)
@@ -2054,8 +2054,8 @@ TOOLS: tuple[Tool, ...] = (
     Tool(
         "offer_answers",
         "Buttons under your answer when you ask what they can answer in a word or two (Yes, Set it, At 22:00): up "
-        "to 3, short. Call it in one step with the change, unless what you ask comes from its answer. A press is their "
-        "message with that text; their own words take the buttons away.",
+        "to 3, short. Call it in one step with the change you ask about, unless the question comes from what that "
+        "change answers. A press is their message with that text; their own words take the buttons away.",
         {"answers": {"type": "array", "items": {"type": "string"}}},
         ("answers",),
         _offer_answers,

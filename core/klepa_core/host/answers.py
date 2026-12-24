@@ -72,9 +72,11 @@ class QuickAnswers:
         self._offered[(chat_id, reply_to)] = (self.clock(), checked(labels), run)
         self._forget_stale()
 
-    def take_back(self, chat_id: int, reply_to: int) -> None:
-        """What was offered under the answer to this message no longer fits it (#789)."""
-        self._offered.pop((chat_id, reply_to), None)
+    def take_back(self, chat_id: int, reply_to: int, run: str) -> None:
+        """What this run offered under its answer to this message no longer fits it (#789)."""
+        offer = self._offered.get((chat_id, reply_to))
+        if offer is not None and offer[2] == run:
+            del self._offered[(chat_id, reply_to)]
 
     def _forget_stale(self) -> None:
         stale = [key for key, (at, _, _) in self._offered.items() if self.clock() - at > OFFER_SECONDS]

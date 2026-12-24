@@ -189,6 +189,9 @@ def test_the_model_takes_its_buttons_back(mem):  # noqa: F811
     assert call(mem, "offer_answers", {"answers": []}) == {"status": "taken back"}
     assert call(mem, "offer_answers", {"answers": []}) == {"status": "taken back"}  # none there: nothing to say
     assert not box.answers.attach(OWNER, 10, 900)
+    call(mem, "offer_answers", {"answers": ["Yes", "No"]})
+    box.answers.take_back(OWNER, 10, "replay-1")  # another run of the message: these are not its own
+    assert box.answers.attach(OWNER, 10, 901)
 
 
 def test_a_replay_that_offers_the_same_answers_gets_its_buttons(mem):  # noqa: F811
