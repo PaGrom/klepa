@@ -344,24 +344,33 @@ def filing_text(conn: sqlite3.Connection, extraction_id: int, names: Mapping[str
         lines += _item_lines(conn, item, names, "")
     if not loose:
         lines.append("- none")
-    lines += _same_sum_lines(conn, str(row["id"]), sender, spaces)
+    lines += _same_sum_lines(conn, str(row["id"]), sender, spaces, today)
     lines += ["", "The family: " + ", ".join(names.values()) + "."]
     return "\n".join(lines)
 
 
-def _same_sum_lines(conn: sqlite3.Connection, record: str, sender: str, spaces: tuple[str, ...]) -> list[str]:
+def _same_sum_lines(
+    conn: sqlite3.Connection, record: str, sender: str, spaces: tuple[str, ...], today: date
+) -> list[str]:
     """The open periods whose bill has a sum of this record (#851), with what is known of that bill: the things above
-    show five facts of a linked record, and its total may not be among them."""
+    show five facts of a linked record, and its total may not be among them. Beside them, those of the same bills
+    whose sum is not known, for the receipt may be theirs."""
     found = [
-        (row, paper)
-        for row, paper in payments.same_sum(conn, record)
-        if row["space_id"] in spaces and _visible(conn, sender, row)
+        one
+        for one in payments.same_sum(conn, record)
+        if one.row["space_id"] in spaces and _visible(conn, sender, one.row)
     ]
     if not found:
         return []
-    named = "; ".join(f"p{row['period']}, by record {paper}" for row, paper in found)
+    named = "; ".join(f"p{one.row['period']} ({one.sum}, by record {one.record})" for one in found)
     lines = ["", f"Open periods whose bill has a sum of this record: {named}"]
-    for paper in dict.fromkeys(paper for _, paper in found):
+    until = max(today.isoformat(), *(str(one.row["due_on"]) for one in found))
+    unknown = payments.no_sum(conn, {int(one.row["id"]) for one in found}, until)
+    if unknown:
+        lines.append(
+            "  of the same bills, due by then with no sum known: " + ", ".join(f"p{r['period']}" for r in unknown)
+        )
+    for paper in dict.fromkeys(one.record for one in found):
         facts = conn.execute(
             "SELECT statement FROM fact WHERE source_evidence_id = ? AND superseded_by IS NULL AND status != 'hidden' "
             "AND space_id IN (SELECT value FROM json_each(?)) ORDER BY id LIMIT ?",

@@ -322,7 +322,7 @@ class Nudges:
                     sent = 1
                     self.conn.executemany(  # asked once: the next morning only reminds
                         "UPDATE payment_question SET state = 'asked', asked_at = ? WHERE id = ?",
-                        [(now, doubt["id"]) for doubt in asked.values()],
+                        [(now, doubt["id"]) for doubt in asked.values() if not bills or doubt["question"] in text],
                     )
                     for token, action in buttons:
                         self.conn.execute(
@@ -344,7 +344,8 @@ class Nudges:
         if not ident.isdigit() or person is None:
             return False
         line = self.conn.execute(
-            "SELECT l.*, n.person_id FROM bill_nudge_line l JOIN bill_nudge n ON n.id = l.nudge_id WHERE l.id = ?",
+            "SELECT l.*, n.person_id, n.sent_at FROM bill_nudge_line l JOIN bill_nudge n ON n.id = l.nudge_id "
+            "WHERE l.id = ?",
             (int(ident),),
         ).fetchone()
         if line is None or str(line["person_id"]) != person:
@@ -358,7 +359,11 @@ class Nudges:
             for period in json.loads(line["row_ids"]):
                 row = self.conn.execute("SELECT * FROM due_period WHERE id = ?", (period,)).fetchone()
                 if row is not None and row["state"] == "open":
-                    doubt = next(iter(payments.doubts(self.conn, [int(period)], ("asked",))), None)
+                    doubt = next(  # only what this very message asked: a plain reminder's press proves no receipt
+                        (one for one in payments.doubts(self.conn, [int(period)], ("asked",))
+                         if one["asked_at"] == line["sent_at"]),
+                        None,
+                    )  # fmt: skip
                     self.reminders.close_occurrence(int(row["item_id"]), str(row["cycle"]), person, now, by_klepa=False,
                                                     evidence=None if doubt is None else doubt["record"])  # fmt: skip
                     if doubt is not None:

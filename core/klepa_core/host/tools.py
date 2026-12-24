@@ -1365,10 +1365,10 @@ def _settle_record(box: ToolBox, caller: Caller, item: dict[str, Any]) -> None:
         today = datetime.fromtimestamp(box.clock(), zone).date()
         item |= settled_of_record(box.conn, caller.person_id, item["id"], today, zone)
         may = [
-            {"id": f"i{row['id']}", "row": f"p{row['period']}", "text": clean(str(row["text"])),
-             "due_on": str(row["due_on"]), "record": record}
-            for row, record in payments.may_pay(box.conn, item["id"], caller.spaces)
-            if item_visible(box.conn, caller.person_id, row)
+            {"id": f"i{one.row['id']}", "row": f"p{one.row['period']}", "text": clean(str(one.row["text"])),
+             "due_on": str(one.row["due_on"]), "record": one.record} | ({"sum": one.sum} if one.sum else {})
+            for one in payments.may_pay(box.conn, item["id"], caller.spaces)
+            if item_visible(box.conn, caller.person_id, one.row)
         ]  # fmt: skip
         if may:
             item["may_be_paid"] = may
@@ -1376,9 +1376,9 @@ def _settle_record(box: ToolBox, caller: Caller, item: dict[str, Any]) -> None:
 
 # #851: a receipt filed without a word left its bill open; asked, Klepa said that it was paid and left it so
 SAID_MAY_BE_PAID = (
-    "may_be_paid lists open bills that a document here may have paid, by its sum. When record shows that very bill "
-    "paid (the same supplier, after the bill), close it with done (id, row, evidence: record) as you say so. In doubt "
-    "ask the person; never say it is paid and leave it open"
+    "may_be_paid lists open bills that a document here may have paid (sum: what both papers name). When record shows "
+    "that very bill paid (the same supplier, after the bill), close it with done (id, row, evidence: record) as you "
+    "say so. In doubt ask the person; never say it is paid and leave it open"
 )
 
 

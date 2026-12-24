@@ -15,19 +15,19 @@ from test_filing_turn import BILL, fb, fcall, filing_run  # noqa: F401  (fb is a
 from test_memory_tools import turn
 from test_nudges import TODAY
 from test_plan_tools import box, call, mem  # noqa: F401  (fixtures)
-from test_tools import NOW, store
+from test_tools import NOW, read_as, store
 
 QUESTION = "A receipt for 3 202 RSD came: is January paid?"
 DAY = 86400.0
 
 
-def amount(conn, record, value, *, what="amount:total", space="shared"):
-    key = f"k-{record}-{value}-{what}"
+def amount(conn, record, value, *, kind="other:total due", quote=None, space="shared"):
+    """A sum as the extractor leaves it: `remember` has no field for money, so it is an "other" or a "number"."""
     conn.execute(
         "INSERT INTO fact(key, version, space_id, statement, field_kind, field_value, source_kind, source_evidence_id, "
         "source_page, quote, status, derived_under_external, created_by, created_at) "
         "VALUES (?, 1, ?, ?, ?, ?, 'record', ?, 1, ?, 'extracted', 1, 'core', ?)",
-        (key, space, f"Heating Ltd: {value}", what, value, record, value, NOW),
+        (f"k-{record}-{value}-{kind}", space, f"Heating Ltd: {value}", kind, value, record, quote or value, NOW),
     )
 
 
@@ -68,7 +68,7 @@ def questions(conn):
 def test_the_filing_is_told_the_one_open_period_with_its_sum(fb, fresh, value):  # noqa: F811
     _, [row] = the_bill(fb)
     text = told(fb, a_receipt(fb, value, fresh=fresh))
-    assert f"Open periods whose bill has a sum of this record: {row}, by record bill0" in text
+    assert f"Open periods whose bill has a sum of this record: {row} (3202, by record bill0)" in text
     assert "3.202,00 RSD" in text
 
 
@@ -82,8 +82,18 @@ def test_it_closes_it_silently_or_not(fb):  # noqa: F811
 def test_two_open_periods_with_that_sum_are_both_named(fb):  # noqa: F811
     _, rows = the_bill(fb, "2027-01-20", "2027-02-20")
     text = told(fb, a_receipt(fb))
-    assert f"a sum of this record: {rows[0]}, by record bill0" in text
-    assert f"{rows[1]}, by record bill1" in text
+    assert f"a sum of this record: {rows[0]} (3202, by record bill0)" in text
+    assert f"{rows[1]} (3202, by record bill1)" in text
+
+
+def test_an_earlier_period_with_no_sum_known_is_named_beside_it(fb):  # noqa: F811
+    """A fixed monthly fee: the receipt may be for the month whose bill never came."""
+    item, _ = the_bill(fb, "2027-02-20")
+    conn = fb[0].conn
+    january = conn.execute(
+        "SELECT id FROM due_period WHERE item_id = ? AND due_on = '2027-01-20'", (int(item[1:]),)
+    ).fetchone()[0]
+    assert f"with no sum known: p{january}" in told(fb, a_receipt(fb))
 
 
 @pytest.mark.parametrize("value", ["3202.45 RSD", "320 RSD", "0 RSD", "no sum"])
@@ -115,7 +125,7 @@ def test_nor_one_the_sender_does_not_see(fb):  # noqa: F811
 def test_the_rule_says_what_is_clear():
     text = filing_instruction("en")
     assert "names no month" in text
-    assert "only open period" in text
+    assert "only open period" in " ".join(text.split())
     assert "never close" in text
 
 
@@ -289,6 +299,30 @@ def test_the_button_of_a_question_closes_only_what_it_asks_about(fb, morning, wo
     assert (states[asked], states[other]) == ("done", "open")
 
 
+def test_a_plain_reminders_button_is_no_yes_to_an_earlier_question(fb, morning):  # noqa: F811
+    """No press under the question; paid since, they press under a plain reminder: that receipt is no proof."""
+    doubted(fb)
+    on(morning, 18)
+    on(morning, 20)
+    button = morning.conn.execute(
+        "SELECT * FROM button_action WHERE action LIKE 'nudge_paid:%' ORDER BY rowid DESC LIMIT 1"
+    ).fetchone()
+    assert morning.nudges.pressed(button, "owner")
+    assert morning.conn.execute("SELECT evidence FROM item_done").fetchone()[0] is None
+    morning.notices.lapse()
+    assert [state for _, state in questions(morning.conn)] == ["lapsed"]
+
+
+def test_a_question_cut_from_a_long_message_waits(fb, morning, monkeypatch):  # noqa: F811
+    from klepa_core import nudges
+
+    doubted(fb)
+    monkeypatch.setattr(nudges, "TEMPLATE_CHARS", 30)
+    on(morning, 18)
+    assert QUESTION not in sent(morning.conn)[-1][1]
+    assert [state for _, state in questions(morning.conn)] == ["pending"]
+
+
 def test_one_question_a_bill_and_the_other_the_next_morning(fb, morning):  # noqa: F811
     _, other = two_months(fb, morning)
     a_receipt(fb, record="second")
@@ -312,7 +346,7 @@ def test_a_receipt_read_in_the_chat_names_the_open_bill_it_may_pay(fb):  # noqa:
     a_receipt(fb)
     answer = asked_about(fb)
     assert answer["may_be_paid"] == [
-        {"id": item, "row": row, "text": "pay heating", "due_on": "2027-01-20", "record": "receipt"}
+        {"id": item, "row": row, "text": "pay heating", "due_on": "2027-01-20", "record": "receipt", "sum": "3202"}
     ]
     assert "done" in answer["say"]
     assert call(fb, "done", {"id": item, "row": row, "evidence": "receipt"}, run_id="run-chat")["status"] == "done"
@@ -354,10 +388,65 @@ def test_a_paper_with_another_sum_names_no_bill(fb):  # noqa: F811
     assert "may_be_paid" not in asked_about(fb)
 
 
-def test_sums_are_numbers_however_written(fb):  # noqa: F811
+@pytest.mark.parametrize(
+    ("value", "found"),
+    [
+        ("3.202,50 RSD", {"3202.50"}),
+        ("3202.5 RSD", {"3202.50"}),
+        ("3,202.00", {"3202"}),
+        ("3 202,00 RSD; ref 2027-01-15", {"3202"}),
+        ("3.202 RSD", {"3202"}),
+        ("RSD 12.345.678,90", {"12345678.90"}),
+        ("3202 RSD (EUR 27,30)", {"3202", "27.30"}),
+        ("-3.202,00 RSD", {"3202"}),
+        ("\u20ac15", {"15"}),
+        ("0,00 RSD", set()),
+        ("3202", set()),  # not written like money: a number may be anything
+        ("160-0000000123456-78", set()),
+        ("97 1234-5678-90", set()),
+        ("2027-01-15", set()),
+        ("15.01.2027", set()),
+        ("120 kWh", set()),
+    ],
+)
+def test_a_sum_is_a_number_written_like_money(fb, value, found):  # noqa: F811
     conn = fb[0].conn
     store(conn, "r", "owner", "r.pdf")
-    for value in ("3.202,50 RSD", "0,00", "15"):
-        amount(conn, "r", value)
-    amount(conn, "r", "777", what="number:contract")
-    assert payments.sums(conn, "r") == {"3202.50", "15"}
+    amount(conn, "r", value)
+    assert payments.sums(conn, ["r"]).get("r", set()) == found
+
+
+def test_a_bare_value_is_a_sum_when_its_quote_writes_it_so(fb):  # noqa: F811
+    conn = fb[0].conn
+    store(conn, "r", "owner", "r.pdf")
+    amount(conn, "r", "3202", kind="number:amount paid", quote="Paid: 3.202,00 RSD, fee 45,00 RSD")
+    assert payments.sums(conn, ["r"]) == {"r": {"3202"}}  # the fee is no value of this fact
+
+
+def test_an_account_on_both_papers_is_no_sum(fb):  # noqa: F811
+    the_bill(fb)
+    conn = fb[0].conn
+    for record in ("bill0", "receipt"):
+        if record == "receipt":
+            extraction = a_receipt(fb, "99,00 RSD")
+        amount(conn, record, "160-0000000123456-78", kind="number:account")
+        amount(conn, record, "4412345", kind="number:contract")
+    assert "a sum of this record" not in told(fb, extraction)
+
+
+def test_the_sums_as_the_extractor_remembers_them(fb):  # noqa: F811
+    """Through the tool itself: no test may invent a kind of fact that `remember` refuses."""
+    tools, conn = fb[0], fb[0].conn
+    the_bill(fb, total="none yet")
+    a_receipt(fb, "nothing")
+    for record, field, value, quote in (
+        ("bill0", "other", "3.202,00 RSD", "Total due: 3.202,00 RSD"),
+        ("receipt", "number", "3202", "Amount 3202.00 RSD"),
+    ):
+        read_as(conn, record, quote)
+        turn(fb, OWNER, f"run-{field}", "remember it", 40 if field == "other" else 41)
+        call(fb, "remember", {"statement": quote, "quote": quote, "record": record, "page": 1, "about": record,
+                              "about_type": "document", "field": field, "what": "total", "value": value},
+             run_id=f"run-{field}")  # fmt: skip
+    assert tools is not None
+    assert [paper for _, paper, _ in payments.same_sum(conn, "receipt")] == ["bill0"]

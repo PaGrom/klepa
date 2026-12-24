@@ -4,10 +4,11 @@ closes nothing."""
 
 from __future__ import annotations
 
+import json
+import re
 import sqlite3
 from collections.abc import Collection, Sequence
-
-from .knowledge import sum_of
+from typing import NamedTuple
 
 # an open period of a bill Klepa reminds of (`nudge`), its thing not closed
 _OPEN = (
@@ -23,40 +24,93 @@ _DOUBT = (
 )
 
 
-def sums(conn: sqlite3.Connection, record: str) -> frozenset[str]:
-    """The sums the record gives, by what is known of it: each one number, however it is written; no zero."""
-    found = {
-        sum_of(str(row[0]))
-        for row in conn.execute(
-            "SELECT field_value FROM fact WHERE source_evidence_id = ? AND superseded_by IS NULL "
-            "AND status != 'hidden' AND field_kind LIKE 'amount%' AND field_value IS NOT NULL",
-            (record,),
+# A number written like money: with cents, or beside a currency. `remember` has no field for a sum, so it stands among
+# the account, contract and meter numbers that both papers of a supplier share, often several in one value.
+_NUMBER = re.compile(
+    r"(?<![\w.,])(?<!\w[-/:])(?P<whole>\d{1,3}(?:[ \u00a0\u202f'\u2019.,]\d{3})+|\d+)(?:[.,](?P<cents>\d{1,2}))?"
+    r"(?!\d|[.,/:\-]\d)"
+)
+_BEFORE = re.compile(r"(?:\b[A-Z]{3}|[\u20ac$\u00a3\u20bd])\s?[-\u2212]?$")
+_AFTER = re.compile(r"\s?(?:[A-Z]{3}\b|[\u20ac$\u00a3\u20bd])")
+
+
+def _numbers(text: str) -> dict[str, bool]:
+    """Each number of the text, however its digits are grouped, and whether it is written like money there."""
+    found: dict[str, bool] = {}
+    for number in _NUMBER.finditer(text):
+        whole = "".join(char for char in number["whole"] if char.isdigit()).lstrip("0") or "0"
+        cents = (number["cents"] or "").ljust(2, "0")
+        one = whole if cents == "00" else f"{whole}.{cents}"
+        money = len(number["cents"] or "") == 2 or bool(
+            _BEFORE.search(text[: number.start()]) or _AFTER.match(text, number.end())
         )
-    }
-    return frozenset(one for one in found if one is not None)
-
-
-def papers(conn: sqlite3.Connection, period: int) -> list[str]:
-    """The records whose filing gave the period: the bill itself, not what was linked later."""
-    return [
-        str(row[0])
-        for row in conn.execute(
-            "SELECT DISTINCT f.evidence_id FROM filing_effect e JOIN filing f ON f.extraction_id = e.filing_id "
-            "WHERE e.row_id = ? AND e.kind IN ('added', 'period') ORDER BY e.id",
-            (period,),
-        )
-    ]
-
-
-def same_sum(conn: sqlite3.Connection, record: str) -> list[tuple[sqlite3.Row, str]]:
-    """The open periods whose own paper has a sum of this record, each with that paper; not the record's own."""
-    here = sums(conn, record)
-    found = []
-    for row in conn.execute(f"{_OPEN} ORDER BY d.due_on, d.id").fetchall() if here else ():
-        given = papers(conn, int(row["period"]))
-        if record not in given:
-            found += [(row, paper) for paper in given if here & sums(conn, paper)][:1]
+        if one != "0":
+            found[one] = found.get(one, False) or money
     return found
+
+
+def sums(conn: sqlite3.Connection, records: Collection[str]) -> dict[str, set[str]]:
+    """The sums each record gives, by what is known of it: a number of a fact's value that the value or its quote
+    writes like money."""
+    found: dict[str, set[str]] = {}
+    for record, value, quote in conn.execute(
+        "SELECT source_evidence_id, COALESCE(field_value, statement), quote FROM fact "
+        "WHERE source_evidence_id IN (SELECT value FROM json_each(?)) AND superseded_by IS NULL "
+        "AND status != 'hidden' AND (field_kind IS NULL OR field_kind LIKE 'other%' OR field_kind LIKE 'number%')",
+        (json.dumps(sorted(records)),),
+    ):
+        quoted = _numbers(str(quote or ""))
+        here = {one for one, money in _numbers(str(value)).items() if money or quoted.get(one)}
+        if here:
+            found.setdefault(str(record), set()).update(here)
+    return found
+
+
+def _papers(conn: sqlite3.Connection) -> dict[int, list[str]]:
+    """The records whose filing gave each open period: the bill itself, not what was linked later."""
+    found: dict[int, list[str]] = {}
+    for period, record in conn.execute(
+        "SELECT e.row_id, f.evidence_id FROM filing_effect e JOIN filing f ON f.extraction_id = e.filing_id "
+        "JOIN due_period d ON d.id = e.row_id WHERE d.state = 'open' AND e.kind IN ('added', 'period') ORDER BY e.id"
+    ):
+        found.setdefault(int(period), []).append(str(record))
+    return found
+
+
+class Match(NamedTuple):
+    """An open period, the record that may show it paid or be its bill, and the sum they share."""
+
+    row: sqlite3.Row
+    record: str
+    sum: str | None
+
+
+def same_sum(conn: sqlite3.Connection, record: str) -> list[Match]:
+    """The open periods whose own paper has a sum of this record, each with that paper; not the record's own."""
+    here = sums(conn, [record]).get(record)
+    if not here:
+        return []
+    papers = {period: given for period, given in _papers(conn).items() if record not in given}
+    theirs = sums(conn, {paper for given in papers.values() for paper in given})
+    found = []
+    for row in conn.execute(f"{_OPEN} ORDER BY d.due_on, d.id"):
+        for paper in papers.get(int(row["period"]), ()):
+            shared = here & theirs.get(paper, set())
+            if shared:
+                found.append(Match(row, paper, max(shared, key=float)))
+                break
+    return found
+
+
+def no_sum(conn: sqlite3.Connection, items: Collection[int], until: str) -> list[sqlite3.Row]:
+    """The open periods of these bills due by that day whose sum nobody knows: what a receipt may be for as well."""
+    papers = _papers(conn)
+    known = sums(conn, {paper for given in papers.values() for paper in given})
+    rows = conn.execute(
+        f"{_OPEN} AND i.id IN (SELECT value FROM json_each(?)) AND d.due_on <= ? ORDER BY d.due_on, d.id",
+        (json.dumps(sorted(items)), until),
+    ).fetchall()
+    return [row for row in rows if not any(paper in known for paper in papers.get(int(row["period"]), ()))]
 
 
 def open_period(conn: sqlite3.Connection, period: int) -> sqlite3.Row | None:
@@ -91,19 +145,21 @@ def asked_before(conn: sqlite3.Connection, record: str, period: int) -> bool:
     return found is not None
 
 
-def may_pay(conn: sqlite3.Connection, record: str, spaces: Collection[str]) -> list[tuple[sqlite3.Row, str]]:
+def may_pay(conn: sqlite3.Connection, record: str, spaces: Collection[str]) -> list[Match]:
     """The open periods this record may have to do with a payment of, each with the record that may show it: those of
     its sum, those its filing doubted, and, of a bill, those another record's filing did. Only records of these
     spaces are named."""
+    own = [period for period, given in _papers(conn).items() if record in given]
     bill = conn.execute(  # a paper that gave a period is a bill: next month's of the same sum pays nothing
         "SELECT 1 FROM filing_effect e JOIN filing f ON f.extraction_id = e.filing_id "
         "WHERE f.evidence_id = ? AND e.row_id IS NOT NULL AND e.kind IN ('added', 'period')",
         (record,),
     ).fetchone()
-    found = {} if bill else {int(row["period"]): (row, record) for row, _ in same_sum(conn, record)}
-    own = [int(row["period"]) for row in conn.execute(_OPEN).fetchall() if record in papers(conn, int(row["period"]))]
+    found: dict[int, Match] = {}
+    if not bill:
+        found = {int(one.row["period"]): Match(one.row, record, one.sum) for one in same_sum(conn, record)}
     for doubt in (*doubts_of(conn, record), *(doubts(conn, own) if own else ())):
         row = open_period(conn, int(doubt["row_id"]))
         if row is not None and doubt["record_space"] in spaces:
-            found.setdefault(int(row["period"]), (row, str(doubt["record"])))
-    return [found[period] for period in sorted(found, key=lambda one: (str(found[one][0]["due_on"]), one))]
+            found.setdefault(int(row["period"]), Match(row, str(doubt["record"]), None))
+    return sorted(found.values(), key=lambda one: (str(one.row["due_on"]), int(one.row["period"])))
