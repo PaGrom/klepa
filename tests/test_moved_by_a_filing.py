@@ -695,7 +695,7 @@ def test_a_thing_made_a_bill(chat):  # noqa: F811
     chat.clock.now += 1000
     filing(chat, {"id": made["id"], "nudge": True}, said=None)
     [(_, text)] = texts(chat)
-    assert text.startswith("New due day, by a new document: “Heating”, on 20 January")
+    assert text.startswith("New reminders, by a new document: “Heating”, on 20 January")
 
 
 def test_a_thing_of_the_other_ones_made_a_bill(chat):  # noqa: F811
@@ -859,3 +859,167 @@ def test_a_silent_filing_records_none(chat):  # noqa: F811
 def test_the_filings_words_are_not_lost_for_what_it_added(chat):  # noqa: F811
     filing(chat, CONCERT | EVENING)
     assert texts(chat) == [(OWNER, SAID)]
+
+
+# ---- the review of the code ----------------------------------------------------------------------------------------
+@pytest.mark.parametrize(("author", "reminded", "sender"), [(OWNER, "member", "member"), (MEMBER, "owner", "owner")])
+def test_who_set_it_for_another_hears_that_it_is_taken_off(chat, author, reminded, sender):  # noqa: F811
+    """The notice is not for them, so they hear as when a person does it (the review's 1)."""
+    visit = there(chat, who=author, **other(reminded))
+    count = len(everything(chat))
+    filing(chat, {"id": visit, "remind": []}, said=None, sender=sender)
+    texts(chat)
+    said = everything(chat)[count:]
+    assert sorted(who for who, _ in said) == [OWNER, MEMBER]
+
+
+def test_whom_a_bill_made_of_it_reminds_no_more(chat):  # noqa: F811
+    """The review's 2."""
+    bill = {key: value for key, value in HEATING.items() if key != "nudge"}
+    [made] = says(chat, "remind Member to pay the heating", ("plan", bill | {"remind": [{"for": "member"}]}))
+    chat.clock.now += 1000
+    filing(chat, {"id": made["id"], "nudge": True}, said=None)
+    said = dict(texts(chat))
+    assert said[OWNER].startswith("New reminders, by a new document: “Heating”, on 20 January")
+    assert "remind you" not in said[OWNER]
+    assert said[MEMBER].endswith("I will not remind you of it any more.")
+
+
+def test_whom_the_bill_asks_is_not_told_so(chat):  # noqa: F811
+    """The bill's own message reminds them."""
+    bill = {key: value for key, value in HEATING.items() if key != "nudge"}
+    [made] = says(chat, "remind me to pay the heating", ("plan", bill | {"remind": [{}]}))
+    chat.clock.now += 1000
+    filing(chat, {"id": made["id"], "nudge": True}, said=None)
+    [(_, text)] = texts(chat)
+    assert "remind you" not in text
+
+
+def test_who_loses_theirs_and_sees_the_thing(chat):  # noqa: F811
+    """The review's 3."""
+    visit = there(chat, **other("both"))
+    filing(chat, {"id": visit, "remind": [{"days_before": 1, "part": "evening"}]}, said=None)
+    said = dict(texts(chat))
+    assert said[MEMBER] == (
+        "New reminders, by a new document: “Dentist”, on 3 February at 10:00. I will not remind you of it any more."
+    )
+
+
+def test_whom_it_begins_to_remind(chat):  # noqa: F811
+    visit = there(chat)
+    filing(chat, {"id": visit} | other("both"), said=None)
+    assert dict(texts(chat))[MEMBER].endswith("I will remind you on 2 February at 19:00.")
+
+
+def test_each_reads_of_their_own_reminder_and_the_sender_of_all(chat):  # noqa: F811
+    keep = [{"days_before": 1, "part": "evening"}, {"days_before": 2, "part": "evening", "for": "member"}]
+    visit = there(chat, remind=keep)
+    filing(chat, {"id": visit, "date": "2027-02-05"}, said=None)
+    said = dict(texts(chat))
+    mine, theirs = "I will remind you on 4 February at 19:00.", "Member will get a reminder on 3 February at 19:00."
+    assert said == {OWNER: f"{MOVED} {mine} {theirs}", MEMBER: f"{MOVED} I will remind you on 3 February at 19:00."}
+
+
+def test_added_by_a_document_still_at_work(chat):  # noqa: F811
+    """No "Moved" of a thing they never heard of."""
+    extraction, run = starts(chat)
+    concert = call(chat.box, "plan", CONCERT | {"remind": [{"days_before": 1, "part": "evening", "for": "both"}]},
+                   run_id=run)["id"]  # fmt: skip
+    filing(chat, {"id": concert, "date": "2027-01-21"}, said=None, sender="member")
+    assert texts(chat) == []
+    ends(chat, extraction, run)
+    said = texts(chat)
+    assert sorted(who for who, _ in said) == [OWNER, MEMBER]
+    assert all(text.startswith("Added") and "21.01" in text for _, text in said)
+
+
+def test_a_cancelled_filings_move(chat):  # noqa: F811
+    """Its record is gone, and the thing is moved."""
+    visit = there(chat)
+    extraction, run = starts(chat)
+    call(chat.box, "plan", {"id": visit, "date": "2027-02-05"}, run_id=run)
+    call(chat.box, "say_filed", {"line": SAYS_IT}, run_id=run)
+    chat.conn.execute("UPDATE filing SET state = 'cancelled' WHERE extraction_id = ?", (extraction,))
+    assert [who for who, _ in texts(chat)] == [OWNER]
+
+
+def test_before_a_reminder_no_other_document_keeps_the_line_back(chat):  # noqa: F811
+    visit = there(chat, date="2027-01-16", time="12:00", until="2027-01-18",
+                  remind=[{"days_before": 1, "time": "10:00"}])  # fmt: skip
+    due = chat.conn.execute("SELECT next_due FROM reminder").fetchone()[0]
+    chat.clock.now = due - 20
+    filing(chat, {"id": visit, "time": "13:00"}, said=None)
+    _, run = starts(chat)
+    call(chat.box, "plan", {"id": visit, "until": "2027-01-19"}, run_id=run)
+    chat.clock.now = due + 1
+    count = len(everything(chat))
+    assert chat.reminders.fire_due() == 1
+    assert [text.split(",")[0].split(":")[0] for _, text in everything(chat)[count:]] == ["Moved", "Reminder"]
+
+
+def test_a_repeat_with_another_last_day(chat):  # noqa: F811
+    drops = there(chat, repeat={"kind": "daily"}, until="2027-02-10", remind=[{}])
+    filing(chat, {"id": drops, "until": "2027-02-12"}, said=None)
+    [(_, text)] = texts(chat)
+    assert "is now on 3 February at 10:00, and then as it repeats until 12 February." in text
+
+
+def test_a_repeat_begun_long_ago_is_told_by_its_next_day(chat):  # noqa: F811
+    drops = there(chat, date="2027-01-15", repeat={"kind": "daily"}, remind=[{}])
+    chat.clock.now += 5 * 86400
+    filing(chat, {"id": drops, "time": "21:00"}, said=None)
+    [(_, text)] = texts(chat)
+    assert "is now today at 21:00, and then as it repeats." in text
+    assert text.endswith("I will remind you today at 21:00 and more after that.")
+
+
+@pytest.mark.parametrize(
+    ("said", "own"),
+    [
+        ("From 20 January the drops are at 10:00, until 12 February.", True),
+        ("From 20 January the drops are at 10:00.", False),
+        ("From 15 January the drops are at 10:00, until 12 February.", False),
+    ],
+)
+def test_words_that_name_the_next_day_of_a_repeat_and_its_last(chat, said, own):  # noqa: F811
+    drops = there(chat, date="2027-01-15", repeat={"kind": "daily"}, until="2027-02-10", remind=[{}])
+    at(chat, 2027, 1, 20, 8, 0)
+    filing(chat, {"id": drops, "until": "2027-02-12"}, said=said)
+    [(_, text)] = texts(chat)
+    assert (text == said) == own
+
+
+@pytest.mark.parametrize(("said", "own"), [(SAYS_IT, False), ("Both are on 5 February, at 10:00 and at 19:00.", True)])
+def test_words_of_one_of_two_things(chat, said, own):  # noqa: F811
+    """Things of the same day and time cannot be told apart in them; of two hours both must be named."""
+    first = there(chat)
+    second = there(chat, text="Concert at the hall", time="19:00" if own else "10:00")
+    filing(chat, {"id": first, "date": "2027-02-05"}, {"id": second, "date": "2027-02-05"}, said=said)
+    [(_, text)] = texts(chat)
+    assert (text == said) == own
+    assert own or ("“Dentist”" in text and "“Concert at the hall”" in text)
+
+
+def test_not_when_the_readers_reminder_is_another_one(chat):  # noqa: F811
+    """The words may still promise the old one."""
+    visit = there(chat)
+    filing(chat, {"id": visit, "date": "2027-02-05", "remind": [{"days_before": 3}]},
+           said="The dentist is on 5 February at 10:00, I will remind you the evening before.")  # fmt: skip
+    [(_, text)] = texts(chat)
+    assert text.startswith(MOVED)
+
+
+@pytest.mark.parametrize("said", ["In February 5:30 or 10:00.", "On 5 February for 110:00 points.", "5.20 EUR, 10:00."])
+def test_nor_do_these_name_the_day_and_the_time(chat, said):  # noqa: F811
+    visit = there(chat)
+    filing(chat, {"id": visit, "date": "2027-02-05"}, said=said)
+    [(_, text)] = texts(chat)
+    assert text.startswith(MOVED)
+
+
+def test_a_refused_call_that_changed_nothing_leaves_nothing(chat):  # noqa: F811
+    visit = there(chat)
+    _, run = starts(chat)
+    with pytest.raises(ToolRefused):
+        call(chat.box, "plan", {"id": visit, "date": "2020-02-05"}, run_id=run)
+    assert chat.conn.execute("SELECT COUNT(*) FROM filing_effect").fetchone()[0] == 0

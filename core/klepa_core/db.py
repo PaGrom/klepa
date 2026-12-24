@@ -1448,7 +1448,9 @@ SCHEMA_V57: tuple[str, ...] = (
         created_at REAL NOT NULL,
         CHECK ((kind = 'changed') = (change IS NOT NULL)))""",
     "INSERT INTO filing_effect_new(id, filing_id, kind, item_id, row_id, line, created_at) "
-    "SELECT id, filing_id, kind, item_id, row_id, line, created_at FROM filing_effect",
+    # one that points at nothing (none is known of) must not keep Core from starting: nothing can be told of it
+    "SELECT id, filing_id, kind, item_id, (SELECT d.id FROM due_period d WHERE d.id = row_id), line, created_at "
+    "FROM filing_effect WHERE filing_id IN (SELECT extraction_id FROM filing) AND item_id IN (SELECT id FROM item)",
     "DELETE FROM sqlite_sequence WHERE name = 'filing_effect_new'",
     "INSERT INTO sqlite_sequence(name, seq) SELECT 'filing_effect_new', seq FROM sqlite_sequence "
     "WHERE name = 'filing_effect'",

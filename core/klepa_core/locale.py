@@ -165,6 +165,7 @@ TEXT_KEYS = (
     "day_from_second",  # "from the 2nd" has a word of its own in some languages
     "day_span",
     "day_repeats",
+    "day_repeats_until",
     "filed_moved",
     "filed_new_reminders",
     "filed_new_due",
@@ -172,6 +173,7 @@ TEXT_KEYS = (
     "filed_remind_who",
     "filed_remind_several",
     "filed_remind_none",
+    "filed_remind_not_you",
     "filed_not_yours",
     "filed_reminds",
     "unfiled",  # #646: what Klepa could not finish filing
@@ -287,6 +289,7 @@ TEXT_FIELDS: dict[str, tuple[str, ...]] = {
         "last",
     ),
     "day_repeats": ("when",),
+    "day_repeats_until": ("when", "last"),
     "filed_moved": (
         "name",
         "when",

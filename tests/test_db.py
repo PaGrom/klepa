@@ -627,17 +627,25 @@ def test_v47_drops_the_deadline_tables(tmp_path):
 
 
 @pytest.mark.parametrize("left", [3, 0])
-def test_v57_keeps_the_effects_and_never_gives_an_id_again(tmp_path, monkeypatch, left):
+def test_v57_keeps_the_effects_and_never_gives_an_id_again(tmp_path, monkeypatch, make_config, left):
     """#874: a notice names effects by id, and a merge may have deleted the last ones."""
     conn = db.connect(tmp_path / "core.db")
     with monkeypatch.context() as older:
         older.setattr(db, "_v57", lambda conn: None)
         db.migrate(conn)
+    db.seed(conn, make_config())
+    matters.new_item(conn, space_id="shared", created_by="owner", text="t", on_date=date(2027, 1, 10),
+                     rule=Rule("once"), todo=True, kind="due", now=1.0)  # fmt: skip
     conn.execute("PRAGMA foreign_keys = OFF")
-    conn.executemany(
-        "INSERT INTO filing_effect(filing_id, kind, item_id, line, created_at) VALUES (?, 'added', 1, 'a line', 2)",
-        [(n,) for n in range(1, 6)],
-    )
+    for n in range(1, 6):
+        conn.execute(
+            "INSERT INTO filing(extraction_id, evidence_id, fresh, state, queued_at) VALUES (?, 'e', 1, 'done', 1)",
+            (n,),
+        )
+        conn.execute(
+            "INSERT INTO filing_effect(filing_id, kind, item_id, line, created_at) VALUES (?, 'added', 1, 'a line', 2)",
+            (n,),
+        )
     conn.execute("DELETE FROM filing_effect WHERE id > ?", (left,))
     assert db.migrate(conn) == 57
     kept = [tuple(row) for row in conn.execute("SELECT id, filing_id, kind, item_id, line, change FROM filing_effect")]
@@ -649,6 +657,30 @@ def test_v57_keeps_the_effects_and_never_gives_an_id_again(tmp_path, monkeypatch
             conn.execute(insert, (kind, change))
     indexes = {row[1] for row in conn.execute("PRAGMA index_list(filing_effect)")}
     assert {"filing_effect_filing", "filing_effect_item"} <= indexes
+
+
+def test_v57_starts_with_a_row_that_points_at_nothing(tmp_path, monkeypatch, make_config):
+    """Nothing can be told of it, and Klepa must start."""
+    conn = db.connect(tmp_path / "core.db")
+    with monkeypatch.context() as older:
+        older.setattr(db, "_v57", lambda conn: None)
+        db.migrate(conn)
+    db.seed(conn, make_config())
+    item = matters.new_item(conn, space_id="shared", created_by="owner", text="t", on_date=date(2027, 1, 10),
+                            rule=Rule("once"), todo=True, kind="due", now=1.0)  # fmt: skip
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute(
+        "INSERT INTO filing(extraction_id, evidence_id, fresh, state, queued_at) VALUES (1, 'e', 1, 'done', 1)"
+    )
+    for filing, thing, period in ((1, item, None), (1, item, 99), (2, item, None), (1, 99, None)):
+        conn.execute(
+            "INSERT INTO filing_effect(filing_id, kind, item_id, row_id, created_at) VALUES (?, 'added', ?, ?, 2)",
+            (filing, thing, period),
+        )
+    conn.execute("PRAGMA foreign_keys = ON")
+    assert db.migrate(conn) == 57
+    assert [tuple(row) for row in conn.execute("SELECT id, row_id FROM filing_effect")] == [(1, None), (2, None)]
+    assert conn.execute("PRAGMA foreign_key_check(filing_effect)").fetchall() == []
 
 
 def test_v48_adds_filing_effects_notices_questions(tmp_path):

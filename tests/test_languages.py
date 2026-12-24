@@ -1,12 +1,12 @@
 """Checks of the language data itself. The only test module with non-English text."""
 
-from datetime import date
+from datetime import date, datetime
 
 import pytest
 
 from klepa_core.called import asks, asks_for, called, called_all, is_name_of, says_for_all
 from klepa_core.host.tools import _stems, names, same_but_for_the_time
-from klepa_core.kept import span
+from klepa_core.kept import day_word, span, times
 from klepa_core.locale import available_locales, load_locale
 from klepa_core.modules.bundle import read_bundle
 from klepa_core.modules.card import Card
@@ -895,3 +895,26 @@ def test_a_module_of_klepas_own_speaks_every_language(module):
 def test_a_span_of_days(language, first, last, at, said):
     """#874: the month once when both days are of it."""
     assert span(load_locale(language), date(*first), date(*last), date(2027, 1, 15), at) == said
+
+
+@pytest.mark.parametrize(
+    ("language", "days", "more", "said"),
+    [
+        ("ru", [(1, 15), (1, 16), (2, 4)], False, "сегодня в 19:00, завтра в 19:00 и 4 февраля в 19:00"),
+        ("ru", [(2, 1), (2, 2), (2, 3), (2, 4)], False, "1 февраля в 19:00 и потом ещё"),
+        ("ru", [(2, 4)], True, "4 февраля в 19:00 и потом ещё"),
+        ("uk", [(1, 15), (2, 4)], False, "сьогодні о 19:00 і 4 лютого о 19:00"),
+        ("sr", [(1, 16), (2, 4)], False, "sutra u 19:00 i 4. februara u 19:00"),
+        ("en", [(1, 16), (2, 4)], False, "tomorrow at 19:00 and on 4 February at 19:00"),
+    ],
+)
+def test_when_reminders_come(language, days, more, said):
+    """#874: three by name, of more the first."""
+    moments = [datetime(2027, month, day, 19) for month, day in days]
+    assert times(load_locale(language), moments, datetime(2027, 1, 15, 9), more) == said
+
+
+def test_a_day_a_year_ahead_has_its_year():
+    ru, today = load_locale("ru"), date(2027, 1, 15)
+    assert day_word(ru, date(2028, 2, 5), today) == "5 февраля 2028"
+    assert day_word(ru, date(2027, 12, 5), today) == "5 декабря"

@@ -1961,10 +1961,12 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         goes = [one for one in plan["gone"] if int(one["id"]) not in {*waiting, *stay}]
         was_on = [one for one in goes if one["next_due"] is not None or reminders.still_again(int(one["id"]))]
         for reminder in [*goes, *ended, *replaced, *old]:
-            # by its author: they hear of the whole change below, in one line (#266), or by a fresh filing's notice
-            # (#874); nothing else tells them of a silent one's
-            silent = caller.filing is not None and not caller.filing[3]
-            by = caller.person_id if silent else str(reminder["created_by"])
+            # by its author: they hear of the whole change below, in one line (#266), or by a fresh filing's notice when
+            # it goes to them (#874); nothing else tells them of what a filing takes off
+            by = author = str(reminder["created_by"])
+            if caller.filing is not None:
+                noticed = caller.filing[3] and author in {caller.person_id, *json.loads(reminder["recipients"])}
+                by = author if noticed else caller.person_id
             reminders.cancel(_actor(caller, reminder), int(reminder["id"]), item_too=False, by=by)
             touched.append(reminder)
         for reminder, entry in plan["cadence"]:
