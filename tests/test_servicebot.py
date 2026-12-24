@@ -1017,7 +1017,7 @@ async def test_the_call_for_help_after_crashes_brings_its_button(running, servic
     bot.supervisor = SimpleNamespace(
         paused=False, state=GatewayState.STOPPED, resume=lambda: resumed.append(1), describe=lambda: ("STOPPED", None)
     )
-    alerts = Alerts(bot.conn, outbox, events, bot.cfg.locale)
+    alerts = Alerts(bot.conn, outbox, events, bot.cfg)
     alerts.with_resume = bot.queue_with_resume
     assert alerts.raise_("host_crashes_go_on")
     assert alerts.raise_("host_crashing")
