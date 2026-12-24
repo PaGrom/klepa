@@ -157,7 +157,7 @@ class Linking:
                 "write it themselves, the whole of it.",
                 reason="module link words",
             )
-        if state is not None and not state.get("offered"):  # their own is asked about: another one takes no place of it
+        if before is not None and state is not None and _plain(before)["address"]:  # one they wrote is asked about
             return (
                 "Klepa's question is in the chat already, about the address they wrote themselves, or comes within a "
                 "minute. If that address is wrong, they write the right one, the whole of it."
@@ -444,13 +444,13 @@ class Linking:
         person_id = self.people.get(as_id(facts.get("sender_id")) or 0)
         if chat is None or message_id is None or person_id is None or not isinstance(text, str):
             return False
-        typed = facts.get("typed")
-        text = typed if isinstance(typed, str) else unmarked(text)
         if self.took(facts):
             return True  # OpenClaw brings it again
         wait = self._wait(person_id)
         if wait is None or wait["chat_id"] != chat:
             return False
+        typed, typed_in = facts.get("typed"), as_id(facts.get("typed_in")) or message_id
+        text = typed if isinstance(typed, str) else unmarked(text)
         date = facts.get("date")
         sent = date // 1000 if isinstance(date, int) and not isinstance(date, bool) else self.clock()
         kind = self._kind(wait, text, sent)
@@ -459,7 +459,7 @@ class Linking:
         if kind is None:
             return False
         try:
-            self._take(wait, kind, text, chat, message_id, as_id(facts.get("typed_in")), facts.get("files"))
+            self._take(wait, kind, text, chat, message_id, typed_in, facts.get("files"))
         except Exception as exc:  # it may hold the secret, and so may the error's text
             log.warning("taking what a person linked failed: %s", type(exc).__name__)
             with contextlib.suppress(sqlite3.Error):
@@ -470,7 +470,7 @@ class Linking:
             if kind == "file":  # it may be something else: never deleted
                 self.say(f"link:{chat}:{message_id}", chat, self.locale.text("link_not_taken"))
             else:
-                self._later(self._answer(chat, message_id, self.locale.text("link_not_taken")))
+                self._later(self._answer(chat, typed_in, self.locale.text("link_not_taken")))
         return True
 
     def _kind_of_file(self, wait: sqlite3.Row, kind: str | None, text: str, sent: float, files: object) -> str | None:
@@ -517,8 +517,9 @@ class Linking:
         too early or too late only what can hardly be anything else is kept from the model."""
         secret, by_word = _secret(wait), _form(state) == "word"
         if wait["person_id"] in self._trying:  # another one while the first is tried: that one's answer says the rest
-            other = is_mixed(text) if by_word else letters(text, any_groups=True) is not None
-            return "late" if other else None
+            line = " ".join(spaced(text).split())
+            near = abs(sum(map(str.isalnum, line)) - LETTERS_LONG) <= 4  # not "ok": nothing is said of it
+            return "late" if (is_word(text) if by_word else near and looks_mistyped(line)) else None
         if self._done(wait, state):
             values = self.store.linked(wait["module_id"], wait["person_id"]) or {}
             return "late" if _given(state, text) == values.get(secret.name, "") else None  # sent twice
@@ -542,7 +543,7 @@ class Linking:
         return wait["ended_at"] is not None and self.store.linked(wait["module_id"], wait["person_id"]) is not None
 
     def _take(
-        self, wait: sqlite3.Row, kind: str, text: str, chat: int, message_id: int, typed_in: int | None, files: object
+        self, wait: sqlite3.Row, kind: str, text: str, chat: int, message_id: int, typed_in: int, files: object
     ) -> None:
         person_id, module_id, state = str(wait["person_id"]), str(wait["module_id"]), _state(wait)
         secret, why = _secret(wait), kind if kind in ("early", "file") else None
@@ -569,18 +570,18 @@ class Linking:
         self.events.log("module_link_message", said if why in (None, kind) else said | {"why": why})
         if kind == "secret":
             self._trying.add(person_id)
-            self._later(self._try(wait, chat, typed_in or message_id))
+            self._later(self._try(wait, chat, typed_in))
         elif kind == "stop":
             self.say(f"link:{chat}:{message_id}", chat, self.locale.text("link_stopped"))
         elif kind == "file":  # it may be something else, so it stays in the chat
             self.say(f"link:{chat}:{message_id}", chat, self.file_texts()[_kind_of_all(files)])
         elif kind == "mistyped" and state is not None and why is not None:
             text, gone = self._refusal(state, why)
-            self._later(self._answer(chat, typed_in or message_id, text, gone=gone))
+            self._later(self._answer(chat, typed_in, text, gone=gone))
         elif kind == "late" and self._sent_twice(wait):
-            self._later(self._answer(chat, typed_in or message_id, None))
+            self._later(self._answer(chat, typed_in, None))
         else:
-            self._later(self._answer(chat, typed_in or message_id, self._said(wait, f"link_{kind}")))
+            self._later(self._answer(chat, typed_in, self._said(wait, f"link_{kind}")))
 
     def file_texts(self) -> dict[str, str]:
         """Of what came while a secret is waited for, by OpenClaw's kind of file. The plugin says the same with Core

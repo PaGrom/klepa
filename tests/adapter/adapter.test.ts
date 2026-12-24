@@ -4566,6 +4566,50 @@ test("a secret leaves OpenClaw's own memory of the chat, and nothing else does",
   cleanup();
 });
 
+test("a secret under an album's first picture leaves OpenClaw's memory with the whole album", async () => {
+  for (const down of [false, true]) {
+    const dir = spoolDir();
+    const cache = messageCache({ "222222:37": "hello", "222222:41": "later" });
+    const part = (caption?: string) => ({ sourceMessage: { media_group_id: "g", ...(caption === undefined ? {} : { caption }) } }) as never;
+    cache.messages.set("scope:default:222222:38", part("Abcd efgh ijkl mnop"));
+    cache.messages.set("scope:default:222222:39", part());
+    cache.messages.set("scope:default:222222:40", part());
+    const event = { messageId: "40", senderId: "222222", sessionKey: MEMBER_SESSION, content: "Abcd efgh ijkl mnop", timestamp: Date.now() };
+    if (down) {
+      await waiting(dir, chatWaits({ pattern: "[A-Za-z]{4}( [A-Za-z]{4}){3}" }), async ({ hooks }) => {
+        await hooks.before_dispatch(event, { conversationId: "222222" });
+      });
+    } else {
+      const { link: one, cleanup } = link(fakeCore((message) => ({ ok: true, ...(message.type === "dispatch" ? { handled: true, secret: true } : {}) })).post);
+      await hookHandlers(one, () => {}).before_dispatch(event, { conversationId: "222222" });
+      cleanup();
+    }
+    assert.deepEqual(cache.left().sort(), ["222222:37", "222222:41"], String(down));
+    rmSync(dir, { recursive: true });
+  }
+  delete (globalThis as unknown as Record<symbol, unknown>)[CACHE];
+});
+
+test("joined messages leave OpenClaw's memory whatever their formatting", async () => {
+  const cache = messageCache({ "222222:19": "hello", "222222:20": "abcd efgh", "222222:21": "done" });
+  const { link: one, cleanup } = link(fakeCore((message) => ({ ok: true, ...(message.type === "dispatch" ? { handled: true, secret: true } : {}) })).post);
+  const event = { messageId: "21", senderId: "222222", sessionKey: MEMBER_SESSION, content: "**abcd** `efgh`\n_done_" };
+  await hookHandlers(one, () => {}).before_dispatch(event, { conversationId: "222222" });
+  assert.deepEqual(cache.left(), ["222222:19"]);
+  cleanup();
+  delete (globalThis as unknown as Record<symbol, unknown>)[CACHE];
+});
+
+test("a late picture with the secret among words of another script is held back", async () => {
+  const [dir, folder] = [spoolDir(), inboundDir()];
+  const now = Math.floor(Date.now() / 1000);
+  await waiting(dir, chatWaits({ until: now - 10 }), async ({ hooks }) => {
+    for (const content of ["\u043f\u0430\u0440\u043e\u043b\u044c abcd efgh", "password: abcd efgh"])
+      assert.deepEqual(await withFile(hooks, folder, "image", { content }).sent, { handled: true, text: "SEND AGAIN" }, content);
+  });
+  rmSync(dir, { recursive: true });
+});
+
 test("a secret's row written just after the sweep goes with the next one, and a quote of it with Core down too", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const settle = () => new Promise((resolve) => setImmediate(resolve));

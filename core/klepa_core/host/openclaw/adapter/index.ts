@@ -802,11 +802,11 @@ export class Waits {
   private static under(wait: Wait, words: string, date: unknown): boolean {
     const line = Waits.plain(words).replace(/\s+/g, " ").trim();
     const sent = Waits.sent(date);
-    if (!/^[\x20-\x7e]+$/.test(line) || sent < wait.since || sent > wait.late) return false;
+    if (sent < wait.since || sent > wait.late) return false;
     if (wait.pressed === false && !Waits.isNow(wait, date)) return false;
     if (wait.form === undefined) {
       try {
-        return Waits.matches(wait.pattern, line) || (!Waits.isNow(wait, date) && Waits.among(wait.pattern, Waits.plain(words), false));
+        return (/^[\x20-\x7e]+$/.test(line) && Waits.matches(wait.pattern, line)) || (!Waits.isNow(wait, date) && Waits.among(wait.pattern, Waits.plain(words), false));
       } catch {
         return true;
       }
@@ -816,6 +816,7 @@ export class Waits {
 
   /** Core's unmarked(): OpenClaw writes the formatting into the text, and a password copied from a page may be bold. */
   private static unmarked(text: string): string {
+    if (text.length > MARKED_CHARS) return text;
     const texts = text.replace(new RegExp(LINK, "g"), "$1").replace(/`{3,}[^\n`]*\n/g, "").replace(/^ *> ?/gm, "");
     const loose = Waits.plain(texts.replace(/[*_~|`]/g, "")).replace(/\s+/g, " ").trim(); // each group may have marks
     if (Waits.matches(ANY_LETTERS, loose)) return loose;
@@ -908,6 +909,7 @@ export class Waits {
 }
 
 const LINK = "\\[((?:[^\\[\\]\\\\]|\\\\.)*)\\]\\((?:[^()\\\\\\s]|\\\\.)*\\)"; // as OpenClaw writes one
+const MARKED_CHARS = 1000; // modules/linkwords.py's
 const MISTYPED_CHARS = 100; // modules/link.py's
 // Core's LETTERS (modules/mailserver.py): a phone makes the first letter a capital, and any spaces may stand between
 const ANY_LETTERS = "[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}";
@@ -942,19 +944,24 @@ class ChatMemory {
     this.warn = warn;
   }
 
-  /** Forget the message, and those before it whose text is part of it: OpenClaw joins what is sent in one go. Never
+  /** Forget the message, those before it whose text is part of it (OpenClaw joins what is sent in one go), and the
+   * rest of its album: the words stand under one picture, and the album comes under its last one's id. Never
    * throws: the message is handled whatever its cache is. */
   async forget(chat: unknown, messageId: unknown, said: unknown): Promise<void> {
     if (typeof chat !== "string" || typeof messageId !== "string") return;
     const secrets = runSet(SECRETS);
     remember(secrets, `${chat}:${messageId}`);
     try {
-      const mine = this.cached().filter((one) => one.chat === chat && one.id <= Number(messageId)).sort((a, b) => b.id - a.id);
+      const cached = this.cached().filter((one) => one.chat === chat);
+      const mine = cached.filter((one) => one.id <= Number(messageId)).sort((a, b) => b.id - a.id);
+      const album = mine[0]?.id === Number(messageId) ? mine[0].message.media_group_id : undefined;
+      for (const one of cached) if (album !== undefined && one.message.media_group_id === album) remember(secrets, `${chat}:${one.id}`);
+      const bare = (written: string) => written.replace(/[^\p{L}\p{N}]/gu, ""); // `said` has the marks of its formatting
       if (mine[0]?.id !== Number(messageId)) this.warn("OpenClaw's message cache does not hold a message Core took as a secret");
       for (const one of mine) {
         if (one.id === Number(messageId) || (isRecord(one.message.from) && one.message.from.is_bot === true)) continue;
-        const part = (text(one.message.text) ?? "").trim();
-        if (part === "" || typeof said !== "string" || !said.includes(part)) break;
+        const part = bare(text(one.message.text) ?? "");
+        if (part === "" || typeof said !== "string" || !bare(said).includes(part)) break;
         remember(secrets, `${chat}:${one.id}`);
       }
     } catch (error) {

@@ -12,6 +12,7 @@ from typing import Any
 from .bundle import Field, spaced
 from .mailserver import LETTERS_LONG, Service, letters
 
+MARKED_CHARS = 1000  # a password with the marks of its formatting; a longer text is none
 MOST_REASONS = 4  # the model is told the last kinds of them
 _REASONS = {
     "signs": f"it had digits or other signs, and it is {LETTERS_LONG} letters",
@@ -99,6 +100,8 @@ def unmarked(text: str) -> str:
     """OpenClaw writes a message's formatting into its text as Markdown, and a password copied from a page often has
     some: bold comes as **...**. This is for when the message as Telegram sent it is not at hand. The plugin's
     Waits.unmarked is the same (tests/adapter/word_cases.json, whose "rendered" are OpenClaw's own)."""
+    if len(text) > MARKED_CHARS:
+        return text
     loose = re.sub("[*_~|`]", "", _QUOTE.sub("", _FENCE.sub("", _LINK.sub(r"\1", text))))  # each group may have marks
     if letters(loose) is not None:
         return " ".join(loose.split())

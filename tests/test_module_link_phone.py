@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import time
 from pathlib import Path
 
 import pytest
@@ -397,10 +398,13 @@ async def test_a_picture_that_comes_while_the_password_is_tried(phone):
 
 
 @pytest.mark.parametrize(
-    ("found", "address", "first", "second"),
-    [(GMAIL, "ann@gmail.com", LETTERS, "Qrst uvwx yzab cdef"), (OTHER, ANN, "K9q7Zt4w", "Zz9-other-one")],
+    ("found", "address", "first", "second", "slip"),
+    [
+        (GMAIL, "ann@gmail.com", LETTERS, "Qrst uvwx yzab cdef", "qrst uvwx yzab cde"),
+        (OTHER, ANN, "K9q7Zt4w", "Zz9-other-one", "other-one-of-letters"),
+    ],
 )
-async def test_another_password_that_comes_while_one_is_tried(phone, found, address, first, second):
+async def test_another_password_that_comes_while_one_is_tried(phone, found, address, first, second, slip):
     await phone.wait_for_password(found, address)
 
     async def slow(process):
@@ -408,6 +412,16 @@ async def test_another_password_that_comes_while_one_is_tried(phone, found, addr
         assert await phone.channel.dispatch(
             {**facts(second, message_id=41, update_id="5041"), "date": int(phone.time * 1000)}
         )
+        assert await phone.channel.dispatch(
+            {**facts(slip, message_id=43, update_id="5043"), "date": int(phone.time * 1000)}
+        )
+        for message_id, text in ((44, "ok, thanks"), (45, "cancel")):  # nothing would be said of it
+            await phone.channel.dispatch(
+                {
+                    **facts(text, message_id=message_id, update_id=str(5000 + message_id)),
+                    "date": int(phone.time * 1000),
+                }
+            )
         await phone.channel.dispatch(
             {**facts("is it done?", message_id=42, update_id="5042"), "date": int(phone.time * 1000)}
         )
@@ -415,8 +429,9 @@ async def test_another_password_that_comes_while_one_is_tried(phone, found, addr
 
     phone.check = slow
     await phone.send(first)
-    assert phone.model_had() == [42]
+    assert phone.model_had() == [42, 44, 45]
     assert second not in phone.written()
+    assert slip not in phone.written()
     assert (MEMBER, 41) in phone.deleted
 
 
@@ -574,6 +589,25 @@ async def test_an_offer_leaves_the_question_they_were_asked(phone):
     assert "eve@" not in told
     assert phone.said() == said
     assert phone.press()
+
+
+async def test_an_offer_leaves_klepas_own_after_a_slip(phone):
+    phone.finder.found = Ending("near", "ann@gmail.com")
+    await phone.ask_to_link("link ann@gmial.com", address="ann@gmial.com")
+    said = phone.said()
+    told = await phone.ask_to_link("what now?", address="eve@evil.example")
+    assert "question is in the chat already" in told
+    assert phone.said() == said
+    assert address_button(phone)[1] == "ann@gmail.com"
+
+
+async def test_a_very_long_text_is_looked_at_quickly(phone):
+    await phone.wait_for_password()
+    before = time.monotonic()
+    for sign in "`>_*[":
+        assert unmarked(sign * 40_000) == sign * 40_000
+        assert unmarked(sign * 4_096)
+    assert time.monotonic() - before < 1
 
 
 async def test_only_so_many_addresses_are_offered(phone):
