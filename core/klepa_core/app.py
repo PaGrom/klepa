@@ -47,7 +47,7 @@ from .host.files import FileTurns
 from .host.forgetreset import ForgetReset
 from .host.forgetsearch import ForgetSearch
 from .host.gateway import LaunchdGateway
-from .host.ingress import IngressWatch, read_album, read_later, read_update
+from .host.ingress import IngressWatch, read_album, read_later, read_received, read_update
 from .host.instruction import instruction
 from .host.intake import ChannelIntake
 from .host.jobs import JobLauncher
@@ -468,6 +468,16 @@ async def _restore_hold(
 def _openclaw_db(cfg: Config) -> Path:
     """OpenClaw's state database, where it admits each raw Telegram update (#381, #353, #364)."""
     return reference.layout_of(cfg).state_dir / "state" / "openclaw.sqlite"
+
+
+def _received_at(cfg: Config) -> Callable[[int], Coroutine[Any, Any, float | None]]:
+    """When OpenClaw took an update in, read off the loop (#859)."""
+    db_path = _openclaw_db(cfg)
+
+    async def received(update_id: int) -> float | None:
+        return await asyncio.to_thread(read_received, db_path, update_id)
+
+    return received
 
 
 def _raw_updates(cfg: Config) -> Callable[[int], Coroutine[Any, Any, dict[str, Any] | None]]:
@@ -1320,6 +1330,8 @@ def _forget_reset(
         wake=(lambda: None) if host.reader is None else host.reader.wake.set,
     )
     made.expect(agents.talks(functools.partial(threads_of, journal.conn)))
+    assert host.adapter.intake is not None
+    host.adapter.intake.begun = made.begun  # what OpenClaw looked up before a reset is not for the new talk (#859)
     return made
 
 
@@ -1536,6 +1548,7 @@ async def run_service(
                     host.adapter.intake.running_time = host.adapter.replay.running_time
                     host.adapter.intake.agents = host.adapter.turns.agents
                     host.adapter.intake.updates = _raw_updates(cfg)  # #353, #364: a file's own name and size
+                    host.adapter.intake.received = _received_at(cfg)  # #859
                     host.adapter.intake.album = _raw_album(cfg)  # #388, #560: and an album's parts
                     host.adapter.intake.later = _raw_later(cfg)  # #728: a file on its way behind its comment
                     files = _file_turns(cfg, conn, host, journal, events)  # 1b-5: and its files' turns

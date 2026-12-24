@@ -4216,6 +4216,105 @@ async def test_a_forgotten_thing_is_in_no_request_after_the_quiet_hour(
         assert any("ZEBRA42" in json.dumps(row) for row in rows)  # kept, as the owner wants it
 
 
+@pytest.mark.parametrize("place", ["a reply", "Klepa's tab", "Klepa's tab, not bound yet"])
+async def test_a_message_from_the_moment_the_talk_begins_anew_carries_nothing_forgotten(
+    stand_args, fake_model, tmp_path, monkeypatch, place
+):
+    """#859: OpenClaw's Telegram plugin decides which earlier messages it puts before a message when that message
+    comes, and starts its turn a moment later. The moment is ten seconds here. The talk begins anew within it, or
+    Klepa's tab is bound again: the messages from before the reset must not reach the model all the same."""
+    from klepa_core.host import forgetreset, ingress
+    from klepa_core.host.turns import TurnRegistry
+
+    late = place == "Klepa's tab, not bound yet"
+    monkeypatch.setattr(forgetreset, "QUIET_SECONDS", 3.0)
+    monkeypatch.setattr(forgetreset, "TICK_SECONDS", 0.5)
+    tick, may_reset = forgetreset.ForgetReset.tick, asyncio.Event()
+
+    async def when_told(self):
+        if may_reset.is_set():
+            await tick(self)
+
+    monkeypatch.setattr(forgetreset.ForgetReset, "tick", when_told)
+    monkeypatch.setattr(reference, "FIXED", reference.FIXED | {"messages.inbound.debounceMs": 10_000})
+    tabs, unbound = TurnRegistry.tabs, asyncio.Event()
+    monkeypatch.setattr(TurnRegistry, "tabs", lambda self: [] if unbound.is_set() else tabs(self))
+    fact = {
+        "statement": "the bike lock's code is ZEBRA42",
+        "quote": "the bike lock's code is ZEBRA42",
+        "about": "the bike lock",
+        "about_type": "other",
+    }
+
+    def script(request):
+        if "# Klepa forgets" in request.system:
+            return drops(request, "ZEBRA42")
+        if "REMEMBER-ME" in request.human and not request.tool_results:
+            return fakemodel.Call("klepa__remember", fact)
+        if "FORGET-IT" in request.human and not request.tool_results:
+            return fakemodel.Call("klepa__recall", {"about": "bike lock"})
+        if "FORGET-IT" in request.human and len(request.tool_results) == 1:
+            return fakemodel.Call("klepa__forget", {"item": json.loads(request.tool_results[0])["items"][0]["id"]})
+        return fakemodel.Say("OK")
+
+    fake_model.script = script
+    stand_args[2].has_topics_enabled = "tab" in place
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        where = {}
+        if "tab" in place:
+            where = {"message_thread_id": chat_topic(live) or seed_chat_topic(live), "is_topic_message": True}
+            await asyncio.sleep(12)  # two heartbeats: the plugin has bound the tab
+
+        async def answered(count):
+            await wait_until(lambda: live.sent().count("OK") > count, timeout=120)
+
+        async def say(text):
+            count = live.sent().count("OK")
+            sent = live.telegram.add_text(MEMBER, text, **where)["message"]
+            await answered(count)
+            return sent
+
+        older = await say("the tea is green")
+        await say("REMEMBER-ME: the bike lock's code is ZEBRA42")
+        await say("FORGET-IT")
+        mine = "SELECT state, reset_at FROM note_forget WHERE agent = ?"
+        row = lambda: query(live.cfg, mine, member_session(live.cfg, MEMBER).split(":")[1])[0]  # noqa: E731
+        await wait_until(lambda: row()["state"] != "waiting", timeout=120)
+        if late:
+            unbound.set()
+            may_reset.set()
+            await wait_until(lambda: row()["reset_at"] is not None, timeout=120)
+        else:
+            await asyncio.sleep(forgetreset.QUIET_SECONDS)  # the chat is quiet: the reset comes as soon as it may
+        count, asked = live.sent().count("OK"), len(fake_model.requests)
+        reply = {"reply_to_message": older} if place == "a reply" else {}
+        live.telegram.add_text(MEMBER, "what is new?", **where, **reply)
+        taken_in = functools.partial(ingress.read_later, core_app._openclaw_db(live.cfg), MEMBER, older["message_id"])
+        await wait_until(lambda: [m["text"] for m in taken_in()] == ["what is new?"], timeout=30)
+        await asyncio.sleep(1)  # and the plugin has looked its session up
+        assert late or row()["reset_at"] is None
+        may_reset.set()
+        unbound.clear()
+        await answered(count)
+        [came] = query(live.cfg, "SELECT MAX(created_at) AS created_at FROM host_message")
+        assert row()["reset_at"] < came["created_at"]
+        # neither held during the reset nor handed over before the tab was bound: else it shows nothing
+        assert "old_context_left_out" in events(live.cfg)
+        assert "tab_message_joined" not in events(live.cfg)
+        await say("and now?")
+        await wait_until(lambda: row()["state"] == "done", timeout=120)
+        later = [request for request in fake_model.requests[asked:] if "# Klepa forgets" not in request.system]
+        assert any("what is new?" in request.body for request in later)
+        told = [
+            (request.human[:40], request.body[max(at - 700, 0) : at + 200])  # what carried it, for the log
+            for request in later
+            if (at := request.body.find("ZEBRA42")) >= 0
+        ]
+        assert not told, json.dumps(told, indent=1)
+        assert live.sent().count("OK") == count + 2  # each answered once
+
+
 async def test_a_deleted_conversation_that_is_there_again_is_begun_anew_after_a_forget(
     stand_args, fake_model, tmp_path, monkeypatch
 ):
