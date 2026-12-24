@@ -2302,7 +2302,8 @@ flowchart TD
   - **When the tab is not bound**: OpenClaw stores bindings, and reads them before it takes messages, so a restart needs
     nothing. Deleting or resetting the session takes its bindings with it, until the next heartbeat (5 s); so does the
     first start of all. A message that comes on the tab's own session meanwhile is Core's: it runs at once as a replay on
-    the chat's session (`tab_message_joined`), and no second conversation opens.
+    the chat's session (`tab_message_joined`), and no second conversation opens. One that comes just before the tab is
+    bound again is Core's too (`old_context_left_out`, #859, Forgetting a thing below).
   - **When it cannot be bound** for two minutes with the gateway running, for instance after an OpenClaw update without
     that service, the owner hears once (`tabs_unbound`). It stays one conversation, by the replay alone.
   - The tab's own session from before is not used any more, so what was said there before the update drops out of the
@@ -3233,6 +3234,7 @@ sequenceDiagram
 - **Told again:** somebody who tells Klepa the same thing after forgetting it makes a new fact. A look for the forgotten one that is still to come may take the new note's line out; the new fact stays.
 - **The talk begins anew** (`klepa_core/host/forgetreset.py`), because the running conversation still holds the thing: the model could bring it up, and a flush could note it once more. Once the notes are looked through, Core asks the gateway for `sessions.reset`, without a delete, of the chat's session and each topic's. Nothing said before reaches the model again, and the text stays on the disk; OpenClaw's own nightly reset would carry the last messages over. A session that is not there is not made, and the forget does not wait for it. What Klepa saved stays. Then the notes are looked through a second time.
 - **When:** at the chat's next quiet hour, day or night. Its last message is an hour old, no turn of it is live, none of its messages waits for an answer, and OpenClaw writes no note on that agent. A failed reset is tried again an hour later. One reset serves everything forgotten until then. It is written down, so a restart does not repeat it, and an undo before it drops it.
+- **A message on its way while the talk begins anew** (#859). OpenClaw's Telegram plugin puts the chat's last messages before a reply and before any message in Klepa's tab, back to the start of the session. It looks that start up when the message comes, and starts the turn 0.3 to 1.5 seconds later. So a message from just before the reset was over would bring the old messages into the new talk, and so would one from before the tab was bound again, for the tab's own session has no start at all. Core learns of a message only at its dispatch. There it reads when OpenClaw took it in (`received_at` in OpenClaw's table of updates, `ingress.read_received`) and compares that with the end of the chat's last reset (`ForgetReset.begun`; a forget's is in `core.db` too, as the gateway may run on while Core starts again) and with the time the plugin last bound the tab (`tab_bound_at`). What came before either gets no turn of OpenClaw's: Core runs it itself on the chat's session, with none of the plugin's messages (`old_context_left_out`). When the time cannot be read, that holds for every message of the ten minutes after.
 - **A session that was not there.** A chat's session goes missing only when Core's nightly job deletes one the gateway made (#766). With it goes the reset time that keeps earlier messages out, and the first prompt of the next one brings up to three of them back from the Telegram plugin's cache. So Core writes down what it deletes, before it does (`talk_absent`: agent, chat and topic, since when; at the first start with this table everything that could be missing). Once the chat had a message and is quiet again, Core lists the sessions. One that is there again is reset if something was forgotten since, and the notes are looked through once more for those things; else it is only struck off. Any reset of it strikes it off too.
 - **Who waits:** that chat alone, while one session of it is reset, a minute at most (`queue.held` with the chat); the weekly forget has no limit on the whole, and the chat waits as long as it runs. Before the chat goes on, Core starts the turns of what waited, in order (`Replay.release`), so nothing written later passes it; what the gateway does not take then is left to the replay's ticks. A text sent after a file waits for the file's turn, which takes it along. A message nobody answered for a day before the reset stays unanswered, and its person has the one line. A message that came between two topics goes first, and the reset starts over at the next quiet hour. After a reset that failed the chat waits half a minute more, as the gateway may still be at it.
 - **Beside the other resets:** the weekly forget and the one after a restore count as this one. None of them, nor the ledger's of a cut turn, runs at the same time as another or under a live turn, and the chat waits during each. The ledger's resets one session and says nothing of the others, so it ends no forget; one that fails is not tried again for five minutes, or its tries would keep the person waiting. This one leaves the week's mark alone.
@@ -3241,6 +3243,26 @@ sequenceDiagram
 - **After a restore** (`after_restore`, in the restore's own transaction) the notes may be the snapshot's, with lines that had gone. Every forget that was not at its end begins anew, also one that waited for a press, as the restore voids every button. What the privacy journal hid after the snapshot is opened too, from the restored fact's text and in the name of who hid it. For something shown again after the snapshot, the lines a look had taken go back once the notes are there. One whose note is missing or cannot be written is counted in the restore's report as a note that failed. The restore's own reset counts as the new beginning of the talk, so one look is enough. It finds only the sessions the gateway has: every session there can be of a current member's chat is also written down as missing (`talk_absent`), the reset strikes off what it found, and one that comes back later is reset at a quiet hour, with a second look.
 - **Until that look is over the member's notes are off** (`notes_off`): their turns get no `memory_search` and no `memory_get`, `MEMORY.md` is not in their prompt, and the prompt says that the notes cannot be looked at now. A flush may still add to them, but not read them, or it could note anew what the look is taking out. The looks start once the restore has begun everybody's talk anew, so one look is enough and no other reset follows; somebody who was away keeps their own reset and second look. A look that ends in a question or with too many lines puts the notes on again, as the person hears of it. One that fails three times does not: it is tried again every night, and the owner is alerted (`notes_still_off`, once a week at most). An install that cannot run background readings has no looks, so there such notes stay off.
 - **What a restore cannot repair:** something both told and hidden after the snapshot has no text there; the restore's report counts it (`unmatched_hides`), and if the notes on this Mac hold it, it stays in them. What was done with a forget by words after the snapshot is lost. One made since is unknown, and on a new Mac its lines are back with the snapshot's notes. One taken back since runs again if the snapshot had it unfinished, and its lines go. In both cases the person says it again.
+
+```mermaid
+sequenceDiagram
+    participant T as OpenClaw's Telegram plugin
+    participant G as OpenClaw's sessions
+    participant C as Core
+    T->>T: a reply comes, or a message in Klepa's tab (received_at)
+    T->>G: when did its session start?
+    G-->>T: the old start, or none (the tab is not bound)
+    C->>G: sessions.reset, the talk begins anew
+    Note over T: 0.3 to 1.5 s for more texts
+    T->>C: before_dispatch
+    C->>C: taken in before the reset was over, or the tab bound?
+    alt yes
+        C-->>T: handled: no turn, the old messages stay out
+        C->>G: Core's own turn on the chat's session
+    else no
+        C-->>T: go on: only messages of the new talk come along
+    end
+```
 
 ```mermaid
 sequenceDiagram

@@ -14,7 +14,7 @@ from klepa_core.gatekeeper.receipts import ReceiptBatcher
 from klepa_core.gatekeeper.service import Gatekeeper
 from klepa_core.host.agents import Agents
 from klepa_core.host.answers import PRESS_SPOOLED_AGO
-from klepa_core.host.intake import ChannelIntake, synthetic_update_id
+from klepa_core.host.intake import UNKNOWN_SECONDS, ChannelIntake, synthetic_update_id
 from klepa_core.host.queue import HostQueue
 from klepa_core.host.turns import Prompt, TurnRegistry, channel_session_of
 from klepa_core.topics import Topics
@@ -620,6 +620,59 @@ async def test_a_message_of_the_chats_session_or_of_another_thread_is_openclaws_
     topic_table(channel.journal.conn, (MEMBER, "chat", 77))
     key = SESSION if thread == "77" else f"{SESSION}:thread:{MEMBER}:{thread}"
     assert await channel.dispatch(facts(thread_id=thread) | {"session_key": key}) is False
+
+
+# ---- #859: what OpenClaw's plugin looked up before the talk began anew ----
+@pytest.mark.parametrize(
+    ("came", "begun", "bound", "ours"),
+    [
+        (NOW - 1.0, NOW - 0.5, None, True),
+        (NOW - 1.0, NOW - 1.0, None, True),
+        (NOW - 0.4, NOW - 0.5, None, False),
+        (NOW - 1.0, None, NOW - 0.5, True),
+        (NOW - 1.0, NOW - 3.0, NOW - 0.5, True),
+        (NOW - 1.0, NOW - 0.5, NOW - 3.0, True),
+        (NOW - 1.0, NOW - 3.0, NOW - 2.0, False),
+        (NOW - 1.0, None, None, False),
+        (None, NOW - UNKNOWN_SECONDS + 1, None, True),
+        (None, NOW - UNKNOWN_SECONDS - 1, None, False),
+        (None, None, None, False),
+    ],
+)
+async def test_a_message_from_before_the_talk_began_anew_or_the_tab_was_bound_is_cores_turn(
+    intake, came, begun, bound, ours
+):
+    channel, conn, _, gatekeeper = intake
+    topic_table(channel.journal.conn, (MEMBER, "chat", 77))
+    asked, replayed = [], []
+
+    async def received(update_id):
+        asked.append(update_id)
+        return came
+
+    async def pressed(update_id):
+        replayed.append(update_id)
+
+    channel.received, channel.pressed = received, pressed
+    channel.begun = {MEMBER: begun}.get
+    told = facts(thread_id="77") | ({} if bound is None else {"tab_bound_at": int(bound * 1000)})
+    assert await channel.dispatch(told) is ours
+    await asyncio.sleep(0)
+    assert asked == [5001]
+    assert replayed == ([5001] if ours else [])
+    [row] = conn.execute("SELECT spooled_at FROM host_message").fetchall()
+    assert row["spooled_at"] == (NOW - PRESS_SPOOLED_AGO if ours else None)
+    assert gatekeeper.events.kinds().count("old_context_left_out") == ours
+
+
+async def test_a_table_of_openclaws_that_cannot_be_read_is_a_message_whose_coming_is_not_known(intake):
+    channel, _, _, _ = intake
+
+    async def received(update_id):
+        raise OSError
+
+    channel.received, channel.begun = received, {MEMBER: NOW - 5}.get
+    assert await channel.dispatch(facts()) is True
 
 
 async def test_a_tab_bound_to_an_agent_the_person_had_before_is_not_theirs(intake):

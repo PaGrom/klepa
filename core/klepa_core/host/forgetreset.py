@@ -13,6 +13,10 @@ A session that is not there is not made for this, and nothing waits for it. Only
 messages out of its first prompt, though: the Telegram plugin's cache would bring some back. A session of a chat goes
 missing only when Core deletes it, which is written down (`talk_absent`). Once it is there again, and something was
 forgotten since, it is reset too, at the next quiet hour.
+
+The plugin looks up the session's start when a message comes, and starts its turn a moment later. A message that came
+before a reset was over would bring the earlier ones into the new talk, so Core knows when each chat's last reset ended
+(`begun`), and the intake runs such a message itself (#859).
 """
 
 from __future__ import annotations
@@ -90,6 +94,7 @@ class ForgetReset:
         # sessions that began anew: a refusal of a run from before is no fault of theirs (host/repair.py)
         self.told: Callable[[Collection[str]], None] = lambda keys: None
         self._held: dict[int, float] = {}  # a chat whose session is reset now: until when it waits (monotonic)
+        self._ended: dict[int, float] = {}  # when a chat's last reset was over
         self._kept = {agent for agent in chats if forgetting.away(agent)}  # held since they came back: to be let go
         self._again: dict[str, float] = {}  # agent: when a failed reset is tried again
         self._failures: dict[str, int] = {}  # agent: failed tries in a row
@@ -101,6 +106,13 @@ class ForgetReset:
         """Whether that chat's messages wait: while a session of it is reset, and from Core's start on for a member who
         was away, until their talk began anew and what waited is on its way."""
         return self.mono() < self._held.get(chat, 0.0) or self.agents.get(chat) in self._kept
+
+    def begun(self, chat: int) -> float | None:
+        """When that chat's last reset was over: OpenClaw may have looked up what came before then on the old session.
+        A forget's is written down, for the gateway may run on while Core starts again."""
+        agent = self.agents.get(chat)
+        ends = (self._ended.get(chat), None if agent is None else self.forgetting.last_reset(agent))
+        return max((end for end in ends if end is not None), default=None)
 
     async def tick(self) -> None:
         for agent, (chat, base) in self.chats.items():
@@ -165,8 +177,10 @@ class ForgetReset:
         try:
             begun = await (self._renewed(chat, begin) if renew else begin())
         finally:
+            self._ended[chat] = self.clock()
             if begun.how == "failed":  # the gateway may be at it all the same
                 self._held[chat] = self.mono() + AFTER_FAILURE_SECONDS
+                self._ended[chat] += AFTER_FAILURE_SECONDS
         if begun.how != "failed":
             # one the ledger still owes these sessions is done with it, or it came right after the talk's first answer
             self.conn.executemany("DELETE FROM host_setting WHERE key = ?", [(RESET + key,) for key in begun.keys])

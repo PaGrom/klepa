@@ -173,6 +173,27 @@ def read_update(db_path: Path, update_id: int) -> dict[str, Any] | None:
     return None if row is None else _message(row[0])
 
 
+def read_received(db_path: Path, update_id: int) -> float | None:
+    """#859: when OpenClaw took a Telegram update in, which is before it looks at the message; None when it is not
+    known."""
+    if not db_path.exists():
+        return None
+    try:
+        conn = _connect(db_path)
+    except sqlite3.Error:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT received_at FROM channel_ingress_events WHERE channel_id = 'telegram' AND event_id = ?",
+            (f"{update_id:016d}",),
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    return row[0] / 1000 if row is not None and isinstance(row[0], int) else None
+
+
 def read_album(db_path: Path, chat: int, group: str) -> list[dict[str, Any]]:
     """#388, #560: the messages of an album (Telegram's `media_group_id`) OpenClaw still keeps, in their order. It holds
     each part's row until the dispatch that carries the part ends, so a part of an earlier dispatch is not here."""

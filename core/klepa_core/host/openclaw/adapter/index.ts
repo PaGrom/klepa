@@ -935,6 +935,7 @@ function internalRuns(): Set<string> {
 }
 const SEEN = Symbol.for("klepa-adapter.seen");
 const REPLIES = Symbol.for("klepa-adapter.replies");
+const BOUND = Symbol.for("klepa-adapter.bound");
 const KEEP_SEEN = 200;
 
 /** A file OpenClaw saved of a message, as Core takes it (1b-5): its path in OpenClaw's media folder. */
@@ -971,6 +972,13 @@ function savedFiles(event: HookFacts | undefined): FileFact[] | undefined {
     });
   }
   return files.length > 0 ? files : undefined;
+}
+
+/** When this process last bound each tab, "<chat>:topic:<topic>", to its chat's session (#859, `Tabs`). */
+function boundTabs(): Map<string, number> {
+  const store = globalThis as unknown as Record<symbol, Map<string, number> | undefined>;
+  store[BOUND] ??= new Map();
+  return store[BOUND];
 }
 
 /** What message_received saw of a message, by its id, for before_dispatch, which sees less (the
@@ -2410,6 +2418,7 @@ export function hookHandlers(
           media: seen?.media === true ? true : undefined,
           files: seen?.files as Json | undefined,
         };
+        facts.tab_bound_at = boundTabs().get(`${facts.chat_id}:topic:${facts.thread_id}`);
         const files = Array.isArray(facts.files) && facts.files.length > 0;
         let answer: Answer;
         try {
@@ -2952,15 +2961,20 @@ export class Tabs {
     if (now !== "not bound") return now;
     // for good: a binding ends by itself after an idle day else
     const metadata = { boundBy: "klepa", idleTimeoutMs: 0, maxAgeMs: 0 };
+    // OpenClaw looked up a message that came before this on the tab's own session, and may start its turn after (#859).
+    // It may do so before bind() is back: until then every message counts as such a one
+    boundTabs().set(topic, Date.now() + BIND_MS);
     await service.bind({ targetSessionKey: session, targetKind: "session", conversation, placement: "current", metadata });
+    boundTabs().set(topic, Date.now());
     return bound();
   }
 }
 
 const UNAVAILABLE = "unavailable";
+const BIND_MS = 10_000; // what a call of OpenClaw's may take
 
 /** A call of OpenClaw's that must not hold up the next heartbeat's for ever. */
-function within<T>(call: Promise<T>, ms = 10_000): Promise<T> {
+function within<T>(call: Promise<T>, ms = BIND_MS): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => reject(new Error("OpenClaw did not answer")), ms);
