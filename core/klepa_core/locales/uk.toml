@@ -178,7 +178,7 @@ words = ["народжен"]
 # #786: a member named in what a person says (klepa_core/called.py). short: the names of one person, a line each (with a
 # stem where a letter falls out, or a case that changes one); doubtful: a name's forms that are everyday words too, here
 # or in another of the family's languages, and count only with a capital inside a sentence; everyone: phrases that ask
-# for the whole family; asking: how the words that ask for a reminder begin; at_once: phrases for right now (#832);
+# for the whole family; asking: how the words that ask for a reminder begin;
 # endings: what takes the place of a name's last letter in its cases, by how the name ends, "-" for one that keeps it
 [names]
 short = [

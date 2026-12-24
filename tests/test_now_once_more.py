@@ -394,7 +394,7 @@ def test_a_shared_thing_asked_for_in_private_is_not_added_to(box):  # noqa: F811
     [
         {"matter": "m1"},
         {"until": "2027-01-20"},
-        {"remind": [{"for": "member"}, {"for": "member", "time": "19:00"}]},
+        {"remind": [{"for": "member"}, {"for": "member", "time": "19:00"}], "until": "2027-01-20"},
     ],
 )
 def test_a_call_that_says_more_of_the_thing_is_asked_about(box, more):  # noqa: F811
