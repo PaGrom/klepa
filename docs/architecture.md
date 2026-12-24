@@ -1762,8 +1762,8 @@ it met a new `boot_id`, began the gate anew, and could do so for ever without a 
 - **When Core stops it.** The third crash in ten minutes, or the third in a row before the gate passed, stops the gateway
   (`exited_repeatedly`). On a busy Mac the start's time is over before that. A start that ends so after a crash, or
   that fails in any way while the owner knows of the crashes, is the same trouble: the same reason, the same one text,
-  and the event `host_start_failed` keeps what the check said. Only what the owner alone can cure, a token the model
-  refuses, is told by itself. Repair then takes over. An hour without a crash ends the row. While Klepa is paused nothing is
+  and the event `host_start_failed` keeps what the check said. Told by itself is only what names its own cure: a
+  token the model refuses, a start that could not be made (a full disk, say), a gateway that is not the right one. Repair then takes over. An hour without a crash ends the row. While Klepa is paused nothing is
   repaired, so the owner reads at once, and only, what to press (`host_crashes_go_on`).
 - **How it ends.** After an hour without a crash the owner reads that it is over (`host_crashes_over`), if they had read
   of the trouble; else nothing is said. When repair gives up they read that Klepa cannot mend it, and what to try
