@@ -250,15 +250,17 @@ class ServiceBot:
         one is wanted (`new`). The state is read and written in the one transaction."""
         fresh = statuscard.KEY + secrets.token_hex(8)
         with transaction(self.conn):
+            if key is not None and self.queued(key):
+                return False  # the same press or message once more
             card = self._card(chat_id)
             if card is not None:
                 self._arrived(card)
             gone = card is not None and card.key is not None and self.outbox.error(card.key) == GONE
-            here = card is not None and card.message_id is not None and card.tab == self.outbox.tab(chat_id)
+            here = card is not None and (card.tab == self.outbox.tab(chat_id) or not self.outbox.tabs_known())
             if card is not None and card.message_id is not None and here and not gone and not new:
                 self.outbox.withdraw_edits(chat_id, card.message_id)
                 card.key = fresh
-                queued = self._queue_with_buttons(fresh, chat_id, text, edit=card.message_id)
+                queued = self._queue_with_buttons(fresh, chat_id, text, edit=card.message_id, marked=card.tab is None)
                 self._pin(card)
             else:
                 old = None
@@ -355,9 +357,11 @@ class ServiceBot:
         rows: list[list[tuple[str, str]]] | None = None,
         ttl: float = BUTTON_TTL_SECONDS,
         edit: int | None = None,
+        marked: bool = False,
         silent: bool = False,
     ) -> bool:
-        """In the caller's transaction: a new message, or the text and buttons of the message `edit`."""
+        """In the caller's transaction: a new message, or the text and buttons of the message `edit`, which is `marked`
+        when it stands outside the service part's tab."""
         if rows is None:
             rows = [[(self.cfg.locale.service_text(f"{action}_button"), action) for action in self._actions()]]
         buttons = [[(secrets.token_hex(16), label, action) for label, action in row] for row in rows]  # 128 bits each
@@ -369,7 +373,7 @@ class ServiceBot:
         if edit is None:
             queued = self.outbox.enqueue_text(key, chat_id, text, reply_to, reply_markup=markup, silent=silent)
         else:
-            queued = self.outbox.enqueue_edit(key, chat_id, edit, text, markup)
+            queued = self.outbox.enqueue_edit(key, chat_id, edit, text, markup, marked=marked)
             # known before Telegram answers: its buttons are this message's even when the answer never comes
             self.conn.execute("UPDATE outbound SET telegram_message_id=? WHERE idempotency_key=?", (edit, key))
         if not queued:

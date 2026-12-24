@@ -240,6 +240,20 @@ async def test_a_late_edit_never_covers_a_newer_one(stand):
     assert len(stand.tg.edited) == 2
 
 
+async def test_an_older_edit_is_dropped_even_before_the_loop_looks(stand):
+    """Review 2: "all good" with Pause came two seconds after "paused" with Resume."""
+    await stand.morning("2026-10-05")
+    await stand.morning("2026-10-06")
+    older = stand.state()["key"]
+    await stand.morning("2026-10-07")
+    stand.conn.execute(
+        "UPDATE outbound SET state = 'RETRY_WAIT', next_attempt_at = 0 WHERE idempotency_key = ?", (older,)
+    )
+    await stand.outbox.send_due()
+    assert len(stand.tg.edited) == 2
+    assert stand.outbox.error(older) == "withdrawn"
+
+
 async def test_a_refused_pin_is_tried_with_the_next_edit(stand):
     stand.tg.fail("pinChatMessage", status=400, description="Bad Request: no")
     await stand.morning("2026-10-05")
@@ -262,7 +276,7 @@ async def test_a_card_moves_into_the_system_tab_once_there_is_one(stand):
     """One-bot mode: Telegram gave no tab at first, so the card went into the conversation, marked."""
 
     class Topics:
-        made = None
+        made, started, enabled = None, True, True
 
         async def thread(self, chat_id, purpose):
             return self.made
@@ -286,6 +300,16 @@ async def test_a_card_moves_into_the_system_tab_once_there_is_one(stand):
     assert ("unpinChatMessage", old["message"]["message_id"]) in stand.pins
     assert stand.tg.edited[-1]["text"].startswith("✅ All good")
     assert stand.tg.edited[-1]["message_id"] == new["message"]["message_id"]
+    Topics.started = Topics.enabled = False  # Core started before the network: nothing is known of the tabs yet
+    await stand.morning("2026-10-09")
+    assert len(stand.tg.sent) == 2
+    Topics.started = True  # the owner turned the tabs off
+    Topics.thread = lambda self, chat_id, purpose: asyncio.sleep(0)
+    await stand.morning("2026-10-10")
+    await stand.morning("2026-10-11")
+    assert len(stand.tg.sent) == 3
+    assert stand.tg.sent[2]["params"]["text"].startswith("SYSTEM ")
+    assert stand.tg.edited[-1]["text"].startswith("SYSTEM ")
 
 
 async def test_status_in_words_answers_below_and_refreshes_the_card(stand):
@@ -318,6 +342,42 @@ async def test_start_brings_a_new_card_and_unpins_the_old(stand):
     await stand.morning("2026-10-06")
     assert stand.tg.edited[-1]["message_id"] == new
     assert len(stand.tg.sent) == 2
+
+
+async def test_a_start_that_comes_twice_brings_one_card(stand):
+    stand.tg.add_text(OWNER, "/start")
+    (update,) = await stand.api.get_updates(None, 0)
+    await stand.bot.handle(update)
+    await stand.bot.handle(update)
+    await stand.settle()
+    await stand.bot.handle(update)
+    await stand.settle()
+    assert len(stand.tg.sent) == 1
+    assert len(stand.pins) == 1
+
+
+async def test_a_lost_answer_that_was_to_be_the_card_is_no_lost_message(stand):
+    stand.tg.fail("sendMessage", drop=True)
+    await stand.bot.send_status("status:system-tab")
+    await stand.settle()
+    await stand.morning("2026-10-06")
+    assert [item["params"]["text"][:10] for item in stand.tg.sent] == ["✅ All good"]
+
+
+@pytest.mark.parametrize("fields", [{"of_a_later_version": 1}, {"chat_id": None}, None])
+async def test_a_state_this_version_cannot_read_harms_nothing(stand, fields):
+    """After a rollback to an older Core, or a restore under one."""
+    await stand.morning("2026-10-05")
+    value = {**stand.state(), **fields} if fields else "?"
+    if fields == {"chat_id": None}:
+        del value["chat_id"]
+    stand.conn.execute("UPDATE host_setting SET value = ? WHERE key = 'status_card'", (json.dumps(value),))
+    await stand.morning("2026-10-06")
+    assert len(stand.tg.sent) == (1 if fields == {"of_a_later_version": 1} else 2)
+    stand.conn.execute("UPDATE host_setting SET value = ? WHERE key = 'status_card'", (json.dumps(value),))
+    statuscard.restored(stand.conn)
+    card = statuscard.load(stand.conn, stand.api.bot_id, OWNER)
+    assert (card is None) == (fields != {"of_a_later_version": 1})
 
 
 async def test_without_a_daily_check_there_is_no_card(stand, make_config):

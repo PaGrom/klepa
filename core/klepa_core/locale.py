@@ -310,6 +310,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "card_pending": ("count",),
     "card_forgets": ("count",),
     "card_restore": ("generation", "seq", "hash"),
+    "card_more": ("count",),
     "card_restart": ("klepa", "config"),
     "trouble_documents": ("error",),
     "trouble_copies": ("count",),

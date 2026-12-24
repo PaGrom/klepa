@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 
 SETTING = "status_card"
 KEY = "card:"  # the outbox keys of its sends, edits and pins
@@ -23,10 +23,20 @@ class StatusCard:
     old: int | None = None  # the card it replaces, to be unpinned
 
 
+def _read(conn: sqlite3.Connection) -> StatusCard | None:
+    """A state another version wrote must stop neither a press nor a restore: its new fields are left out, and one that
+    cannot be read is no card."""
+    row = conn.execute("SELECT value FROM host_setting WHERE key = ?", (SETTING,)).fetchone()
+    try:
+        value = {} if row is None else json.loads(row[0])
+        return StatusCard(**{field.name: value[field.name] for field in fields(StatusCard) if field.name in value})
+    except (TypeError, ValueError):
+        return None
+
+
 def load(conn: sqlite3.Connection, bot: str, chat_id: int) -> StatusCard | None:
     """The card of this bot in this chat."""
-    row = conn.execute("SELECT value FROM host_setting WHERE key = ?", (SETTING,)).fetchone()
-    card = None if row is None else StatusCard(**json.loads(row[0]))
+    card = _read(conn)
     return card if card is not None and (card.bot, card.chat_id) == (bot, chat_id) else None
 
 
@@ -40,7 +50,8 @@ def save(conn: sqlite3.Connection, card: StatusCard) -> None:
 def restored(conn: sqlite3.Connection) -> None:
     """In a restore's transaction: the snapshot's card may have been replaced since, and edits of an unpinned message
     would be seen by nobody. Its buttons are void too. So a new one comes when Klepa runs again."""
-    row = conn.execute("SELECT value FROM host_setting WHERE key = ?", (SETTING,)).fetchone()
-    if row is not None:
-        was = StatusCard(**json.loads(row[0]))
+    was = _read(conn)
+    if was is None:
+        conn.execute("DELETE FROM host_setting WHERE key = ?", (SETTING,))
+    else:
         save(conn, StatusCard(was.bot, was.chat_id, None, old=was.message_id or was.old))

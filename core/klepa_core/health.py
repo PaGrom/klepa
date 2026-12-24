@@ -155,10 +155,11 @@ UNDELIVERED = (
     "AND method IN ('sendMessage', 'sendDocument', 'sendPhoto') "
     "AND COALESCE(last_error, '') NOT IN ('blocked', 'withdrawn', 'restore', 'snapshot') AND updated_at >= ?"
 )
-# A send nobody confirmed. An edit or a pin loses nothing, and a status card that was lost is sent again (#858).
+# A send nobody confirmed. An edit or a pin loses nothing, and a status that was lost comes again (#858).
 UNCONFIRMED = (
     "state = 'UNKNOWN' AND method NOT IN ('editMessageText', 'editMessageReplyMarkup', 'pinChatMessage', "
-    "'unpinChatMessage') AND NOT (bot = 'service' AND substr(idempotency_key, 1, 5) = 'card:') AND updated_at >= ?"
+    "'unpinChatMessage') AND updated_at >= ? "
+    "AND NOT (bot = 'service' AND (idempotency_key LIKE 'card:%' OR idempotency_key LIKE 'status:%'))"
 )
 TROUBLE_CUT = 400  # and all of them, so that the card with its restore numbers fits one message of 4096
 TROUBLES_CUT = 2800
@@ -287,6 +288,7 @@ class Health:
         for trouble in troubles:
             line = trouble.text if len(trouble.text) <= TROUBLE_CUT else trouble.text[: TROUBLE_CUT - 1] + "…"
             if sum(map(len, lines)) + len(line) > TROUBLES_CUT:
+                lines.append(self.cfg.locale.service_text("card_more", count=len(troubles) - len(lines)))
                 break
             lines.append(f"• {line}")
         text = "\n".join(lines)

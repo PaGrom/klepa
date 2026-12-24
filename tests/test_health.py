@@ -267,6 +267,16 @@ def test_a_start_is_on_the_card_and_no_reason_to_write(health_check):
     assert checker.check(Probe(True)).message is None
 
 
+def test_troubles_that_do_not_fit_are_counted(health_check, monkeypatch):
+    checker, *_ = health_check
+    checker.host_state = lambda: "host_stopped"
+    checker.sleep_disabled = lambda: False
+    monkeypatch.setattr("klepa_core.health.TROUBLES_CUT", 150)
+    text = checker.check(Probe(False, "OSError")).message
+    assert text.count("• ") == 2
+    assert "\n• And 2 more.\n\nTo restart Klepa" in text
+
+
 def test_the_message_tells_the_restart_once_and_the_card_too(health_check):
     checker, _, journal, now = health_check
     checker.host_state = lambda: "host_stopped"

@@ -889,7 +889,7 @@ Core does not run:
 - what is wrong, one point each, and once under them how to restart when one asks for it: the host paused, held,
   stopped or starting; the documents folder away; copies that met other files; the newest snapshot damaged, or none for
   48 hours; sends left unconfirmed, and family messages Core failed to send, in the last 48 hours (a send, not an edit,
-  an unbutton or a pin, which lose nothing; nor the card's own send; not the host's answers, whose refusal has its own
+  an unbutton or a pin, which lose nothing; nor a status, which comes again; not the host's answers, whose refusal has its own
   alert; not a member who blocked the bot, said apart, or a message taken back); inbound updates still unhandled an hour
   after they arrived; readings running for over six hours or queued for over a day; originals whose reading failed; less
   than 5 GB free where Core keeps its data; the Mac allowed to sleep (`pmset -g`: `SleepDisabled 1`; unknown is no
@@ -929,8 +929,9 @@ flowchart TD
   edit not found", "message can't be edited" or `MESSAGE_ID_INVALID` means that the card is gone, and then a new one
   comes silently. Another refusal, or no answer, brings no second card. An owner who cleared the chat on their side only
   is not told to the bot, and its edits go on; `/start` brings a new card.
-- **No old text over a new one.** A newer text takes back the edits of the card that still wait, and `card_forever`
-  takes back one that fell back to waiting later.
+- **No old text over a new one.** A newer text takes back the edits of the card that still wait. One that was on its way
+  just then and comes back to be tried again is dropped by the outbox, which sends no edit of a message once a newer one
+  is queued.
 - **Its buttons.** Status, and Pause, or Resume while the host is paused or Core stopped it. Each id is one-time,
   128-bit, and bound to the chat, the message and a lifetime of a week. Every text brings fresh ones. A press edits the
   card in place. An expired, spent or voided button on the card only refreshes it, so a card that stood for more than a
@@ -941,6 +942,8 @@ flowchart TD
 - **Restore.** A snapshot's card may have been replaced since it was taken, and its buttons are void. The restore marks
   it as old: when the HOLD is over and the host is up, a new card comes silently and the old one is unpinned. In the
   HOLD the answers to `/status` and presses are ordinary messages.
+- **An older pin may stay** in two rare cases: after a restore from a snapshot older than the card itself, and after a
+  change between one bot and two. The state no longer knows that message; the newest pin shows first.
 - **Off.** With `daily_line_at = "off"` there is no card, and every Status is an ordinary message.
 - **From before.** Daily lines already in the chat stay. The first check after the upgrade sends the card.
 

@@ -230,11 +230,21 @@ class Outbox:
         return cursor.rowcount == 1
 
     def enqueue_edit(
-        self, key: str, chat_id: int, message_id: int, text: str, reply_markup: dict[str, Any] | None = None
+        self,
+        key: str,
+        chat_id: int,
+        message_id: int,
+        text: str,
+        reply_markup: dict[str, Any] | None = None,
+        *,
+        marked: bool = False,
     ) -> bool:
-        """Rewrite a message Core sent, by Telegram's id for it; its buttons go unless `reply_markup` keeps them."""
+        """Rewrite a message Core sent, by Telegram's id for it; its buttons go unless `reply_markup` keeps them.
+        `marked`: it was sent with this part's mark, outside its tab, and keeps it."""
         now = utc_now_iso()
         payload: dict[str, Any] = {"text": text, "message_id": message_id}
+        if marked:
+            payload["marked"] = True
         if reply_markup is not None:
             payload["reply_markup"] = reply_markup
         cursor = self.conn.execute(
@@ -261,9 +271,28 @@ class Outbox:
         )
 
     def tab(self, chat_id: int) -> int | None:
-        """The tab this part's sends go into, if it is made (one-bot mode)."""
+        """The tab this part's sends go into, if it is made (one-bot mode) and tabs are not off."""
         topics = None if self.api is None or self.topic is None else self.api.topics
-        return None if topics is None or self.topic is None else topics.stored(chat_id, self.topic)
+        if topics is None or self.topic is None or (topics.started and not topics.enabled):
+            return None
+        return topics.stored(chat_id, self.topic)
+
+    def tabs_known(self) -> bool:
+        """False until Telegram has said in this run whether there are tabs."""
+        topics = None if self.api is None or self.topic is None else self.api.topics
+        return topics is None or topics.started
+
+    def _outdated(self, row: sqlite3.Row, payload: dict[str, Any]) -> bool:
+        """A newer text of the same message is queued, sent or perhaps sent: this one would cover it."""
+        return (
+            row["method"] == "editMessageText"
+            and self.conn.execute(
+                "SELECT 1 FROM outbound WHERE id > ? AND bot = ? AND chat_id = ? AND method = 'editMessageText' "
+                "AND state != 'FAILED' AND json_extract(payload, '$.message_id') = ?",
+                (row["id"], self.bot, row["chat_id"], payload["message_id"]),
+            ).fetchone()
+            is not None
+        )
 
     def error(self, key: str) -> str | None:
         """Why the send or edit of this key failed, once it did."""
@@ -366,6 +395,9 @@ class Outbox:
                 continue
             payload = json.loads(row["payload"])
             attempts = row["attempts"] + 1
+            if self._outdated(row, payload):
+                self._set(row["id"], "FAILED", last_error="withdrawn")
+                continue
             try:
                 if row["method"] == "sendDocument":
                     result = await self._send_document(row["chat_id"], payload)
@@ -436,8 +468,7 @@ class Outbox:
 
     async def _edit(self, chat_id: int, payload: dict[str, Any]) -> dict[str, Any]:
         assert self.api is not None
-        marked = bool(self.mark) and self.tab(chat_id) is None  # as the send was, outside its tab
-        text = f"{self.mark}{payload['text']}" if marked else payload["text"]
+        text = f"{self.mark}{payload['text']}" if self.mark and payload.get("marked") else payload["text"]
         try:
             await self.api.edit_message_text(
                 chat_id, payload["message_id"], text, reply_markup=payload.get("reply_markup")
