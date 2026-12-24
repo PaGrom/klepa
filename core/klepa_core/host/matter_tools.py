@@ -327,12 +327,15 @@ def _next(rule: Rule, on_date: date, today: date, zone: Any) -> date | None:
 def _waits(conn: sqlite3.Connection, item: int) -> str | None:
     """The occurrence its latest ✅ still waits for, if any: older unmarked times are over, the latest stands for the
     thing (#255 I1), under any reminder of it that still comes (#825). A one-off moved since is over at its old time
-    (#257); a repeat's day is still to be done."""
+    (#257), and so is one for right now of the day it was on (#824); a repeat's day is still to be done."""
     row = conn.execute(
         "SELECT f.item_occurrence, MAX(r.until_done AND r.state != 'cancelled' "
+        "AND (json_extract(r.rule, '$.kind') != 'once' "
+        "OR f.item_occurrence = COALESCE(i.on_date, f.item_occurrence)) "
         "AND (f.version = r.version OR json_extract(r.rule, '$.kind') != 'once') "
         f"AND {matters.FIRING_OPEN}) AS waits FROM reminder_firing f "
-        "JOIN reminder r ON r.id = f.reminder_id WHERE r.item_id = ? AND f.state = 'sent' AND f.item_occurrence = "
+        "JOIN reminder r ON r.id = f.reminder_id JOIN item i ON i.id = r.item_id "
+        "WHERE r.item_id = ? AND f.state = 'sent' AND f.item_occurrence = "
         "(SELECT g.item_occurrence FROM reminder_firing g JOIN reminder q ON q.id = g.reminder_id "
         "WHERE q.item_id = ? AND g.state = 'sent' AND q.state != 'cancelled' "
         "ORDER BY g.due_at DESC, g.id DESC LIMIT 1)",
@@ -1785,14 +1788,15 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             continue
         if start == date.fromisoformat(str(reminder["start_date"])) and not follows and new_rule is None:
             continue
-        # at the thing's own time it is as much a reminder of the thing: "at 9:00", said at nine sharp
-        its_own = int(reminder["days_before"]) == 0 and str(reminder["at_time"]) == str(row["at_time"])
-        if for_right_now(reminder) and rule.kind == "once" and not (its_own and reminder["state"] != "active"):
+        if for_right_now(reminder):
             if reminder["state"] == "active" and clock is not None and clock.now and follows:
                 continue  # it is on its way, as this call asks
             nows.append(reminder)
+            # at the thing's own time it is as much a reminder of the thing: "at 9:00", said at nine sharp
+            its_own = int(reminder["days_before"]) == 0 and str(reminder["at_time"]) == str(row["at_time"])
             at_its = (day, (item_clock or _Clock(DEFAULT_TIME, False)).at) if its_own else None
-            only = _nobody_else_reminds(there, moves, alone, json.loads(reminder["recipients"]), at_its)
+            only = _nobody_else_reminds([*(entry for _, entry in moves), *alone],
+                                        json.loads(reminder["recipients"]), at_its)  # fmt: skip
             if only and "remind" not in params:
                 alone += _at_the_things_time(reminders, caller, text, rule, day, item_clock, reminder, only,
                                              bool(params.get("night", False)), todo, until)  # fmt: skip
@@ -1827,12 +1831,6 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                        bool(params.get("night", False)))  # fmt: skip
         entry.rule, entry.new_rule = anchored, new_rule
         _checked(reminders, caller, text, anchored, entry, until, _actor(caller, reminder))
-        if for_right_now(reminder) and any(
-            (one.start, one.at) == (entry.start, entry.at) and set(one.recipients) >= set(entry.recipients)
-            for _, one in moves
-        ):
-            nows.append(reminder)  # it went, and another comes at that very time now
-            continue
         moves.append((reminder, entry))
     if day is None and rule.kind != "once":
         raise ToolRefused(REPEAT_UNDATED)
@@ -1867,7 +1865,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     for entry in plan["new"]:
         _checked(reminders, caller, text, rule, entry, until)
     again = bool(plan["new"]) or todo > row["todo"]
-    if caller.filing is not None and row["state"] == "done" and again and not moves and new_rule is None:
+    if caller.filing is not None and row["state"] == "done" and again and not (moves or alone) and new_rule is None:
         raise ToolRefused("the thing is over (done), and a document opens nothing a person has finished: its reminder "
                           "would never come. Make the other changes without remind and todo")  # fmt: skip
     if caller.filing is not None:  # nobody answers in the reader's chat (#602); a night allowed before stays allowed
@@ -2006,6 +2004,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             opened = matters.open_again(box.conn, item, now)
     if new_rule is not None and row["state"] == "done":  # it repeats now: it is to come again
         matters.set_state(box.conn, item, "open", now)
+    if alone and row["state"] == "done":  # a document's too, which opens no other finished thing
+        matters.set_state(box.conn, item, "open", now)
     opened = opened or (row["state"] == "done" and bool(moves))  # a move opens it, with all it has
     over = [int(one["id"]) for one in reminders.on_item(item, ("done",)) if not reminders.still_again(int(one["id"]))]
     # what stays for today is not the press's to take
@@ -2088,15 +2088,10 @@ def _for_same_moment(old: sqlite3.Row, lead: int, at: time | str, people: list[s
 
 
 def _nobody_else_reminds(
-    there: Sequence[sqlite3.Row], moves: Sequence[tuple[sqlite3.Row, _Entry]], alone: Sequence[_Entry],
-    people: list[str], moment: tuple[date, time] | None,
+    entries: Sequence[_Entry], people: list[str], moment: tuple[date, time] | None
 ) -> list[str]:  # fmt: skip
-    """Whom of these no other reminder of the thing is to come to once it is moved; at this `moment`, if given."""
-    others = {int(reminder["id"]): entry.recipients for reminder, entry in moves
-              if moment in (None, (entry.start, entry.at))}  # fmt: skip
-    others |= {} if moment is not None else {int(one["id"]): json.loads(one["recipients"]) for one in there
-               if one["state"] == "active" and not for_right_now(one)}  # fmt: skip
-    told = {who for each in [*others.values(), *(entry.recipients for entry in alone)] for who in each}
+    """Whom of these none of the thing's reminders is to come to once it is moved; at this `moment`, if given."""
+    told = {who for one in entries if moment in (None, (one.start, one.at)) for who in one.recipients}
     return [who for who in people if who not in told]
 
 

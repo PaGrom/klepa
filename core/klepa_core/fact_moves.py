@@ -214,8 +214,7 @@ class FactMoves:
             (item,),
         ).fetchall():
             if for_right_now(reminder):  # it goes out in a moment, wherever its thing is (#824)
-                if not repeat:
-                    self.reminders.leave_behind(int(reminder["id"]), target)
+                self.reminders.leave_behind(int(reminder["id"]), target)
                 continue
             lead, own = int(reminder["days_before"]), None
             if repeat:
