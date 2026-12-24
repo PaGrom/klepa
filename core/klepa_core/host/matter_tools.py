@@ -927,7 +927,14 @@ def _already_theirs(box: ToolBox, caller: Caller, item: int, plan: dict[str, Any
 
 def _asks(box: ToolBox, caller: Caller, text: str) -> bool:
     """Whether the person's own message of this turn, or the one a night question about this was asked for, asks for a
-    reminder, whoever it is for."""
+    reminder of somebody it does not name. It asks for one: once this message set somebody else a reminder, the next
+    waits for the press, whatever a document would have the model add."""
+    runs = sorted(_runs_for(box, caller, {caller.message_id} - {None}) | {caller.run_id})
+    for (people,) in box.conn.execute(
+        f"SELECT recipients FROM reminder WHERE run_id IN ({', '.join('?' * len(runs))}) AND state != 'cancelled'", runs
+    ):
+        if set(json.loads(people)) - {caller.person_id}:
+            return False
     asked_in = _reminders(box).night_just_asked(caller.person_id, caller.chat_id, caller.message_id, text)
     return any(asks(said) for said in _own_words(box, caller, asked_in))
 
@@ -1283,9 +1290,9 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         if not told_once and _once_rule(once_more):  # to do until they tick it: that is the thing itself, changed
             return {"status": "already there", "id": f"i{thing_id}", "item": item_view(box, once_more),
                     "say": SAME_COMES.format(lead=f", days_before: {lead}" if lead else "")}  # fmt: skip
-        if told_once or (thing_day is not None and reminders._done(thing_id, thing_day.isoformat()) is None):
+        if told_once or (thing_day == today and reminders._done(thing_id, today.isoformat()) is None):
             return _now_of_it(box, caller, once_more, entries, lead, told_once)
-        # its day is done already, and nothing comes for that: a thing of its own, to do
+        # today is none of its days, whose next one is to come as ever, or is done already: a thing of its own, to do
         alike, private = [], once_more["space_id"] != "shared"
         space = f"personal:{caller.person_id}" if private else "shared"  # it is for the caller alone
         matter = box.conn.execute(

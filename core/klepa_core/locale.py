@@ -528,6 +528,10 @@ class Locale:
     everyone: tuple[str, ...] = ()  # #786: phrases that ask for the whole family
     asking: tuple[str, ...] = ()  # #786: how the words that ask for a reminder begin
     at_once: tuple[str, ...] = ()  # #832: phrases for right now
+    now_alone: tuple[str, ...] = ()  # #832: the ones that ask with nothing beside them ("right now too, ...")
+    them: tuple[str, ...] = ()  # #832: a word for another person with no name ("her")
+    refusing: tuple[str, ...] = ()  # #832: words that turn a request into none ("do not remind her")
+    until: tuple[str, ...] = ()  # #832: what a "not" may follow and refuse nothing ("until she has not ...")
     counts: Mapping[str, Mapping[str, str]] = dataclasses.field(default_factory=dict)  # #680
 
     def text(self, key: str) -> str:
@@ -698,7 +702,7 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     if not isinstance(birth, list) or not all(is_text(word) and word == word.lower() for word in birth):
         raise fail("birthday.words must be a list of lower-case words")
     names = raw.get("names") or {}  # as common: a locale without them leaves it to the others'
-    for key in ("short", "doubtful", "everyone", "asking", "at_once"):
+    for key in ("short", "doubtful", "everyone", "asking", "at_once", "now_alone", "them", "refusing", "until"):
         lines = names.get(key) or []
         if not isinstance(lines, list) or not all(is_text(line) for line in lines):
             raise fail(f"names.{key} must be a list of texts")
@@ -751,5 +755,9 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         everyone=tuple(names.get("everyone") or []),
         asking=tuple(names.get("asking") or []),
         at_once=tuple(names.get("at_once") or []),
+        now_alone=tuple(names.get("now_alone") or []),
+        them=tuple(names.get("them") or []),
+        refusing=tuple(names.get("refusing") or []),
+        until=tuple(names.get("until") or []),
         counts={key: {c: counts[key][c] for c in PLURAL_RULES[rule][0]} for key in COUNT_FIELDS},
     )

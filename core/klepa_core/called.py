@@ -24,6 +24,7 @@ _SPELT = (("sh", "s"), ("zh", "z"), ("kh", "h"), ("ch", "c"), ("ts", "c"), ("x",
 _LINK = re.compile(r"\S*(?:://|@|www\.)\S*|\b[\w-]+\.[a-z]{2,}\b\S*", re.ASCII)  # an address names nobody
 # a full stop inside a sentence ("e.g. about") ends none: what follows one begins with no small letter and no digit
 _SENTENCE = re.compile(r"(?<=[!?])\s+|(?<=[.\u2026])\s+(?![^\W\d_A-Z\u0400-\u042f]|\d)")
+_CLAUSE = re.compile(r"[,;:.!\u2026\u2013\u2014]")
 _WORD = re.compile(r"[^\W\d_]+")
 _INSIDE = re.compile(
     r"[\w,;)\"'\u00bb\u201d\u2019-]\s*[\"'(\u00ab\u201c\u201e\u2018]?$"
@@ -153,8 +154,20 @@ def called_all(said: str) -> bool:
 
 
 @functools.cache
-def _at_once() -> tuple[str, ...]:
-    return tuple(f" {' '.join(_words(said))} " for code in available_locales() for said in load_locale(code).at_once)
+def _phrases(field: str) -> tuple[str, ...]:
+    """Every locale's phrases of this kind, as they are looked for among the words said."""
+    return tuple(f" {' '.join(_words(said))} " for code in available_locales()
+                 for said in getattr(load_locale(code), field))  # fmt: skip
+
+
+def _refused(words: Sequence[str]) -> bool:
+    """Whether the sentence asks for the contrary. "Not" after "until" does not: "every hour until she has done it" is
+    said with one in some languages."""
+    refusing, until = _phrases("refusing"), _phrases("until")
+    return any(
+        f" {word} " in refusing and not any(f" {before} " in until for before in words[max(0, nth - 3) : nth])
+        for nth, word in enumerate(words)
+    )
 
 
 def _asked(said: str) -> str:
@@ -173,8 +186,18 @@ def asks_for(said: str, names: Sequence[str]) -> bool:
 
 
 def asks(said: str) -> bool:
-    """Whether what a person said asks for a reminder at all, or for something right now, whoever it is for: "remind her
-    too", "right now, and every hour until she does" (#832). Who that is, their words do not say."""
-    words = _words(_asked(said))
-    spoken = f" {' '.join(words)} "
-    return any(word.startswith(_asking()) for word in words) or any(phrase in spoken for phrase in _at_once())
+    """Whether what a person said asks for a reminder, or for something right now, for somebody they do not name:
+    "remind her too", or "right now, and every hour until she does" (#832). Who that is, their words do not say. A
+    word of it alone asks for nothing: "I am at home now", "the reminder came", "remind me", "do not remind her"."""
+    for sentence in _SENTENCE.split(_asked(said)):
+        words = _words(sentence)
+        if _refused(words):
+            continue
+        spoken = f" {' '.join(words)} "
+        if any(phrase in spoken for phrase in _phrases("them")) and (
+            any(word.startswith(_asking()) for word in words) or any(now in spoken for now in _phrases("at_once"))
+        ):
+            return True
+        if any(f" {' '.join(_words(clause))} " in _phrases("now_alone") for clause in _CLAUSE.split(sentence)[:1]):
+            return True
+    return False

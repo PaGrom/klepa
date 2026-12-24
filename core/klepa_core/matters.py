@@ -193,7 +193,8 @@ def _dated(value: object, start: date, rule: Rule, lead: int) -> tuple[date, int
 AT_ONCE = "(i.kind = 'task' AND i.todo = 0 AND i.in_summary = 0)"
 # one that has not gone out yet, for seconds or till the morning: it belongs to that thing, so no list shows it (#832)
 STILL_AT_ONCE = (
-    f"({AT_ONCE} AND EXISTS (SELECT 1 FROM reminder n WHERE n.item_id = i.id AND n.first_at IS NOT NULL "
+    f"({AT_ONCE} AND (i.rule IS NULL OR json_extract(i.rule, '$.kind') = 'once') "
+    "AND EXISTS (SELECT 1 FROM reminder n WHERE n.item_id = i.id AND n.first_at IS NOT NULL "
     "AND n.state = 'active'))"
 )
 

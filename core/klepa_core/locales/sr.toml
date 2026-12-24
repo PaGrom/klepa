@@ -251,6 +251,10 @@ doubtful = [
 everyone = ["podseti nas", "podsećaj nas", "podsjeti nas", "podsetite nas", "nas oboje", "nas dvoje", "sve nas", "подсети нас", "подсећај нас", "нас обоје", "нас двоје"]
 asking = ["podset", "podseć", "podsjet", "podsjeć", "подсет", "подсећ", "подсјет", "подсјећ"]
 at_once = ["sada", "odmah", "сада", "одмах"]
+now_alone = ["sada", "sad", "odmah", "i sada", "i sad", "i odmah", "baš sada", "odmah sada", "сада", "сад", "одмах", "и сада", "и сад", "и одмах"]
+them = ["joj", "njoj", "mu", "njemu", "im", "njima", "podseti je", "podseti ga", "podseti ih", "podsećaj je", "podsećaj ga", "podsećaj ih", "podsetiš je", "da je podsetiš", "da ga podsetiš", "podsjeti je", "podsjeti ga", "јој", "њој", "му", "њему", "им", "њима", "подсети је", "подсети га", "подсети их", "подсећај је", "подсећај га", "подсећај их", "да је подсетиш", "да га подсетиш"]
+refusing = ["ne", "nemoj", "nemojte", "prestani", "dosta", "не", "немој", "немојте", "престани", "доста"]
+until = ["dok", "док"]
 
 [names.endings]
 "a" = "e i u om"

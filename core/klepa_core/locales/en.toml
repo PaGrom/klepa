@@ -239,6 +239,10 @@ doubtful = [
 everyone = ["remind us", "us both", "both of us", "all of us", "us all"]
 asking = ["remind", "nudge", "ping", "notif"]
 at_once = ["now", "right away", "at once", "immediately"]
+now_alone = ["now too", "now as well", "right now", "right now too", "right now as well", "and now", "one more now", "now again", "right away", "at once", "immediately", "now"]
+them = ["her", "him", "them"]
+refusing = ["not", "don", "dont", "never", "stop", "enough"]
+until = ["until", "till"]
 
 [progress]
 reading = "📄 reading: {done} of {total} {of_units}…"

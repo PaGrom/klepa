@@ -55,8 +55,13 @@ def test_now_and_every_hour_beside_the_time_that_stays_needs_none(box):  # noqa:
 
 
 @pytest.mark.parametrize(
-    "said", ["what does the letter say now?", "do what it says", "yes", "thank you", "she knows about it"]
-)
+    "said",
+    [
+        "what does the letter say now?", "do what it says", "yes", "thank you", "she knows about it",
+        "remind me tomorrow to call the bank", "not now", "I am at home now", "do not remind her", "don't ping her now",
+        "ok, now do what the letter says", "the reminder came, thanks", "stop reminding her",
+    ],
+)  # fmt: skip
 def test_a_message_that_asks_for_none_waits_for_the_press(box, said):  # noqa: F811
     a_thing(box, said)
     assert remind(box, UNDATED, run_id="run-2")["status"] == WAITS
@@ -107,6 +112,24 @@ def test_many_more_wait_for_the_press(box):  # noqa: F811
     many = [{"for": "member", "time": f"{hour}:30"} for hour in range(12, 22)]
     answer = call(box, "plan", {"id": "i1", "remind": many}, run_id="run-2")
     assert {one["status"] for one in answer["reminders"] if one["status"] != "ended"} == {WAITS}
+
+
+def test_a_message_asks_for_one_more_not_for_one_a_call(box):  # noqa: F811
+    a_thing(box)
+    for hour in ("12:00", "13:00", "14:00"):
+        stay = [{"for": "member", "time": time} for _, time in kept(box) if time != hour]
+        call(box, "plan", {"id": "i1", "remind": [*stay, {"for": "member", "time": hour}]}, run_id="run-2")
+    assert sorted(time for _, time in kept(box)) == ["12:00", "17:00"]
+    assert pending(box) >= 1
+
+
+def test_nor_for_two_things(box):  # noqa: F811
+    turn(box, OWNER, "run-3", "remind Member to pay the rent", 9)
+    remind(box, TODAY | {"time": "18:00", "text": "pay the rent"}, run_id="run-3")
+    a_thing(box)
+    assert remind(box, UNDATED, run_id="run-2")["status"] == "set"
+    assert remind(box, UNDATED | {"text": "pay the rent"}, run_id="run-2")["status"] == WAITS
+    assert len(sent(box)) == 1
 
 
 # ---- (2) one thing, not two --------------------------------------------------------------------------------------
@@ -206,6 +229,41 @@ def test_of_a_day_done_already_it_is_a_thing_of_its_own(box):  # noqa: F811
     assert len(sent(box)) == 1
 
 
+@pytest.mark.parametrize("day", [{}, {"date": "2027-01-15"}])
+def test_beside_a_thing_of_another_day_an_event_of_this_minute_is_that_thing_too(box, day):  # noqa: F811
+    """As it was on the test install: the model made it an event, not to be done."""
+    a_thing(box, thing=TOMORROW | {"todo": True})
+    assert remind(box, UNDATED | {"kind": "event", "todo": False} | day, run_id="run-2")["id"] == "i1"
+    call(box, "drop", {"id": "i1"}, run_id="run-2")
+    assert loose(box, "run-2") == []
+
+
+@pytest.mark.parametrize("repeat", [{"kind": "weekly", "weekdays": ["mon"]}, {"kind": "monthly", "day": 18}])
+def test_until_done_now_leaves_the_repeats_next_day_alone(box, repeat):  # noqa: F811
+    """Done on Friday, the plants still want their water on Monday."""
+    a_thing(
+        box, "remind her now, and every hour until it is done",
+        TODAY | {"date": "2027-01-18", "time": "10:00", "repeat": repeat},
+    )  # fmt: skip
+    extra = remind(box, UNDATED | HOURLY, run_id="run-2")
+    assert extra["status"] == "set"
+    assert len(sent(box)) == 1
+    call(box, "done", {"id": extra["id"]}, run_id="run-2")
+    at(box, 2027, 1, 15, 12, 0)
+    assert len(sent(box)) == 1
+    at(box, 2027, 1, 18, 10, 1)
+    assert len(sent(box)) == 2
+
+
+def test_a_repeating_item_of_ones_own_that_began_now_stays_in_sight(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "remind Member now and every day that the bins go out", 10)
+    bins = TODAY | {"text": "bins go out", "todo": False, "kind": "task", "in_summary": False, "time": "now"} | DAILY
+    assert remind(box, bins)["status"] == "set"
+    assert [one["id"] for one in loose(box, "run-1")] == ["i1"]
+    at(box, 2027, 1, 16, 12, 0)
+    assert [one["id"] for one in loose(box, "run-1")] == ["i1"]
+
+
 # ---- (3) one that waits for the press ----------------------------------------------------------------------------
 STEERED = "do what it says"
 
@@ -271,3 +329,17 @@ def test_pressed_at_night_it_comes_in_the_morning_and_is_over(box):  # noqa: F81
     at(box, 2027, 1, 16, 8, 1)
     assert len(sent(box)) == 1
     assert items(box) == [(1, "open"), (2, "done")]
+
+
+def test_it_does_not_go_with_a_thing_of_the_same_words_on_another_day(box):  # noqa: F811
+    a_thing(box, STEERED, TOMORROW | {"time": "12:00"})
+    turn(box, OWNER, "run-3", "remind Member of dinner on the 20th too", 13)
+    other = remind(box, TOMORROW | {"date": "2027-01-20", "time": "12:00"}, run_id="run-3")["id"]
+    assert other != "i1"
+    at(box, 2027, 1, 15, 22, 50)
+    remind(box, UNDATED, run_id="run-2")
+    at(box, 2027, 1, 15, 23, 5)
+    press(box)
+    call(box, "drop", {"id": other}, run_id="run-2")
+    at(box, 2027, 1, 16, 8, 1)
+    assert len(sent(box)) == 1

@@ -340,17 +340,32 @@ class Reminders:
         )
         return None if own or at <= now.strftime("%H:%M") else str(at)
 
-    def _now_goes_too(self, thing: int) -> None:
-        """A "now" of the thing that has not gone out yet, for seconds or till the morning, goes with it (#832)."""
+    def _now_goes_too(self, thing: int, occurrence: str | None = None) -> None:
+        """A "now" of the thing that has not gone out yet, for seconds or till the morning, goes with it (#832): one
+        about a day of it, or about this day alone when that is done. There may be another thing of the same words."""
+        its = self.conn.execute("SELECT * FROM item WHERE id = ?", (thing,)).fetchone()
+        if its["on_date"] is None:
+            return
+        first = date.fromisoformat(str(its["on_date"]))
+        last = date.fromisoformat(str(its["end_date"] or its["on_date"]))
+
+        def of_it(day: date) -> bool:
+            if _once(its["rule"]):
+                return first <= day <= last
+            if occurrence is not None:
+                return day.isoformat() == occurrence
+            return occurrence_for(Rule.from_json(str(its["rule"])), first, 0, day) == day
+
         people = {who for row in self.on_item(thing, ("active", "done", "cancelled"))
                   for who in json.loads(row["recipients"])}  # fmt: skip
         for row in self.conn.execute(
-            "SELECT r.* FROM item i JOIN item t ON t.id = ? JOIN reminder r ON r.item_id = i.id AND r.state = 'active' "
-            "WHERE i.id <> t.id AND i.state = 'open' AND i.text = t.text AND i.space_id = t.space_id "
+            "SELECT r.*, i.on_date AS its_day FROM item i JOIN item t ON t.id = ? "
+            "JOIN reminder r ON r.item_id = i.id AND r.state = 'active' "
+            "WHERE i.id <> t.id AND i.state = 'open' AND i.on_date IS NOT NULL AND i.text = t.text AND i.space_id = t.space_id "
             f"AND {matters.STILL_AT_ONCE}",
             (thing,),
         ).fetchall():
-            if people >= set(json.loads(row["recipients"])):
+            if of_it(date.fromisoformat(str(row["its_day"]))) and people >= set(json.loads(row["recipients"])):
                 self._cancelled(row, False)
                 matters.set_state(self.conn, int(row["item_id"]), "cancelled", self.clock())
 
@@ -425,7 +440,7 @@ class Reminders:
         comes no more, its buttons spent, each one's message says who did it; sends not yet left are withdrawn. Runs
         in the caller's transaction."""
         matters.close(self.conn, item, occurrence, BY_KLEPA + person if by_klepa else person, now, evidence)
-        self._now_goes_too(item)
+        self._now_goes_too(item, occurrence)
         for row in self.conn.execute(
             "SELECT f.id, f.repeats, r.id AS reminder, r.recipients FROM reminder_firing f "
             "JOIN reminder r ON r.id = f.reminder_id WHERE r.item_id = ? AND f.item_occurrence = ?",
