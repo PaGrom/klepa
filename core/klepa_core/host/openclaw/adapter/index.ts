@@ -66,6 +66,12 @@ export const NOTICES: readonly RegExp[] = [
   /^Follow-up completed, but OpenClaw could not deliver it/,
   /^Resumed after gateway restart/,
 ];
+// #774: under an English promise of a reminder that OpenClaw's own scheduling did not make, OpenClaw puts one of two
+// notes as a last paragraph (agent-runner-reminder-guard, with no setting). Klepa's reminders are Core's, so it is
+// false. Only its own whole sentences count: other words after "Note:" are the model's. A line of OpenClaw's under the
+// note (a usage line, which no setting of Klepa's turns on) would leave it standing.
+const REMINDER_NOTE =
+  /\n\nNote: I (?:did not schedule a reminder in this turn, so this will not trigger automatically\.|didn[\u2019']t create a reminder or automation in this turn\. Check whether it already exists before asking me to schedule it\.)\s*$/;
 export const TOOL_PREFIX = "klepa__"; // OpenClaw names an MCP tool <server>__<tool>
 export const TOOL_DOMAIN = "klepa-tool-call-v1";
 export const HEARTBEAT_MS = 5_000;
@@ -2986,7 +2992,7 @@ export function hookHandlers(
       }
       // #485: the model's stand-ins back to real values first, before the reply is defused, kept for
       // a lost send and approved, so all of them see what the person reads
-      const unmasked = typeof incoming.text === "string" ? masker.unmaskReply(incoming.text) : incoming.text;
+      const unmasked = typeof incoming.text === "string" ? masker.unmaskReply(incoming.text.replace(REMINDER_NOTE, "")) : incoming.text;
       const payload = unmasked !== incoming.text ? { ...incoming, text: unmasked } : incoming;
       let result: { payload: Record<string, unknown> } | undefined = payload !== incoming ? { payload } : undefined;
       const runId = text(event?.runId ?? ctx?.runId);

@@ -2753,6 +2753,12 @@ plugin lets out only what an admitted run or Core wrote:
   stays open for its run's parts until 5 s after `agent_end`. A run that never ends closes its chat after 30 minutes.
 - **Notices first.** OpenClaw's restart and delivery notices are cancelled by their shape before any approval is
   looked at, so one that lands while a chat is open never reaches the person.
+- **The false note about a reminder** (#774). Under an answer in English that promises a reminder (or to follow up, to check back), OpenClaw puts "Note: I
+  did not schedule a reminder in this turn, ..." or, when the turn called no tool, "Note: I didn't create a reminder or
+  automation in this turn. ...": it knows only its own scheduling, and Klepa's reminders are Core's. There is no setting
+  for it. `reply_payload_sending` takes the note off, before the text is approved, only as the last paragraph and only
+  as OpenClaw's own whole sentences. A promise with nothing behind it goes unnoticed, as it always did in the other
+  languages (#900). A live test checks both wordings against the pinned OpenClaw.
 - **Errors.** A failed run's error payload carries `isError`. For a run that passed the gate, the person reads Core's
   failure text instead (as since 1b-2), and the row closes as an error. An error payload of no admitted run is
   cancelled.
