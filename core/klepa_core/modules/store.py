@@ -25,6 +25,7 @@ from ..keys import ensure_private_dir
 from ..processing.jobs import remove as remove_folder
 from ..signing import canonical_json
 from .bundle import Bundle, Connect, Field, copy_bundle
+from .mailserver import of_table
 
 CALL_LOG_SECONDS = 30 * 86_400.0
 SEARCH_BYTES = 4_500  # what one web search brings, at most: Core does not see it
@@ -155,7 +156,9 @@ class ModuleStore:
         write_private(self._secret(module_id, person_id), canonical_json(dict(values)))
 
     def linked(self, module_id: str, person_id: str) -> dict[str, str] | None:
-        """What they gave, if it is what the module asks for now."""
+        """What they gave, if it is what the module asks for now; of a mailbox also its server and the name to sign in
+        by. A link made before Core asked about the server was of a service Core knows, whose server was on the card
+        the owner allowed. A module that does not say it goes to that server is not given it."""
         module = self.get(module_id)
         if module is None or module.connect is None:
             return None
@@ -163,8 +166,19 @@ class ModuleStore:
             values = json.loads(self._secret(module_id, person_id).read_bytes())
         except (OSError, ValueError):
             return None
-        whole = isinstance(values, dict) and set(values) == set(module.connect.names)
-        return values if whole and all(isinstance(value, str) for value in values.values()) else None
+        if not isinstance(values, dict) or not all(isinstance(value, str) for value in values.values()):
+            return None
+        way = {name: values.pop(name) for name in ("server", "login") if name in values}
+        if set(values) != set(module.connect.names):
+            return None
+        if not module.connect.server:
+            return values
+        if len(way) != 2:
+            known = of_table(values["address"])
+            if known is None:
+                return None
+            way = dict(zip(("server", "login"), known, strict=True))
+        return values | way
 
     def unlink(self, module_id: str, person_id: str) -> None:
         self._secret(module_id, person_id).unlink(missing_ok=True)
@@ -293,7 +307,9 @@ def _connect(kept: str | None) -> Connect | None:
     if kept is None:
         return None
     what = json.loads(kept)
-    return Connect(what["check"], tuple(Field(**one) for one in what["plain"]), Field(**what["secret"]))
+    return Connect(
+        what["check"], tuple(Field(**one) for one in what["plain"]), Field(**what["secret"]), what.get("server", "")
+    )
 
 
 def _move(source: Path, target: Path, moved: list[tuple[Path, Path]]) -> None:

@@ -73,7 +73,7 @@ from .host.websearch import WebSearches
 from .journal import InboundJournal
 from .keys import KeyFileError, ensure_private_dir, load_or_create_key
 from .knowledge import Knowledge
-from .modules import link
+from .modules import link, mailserver
 from .modules.desk import ModuleDesk, forbidden_hosts
 from .modules.hub import ModuleHub
 from .modules.link import Linking
@@ -708,6 +708,9 @@ def _modules(
     bot: ServiceBot | None,
     alerts: Alerts,
     events: EventLog,
+    *,
+    attachments: Attachments | None = None,
+    session: aiohttp.ClientSession | None = None,
 ) -> list[tuple[str, Loop]]:
     """#635: the modules the owner installed, for the people who have them; and the desk where the owner allows one."""
     store = ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir)
@@ -724,12 +727,21 @@ def _modules(
         hub.linking = Linking(
             store,
             hub.try_link,
-            outbox.enqueue_text,
+            outbox,
             outbox.api.delete_message,
             events,
             cfg.locale,
             {member.telegram_id: member.person_id for member in cfg.members},
+            finder=None  # #880: which server a mailbox is at
+            if session is None
+            else mailserver.Finder(
+                mailserver.fetching(session),
+                functools.partial(mailserver.look, events=events),
+                forbidden_hosts=forbidden_hosts(cfg),
+            ),
         )
+        if attachments is not None:
+            attachments.server_pressed = hub.linking.pressed
         host.adapter.intake.claim = hub.linking.claim
     loops: list[tuple[str, Loop]] = [("modules", hub.run)]
     if bot is not None:
@@ -1716,7 +1728,9 @@ async def run_service(
                         side_loops.append(("system_tab", _first_status(service_bot, topics)))
                 if host is not None:
                     side_loops += host.loops + loops_of_workflows
-                    side_loops += _modules(cfg, conn, host, outbox, service_bot, alerts, events)
+                    side_loops += _modules(
+                        cfg, conn, host, outbox, service_bot, alerts, events, attachments=attachments, session=session
+                    )
                     assert forget_reset is not None
                     restore_forget = _restore_forget(cfg, host, conn, events, forget_reset)
                     side_loops.append(("forget_reset", forget_reset.run))

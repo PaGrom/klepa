@@ -18,7 +18,7 @@ from klepa_core.modules.bundle import (
     read_bundle,
 )
 from klepa_core.modules.schema import SchemaRefused, check_args, check_schema, one_line, plain
-from modules_kit import ABOUT, CONNECT, MCP_SCHEMA, SERVER, write_bundle
+from modules_kit import ABOUT, CONNECT, IMAP, MCP_SCHEMA, NO_HOSTS, SERVER, write_bundle
 
 KIND = 'kind = "ability"'
 TOOL = '[[tool]]\nname = "look"\nclass = "query"\n'
@@ -103,6 +103,35 @@ def test_connect_reads_whole(tmp_path):
     assert connect.plain == (Field("address", "text", "[^@\\s]{1,64}@[^@\\s]{1,190}", "the mailbox address"),)
     assert connect.secret == Field("app_password", "secret", "[a-z]{4} ?[a-z]{4} ?[a-z]{4} ?[a-z]{4}", "16 letters")
     assert connect.names == ("address", "app_password")
+
+
+def test_a_module_may_go_to_the_mail_server_of_whoever_links(tmp_path):
+    """#880: Core finds it and the person confirms it, so the manifest names none."""
+    bundle = read(write_bundle(tmp_path / "b", change=[NO_HOSTS], add=IMAP))
+    assert (bundle.connect.server, bundle.hosts) == ("imap", ())
+    assert bundle.connect.names == ("address", "app_password")
+    assert bundle.connect.secret.taken("Any-pass1") == "Any-pass1"  # what it looks like, Core knows by the server
+    assert read(write_bundle(tmp_path / "c", add=CONNECT)).connect.server == ""
+
+
+@pytest.mark.parametrize(
+    ("change", "old", "new", "word"),
+    [
+        ([], "", "", "no hosts"),  # else what it reads could go there
+        ([NO_HOSTS], 'server = "imap"', 'server = "smtp"', "newer Klepa"),
+        ([NO_HOSTS], 'server = "imap"', "server = 1", "newer Klepa"),
+        ([NO_HOSTS], 'name = "address"', 'name = "mailbox"', "address"),
+        ([NO_HOSTS], "fields = [", 'fields = [{ name = "a", kind = "text", pattern = "a", help = "h" },', "address"),
+        ([NO_HOSTS], 'kind = "secret"', 'kind = "secret", pattern = "[a-z]{4}"', "pattern"),
+        ([NO_HOSTS], 'server = "imap"\n', "", "pattern"),
+        ([NO_HOSTS], 'name = "app_password"', 'name = "server"', "name"),
+        ([NO_HOSTS], 'name = "app_password"', 'name = "login"', "name"),
+    ],
+)
+def test_a_bad_server_is_refused(tmp_path, change, old, new, word):
+    assert not old or IMAP.count(old) == 1
+    with pytest.raises(BundleRefused, match=word):
+        read(write_bundle(tmp_path / "b", change=change, add=IMAP.replace(old, new) if old else IMAP))
 
 
 SECRET = '{ name = "app_password", kind = "secret"'

@@ -1,0 +1,32 @@
+{
+  "about": "What counts as a password of a service that does not say what its passwords look like (#880), one table for Core (tests/test_module_link_server.py) and the plugin (adapter.test.ts). word: the whole message is one. mixed: and it has a letter and a digit. holds: a line of it, or what follows : or =, is a mixed one.",
+  "cases": [
+    { "text": "abcdefgh", "word": true, "mixed": false, "holds": false },
+    { "text": " abcdefg1\n", "word": true, "mixed": true, "holds": true },
+    { "text": "abc12", "word": false, "mixed": false, "holds": false },
+    { "text": "abc123", "word": true, "mixed": true, "holds": true },
+    { "text": "abcdefg", "word": false, "mixed": false, "holds": false },
+    { "text": "12345678", "word": true, "mixed": false, "holds": false },
+    { "text": "Kx9!mv{2}$~", "word": true, "mixed": true, "holds": true },
+    { "text": "a1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "word": true, "mixed": true, "holds": true },
+    { "text": "a1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "word": false, "mixed": false, "holds": false },
+    { "text": "abcd1234 efgh", "word": false, "mixed": false, "holds": false },
+    { "text": "abcd\u200b1234", "word": true, "mixed": true, "holds": true },
+    { "text": "\ufeffabcd1234\u00a0", "word": true, "mixed": true, "holds": true },
+    { "text": "\u043f\u0430\u0440\u043e\u043b\u044c12", "word": false, "mixed": false, "holds": false },
+    { "text": "\u0434\u0430", "word": false, "mixed": false, "holds": false },
+    { "text": "\u043f\u0430\u0440\u043e\u043b\u044c: abcd1234", "word": false, "mixed": false, "holds": true },
+    { "text": "\u0432\u043e\u0442\nabcd1234\n\u0433\u043e\u0442\u043e\u0432\u043e", "word": false, "mixed": false, "holds": true },
+    { "text": "\u043f\u0430\u0440\u043e\u043b\u044c=abcd1234", "word": false, "mixed": false, "holds": true },
+    { "text": "IBAN: DE89370400440532013000", "word": false, "mixed": false, "holds": true },
+    { "text": "INV-2026-117", "word": true, "mixed": true, "holds": true },
+    { "text": "24.12.2026", "word": true, "mixed": false, "holds": false },
+    { "text": "/start1234", "word": false, "mixed": false, "holds": false },
+    { "text": "https://example.org/a1b2c3", "word": false, "mixed": false, "holds": false },
+    { "text": "https://example.org/?q=a1b2c3d4", "word": false, "mixed": false, "holds": false },
+    { "text": "www.example.org/a1", "word": false, "mixed": false, "holds": false },
+    { "text": "ann1@example.org", "word": false, "mixed": false, "holds": false },
+    { "text": "\u043f\u043e\u0447\u0442\u0430: ann1@example.org", "word": false, "mixed": false, "holds": false },
+    { "text": "", "word": false, "mixed": false, "holds": false }
+  ]
+}

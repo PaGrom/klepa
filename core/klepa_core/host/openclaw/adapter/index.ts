@@ -699,6 +699,8 @@ interface Wait {
   until: number;
   late: number;
   pattern: string;
+  pressed?: boolean; // of a mailbox only (#880): the person said yes to its server
+  form?: string; // of a mailbox only: "word", when nobody says what its passwords look like, or "pattern"
 }
 
 /**
@@ -754,25 +756,58 @@ export class Waits {
         if (typeof at !== "number") throw new Error("not a wait");
         return at;
       }) as [number, number, number, number];
-      return { chat: String(one.chat), since, asked, until, late, pattern: one.pattern };
+      const wait: Wait = { chat: String(one.chat), since, asked, until, late, pattern: one.pattern };
+      if (one.pressed === undefined) return wait;
+      if (typeof one.pressed !== "boolean" || typeof one.form !== "string") throw new Error("not a wait");
+      return { ...wait, pressed: one.pressed, form: one.form };
     });
     return [kept.text, waits];
   }
 
-  /** Core's own rule (Linking._kind), but for a cancel word, which is no secret. */
+  /** Core's own rule (Linking._kind and _kind_of_mail), but for a cancel word, which is no secret. */
   private static claims(wait: Wait, written: string, date: unknown): boolean {
     const plain = written.replace(/\p{Cf}/gu, "").replace(/\p{Zs}/gu, " ").replace(/(?!\t)\p{Cc}/gu, "\n"); // as Core's spaced()
     const line = plain.trim();
     const sent = Math.floor((typeof date === "number" ? date : Date.now()) / 1000);
     const ascii = /^[\x20-\x7e]+$/.test(line);
     const now = wait.asked <= sent && sent <= wait.until;
+    const late = wait.since <= sent && sent <= wait.late;
+    const known = () => ascii && Waits.matches(wait.pattern, line);
+    if (wait.pressed === false) return now && (Waits.isMixed(line) || known());
+    if (wait.form === "word") return now ? Waits.isWord(line) || Waits.holdsMixed(plain) : late && Waits.isMixed(line);
+    if (wait.form !== undefined && !now) return late && known();
     let whole = true; // a pattern this side cannot read: anything may be it
     try {
       whole = (ascii && new RegExp(`^(?:${wait.pattern})$`).test(line)) || Waits.among(wait.pattern, plain, now);
     } catch {}
-    if (whole) return wait.since <= sent && sent <= wait.late;
+    if (whole) return late;
     const mistyped = ascii && line.length <= MISTYPED_CHARS && !line.includes("?") && !line.startsWith("/");
     return mistyped && now;
+  }
+
+  private static matches(pattern: string, line: string): boolean {
+    try {
+      return new RegExp(`^(?:${pattern})$`).test(line);
+    } catch {
+      return true; // one this side cannot read: anything may be it
+    }
+  }
+
+  /** Core's is_word: the whole message could be a password of a form nobody knows. */
+  private static isWord(line: string): boolean {
+    const word = line.trim();
+    if (!/^[\x21-\x7e]{6,64}$/.test(word) || word.startsWith("/")) return false;
+    if (/:\/\/|www\.|\S@\S+\.[A-Za-z]{2}/i.test(word)) return false;
+    return word.length >= 8 || (/[A-Za-z]/.test(word) && /[0-9]/.test(word));
+  }
+
+  private static isMixed(line: string): boolean {
+    return Waits.isWord(line) && /[A-Za-z]/.test(line) && /[0-9]/.test(line);
+  }
+
+  private static holdsMixed(plain: string): boolean {
+    const lines = plain.split(/[\n\u2028\u2029]/).filter((line) => !line.includes("://"));
+    return lines.some((line) => [line, ...[":", "="].filter((mark) => line.includes(mark)).map((mark) => line.slice(line.indexOf(mark) + 1))].some(Waits.isMixed));
   }
 
   /** Core's Field.among: a secret in a text that is more than that. The pattern is one this side can read. */

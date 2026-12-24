@@ -4324,6 +4324,52 @@ test("a pattern this side cannot read holds back every text of its chat", async 
   rmSync(dir, { recursive: true });
 });
 
+test("a password of unknown form is held back by Core's own rule", async () => {
+  const { cases } = JSON.parse(readFileSync(new URL("./word_cases.json", import.meta.url), "utf8"));
+  const now = Math.floor(Date.now() / 1000);
+  const mail = { pattern: "[!-~]{8,64}", form: "word" };
+  const stages: [Record<string, unknown>, string][] = [
+    [{ ...mail, pressed: false, pattern: "[a-z]{4}[ -]?[a-z]{4}[ -]?[a-z]{4}[ -]?[a-z]{4}" }, "mixed"], // before the person said yes to the server
+    [{ ...mail, pressed: true }, "word or holds"],
+    [{ ...mail, pressed: true, until: now - 10 }, "mixed"], // the day after
+  ];
+  for (const [more, held] of stages) {
+    const dir = spoolDir();
+    await waiting(dir, chatWaits(more), async ({ say }) => {
+      for (const one of cases) {
+        const expected = held === "mixed" ? one.mixed : one.word || one.holds;
+        assert.equal((await say(one.text))?.handled === true, expected, `${held}: ${JSON.stringify(one.text)}`);
+      }
+      assert.equal((await say("abcd efgh ijkl mnop"))?.handled === true, more.pressed === false, held);
+    });
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("before the person said yes to a server nothing but a password alone is held back, and nothing once it is over", async () => {
+  const dir = spoolDir();
+  const now = Math.floor(Date.now() / 1000);
+  const early = { form: "pattern", pressed: false };
+  await waiting(dir, chatWaits(early), async ({ say }) => {
+    assert.equal((await say("abcd efgh"))?.handled, true);
+    for (const text of ["yes", "abcd efg", "it is abcd efgh"]) assert.equal(await say(text), undefined, text);
+  });
+  rmSync(dir, { recursive: true });
+  const over = spoolDir();
+  await waiting(over, chatWaits({ ...early, until: now - 10 }), async ({ say }) => assert.equal(await say("abcd efgh"), undefined));
+  rmSync(over, { recursive: true });
+});
+
+test("a day after a yes with a known form, only the secret alone is held back", async () => {
+  const dir = spoolDir();
+  const now = Math.floor(Date.now() / 1000);
+  await waiting(dir, chatWaits({ form: "pattern", pressed: true, until: now - 10 }), async ({ say }) => {
+    assert.equal((await say("abcd efgh"))?.handled, true);
+    assert.equal(await say("password: abcd efgh"), undefined);
+  });
+  rmSync(dir, { recursive: true });
+});
+
 const CACHE = Symbol.for("openclaw.telegram.messageCacheBuckets");
 
 /** OpenClaw's own memory of Telegram messages, as its Telegram plugin keeps it (2026.12.16). */
