@@ -32,7 +32,7 @@ flowchart LR
             AL[Adapter link + Core's tools<br>Unix socket, HMAC]
             SV[Supervisor<br>STARTING / RUNNING / HOLD / STOPPED]
             EP[Egress proxy<br>model API only]
-            SBC[Service bot<br>alerts, daily line, buttons]
+            SBC[Service bot<br>alerts, status card, buttons]
         end
         subgraph gw["OpenClaw gateway: klepa.gateway (launchd), Node"]
             CH[Telegram channel]
@@ -67,7 +67,7 @@ flowchart LR
 - **Supervision** (stage 1c). Core starts, holds and stops the host gateway: RUNNING, HOLD, STOPPED.
 - **Egress proxy** (stage 1c). The host's other HTTP traffic may reach only the model API. It fails closed.
 - **Storage.** `core.db`, the originals, the documents folder, signed cards and signed snapshots.
-- **Service bot.** Alerts, the daily line and a Status button for the owner, with no model behind them.
+- **Service bot.** Alerts, the pinned status card and a Status button for the owner, with no model behind them.
 - **Watchdog.** A tiny launchd job that can only send a fixed alarm.
 - **Maintenance agent** (stage 7). It works in a strict mode, and Core executes its plan from an allow-list.
 
@@ -260,7 +260,7 @@ It is signed with HMAC-SHA256 over canonical JSON. A card without a valid signat
 
 **It may hang.** A stalled sync client, a network volume that went away or an unanswered macOS prompt can block a file call for minutes. Every call into the folder therefore runs on a worker thread, one at a time, with a timeout (20 seconds, 10 minutes for copying or pruning snapshots); while one call hangs, the others fail at once. Core's event loop never waits on the folder. A problem is reported to the owner once it has lasted five minutes, because at login the volume may mount after Core starts.
 
-**Conflicts.** If the documents folder already holds different bytes under Core's name, the copy is marked as a conflict. It counts in the daily line and is tried again after each restart, once the conflict is cleared.
+**Conflicts.** If the documents folder already holds different bytes under Core's name, the copy is marked as a conflict. It counts on the status card and is tried again after each restart, once the conflict is cleared.
 
 **Snapshots (D24).**
 - Every night (03:30 by default) `VACUUM INTO` writes a consistent copy of `core.db` on the local disk.
@@ -313,7 +313,7 @@ flowchart LR
     writes the missing files, and a file already there with other bytes raises its own alert (`privacy_mirror_failed`). The mirror runs on its own, so a snapshot copy that keeps failing never stops it. The manifest's head is read from the snapshot's own copy, never from the live database.
 
   The mirror outlives `core.db`, so a restore from an older snapshot can apply what was hidden after it.
-- **The head** (`seq` and `hash`) goes into every snapshot manifest and the daily line (`privacy: #12 3fa1b2c4`). At
+- **The head** (`seq` and `hash`) goes into every snapshot manifest and onto the status card (`journal 12 3fa1b2c4`). At
   a restore the owner types it from there, so a journal cut short or swapped for an older one is caught.
 
 ```mermaid
@@ -323,7 +323,7 @@ flowchart LR
     T --> J[(privacy_journal: seq, prev, hash, signature)]
     J -- each copy pass --> D[documents/_klepa/privacy/seq.json]
     J -- head --> S[snapshot manifest]
-    J -- head --> L[daily line]
+    J -- head --> L[status card, on Telegram]
     D -. restore applies entries after the snapshot's head .-> R[restore, stage 4c part 4B]
 ```
 
@@ -333,8 +333,8 @@ stopped (`service uninstall`).
 
 1. **Check.**
    - The snapshot's signature, SHA-256 and integrity are verified.
-   - The owner types two numbers from the service bot's latest daily line: the snapshot number and the privacy
-     journal (`#12 3fa1b2c4`). Core never takes them from Telegram, whose history it cannot read and which a
+   - The owner types two numbers from the service bot's pinned status card (with none pinned, from the latest status
+     message or daily line): the snapshot number and the privacy journal (`12 3fa1b2c4`; a `#` before it is fine). Core never takes them from Telegram, whose history it cannot read and which a
      captured account could change.
    - Three things are a rollback, and the restore goes on only if the owner types `ROLLBACK`:
      - a snapshot older than the typed number;
@@ -400,7 +400,7 @@ flowchart TD
     A[service uninstall] --> B[restore --snapshot]
     B --> C{signature, sha256, integrity}
     C -- bad --> X[refused, nothing changed]
-    C -- ok --> D[owner types snapshot number and journal from the daily line]
+    C -- ok --> D[owner types snapshot number and journal from the status card]
     D --> E{older snapshot / journal short / broken?}
     E -- yes --> F{owner types ROLLBACK?}
     F -- no --> X
@@ -668,7 +668,7 @@ health, below).
   came up before the network, or before its own Bot API server) is tried again on its own after 2 s, doubling up to a
   minute (`topics_start`, also while a restore holds), and by each send: at once when the connection was refused, a
   minute later after a timeout or a conflict. "Too many requests" is no refusal either: it is tried again after the
-  time Telegram names. In one-bot mode the first status line waits for that answer,
+  time Telegram names. In one-bot mode the first status waits for that answer,
   so it opens the System tab instead of landing in the plain chat.
 - **The guard needs no start.** Telling a known tab from an unknown one only reads the stored ids, so it works even
   while the start waits for the network.
@@ -728,7 +728,7 @@ Code: `klepa_core/servicebot.py`, `klepa_core/alerts.py`, `klepa_core/health.py`
     message in the System tab, a reply to one of its messages, and a press of one of its buttons (a `button_action`
     whose message was sent by the service outbox). They are marked done with the note `service` and never reach the
     model, the host queue or the quick-answer path. Another member's update never counts, whatever its thread.
-    The service part's work is handed over as a task, not awaited: a status line probes the disk and `pmset`, and
+    The service part's work is handed over as a task, not awaited: a status probes the disk and `pmset`, and
     the family's updates and presses do not wait for it. Each task waits for the one before, so answers keep their
     order, and neither loop takes an update that is in hand. At stop it has five seconds to finish (a press that
     left the HOLD still answers its button); what is left stays `new`. A failure around it (the journal, the
@@ -739,14 +739,14 @@ Code: `klepa_core/servicebot.py`, `klepa_core/alerts.py`, `klepa_core/health.py`
   - **A reply with no record.** A reply to a message of the bot that starts with the mark, or that was in the System
     tab, is the service part's too: the watchdog's notices have no outbound row.
   - **A System tab that is gone** is made again on the next service send, as the Klepa tab is.
-  - **The first start** queues a status line once (key `status:system-tab`), so the System tab is there and the
+  - **The first start** sends the status card once (key `status:system-tab`), so the System tab is there and the
     owner has somewhere to write.
   - **Setup** asks one bot or two, one bot by default, and states the price ([setup](setup.md)).
   - **Binding.** None: the owner's chat with the family bot is the service chat, and `service-bot bind` refuses to
     run (it would poll the family bot and lose the family's messages).
   - **Back to two bots.** The old System tab stays in Telegram but becomes an unknown tab: a message there gets the
     `topic_unknown` answer and never reaches the model. **Back to one bot again**, the same tab is the System tab
-    again; the first start's line, sent once for good, does not come a second time.
+    again; the first start's status, sent once for good, does not come a second time.
   - **The price** (stated at install). A family bot that is broken cannot report itself: a revoked token or another
     program polling it (`channel_dead`) is noticed but cannot be told. The watchdog has the same limit.
 
@@ -771,7 +771,7 @@ flowchart TD
 - every send is an event in the log.
 
 **Alerts,** at most one per class per period:
-- the documents folder is unavailable, macOS denies access, or the folder does not answer (the last two name the interpreter to allow; a folder that hangs often means a macOS prompt is waiting for an answer). It is told once the problem has lasted the grace period; a failure nothing followed for two grace periods is an old one, and a new blip starts its own clock. Alerts and the status line name the errno with the class ("OSError: ENOSPC"). A copy pass stops at the first error of the folder itself;
+- the documents folder is unavailable, macOS denies access, or the folder does not answer (the last two name the interpreter to allow; a folder that hangs often means a macOS prompt is waiting for an answer). It is told once the problem has lasted the grace period; a failure nothing followed for two grace periods is an old one, and a new blip starts its own clock. Alerts and the status card name the errno with the class ("OSError: ENOSPC"). A copy pass stops at the first error of the folder itself;
 - Telegram refuses the family bot's polling: a revoked token at once; a Conflict (another program polls the bot) only when four come in a row, about two minutes, since one right after a poll the network dropped is Core's own request Telegram still holds;
 - the daily snapshot failed (one that failed with an error Core caught is taken again from the copier's loop, every five minutes, three times in all);
 - the privacy journal cannot be mirrored into the documents folder, because another file is there under an entry's name (`privacy_mirror_failed`; mirroring goes on independently of snapshot copies);
@@ -876,26 +876,77 @@ sequenceDiagram
     C->>G: the gateway with the new model, through its start gate
 ```
 
-**The daily line.** Once a day (09:00 by default; skipped when all is well and a status line went out less than 12
-hours before and reached Telegram, such as the first start's one: `alert_state` `status_line`; one that needs
-attention always goes) the bot sends one line: the host's state; the last intake; the newest snapshot's
-generation, hash and integrity; the state of the documents folder; the counts of waiting copies, copy conflicts
-and sends left unconfirmed in the last 48 hours; family messages Core failed to send in the last 48 hours (a send,
-not an edit or an unbutton, which lose nothing; not the host's answers, whose refusal has its own alert; not a member
-who blocked the bot, said below, or a message taken back); inbound updates still unhandled an hour after they
-arrived; readings running for over six hours or queued for over a day; originals whose reading failed, kept but with
-nothing searchable from them (sending the file again reads it again); all by count, never by name or text; free disk space where Core keeps its data (under 5 GB
-needs attention); whether the Mac's sleep is disabled (`pmset -g`: `SleepDisabled 1`; allowed needs attention,
-unknown does not; probed in a thread, since `pmset` may take its whole five-second timeout); the privacy journal's head, `seq` and the first 8 hex of its hash, which the owner types at a restore; and when the watchdog last ran ("Needs attention" after 15 minutes
-without a round: then the watchdog itself is not running); the daily full path's last result (below); and the members
-who blocked the family bot (Delivery). It says "Needs attention" when any of these is wrong. A missing line
-means trouble. The Status button under the line sends a fresh one. Its id is one-time, 128-bit, and bound to the chat,
-the message and a lifetime of a week. Pause sits next to Status, or Resume while the host is
-paused or Core stopped it. The reply to any other word in the service chat carries the same buttons.
+**The status card** (#858; `klepa_core/statuscard.py`, `ServiceBot._put_card`). One pinned message in the owner's
+service chat says how things are. Once a day (`daily_line_at`, 09:00 by default) Core looks at everything and edits
+it. An edit notifies nobody, so when all is well the owner hears nothing. When something is wrong, a message of its own
+comes as well, with only what is wrong and what to do.
 
-**Needs attention (#398).** Besides the counts in the line, the service bot sends the owner a list, checked every ten
+What the card says, each on a line of its own, with dates in words and never "today", since it stands as it is when
+Core does not run:
+
+- the headline, "All good" or "Needs attention", and when it was last checked. A time older than this morning's means
+  that Core does not run;
+- what is wrong, one point each, and once under them how to restart when one asks for it: the host paused, held,
+  stopped or starting; the documents folder away; copies that met other files; the newest snapshot damaged, or none for
+  48 hours; sends left unconfirmed, and family messages Core failed to send, in the last 48 hours (a send, not an edit,
+  an unbutton or a pin, which lose nothing; nor the card's own send; not the host's answers, whose refusal has its own
+  alert; not a member who blocked the bot, said apart, or a message taken back); inbound updates still unhandled an hour
+  after they arrived; readings running for over six hours or queued for over a day; originals whose reading failed; less
+  than 5 GB free where Core keeps its data; the Mac allowed to sleep (`pmset -g`: `SleepDisabled 1`; unknown is no
+  trouble; probed in a thread, since `pmset` may take its whole five-second timeout); the watchdog silent for 15
+  minutes; the daily full path (below); the members who blocked the family bot;
+- the last message from the family, the newest good snapshot's time, the free disk space, and what is not zero of:
+  copies that wait, notes not yet cleared of what was forgotten;
+- for a restore, last: that snapshot's number and the privacy journal's head, `seq` and the first 8 hex of its hash.
+  They are on Telegram because the Mac may be gone. The owner types them.
+
+All by count, never by name or text. The message leaves out two kinds of trouble that the card shows: undelivered
+messages and unread files, which the list below tells one by one, and a host that is starting, which needs nobody.
+
+```mermaid
+flowchart TD
+    D[09:00: the daily check] --> C{a card in this chat,<br>by this bot, in this tab?}
+    C -- yes --> E[edit it: no notification]
+    C -- no --> N[send it silently,<br>pin it when it has arrived]
+    D --> W{something the list<br>does not tell?}
+    W -- yes --> M[a new message:<br>what is wrong, what to do]
+    W -- no --> Q[nothing is written]
+    P[a button on the card] --> E
+    E -- Telegram: not found,<br>or cannot be edited --> N
+    ST["/start"] --> S[a new card below,<br>the old one unpinned]
+    R[restore from a snapshot] --> H[HOLD over, host up] --> S2[a new silent card,<br>the snapshot's one unpinned]
+```
+
+- **One card.** `host_setting` `status_card` keeps the bot, the chat, the tab, the message and the outbox keys of its
+  last text and of its pin, so a restart or an upgrade goes on with the same card. Message ids are each bot's own: a card
+  of another bot or chat is no card. The first text is a silent send (`disable_notification`); `card_forever` looks
+  every 15 seconds whether it arrived, and pins it. A send still waiting is replaced by a newer one, and one that got no
+  answer from Telegram is not repeated until the next check.
+- **Pinned once.** `pinChatMessage` goes through the outbox like a send. In a private chat Telegram notifies nobody of a
+  pin; it leaves a line "pinned a message", so the pin is repeated only with the next text after Telegram refused it or
+  did not answer. The bot's own line is no message for Core or the model.
+- **Gone.** The Bot API sets no time limit for a bot's edits of its own messages. Only an edit refused with "message to
+  edit not found", "message can't be edited" or `MESSAGE_ID_INVALID` means that the card is gone, and then a new one
+  comes silently. Another refusal, or no answer, brings no second card. An owner who cleared the chat on their side only
+  is not told to the bot, and its edits go on; `/start` brings a new card.
+- **No old text over a new one.** A newer text takes back the edits of the card that still wait, and `card_forever`
+  takes back one that fell back to waiting later.
+- **Its buttons.** Status, and Pause, or Resume while the host is paused or Core stopped it. Each id is one-time,
+  128-bit, and bound to the chat, the message and a lifetime of a week. Every text brings fresh ones. A press edits the
+  card in place. An expired, spent or voided button on the card only refreshes it, so a card that stood for more than a
+  week still works. Under any other message a press answers with a message below, and the card is edited too, as with
+  `/status` in words; before there is a card, that answer becomes it. The reply to any other word in the service chat
+  carries the same buttons.
+- **A card made during a start** is edited once the host is up, so it does not say "is starting" until the next day.
+- **Restore.** A snapshot's card may have been replaced since it was taken, and its buttons are void. The restore marks
+  it as old: when the HOLD is over and the host is up, a new card comes silently and the old one is unpinned. In the
+  HOLD the answers to `/status` and presses are ordinary messages.
+- **Off.** With `daily_line_at = "off"` there is no card, and every Status is an ordinary message.
+- **From before.** Daily lines already in the chat stay. The first check after the upgrade sends the card.
+
+**Needs attention (#398).** Besides the counts on the card, the service bot sends the owner a list, checked every ten
 minutes: each family message Core failed to send in the last 48 hours (to whom and when, never its text; the same
-sends as the line counts), then each original whose reading failed (by its name, cut at 80 characters, or as "a
+sends as the card counts), then each original whose reading failed (by its name, cut at 80 characters, or as "a
 private file" of a member for another member's personal space); newest first, so a new item shows above a long list.
 It goes at once when it holds an item not told before, and otherwise again only a day after it was last told; an item
 leaving it (a send aging out of its 48 hours, one file read again) tells nothing new (#401). `alert_state` keeps when it
@@ -904,7 +955,7 @@ counted; nothing sent or marked while the owner's service chat is not bound. A t
 never stopping the list. Sending a file again reads it again, which takes it off the list. A file that can never be
 read (damaged, password-protected) is taken off by the list's button "Stop listing these files". The button and the
 line on sending a file again come only when the list has room for an unread original: undelivered messages go first. The button carries the records the list showed, and only those get
-`evidence.unread_set_aside_at`, so they leave the list and the line's count; a file whose reading failed after the list
+`evidence.unread_set_aside_at`, so they leave the list and the card's count; a file whose reading failed after the list
 went is not touched. They stay kept. Another file that fails later is listed, and so is a set-aside file sent again
 whose reading fails again: the new reading clears the mark (#401).
 
@@ -980,13 +1031,13 @@ before the session forget. A test file goes the way a family's document goes, in
 - **find:** the live search, in space `test`, finds the record by the token, and its text holds it.
 - **delete:** every row (`job`, texts, index, scan pages, readings, the record) and the file go.
 
-The result is kept in `host_setting` `full_path` and shown in the daily line: `ok HH:MM`, "waited for the queue"
+The result is kept in `host_setting` `full_path` and shown on the status card only when it is not well: waiting for the queue
 (still queued after 30 minutes: no alert), or "failed at <step>", which needs attention and raises
 `full_path_failed` with the step in the family's language. Waits in a row are counted: the third one in a row needs
 attention, since the readers never get to the test file. A last result older than 48 hours shows as "not run since
-<time>" and needs attention too: the check stopped running. With `full_path_at = "off"` the field says "off". No
+<time>" and needs attention too: the check stopped running. With `full_path_at = "off"` the card says nothing of it. No
 person's folder and no shared folder may be `_test`: the config refuses it. The full path is the last daily job, so a catch-up run
-never holds back the snapshot or the line behind it. A check cut short leaves its record; the next check deletes it first, unless its reading still
+never holds back the snapshot or the daily check behind it. A check cut short leaves its record; the next check deletes it first, unless its reading still
 runs. `test` is in nobody's list of spaces: people's spaces come from the config. Schema 23 added the kind `test` to
 `space` by a rebuild, foreign keys off while it ran.
 
@@ -1001,16 +1052,16 @@ flowchart LR
     N -- no --> F2[failed: search]
     N -- yes --> O[ok]
     X & F & F2 & O --> D[delete record, rows and file]
-    D --> L[result in the daily line; alert on failure]
+    D --> L[result kept; alert on failure]
     L --> A{needs attention?}
-    A -- failed, 3rd wait in a row, or older than 48 h --> Y[line: Needs attention]
+    A -- failed, 3rd wait in a row, or older than 48 h --> Y[card and message: Needs attention]
 ```
 
 **The documents probe.** Core writes, reads back, lists and removes a small file with a unique name. Listing matters:
 macOS lets a background process without permission write a known path in a protected folder but refuses to list it.
 
 **Daily jobs** run once a day after their time, and once on wake after sleep or downtime. A job is marked as run
-before it starts, so a job that brings Core down is not repeated in a loop. They are: `snapshot` and `daily_line` (their
+before it starts, so a job that brings Core down is not repeated in a loop. They are: `snapshot` and `daily_line` (the daily check behind the status card; their
 configured times), `forget_sessions` (04:15), `voice_retention` (04:45, #392), `week_summary` (09:00: the month on the 1st to 3rd, the week on other Mondays), `workflows` (09:05, the yearly summaries)
 and `full_path` (its configured time, last).
 
@@ -3230,7 +3281,7 @@ sequenceDiagram
 - **Long notes** go in parts of 40,000 characters, one after another; nothing goes before the last part has ended. One look takes at most twenty things, and the rest wait for the next one.
 - **The search still knows the line.** `memory_search` answers from OpenClaw's index of the notes and does not wait for it to be refreshed; after a start of the gateway only the first search has it refreshed, and that one answers from the old index. So from a line's removal that member's turns get no `memory_search`: the plugin asks Core at each call, a turn that began before is refused too, and no answer from Core is a refusal. `memory_get` and `MEMORY.md` in the prompt read the files. Core asks the gateway's `memory.search` for the line itself, which has the index refreshed, two seconds after the removal and then every two seconds, after a minute every thirty. The search is on again (`notes_search_on`) once an answer comes from a refreshed index and has no such line in it, unless an equal one still stands in a note on purpose: about three seconds. That is kept on the line (`note_line.unfound_at`), so a restart goes on where it was. After ten minutes with a running gateway the owner is told (`notes_search_off`, once a week), and the search stays off. For somebody who left there is no agent to ask: their search is off when they return, until then.
 - **Undo** puts the lines back at the end of their files, a line named for two things with the last of the two undone, and never one that is there already. Lines of a note that cannot be written then wait for another undo. The lines are kept for that in `note_line`, written before the file is changed, so a crash loses none. A start of Core changes no note: it begins an unfinished look anew.
-- **When it does not work,** after three tries that end without an answer, or with more than ten lines in another member's notes, the row is `failed` and the asker hears once, in their own chat and outside quiet hours, that it may still come up. The first kind is tried again a day later, and so on. A note that cannot be read (not UTF-8, over 4 MB) counts as such a failure. The owner's status line counts such rows and stays good, since nothing is broken. A look waits while OpenClaw's own flush or review runs on that agent.
+- **When it does not work,** after three tries that end without an answer, or with more than ten lines in another member's notes, the row is `failed` and the asker hears once, in their own chat and outside quiet hours, that it may still come up. The first kind is tried again a day later, and so on. A note that cannot be read (not UTF-8, over 4 MB) counts as such a failure. The owner's status card counts such rows and stays good, since nothing is broken. A look waits while OpenClaw's own flush or review runs on that agent.
 - **Told again:** somebody who tells Klepa the same thing after forgetting it makes a new fact. A look for the forgotten one that is still to come may take the new note's line out; the new fact stays.
 - **The talk begins anew** (`klepa_core/host/forgetreset.py`), because the running conversation still holds the thing: the model could bring it up, and a flush could note it once more. Once the notes are looked through, Core asks the gateway for `sessions.reset`, without a delete, of the chat's session and each topic's. Nothing said before reaches the model again, and the text stays on the disk; OpenClaw's own nightly reset would carry the last messages over. A session that is not there is not made, and the forget does not wait for it. What Klepa saved stays. Then the notes are looked through a second time.
 - **When:** at the chat's next quiet hour, day or night. Its last message is an hour old, no turn of it is live, none of its messages waits for an answer, and OpenClaw writes no note on that agent. A failed reset is tried again an hour later. One reset serves everything forgotten until then. It is written down, so a restart does not repeat it, and an undo before it drops it.
@@ -3912,7 +3963,7 @@ a send to a member's own chat with 403 once she blocked the family bot. The send
 `member_blocked_bot` and alert `member_blocked` to the owner, naming her: what was not delivered is not sent again.
 Later sends to her are still tried, one quick refused call each, so an unblock made in Telegram's settings without a
 message is noticed by the next send that goes through. That send, or any message or press from her in her own chat,
-clears it (`member_unblocked_bot`). The daily line names who blocked the bot. A 403 in any other chat is an ordinary
+clears it (`member_unblocked_bot`). The status card names who blocked the bot. A 403 in any other chat is an ordinary
 failure.
 
 ```mermaid
@@ -3922,7 +3973,7 @@ flowchart LR
     B --> N{already blocked?}
     N -- no --> A[blocked_chat row<br/>alert to the owner]
     N -- yes --> L
-    A --> L[daily line names her:<br/>Needs attention]
+    A --> L[the status card names her:<br/>Needs attention]
     R -- confirmed --> C[block cleared]
     M[her message or press] --> C
 ```
@@ -4178,7 +4229,7 @@ flowchart LR
   - S28 — hostile file names;
   - S36 — a shuffled and repeated album;
   - also: files that are too large, an unavailable or missing documents folder, a truncated download, a full disk and a restart in the middle of an album.
-- **Acceptance scenarios for stage 1b** (`tests/test_acceptance_stage1b.py`): an album whose private caption arrives after the first receipt; the snapshot and the daily line once a day across a restart; the documents folder missing at start and gone in the middle of a run; a revoked family bot token; a single Conflict after a lost poll alerting nobody, and one that goes on alerting the owner (these three on a held Core: Core polls the family bot only in a restore's hold); a restart after a crash; strangers and family members writing to the service bot; a broken service bot token, which the family bot tells the owner; a failing service loop; the service token never on disk.
+- **Acceptance scenarios for stage 1b** (`tests/test_acceptance_stage1b.py`): an album whose private caption arrives after the first receipt; the snapshot and the daily check once a day across a restart; the documents folder missing at start and gone in the middle of a run; a revoked family bot token; a single Conflict after a lost poll alerting nobody, and one that goes on alerting the owner (these three on a held Core: Core polls the family bot only in a restore's hold); a restart after a crash; strangers and family members writing to the service bot; a broken service bot token, which the family bot tells the owner; a failing service loop; the service token never on disk.
 - **Acceptance scenarios for stage 1c, Core's side** (`tests/test_acceptance_stage1c.py`), on a `ChannelCore` with the fake adapter plugin (`tests/fakeadapter.py`):
   - S14 — unsigned or foreign adapter messages change nothing;
   - Pause and Resume from the service bot: the hold's reply, then the replay of what waited as an agent run in the person's session;
@@ -4307,7 +4358,7 @@ A stage is done when its acceptance scenarios pass on the test stand.
 | 1c | A dedicated OpenClaw install with a reference config; egress proxy; a host-facing Telegram API with a fake token (gone since #442); adapter plugin with heartbeat; supervision with a live probe at start. **Done.** |
 | 2 | Processing. 2a: the model answers with Core's instruction and Core's signed tools (search, get, send an original); replies as text only; a model probe at start. **Done.** 2b: transcription, OCR (until 2c-2) and document text in a sandbox, kept as texts that search finds (**done**); the attachment given to the host as text, with the chat's order, an interim answer and cancel, people known to the host by stand-ins, and Core's instruction as the whole system prompt (**done**). 2c-1: photos of a document to a PDF in the order the model reads, after its answer (**done**). 2c-2: pictures to the model (view_page, view_draft), its background reading of photos and scanned pages into search (no OCR), titles, the PDF at once with its copy waiting for its albums (**done**, live run pending). |
 | 3 | Knowledge. 3a: facts with checked quotes and versions, entities, each person's habits learned from their own words, corrections, conflicts, recall, forget with a button for many, the disclosure log. 3b: the archive read for facts in the background. 3c: the old Klepa's knowledge brought over. `make_private` waits (rare). |
-| 4 | 4a: reminders delivered by Core (**done**). 4b: "until done", fact binding, "this week", expiry (**done**). 4c: watchdog (**done**), self-checks: silence, the daily line's journal, readings, disk and sleep, and the daily full path in the `test` space (**done**), repair step 1 (**done**), fenced delivery (**closed**: rules kept by one sender, a blocked bot shown; leases wait for a second sender), the signed privacy journal and restore from a snapshot, with the gateway's sessions forgotten after it (**done**) (a restored row whose file a merge removed is relinked through `merged_record`, #62). |
+| 4 | 4a: reminders delivered by Core (**done**). 4b: "until done", fact binding, "this week", expiry (**done**). 4c: watchdog (**done**), self-checks: silence, the privacy journal's head shown daily, readings, disk and sleep, and the daily full path in the `test` space (**done**), repair step 1 (**done**), fenced delivery (**closed**: rules kept by one sender, a blocked bot shown; leases wait for a second sender), the signed privacy journal and restore from a snapshot, with the gateway's sessions forgotten after it (**done**) (a restored row whose file a merge removed is relinked through `merged_record`, #62). |
 | 5 | Workflows the family teaches by example, with versions, owner approval and rollback: on a document, a pack on request, a yearly summary, names by a pattern (**done**). Auto-run without a press waits. |
 | 6 | The move from the old Klepa: its reminders, habits, facts and archive, in one evening, with a way back for a week. **Done.** |
 | Modules | Abilities added without a change to Core ([Modules](#modules)). The hub, the owner's card, needs between modules, `weather`: **done**. Next: linking an account and mail; then a proactive look twice a day, spreadsheets, a catalog. |

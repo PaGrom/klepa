@@ -1,6 +1,6 @@
-"""What the owner sees: the documents folder probe and the status line (docs/architecture.md: Service bot).
+"""What the owner sees: the documents folder probe and the status card (docs/architecture.md: The status card).
 
-The line carries counts, times and hashes only: no file names, captions or other family data.
+The card carries counts, times and hashes only: no file names, captions or other family data.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ JOB_QUEUED_LATE_SECONDS = 24 * 3600.0
 DISK_LOW_BYTES = 5 * 10**9
 PMSET_TIMEOUT_SECONDS = 5.0
 WATCHDOG_LATE_SECONDS = 900.0  # three missed rounds of five minutes: the watchdog itself is not running
-UNKNOWN_WINDOW_SECONDS = 48 * 3600  # an unconfirmed send is reported in the daily lines of two days
+UNKNOWN_WINDOW_SECONDS = 48 * 3600  # an unconfirmed send is shown for two days
 
 
 @dataclass(frozen=True)
@@ -141,7 +141,7 @@ def watchdog_seen(data_dir: Path, now: float) -> float | None:
 
 @dataclass(frozen=True)
 class Environment:
-    """What the line reports about the Mac: free bytes where Core keeps its data, and whether sleep is disabled."""
+    """What the card reports about the Mac: free bytes where Core keeps its data, and whether sleep is disabled."""
 
     disk_free: int | None
     sleep_disabled: bool | None
@@ -155,7 +155,30 @@ UNDELIVERED = (
     "AND method IN ('sendMessage', 'sendDocument', 'sendPhoto') "
     "AND COALESCE(last_error, '') NOT IN ('blocked', 'withdrawn', 'restore', 'snapshot') AND updated_at >= ?"
 )
+# A send nobody confirmed. An edit or a pin loses nothing, and a status card that was lost is sent again (#858).
+UNCONFIRMED = (
+    "state = 'UNKNOWN' AND method NOT IN ('editMessageText', 'editMessageReplyMarkup', 'pinChatMessage', "
+    "'unpinChatMessage') AND NOT (bot = 'service' AND substr(idempotency_key, 1, 5) = 'card:') AND updated_at >= ?"
+)
+TROUBLE_CUT = 400  # and all of them, so that the card with its restore numbers fits one message of 4096
+TROUBLES_CUT = 2800
 NAME_CUT = 80  # a long file name is cut, so a full list still fits one message
+
+
+@dataclass(frozen=True)
+class Trouble:
+    text: str  # what is wrong and what to do
+    told: bool  # the morning's message tells it; the rest is only on the card
+    restart: bool  # it asks for a restart: how is said once, under them all
+
+
+@dataclass(frozen=True)
+class Check:
+    """One look at everything (#858): the status card's text, and what to write to the owner, if anything."""
+
+    card: str
+    message: str | None
+    ok: bool
 
 
 class Health:
@@ -176,7 +199,7 @@ class Health:
         self.conn = conn
         self.journal = journal
         self.clock = clock
-        self.host_state = host_state  # the service text key of the gateway's state, when a host is set up
+        self.host_state = host_state  # the gateway's state, by its name in the texts, when a host is set up
         self.tz = ZoneInfo(cfg.timezone)
 
     def _local(self, iso: str) -> str:
@@ -188,110 +211,147 @@ class Health:
     def _count(self, sql: str, *args: object) -> int:
         return int(self.conn.execute(sql, args).fetchone()[0])
 
-    def _snapshot(self, now: float) -> tuple[str, bool]:
-        """The newest snapshot as the line shows it, and whether snapshots are healthy."""
-        loc = self.cfg.locale
-        row = self.conn.execute(
-            "SELECT generation, sha256, integrity FROM snapshot WHERE sha256 IS NOT NULL "
+    def _snapshot(self, now: float) -> tuple[sqlite3.Row | None, Trouble | None]:
+        """The newest good snapshot, the one a restore can use, and what is wrong with snapshots."""
+        good: sqlite3.Row | None = self.conn.execute(
+            "SELECT generation, created_at FROM snapshot WHERE sha256 IS NOT NULL AND integrity = 'ok' "
             "ORDER BY generation DESC LIMIT 1"
         ).fetchone()
-        if row is None:
-            text = loc.service_text("no_snapshot")
-        else:
-            integrity = loc.service_text("ok") if row["integrity"] == "ok" else str(row["integrity"])
-            text = loc.service_text(
-                "snapshot", generation=row["generation"], hash=str(row["sha256"])[:8], integrity=integrity
-            )
-            if row["integrity"] != "ok":
-                return text, False
+        newest = self.conn.execute(
+            "SELECT integrity FROM snapshot WHERE sha256 IS NOT NULL ORDER BY generation DESC LIMIT 1"
+        ).fetchone()
+        if newest is not None and newest["integrity"] != "ok":
+            return good, self._trouble("snapshot_broken")
         if self.cfg.snapshot_at is None:
-            return text, True  # snapshots are off
-        newest_good = self.conn.execute("SELECT MAX(created_at) FROM snapshot WHERE integrity='ok'").fetchone()[0]
+            return good, None  # snapshots are off
         first_start = self.conn.execute("SELECT MIN(at) FROM event_log WHERE kind='core_started'").fetchone()[0]
-        since = newest_good or first_start
-        return text, since is None or now - datetime.fromisoformat(since).timestamp() <= SNAPSHOT_MAX_AGE_SECONDS
+        since = first_start if good is None else good["created_at"]
+        if since is None or now - datetime.fromisoformat(since).timestamp() <= SNAPSHOT_MAX_AGE_SECONDS:
+            return good, None
+        return good, self._trouble("snapshot_old", restart=True)
+
+    def _trouble(self, key: str, *, told: bool = True, restart: bool = False, **fields: object) -> Trouble:
+        return Trouble(self.cfg.locale.service_text(f"trouble_{key}", **fields), told, restart)
+
+    def _moment(self, at: str | float) -> str:
+        """A date in words and never "today": the card stands as it is when Core does not run."""
+        try:
+            moment = datetime.fromtimestamp(at, self.tz) if isinstance(at, float) else datetime.fromisoformat(at)
+        except (TypeError, ValueError):
+            return "?"
+        local, loc = moment.astimezone(self.tz), self.cfg.locale
+        month = loc.service_text("card_months").split(", ")[local.month - 1]
+        return loc.service_text("card_moment", day=local.day, month=month, time=local.strftime("%H:%M"))
 
     def environment(self) -> Environment:
         """Probe the Mac. It runs programs and touches the disk, so the service bot calls it in a thread."""
         return Environment(self.disk_free(self.cfg.data_dir), self.sleep_disabled())
 
-    def line(self, probe: Probe, env: Environment | None = None) -> tuple[str, bool]:
-        """The status line, and whether everything checked is fine."""
-        loc = self.cfg.locale
+    def check(self, probe: Probe, env: Environment | None = None) -> Check:
+        """What the owner is shown: the status card, and the message for when something is wrong."""
         now = self.clock()
-        last = self.journal.last_received_at()
-        pending = self._count("SELECT COUNT(*) FROM evidence WHERE copy_state='pending'")
-        failed = self._count("SELECT COUNT(*) FROM evidence WHERE copy_state='failed'")
-        window = datetime.fromtimestamp(now - UNKNOWN_WINDOW_SECONDS, UTC).isoformat(timespec="milliseconds")
-        unknown = self._count("SELECT COUNT(*) FROM outbound WHERE state='UNKNOWN' AND updated_at >= ?", window)
-        snapshot, snapshot_ok = self._snapshot(now)
-        host = "host_off" if self.host_state is None else self.host_state()
-        host_ok = host in ("host_off", "host_running")
+        env = self.environment() if env is None else env
+        good, snapshot = self._snapshot(now)
+        troubles = [
+            *self._host(),
+            *([] if probe.ok else [self._trouble("documents", error=probe.label)]),
+            *([] if snapshot is None else [snapshot]),
+            *self._machine(now, env),
+            *self._counted(now),
+            *self._full_path(),
+        ]
+        names = {m.person_id: m.name for m in self.cfg.members}
+        if blocked := [names.get(person, person) for person in blocked_people(self.conn)]:
+            troubles.append(self._trouble("blocked", people=", ".join(blocked)))
+        loc = self.cfg.locale
+        head = loc.service_text("attention" if troubles else "all_good")
+        parts = [f"{head}\n{loc.service_text('card_checked', at=self._moment(now))}"]
+        if troubles:
+            parts.append(self._listed(troubles))
+        if facts := self._facts(good, env):
+            parts.append("\n".join(facts))
+        if good is not None:
+            privacy = privacy_head(self.conn)  # the owner types it at a restore (stage 4c part 4A)
+            parts.append(
+                loc.service_text(
+                    "card_restore", generation=good["generation"], seq=privacy["seq"], hash=str(privacy["hash"])[:8]
+                )
+            )
+        told = [trouble for trouble in troubles if trouble.told]
+        message = f"{head}\n\n{self._listed(told)}" if told else None
+        return Check("\n\n".join(parts), message, not troubles)
+
+    def _listed(self, troubles: list[Trouble]) -> str:
+        """The troubles, each on a line of its own, and how to restart once when one of them asks for it."""
+        lines: list[str] = []
+        for trouble in troubles:
+            line = trouble.text if len(trouble.text) <= TROUBLE_CUT else trouble.text[: TROUBLE_CUT - 1] + "…"
+            if sum(map(len, lines)) + len(line) > TROUBLES_CUT:
+                break
+            lines.append(f"• {line}")
+        text = "\n".join(lines)
+        if any(trouble.restart for trouble in troubles):
+            text += "\n\n" + self.cfg.locale.service_text("card_restart")
+        return text
+
+    def _facts(self, good: sqlite3.Row | None, env: Environment) -> list[str]:
+        """What the owner may want to know when all is well; what is zero or not known is left out."""
+        loc = self.cfg.locale
+        facts: list[str] = []
+        if last := self.journal.last_received_at():
+            facts.append(loc.service_text("card_last_message", at=self._moment(last)))
+        if good is not None:
+            facts.append(loc.service_text("card_copy", at=self._moment(str(good["created_at"]))))
+        if env.disk_free is not None and env.disk_free >= DISK_LOW_BYTES:
+            facts.append(loc.service_text("card_disk", gb=env.disk_free // 10**9))
+        if pending := self._count("SELECT COUNT(*) FROM evidence WHERE copy_state='pending'"):
+            facts.append(loc.service_text("card_pending", count=pending))
+        # #627: told, no trouble of the system: each is tried again at night or stands in too many lines
+        if forgets := self._count("SELECT COUNT(*) FROM note_forget WHERE state = 'failed'"):
+            facts.append(loc.service_text("card_forgets", count=forgets))
+        return facts
+
+    def _host(self) -> list[Trouble]:
+        state = "host_off" if self.host_state is None else self.host_state()
+        if state in ("host_off", "host_running"):
+            return []
+        # a start needs nobody, and a slow one has an alert of its own
+        restart = state in ("host_hold", "host_stopped")
+        return [self._trouble(state, told=state != "host_starting", restart=restart)]
+
+    def _machine(self, now: float, env: Environment) -> list[Trouble]:
+        found: list[Trouble] = []
         seen = watchdog_seen(self.cfg.data_dir, now)
-        watchdog_ok = seen is None or seen <= WATCHDOG_LATE_SECONDS
-        if seen is None:
-            watchdog = loc.service_text("watchdog_never")
-        else:
-            watchdog = loc.service_text("watchdog_seen", minutes=max(0, round(seen / 60)))
-        inbox = self.journal.pending_older_than(
-            datetime.fromtimestamp(now - INBOX_LATE_SECONDS, UTC).isoformat(timespec="milliseconds")
-        )
+        if seen is not None and seen > WATCHDOG_LATE_SECONDS:
+            found.append(self._trouble("watchdog", at=self._moment(now - seen)))
+        if env.disk_free is not None and env.disk_free < DISK_LOW_BYTES:
+            found.append(self._trouble("disk", gb=env.disk_free // 10**9, need=DISK_LOW_BYTES // 10**9))
+        if env.sleep_disabled is False:
+            found.append(self._trouble("sleep"))
+        return found
+
+    def _counted(self, now: float) -> list[Trouble]:
+        """What is counted, never named: the owner's "needs attention" list tells undelivered messages and unread
+        files one by one, so the morning's message leaves them out."""
+        window = datetime.fromtimestamp(now - UNKNOWN_WINDOW_SECONDS, UTC).isoformat(timespec="milliseconds")
+        late = datetime.fromtimestamp(now - INBOX_LATE_SECONDS, UTC).isoformat(timespec="milliseconds")
         stuck = self._count(
             "SELECT COUNT(*) FROM job "
             "WHERE (state='running' AND started_at < ?) OR (state='queued' AND created_at < ?)",
             now - JOB_RUNNING_LATE_SECONDS,
             now - JOB_QUEUED_LATE_SECONDS,
         )
-        unread = self.unread()
-        undelivered = self._count(  # a family message Core failed to send (UNDELIVERED)
-            f"SELECT COUNT(*) FROM outbound WHERE {UNDELIVERED}",
-            window,
+        counts = (
+            ("copies", self._count("SELECT COUNT(*) FROM evidence WHERE copy_state='failed'"), True, True),
+            ("unknown", self._count(f"SELECT COUNT(*) FROM outbound WHERE {UNCONFIRMED}", window), True, False),
+            ("undelivered", self._count(f"SELECT COUNT(*) FROM outbound WHERE {UNDELIVERED}", window), False, False),
+            ("inbox", self.journal.pending_older_than(late), True, True),
+            ("stuck", stuck, True, True),
+            ("unread", self.unread(), False, False),
         )
-        env = self.environment() if env is None else env
-        privacy = privacy_head(self.conn)  # the owner types it at a restore (stage 4c part 4A)
-        free = env.disk_free
-        disk = loc.service_text("disk_unknown") if free is None else loc.service_text("disk_free", gb=free // 10**9)
-        asleep = env.sleep_disabled
-        sleep = loc.service_text({True: "sleep_off", False: "sleep_on", None: "sleep_unknown"}[asleep])
-        checks_ok = (
-            inbox == 0
-            and stuck == 0
-            and unread == 0
-            and undelivered == 0
-            and (free is None or free >= DISK_LOW_BYTES)
-            and asleep is not False
-        )
-        full_path, full_path_ok = self._full_path()
-        names = {m.person_id: m.name for m in self.cfg.members}
-        blocked = [names.get(person, person) for person in blocked_people(self.conn)]
-        checks_ok = checks_ok and full_path_ok and not blocked
-        fine = probe.ok and failed == 0 and unknown == 0 and snapshot_ok and host_ok and watchdog_ok and checks_ok
-        documents = loc.service_text("ok") if probe.ok else loc.service_text("unavailable", error=probe.label)
-        text = loc.service_text(
-            "line",
-            headline=loc.service_text("all_good" if fine else "attention"),
-            host=loc.service_text(host),
-            last_intake=self._local(last) if last else loc.service_text("never"),
-            snapshot=snapshot,
-            documents=documents,
-            pending_copies=pending,
-            failed_copies=failed,
-            unknown_sends=unknown,
-            inbox=inbox,
-            stuck=stuck,
-            unread=unread,
-            undelivered=undelivered,
-            disk=disk,
-            sleep=sleep,
-            privacy=loc.service_text("privacy_head", seq=privacy["seq"], hash=str(privacy["hash"])[:8]),
-            watchdog=watchdog,
-            full_path=full_path,
-            blocked=", ".join(blocked) if blocked else loc.service_text("blocked_none"),
-        )
-        forgets = self._count("SELECT COUNT(*) FROM note_forget WHERE state = 'failed'")
-        if forgets:  # #627: told, no trouble of the system: each is tried again at night or stands in too many lines
-            text += " · " + loc.service_text("daily_forget_failed", count=forgets)
-        return text, fine
+        return [
+            self._trouble(key, told=told, restart=restart, count=count) for key, count, told, restart in counts if count
+        ]
 
     def unread(self) -> int:
         """Originals whose reading failed: stored, but nothing they say is searchable (#398)."""
@@ -347,23 +407,17 @@ class Health:
                 items.append(loc.service_text("attention_unread", name=name, when=when))
         return items
 
-    def _full_path(self) -> tuple[str, bool]:
-        """The daily full path's last result (stage 4c), and whether it is not a failure."""
-        loc = self.cfg.locale
-        if self.cfg.full_path_at is None:
-            return loc.service_text("full_path_off"), True
-        result = last_result(self.conn)
+    def _full_path(self) -> list[Trouble]:
+        """What is wrong with the daily full path's last result (stage 4c)."""
+        result = None if self.cfg.full_path_at is None else last_result(self.conn)
         if result is None:
-            return loc.service_text("never"), True
-        at = datetime.fromtimestamp(float(result["at"]), self.tz).strftime("%Y-%m-%d %H:%M")
+            return []
         if self.clock() - float(result["at"]) > STALE_SECONDS:
-            return loc.service_text("full_path_stale", at=at), False
-        if result["result"] == "ok":
-            return loc.service_text("full_path_ok", at=at), True
-        if result["result"] == "waited":
-            runs = int(result.get("waited_runs", 1))
-            if runs >= WAITED_RUNS_ATTENTION:
-                return loc.service_text("full_path_waited_runs", runs=runs), False
-            return loc.service_text("full_path_waited"), True
-        step = loc.service_text(f"full_path_step_{result['step']}")
-        return loc.service_text("full_path_failed", step=step), False
+            return [self._trouble("full_path_stale", restart=True, at=self._moment(float(result["at"])))]
+        if result["result"] == "failed":
+            step = self.cfg.locale.service_text(f"full_path_step_{result['step']}")
+            return [self._trouble("full_path_failed", restart=True, step=step)]
+        runs = int(result.get("waited_runs", 1))
+        if result["result"] == "waited" and runs >= WAITED_RUNS_ATTENTION:
+            return [self._trouble("full_path_waited", restart=True, runs=runs)]
+        return []

@@ -243,6 +243,15 @@ def test_the_gateway_sessions_are_marked_for_a_forget(scene):
     assert conn.execute("SELECT needs_reset FROM reader_peer").fetchone()[0] == 1
 
 
+def test_the_snapshots_status_card_is_not_edited_any_more(scene):
+    """#858: it may have been replaced since the snapshot, and its buttons are void: a new one comes after the hold."""
+    from klepa_core import statuscard
+
+    statuscard.save(scene.conn, statuscard.StatusCard("456", OWNER, "card:1", message_id=7, tab=3, pin="card:pin:1"))
+    conn, _ = restore(scene, snapshot(scene))
+    assert statuscard.load(conn, "456", OWNER) == statuscard.StatusCard("456", OWNER, None, old=7)
+
+
 def test_generations_are_not_reused_after_restore(scene):
     folder = snapshot(scene)
     restore(scene, folder, typed=Typed(7, 0, "00000000"), rollback=False)
@@ -579,6 +588,7 @@ def test_the_command_restores_with_the_right_numbers(scene):
     assert code == 0
     assert generation_of(scene.cfg) == 1
     assert any("service install" in line for line in said)
+    assert any("the pinned status card" in line for line in said)
 
 
 def test_a_rollback_needs_the_word(scene):

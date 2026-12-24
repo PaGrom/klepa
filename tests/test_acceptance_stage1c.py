@@ -73,13 +73,13 @@ async def test_pause_and_resume_from_the_service_bot(host_cfg, fake_tg, service_
         service_tg.add_text(OWNER, "/status")
         await wait_until(lambda: last_status("Pause") is not None)
         status, pause = last_status("Pause")
-        assert status["params"]["text"].startswith("✅ All good · host: running")
+        assert status["params"]["text"].startswith("✅ All good\n")
         service_tg.press(OWNER, status["message"], pause["callback_data"])
         await wait_until(lambda: core.state() == "HOLD")
         fake_tg.add_text(OWNER, "hello")
         await wait_until(lambda: last_status("Resume") is not None)
         paused, resume = last_status("Resume")
-        assert "host: paused" in paused["params"]["text"]
+        assert "Klepa is paused" in paused["params"]["text"]
         await wait_until(lambda: HOLD in sent_texts(fake_tg), timeout=5)
         service_tg.press(OWNER, paused["message"], resume["callback_data"])
         # channel mode: the message kept during the pause goes to the model by Core's replay through the agent RPC

@@ -226,14 +226,36 @@ upgrade_stuck = "stuck {version} {log} {klepa} {config}"
 button_expired = "expired"
 all_good = "good"
 attention = "attention"
-line = "{headline} {host} {last_intake} {snapshot} {documents}{pending_copies}{failed_copies}{unknown_sends}\
-{undelivered}{inbox}{stuck}{unread}{disk}{sleep}{privacy}{watchdog}{full_path}{blocked}"
-full_path_ok = "ok {at}"
-full_path_waited = "waited"
-full_path_waited_runs = "waited {runs}"
-full_path_stale = "stale {at}"
-full_path_off = "off"
-blocked_none = "nobody"
+card_months = "months"
+card_moment = "moment {day} {month} {time}"
+card_checked = "checked {at}"
+card_last_message = "last_message {at}"
+card_copy = "copy {at}"
+card_disk = "disk {gb}"
+card_pending = "pending {count}"
+card_forgets = "forgets {count}"
+card_restore = "restore {generation} {seq} {hash}"
+card_restart = "restart {klepa} {config}"
+trouble_documents = "documents {error}"
+trouble_copies = "copies {count}"
+trouble_unknown = "unknown {count}"
+trouble_undelivered = "undelivered {count}"
+trouble_unread = "unread {count}"
+trouble_snapshot_broken = "snapshot_broken"
+trouble_snapshot_old = "snapshot_old"
+trouble_host_starting = "host_starting"
+trouble_host_hold = "host_hold"
+trouble_host_paused = "host_paused"
+trouble_host_stopped = "host_stopped"
+trouble_watchdog = "watchdog {at} {klepa} {config}"
+trouble_inbox = "inbox {count}"
+trouble_stuck = "stuck {count}"
+trouble_disk = "disk {gb} {need}"
+trouble_sleep = "sleep"
+trouble_full_path_failed = "full_path_failed {step}"
+trouble_full_path_stale = "full_path_stale {at}"
+trouble_full_path_waited = "full_path_waited {runs}"
+trouble_blocked = "blocked {people}"
 attention_head = "head"
 attention_unread = "{name} {when}"
 attention_unread_private = "{person} {when}"
@@ -245,24 +267,10 @@ attention_unread_hint = "hint"
 attention_repeat = "repeat"
 attention_set_aside_button = "aside"
 attention_set_aside_done = "aside {count}"
-daily_forget_failed = "forgets {count}"
-full_path_failed = "failed {step}"
 full_path_step_save = "save"
 full_path_step_read = "read"
 full_path_step_find = "find"
 full_path_step_delete = "delete"
-snapshot = "{generation} {hash} {integrity}"
-privacy_head = "{seq} {hash}"
-never = "never"
-no_snapshot = "none"
-ok = "ok"
-unavailable = "unavailable {error}"
-host_off = "off"
-host_starting = "starting"
-host_running = "running"
-host_hold = "hold"
-host_paused = "paused"
-host_stopped = "stopped"
 alert_documents_unavailable = "docs {error}"
 alert_silence = "silence {count}"
 alert_repair_done = "repaired {reason}"
@@ -272,13 +280,6 @@ watchdog_down = "down"
 watchdog_hung_restarted = "hung"
 watchdog_looping = "looping"
 watchdog_back = "back"
-watchdog_seen = "{minutes}"
-watchdog_never = "never run"
-disk_free = "{gb}"
-disk_unknown = "?"
-sleep_off = "off"
-sleep_on = "on"
-sleep_unknown = "?"
 alert_documents_timeout = "timeout {error} {interpreter}"
 alert_permission_denied = "denied {error} {interpreter}"
 alert_channel_dead = "dead {error}"
@@ -455,31 +456,9 @@ def test_incomplete_locale_is_refused(tmp_path, mutation, message):
 def test_english_service_texts():
     en = load_locale("en")
     assert en.service_text("status_button") == "Status"
-    line = en.service_text(
-        "line",
-        headline=en.service_text("all_good"),
-        host=en.service_text("host_running"),
-        last_intake="2026-10-05 09:00",
-        snapshot=en.service_text("snapshot", generation=3, hash="a1b2c3d4", integrity="ok"),
-        documents=en.service_text("ok"),
-        pending_copies=0,
-        failed_copies=0,
-        unknown_sends=0,
-        inbox=0,
-        stuck=0,
-        unread=0,
-        undelivered=0,
-        disk=en.service_text("disk_free", gb=50),
-        sleep=en.service_text("sleep_off"),
-        privacy=en.service_text("privacy_head", seq=2, hash="0f0f0f0f"),
-        watchdog=en.service_text("watchdog_seen", minutes=4),
-        full_path=en.service_text("full_path_ok", at="2026-10-05 03:50"),
-        blocked=en.service_text("blocked_none"),
+    assert en.service_text("card_restore", generation=3, seq=2, hash="0f0f0f0f") == (
+        "To restore on another Mac:\nsnapshot 3, journal 2 0f0f0f0f"
     )
-    assert "privacy: #2 0f0f0f0f · watchdog" in line
-    assert line.endswith("watchdog: 4 min ago · full path: ok 2026-10-05 03:50 · bot blocked by: nobody")
-    assert line.startswith("✅ All good · host: running")
-    assert "#3 a1b2c3d4" in line
     denied = en.service_text("alert_permission_denied", error="PermissionError", interpreter="/Applications/X")
     assert "/Applications/X" in denied
 
@@ -489,10 +468,10 @@ def test_english_service_texts():
     [
         (lambda t: t.replace('status_button = "Status"\n', ""), "service.status_button"),
         (lambda t: t.replace('pause_button = "Pause"\n', ""), "service.pause_button"),
-        (lambda t: t.replace('host_paused = "paused"\n', ""), "service.host_paused"),
-        (lambda t: t.replace("{headline} {host} ", "{headline} "), "needs {host}"),
-        (lambda t: t.replace("{watchdog}", ""), "needs {watchdog}"),
-        (lambda t: t.replace("{stuck}", ""), "needs {stuck}"),
+        (lambda t: t.replace('trouble_sleep = "sleep"\n', ""), "service.trouble_sleep"),
+        (lambda t: t.replace("{generation} {seq} {hash}", "{generation} {hash}"), "needs {seq}"),
+        (lambda t: t.replace("{people}", ""), "needs {people}"),
+        (lambda t: t.replace("{need}", ""), "needs {need}"),
         (lambda t: t.replace('watchdog_back = "back"\n', ""), "service.watchdog_back"),
         (lambda t: t.replace('alert_host_failed = "host {reason}"', 'alert_host_failed = "host"'), "needs {reason}"),
         (
@@ -501,8 +480,8 @@ def test_english_service_texts():
             ),
             "needs {reason}",
         ),
-        (lambda t: t.replace('unavailable = "unavailable {error}"', 'unavailable = "gone"'), "needs {error}"),
-        (lambda t: t.replace('ok = "ok"', 'ok = "ok {surprise}"'), "unknown placeholder"),
+        (lambda t: t.replace('trouble_documents = "documents {error}"', 'trouble_documents = "gone"'), "needs {error}"),
+        (lambda t: t.replace('trouble_sleep = "sleep"', 'trouble_sleep = "{surprise}"'), "unknown placeholder"),
     ],
 )
 def test_incomplete_service_texts_are_refused(tmp_path, mutation, message):

@@ -39,6 +39,7 @@ class FakeTelegram:
         self.by_id: list[dict[str, Any]] = []  # files Core sent by Telegram's id for them, without an upload
         self.photos: list[dict[str, Any]] = []  # the pictures Core sent: a draft's sheets
         self.unbuttoned: list[dict[str, Any]] = []  # editMessageReplyMarkup calls
+        self.pins: list[tuple[str, dict[str, Any]]] = []  # pinChatMessage and unpinChatMessage calls
         self.calls: list[str] = []
         self.refused: list[tuple[str, dict[str, Any]]] = []  # calls refused for a thread not in their chat
         # topics in private chats (Bot API 9.3, setMySettings 10.5): a test turns this off for a Telegram that refuses
@@ -240,6 +241,8 @@ class FakeTelegram:
             "editMessageReplyMarkup": self._edit_markup,
             "answerCallbackQuery": self._answer_callback,
             "editMessageText": self._edit_message,
+            "pinChatMessage": self._pin("pinChatMessage"),
+            "unpinChatMessage": self._pin("unpinChatMessage"),
             "getMe": self._get_me,
             "getChat": self._get_chat,
             "getUserProfilePhotos": self._profile_photos,
@@ -406,6 +409,13 @@ class FakeTelegram:
         self.edited.append(params)
         message = {"message_id": params["message_id"], "date": int(time.time()), "text": params.get("text", "")}
         return message | {"chat": {"id": params["chat_id"], "type": "private"}}
+
+    def _pin(self, method: str) -> Any:
+        async def pin(params: dict[str, Any]) -> bool:
+            self.pins.append((method, params))
+            return True
+
+        return pin
 
     def _by_id(self, method: str, field: str) -> Any:
         async def send(params: dict[str, Any]) -> dict[str, Any]:
