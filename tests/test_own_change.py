@@ -214,12 +214,13 @@ def test_a_new_text_in_their_own_words_stays_theirs(box):  # noqa: F811
 
 
 def test_more_reminders_than_they_set_still_wait_for_the_press(box):  # noqa: F811
-    """Another time, not ten of them, each every hour until it is done."""
+    """Another time, not ten of them, each every hour until it is done. Their message asks for no more of them (#832)."""
     bread_and_a_letter(box)
+    turn(box, OWNER, "run-3", "better a bit later", 12)
     many = [{"for": "member", "time": f"{hour}:30", "comes_again": EVERY_HOUR} for hour in range(12, 22)]
-    assert set(changed(box, {"remind": many})) == {WAITS}
+    assert set(changed(box, {"remind": many}, "run-3")) == {WAITS}
     beside = [{"for": "member", "time": f"{hour}:00"} for hour in (16, 18, 20)]
-    assert WAITS in changed(box, {"remind": beside})
+    assert WAITS in changed(box, {"remind": beside}, "run-3")
 
 
 def test_the_person_may_join_what_they_set_for_another(box):  # noqa: F811

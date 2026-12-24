@@ -250,11 +250,6 @@ doubtful = [
 ]
 everyone = ["podseti nas", "podsećaj nas", "podsjeti nas", "podsetite nas", "nas oboje", "nas dvoje", "sve nas", "подсети нас", "подсећај нас", "нас обоје", "нас двоје"]
 asking = ["podset", "podseć", "podsjet", "podsjeć", "подсет", "подсећ", "подсјет", "подсјећ"]
-at_once = ["sada", "odmah", "сада", "одмах"]
-now_alone = ["sada", "sad", "odmah", "i sada", "i sad", "i odmah", "baš sada", "odmah sada", "сада", "сад", "одмах", "и сада", "и сад", "и одмах"]
-them = ["joj", "njoj", "mu", "njemu", "im", "njima", "podseti je", "podseti ga", "podseti ih", "podsećaj je", "podsećaj ga", "podsećaj ih", "podsetiš je", "da je podsetiš", "da ga podsetiš", "podsjeti je", "podsjeti ga", "јој", "њој", "му", "њему", "им", "њима", "подсети је", "подсети га", "подсети их", "подсећај је", "подсећај га", "подсећај их", "да је подсетиш", "да га подсетиш"]
-refusing = ["ne", "nemoj", "nemojte", "prestani", "dosta", "не", "немој", "немојте", "престани", "доста"]
-until = ["dok", "док"]
 
 [names.endings]
 "a" = "e i u om"
@@ -265,6 +260,26 @@ until = ["dok", "док"]
 "о" = "а у ом"
 "ј" = "ја ју јем"
 "-" = "a u om em а у ом ем"
+
+# whether what a person said asks for a reminder of somebody they do not name ("remind her now too", #832; with asking
+# of names): whole words or phrases, but past and noun, which are how a word begins
+# at_once, again: with a request; alone: a request by itself, also before every or until; them: another person, no name
+# self, past, refusing: the words around ask for nothing, but a refusing one after until, or before forget
+# can: a question with one of these is a request; polite: says nothing here
+[asks]
+at_once = ["sada", "sad", "odmah", "сада", "сад", "одмах"]
+alone = ["sada", "sad", "odmah", "i sada", "i sad", "i odmah", "baš sada", "odmah sada", "сада", "сад", "одмах", "и сада", "и сад", "и одмах"]
+every = ["i svaki", "i svakih", "i svaka", "и сваки", "и сваких", "и свака"]
+again = ["opet", "ponovo", "još jednom", "опет", "поново", "још једном"]
+them = ["joj", "njoj", "mu", "njemu", "im", "njima", "podseti je", "podseti ga", "podseti ih", "podsećaj je", "podsećaj ga", "podsećaj ih", "je podsetiš", "ga podsetiš", "podsjeti je", "podsjeti ga", "јој", "њој", "му", "њему", "им", "њима", "подсети је", "подсети га", "подсети их", "подсећај је", "подсећај га", "подсећај их", "је подсетиш", "га подсетиш"]
+self = ["ja", "mi", "meni", "mene", "ја", "ми", "мени", "мене"]
+past = ["podsetio", "podsetila", "podsetili", "podsećao", "podsećala", "podsjetio", "podsjetila", "подсетио", "подсетила", "подсетили", "подсећао", "подсећала"]
+noun = ["podsetni", "podsjetni", "подсетни"]
+refusing = ["ne", "nemoj", "nemojte", "prestani", "dosta", "obriši", "otkaži", "ukloni", "не", "немој", "немојте", "престани", "доста", "обриши", "откажи", "уклони"]
+until = ["dok", "док"]
+forget = ["zaboravi", "zaboravite", "заборави", "заборавите"]
+can = ["možeš", "možete", "hoćeš", "можеш", "можете", "хоћеш"]
+polite = ["molim", "te", "da", "važi", "молим", "те", "важи"]
 
 [progress]
 reading = "📄 čitam: {done} od {total} {of_units}…"

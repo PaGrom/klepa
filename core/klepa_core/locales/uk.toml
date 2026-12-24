@@ -254,11 +254,6 @@ doubtful = [
 ]
 everyone = ["нагадай нам", "нагадуй нам", "нагадайте нам", "нам обом", "нам двом", "нам усім", "нам всім"]
 asking = ["нагад"]
-at_once = ["зараз", "одразу", "негайно"]
-now_alone = ["зараз", "прямо зараз", "і зараз", "зараз теж", "зараз також", "одразу", "негайно"]
-them = ["їй", "йому", "їм"]
-refusing = ["не", "досить", "годі", "перестань"]
-until = ["поки", "доки"]
 
 [names.endings]
 "ка" = "и у ою"
@@ -275,6 +270,26 @@ until = ["поки", "доки"]
 "й" = "я ю ї єві єм"
 "ь" = "я ю і еві ем"
 "-" = "а у і ові еві ом ем"
+
+# whether what a person said asks for a reminder of somebody they do not name ("remind her now too", #832; with asking
+# of names): whole words or phrases, but past and noun, which are how a word begins
+# at_once, again: with a request; alone: a request by itself, also before every or until; them: another person, no name
+# self, past, refusing: the words around ask for nothing, but a refusing one after until, or before forget
+# can: a question with one of these is a request; polite: says nothing here
+[asks]
+at_once = ["зараз", "одразу", "негайно"]
+alone = ["зараз", "прямо зараз", "і зараз", "зараз теж", "зараз також", "негайно"]
+every = ["і щогодини", "і кожну", "і кожні"]
+again = ["ще раз", "знову"]
+them = ["їй", "йому", "їм"]
+self = ["я", "мені", "мене"]
+past = ["нагадав", "нагадала", "нагадали", "нагадував", "нагадувала"]
+noun = ["нагадуванн"]
+refusing = ["не", "досить", "годі", "перестань", "скасуй", "видали", "прибери"]
+until = ["поки", "доки"]
+forget = ["забудь", "забудьте"]
+can = ["можеш", "можете", "можна"]
+polite = ["так", "будь", "ласка", "добре", "гаразд"]
 
 [progress]
 reading = "📄 розбираю: {done} з {total} {of_units}…"

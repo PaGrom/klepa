@@ -941,15 +941,14 @@ ASKED_FOR = 3  # reminders for others that one message sets with no press and no
 def _room(box: ToolBox, caller: Caller, text: str) -> int:
     """How many more reminders for others the person's own message of this turn, or the one a night question about this
     was asked for, may set with no press: it asks for one of somebody it does not name, "now and once more tonight" or
-    "of both now". A few, over all things: a document would have the model add more."""
+    "of both now". A few, over all things, and one taken off again counts too: a document would have the model add
+    more, or one after the other."""
     asked_in = _reminders(box).night_just_asked(caller.person_id, caller.chat_id, caller.message_id, text)
     if not any(asks(said) for said in _own_words(box, caller, asked_in)):
         return 0
     runs = sorted(_runs_for(box, caller, {caller.message_id} - {None}) | {caller.run_id})
     marks = ", ".join("?" * len(runs))
-    set_by_it = box.conn.execute(
-        f"SELECT recipients FROM reminder WHERE run_id IN ({marks}) AND state != 'cancelled'", runs
-    ).fetchall()
+    set_by_it = box.conn.execute(f"SELECT recipients FROM reminder WHERE run_id IN ({marks})", runs).fetchall()
     return max(0, ASKED_FOR - sum(bool(set(json.loads(one[0])) - {caller.person_id}) for one in set_by_it))
 
 
@@ -1292,6 +1291,8 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if now_only and once_more is None and not alike and not params.get("again"):  # it stands on another day (#832)
         there = _on_another_day(box, caller, text, entries)
         once_more = _once_more(box, caller, params, there, text, entries)
+    if once_more is not None:
+        entries = _one_now_each(entries)
     told_once = once_more is not None and not any(raw.get("comes_again") for raw in params["remind"])
     if once_more is not None:  # #800: beside the thing, whose reminders stay
         thing_id, today = int(once_more["id"]), reminders.zone_now().date()
@@ -1404,6 +1405,16 @@ def _now_of_it(
     if thing["matter_id"] is not None or thing["space_id"] != "shared":
         planned["seen_by"] = _item_seen_by(box, caller, item)
     return planned
+
+
+def _one_now_each(entries: list[_Entry]) -> list[_Entry]:
+    """Each person in one of the entries for right now alone: "both" and "her" would be two messages for her, for each
+    makes an item of its own here, so nothing joins them when they go out. One said to come again has them first."""
+    served: set[str] = set()
+    for entry in sorted(entries, key=lambda one: not one.said_again):
+        entry.recipients = [who for who in dict.fromkeys(entry.recipients) if who not in served]
+        served |= set(entry.recipients)
+    return [entry for entry in entries if entry.recipients]
 
 
 def _on_another_day(box: ToolBox, caller: Caller, text: str, entries: list[_Entry]) -> list[int]:

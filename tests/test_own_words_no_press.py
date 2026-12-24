@@ -127,6 +127,19 @@ def test_three_for_a_message_and_the_fourth_waits(box):  # noqa: F811
     assert sorted(time for _, time in kept(box)) == ["12:00", "13:00", "14:00", "17:00"]
 
 
+def test_one_taken_off_again_counts_too(box):  # noqa: F811
+    """Else a document would have them come one by one, each taken off for the next."""
+    a_thing(box)
+    dinner, now = {"for": "member", "time": "17:00"}, {"for": "member", "time": "now"}
+    for _ in range(5):
+        call(box, "plan", {"id": "i1", "remind": [now, dinner]}, run_id="run-2")
+        call(box, "plan", {"id": "i1", "remind": [dinner]}, run_id="run-2")
+    assert len(sent(box)) <= 3
+    for hour in ("12:00", "13:00", "14:00", "15:00"):
+        call(box, "plan", {"id": "i1", "remind": [{"for": "member", "time": hour}, dinner]}, run_id="run-2")
+        assert (1, hour) not in kept(box)
+
+
 def test_now_and_once_more_tonight(box):  # noqa: F811
     a_thing(box, "remind her now and once more tonight")
     assert remind(box, UNDATED, run_id="run-2")["status"] == "set"
@@ -287,6 +300,25 @@ def test_a_repeating_item_of_ones_own_that_began_now_stays_in_sight(box):  # noq
     assert [one["id"] for one in loose(box, "run-1")] == ["i1"]
     at(box, 2027, 1, 16, 12, 0)
     assert [one["id"] for one in loose(box, "run-1")] == ["i1"]
+
+
+@pytest.mark.parametrize(
+    ("thing", "again"),
+    [
+        (TODAY | {"time": "17:00"}, {}),
+        (TOMORROW, {}),
+        (TODAY | {"time": "17:00"} | DAILY, {}),
+        (TODAY | {"time": "17:00"} | DAILY, HOURLY),
+    ],
+)
+@pytest.mark.parametrize("people", [("both", "member", "me"), ("member", "me", "both"), ("member", "member")])
+def test_now_said_twice_in_one_call_sends_each_person_one(box, thing, people, again):  # noqa: F811
+    a_thing(box, "remind them now too", thing | {"for": "both"})
+    asked = UNDATED | {"remind": [{"for": who, "time": "now"} | again for who in people]}
+    call(box, "plan", {key: value for key, value in asked.items() if key not in ("time", "for")}, run_id="run-2")
+    got = [chat for chat, _ in sent(box)]
+    assert sorted(got) == sorted(set(got))
+    assert MEMBER in got
 
 
 # ---- (3) one that waits for the press ----------------------------------------------------------------------------

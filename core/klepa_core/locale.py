@@ -504,6 +504,11 @@ def plural_category(rule: str, n: int) -> str:
     return PLURAL_RULES[rule][1](n)
 
 
+# what the words of a request for somebody with no name are told by (`called.asks`)
+ASKS = ("at_once", "alone", "every", "again", "them", "self", "past", "noun", "refusing", "until", "forget", "can",
+        "polite")  # fmt: skip
+
+
 @dataclass(frozen=True)
 class Locale:
     code: str
@@ -527,11 +532,7 @@ class Locale:
     doubtful: tuple[str, ...] = ()  # #786: a name's forms that are everyday words too
     everyone: tuple[str, ...] = ()  # #786: phrases that ask for the whole family
     asking: tuple[str, ...] = ()  # #786: how the words that ask for a reminder begin
-    at_once: tuple[str, ...] = ()  # #832: phrases for right now
-    now_alone: tuple[str, ...] = ()  # #832: the ones that ask with nothing beside them ("right now too, ...")
-    them: tuple[str, ...] = ()  # #832: a word for another person with no name ("her")
-    refusing: tuple[str, ...] = ()  # #832: words that turn a request into none ("do not remind her")
-    until: tuple[str, ...] = ()  # #832: what a "not" may follow and refuse nothing ("until she has not ...")
+    asks: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #832: by `ASKS`
     counts: Mapping[str, Mapping[str, str]] = dataclasses.field(default_factory=dict)  # #680
 
     def text(self, key: str) -> str:
@@ -702,10 +703,16 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     if not isinstance(birth, list) or not all(is_text(word) and word == word.lower() for word in birth):
         raise fail("birthday.words must be a list of lower-case words")
     names = raw.get("names") or {}  # as common: a locale without them leaves it to the others'
-    for key in ("short", "doubtful", "everyone", "asking", "at_once", "now_alone", "them", "refusing", "until"):
+    for key in ("short", "doubtful", "everyone", "asking"):
         lines = names.get(key) or []
         if not isinstance(lines, list) or not all(is_text(line) for line in lines):
             raise fail(f"names.{key} must be a list of texts")
+    asks = raw.get("asks") or {}  # as common
+    if not isinstance(asks, dict) or not asks.keys() <= set(ASKS):
+        raise fail(f"asks may have {', '.join(ASKS)}")
+    for key, lines in asks.items():
+        if not isinstance(lines, list) or not all(is_text(line) for line in lines):
+            raise fail(f"asks.{key} must be a list of texts")
     endings = names.get("endings") or {}
     if not isinstance(endings, dict) or not all(is_text(k) and is_text(v) for k, v in endings.items()):
         raise fail("names.endings must give what a name ends in its endings, in one text")
@@ -754,10 +761,6 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         doubtful=tuple(word for line in names.get("doubtful") or [] for word in line.split()),
         everyone=tuple(names.get("everyone") or []),
         asking=tuple(names.get("asking") or []),
-        at_once=tuple(names.get("at_once") or []),
-        now_alone=tuple(names.get("now_alone") or []),
-        them=tuple(names.get("them") or []),
-        refusing=tuple(names.get("refusing") or []),
-        until=tuple(names.get("until") or []),
+        asks={key: tuple(asks.get(key) or []) for key in ASKS},
         counts={key: {c: counts[key][c] for c in PLURAL_RULES[rule][0]} for key in COUNT_FIELDS},
     )
