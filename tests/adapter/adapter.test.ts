@@ -1,7 +1,7 @@
 // Tests of the adapter plugin, run by Node's own test runner: node --test tests/adapter/adapter.test.ts
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -4268,14 +4268,92 @@ test("in the day after a wait only what holds a whole secret is held back, and t
   rmSync(later, { recursive: true });
 });
 
-test("a file from a waiting chat goes to the spool as before", async () => {
+/** A message with a file OpenClaw saved in its folder, from a chat. */
+function withFile(hooks: ReturnType<typeof hookHandlers>, folder: string, kind = "image", more: Record<string, unknown> = {}) {
+  const path = join(folder, `file_1---9a10.${kind}`);
+  writeFileSync(path, "abcd efgh");
+  const [messageId, chat] = [`99${Math.floor(Math.random() * 1e6)}`, "222222"];
+  hooks.message_received({ messageId, media: [{ path, contentType: `${kind}/x`, kind }] }, { conversationId: `telegram:${chat}` });
+  const event = { messageId, senderId: chat, sessionKey: MEMBER_SESSION, content: "[Telegram Member id:222222] <media>", timestamp: Date.now(), ...more };
+  return { path, sent: hooks.before_dispatch(event, { conversationId: chat }) };
+}
+
+/** OpenClaw's own folder of saved files. */
+function inboundDir(): string {
+  const folder = join(spoolDir(), "inbound");
+  mkdirSync(folder);
+  return folder;
+}
+
+test("a picture from a chat that waits for a password is neither spooled nor kept, and the person is told", async () => {
+  const waits = { ...chatWaits(), file: "NOT OPENED" };
+  const [mail] = waits.chats;
+  for (const more of [{}, { pressed: true, form: "pattern" }, { pressed: true, form: "word" }]) {
+    const [dir, folder] = [spoolDir(), inboundDir()];
+    await waiting(dir, { ...waits, chats: [{ ...mail, ...more }] }, async ({ hooks, spooled }) => {
+      for (const kind of ["image", "document", "video"]) {
+        const { path, sent } = withFile(hooks, folder, kind);
+        assert.deepEqual(await sent, { handled: true, text: "NOT OPENED" }, kind);
+        assert.equal(existsSync(path), false, kind);
+      }
+      const to = { conversationId: "222222", channelId: "telegram" };
+      assert.equal(hooks.reply_payload_sending({ payload: { text: "NOT OPENED" } }, to), undefined);
+      assert.equal(hooks.message_sending({ content: "NOT OPENED", to: "222222" }, to), undefined);
+      assert.equal(spooled(), 0);
+      const form = (more as { form?: string }).form;
+      const content = form === undefined ? "abcd efgh" : "Abcd efgh ijkl mnop"; // the password under it
+      const { path, sent } = withFile(hooks, folder, "image", { content });
+      assert.deepEqual(await sent, { handled: true, text: form === "word" ? "NOT OPENED" : "SEND AGAIN" });
+      assert.equal(existsSync(path), false);
+    });
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("a voice note, and a file before the yes or after the half hour, go to the spool as before", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  for (const [kind, more] of [["audio", {}], ["image", { pressed: false, form: "pattern" }], ["image", { until: now - 10 }]] as const) {
+    const [dir, folder] = [spoolDir(), inboundDir()];
+    await waiting(dir, chatWaits(more), async ({ hooks, spooled }) => {
+      const { path, sent } = withFile(hooks, folder, kind);
+      assert.deepEqual(await sent, { handled: true });
+      assert.equal(existsSync(path), true);
+      assert.equal(spooled(), 1);
+    });
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("a held picture's file is removed only from OpenClaw's folder of saved files", async () => {
+  const [dir, elsewhere] = [spoolDir(), spoolDir()];
+  await waiting(dir, chatWaits(), async ({ hooks }) => {
+    const { path, sent } = withFile(hooks, elsewhere);
+    assert.deepEqual(await sent, { handled: true, text: "SEND AGAIN" }); // a Core of before has no text for files
+    assert.equal(existsSync(path), true);
+  });
+  rmSync(dir, { recursive: true });
+});
+
+test("an app password of letters is held back however a phone writes it", async () => {
+  const { letters } = JSON.parse(readFileSync(new URL("./word_cases.json", import.meta.url), "utf8"));
+  const now = Math.floor(Date.now() / 1000);
+  const pattern = "[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}";
+  const stages = [
+    { pressed: false }, // before the yes
+    { pressed: true, asked: now + 60, form: "word", pattern: "[!-~]{8,64}" }, // sent before it
+    { pressed: true, until: now - 10 }, // the day after
+  ];
+  for (const more of stages) {
+    const dir = spoolDir();
+    await waiting(dir, chatWaits({ pattern, form: "pattern", ...more }), async ({ say }) => {
+      for (const one of letters) assert.equal((await say(one.text))?.handled === true, one.plain !== null, JSON.stringify([more, one.text]));
+    });
+    rmSync(dir, { recursive: true });
+  }
   const dir = spoolDir();
-  await waiting(dir, chatWaits(), async ({ hooks, spooled }) => {
-    const file = { path: "/in/scan---a.pdf", contentType: "application/pdf", kind: "document" };
-    hooks.message_received({ messageId: "9900", media: [file] }, { conversationId: "telegram:222222" });
-    const event = { messageId: "9900", senderId: "222222", sessionKey: MEMBER_SESSION, content: "abcd efgh" };
-    assert.deepEqual(await hooks.before_dispatch(event, { conversationId: "222222" }), { handled: true });
-    assert.equal(spooled(), 1);
+  await waiting(dir, chatWaits({ pattern, form: "pattern", pressed: true }), async ({ say }) => {
+    for (const one of letters.filter((one: { plain: string | null }) => one.plain !== null)) assert.equal((await say(one.text))?.handled, true, one.text);
+    assert.equal((await say("Abcdefgh ijk lmnop"))?.handled, true);
   });
   rmSync(dir, { recursive: true });
 });

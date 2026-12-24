@@ -25,6 +25,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -33,7 +34,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { connect } from "node:net";
 import { fileURLToPath } from "node:url";
 
@@ -707,7 +708,7 @@ interface Wait {
  * The chats whose person was asked for a secret (#635), as Core last said. Core takes the secret before anything of it
  * is written; while Core is down the plugin holds the same messages back, so none lands in the spool. Kept in a file
  * of Core's folder, as the gateway may restart with Core down. No file: nobody was asked. One that cannot be read:
- * anybody may have been, and every text is held back until Core answers.
+ * anybody may have been, and every message is held back until Core answers.
  */
 export class Waits {
   private readonly path: string | undefined;
@@ -723,7 +724,7 @@ export class Waits {
       if (existsSync(this.path)) unlinkSync(this.path);
       return;
     }
-    const whole = JSON.stringify({ text: said.text, chats: said.chats });
+    const whole = JSON.stringify({ text: said.text, file: said.file, chats: said.chats });
     try {
       if (readFileSync(this.path, "utf8") === whole) return;
     } catch {} // none yet, or not readable: written anew
@@ -733,22 +734,43 @@ export class Waits {
     renameSync(temporary, this.path);
   }
 
-  /** What to tell the person of a message Core would have taken as the secret; undefined for any other. */
+  /** What to tell the person of a message Core would have taken as the secret, or of a picture that may show it
+   * (#890); undefined for any other. */
   holds(facts: Record<string, Json | undefined>): string | undefined {
-    if (this.path === undefined || typeof facts.text !== "string" || facts.media === true) return undefined;
-    let said: string;
-    let waits: Wait[];
+    const files = Array.isArray(facts.files) ? facts.files : [];
+    const media = facts.media === true || files.length > 0;
+    if (this.path === undefined || (typeof facts.text !== "string" && !media)) return undefined;
+    let said: { text: string; file: string; waits: Wait[] };
     try {
       if (!existsSync(this.path)) return undefined;
-      [said, waits] = Waits.read(JSON.parse(readFileSync(this.path, "utf8")));
+      said = Waits.read(JSON.parse(readFileSync(this.path, "utf8")));
     } catch {
       return NOT_TAKEN;
     }
-    const wait = waits.find((one) => one.chat === facts.chat_id);
-    return wait !== undefined && Waits.claims(wait, facts.text, facts.date) ? said : undefined;
+    const wait = said.waits.find((one) => one.chat === facts.chat_id);
+    if (wait === undefined) return undefined;
+    const words = typeof facts.text === "string" ? facts.text : "";
+    if (!media) return Waits.claims(wait, words, facts.date) ? said.text : undefined;
+    if (Waits.under(wait, words, facts.date)) return said.text;
+    const voice = files.length > 0 && files.every((one) => isRecord(one) && one.kind === "audio"); // a person asks by it
+    return !voice && wait.pressed !== false && Waits.isNow(wait, facts.date) ? said.file : undefined;
   }
 
-  private static read(kept: unknown): [string, Wait[]] {
+  /** What OpenClaw saved of a message that is held back: it may show the password, and nobody needs it any more. Only a
+   * file straight in its folder of saved files. */
+  static drop(files: Json | undefined, warn: (reason: string) => void): void {
+    for (const one of Array.isArray(files) ? files : []) {
+      const path = isRecord(one) ? one.path : undefined;
+      if (typeof path !== "string" || !isAbsolute(path) || basename(dirname(path)) !== "inbound") continue;
+      try {
+        if (lstatSync(path).isFile()) unlinkSync(path);
+      } catch (error) {
+        warn(`held file: ${(error as { code?: string }).code ?? "not removed"}`); // never its name
+      }
+    }
+  }
+
+  private static read(kept: unknown): { text: string; file: string; waits: Wait[] } {
     if (!isRecord(kept) || typeof kept.text !== "string" || !Array.isArray(kept.chats)) throw new Error("not the waits");
     const waits = kept.chats.map((one: unknown): Wait => {
       if (!isRecord(one) || !Number.isInteger(one.chat) || typeof one.pattern !== "string") throw new Error("not a wait");
@@ -761,23 +783,48 @@ export class Waits {
       if (typeof one.pressed !== "boolean" || typeof one.form !== "string") throw new Error("not a wait");
       return { ...wait, pressed: one.pressed, form: one.form };
     });
-    return [kept.text, waits];
+    return { text: kept.text, file: typeof kept.file === "string" ? kept.file : kept.text, waits };
+  }
+
+  private static sent(date: unknown): number {
+    return Math.floor((typeof date === "number" ? date : Date.now()) / 1000);
+  }
+
+  private static isNow(wait: Wait, date: unknown): boolean {
+    const sent = Waits.sent(date);
+    return wait.asked <= sent && sent <= wait.until;
+  }
+
+  /** The secret itself stands under a picture (Core's _kind_of_file): in the form its service gives, or of letters. */
+  private static under(wait: Wait, words: string, date: unknown): boolean {
+    const line = Waits.plain(words).replace(/\s+/g, " ").trim();
+    const sent = Waits.sent(date);
+    if (!/^[\x20-\x7e]+$/.test(line) || sent < wait.since || sent > wait.late) return false;
+    if (wait.pressed === false && !Waits.isNow(wait, date)) return false;
+    if (wait.form === undefined) return Waits.matches(wait.pattern, line);
+    return (wait.form === "pattern" || wait.pressed === false || sent < wait.asked) && Waits.matches(ANY_LETTERS, line);
+  }
+
+  /** As Core's spaced(). */
+  private static plain(written: string): string {
+    return written.replace(/\p{Cf}/gu, "").replace(/\p{Zs}/gu, " ").replace(/\p{Pd}/gu, "-").replace(/(?!\t)\p{Cc}/gu, "\n");
   }
 
   /** Core's own rule (Linking._kind and _kind_of_mail), but for a cancel word, which is no secret. */
   private static claims(wait: Wait, written: string, date: unknown): boolean {
-    const plain = written.replace(/\p{Cf}/gu, "").replace(/\p{Zs}/gu, " ").replace(/(?!\t)\p{Cc}/gu, "\n"); // as Core's spaced()
+    const plain = Waits.plain(written);
     const line = plain.trim();
-    const sent = Math.floor((typeof date === "number" ? date : Date.now()) / 1000);
+    const sent = Waits.sent(date);
     const ascii = /^[\x20-\x7e]+$/.test(line);
-    const now = wait.asked <= sent && sent <= wait.until;
+    const now = Waits.isNow(wait, date);
     const late = wait.since <= sent && sent <= wait.late;
-    const known = () => ascii && Waits.matches(wait.pattern, line);
+    const one = line.replace(/\s+/g, " "); // an app password of letters may come with any spaces, over two lines too
+    const known = () => /^[\x20-\x7e]+$/.test(one) && Waits.matches(wait.pattern, one);
     if (wait.pressed === false) return now && (Waits.isMixed(line) || known());
     // sent before the yes: held back as then, whatever the service's own form is
-    if (wait.pressed && wait.since <= sent && sent < wait.asked) return Waits.isMixed(line) || Waits.matches(ANY_LETTERS, line);
+    if (wait.pressed && wait.since <= sent && sent < wait.asked) return Waits.isMixed(line) || Waits.matches(ANY_LETTERS, one);
     if (wait.form === "word") return now ? Waits.isWord(line) || Waits.holdsMixed(plain) : late && Waits.isMixed(line);
-    if (wait.form !== undefined && !now) return late && known();
+    if (wait.form !== undefined && (!now || known())) return late && known();
     let whole = true; // a pattern this side cannot read: anything may be it
     try {
       whole = (ascii && new RegExp(`^(?:${wait.pattern})$`).test(line)) || Waits.among(wait.pattern, plain, now);
@@ -830,7 +877,8 @@ export class Waits {
 }
 
 const MISTYPED_CHARS = 100; // modules/link.py's
-const ANY_LETTERS = "[a-z]{4}[ -]?[a-z]{4}[ -]?[a-z]{4}[ -]?[a-z]{4}"; // Core's, too
+// Core's LETTERS (modules/mailserver.py): a phone makes the first letter a capital, and any spaces may stand between
+const ANY_LETTERS = "[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}";
 
 const MESSAGE_CACHE = Symbol.for("openclaw.telegram.messageCacheBuckets"); // OpenClaw 2026.12.16's own name
 const SECRETS = Symbol.for("klepa-adapter.secrets");
@@ -2673,6 +2721,7 @@ export function hookHandlers(
           if (said !== undefined) {
             warn(`dispatch: ${why(error)}`);
             await memory.forget(facts.chat_id, facts.message_id, facts.text);
+            Waits.drop(facts.files, warn);
             approvals.issued(said, bare(ctx?.conversationId));
             return { handled: true, text: said };
           }

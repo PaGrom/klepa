@@ -37,7 +37,10 @@ def link_line(module: Installed, others: Sequence[str] = ()) -> str:
     helps = "".join(f" {field.name}: {field.help}." for field in plain)
     if module.connect is not None and module.connect.server:
         fields += ", server?: text"
-        helps += " server: its IMAP server, only if the person wrote one."
+        helps += (
+            " server: its IMAP server, only if the person wrote one. An address with a slip in it: pass it as they "
+        )
+        helps += "mean it, and Klepa asks them with a button."
     names = ", ".join((module.title, *others))
     return clean(f"{module.id}_link({fields}): Links the person's account, needed first for: {names}.{helps}")
 

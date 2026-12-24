@@ -309,6 +309,17 @@ def rows_with(cfg, secrets=SECRETS):
     return sorted(found)
 
 
+def files_with(cfg, content):
+    """The files that are this one, by their folder and name."""
+    paths = (path for folder in (cfg.data_dir, cfg.host_dir) for path in folder.rglob("*"))
+    return sorted(
+        f"{path.parent.name}/{path.name}"
+        for path in paths
+        if path.is_file() and not path.is_symlink() and path.stat().st_size == len(content)
+        if path.read_bytes() == content
+    )
+
+
 def _bytes(value):
     return value if isinstance(value, bytes) else str(value).encode()
 
@@ -447,9 +458,18 @@ async def test_a_mailbox_whose_server_the_person_confirms(stand_args, fake_model
         down["on"] = True
         live.telegram.add_text(MEMBER, word)
         await told(live, live.cfg.locale.text("link_held"))
+        not_opened = live.cfg.locale.text("link_file").format(word=live.cfg.locale.cancel_words[0])
+        picture = b"\xff\xd8\xff" + b"a picture of the password " * 40
+        live.telegram.add_photo(MEMBER, picture)  # #890: people send one
+        await wait_until(lambda: live.sent().count(not_opened) == 1, timeout=90)
         assert list(live.cfg.spool_dir.glob("*.json")) == []
 
         down["on"] = False
+        shown = live.telegram.add_photo(MEMBER, picture)
+        await wait_until(lambda: live.sent().count(not_opened) == 2, timeout=90)
+        assert not deleted(live, shown)  # it may be something else
+        await wait_until(lambda: files_with(live.cfg, picture) == [], timeout=30)
+
         update = live.telegram.add_text(MEMBER, word)
         await told(live, live.cfg.locale.text("link_ok_mail"))
         await wait_until(lambda: deleted(live, update), timeout=30)
@@ -458,6 +478,7 @@ async def test_a_mailbox_whose_server_the_person_confirms(stand_args, fake_model
         [asked] = seen(fake_model)
         assert "mail of someone@example.org at imap.example.org:993" in fake_model.raw[asked].decode()
         assert not any(secrets[0] in raw for raw in fake_model.raw)
+        assert not any(b"image/jpeg" in raw for raw in fake_model.raw)
         await wait_until(lambda: rows_with(live.cfg, secrets) == [], timeout=30)
 
 

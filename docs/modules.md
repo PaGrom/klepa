@@ -150,7 +150,7 @@ help = "the person's address at Example"
 [[connect.fields]]
 name = "app_password"
 kind = "secret"
-pattern = "[a-z]{4} ?[a-z]{4} ?[a-z]{4} ?[a-z]{4}"
+pattern = "[A-Za-z]{4}[ -]?[A-Za-z]{4}[ -]?[A-Za-z]{4}[ -]?[A-Za-z]{4}"
 help = { en = "an app password, 16 letters. Example: example.org/apppasswords", ru = "…" }
 ```
 
@@ -159,9 +159,30 @@ Klepa then offers `<id>_link` and `<id>_unlink` with your tools, and your tools 
 | Field | What it is |
 |---|---|
 | `check` | a tool of your server that is no `[[tool]]`. Core calls it with no arguments when something was linked |
-| `pattern` | what the whole value looks like: ASCII, with no group, anchor, `+`, `*` or open repeat. A message that fits is the secret, so make it as narrow as it is |
+| `pattern` | what the whole value looks like: ASCII, with no group, anchor, `+`, `*` or open repeat. A message that fits is the secret, so make it as narrow as it is. But a phone makes the first letter a capital, and people put spaces and hyphens where the service has none: let them pass, and bring the value to its plain form in your server |
 | `ends` | of a `text`: it must end in one of these, 1 to 30, in any case |
 | `help` | what to send and where to get it, at most 200 characters: a text, or one for each language with `en` among them. The person reads it |
+
+What becomes of a message in that chat while the secret is waited for:
+
+```mermaid
+flowchart TD
+    M[a message of the person's] --> F{a picture or a file?}
+    F -->|yes| FN["Klepa does not open it: no model, no copy, no fact.<br>She says that the password is needed as text"]
+    F -->|"no, or a voice note"| C{a cancel word?}
+    C -->|yes| STOP[the wait is over]
+    C -->|no| S{the secret?}
+    S -->|yes| TRY["out of the chat, kept, tried by your check"]
+    TRY -->|works| OK[linked]
+    TRY -->|refused| WAIT
+    S -->|"nearly: a letter short, a digit, words around it"| WRONG["out of the chat, not used.<br>Klepa says what was wrong, never repeating it"]
+    WRONG --> WAIT[the wait goes on]
+    FN --> WAIT
+    S -->|"no: a question, any other words"| MODEL["to the model, which knows where the linking stands:<br>that Klepa waits, how many were refused and why, the next step"]
+    MODEL --> WAIT
+```
+
+The password itself under a picture, as its caption, is taken as the password. The model is told of all this in its instruction, next to your module's lines, and only while it is so.
 
 Your server gets the values in its environment, `KLEPA_` and the field's name in capitals (`KLEPA_ADDRESS`, `KLEPA_APP_PASSWORD`). It is also started without them, to list its tools: read them at the call. When the service does not accept them, answer with `isError` and
 
@@ -195,6 +216,7 @@ With `server = "imap"` Core finds the mail server of the `address`, asks the per
 
 - It goes with **no `[network] hosts`**: the module reaches the one server the person said yes to, on port 993, and nothing else. Another person's process reaches another.
 - It has one `text` field, `address`. The `secret` has no `pattern`, as each service has passwords of its own form.
+- App passwords of 16 letters (Gmail, Yandex, iCloud) come to your server in the service's plain form: lower case, with no spaces, and at iCloud with its hyphens. The person may send them in any case, with any spaces or hyphens. A password of any other service comes as it was typed.
 - Your server also gets `KLEPA_SERVER` (`imap.example.org:993`, the key in `KLEPA_FORWARD` too) and `KLEPA_LOGIN`, the name to sign in by, which is not always the address. No field may be called `server` or `login`.
 - TLS from the first byte. Check the certificate for the server's name, as Core did before it asked: Core cannot see whether you do, and the owner's card says so.
 - In `check` say `refused` for any `NO` to the sign-in. Elsewhere only when the server surely means the password, as `[AUTHENTICATIONFAILED]`: it deletes the link.

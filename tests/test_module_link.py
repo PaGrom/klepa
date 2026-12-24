@@ -396,13 +396,6 @@ async def test_a_cancel_word_ends_the_wait(stand, word):
     assert await stand.send("abcd efgh ijkl mno", message_id=11) is False
 
 
-async def test_a_file_goes_its_usual_way(stand):
-    await stand.link()
-    await stand.send(PASSWORD, media=True)
-    assert (stand.linked(), stand.deleted) == (None, [])
-    assert [wait["chat"] for wait in stand.linking.waiting()] == [MEMBER]
-
-
 async def test_another_persons_message_is_never_claimed(stand):
     await stand.link()
     assert await stand.send(PASSWORD, sender=OWNER) is False

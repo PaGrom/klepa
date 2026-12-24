@@ -17,7 +17,7 @@ import aiohttp
 
 from ..events import EventLog
 from ..host.egress import Connect, EgressProxy, Refused, Resolve, Target, open_tcp, system_resolve
-from .bundle import HOST
+from .bundle import HOST, spaced
 
 PORT = 993
 SEARCH_SECONDS = 20.0
@@ -40,9 +40,13 @@ class Service:
     pattern: str | None = None  # what its app passwords look like; None: it does not say
     part: bool = False  # it wants the part before the @ as the name, at its own domains
     mx: tuple[str, ...] = ()  # where the mail of a domain of one's own goes when it is here
+    between: str = ""  # its groups of letters in the plain form, which is what it is sent
 
 
-LETTERS = "[a-z]{4} ?[a-z]{4} ?[a-z]{4} ?[a-z]{4}"
+# 16 letters in four groups, as most app passwords are. A phone's keyboard makes the first one a capital, and a person
+# puts any spaces or hyphens between the groups (#890)
+LETTERS = "[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}"
+LETTERS_LONG = 16
 SERVICES = (
     Service("gmail", "imap.gmail.com", ("gmail.com", "googlemail.com"), LETTERS, mx=(".google.com", ".googlemail.com")),
     Service(
@@ -58,8 +62,9 @@ SERVICES = (
         "icloud",
         "imap.mail.me.com",
         ("icloud.com", "me.com", "mac.com"),
-        "[a-z]{4}[ -]?[a-z]{4}[ -]?[a-z]{4}[ -]?[a-z]{4}",
+        LETTERS,
         part=True,
+        between="-",
     ),
     Service("mailru", "imap.mail.ru", ("mail.ru", "inbox.ru", "list.ru", "bk.ru", "internet.ru"), mx=(".mail.ru",)),
 )
@@ -95,6 +100,16 @@ class Ending:
 
 def service_named(name: str) -> Service:
     return next((one for one in SERVICES if one.name == name), OTHER)
+
+
+def letters(text: str, service: Service = OTHER, *, any_groups: bool = False) -> str | None:
+    """The app password of 16 letters that the whole text is, in its plain form. The plugin tells one by the same rule
+    (tests/adapter/word_cases.json), but for `any_groups`: split in other places than after every fourth letter."""
+    line = " ".join(spaced(text).split())
+    bare = re.sub("[ -]", "", line)
+    if not re.fullmatch("[A-Za-z]{16}" if any_groups else LETTERS, bare if any_groups else line):
+        return None
+    return service.between.join(bare[at : at + 4] for at in range(0, LETTERS_LONG, 4)).lower()
 
 
 def of_table(address: str) -> tuple[str, str] | None:

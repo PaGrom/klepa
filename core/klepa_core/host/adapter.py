@@ -411,7 +411,9 @@ class AdapterServer:
         """#635: who was asked for a secret, and what the plugin says of one that comes while Core is down. The ask is a
         turn's own reply, so the end of that turn already tells of it."""
         linking = None if self.modules is None else self.modules.linking
-        return {"text": self.locale.text("link_held"), "chats": [] if linking is None else linking.waiting()}
+        if linking is None:
+            return {"text": self.locale.text("link_held"), "chats": []}
+        return {"text": self.locale.text("link_held"), "file": linking.file_text(), "chats": linking.waiting()}
 
     def _heartbeat(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         problems = self.supervisor.on_heartbeat(boot_id, message)

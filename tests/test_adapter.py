@@ -1585,10 +1585,12 @@ async def test_waits_are_in_the_three_answers(channel):
         _, answer = await adapter.send(kind, **fields)
         assert answer["waits"] == {"text": text, "chats": []}
     wait = {"chat": 7, "since": 1, "asked": 1, "until": 2, "late": 3, "pattern": "[a-z]{4}"}
-    adapter_server.modules = SimpleNamespace(linking=SimpleNamespace(waiting=lambda: [wait]))
+    adapter_server.modules = SimpleNamespace(
+        linking=SimpleNamespace(waiting=lambda: [wait], file_text=lambda: "NOT OPENED")
+    )
     for kind, fields in asked:
         _, answer = await adapter.send(kind, **fields)
-        assert answer["waits"]["chats"] == [wait]
+        assert answer["waits"] == {"text": text, "file": "NOT OPENED", "chats": [wait]}
     adapter_server.modules = SimpleNamespace(linking=None)
     _, answer = await adapter.send("turn_end")
     assert answer["waits"]["chats"] == []

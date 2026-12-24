@@ -127,13 +127,13 @@ _FOREIGN = re.compile(r"[^\x00-\x7f]+")
 
 
 def spaced(text: str) -> str:
-    """With plain spaces for all others, without what cannot be seen, and with a new line for a control character: a
-    person copies them with a secret."""
+    """With plain spaces and hyphens for all others, without what cannot be seen, and with a new line for a control
+    character: a person copies them with a secret, and a phone writes dashes of its own."""
     found = []
     for char in text:
         kind = unicodedata.category(char)
         if kind != "Cf":
-            found.append(" " if kind == "Zs" else "\n" if kind == "Cc" and char != "\t" else char)
+            found.append({"Zs": " ", "Pd": "-", "Cc": "\n" if char != "\t" else char}.get(kind, char))
     return "".join(found)
 
 

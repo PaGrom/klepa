@@ -1,5 +1,5 @@
 {
-  "about": "What counts as a password of a service that does not say what its passwords look like (#880), one table for Core (tests/test_module_link_server.py) and the plugin (adapter.test.ts). word: the whole message is one. mixed: and it has a letter and a digit. holds: a line of it, or what follows : or =, is a mixed one.",
+  "about": "What counts as a password of a service that does not say what its passwords look like (#880), one table for Core (tests/test_module_link_server.py) and the plugin (adapter.test.ts). word: the whole message is one. mixed: and it has a letter and a digit. holds: a line of it, or what follows : or =, is a mixed one. letters: what an app password of 16 letters may come as (#890): its plain form, or null when the text is none.",
   "cases": [
     { "text": "abcdefgh", "word": true, "mixed": false, "holds": false },
     { "text": " abcdefg1\n", "word": true, "mixed": true, "holds": true },
@@ -28,5 +28,23 @@
     { "text": "ann1@example.org", "word": false, "mixed": false, "holds": false },
     { "text": "\u043f\u043e\u0447\u0442\u0430: ann1@example.org", "word": false, "mixed": false, "holds": false },
     { "text": "", "word": false, "mixed": false, "holds": false }
+  ],
+  "letters": [
+    { "text": "abcd efgh ijkl mnop", "plain": "abcdefghijklmnop" },
+    { "text": "Abcd efgh ijkl mnop", "plain": "abcdefghijklmnop" },
+    { "text": "Abcdefghijklmnop", "plain": "abcdefghijklmnop" },
+    { "text": "ABCD EFGH IJKL MNOP", "plain": "abcdefghijklmnop" },
+    { "text": "Abcd-efgh-ijkl-mnop", "plain": "abcdefghijklmnop" },
+    { "text": "abcd  efgh - ijkl   mnop ", "plain": "abcdefghijklmnop" },
+    { "text": "Abcd\u00a0efgh\u00a0ijkl\u00a0mnop", "plain": "abcdefghijklmnop" },
+    { "text": "abcd\u2014efgh\u2013ijkl\u2011mnop", "plain": "abcdefghijklmnop" },
+    { "text": "Abcd efgh\nijkl mnop", "plain": "abcdefghijklmnop" },
+    { "text": "Abcd efgh ijkl mno", "plain": null },
+    { "text": "Abcd efgh ijkl mnopq", "plain": null },
+    { "text": "Abcd efgh ijkl mn0p", "plain": null },
+    { "text": "abcd.efgh.ijkl.mnop", "plain": null },
+    { "text": "\u0410bcd efgh ijkl mnop", "plain": null },
+    { "text": "where do I find it?", "plain": null },
+    { "text": "", "plain": null }
   ]
 }

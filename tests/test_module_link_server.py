@@ -30,7 +30,8 @@ SERVER = "imap.example.org:993"
 GMAIL = Found("imap.gmail.com:993", "ann@gmail.com", "gmail", known=True)
 OTHER = Found(SERVER, ANN, "other", known=False)
 LETTERS = "abcd efgh ijkl mnop"
-CASES = json.loads((Path(__file__).parent / "adapter" / "word_cases.json").read_text())["cases"]
+TABLE = json.loads((Path(__file__).parent / "adapter" / "word_cases.json").read_text())
+CASES, CASES_LETTERS = TABLE["cases"], TABLE["letters"]
 
 
 class FakeFinder:
@@ -133,10 +134,10 @@ async def test_the_steps_go_by_the_server(stand):
     assert "myaccount.google.com/apppasswords" in stand.said()[-1]
 
     assert await stand.send("abcd efgh ijkl mno")  # a slip in one of a known form
-    assert "16 letters" in stand.said()[-1]
+    assert "15 letters came, and the password has 16" in stand.said()[-1]
     assert stand.linked() is None
     assert await stand.send(LETTERS, message_id=11)
-    assert stand.linked()["app_password"] == LETTERS
+    assert stand.linked()["app_password"] == "abcdefghijklmnop"
 
 
 async def test_no_ends_it_and_says_how_to_name_the_server(stand):
@@ -224,7 +225,6 @@ async def test_yes_starts_the_half_hour_anew(stand):
 @pytest.mark.parametrize(
     ("kind", "word"),
     [
-        ("near", "ann@gmail.com"),
         ("later", "later"),
         ("browser", "browser"),
         ("no_imap", "IMAP"),
@@ -233,7 +233,7 @@ async def test_yes_starts_the_half_hour_anew(stand):
     ],
 )
 async def test_a_search_that_ends_without_a_server_says_why(stand, kind, word):
-    stand.finder.found = Ending(kind, "ann@gmail.com" if kind == "near" else "")
+    stand.finder.found = Ending(kind)
     await stand.ask_to_link()
     [said] = stand.said()
     assert word in said
@@ -263,10 +263,7 @@ async def test_a_search_for_an_ask_that_is_over_says_nothing(stand):
     [
         (f"My mail: {ANN}.", {}, True),
         (f"\u00ab{ANN.upper()}\u00bb, please", {}, True),
-        ("link my mail", {}, False),
         (None, {}, False),
-        (f"bob.{ANN}", {}, False),
-        (f"{ANN}.evil.example", {}, False),
         (f"{ANN} at imap.example.org", {"server": "imap.example.org"}, True),
         (f"{ANN} at imap.example.org:993", {"server": "IMAP.example.org"}, True),
         (f"{ANN} at imap.example.org", {"server": ""}, True),
@@ -284,6 +281,14 @@ async def test_the_address_and_the_server_are_the_persons_own_words(stand, said,
         assert (stand.finder.asked, stand.linking.waiting()) == ([], [])
 
 
+@pytest.mark.parametrize("said", ["link my mail", f"bob.{ANN}", f"{ANN}.evil.example"])
+async def test_an_address_they_did_not_write_is_asked_about_and_not_looked_up(stand, said):
+    await stand.ask_to_link(said)
+    assert ANN in stand.said()[-1]
+    assert stand.finder.asked == []
+    assert stand.buttons().keys() == {"address"}
+
+
 async def test_the_address_of_the_last_ask_need_not_be_written_again(stand):
     await stand.ask_to_link()
     stand.press("no")
@@ -291,8 +296,8 @@ async def test_the_address_of_the_last_ask_need_not_be_written_again(stand):
     assert stand.finder.asked[-1] == (ANN, "box.example.net")
 
     stand.time += WAIT_SECONDS + LATE_SECONDS + 1
-    with pytest.raises(ToolRefused, match="write it themselves"):
-        await stand.ask_to_link("the server is box.example.net", server="box.example.net")
+    await stand.ask_to_link("the server is box.example.net", server="box.example.net")
+    assert len(stand.finder.asked) == 2  # they are asked about the address first
 
 
 async def test_the_last_address_is_only_one_the_person_wrote(stand):
@@ -301,8 +306,8 @@ async def test_the_last_address_is_only_one_the_person_wrote(stand):
     with pytest.raises(ToolRefused, match="write it themselves"):  # a turn that answers no message of theirs
         await stand.ask_to_link(None)
     stand.conn.execute("UPDATE module_link_wait SET plain = ?", (json.dumps({"address": ANN}),))
-    with pytest.raises(ToolRefused, match="write it themselves"):  # a wait of 0.3.84: the model chose its address
-        await stand.ask_to_link("link my mail")
+    await stand.ask_to_link("link my mail")  # a wait of 0.3.84: the model chose its address
+    assert len(stand.finder.asked) == 1
 
 
 async def test_a_turn_that_read_outside_text_cannot_link(stand):
@@ -339,7 +344,7 @@ async def test_a_password_before_yes_is_taken_away_and_not_used(stand, found):
     await stand.ask_to_link()
     for at, text in enumerate((LETTERS, "K9!any-pass")):
         assert await stand.send(text, message_id=20 + at)
-        assert "Yes" in stand.said()[-1]
+        assert "First answer my question" in stand.said()[-1]
     assert len(stand.deleted) == 2
     assert stand.linked() is None
     for at, text in enumerate(("yes", "\u0434\u0430", "what is it?", "thanks!!", "it is: K9!any-pass")):
@@ -353,7 +358,7 @@ async def test_what_was_sent_before_yes_is_not_the_password(stand):
     stand.press()
     assert not await stand.send("available", at=stand.time - 30)
     assert await stand.send("K9!any-pass", at=stand.time - 30, message_id=11)
-    assert "Yes" in stand.said()[-1]
+    assert "First answer my question" in stand.said()[-1]
     assert stand.linked() is None
     assert await stand.send("K9!any-pass", message_id=12)
     assert stand.linked() is not None
