@@ -46,5 +46,24 @@
     { "text": "\u0410bcd efgh ijkl mnop", "plain": null },
     { "text": "where do I find it?", "plain": null },
     { "text": "", "plain": null }
+  ],
+  "marked": [
+    { "text": "**Abcd efgh ijkl mnop**", "typed": "Abcd efgh ijkl mnop" },
+    { "text": "`abcd efgh ijkl mnop`", "typed": "abcd efgh ijkl mnop" },
+    { "text": "```\nabcd efgh ijkl mnop\n```", "typed": "abcd efgh ijkl mnop" },
+    { "text": "```text\nabcd efgh ijkl mnop\n```", "typed": "abcd efgh ijkl mnop" },
+    { "text": "**_abcdefghijklmnop_**", "typed": "abcdefghijklmnop" },
+    { "text": "__abcd efgh ijkl mnop__", "typed": "abcd efgh ijkl mnop" },
+    { "text": "~~abcd efgh ijkl mnop~~", "typed": "abcd efgh ijkl mnop" },
+    { "text": "||abcd efgh ijkl mnop||", "typed": "abcd efgh ijkl mnop" },
+    { "text": "> abcd efgh ijkl mnop", "typed": "abcd efgh ijkl mnop" },
+    { "text": "> **abcd efgh**\n> **ijkl mnop**", "typed": "abcd efgh\nijkl mnop" },
+    { "text": "**abcd** efgh ijkl mnop", "typed": "abcd efgh ijkl mnop" },
+    { "text": "**K9q7-Zt4w.Lp2v**", "typed": "K9q7-Zt4w.Lp2v" },
+    { "text": "`` K9q7`Zt4w ``", "typed": "K9q7`Zt4w" },
+    { "text": "K9q7*Zt4w_", "typed": "K9q7*Zt4w_" },
+    { "text": "**where** do I find it?", "typed": "**where** do I find it?" },
+    { "text": "****", "typed": "****" },
+    { "text": "", "typed": "" }
   ]
 }

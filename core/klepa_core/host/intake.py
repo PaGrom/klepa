@@ -193,12 +193,15 @@ class ChannelIntake:
         if thread is None:
             thread = thread_of_session(facts.get("session_key"), chat)
         purpose = None if thread is None else topic_purpose(self.journal.conn, chat, thread)
-        sent_as = await self._read(facts, chat) if facts.get("media") is True else None
+        # what OpenClaw's facts do not say, while it still has the message as Telegram sent it
+        as_sent = await self._read(facts, chat)
+        sent_as = as_sent if facts.get("media") is True else None
         raw = _alone(sent_as, message_id)
         if self.claim is not None and purpose in (None, CHAT):
             # a text that answers a picture comes with the picture's file (#550), and is a text all the same
             texts = raw is not None and not any(key in raw for key in OWN_FILE)
-            if await self.claim(facts | {"media": None, "files": None} if texts else facts):
+            known = {"typed": _typed(_alone(as_sent, message_id))} | ({"media": None, "files": None} if texts else {})
+            if await self.claim(facts | known):
                 self._drop_held(facts.get("files"))
                 return True  # #635: a secret the person was asked for: nothing of it is read, written or answered here
         facts = facts | {"thread_id": thread if purpose is not None else None}
@@ -257,7 +260,7 @@ class ChannelIntake:
             if oversize is not None:  # #364: OpenClaw could not take it: too large, said as v2 said it
                 facts = facts | {"oversize": oversize}
         # what a text answers and whether it was forwarded no hook tells (#558, #561): read while OpenClaw has it
-        text_as_sent = await self._read(facts, chat) if facts.get("media") is not True else None
+        text_as_sent = as_sent if facts.get("media") is not True else None
         sent_text = _alone(text_as_sent, message_id)
         if sent_text is None and text_as_sent is not None and "forward_origin" in text_as_sent:
             # several forwards made one, as for files: held for a file, no run of OpenClaw's would mark them (#755)
@@ -1093,6 +1096,13 @@ def _alone(raw: dict[str, Any] | None, message_id: int) -> dict[str, Any] | None
     part's (final review of 1b-5, I1)."""
     own = raw is not None and raw.get("message_id") == message_id and raw.get("media_group_id") is None
     return raw if own else None
+
+
+def _typed(raw: dict[str, Any] | None) -> str | None:
+    """The person's own words, with no marks of their formatting: in `text` bold is **...**, and that is no part of a
+    password (#890)."""
+    words = None if raw is None else raw.get("text", raw.get("caption"))
+    return words if isinstance(words, str) else None
 
 
 def _group(raw: dict[str, Any] | None) -> str | None:

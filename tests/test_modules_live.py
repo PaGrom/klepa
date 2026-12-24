@@ -456,7 +456,10 @@ async def test_a_mailbox_whose_server_the_person_confirms(stand_args, fake_model
         await asyncio.sleep(5)  # the plugin hears of the press with Core's next answer
 
         down["on"] = True
-        live.telegram.add_text(MEMBER, word)
+        bold = [
+            {"type": "bold", "offset": 0, "length": len(word)}
+        ]  # as pasted from the page; OpenClaw makes it **...**
+        live.telegram.add_text(MEMBER, word, entities=bold)
         await told(live, live.cfg.locale.text("link_held"))
         not_opened = live.cfg.locale.text("link_file").format(word=live.cfg.locale.cancel_words[0])
         picture = b"\xff\xd8\xff" + b"a picture of the password " * 40
@@ -470,7 +473,7 @@ async def test_a_mailbox_whose_server_the_person_confirms(stand_args, fake_model
         assert not deleted(live, shown)  # it may be something else
         await wait_until(lambda: files_with(live.cfg, picture) == [], timeout=30)
 
-        update = live.telegram.add_text(MEMBER, word)
+        update = live.telegram.add_text(MEMBER, word, entities=bold)
         await told(live, live.cfg.locale.text("link_ok_mail"))
         await wait_until(lambda: deleted(live, update), timeout=30)
         live.telegram.add_text(MEMBER, "LOOK there")

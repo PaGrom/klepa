@@ -4334,6 +4334,28 @@ test("a held picture's file is removed only from OpenClaw's folder of saved file
   rmSync(dir, { recursive: true });
 });
 
+test("a password pasted with its formatting is held back too", async () => {
+  const { marked } = JSON.parse(readFileSync(new URL("./word_cases.json", import.meta.url), "utf8"));
+  const letters = "[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}";
+  const own = "[A-Z][0-9][!-~]{3,14}"; // another module's
+  for (const more of [{ pattern: letters, form: "pattern", pressed: true }, { pattern: "[!-~]{8,64}", form: "word", pressed: true }, { pattern: own }]) {
+    const dir = spoolDir();
+    await waiting(dir, chatWaits(more), async ({ say }) => {
+      for (const one of marked) {
+        const [as, plain] = [(await say(one.text))?.handled, (await say(one.typed))?.handled];
+        assert.equal(as, plain, JSON.stringify([more, one.text]));
+      }
+    });
+    rmSync(dir, { recursive: true });
+  }
+  const dir = spoolDir();
+  await waiting(dir, chatWaits({ pattern: letters, form: "pattern", pressed: true }), async ({ say }) => {
+    assert.equal((await say("**Abcd efgh ijkl mnop**"))?.handled, true);
+    assert.notEqual((await say("**where** do I find it?"))?.handled, true);
+  });
+  rmSync(dir, { recursive: true });
+});
+
 test("an app password of letters is held back however a phone writes it", async () => {
   const { letters } = JSON.parse(readFileSync(new URL("./word_cases.json", import.meta.url), "utf8"));
   const now = Math.floor(Date.now() / 1000);

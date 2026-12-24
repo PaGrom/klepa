@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from .bundle import Field, spaced
-from .mailserver import LETTERS_LONG, Service
+from .mailserver import LETTERS_LONG, Service, letters
 
 MOST_REASONS = 4  # the model is told the last kinds of them
 _REASONS = {
@@ -90,3 +90,26 @@ def _reason(code: str, count: int) -> str:
     kind, _, many = code.partition(":")
     why = f"{many} letters came instead of {LETTERS_LONG}" if kind == "letters" else _REASONS.get(kind, kind)
     return why if count == 1 else f"{count} x {why}"
+
+
+def unmarked(text: str) -> str:
+    """OpenClaw writes a message's formatting into its text as Markdown, and a password copied from a page often has
+    some: bold comes as **...**. This is for when the message as Telegram sent it is not at hand. The plugin's
+    Waits.unmarked is the same (tests/adapter/word_cases.json)."""
+    bare = text
+    while (inner := _inside(bare.strip())) is not None:
+        bare = inner
+    loose = re.sub("[*_~|`]", "", bare)  # a part of it may be bold
+    return loose if letters(loose) is not None else bare
+
+
+def _inside(text: str) -> str | None:
+    """What the marks around the whole text hold; None when there are none."""
+    if text and all(line.startswith(">") for line in text.split("\n")):
+        return "\n".join(line[1:].removeprefix(" ") for line in text.split("\n"))
+    block = re.fullmatch(r"(`{3,})[^\n`]*\n(.+?)\n?\1", text, re.DOTALL)
+    code = re.fullmatch(r"(`+)(?!`)(.+?)(?<!`)\1", text, re.DOTALL)
+    if (found := block or code) is not None:
+        return found[2].strip()
+    other = re.fullmatch(r"(\*\*|__|~~|\|\||_)(.+)\1", text, re.DOTALL)
+    return None if other is None or other[1] in other[2] else other[2]

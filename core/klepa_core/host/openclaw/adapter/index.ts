@@ -749,7 +749,7 @@ export class Waits {
     }
     const wait = said.waits.find((one) => one.chat === facts.chat_id);
     if (wait === undefined) return undefined;
-    const words = typeof facts.text === "string" ? facts.text : "";
+    const words = Waits.unmarked(typeof facts.text === "string" ? facts.text : "");
     if (!media) return Waits.claims(wait, words, facts.date) ? said.text : undefined;
     if (Waits.under(wait, words, facts.date)) return said.text;
     const voice = files.length > 0 && files.every((one) => isRecord(one) && one.kind === "audio"); // a person asks by it
@@ -803,6 +803,23 @@ export class Waits {
     if (wait.pressed === false && !Waits.isNow(wait, date)) return false;
     if (wait.form === undefined) return Waits.matches(wait.pattern, line);
     return (wait.form === "pattern" || wait.pressed === false || sent < wait.asked) && Waits.matches(ANY_LETTERS, line);
+  }
+
+  /** Core's unmarked(): OpenClaw writes the formatting into the text, and a password copied from a page may be bold. */
+  private static unmarked(text: string): string {
+    let bare = text;
+    for (let inner = Waits.inside(bare.trim()); inner !== undefined; inner = Waits.inside(bare.trim())) bare = inner;
+    const loose = bare.replace(/[*_~|`]/g, ""); // a part of it may be bold
+    return Waits.matches(ANY_LETTERS, Waits.plain(loose).replace(/\s+/g, " ").trim()) ? loose : bare;
+  }
+
+  private static inside(text: string): string | undefined {
+    const lines = text.split("\n");
+    if (lines.every((line) => line.startsWith(">"))) return lines.map((line) => line.replace(/^> ?/, "")).join("\n");
+    const code = /^(`{3,})[^\n`]*\n(.+?)\n?\1$/s.exec(text) ?? /^(`+)(?!`)(.+?)(?<!`)\1$/s.exec(text);
+    if (code !== null) return (code[2] ?? "").trim();
+    const [, mark, inner] = /^(\*\*|__|~~|\|\||_)(.+)\1$/s.exec(text) ?? [];
+    return mark === undefined || inner?.includes(mark) ? undefined : inner;
   }
 
   /** As Core's spaced(). */

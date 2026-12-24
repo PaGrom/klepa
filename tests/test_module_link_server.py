@@ -31,7 +31,7 @@ GMAIL = Found("imap.gmail.com:993", "ann@gmail.com", "gmail", known=True)
 OTHER = Found(SERVER, ANN, "other", known=False)
 LETTERS = "abcd efgh ijkl mnop"
 TABLE = json.loads((Path(__file__).parent / "adapter" / "word_cases.json").read_text())
-CASES, CASES_LETTERS = TABLE["cases"], TABLE["letters"]
+CASES, CASES_LETTERS, CASES_MARKED = TABLE["cases"], TABLE["letters"], TABLE["marked"]
 
 
 class FakeFinder:

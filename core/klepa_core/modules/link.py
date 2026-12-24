@@ -35,7 +35,7 @@ from ..host.tools import ToolRefused
 from ..locale import Locale, available_locales, load_locale
 from ..telegram.client import BadRequest
 from .bundle import ANY_WORD, Field, spaced
-from .linkwords import standing, wrong
+from .linkwords import standing, unmarked, wrong
 from .mailserver import LETTERS, LETTERS_LONG, PORT, Ending, Finder, Found, letters, service_named
 from .store import ModuleStore
 
@@ -419,11 +419,14 @@ class Linking:
 
     async def claim(self, facts: Mapping[str, Any]) -> bool:
         """True: this message was the secret's, and nothing else may see it. An error before that is known is the
-        caller's: Core then has not taken the message at all."""
+        caller's: Core then has not taken the message at all. `typed`: the words as Telegram sent them, if known;
+        `text` has the marks of their formatting in it."""
         chat, message_id, text = as_id(facts.get("chat_id")), as_id(facts.get("message_id")), facts.get("text")
         person_id = self.people.get(as_id(facts.get("sender_id")) or 0)
         if chat is None or message_id is None or person_id is None or not isinstance(text, str):
             return False
+        typed = facts.get("typed")
+        text = typed if isinstance(typed, str) else unmarked(text)
         if self.took(facts):
             return True  # OpenClaw brings it again
         wait = self._wait(person_id)

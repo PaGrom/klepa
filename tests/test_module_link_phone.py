@@ -13,6 +13,7 @@ from klepa_core.host.intake import SERVED_SECONDS
 from klepa_core.host.tools import ToolRefused
 from klepa_core.modules.budget import tokens
 from klepa_core.modules.link import LATE_SECONDS, WAIT_SECONDS
+from klepa_core.modules.linkwords import unmarked
 from klepa_core.modules.mailserver import Ending, Finder, Found
 from klepa_core.modules.process import Answer, ModuleFailed
 from modules_kit import CONNECT
@@ -23,7 +24,7 @@ from test_mail_module import certs as certs  # the fixtures of the made-up IMAP 
 from test_mail_module import imap as imap
 from test_mail_module import server as server
 from test_module_link import REFUSED
-from test_module_link_server import ANN, CASES_LETTERS, GMAIL, LETTERS, OTHER, Stand
+from test_module_link_server import ANN, CASES_LETTERS, CASES_MARKED, GMAIL, LETTERS, OTHER, Stand
 
 PLAIN = "abcdefghijklmnop"
 ICLOUD = Found("imap.mail.me.com:993", "ann", "icloud", known=True)
@@ -46,6 +47,10 @@ class Phone(Stand):
             return self.raw
 
         channel.updates = read
+
+    def typed(self, text, *, message_id=10, kept=True):
+        """What Telegram sent, while OpenClaw keeps it."""
+        self.raw = {"message_id": message_id, "chat": {"id": MEMBER}, "date": 1, "text": text} if kept else None
 
     def file(self, name="file_1---9a10.jpg", data=b"\xff\xd8 abcd efgh", kind="image", mime="image/jpeg"):
         (self.inbound / name).write_bytes(data)
@@ -79,6 +84,61 @@ async def test_capitals_spaces_and_hyphens_do_not_matter(phone, case):
     await phone.send(case["text"])
     linked = phone.linked()
     assert (None if linked is None else linked["app_password"]) == case["plain"]
+
+
+# OpenClaw writes a message's formatting into its text: bold gives **...**
+
+
+@pytest.mark.parametrize("case", CASES_MARKED, ids=lambda case: ascii(case["text"])[:30])
+def test_the_marks_of_formatting_are_no_part_of_it(case):
+    assert unmarked(case["text"]) == case["typed"]
+
+
+@pytest.mark.parametrize(
+    "rendered", ["**Abcd efgh ijkl mnop**", "`Abcd efgh ijkl mnop`", "```\nAbcd efgh ijkl mnop\n```"]
+)
+@pytest.mark.parametrize("kept", [True, False])
+async def test_a_password_pasted_with_its_formatting(phone, rendered, kept):
+    await phone.wait_for_password()
+    phone.typed("Abcd efgh ijkl mnop", kept=kept)
+    assert await phone.send(rendered)
+    assert phone.linked()["app_password"] == PLAIN
+    assert phone.deleted == [(MEMBER, 10)]
+    assert phone.model_had() == []
+
+
+async def test_signs_the_person_typed_stay_in_a_password(phone):
+    await phone.wait_for_password(OTHER, ANN)
+    phone.typed("**K9q7Zt4w**")
+    assert await phone.send("**K9q7Zt4w**")
+    assert phone.linked()["app_password"] == "**K9q7Zt4w**"
+
+
+async def test_formatting_changes_no_other_message_either(phone):
+    """An early one, one of a wrong length, a question and the word that ends it."""
+    phone.finder.found = GMAIL
+    await phone.ask_to_link("ann@gmail.com", address="ann@gmail.com")
+    phone.typed("Abcd efgh ijkl mnop", message_id=11)
+    assert await phone.send("**Abcd efgh ijkl mnop**", message_id=11)
+    assert "First answer my question" in phone.said()[-1]
+    phone.press()
+    phone.typed("Abcd efgh ijkl mno", message_id=12)
+    assert await phone.send("**Abcd efgh ijkl mno**", message_id=12)
+    assert "15 letters came" in phone.said()[-1]
+    phone.typed("where do I find it?", message_id=13)
+    await phone.send("**where** do I find it?", message_id=13)
+    assert phone.model_had() == [13]
+    phone.typed("cancel", message_id=14)
+    assert await phone.send("**cancel**", message_id=14)
+    assert "Refused so far" not in phone.state()
+
+
+async def test_another_messages_raw_text_is_not_taken_for_this_one(phone):
+    await phone.wait_for_password()
+    phone.typed("Abcd efgh ijkl mnop", message_id=9)
+    await phone.send("where do I find it?", message_id=10)
+    assert phone.linked() is None
+    assert phone.model_had() == [10]
 
 
 async def test_letters_in_other_groups_are_taken_too(phone):
@@ -279,11 +339,11 @@ async def test_the_password_under_a_picture_is_the_password(phone):
 async def test_a_text_that_answers_a_picture_is_a_text(phone):
     """OpenClaw hands over the picture it answers as if it were its own (#550)."""
     await phone.wait_for_password()
-    phone.raw = {"message_id": 40, "chat": {"id": MEMBER}, "date": 1, "text": "?", "reply_to_message": REPLY}
-    await phone.picture(text="is it this one?", message_id=40)
+    phone.raw = {"message_id": 40, "chat": {"id": MEMBER}, "date": 1, "text": "is it?", "reply_to_message": REPLY}
+    await phone.picture(text="is it?", message_id=40)
     assert "did not open" not in phone.said()[-1]
     assert phone.model_had() == [40]
-    phone.raw = {**phone.raw, "message_id": 41}
+    phone.raw = {**phone.raw, "message_id": 41, "text": "Abcd efgh ijkl mnop"}
     assert await phone.picture(text="Abcd efgh ijkl mnop", message_id=41)
     assert phone.linked()["app_password"] == PLAIN
     assert list(phone.inbound.iterdir()) == []
@@ -452,8 +512,8 @@ async def test_a_turn_of_no_message_asks_nobody(phone):
 
 @pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl makes the server's certificate")
 async def test_the_whole_way_on_a_phone(phone, server, imap, monkeypatch):
-    """A slip in the address, a capital letter, a picture and questions in between, and then the made-up IMAP server
-    lets the module in."""
+    """A slip in the address, a capital letter, bold, a picture and questions in between, and then the made-up IMAP
+    server lets the module in."""
     looked = []
 
     async def fetch(url):
@@ -497,7 +557,8 @@ async def test_the_whole_way_on_a_phone(phone, server, imap, monkeypatch):
     await person("what is wrong with it?", 5)
     assert "15 letters came instead of 16" in told[-1]
     assert imap.sign_ins == 0
-    await person("Abcd efgh ijkl mnop", 6)
+    phone.typed("Abcd efgh ijkl mnop", message_id=6)
+    await person("**Abcd efgh ijkl mnop**", 6)  # pasted from the page, in bold
 
     assert imap.sign_ins == 1
     assert imap.asked[-2:] == ["LOGIN", "LOGOUT"]
