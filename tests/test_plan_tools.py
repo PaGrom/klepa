@@ -755,6 +755,56 @@ def test_after_outside_text_a_reminder_for_another_waits_for_the_button(box, tmp
     assert [chat for chat, _ in texts(conn, "")] == [OWNER]  # nothing goes to the other person
 
 
+@pytest.mark.parametrize("tool", ["done", "drop"])
+def test_a_mail_closes_and_removes_nothing(box, tmp_path, tool):
+    """#635: a letter may say "your bill is paid". What it says is told; a message of the person's own closes it."""
+    turn(box, OWNER, "run-1", "remind me to pay for gas", 10)
+    remind(box, {"text": "pay for gas", "date": "2027-01-20", "time": "18:00"})
+    conn = box[0].conn
+    [(item,)] = rows(conn, "SELECT id FROM item")
+    store(conn, "ev-1", "owner", "receipt.pdf")
+    turn(box, OWNER, "run-2", "what is new in my mail?", 20)
+    module_said(box, tmp_path, "read", run="run-2")
+    more = [{}, {"evidence": "ev-1"}] if tool == "done" else [{}]
+    for params in more:
+        with pytest.raises(ToolRefused, match="read their mail or the like"):
+            call(box, tool, {"id": f"i{item}"} | params, run_id="run-2")
+    assert rows(conn, "SELECT state FROM item") == [("open",)]
+    turn(box, OWNER, "run-3", "yes, it is", 30)
+    call(box, tool, {"id": f"i{item}"}, run_id="run-3")
+    assert rows(conn, "SELECT state FROM item") != [("open",)]
+    turn(box, OWNER, "run-4", "take that back, and what is new in my mail?", 40)
+    module_said(box, tmp_path, "read", run="run-4")
+    call(box, tool, {"id": f"i{item}", "undo": True}, run_id="run-4")  # an undo opens what the person had
+    assert rows(conn, "SELECT state FROM item") == [("open",)]
+
+
+def test_the_weather_and_an_unread_mailbox_close_what_the_person_says(box, tmp_path):
+    turn(box, OWNER, "run-1", "remind me to pay for gas", 10)
+    remind(box, {"text": "pay for gas", "date": "2027-01-20", "time": "18:00"})
+    turn(box, OWNER, "run-2", "gas is paid, and what is the weather?", 20)
+    module_said(box, tmp_path, "query", run="run-2")
+    module_said(box, tmp_path, "read", run="run-2", outcome="failed", size=0)
+    [(item,)] = rows(box[0].conn, "SELECT id FROM item")
+    call(box, "done", {"id": f"i{item}"}, run_id="run-2")
+    assert rows(box[0].conn, "SELECT state FROM item") == [("done",)]
+
+
+@pytest.mark.parametrize(("said", "waits"), [("what is new in my mail?", True), ("and remind her now too", False)])
+def test_one_more_of_ones_own_reminder_after_a_mail_needs_ones_own_words(box, tmp_path, said, waits):
+    """#832 beside #794: "remind her now too" counts in the person's message, never in a letter."""
+    asked = {"text": "take the pills", "date": "2027-01-15", "time": "18:00", "for": "member"}
+    turn(box, OWNER, "run-1", "remind Member to take the pills", 10)
+    first = remind(box, asked)
+    turn(box, OWNER, "run-2", said, 20)
+    module_said(box, tmp_path, "read", run="run-2")
+    both = [{"for": "member"}, {"for": "member", "time": "now"}]
+    call(box, "plan", {"id": first["id"], "remind": both}, run_id="run-2")
+    conn = box[0].conn
+    assert rows(conn, "SELECT COUNT(*) FROM pending_reminder") == [(int(waits),)]
+    assert rows(conn, "SELECT COUNT(*) FROM reminder WHERE state = 'active'") == [(1 if waits else 2,)]
+
+
 def test_outside_text_that_never_came_asks_for_no_button(box, tmp_path):
     turn(box, OWNER, "run-1", "remind Member to pay", 10)
     module_said(box, tmp_path, "read", outcome="failed", size=0)
