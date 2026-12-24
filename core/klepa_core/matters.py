@@ -198,6 +198,14 @@ STILL_AT_ONCE = (
     "AND n.state = 'active'))"
 )
 
+# a `filing_notice` row (n) of a chat turn that dealt with the thing (#867, `notices.dealt_with`) whose answer never
+# came to the person: nothing is told by it
+IN_CHAT = "in_chat:"
+IN_VAIN = (
+    f"(n.outbound_key LIKE '{IN_CHAT}%' AND EXISTS (SELECT 1 FROM host_run h WHERE h.succeeded = 0 AND h.run_id = "
+    f"substr(n.outbound_key, length('{IN_CHAT}' || n.person_id || ':' || json_extract(n.effects, '$[0]') || ':') + 1)))"
+)
+
 
 def came_last(conn: sqlite3.Connection, reminder: int, now: datetime) -> None:
     """The reminder came its last time: a one-off that never waits for ✅ has nothing left to do, once no other

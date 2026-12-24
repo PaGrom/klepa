@@ -22,7 +22,7 @@ import json
 import secrets
 import sqlite3
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as time_of_day
@@ -569,6 +569,16 @@ class Reminders:
             self._tell_author(row, by or person, "reminder_cancelled_by", "cancelled")
         self.events.log("reminder_cancelled", {"reminder": int(row["id"])})
 
+    def take_off(self, person: str, item: int, *, keep: Collection[int]) -> None:
+        """The item's reminders but these, cancelled, each author told; the item stays (#867)."""
+        gone = [row for row in self.on_item(item) if int(row["id"]) not in keep]
+        with transaction(self.conn):
+            for row in gone:
+                self._cancelled(row, False)
+            for row in _one_each(gone):
+                self._tell_author(row, person, "reminder_cancelled_by", "cancelled")
+        self.events.log("reminders_taken_off", {"item": item, "reminders": [int(row["id"]) for row in gone]})
+
     def forget(self, item: int, over: Sequence[int]) -> None:
         """Of a thing opened again, those that came and were over before it: no undo brings them back (#828)."""
         for row in self.on_item(item, ("done",)):
@@ -971,7 +981,8 @@ class Reminders:
         return bool(
             self.conn.execute(
                 "SELECT 1 FROM filing_effect e WHERE e.item_id = ? AND e.kind = 'added' AND NOT EXISTS ("
-                "SELECT 1 FROM filing_notice n, json_each(n.effects) j WHERE n.person_id = ? AND j.value = e.id)",
+                "SELECT 1 FROM filing_notice n, json_each(n.effects) j WHERE n.person_id = ? AND j.value = e.id "
+                f"AND NOT {matters.IN_VAIN})",
                 (item, person),
             ).fetchone()
         )
