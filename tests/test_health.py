@@ -1,3 +1,4 @@
+import dataclasses
 import errno
 import json
 import os
@@ -120,7 +121,7 @@ def test_fresh_install_is_all_good(health_check):
 
 def test_line_reports_intake_snapshot_and_problems(health_check):
     checker, conn, journal, now = health_check
-    journal.append_batch([{"update_id": 1}], "2026-10-05T06:30:00.000+00:00")
+    journal.append_batch([{"update_id": 1, "message": {}}], "2026-10-05T06:30:00.000+00:00")
     add_snapshot(conn, 3, utc(5, 1))
     text, ok = look(checker)
     assert ok
@@ -135,19 +136,41 @@ def test_line_reports_intake_snapshot_and_problems(health_check):
         "To restore on another Mac:\n"
         "snapshot 3, journal 0 00000000"
     )
-    text, ok = look(checker, Probe(False, "PermissionError", errno.EACCES))
+    text, ok = look(checker, Probe(False, "FileNotFoundError", errno.ENOENT))
     assert not ok
     trouble = (
-        "• The documents folder is not available (PermissionError: EACCES). New files are kept on the Mac and will be "
-        "copied when it is back. Check that its disk is connected."
+        "• The documents folder is not available. New files are kept on the Mac and will be copied when it is back. "
+        "Check that its disk is connected."
     )
     assert text.startswith(f"⚠️ Needs attention\nChecked 5 October, 09:00\n\n{trouble}\n\nLast message from")
     assert text.endswith("snapshot 3, journal 0 00000000")
     # the message says only what is wrong
-    message = checker.check(Probe(False, "PermissionError", errno.EACCES)).message
+    message = checker.check(Probe(False, "FileNotFoundError", errno.ENOENT)).message
     assert message == f"⚠️ Needs attention\n\n{trouble}"
     now[0] += 3 * 24 * 3600  # the snapshot is three days old
     assert look(checker)[1] is False
+
+
+@pytest.mark.parametrize(
+    ("code", "says", "restart"),
+    [
+        (errno.EACCES, "macOS does not let Klepa into the documents folder.", 1),
+        (errno.EPERM, "macOS does not let Klepa into the documents folder.", 1),
+        (errno.ETIMEDOUT, "The documents folder does not answer.", 0),
+        (errno.ENOSPC, "The disk with the documents folder is full.", 0),
+        (errno.EIO, "The documents folder is not available.", 0),
+        (None, "The documents folder is not available.", 0),
+    ],
+)
+def test_the_documents_trouble_is_told_in_words_and_never_by_its_code(health_check, code, says, restart):
+    """#865: "(OSError: ENOSPC)" said what the words did not, so the words say it now."""
+    checker, *_ = health_check
+    seen = checker.check(Probe(False, "OSError", code))
+    for text in (seen.card, seen.message):
+        assert f"• {says} New files are kept on the Mac" in text
+        assert "Error" not in text
+        assert "…" not in text  # the advice at its end is not cut
+        assert text.count("service restart --config") == restart
 
 
 def test_no_snapshot_two_days_after_the_first_start_needs_attention(health_check):
@@ -289,7 +312,9 @@ def test_the_message_tells_the_restart_once_and_the_card_too(health_check):
 
 def test_an_endless_list_of_troubles_still_fits_one_message(health_check):
     checker, _, _, _ = health_check
-    seen = checker.check(Probe(False, "x" * 9000))
+    long = {key: "x" * 9000 if key.startswith("trouble_") else text for key, text in checker.cfg.locale.service.items()}
+    checker.cfg = dataclasses.replace(checker.cfg, locale=dataclasses.replace(checker.cfg.locale, service=long))
+    seen = checker.check(Probe(False, "OSError"))
     assert len(seen.card) < 4000
     assert len(seen.message) < 4000
     assert "Free on the disk: 50 GB" in seen.card

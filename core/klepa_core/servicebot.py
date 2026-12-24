@@ -206,7 +206,10 @@ class ServiceBot:
 
     async def _look(self) -> Check:
         env = await asyncio.to_thread(self.health.environment)  # pmset may take its whole timeout
-        return self.health.check(await self.probe(), env)
+        probe = await self.probe()
+        if not probe.ok:  # the owner reads it in words, without the code (#865)
+            self.events.log("documents_unavailable", {"error": probe.label})
+        return self.health.check(probe, env)
 
     async def send_status(self, key: str) -> bool:
         """Answer the owner with how things are, under fresh one-time buttons; the card says the same from now on.
@@ -216,9 +219,7 @@ class ServiceBot:
             return False
         text = (await self._look()).card
         if self._keeps_card():
-            if self._card(chat_id) is None:
-                return self._put_card(chat_id, text, key=key, silent=False)
-            self._put_card(chat_id, text)
+            return self._put_card(chat_id, text, answer=key)
         return self._send_with_buttons(key, chat_id, text)
 
     # ---- the status card (#858) ----------------------------------------------------------------------------------
@@ -243,14 +244,13 @@ class ServiceBot:
             return False
         return message_id == (card.message_id or self.outbox.message_id(card.key))
 
-    def _put_card(
-        self, chat_id: int, text: str, *, new: bool = False, key: str | None = None, silent: bool = True
-    ) -> bool:
+    def _put_card(self, chat_id: int, text: str, *, new: bool = False, answer: str | None = None) -> bool:
         """The card says `text`: by an edit, which notifies nobody, or as a new silent message when there is none, or
-        one is wanted (`new`). The state is read and written in the one transaction."""
+        one is wanted (`new`). `answer`: the owner asked, and the message of this key answers them: it is the new card,
+        or an ordinary message beside the edited one. The state is read and written in the one transaction."""
         fresh = statuscard.KEY + secrets.token_hex(8)
         with transaction(self.conn):
-            if key is not None and self.queued(key):
+            if answer is not None and self.queued(answer):
                 return False  # the same press or message once more
             card = self._card(chat_id)
             if card is not None:
@@ -262,16 +262,20 @@ class ServiceBot:
                 card.key = fresh
                 queued = self._queue_with_buttons(fresh, chat_id, text, edit=card.message_id, marked=card.tab is None)
                 self._pin(card)
+                card.answer = answer
+                if answer is not None:
+                    queued = self._queue_with_buttons(answer, chat_id, text)
             else:
                 old = None
                 if card is not None:
                     if card.key is not None and card.message_id is None:
                         if self.outbox.state(card.key) == "SENDING":
-                            return False  # it is on its way this very moment
+                            # it is on its way this very moment
+                            return answer is not None and self._queue_with_buttons(answer, chat_id, text)
                         self.outbox.withdraw(card.key)
                     old = card.old if gone or card.message_id is None else card.message_id
-                card = StatusCard(self.api.bot_id, chat_id, key or fresh, old=old)
-                queued = self._queue_with_buttons(key or fresh, chat_id, text, silent=silent)
+                card = StatusCard(self.api.bot_id, chat_id, answer or fresh, old=old)
+                queued = self._queue_with_buttons(answer or fresh, chat_id, text, silent=answer is None)
             if queued:
                 card.starting = self._starting()
                 statuscard.save(self.conn, card)
@@ -290,6 +294,16 @@ class ServiceBot:
             card.old = None
         return True
 
+    def _answer_is_card(self, card: StatusCard) -> bool:
+        """The owner deleted the card and asked for the status: the answer went out with the edit that found the card
+        gone, and it becomes the card (#865). Not one Telegram refused, or may not have heard."""
+        if card.answer is None or self.outbox.state(card.answer) in (None, "FAILED", "UNKNOWN"):
+            return False
+        card.key, card.answer = card.answer, None
+        card.message_id = card.tab = card.pin = card.old = None
+        self._arrived(card)
+        return True
+
     def _pin(self, card: StatusCard) -> None:
         """Once; again only when Telegram refused it or may not have heard it."""
         if card.message_id is None:
@@ -299,8 +313,8 @@ class ServiceBot:
             self.outbox.enqueue_pin(card.pin, card.chat_id, card.message_id)
 
     async def tend_card(self) -> None:
-        """What came of the card's last send or edit. A card that is gone, or was a snapshot's, comes anew; one made
-        during a start is edited when it is over."""
+        """What came of the card's last send or edit. A card that is gone, or was a snapshot's, comes anew, unless an
+        answer that has just gone out can be it; one made during a start is edited when it is over."""
         chat_id = owner_service_chat(self.conn)
         if chat_id is None or not self._keeps_card():
             return
@@ -317,7 +331,12 @@ class ServiceBot:
             return
         else:
             self.outbox.withdraw_edits(chat_id, card.message_id, keep=card.key)
-            if self.outbox.error(card.key) != GONE and (not card.starting or self._starting()):
+            if self.outbox.error(card.key) == GONE:
+                with transaction(self.conn):
+                    if self._answer_is_card(card):
+                        statuscard.save(self.conn, card)
+                        return
+            elif not card.starting or self._starting():
                 return
         text = (await self._look()).card
         if self._card(chat_id) == card:  # nobody put another one meanwhile
@@ -627,7 +646,7 @@ class ServiceBot:
             key = f"status:msg:{msg['message_id']}"
             if words[0] == "/start" and self._keeps_card():
                 # a cleared chat begins so, and Telegram tells no bot of the clearing: an edit might be seen by nobody
-                self._put_card(int(chat["id"]), (await self._look()).card, new=True, key=key, silent=False)
+                self._put_card(int(chat["id"]), (await self._look()).card, new=True, answer=key)
             else:
                 await self.send_status(key)
             return

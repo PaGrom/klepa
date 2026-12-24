@@ -150,7 +150,7 @@ async def test_documents_folder_gone_mid_run_alerts_once_and_intake_goes_on(
     await channel_run_until(cfg, monkeypatch, fake_tg, progress)
     assert len(documents_alerts(service_tg)) == 1  # one alert, not one per failed copy
     status = next(t for t in sent_texts(service_tg) if t.startswith("⚠️ Needs attention"))
-    assert "not available (FileNotFoundError: ENOENT)" in status
+    assert "The documents folder is not available. New files" in status
 
 
 # Channel mode: OpenClaw polls the family bot; Core's own poller is a restore hold's (#442): these run on a held Core
@@ -329,5 +329,5 @@ async def test_a_hanging_documents_folder_never_blocks_intake_or_the_service_bot
     finally:
         release.set()
     status = next(t for t in sent_texts(service_tg) if t.startswith("⚠️ Needs attention"))
-    assert "not available (DocumentsTimeout: ETIMEDOUT)" in status
+    assert "The documents folder does not answer. New files" in status
     assert "prompt" in hang_alerts()[0]

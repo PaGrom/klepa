@@ -182,6 +182,85 @@ async def test_a_card_that_is_gone_comes_again_silently_once(stand, description)
     assert stand.tg.edited[-1]["message_id"] == second["message"]["message_id"]
 
 
+def gone(stand):
+    stand.tg.fail("editMessageText", status=400, description="Bad Request: message to edit not found")
+
+
+async def test_status_after_the_card_was_deleted_brings_one_card_and_it_is_the_answer(stand):
+    """#865: the answer, and five seconds later a second, silent card, which got the pin."""
+    await stand.morning("2026-10-05")
+    gone(stand)
+    stand.tg.add_text(OWNER, "/status")
+    await stand.deliver()
+    old, answer = stand.tg.sent
+    message = answer["message"]["message_id"]
+    assert "disable_notification" not in answer["params"]
+    assert stand.pins == [("pinChatMessage", item["message"]["message_id"]) for item in (old, answer)]
+    await stand.press(answer["message"], "Status", answer["params"]["reply_markup"])
+    await stand.morning("2026-10-06")
+    assert [edit["message_id"] for edit in stand.tg.edited] == [message] * 2
+    assert len(stand.tg.sent) == 2
+    assert len(stand.pins) == 2
+
+
+async def test_a_second_status_before_the_loop_looks_is_the_one_card(stand):
+    await stand.morning("2026-10-05")
+    gone(stand)
+    for key in ("status:1", "status:2"):
+        assert await stand.bot.send_status(key)
+        await stand.outbox.send_due()
+    await stand.settle()
+    assert len(stand.tg.sent) == 3  # each question has its answer
+    assert not [item for item in stand.tg.sent[1:] if "disable_notification" in item["params"]]
+    assert [message for _, message in stand.pins[1:]] == [stand.tg.sent[2]["message"]["message_id"]]
+
+
+async def test_an_answer_still_on_its_way_becomes_the_card_when_it_arrives(stand):
+    await stand.morning("2026-10-05")
+    gone(stand)
+    stand.tg.fail("sendMessage", status=429, description="Too Many Requests", retry_after=60)
+    await stand.bot.send_status("status:1")
+    await stand.settle()
+    assert len(stand.tg.sent) == 1
+    stand.now += 61
+    await stand.settle()
+    assert len(stand.tg.sent) == 2
+    assert stand.pins[-1] == ("pinChatMessage", stand.tg.sent[1]["message"]["message_id"])
+
+
+async def test_a_lost_answer_is_not_waited_for(stand):
+    await stand.morning("2026-10-05")
+    gone(stand)
+    stand.tg.fail("sendMessage", drop=True)
+    await stand.bot.send_status("status:1")
+    await stand.settle()
+    _, card = stand.tg.sent
+    assert card["params"]["disable_notification"] is True
+    assert stand.pins[-1] == ("pinChatMessage", card["message"]["message_id"])
+
+
+async def test_an_answer_of_yesterday_does_not_become_the_card(stand):
+    """It says how things were then, and may be gone too."""
+    await stand.morning("2026-10-05")
+    await stand.bot.send_status("status:1")
+    await stand.settle()
+    gone(stand)
+    await stand.morning("2026-10-06")
+    assert len(stand.tg.sent) == 3
+    assert stand.tg.sent[2]["params"]["disable_notification"] is True
+    assert stand.pins[-1] == ("pinChatMessage", stand.tg.sent[2]["message"]["message_id"])
+
+
+async def test_a_question_while_the_card_is_being_sent_is_answered(stand):
+    await stand.bot.send_daily_line("2026-10-05")
+    key = stand.state()["key"]
+    stand.conn.execute("UPDATE outbound SET state = 'SENDING' WHERE idempotency_key = ?", (key,))
+    stand.tg.add_text(OWNER, "/start")
+    await stand.deliver()
+    assert len(stand.tg.sent) == 1
+    assert stand.state()["key"] == key  # the card is the one on its way
+
+
 async def test_another_refusal_is_no_reason_for_a_second_card(stand):
     await stand.morning("2026-10-05")
     stand.tg.fail("editMessageText", status=400, description="Bad Request: message is too long")
