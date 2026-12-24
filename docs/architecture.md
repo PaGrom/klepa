@@ -1757,7 +1757,8 @@ it met a new `boot_id`, began the gate anew, and could do so for ever without a 
 - **What the owner reads.** Nothing about one crash that heals. After the second within an hour one line that Klepa keeps
   shutting down (`host_crashing`), once per trouble and at most every six hours; no separate alert per crash.
 - **When Core stops it.** The third crash in ten minutes, or the third in a row before the gate passed, stops the gateway
-  (`exited_repeatedly`). Repair then takes over.
+  (`exited_repeatedly`). Repair then takes over. An hour without a crash ends the row. While Klepa is paused nothing is
+  repaired, so the owner reads at once what to press (`host_crashes_go_on`).
 - **How it ends.** After an hour without a crash the owner reads that it is over (`host_crashes_over`). When repair gives
   up they read that Klepa cannot mend it, and what to try (`host_crashes_go_on`).
 - **The people who wrote.** Whoever's turn was cut, a text's or a file's, gets the fixed "on hold" reply while the
@@ -2146,7 +2147,8 @@ OpenClaw reads the message, and Core learns of it only from the plugin's `before
   come (`Replay.owes`): the replay is due or asked for again, or the chat's live turn is before it. The ten minutes go
   on through a run or a failing replay, so a gateway that takes no replay does not put the note off for ever; of
   several waiting messages of a chat, each waits for the one before it. Each new gateway begins the ten minutes anew, so
-  one that crashes again and again would put the note off for ever: twenty minutes of running in all end the wait (#762).
+  one that crashes again and again would put the note off for ever: twenty minutes of running in all, since the
+  message's turn died, end the wait (#762). The time it waited behind the chat's other turns is not counted.
 
 ```mermaid
 sequenceDiagram

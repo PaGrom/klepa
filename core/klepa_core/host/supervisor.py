@@ -447,6 +447,8 @@ class Supervisor:
         self._in_a_row += 1
         while now - self._exits[0] > CRASHES_SECONDS:
             self._exits.popleft()
+        if len(self._exits) == 1:
+            self._in_a_row = 1  # an hour without: no gate would end the row while the owner's Pause lasts
         lately = sum(now - at <= RESTART_WINDOW_SECONDS for at in self._exits)
         return max(lately, self._in_a_row) >= RESTARTS_AFTER_EXIT
 
@@ -1080,6 +1082,8 @@ class Supervisor:
         self._set(GatewayState.STOPPED, reason)
         if reason == CRASHES:
             self._tell_crashes()
+            if self.paused:  # nothing is repaired in it: the owner reads what to press
+                self._tell("host_crashes_go_on")
         elif alert is not None:
             self._tell(alert, reason=reason)
         self._stopped = True
