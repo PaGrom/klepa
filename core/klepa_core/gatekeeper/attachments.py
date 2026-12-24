@@ -270,7 +270,8 @@ class Attachments:
         return self.cancel(int(pending[0]["id"]), word=(chat_id, message_id))
 
     def is_cancel_word(self, text: str) -> bool:
-        return text.strip().strip(".!?…").strip().casefold() in self.words
+        # OpenClaw writes the formatting into the text: bold comes as **...**
+        return text.strip().strip(".!?…*_~|`").strip().casefold() in self.words
 
     def cancel_held(self) -> None:
         """A cancel word sent right after a file came before Core had made the file's batch, so it found nothing being

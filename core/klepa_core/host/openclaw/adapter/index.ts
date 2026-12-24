@@ -724,7 +724,7 @@ export class Waits {
       if (existsSync(this.path)) unlinkSync(this.path);
       return;
     }
-    const whole = JSON.stringify({ text: said.text, file: said.file, chats: said.chats });
+    const whole = JSON.stringify({ text: said.text, files: said.files, chats: said.chats });
     try {
       if (readFileSync(this.path, "utf8") === whole) return;
     } catch {} // none yet, or not readable: written anew
@@ -740,7 +740,7 @@ export class Waits {
     const files = Array.isArray(facts.files) ? facts.files : [];
     const media = facts.media === true || files.length > 0;
     if (this.path === undefined || (typeof facts.text !== "string" && !media)) return undefined;
-    let said: { text: string; file: string; waits: Wait[] };
+    let said: { text: string; files: Record<string, unknown>; waits: Wait[] };
     try {
       if (!existsSync(this.path)) return undefined;
       said = Waits.read(JSON.parse(readFileSync(this.path, "utf8")));
@@ -753,7 +753,10 @@ export class Waits {
     if (!media) return Waits.claims(wait, words, facts.date) ? said.text : undefined;
     if (Waits.under(wait, words, facts.date)) return said.text;
     const voice = files.length > 0 && files.every((one) => isRecord(one) && one.kind === "audio"); // a person asks by it
-    return !voice && wait.pressed !== false && Waits.isNow(wait, facts.date) ? said.file : undefined;
+    if (voice || wait.pressed === false || !Waits.isNow(wait, facts.date)) return undefined;
+    const kinds = new Set(files.map((one) => (isRecord(one) ? one.kind : undefined)));
+    const text = said.files[kinds.size === 1 && (kinds.has("image") || kinds.has("document")) ? String([...kinds][0]) : "other"];
+    return typeof text === "string" ? text : said.text;
   }
 
   /** What OpenClaw saved of a message that is held back: it may show the password, and nobody needs it any more. Only a
@@ -770,7 +773,7 @@ export class Waits {
     }
   }
 
-  private static read(kept: unknown): { text: string; file: string; waits: Wait[] } {
+  private static read(kept: unknown): { text: string; files: Record<string, unknown>; waits: Wait[] } {
     if (!isRecord(kept) || typeof kept.text !== "string" || !Array.isArray(kept.chats)) throw new Error("not the waits");
     const waits = kept.chats.map((one: unknown): Wait => {
       if (!isRecord(one) || !Number.isInteger(one.chat) || typeof one.pattern !== "string") throw new Error("not a wait");
@@ -783,7 +786,7 @@ export class Waits {
       if (typeof one.pressed !== "boolean" || typeof one.form !== "string") throw new Error("not a wait");
       return { ...wait, pressed: one.pressed, form: one.form };
     });
-    return { text: kept.text, file: typeof kept.file === "string" ? kept.file : kept.text, waits };
+    return { text: kept.text, files: isRecord(kept.files) ? kept.files : {}, waits };
   }
 
   private static sent(date: unknown): number {
@@ -801,21 +804,31 @@ export class Waits {
     const sent = Waits.sent(date);
     if (!/^[\x20-\x7e]+$/.test(line) || sent < wait.since || sent > wait.late) return false;
     if (wait.pressed === false && !Waits.isNow(wait, date)) return false;
-    if (wait.form === undefined) return Waits.matches(wait.pattern, line);
+    if (wait.form === undefined) {
+      try {
+        return Waits.matches(wait.pattern, line) || (!Waits.isNow(wait, date) && Waits.among(wait.pattern, Waits.plain(words), false));
+      } catch {
+        return true;
+      }
+    }
     return (wait.form === "pattern" || wait.pressed === false || sent < wait.asked) && Waits.matches(ANY_LETTERS, line);
   }
 
   /** Core's unmarked(): OpenClaw writes the formatting into the text, and a password copied from a page may be bold. */
   private static unmarked(text: string): string {
+    const texts = text.replace(new RegExp(LINK, "g"), "$1").replace(/`{3,}[^\n`]*\n/g, "").replace(/^ *> ?/gm, "");
+    const loose = Waits.plain(texts.replace(/[*_~|`]/g, "")).replace(/\s+/g, " ").trim(); // each group may have marks
+    if (Waits.matches(ANY_LETTERS, loose)) return loose;
     let bare = text;
     for (let inner = Waits.inside(bare.trim()); inner !== undefined; inner = Waits.inside(bare.trim())) bare = inner;
-    const loose = bare.replace(/[*_~|`]/g, ""); // a part of it may be bold
-    return Waits.matches(ANY_LETTERS, Waits.plain(loose).replace(/\s+/g, " ").trim()) ? loose : bare;
+    return bare;
   }
 
   private static inside(text: string): string | undefined {
     const lines = text.split("\n");
     if (lines.every((line) => line.startsWith(">"))) return lines.map((line) => line.replace(/^> ?/, "")).join("\n");
+    const link = new RegExp(`^${LINK}$`).exec(text);
+    if (link !== null) return (link[1] ?? "").replace(/\\([\\[\]])/g, "$1");
     const code = /^(`{3,})[^\n`]*\n(.+?)\n?\1$/s.exec(text) ?? /^(`+)(?!`)(.+?)(?<!`)\1$/s.exec(text);
     if (code !== null) return (code[2] ?? "").trim();
     const [, mark, inner] = /^(\*\*|__|~~|\|\||_)(.+)\1$/s.exec(text) ?? [];
@@ -847,7 +860,8 @@ export class Waits {
       whole = (ascii && new RegExp(`^(?:${wait.pattern})$`).test(line)) || Waits.among(wait.pattern, plain, now);
     } catch {}
     if (whole) return late;
-    const mistyped = ascii && line.length <= MISTYPED_CHARS && !line.includes("?") && !line.startsWith("/");
+    const asOne = wait.form === undefined ? line : one; // the groups of letters may stand in two lines
+    const mistyped = /^[\x20-\x7e]+$/.test(asOne) && asOne.length <= MISTYPED_CHARS && !line.includes("?") && !line.startsWith("/");
     return mistyped && now;
   }
 
@@ -883,7 +897,7 @@ export class Waits {
     const latin = plain.replace(/[^\x00-\x7f]+/g, " ");
     for (const lines of [latin, plain.replace(/\S+/g, (word) => (/^[\x00-\x7f]+$/.test(word) ? word : " "))]) {
       for (const line of lines.split(/[\n\u2028\u2029]/)) {
-        const after = [":", "=", " - "].filter((mark) => line.includes(mark)).map((mark) => line.slice(line.indexOf(mark) + mark.length));
+        const after = [":", "=", " - ", "?"].filter((mark) => line.includes(mark)).map((mark) => line.slice(line.indexOf(mark) + mark.length));
         for (const part of [line, ...after]) {
           if (taken(part) || taken(part.replace(/^[ \t!-/:-@[-`{-~]+|[ \t!-/:-@[-`{-~]+$/g, ""))) return true;
         }
@@ -893,6 +907,7 @@ export class Waits {
   }
 }
 
+const LINK = "\\[((?:[^\\[\\]\\\\]|\\\\.)*)\\]\\((?:[^()\\\\\\s]|\\\\.)*\\)"; // as OpenClaw writes one
 const MISTYPED_CHARS = 100; // modules/link.py's
 // Core's LETTERS (modules/mailserver.py): a phone makes the first letter a capital, and any spaces may stand between
 const ANY_LETTERS = "[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}";

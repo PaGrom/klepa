@@ -31,7 +31,8 @@ GMAIL = Found("imap.gmail.com:993", "ann@gmail.com", "gmail", known=True)
 OTHER = Found(SERVER, ANN, "other", known=False)
 LETTERS = "abcd efgh ijkl mnop"
 TABLE = json.loads((Path(__file__).parent / "adapter" / "word_cases.json").read_text())
-CASES, CASES_LETTERS, CASES_MARKED = TABLE["cases"], TABLE["letters"], TABLE["marked"]
+CASES, CASES_LETTERS = TABLE["cases"], TABLE["letters"]
+CASES_MARKED = TABLE["marked"] + [{"text": one["rendered"], "typed": one["text"]} for one in TABLE["rendered"]]
 
 
 class FakeFinder:
@@ -134,7 +135,7 @@ async def test_the_steps_go_by_the_server(stand):
     assert "myaccount.google.com/apppasswords" in stand.said()[-1]
 
     assert await stand.send("abcd efgh ijkl mno")  # a slip in one of a known form
-    assert "15 letters came, and the password has 16" in stand.said()[-1]
+    assert "yours had 15" in stand.said()[-1]
     assert stand.linked() is None
     assert await stand.send(LETTERS, message_id=11)
     assert stand.linked()["app_password"] == "abcdefghijklmnop"

@@ -42,6 +42,7 @@ from .store import ModuleStore
 WAIT_SECONDS = 1800.0
 LATE_SECONDS = 86_400.0
 MISTYPED_CHARS = 100
+OFFERS = 3  # addresses the model may propose, one after another, before the person writes it themselves
 STATE = "_ask"  # how far it is, kept beside what the person gave: no field may be called so
 TRIES = "_tries"  # and what was wrong with each message, by code: how many times
 _WORD = re.compile(r"(?!/)(?!.*(?:://|[wW]{3}\.|\S@\S+\.[A-Za-z]{2}))[!-~]{6,64}")
@@ -156,7 +157,18 @@ class Linking:
                 "write it themselves, the whole of it.",
                 reason="module link words",
             )
-        state = _new_ask() | {"offered": address, "named": named}
+        if state is not None and not state.get("offered"):  # their own is asked about: another one takes no place of it
+            return (
+                "Klepa's question is in the chat already, about the address they wrote themselves, or comes within a "
+                "minute. If that address is wrong, they write the right one, the whole of it."
+            )
+        offers = 1 if state is None else int(state.get("offers", 1)) + 1
+        if offers > OFFERS:
+            raise ToolRefused(
+                "None of the addresses was right. They must write it themselves, the whole of it.",
+                reason="module link words",
+            )
+        state = _new_ask() | {"offered": address, "named": named, "offers": offers}
         self._open(person_id, chat_id, module_id, {"address": "", STATE: state}, module.connect.secret)
         wait = self._wait(person_id)
         assert wait is not None
@@ -224,6 +236,7 @@ class Linking:
             json.loads(wait["plain"]).get(TRIES, {}),
             left=wait["until"] - now,
             trying=person_id in self._trying,
+            searching=(_state(wait) or {}).get("ask") in self._searching,
             ended=wait["ended_at"] is not None,
             cancel=self.locale.cancel_words[0],
         )
@@ -385,7 +398,13 @@ class Linking:
         found = []
         for wait in self.conn.execute("SELECT * FROM module_link_wait ORDER BY person_id"):
             late, state = _end(wait) + LATE_SECONDS, _state(wait)
-            if state is not None and _is_over(wait, self.clock()) and (not state["pressed"] or self._done(wait, state)):
+            trying = wait["person_id"] in self._trying  # should Core stop now, nobody knows yet how it went
+            if (
+                not trying
+                and state is not None
+                and _is_over(wait, self.clock())
+                and (not state["pressed"] or self._done(wait, state))
+            ):
                 continue  # nothing more is caught then
             if late >= self.clock():
                 found.append(
@@ -393,7 +412,7 @@ class Linking:
                         "chat": int(wait["chat_id"]),
                         "since": math.floor(wait["since"]),
                         "asked": math.floor(wait["asked_at"]),
-                        "until": math.floor(_end(wait)),
+                        "until": math.floor(wait["until"] if trying else _end(wait)),
                         "late": math.floor(late),
                         "pattern": _secret(wait).pattern,
                         **({} if state is None else {"pressed": state["pressed"], "form": _form(state)}),
@@ -420,7 +439,7 @@ class Linking:
     async def claim(self, facts: Mapping[str, Any]) -> bool:
         """True: this message was the secret's, and nothing else may see it. An error before that is known is the
         caller's: Core then has not taken the message at all. `typed`: the words as Telegram sent them, if known;
-        `text` has the marks of their formatting in it."""
+        `text` has the marks of their formatting in it. `typed_in`: the message they stand in, of an album."""
         chat, message_id, text = as_id(facts.get("chat_id")), as_id(facts.get("message_id")), facts.get("text")
         person_id = self.people.get(as_id(facts.get("sender_id")) or 0)
         if chat is None or message_id is None or person_id is None or not isinstance(text, str):
@@ -440,7 +459,7 @@ class Linking:
         if kind is None:
             return False
         try:
-            self._take(wait, kind, text, chat, message_id)
+            self._take(wait, kind, text, chat, message_id, as_id(facts.get("typed_in")), facts.get("files"))
         except Exception as exc:  # it may hold the secret, and so may the error's text
             log.warning("taking what a person linked failed: %s", type(exc).__name__)
             with contextlib.suppress(sqlite3.Error):
@@ -469,7 +488,9 @@ class Linking:
             return None
         if state is not None and not state["pressed"]:
             return None
-        now = wait["ended_at"] is None and int(wait["asked_at"]) <= sent <= wait["until"]
+        # by when it was sent: a large one may come after the password that worked
+        over = sent > wait["until"] if wait["ended_at"] is None else sent >= wait["ended_at"]
+        now = int(wait["asked_at"]) <= sent and not over
         return "file" if now or wait["person_id"] in self._trying else None
 
     def _kind(self, wait: sqlite3.Row, text: str, sent: float) -> str | None:
@@ -495,6 +516,9 @@ class Linking:
         """The same for a mailbox: nothing is taken before Yes, and a password may look like any word. So of what comes
         too early or too late only what can hardly be anything else is kept from the model."""
         secret, by_word = _secret(wait), _form(state) == "word"
+        if wait["person_id"] in self._trying:  # another one while the first is tried: that one's answer says the rest
+            other = is_mixed(text) if by_word else letters(text, any_groups=True) is not None
+            return "late" if other else None
         if self._done(wait, state):
             values = self.store.linked(wait["module_id"], wait["person_id"]) or {}
             return "late" if _given(state, text) == values.get(secret.name, "") else None  # sent twice
@@ -507,7 +531,8 @@ class Linking:
         if now and by_word:
             return "mistyped" if holds_mixed(text) else None
         if now:
-            return "mistyped" if looks_mistyped(text) or secret.among(text, anywhere=True) else None
+            line = " ".join(spaced(text).split())  # the groups may stand in two lines
+            return "mistyped" if looks_mistyped(line) or secret.among(text, anywhere=True) else None
         return "late" if late and (is_mixed(text) if by_word else matches) else None
 
     def _done(self, wait: sqlite3.Row, state: Mapping[str, Any]) -> bool:
@@ -516,7 +541,9 @@ class Linking:
             return True
         return wait["ended_at"] is not None and self.store.linked(wait["module_id"], wait["person_id"]) is not None
 
-    def _take(self, wait: sqlite3.Row, kind: str, text: str, chat: int, message_id: int) -> None:
+    def _take(
+        self, wait: sqlite3.Row, kind: str, text: str, chat: int, message_id: int, typed_in: int | None, files: object
+    ) -> None:
         person_id, module_id, state = str(wait["person_id"]), str(wait["module_id"]), _state(wait)
         secret, why = _secret(wait), kind if kind in ("early", "file") else None
         if kind == "secret":
@@ -542,22 +569,24 @@ class Linking:
         self.events.log("module_link_message", said if why in (None, kind) else said | {"why": why})
         if kind == "secret":
             self._trying.add(person_id)
-            self._later(self._try(wait, chat, message_id))
+            self._later(self._try(wait, chat, typed_in or message_id))
         elif kind == "stop":
             self.say(f"link:{chat}:{message_id}", chat, self.locale.text("link_stopped"))
         elif kind == "file":  # it may be something else, so it stays in the chat
-            self.say(f"link:{chat}:{message_id}", chat, self.file_text())
+            self.say(f"link:{chat}:{message_id}", chat, self.file_texts()[_kind_of_all(files)])
         elif kind == "mistyped" and state is not None and why is not None:
             text, gone = self._refusal(state, why)
-            self._later(self._answer(chat, message_id, text, gone=gone))
+            self._later(self._answer(chat, typed_in or message_id, text, gone=gone))
         elif kind == "late" and self._sent_twice(wait):
-            self._later(self._answer(chat, message_id, None))
+            self._later(self._answer(chat, typed_in or message_id, None))
         else:
-            self._later(self._answer(chat, message_id, self._said(wait, f"link_{kind}")))
+            self._later(self._answer(chat, typed_in or message_id, self._said(wait, f"link_{kind}")))
 
-    def file_text(self) -> str:
-        """Of a picture or a file that came while a secret is waited for. The plugin says the same with Core down."""
-        return self.locale.text("link_file").format(word=self.locale.cancel_words[0])
+    def file_texts(self) -> dict[str, str]:
+        """Of what came while a secret is waited for, by OpenClaw's kind of file. The plugin says the same with Core
+        down."""
+        keys = {"image": "link_file_picture", "document": "link_file", "other": "link_file_other"}
+        return {kind: self.locale.text(key).format(word=self.locale.cancel_words[0]) for kind, key in keys.items()}
 
     def _refusal(self, state: Mapping[str, Any], why: str) -> tuple[str, str]:
         """What was wrong with it, never repeating a word of it; and the same when it is out of the chat."""
@@ -710,6 +739,12 @@ def _secret(wait: sqlite3.Row) -> Field:
     return replace(
         secret, pattern=(service_named(state["service"]).pattern or ANY_WORD) if state["pressed"] else LETTERS
     )
+
+
+def _kind_of_all(files: object) -> str:
+    """image or document, when each of them is one; else other. The plugin has the same."""
+    kinds = {one.get("kind") if isinstance(one, dict) else None for one in files} if isinstance(files, list) else set()
+    return next((kind for kind in ("image", "document") if kinds == {kind}), "other")
 
 
 def _new_ask() -> dict[str, Any]:

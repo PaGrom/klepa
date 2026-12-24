@@ -4286,7 +4286,7 @@ function inboundDir(): string {
 }
 
 test("a picture from a chat that waits for a password is neither spooled nor kept, and the person is told", async () => {
-  const waits = { ...chatWaits(), file: "NOT OPENED" };
+  const waits = { ...chatWaits(), files: { image: "NOT OPENED", document: "NOT OPENED", other: "NOT OPENED" } };
   const [mail] = waits.chats;
   for (const more of [{}, { pressed: true, form: "pattern" }, { pressed: true, form: "word" }]) {
     const [dir, folder] = [spoolDir(), inboundDir()];
@@ -4335,7 +4335,8 @@ test("a held picture's file is removed only from OpenClaw's folder of saved file
 });
 
 test("a password pasted with its formatting is held back too", async () => {
-  const { marked } = JSON.parse(readFileSync(new URL("./word_cases.json", import.meta.url), "utf8"));
+  const cases = JSON.parse(readFileSync(new URL("./word_cases.json", import.meta.url), "utf8"));
+  const marked = [...cases.marked, ...cases.rendered.map((one: { rendered: string; text: string }) => ({ text: one.rendered, typed: one.text }))];
   const letters = "[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}";
   const own = "[A-Z][0-9][!-~]{3,14}"; // another module's
   for (const more of [{ pattern: letters, form: "pattern", pressed: true }, { pattern: "[!-~]{8,64}", form: "word", pressed: true }, { pattern: own }]) {
@@ -4352,6 +4353,43 @@ test("a password pasted with its formatting is held back too", async () => {
   await waiting(dir, chatWaits({ pattern: letters, form: "pattern", pressed: true }), async ({ say }) => {
     assert.equal((await say("**Abcd efgh ijkl mnop**"))?.handled, true);
     assert.notEqual((await say("**where** do I find it?"))?.handled, true);
+  });
+  rmSync(dir, { recursive: true });
+});
+
+test("every formatting is as OpenClaw writes it, and hides no password", { skip: entry === undefined && "no KLEPA_TEST_RUNTIME" }, async () => {
+  const dist = join(dirname(entry as string), "dist");
+  const named = (name: string) => /renderTelegramTextEntities as (\w+)/.exec(readFileSync(join(dist, name), "utf8"))?.[1];
+  const file = readdirSync(dist).find((name) => /^helpers-.*\.mjs$/.test(name) && named(name) !== undefined) as string;
+  const render = (await import(join(dist, file)))[named(file) as string];
+  const { rendered } = JSON.parse(readFileSync(new URL("./word_cases.json", import.meta.url), "utf8"));
+  const more = { text_link: { url: "https://example.org/a_(b)?c=d e" }, pre: { language: "text" } };
+  for (const one of rendered) {
+    const [type, each] = one.how.split(" ");
+    if (one.how.includes(" in ") || one.how.includes(" and ") || one.how.includes(",")) continue; // of two kinds
+    const spans = each === undefined ? [[0, one.text.length]] : [[0, 4], [5, 4], [10, 4], [15, 4]];
+    const entities = spans.map(([offset, length]) => ({ type, offset, length, ...(more as Record<string, object>)[type] }));
+    assert.equal(render(one.text, entities), one.rendered, one.how);
+  }
+});
+
+test("a file is named as what it is", async () => {
+  const files = { image: "PICTURE", document: "FILE", other: "THIS" };
+  for (const [kind, text] of [["image", "PICTURE"], ["document", "FILE"], ["video", "THIS"]]) {
+    const [dir, folder] = [spoolDir(), inboundDir()];
+    await waiting(dir, { ...chatWaits(), files }, async ({ hooks }) => {
+      assert.deepEqual(await withFile(hooks, folder, kind).sent, { handled: true, text });
+    });
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("a slip in a password over two lines is held back too", async () => {
+  const dir = spoolDir();
+  const pattern = "[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}";
+  await waiting(dir, chatWaits({ pattern, form: "pattern", pressed: true }), async ({ say }) => {
+    for (const text of ["abcd efgh ijkl\nmnopq", "is this it? abcd efgh ijkl mnop"]) assert.equal((await say(text))?.handled, true, text);
+    assert.notEqual((await say("where do I\nfind it?"))?.handled, true);
   });
   rmSync(dir, { recursive: true });
 });

@@ -461,7 +461,7 @@ async def test_a_mailbox_whose_server_the_person_confirms(stand_args, fake_model
         ]  # as pasted from the page; OpenClaw makes it **...**
         live.telegram.add_text(MEMBER, word, entities=bold)
         await told(live, live.cfg.locale.text("link_held"))
-        not_opened = live.cfg.locale.text("link_file").format(word=live.cfg.locale.cancel_words[0])
+        not_opened = live.cfg.locale.text("link_file_picture").format(word=live.cfg.locale.cancel_words[0])
         picture = b"\xff\xd8\xff" + b"a picture of the password " * 40
         live.telegram.add_photo(MEMBER, picture)  # #890: people send one
         await wait_until(lambda: live.sent().count(not_opened) == 1, timeout=90)

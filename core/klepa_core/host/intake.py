@@ -197,10 +197,17 @@ class ChannelIntake:
         as_sent = await self._read(facts, chat)
         sent_as = as_sent if facts.get("media") is True else None
         raw = _alone(sent_as, message_id)
+        group = _group(sent_as)
+        parts = await self._parts(chat, group) if group is not None else []
         if self.claim is not None and purpose in (None, CHAT):
             # a text that answers a picture comes with the picture's file (#550), and is a text all the same
             texts = raw is not None and not any(key in raw for key in OWN_FILE)
-            known = {"typed": _typed(_alone(as_sent, message_id))} | ({"media": None, "files": None} if texts else {})
+            mine = _alone(as_sent, message_id)
+            if mine is None:  # an album comes under its last part's id, and its words stand under another
+                mine = next((part for part in parts if _typed(part)), None)
+            known = {"typed": _typed(mine), "typed_in": None if mine is None else mine.get("message_id")} | (
+                {"media": None, "files": None} if texts else {}
+            )
             if await self.claim(facts | known):
                 self._drop_held(facts.get("files"))
                 return True  # #635: a secret the person was asked for: nothing of it is read, written or answered here
@@ -210,8 +217,6 @@ class ChannelIntake:
         if update_id is None or not self._same(update_id, chat, message_id) or self.journal.get(synthetic) is not None:
             update_id = synthetic  # also when the message came first without its real id: a peek (#322), a lost memory
         files = facts.get("files")
-        group = _group(sent_as)
-        parts = await self._parts(chat, group) if group is not None else []
         # an album is forwarded whole, so one part tells it of all; and OpenClaw makes several forwards one message,
         # under the last one's id with the first one's update. Any other message's copy says nothing of these files
         theirs = sent_as is not None and (raw is not None or group is not None or "forward_origin" in sent_as)
@@ -822,8 +827,8 @@ class ChannelIntake:
         if self.inbound is None or not isinstance(files, list):
             return
         for source in (path for path in map(self._saved, files) if path is not None):
-            with contextlib.suppress(OSError):
-                for served in self._served_files():
+            for served in self._served_files():
+                with contextlib.suppress(OSError):  # one that is gone meanwhile keeps no other
                     if filecmp.cmp(source, served, shallow=False):
                         served.unlink()
             with contextlib.suppress(OSError):
@@ -833,7 +838,13 @@ class ChannelIntake:
         if self.botapi is None:
             return []
         kinds = (kind for bot in _folders(self.botapi) for kind in _folders(bot) if kind.name != "temp")
-        return [path for kind in kinds for path in kind.iterdir() if stat.S_ISREG(path.lstat().st_mode)]
+        found = []
+        with contextlib.suppress(OSError):
+            for path in (path for kind in kinds for path in kind.iterdir()):
+                with contextlib.suppress(OSError):
+                    if stat.S_ISREG(path.lstat().st_mode):
+                        found.append(path)
+        return found
 
     def _take(self, part_update: int, fact: Any) -> int | None:
         """Move one file into Core's folder; its size, or None if it is not one OpenClaw saved. A file moved before a

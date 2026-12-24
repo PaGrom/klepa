@@ -566,7 +566,7 @@ def _names(module: Installed, first: Sequence[str]) -> list[str]:
 
 def _words(text: str) -> set[str]:
     """What a person wrote, by its words: an address is one with nothing before or after it but signs."""
-    found = {word.strip(".!?'`*_\u2026").casefold() for word in re.split(_BETWEEN, unhidden(text))}
+    found = {word.strip(".!?'`*_~|\u2026").casefold() for word in re.split(_BETWEEN, unhidden(text))}
     return found - {""}
 
 

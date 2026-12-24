@@ -175,14 +175,14 @@ flowchart TD
     S -->|yes| TRY["out of the chat, kept, tried by your check"]
     TRY -->|works| OK[linked]
     TRY -->|refused| WAIT
-    S -->|"nearly: a letter short, a digit, words around it"| WRONG["out of the chat, not used.<br>Klepa says what was wrong, never repeating it"]
+    S -->|"nearly: a letter short, a digit, words around it"| WRONG["out of the chat, not used.<br>Klepa says that it does not fit, and for a mailbox what was wrong,<br>never repeating it"]
     WRONG --> WAIT[the wait goes on]
     FN --> WAIT
     S -->|"no: a question, any other words"| MODEL["to the model, which knows where the linking stands:<br>that Klepa waits, how many were refused and why, the next step"]
     MODEL --> WAIT
 ```
 
-The password itself under a picture, as its caption, is taken as the password. The model is told of all this in its instruction, next to your module's lines, and only while it is so.
+A secret that fits your `pattern` is taken from under a picture too, as its caption; so are the 16 letters of a mailbox, but no other password of one. Its formatting (bold, code) is no part of it. The model is told of all this in its instruction, next to your module's lines, until the account is linked or the linking is a day old.
 
 Your server gets the values in its environment, `KLEPA_` and the field's name in capitals (`KLEPA_ADDRESS`, `KLEPA_APP_PASSWORD`). It is also started without them, to list its tools: read them at the call. When the service does not accept them, answer with `isError` and
 

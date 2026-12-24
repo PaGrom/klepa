@@ -342,7 +342,7 @@ class AdapterServer:
             answer = handler(boot_id, message)
             if inspect.isawaitable(answer):  # channel mode: a message goes through the gatekeeper
                 answer = await answer
-            if kind in ("heartbeat", "turn_reply", "turn_end"):
+            if kind in ("heartbeat", "turn_reply", "turn_end", "press"):
                 answer = {**answer, "waits": self._waits()}
         except Exception as exc:  # the plugin sends a run's reply and end again, and spools a message
             if self._rejected(f"failed:{kind}"):  # a resend every 2 s must not fill the log with it
@@ -413,7 +413,7 @@ class AdapterServer:
         linking = None if self.modules is None else self.modules.linking
         if linking is None:
             return {"text": self.locale.text("link_held"), "chats": []}
-        return {"text": self.locale.text("link_held"), "file": linking.file_text(), "chats": linking.waiting()}
+        return {"text": self.locale.text("link_held"), "files": linking.file_texts(), "chats": linking.waiting()}
 
     def _heartbeat(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         problems = self.supervisor.on_heartbeat(boot_id, message)

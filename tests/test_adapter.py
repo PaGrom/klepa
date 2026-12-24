@@ -1576,21 +1576,28 @@ async def test_the_heartbeat_answer_carries_the_spooled_text(channel):
     assert answer["spooled_text"] == adapter_server.locale.text("spooled")
 
 
-async def test_waits_are_in_the_three_answers(channel):
+async def _true():
+    return True
+
+
+async def test_waits_are_in_the_four_answers(channel):
     """#635: the plugin holds back a secret itself while Core is down, so it knows who was asked for one."""
     adapter_server, adapter, _, _ = channel
     text = adapter_server.locale.text("link_held")
     asked = [("heartbeat", {"registrations": []}), ("turn_reply", {"run_id": "r", "error": False}), ("turn_end", {})]
+    press = {"callback_id": "cb1", "data": "klepa:" + "a" * 32, "chat_id": str(MEMBER)}
+    asked.append(("press", press))  # their Yes: from then on a password is waited for
+    adapter_server.intake = SimpleNamespace(press=lambda facts: _true())
     for kind, fields in asked:
         _, answer = await adapter.send(kind, **fields)
         assert answer["waits"] == {"text": text, "chats": []}
     wait = {"chat": 7, "since": 1, "asked": 1, "until": 2, "late": 3, "pattern": "[a-z]{4}"}
     adapter_server.modules = SimpleNamespace(
-        linking=SimpleNamespace(waiting=lambda: [wait], file_text=lambda: "NOT OPENED")
+        linking=SimpleNamespace(waiting=lambda: [wait], file_texts=lambda: {"image": "NOT OPENED"})
     )
     for kind, fields in asked:
         _, answer = await adapter.send(kind, **fields)
-        assert answer["waits"] == {"text": text, "file": "NOT OPENED", "chats": [wait]}
+        assert answer["waits"] == {"text": text, "files": {"image": "NOT OPENED"}, "chats": [wait]}
     adapter_server.modules = SimpleNamespace(linking=None)
     _, answer = await adapter.send("turn_end")
     assert answer["waits"]["chats"] == []

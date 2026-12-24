@@ -116,7 +116,7 @@ class Field:
             re.sub(r"\S+", lambda word: word[0] if word[0].isascii() else " ", text),
         ):  # "\u0161ifra" is no word less its first letter
             for line in lines.splitlines():
-                for part in (line, *(line.partition(mark)[2] for mark in (":", "=", " - "))):
+                for part in (line, *(line.partition(mark)[2] for mark in (":", "=", " - ", "?"))):
                     if self.taken(part) is not None or self.taken(part.strip(" \t" + string.punctuation)) is not None:
                         return True
         found = anywhere and "?" not in text and re.search(rf"(?<![A-Za-z0-9])(?:{self.pattern})(?![A-Za-z0-9])", latin)

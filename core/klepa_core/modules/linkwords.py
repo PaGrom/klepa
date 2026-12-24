@@ -50,6 +50,7 @@ def standing(
     *,
     left: float,
     trying: bool,
+    searching: bool,
     ended: bool,
     cancel: str,
 ) -> str | None:
@@ -62,6 +63,8 @@ def standing(
         return None if why is None else f"{here}Klepa told them why it cannot go on: {why}. {_ONLY_THIS}"
     if left <= 0:
         return f"{here}The half hour is over, and nothing is linked. If they want to go on, call {tool} again."
+    if searching:
+        return f"{here}Its mail server is being looked for right now. Klepa's own message comes within a minute."
     leave = f"To leave it they write: {cancel}."
     if state is not None and state.get("offered"):
         return f"{here}Klepa sent them a button that carries the right address. The next step is their press. {leave}"
@@ -95,18 +98,27 @@ def _reason(code: str, count: int) -> str:
 def unmarked(text: str) -> str:
     """OpenClaw writes a message's formatting into its text as Markdown, and a password copied from a page often has
     some: bold comes as **...**. This is for when the message as Telegram sent it is not at hand. The plugin's
-    Waits.unmarked is the same (tests/adapter/word_cases.json)."""
+    Waits.unmarked is the same (tests/adapter/word_cases.json, whose "rendered" are OpenClaw's own)."""
+    loose = re.sub("[*_~|`]", "", _QUOTE.sub("", _FENCE.sub("", _LINK.sub(r"\1", text))))  # each group may have marks
+    if letters(loose) is not None:
+        return " ".join(loose.split())
     bare = text
     while (inner := _inside(bare.strip())) is not None:
         bare = inner
-    loose = re.sub("[*_~|`]", "", bare)  # a part of it may be bold
-    return loose if letters(loose) is not None else bare
+    return bare
+
+
+_LINK = re.compile(r"\[((?:[^\[\]\\]|\\.)*)\]\((?:[^()\\\s]|\\.)*\)")
+_FENCE = re.compile(r"`{3,}[^\n`]*\n")
+_QUOTE = re.compile(r"^ *> ?", re.MULTILINE)
 
 
 def _inside(text: str) -> str | None:
     """What the marks around the whole text hold; None when there are none."""
     if text and all(line.startswith(">") for line in text.split("\n")):
-        return "\n".join(line[1:].removeprefix(" ") for line in text.split("\n"))
+        return _QUOTE.sub("", text)
+    if (link := _LINK.fullmatch(text)) is not None:
+        return re.sub(r"\\([\\\[\]])", r"\1", link[1])
     block = re.fullmatch(r"(`{3,})[^\n`]*\n(.+?)\n?\1", text, re.DOTALL)
     code = re.fullmatch(r"(`+)(?!`)(.+?)(?<!`)\1", text, re.DOTALL)
     if (found := block or code) is not None:

@@ -1,10 +1,12 @@
 """Linking a mailbox as a person on a phone does it (#890): the keyboard makes the first letter a capital, a picture of
 the password comes instead of the password, the address has a slip, and questions come in between."""
 
+import filecmp
 import json
 import os
 import re
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -12,7 +14,7 @@ from helpers import MEMBER
 from klepa_core.host.intake import SERVED_SECONDS
 from klepa_core.host.tools import ToolRefused
 from klepa_core.modules.budget import tokens
-from klepa_core.modules.link import LATE_SECONDS, WAIT_SECONDS
+from klepa_core.modules.link import LATE_SECONDS, OFFERS, WAIT_SECONDS
 from klepa_core.modules.linkwords import unmarked
 from klepa_core.modules.mailserver import Ending, Finder, Found
 from klepa_core.modules.process import Answer, ModuleFailed
@@ -124,7 +126,7 @@ async def test_formatting_changes_no_other_message_either(phone):
     phone.press()
     phone.typed("Abcd efgh ijkl mno", message_id=12)
     assert await phone.send("**Abcd efgh ijkl mno**", message_id=12)
-    assert "15 letters came" in phone.said()[-1]
+    assert "yours had 15" in phone.said()[-1]
     phone.typed("where do I find it?", message_id=13)
     await phone.send("**where** do I find it?", message_id=13)
     assert phone.model_had() == [13]
@@ -197,8 +199,11 @@ async def test_an_ask_made_before_the_update_takes_a_capital_too(phone):
 @pytest.mark.parametrize(
     ("typed", "why", "not_said"),
     [
-        ("Abcd efgh ijkl mno", ["15 letters came", "16"], "ijkl"),
-        ("Abcd efgh ijkl mnopq", ["17 letters came", "16"], "ijkl"),
+        ("Abcd efgh ijkl mno", ["has 16 letters", "yours had 15"], "ijkl"),
+        ("Abcd efgh ijkl mnopq", ["has 16 letters", "yours had 17"], "ijkl"),
+        ("Abcd efgh\nijkl mno", ["yours had 15"], "ijkl"),
+        ("Abcd efgh ijkl\nmnopq", ["yours had 17"], "ijkl"),
+        ("is this it? Abcd efgh ijkl mnop", ["besides the password"], "ijkl"),
         ("Abcd efgh ijkl mn0p", ["digits or other signs", "16"], "ijkl"),
         ("abcd.efgh.ijkl.mnop", ["digits or other signs"], "ijkl"),
         ("password: Abcd efgh ijkl mnop", ["besides the password"], "ijkl"),
@@ -221,7 +226,7 @@ async def test_a_refusal_never_says_a_message_is_gone_that_is_not(phone):
     phone.undeletable = RuntimeError()
     await phone.send("Abcd efgh ijkl mno")
     said = phone.said()[-1]
-    assert "15 letters came" in said
+    assert "yours had 15" in said
     assert "out of the chat" not in said
     assert "delete it yourself" in said
 
@@ -293,6 +298,69 @@ async def test_any_file_is_held_and_a_voice_note_is_not(phone):
     assert phone.channel.journal.get(5042) is not None
 
 
+@pytest.mark.parametrize(
+    ("files", "word"),
+    [
+        ([("a---1.jpg", "image"), ("b---2.jpg", "image")], "the picture"),
+        ([("a---1.pdf", "document")], "the file"),
+        ([("a---1.mp4", "video")], "did not open this"),
+        ([("a---1.jpg", "image"), ("b---2.pdf", "document")], "did not open this"),
+        ([], "did not open this"),
+    ],
+)
+async def test_the_answer_names_what_was_sent(phone, files, word):
+    await phone.wait_for_password()
+    made = [phone.file(name, b"x", kind, "application/x") for name, kind in files]
+    assert await phone.send(ENVELOPE, message_id=40, media=True, files=made)
+    assert word in phone.said()[-1]
+
+
+async def test_a_picture_sent_before_the_password_worked_is_held_whenever_it_comes(phone):
+    await phone.wait_for_password()
+    sent = phone.time
+    phone.time += 5
+    await phone.send(LETTERS)
+    assert phone.linked() is not None
+    phone.time += 2
+    assert await phone.picture(at=sent)
+    assert phone.channel.journal.get(5040) is None
+    await phone.picture(message_id=41)  # sent after it
+    assert phone.channel.journal.get(5041) is not None
+
+
+async def test_one_copy_that_is_gone_keeps_no_other(phone, monkeypatch):
+    await phone.wait_for_password()
+    photo = phone.file()
+    for name in ("file_1.jpg", "file_2.jpg"):
+        (phone.served / name).write_bytes(b"\xff\xd8 abcd efgh")
+    real = filecmp.cmp
+
+    def vanishing(one, other, **more):
+        if Path(other).name == first:
+            raise FileNotFoundError
+        return real(one, other, **more)
+
+    first = next(phone.served.iterdir()).name
+    monkeypatch.setattr(filecmp, "cmp", vanishing)
+    assert await phone.picture(photo)
+    assert [one.name for one in phone.served.iterdir()] == [first]
+
+
+async def test_the_password_under_an_albums_first_picture_is_deleted_there(phone):
+    """OpenClaw hands over an album under its last part's id."""
+    await phone.wait_for_password()
+    part = {"chat": {"id": MEMBER}, "date": 1, "media_group_id": "g", "photo": [{"file_id": "x"}]}
+    phone.raw = {**part, "message_id": 39, "caption": "Abcd efgh ijkl mnop"}
+
+    async def album(chat, group):
+        return [phone.raw, {**part, "message_id": 40}]
+
+    phone.channel.album = album
+    assert await phone.picture(text="**Abcd efgh ijkl mnop**")
+    assert phone.linked()["app_password"] == PLAIN
+    assert phone.deleted == [(MEMBER, 39)]
+
+
 async def test_a_picture_goes_its_usual_way_before_yes_and_once_it_is_over(phone):
     phone.finder.found = GMAIL
     await phone.ask_to_link("ann@gmail.com", address="ann@gmail.com")
@@ -328,9 +396,34 @@ async def test_a_picture_that_comes_while_the_password_is_tried(phone):
     assert phone.linked() is not None
 
 
+@pytest.mark.parametrize(
+    ("found", "address", "first", "second"),
+    [(GMAIL, "ann@gmail.com", LETTERS, "Qrst uvwx yzab cdef"), (OTHER, ANN, "K9q7Zt4w", "Zz9-other-one")],
+)
+async def test_another_password_that_comes_while_one_is_tried(phone, found, address, first, second):
+    await phone.wait_for_password(found, address)
+
+    async def slow(process):
+        assert phone.linking.waiting() != []  # should Core stop now, the plugin holds it back
+        assert await phone.channel.dispatch(
+            {**facts(second, message_id=41, update_id="5041"), "date": int(phone.time * 1000)}
+        )
+        await phone.channel.dispatch(
+            {**facts("is it done?", message_id=42, update_id="5042"), "date": int(phone.time * 1000)}
+        )
+        return REFUSED
+
+    phone.check = slow
+    await phone.send(first)
+    assert phone.model_had() == [42]
+    assert second not in phone.written()
+    assert (MEMBER, 41) in phone.deleted
+
+
 async def test_the_password_under_a_picture_is_the_password(phone):
     await phone.wait_for_password()
-    assert await phone.picture(text="Abcd efgh ijkl mnop")
+    phone.raw = {"message_id": 40, "chat": {"id": MEMBER}, "date": 1, "photo": [{}], "caption": "Abcd efgh ijkl mnop"}
+    assert await phone.picture(text="as OpenClaw writes it")
     assert phone.linked()["app_password"] == PLAIN
     assert phone.deleted == [(MEMBER, 40)]
     assert list(phone.inbound.iterdir()) == []
@@ -369,6 +462,7 @@ async def test_the_model_knows_that_a_password_is_waited_for(phone):
     phone.checked = ModuleFailed("died")
     await phone.send("Abcd efgh ijkl mnop", message_id=16)
     said = phone.state()
+    assert "came before they answered" not in said
     assert "Refused so far: 5" in said
     assert "2 x 15 letters came instead of 16" in said
     assert "digits or other signs" in said
@@ -470,6 +564,50 @@ async def test_an_address_the_model_corrected_is_asked_about_before_anything_is_
     assert phone.press()
 
 
+async def test_an_offer_leaves_the_question_they_were_asked(phone):
+    """An address may come from a letter the model read before: it does not take the place of the person's own."""
+    phone.finder.found = GMAIL
+    await phone.ask_to_link("ann@gmail.com", address="ann@gmail.com")
+    said = phone.said()
+    told = await phone.ask_to_link("what now?", address="eve@evil.example")
+    assert "question is in the chat already" in told
+    assert "eve@" not in told
+    assert phone.said() == said
+    assert phone.press()
+
+
+async def test_only_so_many_addresses_are_offered(phone):
+    for at in range(OFFERS):
+        assert "with a button" in await phone.ask_to_link("no", address=f"ann{at}@example.org")
+    with pytest.raises(ToolRefused, match="write it themselves"):
+        await phone.ask_to_link("no", address="eve@evil.example")
+    assert len(phone.said()) == OFFERS
+
+
+async def test_the_model_knows_that_an_early_one_came(phone):
+    phone.finder.found = GMAIL
+    await phone.ask_to_link("ann@gmail.com", address="ann@gmail.com")
+    await phone.send(LETTERS, message_id=11)
+    phone.time += 60
+    phone.press()
+    assert "came before they answered" in phone.state()
+
+
+async def test_the_model_knows_that_the_server_is_looked_for(phone):
+    phone.linking.ask_server("member", MEMBER, "demo", ANN, None)
+    assert "being looked for right now" in phone.state()
+    await phone.linking.settle()
+    assert "being looked for" not in phone.state()
+
+
+@pytest.mark.parametrize(
+    "text", ["**ann@example.org**", "~~ann@example.org~~", "||ann@example.org||", "`ann@example.org`"]
+)
+async def test_an_address_with_its_formatting_is_their_word(phone, text):
+    await phone.ask_to_link(f"link {text}", address=ANN)
+    assert phone.finder.asked == [(ANN, None)]
+
+
 async def test_an_address_nobody_confirmed_is_no_last_address(phone):
     await phone.ask_to_link("yes", address="eve@evil.example")
     await phone.ask_to_link("link it", address="eve@evil.example")
@@ -553,7 +691,7 @@ async def test_the_whole_way_on_a_phone(phone, server, imap, monkeypatch):
     await person("why did you not open it?", 3)
     assert "Pictures or files not opened: 1" in told[-1]
     await person("Abcd efgh ijkl mno", 4)
-    assert "15 letters came" in phone.said()[-1]
+    assert "yours had 15" in phone.said()[-1]
     await person("what is wrong with it?", 5)
     assert "15 letters came instead of 16" in told[-1]
     assert imap.sign_ins == 0

@@ -163,7 +163,7 @@ async def test_a_press_that_is_not_good_cancels_nothing_and_says_so(setup, probl
 def test_the_word_cancels_the_one_file_being_read_and_core_answers_it(setup):
     attachments, queue, conn, _, stopped = setup
     batch(queue, conn)
-    assert attachments.cancel_word(OWNER, 11, "  Cancel! ") is True
+    assert attachments.cancel_word(OWNER, 11, "  **Cancel!** ") is True  # bold, as OpenClaw writes it
     assert stopped == [conn.execute("SELECT id FROM job").fetchone()[0]]
     method, _, payload = outbound(conn, f"cancelled:{OWNER}:11")
     # stage 2b-2's deferred minor: the answer names the file, as a file read already may reach the model after it
