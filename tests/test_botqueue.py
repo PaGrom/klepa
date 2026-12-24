@@ -56,16 +56,25 @@ def names(path):
 
 def test_handled_messages_go_and_an_unread_one_stays(queue):
     assert SECRET in WRITTEN
-    queue.chmod(0o640)
     assert tidy(queue) == "cleaned"
     raw = queue.read_bytes()
     assert not any(words in raw for words in (SECRET, b"hello", b"long long"))
     assert UNREAD in raw
     assert raw == list(records(WRITTEN))[-1]  # byte for byte
-    assert stat.S_IMODE(queue.stat().st_mode) == 0o640
     assert names(queue) == [queue.name]
     assert tidy(queue) == "clean"
     assert queue.read_bytes() == raw
+
+
+@pytest.mark.parametrize("umask", [0o077, 0o022])  # `klepa` itself runs with the first
+def test_the_files_mode_is_kept(queue, umask):
+    queue.chmod(0o640)
+    previous = os.umask(umask)
+    try:
+        assert tidy(queue) == "cleaned"
+    finally:
+        os.umask(previous)
+    assert stat.S_IMODE(queue.stat().st_mode) == 0o640
 
 
 def test_the_last_number_is_kept_when_all_is_handled(queue):

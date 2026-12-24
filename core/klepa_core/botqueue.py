@@ -83,8 +83,11 @@ def tidy(path: Path) -> str:
             if anew == raw:
                 return "clean"
 
-            mode = stat.S_IMODE(info.st_mode)
-            if not replace_atomically(path, anew, mode, still=lambda: temp.read_bytes() == anew):
+            def right() -> bool:
+                temp.chmod(stat.S_IMODE(info.st_mode))  # as it was, whatever the umask
+                return temp.read_bytes() == anew
+
+            if not replace_atomically(path, anew, still=right):
                 raise ValueError("not what was written")
             return "cleaned"
     except FileNotFoundError:
