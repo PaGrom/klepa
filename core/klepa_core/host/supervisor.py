@@ -358,6 +358,7 @@ class Supervisor:
         self._exits: deque[float] = deque()  # when it went by itself, in the last hour: an exit, or a crash
         self._in_a_row = 0  # and how often since it last passed the gate, however long each start took
         self._crashes_told: float | None = None
+        self._owner_knows = False  # they read of the crashes: only then they read that it is over
         self._up_since = float("-inf")  # when it last passed the gate
         self._paused_boot: tuple[str, float] | None = None  # the boot that beats during the pause, and since when
         self._paused_well: str | None = None  # the boot that was found well in it
@@ -631,10 +632,11 @@ class Supervisor:
                 self.alerts.raise_("host_silent")
         if await self._repair_if_due(now):
             return
-        crashed = self._crashes_told is not None or self._repairing == CRASHES
+        crashed = self._crashes_told is not None or self._owner_knows or self._repairing == CRASHES
         if crashed and self.state is GatewayState.RUNNING and now - self._up_since >= CRASHES_SECONDS:
             self._crashes_told = None
-            self._repaired("host_crashes_over")
+            self._repaired("host_crashes_over" if self._owner_knows else None)
+            self._owner_knows = False
         if self.paused and self.state is GatewayState.HOLD:
             await self._look_while_paused(now)
         if self.state in (GatewayState.HOLD, GatewayState.STOPPED) and self.on_hold is not None:
@@ -1081,9 +1083,10 @@ class Supervisor:
         self.gated_boot = None
         self._set(GatewayState.STOPPED, reason)
         if reason == CRASHES:
-            self._tell_crashes()
             if self.paused:  # nothing is repaired in it: the owner reads what to press
                 self._tell("host_crashes_go_on")
+            else:
+                self._tell_crashes()
         elif alert is not None:
             self._tell(alert, reason=reason)
         self._stopped = True
@@ -1106,14 +1109,18 @@ class Supervisor:
             self._untold = (alert, fields)
             return
         self._untold = None
-        self.alerts.raise_(alert, **fields)
+        self._raise(alert, fields)
 
     def _tell_kept(self) -> None:
         """The upgrade is over and the gateway still does not run: the owner hears it now."""
         if self.upgrading() or self._untold is None or self.alerts is None:  # asked first: once over, it stays over
             return
         (alert, fields), self._untold = self._untold, None
-        self.alerts.raise_(alert, **fields)
+        self._raise(alert, fields)
+
+    def _raise(self, alert: str, fields: Mapping[str, object]) -> None:
+        if self.alerts is not None and self.alerts.raise_(alert, **fields) and alert.startswith("host_crash"):
+            self._owner_knows = True
 
     async def _stopped_by_login(self) -> bool:
         try:
@@ -1176,10 +1183,10 @@ class Supervisor:
         self.state = state
         self.reason = reason
 
-    def _repaired(self, alert: str, **fields: object) -> None:
+    def _repaired(self, alert: str | None, **fields: object) -> None:
         if self._repairing is not None:
             self.events.log("repair_done", {"reason": self._repairing})
-        if self.alerts is not None and self._untold is None:  # else nobody was told that it had failed
+        if alert and self.alerts is not None and self._untold is None:  # else nobody was told that it had failed
             self.alerts.raise_(alert, **fields)
         self._repairing = None
 
