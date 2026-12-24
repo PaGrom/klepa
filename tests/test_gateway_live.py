@@ -2626,6 +2626,95 @@ async def test_channel_looks_and_buttons_go_in_one_step(stand_args, fake_model):
         no_notices(live)
 
 
+def plan_call(text, **more):
+    """A new thing with a reminder at a named day and time: Core does it exactly as asked."""
+    day = (datetime.now().date() + timedelta(days=30)).isoformat()
+    remind = [{"days_before": 0, "time": "12:00"}]
+    return fakemodel.Call("klepa__plan", {"text": text, "date": day, "todo": False, "remind": remind, **more})
+
+
+async def test_channel_an_answer_said_with_the_change_goes_out_only_when_all_was_done(stand_args, fake_model):
+    """#789: the model's words in the step of its changes are the answer, with no further step, when Core did each of
+    them exactly as asked. With a look, a refusal or anything to tell in the step, nothing of them leaves."""
+    offer = fakemodel.Call("klepa__offer_answers", {"answers": ["Tonight", "No"]})
+    refused = fakemodel.Call("klepa__plan", {"id": "i999", "time": "15:00"})
+    steps = {
+        "one change": [plan_call("Dentist")],
+        "one refused": [plan_call("Vet"), refused],
+        "Core chose the hour": [plan_call("Barber", remind=[{}])],
+        "a look": [fakemodel.Call("klepa__recall")],
+        "with buttons": [plan_call("Cinema"), offer],
+        "Tonight": [plan_call("Cinema tonight")],
+    }
+    whole = ("one change", "with buttons", "Tonight")
+
+    def script(request):
+        asked = next((words for words in steps if request.human.endswith(words)), None)
+        if asked is None or request.tool_results:
+            return fakemodel.Say(f"ANSWER to {request.human}")
+        said = fakemodel.Call("say", {"text": f"SAID to {asked}, member2 Surname2"})
+        # before its changes or after them: OpenClaw waits for the whole step
+        return fakemodel.Calls([said, *steps[asked]] if asked == "one change" else [*steps[asked], said])
+
+    fake_model.script = script
+    who = {"id": MEMBER, "is_bot": False, "first_name": "Zorka", "last_name": "Quaxley", "username": "wombatuser"}
+    stand_args[2].chats[MEMBER] = {"id": MEMBER, "type": "private", **{k: v for k, v in who.items() if k != "id"}}
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        for asked in steps:
+            before, requests = len(live.sent()), len(fake_model.requests)
+            if asked == "Tonight":
+                await wait_until(lambda: live.telegram.unbuttoned, timeout=30)
+                [question] = [one for one in live.telegram.sent if "SAID to with" in one["params"].get("text", "")]
+                button = live.telegram.unbuttoned[0]["reply_markup"]["inline_keyboard"][0][0]
+                assert live.telegram.unbuttoned[0]["message_id"] == question["message"]["message_id"]
+                live.telegram.press(MEMBER, question["message"], button["callback_data"])
+            else:
+                live.telegram.add_text(MEMBER, asked, **{"from": who})
+            await wait_until(lambda: len(live.sent()) > before, timeout=90)  # noqa: B023
+            await asyncio.sleep(2)
+            [answer] = live.sent()[before:]
+            if asked in whole:
+                assert answer == f"SAID to {asked}, Member Quaxley"  # the names back, and no id
+                assert len(fake_model.requests) - requests == 1
+            else:
+                assert answer.startswith("ANSWER to "), (asked, answer)
+                assert len(fake_model.requests) - requests == 2
+        # what a later turn knows of them: the words, and whether they went out
+        live.telegram.add_text(MEMBER, "the last one", **{"from": who})
+        await wait_until(lambda: "ANSWER to the last one" in live.sent(), timeout=90)
+        later = fake_model.requests[-1].messages
+        words = [json.loads(call["function"]["arguments"])["text"] for message in later
+                 for call in message.get("tool_calls") or [] if call["function"]["name"] == "say"]  # fmt: skip
+        assert [text.removeprefix("SAID to ").split(",")[0] for text in words] == list(steps)
+        told = [fakemodel.text_of(message["content"]) for message in later if message.get("role") == "tool"]
+        assert told.count("The person was sent these words.") == len(whole), told
+        assert len([text for text in told if "nothing was sent" in text]) == len(steps) - len(whole), told
+        assert query(live.cfg, "SELECT COUNT(*) AS n FROM host_message WHERE answered_at IS NULL")[0]["n"] == 0
+        assert [row["text"] for row in query(live.cfg, "SELECT text FROM item ORDER BY id")] == [
+            "Dentist", "Vet", "Barber", "Cinema", "Cinema tonight"]  # fmt: skip
+        no_notices(live)
+
+
+async def test_channel_an_answer_said_with_the_change_that_telegram_refuses_is_given_once_more(stand_args, fake_model):
+    """#789, as #304 for an ordinary answer: the replay makes its change no second time, and its words go out."""
+    fake_model.script = lambda request: fakemodel.Calls(
+        [plan_call("Dentist"), fakemodel.Call("say", {"text": f"SAID to {request.human[-10:]}"})]
+    )
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        live.telegram.fail("sendMessage", status=400, description="Bad Request: refused by the test", times=20)
+        live.telegram.add_text(MEMBER, "a question")
+        await wait_until(lambda: "turn_reopened" in events(live.cfg), timeout=120)
+        assert 20 - len(live.telegram.failures.pop("sendMessage")) == 1
+        await wait_until(lambda: live.telegram.sent, timeout=120)
+        await asyncio.sleep(10)
+        assert live.sent() == ["SAID to a question"]
+        assert query(live.cfg, "SELECT COUNT(*) AS n FROM item")[0]["n"] == 1
+        assert query(live.cfg, "SELECT COUNT(*) AS n FROM reminder WHERE state = 'active'")[0]["n"] == 1
+        assert query(live.cfg, "SELECT COUNT(*) AS n FROM host_message WHERE answered_at IS NULL")[0]["n"] == 0
+
+
 @pytest.mark.parametrize("in_topic", [False, True], ids=["plain", "topic"])
 async def test_channel_a_press_after_the_weekly_forget_is_answered_in_its_chat_and_topic(
     stand_args, fake_model, in_topic

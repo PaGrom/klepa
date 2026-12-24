@@ -1,0 +1,140 @@
+"""#789: which changes were done exactly as asked, so that the words the model wrote with them may go out. Judged on
+what the tools really answer; a change with anything to tell has no mark, and the model answers after it."""
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+import klepa_core.host as host
+from helpers import MEMBER, OWNER
+from klepa_core.host.asked import CHECKS, MARK, marked
+from klepa_core.host.tools import TOOLS
+from klepa_core.modules.budget import SAY_TOOL_TOKENS, tokens
+from test_memory_tools import PERMIT, call, mem, turn  # noqa: F401  (mem is a fixture)
+from test_plan_tools import box, owner, waiting  # noqa: F401  (box is a fixture)
+
+DAY = {"text": "Go to the dentist", "date": "2027-01-20", "todo": False}
+AT_NOON = {"days_before": 1, "time": "12:00"}
+
+
+def asked(stand, tool, params):
+    answer = call(stand, tool, params)
+    return MARK in marked(tool, params | {"_klepa": {}}, answer), answer
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        DAY | {"time": "15:00", "remind": [AT_NOON]},
+        DAY | {"time": "15:00", "remind": [{"days_before": 0}, AT_NOON | {"for": "me"}]},  # at its own time
+        DAY | {"remind": [{"time": "09:00"}]},
+        DAY | {"date": "2027-01-18", "repeat": {"kind": "weekly", "weekdays": ["mon"]}, "remind": [{"time": "10:00"}]},
+    ],
+)
+def test_a_new_thing_reminded_at_the_named_day_and_time_is_as_asked(box, params):  # noqa: F811
+    owner(box)
+    done, answer = asked(box, "plan", params)
+    assert done, answer
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        DAY | {"time": "15:00"},  # no reminder was made: "I will remind you" would be false
+        DAY | {"remind": [{}]},  # Core chose the hour
+        DAY | {"remind": [{"part": "evening"}]},
+        DAY | {"date": "2027-01-15", "remind": [{"time": "now"}]},
+        DAY | {"remind": [AT_NOON | {"for": "both"}]},  # somebody else is told
+        DAY | {"private": True, "remind": [AT_NOON]},  # who sees it is to be said
+        DAY | {"remind": [{"time": "23:30"}]},  # quiet hours: not set, and asked
+        # its first day is not the one the words may name
+        DAY | {"repeat": {"kind": "weekly", "weekdays": ["mon"]}, "remind": [{"time": "10:00"}]},
+    ],
+)
+def test_a_new_thing_with_anything_to_tell_is_not(box, params):  # noqa: F811
+    owner(box)
+    done, answer = asked(box, "plan", params)
+    assert not done, answer
+
+
+def test_a_thing_there_already_or_changed_is_not(box):  # noqa: F811
+    owner(box)
+    params = DAY | {"time": "15:00", "remind": [AT_NOON]}
+    item = call(box, "plan", params)["id"]
+    assert not asked(box, "plan", params)[0]
+    assert not asked(box, "plan", {"id": item, "time": "16:00"})[0]
+    call(box, "matter", {"title": "Teeth"})
+    assert not asked(box, "plan", params | {"text": "Buy a brush", "matter": "m1"})[0]
+
+
+def test_done_is_as_asked_for_the_day_named_or_the_one_that_came(box):  # noqa: F811
+    owner(box)
+    item = call(box, "plan", {"text": "Pay the rent", "date": "2027-01-20"})["id"]
+    assert not asked(box, "done", {"id": item})[0]  # which day was Core's choice
+    call(box, "done", {"id": item, "undo": True})
+    assert asked(box, "done", {"id": item, "date": "2027-01-20"})[0]
+    assert not asked(box, "done", {"id": item, "date": "2027-01-20"})[0]  # done already
+    assert not asked(box, "done", {"id": item, "undo": True})[0]
+    waiting(box[0].conn)
+    [came] = [one["id"] for one in call(box, "matters", {})["loose"] if one["text"] == "pay the house bill"]
+    done, answer = asked(box, "done", {"id": came})
+    assert done, answer
+
+
+def test_drop_is_as_asked_unless_more_of_its_course_is_there(box):  # noqa: F811
+    owner(box)
+    item = call(box, "plan", DAY)["id"]
+    assert asked(box, "drop", {"id": item})[0]
+    assert not asked(box, "drop", {"id": item, "undo": True})[0]
+    daily = {"date": "2027-01-16", "until": "2027-01-30", "repeat": {"kind": "daily"}, "todo": False}
+    first = call(box, "plan", daily | {"text": "Pills, morning", "time": "09:00"})["id"]
+    call(box, "plan", daily | {"text": "Pills, evening", "time": "20:00"})
+    turn(box, OWNER, "run-2", "the pills are over", 11)
+    answer = call(box, "drop", {"id": first}, run_id="run-2")
+    assert "course" in answer
+    assert MARK not in marked("drop", {"id": first}, answer)
+
+
+def test_a_things_change_is_as_asked_only_when_nobody_else_sees_it(box):  # noqa: F811
+    owner(box)
+    assert not asked(box, "matter", {"title": "Trip"})[0]
+    assert not asked(box, "matter", {"id": "m1", "notes": "by train"})[0]
+    assert not asked(box, "matter", {"title": "A gift", "private": True})[0]
+    assert asked(box, "matter", {"id": "m2", "notes": "a book"})[0]
+
+
+def test_a_fact_is_as_asked_when_it_is_new_and_nothing_is_to_be_said(mem):  # noqa: F811
+    turn(mem, OWNER, "run-1", "my permit is valid until 07.11.2026, remember", 10)
+    assert asked(mem, "remember", PERMIT)[0]
+    assert not asked(mem, "remember", PERMIT)[0]  # known already
+    turn(mem, MEMBER, "run-2", "my permit is valid until 07.11.2026, remember", 11)
+    alone = call(mem, "remember", PERMIT | {"private": True}, run_id="run-2")
+    assert "say" in alone
+    assert MARK not in marked("remember", PERMIT, alone)
+
+
+def test_no_look_and_nothing_unknown_is_ever_as_asked(box):  # noqa: F811
+    owner(box)
+    assert set(CHECKS) <= {tool.name for tool in TOOLS}
+    for look in ("recall", "matters", "search"):
+        assert not asked(box, look, {})[0]
+    assert marked("forget", {}, {"status": "hidden"}) == {"status": "hidden"}
+    assert marked("offer_answers", {}, {"status": "taken back"}) == {"status": "taken back"}
+    assert marked("get", {}, "text") == "text"
+
+
+def test_what_the_say_tool_tells_of_itself_is_counted_in_the_budget():
+    source = (Path(host.__file__).parent / "openclaw/adapter/index.ts").read_text()
+    said = re.search(r"export const SAY_TOOL = \{.*?  description:\n(.*?),\n  parameters: (.*?),\n\};", source, re.S)
+    assert said is not None
+    description = "".join(re.findall(r'"([^"]*)"', said[1]))
+    assert description.startswith("Your answer, in the step")
+    assert description.endswith("the calls hold.")
+    parameters = json.loads(re.sub(r",(\s*[}\]])", r"\1", re.sub(r"(\w+):", r'"\1":', said[2])))
+    assert list(parameters["properties"]) == ["text"]
+    spec = {"name": "say", "description": description, "inputSchema": parameters}
+    assert tokens(json.dumps(spec)) <= SAY_TOOL_TOKENS
+    for tool in CHECKS:  # each tool with a mark is named there, but `matter`: hardly any change of a thing has one
+        assert tool in description or tool == "matter", tool

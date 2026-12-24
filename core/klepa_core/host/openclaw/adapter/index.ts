@@ -129,6 +129,11 @@ export interface PluginApi {
   runtime?: { version?: string };
   on(hook: string, handler: (event: never, ctx: never) => unknown): void;
   registerService(service: Service): void;
+  registerTool?(tool: Record<string, unknown>): void; // #789: `say`
+  registerAgentToolResultMiddleware?(
+    handler: (event: Record<string, unknown> | undefined) => unknown,
+    options: { runtimes: string[] },
+  ): void;
   // presses of Core's buttons, by the namespace before the data's first ":" (OpenClaw 2026.10)
   registerInteractiveHandler?(registration: {
     channel: string;
@@ -1190,6 +1195,103 @@ function runTools(): Map<string, ReadonlySet<string>> {
   return store[RUN_TOOLS];
 }
 
+// ---- #789: `say`, the model's answer in the same step as its changes --------------------------------------------
+// OpenClaw ends a run without another step of the model, and sends a tool's own reply, when every other call of that
+// step is terminal (`terminate`). Core marks each answer that was done exactly as asked; only then is its call terminal
+// here, and only beside one `say`. Everything else leaves the run as it was: the model reads the results and answers.
+
+export const SAY = "say";
+const AS_ASKED = "as_asked"; // Core's mark (host/asked.py)
+const STEPS_KEEP = 200;
+const STEPS = Symbol.for("klepa-adapter.steps");
+// what the model reads if its turn goes on; kept so unless the words went out
+export const SAID_IF =
+  "These words go to the person only if every other call of this step was done exactly as asked. If you read this and " +
+  "they have not written again, nothing was sent: answer them now, by the results.";
+export const SAID = "The person was sent these words.";
+// counted in the budget of a person's tools (SAY_TOOL_TOKENS in modules/budget.py)
+export const SAY_TOOL = {
+  name: SAY,
+  label: "say",
+  description:
+    "Your answer, in the step of the changes it tells of: a step less to wait. Sent only if every other call of the " +
+    "step went exactly as asked; else answer after the results. With done, drop, remember, learn_habit, " +
+    "offer_answers, or plan of a new item with its date and each reminder's time. Promise only what the " +
+    "calls hold.",
+  parameters: {
+    type: "object",
+    properties: { text: { type: "string" } },
+    required: ["text"],
+    additionalProperties: false,
+  },
+};
+
+interface Step {
+  others: Set<string>;
+  says: number;
+  asked: Set<string>; // of the others, those Core did exactly as asked
+}
+
+/** The model's steps that say something, by the id of each call in them; both registrations share it. */
+function steps(): Map<string, Step> {
+  const store = globalThis as unknown as Record<symbol, Map<string, Step> | undefined>;
+  store[STEPS] ??= new Map();
+  return store[STEPS];
+}
+
+/** The model's own message, as it is stored before any of its calls runs. */
+export function noteStep(message: Record<string, unknown>): void {
+  if (message.role !== "assistant" || !Array.isArray(message.content)) return;
+  const calls = message.content.filter(
+    (part): part is Record<string, unknown> => isRecord(part) && part.type === "toolCall" && typeof part.id === "string",
+  );
+  const says = calls.filter((call) => call.name === SAY).length;
+  if (says === 0) return;
+  const others = new Set(calls.filter((call) => call.name !== SAY).map((call) => call.id as string));
+  const step: Step = { others, says, asked: new Set() };
+  for (const call of calls) steps().set(call.id as string, step);
+  while (steps().size > STEPS_KEEP) steps().delete(steps().keys().next().value as string);
+}
+
+function doneAsAsked(result: Record<string, unknown>): boolean {
+  const first: unknown = Array.isArray(result.content) ? result.content[0] : undefined;
+  if (!isRecord(first) || typeof first.text !== "string") return false;
+  try {
+    const answer: unknown = JSON.parse(first.text);
+    return isRecord(answer) && answer[AS_ASKED] === true;
+  } catch {
+    return false; // a refusal's words
+  }
+}
+
+/** Each tool's result before OpenClaw looks whether the step ends the run. */
+export function toolResult(event: Record<string, unknown> | undefined): unknown {
+  const result = event?.result;
+  if (event === undefined || !isRecord(result)) return undefined;
+  const id = String(event.toolCallId);
+  const step = steps().get(id);
+  if (event.toolName === SAY) {
+    // two answers in one step, or a step this plugin did not see: no words leave, and the model answers
+    if (step?.says === 1) return undefined;
+    return { result: { ...result, details: { ok: true } } };
+  }
+  if (step === undefined || event.isError === true || !doneAsAsked(result)) return undefined;
+  if (coreTool(String(event.toolName)).startsWith(TOOL_PREFIX) && step.others.has(id)) {
+    step.asked.add(id);
+    return { result: { ...result, terminate: true } };
+  }
+  return undefined;
+}
+
+/** What later turns read under a `say` whose words went out. OpenClaw stores a step's results when all of them are
+ *  there; if one is not yet, the careful words stay. */
+function asSaid<T extends Record<string, unknown>>(message: T): T {
+  if (message.role !== "toolResult" || message.toolName !== SAY || message.isError === true) return message;
+  const step = steps().get(String(message.toolCallId));
+  if (step?.says !== 1 || step.asked.size !== step.others.size) return message;
+  return { ...message, content: [{ type: "text", text: SAID }] };
+}
+
 function runFailures(): Map<string, string> {
   const store = globalThis as unknown as Record<symbol, Map<string, string> | undefined>;
   store[RUN_FAILURES] ??= new Map();
@@ -1576,6 +1678,7 @@ export function toolAllowed(name: string, params: unknown, allowed: ReadonlySet<
       const paths = patchPaths(given.input);
       return paths.length > 0 && paths.every((path) => isNote(path, MEMORY_NOTE));
     }
+    case SAY:
     case NOTES_SEARCH:  // before_tool_call asks Core, and pins its corpus (pinnedParams)
     case WEB_SEARCH:  // Core is asked about each query (before_tool_call)
       return true;
@@ -2465,9 +2568,9 @@ export function withoutOutside(message: Stored, tool: string | undefined): Store
   return { ...kept, content: [{ type: "text", text: stub ? said : MODULE_NOT_KEPT }] } as unknown as Stored;
 }
 
-/** A message without what may be read once only. */
+/** A message without what may be read once only, and a `say` with what became of it. */
 function asStored(message: Stored, tool: string | undefined): Stored {
-  return withoutOutside(withoutResult(message, tool), tool);
+  return withoutOutside(withoutResult(asSaid(message), tool), tool);
 }
 
 /** #635: a module's arguments are JSON in a string. The model's stand-ins are turned back in the parsed value, where a
@@ -2930,6 +3033,7 @@ export function hookHandlers(
         const message = event?.message;
         if (message === undefined || message === null) return undefined;
         if (!isStored(message)) return { block: true };  // #518: an unknown shape is not stored raw
+        noteStep(message);
         if (!masker.hasTable()) return { block: true };
         const masked = maskStored(asStored(message, text(ctx?.toolName ?? event?.toolName)), masker);
         return masked === message ? undefined : { message: masked };
@@ -3401,6 +3505,24 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
       }
     }, RENDER_WARM_MS).unref();
   } else warn("OpenClaw's Telegram renderer could not be found: replies go out unformatted");
+  try {
+    if (typeof api.registerTool !== "function" || typeof api.registerAgentToolResultMiddleware !== "function") {
+      throw new Error("no such registration");
+    }
+    api.registerAgentToolResultMiddleware(toolResult, { runtimes: ["openclaw"] });
+    api.registerTool({
+      ...SAY_TOOL,
+      canDeliverSourceReply: true,
+      catalogMode: "direct-only",
+      async execute(_id: string, params: unknown) {
+        const said = isRecord(params) && typeof params.text === "string" ? params.text.trim() : "";
+        const details = said === "" ? { ok: true } : { ok: true, sourceReply: { text: said } };
+        return { content: [{ type: "text", text: SAID_IF }], details };
+      },
+    });
+  } catch (error) {
+    warn(`say was not registered: ${why(error)}`); // she answers a step later, as before
+  }
   // #485: the model-request guard; listed while proven live (a miss takes it off, until the gateway restarts)
   try {
     const witness = processWitness();

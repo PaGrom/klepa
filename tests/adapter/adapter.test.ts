@@ -23,6 +23,9 @@ import {
   HOOKS,
   NOTICES,
   Retries,
+  SAID,
+  SAID_IF,
+  SAY,
   Spool,
   TOOL_DOMAIN,
   canonical,
@@ -31,6 +34,7 @@ import {
   pressHandler,
   toolSignature,
   toolAllowed,
+  toolResult,
   HELD,
   type Boot,
   type Post,
@@ -2018,6 +2022,118 @@ test("the klepa press handler is registered", () => {
       register(api, fakeCore(() => ({})).post, source);
       assert.deepEqual(registered, [["telegram", "klepa"]]);
     }
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
+/** A step of the model's as OpenClaw stores it, and what the plugin makes of each call's result. */
+function sayStep(hooks: ReturnType<typeof hookHandlers>, calls: [string, string][]) {
+  const content = calls.map(([id, name]) => ({ type: "toolCall", id, name, arguments: {} }));
+  hooks.before_message_write({ message: { role: "assistant", content } }, {});
+  const reply = { ok: true, sourceReply: { text: "Done." } };
+  return {
+    result(id: string, answer: unknown, isError = false): Record<string, unknown> {
+      const [, toolName] = calls.find(([call]) => call === id)!;
+      const text = toolName === SAY ? SAID_IF : typeof answer === "string" ? answer : JSON.stringify(answer);
+      const result = { content: [{ type: "text", text }], details: toolName === SAY ? reply : {} };
+      const out = toolResult({ toolCallId: id, toolName, isError, result }) as { result: Record<string, unknown> } | undefined;
+      return out?.result ?? result;
+    },
+    stored(id: string) {
+      const message = { role: "toolResult", toolCallId: id, toolName: SAY, isError: false, content: [{ type: "text", text: SAID_IF }] };
+      const out = hooks.tool_result_persist({ message, toolName: SAY }, {}) as { message: typeof message } | undefined;
+      return (out?.message ?? message).content[0]!.text;
+    },
+  };
+}
+const ASKED = { as_asked: true, status: "planned" };
+
+test("a change done as asked beside `say` is terminal, and `say` keeps its words (#789)", () => {
+  const { hooks, cleanup } = sending();
+  try {
+    const step = sayStep(hooks, [["say-a1", "klepa__plan"], ["say-a2", "klepa__offer_answers-2"], ["say-a3", SAY]]);
+    assert.equal(step.result("say-a1", ASKED).terminate, true);
+    assert.equal(step.stored("say-a3"), SAID_IF); // one result is still to come: the careful words
+    assert.equal(step.result("say-a2", ASKED).terminate, true); // under a later name too (#766)
+    assert.deepEqual(step.result("say-a3", "").details, { ok: true, sourceReply: { text: "Done." } });
+    assert.equal(step.stored("say-a3"), SAID);
+  } finally {
+    cleanup();
+  }
+});
+
+test("what was not done as asked is never terminal, and the words are not told as sent (#789)", () => {
+  const { hooks, cleanup } = sending();
+  try {
+    const others: [unknown, boolean][] = [
+      ["no such item", true],
+      ["no such item", false],
+      [{ status: "planned" }, false],
+      [{ as_asked: "true" }, false],
+      [ASKED, true],
+      [{ items: [ASKED] }, false],
+    ];
+    others.forEach(([answer, isError], n) => {
+      const step = sayStep(hooks, [[`say-b${n}`, "klepa__plan"], [`say-c${n}`, "klepa__drop"], [`say-d${n}`, SAY]]);
+      assert.equal(step.result(`say-b${n}`, ASKED).terminate, true);
+      assert.equal(step.result(`say-c${n}`, answer, isError).terminate, undefined, JSON.stringify(answer));
+      assert.equal(step.stored(`say-d${n}`), SAID_IF);
+    });
+    // a tool of OpenClaw's own, whatever its result says
+    const own = sayStep(hooks, [["say-e1", "memory_get"], ["say-e2", SAY]]);
+    assert.equal(own.result("say-e1", ASKED).terminate, undefined);
+  } finally {
+    cleanup();
+  }
+});
+
+test("without one `say` in its step a change ends nothing, and words of no known step stay here (#789)", () => {
+  const { hooks, cleanup } = sending();
+  try {
+    assert.equal(sayStep(hooks, [["say-f1", "klepa__plan"]]).result("say-f1", ASKED).terminate, undefined); // or silence
+    const two = sayStep(hooks, [["say-g1", SAY], ["say-g2", SAY]]); // two answers to one message
+    assert.deepEqual(two.result("say-g1", "").details, { ok: true });
+    assert.equal(two.stored("say-g1"), SAID_IF);
+    const unseen = toolResult({ toolCallId: "say-h1", toolName: SAY, result: { content: [], details: { sourceReply: { text: "x" } } } });
+    assert.deepEqual((unseen as { result: { details: unknown } }).result.details, { ok: true });
+  } finally {
+    cleanup();
+  }
+});
+
+test("`say` is registered with its middleware, and a gateway without them only answers a step later (#789)", async () => {
+  const { dir, path } = keyFile();
+  const source = join(dir, "index.ts");
+  writeFileSync(source, "x");
+  try {
+    const tools: Record<string, unknown>[] = [];
+    const warned: string[] = [];
+    const api = {
+      config: {},
+      pluginConfig: { socket: "/s", keyFile: path, policy: [] },
+      logger: { warn: (line: string) => void warned.push(line) },
+      on() {},
+      registerService() {},
+      registerInteractiveHandler() {},
+    };
+    register(api, fakeCore(() => ({})).post, source);
+    assert.ok(warned.some((line) => line.includes("say was not registered")));
+    let runtimes: string[] = [];
+    register(
+      {
+        ...api,
+        registerTool: (tool: Record<string, unknown>) => void tools.push(tool),
+        registerAgentToolResultMiddleware: (_: unknown, options: { runtimes: string[] }) => void (runtimes = options.runtimes),
+      },
+      fakeCore(() => ({})).post,
+      source,
+    );
+    assert.deepEqual(runtimes, ["openclaw"]);
+    const [say] = tools as [{ name: string; canDeliverSourceReply: boolean; execute(id: string, params: unknown): Promise<{ details: unknown }> }];
+    assert.deepEqual([say.name, say.canDeliverSourceReply], [SAY, true]);
+    assert.deepEqual((await say.execute("c", { text: " Done. " })).details, { ok: true, sourceReply: { text: "Done." } });
+    for (const empty of [{ text: "  " }, {}, null]) assert.deepEqual((await say.execute("c", empty)).details, { ok: true });
   } finally {
     rmSync(dir, { recursive: true });
   }

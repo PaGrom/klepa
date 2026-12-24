@@ -2803,6 +2803,55 @@ plugin lets out only what an admitted run or Core wrote:
   send did, is the replay's, and
   what waits for it goes after two minutes at most.
 
+#### The answer in the step of the change (#789)
+
+Code: `klepa_core/host/asked.py`; the plugin's `SAY_TOOL`, `noteStep` and `toolResult`. Each step of the model takes
+some 4 s, and after a plain change ("remind me on Friday at noon") the last one only says that it is done. So the model
+may write those words in the step of the change, with the tool `say`. They are the answer only when nothing is left to
+tell.
+
+- **The tool is the plugin's own,** not one of Core's over MCP: OpenClaw lets only a tool declared so
+  (`canDeliverSourceReply`) hand over a finished reply. Core lists it for a person's own turn on their own agent alone.
+- **When the run ends.** OpenClaw ends a run, and sends the words, when every other call of that step is terminal. A call
+  is so only when Core marked its answer `as_asked`, the plugin saw the call beside one `say` in the model's own message,
+  and it did not fail. With no `say` in its step nothing is terminal: the run would end in silence.
+- **What Core marks.** `asked.py` reads the call and its answer. A new item whose reminders are all for the person alone,
+  each at the day and the time the call names; a thing dropped; a day of a thing done that the call names, or that its
+  last reminder came for; a fact that is new; a habit; buttons; a change of a thing only this person sees. Not marked:
+  Core chose the hour or the day, it was there already, somebody else is told, a button or the night question waits, more
+  of a course is there, no reminder was made, or the answer holds any field that is not known here. A look never is.
+- **Everything else is as before.** The words stay here, the model reads the results and answers. Its `say` told it so.
+- **On their way out** the words are the run's ordinary reply: the names come back, addresses are defused, the reply is
+  approved, the buttons go under it, the message is closed, and a send that fails is replayed. The replay's changes give
+  the answer they gave (`host_tool_effect`), mark and all, so nothing is made twice.
+- **What later turns know.** OpenClaw keeps the words in the call; its copy of the sent text is not shown to the model.
+  The plugin stores the result of a `say` that went out as "The person was sent these words."
+
+```mermaid
+sequenceDiagram
+    participant P as Person
+    participant G as OpenClaw
+    participant Pl as Plugin
+    participant C as Core
+    participant M as Model
+    P->>G: remind me of the dentist on Friday at noon
+    G->>M: the message (step 1)
+    M->>G: klepa__plan {Friday, 12:00} + say "Done, on Friday at noon"
+    G->>Pl: before_message_write: the step's calls
+    G->>C: klepa__plan
+    alt done exactly as asked
+        C-->>G: {as_asked: true, planned, ...}
+        G->>Pl: the result: made terminal
+        G->>Pl: reply_payload_sending: the words of say
+        G->>P: "Done, on Friday at noon"
+    else refused, or anything to tell
+        C-->>G: {not_set, ask about the night}
+        G->>M: the results (step 2); the words were not sent
+        M->>G: "That is at night. Shall I all the same?"
+        G->>P: the answer
+    end
+```
+
 #### Quick answers on a sent answer (1b-8, #350)
 
 Code: `QuickAnswers.attach` in `klepa_core/host/answers.py`, `AdapterServer._turn_sent`, `Replay.press` in
