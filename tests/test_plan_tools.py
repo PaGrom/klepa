@@ -793,12 +793,14 @@ def test_a_mail_silences_nothing(box, tmp_path):
         with pytest.raises(ToolRefused, match="read their mail or the like"):
             call(box, tool, params, run_id="run-2")
     call(box, "plan", {"id": "i1", "date": "2027-01-22", "nudge": False}, run_id="run-2")  # it moves, and still reminds
+    call(box, "plan", {"text": "look at the letter", "date": "2027-01-23"}, run_id="run-2")
+    call(box, "plan", {"id": "i3", "date": "2027-01-24", "remind": []}, run_id="run-2")  # it had none to take off
     conn = box[0].conn
     assert rows(conn, "SELECT COUNT(*) FROM reminder WHERE state = 'active'") == [(1,)]
     turn(box, OWNER, "run-3", "take them off", 30)
     for tool, params in taken_off:
         call(box, tool, params, run_id="run-3")
-    assert rows(conn, "SELECT nudge FROM item") == [(0,), (0,)]
+    assert rows(conn, "SELECT nudge FROM item") == [(0,), (0,), (0,)]
 
 
 def test_the_weather_and_an_unread_mailbox_close_what_the_person_says(box, tmp_path):

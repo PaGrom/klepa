@@ -1598,7 +1598,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     reminders = _reminders(box)
     row = _item_row(box, caller, params["id"])
     item = int(row["id"])
-    if params.get("remind") == [] or (row["nudge"] and params.get("nudge") is False):
+    silenced = params.get("remind") == [] and reminders.on_item(item)
+    if silenced or (row["nudge"] and params.get("nudge") is False):
         _not_by_a_mail(box, caller)  # open and silent is as good as closed
     text = str(params.get("text") or row["text"]).strip()
     rule = Rule.from_json(row["rule"]) if row["rule"] else Rule("once")
