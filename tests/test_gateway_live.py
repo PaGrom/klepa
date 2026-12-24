@@ -4197,7 +4197,12 @@ async def test_a_forgotten_thing_is_in_no_request_after_the_quiet_hour(
         await wait_until(lambda: state() == "done", timeout=120)
         later = [request for request in fake_model.requests[asked:] if "# Klepa forgets" not in request.system]
         assert any("what is new?" in request.body for request in later)
-        assert not [request.human for request in later if "ZEBRA42" in request.body]
+        told = [
+            (request.human[:40], request.body[max(at - 700, 0) : at + 200])  # what carried it, for the log
+            for request in later
+            if (at := request.body.find("ZEBRA42")) >= 0
+        ]
+        assert not told, json.dumps(told, indent=1)
         assert note.read_text() == "- the plumber comes on Friday\n"
         if "tab" in first:
             await asyncio.sleep(15)  # nothing is answered again
