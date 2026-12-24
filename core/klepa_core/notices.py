@@ -28,7 +28,7 @@ from .events import EventLog
 from .filing import _KEPT, DOCUMENTS, FRESH_SECONDS, _age, paid_since, still_closed
 from .gatekeeper.outbox import Outbox
 from .host.turns import JOB_PREFIX
-from .kept import brief, day_word, days, nested, times
+from .kept import brief, day_word, days, nested, span, times
 from .locale import Locale, birth_words, month_words
 from .periods import end_day
 from .recurrence import in_quiet_hours
@@ -557,7 +557,10 @@ class Notices:
             if people == (person,):
                 lines.append(text("filed_remind_you").format(when=said))
             else:
-                lines.append(text("filed_remind_who").format(who=self.reminders.who(person, people), when=said))
+                names, listed = self.reminders.names(people), text("nudge_and")
+                who = listed.join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
+                sentence = "filed_remind_several" if len(names) > 1 else "filed_remind_who"
+                lines.append(text(sentence).format(who=who, when=said))
         if not theirs and move.before["reminds"]:
             lines.append(text("filed_remind_none"))
         return " ".join(lines)
@@ -570,11 +573,7 @@ class Notices:
         first = date.fromisoformat(str(item["on_date"]))
         repeats = item["rule"] is not None and '"once"' not in str(item["rule"])
         if item["end_date"] is not None and not repeats:
-            last = date.fromisoformat(str(item["end_date"]))
-            named = [day_word(self.locale, day, today, plain=True) for day in (first, last)]
-            if item["at_time"]:
-                named[0] = text("day_at").format(day=named[0], time=item["at_time"])
-            return str(text("day_span").format(first=named[0], last=named[1]))
+            return span(self.locale, first, date.fromisoformat(str(item["end_date"])), today, item["at_time"])
         when = day_word(self.locale, self.reminders.day_ahead(item) or first, today)
         if item["at_time"]:
             when = text("day_at").format(day=when, time=item["at_time"])

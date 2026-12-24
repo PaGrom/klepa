@@ -1,6 +1,7 @@
 """#874: a document that moves a thing, or changes when it reminds, is told to whom it concerns, once, with the thing as
 it is now (design of 2026-12-24, schema 57)."""
 
+import dataclasses
 import json
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
@@ -122,8 +123,7 @@ def test_a_span_that_ends_later(chat):  # noqa: F811
                                    | {"until": "2027-02-06"} | EVENING))  # fmt: skip
     filing(chat, {"id": made["id"], "until": "2027-02-08"}, said=None)
     [(_, text)] = texts(chat)
-    assert "3 February" in text
-    assert "8 February" in text
+    assert "is now from 3 to 8 February. I will remind you" in text
 
 
 # ---- to whom -------------------------------------------------------------------------------------------------------
@@ -141,7 +141,7 @@ def test_whom_it_reminds_is_told_too(chat):  # noqa: F811
     filing(chat, {"id": visit, "date": "2027-02-05"}, said=None)
     said = dict(texts(chat))
     assert said[MEMBER] == f"{MOVED} I will remind you on 4 February at 19:00."
-    assert said[OWNER] == f"{MOVED} Reminder (Member): on 4 February at 19:00."
+    assert said[OWNER] == f"{MOVED} Member will get a reminder on 4 February at 19:00."
 
 
 def test_a_members_document_tells_the_one_it_reminds(chat):  # noqa: F811
@@ -181,8 +181,19 @@ def test_the_sender_hears_whom_else_it_reminds_otherwise(chat):  # noqa: F811
     visit = there(chat, **other("member"))
     filing(chat, {"id": visit, "remind": [{"days_before": 2, "part": "evening", "for": "member"}]}, said=None)
     got = dict(texts(chat))
-    assert got[OWNER].endswith("Reminder (Member): on 1 February at 19:00.")
+    assert got[OWNER].endswith("Member will get a reminder on 1 February at 19:00.")
     assert got[MEMBER].endswith("I will remind you on 1 February at 19:00.")
+
+
+def test_the_sender_hears_of_several_it_reminds(chat):  # noqa: F811
+    visit = there(chat, **other("member"))
+    members = chat.reminders.members
+    third = dataclasses.replace(members["member"], person_id="third", name="Third")
+    chat.reminders.members = members | {"third": third}
+    filing(chat, {"id": visit, "date": "2027-02-05"}, said=None)
+    chat.conn.execute('UPDATE reminder SET recipients = \'["member", "third"]\'')
+    said = dict(texts(chat))
+    assert said[OWNER] == f"{MOVED} Member and Third will get reminders on 4 February at 19:00."
 
 
 def test_a_thing_that_reminds_nobody_is_told_to_who_made_it(chat):  # noqa: F811
@@ -223,7 +234,7 @@ def test_made_the_senders_own_under_another_name(chat):  # noqa: F811
     ends(chat, extraction, run)
     says(chat, "call it as it is", ("plan", {"id": visit, "text": "Clinic, results of the test"}))
     said = [text for who, text in texts(chat) if who == MEMBER]
-    assert said == ["I will not remind you any more: “Dentist”."]
+    assert said == ["By a new document, you will get no more reminders: “Dentist”."]
 
 
 def test_who_may_not_see_it_hears_nothing(chat):  # noqa: F811
@@ -253,7 +264,7 @@ def test_nor_who_saw_it_and_was_not_reminded(chat):  # noqa: F811
 
 
 def test_nor_who_is_reminded_of_it_still(chat):  # noqa: F811
-    """ "I will not remind you any more" would be wrong."""
+    """ "You will get no more reminders" would be wrong."""
     visit = there(chat, **other("both"))
     own = says(chat, "it is my own", ("matter", {"title": "Health", "private": True}))[0]["id"]
     filing(chat, {"id": visit, "date": "2027-02-05"}, said=None)

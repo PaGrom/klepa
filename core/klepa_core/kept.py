@@ -94,6 +94,18 @@ def day_word(locale: Locale, day: date, today: date, *, plain: bool = False) -> 
     return locale.text("day_on").format(day=named)
 
 
+def span(locale: Locale, first: date, last: date, today: date, at: str | None = None) -> str:
+    """From one day to another as said in a sentence, the month once when both are of it; `at`: its hour."""
+    text, end = locale.text, day_word(locale, last, today, plain=True)
+    start = day_word(locale, first, today, plain=True)
+    if at is not None:
+        start = text("day_at").format(day=start, time=at)
+    elif (first.year, first.month) == (last.year, last.month):
+        start = text("days_day").format(day=first.day)
+    start = text("day_from_second" if first.day == 2 else "day_from").format(day=start)
+    return text("day_span").format(first=start, last=end)
+
+
 def times(locale: Locale, moments: Sequence[datetime], now: datetime, more: bool = False) -> str:
     """When these reminders come, each with its hour (#874). `more`: as in `days`."""
     coming, listed = sorted(set(moments)), locale.text("nudge_and")

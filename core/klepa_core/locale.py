@@ -161,6 +161,8 @@ TEXT_KEYS = (
     "day_on",
     "day_today",
     "day_at",
+    "day_from",
+    "day_from_second",  # "from the 2nd" has a word of its own in some languages
     "day_span",
     "day_repeats",
     "filed_moved",
@@ -168,6 +170,7 @@ TEXT_KEYS = (
     "filed_new_due",
     "filed_remind_you",
     "filed_remind_who",
+    "filed_remind_several",
     "filed_remind_none",
     "filed_not_yours",
     "filed_reminds",
@@ -277,6 +280,8 @@ TEXT_FIELDS: dict[str, tuple[str, ...]] = {
         "day",
         "time",
     ),
+    "day_from": ("day",),
+    "day_from_second": ("day",),
     "day_span": (
         "first",
         "last",
@@ -295,6 +300,7 @@ TEXT_FIELDS: dict[str, tuple[str, ...]] = {
         "when",
     ),
     "filed_remind_you": ("when",),
+    "filed_remind_several": ("who", "when"),
     "filed_remind_who": (
         "who",
         "when",
