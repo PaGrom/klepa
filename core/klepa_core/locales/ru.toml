@@ -177,7 +177,8 @@ words = ["рожден", "рождён"]
 # #786: a member named in what a person says (klepa_core/called.py). short: the names of one person, a line each (with a
 # stem where a letter falls out, or a case that changes one); doubtful: a name's forms that are everyday words too, here
 # or in another of the family's languages, and count only with a capital inside a sentence; everyone: phrases that ask
-# for the whole family; asking: how the words that ask for a reminder begin; endings: what takes the place of a name's
+# for the whole family; asking: how the words that ask for a reminder begin; for_all: phrases without which no fact
+# becomes everyone's after a mailbox was read (#802); endings: what takes the place of a name's
 # last letter in its cases, by how the name ends, "-" for one that keeps it
 [names]
 short = [
@@ -333,6 +334,7 @@ doubtful = [
 ]
 everyone = ["напомни нам", "напомните нам", "напоминай нам", "напомнить нам", "нам обоим", "нам двоим", "нам всем", "всем нам"]
 asking = ["напомн", "напомин"]
+for_all = ["для всех", "для нас", "для всей семьи", "для семьи", "для нашей семьи", "со всеми", "пусть все знают", "пусть знают все", "чтобы все знали", "нам всем", "всей семье", "сделай общим", "сделай общей", "сделай это общим"]
 
 [names.endings]
 "ка" = "и е у ой ою"

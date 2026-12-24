@@ -249,6 +249,7 @@ doubtful = [
 ]
 everyone = ["podseti nas", "podsećaj nas", "podsjeti nas", "podsetite nas", "nas oboje", "nas dvoje", "sve nas", "подсети нас", "подсећај нас", "нас обоје", "нас двоје"]
 asking = ["podset", "podseć", "podsjet", "podsjeć", "подсет", "подсећ", "подсјет", "подсјећ"]
+for_all = ["za sve", "za nas", "za celu porodicu", "za cijelu porodicu", "za porodicu", "za našu porodicu", "sa svima", "neka svi znaju", "da svi znaju", "svima nama", "celoj porodici", "за све", "за нас", "за целу породицу", "за цијелу породицу", "за породицу", "за нашу породицу", "са свима", "нека сви знају", "да сви знају", "свима нама", "целој породици"]
 
 [names.endings]
 "a" = "e i u om"

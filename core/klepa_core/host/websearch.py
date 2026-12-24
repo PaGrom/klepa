@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 from ..db import transaction
 from ..events import EventLog
+from .messages import session_start
 
 WEB_SEARCH = "web_search"
 MAX_QUERY = 200  # characters
@@ -136,9 +137,23 @@ class WebSearches:
         return int(row[0])
 
     def forget_old(self) -> int:
-        """Drop what is older than LOG_DAYS; how many rows went."""
+        """Drop what is older than LOG_DAYS; how many rows went. But a person's last search stays, without its words, as
+        long as the session it was made in, which still holds what came of it (#802)."""
         oldest = self.clock() - LOG_DAYS * 86400
-        return self.conn.execute("DELETE FROM web_search_log WHERE at < ?", (oldest,)).rowcount
+        with transaction(self.conn):
+            last = [
+                int(row["id"])
+                for row in self.conn.execute(
+                    "SELECT MAX(id) AS id, person_id, MAX(at) AS at FROM web_search_log WHERE refused IS NULL "
+                    "GROUP BY person_id"
+                ).fetchall()
+                if float(row["at"]) < oldest and float(row["at"]) >= session_start(self.conn, str(row["person_id"]))
+            ]
+            marks = ", ".join("?" * len(last))
+            self.conn.execute(f"UPDATE web_search_log SET query = NULL WHERE id IN ({marks})", last)
+            return self.conn.execute(
+                f"DELETE FROM web_search_log WHERE at < ? AND id NOT IN ({marks})", (oldest, *last)
+            ).rowcount
 
     def _day(self) -> str:
         return datetime.fromtimestamp(self.clock(), self.zone).date().isoformat()

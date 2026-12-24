@@ -165,3 +165,14 @@ def asks_for(said: str, names: Sequence[str]) -> bool:
     """Whether what a person said asks for a reminder for all of these members."""
     asked = _asked(said)
     return bool(names) and (called_all(asked) or all(called(asked, name) for name in names))
+
+
+@functools.cache
+def _for_all() -> tuple[str, ...]:
+    return tuple(f" {' '.join(_words(said))} " for code in available_locales() for said in load_locale(code).for_all)
+
+
+def says_for_all(said: str) -> bool:
+    """#802: whether "for everyone" stands in what was said at all. What the person means by it the model judges."""
+    spoken = f" {' '.join(_words(_unlinked(said)))} "
+    return any(phrase in spoken for phrase in _for_all())

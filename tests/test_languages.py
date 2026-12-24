@@ -2,7 +2,7 @@
 
 import pytest
 
-from klepa_core.called import asks_for, called, called_all, is_name_of
+from klepa_core.called import asks_for, called, called_all, is_name_of, says_for_all
 from klepa_core.host.tools import _stems, names, same_but_for_the_time
 from klepa_core.locale import load_locale
 from klepa_core.search import find, index_names, index_pages
@@ -631,3 +631,28 @@ def test_the_part_of_the_day_may_be_the_things_name(one, other):
     assert not same_but_for_the_time(one, other, AT, day_parts=False)
     assert same_but_for_the_time(f"{one} 10:00", f"{one} 14:00", AT, day_parts=False)
     assert same_but_for_the_time(one, one, AT, day_parts=False)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Запомни для всех: пароль сосна",
+        "Мастер придёт в субботу. Это для всех",
+        "запам'ятай для всіх",
+        "zapamti za sve",
+        "запамти за целу породицу",
+        "Remember the wifi password for everyone",
+        "запомни, чтобы все знали",
+        "сделай это общим",
+        "для усієї родини",
+        "let everybody know",
+        "для всех \u2014 нет, только мне",  # the words are there: what they mean the model judges
+    ],
+)
+def test_for_everyone_stands_in_what_was_said_in_any_language(said):
+    assert says_for_all(said)
+
+
+@pytest.mark.parametrize("said", ["", "запомни: мастер в субботу", "запомни для меня", "everyone knows", "все дома"])
+def test_for_everyone_does_not_stand_in_what_was_said(said):
+    assert not says_for_all(said)
