@@ -41,6 +41,7 @@ _MODEL_ACTION = "model:"
 _UPGRADE_ACTION = "upgrade:"
 _LATER_ACTION = "upgrade_later:"
 MODULE_ACTION = "module:"  # a module's card (#635): module:<request>:<hash of what it showed>:<choice>
+MODULE_DETAILS = "more"  # the one choice that decides nothing: the card and its buttons stay
 _LABEL_CHARS = 64
 STARTING_HELD_SECONDS = 60.0  # the "upgrading" line waits for the job to start, launchctl's own tries included
 DEAD_EVERY = 24 * 3600.0  # a dead service bot is told by the family bot, once a day per reason (#228)
@@ -666,7 +667,7 @@ class ServiceBot:
         chat = msg.get("chat") or {}
         sender = callback.get("from") or {}
         action_id = button_id(callback.get("data"))
-        valid, expired, double_tap = False, False, False
+        valid, expired, double_tap, stays = False, False, False, False
         action, outbound_key = "status", ""
         on_card = self._is_owner(chat, sender) and self._is_card(int(chat["id"]), msg.get("message_id"))
         if self._is_owner(chat, sender):
@@ -679,15 +680,18 @@ class ServiceBot:
                 and self.outbox.message_id(str(row["outbound_key"])) == msg.get("message_id")
             ):
                 outbound_key = str(row["outbound_key"])
-                # one press per message: its other buttons are spent with it, and all of them go grey (#183)
-                claimed = self.conn.execute(
-                    "UPDATE button_action SET used_at=? WHERE outbound_key=? AND used_at IS NULL",
-                    (utc_now_iso(), outbound_key),
-                )
-                expired = float(row["expires_at"]) <= self.clock()
-                valid = claimed.rowcount > 0 and not expired
                 action = str(row["action"])
-                if not on_card:  # the card gets new ones with its text
+                stays = action.startswith(MODULE_ACTION) and action.endswith(f":{MODULE_DETAILS}")
+                expired = float(row["expires_at"]) <= self.clock()
+                # one press per message: its other buttons are spent with it, and all of them go grey (#183)
+                claimed = 1
+                if not stays:
+                    claimed = self.conn.execute(
+                        "UPDATE button_action SET used_at=? WHERE outbound_key=? AND used_at IS NULL",
+                        (utc_now_iso(), outbound_key),
+                    ).rowcount
+                valid = claimed > 0 and not expired
+                if not on_card and not stays:  # the card gets new ones with its text
                     self.outbox.retire_buttons(outbound_key, int(chat["id"]), None if expired else action_id)
         else:
             self._rejected(sender)
@@ -702,7 +706,8 @@ class ServiceBot:
         elif valid and action.startswith(MODULE_ACTION):
             gone = self.cfg.locale.service_text("module_gone")
             answer = await self.on_module(action) if self.on_module is not None else gone
-            self.outbox.enqueue_text(f"module:{action_id}", int(chat["id"]), answer)
+            key = f"module:{action_id}:{callback['id']}" if stays else f"module:{action_id}"
+            self.outbox.enqueue_text(key, int(chat["id"]), answer)
         elif valid and action == "restore_done" and self.on_restore_done is not None:
             self.outbox.enqueue_text(
                 f"restore_left:{action_id}", int(chat["id"]), self.cfg.locale.service_text("restore_left")

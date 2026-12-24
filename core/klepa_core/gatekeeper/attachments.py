@@ -26,7 +26,7 @@ from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import Any
 
-from ..buttons import callback_data, used_lately
+from ..buttons import SERVER_ACTION, callback_data, used_lately
 from ..db import transaction
 from ..events import EventLog, utc_now_iso
 from ..fact_moves import ACTION as BACK_ACTION
@@ -121,6 +121,7 @@ class Attachments:
         self.nudges: Nudges | None = None  # bills PR 2b: a ✅ per bill under the morning's bills
         self.forgetting: Forgetting | None = None  # #627: more lines of a forgotten thing than go by themselves
         self.workflow_buttons: WorkflowButtons | None = None  # stage 5: approval cards, offers and rollbacks
+        self.server_pressed: Callable[[sqlite3.Row, str | None], bool] | None = None  # #880: a mailbox's server
         self.answers: QuickAnswers | None = None  # quick answers under the model's question (the owner, 2026-12-04)
         # the channel's: a file sent in the chat and topic before this message has no batch yet (host/intake.py)
         self.coming: Callable[[int, int, int | None], bool] = lambda chat, message, thread: False
@@ -447,6 +448,12 @@ class Attachments:
                 and self.forgetting.pressed(row, c.person_id)
             ):
                 answer = None  # #627: many lines of a forgotten thing go from the person's notes
+            elif (
+                action.startswith(SERVER_ACTION)
+                and self.server_pressed is not None
+                and self.server_pressed(row, c.person_id)
+            ):
+                answer = None  # #880: a mailbox's server confirmed, or not
             elif action.startswith(_GONE):  # bills PR 2a: the digest's offers and the fact-change question are gone
                 self._gone(row)
             elif (

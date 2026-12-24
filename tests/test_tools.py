@@ -816,8 +816,9 @@ class FakeHub:
     def __init__(self):
         self.asked = []
 
-    async def call(self, *asked, chat_id):
+    async def call(self, *asked, chat_id, said):
         self.asked.append((*asked, chat_id))
+        self.said = said()
         return Outside("[klepa module] demo_look", "seen")
 
 
@@ -831,6 +832,23 @@ async def test_a_persons_turn_calls_a_module_each_time_it_asks(box):
         assert answer == Outside("[klepa module] demo_look", "seen")
     assert hub.asked == [("member", "run-1", "demo_look", '{"place": "here"}', MEMBER)] * 2
     assert box.conn.execute("SELECT COUNT(*) FROM host_tool_effect").fetchone()[0] == 0
+
+
+async def test_a_module_can_ask_what_the_person_wrote_themselves(box):
+    """#880: a mailbox's address and server are taken only from there; of a message with a forward there is none."""
+
+    class Messages:
+        def text(self, chat_id, message_id, telegram_id, *, strict=False):
+            return f"{(chat_id, telegram_id)} {strict}" if message_id == ours else None
+
+    hub = box.modules = FakeHub()
+    issue(box.conn, MEMBER, "run-1")
+    ours = box.conn.execute("SELECT message_id FROM host_message").fetchone()[0]
+    await box.call("module", signed("module", {"tool": "demo_link", "args": "{}"}))
+    assert hub.said is None
+    box.messages = Messages()
+    await box.call("module", signed("module", {"tool": "demo_link", "args": "{}"}, call_id="call-2"))
+    assert hub.said == f"{(MEMBER, MEMBER)} True"
 
 
 @pytest.mark.parametrize(

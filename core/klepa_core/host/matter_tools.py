@@ -154,17 +154,38 @@ def _first(
 FOR_WHOM = "for is me (the default), both, or one member of the family by the name written here: "
 
 
-def _recipients(box: ToolBox, caller: Caller, who: str) -> list[str]:
-    everyone = list(box.reminders.members) if box.reminders is not None else [caller.person_id]
+STAND_IN = re.compile(r"member([1-9][0-9]*)")
+
+
+def _by_id(box: ToolBox, wanted: str) -> str | None:
+    """The person of an id in a call (#872): the model writes the stand-in it sees (member2), and the plugin makes that
+    their Telegram id. One it left as written is read by its number, never as Core's own person id: setup's "member2"
+    may be somebody else."""
+    if wanted.isascii() and wanted.isdigit():
+        return box.members.get(int(wanted))
+    if (found := STAND_IN.fullmatch(wanted)) is None:
+        return None
+    row = box.conn.execute("SELECT person_id FROM member_mask WHERE k = ?", (int(found[1]),)).fetchone()
+    return None if row is None else str(row[0])
+
+
+def recipients(box: ToolBox, caller: Caller, who: str) -> list[str]:
+    """Whom a call names, by name or by id. That says who is meant and no more: whether the person's own words ask for
+    it is judged apart (`_waits_for_the_press`)."""
+    everyone = list(box.members.values() if box.reminders is None else box.reminders.members)
     if who == "me":
         return [caller.person_id]
     if who == "both":
         return everyone
     wanted = who.strip().casefold()
-    for person in everyone:
-        if person.casefold() == wanted or box.names.get(person, "").casefold() == wanted:
-            return [person]
-    meant = [person for person in everyone if is_name_of(who, box.names.get(person, ""))]
+    if (known := _by_id(box, wanted)) in everyone:
+        return [known]
+    meant = []
+    if not STAND_IN.fullmatch(wanted):  # else nobody's now
+        for person in everyone:
+            if person.casefold() == wanted or box.names.get(person, "").casefold() == wanted:
+                return [person]
+        meant = [person for person in everyone if is_name_of(who, box.names.get(person, ""))]
     if len(meant) == 1:  # as the family says it, in either script: "Katya" for Ekaterina (#786)
         return meant
     refused = "no such member" if not meant else "more than one member may be meant"
@@ -835,7 +856,7 @@ def _entries(
             )  # fmt: skip
             told = any(
                 (int(old["days_before"]), str(old["at_time"])) == (lead, clock[0].strftime("%H:%M"))
-                and set(json.loads(old["recipients"])) >= set(_recipients(box, caller, str(raw.get("for", "me"))))
+                and set(json.loads(old["recipients"])) >= set(recipients(box, caller, str(raw.get("for", "me"))))
                 and date.fromisoformat(str(old["start_date"])) + timedelta(days=lead)
                 == occurrence_for(rule, start, lead, reminders.zone_now().date())
                 for old in came
@@ -847,7 +868,7 @@ def _entries(
         entries.append(
             _Entry(
                 lead,
-                _filing_recipients(caller, _recipients(box, caller, str(raw.get("for", "me")))),
+                _filing_recipients(caller, recipients(box, caller, str(raw.get("for", "me")))),
                 start,
                 at,
                 exact,

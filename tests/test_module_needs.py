@@ -127,7 +127,7 @@ def ask(stand, *bundles):
     return leave_request(stand.store.root, what, bundles)
 
 
-async def install(stand, *bundles, label="Only for me"):
+async def install(stand, *bundles, label="Only me"):
     ask(stand, *bundles)
     await stand.desk.look()
     return await stand.press(label)
@@ -153,7 +153,7 @@ async def test_one_approval_for_all(stand, make):
     assert "bb >=0.1" in cards[2]["text"]
     assert stand.store.all() == []
 
-    said = await stand.press("Allow for everyone")
+    said = await stand.press("The whole family")
     assert "The aa" in said
     assert "The bb (bb)" in said
     assert "The cc (cc)" in said
@@ -174,10 +174,10 @@ async def test_not_approved_none_is_there(stand, make, monkeypatch, spoil):
         await stand.press("No")
     elif spoil == "changed":
         (stand.store.root / "_requests" / name / "bb" / "server.py").write_text("other")
-        assert "changed" in await stand.press("Only for me")
+        assert "changed" in await stand.press("Only me")
     else:
         monkeypatch.setattr(desk_module, "TOKEN_BUDGET", 100)
-        assert "limit" in await stand.press("Only for me")
+        assert "limit" in await stand.press("Only me")
     assert (stand.store.all(), stand.requests()) == ([], [])
     assert not (stand.store.root / "bb").exists()
 
@@ -187,13 +187,14 @@ async def test_the_budget_counts_all_of_them(stand, make, monkeypatch):
     monkeypatch.setattr(desk_module, "TOKEN_BUDGET", alone + 60)
     ask(stand, make("aa"))
     await stand.desk.look()
-    assert "Only for me" in stand.buttons()
+    assert "Only me" in stand.buttons()
 
     long = [("What it returns was written by strangers", "What it returns was written by strangers " + "x" * 200)]
     folder = write_bundle(stand.tmp_path / "long", change=[('id = "demo"', 'id = "bb"'), *long])
     ask(stand, read_bundle(folder, forbidden_hosts=()), make("aa", {"bb": ">=0.1"}))
     await stand.desk.look()
-    assert list(stand.buttons()) == ["No"]
+    assert list(stand.buttons()) == ["No", "Details"]
+    assert all(stand.sent()[-1][1]["reply_markup"]["inline_keyboard"])  # no empty row
 
 
 async def test_the_plan_is_made_again_at_the_press(stand, make):
@@ -204,7 +205,7 @@ async def test_the_plan_is_made_again_at_the_press(stand, make):
     await stand.desk.look()
     await stand.desk._changed(desk_module.Request("0" * 16, stand.tmp_path, "remove", ("bb",)))
 
-    said = await stand.press("Only for me")
+    said = await stand.press("Only me")
 
     assert "install it again" in said.lower()
     assert (stand.store.all(), stand.requests()) == ([], [])
@@ -239,7 +240,7 @@ async def test_all_or_none(stand, make, monkeypatch):
 
 
 async def test_an_update_brings_a_new_need_to_all_who_have_it(stand, make):
-    await install(stand, make("aa"), label="Allow for everyone")
+    await install(stand, make("aa"), label="The whole family")
     await install(stand, make("bb"), make("aa", {"bb": ">=0.1"}, version="0.2.0"), label="Update")
     assert stand.store.people("bb") == ["member", "owner"]
 
@@ -262,7 +263,7 @@ async def test_turning_on_brings_what_it_needs(stand, make, monkeypatch):
 
 async def test_one_that_is_there_is_turned_on_with_the_new_one(stand, make):
     await install(stand, make("bb"))
-    await install(stand, make("aa", {"bb": ">=0.1"}), label="Allow for everyone")
+    await install(stand, make("aa", {"bb": ">=0.1"}), label="The whole family")
     assert stand.store.people("bb") == ["member", "owner"]
     assert stand.store.get("bb").by_itself
 
@@ -361,13 +362,13 @@ def test_check_prints_the_whole_plan(make, make_config, listed, tmp_path, monkey
     assert run(cfg, "check", aa.root) == 0
     out = capsys.readouterr().out
     assert (
-        out.index("The cc 0.1.0")
+        out.index("The cc: allow it?")
         < out.index("Needed by: The bb")
-        < out.index("The bb 0.1.0")
-        < out.index("The aa 0.1.0")
+        < out.index("The cc, in detail\n\nVersion 0.1.0. Author: Somebody. It comes with Klepa.")
+        < out.index("\u201cThe bb\u201d: allow it?")
+        < out.index("\u201cThe aa\u201d: allow it?")
     )
-    assert "From: Klepa herself" in out
-    assert "From: bb" in out
+    assert "From the folder \u201cbb\u201d." in out
 
     assert run(cfg, "install", aa.root) == 0
     [request] = (cfg.modules_dir / "_requests").iterdir()

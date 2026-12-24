@@ -27,6 +27,7 @@ from .events import EventLog
 from .filing import _KEPT, DOCUMENTS, FRESH_SECONDS, _age, paid_since, still_closed
 from .gatekeeper.outbox import Outbox
 from .host.turns import JOB_PREFIX
+from .kept import brief, days, nested
 from .locale import Locale, birth_words, month_words
 from .periods import end_day
 from .recurrence import in_quiet_hours
@@ -841,13 +842,32 @@ class Notices:
             return False
         key, chat = str(button["outbound_key"]), int(button["chat_id"])
         self.reminders.take_off(person, item, keep=[int(one["id"]) for one in theirs])
-        text = self.locale.text("filed_kept").format(text=row["text"], times=self._times(theirs, person))
+        text = self._kept_words(person, str(row["text"]), theirs)
         with transaction(self.conn):
             self.conn.execute("UPDATE button_action SET used_at = ? WHERE id = ?", (str(self.clock()), button["id"]))
             self.outbox.enqueue_text(f"filed_kept:{button['id']}", chat, text, reply_to=self.outbox.message_id(key))
         self.outbox.retire_buttons(key, chat, str(button["id"]))
         self.events.log("filing_no_kept", {"item": item})
         return True
+
+    def _kept_words(self, person: str, name: str, theirs: list[sqlite3.Row]) -> str:
+        """Why the thing stays (#881): who asked for its reminders, and when those come."""
+        moments, more = [], False
+        for one in theirs:
+            again = self.reminders.goes_on(int(one["id"]))  # today's repeats, beside the reminder's own next time
+            coming = [self.reminders.to_come(one), None if again is None else again[0]]
+            moments += [moment for moment in coming if moment is not None]
+            more = more or self.reminders.repeats_after(one, coming[0])
+            more = more or (again is not None and self.reminders.again_after(int(one["id"])))
+        why, askers = "", {str(one["created_by"]) for one in theirs}
+        if moments:
+            one_known = len(askers) == 1 and askers <= self.members.keys()
+            key = "yours" if askers == {person} else "theirs" if one_known else "ours"
+            when = days(self.locale, moments, self.reminders.zone_now(), more)
+            who = ", ".join(self.reminders.names(sorted(askers)))
+            why = self.locale.text(f"filed_kept_{key}").format(who=who, when=when)
+        short = nested(brief(name), self.locale.text("filed_kept_quotes"))
+        return self.locale.text("filed_kept").format(name=short, why=why)
 
     def pay_pressed(self, button: sqlite3.Row, person: str | None) -> bool:
         """Yes closes the period asked about, the record its evidence; No leaves it open. Once, by the person

@@ -9,8 +9,10 @@ flowchart LR
     W[write the folder] --> CH["klepa module check ./my-module<br>starts it once with no network,<br>prints the owner's card"]
     CH -->|refused: the reason names the field| W
     CH --> IN["klepa module install ./my-module"]
-    IN --> CARD["a card in the owner's service chat:<br>hosts, tools, every word Klepa is told"]
-    CARD -->|Allow| ON[installed, for everyone or for the owner]
+    IN --> CARD["a card in the owner's service chat:<br>what it can do and reach, in plain words"]
+    CARD -->|Details| ALL["hosts, tools, every word<br>the model is told; the card stays"]
+    ALL --> CARD
+    CARD -->|Only me, The whole family| ON[installed, for everyone or for the owner]
     CARD -->|No| GONE[nothing is kept]
     ON --> PP["klepa module on / off ID --person WHO"]
     ON --> UP["a change: install again, a new card"]
@@ -52,8 +54,8 @@ At most 200 files and 5 MiB, plain files and folders only: a link is refused. `.
 
 ```toml
 id = "weather"
-version = "0.1.0"
-klepa = ">=1.0,<2"
+version = "0.1.1"
+klepa = ">=1.1,<2"
 kind = "ability"
 scope = "personal"
 title = "Weather"
@@ -72,9 +74,10 @@ class = "query"
 |---|---|
 | `id` | 2 to 16 small Latin letters and digits, a letter first. The model sees a tool as `<id>_<tool>` |
 | `version` | three numbers, `1.2.3` |
-| `klepa` | the versions of this interface the module works with. This one is 1.0 |
+| `klepa` | the versions of this interface the module works with. This one is 1.1; 1.0 had no `[about]` |
 | `kind`, `scope` | `ability` and `personal`; other values are for later |
 | `title`, `author` | for the owner's card, one line each, 60 and 80 characters |
+| `[about.en]` | what a person reads of it, see [the card](#the-card) |
 | `hint` | one line of at most 300 characters that Klepa is told with the tools: what to know when using them |
 | `[network] hosts` | the public names and ports it may reach, and no other. Left out: no network at all. Klepa's own hosts (Telegram, the model, search) are refused |
 | `[[tool]]` | 1 to 20 tools, by the names the server lists. One the server lists and the manifest does not is never shown |
@@ -89,6 +92,32 @@ A key this page does not name is refused, so a misspelt one is found at once.
 A `query` tool's arguments leave the Mac for somebody else's server, so Core holds them to the rules of a [web search](architecture.md#web-search): no family member's stand-in, last name or username, no e-mail address, no number of 7 digits or more, and at most 200 characters in all fields together. The arguments are kept for 30 days, as a search's words are.
 
 A `read` tool's arguments are not looked at that way and not kept. Say `read` only for the person's own account: the owner's card says which it is.
+
+### The card
+
+The owner decides by a card that a person understands at once. Everything technical is behind its button "Details", which decides nothing: the card stays.
+
+```toml
+[about.en]
+title = "Weather"
+ask = "🌦 Weather: may Klepa look up the forecast?"
+does = "She can tell what the weather will be in a place you name."
+does_not = "The forecast service is told the place, and no names."
+next = "“What will the weather be tomorrow in Paris?”"
+```
+
+One table for each language, `en` among them; all five texts, one line each, at most 200 characters (the title 60). A module that links an account may add `accounts`: which ones will do. The table may be left out.
+
+Whose words the owner sees depends on whose module it is, and Core tells that by the files, not by a name:
+
+| | A module that comes with Klepa | Any other |
+|---|---|---|
+| The question | its `ask` | "A stranger's module", with the author's name and the folder |
+| What it does | `does`, `does_not`, `accounts` | `does`, quoted as the author's |
+| What it can reach | in Details | on the card, from the manifest, in Core's words |
+| After the press | its `next` | Core's own next step |
+
+So `does_not` is never shown of your module: Core cannot check it. An update's card says only what is new: other hosts, other tools, another account, other words for the model.
 
 ### Descriptions and schemas
 
@@ -142,6 +171,36 @@ Your server gets the values in its environment, `KLEPA_` and the field's name in
 
 and Core deletes what it kept and tells the person. Say that only of a refused sign-in: a service that does not answer is an ordinary error. When the person unlinks, Klepa reminds them to delete the secret at the service too, with the words of its `help`.
 
+#### A mailbox, at whatever server it is
+
+```toml
+[connect]
+method = "secret"
+server = "imap"
+check = "check"
+
+[[connect.fields]]
+name = "address"
+kind = "text"
+pattern = "[a-zA-Z0-9._+-]{1,64}@[a-zA-Z0-9.-]{4,100}"
+help = "the address of the person's mailbox"
+
+[[connect.fields]]
+name = "app_password"
+kind = "secret"
+help = "a password for mail"
+```
+
+With `server = "imap"` Core finds the mail server of the `address`, asks the person whether to sign in there, and tells them how to get a password ([how](architecture.md#the-server-of-a-mailbox)). So your module needs no list of services.
+
+- It goes with **no `[network] hosts`**: the module reaches the one server the person said yes to, on port 993, and nothing else. Another person's process reaches another.
+- It has one `text` field, `address`. The `secret` has no `pattern`, as each service has passwords of its own form.
+- Your server also gets `KLEPA_SERVER` (`imap.example.org:993`, the key in `KLEPA_FORWARD` too) and `KLEPA_LOGIN`, the name to sign in by, which is not always the address. No field may be called `server` or `login`.
+- TLS from the first byte. Check the certificate for the server's name, as Core did before it asked: Core cannot see whether you do, and the owner's card says so.
+- In `check` say `refused` for any `NO` to the sign-in. Elsewhere only when the server surely means the password, as `[AUTHENTICATIONFAILED]`: it deletes the link.
+
+**What can still reach the model.** Where a service does not say what its passwords look like, Core takes any single word of 8 to 64 visible ASCII characters (from 6 with a letter and a digit) that comes after the person's Yes. It cannot know as a password one with spaces or letters outside ASCII, one that starts with `/`, one longer than 64, one within a sentence, or one without a digit that comes before the Yes or after the half hour. Such a message goes to Klepa as any other; the person can delete it and make another password.
+
 ### A module that needs another
 
 ```toml
@@ -163,8 +222,8 @@ Modules that need each other, a module nobody has, and versions that cannot be m
 |---|---|
 | Read | its own folder, `${PLUGIN_DATA}`, Python and macOS's libraries. Nothing of the family's, of Klepa's or of anyone's home |
 | Write | `${PLUGIN_DATA}` only (`HOME` and `TMPDIR` are in it); no extended attributes |
-| Network | the hosts of the manifest, through Core's proxy: `HTTPS_PROXY` and `HTTP_PROXY` are set, and `urllib` uses them by itself. A connection past the proxy is refused; so is a listed name that leads to a private address |
-| Other protocols | `KLEPA_FORWARD` is a JSON object from each host of the manifest whose port is not 443 to a port of 127.0.0.1 that leads there and nowhere else: `{"imap.example.org:993": 51234}`. At most 4 connections at once to each. Do TLS yourself, with the host's real name |
+| Network | the hosts of the manifest (or the mail server the person said yes to), through Core's proxy: `HTTPS_PROXY` and `HTTP_PROXY` are set, and `urllib` uses them by itself. A connection past the proxy is refused; so is a listed name that leads to a private address |
+| Other protocols | `KLEPA_FORWARD` is a JSON object from each of these hosts whose port is not 443 to a port of 127.0.0.1 that leads there and nowhere else: `{"imap.example.org:993": 51234}`. At most 4 connections at once to each. Do TLS yourself, with the host's real name |
 | Programs | none: it cannot start another process |
 
 Two things it can still learn: that a path exists, with its size and times, and the numbers of the processes that run, but nothing about them.
@@ -189,7 +248,7 @@ A result goes to the model once, in the turn that asked. It is stored nowhere, s
 klepa module check ./my-module --config PATH
 ```
 
-starts the module once with no network, prints the card the owner would get, and leaves nothing behind. When something is wrong it names the field.
+starts the module once with no network, prints the card the owner would get with its Details, and leaves nothing behind. When something is wrong it names the field.
 
 The sandbox opens the folder of Core's own Python, which is uv's standalone build in every install. In a source checkout on Homebrew's Python a module may not start: that one keeps its libraries elsewhere.
 

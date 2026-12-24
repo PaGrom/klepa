@@ -2997,6 +2997,9 @@ the provider. First names go through, as the owner chose (spec §13):
   - plugins that call `llm.complete` (deep-research, llm-task, logbook, reef) stay out of `plugins.allow`.
 - **Coming out.** The model writes stand-ins; the person and Core get the real values. A member's `member<k>` comes
   back as their Telegram id in a tool call (Core acts on ids), and as their name in Klepa in the model's reply (#494).
+  Where a tool takes a member (`for` in `plan`, `to` in a workflow's step), Core finds them by that id as well as by name
+  (#872). The id only says who is meant: whether a reminder for somebody else needs a press is still judged by the
+  person's own words. A stand-in left as written is read by its number, never as a person id of Core's.
   `before_tool_call` unmasks
   a tool call's params before it signs them, so Core stores and sends real names. `reply_payload_sending` unmasks a
   reply first, before it is defused, kept and approved; `message_sending` unmasks again as a backstop (unmasked text
@@ -3179,7 +3182,7 @@ What this does not stop is in the [security model](#security-model).
 
 Code: `klepa_core/modules/`, the tool `module` in `klepa_core/host/tools.py`, `_offer_search` and `_own_turn` in `klepa_core/host/adapter.py`, `withoutOutside` and `unmaskArgs` in the adapter plugin, `module_profile` in `klepa_core/processing/sandbox.py` (#635). For who writes one: [Writing a module](modules.md). The commands: [configuration](configuration.md#commands).
 
-A module is an ability added without changing Core: a folder with an MCP server and a manifest. The owner installs it, each person has their own, and it runs only for them. Two come with Klepa: `weather`, from Open-Meteo.com, and [`mail`](#mail), which reads a person's own Gmail or Yandex mailbox.
+A module is an ability added without changing Core: a folder with an MCP server and a manifest. The owner installs it, each person has their own, and it runs only for them. Two come with Klepa: `weather`, from Open-Meteo.com, and [`mail`](#mail), which reads a person's own mailbox at almost any service.
 
 ```mermaid
 flowchart LR
@@ -3200,7 +3203,7 @@ flowchart LR
         MP["the module's MCP server<br>Core's Python"]
     end
     HB <-->|stdin, stdout| MP
-    MP -->|HTTPS_PROXY| P1 --> NET[the hosts of its manifest]
+    MP -->|HTTPS_PROXY| P1 --> NET["the hosts of its manifest,<br>or the person's mail server"]
     MP <--> DT[("modules/&lt;id&gt;/data/&lt;person&gt;")]
 ```
 
@@ -3273,24 +3276,80 @@ sequenceDiagram
 - **How the module gets it:** in its environment at its start (`KLEPA_ADDRESS`, `KLEPA_APP_PASSWORD`), for that person's process only.
 - **When it ends:** the person asks to unlink, the module is turned off or removed, or the service refuses the sign-in later: then Core deletes the file, and Klepa tells the person and offers to link again. The app password itself lives on at Google or Yandex until the person deletes it there. Core cannot do that, so the answer to `<id>_unlink` has Klepa remind them, and say where. It matters for the known limit above too: once deleted at the service, bytes left in OpenClaw's database open nothing.
 
+### The server of a mailbox
+
+A mailbox may be anywhere, so its server cannot stand in a manifest (#880). A module that says `server = "imap"` has Core find it (`klepa_core/modules/mailserver.py`), and the person confirm it. Their press is the permission: for that address and that server, for their own process of the module only.
+
+```mermaid
+sequenceDiagram
+    participant P as Person
+    participant M as Model
+    participant C as Core: linking
+    participant N as DNS, Mozilla's list,<br>the server itself
+    P->>M: link my mail, anna@example.org
+    M->>C: mail_link {address, server?}
+    C->>C: both words stand in the person's own message?<br>this turn read no outside text?
+    C-->>M: Klepa's own messages do the rest
+    C->>N: where is it? (the domain only)
+    C->>N: is it public, is its certificate good?
+    C->>P: mail of anna@example.org is at imap.example.org,<br>shall I sign in there? [Yes] [No]
+    Note over P,C: a password sent now is deleted and not tried
+    P->>C: Yes
+    C->>P: how to make a password, for this service
+    P->>C: the password, as above
+    C->>C: kept in one file with the server and the name
+```
+
+```mermaid
+flowchart TD
+    A[the address's domain] --> T{in Core's table?}
+    T -->|Gmail, Yandex, iCloud, Mail.ru| ASK[ask: known]
+    T -->|Outlook, Proton, …| NO["say why it cannot be"]
+    T -->|no| W{the person wrote a server?}
+    W -->|yes| G
+    W -->|no| MX{"MX: mail of the domain<br>is at one of the table?"}
+    MX -->|yes| ASK
+    MX -->|Microsoft 365, Proton| NO
+    MX -->|no| L{in Thunderbird's list?}
+    L -->|yes| ASK
+    L -->|only by the browser| NO
+    L -->|no| NEAR{"one slip from a large service?<br>gmial.com"}
+    NEAR -->|yes| DID["did you mean gmail.com?"]
+    NEAR -->|no| G["imap.‹domain›, mail.‹domain›, or theirs:<br>public, TLS, answers as IMAP?"]
+    G -->|yes| GUESS["ask: a guess, check the name"]
+    G -->|no| NONE["ask for the server's name"]
+```
+
+- **A slip of a large service's name is never guessed at.** Whoever holds `gmial.com` could run a mail server with a good certificate, and would get the password. The person can still insist, by writing the server's name.
+- **Who learns of it.** For a domain outside the table, its name goes to Cloudflare (MX over HTTPS, as plain DNS can be forged on the way) and to Mozilla (Thunderbird's list). Never the part before the @.
+- **What a letter could do.** Nothing: the model may only pass on an address and a server that stand as whole words in the person's own message of this turn (or the address of their last ask, for a day), and not in a turn that read outside text. When it asks for the same again, the question and the Yes stay as they are. What Core sends is fixed text.
+- **Whose server.** The egress listener and the forwarder are made for one process, so its one host is the one of that person's link. Without a link it has none. A server that turns to a private address later is refused at the connection. Unlinking deletes password and permission in one file.
+- **Passwords of unknown form.** Gmail, Yandex and iCloud say what theirs look like; for others Core takes one word that comes after the Yes. What it cannot tell from ordinary words is in [Writing a module](modules.md#a-mailbox-at-whatever-server-it-is).
+- **Links made before 0.3.85** were of Gmail and Yandex only, so Core fills in the server from its table when it reads them. Nobody links again.
+- **Not yet:** a server in the home network, STARTTLS or another port, a sign-in in the browser, and a service outside the lists that wants another name than the address (the refusal says which name was used).
+
 ### Mail
 
 `mail_search` finds mails by words, sender, day and unread; `mail_read` reads one, in parts of 10,000 characters. Nothing in the mailbox changes: the folder is opened with `EXAMINE`, so a mail Klepa read stays unread. Attachments are named, not opened.
 
-IMAP is no HTTP, so the module reaches its server by a port of Core's on this Mac (`klepa_core/modules/forward.py`), which leads to one host of the manifest and nowhere else. The connection is encrypted from the module to the mail service: the forwarder sees no word of it.
+IMAP is no HTTP, so the module reaches its server by a port of Core's on this Mac (`klepa_core/modules/forward.py`), which leads to the server the person confirmed and nowhere else. At Gmail it reads all mail, elsewhere the inbox. The connection is encrypted from the module to the mail service: the forwarder sees no word of it.
 
 | Mailbox | Before the first linking | The app password |
 |---|---|---|
 | Gmail | [2-Step Verification](https://support.google.com/accounts/answer/185833) is on. IMAP is always on. Not for accounts of a work or school, with Advanced Protection, or with security keys only | made at `myaccount.google.com/apppasswords`; gone when the Google password changes |
 | Yandex | [in the mail's settings](https://yandex.ru/support/mail/mail-clients/others.html), mail clients: access by IMAP, and by app passwords | made at `id.yandex.ru/security`, for mail; it works only 2 to 3 hours later; gone after "sign out on all devices" |
 
-(From their help pages on 2026-12-22.) Other services and mailboxes on a domain of one's own are not served yet.
+| iCloud | two-factor authentication of the Apple account | made at `account.apple.com`, Sign-In and Security, App-Specific Passwords |
+| Mail.ru | a phone number at the account | made in the settings, Security, passwords for external apps |
+| Others | [found by their address](#the-server-of-a-mailbox) | in the service's settings; where there is none, its ordinary password |
+
+(From their help pages on 2026-12-22 and 24.) Outlook and Microsoft 365 let nobody in with a password, and Proton has no IMAP: both are said at once.
 
 A mail is text by strangers. It reaches the model in the turn that asked and no later one: the session keeps `[klepa module] mail_search: 77.9 77.8`, the numbers of the mails, so that "read me the second one" works after it.
 
 ### The rules
 
-- **Installing.** `klepa module install` only leaves a request; Core reads it, starts the module once with no network, and sends the owner a card with its hosts, its tools and every word the model will be told. The buttons carry a hash of all the card showed, so what is installed is what was seen; a changed file, or a tool described otherwise, is not run later either, and the owner is told (`module_changed`). An update is a new card.
+- **Installing.** `klepa module install` only leaves a request; Core reads it, starts the module once with no network, and sends the owner a card (#879): what the module can do and reach, in plain words. "Details" adds its hosts, its tools and every word the model will be told, and spends no button. A module that comes with Klepa, known by its files, speaks for itself on the card; of a stranger's Core says what it can reach, and the author's words are a quotation. The card names whose model reads what the module brings. The buttons carry a hash of all of this, so what is installed is what was seen; a changed file, or a tool described otherwise, is not run later either, and the owner is told (`module_changed`). An update is a new card.
 - **A module that needs another** brings it: a card for each, one press, all or none. Neither is offered while the needed one does not work. A need gives no access: the modules never see each other.
 - **When it may be called.** Only in a person's own turn on their own agent: not in a reminder's words, a background reading, a memory flush or a skill review.
 - **What a `query` tool may send** is held to the rules of a [web search](#web-search), and members' names are looked for too, since the stand-ins are real names by then.
@@ -3755,7 +3814,7 @@ Code: `klepa_core/filing.py` (queueing, the catch-up, the turn's message), the f
   - `say_filed`: the turn's own line of what it did, one or two sentences, at most 300 characters; the last one counts.
   Each item added, new period of a bill already there, period closed and question asked is kept as a `filing_effect` (`added`, `period`, `closed`, `asked`).
 - **Failures.** Three counted attempts, then `failed` and `filing_failed` in the log; the catch-up takes it again a week later. A restart puts a running filing back in the queue.
-- **The fresh notice** (`Notices.send_due`, every 30 s): three minutes after the sender's last fresh filing ends, with none of theirs queued or running and no document of theirs from the last day still being read (half an hour at most, #602), one message to the sender and one to each other person an effect concerns (the owner for a household bill; an item's reminder recipients; else its creator). The sender's copy holds the filings' own lines, or Core's plain ones ("Завела: …", "Завела счёт: …, <period>", "Отметила оплаченным: …"); another person's copy takes a filing's own line only when the record is the family's and all that filing did concerns them, else the plain lines of what does, so a personal record never speaks to another member. An item dropped meanwhile is left out of a copy that waited. So is a period paid meanwhile, in the copy of who paid it (another person's says «Завела, уже оплачено: …, <period>»), and a question about one; a new bill whose period was paid is told as «Завела, уже оплачено: …», for its next days still come, and the filing's own line, which asks for the money, is not taken (#784). Under it one «Не надо — <item>» per item added and still open (a plain «Не надо» or a number when a name does not fit its button, #642), at most 8, then "и ещё N"; a new period of a bill already there has no button (the bill stays). Another person's copy waits out their quiet hours; the sender's goes at once. An effect is told once per person and never after a week. **What the person dealt with in the chat is not told to them** (#867): when their own turn changes, ticks or drops the thing (`plan`, `done`, `drop`), what fresh filings added counts as told to them from then on, by a `filing_notice` row that sent nothing (`notices.dealt_with`); a period or a payment only with `drop`, or with `done` of that very day, for a change of the thing says nothing of a payment. A turn whose answer never came to the person told nothing (`matters.IN_VAIN`), and once a filing changes the thing's day, time or reminders after the chat, that it was added is told after all (`notices.not_as_told`). So does a thing `matters` or an `already there` showed, when a word of their own message (one with no document) is in its text, a word under six letters whole; in doubt the notice goes. Somebody else the thing reminds still hears of it, and of several things only the others are told. **A notice speaks of the thing as it is now**: a filing's own line goes only when it covers what is told and nothing the filing added was changed by anybody else since; else Core's plain line has the thing's day, time and reminders to come («Завела: …, 20.01 19:00. Напоминания: 19.01 10:00.»). **"Not needed" takes no reminder somebody set in the chat**: the thing stays with those, only the filing's reminders go, and the answer names what is left. **It goes before the first reminder of what it tells of** (#726, `Notices.before_reminder`, asked by `Reminders.fire_due` for each due reminder and by the morning's bills): when a reminder of an item a fresh filing added is due and its people were not told of that filing yet, the notice of that one filing goes first, at once, with its "Not needed"; the sender's other filings go on waiting their three minutes. While the filing itself still works, the reminder waits for it, four minutes at most and never into the quiet hours, where it would stay until the morning; then it goes without the notice, as it does when the filing failed (which no notice tells of) or when the Mac slept past the wait (a sleep that begins in those minutes and ends in the quiet hours leaves it for the morning). A failure here is logged (`notice_first_failed`) and holds nothing back. A sender whose filings are told in two notices so may be asked two payment questions, one under each.
+- **The fresh notice** (`Notices.send_due`, every 30 s): three minutes after the sender's last fresh filing ends, with none of theirs queued or running and no document of theirs from the last day still being read (half an hour at most, #602), one message to the sender and one to each other person an effect concerns (the owner for a household bill; an item's reminder recipients; else its creator). The sender's copy holds the filings' own lines, or Core's plain ones ("Завела: …", "Завела счёт: …, <period>", "Отметила оплаченным: …"); another person's copy takes a filing's own line only when the record is the family's and all that filing did concerns them, else the plain lines of what does, so a personal record never speaks to another member. An item dropped meanwhile is left out of a copy that waited. So is a period paid meanwhile, in the copy of who paid it (another person's says «Завела, уже оплачено: …, <period>»), and a question about one; a new bill whose period was paid is told as «Завела, уже оплачено: …», for its next days still come, and the filing's own line, which asks for the money, is not taken (#784). Under it one «Не надо — <item>» per item added and still open (a plain «Не надо» or a number when a name does not fit its button, #642), at most 8, then "и ещё N"; a new period of a bill already there has no button (the bill stays). Another person's copy waits out their quiet hours; the sender's goes at once. An effect is told once per person and never after a week. **What the person dealt with in the chat is not told to them** (#867): when their own turn changes, ticks or drops the thing (`plan`, `done`, `drop`), what fresh filings added counts as told to them from then on, by a `filing_notice` row that sent nothing (`notices.dealt_with`); a period or a payment only with `drop`, or with `done` of that very day, for a change of the thing says nothing of a payment. A turn whose answer never came to the person told nothing (`matters.IN_VAIN`), and once a filing changes the thing's day, time or reminders after the chat, that it was added is told after all (`notices.not_as_told`). So does a thing `matters` or an `already there` showed, when a word of their own message (one with no document) is in its text, a word under six letters whole; in doubt the notice goes. Somebody else the thing reminds still hears of it, and of several things only the others are told. **A notice speaks of the thing as it is now**: a filing's own line goes only when it covers what is told and nothing the filing added was changed by anybody else since; else Core's plain line has the thing's day, time and reminders to come («Завела: …, 20.01 19:00. Напоминания: 19.01 10:00.»). **"Not needed" takes no reminder somebody set in the chat**: the thing stays with those and only the filing's reminders go. The answer says so as a person would (#881, `kept.py`): the thing by its short name (a text over 30 characters up to its first comma, bracket, dash or full stop outside quotes), whose wish it is (the presser's, one other person's by name, or several people's), and the days in words, the hour only for today («Оставила «Спектакль „Ромео и Джульетта“»: по твоей просьбе напомню 3 и 9 февраля. …»); of more than three times, or of a repeat, only the first and that more follow. **It goes before the first reminder of what it tells of** (#726, `Notices.before_reminder`, asked by `Reminders.fire_due` for each due reminder and by the morning's bills): when a reminder of an item a fresh filing added is due and its people were not told of that filing yet, the notice of that one filing goes first, at once, with its "Not needed"; the sender's other filings go on waiting their three minutes. While the filing itself still works, the reminder waits for it, four minutes at most and never into the quiet hours, where it would stay until the morning; then it goes without the notice, as it does when the filing failed (which no notice tells of) or when the Mac slept past the wait (a sleep that begins in those minutes and ends in the quiet hours leaves it for the morning). A failure here is logged (`notice_first_failed`) and holds nothing back. A sender whose filings are told in two notices so may be asked two payment questions, one under each.
 - **What could not be filed** (`Notices.unfiled`, #646). The mark above promised a filing, so when a document's reading, fact finding or fresh filing used up its attempts, its sender gets one plain line, under the first document it is about: Klepa could not finish it, and the person can name the date or the bill. One line for all that failed together (three minutes after the last failure, with nothing else of theirs from the last day still being read, looked at or filed, half an hour at most), up to three files by name; after the sender's quiet hours; once per record (a `filing_notice` row `unfiled:<record>`), so a weekly retry that fails again is silent and one that succeeds brings the usual notice. Never for a message the person cancelled, a silent filing, a file that came over a day before it failed, a recording, a document filed all the same though a page of it failed, or one the person has an item for by then (in a thing the record is in, from one of its facts, or made by the turn that answered it). A document read well with no date found is not told; one with a page that failed and no date in the rest is, as the date may be on that page.
 - **«Не надо».** The first press, by either person, drops the item with its reminders (`Reminders.drop_item`); every copy's button is spent, the presser's ticked, the other marked "<name> убрал(а)". A press that comes after answers "Уже убрано." and changes nothing. "Верни …" in words brings it back (`drop` undo). A bill has no reminders whose author could be told, so when one is dropped or brought back in words, Core sends a line to the person it reminds and to whoever had its «Не надо», not to the one who did it, to anybody who does not see the bill now, nor to one whose notice of it has not gone yet (#602). The item goes before the buttons are spent: a stop between the two leaves a button that still answers, and that press takes the other copies' buttons off too.
 - **The payment question.** With the notice, the oldest pending question among its filings goes to its person as its own message with «Да» / «Нет»; the others stay pending and are never asked. «Да» closes that period as the person's own mark, the record its evidence; «Нет» leaves it open; only the person asked may answer, once. A week unanswered, it lapses and its buttons go.
@@ -4182,10 +4241,10 @@ flowchart LR
 
   A reader broken by a planted file could still put what it may read into the text it returns. That is not the family's data, the keys or anyone's home, but it is the system's and Homebrew's folders (with what Homebrew's services keep in `/opt/homebrew/var` and `/opt/homebrew/etc`) and other processes' command lines and environments (see [Processing](#processing)).
 - **Web search.** Off by default, on for each person apart ([Web search](#web-search)). Core stops identifiers that slip into a query, not meaning: a query can still say something private in plain words ("symptoms of …", a small town's name, a first name), a number can be split by odd signs, and Brave gets it with the Mac's address, under the family's key. The results are text by strangers, and a page may try to instruct the model. It is told that they are data; what it could do on them is what the person's own turn may do, with Core's checks and confirmations.
-- **Modules.** Installed only by the owner's press, on for each person apart ([Modules](#modules)). A module is somebody else's code, so it runs with nothing: no file of the family's or of Core's, no other process, no host but those of its manifest, never Telegram's or the model's. What stays:
+- **Modules.** Installed only by the owner's press, on for each person apart ([Modules](#modules)). A module is somebody else's code, so it runs with nothing: no file of the family's or of Core's, no other process, no host but those of its manifest or the mail server its person confirmed, never Telegram's or the model's. What stays:
   - its author and its hosts get what it sends, and one address may serve many accounts;
   - a `query` can say something private in plain words, as a web search can;
-  - a linked account's app password opens more than Klepa uses: at Google and Yandex it can also send and delete. It is in a file of mode 0600 that only Core and that module's process get, and the person can delete it at the service at any time;
+  - a linked account's app password opens more than Klepa uses: it can also send and delete, and where a service has no app passwords it is the ordinary one. It is in a file of mode 0600 that only Core and that module's process get, and the person can delete it at the service at any time;
   - its text may try to instruct the model, which is told that it is data and whose tools act for that person alone;
   - it can learn that a path exists, with its size and times, and the numbers of the processes that run;
   - until Core ends its process it can fill up to about 25 GB with files it has deleted and keeps open, which no look at its folder sees.

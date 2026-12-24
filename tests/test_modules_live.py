@@ -22,8 +22,9 @@ from klepa_core import db
 from klepa_core.app import run_service
 from klepa_core.host.adapter import AdapterServer
 from klepa_core.modules.bundle import pinned, read_bundle
+from klepa_core.modules.mailserver import Finder, Found
 from klepa_core.modules.store import RUNNING, ModuleStore
-from modules_kit import CONNECT, serving, write_bundle
+from modules_kit import CONNECT, IMAP, serving, write_bundle
 from test_gateway_live import (  # noqa: F401 (two are fixtures)
     FLUSH_TASK,
     RUNTIME,
@@ -226,15 +227,15 @@ def call(name, args, id):
 """
 
 
-def with_mailbox(tmp_path):
+def with_mailbox(tmp_path, *, connect=CONNECT, code=MAILBOX):
     """The member has a module that needs an account; it has no network and one made-up mail."""
 
     def install(cfg):
         source = write_bundle(
             tmp_path / "module",
             change=[('hosts = ["api.example.org:443"]', "hosts = []"), ('class = "query"', 'class = "read"')],
-            add=CONNECT,
-            files={"server.py": serving(MAILBOX)},
+            add=connect,
+            files={"server.py": serving(code)},
         )
         bundle = read_bundle(source, forbidden_hosts=())
         with closing(db.connect(cfg.core_db_path)) as conn:
@@ -265,6 +266,10 @@ async def told(live, word, timeout=90):
 async def ask_to_link(live):
     live.telegram.add_text(MEMBER, "LINK my mailbox")
     await told(live, "TOLD: LINK")
+
+
+def keyboard(markup):
+    return (json.loads(markup) if isinstance(markup, str) else markup)["inline_keyboard"]
 
 
 def never_told(model):
@@ -402,6 +407,58 @@ async def test_with_core_down_it_is_not_spooled(stand_args, fake_model, tmp_path
         await wait_until(lambda: deleted(live, update), timeout=30)
         assert never_told(fake_model)
         await wait_until(lambda: rows_with(live.cfg) == [], timeout=30)
+
+
+async def test_a_mailbox_whose_server_the_person_confirms(stand_args, fake_model, tmp_path, monkeypatch):  # noqa: F811
+    """#880: Core asks about the server; a password of no known form is taken after Yes only, and while Core is away the
+    plugin holds it back by the same rule."""
+    word = "K9q7-Zt4w.Lp2v"
+    secrets = (word.encode(),)
+    code = MAILBOX.replace(hashlib.sha256(SECRETS[1]).hexdigest(), hashlib.sha256(secrets[0]).hexdigest())
+    code = code.replace(f'": {MARK}"', f'" at " + os.environ["KLEPA_SERVER"] + ": {MARK}"')
+
+    async def find(self, address, named=None):
+        return Found("imap.example.org:993", address, "other", known=False)
+
+    real, down = AdapterServer._channel_dispatch, {"on": False}
+
+    async def failing(self, message):
+        if down["on"]:
+            raise RuntimeError("Core is away")
+        return await real(self, message)
+
+    monkeypatch.setattr(Finder, "find", find)
+    monkeypatch.setattr(AdapterServer, "_channel_dispatch", failing)
+    fake_model.script = linking
+    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path, connect=IMAP, code=code)) as live:
+        await ready(live)
+        live.telegram.add_text(MEMBER, "LINK my mailbox someone@example.org")
+        await told(live, "imap.example.org")
+        early = live.telegram.add_text(MEMBER, word)
+        await told(live, live.cfg.locale.text("link_early"))
+        await wait_until(lambda: deleted(live, early), timeout=30)
+
+        question = next(one for one in live.telegram.sent if "imap.example.org" in one["params"].get("text", ""))
+        [[yes, _]] = keyboard(question["params"]["reply_markup"])
+        live.telegram.press(MEMBER, question["message"], yes["callback_data"])
+        await told(live, "Make an app password")
+        await asyncio.sleep(5)  # the plugin hears of the press with Core's next answer
+
+        down["on"] = True
+        live.telegram.add_text(MEMBER, word)
+        await told(live, live.cfg.locale.text("link_held"))
+        assert list(live.cfg.spool_dir.glob("*.json")) == []
+
+        down["on"] = False
+        update = live.telegram.add_text(MEMBER, word)
+        await told(live, live.cfg.locale.text("link_ok_mail"))
+        await wait_until(lambda: deleted(live, update), timeout=30)
+        live.telegram.add_text(MEMBER, "LOOK there")
+        await told(live, "TOLD: LOOK")
+        [asked] = seen(fake_model)
+        assert "mail of someone@example.org at imap.example.org:993" in fake_model.raw[asked].decode()
+        assert not any(secrets[0] in raw for raw in fake_model.raw)
+        await wait_until(lambda: rows_with(live.cfg, secrets) == [], timeout=30)
 
 
 async def test_sent_while_core_was_stopped_it_links_once_core_is_back(stand_args, fake_model, tmp_path):  # noqa: F811

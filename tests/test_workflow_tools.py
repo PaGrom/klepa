@@ -98,6 +98,33 @@ def test_a_proposal_needs_the_persons_own_words(wf):
     assert propose(wf, run_id="run-3", message_id=12)["status"] == "proposed"
 
 
+@pytest.mark.parametrize("to", [str(MEMBER), "Member", "member"])
+def test_a_step_takes_a_member_by_id_or_by_name(wf, to):
+    """#872: the model knows a member by name and by their stand-in, which the plugin makes their Telegram id."""
+    steps = [{"kind": "send", "to": to}, {"kind": "remind", "to": to, "before_days": 2}]
+    assert propose(wf, steps=steps)["status"] == "proposed"
+    [(kept,)] = wf[0].conn.execute("SELECT steps FROM workflow_version").fetchall()
+    assert [step["to"] for step in json.loads(kept)] == ["member", "member"]
+
+
+def test_a_step_for_the_person_themself(wf):
+    propose(wf, chat=MEMBER, message_id=20, private=True, steps=[{"kind": "remind", "to": "me", "before_days": 2}])
+    [(kept,)] = wf[0].conn.execute("SELECT steps FROM workflow_version").fetchall()
+    assert json.loads(kept)[0]["to"] == "member"
+
+
+@pytest.mark.parametrize("to", ["999999", "Nobody", "both", "", None, 5])
+def test_a_step_for_nobody_known_is_refused(wf, to):
+    with pytest.raises(ToolRefused, match="member"):
+        propose(wf, steps=[{"kind": "send", "to": to}])
+    assert wf[0].conn.execute("SELECT COUNT(*) FROM workflow").fetchone()[0] == 0
+
+
+def test_an_id_steers_no_personal_workflow_at_another(wf):
+    with pytest.raises(ToolRefused, match="only its own person"):
+        propose(wf, private=True, steps=[{"kind": "send", "to": str(MEMBER)}])
+
+
 def test_a_shared_proposal_goes_to_the_owner_and_a_personal_one_to_its_person(wf):
     conn = wf[0].conn
     assert propose(wf, chat=MEMBER, message_id=20)["status"] == "proposed"

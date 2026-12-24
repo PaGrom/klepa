@@ -1,6 +1,6 @@
 id = "weather"
-version = "0.1.0"
-klepa = ">=1.0,<2"
+version = "0.1.1"
+klepa = ">=1.1,<2"
 kind = "ability"
 scope = "personal"
 title = "Weather"
@@ -13,3 +13,31 @@ hosts = ["api.open-meteo.com:443", "geocoding-api.open-meteo.com:443"]
 [[tool]]
 name = "forecast"
 class = "query"
+
+[about.en]
+title = "Weather"
+ask = "🌦 Weather: may Klepa look up the forecast?"
+does = "She can tell what the weather will be in a place you name."
+does_not = "The forecast service is told the place, and no names."
+next = "“What will the weather be tomorrow in Paris?”"
+
+[about.ru]
+title = "Погода"
+ask = "🌦 Погода: разрешить Клепе смотреть прогноз?"
+does = "Она сможет сказать, какая будет погода там, где ты спросишь."
+does_not = "Сервису прогноза она сообщает место, но не имена."
+next = "«Какая завтра погода в Париже?»"
+
+[about.sr]
+title = "Vreme"
+ask = "🌦 Vreme: dozvoliti Klepi da gleda prognozu?"
+does = "Moći će da kaže kakvo će vreme biti tamo gde pitaš."
+does_not = "Servisu za prognozu saopštava mesto, ali ne i imena."
+next = "„Kakvo će vreme biti sutra u Parizu?“"
+
+[about.uk]
+title = "Погода"
+ask = "🌦 Погода: дозволити Клепі дивитися прогноз?"
+does = "Вона зможе сказати, яка буде погода там, де ти спитаєш."
+does_not = "Сервісу прогнозу вона повідомляє місце, але не імена."
+next = "«Яка завтра погода в Парижі?»"

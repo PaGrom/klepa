@@ -11,6 +11,7 @@ import ssl
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -84,6 +85,8 @@ def server(imap, certs, monkeypatch):
         monkeypatch.delitem(sys.modules, name, raising=False)
     monkeypatch.setenv("KLEPA_ADDRESS", "someone@gmail.com")
     monkeypatch.setenv("KLEPA_APP_PASSWORD", "abcd efgh ijkl mnop")
+    monkeypatch.setenv("KLEPA_SERVER", "imap.gmail.com:993")
+    monkeypatch.setenv("KLEPA_LOGIN", "someone@gmail.com")
     ports = {"imap.gmail.com:993": imap.port, "imap.yandex.com:993": imap.port}
     monkeypatch.setenv("KLEPA_FORWARD", json.dumps(ports))
     module = importlib.import_module("server")
@@ -184,18 +187,13 @@ def test_an_empty_mailbox(server, imap):
     assert said(server, "search") == "No mail matches."
 
 
-def test_yandex_has_its_inbox_and_its_own_host(server, imap, monkeypatch):
-    monkeypatch.setenv("KLEPA_ADDRESS", "someone@ya.ru")
-    imap.user = "someone"  # its help page: the part before the @
-    imap.add(1, mail("in the inbox"))
-    assert "in the inbox" in said(server, "read", id="77.1")
+def test_all_mail_is_gmails_alone_and_others_have_their_inbox(server, imap, monkeypatch):
+    monkeypatch.setenv("KLEPA_SERVER", "imap.yandex.com:993")
+    monkeypatch.setenv("KLEPA_LOGIN", "someone")
+    imap.user = "someone"
+    imap.add(1, mail())
+    said(server, "search")
     assert 'EXAMINE "INBOX"' in imap.asked
-    box = sys.modules["mail_box"]
-    for domain in ("ya.ru", "yandex.ru", "Yandex.com"):
-        assert box.host_of(f"a@{domain}") == ("imap.yandex.com", "INBOX")
-    for domain in ("gmail.com", "GoogleMail.com"):
-        assert box.host_of(f"a@{domain}") == ("imap.gmail.com", None)
-    assert box.host_of("a@example.org") is None
 
 
 def test_without_a_folder_of_all_mail_it_is_the_inbox(server, imap):
@@ -439,12 +437,25 @@ def test_a_refused_sign_in(server, imap, monkeypatch, refusal, tool):
     assert imap.sign_ins == 1
 
 
-def test_a_sign_in_that_fails_for_now_is_not_refused(server, imap):
+def test_a_sign_in_that_fails_for_now_deletes_nothing(server, imap):
+    """A refusal deletes the link. When the password was only just given, any refusal is one: small servers have words
+    of their own for it, and the person waits for an answer."""
     imap.refusal = "[UNAVAILABLE] Too many simultaneous connections"
-    text, result = call(server, "check")
+    text, result = call(server, "search")
     assert result["isError"] is True
     assert "structuredContent" not in result
     assert "Too many" not in text  # never the service's own words
+    assert call(server, "check")[1]["structuredContent"] == {"link": "refused"}
+
+
+def test_a_sign_in_by_the_name_and_password_as_they_are(server, imap, monkeypatch):
+    imap.user, given = "some%one", 'K9!a"b\\c'
+    monkeypatch.setenv("KLEPA_LOGIN", "some%one")
+    monkeypatch.setenv("KLEPA_APP_PASSWORD", given)
+    seen = []
+    monkeypatch.setattr(sys.modules["mail_box"]._Imap, "login", lambda self, *args: seen.append(args) or ("OK", []))
+    said(server, "check")
+    assert seen == [('"some%one"', given)]
 
 
 def test_check_signs_in_and_out(server, imap):
@@ -472,7 +483,7 @@ def test_it_is_a_module_klepa_takes(cfg_hosts):
     bundle = read_bundle(SHIPPED, forbidden_hosts=cfg_hosts)
     tools = pinned(bundle, asyncio.run(desk.list_tools(bundle)))
     assert {name: tool["class"] for name, tool in tools.items()} == {"search": "read", "read": "read"}
-    assert bundle.hosts == (("imap.gmail.com", 993), ("imap.yandex.com", 993))
+    assert (bundle.hosts, bundle.connect.server) == ((), "imap")
     assert described(bundle, tools).connect.check == "check"
     assert tokens(modules_part([described(bundle, tools)])) < 700  # with the lines that all modules share
 
@@ -491,7 +502,9 @@ async def test_it_works_in_its_sandbox(core_db, imap, certs, tmp_path, cfg_hosts
     data = tmp_path / "data" / "mail" / "1"
     data.mkdir(parents=True)
     shutil.copy(certs[0][0], data / "ca.pem")
+    bundle = replace(bundle, hosts=(("imap.gmail.com", 993),))  # as the hub does with what the person linked
     env = {"KLEPA_ADDRESS": "someone@gmail.com", "KLEPA_APP_PASSWORD": "abcd efgh ijkl mnop"}
+    env |= {"KLEPA_SERVER": "imap.gmail.com:993", "KLEPA_LOGIN": "someone@gmail.com"}
     process = ModuleProcess(
         bundle,
         data,
@@ -525,17 +538,12 @@ def test_a_person_with_search_and_the_shipped_modules_stays_in_the_budget(cfg_ho
     assert person_cost(search=True, modules=modules_part(modules)) <= TOKEN_BUDGET
 
 
-def test_only_addresses_it_can_serve(cfg_hosts):
+def test_what_reads_as_an_address(cfg_hosts):
     [address] = read_bundle(SHIPPED, forbidden_hosts=cfg_hosts).connect.plain
-    for good in ("someone.a+b@gmail.com", "Some-One@Yandex.ru", "a@ya.ru"):
+    for good in ("someone.a+b@gmail.com", "Some-One@Yandex.ru", "a@ya.ru", "a@mail.example.org"):
         assert address.taken(good) == good
-    for bad in ("a@example.org", "a@notgmail.com", "gmail.com", "a b@gmail.com", "a@b@gmail.com"):
+    for bad in ("gmail.com", "a b@gmail.com", "a@b@gmail.com", "a@x", "\u0430@example.org"):
         assert address.taken(bad) is None
-
-
-def test_every_address_the_manifest_takes_has_a_host(cfg_hosts, server):
-    [address] = read_bundle(SHIPPED, forbidden_hosts=cfg_hosts).connect.plain
-    assert all(sys.modules["mail_box"].host_of(f"a{end}") for end in address.ends)
 
 
 @pytest.mark.skipif(shutil.which("uv") is None, reason="uv builds the wheel")
