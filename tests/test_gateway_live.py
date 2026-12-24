@@ -27,7 +27,7 @@ import stat
 import subprocess
 import time
 import unicodedata
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -2360,6 +2360,29 @@ async def test_channel_a_provider_busy_for_a_moment_costs_the_person_nothing(sta
         assert live.cfg.locale.text("turn_failed") not in live.sent(), live.sent()
         assert "turn_refused" not in events(live.cfg)
         assert not host_alerts(live)
+
+
+async def test_channel_no_reminder_note_of_openclaws_under_an_answer(stand_args, fake_model):
+    """#774: OpenClaw puts a note under an English promise of a reminder that its own scheduling did not make. Klepa's
+    reminders are made by Core, so the note is false. It has two wordings: the second is for a turn with no call."""
+    day = (datetime.now().date() + timedelta(days=30)).isoformat()
+    said = {"remind me of the dentist": "I will remind you of it in time.", "is it set?": "Your reminder is set."}
+
+    def script(request):
+        if request.human == "remind me of the dentist" and not request.tool_results:
+            remind = [{"days_before": 0, "time": "12:00"}]
+            plan = {"text": "Go to the dentist", "date": day, "time": "15:00", "todo": False, "remind": remind}
+            return fakemodel.Call("klepa__plan", plan)
+        return fakemodel.Say(said[request.human])
+
+    fake_model.script = script
+    async with channel_stand(stand_args, fake_model, kept=True) as live:
+        await channel_open(live)
+        for asked, answer in said.items():
+            live.telegram.add_text(MEMBER, asked)
+            await wait_until(lambda: any(text.startswith(answer) for text in live.sent()), timeout=90)  # noqa: B023
+        assert live.sent() == list(said.values())
+        assert query(live.cfg, "SELECT COUNT(*) AS n FROM reminder WHERE state = 'active'")[0]["n"] == 1
 
 
 async def test_channel_an_answer_telegram_refuses_is_given_once_more(stand_args, fake_model):

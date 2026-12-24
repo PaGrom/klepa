@@ -3313,6 +3313,34 @@ test("a refused request: Core decides whether the words of failure leave (#815)"
   }
 });
 
+test("OpenClaw's false note that no reminder was set is taken off a reply (#774)", async () => {
+  const { core, hooks, admit, cleanup } = sending();
+  const unset = "Note: I did not schedule a reminder in this turn, so this will not trigger automatically.";
+  const none = "Note: I didn\u2019t create a reminder or automation in this turn. Check whether it already exists before asking me to schedule it.";
+  try {
+    const ctx = { conversationId: "telegram:333061" };
+    const left = async (run: string, text: string) => {
+      await admit(run, "333061");
+      const result = hooks.reply_payload_sending({ payload: { text }, runId: run }, ctx) as { payload?: { text: string } } | undefined;
+      const out = result?.payload?.text ?? text;
+      assert.equal(hooks.message_sending({ content: out, to: "telegram:333061" }, {}), undefined, text); // approved as it leaves
+      return out;
+    };
+    assert.equal(await left("note-1", `I will remind you this evening.\n\n${unset}`), "I will remind you this evening.");
+    assert.equal(await left("note-2", `Your reminder is set.\n\n${none}`), "Your reminder is set.");
+    assert.equal(await left("note-3", `I'll remind you:\n\n- milk\n- bread\n\n${unset}\n`), "I'll remind you:\n\n- milk\n- bread");
+    // the model's own words stay: another note, the same one in the middle, and one that says why
+    for (const own of [
+      "Done.\n\nNote: the shop closes at 8.",
+      `${unset}\n\nShall I?`,
+      "All right.\n\nNote: I did not schedule a reminder because you said no.",
+    ]) assert.equal(await left("note-own", own), own);
+    assert.ok(!core.seen.some((m) => m.type === "send_cancelled"));
+  } finally {
+    cleanup();
+  }
+});
+
 test("a reply that is only a record's id opens its message again, and nothing empty leaves (#357)", async () => {
   const { core, hooks, admit, cleanup } = sending();
   try {
