@@ -2962,19 +2962,21 @@ export class Tabs {
     // for good: a binding ends by itself after an idle day else
     const metadata = { boundBy: "klepa", idleTimeoutMs: 0, maxAgeMs: 0 };
     // OpenClaw looked up a message that came before this on the tab's own session, and may start its turn after (#859).
-    // It may do so before bind() is back: until then every message counts as such a one
-    boundTabs().set(topic, Date.now() + BIND_MS);
-    await service.bind({ targetSessionKey: session, targetKind: "session", conversation, placement: "current", metadata });
-    boundTabs().set(topic, Date.now());
+    // It may do so before bind() is back, however long that takes: until then every message counts as such a one
+    boundTabs().set(topic, Number.MAX_SAFE_INTEGER);
+    try {
+      await service.bind({ targetSessionKey: session, targetKind: "session", conversation, placement: "current", metadata });
+    } finally {
+      boundTabs().set(topic, Date.now());
+    }
     return bound();
   }
 }
 
 const UNAVAILABLE = "unavailable";
-const BIND_MS = 10_000; // what a call of OpenClaw's may take
 
 /** A call of OpenClaw's that must not hold up the next heartbeat's for ever. */
-function within<T>(call: Promise<T>, ms = BIND_MS): Promise<T> {
+function within<T>(call: Promise<T>, ms = 10_000): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => reject(new Error("OpenClaw did not answer")), ms);

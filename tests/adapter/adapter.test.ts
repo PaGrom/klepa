@@ -4112,7 +4112,7 @@ test("a message in a tab tells Core when the tab was last bound (#859)", async (
   await say("859859");
   const told = core.seen.filter((m) => m.type === "dispatch").map((m) => m.tab_bound_at);
   assert.deepEqual([told[0], told[3], told[4]], [undefined, undefined, undefined]);
-  assert.ok(typeof told[1] === "number" && told[1] > Date.now()); // any message until then came before
+  assert.ok(typeof told[1] === "number" && told[1] > Date.now() + 86_400_000); // whatever comes until the call is back
   assert.ok(typeof told[2] === "number" && told[2] >= before && told[2] <= Date.now());
   cleanup();
 });

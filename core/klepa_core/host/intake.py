@@ -45,6 +45,7 @@ log = logging.getLogger(__name__)
 
 UNKNOWN_SECONDS = 600.0  # after a reset or a tab's binding, a message whose coming is not known may be from before
 RAW_SECONDS = 1.0  # for the raw message at a dispatch, which OpenClaw waits for only 5 s
+RECEIVED_SECONDS = 0.5  # and for when it came
 FILE_TICK_SECONDS = 5.0  # the file loop looks again for a file whose keep waits for its retry
 ORPHAN_SECONDS = 24 * 3600.0  # a file Core took and never journaled: its message's spooled copy came long ago
 # #342: the most a text waits for its sender's file before it goes on alone, through the replay: well under the
@@ -264,7 +265,9 @@ class ChannelIntake:
                 again=facts.get("spooled") is not True,
             )
         )
-        received = await self._received(facts)
+        # only where it matters. A reset that ends from here on finds the time not known, which counts as before it
+        known_reset = self._new_since(chat, facts.get("tab_bound_at")) is not None
+        received = await self._received(facts) if known_reset else None
         async with self._lock:
             if self.journal.get(update_id) is None:
                 update = self._update(update_id, chat, sender, message_id, text, facts)
@@ -344,11 +347,15 @@ class ChannelIntake:
         that start up when the message comes, and starts the turn later: it waits for more texts, 0.3 seconds or more.
         So a message that came before the chat's last reset was over, or before Klepa's tab was bound again (the tab's
         own session has no start), would bring what was forgotten into the new talk."""
-        bound = bound_at / 1000 if isinstance(bound_at, int | float) else None
-        since = max((at for at in (self.begun(chat), bound) if at is not None), default=None)
+        since = self._new_since(chat, bound_at)
         if since is None:
             return False
         return self.clock() < since + UNKNOWN_SECONDS if received is None else received <= since
+
+    def _new_since(self, chat: int, bound_at: object) -> float | None:
+        """The later of the end of the chat's last reset and the tab's last binding, which the plugin tells."""
+        bound = bound_at / 1000 if isinstance(bound_at, int | float) else None
+        return max((at for at in (self.begun(chat), bound) if at is not None), default=None)
 
     async def _received(self, facts: dict[str, Any]) -> float | None:
         """When OpenClaw took the message in; of several it joined, the first."""
@@ -356,7 +363,7 @@ class ChannelIntake:
         if self.received is None or update_id is None:
             return None
         try:
-            return await asyncio.wait_for(self.received(update_id), RAW_SECONDS)
+            return await asyncio.wait_for(self.received(update_id), RECEIVED_SECONDS)
         except Exception:  # OpenClaw's table, not a contract
             log.warning("when OpenClaw took a message in could not be read")
             return None

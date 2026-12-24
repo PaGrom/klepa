@@ -658,11 +658,24 @@ async def test_a_message_from_before_the_talk_began_anew_or_the_tab_was_bound_is
     told = facts(thread_id="77") | ({} if bound is None else {"tab_bound_at": int(bound * 1000)})
     assert await channel.dispatch(told) is ours
     await asyncio.sleep(0)
-    assert asked == [5001]
+    assert asked == ([] if begun is bound is None else [5001])
     assert replayed == ([5001] if ours else [])
     [row] = conn.execute("SELECT spooled_at FROM host_message").fetchall()
     assert row["spooled_at"] == (NOW - PRESS_SPOOLED_AGO if ours else None)
     assert gatekeeper.events.kinds().count("old_context_left_out") == ours
+
+
+@pytest.mark.parametrize("before", [None, NOW - 9])
+async def test_a_reset_that_ends_while_core_looks_at_the_message_counts(intake, before):
+    channel, _, _, _ = intake
+    ends = [before, NOW - 0.1]
+
+    async def received(update_id):
+        return NOW - 1
+
+    channel.received, channel.begun = received, lambda chat: ends.pop(0)
+    assert await channel.dispatch(facts()) is True
+    assert ends == []
 
 
 async def test_a_table_of_openclaws_that_cannot_be_read_is_a_message_whose_coming_is_not_known(intake):

@@ -4221,7 +4221,7 @@ async def test_a_message_from_the_moment_the_talk_begins_anew_carries_nothing_fo
     stand_args, fake_model, tmp_path, monkeypatch, place
 ):
     """#859: OpenClaw's Telegram plugin decides which earlier messages it puts before a message when that message
-    comes, and starts its turn a moment later. The moment is eight seconds here. The talk begins anew within it, or
+    comes, and starts its turn a moment later. The moment is ten seconds here. The talk begins anew within it, or
     Klepa's tab is bound again: the messages from before the reset must not reach the model all the same."""
     from klepa_core.host import forgetreset, ingress
     from klepa_core.host.turns import TurnRegistry
@@ -4236,7 +4236,7 @@ async def test_a_message_from_the_moment_the_talk_begins_anew_carries_nothing_fo
             await tick(self)
 
     monkeypatch.setattr(forgetreset.ForgetReset, "tick", when_told)
-    monkeypatch.setattr(reference, "FIXED", reference.FIXED | {"messages.inbound.debounceMs": 8000})
+    monkeypatch.setattr(reference, "FIXED", reference.FIXED | {"messages.inbound.debounceMs": 10_000})
     tabs, unbound = TurnRegistry.tabs, asyncio.Event()
     monkeypatch.setattr(TurnRegistry, "tabs", lambda self: [] if unbound.is_set() else tabs(self))
     fact = {
@@ -4285,6 +4285,8 @@ async def test_a_message_from_the_moment_the_talk_begins_anew_carries_nothing_fo
             unbound.set()
             may_reset.set()
             await wait_until(lambda: row()["reset_at"] is not None, timeout=120)
+        else:
+            await asyncio.sleep(forgetreset.QUIET_SECONDS)  # the chat is quiet: the reset comes as soon as it may
         count, asked = live.sent().count("OK"), len(fake_model.requests)
         reply = {"reply_to_message": older} if place == "a reply" else {}
         live.telegram.add_text(MEMBER, "what is new?", **where, **reply)
@@ -4296,7 +4298,10 @@ async def test_a_message_from_the_moment_the_talk_begins_anew_carries_nothing_fo
         unbound.clear()
         await answered(count)
         [came] = query(live.cfg, "SELECT MAX(created_at) AS created_at FROM host_message")
-        assert row()["reset_at"] < came["created_at"]  # else it shows nothing
+        assert row()["reset_at"] < came["created_at"]
+        # neither held during the reset nor handed over before the tab was bound: else it shows nothing
+        assert "old_context_left_out" in events(live.cfg)
+        assert "tab_message_joined" not in events(live.cfg)
         await say("and now?")
         await wait_until(lambda: row()["state"] == "done", timeout=120)
         later = [request for request in fake_model.requests[asked:] if "# Klepa forgets" not in request.system]
