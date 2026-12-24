@@ -26,6 +26,7 @@ from .db import transaction
 from .events import EventLog
 from .filing import _KEPT, DOCUMENTS, FRESH_SECONDS, _age, paid_since, still_closed
 from .gatekeeper.outbox import Outbox
+from .host.turns import JOB_PREFIX
 from .locale import Locale, birth_words, month_words
 from .periods import end_day
 from .recurrence import in_quiet_hours
@@ -96,6 +97,25 @@ _DID = (
     "JOIN filing f ON f.extraction_id = e.filing_id JOIN evidence ev ON ev.id = f.evidence_id "
     "WHERE f.fresh = 1 AND f.state = 'done' AND e.created_at >= ?"
 )
+
+
+def dealt_with(conn: sqlite3.Connection, person: str, item: int, kinds: Collection[str], now: float) -> None:
+    """The person's own turn dealt with a thing: what fresh filings did to it so far, of these kinds, counts as told to
+    them (#867). Kept as a notice that sent nothing, as those of `unfiled` are."""
+    rows = conn.execute(
+        "SELECT e.id FROM filing_effect e JOIN filing f ON f.extraction_id = e.filing_id WHERE e.item_id = ? "
+        "AND f.fresh = 1 AND e.created_at >= ? AND e.kind IN (SELECT value FROM json_each(?)) AND NOT EXISTS ("
+        "SELECT 1 FROM filing_notice n, json_each(n.effects) j WHERE n.person_id = ? AND n.mode = 'fresh' "
+        "AND j.value = e.id) ORDER BY e.id",
+        (item, now - EFFECT_SECONDS, json.dumps(list(kinds)), person),
+    ).fetchall()
+    if rows:
+        effects = [int(row[0]) for row in rows]
+        conn.execute(
+            "INSERT INTO filing_notice(person_id, mode, effects, outbound_key, state, created_at, sent_at) "
+            "VALUES (?, 'fresh', ?, ?, 'sent', ?, ?)",
+            (person, json.dumps(effects), f"in_chat:{person}:{effects[0]}", now, now),
+        )
 
 
 class Notices:
@@ -337,17 +357,14 @@ class Notices:
         with transaction(self.conn):
             if lines:
                 rows, buttons = [], []
-                shown = added[:NO_BUTTONS]
+                shown = [item for item, _ in added[:NO_BUTTONS]]
                 labels, numbered = named_labels(
                     self.locale.text("filed_no_button"),
                     self.locale.text("filed_no_alone") if sum(row["kind"] in TOLD for row in effects) == 1 else None,
                     [str(item["text"]) for item in shown],
                     MESSAGE_CHARS - MORE_ROOM - len("\n".join(lines)),
                 )
-                for item, line in zip(shown, numbered, strict=False):  # Core's own line takes the number
-                    keys = ("filed_added", "filed_added_paid")
-                    plain = [str(self.locale.text(key).format(text=item["text"])) for key in keys]
-                    at = next((n for n, each in enumerate(lines) if each in plain), None)
+                for (_, at), line in zip(added, numbered, strict=False):  # Core's own line takes the number
                     if at is not None:
                         lines[at] = f"{line.split(' ', 1)[0]} {lines[at]}"
                     else:
@@ -374,14 +391,17 @@ class Notices:
 
     def _lines(
         self, person: str, sender: str | None, effects: list[sqlite3.Row]
-    ) -> tuple[list[str], list[sqlite3.Row]]:
-        """The filings' own lines, or Core's plain ones. Another person's copy takes a filing's own line only when the
-        record is the family's and all the filing did concerns them, so a personal record stays its sender's (the final
-        review's I7). An added item someone dropped since is left out (M2), and a payment someone undid (#680); a new
-        period is told with no button (I9). What was paid since is not asked for (#784): its filing's own line is not
-        taken; a new bill, whose next days still come, is told as paid, and a period only to who did not pay it."""
+    ) -> tuple[list[str], list[tuple[sqlite3.Row, int | None]]]:
+        """The filings' own lines, or Core's plain ones; and the items added, each with the number of its plain line.
+        Another person's copy takes a filing's own line only when the record is the family's, so a personal record
+        stays its sender's (the final review's I7). Nobody's takes one when some of what the filing did does not concern
+        them or was dealt with in the chat, or when a thing of it changed since the line was written: a plain line says
+        how it is now (#867). An added item someone dropped since is left out (M2), and a payment someone undid
+        (#680); a new period is told with no button (I9). What was paid since is not asked for (#784): its filing's own
+        line is not taken; a new bill, whose next days still come, is told as paid, and a period only to who did not
+        pay it."""
         lines: list[str] = []
-        added: list[sqlite3.Row] = []
+        added: list[tuple[sqlite3.Row, int | None]] = []
         by_filing: dict[int, list[sqlite3.Row]] = {}
         for row in effects:
             if row["kind"] in TOLD:
@@ -406,17 +426,67 @@ class Notices:
             ).fetchone()[0]
             mine = person == (sender or rows[0]["sender"])
             said = rows[0]["said"]
-            family = rows[0]["record_space"] == "shared" and len(rows) == everything
-            own = bool(said) and not paid and len(kept) == len(rows) and (mine or family)
+            changed = {int(row["id"]) for row in kept if self._changed(row, items[int(row["item_id"])])}
+            own = bool(said) and not paid and not changed and len(kept) == len(rows) == everything
+            own = own and (mine or rows[0]["record_space"] == "shared")
             if own:
                 lines.append(str(said))
             for row in kept:
                 item = items[int(row["item_id"])]
                 if not own:
-                    lines.append(self._plain(row, item, paid=int(row["id"]) in paid))
+                    line = self._plain(row, item, paid=int(row["id"]) in paid)
+                    lines.append(line + self._as_it_is(item, person) if int(row["id"]) in changed else line)
                 if row["kind"] == "added":
-                    added.append(item)
+                    added.append((item, None if own else len(lines) - 1))
         return lines, added
+
+    def _changed(self, effect: sqlite3.Row, item: sqlite3.Row) -> bool:
+        """A thing the filing added is not as it left it: changed since, or given a reminder by somebody's turn."""
+        if effect["kind"] != "added":
+            return False
+        made = max(float(effect["created_at"]), float(item["created_at"]))
+        return float(item["updated_at"]) > made or any(
+            float(row["created_at"]) > made for row in self._set_in_chat(int(item["id"]))
+        )
+
+    def _as_it_is(self, item: sqlite3.Row, person: str) -> str:
+        """The thing's day, time and reminders as they are now, after its name, to who may see it. A bill's are its
+        periods' own."""
+        day = self.reminders.day_ahead(item)
+        if item["nudge"] or day is None or not matters.item_visible(self.conn, person, item):
+            return ""
+        when = f"{day:%d.%m}" + (f" {item['at_time']}" if item["at_time"] else "")
+        times = self._times(self.reminders.on_item(int(item["id"]), ("active",)), person)
+        return f", {when}" + (f". {self.locale.text('filed_reminds').format(times=times)}" if times else "")
+
+    def _times(self, reminders: list[sqlite3.Row], person: str) -> str:
+        """When each comes next, and to whom if not to this person alone."""
+        found = []
+        for row in reminders:
+            moment, people = self.reminders.to_come(row), json.loads(row["recipients"])
+            if moment is None and (goes_on := self.reminders.goes_on(int(row["id"]))) is not None:
+                moment, people = goes_on
+            if moment is not None:
+                found.append((moment, "" if people == [person] else f" ({self.reminders.who(person, people)})"))
+        return ", ".join(f"{self.reminders.when(moment)}{who}" for moment, who in sorted(found))
+
+    def _set_in_chat(self, item: int) -> list[sqlite3.Row]:
+        """The thing's reminders to come that a person asked for, not a filing. One whose run is not known, as after a
+        document gave the thing another name, is a filing's when it was made while one of the thing's filings ran."""
+        return [
+            row
+            for row in self.reminders.on_item(item)
+            if not str(row["run_id"] or "").startswith(JOB_PREFIX)
+            and (row["state"] == "active" or self.reminders.still_again(int(row["id"])))
+            and not (
+                row["run_id"] is None
+                and self.conn.execute(
+                    "SELECT 1 FROM filing_effect e JOIN filing f ON f.extraction_id = e.filing_id WHERE e.item_id = ? "
+                    "AND ? BETWEEN COALESCE(f.started_at, f.queued_at) AND COALESCE(f.ended_at, ?)",
+                    (item, row["created_at"], row["created_at"]),
+                ).fetchone()
+            )
+        ]
 
     def _plain(self, effect: sqlite3.Row, item: sqlite3.Row, *, paid: bool = False) -> str:
         if effect["kind"] == "period":
@@ -702,7 +772,8 @@ class Notices:
     def no_pressed(self, button: sqlite3.Row, person: str | None) -> bool:
         """ "Not needed": the first press drops the item; every copy is spent, the other ones marked with who did. The
         item goes first: a stop between the two leaves a button that still answers, not a bill nobody can refuse
-        (#602)."""
+        (#602). A thing somebody set reminders for in the chat stays with those: only the filing's go, and the answer
+        says so (#867)."""
         action = str(button["action"])
         tail = action[len(NO_ACTION) :]
         if person is None or person not in self.members or not tail.isdigit():
@@ -712,6 +783,8 @@ class Notices:
         ).fetchone():
             return False
         key, chat = str(button["outbound_key"]), int(button["chat_id"])
+        if self._kept(button, person, int(tail)):
+            return True
         gone = False
         try:
             self.reminders.drop_item(person, int(tail), undo=False, tell_bill=False)
@@ -736,6 +809,22 @@ class Notices:
             self.outbox.retire_buttons(str(copy["outbound_key"]), int(copy["chat_id"]), str(copy["id"]),
                                        None if mine else mark)  # fmt: skip
         self.events.log("filing_no", {"item": int(tail)})
+        return True
+
+    def _kept(self, button: sqlite3.Row, person: str, item: int) -> bool:
+        """The press when the thing has reminders set in the chat: it stays with them, and this copy alone is spent."""
+        row = self.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
+        theirs = self._set_in_chat(item) if row is not None and row["state"] == "open" else []
+        if not theirs:
+            return False
+        key, chat = str(button["outbound_key"]), int(button["chat_id"])
+        self.reminders.take_off(person, item, keep=[int(one["id"]) for one in theirs])
+        text = self.locale.text("filed_kept").format(text=row["text"], times=self._times(theirs, person))
+        with transaction(self.conn):
+            self.conn.execute("UPDATE button_action SET used_at = ? WHERE id = ?", (str(self.clock()), button["id"]))
+            self.outbox.enqueue_text(f"filed_kept:{button['id']}", chat, text, reply_to=self.outbox.message_id(key))
+        self.outbox.retire_buttons(key, chat, str(button["id"]))
+        self.events.log("filing_no_kept", {"item": item})
         return True
 
     def pay_pressed(self, button: sqlite3.Row, person: str | None) -> bool:

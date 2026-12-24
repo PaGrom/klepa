@@ -98,6 +98,8 @@ TEXT_KEYS = (
     "filed_no_alone",
     "filed_dropped_by",
     "filed_already",
+    "filed_kept",
+    "filed_reminds",
     "unfiled",  # #646: what Klepa could not finish filing
     "unfiled_named",
     "pay_yes_button",
@@ -187,6 +189,8 @@ TEXT_FIELDS: dict[str, tuple[str, ...]] = {
     "forget_many_button": ("lines",),
     "reminder_changed_by": ("who", "text", "when"),
     "reminder_changed_now": ("who", "text"),
+    "filed_kept": ("text", "times"),
+    "filed_reminds": ("times",),
     "unfiled_named": ("files",),
     "cancelled_named": ("what",),
     "original_failed": ("name",),

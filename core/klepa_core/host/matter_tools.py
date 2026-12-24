@@ -10,7 +10,7 @@ import json
 import re
 import sqlite3
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from typing import Any, NamedTuple
@@ -20,6 +20,9 @@ from .. import first_time, matters, payments, periods
 from ..called import asks, asks_for, is_name_of
 from ..db import transaction
 from ..filing import still_closed
+from ..locale import common_words
+from ..notices import TOLD, dealt_with
+from ..originals import stems
 from ..recurrence import (
     DEFAULT_TIME,
     FLEXIBLE,
@@ -2055,6 +2058,65 @@ REMIND_ENTRY: dict[str, Any] = {
     },
     "additionalProperties": False,
 }
+
+
+Run = Callable[[ToolBox, Caller, dict[str, Any]], Any]
+
+
+def _in_chat(run: Run, kinds: Sequence[str]) -> Run:
+    """The tool, after which what filings did to the thing it dealt with, of these kinds, is told to the person already
+    (#867): Core sends them no notice of it. A thing that was there already was only shown."""
+
+    def dealt(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+        answer = run(box, caller, params)
+        if caller.background or not isinstance(answer, dict) or answer.get("status") == "not_set" or "id" not in answer:
+            return answer
+        if answer["status"] == "already there":
+            _shown(box, caller, answer["item"])
+        else:
+            dealt_with(box.conn, caller.person_id, _ident(answer["id"], "i"), kinds, box.clock())
+        return answer
+
+    return dealt
+
+
+def _shown(box: ToolBox, caller: Caller, value: object) -> None:
+    """What a filing added counts as told when the person's own words, in a message with no document, are about it and
+    the answer to them has it: a word of theirs is in its text. Else it was shown to the model alone (#867)."""
+    if (
+        caller.background
+        or box.conn.execute("SELECT 1 FROM host_message_item WHERE host_message_id = ?", (caller.row_id,)).fetchone()
+    ):
+        return
+    said = {
+        stems(word)[0]
+        for text in _own_words(box, caller, ())
+        for word in re.findall(r"[^\W\d_]{4,}", text.casefold())
+        if word not in common_words()
+    }
+    for item in _items_in(value) if said else ():
+        words = re.findall(r"[^\W\d_]{4,}", str(item["text"]).casefold())
+        if any(word.startswith(stem) for word in words for stem in said):
+            dealt_with(box.conn, caller.person_id, _ident(item["id"], "i"), ("added",), box.clock())
+
+
+def _items_in(value: object) -> Iterable[dict[str, Any]]:
+    """The items an answer shows (`item_view`), wherever they stand in it."""
+    if isinstance(value, dict):
+        if str(value.get("id", "")).startswith("i") and "waits_done" in value:
+            yield value
+            return
+        value = list(value.values())
+    for each in value if isinstance(value, list) else ():
+        yield from _items_in(each)
+
+
+def _matters_shown(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    answer = _matters(box, caller, params)
+    _shown(box, caller, answer)
+    return answer
+
+
 PLAN_TOOL = Tool(
     "plan",
     "Add a date or a to-do (an item) with its reminders, or change one by id. todo: true (default) for what someone "
@@ -2113,7 +2175,7 @@ PLAN_TOOL = Tool(
         },
     },
     (),
-    _plan,
+    _in_chat(_plan, ("added",)),
 )
 
 
@@ -2306,7 +2368,7 @@ DONE_TOOL = Tool(
         "undo": {"type": "boolean"},
     },
     ("id",),
-    _done,
+    _in_chat(_done, TOLD),
 )
 DROP_TOOL = Tool(
     "drop",
@@ -2316,7 +2378,7 @@ DROP_TOOL = Tool(
     "it back.",
     {"id": {"type": "string"}, "undo": {"type": "boolean"}},
     ("id",),
-    _drop,
+    _in_chat(_drop, TOLD),
     removes=lambda params: not params.get("undo", False),
     named=_item_named,
     along=_with_its_course,
@@ -2337,7 +2399,7 @@ MATTERS_TOOL = Tool(
         "added": {"type": "boolean"},
     },
     (),
-    _matters,
+    _matters_shown,
 )
 MATTER_TOOL = Tool(
     "matter",
