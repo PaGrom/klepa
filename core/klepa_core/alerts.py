@@ -16,10 +16,10 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from .config import Config
 from .db import owner_service_chat, transaction
 from .events import EventLog
 from .gatekeeper.outbox import Outbox
-from .locale import Locale
 
 DEFAULT_LIMITS: dict[str, float] = {
     "documents_unavailable": 6 * 3600,
@@ -85,7 +85,7 @@ class Alerts:
         conn: sqlite3.Connection,
         outbox: Outbox | None,
         events: EventLog,
-        locale: Locale,
+        cfg: Config,
         *,
         clock: Callable[[], float] = time.time,
         limits: dict[str, float] | None = None,
@@ -94,7 +94,7 @@ class Alerts:
         self.conn = conn
         self.outbox = outbox
         self.events = events
-        self.locale = locale
+        self.cfg = cfg
         self.clock = clock
         self.limits = DEFAULT_LIMITS if limits is None else limits
         self.documents_grace = documents_grace
@@ -113,14 +113,14 @@ class Alerts:
         row = self.conn.execute("SELECT last_sent_at FROM alert_state WHERE class=?", (name,)).fetchone()
         if row is not None and now - float(row["last_sent_at"]) < period:
             return False
-        chat_id = owner_service_chat(self.conn)
+        chat_id = owner_service_chat(self.conn, self.cfg)
         if self.outbox is None or chat_id is None:
             # Nobody to tell yet. Log it once per period; the class stays open for when the bot is bound.
             if now - self._unsent_logged.get(name, float("-inf")) >= period:
                 self._unsent_logged[name] = now
                 self.events.log("alert_unsent", logged)
             return False
-        text = self.locale.service_text(f"alert_{name}", **fields)
+        text = self.cfg.locale.service_text(f"alert_{name}", **fields)
         with transaction(self.conn):
             self.conn.execute(
                 "INSERT INTO alert_state(class, last_sent_at) VALUES (?, ?) "

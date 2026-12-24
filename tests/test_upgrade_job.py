@@ -124,7 +124,8 @@ def news(make_config):
 
     def bind():
         conn.execute(
-            "INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES (?, 4242, 't')", (owner.person_id,)
+            "INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES (?, ?, 't')",
+            (owner.person_id, owner.telegram_id),
         )
 
     core = upgrade_job.News(cfg, conn, Outbox(conn, None, events, bot="service"), events, clock=lambda: NOW)

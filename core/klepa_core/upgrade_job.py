@@ -96,7 +96,7 @@ class News:
         """What was kept is queued now, and its file goes. Not while an upgrade runs: a rollback would undo it."""
         if not self.path.exists() or running(self.cfg):
             return False
-        chat = owner_service_chat(self.conn)
+        chat = owner_service_chat(self.conn, self.cfg)
         if chat is None:
             return False
         try:

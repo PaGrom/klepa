@@ -246,7 +246,7 @@ def test_a_failed_reading_goes_through_the_real_jobs_and_alerts(scene):
     cfg, conn, jobs, _ = scene
     events = EventLog(conn)
     conn.execute("INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES ('owner', ?, 't')", (OWNER,))
-    alerts = Alerts(conn, Outbox(conn, None, events, bot="service"), events, cfg.locale)
+    alerts = Alerts(conn, Outbox(conn, None, events, bot="service"), events, cfg)
     check = FullPath(conn, jobs, cfg.incoming_dir, events, alerts, "owner", timeout=1.0, poll=0.01,
                      locale=cfg.locale)  # fmt: skip
 

@@ -61,7 +61,7 @@ class Beacon:
             {
                 "version": BRIEF_VERSION,
                 "beat_at": self.clock(),
-                "chat_id": owner_service_chat(self.conn) if token_file is not None else None,
+                "chat_id": owner_service_chat(self.conn, self.cfg) if token_file is not None else None,
                 "token_file": None if token_file is None else str(token_file),
                 "api_root": api_root,
                 "texts": {key: cfg.locale.service_text(key) for key in ALERT_KEYS},

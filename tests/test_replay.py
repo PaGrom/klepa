@@ -1103,8 +1103,11 @@ def test_a_held_entry_asks_its_person_again_in_its_topic_once_and_tells_the_owne
     cfg = make_config()
     outbox = Outbox(stand.conn, None, stand.events)
     service = Outbox(stand.conn, None, stand.events, bot="service")
-    stand.conn.execute("INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES ('owner', 1, 't')")
-    alerts = Alerts(stand.conn, service, stand.events, cfg.locale, clock=lambda: NOW)
+    stand.conn.execute(
+        "INSERT INTO service_binding(person_id, chat_id, bound_at) "
+        "SELECT person_id, telegram_id, 't' FROM member WHERE role = 'owner'"
+    )
+    alerts = Alerts(stand.conn, service, stand.events, cfg, clock=lambda: NOW)
     for _ in range(2):
         app._spool_held(cfg, outbox, alerts, MEMBER, 11, 7)
     app._spool_held(cfg, outbox, alerts, None, None, None)  # a name not of the plugin's: the owner only

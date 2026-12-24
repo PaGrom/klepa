@@ -26,7 +26,7 @@ from zoneinfo import ZoneInfo
 
 from . import cards, notes, statuscard
 from .config import Config
-from .db import VOICE_SUFFIXES, connect, migrate, seed, transaction
+from .db import VOICE_SUFFIXES, connect, migrate, owner_service_chat, seed, transaction
 from .durable import fsync_dir, sha256_of
 from .events import EventLog, utc_now_iso
 from .evidence import ingest_key
@@ -729,7 +729,7 @@ def _bound(cfg: Config) -> bool:
     if cfg.service_in_family:  # Core binds the owner's chat itself at start
         return True
     with contextlib.closing(connect(cfg.core_db_path)) as conn:
-        return conn.execute("SELECT 1 FROM service_binding LIMIT 1").fetchone() is not None
+        return owner_service_chat(conn, cfg) is not None
 
 
 def leave_hold(cfg: Config, *, say: Callable[[str], object] = print, agent_loaded: Callable[[], bool]) -> int:

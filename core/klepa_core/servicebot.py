@@ -172,7 +172,7 @@ class ServiceBot:
         self._rejected_at: dict[int | None, float] = {}
 
     def _is_owner(self, chat: dict[str, Any], sender: dict[str, Any]) -> bool:
-        bound = owner_service_chat(self.conn)
+        bound = owner_service_chat(self.conn, self.cfg)
         return (
             bound is not None
             and chat.get("type") == "private"
@@ -215,7 +215,7 @@ class ServiceBot:
     async def send_status(self, key: str) -> bool:
         """Answer the owner with how things are, under fresh one-time buttons; the card says the same from now on.
         With no card yet, the answer becomes it. Idempotent by key."""
-        chat_id = owner_service_chat(self.conn)
+        chat_id = owner_service_chat(self.conn, self.cfg)
         if chat_id is None or self.queued(key):
             return False
         text = (await self._look()).card
@@ -232,7 +232,7 @@ class ServiceBot:
         return statuscard.load(self.conn, self.api.bot_id, chat_id)
 
     def has_card(self) -> bool:
-        chat_id = owner_service_chat(self.conn)
+        chat_id = owner_service_chat(self.conn, self.cfg)
         return chat_id is not None and self._keeps_card() and self._card(chat_id) is not None
 
     def _starting(self) -> bool:
@@ -319,7 +319,7 @@ class ServiceBot:
     async def tend_card(self) -> None:
         """What came of the card's last send or edit. A card that is gone, or was a snapshot's, comes anew, unless an
         answer that has just gone out can be it; one made during a start is edited when it is over."""
-        chat_id = owner_service_chat(self.conn)
+        chat_id = owner_service_chat(self.conn, self.cfg)
         if chat_id is None or not self._keeps_card():
             return
         card = self._card(chat_id)
@@ -411,12 +411,12 @@ class ServiceBot:
 
     def say(self, key: str, text: str) -> bool:
         """One message to the owner, once per key; False with no chat to send it to."""
-        chat_id = owner_service_chat(self.conn)
+        chat_id = owner_service_chat(self.conn, self.cfg)
         return chat_id is not None and self.outbox.enqueue_text(key, chat_id, text)
 
     def ask(self, key: str, text: str, rows: list[list[tuple[str, str]]]) -> bool:
         """The same with buttons: rows of (label, action)."""
-        chat_id = owner_service_chat(self.conn)
+        chat_id = owner_service_chat(self.conn, self.cfg)
         return chat_id is not None and self._send_with_buttons(key, chat_id, text, rows=rows)
 
     def _mark_alert(self, name: str) -> None:
@@ -425,7 +425,7 @@ class ServiceBot:
     async def offer_models(self, current: str) -> bool:
         """The account no longer has `current`: the models it offers now, one button each, at most once an hour. True
         when the offer was queued."""
-        chat_id = owner_service_chat(self.conn)
+        chat_id = owner_service_chat(self.conn, self.cfg)
         if chat_id is None:
             return False
         row = self.conn.execute("SELECT last_sent_at FROM alert_state WHERE class='host_model_gone'").fetchone()
@@ -470,7 +470,7 @@ class ServiceBot:
         offered = f"release_offer:{release.version}"
         if self.conn.execute("SELECT 1 FROM alert_state WHERE class=?", (offered,)).fetchone() is not None:
             return False
-        chat_id = owner_service_chat(self.conn)
+        chat_id = owner_service_chat(self.conn, self.cfg)
         if chat_id is None:
             return False
         locale = self.cfg.locale
@@ -550,7 +550,7 @@ class ServiceBot:
 
     def send_restore_report(self, key: str, text: str) -> bool:
         """The report of a restore, with the button that leaves its HOLD. Idempotent by key."""
-        chat_id = owner_service_chat(self.conn)
+        chat_id = owner_service_chat(self.conn, self.cfg)
         if chat_id is None:
             return False
         return self._send_with_buttons(key, chat_id, text)
@@ -563,7 +563,7 @@ class ServiceBot:
         if not items:
             self.conn.execute("DELETE FROM alert_state WHERE class = ? OR class LIKE ?", (ATTENTION, f"{ATTENTION}%:%"))
             return False
-        chat_id = owner_service_chat(self.conn)
+        chat_id = owner_service_chat(self.conn, self.cfg)
         if chat_id is None:
             return False
         keys = {hashlib.sha256(item.encode()).hexdigest()[:16] for item in items}
@@ -625,7 +625,7 @@ class ServiceBot:
     async def send_daily_line(self, day: str) -> None:
         """The daily check (#858): the card says how things are, silently. The owner is written to only when something
         is wrong, and only about that."""
-        chat_id = owner_service_chat(self.conn)
+        chat_id = owner_service_chat(self.conn, self.cfg)
         if chat_id is None:
             return
         seen = await self._look()

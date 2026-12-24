@@ -196,7 +196,7 @@ class ModuleDesk:
             self.events.log("module_request_refused")
             await self._forget(path)
             return
-        if owner_service_chat(self.bot.conn) is None:
+        if owner_service_chat(self.bot.conn, self.bot.cfg) is None:
             return  # nobody to ask or tell yet
         text: str | None
         if request.action != "install":

@@ -744,6 +744,9 @@ Code: `klepa_core/servicebot.py`, `klepa_core/alerts.py`, `klepa_core/health.py`
   - **Setup** asks one bot or two, one bot by default, and states the price ([setup](setup.md)).
   - **Binding.** None: the owner's chat with the family bot is the service chat, and `service-bot bind` refuses to
     run (it would poll the family bot and lose the family's messages).
+    With either number of bots the service chat is that of the config's owner (`db.owner_service_chat`), never of a
+    stored role: when the config names another owner, the former one gets no alerts and no daily card, and a service bot
+    of its own is silent until the new owner has bound it (#710).
   - **Back to two bots.** The old System tab stays in Telegram but becomes an unknown tab: a message there gets the
     `topic_unknown` answer and never reaches the model. **Back to one bot again**, the same tab is the System tab
     again; the first start's status, sent once for good, does not come a second time.

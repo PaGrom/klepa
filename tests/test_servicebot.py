@@ -56,7 +56,7 @@ async def test_binding_needs_the_code_from_the_owner_and_a_terminal_yes(setup, s
 
     chat = await bind_owner_chat(cfg, service_api, conn, "CODE", confirm, deadline_seconds=5, poll_timeout=1)
     assert chat == OWNER
-    assert db.owner_service_chat(conn) == OWNER
+    assert db.owner_service_chat(conn, cfg) == OWNER
     assert len(questions) == 1
     assert str(OWNER) in questions[0]
     assert await service_api.get_updates(None, 0) == []  # the code was acknowledged: Core never sees it
@@ -67,7 +67,7 @@ async def test_binding_declined_in_the_terminal_stores_nothing(setup, service_tg
     service_tg.add_text(OWNER, "/start CODE")
     chat = await bind_owner_chat(cfg, service_api, conn, "CODE", lambda q: False, deadline_seconds=5, poll_timeout=1)
     assert chat is None
-    assert db.owner_service_chat(conn) is None
+    assert db.owner_service_chat(conn, cfg) is None
 
 
 async def test_binding_gives_up_after_the_deadline(setup, service_tg, service_api):

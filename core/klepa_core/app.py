@@ -1502,7 +1502,7 @@ async def run_service(
                     service_outbox.recover()
                 elif cfg.service_token_file is not None and not cfg.service_in_family:
                     tell_dead(cfg, outbox, events, _no_token_why(cfg), time.time())  # #228
-                alerts = Alerts(conn, service_outbox, events, cfg.locale, documents_grace=documents_grace)
+                alerts = Alerts(conn, service_outbox, events, cfg, documents_grace=documents_grace)
                 outbox.on_blocked = functools.partial(_member_blocked, cfg, alerts)
                 topics = await _topics(cfg, journal, api, alerts, events)
                 held = restore.pending_report(conn)

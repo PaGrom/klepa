@@ -31,7 +31,7 @@ class World:
         self.running = [True]
         events = EventLog(self.conn)
         self.alerts = Alerts(
-            self.conn, Outbox(self.conn, None, events, bot="service"), events, cfg.locale, clock=lambda: self.wall[0]
+            self.conn, Outbox(self.conn, None, events, bot="service"), events, cfg, clock=lambda: self.wall[0]
         )
         self.silence = Silence(
             self.conn, self.alerts, lambda: self.running[0], clock=lambda: self.wall[0], mono=lambda: self.mono[0]
