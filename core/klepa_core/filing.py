@@ -362,7 +362,7 @@ def _same_sum_lines(
     ]
     if not found:
         return []
-    named = "; ".join(f"p{one.row['period']} ({one.sum}, by record {one.record})" for one in found)
+    named = "; ".join(f"p{one.row['period']} ({' and '.join(one.sums)}, by record {one.record})" for one in found)
     lines = ["", f"Open periods whose bill has a sum of this record: {named}"]
     until = max(today.isoformat(), *(str(one.row["due_on"]) for one in found))
     unknown = payments.no_sum(conn, {int(one.row["id"]) for one in found}, until)
@@ -370,6 +370,16 @@ def _same_sum_lines(
         lines.append(
             "  of the same bills, due by then with no sum known: " + ", ".join(f"p{r['period']}" for r in unknown)
         )
+    paid = {
+        int(
+            row["period"]
+        ): f"p{row['period']} ({known or 'no sum known'}) on {datetime.fromtimestamp(marked, UTC).date()}"
+        for one in found
+        for row, known, marked in payments.paid_alike(conn, one)
+        if row["space_id"] in spaces and _visible(conn, sender, row)
+    }
+    if paid:
+        lines.append("  it may be the receipt of these too, marked paid already: " + ", ".join(paid.values()))
     for paper in dict.fromkeys(one.record for one in found):
         facts = conn.execute(
             "SELECT statement FROM fact WHERE source_evidence_id = ? AND superseded_by IS NULL AND status != 'hidden' "

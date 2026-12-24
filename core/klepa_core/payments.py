@@ -8,6 +8,7 @@ import json
 import re
 import sqlite3
 from collections.abc import Collection, Sequence
+from datetime import date, timedelta
 from typing import NamedTuple
 
 # an open period of a bill Klepa reminds of (`nudge`), its thing not closed
@@ -27,11 +28,17 @@ _DOUBT = (
 # A number written like money: with cents, or beside a currency. `remember` has no field for a sum, so it stands among
 # the account, contract and meter numbers that both papers of a supplier share, often several in one value.
 _NUMBER = re.compile(
-    r"(?<![\w.,])(?<!\w[-/:])(?P<whole>\d{1,3}(?:[ \u00a0\u202f'\u2019.,]\d{3})+|\d+)(?:[.,](?P<cents>\d{1,2}))?"
-    r"(?!\d|[.,/:\-]\d)"
+    r"(?:(?<![\w.,])(?<!\w[-/:])|(?<=\b[A-Z]{3}))(?P<whole>\d{1,3}(?:[ \u00a0\u202f'\u2019.,]\d{3})+|\d+)"
+    r"(?:[.,](?P<cents>\d{1,2}))?(?!\d|[.,/:\-]\d)"
 )
-_BEFORE = re.compile(r"(?:\b[A-Z]{3}|[\u20ac$\u00a3\u20bd])\s?[-\u2212]?$")
-_AFTER = re.compile(r"\s?(?:[A-Z]{3}\b|[\u20ac$\u00a3\u20bd])")
+_CURRENCY = (  # three capitals alone may be a tax or terminal number
+    r"(?:\b(?:AED|ALL|AMD|AUD|AZN|BAM|BGN|BRL|BYN|CAD|CHF|CNY|CZK|DKK|EUR|GBP|GEL|HUF|ILS|INR|ISK|JPY|KGS|KRW|KZT|MDL|"
+    r"MKD|MXN|NOK|NZD|PLN|RON|RSD|RUB|SEK|THB|TRY|UAH|USD|UZS)|[\u20ac$\u00a3\u20bd\u20b4])"
+)
+_BEFORE = re.compile(_CURRENCY + r"\s?[-\u2212]?$")
+_AFTER = re.compile(r"\s?" + _CURRENCY.replace(r"\b", "") + r"(?![A-Za-z])")
+_PERCENT = re.compile(r"\s?%")
+_DAY = 32  # below it, a number with two decimals and no currency may be a day and month or a time
 
 
 def _numbers(text: str) -> dict[str, bool]:
@@ -41,8 +48,8 @@ def _numbers(text: str) -> dict[str, bool]:
         whole = "".join(char for char in number["whole"] if char.isdigit()).lstrip("0") or "0"
         cents = (number["cents"] or "").ljust(2, "0")
         one = whole if cents == "00" else f"{whole}.{cents}"
-        money = len(number["cents"] or "") == 2 or bool(
-            _BEFORE.search(text[: number.start()]) or _AFTER.match(text, number.end())
+        money = bool(_BEFORE.search(text[: number.start()]) or _AFTER.match(text, number.end())) or (
+            len(number["cents"] or "") == 2 and float(one) >= _DAY and not _PERCENT.match(text, number.end())
         )
         if one != "0":
             found[one] = found.get(one, False) or money
@@ -66,23 +73,24 @@ def sums(conn: sqlite3.Connection, records: Collection[str]) -> dict[str, set[st
     return found
 
 
-def _papers(conn: sqlite3.Connection) -> dict[int, list[str]]:
-    """The records whose filing gave each open period: the bill itself, not what was linked later."""
+def _papers(conn: sqlite3.Connection, state: str = "open") -> dict[int, list[str]]:
+    """The records whose filing gave each period of that state: the bill itself, not what was linked later."""
     found: dict[int, list[str]] = {}
     for period, record in conn.execute(
         "SELECT e.row_id, f.evidence_id FROM filing_effect e JOIN filing f ON f.extraction_id = e.filing_id "
-        "JOIN due_period d ON d.id = e.row_id WHERE d.state = 'open' AND e.kind IN ('added', 'period') ORDER BY e.id"
+        "JOIN due_period d ON d.id = e.row_id WHERE d.state = ? AND e.kind IN ('added', 'period') ORDER BY e.id",
+        (state,),
     ):
         found.setdefault(int(period), []).append(str(record))
     return found
 
 
 class Match(NamedTuple):
-    """An open period, the record that may show it paid or be its bill, and the sum they share."""
+    """An open period, the record that may show it paid or be its bill, and the sums they share, the largest first."""
 
     row: sqlite3.Row
     record: str
-    sum: str | None
+    sums: tuple[str, ...]
 
 
 def same_sum(conn: sqlite3.Connection, record: str) -> list[Match]:
@@ -97,7 +105,7 @@ def same_sum(conn: sqlite3.Connection, record: str) -> list[Match]:
         for paper in papers.get(int(row["period"]), ()):
             shared = here & theirs.get(paper, set())
             if shared:
-                found.append(Match(row, paper, max(shared, key=float)))
+                found.append(Match(row, paper, tuple(sorted(shared, key=float, reverse=True))))
                 break
     return found
 
@@ -111,6 +119,33 @@ def no_sum(conn: sqlite3.Connection, items: Collection[int], until: str) -> list
         (json.dumps(sorted(items)), until),
     ).fetchall()
     return [row for row in rows if not any(paper in known for paper in papers.get(int(row["period"]), ()))]
+
+
+PAID_DAYS = 62  # before the open period's day: a copy of an earlier month's receipt seldom comes later
+
+
+def paid_alike(conn: sqlite3.Connection, match: Match) -> list[tuple[sqlite3.Row, str | None, float]]:
+    """The periods marked paid that a paper of this sum may be the receipt of just as well, each with its sum and when
+    it was marked: of any bill with that very sum, and of this bill those whose sum nobody knows. Copies of a receipt
+    keep coming, and many a bill has the same sum every month."""
+    papers = _papers(conn, "done")
+    known = sums(conn, {paper for given in papers.values() for paper in given})
+    due = date.fromisoformat(str(match.row["due_on"]))
+    found = []
+    for row in conn.execute(
+        "SELECT d.id AS period, d.due_on, d.label, i.*, (SELECT MAX(n.done_at) FROM item_done n "
+        "WHERE n.item_id = i.id AND n.occurrence IN (d.cycle, d.due_on)) AS marked "
+        "FROM due_period d JOIN item i ON i.id = d.item_id "
+        "WHERE d.state = 'done' AND i.nudge = 1 AND d.due_on BETWEEN ? AND ? ORDER BY d.due_on, d.id",
+        ((due - timedelta(days=PAID_DAYS)).isoformat(), (due + timedelta(days=PAID_DAYS)).isoformat()),
+    ).fetchall():
+        theirs = set().union(*(known.get(paper, set()) for paper in papers.get(int(row["period"]), ())))
+        if row["marked"] is None or not match.sums:
+            continue
+        shared = [one for one in match.sums if one in theirs]
+        if shared or (not theirs and int(row["id"]) == int(match.row["id"])):
+            found.append((row, shared[0] if shared else None, float(row["marked"])))
+    return found
 
 
 def open_period(conn: sqlite3.Connection, period: int) -> sqlite3.Row | None:
@@ -157,9 +192,9 @@ def may_pay(conn: sqlite3.Connection, record: str, spaces: Collection[str]) -> l
     ).fetchone()
     found: dict[int, Match] = {}
     if not bill:
-        found = {int(one.row["period"]): Match(one.row, record, one.sum) for one in same_sum(conn, record)}
+        found = {int(one.row["period"]): Match(one.row, record, one.sums) for one in same_sum(conn, record)}
     for doubt in (*doubts_of(conn, record), *(doubts(conn, own) if own else ())):
         row = open_period(conn, int(doubt["row_id"]))
         if row is not None and doubt["record_space"] in spaces:
-            found.setdefault(int(row["period"]), Match(row, str(doubt["record"]), None))
+            found.setdefault(int(row["period"]), Match(row, str(doubt["record"]), ()))
     return sorted(found.values(), key=lambda one: (str(one.row["due_on"]), int(one.row["period"])))

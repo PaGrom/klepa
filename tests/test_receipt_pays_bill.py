@@ -86,6 +86,44 @@ def test_two_open_periods_with_that_sum_are_both_named(fb):  # noqa: F811
     assert f"{rows[1]} (3202, by record bill1)" in text
 
 
+def december_paid(fb):  # noqa: F811
+    """The same sum every month: January's bill is open, December's was marked paid on the day of NOW."""
+    item, [january, december] = the_bill(fb, "2027-02-20", "2027-01-20")
+    fcall(fb, "done", {"id": item, "row": december}, run_id="fil-bill1")
+    return item, january, december
+
+
+def test_a_period_of_that_sum_paid_already_is_named_with_its_day(fb):  # noqa: F811
+    """A second copy of last month's receipt has the sum of the month that is open, and pays nothing."""
+    _, january, december = december_paid(fb)
+    text = told(fb, a_receipt(fb))
+    assert f"a sum of this record: {january} (3202, by record bill0)" in text
+    assert f"marked paid already: {december} (3202) on 2027-01-15" in text
+
+
+def test_one_paid_with_another_sum_is_not_named(fb):  # noqa: F811
+    _, _, december = december_paid(fb)
+    fb[0].conn.execute("UPDATE fact SET field_value = '99,00 RSD', quote = '' WHERE source_evidence_id = 'bill1'")
+    assert f"already: {december}" not in told(fb, a_receipt(fb))
+
+
+def test_and_so_the_chat_is_told(fb):  # noqa: F811
+    december_paid(fb)
+    a_receipt(fb)
+    answer = asked_about(fb)
+    [one] = answer["may_be_paid"]
+    assert one["also_paid"] == [{"due_on": "2027-01-20", "on": "2027-01-15"}]
+    assert "also_paid" in answer["say"]
+
+
+def test_the_rule_needs_no_issue_date():
+    """The bill the issue came from gives a due day and no issue date: that alone is no doubt."""
+    text = " ".join(filing_instruction("en").split())
+    assert "no issue date" in text
+    assert "marked paid already" in text
+    assert "before that bill was issued" in text  # it pays another month: no question every morning
+
+
 def test_an_earlier_period_with_no_sum_known_is_named_beside_it(fb):  # noqa: F811
     """A fixed monthly fee: the receipt may be for the month whose bill never came."""
     item, _ = the_bill(fb, "2027-02-20")
@@ -407,6 +445,13 @@ def test_a_paper_with_another_sum_names_no_bill(fb):  # noqa: F811
         ("2027-01-15", set()),
         ("15.01.2027", set()),
         ("120 kWh", set()),
+        ("EUR3202", {"3202"}),
+        ("PIB 101234567", set()),  # three capitals are no currency by themselves
+        ("TID 12345678 RRN 123456789012", set()),
+        ("20.01.", set()),
+        ("9.30", set()),
+        ("9.30 EUR", {"9.30"}),
+        ("20,00 %", set()),
     ],
 )
 def test_a_sum_is_a_number_written_like_money(fb, value, found):  # noqa: F811
@@ -421,6 +466,15 @@ def test_a_bare_value_is_a_sum_when_its_quote_writes_it_so(fb):  # noqa: F811
     store(conn, "r", "owner", "r.pdf")
     amount(conn, "r", "3202", kind="number:amount paid", quote="Paid: 3.202,00 RSD, fee 45,00 RSD")
     assert payments.sums(conn, ["r"]) == {"r": {"3202"}}  # the fee is no value of this fact
+
+
+def test_every_sum_both_papers_have_is_named(fb):  # noqa: F811
+    """The total is not always the largest: an account's balance stands on both papers too."""
+    the_bill(fb)
+    extraction = a_receipt(fb)
+    for record in ("bill0", "receipt"):
+        amount(fb[0].conn, record, "50.000,00 RSD", kind="other:balance")
+    assert "(50000 and 3202, by record bill0)" in told(fb, extraction)
 
 
 def test_an_account_on_both_papers_is_no_sum(fb):  # noqa: F811
