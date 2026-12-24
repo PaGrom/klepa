@@ -342,6 +342,8 @@ class AdapterServer:
             answer = handler(boot_id, message)
             if inspect.isawaitable(answer):  # channel mode: a message goes through the gatekeeper
                 answer = await answer
+            if kind in ("heartbeat", "turn_reply", "turn_end"):
+                answer = {**answer, "waits": self._waits()}
         except Exception as exc:  # the plugin sends a run's reply and end again, and spools a message
             if self._rejected(f"failed:{kind}"):  # a resend every 2 s must not fill the log with it
                 log.warning("handling the adapter's %s failed: %s", kind, type(exc).__name__, exc_info=True)
@@ -405,6 +407,12 @@ class AdapterServer:
         member = as_id(value)
         return member if member in self.queue.members else None
 
+    def _waits(self) -> dict[str, Any]:
+        """#635: who was asked for a secret, and what the plugin says of one that comes while Core is down. The ask is a
+        turn's own reply, so the end of that turn already tells of it."""
+        linking = None if self.modules is None else self.modules.linking
+        return {"text": self.locale.text("link_held"), "chats": [] if linking is None else linking.waiting()}
+
     def _heartbeat(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         problems = self.supervisor.on_heartbeat(boot_id, message)
         self._tabs(message.get("tabs"))
@@ -440,7 +448,11 @@ class AdapterServer:
         return {"handled": False}
 
     async def _channel_dispatch(self, message: dict[str, Any]) -> dict[str, Any]:
-        return {"handled": await self.intake.dispatch(message)}
+        handled = await self.intake.dispatch(message)
+        linking = None if self.modules is None else self.modules.linking
+        if handled and linking is not None and linking.took(message):
+            return {"handled": True, "secret": True}  # #635: the plugin clears it from OpenClaw's own message cache
+        return {"handled": handled}
 
     def _press(self, boot_id: str, message: dict[str, Any]) -> Any:
         """A press of Core's button, which the plugin claimed from OpenClaw (1b-3)."""

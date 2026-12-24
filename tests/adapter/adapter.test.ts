@@ -62,6 +62,7 @@ import {
   maskStored,
   requestRefusal,
   unmaskDeep,
+  Waits,
   Witness,
   Tabs,
   loadBindings,
@@ -2543,8 +2544,16 @@ test("klepa__module: only the first block is stored (#635)", () => {
   const { hooks, cleanup } = persisting([ROW]);
   const kept = { role: "toolResult", toolCallId: "call_9", toolName: "klepa__module", isError: false };
   const stub = [{ type: "text", text: MODULE_STUB }];
+  const twenty = Array.from({ length: 20 }, (_, nth) => `4294967295.${nth}`).join(" ");
   const cases: [Record<string, unknown>, unknown][] = [
     [moduleResult([MODULE_STUB, FOUND]), { ...kept, content: stub }],
+    // the numbers of what it found, as Core writes them (hub.ITEM, MAX_ITEMS), and nothing else after the tool
+    ...["77.9 77.8", "77.9", twenty].map((items): [Record<string, unknown>, unknown] => [
+      moduleResult([`${MODULE_STUB}: ${items}`, FOUND]), { ...kept, content: [{ type: "text", text: `${MODULE_STUB}: ${items}` }] },
+    ]),
+    ...["", "77", "77.9 Quaxley", "77.9  77.8", `${twenty} 1.1`, "77.9\n77.8"].map((items): [Record<string, unknown>, unknown] => [
+      moduleResult([`${MODULE_STUB}: ${items}`, FOUND]), { ...kept, content: NOT_KEPT },
+    ]),
     [moduleResult([MODULE_STUB, FOUND], { isError: true, errorMessage: FOUND }), { ...kept, isError: true, content: stub }],
     // Core refused, failed or did not answer; or somebody joined the blocks
     [moduleResult([FOUND], { isError: true }), { ...kept, isError: true, content: NOT_KEPT }],
@@ -4164,4 +4173,249 @@ test("OpenClaw's own package has the binding service", { skip: entry === undefin
   // no channel runs here: OpenClaw says so, and binds nothing
   const found = await service.inspectByConversationAsync({ channel: "telegram", accountId: "default", conversationId: "1:topic:2" });
   assert.ok(["available", "unavailable"].includes(found.status));
+});
+
+// ---- #635: a chat that was asked for a secret, with Core down: nothing Core would take from it is kept ----
+const LETTERS = "[a-z]{4} ?[a-z]{4}";
+const HOUR = 3_600_000;
+
+function chatWaits(more: Record<string, unknown> = {}) {
+  const now = Math.floor(Date.now() / 1000);
+  return { text: "SEND AGAIN", chats: [{ chat: 222222, since: now - 60, asked: now - 60, until: now + 1800, late: now + 88_200, pattern: LETTERS, ...more }] };
+}
+
+/** Core said these waits, in the answer to a run's end, and then went away. `say`: a message, as OpenClaw dispatches it. */
+async function waiting(dir: string, said: unknown, body: (stand: Awaited<ReturnType<typeof waitingStand>>) => Promise<void>) {
+  const stand = await waitingStand(dir, said);
+  try {
+    await body(stand);
+  } finally {
+    stand.cleanup();
+  }
+}
+
+async function waitingStand(dir: string, said: unknown) {
+  const state = { down: false };
+  const core = fakeCore(() => (said === undefined ? { ok: true } : { ok: true, waits: said as Record<string, unknown> }));
+  const { link: one, cleanup } = link(async (...message) => {
+    if (state.down) throw new Error("connect ENOENT");
+    return core.post(...message);
+  });
+  const warned: string[] = [];
+  const approvals = new Approvals();
+  const hooks = hookHandlers(one, (reason) => warned.push(reason), { spool: new Spool(dir), waits: new Waits(dir), approvals });
+  if (said !== undefined) await hooks.agent_end({ success: true }, { runId: "run-1" });
+  state.down = true;
+  let id = 9000;
+  const say = (content: string, chat = "222222", at = Date.now()) => {
+    id += 1;
+    return hooks.before_dispatch(
+      { messageId: String(id), senderId: chat, sessionKey: `agent:main:telegram:direct:${chat}`, content, timestamp: at },
+      { conversationId: chat },
+    );
+  };
+  const spooled = () => readdirSync(dir).filter((name) => name.endsWith(".json")).length;
+  return { hooks, say, spooled, warned, cleanup, core, state };
+}
+
+test("a text from a waiting chat is not spooled when Core is down, and the person is told", async () => {
+  const dir = spoolDir();
+  await waiting(dir, chatWaits(), async ({ hooks, say, warned }) => {
+    assert.deepEqual(await say("abcd efgh"), { handled: true, text: "SEND AGAIN" });
+    assert.deepEqual(readdirSync(dir), ["waits.state"]);
+    assert.equal(statSync(join(dir, "waits.state")).mode & 0o777, 0o600);
+    assert.ok(!warned.join().includes("abcd"), warned.join());
+    // OpenClaw sends it as a reply of no run: the plugin lets this text out, to this chat, and no other
+    const to = { conversationId: "222222", channelId: "telegram" };
+    assert.deepEqual(hooks.reply_payload_sending({ payload: { text: "made up" } }, to), { cancel: true });
+    assert.equal(hooks.reply_payload_sending({ payload: { text: "SEND AGAIN" } }, to), undefined);
+    assert.equal(hooks.message_sending({ content: "SEND AGAIN", to: "222222" }, to), undefined);
+    assert.deepEqual(hooks.reply_payload_sending({ payload: { text: "SEND AGAIN" } }, { ...to, conversationId: "111111" }), { cancel: true });
+  });
+  rmSync(dir, { recursive: true });
+});
+
+test("the plugin holds back what Core would claim, and spools the rest", async () => {
+  const dir = spoolDir();
+  await waiting(dir, chatWaits(), async ({ say, spooled }) => {
+    for (const text of [" abcdefgh\n", "abcd efg", "ok", "abcd\u00a0efgh", "abcd\u202fefg"]) assert.equal((await say(text))?.handled, true, text);
+    const among = ["\u043f\u0430\u0440\u043e\u043b\u044c: abcd efgh", "\u0432\u043e\u0442 abcd efgh, \u0442\u0430\u043a?", "abcd efgh\n\u0433\u043e\u0442\u043e\u0432\u043e"];
+    for (const text of [...among, "it is abcd efgh \u0436", "\ufeffabcd\u2009efgh", "\x1f abcd efgh\x85"]) assert.equal((await say(text))?.handled, true, text);
+    assert.equal(spooled(), 0);
+    const others = ["abcd\nefgh", "a".repeat(101), "/start", "where is it?", "\u0433\u0434\u0435", " "];
+    for (const text of others) assert.equal(await say(text), undefined, text);
+    assert.equal(await say("abcd efgh", "111111"), undefined); // another chat
+    assert.equal(await say("abcd efgh", "222222", Date.now() - HOUR), undefined); // sent before the ask
+    assert.equal(spooled(), others.length + 2);
+  });
+  rmSync(dir, { recursive: true });
+});
+
+test("in the day after a wait only what holds a whole secret is held back, and then nothing", async () => {
+  const dir = spoolDir();
+  const now = Math.floor(Date.now() / 1000);
+  await waiting(dir, chatWaits({ until: now - 10 }), async ({ say, spooled }) => {
+    for (const text of ["abcd efgh", "\u0432\u043e\u0442: abcd efgh", "password: abcd efgh", "\u0432\u043e\u0442 - abcd efgh", "\u0432\u043e\u0442=abcdefgh", "[abcd efgh]", "\u0161ifra abcd efgh"]) assert.equal((await say(text))?.handled, true, text);
+    for (const text of ["abcd efg", "please send this mail then"]) assert.equal(await say(text), undefined, text);
+    assert.equal(spooled(), 2);
+  });
+  rmSync(dir, { recursive: true });
+  const later = spoolDir();
+  await waiting(later, chatWaits({ until: now - 20, late: now - 10 }), async ({ say, spooled }) => {
+    assert.equal(await say("abcd efgh"), undefined);
+    assert.equal(spooled(), 1);
+  });
+  rmSync(later, { recursive: true });
+});
+
+test("a file from a waiting chat goes to the spool as before", async () => {
+  const dir = spoolDir();
+  await waiting(dir, chatWaits(), async ({ hooks, spooled }) => {
+    const file = { path: "/in/scan---a.pdf", contentType: "application/pdf", kind: "document" };
+    hooks.message_received({ messageId: "9900", media: [file] }, { conversationId: "telegram:222222" });
+    const event = { messageId: "9900", senderId: "222222", sessionKey: MEMBER_SESSION, content: "abcd efgh" };
+    assert.deepEqual(await hooks.before_dispatch(event, { conversationId: "222222" }), { handled: true });
+    assert.equal(spooled(), 1);
+  });
+  rmSync(dir, { recursive: true });
+});
+
+test("the waits survive a restart of the plugin, and go when Core says there are none", async () => {
+  const dir = spoolDir();
+  await waiting(dir, chatWaits(), async () => {});
+  await waiting(dir, undefined, async ({ hooks, say, state, core }) => {
+    assert.equal((await say("abcd efgh"))?.handled, true);
+    state.down = false; // an answer that says nothing of waits changes nothing
+    await hooks.agent_end({ success: true }, { runId: "run-2" });
+    assert.equal(core.seen.length, 1);
+    assert.deepEqual(readdirSync(dir), ["waits.state"]);
+  });
+  await waiting(dir, { text: "SEND AGAIN", chats: [] }, async ({ say }) => {
+    assert.deepEqual(readdirSync(dir), []);
+    assert.equal(await say("abcd efgh"), undefined); // no waits file means no waits
+  });
+  rmSync(dir, { recursive: true });
+});
+
+test("waits that cannot be read hold every chat's text back, until Core answers", async () => {
+  for (const broken of ["{", "[]", '{"text": "x", "chats": [{"chat": 1}]}']) {
+    const dir = spoolDir();
+    writeFileSync(join(dir, "waits.state"), broken);
+    await waiting(dir, undefined, async ({ say, spooled }) => {
+      const held = await say("a plain message", "111111");
+      assert.equal(held?.handled, true);
+      assert.match(String((held as { text?: string }).text), /again/);
+      assert.equal(spooled(), 0);
+    });
+    await waiting(dir, { text: "x", chats: [] }, async ({ say }) => {
+      assert.equal(await say("a plain message", "111111"), undefined);
+    });
+    rmSync(dir, { recursive: true });
+  }
+});
+
+test("a pattern this side cannot read holds back every text of its chat", async () => {
+  const dir = spoolDir();
+  await waiting(dir, chatWaits({ pattern: "[" }), async ({ say }) => {
+    assert.equal((await say("\u0434\u0430"))?.handled, true);
+    assert.equal((await say("what is it?"))?.handled, true);
+    assert.equal(await say("what is it?", "111111"), undefined);
+  });
+  rmSync(dir, { recursive: true });
+});
+
+const CACHE = Symbol.for("openclaw.telegram.messageCacheBuckets");
+
+/** OpenClaw's own memory of Telegram messages, as its Telegram plugin keeps it (2026.12.16). */
+function messageCache(texts: Record<string, string>) {
+  (globalThis as unknown as Record<symbol, unknown>)[Symbol.for("klepa-adapter.secrets")] = undefined; // another test's
+  const messages = new Map(Object.entries(texts).map(([id, said]) => [`scope:default:${id}`, { sourceMessage: { text: said } }]));
+  const deleted: string[] = [];
+  const persistentStore = { delete: async (key: string) => (deleted.push(key), true) };
+  (globalThis as unknown as Record<symbol, unknown>)[CACHE] = new Map([["plugin-state", { messages, persistentStore }]]);
+  return { messages, deleted, left: () => [...messages.keys()].map((key) => key.slice("scope:default:".length)) };
+}
+
+test("a secret leaves OpenClaw's own memory of the chat, and nothing else does", async () => {
+  const cache = messageCache({ "222222:9": "abcd efgh", "222222:20": "abcd efgh", "222222:21": "done", "222222:19": "hello", "111111:21": "done" });
+  let secret = true;
+  const core = fakeCore((message) => (message.type === "dispatch" ? { ok: true, handled: true, ...(secret ? { secret } : {}) } : { ok: true }));
+  const { link: one, cleanup } = link(core.post);
+  const warned: string[] = [];
+  const hooks = hookHandlers(one, (reason) => warned.push(reason));
+  const say = (messageId: string, content: string) =>
+    hooks.before_dispatch({ messageId, senderId: "222222", sessionKey: MEMBER_SESSION, content }, { conversationId: "222222" });
+
+  await say("21", "abcd efgh\ndone"); // two messages OpenClaw joined: the last one's id
+  assert.deepEqual(cache.left(), ["222222:9", "222222:19", "111111:21"]);
+  assert.deepEqual(cache.deleted, ["scope:default:222222:20", "scope:default:222222:21"]);
+
+  secret = false;
+  cache.messages.set("scope:default:222222:20", { sourceMessage: { text: "abcd efgx" } }); // an edit brings it back
+  await say("22", "hello");
+  assert.deepEqual(cache.left(), ["222222:9", "222222:19", "111111:21"]);
+  assert.deepEqual(warned, []);
+
+  // Klepa's own answer quotes the message, and Telegram gives OpenClaw the quote's text
+  cache.messages.set("scope:default:222222:23", { sourceMessage: { text: "ok", reply_to_message: { message_id: 21, text: "done" } } } as never);
+  await say("24", "hello");
+  assert.deepEqual(cache.left(), ["222222:9", "222222:19", "111111:21"]);
+
+  delete (globalThis as unknown as Record<symbol, unknown>)[CACHE];
+  secret = true;
+  await say("25", "abcd efgh"); // another OpenClaw may keep it elsewhere: said, not passed over
+  assert.match(warned.join(), /message cache/);
+  assert.ok(!warned.join().includes("abcd"));
+  cleanup();
+});
+
+test("a secret's row written just after the sweep goes with the next one, and a quote of it with Core down too", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const dir = spoolDir();
+  const cache = messageCache({ "222222:9001": "abcd efgh" });
+  await waiting(dir, chatWaits(), async ({ say }) => {
+    await say("abcd efgh");
+    assert.deepEqual(cache.deleted, ["scope:default:222222:9001"]);
+    // the words that hold it back quote it, and Telegram gives OpenClaw the quote's text
+    cache.messages.set("scope:default:222222:9002", { sourceMessage: { text: "held", reply_to_message: { message_id: 9001 } } } as never);
+    t.mock.timers.tick(5_000);
+    await settle();
+    assert.deepEqual(cache.left(), []);
+    assert.deepEqual(cache.deleted.slice(1).sort(), ["scope:default:222222:9001", "scope:default:222222:9002"]);
+    t.mock.timers.tick(25_000);
+    await settle();
+    assert.deepEqual(cache.deleted.slice(3), ["scope:default:222222:9002"]); // each twice, and no more
+
+    cache.messages.set("scope:default:222222:9001", { get sourceMessage() { throw new Error("another shape"); } } as never);
+    assert.equal((await say("abcd efgh"))?.handled, true); // nor may a timer's sweep take the gateway down
+    t.mock.timers.tick(30_000);
+    await settle();
+  });
+  delete (globalThis as unknown as Record<symbol, unknown>)[CACHE];
+  rmSync(dir, { recursive: true });
+});
+
+test("a secret held back with Core down leaves OpenClaw's memory too", async () => {
+  const dir = spoolDir();
+  const cache = messageCache({ "222222:9001": "abcd efgh" });
+  await waiting(dir, chatWaits(), async ({ say }) => {
+    assert.equal((await say("abcd efgh"))?.handled, true);
+    assert.deepEqual(cache.left(), []);
+  });
+  delete (globalThis as unknown as Record<symbol, unknown>)[CACHE];
+  rmSync(dir, { recursive: true });
+});
+
+test("the push of the spool leaves the waits alone", async () => {
+  const dir = spoolDir();
+  await waiting(dir, chatWaits(), async ({ state, hooks }) => {
+    state.down = false;
+    const { link: one, cleanup } = link(fakeCore(() => ({ ok: true })).post);
+    assert.equal(await new Spool(dir).push(one), 0);
+    cleanup();
+    assert.deepEqual(readdirSync(dir), ["waits.state"]);
+    assert.ok(hooks);
+  });
+  rmSync(dir, { recursive: true });
 });

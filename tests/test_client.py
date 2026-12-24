@@ -125,6 +125,11 @@ async def test_a_document_is_uploaded_under_its_name_as_utf8(fake_tg, api):
     assert message["document"]["file_name"] == sent["name"]
 
 
+async def test_a_message_is_deleted_by_its_chat_and_id(fake_tg, api):
+    await api.delete_message(OWNER, 42)
+    assert fake_tg.deleted == [(OWNER, 42)]
+
+
 async def test_an_edit_keeps_previews_off_and_names_the_message(fake_tg, api):
     await api.edit_message_text(OWNER, 42, "edited")
     assert fake_tg.edited == [

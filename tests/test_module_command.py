@@ -38,7 +38,7 @@ def installed(cfg, folder):
     conn = db.connect(cfg.core_db_path)
     db.migrate(conn)
     db.seed(conn, cfg)
-    store = ModuleStore(conn, cfg.data_dir / "modules")
+    store = ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir)
     bundle = read_bundle(folder, forbidden_hosts=())
     store.stage([bundle])
     store.install([(bundle, {})], ["owner"])
@@ -63,7 +63,12 @@ def test_check_says_what_is_wrong(run, tmp_path, capsys):
     assert run("check", broken) == 2
     assert "did not start" in capsys.readouterr().err
 
-    long = [('"api.example.org:443"', ", ".join(f'"host{n:03}.example.org:443"' for n in range(150)))]
+    long = [
+        (
+            '"api.example.org:443"',
+            ", ".join(f'"{"h" * 60}.{"o" * 60}.{"s" * 60}.{"t" * 40}{n}.org:443"' for n in range(20)),
+        )
+    ]
     assert run("check", write_bundle(tmp_path / "long", change=long, files={"server.py": serving()})) == 2
     assert "one message" in capsys.readouterr().err
 

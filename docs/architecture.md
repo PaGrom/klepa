@@ -155,7 +155,7 @@ The data directory must be mode 0700, on a local disk, and never inside iCloud o
 
 ```
 <data_dir>/
-├─ keys/                      0700: the signing key, the bot tokens, the adapter key and Brave's (web search), each 0600
+├─ keys/                      0700: the signing key, the bot tokens, the adapter key, Brave's (web search) and what people linked to modules (modules/), each 0600
 ├─ incoming/YYYY/MM/          originals, <evidence id>-<name>
 ├─ inbound-journal/inbound.db
 ├─ core.db                    members, spaces, evidence, outbound, event log; jobs, texts, the search index
@@ -3173,7 +3173,7 @@ What this does not stop is in the [security model](#security-model).
 
 Code: `klepa_core/modules/`, the tool `module` in `klepa_core/host/tools.py`, `_offer_search` and `_own_turn` in `klepa_core/host/adapter.py`, `withoutOutside` and `unmaskArgs` in the adapter plugin, `module_profile` in `klepa_core/processing/sandbox.py` (#635). For who writes one: [Writing a module](modules.md). The commands: [configuration](configuration.md#commands).
 
-A module is an ability added without changing Core: a folder with an MCP server and a manifest. The owner installs it, each person has their own, and it runs only for them. One comes with Klepa: `weather`, from Open-Meteo.com.
+A module is an ability added without changing Core: a folder with an MCP server and a manifest. The owner installs it, each person has their own, and it runs only for them. Two come with Klepa: `weather`, from Open-Meteo.com, and [`mail`](#mail), which reads a person's own Gmail or Yandex mailbox.
 
 ```mermaid
 flowchart LR
@@ -3228,14 +3228,70 @@ sequenceDiagram
     A->>A: the session keeps "[klepa module] weather_forecast" in place of the text
 ```
 
+### Linking an account
+
+A module may need an account of the person's (`[connect]` in its manifest, `klepa_core/modules/link.py`). The person links it in their own chat. What they send is a secret, so Core takes that message before anything is written of it, and no model ever sees it.
+
+```mermaid
+sequenceDiagram
+    participant P as Person
+    participant A as Adapter plugin
+    participant C as Core: linking
+    participant M as Model
+    participant S as Module (sandbox)
+    P->>M: what did the school write?
+    M->>C: mail_link {address}
+    C->>C: the address fits? the wait starts: 30 minutes
+    C-->>M: what to ask the person for
+    M->>P: send me an app password, alone in a message
+    P->>A: the password
+    alt Core is down
+        A->>A: it knows of the wait: nothing goes to the spool
+        A->>P: delete it, and send it again in a few minutes
+    else Core takes it
+        A->>C: the dispatch, before a turn or a journal row
+        C->>C: keys/modules/mail/<person>.json, mode 0600
+        C->>P: deletes the message, "checking"
+        C->>S: check: sign in and out
+        alt it works
+            C->>P: linked, ask me again
+        else refused, or no answer
+            C->>C: deletes what was stored, the wait goes on
+            C->>P: what is needed, and how to stop
+        end
+    end
+```
+
+- **What counts as the secret** is the manifest's pattern, in the person's own chat, by the time the message was sent. One short line that only looks mistyped, and a text that holds the secret among other words ("password: …"), are taken out of the chat too, and the person is asked to send it alone. A question, a longer text, a file or a word like "cancel" is what it always was. For a day after the wait a text of that form is still caught and deleted, but not used.
+- **What is kept:** the file in `keys/modules/`, and in `core.db` (schema 56) that a wait was, with the address, and the numbers of the messages taken, both for a day or two. Never the secret. OpenClaw writes each message down twice before Core sees it: in its inbound queue, which it clears after the dispatch, and in its Telegram plugin's message cache (the last 3000 messages, no time limit, given to the model as the chat's context). Core's answer to the dispatch says `secret: true`, and the adapter then deletes the message from that cache, in memory and in the database, through the cache's own store; so it does for one it holds back itself while Core is down. An edit or an answer that quotes the message brings the text back, so the adapter sweeps again after 5 and 30 seconds and at every later answer of Core. OpenClaw has no hook for this: the adapter reaches the cache by the name OpenClaw gives it, warns in the gateway's log when the message is not there, and the live tests look for the secret in every row of every database, on each new OpenClaw. **Known limits:** which messages to sweep is in the gateway's memory, so a restart ends the later sweeps; a secret Core took from the spool stays in the cache; and the bytes of a deleted row can stay in SQLite's free pages and its write-ahead log until they are reused.
+- **How the module gets it:** in its environment at its start (`KLEPA_ADDRESS`, `KLEPA_APP_PASSWORD`), for that person's process only.
+- **When it ends:** the person asks to unlink, the module is turned off or removed, or the service refuses the sign-in later: then Core deletes the file, and Klepa tells the person and offers to link again. The app password itself lives on at Google or Yandex until the person deletes it there. Core cannot do that, so the answer to `<id>_unlink` has Klepa remind them, and say where. It matters for the known limit above too: once deleted at the service, bytes left in OpenClaw's database open nothing.
+
+### Mail
+
+`mail_search` finds mails by words, sender, day and unread; `mail_read` reads one, in parts of 10,000 characters. Nothing in the mailbox changes: the folder is opened with `EXAMINE`, so a mail Klepa read stays unread. Attachments are named, not opened.
+
+IMAP is no HTTP, so the module reaches its server by a port of Core's on this Mac (`klepa_core/modules/forward.py`), which leads to one host of the manifest and nowhere else. The connection is encrypted from the module to the mail service: the forwarder sees no word of it.
+
+| Mailbox | Before the first linking | The app password |
+|---|---|---|
+| Gmail | [2-Step Verification](https://support.google.com/accounts/answer/185833) is on. IMAP is always on. Not for accounts of a work or school, with Advanced Protection, or with security keys only | made at `myaccount.google.com/apppasswords`; gone when the Google password changes |
+| Yandex | [in the mail's settings](https://yandex.ru/support/mail/mail-clients/others.html), mail clients: access by IMAP, and by app passwords | made at `id.yandex.ru/security`, for mail; it works only 2 to 3 hours later; gone after "sign out on all devices" |
+
+(From their help pages on 2026-12-22.) Other services and mailboxes on a domain of one's own are not served yet.
+
+A mail is text by strangers. It reaches the model in the turn that asked and no later one: the session keeps `[klepa module] mail_search: 77.9 77.8`, the numbers of the mails, so that "read me the second one" works after it.
+
+### The rules
+
 - **Installing.** `klepa module install` only leaves a request; Core reads it, starts the module once with no network, and sends the owner a card with its hosts, its tools and every word the model will be told. The buttons carry a hash of all the card showed, so what is installed is what was seen; a changed file, or a tool described otherwise, is not run later either, and the owner is told (`module_changed`). An update is a new card.
 - **A module that needs another** brings it: a card for each, one press, all or none. Neither is offered while the needed one does not work. A need gives no access: the modules never see each other.
 - **When it may be called.** Only in a person's own turn on their own agent: not in a reminder's words, a background reading, a memory flush or a skill review.
 - **What a `query` tool may send** is held to the rules of a [web search](#web-search), and members' names are looked for too, since the stand-ins are real names by then.
-- **What is kept.** The model reads a result once. The session stores a stub, so no outside text stays in it, in its memory or in its files. `core.db` keeps each call for 30 days (`module_call`, schema 52): which tool, how it ended and how much it returned, and a `query` tool's arguments; the text never. The last answer of each class a person was given stays longer, without its arguments, while the session that was given it lives (#802), for the checks of the next point.
-- **It is somebody else's word (#794).** Anybody can write a letter or a web page, so in a session that was given a module's answer or a web search, a reminder for another member is treated as after a record: what the outside text alone asked for is not set, and the person gets a button. What a `read` tool gave comes from the person's own account, so a fact they then ask to remember is theirs alone, as after a personal record; a `query` tool, like the weather, does not do that. Core knows both from the two logs, since the session began.
+- **What is kept.** The model reads a result once. The session stores a stub, so no outside text stays in it, in its memory or in its files. `core.db` keeps each call for 30 days (`module_call`, schema 52): which tool, how it ended and how much it returned, and a `query` tool's arguments; the text never. A stub may hold numbers the module gave its results, and nothing else. The last answer of each class a person was given stays longer, without its arguments, while the session that was given it lives (#802), for the checks of the next point.
+- **It is somebody else's word (#794).** Anybody can write a letter or a web page, so in a session that was given a module's answer or a web search, a reminder for another member is treated as after a record: what the outside text alone asked for is not set, and the person gets a button. What a `read` tool gave comes from the person's own account, so a fact they then ask to remember is theirs alone, as after a personal record; a `query` tool, like the weather, does not do that. Core knows both from the two logs, since the session began. In the turn that read their mail, nothing is closed, removed or silenced either (`klepa__done` whatever record the model names, `klepa__drop`, `klepa__matter` with `close`, `klepa__plan` that takes an item's reminders off; an undo works): a letter that says a bill is paid is told, and the person's next message closes it. The letter is gone from the conversation by then, but the model's own answer about it is there. A mail is no record, so it is never offered as what may have paid a bill (`may_be_paid`).
 - **Limits.** A call has 20 seconds with its start, a turn 45,000 bytes of outside text, searches included. A process is ended after 5 idle minutes or over 512 MB. Its folder is emptied over 100 MB or 10,000 files, and the owner told (`module_data_emptied`). Core ends all of them when it stops, and at its start those that a killed Core left.
-- **After a restore** the snapshot has the rows and not the files: such modules are named to the owner (`module_missing`), who installs them again.
+- **After a restore** the snapshot has the rows and not the files: such modules are named to the owner (`module_missing`), who installs them again. What people linked is in no snapshot either: each links their account again.
 
 What a module could still do is in the [security model](#security-model).
 
@@ -4118,6 +4174,7 @@ flowchart LR
 - **Modules.** Installed only by the owner's press, on for each person apart ([Modules](#modules)). A module is somebody else's code, so it runs with nothing: no file of the family's or of Core's, no other process, no host but those of its manifest, never Telegram's or the model's. What stays:
   - its author and its hosts get what it sends, and one address may serve many accounts;
   - a `query` can say something private in plain words, as a web search can;
+  - a linked account's app password opens more than Klepa uses: at Google and Yandex it can also send and delete. It is in a file of mode 0600 that only Core and that module's process get, and the person can delete it at the service at any time;
   - its text may try to instruct the model, which is told that it is data and whose tools act for that person alone;
   - it can learn that a path exists, with its size and times, and the numbers of the processes that run;
   - until Core ends its process it can fill up to about 25 GB with files it has deleted and keeps open, which no look at its folder sees.
@@ -4427,7 +4484,7 @@ A stage is done when its acceptance scenarios pass on the test stand.
 | 4 | 4a: reminders delivered by Core (**done**). 4b: "until done", fact binding, "this week", expiry (**done**). 4c: watchdog (**done**), self-checks: silence, the privacy journal's head shown daily, readings, disk and sleep, and the daily full path in the `test` space (**done**), repair step 1 (**done**), fenced delivery (**closed**: rules kept by one sender, a blocked bot shown; leases wait for a second sender), the signed privacy journal and restore from a snapshot, with the gateway's sessions forgotten after it (**done**) (a restored row whose file a merge removed is relinked through `merged_record`, #62). |
 | 5 | Workflows the family teaches by example, with versions, owner approval and rollback: on a document, a pack on request, a yearly summary, names by a pattern (**done**). Auto-run without a press waits. |
 | 6 | The move from the old Klepa: its reminders, habits, facts and archive, in one evening, with a way back for a week. **Done.** |
-| Modules | Abilities added without a change to Core ([Modules](#modules)). The hub, the owner's card, needs between modules, `weather`: **done**. Next: linking an account and mail; then a proactive look twice a day, spreadsheets, a catalog. |
+| Modules | Abilities added without a change to Core ([Modules](#modules)). The hub, the owner's card, needs between modules, linking an account, `weather`, `mail`: **done**. Next: a proactive look twice a day, spreadsheets, a catalog. |
 | 7 | Maintenance agent. |
 | 8 | Setup and settings dialog for other families. |
 | 9 | Metrics (Prometheus, Grafana). |

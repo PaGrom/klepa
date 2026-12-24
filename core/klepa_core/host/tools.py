@@ -1747,7 +1747,7 @@ FILLS_SCHEMA: dict[str, Any] = {"type": "object", "additionalProperties": {"type
 def _module(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Awaitable[Outside]:
     if box.modules is None:
         raise ToolRefused("They have no modules.")
-    return box.modules.call(caller.person_id, caller.run_id, params["tool"], params["args"])
+    return box.modules.call(caller.person_id, caller.run_id, params["tool"], params["args"], chat_id=caller.chat_id)
 
 
 TOOLS: tuple[Tool, ...] = (

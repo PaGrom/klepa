@@ -229,8 +229,10 @@ def _bind_service_bot(cfg: Config) -> int:
 
 
 def _exclude_keys_from_backups(cfg: Config) -> None:
-    """keys/ and the bot tokens never go into Time Machine backups (spec 5.3), wherever the config keeps them."""
-    paths = [cfg.keys_dir]
+    """keys/ and the bot tokens never go into Time Machine backups (spec 5.3), wherever the config keeps them; nor does
+    modules/, where a module may keep what it read of a person's account (#635)."""
+    ensure_private_dir(cfg.modules_dir)  # tmutil refuses a path that is not there
+    paths = [cfg.keys_dir, cfg.modules_dir]
     for token_file in (cfg.token_file, cfg.service_token_file):
         if token_file is not None and not token_file.is_relative_to(cfg.keys_dir):
             paths.append(token_file)

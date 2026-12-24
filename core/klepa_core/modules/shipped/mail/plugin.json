@@ -1,0 +1,6 @@
+{
+  "name": "klepa-mail",
+  "version": "0.1.0",
+  "description": "Finds and reads mails in a person's Gmail or Yandex mailbox. It changes nothing there.",
+  "license": "MIT"
+}

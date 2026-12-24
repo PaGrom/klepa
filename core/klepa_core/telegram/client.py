@@ -315,6 +315,10 @@ class BotApi:
             params["reply_markup"] = reply_markup
         await self.call("editMessageText", params, timeout=30)
 
+    async def delete_message(self, chat_id: int, message_id: int) -> None:
+        """In a private chat a bot may delete the person's messages too, for two days after they were sent."""
+        await self.call("deleteMessage", {"chat_id": chat_id, "message_id": message_id}, timeout=30)
+
     async def pin_message(self, chat_id: int, message_id: int) -> None:
         """Pin one of the chat's messages, in the tab it stands in. In a private chat Telegram notifies of no pin."""
         params = {"chat_id": chat_id, "message_id": message_id, "disable_notification": True}

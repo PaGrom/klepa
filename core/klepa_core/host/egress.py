@@ -151,7 +151,7 @@ class EgressProxy:
         finally:
             await self.stop()
 
-    def _denied(self, target: Target, reason: str) -> None:
+    def denied(self, target: Target, reason: str) -> None:
         """Logged once per destination and reason every ten minutes. The event carries a hash of the name: a name
         may itself carry data. The service log, which stays on this Mac, names it, but for a quiet proxy."""
         digest = hashlib.sha256(target.host.encode()).hexdigest()[:12]
@@ -169,7 +169,7 @@ class EgressProxy:
         self.events.log("egress_denied", {"host_sha256": digest, "port": target.port, "reason": reason})
         log.info("egress: refused %s%s:%d (%s)", "" if self.quiet else f"{target.host} ", digest, target.port, reason)
 
-    async def _open(self, target: Target) -> Streams:
+    async def open(self, target: Target) -> Streams:
         key = (target.host, target.port)
         if key in self.allow:
             try:
@@ -209,28 +209,30 @@ class EgressProxy:
             method, uri, version = words
             if method.upper() == "CONNECT":
                 target = _authority(uri)
-                up_reader, up_writer = await self._open(target)
+                up_reader, up_writer = await self.open(target)
                 writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             else:
                 target, path = _absolute(uri)
-                up_reader, up_writer = await self._open(target)
+                up_reader, up_writer = await self.open(target)
                 headers = [line for line in lines[1:] if line and not line.lower().startswith(_HOP_BY_HOP)]
                 request = "\r\n".join([f"{method} {path} {version}", *headers, "Connection: close", "", ""])
                 up_writer.write(request.encode("latin-1"))
         except Refused as exc:
             if target is not None and exc.status == 403:
-                self._denied(target, exc.reason)
+                self.denied(target, exc.reason)
             reason = "Forbidden" if exc.status == 403 else "Bad Request" if exc.status == 400 else "Bad Gateway"
             writer.write(f"HTTP/1.1 {exc.status} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode())
             await writer.drain()
             return
+        with contextlib.closing(up_writer):
+            await self.carry((reader, writer), (up_reader, up_writer))
+
+    async def carry(self, near: Streams, far: Streams) -> None:
+        """What each side says to the other, until both are done."""
         last = [self.mono()]  # the last byte either way
-        try:
-            async with asyncio.TaskGroup() as tasks:
-                tasks.create_task(self._copy(reader, up_writer, last))
-                tasks.create_task(self._copy(up_reader, writer, last))
-        finally:
-            up_writer.close()
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(self._copy(near[0], far[1], last))
+            tasks.create_task(self._copy(far[0], near[1], last))
 
     async def _copy(self, source: asyncio.StreamReader, sink: asyncio.StreamWriter, last: list[float]) -> None:
         while True:

@@ -203,6 +203,16 @@ async def test_a_server_request_is_declined(tmp_path):
         ),
         ("def call(name, args, id): send(id=id, error=5)", Answer("", error=True)),
         ("def call(name, args, id): return {'structuredContent': {}}", Answer("", error=False)),
+        (
+            "def call(name, args, id): return text('no', isError=True, structuredContent={'link': 'refused'})",
+            Answer("no", error=True, link_refused=True),
+        ),
+        ("def call(name, args, id): return text('a', structuredContent={'link': ['x']})", Answer("a", error=False)),
+        (
+            "def call(name, args, id): return text('a', structuredContent={'items': ['1.2', 5, 'x']})",
+            Answer("a", error=False, items=("1.2", "x")),
+        ),
+        ("def call(name, args, id): return text('a', structuredContent={'items': 'abc'})", Answer("a", error=False)),
     ],
 )
 async def test_an_error_result_is_outside_text(tmp_path, body, answer):
