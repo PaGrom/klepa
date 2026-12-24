@@ -667,7 +667,7 @@ class ServiceBot:
         chat = msg.get("chat") or {}
         sender = callback.get("from") or {}
         action_id = button_id(callback.get("data"))
-        valid, expired, double_tap = False, False, False
+        valid, expired, double_tap, stays = False, False, False, False
         action, outbound_key = "status", ""
         on_card = self._is_owner(chat, sender) and self._is_card(int(chat["id"]), msg.get("message_id"))
         if self._is_owner(chat, sender):
@@ -706,7 +706,8 @@ class ServiceBot:
         elif valid and action.startswith(MODULE_ACTION):
             gone = self.cfg.locale.service_text("module_gone")
             answer = await self.on_module(action) if self.on_module is not None else gone
-            self.outbox.enqueue_text(f"module:{action_id}", int(chat["id"]), answer)
+            key = f"module:{action_id}:{callback['id']}" if stays else f"module:{action_id}"
+            self.outbox.enqueue_text(key, int(chat["id"]), answer)
         elif valid and action == "restore_done" and self.on_restore_done is not None:
             self.outbox.enqueue_text(
                 f"restore_left:{action_id}", int(chat["id"]), self.cfg.locale.service_text("restore_left")

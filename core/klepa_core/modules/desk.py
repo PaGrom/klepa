@@ -261,7 +261,9 @@ class ModuleDesk:
             self.bot.say(f"module_card:{request.name}:{one.id}:{asked[:16]}", text)
         action = f"{MODULE_ACTION}{request.name}:{asked}"
         buttons = [(self._say(f"module_{choice}_button"), f"{action}:{choice}") for choice in choices]
-        self.bot.ask(f"module_card:{request.name}:{bundle.id}", texts[-1], [buttons[:-2], buttons[-2:]])
+        self.bot.ask(
+            f"module_card:{request.name}:{bundle.id}", texts[-1], [row for row in (buttons[:-2], buttons[-2:]) if row]
+        )
         self.events.log("module_card_sent", {"modules": list(request.modules)})
         return None
 
@@ -336,8 +338,9 @@ class ModuleDesk:
             return self._say("module_changed")
         if choice == MODULE_DETAILS:
             *first, last = await asyncio.to_thread(self._cards, request, bundles, tools, self._there())
+            press = secrets.token_hex(8)  # the button stays, and each press is answered
             for card in first:
-                self.bot.say(f"module_details:{request.name}:{card.bundle.id}:{shown[:16]}", card.details())
+                self.bot.say(f"module_details:{request.name}:{card.bundle.id}:{press}", card.details())
             return last.details()
         bundle = bundles[-1]
         if not self._still(bundles):

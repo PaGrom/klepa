@@ -472,6 +472,7 @@ module_card_provider = "Те, що вона так дізнається, отр�
 module_card_same = "Клепа зможе те саме, що й раніше. Під'єднуватиметься туди ж."
 module_card_new_hosts = "Нове: зможе під'єднуватися ще й до {hosts}."
 module_card_new_tools = "Нове: {tools}."
+module_card_first_account = "Нове: попросить дані для входу в акаунт."
 module_card_new_account = "Нове: дані для входу потрібні інші, тож акаунт доведеться під'єднати знову."
 module_card_new_words = "Змінилося те, що про нього сказано моделі: дивись «Докладніше»."
 module_card_details = "{title}, докладно\n\nВерсія {version}. Автор: {author}. {source}"

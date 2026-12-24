@@ -462,6 +462,7 @@ module_card_provider = "Ono što tako sazna dobija i {provider}: Klepa radi na n
 module_card_same = "Klepa će moći isto što i do sada. Povezivaće se na ista mesta."
 module_card_new_hosts = "Novo: moći će da se poveže i sa {hosts}."
 module_card_new_tools = "Novo: {tools}."
+module_card_first_account = "Novo: tražiće podatke za prijavu na nalog."
 module_card_new_account = "Novo: podaci za prijavu su drugačiji, pa nalog treba ponovo povezati."
 module_card_new_words = "Promenilo se ono što je modelu rečeno o njemu: pogledaj „Detaljnije“."
 module_card_details = "{title}, detaljno\n\nVerzija {version}. Autor: {author}. {source}"

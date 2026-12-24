@@ -439,6 +439,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "module_card_same": (),
     "module_card_new_hosts": ("hosts",),
     "module_card_new_tools": ("tools",),
+    "module_card_first_account": (),
     "module_card_new_account": (),
     "module_card_new_words": (),
     "module_card_details": ("title", "version", "author", "source"),

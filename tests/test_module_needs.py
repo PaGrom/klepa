@@ -194,6 +194,7 @@ async def test_the_budget_counts_all_of_them(stand, make, monkeypatch):
     ask(stand, read_bundle(folder, forbidden_hosts=()), make("aa", {"bb": ">=0.1"}))
     await stand.desk.look()
     assert list(stand.buttons()) == ["No", "Details"]
+    assert all(stand.sent()[-1][1]["reply_markup"]["inline_keyboard"])  # no empty row
 
 
 async def test_the_plan_is_made_again_at_the_press(stand, make):

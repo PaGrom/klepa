@@ -110,9 +110,13 @@ class Card:
             found.append(self._say("new_hosts", hosts=", ".join(hosts)))
         if tools := [rule.name for rule in new.tools if rule not in old.tools]:
             found.append(self._say("new_tools", tools=", ".join(tools)))
-        if new.connect is not None and (old.connect is None or old.connect.names != new.connect.names):
+        if new.connect is not None and old.connect is None:
+            found.append(self._say("first_account"))
+        elif new.connect is not None and old.connect is not None and old.connect.names != new.connect.names:
             found.append(self._say("new_account"))
-        if not found and list(self.before.words) != module_lines(described(new, self.tools)):
+        words = module_lines(described(new, self.tools))
+        # new tools and accounts bring words of their own; a stranger's other words are news beside any other
+        if (not found and list(self.before.words) != words) or (not self.own and {*self.before.words} - {*words}):
             found.append(self._say("new_words"))
         return found or [self._say("same")]
 

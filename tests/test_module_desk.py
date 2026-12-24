@@ -481,9 +481,22 @@ async def test_an_update_says_what_is_new(stand):
     )
     await stand.desk.look()
     text = stand.last()
-    for part in ("New: it can connect to more.example.org too", "New: touch", "New: it asks for an account"):
+    for part in ("New: it can connect to more.example.org too", "New: touch", "New: it asks for an account of yours"):
         assert part in text, part
     assert "same as before" not in text
+    assert "linked anew" not in text  # there was none before
+
+
+async def test_other_words_are_not_hidden_behind_another_news(stand):
+    stand.ask()
+    await stand.desk.look()
+    await stand.press("Only me")
+
+    stand.listed = [{**LISTED, "description": "Something else."}]
+    stand.ask("more", change=[('"api.example.org:443"]', '"api.example.org:443", "more.example.org:443"]')])
+    await stand.desk.look()
+    assert "New: it can connect to more.example.org too" in stand.last()
+    assert "What the model is told of it has changed" in stand.last()
 
 
 async def test_an_update_of_lost_files_is_a_whole_card(stand):
@@ -648,8 +661,10 @@ async def test_the_service_bot_passes_the_press_and_says_the_answer(stand, servi
         for update in await service_api.get_updates(None, 0):
             await stand.bot.handle(update)
 
-    await press(more)
-    assert "api.example.org:443" in stand.last()
+    for press_number in (1, 2):  # scrolled away, they ask again
+        await press(more)
+        details = [item for _, item in stand.sent() if "api.example.org:443" in item["text"]]
+        assert len(details) == press_number
     assert stand.conn.execute("SELECT COUNT(*) FROM button_action WHERE used_at IS NOT NULL").fetchone()[0] == 0
     assert stand.store.people("demo") == []
     await press(me)

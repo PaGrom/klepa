@@ -439,6 +439,7 @@ module_card_provider = "What she learns this way goes to {provider} too: Klepa w
 module_card_same = "Klepa will be able to do the same as before. It connects to the same places."
 module_card_new_hosts = "New: it can connect to {hosts} too."
 module_card_new_tools = "New: {tools}."
+module_card_first_account = "New: it asks for an account of yours."
 module_card_new_account = "New: it asks for an account in another way, so it has to be linked anew."
 module_card_new_words = "What the model is told of it has changed: see Details."
 module_card_details = "{title}, in detail\n\nVersion {version}. Author: {author}. {source}"
