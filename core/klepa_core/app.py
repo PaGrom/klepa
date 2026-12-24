@@ -1629,7 +1629,13 @@ async def run_service(
                     conn, outbox, cfg.locale, {member.person_id: member for member in cfg.members}, reminders, events
                 )
                 notices = Notices(  # bills PR 2a: what a fresh filing did, once per sender, "Not needed" for both
-                    conn, outbox, cfg.locale, {member.person_id: member for member in cfg.members}, reminders, events
+                    conn,
+                    outbox,
+                    cfg.locale,
+                    {member.person_id: member for member in cfg.members},
+                    reminders,
+                    events,
+                    alerts=alerts,
                 )
                 nudges = Nudges(  # bills PR 2b: each morning's bills to pay, one message, a ✅ per bill
                     conn, outbox, cfg.locale, {member.person_id: member for member in cfg.members}, reminders, events

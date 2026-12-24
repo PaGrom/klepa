@@ -580,6 +580,7 @@ alert_talk_reset_failed = "⚠️ Jezgro ne može da započne iznova razgovor č
 alert_notes_still_off = "⚠️ Posle vraćanja Jezgro nije uspelo da pregleda beleške jednog člana i ukloni ono što je trebalo zaboraviti, pa ih Klepa zasad ne koristi. Novi pokušaj je svake noći. Proveri gateway:\n{klepa} host status --config {config}"
 alert_jobs_not_starting = "⚠️ Gateway odbija da pokrene Klepin rad u pozadini: čitanje fotografija i skenova, traženje činjenica i rokova u dokumentima, pregled nedelje. Pokušaću ponovo kasnije; proveri gateway:\n{klepa} host status --config {config}"
 alert_botapi_down = "⚠️ Klepin sopstveni Telegram server ne odgovara: poruke porodičnom botu čekaju u Telegramu, najviše jedan dan. macOS ponovo pokreće server. Ako se sam ne podigne, restartuj Mac."
+alert_notice_set_aside = "⚠️ Nisam uspela da sastavim poruku o tome šta sam uradila po dokumentu, pa neko to još ne zna. Ostale poruke su poslate, a ovu ću pokušati ponovo. Ako se to ponovi, to je moj kvar: reci onome ko se brine o meni."
 alert_topics_unavailable = "⚠️ Kartice u četovima sa Klepom nisu uključene: poruke idu bez kartica."
 service_bot_refused = "⚠️ Servisni bot ne radi: Telegram ne prihvata njegov token. Upozorenja o Klepi ne stižu do tebe, kao ni poruka Stražara ako Klepa stane. Uzmi važeći token bota od @BotFather, upiši ga u\n{path}\ni pokreni\n{klepa} service restart --config {config}"
 service_bot_taken = "⚠️ Poruke servisnog bota čita drugi program, pa njegova dugmad i /status ne rade. Upozorenja i dalje stižu. Zaustavi taj program ili mu daj posebnog bota."

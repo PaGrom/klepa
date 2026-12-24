@@ -619,6 +619,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_notes_still_off": ("klepa", "config"),
     "alert_jobs_not_starting": ("klepa", "config"),
     "alert_botapi_down": (),
+    "alert_notice_set_aside": (),
 }
 # Background reading's progress (2026-12-01): each text and the fields it must name; units after a number ("21
 # pages") and after "of N" ("of 21 pages"), whose form some languages choose by N differently.

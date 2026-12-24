@@ -16,11 +16,13 @@ import secrets
 import sqlite3
 import time as _time
 from collections.abc import Callable, Collection, Mapping, Sequence
+from contextlib import suppress
 from datetime import UTC, date, datetime
 from typing import Any
 
 from . import matters
 from .aio import sleep_or_stop
+from .alerts import Alerts
 from .buttons import callback_data, named_labels
 from .config import Member
 from .db import transaction
@@ -241,6 +243,17 @@ class _Move:
         return of(self.before) != of(self.after) and of(self.before) != of(self.now)
 
 
+class _Rehearsed(Exception):
+    """The message could be made; its transaction is rolled back."""
+
+
+def _by_thing(effects: Sequence[sqlite3.Row]) -> list[list[sqlite3.Row]]:
+    things: dict[int, list[sqlite3.Row]] = {}
+    for row in effects:
+        things.setdefault(int(row["item_id"]), []).append(row)
+    return list(things.values())
+
+
 class Notices:
     def __init__(
         self,
@@ -252,11 +265,14 @@ class Notices:
         events: EventLog,
         *,
         clock: Callable[[], float] = _time.time,
+        alerts: Alerts | None = None,
     ) -> None:
         self.conn, self.outbox, self.locale, self.members = conn, outbox, locale, members
+        self.alerts = alerts
         self.reminders, self.events, self.clock = reminders, events, clock
         self.owner = next(person for person, member in members.items() if member.role == "owner")
         self._failing: set[str] = set()  # the steps whose last run failed
+        self._aside: set[int | str] = set()  # effects and records whose line could not be made, each logged once (#913)
         reminders.before_firing = self.before_reminder
 
     async def run(self, stop: asyncio.Event) -> None:
@@ -302,7 +318,12 @@ class Notices:
         sent = 0
         people: dict[str, list[sqlite3.Row]] = {}
         for row in effects:
-            for person in sorted(self._concerned(row, sender)):
+            try:
+                concerned = self._concerned(row, sender)
+            except Exception as exc:
+                self._set_aside(sender, [int(row["id"])], exc)
+                continue
+            for person in sorted(concerned):
                 people.setdefault(person, []).append(row)
         for person, theirs in people.items():
             if person not in self.members:
@@ -310,10 +331,48 @@ class Notices:
             untold = [row for row in theirs if int(row["id"]) not in self._told(person)]
             if not untold or (person != sender and self._quiet(now)):
                 continue
-            untold, moves = self._moves(person, untold, now, at_once)
-            if untold:
-                sent += self._tell(person, sender, untold, now, moves)
+            sent += self._tell_what_can_be(person, sender, untold, now, at_once)
         return sent
+
+    def _tell_what_can_be(
+        self, person: str, sender: str, effects: list[sqlite3.Row], now: float, at_once: bool
+    ) -> int:  # fmt: skip
+        """One message of all of it; if it cannot be made, one of the things whose own can be, each tried alone with
+        nothing sent. The others are set aside: they keep nobody's notice back, and are tried again at each pass until
+        they are too old to tell (#913)."""
+
+        def tell(rows: list[sqlite3.Row], rehearse: bool = False) -> int:
+            ready, moves = self._moves(person, rows, now, at_once)
+            return self._tell(person, sender, ready, now, moves, rehearse) if ready else 0
+
+        with suppress(Exception):
+            return tell(effects)
+        good: list[sqlite3.Row] = []
+        for rows in _by_thing(effects):
+            try:
+                with suppress(_Rehearsed):
+                    tell(rows, rehearse=True)
+                good += rows
+            except Exception as exc:
+                self._set_aside(person, [int(row["id"]) for row in rows], exc)
+        try:
+            return tell(good)
+        except Exception as exc:  # each can be told, and all of them cannot
+            self._set_aside(person, [int(row["id"]) for row in good], exc)
+            return 0
+
+    def _set_aside(self, person: str, which: Collection[int | str], exc: Exception) -> None:
+        """A notice that cannot be made: logged once with the ids alone, and the owner hears that there is one. A
+        database that does not answer is no fault of the notice: the step fails, and all of it is tried again."""
+        if isinstance(exc, sqlite3.OperationalError):
+            raise exc
+        if not (new := set(which) - self._aside):
+            return
+        self._aside |= new
+        error = type(exc).__name__
+        self.events.log("notice_set_aside", {"person": person, "which": sorted(new, key=str), "error": error})
+        if self.alerts is not None:
+            self.alerts.raise_("notice_set_aside", error=error)
 
     def before_reminder(self, item: int, due: float) -> bool:
         """A reminder of the item is due: may it go now? The notices of the fresh filings that made the item or moved it
@@ -400,7 +459,10 @@ class Notices:
                 continue  # what else they sent may fail too, and is told with it
             if any(now - float(row["text_since"] or 0) < READING_SECONDS for row in rows):
                 continue  # it may be filed after all
-            sent += self._tell_unfiled(sender, rows, now)
+            try:
+                sent += self._tell_unfiled(sender, rows, now)
+            except Exception as exc:
+                self._set_aside(sender, [str(row["id"]) for row in rows], exc)
         return sent
 
     def _told_unfiled(self, record: str) -> bool:
@@ -660,7 +722,7 @@ class Notices:
 
     def _tell(
         self, person: str, sender: str, effects: list[sqlite3.Row], now: float,
-        moves: Mapping[int, _Move | None] | None = None,
+        moves: Mapping[int, _Move | None] | None = None, rehearse: bool = False,
     ) -> int:  # fmt: skip
         chat = self.members[person].telegram_id
         lines, added = self._lines(person, sender, effects, moves)
@@ -699,6 +761,8 @@ class Notices:
                 "VALUES (?, 'fresh', ?, ?, 'sent', ?, ?)",
                 (person, json.dumps([int(row["id"]) for row in effects]), key, now, now),
             )
+            if rehearse:
+                raise _Rehearsed
         self.events.log("filing_told", {"person": person, "effects": len(effects)})
         return sent
 
@@ -754,7 +818,8 @@ class Notices:
             own = own and (mine or of["record_space"] == "shared")
             own = own and all(self._says_it(str(said), person, move) for move in its_moves)
             # of two of the same moment the words may name one alone
-            when = [self._moment(item) for item in (*(move.item for move in its_moves), *items.values())]
+            others = [item for number, item in items.items() if number not in {int(m.item["id"]) for m in its_moves}]
+            when = [self._moment(item) for item in (*(move.item for move in its_moves), *others)]
             own = own and all(when.count(self._moment(move.item)) == 1 for move in its_moves)
             own = own and not self._waits(filing, effects)
             if own:
@@ -916,22 +981,13 @@ class Notices:
             )
             if int(row["id"]) not in told
         ]
+        ours, rows = self._ours(rows)
         if not rows:
             return False
-        ours = [
-            row
-            for row in rows
-            if self.owner in self._concerned(row, str(row["sender"])) and self._sees(self.owner, int(row["item_id"]))
-        ]
+        text = self._caught_up(ours)
         key = f"catchup:{rows[0]['id']}-{rows[-1]['id']}"
         with transaction(self.conn):
-            sent = False
-            if ours:
-                lines, _ = self._lines(self.owner, None, ours)
-                if lines:  # all of it dropped since: nothing to say (re-review)
-                    short = len(lines) <= CATCHUP_LINES
-                    text = "\n".join(lines) if short else self._catchup_text(ours)
-                    sent = bool(text) and self.outbox.enqueue_text(key, self.members[self.owner].telegram_id, text)
+            sent = bool(text) and self.outbox.enqueue_text(key, self.members[self.owner].telegram_id, text)
             self.conn.execute(  # all of them told, the ones that are not the owner's too: never told after
                 "INSERT INTO filing_notice(person_id, mode, effects, outbound_key, state, created_at, sent_at) "
                 "VALUES (?, 'catchup', ?, ?, 'sent', ?, ?)",
@@ -939,6 +995,40 @@ class Notices:
             )
         self.events.log("catchup_told", {"effects": len(rows), "told": len(ours)})
         return sent
+
+    def _ours(self, rows: list[sqlite3.Row]) -> tuple[list[sqlite3.Row], list[sqlite3.Row]]:
+        """What concerns the owner, and all that is told by it; without the things whose line cannot be made (#913)."""
+        ours: list[sqlite3.Row] = []
+        aside: set[int] = set()
+
+        def broken(some: list[sqlite3.Row], exc: Exception) -> None:
+            which = [int(row["id"]) for row in some]
+            self._set_aside(self.owner, which, exc)
+            aside.update(which)
+
+        for row in rows:
+            try:
+                if self.owner in self._concerned(row, str(row["sender"])) and self._sees(
+                    self.owner, int(row["item_id"])
+                ):
+                    ours.append(row)
+            except Exception as exc:
+                broken([row], exc)
+        try:
+            self._caught_up(ours)
+        except Exception:
+            for some in _by_thing(ours):
+                try:
+                    self._caught_up(some)
+                    self._catchup_text(some)
+                except Exception as exc:
+                    broken(some, exc)
+        return [row for row in ours if int(row["id"]) not in aside], [r for r in rows if int(r["id"]) not in aside]
+
+    def _caught_up(self, ours: list[sqlite3.Row]) -> str:
+        """Empty when all of it was dropped since: nothing to say (re-review)."""
+        lines = self._lines(self.owner, None, ours)[0]
+        return "\n".join(lines) if len(lines) <= CATCHUP_LINES else self._catchup_text(ours)
 
     def _gone_through(self, told: Collection[int]) -> int:
         """The documents filed silently since the last such message: the family's, the owner's own, and those whose

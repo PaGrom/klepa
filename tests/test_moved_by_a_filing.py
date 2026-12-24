@@ -1063,3 +1063,25 @@ def test_a_repeat_nobody_can_read_keeps_nobodys_notice_back(chat):  # noqa: F811
     said = "\n".join(text for _, text in texts(chat))
     assert MOVED in said
     assert "“Drops” is now on 3 February at 21:00" in said
+
+
+def test_a_reminder_nobody_can_read_keeps_nobodys_notice_back(chat):  # noqa: F811
+    """#913."""
+    visit = there(chat)
+    drops = there(chat, text="Drops", repeat={"kind": "daily"}, remind=[{}])
+    filing(chat, {"id": drops, "time": "21:00"}, said=None)
+    filing(chat, {"id": visit, "date": "2027-02-05"}, said=None)
+    chat.conn.execute("UPDATE reminder SET rule = '{}' WHERE item_id = ?", (int(drops[1:]),))
+    assert [text for _, text in texts(chat)] == [f"{MOVED} I will remind you on 4 February at 19:00."]
+
+
+def test_words_of_a_filing_that_paid_a_day_and_moved_the_thing(chat):  # noqa: F811
+    """One thing is not two of the same moment."""
+    drops = there(chat, repeat={"kind": "daily"}, until="2027-02-10", remind=[{}])
+    said = "The drops of 3 February at 10:00 are paid, and they go on until 12 February."
+    filing(chat, {"id": drops, "until": "2027-02-12"}, said=said)
+    chat.conn.execute(
+        "INSERT INTO filing_effect(filing_id, kind, item_id, line, created_at) "
+        "SELECT filing_id, 'closed', item_id, 'paid', created_at FROM filing_effect"
+    )
+    assert texts(chat) == [(OWNER, said)]
