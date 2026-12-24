@@ -33,6 +33,15 @@ fields = [
   { name = "app_password", kind = "secret", pattern = "[a-z]{4} ?[a-z]{4} ?[a-z]{4} ?[a-z]{4}", help = "16 letters" },
 ]
 """
+ABOUT = """\
+[about.en]
+title = "Lookout"
+ask = "Lookout: may Klepa look around?"
+does = "She will look at a place when you ask."
+does_not = "She will not touch anything."
+accounts = "Any lookout will do."
+next = "\u201cLook at the sea\u201d."
+"""
 SERVER = {"type": "stdio", "command": "python3", "args": ["${PLUGIN_ROOT}/server.py"]}
 
 

@@ -4,7 +4,10 @@ import pytest
 
 from klepa_core.called import asks, asks_for, called, called_all, is_name_of, says_for_all
 from klepa_core.host.tools import _stems, names, same_but_for_the_time
-from klepa_core.locale import load_locale
+from klepa_core.locale import available_locales, load_locale
+from klepa_core.modules.bundle import read_bundle
+from klepa_core.modules.card import Card
+from klepa_core.modules.desk import SHIPPED, ships
 from klepa_core.search import find, index_names, index_pages
 from klepa_core.spaces import is_private_caption
 
@@ -802,3 +805,34 @@ def test_for_everyone_stands_in_what_was_said_in_any_language(said):
 @pytest.mark.parametrize("said", ["", "запомни: мастер в субботу", "запомни для меня", "everyone knows", "все дома"])
 def test_for_everyone_does_not_stand_in_what_was_said(said):
     assert not says_for_all(said)
+
+
+def card_of(module, language, provider="openai"):
+    bundle = read_bundle(SHIPPED / module, forbidden_hosts=()).named(language)
+    tools = {rule.name: {"class": rule.cls, "description": "", "schema": {"type": "object"}} for rule in bundle.tools}
+    return Card(load_locale(language), bundle, tools, source=module, own=ships(bundle), provider=provider)
+
+
+def test_the_mail_card_is_the_one_the_owner_agreed_to():
+    """#879, 2026-12-24; the provider's name is the install's own."""
+    assert card_of("mail", "ru").text().split("\n") == [
+        "📬 Почта: разрешить Клепе её читать?",
+        "",
+        "Она сможет найти письмо и прочитать его, когда её об этом попросят.",
+        "Отправлять, удалять и помечать прочитанным она не будет.",
+        "",
+        "Подходят Gmail и Яндекс. Каждый подключает свой ящик сам, и письма Клепа показывает только ему.",
+        "То, что она так узнает, получит и OpenAI: Клепа работает на их модели. Так со всем, что она читает.",
+    ]
+    assert "Anthropic" in card_of("mail", "ru", "anthropic").text()
+
+
+@pytest.mark.parametrize("module", sorted(path.name for path in SHIPPED.iterdir() if (path / "plugin.json").is_file()))
+def test_a_module_of_klepas_own_speaks_every_language(module):
+    bundle = read_bundle(SHIPPED / module, forbidden_hosts=())
+    assert set(bundle.about) == set(available_locales())
+    for language in bundle.about:
+        assert set(bundle.about[language]) == set(bundle.about["en"])
+        for one in () if bundle.connect is None else (*bundle.connect.plain, bundle.connect.secret):
+            assert language == "en" or language in one.helps, (language, one.name)
+        assert card_of(module, language).fits()

@@ -1,6 +1,6 @@
 id = "mail"
-version = "0.1.0"
-klepa = ">=1.0,<2"
+version = "0.1.1"
+klepa = ">=1.1,<2"
 kind = "ability"
 scope = "personal"
 title = "Mail"
@@ -27,7 +27,12 @@ name = "address"
 kind = "text"
 pattern = "[a-zA-Z0-9.!#$%&'*+/=_-]{1,64}@[a-zA-Z0-9.-]{4,40}"
 ends = ["@gmail.com", "@googlemail.com", "@ya.ru", "@yandex.ru", "@yandex.com", "@yandex.by", "@yandex.kz", "@yandex.uz", "@yandex.ua", "@yandex.com.tr"]
-help = "the person's address at Gmail or Yandex; other mailboxes are not served yet"
+
+[connect.fields.help]
+en = "the person's address at Gmail or Yandex; other mailboxes are not served yet"
+ru = "адрес почты в Gmail или Яндексе; другие ящики пока не подходят"
+sr = "adresa na Gmailu ili Yandexu; druga sandučad za sada ne odgovaraju"
+uk = "адреса пошти в Gmail або Яндексі; інші скриньки поки не підходять"
 
 [[connect.fields]]
 name = "app_password"
@@ -39,3 +44,35 @@ en = "an app password for mail, 16 letters. Google: myaccount.google.com/apppass
 ru = "пароль приложения для почты, 16 букв. Google: myaccount.google.com/apppasswords. Яндекс: id.yandex.ru/security, и разрешите IMAP в настройках почты; новый заработает через 2–3 часа"
 sr = "lozinka aplikacije za poštu, 16 slova. Google: myaccount.google.com/apppasswords. Yandex: id.yandex.ru/security, i dozvolite IMAP u podešavanjima pošte; nova radi posle 2–3 sata"
 uk = "пароль застосунку для пошти, 16 літер. Google: myaccount.google.com/apppasswords. Яндекс: id.yandex.ru/security, і дозвольте IMAP у налаштуваннях пошти; новий запрацює за 2–3 години"
+
+[about.en]
+title = "Mail"
+ask = "📬 Mail: may Klepa read it?"
+does = "She can find a mail and read it when she is asked to."
+does_not = "She will not send, delete or mark anything as read."
+next = "“Link my mail”, and your address."
+accounts = "Gmail and Yandex will do. Each person links their own mailbox, and Klepa shows the mails only to them."
+
+[about.ru]
+title = "Почта"
+ask = "📬 Почта: разрешить Клепе её читать?"
+does = "Она сможет найти письмо и прочитать его, когда её об этом попросят."
+does_not = "Отправлять, удалять и помечать прочитанным она не будет."
+next = "«Подключи мою почту» и свой адрес."
+accounts = "Подходят Gmail и Яндекс. Каждый подключает свой ящик сам, и письма Клепа показывает только ему."
+
+[about.sr]
+title = "Pošta"
+ask = "📬 Pošta: dozvoliti Klepi da je čita?"
+does = "Moći će da nađe pismo i pročita ga kad je neko to zamoli."
+does_not = "Neće slati, brisati ni označavati kao pročitano."
+next = "„Poveži moju poštu“ i svoju adresu."
+accounts = "Odgovaraju Gmail i Yandex. Svako sam povezuje svoje sanduče, i Klepa pisma pokazuje samo njemu."
+
+[about.uk]
+title = "Пошта"
+ask = "📬 Пошта: дозволити Клепі її читати?"
+does = "Вона зможе знайти лист і прочитати його, коли її про це попросять."
+does_not = "Надсилати, видаляти й позначати прочитаним вона не буде."
+next = "«Під'єднай мою пошту» і свою адресу."
+accounts = "Підходять Gmail і Яндекс. Кожен під'єднує свою скриньку сам, і листи Клепа показує лише йому."

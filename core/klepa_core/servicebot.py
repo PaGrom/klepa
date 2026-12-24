@@ -41,6 +41,7 @@ _MODEL_ACTION = "model:"
 _UPGRADE_ACTION = "upgrade:"
 _LATER_ACTION = "upgrade_later:"
 MODULE_ACTION = "module:"  # a module's card (#635): module:<request>:<hash of what it showed>:<choice>
+MODULE_DETAILS = "more"  # the one choice that decides nothing: the card and its buttons stay
 _LABEL_CHARS = 64
 STARTING_HELD_SECONDS = 60.0  # the "upgrading" line waits for the job to start, launchctl's own tries included
 DEAD_EVERY = 24 * 3600.0  # a dead service bot is told by the family bot, once a day per reason (#228)
@@ -679,15 +680,18 @@ class ServiceBot:
                 and self.outbox.message_id(str(row["outbound_key"])) == msg.get("message_id")
             ):
                 outbound_key = str(row["outbound_key"])
-                # one press per message: its other buttons are spent with it, and all of them go grey (#183)
-                claimed = self.conn.execute(
-                    "UPDATE button_action SET used_at=? WHERE outbound_key=? AND used_at IS NULL",
-                    (utc_now_iso(), outbound_key),
-                )
-                expired = float(row["expires_at"]) <= self.clock()
-                valid = claimed.rowcount > 0 and not expired
                 action = str(row["action"])
-                if not on_card:  # the card gets new ones with its text
+                stays = action.startswith(MODULE_ACTION) and action.endswith(f":{MODULE_DETAILS}")
+                expired = float(row["expires_at"]) <= self.clock()
+                # one press per message: its other buttons are spent with it, and all of them go grey (#183)
+                claimed = 1
+                if not stays:
+                    claimed = self.conn.execute(
+                        "UPDATE button_action SET used_at=? WHERE outbound_key=? AND used_at IS NULL",
+                        (utc_now_iso(), outbound_key),
+                    ).rowcount
+                valid = claimed > 0 and not expired
+                if not on_card and not stays:  # the card gets new ones with its text
                     self.outbox.retire_buttons(outbound_key, int(chat["id"]), None if expired else action_id)
         else:
             self._rejected(sender)

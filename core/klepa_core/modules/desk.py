@@ -26,12 +26,12 @@ from ..aio import sleep_or_stop
 from ..config import BRAVE_API, OPENAI_HOSTS, Config
 from ..db import owner_service_chat
 from ..events import EventLog
-from ..locale import Locale
 from ..processing.jobs import remove as remove_folder
-from ..servicebot import MODULE_ACTION, ServiceBot
+from ..servicebot import MODULE_ACTION, MODULE_DETAILS, ServiceBot
 from ..signing import canonical_json
 from .budget import TOKEN_BUDGET, module_lines, modules_part, person_cost
 from .bundle import ID, Bundle, BundleRefused, copy_bundle, digest, pinned, read_bundle
+from .card import Before, Card, fits
 from .needs import MAX_PLAN, NeedsRefused, needed_by, needs_of, plan
 from .process import ModuleProcess
 from .schema import plain
@@ -39,7 +39,6 @@ from .store import REQUESTS, Installed, ModuleStore, described
 
 LOOK_SECONDS = 3.0
 HALF_WRITTEN_SECONDS = 3600.0
-CARD_UNITS = 4000  # Telegram takes 4096 UTF-16 units in one message
 SOURCE_CHARS = 100
 SHIPPED = Path(__file__).parent / "shipped"
 _NAME = re.compile(r"[0-9a-f]{16}")
@@ -116,49 +115,9 @@ def source_name(folder: Path) -> str:
     return name.strip()[:SOURCE_CHARS] or "?"
 
 
-def card_text(
-    locale: Locale,
-    bundle: Bundle,
-    tools: Mapping[str, Any],
-    *,
-    source: str,
-    old: str | None,
-    others: Sequence[Bundle] = (),
-) -> str:
-    """All a module asks for and all Klepa will be told of it. Nothing of it is ever cut. `others` come with it."""
-    say = locale.service_text
-    head = {
-        "title": bundle.title,
-        "version": bundle.version,
-        "author": bundle.author,
-        "source": source or say("module_source_shipped"),
-    }
-    lines = [say("module_card", **head) if old is None else say("module_card_update", old=old, **head)]
-    if askers := [other.title for other in others if bundle.id in other.needs]:
-        lines.append(say("module_card_needed_by", modules=", ".join(askers)))
-    if bundle.needs:
-        wanted = ", ".join(f"{one} {versions}" for one, versions in bundle.needs.items())
-        lines.append(say("module_card_needs", modules=wanted))
-    lines.append("")
-    if bundle.hosts:
-        lines.append(say("module_card_hosts", hosts=", ".join(f"{host}:{port}" for host, port in bundle.hosts)))
-        lines.append(say("module_card_tenants"))
-    else:
-        lines.append(say("module_card_no_hosts"))
-    lines += ["", say("module_card_tools")]
-    lines += [f"• {rule.name}: {say(f'module_tool_{rule.cls}')}" for rule in bundle.tools]
-    lines += ["", say("module_card_words"), *module_lines(described(bundle, tools)), "", say("module_card_provider")]
-    if bundle.connect is not None:
-        lines += ["", say("module_card_connect")]
-        lines += [f"• {one.said(locale.code)}" for one in (*bundle.connect.plain, bundle.connect.secret)]
-        lines.append(say("module_card_secret"))
-    if bundle.has_skills:
-        lines.append(say("module_card_skills"))
-    return "\n".join(lines)
-
-
-def fits(text: str) -> bool:
-    return len(text.encode("utf-16-le")) // 2 <= CARD_UNITS
+def ships(bundle: Bundle) -> bool:
+    """It comes with Klepa: by its files, whatever it or the request says of it."""
+    return _holds(SHIPPED / bundle.id, bundle)
 
 
 class ModuleDesk:
@@ -217,7 +176,8 @@ class ModuleDesk:
                 except Exception as exc:
                     self.events.log("module_install_failed", {"error": type(exc).__name__})
                     text = self._say("module_failed")
-                await self._forget(request.folder)
+                if choice != MODULE_DETAILS:  # it leaves the card as it is
+                    await self._forget(request.folder)
                 return text
         finally:
             self._pressed_now.discard(name)
@@ -286,33 +246,55 @@ class ModuleDesk:
             self.store.asked_for(bundle.id)
             await self._drop(bundle.id, None)  # the hub may have refused it since
             return self._say("module_same", title=bundle.title, version=bundle.version)
-        cards = [
-            card_text(
-                self.cfg.locale,
-                one,
-                shown[one.id],
-                source=source,
-                old=before.version if one is bundle and before is not None else None,
-                others=bundles,
-            )
-            for one, source in zip(bundles, request.sources, strict=True)
-        ]
+        cards = await asyncio.to_thread(self._cards, request, bundles, shown, self._there())
         choices, over = self._choices([described(one, shown[one.id]) for one in bundles], before)
+        texts = [card.text() for card in cards]
         if over:
-            cards[-1] += "\n\n" + self._say("module_card_over", limit=TOKEN_BUDGET) + "\n" + self._over_lines(over)
-        for one, text in zip(bundles, cards, strict=True):
-            if not fits(text):
-                return self._say("module_too_long", title=one.title)
+            texts[-1] += "\n\n" + self._say("module_card_over", limit=TOKEN_BUDGET) + "\n" + self._over_lines(over)
+        for card, text in zip(cards, texts, strict=True):
+            if not (fits(text) and card.fits()):
+                return self._say("module_too_long", title=card.bundle.title)
         _write(request.folder / _SHOWN, shown)
         asked = _hash(request, bundles, shown)
-        for one, text in zip(bundles[:-1], cards, strict=False):
+        for one, text in zip(bundles[:-1], texts, strict=False):
             # with the hash: were Core stopped before the last card, and the tools others by then, this is said again
             self.bot.say(f"module_card:{request.name}:{one.id}:{asked[:16]}", text)
         action = f"{MODULE_ACTION}{request.name}:{asked}"
-        rows = [[(self._say(f"module_{choice}_button"), f"{action}:{choice}")] for choice in choices]
-        self.bot.ask(f"module_card:{request.name}:{bundle.id}", cards[-1], rows)
+        buttons = [(self._say(f"module_{choice}_button"), f"{action}:{choice}") for choice in choices]
+        self.bot.ask(f"module_card:{request.name}:{bundle.id}", texts[-1], [buttons[:-2], buttons[-2:]])
         self.events.log("module_card_sent", {"modules": list(request.modules)})
         return None
+
+    def _cards(
+        self, request: Request, bundles: Sequence[Bundle], shown: Mapping[str, Any], there: Mapping[str, Installed]
+    ) -> list[Card]:
+        """In a thread, as it reads files: so the database was asked before (`there`)."""
+        provider = None if self.cfg.host is None else self.cfg.host.provider
+        cards = []
+        for one, source in zip(bundles, request.sources, strict=True):
+            before = there.get(one.id)
+            cards.append(
+                Card(
+                    self.cfg.locale,
+                    one,
+                    shown[one.id],
+                    source=source or one.id,
+                    own=ships(one),
+                    provider=provider,
+                    old=None if before is None else before.version,
+                    before=None if before is None else self._before(before),
+                    others=bundles,
+                )
+            )
+        return cards
+
+    def _before(self, module: Installed) -> Before | None:
+        """None when its files are not those the owner allowed, or are of an interface this Core does not read."""
+        try:
+            bundle = read_bundle(module.bundle, forbidden_hosts=())
+        except (BundleRefused, OSError):
+            return None
+        return Before(bundle, module_lines(module)) if bundle.sha256 == module.sha256 else None
 
     def _still(self, bundles: Sequence[Bundle]) -> bool:
         """These are the whole plan for the last of them, with what is installed now."""
@@ -335,16 +317,16 @@ class ModuleDesk:
         all_of_it = [*new, *self._needed(new)]
         if before is not None:
             over = self._over(all_of_it, self.store.people(before.id))
-            return ["no"] if over else ["update", "no"], over
+            return ["no", MODULE_DETAILS] if over else ["update", "no", MODULE_DETAILS], over
         over = self._over(all_of_it, list(self.names))
-        choices = [] if over else ["all"]
-        if self.bot.owner.person_id not in over:
-            choices.append("me")
-        return [*choices, "no"], over
+        choices = [] if self.bot.owner.person_id in over else ["me"]
+        if not over:
+            choices.append("all")
+        return [*choices, "no", MODULE_DETAILS], over
 
     async def _answer(self, request: Request, shown: str, choice: str) -> str:
         if choice == "no":
-            return self._say("module_declined")
+            return self._say("module_declined" if self.store.get(request.modules[-1]) is None else "module_kept")
         try:
             bundles = await asyncio.to_thread(self._bundles, request)
             tools = _read_json(request.folder / _SHOWN)
@@ -352,6 +334,11 @@ class ModuleDesk:
             return self._say("module_changed")
         if not secrets.compare_digest(_hash(request, bundles, tools), shown):
             return self._say("module_changed")
+        if choice == MODULE_DETAILS:
+            *first, last = await asyncio.to_thread(self._cards, request, bundles, tools, self._there())
+            for card in first:
+                self.bot.say(f"module_details:{request.name}:{card.bundle.id}:{shown[:16]}", card.details())
+            return last.details()
         bundle = bundles[-1]
         if not self._still(bundles):
             return self._say("module_needs_changed", title=bundle.title)
@@ -375,7 +362,7 @@ class ModuleDesk:
         if choice == "update":
             text = self._say("module_updated", title=bundle.title, version=bundle.version)
         else:
-            text = self._say("module_installed", title=bundle.title, people=self._people(everyone))
+            text = self._installed(bundle, choice, everyone, await asyncio.to_thread(ships, bundle))
         return text + self._too([*modules[:-1], *needed]) + self._unneeded(needs_before)
 
     async def _change(self, request: Request) -> str:
@@ -419,6 +406,14 @@ class ModuleDesk:
 
     # --- its parts ---
 
+    def _installed(self, bundle: Bundle, choice: str, people: Sequence[str], own: bool) -> str:
+        """It is on, and what to do now. Only a module of Klepa's own may word that."""
+        text = self._say(f"module_installed_{choice}", title=bundle.title, people=self._people(people))
+        following = bundle.said(self.cfg.locale.code).get("next") if own else None
+        if following is None and bundle.connect is not None:
+            following = self._say("module_next_account", title=bundle.title)
+        return text if following is None else text + "\n" + self._say(f"module_next_{choice}", next=following)
+
     def _too(self, modules: Sequence[Installed]) -> str:
         return "\n" + self._say("module_too", modules=_named(modules)) if modules else ""
 
@@ -431,7 +426,8 @@ class ModuleDesk:
 
     def _bundles(self, request: Request) -> list[Bundle]:
         own = forbidden_hosts(self.cfg)
-        found = [read_bundle(request.folder / one, forbidden_hosts=own) for one in request.modules]
+        code = self.cfg.locale.code
+        found = [read_bundle(request.folder / one, forbidden_hosts=own).named(code) for one in request.modules]
         if tuple(bundle.id for bundle in found) != request.modules:
             raise BundleRefused("the folder is of another module")
         return found
