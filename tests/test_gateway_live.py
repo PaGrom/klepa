@@ -27,7 +27,7 @@ import stat
 import subprocess
 import time
 import unicodedata
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -2584,6 +2584,43 @@ async def test_channel_quick_answers_go_under_the_answer_and_a_press_is_the_pers
         assert REPLAYED_SENDER in told[0]  # #577: the press is the person's, though the gateway runs it
         rows = query(live.cfg, "SELECT forwarded FROM host_message WHERE message_id = ?", sent_id)
         assert [row["forwarded"] for row in rows] == [0]  # the person's own word
+        no_notices(live)
+
+
+async def test_channel_looks_and_buttons_go_in_one_step(stand_args, fake_model):
+    """#789: all looks in one step, and the buttons in the step of the change. When Core refuses the change, the model
+    takes back the buttons it offered with it."""
+    day = (datetime.now().date() + timedelta(days=30)).isoformat()
+    offer = fakemodel.Call("klepa__offer_answers", {"answers": ["Remind me", "No"]})
+
+    def script(request):
+        asked, results = request.human, request.tool_results
+        if asked == "what is on" and not results:
+            return fakemodel.Calls([fakemodel.Call("klepa__recall"), fakemodel.Call("klepa__matters")])
+        if asked == "the dentist" and not results:
+            plan = {"text": "Go to the dentist", "date": day, "time": "15:00", "todo": False}
+            return fakemodel.Calls([fakemodel.Call("klepa__plan", plan), offer])
+        if asked == "the other one" and not results:
+            return fakemodel.Calls([fakemodel.Call("klepa__plan", {"id": "i999", "date": day}), offer])
+        if asked == "the other one" and len(results) == 2:
+            return fakemodel.Call("klepa__offer_answers", {"answers": []})
+        return fakemodel.Say(f"ANSWER to {asked} after {len(results)}")
+
+    fake_model.script = script
+    async with channel_stand(stand_args, fake_model, kept=True) as live:
+        await channel_open(live)
+        for asked, after in (("what is on", 2), ("the dentist", 2), ("the other one", 3)):
+            live.telegram.add_text(MEMBER, asked)
+            await wait_until(lambda: f"ANSWER to {asked} after {after}" in live.sent(), timeout=90)  # noqa: B023
+        ids = {item["params"]["text"].split(" after")[0][10:]: item["message"]["message_id"]
+               for item in live.telegram.sent if item["params"].get("text", "").startswith("ANSWER to ")}  # fmt: skip
+        await asyncio.sleep(3)
+        [edit] = [edit for edit in live.telegram.unbuttoned if edit.get("reply_markup", {}).get("inline_keyboard")][:1]
+        assert edit["message_id"] == ids["the dentist"]
+        assert not [each for each in live.telegram.unbuttoned if each["message_id"] == ids["the other one"]]
+        assert [row["text"] for row in query(live.cfg, "SELECT text FROM item")] == ["Go to the dentist"]
+        steps = [request.human for request in fake_model.requests if request.human in ids]
+        assert [steps.count(asked) for asked in ("what is on", "the dentist", "the other one")] == [2, 2, 3]
         no_notices(live)
 
 

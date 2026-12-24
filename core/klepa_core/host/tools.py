@@ -1335,14 +1335,24 @@ def _offer_workflow(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any
     return {"status": "offered"}
 
 
+# #789: offered in one step with a change, the buttons were chosen before Core said how the change went
+SAID_OFFERED = (
+    "Ask your question in your answer; the buttons go under it. If another call of this step went otherwise and "
+    "they no longer fit, offer others, or [] for none"
+)
+
+
 def _offer_answers(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if box.answers is None or caller.message_id is None:
         raise ToolRefused("no buttons here")
+    if not params["answers"]:
+        box.answers.take_back(caller.chat_id, caller.message_id)
+        return {"status": "taken back"}
     try:
         box.answers.offer(caller.chat_id, caller.message_id, params["answers"], caller.run_id)
     except ValueError as exc:
         raise ToolRefused(str(exc)) from None
-    return {"status": "offered", "say": "Ask your question in your answer; the buttons go under it"}
+    return {"status": "offered", "say": SAID_OFFERED}
 
 
 _TEXTS = ("statement", "quote", "about", "value")
@@ -2044,7 +2054,8 @@ TOOLS: tuple[Tool, ...] = (
     Tool(
         "offer_answers",
         "Buttons under your answer when you ask what they can answer in a word or two (Yes, Set it, At 22:00): up "
-        "to 3, short. A press is their message with that text; their own words take the buttons away.",
+        "to 3, short. Call it in one step with the change, unless what you ask comes from its answer. A press is their "
+        "message with that text; their own words take the buttons away.",
         {"answers": {"type": "array", "items": {"type": "string"}}},
         ("answers",),
         _offer_answers,

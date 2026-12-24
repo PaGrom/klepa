@@ -180,6 +180,17 @@ def test_the_model_offers_answers_through_its_tool(mem):  # noqa: F811
     assert [button["text"] for button in markup["inline_keyboard"][0]] == ["Set it"]
 
 
+def test_the_model_takes_its_buttons_back(mem):  # noqa: F811
+    """#789: offered in one step with a change that Core then refused, they do not fit the answer any more."""
+    box = mem[0]
+    box.answers = QuickAnswers(box.conn, box.outbox, None)
+    turn(mem, OWNER, "run-1", "remind me at 23:30", 10)
+    assert "[] for none" in call(mem, "offer_answers", {"answers": ["Set it"]})["say"]
+    assert call(mem, "offer_answers", {"answers": []}) == {"status": "taken back"}
+    assert call(mem, "offer_answers", {"answers": []}) == {"status": "taken back"}  # none there: nothing to say
+    assert not box.answers.attach(OWNER, 10, 900)
+
+
 def test_a_replay_that_offers_the_same_answers_gets_its_buttons(mem):  # noqa: F811
     """The first run's answer never left: what its run offered does not go on the replay's, so the replay's own must."""
     box = mem[0]
@@ -196,7 +207,7 @@ def test_a_replay_that_offers_the_same_answers_gets_its_buttons(mem):  # noqa: F
     assert box.answers.attach(OWNER, 10, 900)
 
 
-@pytest.mark.parametrize("labels", [[], ["a", "b", "c", "d"], ["x" * 31], [" "]])
+@pytest.mark.parametrize("labels", [["a", "b", "c", "d"], ["x" * 31], [" "]])
 def test_answers_are_few_and_short(mem, labels):  # noqa: F811
     mem[0].answers = QuickAnswers(mem[0].conn, mem[0].outbox, None)
     turn(mem, OWNER, "run-1", "hi", 10)

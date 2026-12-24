@@ -112,6 +112,14 @@ class Call:
 
 
 @dataclass
+class Calls:
+    """Several tools in one step of the model's (#789)."""
+
+    calls: list[Call]
+    delay: float = 0.0
+
+
+@dataclass
 class Fail:
     status: int  # what the provider answers instead: 401 for a token that stopped working, 529 when it is busy
     code: str | None = None  # the provider's own word for it (#815)
@@ -128,7 +136,7 @@ ERROR_TYPES = {
 }
 
 
-def echo(request: Request) -> Say | Call | Fail:
+def echo(request: Request) -> Say | Call | Calls | Fail:
     return Say(f"STUB: {request.human[:200]}")
 
 
@@ -159,7 +167,7 @@ def provider_table(url: str) -> dict[str, Any]:
 
 class FakeModel:
     def __init__(self) -> None:
-        self.script: Callable[[Request], Say | Call | Fail] = echo
+        self.script: Callable[[Request], Say | Call | Calls | Fail] = echo
         self.answer_probes = True  # the gate's model probe gets "OK" whatever the script says for people
         # what each answer says its prompt took: a high count puts the session near compaction, so OpenClaw runs the
         # memory flush before the next turn (#494 part C; the spike's way, as a flush by transcript size aborts)
@@ -250,15 +258,15 @@ class FakeModel:
             kind = ERROR_TYPES.get(decision.status, "api_error")
             error = {"error": {"message": "refused by the test", "type": kind, "code": decision.code}}
             return web.json_response(error, status=decision.status)
-        if isinstance(decision, Call):
-            arguments = decision.raw if decision.raw is not None else json.dumps(decision.arguments)
-            call = {"id": self.call_ids(self._calls), "type": "function"}
-            self._given.add(_plain(call["id"]))
-            message: dict[str, Any] = {
-                "role": "assistant",
-                "content": None,
-                "tool_calls": [call | {"function": {"name": decision.tool, "arguments": arguments}}],
-            }
+        if isinstance(decision, (Call, Calls)):
+            calls = []
+            for wanted in [decision] if isinstance(decision, Call) else decision.calls:
+                self._calls += bool(calls)  # each its own id
+                arguments = wanted.raw if wanted.raw is not None else json.dumps(wanted.arguments)
+                call = {"id": self.call_ids(self._calls), "type": "function"}
+                self._given.add(_plain(call["id"]))
+                calls.append(call | {"function": {"name": wanted.tool, "arguments": arguments}})
+            message: dict[str, Any] = {"role": "assistant", "content": None, "tool_calls": calls}
             finish = "tool_calls"
         else:
             message = {"role": "assistant", "content": decision.text}
@@ -280,16 +288,12 @@ class FakeModel:
             await response.write(f"data: {json.dumps(data | {'choices': [choice]}, ensure_ascii=False)}\n\n".encode())
 
         if finish == "tool_calls":
-            call = message["tool_calls"][0]
-            head = {"index": 0, "id": call["id"], "type": "function"}
-            await chunk(
-                {
-                    "role": "assistant",
-                    "content": None,
-                    "tool_calls": [head | {"function": {"name": call["function"]["name"], "arguments": ""}}],
-                }
-            )
-            await chunk({"tool_calls": [{"index": 0, "function": {"arguments": call["function"]["arguments"]}}]})
+            await chunk({"role": "assistant", "content": None})
+            for index, call in enumerate(message["tool_calls"]):
+                head = {"index": index, "id": call["id"], "type": "function"}
+                await chunk({"tool_calls": [head | {"function": {"name": call["function"]["name"], "arguments": ""}}]})
+                rest = {"index": index, "function": {"arguments": call["function"]["arguments"]}}
+                await chunk({"tool_calls": [rest]})
         else:
             await chunk({"role": "assistant", "content": ""})
             await chunk({"content": message["content"]})
