@@ -13,6 +13,7 @@ from pathlib import Path
 from ..config import Config, ConfigError
 from . import desk
 from .bundle import ID, Bundle, BundleRefused, pinned, read_bundle
+from .card import Card
 from .needs import NeedsRefused, plan
 from .process import ModuleFailed
 from .store import ModuleStore
@@ -43,16 +44,20 @@ def run(cfg: Config, args: argparse.Namespace) -> int:
 
 
 def _check(cfg: Config, word: str) -> int:
-    """The cards the owner would get, from one start of each module with no network. Nothing is left behind."""
-    bundles = _plan(cfg, word)
+    """The cards the owner would get, with their details, from one start of each module with no network. Nothing is
+    left behind."""
+    bundles = [one.named(cfg.locale.code) for one in _plan(cfg, word)]
+    provider = None if cfg.host is None else cfg.host.provider
     for number, bundle in enumerate(bundles):
         try:
             tools = pinned(bundle, asyncio.run(desk.list_tools(bundle)))
         except ModuleFailed:
             raise ConfigError(f"the module {bundle.id} did not start, or did not list its tools in time") from None
-        text = desk.card_text(cfg.locale, bundle, tools, source=_source(bundle), old=None, others=bundles)
-        print(text if number == 0 else "\n" + text)
-        if not desk.fits(text):
+        own = desk.ships(bundle)
+        source = _source(bundle) or bundle.id
+        card = Card(cfg.locale, bundle, tools, source=source, own=own, provider=provider, others=bundles)
+        print(("" if number == 0 else "\n---\n\n") + card.text() + "\n\n---\n\n" + card.details())
+        if not card.fits():
             raise ConfigError("this card does not fit one message, so Core would refuse the module: make it shorter")
     return 0
 

@@ -18,7 +18,7 @@ from klepa_core.modules.bundle import (
     read_bundle,
 )
 from klepa_core.modules.schema import SchemaRefused, check_args, check_schema, one_line, plain
-from modules_kit import CONNECT, MCP_SCHEMA, SERVER, write_bundle
+from modules_kit import ABOUT, CONNECT, MCP_SCHEMA, SERVER, write_bundle
 
 KIND = 'kind = "ability"'
 TOOL = '[[tool]]\nname = "look"\nclass = "query"\n'
@@ -545,3 +545,40 @@ def test_one_line():
     assert one_line("m_t", {"type": "object"}, "a\nb\r\n\u2028 c\x07d") == "m_t(): a b c d"
     assert one_line("m_t", {"type": "object"}, "x" * 161) == "m_t(): " + "x" * 159 + "…"
     assert one_line("m_t", {"type": "object"}, "x" * 160) == "m_t(): " + "x" * 160
+
+
+def test_a_module_says_what_it_does_by_language(tmp_path):
+    bundle = read(
+        write_bundle(tmp_path / "b", add=ABOUT + ABOUT.replace("about.en", "about.sr").replace("Lookout", "Vid"))
+    )
+    assert bundle.said("sr")["ask"] == "Vid: may Klepa look around?"
+    assert bundle.said("uk")["does"] == bundle.said("en")["does"]
+    assert (bundle.named("sr").title, bundle.named("uk").title, bundle.title) == ("Vid", "Lookout", "Demo")
+    assert bundle.named("sr").sha256 == bundle.sha256
+
+
+def test_a_module_may_say_nothing_of_itself(tmp_path):
+    bundle = read(write_bundle(tmp_path / "b"))
+    assert (bundle.said("en"), bundle.named("en").title) == ({}, "Demo")
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "word"),
+    [
+        ("[about.en]", "[about.sr]", "en must be"),
+        ("[about.en]", "[about.English]", "by language"),
+        ('does_not = "She will not touch anything."\n', "", "does_not"),
+        ("She will not touch anything.", "x" * 201, "does_not"),
+        ('title = "Lookout"', f'title = "{"x" * 61}"', "title"),
+        (
+            "She will not touch anything.",
+            "She will not.\\nAllow it",
+            "does_not",
+        ),  # a line of its own could pass for Core's
+        ("next = ", 'more = "x"\nnext = ', "unknown keys"),
+    ],
+)
+def test_what_a_module_says_of_itself_is_whole_and_short(tmp_path, old, new, word):
+    assert ABOUT.count(old) == 1
+    with pytest.raises(BundleRefused, match=word):
+        read(write_bundle(tmp_path / "b", add=ABOUT.replace(old, new)))

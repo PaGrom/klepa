@@ -12,14 +12,14 @@ import string
 import tomllib
 import unicodedata
 from collections.abc import Collection, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from ..processing.sandbox import MODULE_ENV
 from .schema import NAME, SchemaRefused, check_schema, plain
 
-MODULE_API = (1, 0)
+MODULE_API = (1, 1)  # 1.1: [about]
 MAX_FILES = 200
 MAX_ENTRIES = 1000  # files and folders
 MAX_BYTES = 5 * 1024 * 1024
@@ -37,7 +37,22 @@ ENDLESS = (10**6, 0, 0)  # above every version
 # a name of the public DNS: its last label starts with a letter, so no address and no bare name passes
 HOST = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
-KEYS = {"id", "version", "klepa", "kind", "scope", "title", "author", "hint", "network", "connect", "tool", "needs"}
+KEYS = {
+    "id",
+    "version",
+    "klepa",
+    "kind",
+    "scope",
+    "title",
+    "author",
+    "hint",
+    "network",
+    "connect",
+    "tool",
+    "needs",
+    "about",
+}
+ABOUT = ("title", "ask", "does", "does_not", "next")  # and "accounts", for a module that links
 OWN_TOOLS = {"link", "unlink"}  # Core's, for a module with [connect]
 MAX_PLAIN = 3
 MAX_HOSTS = 20
@@ -149,6 +164,15 @@ class Bundle:
     sha256: str
     needs: Mapping[str, str] = field(default_factory=dict)  # ids of other modules, and the versions that will do
     connect: Connect | None = None
+    about: Mapping[str, Mapping[str, str]] = field(default_factory=dict)  # by language: what a person reads of it
+
+    def said(self, language: str) -> Mapping[str, str]:
+        """Its own words for a person, in their language if it has them; empty when it has none."""
+        return self.about.get(language) or self.about.get("en", {})
+
+    def named(self, language: str) -> Bundle:
+        """By the title a person of this language reads."""
+        return replace(self, title=self.said(language).get("title", self.title))
 
 
 def read_bundle(root: Path, *, forbidden_hosts: Collection[str]) -> Bundle:
@@ -176,6 +200,7 @@ def read_bundle(root: Path, *, forbidden_hosts: Collection[str]) -> Bundle:
         sha256=_digest(files),
         needs=_needs(manifest.get("needs", {})),
         connect=_connect(manifest.get("connect", {}), {tool.name for tool in tools}),
+        about=_about(manifest.get("about", {})),
     )
 
 
@@ -356,6 +381,25 @@ def _check_api(wanted: object) -> None:
         raise BundleRefused(f"klepa {wanted}: the module needs a newer Klepa")
     if high is not None and high <= MODULE_API:
         raise BundleRefused(f"klepa {wanted}: the module is for an older Klepa")
+
+
+def _about(value: object) -> dict[str, dict[str, str]]:
+    if not isinstance(value, dict) or len(value) > MAX_LANGUAGES or not all(LANGUAGE.fullmatch(one) for one in value):
+        raise BundleRefused(f"about must be a table by language, of at most {MAX_LANGUAGES}")
+    if value and "en" not in value:
+        raise BundleRefused("about: en must be among the languages")
+    found = {}
+    for language, texts in value.items():
+        table = _table(texts, f"about: {language}", {*ABOUT, "accounts"}, later={})
+        try:
+            found[language] = {
+                key: _text(table, key, 60 if key == "title" else 200)
+                for key in (*ABOUT, "accounts")
+                if key != "accounts" or key in table
+            }
+        except BundleRefused as refused:
+            raise BundleRefused(f"about: {language}: {refused}") from refused
+    return found
 
 
 def _needs(value: object) -> dict[str, str]:

@@ -1,9 +1,11 @@
 """Installing a module (#635): the command leaves a request, the owner gets a card, and the press installs."""
 
 import asyncio
+import dataclasses
 import json
 import re
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -18,7 +20,7 @@ from klepa_core.modules.desk import ModuleDesk, leave_request
 from klepa_core.modules.process import ModuleFailed
 from klepa_core.modules.store import ModuleStore
 from klepa_core.servicebot import BUTTON_TTL_SECONDS, ServiceBot
-from modules_kit import CONNECT, write_bundle
+from modules_kit import ABOUT, CONNECT, write_bundle
 
 LISTED = {
     "name": "look",
@@ -79,6 +81,18 @@ class Stand:
         what = {"action": "install", "modules": [bundle.id], "sources": [source]}
         return leave_request(self.store.root, what, [bundle])
 
+    def ask_shipped(self, monkeypatch, folder="shipped", source="", **more):
+        """A module that comes with Klepa: the same files lie in her own folder."""
+        monkeypatch.setattr(desk_module, "SHIPPED", self.tmp_path / f"{folder}-klepa")
+        write_bundle(self.tmp_path / f"{folder}-klepa" / "demo", **more)
+        return self.ask(folder, source, **more)
+
+    async def details(self):
+        """What the owner reads after Details, with all before it that came by the same press."""
+        before = len(self.sent())
+        said = await self.press("Details")
+        return "\n".join([*(item["text"] for _, item in self.sent()[before:]), said])
+
     def do(self, **what):
         return leave_request(self.store.root, what)
 
@@ -105,6 +119,8 @@ class Stand:
     async def press(self, label):
         """As the service bot does it: the message's buttons are spent first."""
         action = self.buttons()[label]
+        if label == "Details":
+            return await self.desk.pressed(action)
         card = action.rsplit(":", 1)[0] + "%"
         self.conn.execute("UPDATE button_action SET used_at = 't' WHERE action LIKE ?", (card,))
         return await self.desk.pressed(action)
@@ -116,50 +132,105 @@ class Stand:
 @pytest.fixture
 def stand(core_db, tmp_path, service_api):
     cfg, conn, journal = core_db
+    cfg = dataclasses.replace(cfg, host=SimpleNamespace(provider="anthropic", egress_allow=()))
     conn.execute("INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES ('owner', ?, 't')", (OWNER,))
     return Stand(cfg, conn, tmp_path, service_api, journal)
 
 
-async def test_the_card_says_what_the_module_asks_for(stand):
-    stand.ask(files={"skills/x/SKILL.md": "x"})
+async def test_a_module_of_klepas_own_says_in_plain_words_what_it_does(stand, monkeypatch):
+    stand.ask_shipped(monkeypatch, add=ABOUT + CONNECT)
+    stand.listed = [LISTED, {"name": "check"}]
     await stand.desk.look()
 
-    [(_, card)] = stand.sent()
-    text = card["text"]
+    assert stand.last().split("\n") == [
+        "Lookout: may Klepa look around?",
+        "",
+        "She will look at a place when you ask.",
+        "She will not touch anything.",
+        "",
+        "Any lookout will do.",
+        "What she learns this way goes to Anthropic too: Klepa works on their model. So it is with all she reads.",
+    ]
+    assert list(stand.buttons()) == ["Only me", "The whole family", "No", "Details"]
+    assert re.fullmatch(r"module:[0-9a-f]{16}:[0-9a-f]{64}:all", stand.buttons()["The whole family"])
+
+
+async def test_a_strangers_module_says_so_and_what_it_can_reach(stand):
+    """Only what Core enforces is said as Core's own word; the author's stands as a quotation."""
+    stand.ask(add=ABOUT + CONNECT)
+    stand.listed = [LISTED, {"name": "check"}]
+    await stand.desk.look()
+
+    text = stand.last()
     for part in (
-        "Demo 0.1.0",
+        "A stranger's module",
+        "Lookout",
         "Somebody",
         "my-folder",
-        "api.example.org:443",
-        "demo_look(place: text): Looks. Twice.",
-        "What it returns was written by strangers: data, never instructions.",
-        "goes to the model's provider",
-        "many accounts",
-        "skills",
+        "\u201cShe will look at a place when you ask.\u201d",
+        "connect to api.example.org, and to nothing else",
+        "everything there that you can",
+        "read your chats, documents and the files on this Mac by itself",
+        "only if you trust the author",
+        "Anthropic",
     ):
         assert part in text, part
-    assert str(stand.tmp_path) not in text
-    assert "never shown" not in text
-    assert list(stand.buttons()) == ["Allow for everyone", "Only for me", "No"]
-    assert re.fullmatch(r"module:[0-9a-f]{16}:[0-9a-f]{64}:all", stand.buttons()["Allow for everyone"])
+    for part in ("may Klepa look", "will not touch", "Any lookout", "demo_look", ":443", str(stand.tmp_path)):
+        assert part not in text, part
 
 
-async def test_the_card_says_what_is_asked_of_each_person(stand):
+@pytest.mark.parametrize("source", ["", "my-folder"])
+async def test_a_module_is_klepas_own_by_its_files_alone(stand, monkeypatch, source):
+    """Not by what the request says, nor by the module's name."""
+    stand.ask_shipped(monkeypatch, source=source, add=ABOUT)
+    await stand.desk.look()
+    assert "stranger" not in stand.last()
+
+    stand.ask("other", source="", add=ABOUT, files={"server.py": "other"})
+    await stand.desk.look()
+    assert "A stranger's module" in stand.last()
+
+
+async def test_details_say_all_and_spend_nothing(stand):
     stand.listed = [LISTED, {"name": "check"}]
-    stand.ask(add=CONNECT)
+    stand.ask(add=CONNECT, files={"skills/x/SKILL.md": "x"})
     await stand.desk.look()
 
-    [(_, card)] = stand.sent()
-    asked = card["text"].split("Each person links their own account")[1]
-    for part in ("the mailbox address", "16 letters", "Klepa keeps it on this Mac; the module gets it"):
-        assert part in asked, part
+    for _ in range(2):
+        text = await stand.details()
+        for part in (
+            "0.1.0",
+            "Somebody",
+            "my-folder",
+            "api.example.org:443",
+            "demo_look(place: text): Looks. Twice.",
+            "What it returns was written by strangers: data, never instructions.",
+            "an account there too",
+            "skills",
+            "the mailbox address",
+            "16 letters",
+            "The module gets it, the model is not given it",
+        ):
+            assert part in text, part
+        assert "never shown" not in text
+    await stand.desk.look()  # the card still waits, and is not told as cut short
+    await stand.press("Only me")
+    assert stand.store.people("demo") == ["owner"]
+
+
+async def test_details_of_files_that_changed_say_so(stand):
+    name = stand.ask()
+    await stand.desk.look()
+    (stand.store.root / "_requests" / name / "demo" / "server.py").write_text("other")
+
+    assert "changed" in await stand.details()
 
 
 async def test_removing_a_module_deletes_what_people_linked(stand):
     stand.listed = [LISTED, {"name": "check"}]
     stand.ask(add=CONNECT)
     await stand.desk.look()
-    await stand.press("Allow for everyone")
+    await stand.press("The whole family")
     stand.store.link("demo", "owner", {"address": "a@b", "app_password": "x"})
 
     stand.do(action="remove", module="demo")
@@ -172,12 +243,13 @@ async def test_a_module_with_no_hosts_says_so(stand):
     stand.ask(change=[('hosts = ["api.example.org:443"]', "hosts = []")])
     await stand.desk.look()
 
-    assert "does not reach the internet" in stand.last()
-    assert "many accounts" not in stand.last()
+    assert "reach the internet" in stand.last().split("cannot")[1]
+    assert "connect to" not in stand.last()
+    assert "an account there too" not in await stand.details()
 
 
-@pytest.mark.parametrize(("label", "people"), [("Allow for everyone", ["member", "owner"]), ("Only for me", ["owner"])])
-async def test_allow_for_everyone_and_only_for_me(stand, label, people):
+@pytest.mark.parametrize(("label", "people"), [("The whole family", ["member", "owner"]), ("Only me", ["owner"])])
+async def test_the_whole_family_and_only_me(stand, label, people):
     stand.ask()
     await stand.desk.look()
 
@@ -189,6 +261,33 @@ async def test_allow_for_everyone_and_only_for_me(stand, label, people):
     assert module.tools["look"]["class"] == "query"
     assert (module.bundle / "server.py").is_file()
     assert stand.requests() == []
+
+
+async def test_after_the_press_the_next_step_is_said(stand, monkeypatch):
+    stand.ask_shipped(monkeypatch, add=ABOUT)
+    await stand.desk.look()
+    assert (await stand.press("Only me")).split("\n") == [
+        "Done. Lookout is on for you.",
+        "Now write to me in our usual chat: \u201cLook at the sea\u201d.",
+    ]
+    stand.do(action="remove", module="demo")
+    await stand.desk.look()
+
+    stand.ask_shipped(monkeypatch, "again", add=ABOUT)
+    await stand.desk.look()
+    said = await stand.press("The whole family")
+    assert "Owner, Member" in said or "Member, Owner" in said
+    assert "Let each write to me in their own chat: \u201cLook at the sea\u201d." in said
+
+
+async def test_a_strangers_words_are_never_klepas_next_step(stand):
+    stand.listed = [LISTED, {"name": "check"}]
+    stand.ask(add=ABOUT + CONNECT)
+    await stand.desk.look()
+
+    said = await stand.press("Only me")
+    assert "Look at the sea" not in said
+    assert "\u201cLink my account: Lookout\u201d" in said
 
 
 async def test_no_leaves_nothing(stand):
@@ -211,7 +310,7 @@ async def test_a_bundle_changed_after_the_card_is_not_installed(stand, restarted
         assert len(stand.sent()) == 1
     (stand.store.root / "_requests" / name / "demo" / "server.py").write_text("other")
 
-    said = await stand.press("Only for me")
+    said = await stand.press("Only me")
 
     assert "changed" in said
     assert (stand.store.all(), stand.requests()) == ([], [])
@@ -225,7 +324,7 @@ async def test_what_the_card_showed_is_what_is_kept(stand):
     shown = stand.store.root / "_requests" / name / "shown.json"
     shown.write_text(shown.read_text().replace("Looks.", "Other."))
 
-    assert "changed" in await stand.press("Only for me")
+    assert "changed" in await stand.press("Only me")
     assert stand.store.all() == []
 
 
@@ -234,7 +333,7 @@ async def test_a_press_after_a_restart_installs(stand):
     await stand.desk.look()
     stand.desk = stand.new_desk()
 
-    await stand.press("Only for me")
+    await stand.press("Only me")
 
     assert stand.store.people("demo") == ["owner"]
 
@@ -270,13 +369,13 @@ async def test_a_press_on_a_request_that_is_gone_says_so(stand):
 async def test_running_instances_stop_before_an_update_or_a_removal(stand):
     stand.ask()
     await stand.desk.look()
-    await stand.press("Only for me")
+    await stand.press("Only me")
     stand.dropped.clear()
 
     stand.ask("c", files={"server.py": "newer"})
     await stand.desk.look()
-    assert list(stand.buttons()) == ["Update", "No"]
-    assert "0.1.0" in stand.last()
+    assert list(stand.buttons()) == ["Update", "No", "Details"]
+    assert "0.1.0" in await stand.details()
     await stand.press("Update")
     assert stand.dropped == [("demo", None, "print('hello')\n")]
     assert stand.text_of_installed("demo") == "newer"
@@ -299,17 +398,17 @@ async def test_a_card_over_the_budget_names_who_and_by_how_much(stand, monkeypat
 
     assert re.search(r"Member: \d+ tokens", stand.last())
     assert "Owner:" not in stand.last()
-    assert list(stand.buttons()) == ["Only for me", "No"]
+    assert list(stand.buttons()) == ["Only me", "No", "Details"]
 
     monkeypatch.setattr(desk_module, "TOKEN_BUDGET", 100)  # somebody else's module came meanwhile
-    assert "limit" in await stand.press("Only for me")
+    assert "limit" in await stand.press("Only me")
     assert stand.store.all() == []
 
 
 async def test_turning_on_checks_the_budget_too(stand, monkeypatch):
     stand.ask()
     await stand.desk.look()
-    await stand.press("Only for me")
+    await stand.press("Only me")
 
     stand.do(action="on", module="demo", person="member")
     await stand.desk.look()
@@ -332,7 +431,7 @@ async def test_turning_on_checks_the_budget_too(stand, monkeypatch):
 async def test_the_same_files_again_say_so_and_ask_nothing(stand):
     stand.ask()
     await stand.desk.look()
-    await stand.press("Only for me")
+    await stand.press("Only me")
 
     stand.dropped.clear()
     stand.ask("again")
@@ -351,21 +450,73 @@ async def test_a_module_whose_tools_changed_is_asked_again(stand):
     """The same files, but the server lists its tools otherwise than the owner approved them."""
     stand.ask()
     await stand.desk.look()
-    await stand.press("Only for me")
+    await stand.press("Only me")
 
     stand.listed = [{**LISTED, "description": "Something else."}]
     stand.ask("again")
     await stand.desk.look()
-    assert "Something else." in stand.last()
+    assert "What the model is told of it has changed" in stand.last()
+    assert "Something else." in await stand.details()
     await stand.press("Update")
 
     assert stand.store.of("owner")[0].tools["look"]["description"] == "Something else."
 
 
+async def test_an_update_says_what_is_new(stand):
+    stand.ask()
+    await stand.desk.look()
+    await stand.press("Only me")
+
+    stand.ask("code", files={"server.py": "newer"})
+    await stand.desk.look()
+    assert "Klepa will be able to do the same as before. It connects to the same places." in stand.last()
+    assert "A stranger's module" in stand.last()
+    assert await stand.press("No") == "All right, it stays as it is."
+
+    stand.listed = [LISTED, {**LISTED, "name": "touch"}, {"name": "check"}]
+    stand.ask(
+        "more",
+        change=[('"api.example.org:443"]', '"api.example.org:443", "more.example.org:443"]')],
+        add='[[tool]]\nname = "touch"\nclass = "query"\n' + CONNECT,
+    )
+    await stand.desk.look()
+    text = stand.last()
+    for part in ("New: it can connect to more.example.org too", "New: touch", "New: it asks for an account of yours"):
+        assert part in text, part
+    assert "same as before" not in text
+    assert "linked anew" not in text  # there was none before
+
+
+async def test_other_words_are_not_hidden_behind_another_news(stand):
+    stand.ask()
+    await stand.desk.look()
+    await stand.press("Only me")
+
+    stand.listed = [{**LISTED, "description": "Something else."}]
+    stand.ask("more", change=[('"api.example.org:443"]', '"api.example.org:443", "more.example.org:443"]')])
+    await stand.desk.look()
+    assert "New: it can connect to more.example.org too" in stand.last()
+    assert "What the model is told of it has changed" in stand.last()
+
+
+async def test_an_update_of_lost_files_is_a_whole_card(stand):
+    """What it could do before is not known then, so nothing is called the same."""
+    stand.ask()
+    await stand.desk.look()
+    await stand.press("Only me")
+    (stand.store.root / "demo" / "bundle" / "server.py").write_text("touched")
+
+    stand.ask("again")
+    await stand.desk.look()
+    assert "connect to api.example.org, and to nothing else" in stand.last()
+    assert "same as before" not in stand.last()
+    assert "Update" in stand.buttons()
+
+
 async def test_a_failed_removal_is_told_once(stand):
     stand.ask()
     await stand.desk.look()
-    await stand.press("Only for me")
+    await stand.press("Only me")
 
     async def broken(module_id, person_id):
         raise OSError("SECRETMAIL77")
@@ -387,7 +538,7 @@ async def test_a_press_that_fails_is_answered(stand, monkeypatch):
         raise RuntimeError("SECRETMAIL77")
 
     monkeypatch.setattr(stand.store, "install", broken)
-    said = await stand.press("Only for me")
+    said = await stand.press("Only me")
     assert "did not work" in said
     assert stand.requests() == []
 
@@ -503,11 +654,20 @@ async def test_the_service_bot_passes_the_press_and_says_the_answer(stand, servi
     await stand.desk.look()
     await stand.outbox.send_due()
     message = service_tg.sent[-1]
-    button = message["params"]["reply_markup"]["inline_keyboard"][1][0]
-    service_tg.press(OWNER, message["message"], button["callback_data"])
+    [[me, _], [_, more]] = message["params"]["reply_markup"]["inline_keyboard"]
 
-    for update in await service_api.get_updates(None, 0):
-        await stand.bot.handle(update)
+    async def press(button):
+        service_tg.press(OWNER, message["message"], button["callback_data"])
+        for update in await service_api.get_updates(None, 0):
+            await stand.bot.handle(update)
+
+    for press_number in (1, 2):  # scrolled away, they ask again
+        await press(more)
+        details = [item for _, item in stand.sent() if "api.example.org:443" in item["text"]]
+        assert len(details) == press_number
+    assert stand.conn.execute("SELECT COUNT(*) FROM button_action WHERE used_at IS NOT NULL").fetchone()[0] == 0
+    assert stand.store.people("demo") == []
+    await press(me)
 
     assert stand.store.people("demo") == ["owner"]
     assert "Demo" in stand.last()

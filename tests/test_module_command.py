@@ -50,7 +50,8 @@ def test_module_check_prints_the_card_and_installs_nothing(run, cfg, folder, cap
     assert run("check", folder) == 0
 
     out = capsys.readouterr().out
-    assert "Demo 0.1.0" in out
+    assert "\u201cDemo\u201d: allow it?" in out
+    assert "Version 0.1.0" in out
     assert "demo_look(place: text): Looks." in out
     assert "api.example.org:443" in out
     assert requests(cfg) == []
