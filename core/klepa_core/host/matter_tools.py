@@ -1314,14 +1314,16 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         once_more = _once_more(box, caller, params, there, text, entries)
     if not now_only and caller.filing is None and rule.kind == "once" and entries:  # beside a "now" (#866)
         once_more = _more_with_the_now(box, caller, params, for_them, text, entries)
-        if once_more is not None and _once_rule(once_more):
+        if once_more is not None and _joins(once_more, entries):
             entries = _not_there_yet(box, caller, once_more, entries)
             if not entries:
                 return {"status": "already there", "id": f"i{once_more['id']}",
                         "item": item_view(box, caller, once_more), "say": SAME_TIME}  # fmt: skip
     if once_more is not None:
         entries = _one_now_each(entries)
-    told_once = once_more is not None and not any(entry.now and entry.comes_again for entry in entries)
+    again = any(raw.get("comes_again") for raw in params.get("remind", [])) if now_only else any(
+        entry.now and entry.comes_again for entry in entries)  # fmt: skip
+    told_once = once_more is not None and not again
     if once_more is not None:  # #800: beside the thing, whose reminders stay
         thing_id, today = int(once_more["id"]), reminders.zone_now().date()
         thing_day = reminders.day_ahead(once_more)
@@ -1332,12 +1334,12 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         if not told_once and _once_rule(once_more):  # to do until they tick it: that is the thing itself, changed
             return {"status": "already there", "id": f"i{thing_id}", "item": item_view(box, caller, once_more),
                     "say": SAME_COMES.format(lead=f", days_before: {lead}" if lead else "")}  # fmt: skip
-        if _once_rule(once_more) or (
+        if (_joins(once_more, entries) and not now_only) or (
             now_only and (told_once or (thing_day == today and reminders._done(thing_id, today.isoformat()) is None))
         ):
             return _more_of_it(box, caller, once_more, entries, lead, told_once)
         # today is none of its days, whose next one is to come as ever, or is done already: a thing of its own, to do.
-        # So is another time beside a repeat, whose own times are its days'
+        # So is another time beside a repeat, whose own times are its days', or on a later day of several
         alike = [] if now_only else [item for item in alike if item != thing_id]
         private = once_more["space_id"] != "shared"
         space = f"personal:{caller.person_id}" if private else "shared"  # it is for the caller alone
@@ -1415,6 +1417,13 @@ def _once_rule(item: sqlite3.Row) -> bool:
     return item["rule"] is None or Rule.from_json(str(item["rule"])).kind == "once"
 
 
+def _joins(thing: sqlite3.Row, entries: list[_Entry]) -> bool:
+    """Whether every other time of these can be a reminder of the thing itself: a one-off's, by its first day (#866)."""
+    return _once_rule(thing) and not any(
+        entry.start.isoformat() > str(thing["on_date"]) for entry in entries if not entry.now
+    )
+
+
 def _more_of_it(
     box: ToolBox, caller: Caller, thing: sqlite3.Row, entries: list[_Entry], lead: int, told_once: bool
 ) -> dict[str, Any]:  # fmt: skip
@@ -1427,8 +1436,7 @@ def _more_of_it(
             entry.days_before, entry.until_done = lead, not told_once
         else:
             entry.days_before = (date.fromisoformat(str(thing["on_date"])) - entry.start).days
-            # told once on the thing's own day, the last to come would close what nobody marked done
-            entry.until_done = bool(thing["todo"]) and (entry.until_done or entry.days_before == 0)
+            entry.until_done = entry.comes_again  # "once more" is once, unless they said how it comes again
         _checked(reminders, caller, text, Rule("once"), entry, None)
     stop = _nights_settled(reminders, caller, text, entries)
     if stop is not None:
@@ -1494,7 +1502,8 @@ def _more_with_the_now(
         return thing
     if not thing["todo"] and any(entry.comes_again for entry in entries if not entry.now):
         return None
-    late = any(entry.start.isoformat() > str(thing["on_date"]) for entry in entries if not entry.now)
+    last = str(thing["end_date"] or thing["on_date"])
+    late = any(entry.start.isoformat() > last for entry in entries if not entry.now)
     return None if late else thing
 
 

@@ -443,3 +443,14 @@ def test_what_a_document_asks_for_waits_for_one_press(box):  # noqa: F811
 def test_a_named_time_in_a_later_message_is_still_a_question(box):  # noqa: F811
     there(box)
     assert remind(box, TODAY | {"time": "18:00"}, run_id="run-2")["status"] == "already there"
+
+
+def test_one_who_had_theirs_is_named_with_how_it_comes_again(box):  # noqa: F811
+    """What was said of how it comes again is not dropped with no word."""
+    there(box, **{"for": "both"})
+    remind(box, NOW, run_id="run-2")
+    entries = [{"for": "member", "time": "now"} | HOURLY, {"for": "me", "time": "now"}]
+    answer = call(box, "plan", SET | {"remind": entries}, run_id="run-2")
+    assert answer["status"] == "already there"
+    assert "comes again" in answer["say"]
+    assert len(sent(box)) == 1

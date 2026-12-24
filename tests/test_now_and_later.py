@@ -83,15 +83,64 @@ def test_of_a_thing_of_today(box, params):  # noqa: F811
     assert kept(box) == [(1, "17:00"), (1, "20:00")]
 
 
-def test_a_to_do_of_today_is_not_done_by_it(box):  # noqa: F811
-    """One told once and the last to come would close the thing nobody marked done."""
-    a_thing(box, SAID)
+@pytest.mark.parametrize("todo", [{}, {"todo": True}])
+@pytest.mark.parametrize("day", ["2027-01-15", "2027-01-16"])
+def test_once_more_is_once(box, day, todo):  # noqa: F811
+    """It came every hour, and once more the next morning; a to-do nobody marked done stays one."""
+    a_thing(box, SAID, TODAY | {"date": day, "time": "10:00"})
+    remind(box, UNDATED, run_id="run-2")
+    plan(box, AT_EIGHT | todo)
+    sent(box)
+    at(box, 2027, 1, 15, 19, 30)
+    sent(box, 0)
+    call(box, "matters", {}, run_id="run-2")
+    before = len(sent(box, 0))
+    for hour, minute in ((20, 0), (21, 1), (22, 2)):
+        at(box, 2027, 1, 15, hour, minute)
+        assert len(sent(box, 0)) == before + 1
+    at(box, 2027, 1, 16, 8, 1)
+    assert len(sent(box, 0)) == before + 1
+    assert items(box)[0] == (1, "open")
+
+
+def test_once_more_beside_one_that_comes_every_hour(box):  # noqa: F811
+    """It goes on coming every hour; the one more is a message of its own."""
+    a_thing(box, SAID, TODAY | {"time": "17:00"} | HOURLY)
     remind(box, UNDATED, run_id="run-2")
     plan(box)
-    for hour in range(10, 23):
+    assert len(sent(box)) == 1
+    for hour, count in ((17, 2), (18, 3), (19, 4), (20, 6), (21, 7), (22, 8)):
         at(box, 2027, 1, 15, hour, 1)
-        sent(box, 0)
-    assert items(box)[0] == (1, "open")
+        assert len(sent(box, 0)) == count
+    call(box, "done", {"id": "i1"}, run_id="run-2")
+    at(box, 2027, 1, 16, 9, 0)
+    assert len(sent(box, 0)) == 8
+
+
+def test_a_to_do_whose_reminders_are_all_told_once_is_over_with_the_last(box):  # noqa: F811
+    """As before: nothing of it waits for a mark."""
+    a_thing(box, SAID, TODAY | {"time": "17:00"})
+    box[0].conn.execute("UPDATE reminder SET until_done = 0")
+    at(box, 2027, 1, 15, 17, 0)
+    sent(box, 0)
+    assert items(box)[0] == (1, "done")
+
+
+def test_once_more_said_to_come_every_hour(box):  # noqa: F811
+    a_thing(box, "remind her now, and from 20:00 every hour until it is done", TOMORROW)
+    remind(box, UNDATED, run_id="run-2")
+    plan(box, AT_EIGHT | {"todo": True, "remind": [EIGHT | HOURLY]})
+    assert (1, 1, "20:00", 1) in leads(box)
+
+
+def test_of_days_that_have_begun_it_is_its_own_with_no_press(box):  # noqa: F811
+    """A reminder comes on the first day of a thing of several, or before it."""
+    a_thing(box, SAID, TODAY | {"time": "17:00", "until": "2027-01-20", "todo": False})
+    at(box, 2027, 1, 17, 9, 30)
+    assert remind(box, UNDATED, run_id="run-2")["id"] == "i1"
+    answer = plan(box, date="2027-01-17")
+    assert answer["reminders"][0]["status"] == "set"
+    assert pending(box) == 0
 
 
 def test_of_a_day_between_now_and_the_things(box):  # noqa: F811

@@ -202,9 +202,10 @@ STILL_AT_ONCE = (
 def came_last(conn: sqlite3.Connection, reminder: int, now: datetime) -> None:
     """The reminder came its last time: a one-off that never waits for ✅ has nothing left to do, once no other
     reminder of its item is still to come and its day has come (the final review's C1: a flight reminded two evenings
-    before stays open for the second and until its day). An event with a time of its own, or of several days, is not
-    over before it (#267 N1): `close_past` closes it. "Now", once more, of a thing that is there (#800, `AT_ONCE`) is
-    over as it went, whenever that thing is."""
+    before stays open for the second and until its day). A to-do that another reminder of it waits for ✅ of is not
+    over with one more told once (#866). An event with a time of its own, or of several days, is not over before it
+    (#267 N1): `close_past` closes it. "Now", once more, of a thing that is there (#800, `AT_ONCE`) is over as it went,
+    whenever that thing is."""
     row = conn.execute(
         "SELECT r.item_id, r.rule, r.until_done, i.on_date, i.end_date, i.at_time, i.kind, i.todo, i.in_summary, "
         "r.first_at "
@@ -224,10 +225,11 @@ def came_last(conn: sqlite3.Connection, reminder: int, now: datetime) -> None:
         if last > now.date() or (last == now.date() and clock > now.strftime("%H:%M")):
             return
     others = conn.execute(
-        "SELECT 1 FROM reminder r WHERE r.item_id = ? AND r.id <> ? AND (r.state = 'active' OR (r.state = 'done' "
+        "SELECT 1 FROM reminder r WHERE r.item_id = ? AND r.id <> ? AND (r.state = 'active' "
+        "OR (? AND r.state = 'done' AND r.until_done = 1) OR (r.state = 'done' "
         "AND EXISTS (SELECT 1 FROM reminder_firing f WHERE f.reminder_id = r.id AND f.next_repeat_at IS NOT NULL "
         f"AND {FIRING_OPEN})))",  # one that still comes again to somebody else (#825)
-        (row["item_id"], reminder),
+        (row["item_id"], reminder, row["todo"]),
     ).fetchone()
     if others is None:
         set_state(conn, int(row["item_id"]), "done", now.timestamp())
