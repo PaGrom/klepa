@@ -18,22 +18,27 @@ import tempfile
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 from ..aio import sleep_or_stop
 from ..config import BRAVE_API, OPENAI_HOSTS, Config
 from ..db import owner_service_chat
 from ..events import EventLog
 from ..processing.jobs import remove as remove_folder
+from ..recurrence import in_quiet_hours
 from ..servicebot import MODULE_ACTION, MODULE_DETAILS, ServiceBot
 from ..signing import canonical_json
+from ..upgrade_job import running as upgrade_running
 from .budget import TOKEN_BUDGET, module_lines, modules_part, person_cost
 from .bundle import ID, Bundle, BundleRefused, copy_bundle, digest, pinned, read_bundle
 from .card import Before, Card, fits
 from .needs import MAX_PLAN, NeedsRefused, needed_by, needs_of, plan
 from .process import ModuleProcess
+from .released import RELEASED
 from .schema import plain
 from .store import REQUESTS, Installed, ModuleStore, described
 
@@ -41,6 +46,8 @@ LOOK_SECONDS = 3.0
 HALF_WRITTEN_SECONDS = 3600.0
 SOURCE_CHARS = 100
 SHIPPED = Path(__file__).parent / "shipped"
+UPDATES_SECONDS = 600.0  # between two looks for an update of Klepa's own modules
+UPDATE_OFFERED = "module_offer"  # alert_state: when the last one was offered, and with :<id>:<hash> each version
 _NAME = re.compile(r"[0-9a-f]{16}")
 _SHOWN = "shown.json"
 _REQUEST = "request.json"
@@ -120,6 +127,26 @@ def ships(bundle: Bundle) -> bool:
     return _holds(SHIPPED / bundle.id, bundle)
 
 
+def whole_plan(folder: Path, there: Mapping[str, Installed], forbidden: set[str]) -> list[Bundle]:
+    """The module in `folder` and what it needs: of those that come with Klepa, else from the folder of that name
+    beside it."""
+    first = read_bundle(folder, forbidden_hosts=forbidden)
+
+    def find(module_id: str) -> Bundle | None:
+        for place in (SHIPPED / module_id, first.root.parent / module_id):
+            if place.is_dir():
+                try:
+                    found = read_bundle(place, forbidden_hosts=forbidden)
+                except BundleRefused as refused:
+                    raise BundleRefused(f"{module_id}: {refused}") from None
+                if found.id != module_id:
+                    raise BundleRefused(f"the folder {module_id} holds another module, {found.id}")
+                return found
+        return None
+
+    return plan(first, there, find)
+
+
 class ModuleDesk:
     def __init__(
         self,
@@ -145,6 +172,8 @@ class ModuleDesk:
         self._one = asyncio.Lock()  # requests and presses, one at a time: each counts the budget and then writes
         self._pressed_now: set[str] = set()
         self._stuck: set[str] = set()  # what could not be deleted: said once, and passed over
+        self._updates_at = float("-inf")
+        self._no_update: set[str] = set()  # modules whose new version is unusable: not tried again by this Core
 
     async def run(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
@@ -159,6 +188,7 @@ class ModuleDesk:
             for path in sorted(self.requests.iterdir()):
                 if path.name not in self._stuck and path.name not in self._pressed_now:
                     await self._look_at(path)
+            await self._offer_an_update()
 
     async def pressed(self, action: str) -> str:
         """The owner pressed a card's button; what to tell them. When Core is stopped in the middle the request stays,
@@ -181,6 +211,68 @@ class ModuleDesk:
                 return text
         finally:
             self._pressed_now.discard(name)
+
+    # --- the updates of Klepa's own modules (#882) ---
+
+    async def _offer_an_update(self) -> None:
+        """An installed module that came with Klepa, whose files are others in the Klepa that runs now: its update card,
+        as if the owner had asked for it. One a day, not at night, and once for each version. Not while an upgrade of
+        Klepa runs: a rollback puts the database back, and the older Core would find the request."""
+        if self.clock() < self._updates_at:
+            return
+        self._updates_at = self.clock() + UPDATES_SECONDS
+        zone = ZoneInfo(self.cfg.timezone)
+        now = datetime.fromtimestamp(self.clock(), zone)
+        if in_quiet_hours(now, self.cfg.quiet_hours, zone) or upgrade_running(self.cfg):
+            return
+        last = self._offered_at(UPDATE_OFFERED)
+        if last is not None and datetime.fromtimestamp(last, zone).date() == now.date():
+            return
+        if owner_service_chat(self.bot.conn, self.bot.cfg) is None:
+            return
+        waiting = {path.name for path in self.requests.glob("*/*")}
+        there = self._there()
+        for module in there.values():
+            known = module.sha256 in RELEASED.get(module.id, ())
+            if known and module.id not in waiting | self._no_update and await self._offer_update(module, there):
+                self._offered(UPDATE_OFFERED)
+                return
+
+    async def _offer_update(self, module: Installed, there: Mapping[str, Installed]) -> bool:
+        try:
+            if not await asyncio.to_thread((SHIPPED / module.id).is_dir):
+                return False
+            bundles = await asyncio.to_thread(whole_plan, SHIPPED / module.id, there, forbidden_hosts(self.cfg))
+            new = bundles[-1]
+            if new.sha256 == module.sha256 or self._offered_at(_version_mark(new)) is not None:
+                return False
+            what = {"action": "install", "modules": [one.id for one in bundles], "sources": [""] * len(bundles)}
+            name = await asyncio.to_thread(leave_request, self.store.root, what, bundles)
+            request = _read_request(self.requests / name)
+        except NeedsRefused:  # it may be met later, by the update of another
+            return False
+        except (BundleRefused, RequestRefused, OSError) as exc:
+            self._no_update.add(module.id)
+            self.events.log("module_update_failed", {"module": module.id, "error": type(exc).__name__})
+            return False
+        if await self._offer(request) is None:
+            return True
+        # the owner asked for nothing, so they are not told: the log says why
+        self._no_update.add(module.id)
+        self.events.log("module_update_failed", {"module": module.id})
+        await self._forget(request.folder)
+        return False
+
+    def _offered_at(self, mark: str) -> float | None:
+        row = self.bot.conn.execute("SELECT last_sent_at FROM alert_state WHERE class = ?", (mark,)).fetchone()
+        return None if row is None else float(row["last_sent_at"])
+
+    def _offered(self, mark: str) -> None:
+        self.bot.conn.execute(
+            "INSERT INTO alert_state(class, last_sent_at) VALUES (?, ?) "
+            "ON CONFLICT(class) DO UPDATE SET last_sent_at = excluded.last_sent_at",
+            (mark, self.clock()),
+        )
 
     # --- one request ---
 
@@ -259,6 +351,8 @@ class ModuleDesk:
         for one, text in zip(bundles[:-1], texts, strict=False):
             # with the hash: were Core stopped before the last card, and the tools others by then, this is said again
             self.bot.say(f"module_card:{request.name}:{one.id}:{asked[:16]}", text)
+        if cards[-1].own:  # whoever asked for this card, the owner has seen this version: a No to it stays
+            self._offered(_version_mark(bundle))
         action = f"{MODULE_ACTION}{request.name}:{asked}"
         buttons = [(self._say(f"module_{choice}_button"), f"{action}:{choice}") for choice in choices]
         self.bot.ask(
@@ -467,6 +561,10 @@ class ModuleDesk:
         except OSError as exc:
             self._stuck.add(path.name)
             self.events.log("module_request_stuck", {"error": type(exc).__name__})
+
+
+def _version_mark(bundle: Bundle) -> str:
+    return f"{UPDATE_OFFERED}:{bundle.id}:{bundle.sha256}"
 
 
 def _named(modules: Iterable[Installed]) -> str:

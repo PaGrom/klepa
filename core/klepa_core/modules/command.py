@@ -12,9 +12,9 @@ from pathlib import Path
 
 from ..config import Config, ConfigError
 from . import desk
-from .bundle import ID, Bundle, BundleRefused, pinned, read_bundle
+from .bundle import ID, Bundle, BundleRefused, pinned
 from .card import Card
-from .needs import NeedsRefused, plan
+from .needs import NeedsRefused
 from .process import ModuleFailed
 from .store import ModuleStore
 
@@ -86,23 +86,10 @@ def _list(store: ModuleStore | None) -> int:
 
 def _plan(cfg: Config, word: str) -> list[Bundle]:
     """The module and what it needs: of those that come with Klepa, else from the folder of that name beside it."""
-    own = desk.forbidden_hosts(cfg)
-    first = read_bundle(_find(word), forbidden_hosts=own)
-
-    def find(module_id: str) -> Bundle | None:
-        for folder in (desk.SHIPPED / module_id, first.root.parent / module_id):
-            if folder.is_dir():
-                try:
-                    found = read_bundle(folder, forbidden_hosts=own)
-                except BundleRefused as refused:
-                    raise BundleRefused(f"{module_id}: {refused}") from None
-                if found.id != module_id:
-                    raise BundleRefused(f"the folder {module_id} holds another module, {found.id}")
-                return found
-        return None
-
+    folder = _find(word)
     with _store(cfg) as store:
-        return plan(first, {} if store is None else {module.id: module for module in store.all()}, find)
+        there = {} if store is None else {module.id: module for module in store.all()}
+        return desk.whole_plan(folder, there, desk.forbidden_hosts(cfg))
 
 
 def _source(bundle: Bundle) -> str:

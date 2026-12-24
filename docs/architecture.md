@@ -3420,6 +3420,24 @@ A mail is text by strangers. It reaches the model in the turn that asked and no 
 ### The rules
 
 - **Installing.** `klepa module install` only leaves a request; Core reads it, starts the module once with no network, and sends the owner a card (#879): what the module can do and reach, in plain words. "Details" adds its hosts, its tools and every word the model will be told, and spends no button. A module that comes with Klepa, known by its files, speaks for itself on the card; of a stranger's Core says what it can reach, and the author's words are a quotation. The card names whose model reads what the module brings. The buttons carry a hash of all of this, so what is installed is what was seen; a changed file, or a tool described otherwise, is not run later either, and the owner is told (`module_changed`). An update is a new card.
+- **Updates of Klepa's own modules (#882).** A module is copied when it is installed, so an upgrade of Klepa does not change it. Core therefore looks every ten minutes for one that came with Klepa and whose shipped files are others now, and sends its update card by itself. The press is the permission, as ever; nothing is updated without it.
+  - *Whose it is* is told by the hash of the installed files: `modules/released.py` lists every version that ever came with a released Klepa. A stranger's module is not looked at, even under the name of one of Klepa's.
+  - *Once for each version.* `alert_state` keeps which one was on a card (`module_offer:<id>:<hash>`), whether the owner asked for that card or not. So a No stays until the next version. `klepa module install <id>` brings the card back at any time.
+  - *When.* Not in `reminders.quiet_hours`, one card a day at most, not while a card of that module waits, and not while an upgrade of Klepa runs, since a rollback puts the database back.
+  - *A new version that does not start* is written to the log (`module_update_failed`) and not told: the owner asked for nothing, and the old version runs on.
+
+```mermaid
+flowchart TD
+    L[every ten minutes] --> Q{night, an upgrade of Klepa runs,<br/>or a card went out today?}
+    Q -->|yes| L
+    Q -->|no| K{an installed module whose hash<br/>is in released.py?}
+    K -->|no| L
+    K -->|yes| D{the shipped files are others,<br/>and this version was on no card yet?}
+    D -->|no| L
+    D -->|yes| R["a request in modules/_requests/, the version noted,<br/>the update card: Update, No, Details"]
+    R -->|Update| U[installed, for the same people]
+    R -->|No, or no answer for a week| N[nothing until the next version]
+```
 - **A module that needs another** brings it: a card for each, one press, all or none. Neither is offered while the needed one does not work. A need gives no access: the modules never see each other.
 - **When it may be called.** Only in a person's own turn on their own agent: not in a reminder's words, a background reading, a memory flush or a skill review.
 - **What a `query` tool may send** is held to the rules of a [web search](#web-search), and members' names are looked for too, since the stand-ins are real names by then.
