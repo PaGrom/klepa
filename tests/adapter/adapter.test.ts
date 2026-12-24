@@ -3699,6 +3699,14 @@ test("guard: an Anthropic-shaped request keeps its signatures, redacted thinking
   assert.equal(content[3]?.text, "member1");
 });
 
+test("guard: a member's id written as a number is not masked, as things stand (#496)", () => {
+  const masker = tableMasker();
+  const payload = { messages: [{ role: "user", content: `from ${ROW.id}` }], user: Number(ROW.id) };
+  const guarded = guardPayload(payload, masker) as typeof payload;
+  assert.equal(guarded.messages[0]?.content, "from member1");
+  assert.equal(guarded.user, Number(ROW.id)); // pinned: whoever finds such a path must guard it too
+});
+
 test("guard: a request with nothing to mask comes back as the same object", () => {
   const payload = { input: [{ role: "user", content: "hello" }], tools: [] };
   assert.equal(guardPayload(payload, tableMasker()), payload);
