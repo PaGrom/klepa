@@ -42,6 +42,7 @@ reminder_ask = "Set this reminder? {text} · {who} · {when}"
 reminder_button = "Set it"
 reminder_not_set = "Couldn't set the reminder: that time has passed."
 reminder_not_set_dropped = "Couldn't set the reminder: that was dropped in the meantime."
+reminder_not_set_done = "Couldn't set the reminder: that is done already."
 reminder_for_you = "for you"
 reminder_for_both = "for you both"
 reminder_cancelled_by = "{who} cancelled your reminder: {text}"
@@ -177,8 +178,8 @@ words = ["birth"]
 # #786: a member named in what a person says (klepa_core/called.py). short: the names of one person, a line each (with a
 # stem where a letter falls out, or a case that changes one); doubtful: a name's forms that are everyday words too, here
 # or in another of the family's languages, and count only with a capital inside a sentence; everyone: phrases that ask
-# for the whole family; asking: how the words that ask for a reminder begin; endings: what takes the place of a name's
-# last letter in its cases, by how the name ends, "-" for one that keeps it
+# for the whole family; asking: how the words that ask for a reminder begin; at_once: phrases for right now (#832);
+# endings: what takes the place of a name's last letter in its cases, by how the name ends, "-" for one that keeps it
 [names]
 short = [
     "Alexander Alex Sasha",
@@ -238,6 +239,31 @@ doubtful = [
 everyone = ["remind us", "us both", "both of us", "all of us", "us all"]
 asking = ["remind", "nudge", "ping", "notif"]
 for_all = ["for everyone", "for everybody", "for all", "for us", "for both of us", "for the whole family", "for the family", "for our family", "with everyone", "with everybody", "with the family", "let everyone know", "let everybody know", "everyone should know", "so everyone knows", "tell everyone", "make it shared"]
+
+# whether what a person said asks for a reminder of somebody they do not name ("remind her now too", #832; with asking
+# of names): whole words or phrases, but past and noun, which are how a word begins
+# at_once, again: with a request; alone: a request by itself, also before every or until; them: another person, no name
+# self, past, refusing: the words around ask for nothing, but a refusing one after until, or before forget
+# can: a question with one of these is a request; polite: says nothing here
+# tell: a verb that with "now" sends somebody word; also: with a person and "now" alone, "and her now too"
+# about: "remind again what it says" asks to be told
+[asks]
+at_once = ["now", "right away", "at once", "immediately"]
+alone = ["now", "now too", "now as well", "right now", "right now too", "right now as well", "and now", "one more now", "now again", "right away", "at once", "immediately"]
+every = ["and every", "and then every"]
+again = ["again", "once more", "one more time"]
+them = ["her", "him", "them"]
+self = ["me", "myself", "i am", "i m", "im sad", "im at", "im busy", "i will", "i ll", "i have", "i ve", "i already", "i just", "i told"]
+past = ["reminded", "pinged", "nudged", "notified"]
+noun = ["reminder"]
+refusing = ["not", "no", "don", "dont", "never", "stop", "enough", "cancel", "remove", "delete"]
+until = ["until", "till"]
+forget = ["forget"]
+can = ["can you", "could you", "will you", "would you"]
+polite = ["please", "pls", "yes", "yeah", "ok", "okay"]
+tell = ["tell", "ping", "nudge"]
+also = ["and", "too", "also", "as well", "right", "again"]
+about = ["what", "when", "where", "how", "who", "which", "why"]
 
 [progress]
 reading = "📄 reading: {done} of {total} {of_units}…"

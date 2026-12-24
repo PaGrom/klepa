@@ -42,6 +42,7 @@ reminder_ask = "Поставить напоминание? {text} · {who} · {w
 reminder_button = "Поставить"
 reminder_not_set = "Не получилось поставить напоминание: это время уже прошло."
 reminder_not_set_dropped = "Не получилось поставить напоминание: это дело уже убрали."
+reminder_not_set_done = "Не получилось поставить напоминание: это уже сделано."
 reminder_for_you = "тебе"
 reminder_for_both = "вам обоим"
 reminder_cancelled_by = "{who} отменяет твоё напоминание: {text}"
@@ -177,9 +178,9 @@ words = ["рожден", "рождён"]
 # #786: a member named in what a person says (klepa_core/called.py). short: the names of one person, a line each (with a
 # stem where a letter falls out, or a case that changes one); doubtful: a name's forms that are everyday words too, here
 # or in another of the family's languages, and count only with a capital inside a sentence; everyone: phrases that ask
-# for the whole family; asking: how the words that ask for a reminder begin; for_all: phrases without which no fact
-# becomes everyone's after a mailbox was read (#802); endings: what takes the place of a name's
-# last letter in its cases, by how the name ends, "-" for one that keeps it
+# for the whole family; asking: how the words that ask for a reminder begin; at_once: phrases for right now (#832);
+# for_all: phrases without which no fact becomes everyone's after a mailbox was read (#802); endings: what takes the
+# place of a name's last letter in its cases, by how the name ends, "-" for one that keeps it
 [names]
 short = [
     "Александр Alexander Саша Сашка Шура Саня",
@@ -350,6 +351,31 @@ for_all = ["для всех", "для нас", "для всей семьи", "д
 "й" = "я ю е и ем"
 "ь" = "я ю е и ем ью"
 "-" = "а у е ом ем"
+
+# whether what a person said asks for a reminder of somebody they do not name ("remind her now too", #832; with asking
+# of names): whole words or phrases, but past and noun, which are how a word begins
+# at_once, again: with a request; alone: a request by itself, also before every or until; them: another person, no name
+# self, past, refusing: the words around ask for nothing, but a refusing one after until, or before forget
+# can: a question with one of these is a request; polite: says nothing here
+# tell: a verb that with "now" sends somebody word; also: with a person and "now" alone, "and her now too"
+# about: "remind again what it says" asks to be told
+[asks]
+at_once = ["сейчас", "сразу", "немедленно"]
+alone = ["сейчас", "прямо сейчас", "и сейчас", "и прямо сейчас", "сейчас тоже", "сейчас же", "ещё раз сейчас", "сразу же", "немедленно"]
+every = ["и каждый", "и каждые", "и каждую", "и потом каждый"]
+again = ["ещё раз", "еще раз", "снова", "опять"]
+them = ["ей", "ему", "им"]
+self = ["я", "мне", "меня"]
+past = ["напомнил", "напоминал"]
+noun = ["напоминани"]
+refusing = ["не", "хватит", "перестань", "перестаньте", "прекрати", "убери", "уберите", "отмени", "отмените", "удали", "удалите", "сними"]
+until = ["пока", "покуда"]
+forget = ["забудь", "забудьте"]
+can = ["можешь", "можете", "можно"]
+polite = ["пожалуйста", "да", "ок", "окей", "хорошо", "ладно", "ага", "ну"]
+tell = ["скажи", "скажите", "передай", "передайте", "сообщи"]
+also = ["и", "тоже", "также", "прямо", "опять", "снова"]
+about = ["что", "чего", "когда", "где", "как", "кто", "какой", "какая", "какие", "сколько"]
 
 [progress]
 reading = "📄 разбираю: {done} из {total} {of_units}…"

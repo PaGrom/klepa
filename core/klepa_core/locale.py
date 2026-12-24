@@ -52,6 +52,7 @@ TEXT_KEYS = (
     "reminder_button",
     "reminder_not_set",
     "reminder_not_set_dropped",
+    "reminder_not_set_done",
     "reminder_for_you",
     "reminder_for_both",
     "reminder_cancelled_by",
@@ -503,6 +504,11 @@ def plural_category(rule: str, n: int) -> str:
     return PLURAL_RULES[rule][1](n)
 
 
+# what the words of a request for somebody with no name are told by (`called.asks`)
+ASKS = ("at_once", "alone", "every", "again", "them", "self", "past", "noun", "refusing", "until", "forget", "can",
+        "polite", "tell", "also", "about")  # fmt: skip
+
+
 @dataclass(frozen=True)
 class Locale:
     code: str
@@ -527,6 +533,7 @@ class Locale:
     everyone: tuple[str, ...] = ()  # #786: phrases that ask for the whole family
     asking: tuple[str, ...] = ()  # #786: how the words that ask for a reminder begin
     for_all: tuple[str, ...] = ()  # #802: phrases that say a fact is for everyone
+    asks: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #832: by `ASKS`
     counts: Mapping[str, Mapping[str, str]] = dataclasses.field(default_factory=dict)  # #680
 
     def text(self, key: str) -> str:
@@ -701,6 +708,12 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         lines = names.get(key) or []
         if not isinstance(lines, list) or not all(is_text(line) for line in lines):
             raise fail(f"names.{key} must be a list of texts")
+    asks = raw.get("asks") or {}  # as common
+    if not isinstance(asks, dict) or not asks.keys() <= set(ASKS):
+        raise fail(f"asks may have {', '.join(ASKS)}")
+    for key, lines in asks.items():
+        if not isinstance(lines, list) or not all(is_text(line) for line in lines):
+            raise fail(f"asks.{key} must be a list of texts")
     endings = names.get("endings") or {}
     if not isinstance(endings, dict) or not all(is_text(k) and is_text(v) for k, v in endings.items()):
         raise fail("names.endings must give what a name ends in its endings, in one text")
@@ -750,5 +763,6 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         everyone=tuple(names.get("everyone") or []),
         asking=tuple(names.get("asking") or []),
         for_all=tuple(names.get("for_all") or []),
+        asks={key: tuple(asks.get(key) or []) for key in ASKS},
         counts={key: {c: counts[key][c] for c in PLURAL_RULES[rule][0]} for key in COUNT_FIELDS},
     )

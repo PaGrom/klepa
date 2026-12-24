@@ -214,12 +214,13 @@ def test_a_new_text_in_their_own_words_stays_theirs(box):  # noqa: F811
 
 
 def test_more_reminders_than_they_set_still_wait_for_the_press(box):  # noqa: F811
-    """Another time, not ten of them, each every hour until it is done."""
+    """Another time, not ten of them, each every hour until it is done. Their message asks for no more (#832)."""
     bread_and_a_letter(box)
+    turn(box, OWNER, "run-3", "better a bit later", 12)
     many = [{"for": "member", "time": f"{hour}:30", "comes_again": EVERY_HOUR} for hour in range(12, 22)]
-    assert set(changed(box, {"remind": many})) == {WAITS}
-    beside = [{"for": "member", "time": "16:00"}, {"for": "member", "time": "18:00"}]
-    assert WAITS in changed(box, {"remind": beside})
+    assert set(changed(box, {"remind": many}, "run-3")) == {WAITS}
+    beside = [{"for": "member", "time": f"{hour}:00"} for hour in (16, 18, 20)]
+    assert WAITS in changed(box, {"remind": beside}, "run-3")
 
 
 def test_the_person_may_join_what_they_set_for_another(box):  # noqa: F811
@@ -305,7 +306,7 @@ DAILY = {"kind": "daily"}
 def test_now_never_becomes_the_time_of_a_repeat_that_is_there(box, params):  # noqa: F811
     turn(box, OWNER, "run-1", "remind Member of the plants every day, and now", 10)
     call(box, "plan", BREAD | {"time": "18:00", "repeat": DAILY, "remind": [{"for": "member"}]})
-    with pytest.raises(ToolRefused, match="an item of its own"):
+    with pytest.raises(ToolRefused, match="apart, once"):
         call(box, "plan", {"id": "i1"} | params)
     assert rows(box[0].conn, "SELECT at_time, state FROM reminder") == [("18:00", "active")]
 
@@ -313,6 +314,6 @@ def test_now_never_becomes_the_time_of_a_repeat_that_is_there(box, params):  # n
 def test_now_beside_another_time_of_a_repeat_is_refused(box):  # noqa: F811
     turn(box, OWNER, "run-1", "remind Member now and every day at 18", 10)
     both = [{"for": "member", "time": "now"}, {"for": "member", "time": "18:00"}]
-    with pytest.raises(ToolRefused, match="an item of its own"):
+    with pytest.raises(ToolRefused, match="apart, once"):
         call(box, "plan", BREAD | {"repeat": DAILY, "remind": both})
     assert rows(box[0].conn, "SELECT COUNT(*) FROM reminder") == [(0,)]

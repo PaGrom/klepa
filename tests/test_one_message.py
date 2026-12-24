@@ -242,7 +242,7 @@ def test_a_repeat_from_now_comes_now_and_then_by_its_rule(box):  # noqa: F811
 def test_now_and_a_repeat_of_other_days_are_two_things(box):  # noqa: F811
     """Today is a Friday: the "now" was dropped in silence."""
     turn(box, OWNER, "run-1", "remind Member now and every Monday", 10)
-    with pytest.raises(ToolRefused, match="an item of its own"):
+    with pytest.raises(ToolRefused, match="apart, once"):
         remind(box, TODAY | {"time": "now", "repeat": {"kind": "weekly", "weekdays": ["mon"]}})
 
 
@@ -264,7 +264,7 @@ def test_now_about_a_repeating_thing_is_one_message_and_no_new_repeat(box, repea
         {"remind": [{"for": "member", "time": "now"}]},
         {"remind": [old, {"for": "member", "time": "now", "days_before": 3}]},
     ):
-        with pytest.raises(ToolRefused, match="an item of its own"):
+        with pytest.raises(ToolRefused, match="apart, once"):
             call(box, "plan", {"id": "i1"} | params, run_id="run-2")
     assert rows(conn, "SELECT * FROM reminder") == before
     # what the refusal says to do
@@ -284,7 +284,7 @@ def test_a_new_repeat_takes_no_second_time_from_now(box, day, wanted):  # noqa: 
     """ "Now, and every day at 18:00" is one message now and one repeat."""
     turn(box, OWNER, "run-1", "remind Member now and every Monday at 18:00", 10)
     params = {"text": "water the plants", "date": day, "time": "18:00", "repeat": {"kind": "daily"}}
-    with pytest.raises(ToolRefused, match="an item of its own"):
+    with pytest.raises(ToolRefused, match="apart, once"):
         call(box, "plan", params | {"remind": [{"for": "member"} | one for one in wanted]})
     assert rows(box[0].conn, "SELECT COUNT(*) FROM item") == [(0,)]
 
@@ -294,7 +294,7 @@ def test_a_new_repeat_with_a_time_of_its_own_takes_no_now(box, own):  # noqa: F8
     """It came every day at the minute of the "now", and never at 18:00."""
     turn(box, OWNER, "run-1", "remind Member now and every day at 18:00", 10)
     params = {"text": "water the plants", "date": "2027-01-15", "repeat": {"kind": "daily"}} | own
-    with pytest.raises(ToolRefused, match="an item of its own"):
+    with pytest.raises(ToolRefused, match="apart, once"):
         call(box, "plan", params | {"remind": [{"for": "member", "time": "now"}]})
     assert rows(box[0].conn, "SELECT COUNT(*) FROM item") == [(0,)]
 

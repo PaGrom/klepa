@@ -42,6 +42,7 @@ reminder_ask = "Da postavim podsetnik? {text} · {who} · {when}"
 reminder_button = "Postavi"
 reminder_not_set = "Nisam uspela da postavim podsetnik: to vreme je već prošlo."
 reminder_not_set_dropped = "Nisam uspela da postavim podsetnik: to je u međuvremenu uklonjeno."
+reminder_not_set_done = "Nisam uspela da postavim podsetnik: to je već urađeno."
 reminder_for_you = "tebi"
 reminder_for_both = "vama oboma"
 reminder_cancelled_by = "{who} otkazuje tvoj podsetnik: {text}"
@@ -177,8 +178,8 @@ words = ["rođen", "rodjen", "рођен"]
 # #786: a member named in what a person says (klepa_core/called.py). short: the names of one person, a line each (with a
 # stem where a letter falls out, or a case that changes one); doubtful: a name's forms that are everyday words too, here
 # or in another of the family's languages, and count only with a capital inside a sentence; everyone: phrases that ask
-# for the whole family; asking: how the words that ask for a reminder begin; endings: what takes the place of a name's
-# last letter in its cases, by how the name ends, "-" for one that keeps it
+# for the whole family; asking: how the words that ask for a reminder begin; at_once: phrases for right now (#832);
+# endings: what takes the place of a name's last letter in its cases, by how the name ends, "-" for one that keeps it
 [names]
 short = [
     "Aleksandar Alexander Aleksandr Saša Aca",
@@ -260,6 +261,31 @@ for_all = ["za sve", "za nas", "za celu porodicu", "za cijelu porodicu", "za por
 "о" = "а у ом"
 "ј" = "ја ју јем"
 "-" = "a u om em а у ом ем"
+
+# whether what a person said asks for a reminder of somebody they do not name ("remind her now too", #832; with asking
+# of names): whole words or phrases, but past and noun, which are how a word begins
+# at_once, again: with a request; alone: a request by itself, also before every or until; them: another person, no name
+# self, past, refusing: the words around ask for nothing, but a refusing one after until, or before forget
+# can: a question with one of these is a request; polite: says nothing here
+# tell: a verb that with "now" sends somebody word; also: with a person and "now" alone, "and her now too"
+# about: "remind again what it says" asks to be told
+[asks]
+at_once = ["sada", "sad", "odmah", "сада", "сад", "одмах"]
+alone = ["sada", "odmah", "i sada", "i sad", "i odmah", "baš sada", "odmah sada", "сада", "одмах", "и сада", "и сад", "и одмах"]
+every = ["i svaki", "i svakih", "i svaka", "и сваки", "и сваких", "и свака"]
+again = ["opet", "ponovo", "još jednom", "опет", "поново", "још једном"]
+them = ["joj", "njoj", "mu", "njemu", "im", "njima", "podseti je", "podseti ga", "podseti ih", "podsećaj je", "podsećaj ga", "podsećaj ih", "je podsetiš", "ga podsetiš", "podsjeti je", "podsjeti ga", "јој", "њој", "му", "њему", "им", "њима", "подсети је", "подсети га", "подсети их", "подсећај је", "подсећај га", "подсећај их", "је подсетиш", "га подсетиш"]
+self = ["ja", "mi", "meni", "mene", "ја", "ми", "мени", "мене"]
+past = ["podsetio", "podsetila", "podsetili", "podsećao", "podsećala", "podsjetio", "podsjetila", "подсетио", "подсетила", "подсетили", "подсећао", "подсећала"]
+noun = ["podsetni", "podsjetni", "подсетни"]
+refusing = ["ne", "nemoj", "nemojte", "prestani", "dosta", "obriši", "otkaži", "ukloni", "не", "немој", "немојте", "престани", "доста", "обриши", "откажи", "уклони"]
+until = ["dok", "док"]
+forget = ["zaboravi", "zaboravite", "заборави", "заборавите"]
+can = ["možeš", "možete", "hoćeš", "можеш", "можете", "хоћеш"]
+polite = ["molim", "te", "da", "važi", "молим", "те", "важи"]
+tell = ["reci", "javi", "kaži", "реци", "јави", "кажи"]
+also = ["i", "takođe", "baš", "opet", "и", "такође", "баш", "опет"]
+about = ["šta", "što", "kada", "kad", "gde", "kako", "ko", "шта", "што", "када", "кад", "где", "како", "ко"]
 
 [progress]
 reading = "📄 čitam: {done} od {total} {of_units}…"

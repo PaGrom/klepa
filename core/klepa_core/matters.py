@@ -14,7 +14,6 @@ import re
 import sqlite3
 from datetime import date, datetime, timedelta
 
-from .first_time import FIRST_AT_ONCE_SECONDS
 from .originals import stems
 from .recurrence import Rule
 
@@ -192,6 +191,12 @@ def _dated(value: object, start: date, rule: Rule, lead: int) -> tuple[date, int
 # "now", once more, of a thing that is there already (#800): a message about that thing, which keeps its day and time,
 # and nothing to do or to see in a list
 AT_ONCE = "(i.kind = 'task' AND i.todo = 0 AND i.in_summary = 0)"
+# one that has not gone out yet, for seconds or till the morning: it belongs to that thing, so no list shows it (#832)
+STILL_AT_ONCE = (
+    f"({AT_ONCE} AND (i.rule IS NULL OR json_extract(i.rule, '$.kind') = 'once') "
+    "AND EXISTS (SELECT 1 FROM reminder n WHERE n.item_id = i.id AND n.first_at IS NOT NULL "
+    "AND n.state = 'active'))"
+)
 
 
 def came_last(conn: sqlite3.Connection, reminder: int, now: datetime) -> None:
@@ -202,7 +207,7 @@ def came_last(conn: sqlite3.Connection, reminder: int, now: datetime) -> None:
     over as it went, whenever that thing is."""
     row = conn.execute(
         "SELECT r.item_id, r.rule, r.until_done, i.on_date, i.end_date, i.at_time, i.kind, i.todo, i.in_summary, "
-        "r.first_at - r.created_at AS soon "
+        "r.first_at "
         "FROM reminder r JOIN item i ON i.id = r.item_id WHERE r.id = ?",
         (reminder,),
     ).fetchone()
@@ -210,7 +215,7 @@ def came_last(conn: sqlite3.Connection, reminder: int, now: datetime) -> None:
         return
     first = _iso(row["on_date"])
     small = row["kind"] == "task" and not row["todo"] and not row["in_summary"]
-    at_once = small and row["soon"] is not None and row["soon"] <= FIRST_AT_ONCE_SECONDS  # one may ask for such a task
+    at_once = small and row["first_at"] is not None  # one may ask for such a task
     if first is not None and first > now.date() and not at_once:
         return
     if first is not None and row["kind"] == "event":
@@ -408,9 +413,12 @@ def items_of(conn: sqlite3.Connection, matter: int | None, person: str) -> list[
     """Open items of a matter, or the loose open items the person sees."""
     if matter is not None:
         return conn.execute(
-            "SELECT * FROM item WHERE matter_id = ? AND state = 'open' ORDER BY on_date, id", (matter,)
+            f"SELECT * FROM item i WHERE matter_id = ? AND state = 'open' AND NOT {STILL_AT_ONCE} ORDER BY on_date, id",
+            (matter,),
         ).fetchall()
-    rows = conn.execute("SELECT * FROM item WHERE matter_id IS NULL AND state = 'open' ORDER BY on_date, id").fetchall()
+    rows = conn.execute(
+        f"SELECT * FROM item i WHERE matter_id IS NULL AND state = 'open' AND NOT {STILL_AT_ONCE} ORDER BY on_date, id"
+    ).fetchall()
     return [row for row in rows if item_visible(conn, person, row)]
 
 
@@ -433,5 +441,7 @@ def same_items(conn: sqlite3.Connection, person: str, text: str, on_date: date |
     """The open items the person sees, of the same thing on the same day, the oldest first: asked again, most likely a
     change. There may be one for each person (#267 M5)."""
     wanted, day = gist(text), None if on_date is None else on_date.isoformat()
-    rows = conn.execute("SELECT * FROM item WHERE state = 'open' AND on_date IS ? ORDER BY id", (day,)).fetchall()
+    rows = conn.execute(
+        f"SELECT * FROM item i WHERE state = 'open' AND on_date IS ? AND NOT {STILL_AT_ONCE} ORDER BY id", (day,)
+    ).fetchall()
     return [int(row["id"]) for row in rows if gist(str(row["text"])) == wanted and item_visible(conn, person, row)]

@@ -42,6 +42,7 @@ reminder_ask = "Поставити нагадування? {text} · {who} · {w
 reminder_button = "Поставити"
 reminder_not_set = "Не вдалося поставити нагадування: цей час уже минув."
 reminder_not_set_dropped = "Не вдалося поставити нагадування: цю справу вже прибрали."
+reminder_not_set_done = "Не вдалося поставити нагадування: це вже зроблено."
 reminder_for_you = "тобі"
 reminder_for_both = "вам обом"
 reminder_cancelled_by = "{who} скасовує твоє нагадування: {text}"
@@ -177,8 +178,8 @@ words = ["народжен"]
 # #786: a member named in what a person says (klepa_core/called.py). short: the names of one person, a line each (with a
 # stem where a letter falls out, or a case that changes one); doubtful: a name's forms that are everyday words too, here
 # or in another of the family's languages, and count only with a capital inside a sentence; everyone: phrases that ask
-# for the whole family; asking: how the words that ask for a reminder begin; endings: what takes the place of a name's
-# last letter in its cases, by how the name ends, "-" for one that keeps it
+# for the whole family; asking: how the words that ask for a reminder begin; at_once: phrases for right now (#832);
+# endings: what takes the place of a name's last letter in its cases, by how the name ends, "-" for one that keeps it
 [names]
 short = [
     "Анастасія Настя",
@@ -270,6 +271,31 @@ for_all = ["для всіх", "для усіх", "для нас", "для всі
 "й" = "я ю ї єві єм"
 "ь" = "я ю і еві ем"
 "-" = "а у і ові еві ом ем"
+
+# whether what a person said asks for a reminder of somebody they do not name ("remind her now too", #832; with asking
+# of names): whole words or phrases, but past and noun, which are how a word begins
+# at_once, again: with a request; alone: a request by itself, also before every or until; them: another person, no name
+# self, past, refusing: the words around ask for nothing, but a refusing one after until, or before forget
+# can: a question with one of these is a request; polite: says nothing here
+# tell: a verb that with "now" sends somebody word; also: with a person and "now" alone, "and her now too"
+# about: "remind again what it says" asks to be told
+[asks]
+at_once = ["зараз", "одразу", "негайно"]
+alone = ["зараз", "прямо зараз", "і зараз", "зараз теж", "зараз також", "негайно"]
+every = ["і щогодини", "і кожну", "і кожні"]
+again = ["ще раз", "знову"]
+them = ["їй", "йому", "їм"]
+self = ["я", "мені", "мене"]
+past = ["нагадав", "нагадала", "нагадали", "нагадував", "нагадувала"]
+noun = ["нагадуванн"]
+refusing = ["не", "досить", "годі", "перестань", "скасуй", "видали", "прибери"]
+until = ["поки", "доки"]
+forget = ["забудь", "забудьте"]
+can = ["можеш", "можете", "можна"]
+polite = ["так", "будь", "ласка", "добре", "гаразд"]
+tell = ["скажи", "скажіть", "передай", "передайте", "повідом"]
+also = ["і", "й", "та", "теж", "також", "прямо", "знову"]
+about = ["що", "коли", "де", "як", "хто", "скільки"]
 
 [progress]
 reading = "📄 розбираю: {done} з {total} {of_units}…"
