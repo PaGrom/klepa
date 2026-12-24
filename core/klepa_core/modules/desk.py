@@ -356,13 +356,13 @@ class ModuleDesk:
         for one, text in zip(bundles[:-1], texts, strict=False):
             # with the hash: were Core stopped before the last card, and the tools others by then, this is said again
             self.bot.say(f"module_card:{request.name}:{one.id}:{asked[:16]}", text)
-        if cards[-1].own:  # whoever asked for this card, the owner has seen this version: a No to it stays
-            self._offered(_version_mark(bundle))
         action = f"{MODULE_ACTION}{request.name}:{asked}"
         buttons = [(self._say(f"module_{choice}_button"), f"{action}:{choice}") for choice in choices]
         self.bot.ask(
             f"module_card:{request.name}:{bundle.id}", texts[-1], [row for row in (buttons[:-2], buttons[-2:]) if row]
         )
+        if cards[-1].own:  # whoever asked for this card, the owner has seen this version: a No to it stays
+            self._offered(_version_mark(bundle))
         self.events.log("module_card_sent", {"modules": list(request.modules)})
         return None
 
