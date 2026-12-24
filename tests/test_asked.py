@@ -144,6 +144,21 @@ def test_no_look_and_nothing_unknown_is_ever_as_asked(box):  # noqa: F811
     assert marked("get", {}, "text") == "text"
 
 
+def test_the_answer_a_replay_is_given_again_has_the_same_mark(box):  # noqa: F811
+    """The first run's words were lost on their way: the replay's go out the same, and nothing is made twice."""
+    owner(box)
+    params = DAY | {"remind": [AT_NOON]}
+    first = call(box, "plan", params)
+    box[0].conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, host_message_id, registered_at, "
+        "expires_at) SELECT 'replay-1', boot_id, chat_id, sender_id, prompt_built_at + 9, host_message_id, "
+        "registered_at + 9, expires_at + 9 FROM host_run WHERE run_id = 'run-1'"
+    )
+    again = call(box, "plan", params, run_id="replay-1")
+    assert again == first
+    assert MARK in marked("plan", params, again)
+
+
 def test_the_mark_is_cores_alone_and_a_check_that_breaks_gives_none(monkeypatch):
     assert marked("module", {}, {MARK: True, "x": 1}) == {"x": 1}
     assert marked("plan", {}, {MARK: True, "status": "not_set"}) == {"status": "not_set"}

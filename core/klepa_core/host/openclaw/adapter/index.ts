@@ -1207,8 +1207,8 @@ const STEPS = Symbol.for("klepa-adapter.steps");
 // What the model reads under its words, in the same turn or in a later one. It holds whatever came of the step: the
 // result is stored as soon as `say` ran, which may be before the other calls did.
 export const SAID_IF =
-  "The person got these words only if every other answer of this step has as_asked. If one has not, nothing was sent: " +
-  "answer them now, by the results.";
+  "The person got these words only if every other answer of this step has as_asked. If one has not, nothing was sent, " +
+  "and your answer comes after the results.";
 export const NOT_SAID = "Nothing was sent: a step has one say, with words in it. Answer them now.";
 // counted in the budget of a person's tools (SAY_TOOL_TOKENS in modules/budget.py)
 export const SAY_TOOL = {
