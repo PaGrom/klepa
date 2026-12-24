@@ -72,7 +72,7 @@ def test_service_texts_render(code):
 
     loc, en = load_locale(code), load_locale("en")
     keys = [key for key in SERVICE_FIELDS if key.startswith(("card_", "trouble_", "watchdog_"))]
-    assert len(keys) == 35
+    assert len(keys) == 38
     for key in keys:
         values = dict.fromkeys(SERVICE_FIELDS[key], "7")
         text = loc.service_text(key, **values)
