@@ -2364,7 +2364,8 @@ async def test_channel_a_provider_busy_for_a_moment_costs_the_person_nothing(sta
 
 async def test_channel_no_reminder_note_of_openclaws_under_an_answer(stand_args, fake_model):
     """#774: OpenClaw puts a note under an English promise of a reminder that its own scheduling did not make. Klepa's
-    reminders are made by Core, so the note is false. It has two wordings: the second is for a turn with no call."""
+    reminders are made by Core, so the note is false. It has two wordings: the second is for a turn with no call. Seen
+    to fail with both notes when the plugin leaves them (2026-12-24)."""
     day = (datetime.now().date() + timedelta(days=30)).isoformat()
     said = {"remind me of the dentist": "I will remind you of it in time.", "is it set?": "Your reminder is set."}
 

@@ -3334,7 +3334,14 @@ test("OpenClaw's false note that no reminder was set is taken off a reply (#774)
       "Done.\n\nNote: the shop closes at 8.",
       `${unset}\n\nShall I?`,
       "All right.\n\nNote: I did not schedule a reminder because you said no.",
+      "Which day?\n\nNote: I did not schedule a reminder in this turn because you gave no time. Tell me when.",
     ]) assert.equal(await left("note-own", own), own);
+    assert.equal(await left("note-4", `Your reminder is set.\n\n${none.replace("\u2019", "'")}`), "Your reminder is set.");
+    const started = performance.now();
+    const hostile = `Done.\n\n${unset}${" ".repeat(100_000)}\nx`; // it was a second and more for a looser pattern
+    await admit("note-5", "333061");
+    hooks.reply_payload_sending({ payload: { text: hostile, isError: true }, runId: "note-5" }, ctx);
+    assert.ok(performance.now() - started < 500, `${performance.now() - started} ms`);
     assert.ok(!core.seen.some((m) => m.type === "send_cancelled"));
   } finally {
     cleanup();
