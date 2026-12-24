@@ -839,12 +839,14 @@ async def test_a_gateway_that_crashes_while_it_comes_up_is_one_trouble_however_b
 
 async def test_after_crashes_a_check_that_fails_otherwise_is_the_same_trouble(make):
     """They read "I am mending it, nothing for you to do": no second text says otherwise until repair gives up."""
-    control = FakeControl()
-    supervisor, alerts, _ = make(control=control, timing=managed(probe_after_exit=0.1, probe=0.1))
+    control, mono = FakeControl(), Clock(1000.0)
+    supervisor, alerts, _ = make(control=control, mono=mono, timing=managed())
     async with running(supervisor):
         for boot in BOOTS[:2]:
             await crash(supervisor, control, boot, "running")
-        supervisor.on_heartbeat(BOOTS[2], FULL)  # and nobody answers this one's probe
+        supervisor.on_heartbeat(BOOTS[2], FULL)
+        await wait_until(lambda: supervisor.probe_id is not None)
+        mono.advance(HostTiming().probe_after_exit)  # and nobody answers this one's probe
         await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
         assert (supervisor.reason, supervisor.last_failure) == (module.CRASHES, "probe")
     assert alerts.raised == [("host_crashing", {})]
@@ -861,6 +863,33 @@ async def test_a_token_the_model_refuses_is_told_after_crashes_too(make):
         await supervisor._fail("model_auth", alert="host_model_auth")
         assert supervisor.reason == "model_auth"
     assert alerts.raised == [("host_crashing", {}), ("host_model_auth", {"reason": "model_auth"})]
+
+
+async def test_a_start_that_cannot_be_made_is_told_after_crashes_too(make):
+    """Its reason names the cure: a full disk, a program that is not there."""
+    control, mono = FakeControl(), Clock(1000.0)
+    supervisor, alerts, _ = make(control=control, mono=mono, timing=managed())
+    async with running(supervisor):
+        for boot in BOOTS[:3]:
+            await crash(supervisor, control, boot, "running")
+        supervisor.on_heartbeat(BOOTS[3], FULL)
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
+
+        async def start():
+            return "config: No space left on device"
+
+        control.start = start
+        mono.advance(HostTiming().repair_delay + 1)
+        await wait_until(lambda: len(alerts.raised) == 2)
+    assert alerts.raised[1] == ("host_failed", {"reason": "start: config: No space left on device"})
+
+
+async def test_a_gateway_that_is_not_the_right_one_is_told_after_crashes_too(make):
+    supervisor, alerts, _ = make(timing=managed())
+    supervisor._tell_crashes()
+    supervisor._in_a_row = 2
+    await supervisor._fail("heartbeat:version")
+    assert alerts.raised[1:] == [("host_failed", {"reason": "heartbeat:version"})]
 
 
 async def test_one_that_works_and_then_fails_otherwise_is_told(make):
@@ -1981,7 +2010,7 @@ async def test_a_gateway_that_crashes_again_and_again_is_stopped_and_the_owner_t
     """#844: one that died of the gate's own probe began the gate anew for ever, and nobody heard. #762: one that died
     soon after it was ready, the same."""
     control = FakeControl()
-    supervisor, alerts, _ = make(control=control, timing=managed())
+    supervisor, alerts, _ = make(control=control, mono=Clock(1000.0), timing=managed())
     async with running(supervisor):
         for boot in BOOTS[:3]:
             await crash(supervisor, control, boot, at)
@@ -2073,7 +2102,7 @@ async def test_a_gateway_that_crashes_after_every_repair_is_left_to_the_owner(ma
 
 async def test_resume_forgets_the_crashes_before_it(make):
     control = FakeControl()
-    supervisor, _, _ = make(control=control, timing=managed())
+    supervisor, _, _ = make(control=control, mono=Clock(1000.0), timing=managed())
     async with running(supervisor):
         for boot in BOOTS[:3]:
             await crash(supervisor, control, boot, "running")
@@ -2220,7 +2249,7 @@ async def test_the_all_clear_comes_after_the_owners_resume_too(make):
 
 async def test_crashes_an_upgrade_kept_back_are_told_when_they_go_on_after_it(make):
     control = FakeControl()
-    supervisor, alerts, _ = make(control=control, timing=managed())
+    supervisor, alerts, _ = make(control=control, mono=Clock(1000.0), timing=managed())
     supervisor.upgrading = lambda: True
     async with running(supervisor):
         for boot in BOOTS[:2]:

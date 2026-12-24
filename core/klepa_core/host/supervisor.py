@@ -461,6 +461,8 @@ class Supervisor:
         owner reads of one trouble, whichever came first; what only they can cure is told as ever."""
         if _owner_cures(reason) or self.state is not GatewayState.STARTING:
             return False
+        if reason.startswith(("start:", "heartbeat:")):  # no crash, and the reason names what is wrong
+            return False
         if reason in NOT_UP and self._start_crashes:
             return True
         return self._crashes_told is not None and (self._in_a_row > 0 or self._repairing == CRASHES)
