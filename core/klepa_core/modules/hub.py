@@ -142,12 +142,15 @@ class ModuleHub:
 
         def lines(module: Installed) -> list[str]:
             first = waits.get(module.id, [])
+            stands = None if self.linking is None else self.linking.standing(person_id, module.id)
+            now = [] if stands is None else [clean(stands)]
             if module.id in first:
                 others = [one.title for one in modules if one is not module and module.id in waits.get(one.id, [])]
-                return [link_line(module, others), clean(module.hint)]
+                return [link_line(module, others), *now, clean(module.hint)]
             if first:
                 return []
-            return [*tool_lines(module), *([unlink_line(module)] if module.connect else []), clean(module.hint)]
+            unlink = [unlink_line(module)] if module.connect else []
+            return [*tool_lines(module), *unlink, *now, clean(module.hint)]
 
         return modules_part(modules, lines)
 
@@ -202,10 +205,11 @@ class ModuleHub:
         *,
         chat_id: int | None = None,
         said: Callable[[], str | None] = lambda: None,
+        chosen: Callable[[], str | None] = lambda: None,
     ) -> Outside:
         """Runs one tool of this person's modules. ToolRefused, always with a reason of Core's own, when it does not.
         `chat_id`: the person's private chat, which their turn is in; `said`: what they surely wrote themselves in the
-        message it answers."""
+        message it answers; `chosen`: the quick answer they pressed, when it is a press."""
         modules = self._usable(person_id)
         waits = self._waits(person_id, modules)
         found = {f"{one.id}_{its}": (one, its) for one in modules for its in _names(one, waits.get(one.id, []))}
@@ -213,7 +217,7 @@ class ModuleHub:
             raise self._no_such(tool, modules, waits, found)
         module, name = found[tool]
         if name in OWN_TOOLS:
-            return await self._own(module, name, person_id, run_id, args, chat_id, said)
+            return await self._own(module, name, person_id, run_id, args, chat_id, said, chosen)
         cls = str(module.tools[name]["class"])
         given: dict[str, Any] = {}  # of a refused call nothing is kept
 
@@ -282,6 +286,7 @@ class ModuleHub:
         args: str,
         chat_id: int | None,
         said: Callable[[], str | None],
+        chosen: Callable[[], str | None],
     ) -> Outside:
         """`link` and `unlink`, which are Core's: the module is not asked, and its answer is no outside text."""
         tool = f"{module.id}_{name}"
@@ -325,16 +330,20 @@ class ModuleHub:
                 if by_server:
                     address, server = values["address"], str(checked.get("server", "")).strip().lower()
                     server = server.removesuffix(".").removesuffix(f":{PORT}")
-                    wrote = said()
+                    wrote, pressed = said(), chosen()
                     words = _words(wrote or "")
-                    last = None if wrote is None else self.linking.last_address(person_id, module.id)
-                    if address.casefold() not in {*words, (last or "").casefold()} or (server and server not in words):
+                    by_them = wrote is not None or pressed is not None
+                    last = self.linking.last_address(person_id, module.id) if by_them else None
+                    if not by_them or (server and server not in words):
                         raise ToolRefused(
                             "The address and the server must stand in the person's own message, as they typed them. "
                             "Ask them to write it themselves.",
                             reason="module link words",
                         )
-                    text = self.linking.ask_server(person_id, chat_id, module.id, address, server or None)
+                    # a button that carries the whole address is as good as writing it
+                    known = {*words, (last or "").casefold(), (pressed or "").strip().casefold()}
+                    ask = self.linking.ask_server if address.casefold() in known else self.linking.offer_address
+                    text = ask(person_id, chat_id, module.id, address, server or None)
                 else:
                     text = self.linking.ask(person_id, chat_id, module.id, values)
         except ToolRefused:
@@ -557,7 +566,7 @@ def _names(module: Installed, first: Sequence[str]) -> list[str]:
 
 def _words(text: str) -> set[str]:
     """What a person wrote, by its words: an address is one with nothing before or after it but signs."""
-    found = {word.strip(".!?'`*_\u2026").casefold() for word in re.split(_BETWEEN, unhidden(text))}
+    found = {word.strip(".!?'`*_~|\u2026").casefold() for word in re.split(_BETWEEN, unhidden(text))}
     return found - {""}
 
 
