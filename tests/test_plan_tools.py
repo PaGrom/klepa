@@ -779,6 +779,28 @@ def test_a_mail_closes_and_removes_nothing(box, tmp_path, tool):
     assert rows(conn, "SELECT state FROM item") == [("open",)]
 
 
+def test_a_mail_silences_nothing(box, tmp_path):
+    """The review of #635: a bill whose reminders a letter had taken off would stay open and say nothing."""
+    turn(box, OWNER, "run-1", "remind me of gas and of the rent", 10)
+    remind(box, {"text": "pay for gas", "date": "2027-01-20", "time": "18:00"})
+    call(box, "matter", {"title": "House bills"})
+    rent = {"text": "pay the rent", "date": "2027-01-25", "repeat": {"kind": "monthly", "day": 25}, "nudge": True}
+    call(box, "plan", rent)
+    turn(box, OWNER, "run-2", "what is new in my mail?", 20)
+    module_said(box, tmp_path, "read", run="run-2")
+    taken_off = [("plan", {"id": "i1", "remind": []}), ("plan", {"id": "i2", "nudge": False})]
+    for tool, params in (*taken_off, ("matter", {"id": "m1", "close": True})):
+        with pytest.raises(ToolRefused, match="read their mail or the like"):
+            call(box, tool, params, run_id="run-2")
+    call(box, "plan", {"id": "i1", "date": "2027-01-22", "nudge": False}, run_id="run-2")  # it moves, and still reminds
+    conn = box[0].conn
+    assert rows(conn, "SELECT COUNT(*) FROM reminder WHERE state = 'active'") == [(1,)]
+    turn(box, OWNER, "run-3", "take them off", 30)
+    for tool, params in taken_off:
+        call(box, tool, params, run_id="run-3")
+    assert rows(conn, "SELECT nudge FROM item") == [(0,), (0,)]
+
+
 def test_the_weather_and_an_unread_mailbox_close_what_the_person_says(box, tmp_path):
     turn(box, OWNER, "run-1", "remind me to pay for gas", 10)
     remind(box, {"text": "pay for gas", "date": "2027-01-20", "time": "18:00"})
