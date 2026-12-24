@@ -2,7 +2,7 @@
 
 import pytest
 
-from klepa_core.called import asks_for, called, called_all, is_name_of
+from klepa_core.called import asks, asks_for, called, called_all, is_name_of
 from klepa_core.host.tools import _stems, names, same_but_for_the_time
 from klepa_core.locale import load_locale
 from klepa_core.search import find, index_names, index_pages
@@ -588,6 +588,24 @@ def test_all_are_not_called_by_the_word_us_alone(said):
 )
 def test_a_mere_question_asks_for_no_reminder_in_any_language(said, asks):
     assert asks_for(said, ["Maria"]) is asks
+
+
+@pytest.mark.parametrize(
+    ("said", "asked"),
+    [
+        ("Напомни ей и сейчас", True),
+        ("Прямо сейчас, и каждый час, пока не сделает", True),
+        ("Нагадай їй зараз", True),
+        ("Podseti je odmah", True),
+        ("Одмах и њој", True),
+        ("Что там в письме сейчас?", False),
+        ("Сделай, как там написано", False),
+        ("Да", False),
+        ("Šta piše u pismu?", False),
+    ],
+)
+def test_one_more_is_asked_for_with_no_name_in_any_language(said, asked):
+    assert asks(said) is asked
 
 
 # ---- one course, one item for each time of its day (#781) ----------------------------------------------------------

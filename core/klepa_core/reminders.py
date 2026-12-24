@@ -79,6 +79,10 @@ class ItemOver(ReminderRefused):
     """The thing it would hang on is not open: it would never come (#828)."""
 
 
+class ItemDone(ItemOver):
+    """And it is not open because it is done."""
+
+
 def _check_again(every: str, times: int | None) -> None:
     if every not in EVERY:
         raise ReminderRefused("again: every is hour or day")
@@ -173,6 +177,8 @@ class Reminders:
         anew: bool = True,
         keeps: Sequence[int] = (),
         must_come: bool = False,
+        now_of: int | None = None,
+        since: float | None = None,
     ) -> Created:
         """`first_at`: a repeat's one first moment before its rule's own ("today" means today, 2026-12-11), or the only
         one of a one-off whose own time has passed: right now, or at a late press (#786). `item`:
@@ -182,7 +188,9 @@ class Reminders:
         then. `anew`: a one-off `item` that is over, told once or marked done, is to do again, as after a move, with
         this reminder alone: what it had was over with it (#828), but for `keeps`. One of a thing that is not open would
         never come, so it is refused. What it gives is when the reminder really comes: on no day of a repeat that is
-        done; with `must_come`, one with no day left is refused."""
+        done; with `must_come`, one with no day left is refused. `now_of`: the thing this "now" is about (#800, #832):
+        refused when that was dropped, or done since its question was asked (`since`); with no `item` it becomes a small
+        one of its own, told once and in no list."""
         _check_again(again_every, again_times)
         people = list(dict.fromkeys(recipients))
         first = self.prepare(
@@ -195,9 +203,15 @@ class Reminders:
             self.events.log("reminder_first_today_passed", {"first": first.isoformat()})
             first_at = None
         space = "shared" if len(people) > 1 or not private else f"personal:{creator}"
-        if item is not None:
-            space = str(self.conn.execute("SELECT space_id FROM item WHERE id = ?", (item,)).fetchone()[0])
+        hangs_on = item if item is not None else now_of
+        if hangs_on is not None:
+            space = str(self.conn.execute("SELECT space_id FROM item WHERE id = ?", (hangs_on,)).fetchone()[0])
         with transaction(self.conn):
+            if now_of is not None:
+                self._still_there(now_of, since)
+                if item is None:
+                    item, days_before = self._told_beside(now_of, creator, start)
+                    until_done = False
             if item is not None:
                 if anew and rule.kind == "once" and matters.open_again(self.conn, item, now.timestamp()):
                     for old in self.on_item(item):  # what had come goes too: no undo brings it back
@@ -205,7 +219,7 @@ class Reminders:
                             self._cancelled(old, False)
                 state = self.conn.execute("SELECT state FROM item WHERE id = ?", (item,)).fetchone()[0]
                 if state != "open":
-                    raise ItemOver("the thing was dropped" if state == "cancelled" else "the thing is over already")
+                    raise ItemOver("the thing was dropped") if state == "cancelled" else ItemDone("the thing is over")
             item = (
                 item
                 if item is not None
@@ -272,6 +286,73 @@ class Reminders:
             self.events.log("reminder_cancelled", {"reminder": int(row["id"])})
         self.wake.set()
         return Created(reminder, first if comes is None else comes, comes is not None)
+
+    def _still_there(self, thing: int, since: float | None) -> None:
+        """A "now" goes with the thing it is about: not after that was dropped, nor done since it was asked for."""
+        state = self.conn.execute("SELECT state FROM item WHERE id = ?", (thing,)).fetchone()[0]
+        if state == "cancelled":
+            raise ItemOver("the thing was dropped")
+        done = (
+            since is not None
+            and self.conn.execute(
+                "SELECT 1 FROM item_done WHERE item_id = ? AND done_at >= ?", (thing, since)
+            ).fetchone()
+        )
+        if state != "open" or done:
+            raise ItemDone("the thing is over")
+
+    def _told_beside(self, thing: int, creator: str, start: date) -> tuple[int, int]:
+        """The small thing of its own that tells of `thing` right now (`matters.AT_ONCE`), in the same matter and as
+        private, and how many days before that thing's day it comes."""
+        row = self.conn.execute("SELECT * FROM item WHERE id = ?", (thing,)).fetchone()
+        day, now = max(self.day_ahead(row) or start, start), self.clock()
+        matter = self.conn.execute(
+            "SELECT id FROM matter WHERE id = ? AND space_id = ?", (row["matter_id"], row["space_id"])
+        ).fetchone()
+        item = matters.new_item(self.conn, space_id=str(row["space_id"]), created_by=creator, text=str(row["text"]),
+                                on_date=day, rule=Rule("once"), todo=False, kind="task", now=now)  # fmt: skip
+        matters.update_item(
+            self.conn, item, now, at_time=self._time_ahead(row, day), end_date=row["end_date"] if _once(row["rule"])
+            else None, matter_id=None if matter is None else int(matter["id"]), in_summary=0,
+        )  # fmt: skip
+        return item, (day - start).days
+
+    def day_ahead(self, thing: sqlite3.Row) -> date | None:
+        """The day of the thing that a "now" is about: today or the next one, before its end; none when all are past.
+        One of several days that has begun is on today's."""
+        if thing["on_date"] is None:
+            return None
+        day, today = date.fromisoformat(str(thing["on_date"])), self.zone_now().date()
+        end = None if thing["end_date"] is None else date.fromisoformat(str(thing["end_date"]))
+        if _once(thing["rule"]):
+            return max(day, today) if (end or day) >= today else None
+        day = occurrence_for(Rule.from_json(str(thing["rule"])), day, 0, max(day, today))
+        return day if end is None or day <= end else None
+
+    def _time_ahead(self, thing: sqlite3.Row, day: date) -> str | None:
+        """When the thing is that day, for a message sent of it right now (#800): not a time today that is past, nor one
+        that is only its reminder's ("remind them at 17:00 to order dinner"), which would read as a time to do it."""
+        now, at = self.zone_now(), thing["at_time"]
+        if at is None or day != now.date():
+            return None if at is None else str(at)
+        own = thing["todo"] and any(
+            row["at_time"] == at and not row["days_before"] for row in self.on_item(int(thing["id"]))
+        )
+        return None if own or at <= now.strftime("%H:%M") else str(at)
+
+    def _now_goes_too(self, thing: int) -> None:
+        """A "now" of the thing that has not gone out yet, for seconds or till the morning, goes with it (#832)."""
+        people = {who for row in self.on_item(thing, ("active", "done", "cancelled"))
+                  for who in json.loads(row["recipients"])}  # fmt: skip
+        for row in self.conn.execute(
+            "SELECT r.* FROM item i JOIN item t ON t.id = ? JOIN reminder r ON r.item_id = i.id AND r.state = 'active' "
+            "WHERE i.id <> t.id AND i.state = 'open' AND i.text = t.text AND i.space_id = t.space_id "
+            f"AND {matters.STILL_AT_ONCE}",
+            (thing,),
+        ).fetchall():
+            if people >= set(json.loads(row["recipients"])):
+                self._cancelled(row, False)
+                matters.set_state(self.conn, int(row["item_id"]), "cancelled", self.clock())
 
     def prepare(
         self,
@@ -344,6 +425,7 @@ class Reminders:
         comes no more, its buttons spent, each one's message says who did it; sends not yet left are withdrawn. Runs
         in the caller's transaction."""
         matters.close(self.conn, item, occurrence, BY_KLEPA + person if by_klepa else person, now, evidence)
+        self._now_goes_too(item)
         for row in self.conn.execute(
             "SELECT f.id, f.repeats, r.id AS reminder, r.recipients FROM reminder_firing f "
             "JOIN reminder r ON r.id = f.reminder_id WHERE r.item_id = ? AND f.item_occurrence = ?",
@@ -779,6 +861,7 @@ class Reminders:
                 for reminder in taken:
                     self._cancelled(reminder, True)
                 matters.set_state(self.conn, item, "cancelled", now.timestamp())
+                self._now_goes_too(item)
                 for reminder in _one_each(taken):
                     self._tell_author(reminder, person, "reminder_cancelled_by", "cancelled")
                 if tell_bill:
@@ -1266,13 +1349,14 @@ class Reminders:
     def forget_asked(self, person: str | None, item: int) -> list[tuple[str, dict[str, Any]]]:
         """What still waits for the person's button on this item (anyone's, with none named) is off: its press sets
         nothing, its button greys on its message, and a question not yet said or sent never goes (the review of #612,
-        #614). Those a press could still have set, with who asked."""
-        live = self._asked(item, person)
+        #614). Those a press could still have set, with who asked. One beside the item, for right now, is no reminder of
+        the set: it stays (#832)."""
+        live = [one for one in self._asked(item, person) if not one[1].get("beside")]
         asked = {
             ASK_KEY + str(row["action_id"]): int(row["chat_id"])
             for row in self.conn.execute(
                 "SELECT action_id, chat_id FROM pending_reminder WHERE json_extract(payload, '$.item') = ? "
-                "AND (? IS NULL OR person_id = ?)",
+                "AND (? IS NULL OR person_id = ?) AND json_extract(payload, '$.beside') IS NOT 1",
                 (item, person, person),
             )
         }
@@ -1331,7 +1415,9 @@ class Reminders:
                 again_every=str(payload.get("again_every", "hour")),
                 again_times=payload.get("again_times", MAX_REPEATS),
                 first_at=first_at,
-                item=payload.get("item"),
+                item=None if payload.get("beside") else payload.get("item"),
+                now_of=payload.get("item") if payload.get("now") else None,
+                since=float(pending["created_at"]),
                 days_before=int(payload.get("days_before", 0)),
                 replaces=payload.get("replaces") or (),
                 asked_at=asked_at,
@@ -1339,7 +1425,8 @@ class Reminders:
             )
         except ReminderRefused as exc:  # told, never silent (the final review's I5)
             self.events.log("reminder_refused_at_press", {"reason": str(exc)})
-            why = self.locale.text("reminder_not_set_dropped" if isinstance(exc, ItemOver) else "reminder_not_set")
+            over = "reminder_not_set_done" if isinstance(exc, ItemDone) else "reminder_not_set_dropped"
+            why = self.locale.text(over if isinstance(exc, ItemOver) else "reminder_not_set")
             self.outbox.enqueue_text(f"reminder_not_set:{action_id}", int(pending["chat_id"]), why)
             return True
         message_id = self.outbox.message_id(str(button["outbound_key"]))

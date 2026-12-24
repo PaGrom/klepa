@@ -152,6 +152,11 @@ def called_all(said: str) -> bool:
     return any(phrase in spoken for phrase in _everyone())
 
 
+@functools.cache
+def _at_once() -> tuple[str, ...]:
+    return tuple(f" {' '.join(_words(said))} " for code in available_locales() for said in load_locale(code).at_once)
+
+
 def _asked(said: str) -> str:
     """What was said without its mere questions: "what does her letter say?" asks for no reminder, "can you remind
     her?" does. Sentence by sentence, so a request beside a question lends it no name."""
@@ -165,3 +170,11 @@ def asks_for(said: str, names: Sequence[str]) -> bool:
     """Whether what a person said asks for a reminder for all of these members."""
     asked = _asked(said)
     return bool(names) and (called_all(asked) or all(called(asked, name) for name in names))
+
+
+def asks(said: str) -> bool:
+    """Whether what a person said asks for a reminder at all, or for something right now, whoever it is for: "remind her
+    too", "right now, and every hour until she does" (#832). Who that is, their words do not say."""
+    words = _words(_asked(said))
+    spoken = f" {' '.join(words)} "
+    return any(word.startswith(_asking()) for word in words) or any(phrase in spoken for phrase in _at_once())
