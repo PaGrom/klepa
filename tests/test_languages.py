@@ -100,6 +100,39 @@ def test_the_card_names_all_twelve_months(code):
     assert len(set(load_locale(code).service_text("card_months").split(", "))) == 12
 
 
+@pytest.mark.parametrize(
+    ("code", "text", "why", "said"),
+    [
+        ("ru", "Спектакль «Ромео и Джульетта», Городской театр, ряд 5, место 7.", "yours",
+         "Оставила «Спектакль „Ромео и Джульетта“»: по твоей просьбе напомню 3 и 9 февраля. "
+         "Если это совсем не нужно, скажи, и я уберу."),
+        ("ru", "Встреча с врачом", "theirs",
+         "Оставила «Встреча с врачом»: Анна просит напомнить 3 и 9 февраля. "
+         "Если это совсем не нужно, скажи, и я уберу."),
+        ("ru", "Встреча с врачом", "ours",
+         "Оставила «Встреча с врачом»: по вашей просьбе напомню 3 и 9 февраля. "
+         "Если это совсем не нужно, скажи, и я уберу."),
+        ("uk", "Зустріч з лікарем", "yours",
+         "Залишила «Зустріч з лікарем»: на твоє прохання нагадаю 3 і 9 лютого. "
+         "Якщо це зовсім не потрібно, скажи, і я приберу."),
+        ("sr", "Pregled kod lekara", "yours",
+         "Ostavila sam „Pregled kod lekara“: na tvoju molbu podsetiću 3. i 9. februara. "
+         "Ako ti uopšte ne treba, reci mi i ukloniću."),
+    ],
+)  # fmt: skip
+def test_what_is_said_of_a_kept_thing(code, text, why, said):
+    """#881: words a person would say, the days with their month in its case."""
+    from datetime import datetime
+
+    from klepa_core.kept import brief, days, nested
+
+    loc = load_locale(code)
+    when = days(loc, [datetime(2027, 2, 3, 19, 30), datetime(2027, 2, 9, 19)], datetime(2027, 1, 15, 9))
+    name = nested(brief(text), loc.text("filed_kept_quotes"))
+    reason = loc.text(f"filed_kept_{why}").format(who="Анна", when=when)
+    assert loc.text("filed_kept").format(name=name, why=reason) == said
+
+
 def _record(conn, record_id, *, name=None, caption=None, pages=()):
     conn.execute(
         "INSERT INTO evidence(id, space_id, kind, original_name, received_at, channel, chat_id, message_id, "

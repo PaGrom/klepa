@@ -505,6 +505,15 @@ class Reminders:
             moment, own, soon = following, following, False
         return None
 
+    def repeats_after(self, row: sqlite3.Row, moment: datetime | None) -> bool:
+        """Whether an active reminder's rule has another time after this one, before its item's end."""
+        rule, end, lead = Rule.from_json(row["rule"]), item_end(self.conn, row["item_id"]), int(row["days_before"])
+        if moment is None or row["state"] != "active" or rule.kind == "once":
+            return False
+        start, at = date.fromisoformat(row["start_date"]), time_of_day.fromisoformat(row["at_time"])
+        following = next_occurrence(rule, start, at, self.zone, moment, lead)
+        return following is not None and (end is None or not past_end(following, lead, end, self.zone))
+
     def set_again(self, person: str, reminder: int, every: str, times: int | None) -> str:
         """How the reminder comes again, changed (#200: "the same for the bank ones"): hourly or daily, a number of
         times or until done, or never. Its latest occurrence nobody marked done takes the new way at once, even one

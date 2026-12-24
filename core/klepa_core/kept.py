@@ -1,0 +1,71 @@
+"""#881: the words of the answer to a "Not needed" that keeps a thing: its short name and the days of its reminders,
+as a person would say them."""
+
+from __future__ import annotations
+
+import itertools
+import re
+from collections.abc import Sequence
+from datetime import datetime, timedelta
+
+from .locale import Locale
+
+SHORT = 30  # characters: a text no longer than this is its own name
+LONGEST = 60  # and no name is longer
+NAMED = 3  # times said one by one; of more, only the first
+_QUOTED = re.compile('\u00ab[^\u00bb]*\u00bb|\u201e[^\u201c\u201d]*[\u201c\u201d]|\u201c[^\u201d]*\u201d|"[^"]*"')
+_QUOTE = re.compile('[\u00ab\u00bb\u201e\u201c\u201d"]')
+# where a name ends and its details begin; a full stop only after a whole word, not after "Dr"
+_STOP = re.compile(r"[,;]\s|\s\(|\s[-\u2013\u2014]\s|(?<=[^\W\d_]{4})\.\s")
+_LETTER = re.compile(r"[^\W\d_]")
+
+
+def brief(text: str) -> str:
+    """A thing's short name: a long text up to its first detail ("the play, the theatre, the row and the seat"), but
+    never from inside quotes and never figures alone."""
+    whole = " ".join(text.split()).rstrip(" .,;")
+    if len(whole) <= SHORT:
+        return whole
+    quoted = [found.span() for found in _QUOTED.finditer(whole)]
+    name = whole
+    for stop in _STOP.finditer(whole):
+        if _LETTER.search(whole[: stop.start()]) and not any(a < stop.start() < b for a, b in quoted):
+            name = whole[: stop.start()].rstrip(" .,;")
+            break
+    return name if len(name) <= LONGEST else name[: LONGEST - 1].rsplit(" ", 1)[0].rstrip(" .,;") + "\u2026"
+
+
+def nested(name: str, pair: str) -> str:
+    """The name to stand in quotes, its own quotes as `pair`, the language's inner ones."""
+
+    def inner(found: re.Match[str]) -> str:
+        before = name[: found.start()][-1:]
+        return pair[0] if not before or before.isspace() or before in "([-" else pair[1]
+
+    return _QUOTE.sub(inner, name)
+
+
+def days(locale: Locale, moments: Sequence[datetime], now: datetime, more: bool = False) -> str:
+    """When these reminders come, all in the family's zone: the days in words, the hour only of today's. `more`: a
+    repeat goes on after them; then, and when there are many, only the first is said."""
+    today, listed = now.date(), locale.text("nudge_and")
+
+    def joined(parts: Sequence[str]) -> str:
+        return listed.join([", ".join(parts[:-1]), parts[-1]] if len(parts) > 1 else parts)
+
+    hours = sorted({f"{max(one, now):%H:%M}" for one in moments if one.date() <= today})
+    later = sorted({one.date() for one in moments if one.date() > today})
+    if more or len(hours) + len(later) > NAMED:
+        more, hours, later = True, hours[:1], [] if hours else later[:1]
+    said = [locale.text("days_today").format(times=joined(hours))] if hours else []
+    if later and later[0] == today + timedelta(days=1):
+        said.append(locale.text("days_tomorrow"))
+        later = later[1:]
+    months = locale.service_text("card_months").split(", ")
+    for (year, month), its in itertools.groupby(later, key=lambda day: (day.year, day.month)):
+        dates = list(its)
+        named = months[month - 1] + (f" {year}" if (dates[0] - today).days >= 365 else "")
+        numbers = joined([locale.text("days_day").format(day=day.day) for day in dates])
+        said.append(locale.text("days_month").format(days=numbers, month=named))
+    when = joined(said)
+    return locale.text("days_more").format(when=when) if more else when
