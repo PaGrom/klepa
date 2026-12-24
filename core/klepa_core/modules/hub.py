@@ -325,9 +325,10 @@ class ModuleHub:
                 if by_server:
                     address, server = values["address"], str(checked.get("server", "")).strip().lower()
                     server = server.removesuffix(".").removesuffix(f":{PORT}")
-                    words = _words(said() or "")
-                    last = self.linking.last_address(person_id, module.id) or ""
-                    if address.casefold() not in {*words, last.casefold()} or (server and server not in words):
+                    wrote = said()
+                    words = _words(wrote or "")
+                    last = None if wrote is None else self.linking.last_address(person_id, module.id)
+                    if address.casefold() not in {*words, (last or "").casefold()} or (server and server not in words):
                         raise ToolRefused(
                             "The address and the server must stand in the person's own message, as they typed them. "
                             "Ask them to write it themselves.",

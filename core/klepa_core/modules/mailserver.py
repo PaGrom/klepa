@@ -173,6 +173,8 @@ class Finder:
 
     async def _known(self, server: str, login: str) -> Found | Ending:
         host = server.rpartition(":")[0]
+        if f".{host}".endswith(MICROSOFT_HOSTS):
+            return Ending("browser")
         seen = await self.look(host)
         if seen == "ok":
             return Found(server, login, _service_at(host), known=True)

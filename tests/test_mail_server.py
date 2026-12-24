@@ -161,6 +161,11 @@ def test_a_service_the_list_knows_to_want_a_browser(net):
     assert net.find("ann@example.org") == Ending("browser")
 
 
+def test_a_listed_server_that_takes_no_password(net):
+    net.list, net.servers = listed("outlook.office365.com"), {"outlook.office365.com": "ok"}
+    assert net.find("ann@example.org") == Ending("browser")
+
+
 @pytest.mark.parametrize("said", [(404, b""), None])
 def test_a_guess_is_said_to_be_one(net, said):
     net.list, net.servers = said, {"mail.example.org": "ok"}

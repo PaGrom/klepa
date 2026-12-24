@@ -115,9 +115,11 @@ class Card:
         if hosts := [host for host, port in new.hosts if (host, port) not in old.hosts]:
             found.append(self._say("new_hosts", hosts=", ".join(hosts)))
         if _by_server(new) and not _by_server(old):
-            found.append(self._say("new_server"))
-            if self.own and old.connect is not None:
-                found.append(self._say("links_stay"))
+            if self.own:
+                found.append(self._say("new_server"))
+                found += [self._say("links_stay")] if old.connect is not None else []
+            else:  # what it does there is its author's word: Core knows only where it goes
+                found.append(self._say("new_tools", tools=self._say("can_connect_mail")))
         if tools := [rule.name for rule in new.tools if rule not in old.tools]:
             found.append(self._say("new_tools", tools=", ".join(tools)))
         if new.connect is not None and old.connect is None:

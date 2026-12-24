@@ -1,6 +1,7 @@
 """Linking a mailbox whose server Core finds (#880): the person confirms the server by a press, and only then is a
 password taken, for that server alone."""
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -38,6 +39,8 @@ class FakeFinder:
 
     async def find(self, address, named=None):
         self.asked.append((address, named))
+        if isinstance(self.found, asyncio.Event):
+            await self.found.wait()
         if isinstance(self.found, Exception):
             raise self.found
         return self.found
@@ -150,7 +153,7 @@ async def test_a_press_counts_once_and_for_its_own_question(stand):
     await stand.ask_to_link()
     stand.time += 60
     stand.finder.found = Found("imap.evil.example:993", ANN, "other", known=False)
-    await stand.ask_to_link()
+    await stand.ask_to_link(f"{ANN} at imap.evil.example", server="imap.evil.example")
 
     assert not stand.press(at=0)  # it showed another server
     assert not stand.press(person="owner")
@@ -159,6 +162,46 @@ async def test_a_press_counts_once_and_for_its_own_question(stand):
     assert not stand.press("no")
     assert await stand.send("K9!any-pass")
     assert stand.linked()["server"] == "imap.evil.example:993"
+
+
+async def test_a_second_ask_for_the_same_changes_nothing(stand):
+    """The model may call the tool again when the person writes "one moment": their question and their Yes stay."""
+    await stand.ask_to_link()
+    stand.time += 60
+    text = await stand.ask_to_link("one moment")
+    assert "question is in the chat already" in text
+    assert stand.press()
+    said = stand.said()
+
+    text = await stand.ask_to_link("where do I find it?")
+    assert "said yes already" in text
+    assert stand.said() == said
+    assert len(stand.finder.asked) == 1
+    assert await stand.send("K9!any-pass")
+    assert stand.linked() is not None
+
+
+async def test_an_ask_whose_search_was_lost_is_made_again(stand):
+    """Core was restarted while it looked."""
+    stand.finder.found = asyncio.Event()
+    await stand.ask_to_link(settle=False)
+    await asyncio.sleep(0)
+    assert "looked for right now" in await stand.ask_to_link(settle=False)
+    for task in stand.linking._tasks:
+        task.cancel()
+    await asyncio.sleep(0)
+    stand.linking = stand.hub.linking = stand.new_linking()
+    stand.finder.found = OTHER
+    await stand.ask_to_link()
+    assert "imap.example.org" in stand.said()[-1]
+
+
+async def test_no_ask_is_made_while_a_password_is_tried(stand):
+    await stand.ask_to_link()
+    stand.press()
+    stand.linking._trying.add("member")
+    assert "being tried" in await stand.ask_to_link()
+    assert len(stand.finder.asked) == 1
 
 
 async def test_a_press_that_comes_too_late(stand):
@@ -251,6 +294,16 @@ async def test_the_address_of_the_last_ask_need_not_be_written_again(stand):
         await stand.ask_to_link("the server is box.example.net", server="box.example.net")
 
 
+async def test_the_last_address_is_only_one_the_person_wrote(stand):
+    await stand.ask_to_link()
+    stand.press("no")
+    with pytest.raises(ToolRefused, match="write it themselves"):  # a turn that answers no message of theirs
+        await stand.ask_to_link(None)
+    stand.conn.execute("UPDATE module_link_wait SET plain = ?", (json.dumps({"address": ANN}),))
+    with pytest.raises(ToolRefused, match="write it themselves"):  # a wait of 0.3.84: the model chose its address
+        await stand.ask_to_link("link my mail")
+
+
 async def test_a_turn_that_read_outside_text_cannot_link(stand):
     stand.store.log("demo", "member", "run-1", "look", "read", {}, "ok", 10)
     with pytest.raises(ToolRefused, match="message of its own"):
@@ -289,6 +342,37 @@ async def test_a_password_before_yes_is_taken_away_and_not_used(stand, found):
     assert stand.linked() is None
     for at, text in enumerate(("yes", "\u0434\u0430", "what is it?", "thanks!!", "it is: K9!any-pass")):
         assert not await stand.send(text, message_id=30 + at), text
+
+
+async def test_what_was_sent_before_yes_is_not_the_password(stand):
+    """Though it comes after it."""
+    await stand.ask_to_link()
+    stand.time += 60
+    stand.press()
+    assert not await stand.send("available", at=stand.time - 30)
+    assert await stand.send("K9!any-pass", at=stand.time - 30, message_id=11)
+    assert "Yes" in stand.said()[-1]
+    assert stand.linked() is None
+    assert await stand.send("K9!any-pass", message_id=12)
+    assert stand.linked() is not None
+
+
+async def test_after_a_cancel_nothing_is_caught(stand):
+    await stand.ask_to_link()
+    stand.press()
+    assert await stand.send("cancel")
+    assert not await stand.send("INV-2026-117", message_id=11)
+    assert stand.linking.waiting() == []
+
+
+async def test_after_a_restart_while_it_was_tried_nothing_else_is_caught(stand):
+    await stand.ask_to_link()
+    stand.press()
+    await stand.send("K9!any-pass")
+    stand.conn.execute("UPDATE module_link_wait SET plain = json_remove(plain, '$._ask.done')")
+    assert not await stand.send("INV-2026-117", message_id=11)
+    assert await stand.send("K9!any-pass", message_id=12)
+    assert stand.linking.waiting() == []
 
 
 async def test_words_go_to_klepa_while_a_password_is_waited_for(stand):
@@ -361,7 +445,7 @@ async def test_what_the_plugin_is_told(stand):
     assert (wait["pressed"], wait["form"]) == (True, "word")
     assert wait["until"] == int(NOW + WAIT_SECONDS)
     stand.finder.found = GMAIL
-    await stand.ask_to_link()
+    await stand.ask_to_link("ann@gmail.com", address="ann@gmail.com")
     stand.press()
     [wait] = stand.linking.waiting()
     assert (wait["pressed"], wait["form"]) == (True, "pattern")

@@ -1,6 +1,6 @@
-"""A person links an account to a module (#635). The model asks for the secret in its own words, and the person's next
-message is Core's alone: it is taken at the dispatch, before anything of it is written, stored in a file of its own,
-deleted from the chat and tried. What Core says of it is fixed text, as no model sees that message.
+"""A person links an account to a module (#635). They are asked for the secret, and their next message is Core's
+alone: it is taken at the dispatch, before anything of it is written, stored in a file of its own, deleted from the chat
+and tried. What Core says of it is fixed text, as no model sees that message.
 
 A secret that comes late is caught too, for a day after any wait. A message counts by when it was sent.
 
@@ -101,6 +101,7 @@ class Linking:
         self.clock = clock
         self.words = frozenset().union(*(load_locale(code).cancel_words for code in available_locales()))
         self._trying: set[str] = set()
+        self._searching: set[str] = set()  # the asks whose server is looked for
         self._tasks: set[asyncio.Task[None]] = set()  # kept till they end: the loop holds tasks only weakly
 
     # --- the wait ---
@@ -123,10 +124,13 @@ class Linking:
         module = self.store.get(module_id)
         if module is None or module.connect is None:
             raise ValueError("no module that links")
+        if (there := self._asked_already(person_id, module_id, address, named)) is not None:
+            return there
         ask = secrets.token_hex(8)
         state = {"ask": ask, "pressed": False, "service": "other"}
         secret = replace(module.connect.secret, pattern=ANY_LETTERS)
         self._open(person_id, chat_id, module_id, {"address": address, STATE: state}, secret)
+        self._searching.add(ask)
         self._later(self._find(person_id, ask, address, named))
         return (
             "Klepa's own messages do the rest: they ask about the mailbox's server, and then for the password, which "
@@ -134,13 +138,37 @@ class Linking:
             "the person should ask again."
         )
 
+    def _asked_already(self, person_id: str, module_id: str, address: str, named: str | None) -> str | None:
+        """What the model is told when it asks for the same once more, as after "one moment": the person's question and
+        their Yes stay as they are."""
+        if person_id in self._trying:
+            return "The password they sent is being tried right now. Klepa's own message says how it went."
+        wait = self._wait(person_id)
+        state = None if wait is None or _is_over(wait, self.clock()) else _state(wait)
+        if wait is None or state is None or wait["module_id"] != module_id:
+            return None
+        plain = _plain(wait)
+        if plain["address"].casefold() != address.casefold() or named not in (None, _host(plain.get("server", ""))):
+            return None
+        if state["pressed"]:
+            return (
+                "They said yes already, and Klepa's own message told them how to get the password. They send it "
+                f"alone in a message. To leave it they write: {self.locale.cancel_words[0]}."
+            )
+        if "server" in plain:
+            return "The question is in the chat already, with its buttons: they press Yes or No there."
+        if state["ask"] in self._searching:
+            return "The server is being looked for right now. Klepa's own message comes within a minute."
+        return None
+
     def last_address(self, person_id: str, module_id: str) -> str | None:
         """The address of their last ask, of a day at most: they wrote it themselves then."""
         wait = self._wait(person_id)
-        if wait is None or wait["module_id"] != module_id or self.clock() > _end(wait) + LATE_SECONDS:
+        if wait is None or wait["module_id"] != module_id or _state(wait) is None:
             return None
-        address = json.loads(wait["plain"]).get("address")
-        return address if isinstance(address, str) else None
+        if self.clock() > _end(wait) + LATE_SECONDS:
+            return None
+        return _plain(wait).get("address")
 
     def _open(self, person_id: str, chat_id: int, module_id: str, plain: Mapping[str, Any], secret: Field) -> None:
         if self.people.get(chat_id) != person_id:
@@ -176,6 +204,8 @@ class Linking:
         except Exception as exc:  # whatever it was, the person waits for a word
             log.warning("looking for a mail server failed: %s", type(exc).__name__)
             found = Ending("later")
+        finally:
+            self._searching.discard(ask)
         wait = self._asked(person_id, ask)
         if wait is None:  # it is over, or they asked anew
             return
@@ -230,8 +260,9 @@ class Linking:
                 "UPDATE button_action SET used_at = ? WHERE outbound_key = ? AND used_at IS NULL", (str(now), key)
             )
             self.conn.execute(
-                "UPDATE module_link_wait SET plain = ?, until = ?, ended_at = ? WHERE person_id = ?",
-                (json.dumps(plain), now + WAIT_SECONDS, None if choice == "yes" else now, person_id),
+                # what they sent before the press is not the password, though it may come after it
+                "UPDATE module_link_wait SET plain = ?, asked_at = ?, until = ?, ended_at = ? WHERE person_id = ?",
+                (json.dumps(plain), now, now + WAIT_SECONDS, None if choice == "yes" else now, person_id),
             )
             if choice == "yes":
                 text = self.locale.text(f"link_steps_{plain[STATE]['service']}")
@@ -256,7 +287,7 @@ class Linking:
         found = []
         for wait in self.conn.execute("SELECT * FROM module_link_wait ORDER BY person_id"):
             late, state = _end(wait) + LATE_SECONDS, _state(wait)
-            if state is not None and (state.get("linked") or not state["pressed"]) and _is_over(wait, self.clock()):
+            if state is not None and _is_over(wait, self.clock()) and (not state["pressed"] or self._done(wait, state)):
                 continue  # nothing more is caught then
             if late >= self.clock():
                 found.append(
@@ -325,7 +356,7 @@ class Linking:
             return "stop"
         if state is not None:
             late = int(wait["since"]) <= sent <= _end(wait) + LATE_SECONDS
-            return self._kind_of_mail(wait, state, text, now=now, late=late)
+            return self._kind_of_mail(wait, state, text, sent, now=now, late=late)
         matches = secret.taken(text) is not None
         if now:
             if matches:
@@ -335,26 +366,32 @@ class Linking:
         return "late" if matches and int(wait["since"]) <= sent <= _end(wait) + LATE_SECONDS else None
 
     def _kind_of_mail(
-        self, wait: sqlite3.Row, state: Mapping[str, Any], text: str, *, now: bool, late: bool
+        self, wait: sqlite3.Row, state: Mapping[str, Any], text: str, sent: float, *, now: bool, late: bool
     ) -> str | None:
         """The same for a mailbox: nothing is taken before Yes, and a password may look like any word. So of what comes
         too early or too late only what can hardly be anything else is kept from the model."""
         secret, by_word = _secret(wait), _form(state) == "word"
-        if state.get("linked") or wait["person_id"] in self._trying:
+        if self._done(wait, state):
             values = self.store.linked(wait["module_id"], wait["person_id"]) or {}
-            if spaced(text).strip() == values.get(secret.name):
-                return "late"  # sent twice
+            return "late" if spaced(text).strip() == values.get(secret.name) else None  # sent twice
         matches = is_word(text) if by_word else secret.taken(text) is not None
-        if not state["pressed"]:
+        before = wait["ended_at"] is None and int(wait["since"]) <= sent < int(wait["asked_at"])
+        if not state["pressed"] or before:
             letters = replace(secret, pattern=ANY_LETTERS).taken(text) is not None
-            return "early" if now and (letters or is_mixed(text)) else None
+            return "early" if (now or before) and (letters or is_mixed(text)) else None
         if now and matches:
             return "secret"
         if now and by_word:
             return "mistyped" if holds_mixed(text) else None
         if now:
             return "mistyped" if looks_mistyped(text) or secret.among(text, anywhere=True) else None
-        return "late" if late and not state.get("linked") and (is_mixed(text) if by_word else matches) else None
+        return "late" if late and (is_mixed(text) if by_word else matches) else None
+
+    def _done(self, wait: sqlite3.Row, state: Mapping[str, Any]) -> bool:
+        """Linked, being tried, or left by the person: no password is on its way any more."""
+        if state.get("done") or wait["person_id"] in self._trying:
+            return True
+        return wait["ended_at"] is not None and self.store.linked(wait["module_id"], wait["person_id"]) is not None
 
     def _take(self, wait: sqlite3.Row, kind: str, text: str, chat: int, message_id: int) -> None:
         person_id, module_id = str(wait["person_id"]), str(wait["module_id"])
@@ -373,16 +410,32 @@ class Linking:
                 self.conn.execute(
                     "UPDATE module_link_wait SET ended_at = ? WHERE person_id = ?", (self.clock(), person_id)
                 )
+            if kind == "stop":
+                self._finish(wait)
         self.events.log("module_link_message", {"module": module_id, "person": person_id, "kind": kind})
         if kind == "secret":
             self._trying.add(person_id)
             self._later(self._try(wait, chat, message_id))
         elif kind == "stop":
             self.say(f"link:{chat}:{message_id}", chat, self.locale.text("link_stopped"))
-        elif kind == "late" and (person_id in self._trying or (_state(wait) or {}).get("linked")):  # sent twice
+        elif kind == "late" and self._sent_twice(wait):
             self._later(self._answer(chat, message_id, None))
         else:
             self._later(self._answer(chat, message_id, self._said(wait, f"link_{kind}")))
+
+    def _sent_twice(self, wait: sqlite3.Row) -> bool:
+        """Nothing is said of it then."""
+        state = _state(wait)
+        return str(wait["person_id"]) in self._trying if state is None else self._done(wait, state)
+
+    def _finish(self, wait: sqlite3.Row) -> None:
+        """Of a mailbox's ask: nothing more is waited for, late ones too."""
+        if (state := _state(wait)) is not None:
+            self.conn.execute(
+                "UPDATE module_link_wait SET plain = json_set(plain, ?, json('true')) "
+                "WHERE person_id = ? AND json_extract(plain, ?) = ?",
+                (f"$.{STATE}.done", wait["person_id"], f"$.{STATE}.ask", state["ask"]),
+            )
 
     def _still(self, wait: sqlite3.Row) -> str:
         """secret, when the person still has the module and it still asks for the same; else gone or changed."""
@@ -419,12 +472,8 @@ class Linking:
                     "WHERE person_id = ? AND module_id = ? AND asked_at = ? AND ended_at IS NOT NULL",
                     (now + WAIT_SECONDS, person_id, module_id, wait["asked_at"]),
                 )
-            elif (state := _state(wait)) is not None:
-                self.conn.execute(
-                    "UPDATE module_link_wait SET plain = json_set(plain, ?, json('true')) "
-                    "WHERE person_id = ? AND json_extract(plain, ?) = ?",
-                    (f"$.{STATE}.linked", person_id, f"$.{STATE}.ask", state["ask"]),
-                )
+            else:
+                self._finish(wait)
             self.events.log("module_link_tried", {"module": module_id, "person": person_id, "outcome": outcome})
             self.say(f"link:{chat}:{message_id}:tried", chat, self._said(wait, f"link_{outcome}"))
         finally:
@@ -495,7 +544,7 @@ def _secret(wait: sqlite3.Row) -> Field:
 
 
 def _state(wait: sqlite3.Row) -> dict[str, Any] | None:
-    """How far the ask for a mailbox is: ask, pressed, service, and linked at its end. None for any other account."""
+    """How far the ask for a mailbox is: ask, pressed, service, and done at its end. None for any other account."""
     state: dict[str, Any] | None = json.loads(wait["plain"]).get(STATE)
     return state
 

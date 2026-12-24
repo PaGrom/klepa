@@ -3306,8 +3306,10 @@ flowchart TD
     W -->|yes| G
     W -->|no| MX{"MX: mail of the domain<br>is at one of the table?"}
     MX -->|yes| ASK
+    MX -->|Microsoft 365, Proton| NO
     MX -->|no| L{in Thunderbird's list?}
     L -->|yes| ASK
+    L -->|only by the browser| NO
     L -->|no| NEAR{"one slip from a large service?<br>gmial.com"}
     NEAR -->|yes| DID["did you mean gmail.com?"]
     NEAR -->|no| G["imap.‹domain›, mail.‹domain›, or theirs:<br>public, TLS, answers as IMAP?"]
@@ -3317,7 +3319,7 @@ flowchart TD
 
 - **A slip of a large service's name is never guessed at.** Whoever holds `gmial.com` could run a mail server with a good certificate, and would get the password. The person can still insist, by writing the server's name.
 - **Who learns of it.** For a domain outside the table, its name goes to Cloudflare (MX over HTTPS, as plain DNS can be forged on the way) and to Mozilla (Thunderbird's list). Never the part before the @.
-- **What a letter could do.** Nothing: the model may only pass on an address and a server that stand as whole words in the person's own typed message of this turn, and not in a turn that read outside text. What Core sends is fixed text.
+- **What a letter could do.** Nothing: the model may only pass on an address and a server that stand as whole words in the person's own message of this turn (or the address of their last ask, for a day), and not in a turn that read outside text. When it asks for the same again, the question and the Yes stay as they are. What Core sends is fixed text.
 - **Whose server.** The egress listener and the forwarder are made for one process, so its one host is the one of that person's link. Without a link it has none. A server that turns to a private address later is refused at the connection. Unlinking deletes password and permission in one file.
 - **Passwords of unknown form.** Gmail, Yandex and iCloud say what theirs look like; for others Core takes one word that comes after the Yes. What it cannot tell from ordinary words is in [Writing a module](modules.md#a-mailbox-at-whatever-server-it-is).
 - **Links made before 0.3.85** were of Gmail and Yandex only, so Core fills in the server from its table when it reads them. Nobody links again.

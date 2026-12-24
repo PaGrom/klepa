@@ -532,8 +532,10 @@ async def test_an_update_to_almost_any_mailbox(stand, monkeypatch, own):
         stand.ask("new", **more)
     await stand.desk.look()
 
-    assert "New: almost any mailbox will do. Klepa asks before she signs in to a new server." in stand.last()
-    assert ("What is linked stays linked" in stand.last()) is own  # of a stranger's Core cannot know
+    ours = "New: almost any mailbox will do. Klepa asks before she signs in to a new server."
+    assert (ours in stand.last()) is own  # of a stranger's Core knows only where it goes
+    assert ("What is linked stays linked" in stand.last()) is own
+    assert ("New: sign in to the mail server of a mailbox that somebody links" in stand.last()) is not own
     assert "asks for an account" not in stand.last()
 
 
