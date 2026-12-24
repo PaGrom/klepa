@@ -63,7 +63,7 @@ def _line(value: object, limit: int, what: str) -> str:
 def _member(step: Mapping[str, Any], space: str, members: Mapping[str, str]) -> str:
     to = str(step.get("to", ""))
     if to not in members:
-        raise WorkflowError(f"{step['kind']}: 'to' must be a member's person id")
+        raise WorkflowError(f"{step['kind']}: 'to' must be a member of the family")
     if space.startswith("personal:") and to != space.removeprefix("personal:"):
         raise WorkflowError("a personal workflow sends and reminds only its own person")
     return to

@@ -241,7 +241,7 @@ def test_not_needed_leaves_what_was_set_in_the_chat(chat):
         "SELECT json_extract(payload, '$.text') FROM outbound WHERE idempotency_key LIKE 'filed_kept:%'"
     ).fetchall()
     assert "Concert at the hall" in text
-    assert "20.01 16:00" in text
+    assert "on 20 January" in text
 
 
 def test_not_needed_of_the_other_one_too(chat):
