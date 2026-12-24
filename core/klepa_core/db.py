@@ -1433,6 +1433,39 @@ def _v56(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO schema_version(version) VALUES (56)")
 
 
+# A filing's `changed` (#874): what it moved, and how the thing stood before and after (`change`, JSON). The ids stay,
+# as the notices name them, and so does the counter: a merge deletes effects, and a new one must not take an id that
+# counts as told.
+SCHEMA_V57: tuple[str, ...] = (
+    """CREATE TABLE filing_effect_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        filing_id INTEGER NOT NULL REFERENCES filing(extraction_id),
+        kind TEXT NOT NULL CHECK (kind IN ('added', 'period', 'closed', 'asked', 'changed')),
+        item_id INTEGER NOT NULL REFERENCES item(id),
+        row_id INTEGER REFERENCES due_period(id),
+        line TEXT,
+        change TEXT,
+        created_at REAL NOT NULL,
+        CHECK ((kind = 'changed') = (change IS NOT NULL)))""",
+    "INSERT INTO filing_effect_new(id, filing_id, kind, item_id, row_id, line, created_at) "
+    "SELECT id, filing_id, kind, item_id, row_id, line, created_at FROM filing_effect",
+    "DELETE FROM sqlite_sequence WHERE name = 'filing_effect_new'",
+    "INSERT INTO sqlite_sequence(name, seq) SELECT 'filing_effect_new', seq FROM sqlite_sequence "
+    "WHERE name = 'filing_effect'",
+    "DROP TABLE filing_effect",
+    "ALTER TABLE filing_effect_new RENAME TO filing_effect",
+    "CREATE INDEX filing_effect_filing ON filing_effect(filing_id)",
+    "CREATE INDEX filing_effect_item ON filing_effect(item_id)",
+)
+
+
+def _v57(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V57:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (57)")
+
+
 def _v48(conn: sqlite3.Connection) -> None:
     with transaction(conn):
         for statement in SCHEMA_V48:
@@ -1774,6 +1807,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 56:
         _v56(conn)
         current = 56
+    if current < 57:
+        _v57(conn)
+        current = 57
     return current
 
 

@@ -21,7 +21,7 @@ from ..called import asks, asks_for, is_name_of
 from ..db import transaction
 from ..filing import still_closed
 from ..locale import common_words
-from ..notices import TOLD, dealt_with, not_as_told
+from ..notices import IN_CHAT_KINDS, MOVED, TOLD, dealt_with, moved, moving, not_as_told, stands
 from ..originals import stems
 from ..recurrence import (
     DEFAULT_TIME,
@@ -1961,8 +1961,10 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         goes = [one for one in plan["gone"] if int(one["id"]) not in {*waiting, *stay}]
         was_on = [one for one in goes if one["next_due"] is not None or reminders.still_again(int(one["id"]))]
         for reminder in [*goes, *ended, *replaced, *old]:
-            # by its author: they hear of the whole change below, in one line (#266)
-            by = caller.person_id if caller.filing is not None else str(reminder["created_by"])
+            # by its author: they hear of the whole change below, in one line (#266), or by a fresh filing's notice
+            # (#874); nothing else tells them of a silent one's
+            silent = caller.filing is not None and not caller.filing[3]
+            by = caller.person_id if silent else str(reminder["created_by"])
             reminders.cancel(_actor(caller, reminder), int(reminder["id"]), item_too=False, by=by)
             touched.append(reminder)
         for reminder, entry in plan["cadence"]:
@@ -2200,11 +2202,9 @@ def _in_chat(run: Run, kinds: Sequence[str]) -> Run:
     (#867): Core sends them no notice of it. A thing that was there already was only shown."""
 
     def dealt(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
-        by_filing = caller.filing is not None and caller.filing[3] and "id" in params
-        before = _stands(box, params["id"]) if by_filing else None
+        if caller.filing is not None and caller.filing[3] and "id" in params:
+            return _by_filing(box, caller, params, run, moves=MOVED in kinds)
         answer = run(box, caller, params)
-        if by_filing and _stands(box, params["id"]) != before:
-            not_as_told(box.conn, _ident(params["id"], "i"))
         if caller.background or not isinstance(answer, dict) or answer.get("status") == "not_set" or "id" not in answer:
             return answer
         if answer["status"] == "already there":
@@ -2217,15 +2217,20 @@ def _in_chat(run: Run, kinds: Sequence[str]) -> Run:
     return dealt
 
 
-def _stands(box: ToolBox, value: object) -> list[tuple[object, ...]]:
-    """When the thing is and when it reminds whom: what a person was told of it."""
-    item = _ident(value, "i")
-    of_item = "SELECT on_date, end_date, at_time, rule, state FROM item WHERE id = ?"
-    reminds = (
-        "SELECT start_date, at_time, days_before, rule, first_at, recipients FROM reminder WHERE item_id = ? "
-        "AND state = 'active' ORDER BY 1, 2, 3, 4, 5, 6"
-    )
-    return [tuple(row) for query in (of_item, reminds) for row in box.conn.execute(query, (item,))]
+def _by_filing(box: ToolBox, caller: Caller, params: dict[str, Any], run: Run, *, moves: bool) -> Any:
+    """A fresh filing's call on a thing that is there: what it moved is kept for its notice (#874), also when the call
+    is refused after the thing itself was changed."""
+    assert caller.filing is not None
+    item = _ident(params["id"], "i")
+    before = stands(box.conn, item)
+    effect = moving(box.conn, caller.filing[0], item, _reminders(box).members, box.clock()) if moves else None
+    try:
+        return run(box, caller, params)
+    finally:
+        if effect is not None:
+            moved(box.conn, effect)
+        if stands(box.conn, item) != before:
+            not_as_told(box.conn, caller.filing[0], item)
 
 
 def _shown(box: ToolBox, caller: Caller, value: object) -> None:
@@ -2320,7 +2325,7 @@ PLAN_TOOL = Tool(
         },
     },
     (),
-    _in_chat(_plan, ("added",)),
+    _in_chat(_plan, IN_CHAT_KINDS),
 )
 
 
@@ -2665,7 +2670,8 @@ ASK_PAYMENT_TOOL = Tool(
 )
 SAY_FILED_TOOL = Tool(
     "say_filed",
-    "What this filing added or closed, in one or two plain sentences of the family's language, for the person.",
+    "What this filing added, closed or moved (its new day and month, its time and when it reminds), in one or two "
+    "plain sentences of the family's language, for the person.",
     {"line": {"type": "string"}},
     ("line",),
     _say_filed,
