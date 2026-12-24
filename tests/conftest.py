@@ -240,6 +240,26 @@ def pytest_runtest_makereport(item, call):
     return report
 
 
+def pytest_collection_modifyitems(items):
+    import os
+
+    if os.environ.get("KLEPA_TEST_RUNTIME"):
+        from keptgateway import in_order
+
+        items[:] = in_order(items)
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_make_scheduler(config, log):
+    import os
+
+    if not os.environ.get("KLEPA_TEST_RUNTIME") or config.getvalue("dist") not in ("load", "worksteal"):
+        return None  # worksteal: pyproject.toml's own choice for the plain suite
+    from keptgateway import FromBothEnds
+
+    return FromBothEnds(config, log)
+
+
 def pytest_sessionfinish(session, exitstatus):
     """After a live gateway run, once every worker is done: no test's gateway agent may stay loaded."""
     from helpers import agents_left_behind
@@ -249,7 +269,12 @@ def pytest_sessionfinish(session, exitstatus):
     listed = subprocess.run(["launchctl", "list"], capture_output=True, text=True, check=False).stdout
     left = agents_left_behind(listed)
     if left:
-        session.config.get_terminal_writer().line(f"live tests left these agents loaded: {', '.join(left)}", red=True)
+        writer = session.config.get_terminal_writer()
+        writer.line(
+            f"live tests left these agents loaded: {', '.join(left)}. Each takes some 700 MB; unload it:", red=True
+        )
+        for label in left:
+            writer.line(f"  launchctl bootout gui/{os.getuid()}/{label}", red=True)
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
 

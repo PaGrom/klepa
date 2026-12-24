@@ -4080,7 +4080,7 @@ flowchart LR
 - **No naps at a stop.** The send loops nap on their wake and on the stop together (`aio.wake_or_stop`), so Core stops at once; the fake Telegram ends a long poll Core walked away from when it closes.
 - **The live suites:**
   - `tests/test_readers_real.py` runs the real readers alone: with `KLEPA_TEST_PROCESSORS` set, the run refuses anything but `-n 0`.
-  - `tests/test_gateway_live.py` may run on up to four workers, `-n 4`; the owner agreed to this on 2026-12-05. Every test loads a launchd agent under a label of its own, with its own ports and folders. The whole suite took about ten minutes instead of 25 then; it is about 27 minutes on four workers now (2026-12-20). More workers would starve the gateways, so the run refuses `-n auto` and anything over four (`tests/test_suite_rules.py`).
+  - `tests/test_gateway_live.py` may run on up to four workers, `-n 4`; the owner agreed to this on 2026-12-05. Every gateway is a launchd agent under a label of its own, with its own ports and folders. The whole suite takes about 26 minutes on four workers (115 tests, 2026-12-23). More workers would starve the gateways, so the run refuses `-n auto` and anything over four (`tests/test_suite_rules.py`).
   - The check that no test's agent stays loaded runs once every worker is done (`pytest_sessionfinish`), and fails the run if one did.
   - Running on four workers found a real bug: OpenClaw's restart notice was taken for an answer (#148).
 - **The exam** (`tests/exam`, #730) plays whole dialogues, as a family really talks, to the real Core and the real gateway with the **real model**. The suites above answer with a scripted model, one clean message at a time, and so miss the faults at the seams of a conversation.
@@ -4109,7 +4109,7 @@ flowchart LR
   - The command, from the repo's root: `PYTHONPATH=tests .venv/bin/python -m exam signin|dry|run|judge [dialogue ...]`. To examine an older build, copy `tests/exam` into a worktree of it. The exit code is 0 when all passed, 1 when one failed, 2 when the run was stopped.
 - **When the live suites run** (the owner, 2026-12-05):
   - A pull request that changes the host (`core/klepa_core/host/`, the adapter plugin, the gateway's config or OpenClaw's version) runs the gateway suite's tests for what it changes, plus the smoke set: `-m smoke`, seven tests, a few minutes. The smoke set checks that the gateway passes the gate and answers, that a model refusing the token stops the host at the gate, that the model has only Core's tools, that a person's text reaches the model with Core's instruction, that a stored file is found through a signed tool, that Core restarts under a running gateway, and that a memory flush's note is found by the member's fresh session and not by another member's (G8).
-  - Nearly all of the whole gateway suite's time is spent starting a real gateway for each test: about 27 minutes on four workers (`-n 4`; 2026-12-20). It runs at each stage's acceptance, and before a large or risky host change: OpenClaw's version, the gateway's config or the adapter plugin.
+  - The whole gateway suite takes about 26 minutes on four workers (`-n 4`; 2026-12-23), 36 before gateways were kept from one test to the next. More than half of it goes to the 41 tests that start a gateway of their own. It runs at each stage's acceptance, and before a large or risky host change: OpenClaw's version, the gateway's config or the adapter plugin.
   - A pull request that changes the readers or the sandbox runs the readers suite.
   - Not on every step.
 
@@ -4123,7 +4123,7 @@ flowchart LR
     readers -- no --> pr[pull request]
     gw --> pr
     rr --> pr
-    stage[a stage's acceptance,<br/>or a risky host change] --> full["the whole test_gateway_live.py<br/>-n 4, ~27 min"]
+    stage[a stage's acceptance,<br/>or a risky host change] --> full["the whole test_gateway_live.py<br/>-n 4, ~26 min"]
 ```
 
 - **The live stand.** The gateway suite runs the real OpenClaw against the stand's own Telegram, with a scripted model:
@@ -4133,6 +4133,43 @@ flowchart LR
     t[a live test] --> stand["the stand:<br/>OpenClaw polls the stand's Telegram"]
     stand --> hooks["the plugin's hooks,<br/>chat-id sessions"]
     hooks --> asserts[the scenario's asserts]
+```
+
+- **A kept gateway** (#478, `tests/keptgateway.py`). Starting OpenClaw and passing the gate took about a minute of each
+  live test, and most of the suite's CPU (#359). A test that asks for `kept=True` takes the gateway the last such test
+  on its worker left:
+  - *What is each test's own:* Core, started afresh and through the whole gate; `core.db`, the journal, the documents;
+    the fake Telegram and the model, on the ports the gateway knows; a config of its own, for Core restarts the gateway
+    itself when what it gives the gateway changed.
+  - *What stays:* OpenClaw's process, its config, its log and its state, without the saved media. The chats are reset as
+    Core forgets one, and every other session is deleted. A chat is not deleted: OpenClaw's Telegram plugin would put
+    its last messages into the next turn, and a reset after it would make the chat the gateway owner's (#766). Telegram's ids and Core's message numbers go on from the last test's,
+    for OpenClaw takes none a second time. The texts of forgotten conversations stay in the agents' stores, and the
+    plugin remembers for a while which texts it let out: a test that looks for such a thing takes words of its own.
+  - *When it is kept:* only after a test that passed and whose model never failed, for OpenClaw keeps away from a
+    provider that refused it for a while. No turn or job may be open, and no chat the gateway owner's; then Core stops, and only then are the
+    sessions emptied, so nothing new begins. After any other test it is stopped, and the next one starts its own.
+  - *Who does not ask for it:* a test of the start, the gate, a sign-in, a crash, a restore or a member's memory. It has
+    a gateway of its own, and the kept one goes first: each takes some 700 MB.
+  - The state that `host install` and `host login` leave is made once a worker and copied into each new stand.
+  - *Starts take turns* (#359): at most two gateways start at once, over all workers. With four, each took up to 73 s
+    to listen instead of 27, past Core's own limit for the first heartbeat. So the tests that may take a kept gateway
+    come first, together, and every second worker takes its tests from the other end, where the rest are: with all
+    workers there at once each start waited half a minute.
+  - *Patience:* the live tests wait longer for a first heartbeat and a probe than a family's Core does (`PATIENT`).
+    One smoke test starts its gateway within a family's limits, so that a slower OpenClaw shows.
+
+```mermaid
+flowchart TB
+    ask{"kept=True?"} -- no --> drop["the kept gateway stops"] --> new["a new gateway:<br/>the prepared state, launchd, the gate"]
+    ask -- yes --> have{"is one kept?"}
+    have -- no --> new
+    have -- yes --> move["empty core.db, documents, sessions;<br/>Telegram and the model on its ports"] --> core["a new Core takes it<br/>through the gate"]
+    new --> run[the test]
+    core --> run
+    run --> good{"passed, kept=True,<br/>no model failure,<br/>nothing under way?"}
+    good -- yes --> keep["Core stops, chats reset,<br/>other sessions deleted: kept"]
+    good -- no --> stop[stopped]
 ```
 
 - **Fake Telegram.** `tests/faketg.py` is a fake Telegram Bot API server with failure injection:

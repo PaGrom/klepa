@@ -72,6 +72,18 @@ class FakeTelegram:
         self._port = self._runner.addresses[0][1]
         self.url = f"http://127.0.0.1:{self._port}"
 
+    async def move(self, port: int) -> None:
+        """To the port a kept gateway polls (tests/keptgateway.py)."""
+        await self.stop()
+        self._closing, self._port = False, port
+        await self.start()
+
+    def later(self, tests: int) -> None:
+        """Ids past those of the tests before: OpenClaw keeps its offset, and the ids it has dispatched."""
+        for name in ("update", "message", "sent", "thread", "callback"):
+            attribute = f"_next_{name}_id"
+            setattr(self, attribute, getattr(self, attribute) + tests * 10_000)
+
     async def stop(self) -> None:
         self._closing = True  # a long poll Core walked away from ends now, not after its timeout (#71)
         self._wakeup.set()
