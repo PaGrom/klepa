@@ -4,8 +4,9 @@ Every member's text OpenClaw read is a ledger row (a host_message, host/intake.p
 it (TurnRegistry.close). A row still open ten minutes on, with no run of it alive, is a miss: Core tells the person,
 under their message and in its tab, that it got no answer, once. The owner hears of it from the silence alert
 (silence.py), which counts these rows too. Time with the gateway down does not count, nor time the Mac sleeps: the ten
-minutes run on the monotonic clock while the gateway runs, and on the wall clock as well. Recovery (host/replay.py)
-answers what can still be answered before it is a miss; a replayed row has ten minutes more.
+minutes run on the monotonic clock while the gateway runs, and on the wall clock as well. They begin anew with each
+gateway; one that keeps crashing would so put the miss off for ever, and twenty minutes of running in all end it (#762).
+Recovery (host/replay.py) answers what can still be answered before it is a miss; a replayed row has ten minutes more.
 
 A miss whose run died with the gateway may sit in a session OpenClaw gave up resuming (it tombstones it after three
 failed tries, and then sends only reminders the adapter cancels). Core resets that session, and tells the person their
@@ -28,6 +29,7 @@ from ..locale import Locale
 from .agents import Agents
 
 MISS_SECONDS = 600.0
+MISS_MOST_SECONDS = 1200.0  # of the gateway running, in all: no more waiting for what OpenClaw may still bring
 TICK_SECONDS = 30.0
 # a row from before (v2's, at the switchover) is never told: a v2 turn may end with no words, and it was long ago
 LOOKBACK_SECONDS = 24 * 3600.0
@@ -77,11 +79,14 @@ class Ledger:
         boot: Callable[[], str | None] = lambda: None,
         reset: Callable[[str], Awaitable[bool]] | None = None,
         waits: Callable[[sqlite3.Row], bool] = lambda row: False,
-        owes: Callable[[sqlite3.Row], bool] = lambda row: False,
+        owes: Callable[..., bool] = lambda row, late=False: False,
         gone: Callable[[sqlite3.Row], bool] = lambda row: False,
         agents: Agents | None = None,
+        ran: Callable[[], float] = lambda: 0.0,
     ) -> None:
         self.conn = conn
+        self.ran = ran  # how long the gateway ran since this Core started (Replay.running_time)
+        self._open_from: dict[int, float] = {}  # row id -> what it said when this Core first saw it open
         self.agents = agents or Agents()  # #494: a died run's session is on the member's own agent
         self.journal = journal
         self.outbox = outbox
@@ -117,21 +122,25 @@ class Ledger:
         ).fetchall()
         open_ids = {int(row["id"]) for row in rows}
         self._first_seen = {key: at for key, at in self._first_seen.items() if key in open_ids}
+        self._open_from = {key: at for key, at in self._open_from.items() if key in open_ids}
+        ran = self.ran()
         missed = 0
         for row in rows:
             if self.waits(row):
                 self._first_seen.pop(int(row["id"]), None)
+                self._open_from.pop(int(row["id"]), None)
                 continue
             seen = self._first_seen.setdefault(int(row["id"]), mono)
+            late = ran - self._open_from.setdefault(int(row["id"]), ran) >= MISS_MOST_SECONDS
             if not row["live"] and self.gone(row):
                 self._miss(row, now)
                 missed += 1
                 continue
-            if mono - seen < self.miss_after or now - float(row["since"]) < self.miss_after:
+            if (mono - seen < self.miss_after and not late) or now - float(row["since"]) < self.miss_after:
                 continue
             if row["replayed_at"] is not None and now - float(row["replayed_at"]) < self.miss_after:
                 continue  # a replay has its own ten minutes
-            if row["live"] or self.owes(row):  # its time goes on: a replay that keeps failing must not put it off
+            if row["live"] or self.owes(row, late=late):  # a replay that keeps failing must not put it off
                 continue
             self._miss(row, now)
             missed += 1

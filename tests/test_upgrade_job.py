@@ -2,14 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 import plistlib
 import subprocess
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
-from klepa_core import upgrade_job
+from klepa_core import __version__, db, upgrade_job
+from klepa_core.app import acquire_lock
+from klepa_core.events import EventLog
+from klepa_core.gatekeeper.outbox import Outbox
+from klepa_core.upgrade import GATE_SECONDS, LOCK_NAME
 
 
 def test_the_upgrade_job_runs_outside_core_from_cores_python(make_config, tmp_path):
@@ -53,8 +61,6 @@ def test_a_named_klepas_job_carries_its_name(make_config, tmp_path):
 
 def test_no_second_job_while_an_upgrade_runs(make_config, tmp_path):
     """Loading the job again would boot out the one that runs: Core stopped, nothing rolled back."""
-    from klepa_core.app import acquire_lock
-    from klepa_core.upgrade import LOCK_NAME
 
     cfg = make_config()
     calls = []
@@ -69,8 +75,6 @@ def test_no_second_job_while_an_upgrade_runs(make_config, tmp_path):
 
 def test_core_sees_an_upgrade_that_began_before_it_until_it_is_over(make_config):
     """#840: the upgrade tells its own end, so Core keeps its alarms of the gateway back while it runs."""
-    from klepa_core.app import acquire_lock
-    from klepa_core.upgrade import LOCK_NAME
 
     cfg = make_config()
     now = [0.0]
@@ -91,8 +95,6 @@ def test_core_sees_an_upgrade_that_began_before_it_until_it_is_over(make_config)
 
 
 def test_an_upgrade_that_hangs_keeps_the_alarms_back_no_longer_than_its_gate_lasts(make_config):
-    from klepa_core.app import acquire_lock
-    from klepa_core.upgrade import GATE_SECONDS, LOCK_NAME
 
     cfg = make_config()
     now = [0.0]
@@ -105,3 +107,99 @@ def test_an_upgrade_that_hangs_keeps_the_alarms_back_no_longer_than_its_gate_las
         assert not under_way()
     finally:
         os.close(held)
+
+
+# ---- what an upgrade could not tell the owner itself (#841) ----
+NOW = 1_800_000_000.0
+
+
+@pytest.fixture
+def news(make_config):
+    cfg = make_config()
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    db.seed(conn, cfg)
+    events = EventLog(conn)
+    owner = next(member for member in cfg.members if member.role == "owner")
+
+    def bind():
+        conn.execute(
+            "INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES (?, 4242, 't')", (owner.person_id,)
+        )
+
+    core = upgrade_job.News(cfg, conn, Outbox(conn, None, events, bot="service"), events, clock=lambda: NOW)
+    return core, cfg, conn, bind
+
+
+def texts(conn):
+    return [json.loads(row[0])["text"] for row in conn.execute("SELECT payload FROM outbound WHERE bot = 'service'")]
+
+
+def rolled_back(cfg, stopped_at=NOW - 600, previous=__version__):
+    values = {"version": "9.9.9", "previous": previous, "since": "03:10", "stopped_at": stopped_at, "log": Path("/l")}
+    upgrade_job.keep_news(cfg, "upgrade_rolled_back", values, NOW - 60)
+
+
+def test_core_tells_a_kept_word_once(news):
+    core, cfg, conn, bind = news
+    bind()
+    assert not core.tell()
+    rolled_back(cfg)
+    assert core.tell()
+    assert not core.tell()
+    said = {"version": "9.9.9", "previous": __version__, "since": "03:10", "log": "/l"}
+    assert texts(conn) == [cfg.locale.service_text("upgrade_rolled_back", **said)]
+
+
+def test_a_word_told_on_another_day_names_the_day(news):
+    core, cfg, conn, bind = news
+    bind()
+    rolled_back(cfg, stopped_at=NOW - 2 * 86_400)
+    assert core.tell()
+    [text] = texts(conn)
+    since = datetime.fromtimestamp(NOW - 2 * 86_400, ZoneInfo(cfg.timezone))
+    assert cfg.locale.moment(since) in text
+    assert "03:10" not in text
+
+
+def test_a_kept_word_waits_for_the_owners_chat_and_for_the_upgrades_end(news):
+    core, cfg, _, bind = news
+    rolled_back(cfg)
+    assert not core.tell()
+    bind()
+    held = acquire_lock(cfg.data_dir / LOCK_NAME)
+    try:
+        assert not core.tell()  # a rollback would put the outbox back as it was
+    finally:
+        os.close(held)
+    assert core.tell()
+
+
+@pytest.mark.parametrize("why", ["another version runs", "a week ago", "not readable"])
+def test_a_kept_word_that_is_no_news_any_more_goes_in_silence(news, why):
+    core, cfg, conn, bind = news
+    bind()
+    rolled_back(cfg, previous="0.0.1" if why == "another version runs" else __version__)
+    if why == "a week ago":
+        core.clock = lambda: NOW + upgrade_job.NEWS_OLD_SECONDS
+    if why == "not readable":
+        core.path.write_text("[]")
+    assert not core.tell()
+    assert texts(conn) == []
+    assert not core.path.exists()
+
+
+async def test_a_look_that_fails_ends_nothing(news, monkeypatch):
+    core, _, _, _ = news
+    monkeypatch.setattr(upgrade_job, "NEWS_SECONDS", 0.0)
+    stop, looks = asyncio.Event(), []
+
+    def tell():
+        looks.append(1)
+        if len(looks) == 3:
+            stop.set()
+        raise RuntimeError("no")
+
+    core.tell = tell
+    await asyncio.wait_for(core.run(stop), 5)
+    assert len(looks) == 3

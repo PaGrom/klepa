@@ -303,11 +303,11 @@ class Replay:
             return None
         return thread
 
-    def due(self, only: int | None = None, *, soon: bool = False) -> list[sqlite3.Row]:
+    def due(self, only: int | None = None, *, soon: bool = False, resumed: bool = False) -> list[sqlite3.Row]:
         """The rows to replay now (or the one row, if it still is): none while the gateway is not ready. Not by their
         age: a row is the replay's until the ledger told it lost, and the ledger counts only the gateway's running time.
         A gateway away for longer than ten minutes, or a Mac asleep, costs nobody their answer (#323). `soon`: also
-        what only waits out a grace or OpenClaw's own resume."""
+        what only waits out a grace, or with `resumed` OpenClaw's own resume."""
         self.running_time()
         boot = self.boot()
         if not self.ready() or boot is None:
@@ -315,7 +315,7 @@ class Replay:
             return []
         if self._ready_since is None or self._ready_since[0] != boot:
             self._ready_since = (boot, self.mono())
-        window_over = soon or self.window_over()
+        window_over = resumed or self.window_over()
         ended, spooled = (0.0, 0.0) if soon else (ENDED_GRACE_SECONDS, SPOOL_GRACE_SECONDS)
         now = self.clock()
         rows: list[sqlite3.Row] = self.conn.execute(
@@ -398,19 +398,22 @@ class Replay:
         found = self.conn.execute("SELECT 1 FROM host_run WHERE run_id = ?", (first + AGAIN,)).fetchone()
         return first if found is None else first + AGAIN
 
-    def owes(self, row: sqlite3.Row) -> bool:
+    def owes(self, row: sqlite3.Row, late: bool = False) -> bool:
         """Whether an answer to the row is still to come, so that nobody is told it was lost: its replay is due or asked
         for again, its first turn ended a moment ago, or its chat's live turn is before it. Or it is a batch of files
-        whose first turn died with its gateway: the file loop starts it once more. Or its chat is held, however long."""
+        whose first turn died with its gateway: the file loop starts it once more. Or its chat is held, however long.
+        `late`: the wait for what OpenClaw may still bring counts no more, for gateway after gateway crashed before it
+        was over (#762)."""
         if self.intake.queue.held(int(row["chat_id"])):
             return True
-        if int(row["id"]) in self._again or self.due(int(row["id"]), soon=True):
+        if int(row["id"]) in self._again or self.due(int(row["id"]), soon=True, resumed=not late):
             return True
-        if not self.window_over() and self._dead_run(row):
+        waited = late or self.window_over()
+        if not waited and self._dead_run(row):
             return True  # the new gateway's channel is not open yet, or OpenClaw may still send what the dead one left
         boot = self.boot()
         if row["kind"] == "attachment" and row["replayed_at"] is None and self._files_again(row):
-            return True
+            return not late or self.window_over()
         return (
             self.conn.execute(
                 "SELECT 1 FROM host_run WHERE (chat_id = ? AND boot_id = ? AND ended_at IS NULL AND expires_at > ?) "

@@ -19,7 +19,7 @@ from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.gatekeeper.receipts import ReceiptBatcher
 from klepa_core.gatekeeper.service import Gatekeeper
 from klepa_core.host.intake import ChannelIntake
-from klepa_core.host.ledger import Ledger
+from klepa_core.host.ledger import MISS_MOST_SECONDS, Ledger
 from klepa_core.host.queue import FORWARDED_MARK, UNSURE_MARK, HostQueue
 from klepa_core.host.replay import (
     HELD_SECONDS,
@@ -561,6 +561,52 @@ async def test_a_person_whose_second_replay_died_too_is_told_soon(stand, core_db
             came(stand, run_id)
     assert len(stand.calls) == 2
     assert ledger.sweep() == 1
+
+
+@pytest.mark.parametrize("kind", ["text", "attachment"])
+async def test_a_gateway_that_keeps_crashing_puts_lost_off_for_twenty_minutes_of_running(stand, core_db, kind):
+    """#762: each gateway began the two minutes OpenClaw gets anew, and none lived that long: nobody was told for a day,
+    and then in silence. The ledger's own ten minutes began anew as well."""
+    row_id = await stand.message()
+    stand.conn.execute("UPDATE host_message SET kind = ? WHERE id = ?", (kind, row_id))
+    stand.run("run-1", row_id)
+    ledger = ledger_of(stand, core_db[0])
+    ledger.gone, ledger.ran = stand.replay.gone, stand.replay.running_time
+    ran = told = 0
+    for crash in range(40):
+        stand.boot, stand.ready = f"boot-newer-{crash}", True
+        for _ in range(3):
+            await stand.replay.tick()
+            told += ledger.sweep()
+            if told:
+                break
+            stand.later(30)
+            ran += 30
+        if told:
+            break
+        stand.ready = False
+        await stand.replay.tick()
+        ledger.sweep()
+        stand.later(30)
+    assert told == 1
+    assert MISS_MOST_SECONDS <= ran <= MISS_MOST_SECONDS + 120
+    assert stand.calls == []
+
+
+async def test_a_gateway_that_stays_up_after_its_crashes_still_answers(stand, core_db):
+    """The twenty minutes are over, and the present gateway has had its two: its replay is due, and none hears lost."""
+    row_id = await stand.message()
+    stand.run("run-1", row_id)
+    ledger = ledger_of(stand, core_db[0])
+    ledger.ran = lambda: stand.mono()
+    ledger.sweep()
+    stand.later(MISS_MOST_SECONDS)
+    stand.boot = "boot-newer-1"
+    stand.replay.due()
+    stand.later(RESUME_WINDOW_SECONDS)
+    assert ledger.sweep() == 0
+    await stand.replay.tick()
+    assert len(stand.calls) == 1
 
 
 @pytest.mark.parametrize("last", ["", "-again"], ids=["its own run", "its second replay"])

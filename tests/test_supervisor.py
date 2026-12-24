@@ -3,11 +3,13 @@ import contextlib
 import re
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
 from gatefakes import FakeChannel, FakeControl
 from helpers import Clock, host_peers, wait_until
+from klepa_core.app import _gate_of
 from klepa_core.events import EventLog
 from klepa_core.host import supervisor as module
 from klepa_core.host.gatewaycall import GatewayCallError
@@ -484,7 +486,7 @@ async def test_a_gateway_that_keeps_exiting_is_stopped(make):
             await wait_until(lambda: control.running is not None or supervisor.state is GatewayState.STOPPED)
     assert supervisor.state is GatewayState.STOPPED
     assert supervisor.reason == "exited_repeatedly"
-    assert [name for name, _ in alerts.raised] == ["host_exited", "host_exited", "host_failed"]
+    assert [name for name, _ in alerts.raised] == ["host_exited", "host_exited", "host_crashing"]
     assert (control.starts, control.stops) == (3, 1)
 
 
@@ -815,7 +817,7 @@ async def test_a_gateway_that_beats_and_crashes_again_and_again_fails_in_time(ma
     async with running(supervisor):
         supervisor.on_heartbeat("boot-aaaaaaaa", FULL)
         await wait_until(lambda: supervisor.state is GatewayState.STOPPED, timeout=3)
-    assert [name for name, _ in alerts.raised] == ["host_failed"]
+    assert [name for name, _ in alerts.raised] == ["host_crashing"]
 
 
 async def test_a_gateway_that_had_started_and_comes_back_has_its_whole_time_again(make):
@@ -1041,7 +1043,7 @@ async def test_a_paused_gateway_is_not_repaired(make):
         assert control.starts == 1
 
 
-async def test_a_gateway_that_keeps_exiting_is_repaired_once_the_delay_passed(make):
+async def test_a_gateway_that_keeps_exiting_is_repaired_once_the_delay_passed(make, monkeypatch):
     control = FakeControl()
     supervisor, alerts, _ = make(control=control, timing=repairing(first_heartbeat=1.0, repair_delay=0.2))
     async with running(supervisor):
@@ -1053,7 +1055,8 @@ async def test_a_gateway_that_keeps_exiting_is_repaired_once_the_delay_passed(ma
         await wait_until(lambda: control.starts == 4)
         assert supervisor.reason == "repair"
         await gate(supervisor, boot="boot-dddddddd")
-    assert alerts.raised[-1] == ("repair_done", {"reason": "exited_repeatedly"})
+        monkeypatch.setattr(module, "CRASHES_SECONDS", 0.05)  # and it stays up
+        await wait_until(lambda: alerts.raised[-1] == ("host_crashes_over", {}))
 
 
 class SlowStop(FakeControl):
@@ -1880,3 +1883,224 @@ async def test_the_model_probe_can_run_on_a_member_agent(make):
         assert re.fullmatch(r"agent:m1:klepa-modelprobe:[0-9a-f]{12}", supervisor.model_probe_key)
         supervisor.on_model_probe_reply(supervisor.model_probe_id, True, None)
         await wait_until(lambda: supervisor.state is GatewayState.RUNNING)
+
+
+# ---- a gateway that crashes and that launchd brings back by itself (#844, #762) ----
+
+
+async def crash(supervisor, control, boot, at="probe"):
+    """The gateway beats as `boot`, gets as far as `at`, and dies; launchd has the next one up before Core looks."""
+    await wait_until(lambda: supervisor.on_heartbeat(boot, FULL) is not None and supervisor.boot_id == boot)
+    if at == "running":
+        await gate(supervisor, boot=boot)
+    else:
+        await wait_until(lambda: supervisor.probe_id is not None)
+    control.running = f"process-after-{boot}"
+
+
+BOOTS = [f"boot-{letter * 8}" for letter in "abcdefgh"]
+
+
+@pytest.mark.parametrize("at", ["probe", "running"])
+async def test_a_gateway_that_crashes_again_and_again_is_stopped_and_the_owner_told_once(make, at):
+    """#844: one that died of the gate's own probe began the gate anew for ever, and nobody heard. #762: one that died
+    soon after it was ready, the same."""
+    control = FakeControl()
+    supervisor, alerts, _ = make(control=control, timing=managed())
+    async with running(supervisor):
+        for boot in BOOTS[:3]:
+            await crash(supervisor, control, boot, at)
+            assert supervisor.state is not GatewayState.STOPPED
+        supervisor.on_heartbeat(BOOTS[3], FULL)
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
+    assert supervisor.reason == "exited_repeatedly"
+    assert (control.starts, control.stops) == (1, 1)
+    assert alerts.raised == [("host_crashing", {})]
+
+
+async def test_slow_starts_that_crash_are_counted_in_a_row(make):
+    """On a busy Mac a start takes minutes: three such never fall into ten."""
+    control, mono = FakeControl(), Clock(1000.0)
+    supervisor, alerts, _ = make(control=control, mono=mono, timing=managed(probe=9999.0, probe_after_exit=9999.0))
+    async with running(supervisor):
+        for boot in BOOTS[:3]:
+            await crash(supervisor, control, boot)
+            mono.advance(module.RESTART_WINDOW_SECONDS)
+        supervisor.on_heartbeat(BOOTS[3], FULL)
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
+    assert supervisor.reason == "exited_repeatedly"
+    assert alerts.raised == [("host_crashing", {})]
+
+
+async def test_a_gateway_that_runs_between_its_crashes_goes_on_and_the_owner_hears_it_once(make):
+    control, mono = FakeControl(), Clock(1000.0)
+    supervisor, alerts, _ = make(control=control, mono=mono, timing=managed())
+    async with running(supervisor):
+        for boot in BOOTS[:6]:
+            await crash(supervisor, control, boot, "running")
+            assert alerts.raised == ([] if boot in BOOTS[:2] else [("host_crashing", {})])
+            mono.advance(module.RESTART_WINDOW_SECONDS + 60)
+        assert supervisor.state is not GatewayState.STOPPED
+
+
+async def test_crashes_an_hour_apart_are_nothing_to_tell(make):
+    control, mono = FakeControl(), Clock(1000.0)
+    supervisor, alerts, _ = make(control=control, mono=mono, timing=managed())
+    async with running(supervisor):
+        for boot in BOOTS[:4]:
+            await crash(supervisor, control, boot, "running")
+            mono.advance(module.CRASHES_SECONDS + 1)
+    assert alerts.raised == []
+
+
+async def test_a_gateway_that_crashed_works_again_only_once_it_stayed_up(make):
+    """It passed the gate after each repair and crashed again: the owner read "works again" three times."""
+    control, mono = FakeControl(), Clock(1000.0)
+    supervisor, alerts, _ = make(control=control, mono=mono, timing=repairing(first_heartbeat=60.0))
+    async with running(supervisor):
+        for boot in BOOTS[:3]:
+            await crash(supervisor, control, boot, "running")
+        supervisor.on_heartbeat(BOOTS[3], FULL)
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
+        mono.advance(1.0)
+        await wait_until(lambda: control.starts == 2)
+        await gate(supervisor, boot=BOOTS[4])
+        mono.advance(module.CRASHES_SECONDS - 1)
+        supervisor.on_heartbeat(BOOTS[4], FULL)
+        await asyncio.sleep(0.05)
+        assert alerts.raised == [("host_crashing", {})]
+        mono.advance(1)
+        await wait_until(lambda: len(alerts.raised) == 2)
+        await asyncio.sleep(0.05)
+    assert alerts.raised[1:] == [("host_crashes_over", {})]
+
+
+async def test_a_gateway_that_crashes_after_every_repair_is_left_to_the_owner(make):
+    control, mono = FakeControl(), Clock(1000.0)
+    supervisor, alerts, _ = make(control=control, mono=mono, timing=repairing(first_heartbeat=60.0))
+    number = 0
+    async with running(supervisor):
+        for attempt in range(supervisor.timing.repair_attempts + 1):
+            await wait_until(lambda n=attempt: control.starts == n + 1)
+            for _ in range(4):
+                if supervisor.state is GatewayState.STOPPED:
+                    break
+                await gate(supervisor, boot=f"boot-{number:08d}")
+                number += 1
+                control.running = f"process-after-{number}"
+                supervisor.on_heartbeat(f"boot-{number:08d}", FULL)
+                await asyncio.sleep(0.05)
+            mono.advance(1.0)
+        await wait_until(lambda: len(alerts.raised) == 2)
+        await asyncio.sleep(0.05)
+    assert alerts.raised == [("host_crashing", {}), ("host_crashes_go_on", {})]
+
+
+async def test_resume_forgets_the_crashes_before_it(make):
+    control = FakeControl()
+    supervisor, _, _ = make(control=control, timing=managed())
+    async with running(supervisor):
+        for boot in BOOTS[:3]:
+            await crash(supervisor, control, boot, "running")
+        supervisor.on_heartbeat(BOOTS[3], FULL)
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
+        supervisor.resume()
+        await wait_until(lambda: control.starts == 2)
+        await crash(supervisor, control, BOOTS[4], "running")
+        await gate(supervisor, boot=BOOTS[5])
+
+
+async def test_crashes_while_paused_stop_the_gateway_too(make):
+    """Resume, and the family's messages, come through it: the owner hears of it as of any other."""
+    control = FakeControl()
+    supervisor, alerts, _ = make(control=control, timing=managed())
+    async with running(supervisor):
+        await gate(supervisor)
+        supervisor.pause()
+        for boot in BOOTS[1:4]:
+            supervisor.on_heartbeat(boot, FULL)
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
+        assert supervisor.paused
+    assert alerts.raised == [("host_crashing", {})]
+
+
+async def test_two_crashes_that_healed_by_themselves_are_told_over_too(make):
+    control, mono = FakeControl(), Clock(1000.0)
+    supervisor, alerts, _ = make(control=control, mono=mono, timing=managed())
+    async with running(supervisor):
+        for boot in BOOTS[:2]:
+            await crash(supervisor, control, boot, "running")
+        await gate(supervisor, boot=BOOTS[2])
+        mono.advance(module.CRASHES_SECONDS)
+        supervisor.on_heartbeat(BOOTS[2], FULL)
+        await wait_until(lambda: len(alerts.raised) == 2)
+        await asyncio.sleep(0.05)
+    assert alerts.raised == [("host_crashing", {}), ("host_crashes_over", {})]
+
+
+async def test_crashes_an_upgrade_kept_back_are_told_when_they_go_on_after_it(make):
+    control = FakeControl()
+    supervisor, alerts, _ = make(control=control, timing=managed())
+    supervisor.upgrading = lambda: True
+    async with running(supervisor):
+        for boot in BOOTS[:2]:
+            await crash(supervisor, control, boot)
+        await gate(supervisor, boot=BOOTS[2])
+        supervisor.upgrading = lambda: False
+        supervisor.on_heartbeat(BOOTS[3], FULL)
+        await wait_until(lambda: supervisor.state is GatewayState.STOPPED)
+    assert alerts.raised == [("host_crashing", {})]
+
+
+# ---- an upgrade while the owner's Pause lasts (#842) ----
+
+
+async def test_a_paused_gateway_that_beats_steadily_is_well(make):
+    control, mono = FakeControl(), Clock(1000.0)
+    supervisor, _, _ = make(control=control, mono=mono, timing=managed())
+    supervisor.pause()
+    async with running(supervisor):
+        await wait_until(lambda: control.starts == 1)
+        supervisor.on_heartbeat(BOOTS[0], FULL)
+        await asyncio.sleep(0.05)
+        mono.advance(module.PAUSED_STEADY_SECONDS - 1)
+        supervisor.on_heartbeat(BOOTS[0], FULL)
+        await asyncio.sleep(0.05)
+        assert not supervisor.well_while_paused()
+        assert _gate_of(SimpleNamespace(supervisor=supervisor))() == "HOLD"
+        mono.advance(1)
+        await wait_until(supervisor.well_while_paused)
+        assert (supervisor.state, supervisor.paused) == (GatewayState.HOLD, True)
+        assert (
+            _gate_of(SimpleNamespace(supervisor=supervisor))() == "RUNNING"
+        )  # what an upgrade of any version waits for
+        supervisor.on_heartbeat(BOOTS[1], FULL)  # another gateway in its place is another matter
+        assert not supervisor.well_while_paused()
+        await asyncio.sleep(0.05)
+        mono.advance(module.PAUSED_STEADY_SECONDS)
+        await asyncio.sleep(0.05)
+        assert not supervisor.well_while_paused()  # it beats no more
+        supervisor.on_heartbeat(BOOTS[1], FULL)
+        await wait_until(supervisor.well_while_paused)
+        supervisor.resume()
+        assert not supervisor.well_while_paused()
+
+
+@pytest.mark.parametrize("answer", ["startupz", PermissionError(13, "no")])
+async def test_a_paused_gateway_that_is_not_ready_is_not_well(make, answer):
+    control, mono = FakeControl(answer), Clock(1000.0)
+    supervisor, _, _ = make(control=control, mono=mono, timing=managed())
+    supervisor.pause()
+    async with running(supervisor):
+        await wait_until(lambda: control.starts == 1)
+        supervisor.on_heartbeat(BOOTS[0], FULL)
+        await asyncio.sleep(0.05)
+        mono.advance(module.PAUSED_STEADY_SECONDS)
+        supervisor.on_heartbeat(BOOTS[0], FULL)
+        await wait_until(lambda: supervisor.last_failure is not None)
+        assert not supervisor.well_while_paused()
+        control.answer = None
+        mono.advance(module.PAUSED_LOOK_SECONDS)
+        supervisor.on_heartbeat(BOOTS[0], FULL)
+        await wait_until(supervisor.well_while_paused)
+    assert supervisor.last_failure is None

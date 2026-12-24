@@ -49,6 +49,7 @@ def test_the_brief_holds_what_the_watchdog_needs_and_never_the_token(beacon):
         "core_version": __version__,
         "host": None,
         "host_reason": None,
+        "paused": False,
         "thread": None,
         "mark": None,
     }
@@ -123,6 +124,15 @@ def test_the_brief_names_why_the_gateway_failed_last(make_config):
     Beacon(cfg, conn, EventLog(conn), host_state=lambda: "STARTING", host_reason=lambda: "no_heartbeat").write()
     brief = json.loads((cfg.data_dir / BRIEF_NAME).read_text())
     assert (brief["host"], brief["host_reason"]) == ("STARTING", "no_heartbeat")
+
+
+def test_the_brief_says_that_the_owners_pause_lasts(make_config):
+    cfg = make_config()
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    db.seed(conn, cfg)
+    Beacon(cfg, conn, EventLog(conn), paused=lambda: True).write()
+    assert json.loads((cfg.data_dir / BRIEF_NAME).read_text())["paused"] is True
 
 
 def test_the_brief_without_a_host_has_no_gate(make_config):

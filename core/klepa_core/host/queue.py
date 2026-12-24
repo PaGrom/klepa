@@ -100,6 +100,13 @@ WAITS = (
     "u.update_id IS NULL AND m.kind IN ('text', 'attachment') AND m.answered_at IS NULL AND m.cancelled_at IS NULL "
     "AND m.missed_at IS NULL AND m.joined_to IS NULL"
 )
+# or, while the gateway is stopped, one of the last day whose turn was cut with it (#762): it has its answer later too
+WAITS_OR_CUT = (
+    f"(({WAITS}) OR (? AND m.kind IN ('text', 'attachment') AND m.answered_at IS NULL AND m.cancelled_at IS NULL "
+    "AND m.missed_at IS NULL AND m.joined_to IS NULL AND m.created_at > ? "
+    "AND EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id AND r.ended_at IS NULL) "
+    "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id AND r.succeeded = 1)))"
+)
 
 
 def text_digest(text: str) -> tuple[str, int]:
@@ -147,6 +154,7 @@ class HostQueue:
         # whether a turn must wait: everybody's (None) while a restore's session forget does, or one chat's, whose
         # talk begins anew just now, after a forget (host/forgetreset.py) or a provider's refusal (host/repair.py)
         self.held: Callable[[int | None], bool] = lambda chat: False
+        self.stopped: Callable[[], bool] = lambda: False  # Core stopped the gateway: no turn of it lives
 
     def enqueue(
         self, update_id: int, chat_id: int, message_id: int, sender_id: int, date: int, *, forwarded: bool = False
@@ -772,16 +780,22 @@ class HostQueue:
         """Chats whose messages wait for the host."""
         rows = self.conn.execute(
             "SELECT DISTINCT m.chat_id FROM host_message m LEFT JOIN host_update u ON u.host_message_id = m.id "
-            f"WHERE {WAITS} ORDER BY m.chat_id"
+            f"WHERE {WAITS_OR_CUT} ORDER BY m.chat_id",
+            self._cut(),
         ).fetchall()
         return [int(row[0]) for row in rows]
+
+    def _cut(self) -> tuple[bool, float]:
+        """WAITS_OR_CUT's parameters."""
+        return self.stopped(), self.clock() - 86_400
 
     def _new_since_notice(self, chat_id: int, kind: str) -> bool:
         """Whether a message of the chat waits that came after its last notice of this kind (#418)."""
         row = self.conn.execute(
             "SELECT MAX(m.created_at) > COALESCE((SELECT sent_at FROM host_notice WHERE chat_id = ? AND kind = ?), -1) "
-            f"FROM host_message m LEFT JOIN host_update u ON u.host_message_id = m.id WHERE m.chat_id = ? AND {WAITS}",
-            (chat_id, kind, chat_id),
+            "FROM host_message m LEFT JOIN host_update u ON u.host_message_id = m.id "
+            f"WHERE m.chat_id = ? AND {WAITS_OR_CUT}",
+            (chat_id, kind, chat_id, *self._cut()),
         ).fetchone()
         return bool(row[0])
 

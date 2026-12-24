@@ -38,6 +38,9 @@ DEFAULT_LIMITS: dict[str, float] = {
     "host_silent": 3600,
     "host_slow": 3600,  # #840: a gateway that is still coming up after two minutes
     "host_exited": 3600,
+    "host_crashing": 3600,  # #762: it goes by itself again and again; the supervisor says it once per trouble
+    "host_crashes_over": 0,
+    "host_crashes_go_on": 0,
     "host_request_refused": 3600,  # #815: the provider takes no request of the conversation, or of this message
     "host_conversation_begun_anew": 3600,  # and what Core did about it
     "channel_lost_paused": 6 * 3600,  # #323: Resume and every message come through the channel

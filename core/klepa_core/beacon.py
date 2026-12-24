@@ -34,6 +34,7 @@ class Beacon:
         beat_seconds: float = BEAT_SECONDS,
         host_state: Callable[[], str | None] = lambda: None,
         host_reason: Callable[[], str | None] = lambda: None,
+        paused: Callable[[], bool] = lambda: False,
         thread: Callable[[], int | None] = lambda: None,
     ) -> None:
         self.cfg = cfg
@@ -43,6 +44,7 @@ class Beacon:
         self.beat_seconds = beat_seconds
         self.host_state = host_state  # the gateway's gate, which an upgrade waits for (installer design, section 6)
         self.host_reason = host_reason  # why the gateway failed last: for the upgrade's log (#840)
+        self.paused = paused  # the owner's Pause: an upgrade's word says that it still lasts (#842)
         self.thread = thread  # one-bot mode: the owner's System tab, once made
         self._failing = False
 
@@ -66,6 +68,7 @@ class Beacon:
                 "core_version": __version__,
                 "host": self.host_state(),
                 "host_reason": self.host_reason(),
+                "paused": self.paused(),
                 "thread": thread,
                 "mark": mark,
             },
