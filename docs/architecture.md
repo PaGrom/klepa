@@ -2817,7 +2817,7 @@ itself, so Core puts the offered buttons on it after it is sent, with its own ed
 
 - **The offer.** The model calls `klepa__offer_answers` in its turn. Core keeps the labels under the
   person's message, with the run that offered them: they go on that run's answer alone, never on the one a replay
-  gives after the first was lost (#383). A replay that offers the same ones offers them anew, for its own answer.
+  gives after the first was lost (#383). A run may take back its own offer until its answer is sent (#789). A replay that offers the same ones offers them anew, for its own answer.
 - **On the sent answer.** The plugin's `message_sent` names the Telegram message OpenClaw sent
   (`turn_sent {message_id}`). Core finds the person's message the run answers and queues an `editMessageReplyMarkup`
   of the sent message under the key `answers:<chat>:<sent message>`. Each button's row names that key. Only the
@@ -3998,7 +3998,8 @@ sequenceDiagram
 
 Code: `klepa_core/host/answers.py`, the `offer_answers` tool in `klepa_core/host/tools.py`. The owner's wish of 2026-12-04: a question Klepa asks that can be answered in a word gets buttons, in any situation where they fit, not only for reminders.
 
-- **Offered by the model:** in its turn, the model calls `klepa__offer_answers` with one to three short answers (up to 30 characters each: "Set it", "At 22:00"). OpenClaw sends the answer, and Core puts the buttons under it once it is sent ("Quick answers on a sent answer" under the host interface). They share a row when each fits a third (or a half) of a phone's width, its tick included, and otherwise go one to a row, so a longer answer is never cut short (the owner's test, 2026-12-04). An offer whose answer never comes is dropped after ten minutes.
+- **Offered by the model:** in its turn, the model calls `klepa__offer_answers` with one to three short answers (up to 30 characters each: "Set it", "At 22:00"), or with none to take back what it offered. OpenClaw sends the answer, and Core puts the buttons under it once it is sent ("Quick answers on a sent answer" under the host interface). They share a row when each fits a third (or a half) of a phone's width, its tick included, and otherwise go one to a row, so a longer answer is never cut short (the owner's test, 2026-12-04). An offer whose answer never comes is dropped after ten minutes.
+- **In the step of the change (#789):** each step of the model takes some 4 s, and buttons offered after a change took one of their own. The instruction asks for all looks in one step, and in the next for the changes that need no other's answer, with the buttons if she asks something. Core then says how the change went only after the buttons were chosen: when they no longer fit, the model offers others in their place, or `[]`, which takes back what that run offered.
 - **A press is the person's message:** the press, checked as every press is (its chat, its message, one use, a day's life), spends the message's buttons and leaves them in sight, disabled, the pressed one marked green with a tick (Bot API `disabled` and `style`; the owner, 2026-12-04), and goes into the host queue as the person's own text message with the button's text. The model reads "At 22:00" as the person's answer; for the night of a reminder it is the person's yes in a later message, as typed.
 - **The person's own words disable them:** any message of the person's own, text or file, spends the chat's unpressed quick answers; their buttons stay in sight, disabled, none marked (the owner, 2026-12-04).
 - A yes or no the model writes as a word ("true") is taken as one for every tool.

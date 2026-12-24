@@ -2611,6 +2611,45 @@ async def test_channel_quick_answers_go_under_the_answer_and_a_press_is_the_pers
         no_notices(live)
 
 
+async def test_channel_looks_and_buttons_go_in_one_step(stand_args, fake_model):
+    """#789: OpenClaw and Core carry several calls in one step: looks together, and the buttons with the change. When
+    Core refuses the change, the model takes back the buttons it offered with it."""
+    day = (datetime.now().date() + timedelta(days=30)).isoformat()
+    offer = fakemodel.Call("klepa__offer_answers", {"answers": ["Remind me", "No"]})
+
+    def script(request):
+        asked, results = request.human, request.tool_results
+        if asked == "what is on" and not results:
+            return fakemodel.Calls([fakemodel.Call("klepa__recall"), fakemodel.Call("klepa__matters")])
+        if asked == "the dentist" and not results:
+            plan = {"text": "Go to the dentist", "date": day, "time": "15:00", "todo": False}
+            return fakemodel.Calls([fakemodel.Call("klepa__plan", plan), offer])
+        if asked == "the other one" and not results:
+            return fakemodel.Calls([fakemodel.Call("klepa__plan", {"id": "i999", "date": day}), offer])
+        if asked == "the other one" and len(results) == 2:
+            return fakemodel.Call("klepa__offer_answers", {"answers": []})
+        return fakemodel.Say(f"ANSWER to {asked} after {len(results)}")
+
+    fake_model.script = script
+    async with channel_stand(stand_args, fake_model, kept=True) as live:
+        await channel_open(live)
+        for asked, after in (("what is on", 2), ("the dentist", 2), ("the other one", 3)):
+            live.telegram.add_text(MEMBER, asked)
+            await wait_until(lambda: f"ANSWER to {asked} after {after}" in live.sent(), timeout=90)  # noqa: B023
+        ids = {item["params"]["text"].split(" after")[0][10:]: item["message"]["message_id"]
+               for item in live.telegram.sent if item["params"].get("text", "").startswith("ANSWER to ")}  # fmt: skip
+        keys = "SELECT DISTINCT outbound_key AS key FROM button_action WHERE action LIKE 'answer:%'"
+        await wait_until(lambda: query(live.cfg, keys), timeout=30)
+        # Core writes an answer's buttons down as it hears that the answer was sent
+        sent = "SELECT COUNT(*) AS n FROM host_run WHERE reply_sent_at IS NOT NULL"
+        await wait_until(lambda: query(live.cfg, sent)[0]["n"] >= 3, timeout=30)
+        assert [row["key"] for row in query(live.cfg, keys)] == [f"answers:{MEMBER}:{ids['the dentist']}"]
+        assert [row["text"] for row in query(live.cfg, "SELECT text FROM item")] == ["Go to the dentist"]
+        steps = [request.human for request in fake_model.requests if request.human in ids]
+        assert [steps.count(asked) for asked in ("what is on", "the dentist", "the other one")] == [2, 2, 3]
+        no_notices(live)
+
+
 @pytest.mark.parametrize("in_topic", [False, True], ids=["plain", "topic"])
 async def test_channel_a_press_after_the_weekly_forget_is_answered_in_its_chat_and_topic(
     stand_args, fake_model, in_topic
