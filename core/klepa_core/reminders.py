@@ -361,7 +361,8 @@ class Reminders:
         for row in self.conn.execute(
             "SELECT r.*, i.on_date AS its_day FROM item i JOIN item t ON t.id = ? "
             "JOIN reminder r ON r.item_id = i.id AND r.state = 'active' "
-            "WHERE i.id <> t.id AND i.state = 'open' AND i.on_date IS NOT NULL AND i.text = t.text AND i.space_id = t.space_id "
+            "WHERE i.id <> t.id AND i.state = 'open' AND i.on_date IS NOT NULL "
+            "AND i.text = t.text AND i.space_id = t.space_id "
             f"AND {matters.STILL_AT_ONCE}",
             (thing,),
         ).fetchall():
