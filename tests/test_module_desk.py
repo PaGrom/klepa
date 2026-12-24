@@ -20,7 +20,7 @@ from klepa_core.modules.desk import ModuleDesk, leave_request
 from klepa_core.modules.process import ModuleFailed
 from klepa_core.modules.store import ModuleStore
 from klepa_core.servicebot import BUTTON_TTL_SECONDS, ServiceBot
-from modules_kit import ABOUT, CONNECT, write_bundle
+from modules_kit import ABOUT, CONNECT, IMAP, NO_HOSTS, write_bundle
 
 LISTED = {
     "name": "look",
@@ -497,6 +497,46 @@ async def test_other_words_are_not_hidden_behind_another_news(stand):
     await stand.desk.look()
     assert "New: it can connect to more.example.org too" in stand.last()
     assert "What the model is told of it has changed" in stand.last()
+
+
+async def test_a_module_that_goes_to_the_mail_server_of_whoever_links(stand):
+    """#880: no server is on the card, as Core asks each person about theirs."""
+    stand.listed = [LISTED, {"name": "check"}]
+    stand.ask(change=[NO_HOSTS], add=ABOUT + IMAP)
+    await stand.desk.look()
+
+    assert "sign in to the mail server of a mailbox that somebody links" in stand.last()
+    assert "reach the internet" not in stand.last()
+    details = await stand.details()
+    for part in (
+        "once they said yes to that server",
+        "up to its author",
+        "an account there too",
+        "a password for mail",
+    ):
+        assert part in details, part
+    assert "does not reach the internet" not in details
+
+
+@pytest.mark.parametrize("own", [True, False])
+async def test_an_update_to_almost_any_mailbox(stand, monkeypatch, own):
+    stand.listed = [LISTED, {"name": "check"}]
+    stand.ask(add=CONNECT)
+    await stand.desk.look()
+    await stand.press("Only me")
+
+    more = {"change": [NO_HOSTS], "add": ABOUT + IMAP}
+    if own:
+        stand.ask_shipped(monkeypatch, **more)
+    else:
+        stand.ask("new", **more)
+    await stand.desk.look()
+
+    ours = "New: almost any mailbox will do. Klepa asks before she signs in to a new server."
+    assert (ours in stand.last()) is own  # of a stranger's Core knows only where it goes
+    assert ("What is linked stays linked" in stand.last()) is own
+    assert ("New: sign in to the mail server of a mailbox that somebody links" in stand.last()) is not own
+    assert "asks for an account" not in stand.last()
 
 
 async def test_an_update_of_lost_files_is_a_whole_card(stand):

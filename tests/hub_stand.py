@@ -108,9 +108,9 @@ class Stand:
     async def check(self, process):
         return self.checked
 
-    def install(self, *people, id="demo", cls="read", name=None, add="", needs=()):
+    def install(self, *people, id="demo", cls="read", name=None, add="", needs=(), change=()):
         folder = self.root / f"source-{name or id}"
-        change = [('id = "demo"', f'id = "{id}"'), ('class = "query"', f'class = "{cls}"')]
+        change = [('id = "demo"', f'id = "{id}"'), ('class = "query"', f'class = "{cls}"'), *change]
         change += [('title = "Demo"', f'title = "{id.capitalize()}"')]
         add += "".join(["\n[needs]\n", *(f'{one} = ">=0.1"\n' for one in needs)]) if needs else ""
         bundle = read_bundle(write_bundle(folder, change=change, add=add), forbidden_hosts=())

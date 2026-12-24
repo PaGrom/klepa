@@ -1,6 +1,6 @@
 """Finds and reads the mails of one person: an MCP server on stdin and stdout, with Python's own library only. It keeps
-nothing and changes nothing in the mailbox. Klepa gives it the address, the password and the ports that lead to the two
-mail services, by KLEPA_ADDRESS, KLEPA_APP_PASSWORD and KLEPA_FORWARD."""
+nothing and changes nothing in the mailbox. Klepa gives it the mail server the person said yes to, the name to sign in
+by, the password and the port that leads there, by KLEPA_SERVER, KLEPA_LOGIN, KLEPA_APP_PASSWORD and KLEPA_FORWARD."""
 
 import imaplib
 import json
@@ -29,7 +29,7 @@ MONTHS = "JanFebMarAprMayJunJulAugSepOctNovDec"
 TOOLS = [
     {
         "name": "search",
-        "description": "The newest mails that match, all of them without arguments. text: words in it. from: an "
+        "description": "The newest mails: of the inbox, at Gmail of all mail. text: words in it. from: an "
         "address or a name. since: YYYY-MM-DD. count: 1 to 20, 10 if left out.",
         "inputSchema": {
             "type": "object",
@@ -73,8 +73,9 @@ def close() -> None:
     _box = None
 
 
-def sign_in() -> Box:
-    return Box(os.environ["KLEPA_ADDRESS"], os.environ["KLEPA_APP_PASSWORD"], json.loads(os.environ["KLEPA_FORWARD"]))
+def sign_in(*, trying: bool = False) -> Box:
+    server, login, password = (os.environ[f"KLEPA_{name}"] for name in ("SERVER", "LOGIN", "APP_PASSWORD"))
+    return Box(server, login, password, json.loads(os.environ["KLEPA_FORWARD"]), trying=trying)
 
 
 def with_box[T](work: Callable[[Box], T]) -> T:
@@ -209,7 +210,7 @@ def _file(part: Part) -> str:
 
 def check(args: dict[str, Any]) -> dict[str, Any]:
     close()
-    sign_in().leave()
+    sign_in(trying=True).leave()
     return _said("The mailbox opens.")
 
 
@@ -267,7 +268,7 @@ def main() -> None:
             answer["result"] = {
                 "protocolVersion": message["params"]["protocolVersion"],
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "mail", "version": "0.1.0"},
+                "serverInfo": {"name": "mail", "version": "0.2.0"},
             }
         elif method == "tools/list":
             answer["result"] = {"tools": TOOLS}

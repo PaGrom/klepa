@@ -33,6 +33,17 @@ fields = [
   { name = "app_password", kind = "secret", pattern = "[a-z]{4} ?[a-z]{4} ?[a-z]{4} ?[a-z]{4}", help = "16 letters" },
 ]
 """
+NO_HOSTS = ('hosts = ["api.example.org:443"]', "hosts = []")
+IMAP = """\
+[connect]
+method = "secret"
+server = "imap"
+check = "check"
+fields = [
+  { name = "address", kind = "text", pattern = '[^@\\s]{1,64}@[^@\\s]{1,190}', help = "the mailbox address" },
+  { name = "app_password", kind = "secret", help = "a password for mail" },
+]
+"""
 ABOUT = """\
 [about.en]
 title = "Lookout"

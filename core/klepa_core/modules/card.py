@@ -50,8 +50,13 @@ class Card:
         version = bundle.version if self.old is None else f"{self.old} \u2192 {bundle.version}"
         source = say("details_own") if self.own else say("details_source", source=self.source)
         hosts = ", ".join(f"{host}:{port}" for host, port in bundle.hosts)
-        way_out = [say("details_hosts", hosts=hosts) if hosts else say("details_no_hosts")]
-        if hosts and not self.own:
+        by_server = _by_server(bundle)
+        way_out = [say("details_server" if by_server else "details_no_hosts")]
+        if hosts:
+            way_out = [say("details_hosts", hosts=hosts)]
+        if by_server and not self.own:
+            way_out.append(say("details_unchecked"))
+        if (hosts or by_server) and not self.own:
             way_out.append(say("details_tenants"))
         tools = [f"\u2022 {rule.name}: {self.locale.service_text(f'module_tool_{rule.cls}')}" for rule in bundle.tools]
         parts = [
@@ -90,6 +95,7 @@ class Card:
         hosts = ", ".join(host for host, _ in self.bundle.hosts)
         can = [
             *([self._say("can_connect", hosts=hosts)] if hosts else []),
+            *([self._say("can_connect_mail")] if _by_server(self.bundle) else []),
             *([self._say("can_account")] if self.bundle.connect is not None else []),
             self._say("can_questions"),
         ]
@@ -98,7 +104,7 @@ class Card:
             self._say("can"),
             *(f"\u2022 {line}" for line in can),
             "",
-            self._say("cannot" if hosts else "cannot_offline"),
+            self._say("cannot" if hosts or _by_server(self.bundle) else "cannot_offline"),
             *(["", *read_by] if read_by else []),
         ]
 
@@ -108,6 +114,12 @@ class Card:
         found = []
         if hosts := [host for host, port in new.hosts if (host, port) not in old.hosts]:
             found.append(self._say("new_hosts", hosts=", ".join(hosts)))
+        if _by_server(new) and not _by_server(old):
+            if self.own:
+                found.append(self._say("new_server"))
+                found += [self._say("links_stay")] if old.connect is not None else []
+            else:  # what it does there is its author's word: Core knows only where it goes
+                found.append(self._say("new_tools", tools=self._say("can_connect_mail")))
         if tools := [rule.name for rule in new.tools if rule not in old.tools]:
             found.append(self._say("new_tools", tools=", ".join(tools)))
         if new.connect is not None and old.connect is None:
@@ -131,6 +143,11 @@ class Card:
 
     def _say(self, key: str, **fields: Any) -> str:
         return self.locale.service_text(f"module_card_{key}", **fields)
+
+
+def _by_server(bundle: Bundle) -> bool:
+    """It goes to the mail server of whoever links their mailbox."""
+    return bundle.connect is not None and bool(bundle.connect.server)
 
 
 def fits(text: str) -> bool:

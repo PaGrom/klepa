@@ -38,7 +38,7 @@ class Stand(HubStand):
         linking = Linking(
             self.store,
             self.hub.try_link,
-            lambda key, chat, text: self.outbox.enqueue_text(key, chat, text),
+            self.outbox,
             self.delete,
             self.events,
             cfg.locale,

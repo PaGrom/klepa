@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Final
 
 PREFIX: Final = "klepa:"
+SERVER_ACTION: Final = "module_server:"  # yes or no to a mailbox's server (#880), and the ask it is of
 # #377: a second tap this soon after a button was used is the same press, told nothing (one tap often lands twice)
 DOUBLE_TAP_SECONDS: Final = 3.0
 LABEL_ROOM: Final = 34  # what a phone shows of a button as wide as its message; past it the label is cut

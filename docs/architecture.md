@@ -3179,7 +3179,7 @@ What this does not stop is in the [security model](#security-model).
 
 Code: `klepa_core/modules/`, the tool `module` in `klepa_core/host/tools.py`, `_offer_search` and `_own_turn` in `klepa_core/host/adapter.py`, `withoutOutside` and `unmaskArgs` in the adapter plugin, `module_profile` in `klepa_core/processing/sandbox.py` (#635). For who writes one: [Writing a module](modules.md). The commands: [configuration](configuration.md#commands).
 
-A module is an ability added without changing Core: a folder with an MCP server and a manifest. The owner installs it, each person has their own, and it runs only for them. Two come with Klepa: `weather`, from Open-Meteo.com, and [`mail`](#mail), which reads a person's own Gmail or Yandex mailbox.
+A module is an ability added without changing Core: a folder with an MCP server and a manifest. The owner installs it, each person has their own, and it runs only for them. Two come with Klepa: `weather`, from Open-Meteo.com, and [`mail`](#mail), which reads a person's own mailbox at almost any service.
 
 ```mermaid
 flowchart LR
@@ -3200,7 +3200,7 @@ flowchart LR
         MP["the module's MCP server<br>Core's Python"]
     end
     HB <-->|stdin, stdout| MP
-    MP -->|HTTPS_PROXY| P1 --> NET[the hosts of its manifest]
+    MP -->|HTTPS_PROXY| P1 --> NET["the hosts of its manifest,<br>or the person's mail server"]
     MP <--> DT[("modules/&lt;id&gt;/data/&lt;person&gt;")]
 ```
 
@@ -3273,18 +3273,74 @@ sequenceDiagram
 - **How the module gets it:** in its environment at its start (`KLEPA_ADDRESS`, `KLEPA_APP_PASSWORD`), for that person's process only.
 - **When it ends:** the person asks to unlink, the module is turned off or removed, or the service refuses the sign-in later: then Core deletes the file, and Klepa tells the person and offers to link again. The app password itself lives on at Google or Yandex until the person deletes it there. Core cannot do that, so the answer to `<id>_unlink` has Klepa remind them, and say where. It matters for the known limit above too: once deleted at the service, bytes left in OpenClaw's database open nothing.
 
+### The server of a mailbox
+
+A mailbox may be anywhere, so its server cannot stand in a manifest (#880). A module that says `server = "imap"` has Core find it (`klepa_core/modules/mailserver.py`), and the person confirm it. Their press is the permission: for that address and that server, for their own process of the module only.
+
+```mermaid
+sequenceDiagram
+    participant P as Person
+    participant M as Model
+    participant C as Core: linking
+    participant N as DNS, Mozilla's list,<br>the server itself
+    P->>M: link my mail, anna@example.org
+    M->>C: mail_link {address, server?}
+    C->>C: both words stand in the person's own message?<br>this turn read no outside text?
+    C-->>M: Klepa's own messages do the rest
+    C->>N: where is it? (the domain only)
+    C->>N: is it public, is its certificate good?
+    C->>P: mail of anna@example.org is at imap.example.org,<br>shall I sign in there? [Yes] [No]
+    Note over P,C: a password sent now is deleted and not tried
+    P->>C: Yes
+    C->>P: how to make a password, for this service
+    P->>C: the password, as above
+    C->>C: kept in one file with the server and the name
+```
+
+```mermaid
+flowchart TD
+    A[the address's domain] --> T{in Core's table?}
+    T -->|Gmail, Yandex, iCloud, Mail.ru| ASK[ask: known]
+    T -->|Outlook, Proton, …| NO["say why it cannot be"]
+    T -->|no| W{the person wrote a server?}
+    W -->|yes| G
+    W -->|no| MX{"MX: mail of the domain<br>is at one of the table?"}
+    MX -->|yes| ASK
+    MX -->|Microsoft 365, Proton| NO
+    MX -->|no| L{in Thunderbird's list?}
+    L -->|yes| ASK
+    L -->|only by the browser| NO
+    L -->|no| NEAR{"one slip from a large service?<br>gmial.com"}
+    NEAR -->|yes| DID["did you mean gmail.com?"]
+    NEAR -->|no| G["imap.‹domain›, mail.‹domain›, or theirs:<br>public, TLS, answers as IMAP?"]
+    G -->|yes| GUESS["ask: a guess, check the name"]
+    G -->|no| NONE["ask for the server's name"]
+```
+
+- **A slip of a large service's name is never guessed at.** Whoever holds `gmial.com` could run a mail server with a good certificate, and would get the password. The person can still insist, by writing the server's name.
+- **Who learns of it.** For a domain outside the table, its name goes to Cloudflare (MX over HTTPS, as plain DNS can be forged on the way) and to Mozilla (Thunderbird's list). Never the part before the @.
+- **What a letter could do.** Nothing: the model may only pass on an address and a server that stand as whole words in the person's own message of this turn (or the address of their last ask, for a day), and not in a turn that read outside text. When it asks for the same again, the question and the Yes stay as they are. What Core sends is fixed text.
+- **Whose server.** The egress listener and the forwarder are made for one process, so its one host is the one of that person's link. Without a link it has none. A server that turns to a private address later is refused at the connection. Unlinking deletes password and permission in one file.
+- **Passwords of unknown form.** Gmail, Yandex and iCloud say what theirs look like; for others Core takes one word that comes after the Yes. What it cannot tell from ordinary words is in [Writing a module](modules.md#a-mailbox-at-whatever-server-it-is).
+- **Links made before 0.3.85** were of Gmail and Yandex only, so Core fills in the server from its table when it reads them. Nobody links again.
+- **Not yet:** a server in the home network, STARTTLS or another port, a sign-in in the browser, and a service outside the lists that wants another name than the address (the refusal says which name was used).
+
 ### Mail
 
 `mail_search` finds mails by words, sender, day and unread; `mail_read` reads one, in parts of 10,000 characters. Nothing in the mailbox changes: the folder is opened with `EXAMINE`, so a mail Klepa read stays unread. Attachments are named, not opened.
 
-IMAP is no HTTP, so the module reaches its server by a port of Core's on this Mac (`klepa_core/modules/forward.py`), which leads to one host of the manifest and nowhere else. The connection is encrypted from the module to the mail service: the forwarder sees no word of it.
+IMAP is no HTTP, so the module reaches its server by a port of Core's on this Mac (`klepa_core/modules/forward.py`), which leads to the server the person confirmed and nowhere else. At Gmail it reads all mail, elsewhere the inbox. The connection is encrypted from the module to the mail service: the forwarder sees no word of it.
 
 | Mailbox | Before the first linking | The app password |
 |---|---|---|
 | Gmail | [2-Step Verification](https://support.google.com/accounts/answer/185833) is on. IMAP is always on. Not for accounts of a work or school, with Advanced Protection, or with security keys only | made at `myaccount.google.com/apppasswords`; gone when the Google password changes |
 | Yandex | [in the mail's settings](https://yandex.ru/support/mail/mail-clients/others.html), mail clients: access by IMAP, and by app passwords | made at `id.yandex.ru/security`, for mail; it works only 2 to 3 hours later; gone after "sign out on all devices" |
 
-(From their help pages on 2026-12-22.) Other services and mailboxes on a domain of one's own are not served yet.
+| iCloud | two-factor authentication of the Apple account | made at `account.apple.com`, Sign-In and Security, App-Specific Passwords |
+| Mail.ru | a phone number at the account | made in the settings, Security, passwords for external apps |
+| Others | [found by their address](#the-server-of-a-mailbox) | in the service's settings; where there is none, its ordinary password |
+
+(From their help pages on 2026-12-22 and 24.) Outlook and Microsoft 365 let nobody in with a password, and Proton has no IMAP: both are said at once.
 
 A mail is text by strangers. It reaches the model in the turn that asked and no later one: the session keeps `[klepa module] mail_search: 77.9 77.8`, the numbers of the mails, so that "read me the second one" works after it.
 
@@ -4182,10 +4238,10 @@ flowchart LR
 
   A reader broken by a planted file could still put what it may read into the text it returns. That is not the family's data, the keys or anyone's home, but it is the system's and Homebrew's folders (with what Homebrew's services keep in `/opt/homebrew/var` and `/opt/homebrew/etc`) and other processes' command lines and environments (see [Processing](#processing)).
 - **Web search.** Off by default, on for each person apart ([Web search](#web-search)). Core stops identifiers that slip into a query, not meaning: a query can still say something private in plain words ("symptoms of …", a small town's name, a first name), a number can be split by odd signs, and Brave gets it with the Mac's address, under the family's key. The results are text by strangers, and a page may try to instruct the model. It is told that they are data; what it could do on them is what the person's own turn may do, with Core's checks and confirmations.
-- **Modules.** Installed only by the owner's press, on for each person apart ([Modules](#modules)). A module is somebody else's code, so it runs with nothing: no file of the family's or of Core's, no other process, no host but those of its manifest, never Telegram's or the model's. What stays:
+- **Modules.** Installed only by the owner's press, on for each person apart ([Modules](#modules)). A module is somebody else's code, so it runs with nothing: no file of the family's or of Core's, no other process, no host but those of its manifest or the mail server its person confirmed, never Telegram's or the model's. What stays:
   - its author and its hosts get what it sends, and one address may serve many accounts;
   - a `query` can say something private in plain words, as a web search can;
-  - a linked account's app password opens more than Klepa uses: at Google and Yandex it can also send and delete. It is in a file of mode 0600 that only Core and that module's process get, and the person can delete it at the service at any time;
+  - a linked account's app password opens more than Klepa uses: it can also send and delete, and where a service has no app passwords it is the ordinary one. It is in a file of mode 0600 that only Core and that module's process get, and the person can delete it at the service at any time;
   - its text may try to instruct the model, which is told that it is data and whose tools act for that person alone;
   - it can learn that a path exists, with its size and times, and the numbers of the processes that run;
   - until Core ends its process it can fill up to about 25 GB with files it has deleted and keeps open, which no look at its folder sees.

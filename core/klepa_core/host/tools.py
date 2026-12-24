@@ -1747,7 +1747,15 @@ FILLS_SCHEMA: dict[str, Any] = {"type": "object", "additionalProperties": {"type
 def _module(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Awaitable[Outside]:
     if box.modules is None:
         raise ToolRefused("They have no modules.")
-    return box.modules.call(caller.person_id, caller.run_id, params["tool"], params["args"], chat_id=caller.chat_id)
+
+    def said() -> str | None:
+        telegram_id = next((tid for tid, person in box.members.items() if person == caller.person_id), None)
+        if box.messages is None or telegram_id is None or caller.message_id is None or caller.background:
+            return None
+        return box.messages.text(caller.chat_id, caller.message_id, telegram_id, strict=True)
+
+    tool, args = params["tool"], params["args"]
+    return box.modules.call(caller.person_id, caller.run_id, tool, args, chat_id=caller.chat_id, said=said)
 
 
 TOOLS: tuple[Tool, ...] = (

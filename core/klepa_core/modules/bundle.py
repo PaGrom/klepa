@@ -19,7 +19,7 @@ from typing import Any
 from ..processing.sandbox import MODULE_ENV
 from .schema import NAME, SchemaRefused, check_schema, plain
 
-MODULE_API = (1, 1)  # 1.1: [about]
+MODULE_API = (1, 1)  # 1.1: [about], and server of [connect]
 MAX_FILES = 200
 MAX_ENTRIES = 1000  # files and folders
 MAX_BYTES = 5 * 1024 * 1024
@@ -53,6 +53,8 @@ KEYS = {
     "about",
 }
 ABOUT = ("title", "ask", "does", "does_not", "next")  # and "accounts", for a module that links
+OWN_FIELDS = {"forward", "server", "login"}  # KLEPA_FORWARD and the like are Core's
+ANY_WORD = "[!-~]{8,64}"  # a password of a service that does not say what its passwords look like
 OWN_TOOLS = {"link", "unlink"}  # Core's, for a module with [connect]
 MAX_PLAIN = 3
 MAX_HOSTS = 20
@@ -140,6 +142,7 @@ class Connect:
     check: str  # a tool of the server that Core alone calls: does what was given work?
     plain: tuple[Field, ...]
     secret: Field
+    server: str = ""  # imap: Core finds the mail server of the address, and the person confirms it (#880)
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -183,6 +186,10 @@ def read_bundle(root: Path, *, forbidden_hosts: Collection[str]) -> Bundle:
     server = _server(_json(files, "mcp.json"))
     manifest = _manifest(files)
     tools = _tools(manifest.get("tool"))
+    hosts = _hosts(manifest.get("network", {}), {host.lower().removesuffix(".") for host in forbidden_hosts})
+    connect = _connect(manifest.get("connect", {}), {tool.name for tool in tools})
+    if connect is not None and connect.server and hosts:
+        raise BundleRefused("connect: a module with a server has no hosts of its own")
     return Bundle(
         root=root,
         id=_matching(manifest, "id", ID),
@@ -190,7 +197,7 @@ def read_bundle(root: Path, *, forbidden_hosts: Collection[str]) -> Bundle:
         title=_text(manifest, "title", 60),
         author=_text(manifest, "author", 80),
         hint=_text(manifest, "hint", 300),
-        hosts=_hosts(manifest.get("network", {}), {host.lower().removesuffix(".") for host in forbidden_hosts}),
+        hosts=hosts,
         tools=tools,
         command=server["command"],
         args=tuple(server["args"]),
@@ -199,7 +206,7 @@ def read_bundle(root: Path, *, forbidden_hosts: Collection[str]) -> Bundle:
         has_skills=any(name.startswith("skills/") for name in files),
         sha256=_digest(files),
         needs=_needs(manifest.get("needs", {})),
-        connect=_connect(manifest.get("connect", {}), {tool.name for tool in tools}),
+        connect=connect,
         about=_about(manifest.get("about", {})),
     )
 
@@ -441,13 +448,16 @@ def _connect(value: object, tools: Collection[str]) -> Connect | None:
     if isinstance(value, dict) and value.get("method", "none") == "none":
         _table(value, "connect", {"method"}, later={})
         return None
-    table = _table(value, "connect", {"method", "check", "fields"}, later={"method": "secret"})
+    table = _table(value, "connect", {"method", "check", "fields", "server"}, later={"method": "secret"})
+    server = table.get("server", "")
+    if "server" in table and server != "imap":
+        raise BundleRefused(f"connect: server {server!r} needs a newer Klepa")
     check, fields = table.get("check"), table.get("fields")
     if not isinstance(check, str) or not NAME.fullmatch(check) or check in tools:
         raise BundleRefused("connect: check must name a tool of the server that is no [[tool]]")
     if not isinstance(fields, list):
         raise BundleRefused("connect: fields must be a list")
-    found = [_connect_field(one) for one in fields]
+    found = [_connect_field(one, by_server=bool(server)) for one in fields]
     secrets = [one for one in found if one.kind == "secret"]
     others = tuple(one for one in found if one.kind == "text")
     if len(secrets) != 1:
@@ -456,16 +466,23 @@ def _connect(value: object, tools: Collection[str]) -> Connect | None:
         raise BundleRefused(f"connect: fields may hold at most {MAX_PLAIN} of kind text")
     if len({one.name for one in found}) != len(found):
         raise BundleRefused("connect: a field is named twice")
-    return Connect(check, others, secrets[0])
+    if server and [one.name for one in others] != ["address"]:
+        raise BundleRefused("connect: with a server the one field of kind text is address")
+    return Connect(check, others, secrets[0], server)
 
 
-def _connect_field(value: object) -> Field:
+def _connect_field(value: object, *, by_server: bool) -> Field:
     table = _table(value, "connect: a field", {"name", "kind", "pattern", "help", "ends"}, later={})
     name, kind, pattern = table.get("name"), table.get("kind"), table.get("pattern")
-    if not isinstance(name, str) or not NAME.fullmatch(name) or name == "forward":  # KLEPA_FORWARD is Core's own
-        raise BundleRefused(f"connect: a field's name must match {NAME.pattern} and not be forward")
+    if not isinstance(name, str) or not NAME.fullmatch(name) or name in OWN_FIELDS:
+        own = ", ".join(sorted(OWN_FIELDS))
+        raise BundleRefused(f"connect: a field's name must match {NAME.pattern} and be none of {own}")
     if kind not in ("text", "secret"):
         raise BundleRefused(f"connect: {name}: kind must be text or secret")
+    if by_server and kind == "secret":
+        if pattern is not None:
+            raise BundleRefused(f"connect: {name}: with a server it has no pattern: Klepa knows it by the server")
+        pattern = ANY_WORD
     if not isinstance(pattern, str) or not _sound(pattern):
         raise BundleRefused(
             f"connect: {name}: pattern must be at most {PATTERN_CHARS} characters of ASCII, with no group, anchor, "

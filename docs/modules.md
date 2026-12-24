@@ -171,6 +171,36 @@ Your server gets the values in its environment, `KLEPA_` and the field's name in
 
 and Core deletes what it kept and tells the person. Say that only of a refused sign-in: a service that does not answer is an ordinary error. When the person unlinks, Klepa reminds them to delete the secret at the service too, with the words of its `help`.
 
+#### A mailbox, at whatever server it is
+
+```toml
+[connect]
+method = "secret"
+server = "imap"
+check = "check"
+
+[[connect.fields]]
+name = "address"
+kind = "text"
+pattern = "[a-zA-Z0-9._+-]{1,64}@[a-zA-Z0-9.-]{4,100}"
+help = "the address of the person's mailbox"
+
+[[connect.fields]]
+name = "app_password"
+kind = "secret"
+help = "a password for mail"
+```
+
+With `server = "imap"` Core finds the mail server of the `address`, asks the person whether to sign in there, and tells them how to get a password ([how](architecture.md#the-server-of-a-mailbox)). So your module needs no list of services.
+
+- It goes with **no `[network] hosts`**: the module reaches the one server the person said yes to, on port 993, and nothing else. Another person's process reaches another.
+- It has one `text` field, `address`. The `secret` has no `pattern`, as each service has passwords of its own form.
+- Your server also gets `KLEPA_SERVER` (`imap.example.org:993`, the key in `KLEPA_FORWARD` too) and `KLEPA_LOGIN`, the name to sign in by, which is not always the address. No field may be called `server` or `login`.
+- TLS from the first byte. Check the certificate for the server's name, as Core did before it asked: Core cannot see whether you do, and the owner's card says so.
+- In `check` say `refused` for any `NO` to the sign-in. Elsewhere only when the server surely means the password, as `[AUTHENTICATIONFAILED]`: it deletes the link.
+
+**What can still reach the model.** Where a service does not say what its passwords look like, Core takes any single word of 8 to 64 visible ASCII characters (from 6 with a letter and a digit) that comes after the person's Yes. It cannot know as a password one with spaces or letters outside ASCII, one that starts with `/`, one longer than 64, one within a sentence, or one without a digit that comes before the Yes or after the half hour. Such a message goes to Klepa as any other; the person can delete it and make another password.
+
 ### A module that needs another
 
 ```toml
@@ -192,8 +222,8 @@ Modules that need each other, a module nobody has, and versions that cannot be m
 |---|---|
 | Read | its own folder, `${PLUGIN_DATA}`, Python and macOS's libraries. Nothing of the family's, of Klepa's or of anyone's home |
 | Write | `${PLUGIN_DATA}` only (`HOME` and `TMPDIR` are in it); no extended attributes |
-| Network | the hosts of the manifest, through Core's proxy: `HTTPS_PROXY` and `HTTP_PROXY` are set, and `urllib` uses them by itself. A connection past the proxy is refused; so is a listed name that leads to a private address |
-| Other protocols | `KLEPA_FORWARD` is a JSON object from each host of the manifest whose port is not 443 to a port of 127.0.0.1 that leads there and nowhere else: `{"imap.example.org:993": 51234}`. At most 4 connections at once to each. Do TLS yourself, with the host's real name |
+| Network | the hosts of the manifest (or the mail server the person said yes to), through Core's proxy: `HTTPS_PROXY` and `HTTP_PROXY` are set, and `urllib` uses them by itself. A connection past the proxy is refused; so is a listed name that leads to a private address |
+| Other protocols | `KLEPA_FORWARD` is a JSON object from each of these hosts whose port is not 443 to a port of 127.0.0.1 that leads there and nowhere else: `{"imap.example.org:993": 51234}`. At most 4 connections at once to each. Do TLS yourself, with the host's real name |
 | Programs | none: it cannot start another process |
 
 Two things it can still learn: that a path exists, with its size and times, and the numbers of the processes that run, but nothing about them.
