@@ -12,8 +12,6 @@ from mail_text import Unreadable, parse
 
 SOCKET_SECONDS = 12
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-GMAIL = {"gmail.com", "googlemail.com"}
-YANDEX = {"ya.ru", *(f"yandex.{end}" for end in ("ru", "com", "by", "kz", "uz", "ua", "com.tr"))}
 # what a service says when the password is wrong, or is not an app password. Anything else may pass by itself
 WRONG = re.compile(
     r"AUTHENTICATIONFAILED|application-specific password|WEBALERT|via your web browser|web login required",
@@ -29,14 +27,6 @@ class SignInRefused(Exception):
 
 class Failed(Exception):
     """It does not answer, or not as it should."""
-
-
-def host_of(address: str) -> tuple[str, str | None] | None:
-    """The server of an address, and its folder: None for the one that is found by its mark."""
-    domain = address.rpartition("@")[2].lower()
-    if domain in GMAIL:
-        return "imap.gmail.com", None
-    return ("imap.yandex.com", "INBOX") if domain in YANDEX else None
 
 
 def tls() -> ssl.SSLContext:
@@ -56,22 +46,22 @@ class _Imap(imaplib.IMAP4_SSL):
 
 
 class Box:
-    def __init__(self, address: str, password: str, ports: dict[str, int]) -> None:
-        found = host_of(address)
-        if found is None:
-            raise Failed
-        host, self.folder = found
+    def __init__(self, server: str, login: str, password: str, ports: dict[str, int], *, trying: bool = False) -> None:
+        """`trying`: the password was only just given, so any refusal is of it."""
+        host = server.rpartition(":")[0]
+        self.folder = None if host == "imap.gmail.com" else "INBOX"  # Gmail has one of all mail, found by its mark
         self.used = False  # whether it has answered: one that then breaks off is worth a new one
-        self.imap = _Imap(host, ports[f"{host}:993"])
+        self.imap = _Imap(host, ports[server])
         try:
-            # Yandex takes the part before the @ (its help page, 2026-12-22), Google the whole address
-            self.imap.login(address if self.folder is None else address.partition("@")[0], password.replace(" ", ""))
+            self.imap.login(f'"{login}"', password.replace(" ", ""))  # imaplib quotes the password, and not the name
         except imaplib.IMAP4.abort:
             self.close()
             raise
         except imaplib.IMAP4.error as error:
             self.close()
-            raise (SignInRefused if WRONG.search(str(error)) else Failed) from None
+            said = str(error)
+            refused = WRONG.search(said) or (trying and "command error: BAD" not in said)
+            raise (SignInRefused if refused else Failed) from None
         except BaseException:
             self.close()
             raise
