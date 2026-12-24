@@ -91,6 +91,7 @@ class News:
     ) -> None:  # fmt: skip
         self.cfg, self.conn, self.outbox, self.events, self.clock = cfg, conn, outbox, events, clock
         self.path = cfg.data_dir / NEWS_NAME
+        self._unread = False
 
     def tell(self) -> bool:
         """What was kept is queued now, and its file goes. Not while an upgrade runs: a rollback would undo it."""
@@ -100,7 +101,14 @@ class News:
         if chat is None:
             return False
         try:
-            news = json.loads(self.path.read_text(encoding="utf-8"))
+            kept = self.path.read_text(encoding="utf-8")
+        except OSError as exc:  # said once, not at every look
+            if not self._unread:
+                self.events.log("upgrade_news_unread", {"error": type(exc).__name__})
+            self._unread = True
+            return False
+        try:
+            news = json.loads(kept)
             at = float(news["at"])
             fresh = self.clock() - at < NEWS_OLD_SECONDS
             text = self._text(str(news["key"]), dict(news["values"])) if fresh else None

@@ -593,6 +593,32 @@ async def test_a_gateway_that_keeps_crashing_puts_lost_off_for_twenty_minutes_of
     assert stand.calls == []
 
 
+@pytest.mark.parametrize("waited", ["behind the chat's turns", "in a turn of its own"])
+async def test_the_time_a_message_waited_its_turn_is_none_of_the_twenty_minutes(stand, core_db, waited):
+    """Review of #844: one restart after a long wait told the person "lost" at once, and began their talk anew."""
+    ledger = ledger_of(stand, core_db[0])
+    ledger.gone, ledger.ran = stand.replay.gone, stand.replay.running_time
+    first = await stand.message("first", message_id=9) if waited.startswith("behind") else None
+    row_id = await stand.message()
+    stand.run("run-1", first or row_id)
+    for _ in range(45):  # each lease is ten minutes: the turn goes on
+        stand.conn.execute("UPDATE host_run SET expires_at = ?", (stand.clock() + 600,))
+        await stand.replay.tick()
+        assert ledger.sweep() == 0
+        stand.later(30)
+    if first is not None:
+        stand.conn.execute("UPDATE host_run SET ended_at = ?, succeeded = 1", (stand.clock(),))
+        stand.conn.execute("UPDATE host_message SET answered_at = ? WHERE id = ?", (stand.clock(), first))
+        stand.run("run-2", row_id)
+        stand.later(30)
+    stand.boot = "boot-newer-1"
+    for _ in range(int(RESUME_WINDOW_SECONDS // 30) + 1):
+        assert ledger.sweep() == 0
+        await stand.replay.tick()
+        stand.later(30)
+    assert len(stand.calls) == 1
+
+
 async def test_a_gateway_that_stays_up_after_its_crashes_still_answers(stand, core_db):
     """The twenty minutes are over, and the present gateway has had its two: its replay is due, and none hears lost."""
     row_id = await stand.message()

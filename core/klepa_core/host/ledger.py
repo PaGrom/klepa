@@ -5,8 +5,9 @@ it (TurnRegistry.close). A row still open ten minutes on, with no run of it aliv
 under their message and in its tab, that it got no answer, once. The owner hears of it from the silence alert
 (silence.py), which counts these rows too. Time with the gateway down does not count, nor time the Mac sleeps: the ten
 minutes run on the monotonic clock while the gateway runs, and on the wall clock as well. They begin anew with each
-gateway; one that keeps crashing would so put the miss off for ever, and twenty minutes of running in all end it (#762).
-Recovery (host/replay.py) answers what can still be answered before it is a miss; a replayed row has ten minutes more.
+gateway; one that keeps crashing would so put the miss off for ever, and twenty minutes of running in all, since the
+row's turn died, end it (#762). Recovery (host/replay.py) answers what can still be answered before it is a miss; a
+replayed row has ten minutes more.
 
 A miss whose run died with the gateway may sit in a session OpenClaw gave up resuming (it tombstones it after three
 failed tries, and then sends only reminders the adapter cancels). Core resets that session, and tells the person their
@@ -29,7 +30,7 @@ from ..locale import Locale
 from .agents import Agents
 
 MISS_SECONDS = 600.0
-MISS_MOST_SECONDS = 1200.0  # of the gateway running, in all: no more waiting for what OpenClaw may still bring
+MISS_MOST_SECONDS = 1200.0  # of the gateway running, in all, since its turn died: no more waiting for OpenClaw
 TICK_SECONDS = 30.0
 # a row from before (v2's, at the switchover) is never told: a v2 turn may end with no words, and it was long ago
 LOOKBACK_SECONDS = 24 * 3600.0
@@ -86,7 +87,7 @@ class Ledger:
     ) -> None:
         self.conn = conn
         self.ran = ran  # how long the gateway ran since this Core started (Replay.running_time)
-        self._open_from: dict[int, float] = {}  # row id -> what it said when this Core first saw it open
+        self._open_from: dict[int, float] = {}  # row id -> what it said when the row last had no turn to wait for
         self.agents = agents or Agents()  # #494: a died run's session is on the member's own agent
         self.journal = journal
         self.outbox = outbox
@@ -131,6 +132,8 @@ class Ledger:
                 self._open_from.pop(int(row["id"]), None)
                 continue
             seen = self._first_seen.setdefault(int(row["id"]), mono)
+            if row["live"] or self.owes(row, late=True):  # it waits for its turn, not for a gateway that lives
+                self._open_from.pop(int(row["id"]), None)
             late = ran - self._open_from.setdefault(int(row["id"]), ran) >= MISS_MOST_SECONDS
             if not row["live"] and self.gone(row):
                 self._miss(row, now)

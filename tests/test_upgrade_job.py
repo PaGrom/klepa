@@ -176,6 +176,15 @@ def test_a_kept_word_waits_for_the_owners_chat_and_for_the_upgrades_end(news):
     assert core.tell()
 
 
+def test_a_kept_word_that_cannot_be_opened_is_logged_once(news):
+    core, _, conn, bind = news
+    bind()
+    core.path.mkdir()
+    for _ in range(3):
+        assert not core.tell()
+    assert conn.execute("SELECT COUNT(*) FROM event_log WHERE kind = 'upgrade_news_unread'").fetchone()[0] == 1
+
+
 @pytest.mark.parametrize("why", ["another version runs", "a week ago", "not readable"])
 def test_a_kept_word_that_is_no_news_any_more_goes_in_silence(news, why):
     core, cfg, conn, bind = news
