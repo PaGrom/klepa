@@ -2,7 +2,7 @@
 
 A module gives Klepa an ability she does not have: another service to ask, an account to read. It is a folder with a small MCP server in it. Klepa runs it in a sandbox of its own for each person who has it, and Core stands between it and the model. How that works inside is in [architecture](architecture.md#modules); this page is for who writes one.
 
-The module that comes with Klepa is a complete example: [`core/klepa_core/modules/shipped/weather`](../core/klepa_core/modules/shipped/weather). Copy it and change it.
+The modules that come with Klepa are complete examples: [`weather`](../core/klepa_core/modules/shipped/weather) asks a public service, [`mail`](../core/klepa_core/modules/shipped/mail) reads a person's own account. Copy one and change it.
 
 ```mermaid
 flowchart LR
@@ -79,6 +79,7 @@ class = "query"
 | `[network] hosts` | the public names and ports it may reach, and no other. Left out: no network at all. Klepa's own hosts (Telegram, the model, search) are refused |
 | `[[tool]]` | 1 to 20 tools, by the names the server lists. One the server lists and the manifest does not is never shown |
 | `class` | `read`: it reads the person's own account. `query`: what is asked goes to a third party |
+| `[connect]` | what it needs of the person's account; see [below](#an-account-of-the-persons) |
 | `[needs]` | other modules it works with; see [below](#a-module-that-needs-another) |
 
 A key this page does not name is refused, so a misspelt one is found at once.
@@ -103,6 +104,44 @@ weather_forecast(place: text, days?: number): Weather by day. place: a town, …
 
 The owner approves these words with the files. When the server later lists other ones, Core does not run it, and tells the owner.
 
+### An account of the person's
+
+```toml
+[connect]
+method = "secret"
+check = "check"
+
+[[connect.fields]]
+name = "address"
+kind = "text"
+pattern = "[a-z0-9.]{1,64}@[a-z0-9.-]{4,40}"
+ends = ["@example.org"]
+help = "the person's address at Example"
+
+[[connect.fields]]
+name = "app_password"
+kind = "secret"
+pattern = "[a-z]{4} ?[a-z]{4} ?[a-z]{4} ?[a-z]{4}"
+help = { en = "an app password, 16 letters. Example: example.org/apppasswords", ru = "…" }
+```
+
+Klepa then offers `<id>_link` and `<id>_unlink` with your tools, and your tools only once the account is linked. The model asks for the `text` fields; the one `secret` the person sends as a message of its own, which Core takes, deletes and keeps ([how](architecture.md#linking-an-account)).
+
+| Field | What it is |
+|---|---|
+| `check` | a tool of your server that is no `[[tool]]`. Core calls it with no arguments when something was linked |
+| `pattern` | what the whole value looks like: ASCII, with no group, anchor, `+`, `*` or open repeat. A message that fits is the secret, so make it as narrow as it is |
+| `ends` | of a `text`: it must end in one of these, 1 to 30, in any case |
+| `help` | what to send and where to get it, at most 200 characters: a text, or one for each language with `en` among them. The person reads it |
+
+Your server gets the values in its environment, `KLEPA_` and the field's name in capitals (`KLEPA_ADDRESS`, `KLEPA_APP_PASSWORD`). It is also started without them, to list its tools: read them at the call. When the service does not accept them, answer with `isError` and
+
+```json
+"structuredContent": {"link": "refused"}
+```
+
+and Core deletes what it kept and tells the person. Say that only of a refused sign-in: a service that does not answer is an ordinary error. When the person unlinks, Klepa reminds them to delete the secret at the service too, with the words of its `help`.
+
 ### A module that needs another
 
 ```toml
@@ -125,6 +164,7 @@ Modules that need each other, a module nobody has, and versions that cannot be m
 | Read | its own folder, `${PLUGIN_DATA}`, Python and macOS's libraries. Nothing of the family's, of Klepa's or of anyone's home |
 | Write | `${PLUGIN_DATA}` only (`HOME` and `TMPDIR` are in it); no extended attributes |
 | Network | the hosts of the manifest, through Core's proxy: `HTTPS_PROXY` and `HTTP_PROXY` are set, and `urllib` uses them by itself. A connection past the proxy is refused; so is a listed name that leads to a private address |
+| Other protocols | `KLEPA_FORWARD` is a JSON object from each host of the manifest whose port is not 443 to a port of 127.0.0.1 that leads there and nowhere else: `{"imap.example.org:993": 51234}`. At most 4 connections at once to each. Do TLS yourself, with the host's real name |
 | Programs | none: it cannot start another process |
 
 Two things it can still learn: that a path exists, with its size and times, and the numbers of the processes that run, but nothing about them.
@@ -141,7 +181,7 @@ Two things it can still learn: that a path exists, with its size and times, and 
 | Memory | 512 MB, then it is ended |
 | `${PLUGIN_DATA}` | 100 MB and 10,000 files, then it is **emptied** and the owner told. One file at most 100 MB, 256 open at once |
 
-A result goes to the model once, in the turn that asked. It is stored nowhere, so in the next message the model calls again: give each result all it takes to be understood, and let long ones be asked for in parts.
+A result goes to the model once, in the turn that asked. It is stored nowhere, so in the next message the model calls again: give each result all it takes to be understood, and let long ones be asked for in parts. To let the person say "the second one" later, give `structuredContent` a list `items` of up to 20 names of the form `77.9` (digits, a dot, digits): these stay in the session.
 
 ## Checking it
 

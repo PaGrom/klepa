@@ -89,9 +89,17 @@ class InboundJournal:
         row = self.conn.execute("SELECT MAX(update_id) AS last FROM inbound_update").fetchone()
         return None if row["last"] is None else int(row["last"]) + 1
 
-    def last_received_at(self) -> str | None:
-        row = self.conn.execute("SELECT MAX(received_at) AS last FROM inbound_update").fetchone()
-        return None if row["last"] is None else str(row["last"])
+    def last_message_at(self) -> str | None:
+        """When a person last wrote to Klepa (#865): not a press, not a stranger's update, and not what the owner writes
+        to the service part, whose rows say so from the moment they are handed over."""
+        rows = self.conn.execute(
+            "SELECT update_id, received_at FROM inbound_update WHERE state != 'rejected' "
+            "AND COALESCE(note, '') NOT IN ('service', 'service_cancelled') ORDER BY received_at DESC"
+        )
+        for row in rows:  # one by one: the rows' texts are not all read for the newest
+            if "message" in (self.get(row["update_id"]) or {}):
+                return str(row["received_at"])
+        return None
 
     def pending_older_than(self, cutoff: str) -> int:
         """How many updates still wait to be handled that arrived before `cutoff` (an ISO time like received_at)."""

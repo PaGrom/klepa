@@ -1450,7 +1450,7 @@ def soon(scene, creator="owner", *, recipients=("owner",), text="vet visit", at=
     """A filed thing whose first reminder comes two minutes from now."""
     return scene.notices.reminders.create(
         creator=creator, recipients=list(recipients), text=text, rule=Rule("once"), start=date(2027, 1, 15), at=at,
-        exact=False, night_ok=False, private=False, run_id=None, source="document",
+        exact=False, night_ok=False, private=False, run_id="job-1", source="document",
     )  # fmt: skip
 
 

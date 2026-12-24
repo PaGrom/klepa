@@ -39,6 +39,7 @@ class FakeTelegram:
         self.files: dict[str, dict[str, Any]] = {}
         self.sent: list[dict[str, Any]] = []
         self.edited: list[dict[str, Any]] = []
+        self.deleted: list[tuple[int, int]] = []
         self.documents: list[dict[str, Any]] = []
         # an own Bot API server in --local mode (2026-12-05): getFile puts the file in this folder and gives its path
         self.local_dir: Path | None = None
@@ -260,6 +261,7 @@ class FakeTelegram:
             "editMessageReplyMarkup": self._edit_markup,
             "answerCallbackQuery": self._answer_callback,
             "editMessageText": self._edit_message,
+            "deleteMessage": self._delete_message,
             "pinChatMessage": self._pin("pinChatMessage"),
             "unpinChatMessage": self._pin("unpinChatMessage"),
             "getMe": self._get_me,
@@ -419,8 +421,23 @@ class FakeTelegram:
             "chat": {"id": params["chat_id"], "type": "private"},
             "text": params.get("text", ""),
         }
-        self.sent.append({"params": params, "message": _in_its_topic(message, params)})
+        message = _in_its_topic(message, params)
+        reply = params.get("reply_parameters") or {}
+        quoted = reply.get("message_id", params.get("reply_to_message_id"))
+        for update in self.updates:  # Telegram answers with the quoted message, its text too
+            told = update.get("message") or {}
+            if (
+                quoted is not None
+                and told.get("message_id") == int(quoted)
+                and told["chat"]["id"] == int(params["chat_id"])
+            ):
+                message["reply_to_message"] = told
+        self.sent.append({"params": params, "message": message})
         return message
+
+    async def _delete_message(self, params: dict[str, Any]) -> bool:
+        self.deleted.append((params["chat_id"], params["message_id"]))
+        return True
 
     async def _edit_message(self, params: dict[str, Any]) -> dict[str, Any]:
         self.edited.append(params)

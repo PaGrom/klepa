@@ -55,12 +55,22 @@ def test_mark_many_marks_all_or_nothing(tmp_path):
     assert [journal.state(i) for i in (1, 2, 3)] == ["new", "new", "new"]
 
 
-def test_last_received_at(tmp_path):
+def test_the_last_message_is_what_a_person_wrote_to_klepa(tmp_path):
+    """#865: the owner's own Status in the System tab was "the last message from the family"."""
     journal = InboundJournal(tmp_path / "inbound.db")
-    assert journal.last_received_at() is None
-    journal.append_batch([u(1)], "2026-10-05T07:00:00.000+00:00")
-    journal.append_batch([u(2)], "2026-10-05T08:00:00.000+00:00")
-    assert journal.last_received_at() == "2026-10-05T08:00:00.000+00:00"
+    assert journal.last_message_at() is None
+    journal.append_batch([u(9)], "2026-10-05T07:00:00.000+00:00")
+    journal.append_batch([u(2)], "2026-10-05T08:00:00.000+00:00")  # OpenClaw's ids do not grow with time
+    journal.mark(2, "done")
+    others = [u(3), u(4), u(5), u(6)]
+    others += [{"update_id": 7, "callback_query": {"id": "c", "message": {"message_id": 1}}}]
+    others += [{"update_id": 8, "edited_message": {"message_id": 1}}]
+    journal.append_batch(others, "2026-10-05T09:00:00.000+00:00")
+    journal.mark(3, "done", "service")
+    journal.mark(4, "done", "service_cancelled")
+    journal.mark(5, "rejected", "not_member")
+    journal.mark(6, "new", "service")  # being answered this very moment
+    assert journal.last_message_at() == "2026-10-05T08:00:00.000+00:00"
 
 
 def test_get_returns_an_update_in_any_state(tmp_path):

@@ -118,6 +118,29 @@ def stand(core_db, tmp_path):
     return Stand(core_db, spool)
 
 
+async def test_a_waits_file_is_no_spooled_message(stand):
+    """#635: the plugin's own file in the same folder."""
+    for name in ("waits.state", ".waits.0a1b2c.tmp"):
+        (stand.spool / name).write_text("{}")
+        os.utime(stand.spool / name, (1, 1))
+    assert await stand.replay.drain() == 0
+    assert sorted(path.name for path in stand.spool.iterdir()) == [".waits.0a1b2c.tmp", "waits.state"]
+
+
+async def test_a_spooled_secret_is_taken_and_never_replayed(stand):
+    """#635: what the linking claims leaves no row, and its entry goes."""
+    seen = []
+
+    async def claim(facts):
+        seen.append(facts["text"])
+        return True
+
+    stand.intake.claim = claim
+    (stand.spool / f"{MEMBER}-10.json").write_text(json.dumps(facts("abcd")))
+    assert await stand.replay.drain() == 1
+    assert (seen, list(stand.spool.iterdir()), stand.row()) == (["abcd"], [], None)
+
+
 async def test_a_spooled_message_becomes_one_row_and_one_replay_however_often_it_comes(stand):
     assert await stand.replay.take(facts("hello")) is True
     assert await stand.replay.take(facts("hello")) is True  # the plugin's push and Core's own reading

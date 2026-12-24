@@ -22,7 +22,7 @@ import json
 import secrets
 import sqlite3
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as time_of_day
@@ -51,6 +51,7 @@ CATCH_UP_SECONDS = 24 * 3600.0  # later than this, an occurrence has lost its se
 LATE_MARK_SECONDS = 5 * 60.0  # later than this, the reminder says how late it is
 TICK_SECONDS = 1.0
 # stage 4b, part 1 (the owner, 2026-12-04): a reminder comes again until someone marks it done
+GIVES_WAY_SECONDS = 300.0  # a repeat due so soon after a message told once waits; each repeat drifts by a look or two
 SAME_SOON_SECONDS = 60  # two that come soon for one day, worked out in one call: one message
 # what of a changed reminder its author is told
 SAID_OF = ("start_date", "at_time", "exact", "rule", "days_before", "recipients", "state", "until_done", "again_every",
@@ -569,6 +570,16 @@ class Reminders:
             self._tell_author(row, by or person, "reminder_cancelled_by", "cancelled")
         self.events.log("reminder_cancelled", {"reminder": int(row["id"])})
 
+    def take_off(self, person: str, item: int, *, keep: Collection[int]) -> None:
+        """The item's reminders but these, cancelled, each author told; the item stays (#867)."""
+        gone = [row for row in self.on_item(item) if int(row["id"]) not in keep]
+        with transaction(self.conn):
+            for row in gone:
+                self._cancelled(row, False)
+            for row in _one_each(gone):
+                self._tell_author(row, person, "reminder_cancelled_by", "cancelled")
+        self.events.log("reminders_taken_off", {"item": item, "reminders": [int(row["id"]) for row in gone]})
+
     def forget(self, item: int, over: Sequence[int]) -> None:
         """Of a thing opened again, those that came and were over before it: no undo brings them back (#828)."""
         for row in self.on_item(item, ("done",)):
@@ -971,7 +982,8 @@ class Reminders:
         return bool(
             self.conn.execute(
                 "SELECT 1 FROM filing_effect e WHERE e.item_id = ? AND e.kind = 'added' AND NOT EXISTS ("
-                "SELECT 1 FROM filing_notice n, json_each(n.effects) j WHERE n.person_id = ? AND j.value = e.id)",
+                "SELECT 1 FROM filing_notice n, json_each(n.effects) j WHERE n.person_id = ? AND j.value = e.id "
+                f"AND NOT {matters.IN_VAIN})",
                 (item, person),
             ).fetchone()
         )
@@ -1941,7 +1953,8 @@ class Reminders:
         item's other reminders' times for this same occurrence (§5.9 call 5: the later reminder takes over), but only of
         those for nobody else: whom the new one does not reach is still reminded by the earlier one (#825). One until
         done is over with no other: it waits (`_heard_later`), and goes on when the other came its last time or was
-        taken off.
+        taken off. One told once takes nothing over (#866: "once more at 18:30"): a repeat due with it gives way to it
+        this once, uncounted (#871).
         One that came before the thing repeated has no next time of its own to end it: the thing's next day does.
         With no new one (`newer` 0) the occurrence is done, for everybody."""
         reached, buttons = None, False
@@ -1953,7 +1966,8 @@ class Reminders:
             reached = set(json.loads(new["recipients"]))
             buttons = bool(new["until_done"])
         for row in self.conn.execute(
-            "SELECT f.id, f.repeats, f.reminder_id, f.item_occurrence, r.recipients, r.again_times "
+            "SELECT f.id, f.repeats, f.reminder_id, f.item_occurrence, f.due_at, f.next_repeat_at, r.recipients, "
+            "r.again_times, r.again_every "
             "FROM reminder_firing f "
             "JOIN reminder r ON r.id = f.reminder_id "
             f"WHERE f.id <> ? AND {FIRING_OPEN} AND f.next_repeat_at IS NOT NULL "
@@ -1964,6 +1978,12 @@ class Reminders:
             people = json.loads(row["recipients"])
             covered = reached is not None and reached.issuperset(people) and row["again_times"] is not None
             past = item is not None and row["item_occurrence"] != occurrence
+            if reached is not None and not buttons and not past and int(row["reminder_id"]) != reminder:
+                now = self._now()
+                if reached.issuperset(people) and row["next_repeat_at"] <= now.timestamp() + GIVES_WAY_SECONDS:
+                    after = self._again_at(row["again_every"], float(row["due_at"]), now)
+                    self.conn.execute("UPDATE reminder_firing SET next_repeat_at = ? WHERE id = ?", (after, row["id"]))
+                continue
             over = reached is None or int(row["reminder_id"]) == reminder or covered or past
             if over:
                 self.conn.execute("UPDATE reminder_firing SET next_repeat_at = NULL WHERE id = ?", (row["id"],))

@@ -394,7 +394,7 @@ def test_a_shared_thing_asked_for_in_private_is_not_added_to(box):  # noqa: F811
     [
         {"matter": "m1"},
         {"until": "2027-01-20"},
-        {"remind": [{"for": "member"}, {"for": "member", "time": "19:00"}]},
+        {"remind": [{"for": "member"}, {"for": "member", "time": "19:00"}], "until": "2027-01-20"},
     ],
 )
 def test_a_call_that_says_more_of_the_thing_is_asked_about(box, more):  # noqa: F811
@@ -443,3 +443,14 @@ def test_what_a_document_asks_for_waits_for_one_press(box):  # noqa: F811
 def test_a_named_time_in_a_later_message_is_still_a_question(box):  # noqa: F811
     there(box)
     assert remind(box, TODAY | {"time": "18:00"}, run_id="run-2")["status"] == "already there"
+
+
+def test_one_who_had_theirs_is_named_with_how_it_comes_again(box):  # noqa: F811
+    """What was said of how it comes again is not dropped with no word."""
+    there(box, **{"for": "both"})
+    remind(box, NOW, run_id="run-2")
+    entries = [{"for": "member", "time": "now"} | HOURLY, {"for": "me", "time": "now"}]
+    answer = call(box, "plan", SET | {"remind": entries}, run_id="run-2")
+    assert answer["status"] == "already there"
+    assert "comes again" in answer["say"]
+    assert len(sent(box)) == 1

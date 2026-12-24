@@ -212,6 +212,7 @@ class Gatekeeper:
         """Handed over, not awaited: a status probes the disk and pmset, and the family's updates and presses
         do not wait for it; the other loop never takes the same update meanwhile (#232 M1, M2)."""
         if update_id not in self._serving:
+            self.journal.mark(update_id, "new", "service")  # the status it may ask for is no word from the family
             task = asyncio.create_task(self._serve(update_id, update, self._last_served))
             self._serving[update_id] = self._last_served = task
 

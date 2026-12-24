@@ -24,6 +24,7 @@ from .locale import Locale
 DEFAULT_LIMITS: dict[str, float] = {
     "documents_unavailable": 6 * 3600,
     "documents_timeout": 6 * 3600,
+    "documents_full": 6 * 3600,
     "permission_denied": 6 * 3600,
     "channel_dead": 3600,
     "snapshot_failed": 12 * 3600,
@@ -71,6 +72,8 @@ DEFAULT_LIMITS: dict[str, float] = {
     "voice_no_transcript": 0,  # #392: once per voice note, by its marker
 }
 DOCUMENTS_GRACE_SECONDS = 300.0
+DENIED = (errno.EPERM, errno.EACCES)
+FULL = (errno.ENOSPC, errno.EDQUOT)
 
 
 class Alerts:
@@ -97,11 +100,13 @@ class Alerts:
         self._documents_failed_at: float | None = None
 
     def raise_(self, name: str, **fields: object) -> bool:
-        """Queue an alert for the owner, at most one per class per period. True when it was queued."""
+        """Queue an alert for the owner, at most one per class per period. True when it was queued. The log keeps the
+        `error` whether or not the text names it (#865: an exception's name tells the owner nothing)."""
         if name not in self.limits:
             raise ValueError(f"unknown alert: {name}")
         now = self.clock()
         period = self.limits[name]
+        logged = {"alert": name} | ({"error": fields["error"]} if "error" in fields else {})
         row = self.conn.execute("SELECT last_sent_at FROM alert_state WHERE class=?", (name,)).fetchone()
         if row is not None and now - float(row["last_sent_at"]) < period:
             return False
@@ -110,7 +115,7 @@ class Alerts:
             # Nobody to tell yet. Log it once per period; the class stays open for when the bot is bound.
             if now - self._unsent_logged.get(name, float("-inf")) >= period:
                 self._unsent_logged[name] = now
-                self.events.log("alert_unsent", {"alert": name})
+                self.events.log("alert_unsent", logged)
             return False
         text = self.locale.service_text(f"alert_{name}", **fields)
         with transaction(self.conn):
@@ -120,7 +125,7 @@ class Alerts:
                 (name, now),
             )
             self.outbox.enqueue_text(f"alert:{name}:{secrets.token_hex(8)}", chat_id, text)
-        self.events.log("alert_queued", {"alert": name})
+        self.events.log("alert_queued", logged)
         return True
 
     def documents_failed(self, error: str, code: int | None) -> bool:
@@ -136,10 +141,12 @@ class Alerts:
         if code is not None:  # a full disk reads "OSError: ENOSPC", not "OSError" (stage 1b)
             error = f"{error}: {errno.errorcode.get(code, code)}"
         interpreter = str(Path(sys.executable).resolve())  # the binary macOS asks about
-        if code in (errno.EPERM, errno.EACCES):
+        if code in DENIED:
             self.raise_("permission_denied", error=error, interpreter=interpreter)
         elif code == errno.ETIMEDOUT:  # a hang: often a macOS prompt waiting for an answer
             self.raise_("documents_timeout", error=error, interpreter=interpreter)
+        elif code in FULL:
+            self.raise_("documents_full", error=error)
         else:
             self.raise_("documents_unavailable", error=error)
         return True

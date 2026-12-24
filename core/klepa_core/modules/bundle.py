@@ -8,7 +8,9 @@ import json
 import os
 import re
 import stat
+import string
 import tomllib
+import unicodedata
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -36,6 +38,18 @@ ENDLESS = (10**6, 0, 0)  # above every version
 HOST = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
 KEYS = {"id", "version", "klepa", "kind", "scope", "title", "author", "hint", "network", "connect", "tool", "needs"}
+OWN_TOOLS = {"link", "unlink"}  # Core's, for a module with [connect]
+MAX_PLAIN = 3
+MAX_HOSTS = 20
+MAX_LANGUAGES = 20
+LANGUAGE = re.compile(r"[a-z]{2}")
+PATTERN_CHARS = 120
+PATTERN_WAYS = 20_000  # in how many ways a pattern may be tried on one text
+_ESCAPE = r"\\[sdw!-/:-@\[-`{-~]"
+_PIECE = re.compile(
+    rf"(?:\[\^?(?:{_ESCAPE}|[^\]\\\[])+\]|{_ESCAPE}|[^()\[\]{{}}*+?^$\\])(\?|\{{(\d{{1,3}})(?:,(\d{{1,3}}))?\}})?"
+)
+MAX_ENDS = 30
 LATER = ("feed", "wake", "prompt", "limits")  # the spec has them, this Core does not
 
 
@@ -47,6 +61,74 @@ class BundleRefused(SchemaRefused):
 class ToolRule:
     name: str
     cls: str  # "read": the person's own account; "query": what is asked goes to a third party
+
+
+@dataclass(frozen=True)
+class Field:
+    """One thing a person gives to link their account. A secret is one line of ASCII, on which Python and the plugin's
+    JavaScript read a pattern alike."""
+
+    name: str
+    kind: str  # "text": the model passes it; "secret": Core takes it from the person's next message
+    pattern: str
+    help: str
+    helps: Mapping[str, str] = field(default_factory=dict)  # by language, where Core itself says it to a person
+    ends: Sequence[str] = ()  # of a text: it must end in one of these
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "ends", tuple(self.ends))  # JSON gives a list
+
+    def said(self, language: str) -> str:
+        return self.helps.get(language, self.help)
+
+    def taken(self, text: str) -> str | None:
+        """The value a text holds, if the whole of it is one."""
+        value = spaced(text).strip() if self.kind == "secret" else text.strip()
+        sound = value.isascii() and value.isprintable() if self.kind == "secret" else plain(value)
+        if self.ends and not value.lower().endswith(tuple(self.ends)):
+            return None
+        return value if sound and re.fullmatch(self.pattern, value) else None
+
+    def among(self, text: str, *, anywhere: bool) -> bool:
+        """Whether a secret stands in a text that is more than that: with words that are not Latin around it, after
+        "password:", in a line of its own. `anywhere`: among any words, which four short English ones may be too."""
+        text = spaced(text)
+        latin = _FOREIGN.sub(" ", text)
+        for lines in (
+            latin,
+            re.sub(r"\S+", lambda word: word[0] if word[0].isascii() else " ", text),
+        ):  # "\u0161ifra" is no word less its first letter
+            for line in lines.splitlines():
+                for part in (line, *(line.partition(mark)[2] for mark in (":", "=", " - "))):
+                    if self.taken(part) is not None or self.taken(part.strip(" \t" + string.punctuation)) is not None:
+                        return True
+        found = anywhere and "?" not in text and re.search(rf"(?<![A-Za-z0-9])(?:{self.pattern})(?![A-Za-z0-9])", latin)
+        return bool(found)
+
+
+_FOREIGN = re.compile(r"[^\x00-\x7f]+")
+
+
+def spaced(text: str) -> str:
+    """With plain spaces for all others, without what cannot be seen, and with a new line for a control character: a
+    person copies them with a secret."""
+    found = []
+    for char in text:
+        kind = unicodedata.category(char)
+        if kind != "Cf":
+            found.append(" " if kind == "Zs" else "\n" if kind == "Cc" and char != "\t" else char)
+    return "".join(found)
+
+
+@dataclass(frozen=True)
+class Connect:
+    check: str  # a tool of the server that Core alone calls: does what was given work?
+    plain: tuple[Field, ...]
+    secret: Field
+
+    @property
+    def names(self) -> tuple[str, ...]:
+        return (*(field.name for field in self.plain), self.secret.name)
 
 
 @dataclass(frozen=True)
@@ -66,6 +148,7 @@ class Bundle:
     has_skills: bool
     sha256: str
     needs: Mapping[str, str] = field(default_factory=dict)  # ids of other modules, and the versions that will do
+    connect: Connect | None = None
 
 
 def read_bundle(root: Path, *, forbidden_hosts: Collection[str]) -> Bundle:
@@ -75,6 +158,7 @@ def read_bundle(root: Path, *, forbidden_hosts: Collection[str]) -> Bundle:
         raise BundleRefused("plugin.json must hold a name")
     server = _server(_json(files, "mcp.json"))
     manifest = _manifest(files)
+    tools = _tools(manifest.get("tool"))
     return Bundle(
         root=root,
         id=_matching(manifest, "id", ID),
@@ -83,7 +167,7 @@ def read_bundle(root: Path, *, forbidden_hosts: Collection[str]) -> Bundle:
         author=_text(manifest, "author", 80),
         hint=_text(manifest, "hint", 300),
         hosts=_hosts(manifest.get("network", {}), {host.lower().removesuffix(".") for host in forbidden_hosts}),
-        tools=_tools(manifest.get("tool")),
+        tools=tools,
         command=server["command"],
         args=tuple(server["args"]),
         env=server.get("env", {}),
@@ -91,6 +175,7 @@ def read_bundle(root: Path, *, forbidden_hosts: Collection[str]) -> Bundle:
         has_skills=any(name.startswith("skills/") for name in files),
         sha256=_digest(files),
         needs=_needs(manifest.get("needs", {})),
+        connect=_connect(manifest.get("connect", {}), {tool.name for tool in tools}),
     )
 
 
@@ -134,6 +219,8 @@ def pinned(bundle: Bundle, listed: Sequence[Mapping[str, Any]]) -> dict[str, Any
         except SchemaRefused as refused:
             raise BundleRefused(f"tool {refused}") from refused
         result[rule.name] = {"class": rule.cls, "description": description, "schema": schema}
+    if bundle.connect is not None and bundle.connect.check not in found:
+        raise BundleRefused(f"connect: check {bundle.connect.check}: the server does not list it")
     return result
 
 
@@ -256,7 +343,6 @@ def _manifest(files: Mapping[str, Path]) -> dict[str, Any]:
             raise BundleRefused(f"{key} needs a newer Klepa")
     if unknown := sorted(set(manifest) - KEYS):
         raise BundleRefused(f"unknown keys: {', '.join(unknown)}")
-    _table(manifest.get("connect", {}), "connect", {"method"}, later={"method": "none"})
     return manifest
 
 
@@ -307,6 +393,80 @@ def _version(text: str) -> tuple[int, ...]:
     return tuple(parts + [0] * (3 - len(parts)))
 
 
+def _connect(value: object, tools: Collection[str]) -> Connect | None:
+    if isinstance(value, dict) and value.get("method", "none") == "none":
+        _table(value, "connect", {"method"}, later={})
+        return None
+    table = _table(value, "connect", {"method", "check", "fields"}, later={"method": "secret"})
+    check, fields = table.get("check"), table.get("fields")
+    if not isinstance(check, str) or not NAME.fullmatch(check) or check in tools:
+        raise BundleRefused("connect: check must name a tool of the server that is no [[tool]]")
+    if not isinstance(fields, list):
+        raise BundleRefused("connect: fields must be a list")
+    found = [_connect_field(one) for one in fields]
+    secrets = [one for one in found if one.kind == "secret"]
+    others = tuple(one for one in found if one.kind == "text")
+    if len(secrets) != 1:
+        raise BundleRefused("connect: fields must hold one secret")
+    if len(others) > MAX_PLAIN:
+        raise BundleRefused(f"connect: fields may hold at most {MAX_PLAIN} of kind text")
+    if len({one.name for one in found}) != len(found):
+        raise BundleRefused("connect: a field is named twice")
+    return Connect(check, others, secrets[0])
+
+
+def _connect_field(value: object) -> Field:
+    table = _table(value, "connect: a field", {"name", "kind", "pattern", "help", "ends"}, later={})
+    name, kind, pattern = table.get("name"), table.get("kind"), table.get("pattern")
+    if not isinstance(name, str) or not NAME.fullmatch(name) or name == "forward":  # KLEPA_FORWARD is Core's own
+        raise BundleRefused(f"connect: a field's name must match {NAME.pattern} and not be forward")
+    if kind not in ("text", "secret"):
+        raise BundleRefused(f"connect: {name}: kind must be text or secret")
+    if not isinstance(pattern, str) or not _sound(pattern):
+        raise BundleRefused(
+            f"connect: {name}: pattern must be at most {PATTERN_CHARS} characters of ASCII, with no group, anchor, "
+            "+, * or open repeat, must not match an empty text, and must not have too many ways to match"
+        )
+    ends = table.get("ends")
+    if ends is not None and (
+        kind == "secret"
+        or not isinstance(ends, list)
+        or not 0 < len(ends) <= MAX_ENDS
+        or not all(isinstance(one, str) and one and one.isascii() and one.isprintable() for one in ends)
+    ):
+        raise BundleRefused(f"connect: {name}: ends must be 1 to {MAX_ENDS} texts of ASCII, and only of kind text")
+    helps = table.get("help")
+    if not isinstance(helps, dict):
+        helps = {"en": helps}
+    try:
+        if "en" not in helps or len(helps) > MAX_LANGUAGES or not all(LANGUAGE.fullmatch(one) for one in helps):
+            raise BundleRefused("it must be a text, or a table of texts by language with en among them")
+        said = {language: _text(helps, language, 200) for language in helps}
+        return Field(name, kind, pattern, said.pop("en"), said, tuple(one.lower() for one in ends or ()))
+    except BundleRefused as refused:
+        raise BundleRefused(f"connect: {name}: help: {refused}") from refused
+
+
+def _sound(pattern: str) -> bool:
+    """Python and JavaScript read it alike, and no text can hold either up."""
+    if not 0 < len(pattern) <= PATTERN_CHARS or not pattern.isascii() or not pattern.isprintable():
+        return False
+    at, ways = 0, 1
+    while at < len(pattern):
+        piece = _PIECE.match(pattern, at)
+        if piece is None:
+            return False
+        if piece[1] == "?":
+            ways *= 2
+        elif piece[3]:
+            ways *= max(int(piece[3]) - int(piece[2]), 0) + 1
+        at = piece.end()
+    try:
+        return ways <= PATTERN_WAYS and re.fullmatch(pattern, "") is None
+    except re.error:
+        return False
+
+
 def _table(value: object, name: str, keys: Collection[str], later: Mapping[str, str]) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise BundleRefused(f"{name} must be a table")
@@ -334,8 +494,8 @@ def _matching(manifest: Mapping[str, Any], key: str, pattern: re.Pattern[str]) -
 
 def _hosts(network: object, forbidden: Collection[str]) -> tuple[tuple[str, int], ...]:
     hosts = _table(network, "network", {"hosts"}, later={}).get("hosts", [])
-    if not isinstance(hosts, list):
-        raise BundleRefused("network: hosts must be a list")
+    if not isinstance(hosts, list) or len(hosts) > MAX_HOSTS:
+        raise BundleRefused(f"network: hosts must be a list of at most {MAX_HOSTS}")
     found = []
     for entry in hosts:
         host, _, port = str(entry).lower().rpartition(":")
@@ -355,6 +515,8 @@ def _tools(tools: object) -> tuple[ToolRule, ...]:
         if not isinstance(tool, dict) or not isinstance(tool.get("name"), str) or not NAME.fullmatch(tool["name"]):
             raise BundleRefused(f"tool: a name must match {NAME.pattern}")
         name, cls = tool["name"], tool.get("class")
+        if name in OWN_TOOLS:
+            raise BundleRefused(f"tool: {name} is a name of Klepa's own")
         if cls in ("inner", "outward"):
             raise BundleRefused(f"tool {name}: class {cls} needs a newer Klepa")
         if cls not in ("read", "query"):

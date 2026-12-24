@@ -18,7 +18,7 @@ from klepa_core.modules.desk import ModuleDesk, leave_request
 from klepa_core.modules.process import ModuleFailed
 from klepa_core.modules.store import ModuleStore
 from klepa_core.servicebot import BUTTON_TTL_SECONDS, ServiceBot
-from modules_kit import write_bundle
+from modules_kit import CONNECT, write_bundle
 
 LISTED = {
     "name": "look",
@@ -51,7 +51,7 @@ class Stand:
             probe=healthy,
             clock=lambda: self.now,
         )
-        self.store = ModuleStore(conn, tmp_path / "modules", clock=lambda: self.now)
+        self.store = ModuleStore(conn, tmp_path / "modules", tmp_path / "keys", clock=lambda: self.now)
         self.listed = [LISTED]
         self.dropped = []
         self.desk = self.new_desk()
@@ -142,6 +142,30 @@ async def test_the_card_says_what_the_module_asks_for(stand):
     assert "never shown" not in text
     assert list(stand.buttons()) == ["Allow for everyone", "Only for me", "No"]
     assert re.fullmatch(r"module:[0-9a-f]{16}:[0-9a-f]{64}:all", stand.buttons()["Allow for everyone"])
+
+
+async def test_the_card_says_what_is_asked_of_each_person(stand):
+    stand.listed = [LISTED, {"name": "check"}]
+    stand.ask(add=CONNECT)
+    await stand.desk.look()
+
+    [(_, card)] = stand.sent()
+    asked = card["text"].split("Each person links their own account")[1]
+    for part in ("the mailbox address", "16 letters", "Klepa keeps it on this Mac; the module gets it"):
+        assert part in asked, part
+
+
+async def test_removing_a_module_deletes_what_people_linked(stand):
+    stand.listed = [LISTED, {"name": "check"}]
+    stand.ask(add=CONNECT)
+    await stand.desk.look()
+    await stand.press("Allow for everyone")
+    stand.store.link("demo", "owner", {"address": "a@b", "app_password": "x"})
+
+    stand.do(action="remove", module="demo")
+    await stand.desk.look()
+
+    assert not (stand.tmp_path / "keys" / "demo").exists()
 
 
 async def test_a_module_with_no_hosts_says_so(stand):
@@ -386,7 +410,14 @@ async def test_the_loop_outlives_a_failure_and_stops(stand, monkeypatch):
 
 
 async def test_a_card_that_does_not_fit_one_message_is_refused(stand):
-    stand.ask(change=[('"api.example.org:443"', ", ".join(f'"host{n:03}.example.org:443"' for n in range(150)))])
+    stand.ask(
+        change=[
+            (
+                '"api.example.org:443"',
+                ", ".join(f'"{"h" * 60}.{"o" * 60}.{"s" * 60}.{"t" * 40}{n}.org:443"' for n in range(20)),
+            )
+        ]
+    )
     await stand.desk.look()
 
     [(key, only)] = stand.sent()
