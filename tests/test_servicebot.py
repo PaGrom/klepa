@@ -10,7 +10,7 @@ import pytest
 from gatefakes import supervisor_of
 from helpers import MEMBER, OWNER, STRANGER, host_peers, wait_until
 from klepa_core import __version__, db, upgrade_job
-from klepa_core.alerts import Alerts
+from klepa_core.alerts import DEFAULT_LIMITS, WITH_RESUME, Alerts
 from klepa_core.buttons import button_id
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
@@ -18,6 +18,7 @@ from klepa_core.health import Health, Probe
 from klepa_core.host.queue import HostQueue
 from klepa_core.host.supervisor import GatewayState
 from klepa_core.journal import InboundJournal
+from klepa_core.locale import load_locale
 from klepa_core.releases import Release
 from klepa_core.servicebot import (
     BUTTON_TTL_SECONDS,
@@ -25,6 +26,7 @@ from klepa_core.servicebot import (
     ServiceBot,
     bind_owner_chat,
     new_bind_code,
+    tell_unbound,
 )
 
 
@@ -1029,3 +1031,51 @@ async def test_the_call_for_help_after_crashes_brings_its_button(running, servic
     service_tg.press(OWNER, help_["message"], button["callback_data"])
     await deliver(service_api, bot)
     assert resumed == [1]
+
+
+@pytest.mark.parametrize("language", ["en", "ru", "sr", "uk"])
+def test_every_alert_that_names_resume_brings_the_button(language):
+    """#904: named by the button's own label, which is not "Resume" in every language."""
+    locale = load_locale(language)
+    label = locale.service_text("resume_button")
+    alerts = {name: locale.service[f"alert_{name}"] for name in DEFAULT_LIMITS}
+    assert {name for name, text in alerts.items() if label in text} == set(WITH_RESUME)
+    assert language == "en" or not any("Resume" in text for text in alerts.values())
+
+
+async def test_resume_under_an_alert_does_nothing_to_a_host_that_runs(
+    running, setup, service_tg, service_api, tmp_path
+):
+    """The refused sign-in is told while the gateway runs too: a press must not send it through the gate."""
+    bot, outbox, events, _ = running
+    supervisor = with_host(bot, setup, events, tmp_path)
+    supervisor._set(GatewayState.RUNNING, None)
+    alerts = Alerts(bot.conn, outbox, events, bot.cfg)
+    alerts.with_resume = bot.queue_with_resume
+    assert alerts.raise_("host_model_auth", reason="auth")
+    await outbox.send_due()
+    alert = service_tg.sent[-1]
+    [[button]] = alert["params"]["reply_markup"]["inline_keyboard"]
+    service_tg.press(OWNER, alert["message"], button["callback_data"])
+    await deliver(service_api, bot)
+    assert supervisor.state is GatewayState.RUNNING
+
+
+# ---- a service bot that is not bound to the config's owner (#903) --------------------------------------------------
+async def test_an_owner_the_service_bot_does_not_know_reads_it_once(covered, fake_tg):
+    bot, _, _ = covered
+    conn, cfg, family, events = bot.conn, bot.cfg, bot.family, bot.events
+    assert not tell_unbound(cfg, conn, family, events, 1.0)  # bound
+    conn.execute("DELETE FROM service_binding")
+    assert tell_unbound(cfg, conn, family, events, 2.0)
+    assert not tell_unbound(cfg, conn, family, events, 2.0 + 400 * 86400)  # each start of Core looks
+    await family.send_due()
+    [notice] = fake_tg.sent
+    assert (notice["params"]["chat_id"], notice["params"]["text"]) == (
+        OWNER, cfg.locale.service_text("service_bot_unbound"),
+    )  # fmt: skip
+    bind = "INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES ('owner', ?, 't')"
+    conn.execute(bind, (OWNER,))
+    assert not tell_unbound(cfg, conn, family, events, 3.0)
+    conn.execute("UPDATE service_binding SET chat_id = ?", (STRANGER,))  # and once more when it is so again
+    assert tell_unbound(cfg, conn, family, events, 4.0)

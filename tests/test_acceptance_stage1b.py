@@ -5,6 +5,7 @@ import json
 import os
 import threading
 import time
+from contextlib import closing
 
 import pytest
 
@@ -255,6 +256,17 @@ async def test_the_family_bots_token_given_to_the_service_bot_is_named(
     told = cfg.locale.service_text("service_bot_same", path=cfg.service_token_file)
     await channel_run_until(cfg, monkeypatch, fake_tg, lambda: bool(sent_texts(fake_tg)))
     assert sent_texts(fake_tg) == [told]
+
+
+async def test_an_owner_the_service_bot_does_not_know_is_told_by_the_family_bot(
+    fake_tg, service_tg, install, channel_config, monkeypatch
+):
+    """#903 through Core as it runs."""
+    cfg = channel_service_cfg(channel_config, install, service_tg)
+    with closing(db.connect(cfg.core_db_path)) as conn:
+        conn.execute("DELETE FROM service_binding")
+    told = cfg.locale.service_text("service_bot_unbound")
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: told in sent_texts(fake_tg))
 
 
 async def test_a_failing_service_loop_never_stops_intake(fake_tg, service_tg, install, monkeypatch, channel_config):

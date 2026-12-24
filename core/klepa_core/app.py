@@ -90,7 +90,7 @@ from .recurrence import in_quiet_hours
 from .reminders import Reminders
 from .schedule import DailyJob, Scheduler
 from .selfcheck import FullPath
-from .servicebot import ServiceBot, tell_dead
+from .servicebot import ServiceBot, tell_dead, tell_unbound
 from .silence import Silence
 from .snapshot import SnapshotError, Snapshotter
 from .telegram.client import BotApi
@@ -1499,6 +1499,7 @@ async def run_service(
                     else:
                         service_api = BotApi(session, cfg.service_api_root, service_token)
                         service_outbox = Outbox(conn, service_api, events, bot="service")
+                        tell_unbound(cfg, conn, outbox, events, time.time())  # #903
                     service_outbox.recover()
                 elif cfg.service_token_file is not None and not cfg.service_in_family:
                     tell_dead(cfg, outbox, events, _no_token_why(cfg), time.time())  # #228
@@ -1729,7 +1730,9 @@ async def run_service(
                 ]
                 if service_bot is not None and service_outbox is not None:
                     side_loops += _service_loops(cfg, service_bot, service_outbox)
-                    side_loops.append(("upgrade_news", upgrade_job.News(cfg, conn, service_outbox, events).run))
+                    news = upgrade_job.News(cfg, conn, service_outbox, events)
+                    news.with_resume = service_bot.queue_with_resume
+                    side_loops.append(("upgrade_news", news.run))
                     if cfg.service_in_family:  # the System tab is there from the first start, with the status card
                         side_loops.append(("system_tab", _first_status(service_bot, topics)))
                 if host is not None:

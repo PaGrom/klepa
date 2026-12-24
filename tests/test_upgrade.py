@@ -624,6 +624,16 @@ def test_the_owner_reads_that_klepa_is_still_paused(world):
     w.pending = {"version": 1, "chat_id": 4242, "core_version": NEW, "host": "RUNNING", "paused": True}
     w.gate = False
     assert w.go() is upgrade.Outcome.UPGRADED
+    assert w.sent == []  # Core says it, with the button it names (#904)
+    assert (news(w)["key"], news(w)["values"]) == ("upgrade_done_paused", {"version": NEW})
+
+
+def test_when_it_cannot_be_left_to_core_the_upgrade_says_it_itself(world, monkeypatch):
+    w = world(own_gateway=True)
+    w.pending = {"version": 1, "chat_id": 4242, "core_version": NEW, "host": "RUNNING", "paused": True}
+    w.gate = False
+    monkeypatch.setattr(upgrade, "keep_news", lambda *args: (_ for _ in ()).throw(OSError("full")))
+    assert w.go() is upgrade.Outcome.UPGRADED
     assert [text for _, _, text in w.sent] == [w.cfg.locale.service_text("upgrade_done_paused", version=NEW)]
 
 

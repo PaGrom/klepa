@@ -746,7 +746,8 @@ Code: `klepa_core/servicebot.py`, `klepa_core/alerts.py`, `klepa_core/health.py`
     run (it would poll the family bot and lose the family's messages).
     With either number of bots the service chat is that of the config's owner (`db.owner_service_chat`), never of a
     stored role: when the config names another owner, the former one gets no alerts and no daily card, and a service bot
-    of its own is silent until the new owner has bound it (#710).
+    of its own is silent until the new owner has bound it (#710). The family bot tells the new owner so in their own
+    chat when Core starts, with the commands, once until it is bound (`servicebot.tell_unbound`, #903).
   - **Back to two bots.** The old System tab stays in Telegram but becomes an unknown tab: a message there gets the
     `topic_unknown` answer and never reaches the model. **Back to one bot again**, the same tab is the System tab
     again; the first start's status, sent once for good, does not come a second time.
@@ -806,6 +807,11 @@ flowchart LR
     R & K & U --> D{told in the last day?}
     D -->|no| O[the family bot, in the owner's own chat]
 ```
+
+**Alerts that say "press Resume"** (`alerts.WITH_RESUME`, #904) bring that button: `host_crashes_go_on`,
+`repair_gave_up`, `channel_lost_paused` and `host_model_auth`. A test holds the list to the texts, in every language.
+The button stays for a week, so a press does nothing to a gateway that runs or starts by then; the owner reads the
+status either way.
 
 **Silence.**
 - **What counts.** A message counts when it is a text or an attachment, has a `host_update` row, is not answered,
@@ -1234,7 +1240,8 @@ a newer release (the installer design, section 6).
   and each upgrade was rolled back though nothing was wrong. The new Core now looks at what can be seen without a turn:
   one gateway process sends full heartbeats for 30 seconds, says it has started, and refused no hook. Core then writes
   `RUNNING` into the brief, the word an older version's upgrade knows too, and `paused`. The upgrade passes, Klepa stays
-  paused, and the owner reads so (`upgrade_done_paused`). The hook probe and the model probe still come only with
+  paused, and the owner reads so (`upgrade_done_paused`): Core says it, not the upgrade, through the file for kept
+  reports below, for only Core can hang the Resume button under it (#904). The hook probe and the model probe still come only with
   Resume. If they fail then, the owner gets the usual alert, and nothing is rolled back.
 - **What the owner reads meanwhile (#840).** The upgrade tells its own end, so the new Core keeps its alarms of a
   gateway that failed back while the upgrade's lock is held (`upgrade_job.UnderWay`), for eleven minutes from its own
@@ -1257,7 +1264,9 @@ a newer release (the installer design, section 6).
 
 ```mermaid
 flowchart TD
-    E[the upgrade ends] --> S{sendMessage works?}
+    E[the upgrade ends] --> P{Klepa is paused?}
+    P -->|yes: the text names Resume| F
+    P -->|no| S{sendMessage works?}
     S -->|yes| D[told; an older kept report goes]
     S -->|no| F[upgrade_news.json]
     F --> C{Core runs, no upgrade does,<br/>the owner's chat is known}
