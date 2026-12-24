@@ -270,7 +270,7 @@ asking = ["podset", "podseć", "podsjet", "podsjeć", "подсет", "подс�
 # about: "remind again what it says" asks to be told
 [asks]
 at_once = ["sada", "sad", "odmah", "сада", "сад", "одмах"]
-alone = ["sada", "odmah", "i sada", "i sad", "i odmah", "baš sada", "odmah sada", "сада", "сад", "одмах", "и сада", "и сад", "и одмах"]
+alone = ["sada", "odmah", "i sada", "i sad", "i odmah", "baš sada", "odmah sada", "сада", "одмах", "и сада", "и сад", "и одмах"]
 every = ["i svaki", "i svakih", "i svaka", "и сваки", "и сваких", "и свака"]
 again = ["opet", "ponovo", "još jednom", "опет", "поново", "још једном"]
 them = ["joj", "njoj", "mu", "njemu", "im", "njima", "podseti je", "podseti ga", "podseti ih", "podsećaj je", "podsećaj ga", "podsećaj ih", "je podsetiš", "ga podsetiš", "podsjeti je", "podsjeti ga", "јој", "њој", "му", "њему", "им", "њима", "подсети је", "подсети га", "подсети их", "подсећај је", "подсећај га", "подсећај их", "је подсетиш", "га подсетиш"]

@@ -638,6 +638,10 @@ ASKED_WITH_NO_NAME = [
     "Now.",
     "and her now too",
     "ей тоже сейчас",
+    "напомни сейчас про ужин",
+    "напомни ещё раз о лекарстве",
+    "нагадай зараз про вечерю",
+    "нагадай ще раз про ліки",
     "і їй зараз теж",
     "i njoj odmah",
     "tell her now",
@@ -724,6 +728,7 @@ NOT_ASKED = [
     "so sad for her",
     "that is sad for them",
     "Sad.",
+    "Сад",
 ]
 
 
