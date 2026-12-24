@@ -32,7 +32,7 @@ _NUMBER = re.compile(
     r"(?:[.,](?P<cents>\d{1,2}))?(?!\d|[.,/:\-]\d)"
 )
 _CURRENCY = (  # three capitals alone may be a tax or terminal number
-    r"(?:\b(?:AED|ALL|AMD|AUD|AZN|BAM|BGN|BRL|BYN|CAD|CHF|CNY|CZK|DKK|EUR|GBP|GEL|HUF|ILS|INR|ISK|JPY|KGS|KRW|KZT|MDL|"
+    r"(?:\b(?:AED|AMD|AUD|AZN|BAM|BGN|BRL|BYN|CAD|CHF|CNY|CZK|DKK|EUR|GBP|GEL|HUF|ILS|INR|ISK|JPY|KGS|KRW|KZT|MDL|"
     r"MKD|MXN|NOK|NZD|PLN|RON|RSD|RUB|SEK|THB|TRY|UAH|USD|UZS)|[\u20ac$\u00a3\u20bd\u20b4])"
 )
 _BEFORE = re.compile(_CURRENCY + r"\s?[-\u2212]?$")

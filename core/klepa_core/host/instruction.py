@@ -228,13 +228,13 @@ the sender only, unless a fresh family record concerns both.
 pays by supplier and period. Clear: {done} with the item and its row or date; two months paid, {done} once for each. \
 When it names no month, it is clear only for the supplier's only open period with this very sum as its total (the \
 message lists those whose bill has a sum of this record), paid after that bill was issued (no issue date known: \
-within the month before its due day, or later), and after the day a period of theirs with that sum was marked paid \
-already: a payment by that day, or from before that bill was issued (or before that month), is another month's: link \
-the record only, close and ask nothing. Several such periods open, one of that bill with no sum known, or another sum \
-is not clear. Not clear, or any doubt of the supplier: never close on a guess, {ask_payment} once, about the \
-likeliest, its question one short sentence in {language} that names the sum; in a silent filing too: it is asked with \
-the bill's first reminder. A payment with no bill yet: link the record only and add nothing. A record that bills and \
-shows the last payment closes that period and adds the new one.
+within the month before its due day, or later), and after the day a period of theirs with that sum, or with no sum \
+known, was marked paid already: a payment by that day, or from before that bill was issued (or before that month), is \
+another month's: link the record only, close and ask nothing. Several such periods open, one of that bill with no sum \
+known, or another sum is not clear. Not clear, or any doubt of the supplier: never close on a guess, {ask_payment} \
+once, about the likeliest, its question one short sentence in {language} that names the sum; in a silent filing too: \
+it is asked with the bill's first reminder. A payment with no bill yet: link the record only and add nothing. A \
+record that bills and shows the last payment closes that period and adds the new one.
 - When you added or closed anything, end with {say_filed}: one or two plain sentences in {language} of what you did, \
 as Klepa tells the family. Nothing to file: call nothing.
 
