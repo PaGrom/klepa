@@ -409,6 +409,11 @@ class ServiceBot:
                 )
         return True
 
+    def queue_with_resume(self, key: str, chat_id: int, text: str) -> bool:
+        """An alert that asks for Resume, with that button under it. In the caller's transaction."""
+        row = [(self.cfg.locale.service_text("resume_button"), "resume")]
+        return self._queue_with_buttons(key, chat_id, text, rows=[row])
+
     def say(self, key: str, text: str) -> bool:
         """One message to the owner, once per key; False with no chat to send it to."""
         chat_id = owner_service_chat(self.conn)

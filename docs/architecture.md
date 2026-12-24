@@ -1758,9 +1758,12 @@ it met a new `boot_id`, began the gate anew, and could do so for ever without a 
   shutting down (`host_crashing`), once per trouble and at most every six hours; no separate alert per crash.
 - **When Core stops it.** The third crash in ten minutes, or the third in a row before the gate passed, stops the gateway
   (`exited_repeatedly`). Repair then takes over. An hour without a crash ends the row. While Klepa is paused nothing is
-  repaired, so the owner reads at once what to press (`host_crashes_go_on`).
-- **How it ends.** After an hour without a crash the owner reads that it is over (`host_crashes_over`). When repair gives
-  up they read that Klepa cannot mend it, and what to try (`host_crashes_go_on`).
+  repaired, so the owner reads at once, and only, what to press (`host_crashes_go_on`).
+- **How it ends.** After an hour without a crash the owner reads that it is over (`host_crashes_over`), if they had read
+  of the trouble; else nothing is said. When repair gives up they read that Klepa cannot mend it, and what to try
+  (`host_crashes_go_on`), with a Resume button under that message. With one bot the press arrives too: while the channel
+  is closed Core looks for the owner's presses itself (`host/peek.py`). The text promises no more than is so: what
+  people write waits at Telegram for a day, through a restart of the Mac too, and is gone after that.
 - **The people who wrote.** Whoever's turn was cut, a text's or a file's, gets the fixed "on hold" reply while the
   gateway is STOPPED, once. One whose answer nobody can bring any more is told it is lost after twenty minutes of
   running in all, though each new gateway begins the ten minutes anew (the ledger, below).
@@ -1775,9 +1778,9 @@ flowchart TD
     N -->|3 in 10 min, or 3 in a row<br/>before the gate passed| S[STOPPED; people whose turn<br/>was cut get the hold reply]
     S --> R{repair, 3 attempts in 6 h}
     R -->|works| H{an hour without a crash?}
-    H -->|yes| O[host_crashes_over]
+    H -->|yes| O["host_crashes_over,<br/>if the owner had read of it"]
     H -->|no| N
-    R -->|spent| X[host_crashes_go_on]
+    R -->|spent, or paused| X["host_crashes_go_on,<br/>with a Resume button"]
 ```
 
 **Repair, step 1** (spec 9.4, acceptance 24). Core restarts its own gateway in two cases:

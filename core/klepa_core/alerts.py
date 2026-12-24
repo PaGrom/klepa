@@ -38,7 +38,7 @@ DEFAULT_LIMITS: dict[str, float] = {
     "host_silent": 3600,
     "host_slow": 3600,  # #840: a gateway that is still coming up after two minutes
     "host_exited": 3600,
-    "host_crashing": 3600,  # #762: it goes by itself again and again; the supervisor says it once per trouble
+    "host_crashing": 0,  # #762: it goes by itself again and again; the supervisor says it once per trouble
     "host_crashes_over": 0,
     "host_crashes_go_on": 0,
     "host_request_refused": 3600,  # #815: the provider takes no request of the conversation, or of this message
@@ -74,6 +74,7 @@ DEFAULT_LIMITS: dict[str, float] = {
     "repair_gave_up": 0,
     "voice_no_transcript": 0,  # #392: once per voice note, by its marker
 }
+WITH_RESUME = ("host_crashes_go_on",)  # its text says to press Resume: the button hangs under it
 DOCUMENTS_GRACE_SECONDS = 300.0
 DENIED = (errno.EPERM, errno.EACCES)
 FULL = (errno.ENOSPC, errno.EDQUOT)
@@ -98,6 +99,8 @@ class Alerts:
         self.clock = clock
         self.limits = DEFAULT_LIMITS if limits is None else limits
         self.documents_grace = documents_grace
+        # the service bot's, once it is made: queues a text with a Resume button, in the caller's transaction
+        self.with_resume: Callable[[str, int, str], object] | None = None
         self._unsent_logged: dict[str, float] = {}
         self._documents_failing_since: float | None = None
         self._documents_failed_at: float | None = None
@@ -127,7 +130,11 @@ class Alerts:
                 "ON CONFLICT(class) DO UPDATE SET last_sent_at=excluded.last_sent_at",
                 (name, now),
             )
-            self.outbox.enqueue_text(f"alert:{name}:{secrets.token_hex(8)}", chat_id, text)
+            key = f"alert:{name}:{secrets.token_hex(8)}"
+            if name in WITH_RESUME and self.with_resume is not None:
+                self.with_resume(key, chat_id, text)
+            else:
+                self.outbox.enqueue_text(key, chat_id, text)
         self.events.log("alert_queued", logged)
         return True
 
