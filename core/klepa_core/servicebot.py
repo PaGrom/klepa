@@ -256,6 +256,8 @@ class ServiceBot:
             if card is not None:
                 self._arrived(card)
             gone = card is not None and card.key is not None and self.outbox.error(card.key) == GONE
+            if card is not None and gone and answer is None and self._answer_is_card(card):
+                gone = False
             here = card is not None and (card.tab == self.outbox.tab(chat_id) or not self.outbox.tabs_known())
             if card is not None and card.message_id is not None and here and not gone and not new:
                 self.outbox.withdraw_edits(chat_id, card.message_id)
@@ -266,16 +268,17 @@ class ServiceBot:
                 if answer is not None:
                     queued = self._queue_with_buttons(answer, chat_id, text)
             else:
-                old = None
+                old, asked = None, answer is not None
                 if card is not None:
                     if card.key is not None and card.message_id is None:
                         if self.outbox.state(card.key) == "SENDING":
                             # it is on its way this very moment
                             return answer is not None and self._queue_with_buttons(answer, chat_id, text)
-                        self.outbox.withdraw(card.key)
+                        if self.outbox.withdraw(card.key) and not card.key.startswith(statuscard.KEY):
+                            asked = True  # an answer that had not left yet: this one is it now
                     old = card.old if gone or card.message_id is None else card.message_id
                 card = StatusCard(self.api.bot_id, chat_id, answer or fresh, old=old)
-                queued = self._queue_with_buttons(answer or fresh, chat_id, text, silent=answer is None)
+                queued = self._queue_with_buttons(answer or fresh, chat_id, text, silent=not asked)
             if queued:
                 card.starting = self._starting()
                 statuscard.save(self.conn, card)

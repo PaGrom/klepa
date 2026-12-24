@@ -228,6 +228,33 @@ async def test_an_answer_still_on_its_way_becomes_the_card_when_it_arrives(stand
     assert stand.pins[-1] == ("pinChatMessage", stand.tg.sent[1]["message"]["message_id"])
 
 
+async def test_a_check_right_after_the_card_was_found_gone_takes_the_answer(stand):
+    """Review of #865: 09:00 came before the loop had looked, and brought the second card after all."""
+    await stand.morning("2026-10-05")
+    gone(stand)
+    await stand.bot.send_status("status:1")
+    await stand.outbox.send_due()
+    await stand.bot.send_daily_line("2026-10-06")
+    await stand.settle()
+    _, answer = stand.tg.sent
+    message = answer["message"]["message_id"]
+    assert stand.pins[1:] == [("pinChatMessage", message)]
+    assert [edit["message_id"] for edit in stand.tg.edited] == [message]
+
+
+async def test_an_answer_replaced_while_it_waits_is_still_an_answer(stand):
+    await stand.morning("2026-10-05")
+    gone(stand)
+    stand.tg.fail("sendMessage", status=429, description="Too Many Requests", retry_after=60)
+    await stand.bot.send_status("status:1")
+    await stand.settle()
+    await stand.bot.send_daily_line("2026-10-06")
+    stand.now += 61
+    await stand.settle()
+    assert len(stand.tg.sent) == 2
+    assert "disable_notification" not in stand.tg.sent[1]["params"]
+
+
 async def test_a_lost_answer_is_not_waited_for(stand):
     await stand.morning("2026-10-05")
     gone(stand)
