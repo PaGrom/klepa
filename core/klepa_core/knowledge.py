@@ -140,6 +140,13 @@ def _written(number: re.Match[str]) -> str:
     return f"{whole}.{cents}" if cents.strip("0") else whole
 
 
+def sum_of(value: str) -> str | None:
+    """The one number of an amount, however its digits are grouped; none when it has no number, several, or a zero."""
+    found = list(_NUMBER.finditer(value))
+    number = _bare(_written(found[0])) if len(found) == 1 else "0"
+    return number if number.strip("0.") else None
+
+
 def _bare(number: str) -> str:
     return number.lstrip("0") or "0"
 

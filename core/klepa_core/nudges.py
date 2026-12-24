@@ -15,7 +15,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import date, datetime, timedelta
 from datetime import time as time_of_day
 
-from . import matters
+from . import matters, payments
 from .aio import sleep_or_stop
 from .buttons import callback_data, named_labels
 from .config import Member
@@ -119,14 +119,31 @@ class Nudges:
     def _text(self, item: int) -> str:
         return str(self.conn.execute("SELECT text FROM item WHERE id = ?", (item,)).fetchone()[0])
 
-    def line(self, text: str, rows: list[sqlite3.Row]) -> str:
-        """Core's line for a bill: its text, and its periods when it has several or a named one."""
-        if len(rows) == 1 and not rows[0]["label"]:
-            return str(self.locale.text("nudge_line").format(text=text))
-        named = self.locale.text("nudge_and").join(
-            str(row["label"] or f"{date.fromisoformat(str(row['due_on'])):%d.%m}") for row in rows
+    def _doubt(self, periods: Sequence[int], before: float | None = None) -> sqlite3.Row | None:
+        """What a silent filing was not sure of about one of a bill's periods (#851): the oldest not asked yet, one a
+        message, so that the bill's button answers it alone. `before`: known when Klepa's words were begun."""
+        return next(
+            (
+                doubt
+                for doubt in payments.doubts(self.conn, periods, ("pending",))
+                if before is None or float(doubt["created_at"]) <= before
+            ),
+            None,
         )
-        return str(self.locale.text("nudge_periods").format(text=text, periods=named))
+
+    def line(self, text: str, rows: list[sqlite3.Row]) -> str:
+        """Core's line for a bill: its text, and its periods when it has several or a named one; with the question
+        whether one of them is paid (#851)."""
+        doubt = self._doubt([int(row["id"]) for row in rows])
+        if len(rows) == 1 and not rows[0]["label"]:
+            line = str(self.locale.text("nudge_line").format(text=text))
+        else:
+            named = self.locale.text("nudge_and").join(self._period(row) for row in rows)
+            line = str(self.locale.text("nudge_periods").format(text=text, periods=named))
+        return line if doubt is None else f"{line}\n{doubt['question']}"
+
+    def _period(self, row: sqlite3.Row) -> str:
+        return str(row["label"] or f"{date.fromisoformat(str(row['due_on'])):%d.%m}")
 
     def _fitted(self, bills: list[str]) -> str:
         """Core's own text: the header and a line per bill, as many as one message holds."""
@@ -153,6 +170,7 @@ class Nudges:
         name = clean(member.name) if member is not None else "the person"
         lines = []
         for line in self._lines(nudge):
+            doubt = self._doubt([int(ident) for ident in json.loads(line["row_ids"])])
             for ident in json.loads(line["row_ids"]):
                 period = self.conn.execute("SELECT * FROM due_period WHERE id = ?", (ident,)).fetchone()
                 if period is None:
@@ -163,6 +181,8 @@ class Nudges:
                 )  # fmt: skip
                 parts = [f"n{line['id']}", str(line["text"]), str(period["label"] or due.isoformat()),
                          f"due {due.isoformat()}", when]  # fmt: skip
+                if doubt is not None and int(doubt["row_id"]) == int(ident):
+                    parts.append(f"maybe paid: {doubt['question']}")
                 lines.append("- " + " | ".join(" ".join(clean(part).split()) for part in parts))
         head = (
             f"The bills {name} pays, this morning ({today.isoformat()} {today.strftime('%A')}). A line per period; "
@@ -262,6 +282,18 @@ class Nudges:
             }
             bills = [self.line(str(line["text"]), rows[int(line["id"])]) for line in kept]
             text = self._fitted(bills)
+        # the questions in it: a bill's button then closes the period asked about and no other, and says which (#851)
+        begun = None if bills or nudge["started_at"] is None else float(nudge["started_at"])
+        asked = {ident: doubt for ident in live if (doubt := self._doubt(live[ident], begun)) is not None}
+        names, only = [], False
+        for line in kept:
+            ident, name = int(line["id"]), str(line["text"])
+            if ident in asked and len(live[ident]) > 1:
+                live[ident], only = [int(asked[ident]["row_id"])], True
+                row = self.conn.execute("SELECT * FROM due_period WHERE id = ?", (live[ident][0],)).fetchone()
+                name = self.locale.text("nudge_periods").format(text=name, periods=self._period(row))
+                name = name.removeprefix("• ")
+            names.append(name)
         key = f"nudge:{nudge['person_id']}:{nudge['day']}"
         sent = 0
         with transaction(self.conn):
@@ -269,12 +301,12 @@ class Nudges:
                 markup, buttons = [], []
                 labels, numbered = named_labels(
                     self.locale.text("nudge_paid_button"),
-                    self.locale.text("nudge_paid_alone"),
-                    [str(line["text"]) for line in kept],
+                    None if only else self.locale.text("nudge_paid_alone"),
+                    names,
                     TEMPLATE_CHARS - len(text) - 2,
                     numbers=True,
                 )
-                if numbered and bills:  # each bill once: its line takes the number
+                if numbered and bills and not only:  # each bill once: its line takes the number
                     text = self._fitted([f"{n}. {bill.removeprefix('• ')}" for n, bill in enumerate(bills, 1)])
                 elif numbered:
                     text = "\n".join([text, "", *numbered])
@@ -288,6 +320,10 @@ class Nudges:
                     )
                 if self.outbox.enqueue_text(key, member.telegram_id, text, reply_markup={"inline_keyboard": markup}):
                     sent = 1
+                    self.conn.executemany(  # asked once: the next morning only reminds
+                        "UPDATE payment_question SET state = 'asked', asked_at = ? WHERE id = ?",
+                        [(now, doubt["id"]) for doubt in asked.values()],
+                    )
                     for token, action in buttons:
                         self.conn.execute(
                             "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) "
@@ -322,7 +358,14 @@ class Nudges:
             for period in json.loads(line["row_ids"]):
                 row = self.conn.execute("SELECT * FROM due_period WHERE id = ?", (period,)).fetchone()
                 if row is not None and row["state"] == "open":
-                    self.reminders.close_occurrence(int(row["item_id"]), str(row["cycle"]), person, now, by_klepa=False)
+                    doubt = next(iter(payments.doubts(self.conn, [int(period)], ("asked",))), None)
+                    self.reminders.close_occurrence(int(row["item_id"]), str(row["cycle"]), person, now, by_klepa=False,
+                                                    evidence=None if doubt is None else doubt["record"])  # fmt: skip
+                    if doubt is not None:
+                        self.conn.execute(
+                            "UPDATE payment_question SET state = 'yes', answered_at = ? WHERE id = ?",
+                            (now, doubt["id"]),
+                        )
         self.outbox.retire_buttons(str(button["outbound_key"]), int(button["chat_id"]), str(button["id"]))
         self.events.log("nudge_paid", {"periods": len(json.loads(line["row_ids"]))})
         return True

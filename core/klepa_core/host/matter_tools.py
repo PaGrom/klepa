@@ -16,7 +16,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
-from .. import first_time, matters, periods
+from .. import first_time, matters, payments, periods
 from ..called import asks_for, is_name_of
 from ..db import transaction
 from ..filing import still_closed
@@ -36,6 +36,7 @@ from ..reminders import EVERY, MAX_REPEATS, QuietHours, ReminderRefused, Reminde
 from ..week import taken_off
 from . import tools
 from .messages import session_start
+from .served import clean
 from .tools import REPEAT_SCHEMA, Caller, Tool, ToolBox, ToolRefused, _record
 from .turns import JOB_PREFIX
 
@@ -324,7 +325,14 @@ def _as_named(reminders: Reminders, row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def item_view(box: ToolBox, item: sqlite3.Row) -> dict[str, Any]:
+# #851: a filing was not sure whether a document pays the period, so it stays open
+MAYBE_PAID = (
+    "not known to be paid. When it matters, read record with get: if it shows this very bill paid, done with id, row "
+    "and evidence; else ask the person"
+)
+
+
+def item_view(box: ToolBox, caller: Caller, item: sqlite3.Row) -> dict[str, Any]:
     reminders = _reminders(box)
     today = reminders.zone_now().date()
     rule = Rule.from_json(item["rule"]) if item["rule"] else Rule("once")
@@ -387,6 +395,13 @@ def item_view(box: ToolBox, item: sqlite3.Row) -> dict[str, Any]:
     if rows:
         view["rows"] = [{"row": f"p{r['id']}", "due_on": r["due_on"], "label": r["label"], "state": r["state"]}
                         for r in rows]  # fmt: skip
+        for doubt in payments.doubts(box.conn, [int(r["id"]) for r in rows]):  # #851
+            if doubt["record_space"] not in caller.spaces:
+                continue
+            for shown_row in view["rows"]:
+                if shown_row["row"] == f"p{doubt['row_id']}":
+                    shown_row["maybe_paid_by"] = {
+                        "record": doubt["record"], "question": clean(doubt["question"]), "say": MAYBE_PAID}  # fmt: skip
     if item["nudge"]:
         view["nudged"] = NUDGED
     if not item["in_summary"]:  # bills PR 3 (#598)
@@ -409,7 +424,7 @@ def _matter_view(box: ToolBox, caller: Caller, matter: sqlite3.Row, items_limit:
             {"id": str(row["id"]), "label": str(row["label"])}
             for row in matters.records_of(box.conn, int(matter["id"]))
         ],
-        "items": [item_view(box, row) for row in items[:items_limit]],
+        "items": [item_view(box, caller, row) for row in items[:items_limit]],
     } | ({"more": len(items) - items_limit} if items_limit is not None and len(items) > items_limit else {})
 
 
@@ -436,7 +451,7 @@ def _matters(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         answer["more_matters"] = len(every) - MATTERS_SHOWN
     if not query:
         loose = matters.items_of(box.conn, None, caller.person_id)
-        answer["loose"] = [item_view(box, row) for row in loose[:LOOSE_SHOWN]]
+        answer["loose"] = [item_view(box, caller, row) for row in loose[:LOOSE_SHOWN]]
         if len(loose) > LOOSE_SHOWN:
             answer["more_loose"] = len(loose) - LOOSE_SHOWN
     return answer
@@ -470,7 +485,7 @@ def _from_documents(box: ToolBox, caller: Caller) -> dict[str, Any]:
             continue
         entry: dict[str, Any] = {
             "told": _reminders(box).moment(_reminders(box)._local(float(notice["created_at"]))),
-            "items": [item_view(box, row) | {"did": did[int(row["id"])]} for row in seen[:LOOSE_SHOWN]],
+            "items": [item_view(box, caller, row) | {"did": did[int(row["id"])]} for row in seen[:LOOSE_SHOWN]],
         }
         if len(seen) > LOOSE_SHOWN:
             entry["more"] = len(seen) - LOOSE_SHOWN
@@ -1235,7 +1250,7 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         if not entries:
             thing = _stands_beside(box, caller, already, text, day, everyone)
             row = box.conn.execute("SELECT * FROM item WHERE id = ?", (thing,)).fetchone()
-            return {"status": "already there", "id": f"i{thing}", "item": item_view(box, row), "say": SAME_NOW}
+            return {"status": "already there", "id": f"i{thing}", "item": item_view(box, caller, row), "say": SAME_NOW}
     alike = [] if params.get("again") else matters.same_items(box.conn, caller.person_id, text, day)
     for_them = [item for item in alike if _among_its_people(reminders, item, entries)]
     alike = [item for item in alike if _same_people(reminders, item, entries)]
@@ -1246,7 +1261,7 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if once_more is not None:  # #800: beside the thing, whose reminders stay
         repeats = once_more["rule"] is not None and Rule.from_json(str(once_more["rule"])).kind != "once"
         if not told_once and not repeats:  # to do until they tick it: that is the thing itself, changed
-            return {"status": "already there", "id": f"i{once_more['id']}", "item": item_view(box, once_more),
+            return {"status": "already there", "id": f"i{once_more['id']}", "item": item_view(box, caller, once_more),
                     "say": SAME_COMES}  # fmt: skip
         alike, private = [], once_more["space_id"] != "shared"
         space = f"personal:{caller.person_id}" if private else "shared"  # it is for the caller alone
@@ -1260,7 +1275,7 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if alike:
         same = _at_its_time(reminders, alike, entries)
         row = box.conn.execute("SELECT * FROM item WHERE id = ?", (same,)).fetchone()
-        answer: dict[str, Any] = {"status": "already there", "id": f"i{same}", "item": item_view(box, row),
+        answer: dict[str, Any] = {"status": "already there", "id": f"i{same}", "item": item_view(box, caller, row),
                                   "say": SAME_ITEM}  # fmt: skip
         if row["matter_id"] is not None or params.get("private"):
             answer["seen_by"] = _item_seen_by(box, caller, same)
@@ -2267,7 +2282,8 @@ def _asked_row(box: ToolBox, item: sqlite3.Row, params: dict[str, Any]) -> int:
 
 def _ask_payment(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     """A payment the record shows whose bill or period is not clear: one question a record, asked of the person the
-    bill reminds (the owner for a household bill) by the notice; a silent filing asks nothing (R2.5)."""
+    bill reminds (the owner for a household bill) by the notice. A silent filing sends nothing (R2.5): its doubt is kept
+    and goes with the bill's first reminder (#851)."""
     if caller.filing is None:
         raise ToolRefused("only a filing asks about a payment")
     question = " ".join(str(params["question"]).split())
@@ -2275,8 +2291,14 @@ def _ask_payment(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         raise ToolRefused(f"question: one short sentence, at most {LINE_CHARS} characters")
     item = _item_row(box, caller, params["item"])
     row = _asked_row(box, item, params)
-    if not caller.filing[3]:
+    state = box.conn.execute("SELECT state FROM due_period WHERE id = ?", (row,)).fetchone()[0]
+    if state != "open":
+        return {"status": f"not asked: p{row} is " + ("paid already" if state == "done" else "over")}
+    fresh = bool(caller.filing[3])
+    if not fresh and not item["nudge"]:  # no bill Klepa reminds of: nothing would ask it
         return {"status": "not asked: a silent filing; it stays open"}
+    if not fresh and payments.asked_before(box.conn, caller.filing[1], row):  # the record filed again
+        return {"status": "asked already: leave it"}
     if box.conn.execute("SELECT 1 FROM payment_question WHERE filing_id = ?", (caller.filing[0],)).fetchone():
         raise ToolRefused("one question per record")
     space = str(item["space_id"])
@@ -2290,8 +2312,9 @@ def _ask_payment(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             "VALUES (?, ?, ?, ?, ?, 'pending', ?)",
             (caller.filing[0], item["id"], row, person, question, box.clock()),
         )
-        _filed(box, caller, "asked", int(item["id"]), row, question)
-    return {"status": "will ask"}
+        if fresh:
+            _filed(box, caller, "asked", int(item["id"]), row, question)
+    return {"status": "will ask" if fresh else "kept: asked with the bill's first reminder while it is open"}
 
 
 def _say_filed(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:

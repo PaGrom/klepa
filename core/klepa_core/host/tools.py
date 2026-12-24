@@ -22,6 +22,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .. import payments
 from ..db import transaction
 from ..events import EventLog
 from ..forgetting import Forgetting
@@ -29,6 +30,7 @@ from ..gatekeeper.drafts import DraftRefused
 from ..gatekeeper.outbox import Outbox
 from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused, normalize
 from ..locale import common_words, day_parts
+from ..matters import item_visible
 from ..merge import reindex, resolve
 from ..modules.schema import is_typed, wanted, yes_or_no
 from ..nudges import NudgeRefused, Nudges
@@ -1362,10 +1364,28 @@ def _settle_record(box: ToolBox, caller: Caller, item: dict[str, Any]) -> None:
         zone = box.knowledge.zone
         today = datetime.fromtimestamp(box.clock(), zone).date()
         item |= settled_of_record(box.conn, caller.person_id, item["id"], today, zone)
+        may = [
+            {"id": f"i{row['id']}", "row": f"p{row['period']}", "text": clean(str(row["text"])),
+             "due_on": str(row["due_on"]), "record": record}
+            for row, record in payments.may_pay(box.conn, item["id"], caller.spaces)
+            if item_visible(box.conn, caller.person_id, row)
+        ]  # fmt: skip
+        if may:
+            item["may_be_paid"] = may
+
+
+# #851: a receipt filed without a word left its bill open; asked, Klepa said that it was paid and left it so
+SAID_MAY_BE_PAID = (
+    "may_be_paid lists open bills that a document here may have paid, by its sum. When record shows that very bill "
+    "paid (the same supplier, after the bill), close it with done (id, row, evidence: record) as you say so. In doubt "
+    "ask the person; never say it is paid and leave it open"
+)
 
 
 def _say_settled(items: Sequence[dict[str, Any]]) -> dict[str, str]:
-    return {"say": SAID_SETTLED} if any("paid" in item or "done" in item for item in items) else {}
+    said = [SAID_SETTLED] if any("paid" in item or "done" in item for item in items) else []
+    said += [SAID_MAY_BE_PAID] if any("may_be_paid" in item for item in items) else []
+    return {"say": ". ".join(said)} if said else {}
 
 
 def _fact_space(box: ToolBox, item: str) -> str:

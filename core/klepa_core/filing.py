@@ -11,6 +11,7 @@ import sqlite3
 from collections.abc import Mapping
 from datetime import UTC, date, datetime, time, timedelta
 
+from . import payments
 from .db import transaction
 from .recurrence import next_date
 
@@ -134,6 +135,7 @@ def catch_up(conn: sqlite3.Connection, today: date, now: float) -> int:
 _LINKED_DAYS = 62  # R2.3: the facts of a thing's other records linked lately, so a bill born after its receipt closes
 _LINKED_RECORDS = 3
 _DONE_SHOWN = 3
+_BILL_FACTS = 15  # of a bill whose sum this record has
 # open items, and done or cancelled ones of the last 62 days (the final review's I4, M10): a second letter about a paid
 # one-off adds it again never, and the turn's text does not grow with history; by the later of an item's day and its
 # last change, so a bill declined last week whose anchor is months old stays in sight (re-review N1)
@@ -342,8 +344,32 @@ def filing_text(conn: sqlite3.Connection, extraction_id: int, names: Mapping[str
         lines += _item_lines(conn, item, names, "")
     if not loose:
         lines.append("- none")
+    lines += _same_sum_lines(conn, str(row["id"]), sender, spaces)
     lines += ["", "The family: " + ", ".join(names.values()) + "."]
     return "\n".join(lines)
+
+
+def _same_sum_lines(conn: sqlite3.Connection, record: str, sender: str, spaces: tuple[str, ...]) -> list[str]:
+    """The open periods whose bill has a sum of this record (#851), with what is known of that bill: the things above
+    show five facts of a linked record, and its total may not be among them."""
+    found = [
+        (row, paper)
+        for row, paper in payments.same_sum(conn, record)
+        if row["space_id"] in spaces and _visible(conn, sender, row)
+    ]
+    if not found:
+        return []
+    named = "; ".join(f"p{row['period']}, by record {paper}" for row, paper in found)
+    lines = ["", f"Open periods whose bill has a sum of this record: {named}"]
+    for paper in dict.fromkeys(paper for _, paper in found):
+        facts = conn.execute(
+            "SELECT statement FROM fact WHERE source_evidence_id = ? AND superseded_by IS NULL AND status != 'hidden' "
+            "AND space_id IN (SELECT value FROM json_each(?)) ORDER BY id LIMIT ?",
+            (paper, json.dumps(spaces), _BILL_FACTS),
+        ).fetchall()
+        if facts:
+            lines.append(f"  record {paper}: " + "; ".join(str(fact[0]) for fact in facts))
+    return lines
 
 
 def _now_of(day: date) -> float:
