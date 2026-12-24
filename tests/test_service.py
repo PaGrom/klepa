@@ -145,7 +145,7 @@ async def test_an_imported_original_is_copied_and_a_resend_is_an_arrival(
     cfg = channel_config()
     init_layout(cfg)
     root = tmp_path / "Family Brain"
-    original(root, "raw/pasha/2026/11/Invoice.pdf", data=b"%PDF-1.4 invoice")
+    original(root, "raw/anton/2026/11/Invoice.pdf", data=b"%PDF-1.4 invoice")
     importer.run(cfg, root)
     fake_tg.add_document(OWNER, "Invoice.pdf", b"%PDF-1.4 invoice")
     await channel_run_until(

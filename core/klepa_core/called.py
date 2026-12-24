@@ -1,5 +1,5 @@
 """#786: whether a person's own words ask for a reminder for a member of the family. A family says a name in its cases,
-by its short forms, and in either script ("Daria" in the config, "to Dasha" in Cyrillic in the chat), so each locale
+by its short forms, and in either script ("Ekaterina" in the config, "to Katya" in Cyrillic in the chat), so each locale
 lists the short names that go together and the endings a name takes. Whole words are compared, never beginnings. A miss
 only costs a button and a false match may let a document set a reminder alone, so in doubt nobody is named: a form that
 is an everyday word too ("doubtful") counts only with a capital letter inside a sentence."""

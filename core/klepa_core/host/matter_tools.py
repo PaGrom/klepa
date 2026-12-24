@@ -161,7 +161,7 @@ def _recipients(box: ToolBox, caller: Caller, who: str) -> list[str]:
         if person.casefold() == wanted or box.names.get(person, "").casefold() == wanted:
             return [person]
     meant = [person for person in everyone if is_name_of(who, box.names.get(person, ""))]
-    if len(meant) == 1:  # as the family says it, in either script: "Dasha" for Daria (#786)
+    if len(meant) == 1:  # as the family says it, in either script: "Katya" for Ekaterina (#786)
         return meant
     refused = "no such member" if not meant else "more than one member may be meant"
     listed = ", ".join(box.names.get(person, person) for person in everyone)

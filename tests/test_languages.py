@@ -268,7 +268,7 @@ def test_serbian_cyrillic_becomes_gajs_latin():
 
     assert latin("љубав њива џеп ђак ћерка чај шума жаба") == "ljubav njiva džep djak ćerka čaj šuma žaba"
     assert latin("Паркинг сервис Београд") == "Parking servis Beograd"
-    assert latin("щука, явка, юла, съезд, Громов") == "ščuka, javka, jula, sezd, Gromov"
+    assert latin("щука, явка, юла, съезд, Орлов") == "ščuka, javka, jula, sezd, Orlov"
     assert latin("parking 2026") == "parking 2026"
 
 
@@ -279,7 +279,7 @@ def test_serbian_cyrillic_becomes_gajs_latin():
         ("Parking servis, uplatom do 03.12.2026", "паркинг"),
         ("Решење о боравку", "resenje"),
         ("Rešenje o boravku", "решење"),
-        ("Громов Павел", "gromov"),
+        ("Орлов Иван", "orlov"),
     ],
 )
 def test_cyrillic_and_latin_find_each_other(core_db, written, stem):
