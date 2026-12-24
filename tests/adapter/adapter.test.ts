@@ -4360,6 +4360,19 @@ test("before the person said yes to a server nothing but a password alone is hel
   rmSync(over, { recursive: true });
 });
 
+test("what was sent before the yes and comes after it is held back as before it", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const pressed = { pressed: true, since: now - 600, asked: now + 60, until: now + 1800, late: now + 90000 };
+  for (const more of [{ form: "word", pattern: "[!-~]{8,64}" }, { form: "pattern" }]) {
+    const dir = spoolDir();
+    await waiting(dir, chatWaits({ ...pressed, ...more }), async ({ say }) => {
+      for (const text of ["K9!any-pass", "abcd efgh ijkl mnop"]) assert.equal((await say(text))?.handled, true, text);
+      assert.equal(await say("available"), undefined);
+    });
+    rmSync(dir, { recursive: true });
+  }
+});
+
 test("a day after a yes with a known form, only the secret alone is held back", async () => {
   const dir = spoolDir();
   const now = Math.floor(Date.now() / 1000);

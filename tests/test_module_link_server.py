@@ -170,6 +170,7 @@ async def test_a_second_ask_for_the_same_changes_nothing(stand):
     stand.time += 60
     text = await stand.ask_to_link("one moment")
     assert "question is in the chat already" in text
+    assert "cancel" in text  # the way out, should it not be there
     assert stand.press()
     said = stand.said()
 
@@ -311,10 +312,11 @@ async def test_a_turn_that_read_outside_text_cannot_link(stand):
 
 
 async def test_it_works_only_in_the_persons_own_chat(stand):
-    with pytest.raises(ToolRefused, match="own chat"):
-        await stand.hub.call(
-            "member", "run-1", "demo_link", json.dumps({"address": ANN}), chat_id=OWNER, said=lambda: ANN
-        )
+    args = json.dumps({"address": ANN})
+    for _ in range(2):  # nor with an ask open in it: nobody should send a password to a group
+        with pytest.raises(ToolRefused, match="own chat"):
+            await stand.hub.call("member", "run-1", "demo_link", args, chat_id=-100, said=lambda: ANN)
+        await stand.ask_to_link()
 
 
 async def test_what_the_model_is_told_of_the_tool(stand):

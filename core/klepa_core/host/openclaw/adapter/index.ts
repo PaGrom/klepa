@@ -774,6 +774,8 @@ export class Waits {
     const late = wait.since <= sent && sent <= wait.late;
     const known = () => ascii && Waits.matches(wait.pattern, line);
     if (wait.pressed === false) return now && (Waits.isMixed(line) || known());
+    // sent before the yes: held back as then, whatever the service's own form is
+    if (wait.pressed && wait.since <= sent && sent < wait.asked) return Waits.isMixed(line) || Waits.matches(ANY_LETTERS, line);
     if (wait.form === "word") return now ? Waits.isWord(line) || Waits.holdsMixed(plain) : late && Waits.isMixed(line);
     if (wait.form !== undefined && !now) return late && known();
     let whole = true; // a pattern this side cannot read: anything may be it
@@ -828,6 +830,7 @@ export class Waits {
 }
 
 const MISTYPED_CHARS = 100; // modules/link.py's
+const ANY_LETTERS = "[a-z]{4}[ -]?[a-z]{4}[ -]?[a-z]{4}[ -]?[a-z]{4}"; // Core's, too
 
 const MESSAGE_CACHE = Symbol.for("openclaw.telegram.messageCacheBuckets"); // OpenClaw 2026.12.16's own name
 const SECRETS = Symbol.for("klepa-adapter.secrets");

@@ -124,6 +124,7 @@ class Linking:
         module = self.store.get(module_id)
         if module is None or module.connect is None:
             raise ValueError("no module that links")
+        self._own_chat(person_id, chat_id)
         if (there := self._asked_already(person_id, module_id, address, named)) is not None:
             return there
         ask = secrets.token_hex(8)
@@ -156,7 +157,10 @@ class Linking:
                 f"alone in a message. To leave it they write: {self.locale.cancel_words[0]}."
             )
         if "server" in plain:
-            return "The question is in the chat already, with its buttons: they press Yes or No there."
+            return (
+                "The question is in the chat already, with its buttons: they press Yes or No there. If they do not see "
+                f"it, they write {self.locale.cancel_words[0]}, and then ask anew."
+            )
         if state["ask"] in self._searching:
             return "The server is being looked for right now. Klepa's own message comes within a minute."
         return None
@@ -170,9 +174,12 @@ class Linking:
             return None
         return _plain(wait).get("address")
 
-    def _open(self, person_id: str, chat_id: int, module_id: str, plain: Mapping[str, Any], secret: Field) -> None:
+    def _own_chat(self, person_id: str, chat_id: int) -> None:
         if self.people.get(chat_id) != person_id:
             raise ToolRefused("That works only in the person's own chat with Klepa.", reason="module link chat")
+
+    def _open(self, person_id: str, chat_id: int, module_id: str, plain: Mapping[str, Any], secret: Field) -> None:
+        self._own_chat(person_id, chat_id)
         now = self.clock()
         asked = since = now
         before = self._wait(person_id)
