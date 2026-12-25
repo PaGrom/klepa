@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import re
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -25,6 +27,8 @@ from typing import Any
 import aiohttp
 
 from .runtime import OPENCLAW_VERSION, HostRuntimeError
+
+log = logging.getLogger(__name__)
 
 PROTOCOL = 4
 # the least a method needs (OpenClaw's method scopes); one that is not here is not Core's to call
@@ -42,7 +46,10 @@ SCOPES = {
 CAPS = ["ultrafast", "question-form-message", "session-scoped-events"]
 MAX_ANSWER_BYTES = 32 * 1024 * 1024  # above the gateway's own limit of 25 MB; aiohttp's is 4
 CLOSE_SECONDS = 1.0  # for the gateway's goodbye, once the answer is there
+FOLLOW_SECONDS = 1800.0  # for the end of a run the gateway accepted: it may wait behind the chat's other turns
 STARTING = "startup-sidecars"  # OpenClaw's reason for "not yet"
+
+_following: set[asyncio.Task[None]] = set()  # kept till they end: the loop holds tasks only weakly
 
 
 @dataclass(frozen=True)
@@ -90,15 +97,43 @@ async def call(
     return await _Call(gateway, method, params, expect_final).made_within(seconds)
 
 
+async def call_followed(
+    gateway: Gateway, params: Mapping[str, Any], *, seconds: float, ended: Callable[[dict[str, Any]], None]
+) -> dict[str, Any]:
+    """An `agent` call: the gateway's word that it accepted the run. The connection stays open behind it, for `ended`
+    gets the run's last frame, which alone says how the send of its answer ended (#797). A connection that closes
+    before says nothing: no request is made twice for it."""
+    return await _Call(gateway, "agent", params, False, ended).made_within(seconds)
+
+
+# OpenClaw's error of a send names the call and Telegram's answer to it (grammY's words). 408 and 429 are no refusals
+_REFUSED = re.compile(r"Call to 'send\w+' failed! \(4(?!08|29)\d\d: ")
+
+
+def telegram_refused(frame: Mapping[str, Any]) -> bool:
+    """The last frame of a run says that Telegram refused a message of its answer. A lost connection, or an error of
+    Telegram's own, is none: the message may have arrived."""
+    return _REFUSED.search(str(_object(frame.get("error")).get("message"))) is not None
+
+
 def call_blocking(gateway: Gateway, method: str, params: Mapping[str, Any], *, seconds: float) -> dict[str, Any]:
     """`call` from a worker thread, which has no event loop (host/sessions.py)."""
     return asyncio.run(call(gateway, method, params, seconds=seconds))
 
 
 class _Call:
-    def __init__(self, gateway: Gateway, method: str, params: Mapping[str, Any], expect_final: bool) -> None:
+    def __init__(
+        self,
+        gateway: Gateway,
+        method: str,
+        params: Mapping[str, Any],
+        expect_final: bool,
+        ended: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
         self.gateway, self.method, self.params, self.expect_final = gateway, method, params, expect_final
         self.sent = False
+        self.ended = ended
+        self.asked = ""  # the id of the last request
 
     def _error(self, code: str, message: str) -> GatewayCallError:
         return GatewayCallError(self.method, code, message, sent=self.sent)
@@ -109,10 +144,17 @@ class _Call:
         except (OSError, UnicodeDecodeError) as exc:
             raise self._error("NO_TOKEN", f"the gateway's token: {type(exc).__name__}") from None
         session = aiohttp.ClientSession(trust_env=False)  # never through a proxy of the environment
+        followed = False
         try:
             async with asyncio.timeout(seconds):
                 ws = await self._connected(session, token)
                 answer = await self._answered(ws)
+            if self.ended is not None and answer.get("status") == "accepted":
+                task = asyncio.create_task(self._follow(session, ws, self.ended))
+                _following.add(task)
+                task.add_done_callback(_following.discard)
+                followed = True
+                return answer
             await ws.close()  # outside the call's time: the answer counts, however the goodbye goes
             return answer
         except TimeoutError:
@@ -121,6 +163,28 @@ class _Call:
             raise self._error("CLOSED", f"the gateway closed the connection ({exc.code})") from None
         except (aiohttp.ClientError, OSError) as exc:
             raise self._error("UNREACHABLE", type(exc).__name__) from None
+        finally:
+            if not followed:
+                await session.close()
+
+    async def _follow(
+        self,
+        session: aiohttp.ClientSession,
+        ws: aiohttp.ClientWebSocketResponse,
+        ended: Callable[[dict[str, Any]], None],
+    ) -> None:
+        try:
+            async with asyncio.timeout(FOLLOW_SECONDS):
+                while True:
+                    frame = await self._frame(ws)
+                    if frame.get("type") == "res" and frame.get("id") == self.asked:
+                        break
+            ended(frame)
+            await ws.close()
+        except (TimeoutError, _Closed, GatewayCallError, aiohttp.ClientError, OSError):
+            pass  # not known: whoever asked goes by what the plugin reports
+        except Exception as exc:
+            log.warning("the end of a run could not be taken: %s", type(exc).__name__)  # it may carry a person's words
         finally:
             await session.close()
 
@@ -201,7 +265,7 @@ class _Call:
         self, ws: aiohttp.ClientWebSocketResponse, method: str, params: Mapping[str, Any], *, final: bool = False
     ) -> dict[str, Any]:
         """One request, and the answer to it: events and other answers are passed over."""
-        asked = str(uuid.uuid4())
+        self.asked = asked = str(uuid.uuid4())
         await ws.send_str(json.dumps({"type": "req", "id": asked, "method": method, "params": params}))
         while True:
             frame = await self._frame(ws)

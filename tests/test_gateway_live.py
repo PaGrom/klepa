@@ -2409,6 +2409,83 @@ async def test_channel_an_answer_telegram_refuses_is_given_once_more(stand_args,
         assert row["answered_at"] is not None
 
 
+class Failing(dict):
+    """Telegram's answers to the next sendMessage calls of the bot, one by one; None lets a call through."""
+
+    def __init__(self, *answers):
+        super().__init__()
+        self.answers = list(answers)
+
+    def get(self, method, default=None):
+        if method != "sendMessage" or not self.answers:
+            return super().get(method, default)
+        answer = self.answers.pop(0)
+        base = {"status": 400, "description": "Bad Request: refused by the test", "retry_after": None, "drop": False}
+        return None if answer is None else [base | {"stall": False, "file_id": None} | answer]
+
+
+@pytest.mark.parametrize("fails", ["the first", "both", "its connection"])
+async def test_channel_an_answer_of_a_turn_core_started_is_given_once_more_when_telegram_refused_it(
+    stand_args, fake_model, fails
+):
+    """#797: OpenClaw tells the plugin of a refused send and of one whose connection broke in the same words; the end
+    of the run says which it was. The second answer refused too, the person is told soon. A send that Telegram may have
+    taken is not made again."""
+    fake_model.script = lambda request: fakemodel.Say("ANSWER")
+    lost = {"the first": [{}], "both": [{}, {}], "its connection": [{"drop": True}]}[fails]
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        live.telegram.failures = Failing({}, *lost)  # the first answer is OpenClaw's own turn's: Core's runs follow
+        live.telegram.add_text(MEMBER, "a question")
+        note = live.cfg.locale.text("message_lost")
+        if fails != "its connection":
+            await wait_until(lambda: live.sent(), timeout=180)
+        await asyncio.sleep(45)
+        assert live.sent() == {"the first": ["ANSWER"], "both": [note], "its connection": []}[fails]
+        assert live.telegram.failures.answers == []
+        assert events(live.cfg).count("message_replayed") == (1 if fails == "its connection" else 2)
+
+
+async def test_channel_a_text_written_right_after_a_pause_is_answered_behind_those_of_the_pause(
+    stand_args, fake_model, monkeypatch
+):
+    """#818: what came in the pause is still kept when it is over. The next text, in the chat itself, is of the same
+    conversation as Klepa's tab: OpenClaw gets no turn of it, and Core starts all three in their order."""
+    from klepa_core.host.replay import Replay
+
+    fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}", delay=2)
+    stand_args[2].has_topics_enabled = True
+    wait = {"on": True}
+    real = Replay.tick
+
+    async def tick(self):
+        if not wait["on"]:
+            await real(self)
+
+    monkeypatch.setattr(Replay, "tick", tick)
+    async with channel_stand(stand_args, fake_model, one_bot=True) as live:
+        await channel_open(live)
+        await press_status(live, live.cfg.locale.service_text("pause_button"))
+        await wait_until(lambda: live.state() == "HOLD", timeout=60)
+        thread = chat_topic(live, OWNER) or seed_chat_topic(live, chat=OWNER)
+        for said in ("the first", "the second"):
+            live.telegram.add_text(OWNER, said, message_thread_id=thread, is_topic_message=True)
+        await wait_until(lambda: unanswered_texts(live) == 2, timeout=60)
+        await press_status(live, live.cfg.locale.service_text("resume_button"))
+        await wait_until(lambda: live.state() == "RUNNING", timeout=120)
+        live.telegram.add_text(OWNER, "the third")
+        await wait_until(lambda: unanswered_texts(live) == 3, timeout=60)
+        await asyncio.sleep(5)
+        said = ("the first", "the second", "the third")
+        assert not [text for text in live.sent() if text.startswith("ANSWER to")]
+        wait["on"] = False
+        await wait_until(lambda: unanswered_texts(live) == 0, timeout=180)
+        await asyncio.sleep(10)
+        answers = [text for text in live.sent() if text.startswith("ANSWER to")]
+        assert len(answers) == 3, answers
+        assert all(answer.endswith(text) for answer, text in zip(answers, said, strict=True)), answers
+
+
 async def test_channel_a_gateway_killed_before_core_has_the_message_brings_it_again(
     stand_args, fake_model, monkeypatch
 ):

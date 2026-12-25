@@ -867,6 +867,21 @@ def _agent_rpc(cfg: Config) -> Callable[[dict[str, object]], Awaitable[dict[str,
     return rpc
 
 
+def _turn_rpc(cfg: Config, turns: TurnRegistry) -> Callable[[dict[str, object]], Awaitable[dict[str, object]]]:
+    """The same for a person's turn that Core starts, whose answer OpenClaw sends: Core also hears whether Telegram
+    refused it, which the plugin is not told (#797)."""
+    gateway = _own_gateway(cfg)
+
+    async def rpc(params: dict[str, object]) -> dict[str, object]:
+        def ended(frame: dict[str, Any]) -> None:
+            if gatewaycall.telegram_refused(frame):
+                turns.send_refused(str(params["idempotencyKey"]))
+
+        return await gatewaycall.call_followed(gateway, params, seconds=AGENT_CALL_SECONDS, ended=ended)
+
+    return rpc
+
+
 def _notes_search(cfg: Config) -> Callable[[str, str], Awaitable[dict[str, Any]]]:
     """The gateway's own search of an agent's notes (#627). `minScore`: a piece that holds the line but scores low must
     not be left out, or it would read as gone."""
@@ -917,7 +932,7 @@ def _replay(
     cfg.spool_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     cfg.spool_dir.chmod(0o700)
     supervisor, adapter = host.supervisor, host.adapter
-    rpc = _agent_rpc(cfg)
+    rpc = _turn_rpc(cfg, adapter.turns)
 
     def ready() -> bool:  # and not while a restore's forget waits (1b-7a, F5)
         gate = supervisor.channel
@@ -981,7 +996,8 @@ def _file_turns(
         return supervisor.state is GatewayState.RUNNING and gate is not None and gate.is_open
 
     return FileTurns(
-        conn, host.queue, adapter.turns, journal, _agent_rpc(cfg), events, ready, lambda: adapter.boots.boot_id,
+        conn, host.queue, adapter.turns, journal, _turn_rpc(cfg, adapter.turns), events, ready,
+        lambda: adapter.boots.boot_id,
         holding=lambda: supervisor.paused, zone=ZoneInfo(cfg.timezone),
     )  # fmt: skip
 
@@ -1578,6 +1594,7 @@ async def run_service(
                     host.adapter.replay.held = functools.partial(_spool_held, cfg, outbox, alerts)  # #307, #371
                     host.adapter.intake.pressed = host.adapter.replay.press  # 1b-8 (#350): a quick answer at once
                     host.adapter.intake.running_time = host.adapter.replay.running_time
+                    host.adapter.intake.before = host.adapter.replay.before  # #818: behind what waits already
                     host.adapter.intake.agents = host.adapter.turns.agents
                     host.adapter.intake.updates = _raw_updates(cfg)  # #353, #364: a file's own name and size
                     host.adapter.intake.received = _received_at(cfg)  # #859

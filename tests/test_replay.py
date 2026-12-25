@@ -22,6 +22,8 @@ from klepa_core.host.intake import ChannelIntake
 from klepa_core.host.ledger import MISS_MOST_SECONDS, Ledger
 from klepa_core.host.queue import FORWARDED_MARK, UNSURE_MARK, HostQueue
 from klepa_core.host.replay import (
+    BEHIND_SECONDS,
+    ENDED_GRACE_SECONDS,
     HELD_SECONDS,
     HOLD_AFTER_SECONDS,
     PRUNE_SECONDS,
@@ -1293,3 +1295,252 @@ async def test_whoever_starts_what_waited_can_have_the_too_old_skipped_first(sta
     stand.replay.skip_too_old()
     await stand.replay.tick()
     assert looked == [stand.clock()] * 2
+
+
+# ---- #797: the answer of a run Core made itself did not leave ----
+def sent_in_vain(stand, run_id, refused=True):
+    """The run ended well, which closed its message, and then its answer did not leave."""
+    came(stand, run_id)
+    stand.turns.close(run_id)
+    stand.turns.reopen(run_id, refused=refused)
+
+
+def keys(stand):
+    return [call["idempotencyKey"] for call in stand.calls]
+
+
+async def test_a_text_core_ran_itself_gets_a_second_try_and_then_its_person_is_told_at_once(stand, core_db):
+    row_id = await stand.message()
+    await stand.replay.press(5010)
+    ledger = ledger_of(stand, core_db[0])
+    ledger.gone = stand.replay.gone
+    sent_in_vain(stand, f"replay-{row_id}")
+    stand.later(ENDED_GRACE_SECONDS)
+    for _ in range(3):
+        assert ledger.sweep() == 0
+        await stand.replay.tick()
+    assert keys(stand) == [f"replay-{row_id}", f"replay-{row_id}-again"]
+    assert stand.calls[1]["message"] == stand.calls[0]["message"]
+    sent_in_vain(stand, f"replay-{row_id}-again")
+    stand.later(ENDED_GRACE_SECONDS)
+    await stand.replay.tick()
+    assert ledger.sweep() == 1  # long before the ledger's ten minutes
+    assert ledger.sweep() == 0
+    assert len(stand.calls) == 2
+
+
+async def test_an_answer_that_was_only_a_records_id_is_asked_for_again(stand):
+    """The plugin stops it before the run's end is heard (#357): the end closes nothing then."""
+    row_id = await stand.message()
+    await stand.replay.press(5010)
+    came(stand, f"replay-{row_id}")
+    assert stand.turns.reopen(f"replay-{row_id}", refused=True) is None
+    stand.turns.close(f"replay-{row_id}", quiet=True)
+    stand.later(ENDED_GRACE_SECONDS)
+    await stand.replay.tick()
+    assert keys(stand) == [f"replay-{row_id}", f"replay-{row_id}-again"]
+
+
+async def test_a_send_whose_outcome_is_not_known_is_no_failure(stand, core_db):
+    """Telegram may have the answer: no second one, and the ledger's ten minutes as before."""
+    row_id = await stand.message()
+    await stand.replay.press(5010)
+    ledger = ledger_of(stand, core_db[0])
+    ledger.gone = stand.replay.gone
+    sent_in_vain(stand, f"replay-{row_id}", refused=False)
+    stand.turns.reopen(f"replay-{row_id}", refused=True)  # a later part's, which says nothing of the first
+    for _ in range(100):
+        stand.later(5)
+        await stand.replay.tick()
+        assert ledger.sweep() == 0
+    assert keys(stand) == [f"replay-{row_id}"]
+
+
+async def test_a_second_answer_of_unknown_outcome_tells_nobody_at_once(stand, core_db):
+    """Also when the calls for the second try had all failed before the gateway ran it after all."""
+    row_id = await stand.message()
+    await stand.replay.press(5010)
+    sent_in_vain(stand, f"replay-{row_id}")
+    stand.later(ENDED_GRACE_SECONDS)
+    await stand.replay.tick()
+    stand.conn.execute("UPDATE host_message SET replayed_at = 0")
+    sent_in_vain(stand, f"replay-{row_id}-again", refused=False)
+    ledger = ledger_of(stand, core_db[0])
+    ledger.gone = stand.replay.gone
+    assert not stand.replay.gone(stand.row())
+    assert ledger.sweep() == 0
+
+
+@pytest.mark.parametrize("one_message", [True, False])
+async def test_a_refusal_of_telegrams_counts_for_an_answer_in_one_message(stand, one_message):
+    """The plugin hears only that the send failed; the run's end told Core that Telegram refused it. Of an answer in
+    several messages the first ones may have arrived."""
+    row_id = await stand.message()
+    await stand.replay.press(5010)
+    came(stand, f"replay-{row_id}")
+    stand.turns.send_refused(f"replay-{row_id}")
+    stand.later(60)
+    await stand.replay.tick()
+    assert len(stand.calls) == 1  # OpenClaw may still send it by itself
+    stand.turns.reopen(f"replay-{row_id}", one_message=one_message)
+    stand.later(ENDED_GRACE_SECONDS)
+    await stand.replay.tick()
+    assert len(stand.calls) == 1 + one_message
+
+
+async def test_a_part_that_arrives_behind_one_that_did_not_is_the_answer(stand):
+    row_id = await stand.message()
+    await stand.replay.press(5010)
+    came(stand, f"replay-{row_id}")
+    stand.turns.reopen(f"replay-{row_id}", refused=True)
+    stand.turns.arrived_after_all(f"replay-{row_id}")
+    stand.later(60)
+    await stand.replay.tick()
+    assert len(stand.calls) == 1
+    assert stand.row()["answered_at"] is not None
+
+
+async def test_an_answer_of_which_a_part_arrived_is_not_given_again(stand):
+    row_id = await stand.message()
+    await stand.replay.press(5010)
+    stand.turns.reply_sent(f"replay-{row_id}")
+    sent_in_vain(stand, f"replay-{row_id}")
+    stand.later(60)
+    await stand.replay.tick()
+    assert keys(stand) == [f"replay-{row_id}"]
+
+
+# ---- #818: a text written while an older one of the conversation is still kept waits behind it ----
+def one_by_one(stand):
+    stand.intake.before = stand.replay.before
+
+
+async def kept(stand, *messages):
+    """Texts that came while Klepa could start no turn."""
+    stand.intake.holding = lambda: True
+    for message_id in messages:
+        assert await stand.intake.dispatch(facts(f"text {message_id}", message_id=message_id)) is True
+    stand.intake.holding = lambda: False
+
+
+async def test_a_text_written_after_a_pause_goes_behind_what_was_kept_in_it(stand):
+    one_by_one(stand)
+    await kept(stand, 10, 11)
+    assert await stand.intake.dispatch(facts("text 12", message_id=12)) is True  # OpenClaw runs no turn of it
+    stand.fail = True
+    await stand.replay.tick()  # the gateway does not take the first: the others wait for it
+    stand.fail = False
+    assert await stand.intake.dispatch(facts("text 13", message_id=13)) is True
+    stand.later(RETRY_SECONDS[0])
+    await stand.replay.tick()
+    assert keys(stand) == [f"replay-{stand.row(message_id)['id']}" for message_id in (10, 11, 12, 13)]
+    assert await stand.intake.dispatch(facts("text 14", message_id=14)) is False  # nothing is kept: as ever
+
+
+async def test_a_text_goes_behind_one_that_is_open_again(stand):
+    """#815: a message a repair opened again has a run already. So has one whose answer did not leave."""
+    one_by_one(stand)
+    stand.run("run-1", await stand.message(), ended=True)
+    assert await stand.intake.dispatch(facts("text 11", message_id=11)) is True
+    assert await stand.replay.release(MEMBER) is False  # the end of its run was a moment ago
+    stand.later(ENDED_GRACE_SECONDS)
+    assert await stand.replay.release(MEMBER) is True
+    assert await stand.replay.release(MEMBER) is True
+    assert await stand.replay.release(MEMBER) is False
+    assert keys(stand) == [f"replay-{stand.row(message_id)['id']}" for message_id in (10, 11)]
+
+
+async def test_a_press_goes_behind_what_is_kept_too(stand):
+    one_by_one(stand)
+    await kept(stand, 10)
+    a_press(stand)
+    assert await stand.replay.press(77) is False
+    await stand.replay.tick()
+    assert [call["message"].splitlines()[-1] for call in stand.calls] == ["text 10", "Yes"]
+
+
+async def test_a_text_of_another_conversation_waits_for_nobody(stand):
+    topic_table(stand.journal.conn, (MEMBER, "house", 77))
+    one_by_one(stand)
+    await kept(stand, 10)
+    assert await stand.intake.dispatch(facts("text 11", message_id=11, thread_id=77)) is False
+
+
+async def test_a_kept_text_that_never_gets_its_turn_blocks_nobody_for_good(stand, monkeypatch):
+    """Its wait has an end, by the gateway's running time; and whoever writes after that does not wait at all."""
+    one_by_one(stand)
+    await kept(stand, 10)
+    stand.intake.own.clear()  # a Core started since, and something runs in the chat for ever
+    stand.run("job-1", None)
+    stand.conn.execute("UPDATE host_run SET expires_at = expires_at + 1e6")
+    assert await stand.intake.dispatch(facts("text 11", message_id=11)) is True
+    stand.ready = False
+    for _ in range(100):
+        stand.later(5)
+        await stand.replay.tick()
+    stand.ready = True
+    await stand.replay.tick()
+    for _ in range(int(BEHIND_SECONDS / 5) - 2):
+        stand.later(5)
+        await stand.replay.tick()
+    assert stand.calls == []
+    for _ in range(2):
+        stand.later(5)
+        await stand.replay.tick()
+    assert keys(stand) == [f"replay-{stand.row(11)['id']}"]
+    assert await stand.intake.dispatch(facts("text 12", message_id=12)) is False
+    assert stand.row(10)["replayed_at"] is None  # and it still has its own turn to come
+
+
+async def test_the_time_a_persons_turn_takes_does_not_count_against_a_kept_text(stand):
+    one_by_one(stand)
+    await kept(stand, 10)
+    stand.intake.own.clear()
+    stand.run("run-long", None)
+    assert await stand.intake.dispatch(facts("text 11", message_id=11)) is True
+    for _ in range(int(BEHIND_SECONDS / 5) + 5):
+        stand.later(5)
+        await stand.replay.tick()
+    assert stand.calls == []
+    stand.turns.ended("run-long")
+    stand.later(SPOOL_GRACE_SECONDS)
+    await stand.replay.tick()
+    assert keys(stand) == [f"replay-{stand.row(message_id)['id']}" for message_id in (10, 11)]
+
+
+async def test_a_text_core_fails_at_holds_up_no_other_chat_and_is_told_lost(stand, core_db, monkeypatch):
+    """Before, the replay of everybody ended at it, at every tick, and the ledger never told its person."""
+    one_by_one(stand)
+    await kept(stand, 10)
+    assert await stand.intake.dispatch(facts("text 11", message_id=11)) is True
+    real = stand.replay._replay
+
+    async def broken(row):
+        if row["message_id"] == 10:
+            raise ValueError("no such text")
+        return await real(row)
+
+    monkeypatch.setattr(stand.replay, "_replay", broken)
+    ledger = ledger_of(stand, core_db[0])
+    for _ in range(int(HOLD_AFTER_SECONDS / 5) + 2):
+        await stand.replay.tick()
+        assert ledger.sweep() == 0
+        stand.later(5)
+    assert keys(stand) == [f"replay-{stand.row(11)['id']}"]
+    stand.turns.close(keys(stand)[0])
+    while stand.clock() - NOW < 600:
+        assert ledger.sweep() == 0
+        await stand.replay.tick()
+        stand.later(5)
+    assert ledger.sweep() == 1
+    assert stand.row(10)["missed_at"] is not None
+
+
+async def test_what_is_kept_in_memory_of_texts_goes_with_them(stand):
+    one_by_one(stand)
+    await kept(stand, 10, 11)
+    stand.conn.execute("UPDATE host_message SET answered_at = 1 WHERE message_id = 10")
+    stand.ready = False
+    stand.later(PRUNE_SECONDS)
+    await stand.replay.tick()
+    assert stand.intake.own == {int(stand.row(11)["id"])}
