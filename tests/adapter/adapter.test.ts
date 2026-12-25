@@ -1833,6 +1833,27 @@ test("replies of one text are told by their own runs, in the order they were mad
   }
 });
 
+test("a sent answer says that it may have gone as several messages (#383)", async () => {
+  const { core, hooks, admit, cleanup } = sending();
+  try {
+    const chat = "333044";
+    const ctx = { conversationId: `telegram:${chat}` };
+    for (const [runId, reply] of [["short-1", "Done"], ["long-1", "word ".repeat(400)]] as const) {
+      await admit(runId, chat);
+      hooks.reply_payload_sending({ payload: { text: reply }, runId }, ctx);
+      await hooks.message_sent({ success: true, content: reply, to: chat, messageId: 901 }, { conversationId: chat });
+    }
+    await settle();
+    await settle();
+    assert.deepEqual(
+      core.seen.filter((m) => m.type === "turn_sent").map((m) => [m.run_id, m.message_id, m.in_parts]),
+      [["short-1", "901", undefined], ["long-1", "901", true]],
+    );
+  } finally {
+    cleanup();
+  }
+});
+
 test("a failed send says whether the answer was one message (#797)", async () => {
   const { core, hooks, admit, cleanup } = sending();
   try {

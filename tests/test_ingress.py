@@ -8,7 +8,7 @@ import pytest
 
 from helpers import MEMBER, OWNER
 from klepa_core.botapi import LOCAL_MAX_BYTES
-from klepa_core.host.ingress import IngressWatch, read_album, read_later, read_received, read_update
+from klepa_core.host.ingress import IngressWatch, read_album, read_last_sent, read_later, read_received, read_update
 
 MB = 1024 * 1024
 # OpenClaw 2026.10.33's table, as its state database holds it
@@ -199,13 +199,41 @@ def test_when_openclaw_took_an_update_in_is_known_in_seconds(db):
     assert read_received(path, 914022685) is None
 
 
+def test_the_last_message_openclaw_sent_into_a_chat_behind_another(tmp_path):
+    """#383: a long answer's last part, by the ids OpenClaw's Telegram channel keeps of what it sent."""
+    path = tmp_path / "openclaw.sqlite"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE plugin_state_entries (plugin_id TEXT NOT NULL, namespace TEXT NOT NULL, entry_key TEXT NOT NULL, "
+        "value_json TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER, "
+        "PRIMARY KEY (plugin_id, namespace, entry_key)) STRICT"
+    )
+    now = int(time.time() * 1000)
+    sent = "telegram.sent-messages"
+    for number, (plugin, space, chat, message, at) in enumerate((
+        ("telegram", sent, "222222", "99", now), ("telegram", sent, "222222", "100", now),
+        ("telegram", sent, "222222", "101", now), ("telegram", sent, "111111", "105", now),
+        ("telegram", sent, "222222", "900", now - 3_600_000), ("telegram", "another", "222222", "901", now),
+        ("another", sent, "222222", "902", now),
+    )):  # fmt: skip
+        value = json.dumps({"scopeKey": "k", "chatId": chat, "messageId": message, "timestamp": at})
+        conn.execute("INSERT INTO plugin_state_entries VALUES (?, ?, ?, ?, ?, NULL)",
+                     (plugin, space, str(number), value, at))  # fmt: skip
+    conn.commit()
+    assert read_last_sent(path, 222222, 99) == 101
+    assert read_last_sent(path, 222222, 101) is None  # it is the last itself
+    assert read_last_sent(path, 333333, 1) is None
+
+
 def test_no_table_or_no_database_reads_nothing(tmp_path):
+    assert read_last_sent(tmp_path / "missing.sqlite", 1, 1) is None
     assert read_update(tmp_path / "missing.sqlite", 1) is None
     assert read_received(tmp_path / "missing.sqlite", 1) is None
     path = tmp_path / "openclaw.sqlite"
     sqlite3.connect(path).close()
     assert read_update(path, 1) is None
     assert read_received(path, 1) is None
+    assert read_last_sent(path, 1, 1) is None
 
 
 def test_an_albums_parts_are_read_in_their_messages_order(db):

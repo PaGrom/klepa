@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..buttons import button_id, callback_data
 from ..gatekeeper.outbox import Outbox
+from .turns import JOB_PREFIX
 
 if TYPE_CHECKING:
     from ..gatekeeper.intake import Classified
@@ -66,6 +67,8 @@ class QuickAnswers:
         self.queue = queue  # a press reaches the model as the person's message
         self.clock = clock
         self._offered: dict[tuple[int, int], tuple[float, list[str], str]] = {}
+        # the last message OpenClaw sent into a chat after this one (ingress.read_last_sent); None: it is the last
+        self.sent_after: Callable[[int, int], int | None] = lambda chat, message: None
 
     def offer(self, chat_id: int, reply_to: int, labels: Sequence[str], run: str = "") -> None:
         """The answer of this run of the model's to this message of the person's goes with these buttons."""
@@ -83,17 +86,33 @@ class QuickAnswers:
         for key in stale:
             del self._offered[key]
 
-    def answered_by(self, chat_id: int, reply_to: int, run: str) -> None:
-        """The answer that was sent is this run's: what an earlier run offered, whose own answer never came, does not
-        go on it (#383)."""
+    def answered_by(
+        self, chat_id: int, reply_to: int, run: str, sent_message_id: int | None, in_parts: bool = False
+    ) -> bool:
+        """This run's answer was sent: what it offered goes on it (`attach`). What another run offered does not, and
+        stays for that one's own answer (#383): an answer of a dead gateway may be told of after the second run's
+        offer. `in_parts`: it may have gone as several messages, and OpenClaw names the first."""
         self._forget_stale()
         offer = self._offered.get((chat_id, reply_to))
-        if offer is not None and offer[2] != run:
-            del self._offered[(chat_id, reply_to)]
+        if offer is None or offer[2] != run:
+            return False
+        if in_parts and sent_message_id is not None and not self._others_answer(chat_id, run, offer[0]):
+            sent_message_id = self.sent_after(chat_id, sent_message_id) or sent_message_id
+        return self.attach(chat_id, reply_to, sent_message_id)
+
+    def _others_answer(self, chat_id: int, run: str, since: float) -> bool:
+        """Another turn of the chat went on since this one made its offer: the chat's last message may be its answer.
+        A turn's end and its answer are told in either order, and the report of an answer may come late."""
+        found = self.conn.execute(
+            "SELECT 1 FROM host_run WHERE chat_id = ? AND run_id != ? AND substr(run_id, 1, ?) != ? "
+            "AND ((ended_at IS NULL AND expires_at > ?) OR ended_at >= ? OR reply_sent_at >= ?)",
+            (chat_id, run, len(JOB_PREFIX), JOB_PREFIX, since, since, since),
+        ).fetchone()
+        return found is not None
 
     def attach(self, chat_id: int, reply_to: int, sent_message_id: int | None) -> bool:
         """OpenClaw sent the model's answer to this message of the person's (1b-8, #350): the offered buttons go on
-        it by Core's own edit, once (a long answer's later parts get none). A press finds the message
+        it by Core's own edit, once. A press finds the message
         by the edit's key. Without its id there is nothing to put them on: a later part may bring one."""
         if sent_message_id is None:
             return False
