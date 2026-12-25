@@ -59,7 +59,8 @@ def new_item(
         raise ValueError(f"kind must be one of {', '.join(KINDS)}")
     cursor = conn.execute(
         "INSERT INTO item(space_id, created_by, text, on_date, rule, todo, state, fact_key, fact_version, source, "
-        "created_at, updated_at, kind, person_at) VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)",
+        "created_at, updated_at, kind, person_at, named_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             space_id,
             created_by,
@@ -73,6 +74,7 @@ def new_item(
             now,
             now,
             kind,
+            None if source == "document" else now,
             None if source == "document" else now,
         ),
     )
@@ -562,8 +564,14 @@ def update_item(conn: sqlite3.Connection, item: int, now: float, **fields: objec
 
 
 def by_person(conn: sqlite3.Connection, item: int, now: float) -> None:
-    """A person changed the thing, by their words or a press (#1010)."""
+    """A person changed when the thing is, when or whom it reminds, or whether it is done or dropped, by their words or
+    a press (#1010)."""
     conn.execute("UPDATE item SET person_at = ? WHERE id = ?", (now, item))
+
+
+def named_by_person(conn: sqlite3.Connection, item: int, now: float) -> None:
+    """A person gave the thing another name or put it into another matter (#1010): this holds back no receipt."""
+    conn.execute("UPDATE item SET named_at = ? WHERE id = ?", (now, item))
 
 
 def by_paper(conn: sqlite3.Connection, item: int, record: str) -> None:

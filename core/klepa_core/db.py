@@ -1532,8 +1532,10 @@ def _v60(conn: sqlite3.Connection) -> None:
 # whatever may have been a person counts as one, at its last change; a reminder taken off has no time: as if just now
 SCHEMA_V61: tuple[str, ...] = (
     "ALTER TABLE item ADD COLUMN person_at REAL",
+    "ALTER TABLE item ADD COLUMN named_at REAL",
     "ALTER TABLE item ADD COLUMN paper_at REAL",
-    "UPDATE item SET person_at = updated_at WHERE source <> 'document' OR updated_at <> created_at",
+    "UPDATE item SET person_at = updated_at, named_at = updated_at "
+    "WHERE source <> 'document' OR updated_at <> created_at",
     # a document's own reminders come in the same call as the thing; one set later was a person's press
     "UPDATE item SET person_at = MAX(COALESCE(person_at, 0), (SELECT MAX(r.created_at) FROM reminder r "
     "WHERE r.item_id = item.id)) WHERE EXISTS (SELECT 1 FROM reminder r WHERE r.item_id = item.id "
