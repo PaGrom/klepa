@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 from .db import transaction
 from .host.served import clean
+from .knowledge import of_its_record
 from .matters import close_past, done_row, item_visible
 from .recurrence import Rule, next_occurrence, occurrences, place
 
@@ -513,7 +514,8 @@ def settled_of_record(conn: sqlite3.Connection, person: str, record: str, today:
         f"OR (d.period IS NULL AND d.id IN (SELECT e.item_id {_FILED})) "
         f"OR ({_OF_RECORD} AND d.id NOT IN (SELECT e.item_id {_FILED} AND e.row_id IS NOT NULL) AND d.due_on IN "
         "(SELECT field_value FROM fact WHERE source_evidence_id = :record "
-        "AND superseded_by IS NULL AND status != 'hidden' AND field_kind LIKE 'date%')) ORDER BY d.due_on, d.id",
+        f"AND superseded_by IS NULL AND status != 'hidden' AND field_kind LIKE 'date%' AND {of_its_record()})) "
+        "ORDER BY d.due_on, d.id",
         {"record": record},
     ).fetchall()
     return _all_settled(conn, person, rows, today, zone)

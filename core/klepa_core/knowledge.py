@@ -112,6 +112,37 @@ def of_its_record(fact: str = "fact") -> str:
     return f"{fact}.space_id IN ('shared', (SELECT space_id FROM evidence WHERE id = {fact}.source_evidence_id))"
 
 
+@dataclass(frozen=True)
+class Said:
+    """A fact of a record as it was said: whether another tells the same is asked of two of them (#739)."""
+
+    statement: str
+    quote: str
+    kind: str | None = None
+    value: str | None = None
+    repeat: str | None = None
+
+    def told_by(self, other: Said, *, at_a_guess: bool) -> bool:
+        """Whether the other tells what this one does, whatever each calls the thing and the field: the same words, or a
+        quote around this one's, or a part of it with the value still in it. `at_a_guess`: also the same value read at
+        another place of the record, which may be of another thing."""
+        mine, its = normalize(self.quote), normalize(other.quote)
+        part = its in mine and (self.value is None or _backs(other.quote, self.kind, self.value))
+        if normalize(self.statement) == normalize(other.statement) or mine in its or part:
+            return True
+        if not at_a_guess or self.value is None:
+            return False
+        telling = (self.kind or "").startswith("date") or sum(ch.isdigit() for ch in self.value) >= TELLING_DIGITS
+        return (telling and _backs(other.quote, self.kind, self.value)) or (
+            other.value is not None
+            and (
+                _value_key(self.value, self.kind) == _value_key(other.value, other.kind)
+                or _same_day(self.value, other.value, self.repeat or other.repeat)
+            )
+        )
+
+
+TELLING_DIGITS = 4  # a number this long is seldom another one by chance
 Status = Literal["remembered", "updated", "same", "conflict", "older", "forgotten"]
 
 
@@ -544,42 +575,14 @@ class Knowledge:
                 return found
         return None
 
-    def from_record(
-        self,
-        record: str,
-        space: str,
-        *,
-        statement: str,
-        quote: str,
-        kind: str | None,
-        value: str | None,
-        private: Literal["held", "new"] | None,
-    ) -> sqlite3.Row | None:
-        """What this space holds of the same from this record (#739), whatever each calls the thing or the field: the
-        same value or the same words. Where one of the two is `private`, also when the other's quote is around its
-        quote; one of no value is all of its quote, so a part of it tells of it too."""
-        for row in self.conn.execute(
-            "SELECT key, version, statement, quote, field_kind, field_value, repeat FROM fact "
-            "WHERE source_kind = 'record' AND source_evidence_id = ? AND space_id = ? AND superseded_by IS NULL "
-            "AND status != 'hidden' ORDER BY id",
+    def said_of(self, record: str, space: str) -> list[tuple[str, Said]]:
+        """What this space holds from the record now, each by its key (#739)."""
+        rows = self.conn.execute(
+            "SELECT key, statement, quote, field_kind, field_value, repeat FROM fact WHERE source_kind = 'record' "
+            "AND source_evidence_id = ? AND space_id = ? AND superseded_by IS NULL AND status != 'hidden' ORDER BY id",
             (record, space),
-        ):
-            held = row["field_value"]
-            same_value = (
-                held is not None
-                and value is not None
-                and (
-                    _value_key(held, row["field_kind"]) == _value_key(value, kind)
-                    or _same_day(str(held), value, row["repeat"])
-                )
-            )
-            words, held_words = normalize(quote), normalize(row["quote"])
-            its, other, its_value = (words, held_words, value) if private == "new" else (held_words, words, held)
-            around = private is not None and (its in other or (its_value is None and other in its))
-            if same_value or around or normalize(row["statement"]) == normalize(statement):
-                found: sqlite3.Row = row
-                return found
-        return None
+        ).fetchall()
+        return [(str(row[0]), Said(*row[1:])) for row in rows]
 
     def _same_statement(
         self, entity_id: str | None, field_kind: str | None, space: str, statement: str

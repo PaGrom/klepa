@@ -85,7 +85,8 @@ _UNFILED = f"""
 # it; not one the failed filing itself added, which nobody was told of
 _MADE = """
     SELECT 1 FROM item i WHERE i.id NOT IN (SELECT item_id FROM filing_effect WHERE kind = 'added')
-    AND (i.fact_key IN (SELECT key FROM fact WHERE source_evidence_id = :record)
+    AND (i.fact_key IN (SELECT key FROM fact WHERE source_evidence_id = :record
+            AND space_id IN ('shared', 'personal:' || :sender))
         OR (i.created_at >= :since AND i.matter_id IN (SELECT matter_id FROM matter_record WHERE evidence_id = :record))
         OR i.id IN (SELECT m.item_id FROM host_message_item t JOIN host_run h ON h.host_message_id = t.host_message_id
             JOIN reminder m ON m.run_id = h.run_id WHERE t.evidence_id = :record)

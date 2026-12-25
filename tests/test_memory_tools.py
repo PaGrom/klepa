@@ -238,10 +238,10 @@ def test_remember_from_a_record_takes_its_space_and_is_external(mem):
     assert tuple(row) == ("extracted", 1, "ev-doc")
 
 
-def shared_permit(mem, *, chat=OWNER, message_id=10):
-    turn(mem, chat, "run-1", "remember the permit's date, and keep it to me", message_id)
+def shared_permit(mem, more=""):
+    turn(mem, OWNER, "run-1", "remember the permit's date, and keep it to me", 10)
     store(mem[0].conn, "ev-doc", "owner", "permit.pdf")
-    read_as(mem[0].conn, "ev-doc", "Residence permit. Valid until 07.11.2026.")
+    read_as(mem[0].conn, "ev-doc", "Residence permit. Valid until 07.11.2026." + more)
     return PERMIT | {"record": "ev-doc", "page": 1}
 
 
@@ -273,6 +273,37 @@ def test_a_private_fact_the_family_holds_from_the_record_already_says_so(mem):
     assert shared["fact"] in again["say"]
     call(mem, "forget", {"item": shared["fact"]})
     assert shared["fact"] not in call(mem, "remember", from_record | {"private": True}).get("say", "")
+
+
+@pytest.mark.parametrize("again", [{}, {"statement": "It runs out on 07.11.2026", "quote": "until 07.11.2026"}])
+def test_taken_again_without_a_word_it_stays_the_persons(mem, again):
+    """The review of #739: the next question about the same paper made it the family's, with nothing said."""
+    from_record = shared_permit(mem)
+    kept = call(mem, "remember", from_record | {"private": True})
+    turn(mem, OWNER, "run-2", "when does my permit end?", 11)
+    done = call(mem, "remember", from_record | again, run_id="run-2")
+    assert (done["status"], done["fact"], done["space"]) == ("same", kept["fact"], "personal")
+    assert "for_everyone" in done["say"]
+    turn(mem, MEMBER, "run-3", "the permit?", 20)
+    assert call(mem, "recall", {"about": "permit"}, run_id="run-3")["items"] == []
+
+
+def test_their_own_word_makes_it_the_familys(mem):
+    from_record = shared_permit(mem)
+    call(mem, "remember", from_record | {"private": True})
+    turn(mem, OWNER, "run-2", "yes", 11)
+    assert call(mem, "remember", from_record | {"for_everyone": True}, run_id="run-2")["space"] == "personal"
+    turn(mem, OWNER, "run-3", "remember my permit's date for everyone", 12)
+    done = call(mem, "remember", from_record | {"for_everyone": True}, run_id="run-3")
+    assert done["space"] == "shared"
+    assert "whole family" in done["say"]
+
+
+def test_another_fact_of_the_same_day_is_not_the_one_kept(mem):
+    from_record = shared_permit(mem, " The fee is due on 07.11.2026.")
+    call(mem, "remember", from_record | {"private": True})
+    fee = {"statement": "the fee is due on 2026-11-07", "quote": "fee is due on 07.11.2026", "about": "fee"}
+    assert call(mem, "remember", from_record | fee)["space"] == "shared"
 
 
 def test_remember_from_a_record_the_person_may_not_read_is_refused(mem):

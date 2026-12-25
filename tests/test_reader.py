@@ -1111,6 +1111,9 @@ DATED = {"about": "Policy 4512", "field": "date", "what": "end", "value": "2027-
         ({}, DATED),  # the same day, whatever each calls the thing and the field
         ({}, {}),  # its words, within the ones the reading quotes
         ({"field_kind": None, "field_value": None, "entity": None}, {"quote": "until 07.05.2027"}),
+        # a shorter part of the words, with the day in it: no value, or one of another kind (the review)
+        ({}, {"statement": "The policy runs until 07.05.2027", "quote": "until 07.05.2027"}),
+        ({}, {"quote": "07.05.2027", "field": "other", "value": "07.05.2027"}),
     ],
 )
 def test_the_reading_of_a_record_does_not_share_what_its_sender_kept_private(box, kept, read):
@@ -1159,15 +1162,36 @@ def test_a_private_fact_forgotten_since_holds_nothing_back(box):
     assert remembered(box, "doc", **DATED)["status"] == "remembered"
 
 
+def test_the_same_day_from_another_place_of_the_record_is_left_out(box):
+    read_document(box, "doc", text="Policy 4512 is valid until 07.05.2027.\n\nEnd of cover: 7 May 2027.")
+    keep_private(box)
+    extraction_run(box.conn, "doc", "shared")
+    again = remembered(box, "doc", statement="The cover ends on 7 May 2027", quote="End of cover: 7 May 2027")
+    assert again["status"] == "left out"
+
+
+def test_the_familys_other_fact_of_that_day_opens_nothing(box):
+    """A premium due the same day is known to the family: that tells it nothing of the policy."""
+    text = "Policy 4512 is valid until 07.05.2027. The premium is due on 07.05.2027."
+    read_document(box, "doc", text=text)
+    extraction_run(box.conn, "doc", "shared")
+    remembered(box, "doc", statement="The premium is due on 2027-05-07", quote="premium is due on 07.05.2027",
+               about="premium", field="date", value="2027-05-07")  # fmt: skip
+    keep_private(box)
+    assert remembered(box, "doc", call="r2", **DATED)["status"] == "left out"
+    shared = box.conn.execute("SELECT statement FROM fact WHERE space_id = 'shared'").fetchall()
+    assert [row[0] for row in shared] == ["The premium is due on 2027-05-07"]
+
+
 def test_what_the_family_knows_already_stays_known_when_the_record_is_read_again(box):
-    """Left out, it would be retired as gone from the text, and a member may have seen it."""
+    """Left out with nothing said of it, it would be retired as gone from the text, and a member may have seen it."""
     read_document(box, "doc")
     extraction_run(box.conn, "doc", "shared")
     first = remembered(box, "doc", **DATED)
     keep_private(box)
     again = extraction_run(box.conn, "doc", "shared", run_id="ext-2", text_hash="h2")
     answer = remembered(box, "doc", run="ext-2", call="r2", **DATED)
-    assert (answer["status"], answer["fact"]) == ("same", first["fact"])
+    assert (answer["status"], answer["fact"]) == ("left out", first["fact"])
     assert box.conn.execute("SELECT 1 FROM extraction_fact WHERE extraction_id = ?", (again,)).fetchone()
 
 

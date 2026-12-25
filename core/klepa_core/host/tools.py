@@ -29,7 +29,7 @@ from ..events import EventLog
 from ..forgetting import Forgetting
 from ..gatekeeper.drafts import DraftRefused
 from ..gatekeeper.outbox import Outbox
-from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused, normalize
+from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused, Said, normalize
 from ..locale import common_words, day_parts
 from ..matters import item_visible
 from ..merge import reindex, resolve
@@ -966,7 +966,12 @@ OF_A_SHARED_RECORD = (  # #739
     "line"
 )
 FAMILY_HAS_IT = (
-    "; the family's memory holds it from this record already (fact:{key}): say so, and ask whether to forget it there"
+    "; the family's memory has this from the record already (fact:{key}: {said}). If that tells the same, say so and "
+    "ask whether to forget it there"
+)
+KEPT_BEFORE = (
+    "they keep this from the record to themselves ({said}): it stays so. Only if their own words now ask that everyone "
+    "know it: once more with for_everyone"
 )
 LEFT_OUT = {"status": "left out", "say": "its sender keeps this one to themselves: go on with the others"}
 
@@ -990,7 +995,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     knowledge = _memory(box)
     source: RecordSource | MessageSource
     for_all = by_core = by_word = False
-    family_has: sqlite3.Row | None = None
+    family_has: tuple[str, Said] | None = None
     if "record" in params:
         row = _record(box, caller, params["record"])
         page = params.get("page", 1)
@@ -1007,18 +1012,26 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             raise ToolRefused(f"page {page} of the record has no text")
         source, space, external = RecordSource(str(row["id"]), page, str(text[0])), str(row["space_id"]), True
         if space == "shared":  # #739
-            theirs, same = f"personal:{caller.person_id}", {
-                "statement": params["statement"], "quote": params["quote"], "value": params.get("value"),
-                "kind": _field(params.get("field"), params.get("what")),
-            }  # fmt: skip
-            ident = source.evidence_id
-            if caller.background:  # nobody asked: a letter's own words make nothing private
-                known = knowledge.from_record(ident, "shared", private=None, **same)
-                if known is None and knowledge.from_record(ident, theirs, private="held", **same) is not None:
-                    return LEFT_OUT
-            elif params.get("private"):
+            its, theirs = source.evidence_id, f"personal:{caller.person_id}"
+            kind = _field(params.get("field"), params.get("what"))
+            said = Said(params["statement"], params["quote"], kind, params.get("value"), params.get("repeat"))
+            shared, asked = knowledge.said_of(its, "shared"), bool(params.get("private")) and not caller.background
+            known = next((key for key, one in shared if said.told_by(one, at_a_guess=False)), None)
+            kept = None if asked else next(
+                ((key, one) for key, one in knowledge.said_of(its, theirs)
+                 if one.told_by(said, at_a_guess=caller.background)), None
+            )  # fmt: skip
+            if asked:
                 space = theirs
-                family_has = knowledge.from_record(ident, "shared", private="new", **same)
+                family_has = next(((key, one) for key, one in shared if said.told_by(one, at_a_guess=True)), None)
+            elif kept is not None and caller.background:  # what the family has of it already is not gone from the text
+                return LEFT_OUT if known is None else LEFT_OUT | {"fact": f"fact:{known}"}
+            elif kept is not None and known is None:
+                own = caller.message_id
+                by_word = bool(params.get("for_everyone") and own is not None and _for_everyone(box, caller, own))
+                if not by_word:
+                    return {"status": "same", "fact": f"fact:{kept[0]}", "space": "personal",
+                            "say": KEPT_BEFORE.format(said=kept[1].statement)}  # fmt: skip
     else:
         source, external = _own_message(box, caller, params), False
         private = params.get("private", False)
@@ -1071,7 +1084,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if external and space != "shared" and str(row["space_id"]) == "shared":
         answer["say"] = OF_A_SHARED_RECORD
         if family_has is not None:
-            answer["say"] += FAMILY_HAS_IT.format(key=family_has["key"])
+            answer["say"] += FAMILY_HAS_IT.format(key=family_has[0], said=family_has[1].statement)
     return answer
 
 
