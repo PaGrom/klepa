@@ -11,7 +11,7 @@ import pytest
 
 from klepa_core import matters, periods
 from klepa_core.events import EventLog
-from klepa_core.notices import NO_ACTION, PAY_ACTION, Notices
+from klepa_core.notices import NO_ACTION, PAY_ACTION, WAIT_SECONDS, Notices
 from klepa_core.recurrence import Rule
 from klepa_core.reminders import Reminders
 from test_tools import NOW, store
@@ -104,6 +104,7 @@ def confirm(scene):
 
 
 def test_notices_wait_three_minutes_after_the_last_fresh_filing(scene):
+    assert WAIT_SECONDS == 180  # a live test sets less
     item, row = bill(scene)
     effect(scene, filed(scene, "owner", ended=NOW - 100), "added", item, row)
     assert scene.notices.send_due() == 0

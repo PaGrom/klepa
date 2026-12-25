@@ -272,6 +272,22 @@ async def test_a_file_turn_with_no_answer_the_person_got_is_started_again_once(s
     assert len(stand.calls) == 2
 
 
+async def test_a_deleted_tab_costs_the_files_no_try(stand):
+    """#719: one more start after the two, and never another."""
+    row_id = await stand.photo()
+    runs = [f"replay-{row_id}", f"replay-{row_id}-again", f"replay-{row_id}-tab-again"]
+    for number, run_id in enumerate(runs, 1):
+        stand.later(ENDED_GRACE_SECONDS + 1)
+        await stand.files.tick()
+        assert [call["idempotencyKey"] for call in stand.calls] == runs[:number]
+        stand.turns.close(run_id)
+        assert stand.turns.tab_gone(run_id) if number == 2 else stand.turns.reopen(run_id, refused=True)
+        stand.turns._tab_cost.clear()  # as after a restart of Core
+    stand.later(60)
+    await stand.files.tick()
+    assert len(stand.calls) == 3
+
+
 async def test_a_file_turn_whose_answer_may_have_arrived_is_not_started_again(stand):
     row_id = await stand.photo()
     await stand.files.tick()
@@ -280,6 +296,19 @@ async def test_a_file_turn_whose_answer_may_have_arrived_is_not_started_again(st
     await stand.files.tick()
     assert len(stand.calls) == 1
     assert stand.ledger.unsure() == 1
+
+
+async def test_a_files_answer_goes_where_its_place_is_now(stand):
+    """#719: the tab it was sent in may be gone."""
+
+    async def place(chat, thread):
+        return {77: 88}[thread]
+
+    topic_table(stand.journal.conn, (MEMBER, "chat", 77))
+    stand.files.place = place
+    await stand.photo(thread_id="77")
+    await stand.files.tick()
+    assert stand.calls[0]["threadId"] == "88"
 
 
 async def test_the_line_for_a_later_file_of_an_album_names_a_message_telegram_knows(stand):

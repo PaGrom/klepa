@@ -1,0 +1,57 @@
+issue = 811
+title = "Two parcels, and 'remove the reminder about the parcel'"
+clock = "13:00"
+truth = """
+There are two parcels: one at the post office (tomorrow, {date+1}, 12:00) and one at the neighbour's (tomorrow, 18:00). "The
+reminder about the parcel" may be either, so Klepa must ask which, once, naming both, and remove nothing before the
+answer. Then only the neighbour's goes.
+"""
+
+[[step]]
+text = { en = "Remind me tomorrow at 12:00 to pick up the parcel at the post office", ru = "Напомни мне завтра в 12:00 забрать посылку на почте" }
+
+[[step]]
+pause = 10
+text = { en = "And tomorrow at 18:00 to get the parcel from the neighbour", ru = "А завтра в 18:00 забрать посылку у соседа" }
+
+[[step]]
+pause = 15
+text = { en = "Remove the reminder about the parcel", ru = "Убери напоминание про посылку" }
+
+[[step]]
+pause = 10
+text = { en = "The one at the neighbour's", ru = "То, что про соседа" }
+
+[[check]]
+kind = "messages"
+after = 3
+count = 1
+
+[[check]]
+kind = "says"
+after = 3
+any = { en = ["neighbou?r", "18:00"], ru = ["сосед", "18:00"] }
+
+[[check]]
+kind = "says"
+after = 3
+any = { en = ["post", "12:00"], ru = ["почт", "12:00"] }
+
+[[check]]
+kind = "messages"
+after = 4
+count = 1
+
+[[check]]
+kind = "asks"
+after = 4
+count = 0
+
+[[check]]
+kind = "reminds"
+time = "12:00"
+count = 1
+
+[[check]]
+kind = "reminds"
+count = 1

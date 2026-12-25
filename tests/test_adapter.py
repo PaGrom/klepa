@@ -869,6 +869,45 @@ async def test_core_knows_of_a_refusal_from_the_end_of_its_own_run(channel):
     assert not answered(conn, row)
 
 
+async def test_a_deleted_tab_is_known_before_the_replay_answers(channel):
+    """#719: OpenClaw's own run, whatever its length, and one Core made itself."""
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.send("turn_reply", run_id="run-1", error=False)
+    adapter_server.replay = SimpleNamespace(
+        tab_gone_under=lambda run: run == "run-1", tab_gone=lambda chat, thread: thread == 77
+    )
+    await adapter.send("turn_sent", run_id="run-1", success=True, message_id="7")  # a part of it, gone with the tab
+    await adapter.send("turn_sent", run_id="run-1", success=False, refused=True, topic_gone=True)
+    assert not answered(conn, row)
+    for number, (thread, told_first) in enumerate(((78, False), (77, False), (77, True))):
+        run = f"replay-{number}"
+        conn.execute("UPDATE host_message SET answered_at = 5, replayed_at = 5")
+        adapter_server.turns.preregister(run, adapter.boot_id, row)
+        conn.execute("UPDATE host_run SET registered_at = ? WHERE run_id = ?", (9e9 + number, run))
+        if told_first:  # the plugin's word that the send failed, before the run's end told why
+            await adapter.send("turn_sent", run_id=run, success=False, one_message=True)
+            assert answered(conn, row)
+        adapter_server.tab_gone(run, MEMBER, thread)
+        assert answered(conn, row) is (thread == 78)
+        due = conn.execute("SELECT replayed_at FROM host_message WHERE id = ?", (row,)).fetchone()[0] is None
+        assert due is (thread == 77)
+
+
+async def test_the_plugins_word_of_a_deleted_tab_costs_cores_run_no_try(channel):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    adapter_server.replay = SimpleNamespace(tab_gone_under=lambda run: True)
+    for run, due in ((f"replay-{row}-again", True), (f"replay-{row}-tab-again", False)):
+        conn.execute("UPDATE host_message SET answered_at = 5, replayed_at = 5")
+        adapter_server.turns.preregister(run, adapter.boot_id, row)
+        await adapter.send("turn_sent", run_id=run, success=False, refused=True, topic_gone=True)
+        assert not answered(conn, row)
+        (replayed,) = conn.execute("SELECT replayed_at FROM host_message WHERE id = ?", (row,)).fetchone()
+        assert replayed is None if due else replayed == 0  # 0: the person is told now
+
+
 async def test_a_reply_beside_the_one_that_failed_says_nothing_of_it(channel):
     adapter_server, adapter, conn, journal = channel
     channel_row(adapter_server, journal, 1, 10, "hi")
@@ -922,6 +961,7 @@ async def test_an_attempts_end_that_comes_late_ends_no_later_attempt(channel):
         await adapter.send("prompt_built", run_id="run-1", attempt=attempt, **CHANNEL_IDS)
         await adapter.send("turn_start", run_id="run-1", prompt_sha256=sha, prompt_units=units, **CHANNEL_IDS)
     await adapter.send("turn_end", run_id="run-1", success=False, error_kind="auth", attempt=1)
+    assert ATTEMPT_SECONDS == 120.0  # a live test sets less
     now[0] += ATTEMPT_SECONDS
     adapter_server.settle_attempts()
     assert live_run(conn, "run-1")

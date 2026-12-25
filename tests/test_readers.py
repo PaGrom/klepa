@@ -3,11 +3,13 @@ leaves behind. They run with stand-in programs: without a sandbox everywhere, an
 
 import asyncio
 import dataclasses
+import io
 import json
 import os
 import sys
 import threading
 import zipfile
+from pathlib import Path
 
 import pytest
 from PIL import Image
@@ -255,6 +257,26 @@ def test_a_word_document_is_read_through_textutil(setup):
     pages = read(setup, "document", b"the lease of the flat", "lease.docx")
     assert pages.texts == ["document text: the lease of the flat"]
     assert pages.extractor == "textutil"
+
+
+def test_a_word_document_that_is_a_zip_reaches_textutil_made_anew(setup):
+    """By its content, whatever its name says: textutil too goes by that."""
+    _, _, tmp_path = setup
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        archive.writestr("[Content_Types].xml", "<Types/>")
+        archive.writestr("word/document.xml", "<d>the lease</d>")
+        archive.writestr("word/vbaProject.bin", b"macro")
+    read(setup, "document", data.getvalue(), "lease.doc")
+    given = Path(json.loads((tmp_path / "jobs" / "document" / "textutil.args").read_text())[-1])
+    assert given.name == "made.doc"
+    with zipfile.ZipFile(given) as archive:
+        assert archive.namelist() == ["[Content_Types].xml", "word/document.xml"]
+
+
+def test_a_zip_that_is_no_document_is_not_read(setup):
+    with pytest.raises(ReaderFailed, match="documents exited with 3"):
+        read(setup, "document", b"PK and no zip", "lease.docx")
 
 
 def test_a_spreadsheet_is_read_sheet_by_sheet(setup):
