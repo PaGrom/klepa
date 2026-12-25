@@ -760,10 +760,90 @@ async def test_a_failed_send_reopens_the_row_its_run_closed(channel):
     await adapter.send("turn_end", run_id="run-1", session_key=CHANNEL_IDS["session_key"], success=True)
     await adapter.send("turn_reply", run_id="run-1", error=False)
     assert answered(conn, row)
-    status, answer = await adapter.send("turn_sent", run_id="run-1", success=False)
+    status, answer = await adapter.send("turn_sent", run_id="run-1", success=False, refused=True)
     assert (status, answer["ok"]) == (200, True)
     assert not answered(conn, row)  # the person got nothing: the replay answers it
     assert "turn_reopened" in EventLog(conn).kinds()
+
+
+@pytest.mark.parametrize("closed", [True, False], ids=["after its end", "before its end"])
+@pytest.mark.parametrize("known", [{}, {"one_message": True}])
+async def test_an_answer_that_may_have_arrived_is_not_asked_for_again(channel, closed, known):
+    """#922, #698: nobody knows whether Telegram has it, or it has a part of it."""
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    if closed:
+        await adapter.send("turn_reply", run_id="run-1", error=False)
+    for _ in range(2):  # the second report changes nothing
+        await adapter.send("turn_sent", run_id="run-1", success=False, **known)
+    await adapter.send("turn_reply", run_id="run-1", error=False)
+    await adapter.send("turn_end", run_id="run-1", session_key=CHANNEL_IDS["session_key"], success=True)
+    assert answered(conn, row)
+    assert conn.execute("SELECT succeeded FROM host_run").fetchone()[0] == 0
+    kinds = EventLog(conn).kinds()
+    assert (kinds.count("answer_unsure"), "turn_reopened" in kinds) == (1, False)
+
+
+async def test_an_answer_of_which_a_part_arrived_is_not_asked_for_again(channel):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.send("turn_sent", run_id="run-1", success=True, message_id="7")
+    await adapter.send("turn_sent", run_id="run-1", success=False, refused=True)
+    assert answered(conn, row)
+
+
+async def test_an_answer_its_gateway_died_under_is_the_replays(channel):
+    """The next gateway tells of what the dead one left to send."""
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.send("turn_reply", run_id="run-1", error=False)
+    conn.execute("UPDATE host_run SET boot_id = 'boot-that-died'")
+    await adapter.send("turn_sent", run_id="run-1", success=False)
+    assert not answered(conn, row)
+
+
+async def test_words_of_failure_that_did_not_leave_are_no_answer(channel):
+    """The connection broke under the model's call, and under the words that said so: the replay answers."""
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.send("turn_reply", run_id="run-1", error=True, error_kind="provider")
+    assert answered(conn, row)
+    await adapter.send("turn_sent", run_id="run-1", success=False)
+    assert not answered(conn, row)
+
+
+async def test_another_attempt_of_a_run_whose_answer_is_in_doubt_is_refused(channel):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.send("turn_end", run_id="run-1", session_key=CHANNEL_IDS["session_key"], success=True)
+    await adapter.send("turn_sent", run_id="run-1", success=False)
+    assert (await channel_turn(adapter, "run-1", "hi"))["outcome"] != "pass"
+    assert answered(conn, row)
+
+
+async def test_core_knows_of_a_refusal_from_the_end_of_its_own_run(channel):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    adapter_server.turns.send_refused("run-1")
+    await adapter.send("turn_sent", run_id="run-1", success=False, one_message=True)
+    assert not answered(conn, row)
+
+
+async def test_a_reply_beside_the_one_that_failed_says_nothing_of_it(channel):
+    adapter_server, adapter, conn, journal = channel
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.send("turn_sent", run_id="run-1", success=False)
+    await adapter.send("turn_sent", run_id="run-1", success=True, message_id="7", other=True)
+    assert conn.execute("SELECT reply_sent_at FROM host_run").fetchone()[0] is None
+    await adapter.send("turn_sent", run_id="run-1", success=True, message_id="8")  # it came after all
+    assert conn.execute("SELECT reply_sent_at FROM host_run").fetchone()[0] is not None
 
 
 async def test_a_send_reported_without_a_failure_changes_nothing(channel):
@@ -1278,9 +1358,10 @@ async def test_a_failed_send_told_twice_reopens_its_message_once(channel):
     row = channel_row(adapter_server, journal, 1, 10, "hi")
     await channel_turn(adapter, "run-1", "hi")
     await adapter.send("turn_reply", run_id="run-1", error=False)
-    await adapter.send("turn_sent", run_id="run-1", success=False)
+    await adapter.send("turn_sent", run_id="run-1", success=False, refused=True)
+    assert not answered(conn, row)
     conn.execute("UPDATE host_message SET answered_at = 5 WHERE id = ?", (row,))  # its replay answered it
-    await adapter.send("turn_sent", run_id="run-1", success=False)
+    await adapter.send("turn_sent", run_id="run-1", success=False, refused=True)
     assert answered(conn, row)
 
 
@@ -1288,7 +1369,8 @@ async def test_a_failed_send_reported_before_the_reply_keeps_the_row_open(channe
     adapter_server, adapter, conn, journal = channel
     row = channel_row(adapter_server, journal, 1, 10, "hi")
     await channel_turn(adapter, "run-1", "hi")
-    await adapter.send("turn_sent", run_id="run-1", success=False)  # the reply's message was held up and resent
+    # the reply's message was held up and resent
+    await adapter.send("turn_sent", run_id="run-1", success=False, refused=True)
     await adapter.send("turn_reply", run_id="run-1", error=False)
     await adapter.send("turn_end", run_id="run-1", session_key=CHANNEL_IDS["session_key"], success=True)
     assert not answered(conn, row)
@@ -1680,9 +1762,14 @@ async def test_a_run_that_ended_well_is_told_for_the_lines_that_wait_for_its_ans
     assert seen == [(MEMBER, 20)]
     channel_row(adapter_server, journal, 3, 30, "three")
     await channel_turn(adapter, "run-3", "three")
-    await adapter.send("turn_sent", run_id="run-3", success=False)  # its send failed before its end: the replay's
+    # its send failed before its end: the replay's
+    await adapter.send("turn_sent", run_id="run-3", success=False, refused=True)
     await adapter.send("turn_end", run_id="run-3", session_key=CHANNEL_IDS["session_key"], success=True)
     assert seen == [(MEMBER, 20)]
+    channel_row(adapter_server, journal, 4, 40, "four")
+    await channel_turn(adapter, "run-4", "four")
+    await adapter.send("turn_sent", run_id="run-4", success=False)  # it may have arrived: no other answer comes
+    assert seen == [(MEMBER, 20), (MEMBER, 40)]
 
 
 async def test_a_reminders_words_job_gets_its_instruction_and_one_tool_while_the_reader_reads(channel):

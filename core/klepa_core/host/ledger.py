@@ -12,6 +12,10 @@ replayed row has ten minutes more.
 A miss whose run died with the gateway may sit in a session OpenClaw gave up resuming (it tombstones it after three
 failed tries, and then sends only reminders the adapter cancels). Core resets that session, and tells the person their
 conversation starts afresh (spec 7, "tombstoned sessions").
+
+An answer whose send failed, while nobody knows whether Telegram has it, or that lost a part, is not given again (#922,
+#698). The person gets one line under their message instead (`Ledger.unsure`), which makes no sound and, in the quiet
+hours, waits for the morning unless they wrote minutes ago; and none at all when they need none.
 """
 
 from __future__ import annotations
@@ -20,6 +24,9 @@ import asyncio
 import sqlite3
 import time
 from collections.abc import Awaitable, Callable
+from datetime import datetime
+from datetime import time as clock_time
+from zoneinfo import ZoneInfo
 
 from ..aio import sleep_or_stop
 from ..db import transaction
@@ -27,11 +34,14 @@ from ..events import EventLog
 from ..gatekeeper.outbox import Outbox
 from ..journal import InboundJournal, message_of, thread_of
 from ..locale import Locale
+from ..recurrence import in_quiet_hours
 from .agents import Agents
+from .queue import PART_STRIDE
 
 MISS_SECONDS = 600.0
 MISS_MOST_SECONDS = 1200.0  # of the gateway running, in all, since its turn died: no more waiting for OpenClaw
 TICK_SECONDS = 30.0
+AWAKE_SECONDS = 600.0  # who wrote so lately is awake, in the quiet hours too
 # a row from before (v2's, at the switchover) is never told: a v2 turn may end with no words, and it was long ago
 LOOKBACK_SECONDS = 24 * 3600.0
 RESET = "reset_session:"  # host_setting: a session to reset, by its key, until the gateway did
@@ -84,8 +94,11 @@ class Ledger:
         gone: Callable[[sqlite3.Row], bool] = lambda row: False,
         agents: Agents | None = None,
         ran: Callable[[], float] = lambda: 0.0,
+        quiet: tuple[clock_time, clock_time],
+        zone: ZoneInfo,
     ) -> None:
         self.conn = conn
+        self.quiet, self.zone = quiet, zone
         self.ran = ran  # how long the gateway ran since this Core started (Replay.running_time)
         self._open_from: dict[int, float] = {}  # row id -> what it said when the row last had no turn to wait for
         self.agents = agents or Agents()  # #494: a died run's session is on the member's own agent
@@ -170,6 +183,44 @@ class Ledger:
         self.events.log("message_lost", {"chat_id": chat})
         self._first_seen.pop(int(row["id"]), None)
 
+    def unsure(self) -> int:
+        """Tell the persons whose answer may not have reached them whole (`TurnRegistry.leave`); how many were told now.
+        Each failure waits for one look at least: OpenClaw may tell that the answer arrived after all. Nobody is told
+        who wrote again since, or got a later answer: they read the chat, and ask for what they miss. The runs keep
+        what this needs, so a stop of Core loses nothing; the line's key keeps it to one for a message. At night
+        only who wrote minutes ago is told, for they are awake and wait; the others in the morning."""
+        now = self.clock()
+        if not self.running():
+            return 0
+        night = in_quiet_hours(datetime.fromtimestamp(now, self.zone), self.quiet, self.zone)
+        rows = self.conn.execute(
+            "SELECT m.chat_id, m.message_id, m.source_update_id FROM host_run r "
+            "JOIN host_message m ON m.id = r.host_message_id WHERE r.send_failed_at > ? AND r.send_failed_at <= ? "
+            "AND (r.reply_sent_at IS NULL OR r.reply_sent_at <= r.send_failed_at) "
+            "AND m.kind IN ('text', 'attachment') AND m.answered_at IS NOT NULL AND m.missed_at IS NULL "
+            # a later run has the message (this one's was opened again), another answer arrived, or the chat went on
+            "AND NOT EXISTS (SELECT 1 FROM host_run o WHERE o.run_id != r.run_id AND ("
+            "(o.host_message_id = m.id AND (o.registered_at > r.registered_at OR o.reply_sent_at IS NOT NULL)) "
+            "OR (o.chat_id = m.chat_id AND o.reply_sent_at > r.send_failed_at))) "
+            "AND NOT EXISTS (SELECT 1 FROM host_message n WHERE n.chat_id = m.chat_id AND n.id != m.id "
+            "AND n.kind IN ('text', 'attachment') AND n.created_at > r.send_failed_at) AND m.date > ? ORDER BY m.id",
+            (now - LOOKBACK_SECONDS, now - self.tick_seconds, now - AWAKE_SECONDS if night else 0),
+        ).fetchall()
+        told = 0
+        for row in rows:
+            chat, message_id = int(row["chat_id"]), int(row["message_id"]) % PART_STRIDE
+            told += self.outbox.enqueue_text(
+                f"unsure:{chat}:{message_id}",
+                chat,
+                self.locale.text("answer_unsure"),
+                reply_to=message_id,
+                thread=thread_of(message_of(self.journal.get(int(row["source_update_id"])))),
+                silent=True,
+            )
+        if told:
+            self.events.log("answer_unsure_told", {"messages": told})
+        return told
+
     def _died(self, row_id: int) -> bool:
         """A run of the row died with its gateway: it never ended, and its boot is not the gateway's now."""
         boot = self.boot()
@@ -208,5 +259,6 @@ class Ledger:
     async def run(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
             self.sweep()
+            self.unsure()
             await self.reset_sessions()
             await sleep_or_stop(stop, self.tick_seconds)

@@ -333,9 +333,12 @@ class TurnRegistry:
         return given_up
 
     def reply_sent(self, run_id: str) -> None:
-        """Channel mode (1b-7a, F3): Telegram took the run's reply; the first send is the one that counts."""
+        """Channel mode (1b-7a, F3): Telegram took the run's reply; the first send is the one that counts, or the first
+        after one that failed: that one came after all (`Ledger.unsure`)."""
         self.conn.execute(
-            "UPDATE host_run SET reply_sent_at = ? WHERE run_id = ? AND reply_sent_at IS NULL", (self.clock(), run_id)
+            "UPDATE host_run SET reply_sent_at = ? WHERE run_id = ? "
+            "AND (reply_sent_at IS NULL OR reply_sent_at <= send_failed_at)",
+            (self.clock(), run_id),
         )
 
     def asked(self, run_id: str) -> tuple[int, int] | None:
@@ -377,6 +380,50 @@ class TurnRegistry:
             "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = host_message.id AND r.run_id = ?)",
             (self.clock(), run_id, len(REPLAY_PREFIX), REPLAY_PREFIX, run_id + AGAIN),
         )
+
+    def nothing_arrived(self, run_id: str, boot_id: str, *, refused: bool, one_message: bool) -> bool:
+        """A send of the run's answer failed: whether the person certainly has nothing of it, so that another answer is
+        no second one. `refused`, `one_message`: as `reopen` has them. Words of failure are no answer either, arrived or
+        not. And so is one its gateway died under: what that gateway left is sent, or not, by the one after it, and the
+        replay waits for that (host/replay.py)."""
+        row = self.conn.execute(
+            "SELECT boot_id, reply_sent_at, succeeded FROM host_run WHERE run_id = ?", (run_id,)
+        ).fetchone()
+        if row is None or row["reply_sent_at"] is not None:
+            return False  # a part of it arrived
+        if row["succeeded"] == 0 and not self.send_failed(run_id):  # `leave` marks a run so too
+            return True
+        return refused or (one_message and run_id in self._send_refused) or row["boot_id"] != boot_id
+
+    def leave(self, run_id: str) -> bool:
+        """The person may have the answer whose send failed, or a part of it (#922, #698): their message counts as
+        answered, for a second answer beside the first is worse than a word (`Ledger.unsure`). False: told before, no
+        message of a person's, or one that a later run answers."""
+        self._given_up.discard(run_id)
+        self._send_refused.pop(run_id, None)
+        if self.send_failed(run_id):
+            return False
+        now = self.clock()
+        with transaction(self.conn):
+            self.conn.execute(
+                "UPDATE host_run SET send_failed_at = ?, ended_at = COALESCE(ended_at, ?), succeeded = 0 "
+                "WHERE run_id = ?",
+                (now, now, run_id),
+            )
+            row = self.conn.execute(
+                "SELECT m.id FROM host_run r JOIN host_message m ON m.id = r.host_message_id WHERE r.run_id = ? "
+                "AND m.kind IN ('text', 'attachment') AND m.missed_at IS NULL AND NOT EXISTS (SELECT 1 FROM host_run o "
+                "WHERE o.host_message_id = m.id AND o.registered_at > r.registered_at)",
+                (run_id,),
+            ).fetchone()
+            if row is None:
+                return False
+            self.conn.execute(
+                "UPDATE host_message SET answered_at = ? WHERE (id = ? OR joined_to = ?) AND answered_at IS NULL",
+                (now, row["id"], row["id"]),
+            )
+        self._quiet.pop(run_id, None)
+        return True
 
     def reopen(self, run_id: str, *, refused: bool = False, one_message: bool = False) -> int | None:
         """Channel mode: OpenClaw failed to send the run's reply, so the rows its end closed have no answer (1b-2b).
