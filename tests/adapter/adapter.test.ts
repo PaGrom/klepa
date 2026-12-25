@@ -4434,6 +4434,26 @@ test("a reply's stand-ins are unmasked before it is approved, and message_sendin
   }
 });
 
+test("a page's reader (#737) can call its one tool and nothing else, OpenClaw's own neither", async () => {
+  const core = fakeCore((m) =>
+    m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: ["klepa__link_text"], failure: "" } : { ok: true },
+  );
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, { masker: tableMasker() });
+    await hooks.before_prompt_build({}, { runId: "job-7" });
+    const ctx = { runId: "job-7", toolCallId: "call-1" };
+    for (const toolName of ["read", "write", "exec", "web_search", "web_fetch", "memory_search", "klepa__module", "klepa__drop"]) {
+      const verdict = await hooks.before_tool_call({ toolName, params: {} }, ctx);
+      assert.equal(verdict?.block, true, toolName);
+    }
+    const own = await hooks.before_tool_call({ toolName: "klepa__link_text", params: { text: "x" } }, ctx);
+    assert.equal(own?.block, undefined);
+  } finally {
+    cleanup();
+  }
+});
+
 test("before_tool_call refuses a tool Core did not allow its run, as OpenClaw 2026.12 shows every tool every turn", async () => {
   const core = fakeCore((m) =>
     m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: ["klepa__search"], failure: "" } : { ok: true },

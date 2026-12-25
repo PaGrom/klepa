@@ -49,6 +49,7 @@ from .instruction import (
     FILING_TOOLS,
     FLUSH_TOOLS,
     FORGET_TOOLS,
+    LINK_TOOLS,
     MEMBER_EXTRA,
     MODULE,
     NOTES_TOOLS,
@@ -64,6 +65,7 @@ from .instruction import (
     filing_instruction,
     forget_instruction,
     internal_instruction,
+    link_instruction,
     nudge_instruction,
     reader_instruction,
     reminder_instruction,
@@ -213,6 +215,7 @@ class AdapterServer:
         self.reader_instruction = reader_instruction()
         self.knowledge: Knowledge | None = None  # Klepa's memory (stage 3a): each person's habits of answering
         self.reader: Any = None  # the background reader (stage 2c-2): its turns' replies end its readings
+        self.links: Any = None  # the runs that read a page (#737), in a lane of their own too
         self.voice: Any = None  # reminders in the model's words (2026-12-18): their turns run beside the reader's
         self._model_probe_runs: dict[str, int] = {}  # the gate's model probe, by its run id
         # #494 part C: a flush's or review's kind and agent, with its gateway's boot and when it started
@@ -483,10 +486,17 @@ class AdapterServer:
 
     def _words_turn(self, run_id: str) -> bool:
         """A run Core registered for a reminder message's turn (2026-12-18)."""
-        if self.voice is None or not run_id.startswith(JOB_PREFIX):
+        return self._turn_of(self.voice, run_id)
+
+    def _link_turn(self, run_id: str) -> bool:
+        """A run Core registered to read a page (#737)."""
+        return self._turn_of(self.links, run_id)
+
+    def _turn_of(self, lane: Any, run_id: str) -> bool:
+        if lane is None or not run_id.startswith(JOB_PREFIX):
             return False
-        row = self.queue.conn.execute("SELECT host_message_id FROM host_run WHERE run_id = ?", (run_id,)).fetchone()
-        return row is not None and row[0] is not None and bool(self.voice.is_turn(int(row[0])))
+        message = self.turns.message_of(run_id)
+        return message is not None and bool(lane.is_turn(message))
 
     def _prompt_built(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         run_id = message.get("run_id")
@@ -521,6 +531,8 @@ class AdapterServer:
                 person = self.turns.job_person(run_id, message.get("session_key"))
             if person is not None:  # before prompt_built, whose resume would otherwise drop the registration
                 chat_id, sender_id = person
+            elif run_id.startswith(JOB_PREFIX):  # no unit is behind it, or not any more: its start is refused
+                return {"ok": True, "instruction": self.instruction, "tools_allow": [], "failure": ""}
         self.turns.prompt_built(run_id, boot_id, chat_id, sender_id)
         # #494 part C: a run on a member's own agent may also use their notes and view their learned skills
         extra = list(MEMBER_EXTRA) if run is RunKind.MEMBER else []
@@ -528,6 +540,9 @@ class AdapterServer:
         if extra and own is not None and self.notes_off(own):
             extra = [tool for tool in extra if tool not in NOTES_TOOLS]
         memory = self._memory(run, message)
+        if self._link_turn(run_id):  # #737: no memory, whatever the agent
+            return {"ok": True, "instruction": link_instruction(self.locale.code), "tools_allow": list(LINK_TOOLS),
+                    "failure": ""}  # fmt: skip
         words = self._words_turn(run_id)
         if words:  # 2026-12-18: a reminder message's turn, beside whatever unit the reader runs on this peer
             return {"ok": True, "instruction": reminder_instruction(self.locale.code) + memory,
@@ -686,7 +701,8 @@ class AdapterServer:
         if isinstance(attempt, int) and attempt < self._attempts.get(run_id, 0):
             return {"ok": True}  # sent again late: the run is on with a later attempt
         self._between.pop(run_id, None)
-        if failed and run_id in self._admitted and _reason(message) not in FINAL_KINDS and not self._words_turn(run_id):
+        alone = self._words_turn(run_id) or self._link_turn(run_id)  # nobody waits for another attempt of these
+        if failed and run_id in self._admitted and _reason(message) not in FINAL_KINDS and not alone:
             self._between[run_id] = (self.mono(), message)
             if run_id.startswith(JOB_PREFIX):
                 self._job_failures[run_id] = _reason(message)
@@ -755,6 +771,8 @@ class AdapterServer:
             voice, job = self.voice, replied[1] if replied is not None and replied[0] == "reading" else None
             if voice is not None and job is not None and voice.is_turn(job):  # 2026-12-18: no words, the template
                 voice.on_end(job, ok)
+            if job is not None and self.links is not None and self.links.is_turn(job):  # #737
+                self.links.on_end(job, ok)
             if replied is not None and replied[0] == "reading" and self.reader is not None:
                 self.reader.on_reply(replied[1], ok, None if ok else BLOCKED if blocked else _reason(message))
             return {"ok": True}

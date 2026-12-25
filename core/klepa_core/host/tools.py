@@ -53,6 +53,7 @@ from .served import SAID_SETTLED, clean
 if TYPE_CHECKING:
     from ..gatekeeper.drafts import Drafts
     from ..knowledge import Knowledge
+    from ..links.reader import LinkReader
     from ..modules.hub import ModuleHub
     from ..workflow_buttons import WorkflowButtons
     from ..workflows import Workflows
@@ -82,6 +83,7 @@ WEEK_TOOLS = ("write_week",)  # what a Monday summary's turn may call (stage 4b 
 NUDGE_TOOLS = ("write_nudge",)  # what a morning's bill nudge's turn may call (bills PR 2b)
 FORGET_TOOLS = ("drop_note_lines",)  # what a look through a member's notes may call (#627)
 REMINDER_TOOLS = ("say_reminder",)  # what a reminder message's turn may call (2026-12-18)
+LINK_TOOLS = ("link_text",)  # what a run that reads a page may call (#737)
 SAY_CHARS = 1000
 READ_LATER = (
     "Not remembered: the page's text is still being read in the background and its facts are remembered from it "
@@ -195,6 +197,7 @@ class Caller:
     filing: tuple[int, str, str, bool] | None = (
         None  # a record's filing (bills PR 2a): extraction, record, space, fresh
     )
+    link: int | None = None  # a run that reads a page (#737): its message
     call_id: str = ""  # the tool call's own id in its turn
     row_id: int | None = None  # the ledger row (host_message) of the message the turn answers
     attempt: str = ""  # the run and when it was registered: OpenClaw retries a resume under the same run id
@@ -203,7 +206,7 @@ class Caller:
     def background(self) -> bool:
         """The turn answers no words of a person's: Core started it."""
         jobs = (self.reading, self.extraction, self.week, self.nudge, self.look, self.reminder, self.arrange)
-        return any(job is not None for job in (*jobs, self.filing))
+        return any(job is not None for job in (*jobs, self.filing, self.link))
 
 
 class Named(NamedTuple):
@@ -292,6 +295,7 @@ class ToolBox:
         self.answers: QuickAnswers | None = None  # buttons under the model's question (the owner, 2026-12-04)
         self.workflows: Workflows | None = None  # stage 5: the procedures the family taught
         self.workflow_buttons: WorkflowButtons | None = None  # their cards, offers and runs
+        self.links: LinkReader | None = None  # #737: the runs that read a page
         self.modules: ModuleHub | None = None  # #635: None where Core runs no modules
         self.tools = {tool.name: tool for tool in TOOLS}
 
@@ -307,6 +311,13 @@ class ToolBox:
         params = dict(arguments)
         klepa = params.pop("_klepa", None)
         caller = self._authorize(name, klepa, params)
+        # first of all, and before the parameters say anything: a stranger's page may have asked for the call (#737)
+        if (caller.link is not None) != (name in LINK_TOOLS):
+            if caller.link is not None:
+                raise ToolRefused("a link's reader may only say what the page says")
+            raise ToolRefused("only a link's reader says it")
+        if caller.link is not None:
+            return tool.run(self, caller, tool.check(params))
         if name == "module" and caller.background:  # before the parameters say anything (#635)
             raise ToolRefused("only a person's own turn calls a module")
         if (caller.reminder is not None) != (name in REMINDER_TOOLS):  # before the parameters say anything
@@ -690,13 +701,22 @@ class ToolBox:
             "JOIN reminder_words w ON w.host_message_id = h.host_message_id WHERE h.run_id = ?",
             (run_id,),
         ).fetchone()
-        if row is None:
-            raise ToolRefused("this background turn is over")  # no unit is behind it, or not any more (#423)
+        if row is None:  # #737: the background turn may read a page
+            return self._link(run_id, chat_id, message_id)
         if row["state"] not in ("queued", "running"):
             raise ToolRefused("the reminder message went already")
         person = str(row["person_id"])
         mid = None if message_id is None else int(str(message_id))
         return Caller(run_id, person, chat_id, (f"personal:{person}",), mid, reminder=int(row["id"]))
+
+    def _link(self, run_id: str, chat_id: int, message_id: object) -> Caller:
+        """A run that reads a page (#737) acts for who sent the link and sees no space: it may only give its text."""
+        row = self.conn.execute("SELECT host_message_id FROM host_run WHERE run_id = ?", (run_id,)).fetchone()
+        person = None if self.links is None or row is None else self.links.person_of(int(row[0]))
+        if person is None:
+            raise ToolRefused("this background turn is over")  # no unit is behind it, or not any more (#423)
+        mid = None if message_id is None else int(str(message_id))
+        return Caller(run_id, person, chat_id, (), mid, link=int(row[0]))
 
 
 _stems = stems
@@ -1319,6 +1339,13 @@ def _say_reminder(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
     return {"status": "sent"}
+
+
+def _link_text(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    if box.links is None or caller.link is None:
+        raise ToolRefused("no page here")
+    box.links.say(caller.link, str(params["text"]))
+    return {"status": "taken"}
 
 
 def _write_week(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -2166,6 +2193,13 @@ TOOLS: tuple[Tool, ...] = (
         {"text": {"type": "string", "description": "The message, plain text"}},
         ("text",),
         _say_reminder,
+    ),
+    Tool(
+        "link_text",
+        "What the page says, in one text; Core checks it.",
+        {"text": {"type": "string", "description": "Plain text; empty when the page says nothing"}},
+        ("text",),
+        _link_text,
     ),
     Tool(
         "write_week",
