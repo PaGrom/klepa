@@ -3536,6 +3536,8 @@ sequenceDiagram
 
 A mailbox may be anywhere, so its server cannot stand in a manifest (#880). A module that says `server = "imap"` has Core find it (`klepa_core/modules/mailserver.py`), and the person confirm it. Their press is the permission: for that address and that server, for their own process of the module only.
 
+**One message a step** (#985). Core's question says why it is asked, and the model adds nothing: the tool's answer tells it to end the turn with exactly `NO_REPLY`, which OpenClaw sends to nobody, or, if the person asked for something else too, to answer only that. Core counts such a turn as answered. It rests on the model doing as it is told: if it still writes a line, that line is sent. For a service Core does not know, the person may see nothing for up to 20 seconds while its server is looked for. When the model put an address right, Core's question names the slip only if Core sees one itself: the same name, and a domain one slip from a large service's. For any other address it only asks, as the model may have it from a letter, and Klepa must not say that a right one was wrong.
+
 ```mermaid
 sequenceDiagram
     participant P as Person
@@ -3546,10 +3548,10 @@ sequenceDiagram
     M->>C: mail_link {address, server?}
     C->>C: both words stand in the person's own message?<br>this turn read no outside text?
     opt the model put the address right, or it has a slip
-        C->>P: this address? [anna@example.org]
+        C->>P: a slip: gmial.com. This address? [anna@gmail.com]
         P->>C: one press: as good as writing it
     end
-    C-->>M: Klepa's own messages do the rest
+    C-->>M: Klepa's own message says it all: end without words
     C->>N: where is it? (the domain only)
     C->>N: is it public, is its certificate good?
     C->>P: mail of anna@example.org is at imap.example.org,<br>shall I sign in there? [Yes] [No]

@@ -575,7 +575,8 @@ async def test_a_slip_takes_one_press(phone):
 
 async def test_an_address_the_model_corrected_is_asked_about_before_anything_is_looked_up(phone):
     said = await phone.ask_to_link("oh, it is .org of course", address=ANN)
-    assert "with a button" in said
+    assert "NO_REPLY" in said
+    assert phone.said()[-1].startswith("Shall I link the mail of")
     assert phone.finder.asked == []
     button, label = address_button(phone)
     assert label == ANN
@@ -585,6 +586,42 @@ async def test_an_address_the_model_corrected_is_asked_about_before_anything_is_
     await phone.linking.settle()
     assert phone.finder.asked == [(ANN, None)]
     assert phone.press()
+
+
+async def test_a_slip_the_model_put_right_is_said_in_the_question(phone):
+    """#985: the question came first, and why it is asked only after it, in the model's own message."""
+    told = await phone.ask_to_link("Link my mail, Ann@gmial.com.", address="ann@gmail.com")
+    [question] = phone.said()
+    assert question.startswith("The address seems to have a slip: gmial.com. Shall I link the mail of ann@gmail.com?")
+    assert address_button(phone)[1] == "ann@gmail.com"
+    assert "NO_REPLY" in told
+
+
+@pytest.mark.parametrize(
+    ("wrote", "offered"),
+    [
+        ("link ann@gmail.com", "ann@gmai1.com"),  # a letter may have named it: Klepa does not say theirs was wrong
+        ("link ann@work.example", "ann@w0rk.example"),
+        ("link ann@gmial.com", "eve@gmail.com"),
+        ("link my gmail", "ann@gmail.com"),
+        ("link ann@gmial.com", "ann@yandex.com"),
+    ],
+)
+async def test_any_other_address_is_only_asked_about(phone, wrote, offered):
+    await phone.ask_to_link(wrote, address=offered)
+    [question] = phone.said()
+    assert question.startswith(f"Shall I link the mail of {offered}?")
+
+
+@pytest.mark.parametrize(
+    "found", [GMAIL, Ending("near", "ann@gmail.com"), Ending("browser"), Ending("later"), Ending("none")]
+)
+async def test_what_klepa_says_herself_the_model_does_not_say_again(phone, found):
+    phone.finder.found = found
+    told = await phone.ask_to_link("ann@gmial.com", address="ann@gmial.com")
+    assert len(phone.said()) == 1
+    assert "exactly NO_REPLY" in told
+    assert "asked for something else too" in told  # and that is still answered
 
 
 async def test_an_offer_leaves_the_question_they_were_asked(phone):
@@ -620,7 +657,7 @@ async def test_a_very_long_text_is_looked_at_quickly(phone):
 
 async def test_only_so_many_addresses_are_offered(phone):
     for at in range(OFFERS):
-        assert "with a button" in await phone.ask_to_link("no", address=f"ann{at}@example.org")
+        assert "NO_REPLY" in await phone.ask_to_link("no", address=f"ann{at}@example.org")
     with pytest.raises(ToolRefused, match="write it themselves"):
         await phone.ask_to_link("no", address="eve@evil.example")
     assert len(phone.said()) == OFFERS

@@ -132,6 +132,18 @@ def near_miss(domain: str) -> str | None:
     return min(near, key=lambda one: one[0])[1] if near else None
 
 
+def slip(words: Collection[str], address: str) -> str | None:
+    """The domain a person wrote with a slip, when this address is theirs with it put right (#985). Only towards a
+    large service's domain, by Core's own look: the model may have the address from a letter, and Klepa must not say
+    that a right one was wrong."""
+    part, _, domain = address.casefold().rpartition("@")
+    for word in sorted(words):
+        theirs, at, wrote = word.casefold().rpartition("@")
+        if at and theirs == part and wrote != domain and near_miss(wrote) == domain:
+            return wrote
+    return None
+
+
 def _slips(one: str, other: str) -> int:
     """How many letters left out, put in, changed or swapped with the next lie between them."""
     rows = [list(range(len(other) + 1))]

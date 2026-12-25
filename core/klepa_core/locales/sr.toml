@@ -34,6 +34,7 @@ link_refused_mail_other = "{server} nije prihvatio ovu lozinku, i nisam je saču
 link_early = "Ovo sam uklonila iz ćaskanja i nisam koristila. Prvo odgovori na moje pitanje iznad: pritisni dugme ispod njega. Onda pošalji lozinku ponovo."
 link_changed = "{title} se u međuvremenu promenio, pa nisam sačuvala ono što je stiglo. Zamoli me ponovo da povežem nalog."
 link_address_ask = "Da povežem poštu {address}? Ako je adresa tačna, pritisni dugme. Ako nije, napiši je ponovo."
+link_address_slip = "Izgleda da je u adresi greška: {wrong}. Da povežem poštu {address}? Ako je adresa tačna, pritisni dugme. Ako nije, napiši je ponovo."
 link_wrong_letters = "Ne odgovara: lozinka ima {needed} slova, a broj slova koji je stigao je {count}."
 link_wrong_signs = "Ne odgovara: lozinka ima samo latinična slova, njih {needed}, a ovde ima cifara ili drugih znakova."
 link_wrong_words = "Ne odgovara: osim lozinke, tu ima još nečega."

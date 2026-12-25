@@ -43,6 +43,13 @@ WAIT_SECONDS = 1800.0
 LATE_SECONDS = 86_400.0
 MISTYPED_CHARS = 100
 OFFERS = 3  # addresses the model may propose, one after another, before the person writes it themselves
+# #985: the model's words after such a message said it again, or came too late. OpenClaw ends a turn without a message
+# at a whole answer of NO_REPLY, in a private chat too
+SAID_BY_KLEPA = (
+    "Klepa's own message to the person {what}, and says all there is to say. Say nothing of the linking, neither now "
+    "nor beside another answer. If they asked for something else too, answer that. If not, your whole answer is "
+    "exactly NO_REPLY, and they get no second message."
+)
 STATE = "_ask"  # how far it is, kept beside what the person gave: no field may be called so
 TRIES = "_tries"  # and what was wrong with each message, by code: how many times
 _WORD = re.compile(r"(?!/)(?!.*(?:://|[wW]{3}\.|\S@\S+\.[A-Za-z]{2}))[!-~]{6,64}")
@@ -134,15 +141,14 @@ class Linking:
         state = _new_ask()
         self._open(person_id, chat_id, module_id, {"address": address, STATE: state}, module.connect.secret)
         self._search(person_id, state["ask"], address, named)
-        return (
-            "Klepa's own messages do the rest: they ask about the mailbox's server, and then for the password, which "
-            "you will not see. Add one short line at most, and ask for nothing. If no question comes within a minute, "
-            "the person should ask again."
-        )
+        return SAID_BY_KLEPA.format(what="asks about the mailbox's server, or says why it cannot go on")
 
-    def offer_address(self, person_id: str, chat_id: int, module_id: str, address: str, named: str | None) -> str:
+    def offer_address(
+        self, person_id: str, chat_id: int, module_id: str, address: str, named: str | None, wrong: str | None = None
+    ) -> str:
         """An address the model put right: the person did not write it, so a button of Core's carries it, and until
-        their press nothing is looked up. What the model is told."""
+        their press nothing is looked up. `wrong`: the slip in what they wrote, when Core sees one too. What the model
+        is told."""
         module = self.store.get(module_id)
         if module is None or module.connect is None:
             raise ValueError("no module that links")
@@ -172,11 +178,9 @@ class Linking:
         self._open(person_id, chat_id, module_id, {"address": "", STATE: state}, module.connect.secret)
         wait = self._wait(person_id)
         assert wait is not None
-        self._ask_address(wait, self.locale.text("link_address_ask").format(address=address))
-        return (
-            "Klepa's own message asks them about this address, with a button that carries it: one press is enough. "
-            "Add one short line at most, and ask for nothing."
-        )
+        text = self.locale.text("link_address_slip" if wrong else "link_address_ask")
+        self._ask_address(wait, text.format(address=address, wrong=wrong))
+        return SAID_BY_KLEPA.format(what="asks about this address, with a button that carries it")
 
     def _asked_already(
         self, person_id: str, module_id: str, address: str, named: str | None, *, typed: bool

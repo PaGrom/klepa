@@ -94,7 +94,7 @@ def stand(core_db, tmp_path, intake):
 async def test_the_person_is_asked_about_the_server_first(stand):
     text = await stand.ask_to_link()
 
-    assert "Klepa's own messages do the rest" in text
+    assert "NO_REPLY" in text
     [question] = stand.said()
     assert ANN in question
     assert "imap.example.org" in question

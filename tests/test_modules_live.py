@@ -485,6 +485,34 @@ async def test_a_mailbox_whose_server_the_person_confirms(stand_args, fake_model
         await wait_until(lambda: rows_with(live.cfg, secrets) == [], timeout=30)
 
 
+async def test_klepas_question_is_the_only_message(stand_args, fake_model, tmp_path):  # noqa: F811
+    """#985: the model's turn ends without words, and that is an answer: nothing is sent, and nothing runs again."""
+
+    def silent(request):
+        if "LINK" not in request.human:
+            return fakemodel.Say(f"ANSWER to {request.human}")
+        if request.tool_results:
+            return fakemodel.Say("NO_REPLY")
+        args = json.dumps({"address": "someone@gmail.com"})
+        return fakemodel.Call("klepa__module", {"tool": "demo_link", "args": args})
+
+    fake_model.script = silent
+    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path, connect=IMAP)) as live:
+        await ready(live)
+        before = len(live.sent())
+        live.telegram.add_text(MEMBER, "LINK my mailbox someone@gmial.com")
+        await told(live, "gmial.com")
+        await wait_until(
+            lambda: query(live.cfg, "SELECT answered_at FROM host_message ORDER BY id DESC LIMIT 1")[0][0] is not None,
+            timeout=60,
+        )
+        await asyncio.sleep(40)  # what still waits for an answer goes alone after 30 seconds
+        [question] = live.sent()[before:]
+        assert question.startswith("The address seems to have a slip: gmial.com. Shall I link")
+        live.telegram.add_text(MEMBER, "and now something else")
+        await told(live, "ANSWER to and now something else")
+
+
 async def test_sent_while_core_was_stopped_it_links_once_core_is_back(stand_args, fake_model, tmp_path):  # noqa: F811
     """A Core that stops closes the channel: the message waits at Telegram."""
     fake_model.script = linking
