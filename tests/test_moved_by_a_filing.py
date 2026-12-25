@@ -1014,6 +1014,37 @@ def test_of_a_thing_the_same_document_added_they_hear_at_once(chat):  # noqa: F8
     ends(chat, extraction, run)
 
 
+def test_what_the_author_changed_since_does_not_hide_it(chat):  # noqa: F811
+    """The review of #921: their own change in the chat counts as having seen the move, and says nothing of this."""
+    visit = there(chat, remind=BOTH_OF_US)
+    filing(chat, {"id": visit, "remind": [{"days_before": 2, "part": "evening"}]}, said=None, sender="member")
+    says(chat, "the dentist is at eleven", ("plan", {"id": visit, "time": "11:00"}))
+    line = "New reminders, by a new document: “Dentist”, on 3 February at 11:00."
+    assert dict(texts(chat))[OWNER] == f"{line} I will not remind you of it any more. {OFF}"
+
+
+def test_nor_say_it_of_one_they_set_again(chat):  # noqa: F811
+    visit = there(chat, remind=BOTH_OF_US)
+    filing(chat, {"id": visit, "remind": [{"days_before": 2, "part": "evening"}]}, said=None, sender="member")
+    says(chat, "remind us both of the dentist the evening before", ("plan", {"id": visit, "remind": BOTH_OF_US}))
+    assert OWNER not in dict(texts(chat))
+
+
+def test_it_is_said_once(chat):  # noqa: F811
+    keep = [{"days_before": 1, "part": "evening", "for": "owner"}]
+    [_] = of_the_members_document(chat, {"remind": keep})
+    visit = chat.conn.execute("SELECT id FROM item").fetchone()[0]
+    filing(chat, {"id": f"i{visit}", "date": "2027-02-05"}, said=None, sender="member")
+    assert dict(texts(chat))[OWNER] == f"{MOVED} I will remind you on 4 February at 19:00."
+
+
+def test_nor_the_author_of_their_own_document(chat):  # noqa: F811
+    """They read whom it reminds now."""
+    visit = there(chat, remind=BOTH_OF_US)
+    filing(chat, {"id": visit, "remind": [{"days_before": 2, "part": "evening"}]}, said=None)
+    assert OFF not in dict(texts(chat))[OWNER]
+
+
 def test_whom_a_bill_made_of_it_reminds_no_more(chat):  # noqa: F811
     """The review's 2."""
     bill = {key: value for key, value in HEATING.items() if key != "nudge"}

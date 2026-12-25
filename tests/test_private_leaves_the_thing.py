@@ -5,6 +5,8 @@ import pytest
 
 from helpers import MEMBER, OWNER
 from klepa_core.host.tools import ToolRefused
+from klepa_core.knowledge import Said
+from klepa_core.still_says import tells
 from test_filing_turn import fb, filing_run  # noqa: F401  (fb is a fixture)
 from test_memory_tools import call, mem, read_as, turn  # noqa: F401  (mem is a fixture box needs)
 from test_one_message import sent
@@ -344,3 +346,80 @@ def test_a_letter_that_names_the_day_in_figures(fb):  # noqa: F811
     call(fb, "forget", {"item": shared})
     mine = MINE | {"statement": "The dentist is in room 7", "quote": "Your appointment: 20.01., 11:30. Room 7."}
     assert visit in call(fb, "remember", mine)["say"]
+
+
+def test_other_things_on_a_day_of_the_letter_keep_their_numbers(fb):  # noqa: F811
+    """The review: "Take 7 drops" was named, and the model told to take the number out of it."""
+    turn(fb, OWNER, "run-00", "for both of us", 8)
+    others = {"Buy 7 rolls": "2027-01-20", "Take 7 drops": "2027-02-10", "Concert, row 7": "2027-03-01"}
+    made = [call(fb, "plan", {"text": text, "date": day} | BOTH, run_id="run-00")["id"] for text, day in others.items()]
+    visit = loose(fb)
+    shared = renamed(fb, visit)
+    fb[0].conn.execute("UPDATE evidence_text SET text = text || ' Then on 10.02. and 1 March 2027.'")
+    hidden, kept = the_walk(fb, shared)
+    for say in (hidden["say"], kept["say"]):
+        assert [one for one in (visit, *made) if f"{one} (" in say] == [visit]
+    day = {"statement": "The dentist is on 2027-01-20", "quote": "20 January 2027", "field": "date",
+           "value": "2027-01-20"}  # fmt: skip
+    turn(fb, OWNER, "run-2", "nor the day", 12)
+    say = call(fb, "remember", {k: v for k, v in MINE.items() if k != "what"} | day, run_id="run-2")["say"]
+    assert [one for one in made if f"{one} (" in say] == []
+
+
+@pytest.mark.parametrize("statement", ["The dentist is in room seven, bring the card", "Bring the card, room 7"])
+def test_what_they_keep_does_not_come_back_with_the_rest(fb, statement):  # noqa: F811
+    """The review: under other words, by the quote that holds it."""
+    the_walk(fb, renamed(fb, loose(fb)))
+    again = {"record": "ev-doc", "page": 1, "statement": statement, "quote": JOINED["quote"], "about": "Klepa Test"}
+    answer = call(fb, "remember", again)
+    assert (answer["status"], answer["space"]) == ("same", "personal")
+    assert "quote only its own words" in answer["say"]
+
+
+def test_another_seven_of_the_letter_is_the_familys(fb):  # noqa: F811
+    the_walk(fb, renamed(fb, loose(fb)))
+    fb[0].conn.execute("UPDATE evidence_text SET text = text || ' Bring 7 photos.'")
+    photos = {"record": "ev-doc", "page": 1, "statement": "Bring 7 photos", "quote": "Bring 7 photos."}
+    assert call(fb, "remember", photos)["space"] == "shared"
+
+
+@pytest.mark.parametrize(
+    ("text", "told"),
+    [
+        ("Dentist, room 7", True),
+        ("Dentist (rooms 7)", True),
+        ("The dentist: room no. 7", True),
+        ("Dentist, roo. 7", True),
+        ("The 7 room", True),
+        ("Take 7 drops to the room", False),
+        ("Room, 7 drops", True),  # in doubt it is
+        ("7. Room of the dentist", False),
+        ("Dentist, room 17", False),
+        ("Dentist, room 7a", False),
+        ("At 7:30 to the dentist", False),
+    ],
+)
+def test_a_short_number_is_known_by_the_word_beside_it(text, told):
+    assert (
+        tells(text, Said("The dentist is in room 7", "Please come to room 7. Bring the card", "number:cabinet", "7"))
+        is told
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "fact", "told"),
+    [
+        ("Cabinet 7", Said("It is on the door: 7", "7", "number:cabinet", "7"), True),
+        ("Buy 7 eggs", Said("It is on the door: 7", "7", "number:cabinet", "7"), False),
+        ("Cab. 7", Said("The dentist: cabinet 7", "7", "number", "7"), True),
+        ("Sobi 7", Said("Soba 7", "7", "number", "7"), True),
+        ("Room 7", Said("The dentist is in room 7-3", "room 7-3", "number", "7-3"), False),
+        ("Go to room 7", Said("The dentist is in room 7", "In room 7 on floor 3"), True),
+        ("Lamp for floor 3", Said("The dentist is in room 7", "In room 7 on floor 3"), True),
+        ("Buy 3 eggs", Said("The dentist is in room 7", "In room 7 on floor 3"), False),
+        ("Call 44556677", Said("The clinic has 44556677", "Phone 44556677", "phone", "44556677"), True),
+        ("Concert on 20 January 2027", Said("It is on 2027-01-20", "on 20.01.2027", "date", "2027-01-20"), False),
+    ],
+)
+def test_whether_words_of_the_record_tell_it(text, fact, told):
+    assert tells(text, fact) is told

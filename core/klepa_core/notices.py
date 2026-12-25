@@ -185,10 +185,11 @@ def moving(
 
 def taken_off(conn: sqlite3.Connection, change: Mapping[str, Any]) -> list[tuple[str, list[str]]]:
     """The reminders set for others that a filing's call took off: who set each, and for whom (#921). Those that are
-    gone by now when Core stopped in the middle of the call."""
+    gone by now when Core stopped in the middle of the call. Not one its author has set anew since."""
     rows = conn.execute(
-        "SELECT created_by, recipients FROM reminder WHERE state = 'cancelled' "
-        "AND id IN (SELECT value FROM json_each(?)) ORDER BY id",
+        "SELECT created_by, recipients FROM reminder r WHERE state = 'cancelled' "
+        "AND id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM reminder n WHERE n.state = 'active' "
+        "AND n.item_id = r.item_id AND n.created_by = r.created_by AND n.recipients = r.recipients) ORDER BY id",
         (json.dumps(change["off"] if "off" in change else change.get("for_others", [])),),
     )
     return [(str(row[0]), json.loads(row[1])) for row in rows]
@@ -241,14 +242,16 @@ class _Move:
     changes (its name and who saw it too), after the last, and now."""
 
     def __init__(
-        self, item: sqlite3.Row, rows: Sequence[sqlite3.Row], now: dict[str, Any], off: list[tuple[str, list[str]]]
+        self, item: sqlite3.Row, rows: Sequence[sqlite3.Row], now: dict[str, Any], off: list[tuple[str, list[str]]],
+        *, dealt: bool,
     ) -> None:  # fmt: skip
         first, last = json.loads(rows[0]["change"]), json.loads(rows[-1]["change"])
         self.item, self.rows, self.now = item, rows, now
         self.before: dict[str, Any] = first["before"]
         self.after: dict[str, Any] = last.get("after") or now  # none: Core stopped in the middle
         self.name, self.saw = str(first["name"]), list(first["saw"])
-        self.moved = _when_of(self.before) != _when_of(now)
+        # `dealt`: this person changed or saw it in the chat since, and hears only what that did not say (#921)
+        self.moved = not dealt and _when_of(self.before) != _when_of(now)
         changes = [json.loads(row["change"]) for row in rows]
         stood = [now, *(one[side] for one in changes for side in ("before", "after") if side in one)]
         self.other_day = len({each["day"] for each in stood}) > 1  # there and back too
@@ -612,7 +615,8 @@ class Notices:
                 continue
             row = self.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
             off = [one for each in rows for one in taken_off(self.conn, json.loads(each["change"]))]
-            move = _Move(row, rows, stands(self.conn, item), off)
+            dealt = any(int(one["id"]) in self._told(person, off_too=True) for one in rows)
+            move = _Move(row, rows, stands(self.conn, item), off, dealt=dealt)
             seen = matters.item_visible(self.conn, person, row)
             lost = not seen and person in move.saw and move.took_off(person)
             if not added and (row["state"] != "open" or not (seen or lost)):
@@ -783,14 +787,22 @@ class Notices:
         row = self.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
         return matters.item_visible(self.conn, person, row)
 
-    def _told(self, person: str) -> set[int]:
+    def _told(self, person: str, *, off_too: bool = False) -> set[int]:
+        """The effects this person was told of. A turn of theirs in the chat told them of the thing, but not that a
+        reminder they had set for another is off (#921): with `off_too` such a one counts as well."""
+        rows = self.conn.execute(
+            "SELECT j.value, e.change, n.outbound_key FROM filing_notice n, json_each(n.effects) j "
+            "LEFT JOIN filing_effect e ON e.id = j.value AND e.kind = 'changed' "
+            f"WHERE n.person_id = ? AND n.mode = 'fresh' AND NOT {matters.IN_VAIN}",
+            (person,),
+        ).fetchall()
         return {
             int(value)
-            for (value,) in self.conn.execute(
-                "SELECT j.value FROM filing_notice n, json_each(n.effects) j "
-                f"WHERE n.person_id = ? AND n.mode = 'fresh' AND NOT {matters.IN_VAIN}",
-                (person,),
-            )
+            for value, change, key in rows
+            if off_too
+            or change is None
+            or not str(key).startswith(matters.IN_CHAT)
+            or person not in {author for author, _ in taken_off(self.conn, json.loads(change))}
         }
 
     def _quiet(self, now: float) -> bool:

@@ -43,7 +43,7 @@ from ..recurrence import WEEKDAY_NAMES
 from ..reminders import Reminders
 from ..search import find, reindex_page
 from ..signing import canonical_json
-from ..still_says import named, still_says
+from ..still_says import named, still_says, tells
 from ..week import Week, WeekRefused
 from ..workflows import STEP_KINDS
 from .answers import QuickAnswers
@@ -980,7 +980,7 @@ STILL_SAID = (  # #944
 )
 THE_REST = (  # #944: a fact often joins two things, and they asked for one
     "it said “{said}”. If they did not ask to forget all of that, the rest is still the family's: remember it from the "
-    "record at once, with a statement and a quote of its own, without private"
+    "record at once, without private, its statement and its quote free of what they keep to themselves"
 )
 KEPT_BEFORE = (
     "they keep this from the record to themselves ({said}): it stays so. If you meant another fact, quote only its own "
@@ -1042,7 +1042,8 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             shared, asked = knowledge.said_of(its, "shared"), bool(params.get("private")) and not caller.background
             kept = None if asked else next(
                 ((key, one) for key, one in knowledge.said_of(its, theirs)
-                 if one.told_by(said, at_a_guess=caller.background)), None
+                 if one.told_by(said, at_a_guess=caller.background)
+                 or any(tells(text, one) for text in (said.statement, said.quote))), None
             )  # fmt: skip
             if asked:
                 space = theirs
