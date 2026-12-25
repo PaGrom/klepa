@@ -318,15 +318,13 @@ class Topics:
             "AND thread_id = ? AND purpose = ?",
             (_gone_key(chat_id, thread_id), chat_id, thread_id, CHAT),
         )
-        self.conn.execute("DELETE FROM topic WHERE chat_id = ? AND thread_id = ?", (chat_id, thread_id))
-        self.events.log("topic_lost")
+        known = self.conn.execute("DELETE FROM topic WHERE chat_id = ? AND thread_id = ?", (chat_id, thread_id))
+        if known.rowcount:
+            self.events.log("topic_lost")
 
     def own_tab(self, chat_id: int, thread_id: int) -> bool:
         """The conversation's tab, or one that was and is gone."""
-        return self.purpose_of(chat_id, thread_id) == CHAT or self.kept(chat_id, thread_id) is None
-
-    def kept(self, chat_id: int, thread_id: int | None) -> int | None:
-        return kept_thread(self.conn, chat_id, thread_id)
+        return self.purpose_of(chat_id, thread_id) == CHAT or kept_thread(self.conn, chat_id, thread_id) is None
 
     def purpose_of(self, chat_id: int, thread_id: int) -> str | None:
         row = self.conn.execute(

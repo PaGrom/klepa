@@ -290,8 +290,17 @@ async def test_a_line_under_a_message_of_a_deleted_tab_goes_to_the_tab_of_today(
     refused = len(fake_tg.refused)
     await api.send_message(OWNER, "lost too", 11, thread=first)
     assert fake_tg.sent[-1]["params"]["message_thread_id"] == second
-    assert len(fake_tg.refused) == refused  # it is known to be gone
+    assert len(fake_tg.refused) == refused + 1  # tried where it was meant for first, then once more
     assert fake_tg.created_topics == [(OWNER, "Klepa tab")] * 2
+
+
+async def test_a_send_into_a_named_tab_never_waits_for_what_core_knows_of_tabs(fake_tg, topics_for):
+    """A card, an alert or a reminder fails for good on an error that is not Telegram's (the outbox)."""
+    api, topics = await family(fake_tg, topics_for)
+    system = await topics.thread(OWNER)
+    api.topics = object()  # knows nothing: every question to it is an error
+    await api.send_message(OWNER, "a card", thread=system)
+    assert fake_tg.sent[-1]["params"]["message_thread_id"] == system
 
 
 async def test_a_deleted_system_tab_is_no_tab_of_the_conversation(fake_tg, topics_for):

@@ -104,18 +104,18 @@ class BotApi:
 
     async def _in_topic(self, chat_id: object, explicit: object, send: Callable[[int | None], Awaitable[Any]]) -> Any:
         """Send into the chat's topic: an explicit one as it is; otherwise the chat's own, made again once when
-        Telegram says it is gone. So is an explicit one that is, or was, Klepa's own tab (#719). Without topics, or when
-        none can be made, the send goes without one."""
-        topic = explicit if isinstance(explicit, int) else None
+        Telegram says it is gone. So is an explicit one that is, or was, Klepa's own tab (#719); only then is it looked
+        up, for a send must not be lost to the looking. Without topics, or when none can be made, the send goes without
+        one."""
         if self.topics is None or not isinstance(chat_id, int):
-            return await send(topic)
-        if topic is not None and not self.topics.own_tab(chat_id, topic):
-            return await send(topic)
-        thread = self.topics.kept(chat_id, topic) or await self.topics.thread(chat_id)
+            return await send(explicit if isinstance(explicit, int) else None)
+        thread = explicit if isinstance(explicit, int) else await self.topics.thread(chat_id)
         try:
             return await send(thread)
         except BadRequest as exc:
             if thread is None or "thread not found" not in exc.description.lower():
+                raise
+            if explicit is not None and not self.topics.own_tab(chat_id, thread):
                 raise
             self.topics.forget(chat_id, thread)
             return await send(await self.topics.thread(chat_id))

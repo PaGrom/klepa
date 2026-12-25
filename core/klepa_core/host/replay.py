@@ -587,8 +587,7 @@ class Replay:
         """Telegram says that the topic is gone: whether it was Klepa's own tab, which is forgotten now (#719)."""
         if self.topics is None or thread is None or not self.topics.own_tab(chat, thread):
             return False
-        if self.topics.purpose_of(chat, thread) is not None:
-            self.topics.forget(chat, thread)
+        self.topics.forget(chat, thread)
         return True
 
     def tab_gone_under(self, run_id: str) -> bool:

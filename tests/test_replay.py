@@ -1797,7 +1797,7 @@ class Tabs:
         topic_table(stand.journal.conn, (MEMBER, "chat", 77))
         self.real = Topics(stand.journal.conn, None, {}, {MEMBER}, stand.events)
         self.makes = makes
-        self.own_tab, self.purpose_of, self.forget = self.real.own_tab, self.real.purpose_of, self.real.forget
+        self.own_tab, self.forget = self.real.own_tab, self.real.forget
 
     async def thread(self, chat, purpose):
         if self.makes is None:
