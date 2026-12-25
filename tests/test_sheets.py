@@ -126,3 +126,11 @@ def test_a_member_that_declares_a_doctype_is_refused(tmp_path, member):
     would expand, is no spreadsheet."""
     bomb = '<?xml version="1.0"?><!DOCTYPE sst [<!ENTITY a "aaaaaaaaaa">]><sst><si><t>&a;</t></si></sst>'
     assert read(xlsx(tmp_path / "doctype.xlsx", **{member: bomb}), tmp_path)[0] == sheets.NOT_A_SPREADSHEET
+
+
+@pytest.mark.parametrize("packing", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])
+def test_a_workbook_packed_as_no_office_packs_is_refused(tmp_path, packing):
+    """Python unpacks these two without a limit, whatever number of bytes is asked for."""
+    with zipfile.ZipFile(tmp_path / "a.ods", "w", packing) as archive:
+        archive.writestr("content.xml", "<d/>")
+    assert sheets.main([str(tmp_path / "a.ods"), str(tmp_path / "out.txt")]) == sheets.NOT_A_SPREADSHEET

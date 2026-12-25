@@ -519,8 +519,16 @@ class Readers:
         return data
 
     async def _document(self, source: Path, job: Path) -> Pages:
-        """Word, RTF, OpenDocument and HTML documents through macOS's textutil."""
+        """Word, RTF, OpenDocument and HTML documents through macOS's textutil. It goes by the content, not by the
+        name, and unpacks a zip (docx, odt) without a limit: of such a file it gets one made anew, of its text alone."""
         target = job / "document.txt"
+        with open(source, "rb") as file:
+            zipped = file.read(2) == b"PK"
+        if zipped:
+            made = job / f"made{source.suffix}"
+            remake = [sys.executable, "-I", "-m", "klepa_core.processing.documents", source, made]
+            await self._step(remake, job, 120, name="documents")
+            source = made
         convert = ["-convert", "txt", "-encoding", "UTF-8", "-output", target, source]
         await self._step([self.processing.textutil, *convert], job, 120)
         text, cut = _read(target)
