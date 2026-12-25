@@ -11,8 +11,8 @@ import pytest
 from klepa_core.host import matter_tools, one_space
 from klepa_core.host.asked import MARK, marked
 from klepa_core.host.tools import ToolRefused
-from klepa_core.knowledge import Said
-from klepa_core.still_says import gives_away, says_all
+from klepa_core.knowledge import Said, says_all
+from klepa_core.still_says import gives_away
 from test_filing_turn import fb  # noqa: F401  (a fixture)
 from test_memory_tools import MEMBER, OWNER, call, mem, read_as, store, turn  # noqa: F401  (mem is a fixture)
 from test_one_matter import filed, things
