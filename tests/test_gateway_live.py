@@ -4282,8 +4282,8 @@ async def test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds
             live.telegram.add_text(MEMBER, f"turn {n}: the bike lock code is ZEBRA42, ask {OWNER} for the bike")
             await wait_until(lambda n=n: sum(text == "OK" for text in live.sent()) > n, timeout=90)
         await wait_until(lambda: flushes, timeout=90)
-        # G1, the flush's part: since OpenClaw 2026.12.20 it has the prompt Core gives an internal run and no other: whose
-        # notes these are, by stand-in; the plugin's gate leaves it read and write only
+        # G1, the flush's part: since OpenClaw 2026.12.20 it has the prompt Core gives an internal run and no other:
+        # whose notes these are, by stand-in; the plugin's gate leaves it read and write only
         assert flushes[0].system.startswith("# Klepa: an internal run\n\nYou maintain the notes of member")
         assert "You are Klepa, a family's" not in flushes[0].system
         assert FLUSH_TASK in flushes[0].human
