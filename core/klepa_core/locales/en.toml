@@ -318,6 +318,8 @@ doubtful = [
 everyone = ["remind us", "us both", "both of us", "all of us", "us all"]
 asking = ["remind", "nudge", "ping", "notif"]
 for_all = ["for everyone", "for everybody", "for all", "for us", "for both of us", "for the whole family", "for the family", "for our family", "with everyone", "with everybody", "with the family", "let everyone know", "let everybody know", "everyone should know", "so everyone knows", "tell everyone", "make it shared"]
+# whoever a thing is for: a removal said so takes another member's too (#937)
+anyones = ["for anyone", "for anybody", "for any of us", "for either of us"]
 
 # whether what a person said asks for a reminder of somebody they do not name ("remind her now too", #832; with asking
 # of names): whole words or phrases, but past and noun, which are how a word begins

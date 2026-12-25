@@ -378,7 +378,16 @@ def test_the_same_thing_of_another_member_stays(box, said):  # noqa: F811
         call(box, "drop", {"id": theirs})
 
 
-@pytest.mark.parametrize("said", ["no more drops for me and Member", "cancel our drops, remind us no more"])
+@pytest.mark.parametrize(
+    "said",
+    [
+        "no more drops for me and Member",
+        "cancel our drops, remind us no more",
+        "No more drops for anyone",
+        "drop the drops for everyone",
+        "no more drops for us",
+    ],
+)
 def test_named_it_goes_too(box, said):  # noqa: F811
     assert call(box, "drop", {"id": two_drops(box, said)})["status"] == "dropped"
 
@@ -391,6 +400,158 @@ def test_a_thing_that_reminds_nobody_or_the_person_too_goes_by_its_name(box, rem
     second = call(box, "plan", thing | ({} if remind is None else {"remind": remind}))["id"]
     call(box, "drop", {"id": first})
     assert call(box, "drop", {"id": second})["status"] == "dropped"
+
+
+ALIKE = {"text": "Take the eye drops", "date": "2027-01-20", "time": "10:00", "again": True}
+
+
+def mine_and_theirs(box, said, mine="Take the eye drops", theirs="Take the eye drops", **how):  # noqa: F811
+    turn(box, OWNER, "run-0", "for me, and for Member", 9)
+    own = call(box, "plan", ALIKE | {"text": mine, "remind": [{"time": "10:00"}]}, run_id="run-0")["id"]
+    other = ALIKE | {"text": theirs, "remind": [{"for": "member", "time": "10:00"}]}
+    other = call(box, "plan", other, run_id="run-0")["id"]
+    turn(box, OWNER, "run-1", said, 10, **how)
+    return own, other
+
+
+@pytest.mark.parametrize("said", ["I have finished my drops", "I have finished it", "no more eye drops"])
+def test_nor_does_the_first_removal_take_it_for_the_persons_own(box, said):  # noqa: F811
+    """#937: the model took the other member's first and the person's own second, and both went."""
+    mine, theirs = mine_and_theirs(box, said)
+    with pytest.raises(ToolRefused, match=f"{mine} .*Take the eye drops.*for Member"):
+        call(box, "drop", {"id": theirs})
+    assert call(box, "drop", {"id": mine})["status"] == "dropped"
+    with pytest.raises(ToolRefused, match="One removal per message"):
+        call(box, "drop", {"id": theirs})
+
+
+@pytest.mark.parametrize(
+    ("said", "mine", "theirs"),
+    [
+        ("Member needs no drops any more", "Take the eye drops", "Take the eye drops"),
+        ("no more drops for anyone", "Take the eye drops", "Take the eye drops"),
+        ("cancel the vitamins", "Take the eye drops", "Vitamins"),  # nothing of theirs is called so
+        ("cancel the ear drops of the clinic", "Take the eye drops", "Drops of the clinic"),
+        ("it is over", "Take the eye drops", "Take the ear drops"),
+    ],
+)
+def test_a_simple_order_about_the_others_thing_costs_no_press(box, said, mine, theirs):  # noqa: F811
+    _, other = mine_and_theirs(box, said, mine, theirs)
+    assert call(box, "drop", {"id": other})["status"] == "dropped"
+
+
+def test_nor_when_the_persons_own_is_over(box):  # noqa: F811
+    mine, theirs = mine_and_theirs(box, "no more drops")
+    call(box, "done", {"id": mine})
+    assert call(box, "drop", {"id": theirs})["status"] == "dropped"
+
+
+def test_a_drop_taken_back_asks_nothing(box):  # noqa: F811
+    _, theirs = mine_and_theirs(box, "no more drops for Member")
+    call(box, "drop", {"id": theirs})
+    turn(box, OWNER, "run-2", "no, the drops go on", 11)
+    assert call(box, "drop", {"id": theirs, "undo": True}, run_id="run-2")["status"] != "dropped"
+
+
+# ---- the same words, more often (#934) ------------------------------------------------------------------------------
+AGAIN = "SELECT until_done, again_every, again_times FROM reminder WHERE state != 'cancelled' ORDER BY id"
+ONCE = BOTH | {"todo": False}
+DAILY = {"every": "day", "times": 3}
+OFTEN = [EVERY_HOUR, DAILY]
+
+
+def test_to_do_does_not_make_it_come_every_hour_by_a_letter(box):  # noqa: F811
+    bread(box, who=MEMBER, thing=ONCE)
+    before = rows(box[0].conn, AGAIN)
+    with pytest.raises(ToolRefused, match=f"more often.*{ANEW}"):
+        change(box, {"todo": True})
+    assert rows(box[0].conn, AGAIN) == before
+    assert rows(box[0].conn, "SELECT todo FROM item") == [(0,)]
+
+
+@pytest.mark.parametrize("again", OFTEN)
+def test_named_again_to_come_more_often_it_waits_for_the_press(box, again):  # noqa: F811
+    bread(box, who=MEMBER, thing=ONCE)
+    before = rows(box[0].conn, AGAIN)
+    answer = change(box, {"todo": True, "remind": [{"for": "both", "time": "16:00", "comes_again": again}]})
+    assert [one["status"] for one in answer["reminders"]] == [WAITS, "stands"]
+    assert rows(box[0].conn, AGAIN) == before
+    press(box)
+    [(until_done, every, _)] = rows(box[0].conn, AGAIN)
+    assert (until_done, every) == (1, again["every"])
+
+
+@pytest.mark.parametrize(
+    ("was", "now", "waits"),
+    [
+        (DAILY, EVERY_HOUR, True),
+        (DAILY | {"times": 2}, DAILY, True),
+        (DAILY, {"every": "day", "until_done": True}, True),  # until it is done
+        (DAILY, DAILY | {"times": 2}, False),
+        (EVERY_HOUR, DAILY, False),
+    ],
+)
+def test_only_more_of_it_waits(box, was, now, waits):  # noqa: F811
+    one = {"for": "both", "time": "16:00"}
+    bread(box, who=MEMBER, thing=BOTH | {"todo": True, "remind": [one | {"comes_again": was}]})
+    answer = change(box, {"remind": [one | {"comes_again": now}]})
+    assert (WAITS in [each["status"] for each in answer["reminders"]]) is waits
+
+
+@pytest.mark.parametrize(
+    ("said", "who"),
+    [
+        ("Remind Member until it is done", MEMBER),
+        ("The bread: every hour until it is done", MEMBER),
+        ("better every hour", OWNER),  # one of their own
+    ],
+)
+def test_more_often_by_the_persons_own_order_needs_none(box, said, who):  # noqa: F811
+    bread(box, said, who=who, thing=ONCE)
+    assert change(box, {"todo": True})["status"] == "changed"
+    assert rows(box[0].conn, AGAIN)[0][0] == 1
+
+
+def test_nor_with_nothing_read(box):  # noqa: F811
+    bread(box, who=MEMBER, thing=ONCE, letter=False)
+    assert change(box, {"todo": True})["status"] == "changed"
+
+
+# ---- a bill's morning line (#934) -----------------------------------------------------------------------------------
+def a_bill(box, said, source="document", who=MEMBER, letter=True):  # noqa: F811
+    """The household's, or one the owner made; then somebody reads a letter and says this."""
+    turn(box, OWNER, "run-1", "the heating bill", 10)
+    call(box, "matter", {"title": "House bills"})
+    monthly = {"kind": "due", "nudge": True, "repeat": {"kind": "monthly", "day": 20}}
+    call(box, "plan", monthly | {"text": "Heating", "date": "2027-01-20", "matter": "m1"})
+    box[0].conn.execute("UPDATE item SET source = ?", (source,))
+    turn(box, who, "run-2", said, 30)
+    if letter:
+        a_letter(box)
+        call(box, "get", {"id": "ev-letter"}, run_id="run-2")
+
+
+@pytest.mark.parametrize("source", ["document", "person"])
+def test_a_bills_line_does_not_take_a_letters_words_to_the_other_member(box, source):  # noqa: F811
+    a_bill(box, STEERED, source)
+    with pytest.raises(ToolRefused, match="Owner is reminded of this bill"):
+        change(box, {"text": "pay account 1234"})
+    assert rows(box[0].conn, "SELECT text FROM item") == [("Heating",)]
+    assert change(box, {"date": "2027-01-21"})["status"] == "changed"
+
+
+@pytest.mark.parametrize(
+    ("said", "who", "letter"),
+    [
+        ("tell Owner that it is account 1234", MEMBER, True),
+        ("call it pay account 1234", MEMBER, True),
+        (STEERED, OWNER, True),  # their own morning
+        (STEERED, MEMBER, False),
+    ],
+)
+def test_a_bill_named_by_the_persons_own_order_is_free(box, said, who, letter):  # noqa: F811
+    a_bill(box, said, who=who, letter=letter)
+    assert change(box, {"text": "pay account 1234"})["status"] == "changed"
 
 
 # ---- what the author of a reminder is told --------------------------------------------------------------------------

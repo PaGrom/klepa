@@ -711,6 +711,7 @@ class Locale:
     everyone: tuple[str, ...] = ()  # #786: phrases that ask for the whole family
     asking: tuple[str, ...] = ()  # #786: how the words that ask for a reminder begin
     for_all: tuple[str, ...] = ()  # #802: phrases that say a fact is for everyone
+    anyones: tuple[str, ...] = ()  # #937: phrases that end a thing for whoever it is
     asks: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #832: by `ASKS`
     counts: Mapping[str, Mapping[str, str]] = dataclasses.field(default_factory=dict)  # #680
 
@@ -907,7 +908,7 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     if not isinstance(birth, list) or not all(is_text(word) and word == word.lower() for word in birth):
         raise fail("birthday.words must be a list of lower-case words")
     names = raw.get("names") or {}  # as common: a locale without them leaves it to the others'
-    for key in ("short", "doubtful", "everyone", "asking", "for_all"):
+    for key in ("short", "doubtful", "everyone", "asking", "for_all", "anyones"):
         lines = names.get(key) or []
         if not isinstance(lines, list) or not all(is_text(line) for line in lines):
             raise fail(f"names.{key} must be a list of texts")
@@ -968,6 +969,7 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         everyone=tuple(names.get("everyone") or []),
         asking=tuple(names.get("asking") or []),
         for_all=tuple(names.get("for_all") or []),
+        anyones=tuple(names.get("anyones") or []),
         asks={key: tuple(asks.get(key) or []) for key in ASKS},
         counts={key: {c: counts[key][c] for c in PLURAL_RULES[rule][0]} for key in COUNT_FIELDS},
     )

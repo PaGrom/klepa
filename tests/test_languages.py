@@ -4,7 +4,17 @@ from datetime import date, datetime
 
 import pytest
 
-from klepa_core.called import asks, asks_for, called, called_all, is_name_of, is_of_noting, only_says, says_for_all
+from klepa_core.called import (
+    asks,
+    asks_for,
+    called,
+    called_all,
+    is_name_of,
+    is_of_noting,
+    only_says,
+    says_for_all,
+    speaks_for,
+)
 from klepa_core.host.tools import _stems, names, same_but_for_the_time
 from klepa_core.kept import day_word, span, timeless, times
 from klepa_core.locale import available_locales, load_locale
@@ -484,6 +494,9 @@ def test_a_yearless_date_in_another_month_word_is_refused():
         ("удали всё на понедельник", "Понедельник: сдать анализы"),
         ("обриши све подсетнике", "Подсетник за лекара"),
         ("обриши све рачуне", "Платити рачун за струју"),
+        ("убери водку", "Вода"),
+        ("убери хлебницу", "Хлеб"),
+        ("remove the banker", "Call the bank"),
     ],
 )
 def test_a_vague_request_names_no_item_in_any_language(said, what):
@@ -500,11 +513,40 @@ def test_a_vague_request_names_no_item_in_any_language(said, what):
         ("убери взносы ИП", "Оплатить взносы ИП"),
         ("убери почту и аптеку", "Зайти на почту"),
         ("убери окно", "Закрыть окно"),
+        ("перенеси покупку хлеба на полдень", "купить хлеб"),  # four letters, in another case (#937)
+        ("убери хлеб", "Хлеб и молоко"),
+        ("не надо воды", "Пить: вода"),
+        ("убери чай и воду", "Вода"),
+        ("прибери купівлю хліба", "купити хліб"),
+        ("obriši kupovinu hleba", "kupi hleb"),
+        ("обриши куповину хлеба", "купи хлеб"),
         ("obriši struju i vodu", "Platiti račun za struju"),
     ],
 )
 def test_a_thing_said_by_its_word_is_named_in_any_language(said, what):
     assert names(said, what)
+
+
+@pytest.mark.parametrize(
+    ("said", "whose"),
+    [
+        ("капли больше никому не нужны", True),
+        ("капли больше ни для кого не нужны", True),
+        ("убери капли для всех", True),
+        ("краплі більше нікому не потрібні", True),
+        ("kapi više nikome ne trebaju", True),
+        ("капи више никоме не требају", True),
+        ("no more drops for anybody", True),
+        ("no more drops for Member", True),
+        ("я закончил капли", False),
+        ("убери все капли", False),  # maybe all of one's own
+        ("drop all the drops", False),
+        ("are the drops for everyone? I have finished mine", False),
+    ],
+)
+def test_a_removal_for_whoever_it_is(said, whose):
+    """#937"""
+    assert speaks_for(said, ["Member"]) is whose
 
 
 @pytest.mark.parametrize(
