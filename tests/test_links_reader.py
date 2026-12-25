@@ -26,7 +26,7 @@ class Stand:
         self.now, self.boot, self.paused, self.up = NOW, "boot-2", False, True
         self.having, self.names = {"member"}, ["Quaxley"]
         self.launched, self.ends, self.deleted, self.tidied = [], [], [], 0
-        self.launch_gives, self.delete_gives, self.left = True, True, []
+        self.launch_gives, self.delete_gives, self.left, self.all_gone = True, True, [], True
         self.queue = HostQueue(self.conn, journal, cfg.members_by_telegram_id(), host_peers(), clock=lambda: self.now)
         self.reader = LinkReader(
             self.conn,
@@ -66,9 +66,10 @@ class Stand:
         self.deleted.append(key)
         return self.delete_gives
 
-    async def tidy(self):
+    async def tidy(self, mine):
         self.tidied += 1
-        return self.left
+        self.mine = mine
+        return self.left, self.all_gone
 
     def turn(self, row, *, boot="boot-2", expires=600.0):
         """A person's message, and the run that answers it."""
@@ -201,7 +202,7 @@ async def test_what_is_looked_at_right_before(stand, what, ending):
     assert (stand.launched, stand.ends) == ([], [(1, ending, "")])
 
 
-@pytest.mark.parametrize("missing", ["host", "boot", "names", "peer", "tidy"])
+@pytest.mark.parametrize("missing", ["host", "boot", "names", "peer"])
 async def test_what_is_missing_is_waited_for_a_minute(stand, missing):
     if missing == "host":
         stand.up = False
@@ -209,10 +210,8 @@ async def test_what_is_missing_is_waited_for_a_minute(stand, missing):
         stand.boot = None
     elif missing == "names":  # not read yet, while the plugin may still put one in
         stand.names = None
-    elif missing == "peer":
-        stand.queue.peers = type(stand.queue.peers)(b"key")
     else:
-        stand.left = None
+        stand.queue.peers = type(stand.queue.peers)(b"key")
     stand.take()
     await stand.steps()
     stand.now += 59
@@ -389,17 +388,41 @@ async def test_a_session_whose_end_never_came_goes_too(stand):
 
 async def test_what_an_earlier_core_left_goes_first_and_once(stand):
     row = stand.queue.add_link(reader_of("personal:member"))
-    stand.left = None
-    stand.take()
-    await stand.steps()
-    assert stand.launched == []
     stand.left = [row]
-    stand.now += 30
+    stand.take()
     await stand.steps(3)
-    assert stand.tidied == 2
+    assert stand.tidied == 1
     assert len(stand.launched) == 1
     answered = stand.conn.execute("SELECT answered_at FROM host_message WHERE id = ?", (row,)).fetchone()[0]
     assert answered is not None
+
+
+async def test_what_cannot_go_is_tried_again_later_and_holds_no_page(stand):
+    """OpenClaw refuses some deletes for good: else no page would ever be read again."""
+    stand.all_gone = False
+    stand.take()
+    await stand.steps()
+    assert (stand.tidied, len(stand.launched)) == (1, 1)
+    assert stand.mine == set()
+    for wait in (2, 4, 8):
+        stand.now += wait - 1
+        await stand.steps()
+        before = stand.tidied
+        stand.now += 1
+        await stand.steps()
+        assert stand.tidied == before + 1
+    assert stand.mine == {link_key(stand.job)}  # the page being read now is none of an earlier Core's
+
+
+async def test_a_job_the_gateway_may_have_taken_after_all_is_looked_for_later(stand):
+    """The call timed out in Core, and the session is made after it: gone now would not say gone."""
+    stand.launch_gives = None
+    stand.take()
+    await stand.steps(2)
+    assert (stand.ends, stand.deleted) == ([(1, "busy", "")], [])
+    stand.now += 61
+    await stand.steps()
+    assert stand.deleted == [link_key(stand.job)]
 
 
 async def test_an_end_that_cannot_be_written_is_told_again(stand, monkeypatch):

@@ -224,24 +224,32 @@ def delete_jobs(call: Call, layout: HostLayout) -> bool:
 LINK_SESSIONS = "agent:main:klepa-link:"  # turns.link_key: the runs that read a page (#737)
 
 
-def delete_links(call: Call, layout: HostLayout, only: str | None = None) -> list[int] | None:
-    """Delete the sessions of runs that read a page, or one of them: the messages they were for, or None when one is
-    left. For good: of every other deleted session OpenClaw keeps a compressed copy (#702), which is wanted of what the
-    family said, and not of a stranger's page."""
-    found: list[str] = []
+def delete_links(
+    call: Call, layout: HostLayout, takes: Callable[[str], bool] = lambda key: True
+) -> tuple[list[int], bool]:
+    """Delete the sessions of runs that read a page: the messages they were for, and whether all of them are gone. For
+    good: of every other deleted session OpenClaw keeps a compressed copy (#702), which is wanted of what the family
+    said, and not of a stranger's page."""
+    gone: list[int] = []
     try:
-        for row in listed(call):
-            key, session = str(row.get("key", "")), row.get("sessionId")
-            if not key.startswith(LINK_SESSIONS) or only not in (None, key):
-                continue
-            if not isinstance(session, str):  # the gateway purges none without it
-                return None
-            if not _delete(call, layout, key, session=session, again=DELETE_AGAIN_SECONDS, purge=True):
-                return None
-            found.append(key.removeprefix(LINK_SESSIONS))
+        rows = listed(call)
     except (rt.HostRuntimeError, OSError):
-        return None
-    return [int(message) for message in found if message.isdecimal()]
+        return gone, False
+    complete = True
+    for row in rows:
+        key, session = str(row.get("key", "")), row.get("sessionId")
+        if not key.startswith(LINK_SESSIONS) or not takes(key):
+            continue
+        try:  # the gateway purges none without its id
+            deleted = isinstance(session, str) and _delete(
+                call, layout, key, session=session, again=DELETE_AGAIN_SECONDS, purge=True
+            )
+        except (rt.HostRuntimeError, OSError):
+            deleted = False
+        complete = complete and deleted
+        if deleted and (message := key.removeprefix(LINK_SESSIONS)).isdecimal():
+            gone.append(int(message))
+    return gone, complete
 
 
 PROBE_SESSIONS = (":klepa-probe:", ":klepa-modelprobe:")  # supervisor.Supervisor._issue_probe: the start gate's

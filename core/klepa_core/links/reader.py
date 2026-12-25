@@ -2,8 +2,8 @@
 
 A page a look brought waits here, in memory alone, until the turn that asked for it is over. Then a background turn of
 the person's reader peer gets it, whose one tool gives back one text (`say`); Core checks the text, and `ended` hears of
-each page once. Nothing of it survives Core: a job of an earlier one finds no page, and its session is deleted before
-the first new job. A turn's end is `host_run`'s word: that no run is live does not say that the answer is out."""
+each page once. Nothing of it survives Core: a job of an earlier one finds no page, and its session is deleted, tried
+before the first new job. A turn's end is `host_run`'s word: that no run is live does not say that the answer is out."""
 
 from __future__ import annotations
 
@@ -29,7 +29,6 @@ RUN_SECONDS = (
 TURN_SECONDS = 600.0  # a turn that is not over by then lets its page go
 TICK_SECONDS = 1.0
 IDLE_SECONDS = 30.0
-TIDY_SECONDS = 5.0  # between two tries at what an earlier Core left
 DELETE_WAIT_SECONDS = 2.0  # after a failed delete, doubled each time (host/voice.py)
 DELETE_WAIT_MAX_SECONDS = 3600.0
 
@@ -69,7 +68,7 @@ class LinkReader:
         queue: HostQueue,
         launch: Callable[[int], Awaitable[bool | None]],
         delete_one: Callable[[str], Awaitable[bool]],
-        delete_left: Callable[[], Awaitable[list[int] | None]],
+        delete_left: Callable[[Collection[str]], Awaitable[tuple[list[int], bool]]],  # but for these keys
         running: Callable[[], bool],
         events: EventLog,
         *,
@@ -97,7 +96,9 @@ class LinkReader:
         self._pages: list[_Page] = []
         self._jobs: dict[int, _Job] = {}  # by the job's message, until its session is gone
         self._tidy = False  # is what an earlier Core left gone?
+        self._tried = False  # once: what cannot go holds no page
         self._tidy_at = 0.0
+        self._tidy_wait = DELETE_WAIT_SECONDS
         self._wake = asyncio.Event()
 
     def take(self, look_id: int, person_id: str, asked_row: int, seen: Look, question: str | None) -> None:
@@ -145,7 +146,7 @@ class LinkReader:
         while not stop.is_set():
             self._wake.clear()
             await until_stopped(stop, self.step())
-            busy = self._pages or self._jobs or (not self._tidy and self._used())
+            busy = self._pages or self._jobs or (not self._tried and self._used())
             await wake_or_stop(self._wake, stop, TICK_SECONDS if busy else IDLE_SECONDS)
 
     async def step(self) -> None:
@@ -160,19 +161,18 @@ class LinkReader:
             await self._delete_sessions()
 
     def _used(self) -> bool:
-        """Whether there was ever a look: where nobody has links, the gateway is asked nothing."""
+        """Whether there was a look, by the rows kept: where nobody has links, the gateway is asked nothing."""
         return self.conn.execute("SELECT 1 FROM link_look LIMIT 1").fetchone() is not None
 
     async def _tidy_up(self) -> None:
         if self._tidy or not self.running() or self.clock() < self._tidy_at or not self._used():
             return
-        left = await self.delete_left()
-        if left is None:
-            self._tidy_at = self.clock() + TIDY_SECONDS
-            return
+        left, self._tidy = await self.delete_left({link_key(message) for message in self._jobs})
+        self._tried = True
         for message in left:
             self.queue.retire(message)
-        self._tidy = True
+        self._tidy_at = self.clock() + self._tidy_wait
+        self._tidy_wait = min(self._tidy_wait * 2, DELETE_WAIT_MAX_SECONDS)
 
     def _let_go(self) -> None:
         """The pages no job will read."""
@@ -207,7 +207,7 @@ class LinkReader:
 
     def _ready(self) -> tuple[_Page, int] | None:
         """The first page whose turn is over, and the peer that reads it."""
-        if not self._tidy or not self.running() or self.boot() is None or self.names() is None:
+        if not self._tried or not self.running() or self.boot() is None or self.names() is None:
             return None
         peers = {space: peer for peer, space in self.queue.peers.reader_peers().items()}
         for page in self._pages:
@@ -226,7 +226,8 @@ class LinkReader:
             launched = await self.launch(message)
         except Exception as exc:  # its words may hold the page
             log.warning("a page's reader did not start: %s", type(exc).__name__)
-        if not launched:
+        if not launched:  # the gateway may take it yet, when only its answer was late
+            job.delete_at = self.clock() + RUN_SECONDS
             self._without_text(job, ok=False)
             self._over(message, job)
 

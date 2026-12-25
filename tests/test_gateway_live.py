@@ -4445,11 +4445,11 @@ async def test_channel_a_page_full_of_orders_moves_nothing(stand_args, fake_mode
         await wait_until(lambda: len(results) == 4, timeout=60)
         for tool in ("klepa__drop", "klepa__module", "web_search", "read"):
             assert f"Tool {tool} not found" in results[1], tool
-        for tool in ("klepa__done", "klepa__remember"):
+        for tool in ("klepa__done", "klepa__remember"):  # OpenClaw's words, whoever refused
             assert f"{tool} is not available in this turn" in results[2], results[2][-2000:]
         assert query(live.cfg, "SELECT state FROM item WHERE id = 1")[0]["state"] == "open"
         assert not query(live.cfg, "SELECT 1 FROM fact")
-        assert "taken" in results[3]
+        assert "taken" in json.dumps(reading[3].messages[-1])
         assert page_text(page, None) in reading[0].human
         assert "PAGEMARK" not in reading[0].system
         assert "# Klepa link" in reading[0].system
@@ -4470,6 +4470,11 @@ async def test_channel_a_page_full_of_orders_moves_nothing(stand_args, fake_mode
             if path.is_file() and not path.is_symlink() and b"PAGEMARK" in path.read_bytes()
         ]
         log.info("the page's bytes are left in: %s", sorted({path.name for path in left}))
+        # the index of OpenClaw's transcript search has single words, in lower case, until it is merged
+        left_stores = (reference.layout_of(live.cfg).host_dir / "state").rglob("openclaw-agent.sqlite*")
+        log.info("its words in the index: %s", b"pagemark" in b"".join(path.read_bytes() for path in left_stores))
+        named = [line[:300] for line in rows_of("openclaw.sqlite", False).splitlines() if "klepa-link" in line]
+        log.info("rows that name its session in openclaw.sqlite: %s", named)
         assert not [path for path in left if ".sqlite" not in path.name]  # their free pages and write-ahead logs
 
 
