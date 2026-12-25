@@ -1958,7 +1958,14 @@ def _module(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Awaitable[O
 
     tool, args = params["tool"], params["args"]
     return box.modules.call(
-        caller.person_id, caller.run_id, tool, args, chat_id=caller.chat_id, said=said, chosen=chosen
+        caller.person_id,
+        caller.run_id,
+        tool,
+        args,
+        chat_id=caller.chat_id,
+        said=said,
+        chosen=chosen,
+        row_id=caller.row_id,
     )
 
 

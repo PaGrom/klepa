@@ -3493,9 +3493,9 @@ What this does not stop is in the [security model](#security-model).
 
 ## Links
 
-Code: `klepa_core/links/`, `at_home` in `klepa_core/host/egress.py`, `_links` in `klepa_core/host/intake.py`, `klepa_core/modules/builtin.py` (#737).
+Code: `klepa_core/links/`, `_links` in `klepa_core/app.py`, `at_home` in `klepa_core/host/egress.py`, `_links` in `klepa_core/host/intake.py`, `klepa_core/modules/builtin.py` (#737).
 
-**Not in use yet: nobody can be given it, and nothing in Core opens a link.** These are the first parts of Klepa saying what is behind a link a person sent her: whose links are known, whether an address may be opened, and the fetching of one page.
+**Not in use yet: nobody can be given it.** These are the first parts of Klepa saying what is behind a link a person sent her: whose links are known, which one is meant, and one look at its page. What the page says goes nowhere yet: no model reads it, and the person is told nothing.
 
 **Whose links Core knows.** For a person who has the entry `links` ([Modules](#modules)), the inbound journal keeps the addresses of their message with it: the first three, as Telegram marks them in the text or caption, also those behind words. They come from Telegram's own copy of the message, which OpenClaw has for a moment. That there is no link is written down too, and nothing at all when that copy could not be read, a file was too large, or OpenClaw made one message of several (forwards, a long text Telegram split): then Core says it knows none, and never takes another link for it. One case is left open: an album that OpenClaw hands over in two parts, with links in the captions of both, may count a link of the one with the other. Whether the message answers another is kept beside it. For everybody else the journal is as it was.
 
@@ -3507,6 +3507,32 @@ flowchart LR
     C -->|no| J2[journal: nothing said of links]
     C -->|yes| J3["journal: links, up to three or none,<br/>and whether it answers a message"]
 ```
+
+**Asking for a look.** The model calls `links_look {link, question}` with a number, never an address, and is never given one. The turn waits for nothing.
+
+```mermaid
+flowchart TD
+    A["links_look: a number from 1 to 3,<br/>perhaps a question"] --> B{asked before for<br/>this message and link?}
+    B -->|yes, and looked at or waiting| S[the same answer, no second look]
+    B -->|yes, but there was no look| R
+    B -->|no| K{are the links of the<br/>message known?}
+    K -->|no| R[refused, with the reason:<br/>she asks for a few words]
+    K -->|yes| W["the link of that number: the message's own;<br/>else of their own message it answers;<br/>else, if it answers none, the last look's, for an hour"]
+    W -->|none| R
+    W --> Q{may it be opened, and fewer<br/>than 30 looks since yesterday?}
+    Q -->|no| R
+    Q -->|yes| L[("link_look")]
+    L --> T["Core is looking: the turn goes on"]
+    L --> N["the lane: one look at a time, begun at once"]
+    N --> P{paused, the entry taken away,<br/>or a minute gone by?}
+    P -->|yes| E[ended without a look]
+    P -->|no| O[one look, as below] --> E2[ended: how is written down]
+```
+
+- **The numbers** follow the message as it was sent: a photo's caption and a text that came with it count together, a repeat counts again, and a bare name like `readme.md` does not count beside a full address. If the links of any part are not known, no number means anything.
+- **Whose links.** Of the person's own message, one they forwarded too. A reply to a message of Klepa's lends no link.
+- **After a restart** a look that was open is not begun again; the row ends as `stopped`.
+- **What is kept** (`link_look`, schema 60): who, the message, the number, when, how it ended, for 30 days. The question goes when the look has ended, the address after a day (the lane clears them every hour). A snapshot holds the addresses of its day for as long as it is kept, up to a year, those only asked about too.
 
 **One look:**
 
@@ -3538,7 +3564,7 @@ sequenceDiagram
 - **A link made for one person or one use** is refused: to open it may confirm, join, pay or unsubscribe. The rule looks for words (`reset`, `verify`, `invite`, `unsubscribe`), for known invitation hosts and for long random parts. It cannot know them all: the words are English but for a dozen, and a one-time link with a short plain address passes. It also refuses some ordinary pages, 34 of 1,441 public addresses it was measured on.
 - **What the site learns:** the address, the home's internet address and the time, as when somebody at home taps the link, and the name `Klepa`. It gets no cookie, no referrer and no language. The marks a share adds (`utm_source`, `igsh`, `fbclid`, the `s` and `t` of X) are taken off first.
 - **Limits:** 2 MB as sent and 4 MB unpacked, of which what came in time is read; HTML only. Posts on X, TikTok and Reddit are asked for at the site's own address for embedding, which answers in JSON. No script runs.
-- **What is kept of a page:** nothing. Its words are in memory. `event_log` gets how a look ended, how long it took, and a short hash of the host, against which a guess can be checked. Without a working sandbox nothing is opened.
+- **What is kept of a page:** nothing. Its words are in memory. `event_log` gets how a look ended, how long it took, and a short hash of the host, against which a guess can be checked, for 30 days. Without a working sandbox nothing is opened.
 
 ## Modules
 
@@ -3571,7 +3597,7 @@ flowchart LR
     MP <--> DT[("modules/&lt;id&gt;/data/&lt;person&gt;")]
 ```
 
-**An entry of Core's own.** `links` (#737) stands among the modules and has no folder, no process and no row in `module`: `modules/builtin.py` declares it, `module_builtin_person` (schema 60) says who has it, and Core answers its calls itself, so its answers are no outside text. It is offered only where the sandbox works and something in Core answers for it, which nothing does yet; it counts in the same 10,000 tokens, and no module may take its name. There is no command yet that gives it to anybody.
+**An entry of Core's own.** `links` (#737) stands among the modules and has no folder, no process and no row in `module`: `modules/builtin.py` declares it, `module_builtin_person` (schema 60) says who has it, and Core answers its calls itself, so its answers are no outside text. It is offered only where the sandbox works and Core answers for it; it counts in the same 10,000 tokens, and no module may take its name. There is no command yet that gives it to anybody.
 
 **One tool for all.** Every member's agent has `klepa__module {tool, args}` always, so installing a module or turning one on restarts nothing. What a person has is said in their turn's instruction, one line a tool, after Core's. All of it, with Core's tools and web search, stays within the person's 10,000 tokens: an install or a turning on that would pass them is refused, and the card says by how much.
 
