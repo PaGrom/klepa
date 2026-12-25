@@ -3419,7 +3419,7 @@ sequenceDiagram
   - The written summaries and the bill messages read open items alone and need none of it. Code: `settled_*` in `klepa_core/periods.py`.
 - `klepa__ask_payment` and `klepa__say_filed` (bills PR 2a): a record's filing turn alone, with `matters`, `matter`, `plan` and `done`: one question about a payment the record shows, and the turn's own line of what it filed. Below under Filing documents.
 - `klepa__write_nudge` (bills PR 2b): a morning's bill nudge's turn alone, and its only tool: the message, with every listed bill's id once. Below under Bill nudges.
-- `klepa__link_text` (#737): the only tool of a run that reads a page behind a link, and of nobody else. Above under Links.
+- `klepa__link_text` (#737): the only tool of a run that reads a page behind a link, and of nobody else. Below under Links.
 - `klepa__drop_note_lines` (#627): a look's turn alone, and its only tool: the lines of a member's notes that state a forgotten thing. Below under Forgetting a thing.
 - `klepa__workflows` (stage 5) proposes, lists, offers, runs and rolls back the procedures the family teaches; `klepa__offer_workflow` is an extraction's alone, to offer one for its record. Below under Workflows.
 - `klepa__remember`, `klepa__learn_habit`, `klepa__recall`, `klepa__forget` (stage 3a) are Klepa's memory, below under Memory; `klepa__search` also returns the remembered facts that match its words, before the records.
@@ -3585,7 +3585,7 @@ sequenceDiagram
     R->>G: a job on a session of its own, 60 seconds
     G->>M: # Klepa link, and the page between Core's marks
     M->>G: link_text(text)
-    G->>R: signed; any other tool is refused
+    G->>R: signed, and any other tool is refused
     R->>R: checks the text, or refuses it as too long
     R->>D: how it ended, and the text, which goes nowhere yet
     G-->>R: the run is over
