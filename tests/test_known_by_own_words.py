@@ -155,15 +155,10 @@ def test_the_word_must_be_in_todays_message_too(box):  # noqa: F811
 
 
 def test_a_word_in_another_form_is_the_other_things_too(box):  # noqa: F811
-    ids = made(box, texts=("Departure", "Check both ovens"))
-    later(box, "the dentist and the oven, no more")
-    assert dropped(box, [ids[1], ids[0]]) == [ids[1], ids[0]]  # "dentist" is left for the departure alone
-    call(box, "drop", {"id": ids[0], "undo": True}, run_id="run-2")
-    call(box, "drop", {"id": ids[1], "undo": True}, run_id="run-2")
-    turn(box, OWNER, "run-3", "the oven, the oven", 13)
-    call(box, "drop", {"id": ids[1]}, run_id="run-3")
-    with pytest.raises(ToolRefused, match="One removal per message"):
-        call(box, "drop", {"id": ids[0]}, run_id="run-3")
+    """So "plane" is the one word left for the departure."""
+    ids = made(box, "my plane at 3, and the oven at 5", ("Departure", "Check both ovens"))
+    later(box, "no more oven, no more plane")
+    assert dropped(box, [ids[1], ids[0]]) == [ids[1], ids[0]]
 
 
 def beside_it(box, message_id, said):  # noqa: F811
@@ -231,3 +226,58 @@ def test_a_word_in_another_things_text_is_that_things(box):  # noqa: F811
     later(box, "no more oven and plane tickets")
     assert dropped(box, [ids[1], ids[0]]) == [ids[1]]
     assert dropped(box, [tickets]) == [tickets]
+
+
+# ---- where a word may mean something else ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("said", "today"),
+    [
+        ("My plane is on Friday, I must not forget the passport", "the oven is off, and I cannot find my passport"),
+        ("My plane is on Friday, I must not forget the passport", "no more oven and no plane"),
+        ("yes, write it down", "the oven is off, write to me when it is done"),
+        ("Please add it to the list", "the oven is off, add salt"),
+        ("Note that, will you", "the oven is off, note it"),
+    ],
+)
+def test_only_one_word_that_is_left_names_it(box, said, today):  # noqa: F811
+    """Of several, or of a word that only asks to write something down, nothing says that it is the thing."""
+    [departure] = made(box, said, ("Departure",))
+    [oven] = made_beside(box, "Check the oven")
+    later(box, today)
+    assert dropped(box, [oven, departure]) == [oven]
+
+
+def test_a_thing_changed_since_is_known_by_its_text_alone(box):  # noqa: F811
+    """ "No, it is the train, not a plane": the word was taken back."""
+    [departure] = made(box, "my plane is at 3 tomorrow", ("Departure",))
+    [oven] = made_beside(box, "Check the oven")
+    stamp = box[0].reminders.clock() + 60
+    box[0].reminders.clock = box[0].clock = lambda: stamp
+    turn(box, OWNER, "run-c", "no, it is the train", 14)
+    call(box, "plan", {"id": departure, "text": "Trip to the lake"}, run_id="run-c")
+    ended(box, "run-c")
+    later(box, "the oven is off. The plane of my brother lands at noon")
+    assert dropped(box, [oven, departure]) == [oven]
+
+
+@pytest.mark.parametrize("over", ["done", "drop"])
+def test_a_word_of_a_thing_that_is_over_is_still_that_things(box, over):  # noqa: F811
+    [departure] = made(box, "my plane is at 3 tomorrow", ("Departure",))
+    [granny, oven] = made_beside(box, "Call granny about the plane", "Check the oven")
+    turn(box, OWNER, "run-c", "granny knows", 14)
+    call(box, over, {"id": granny}, run_id="run-c")
+    ended(box, "run-c")
+    box[0].conn.execute("UPDATE item SET updated_at = updated_at - 60 WHERE state != 'open'")
+    later(box, "the oven is off. Granny took her plane")
+    assert dropped(box, [oven, departure]) == [oven]
+
+
+@pytest.mark.parametrize("nth", [0, 99])
+def test_of_two_messages_open_at_the_time_nothing_says_which_it_was(box, nth):  # noqa: F811
+    """One that waited long for its answer, before it or after it."""
+    ids = made(box, "my plane at 3 and the oven", TEXTS[:2])
+    beside_it(box, 12, "look at the garden")
+    box[0].conn.execute("DELETE FROM host_run WHERE run_id = 'run-12'")
+    box[0].conn.execute("UPDATE host_message SET id = ? WHERE message_id = 12", (nth,))
+    later(box, "no more oven, no more garden, no more plane")
+    assert dropped(box, [ids[1], ids[0]]) == [ids[1]]

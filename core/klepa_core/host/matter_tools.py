@@ -17,7 +17,7 @@ from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
 from .. import first_time, matters, payments, periods
-from ..called import asks, asks_for, called, is_name_of, only_says, wished
+from ..called import asks, asks_for, called, is_name_of, is_of_noting, only_says, wished
 from ..db import transaction
 from ..filing import still_closed
 from ..locale import common_words
@@ -2653,22 +2653,29 @@ def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     return answer
 
 
+OVER_LATELY_SECONDS = 30 * 24 * 3600  # how long a word still means a thing that is over (#743)
+
+
 def _as_they_called_it(box: ToolBox, caller: Caller, item: sqlite3.Row) -> set[str]:
     """#743: the words by which the person knows a thing they made and Klepa wrote down in words of her own ("my plane"
-    is "Departure"): those of the message it was made with that name nothing else made with it. None when its text
-    holds a word of theirs, or when another thing of that message has none either: which is which nothing says."""
+    is "Departure"): the one word of the message it was made with that names nothing else made with it. None in any
+    doubt: its text holds a word of theirs, or was changed since; another thing of that message has none either; more
+    than one word is left, or more than one message was open then."""
     telegram_id = next((tid for tid, person in box.members.items() if person == caller.person_id), None)
     theirs = item["created_by"] == caller.person_id and item["source"] == "person"
+    if item["updated_at"] != item["created_at"]:  # "no, it is the train, not a plane"
+        return set()
     if not theirs or box.messages is None or telegram_id is None:
         return set()
-    # the message being answered when it was made; one that came meanwhile waited for its turn
-    message = box.conn.execute(
+    # the message being answered when it was made, if it is plain which
+    messages = box.conn.execute(
         "SELECT chat_id, message_id, created_at, answered_at FROM host_message WHERE sender_id = ? "
-        "AND joined_to IS NULL AND created_at <= ? AND answered_at >= ? ORDER BY id LIMIT 1",
+        "AND joined_to IS NULL AND created_at <= ? AND answered_at >= ? LIMIT 2",
         (telegram_id, item["created_at"], item["created_at"]),
-    ).fetchone()
-    if message is None:
+    ).fetchall()
+    if len(messages) != 1:
         return set()
+    message = messages[0]
     said = box.messages.text(int(message["chat_id"]), int(message["message_id"]), telegram_id, strict=True)
     if said is None or tools.names(said, str(item["text"])):
         return set()
@@ -2682,12 +2689,14 @@ def _as_they_called_it(box: ToolBox, caller: Caller, item: sqlite3.Row) -> set[s
     ]
     if not all(tools.names(said, text) for text in beside):
         return set()
-    return {
+    left = {
         word
         for word in tools.names(said, said)
         if not any(tools.names(word, text) or tools.names(text, word) for text in beside)
         and not any(called(word, name) for name in box.names.values())  # "remind Kate of my plane"
+        and not is_of_noting(word)
     }
+    return left if len(left) == 1 else set()
 
 
 def _item_named(box: ToolBox, caller: Caller, params: dict[str, Any]) -> tuple[str, list[str], list[str]] | None:
@@ -2705,7 +2714,11 @@ def _item_named(box: ToolBox, caller: Caller, params: dict[str, Any]) -> tuple[s
         return None
     people = _reminded(box, ident)
     whose = [] if caller.person_id in people else [box.names.get(who, "") for who in sorted(people)]
+    over = box.conn.execute(
+        "SELECT * FROM item WHERE state != 'open' AND updated_at >= ?", (box.clock() - OVER_LATELY_SECONDS,)
+    )
     others = [str(row["text"]) for one, row in seen.items() if one != ident]
+    others += [str(row["text"]) for row in over if matters.item_visible(box.conn, caller.person_id, row)]
     theirs = [
         word
         for word in sorted(_as_they_called_it(box, caller, seen[ident]))
