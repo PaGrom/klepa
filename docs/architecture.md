@@ -2273,7 +2273,8 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
 
   A call that failed is made again after 30 s, then 2 and 4 minutes, under the same key, which the gateway runs once
   (#309). Its run stays registered meanwhile: the gateway may have taken the call, and then that run is the row's one
-  replay. So is a replay Core was stopped in the middle of. Later messages of the chat wait their turn.
+  replay. So is a replay Core was stopped in the middle of. Later messages of the conversation wait their turn, two
+  minutes at the most (#818, below).
 
   A row with no run that was never spooled is never replayed. OpenClaw may still hold it behind the same person's
   long turn, and a second run of it would show a refusal.
@@ -2285,6 +2286,48 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   gateway down with it must not do so for ever. Until they are over, and while the new gateway's channel is not open yet,
   nobody is told lost. An answer can come twice in one case, as after any gateway's death: it was sent, and Core heard
   neither the reply nor the run's end, for it was down itself at that moment.
+
+  **When the answer of a replay does not leave** (#797), it is made once more too, as `replay-<row>-again`. When that
+  answer does not leave either, the person is told at once. Both only when it is known that they got nothing, for a
+  second answer beside the first is worse than a wait:
+  - *It never left:* the plugin stopped it (only a record's id, or an approval that ran out), and says `refused`.
+  - *Telegram refused it.* To the plugin OpenClaw tells of a refusal and of a broken connection in the same words
+    (`unknown_after_send`). The end of the run has Telegram's own answer. So Core keeps the connection of its `agent`
+    call open until then (`gatewaycall.call_followed`), and a 4xx counts, but no 408 or 429. OpenClaw may still send the
+    answer again by itself, so nothing happens before the plugin says that the send failed. Nor for an answer that
+    may have gone in several messages (over 1,500 characters, or more than one reply of the run): the first ones may
+    have arrived.
+  - *Anything else* (a broken connection, a 5xx, a Core that started since) is not known. The ledger's ten minutes go
+    on as before, and no second answer is made.
+
+```mermaid
+flowchart TD
+  F["the plugin: the send of a replay's answer failed"] --> N{"known that nothing arrived?"}
+  N -->|"it never left, or one message<br/>that Telegram refused"| T{"the first run<br/>or the second?"}
+  N -->|no| M["no second answer: the ledger<br/>tells the person after ten minutes"]
+  T -->|the first| G["run once more: replay-row-again"]
+  T -->|the second| P["the person is told now"]
+```
+
+  **In the order they were written** (#818). While an older text of the conversation still waits for a turn of Core's
+  (kept in a pause or a hold, or open again after a run without an answer), a new one is kept too and goes behind it
+  (`Replay.before`), and so does a press. Klepa's tab and the chat itself are one conversation, a topic is another. Texts Core
+  took from OpenClaw itself need no wait for a run of OpenClaw's: Core starts them one right after the other, and the
+  gateway runs each behind the one before. The wait has an end. A kept text holds up the others for two minutes in
+  which it could have had its turn. That time stands still while the gateway is away, the chat is held or a person's
+  turn runs in it. After that later texts pass it (`kept_text_passed` in the log), and it still gets its own turn. One
+  whose replay fails in Core itself holds up no other chat either: after a minute of tries it is left to the ledger. A
+  text that waits for a file holds up nobody here, for the file loop has its own order.
+
+```mermaid
+flowchart TD
+  X["a new text"] --> O{"an older one of the<br/>conversation still kept?"}
+  O -->|no| OC["OpenClaw's turn, as ever"]
+  O -->|yes| K["kept behind it"]
+  K --> W{"the older one"}
+  W -->|"has its turn"| S["started right behind it"]
+  W -->|"got none for two minutes<br/>in which it could"| S
+```
 
 ```mermaid
 flowchart TD
@@ -2838,8 +2881,7 @@ plugin lets out only what an admitted run or Core wrote:
 - **Everything else** is cancelled. Core hears its kind (`notice`, `no_run`, `error`, `unapproved`, `empty`) and chat,
   never its text, and logs `send_cancelled`. `empty` is an answer that was only a record's id: nothing of it may reach
   the person, so it counts as a failed send, and the message is answered once more (#357): an ordinary text by its
-  replay, files by their second start. A text whose first run was Core's own has no further try yet (#797): its person
-  is told after ten minutes that it got no answer.
+  replay, files by their second start, a text whose first run was Core's own by a second one (#797, "The replay").
 - **Defused (1b-7a).** A model's reply leaves with no live address. OpenClaw
   renders the Markdown after the hooks, so the plugin's `defuse` first reads the text as Markdown will: record ids
   (`ev` and 20 hex digits) go, HTML entities are decoded (one it does not know is shown as written), backslash

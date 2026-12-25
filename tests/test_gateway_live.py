@@ -2468,9 +2468,9 @@ async def test_channel_a_text_written_right_after_a_pause_is_answered_behind_tho
         await press_status(live, live.cfg.locale.service_text("pause_button"))
         await wait_until(lambda: live.state() == "HOLD", timeout=60)
         thread = chat_topic(live, OWNER) or seed_chat_topic(live, chat=OWNER)
-        for said in ("the first", "the second"):
+        for number, said in enumerate(("the first", "the second"), 1):  # one by one: OpenClaw joins texts of a moment
             live.telegram.add_text(OWNER, said, message_thread_id=thread, is_topic_message=True)
-        await wait_until(lambda: unanswered_texts(live) == 2, timeout=60)
+            await wait_until(lambda: unanswered_texts(live) == number, timeout=60)  # noqa: B023
         await press_status(live, live.cfg.locale.service_text("resume_button"))
         await wait_until(lambda: live.state() == "RUNNING", timeout=120)
         live.telegram.add_text(OWNER, "the third")
