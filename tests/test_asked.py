@@ -9,10 +9,11 @@ import pytest
 
 import klepa_core.host as host
 from helpers import MEMBER, OWNER
-from klepa_core.host.asked import CHECKS, MARK, marked
+from klepa_core.host.asked import CHECKS, MARK, SAID, marked
+from klepa_core.host.instruction import ANSWER_NOW
 from klepa_core.host.matter_tools import SAID_DONE_ITEM
 from klepa_core.host.tools import TOOLS
-from klepa_core.modules.budget import SAY_TOOL_TOKENS, tokens
+from klepa_core.modules.budget import ANSWER_NOW_TOOL_TOKENS, tokens
 from test_memory_tools import PERMIT, call, mem, turn  # noqa: F401  (mem is a fixture)
 from test_plan_tools import box, owner, waiting  # noqa: F401  (box is a fixture)
 
@@ -159,6 +160,41 @@ def test_the_answer_a_replay_is_given_again_has_the_same_mark(box):  # noqa: F81
     assert MARK in marked("plan", params, again)
 
 
+def test_what_is_as_asked_no_longer_tells_the_model_to_confirm_it(box):  # noqa: F811
+    """The answer may have left with the change: a later turn that reads "confirm it" under it would say it again. The
+    rest keeps its own words, the buttons' answer too, which says how to take them back."""
+    owner(box)
+    _, plan = asked(box, "plan", DAY | {"remind": [AT_NOON]})
+    told = marked("plan", DAY | {"remind": [AT_NOON]}, plan)
+    assert told == {MARK: True} | plan | {"say": SAID}
+    assert "Confirm it" in plan["say"]  # as it is kept for a replay, whose mark is found anew
+    dropped = {"status": "dropped", "id": "i1", "say": SAID_DONE_ITEM}
+    assert marked("drop", {"id": "i1"}, dropped)["say"] == SAID
+    offered = {"status": "offered", "say": "[] for none"}
+    assert marked("offer_answers", {}, offered) == {MARK: True} | offered
+    assert "say" not in marked("learn_habit", {}, {"status": "learned"})
+    unmarked = plan | {"asked_by": "Anna"}
+    assert marked("plan", DAY | {"remind": [AT_NOON]}, unmarked) == unmarked
+
+
+def test_the_plugin_knows_which_tools_may_bear_the_mark():
+    """It says that an answer could have gone with a change only of a step of these alone."""
+    source = (Path(host.__file__).parent / "openclaw/adapter/index.ts").read_text()
+    listed = re.search(r"export const CHANGES = new Set\(\[(.*?)\]\)", source, re.S)
+    assert listed is not None
+    assert set(re.findall(r'"(\w+)"', listed[1])) == set(CHECKS)
+
+
+def test_a_change_made_twice_in_a_turn_is_made_once_and_bears_no_second_mark(box):  # noqa: F811
+    """A model that takes the hint for "do it again, with the answer"."""
+    owner(box)
+    params = DAY | {"remind": [AT_NOON]}
+    assert asked(box, "plan", params)[0]
+    assert not asked(box, "plan", params)[0]
+    assert box[0].conn.execute("SELECT COUNT(*) FROM item").fetchone()[0] == 1
+    assert box[0].conn.execute("SELECT COUNT(*) FROM reminder WHERE state = 'active'").fetchone()[0] == 1
+
+
 def test_the_mark_is_cores_alone_and_a_check_that_breaks_gives_none(monkeypatch):
     assert marked("module", {}, {MARK: True, "x": 1}) == {"x": 1}
     assert marked("plan", {}, {MARK: True, "status": "not_set"}) == {"status": "not_set"}
@@ -170,16 +206,16 @@ def test_the_mark_is_cores_alone_and_a_check_that_breaks_gives_none(monkeypatch)
     assert marked("drop", {"id": "i1"}, {"status": "dropped"}) == {"status": "dropped"}  # it is dropped all the same
 
 
-def test_what_the_say_tool_tells_of_itself_is_counted_in_the_budget():
+def test_what_the_tool_tells_of_itself_is_counted_in_the_budget():
     source = (Path(host.__file__).parent / "openclaw/adapter/index.ts").read_text()
-    said = re.search(r"export const SAY_TOOL = \{.*?  description:\n(.*?),\n  parameters: (.*?),\n\};", source, re.S)
+    said = re.search(
+        r"export const ANSWER_NOW_TOOL = \{.*?  description:\n(.*?),\n  parameters: (.*?),\n\};", source, re.S
+    )
     assert said is not None
     description = "".join(re.findall(r'"([^"]*)"', said[1]))
-    assert description.startswith("Your answer, in the step")
-    assert description.endswith("the calls hold.")
+    assert description.startswith("Your whole answer, in the same step as the changes or buttons")
+    assert description.endswith("Promise only what they hold.")
     parameters = json.loads(re.sub(r",(\s*[}\]])", r"\1", re.sub(r"(\w+):", r'"\1":', said[2])))
     assert list(parameters["properties"]) == ["text"]
-    spec = {"name": "say", "description": description, "inputSchema": parameters}
-    assert tokens(json.dumps(spec)) <= SAY_TOOL_TOKENS
-    for tool in CHECKS:  # each tool with a mark is named there, but `matter`: hardly any change of a thing has one
-        assert tool in description or tool == "matter", tool
+    spec = {"name": ANSWER_NOW, "description": description, "inputSchema": parameters}
+    assert tokens(json.dumps(spec)) <= ANSWER_NOW_TOOL_TOKENS

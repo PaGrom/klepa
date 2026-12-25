@@ -7,7 +7,7 @@ import json
 import math
 from collections.abc import Callable, Sequence
 
-from ..host.instruction import MODULE, REMINDER_TOOLS, TOOLS, instruction, web_search_part
+from ..host.instruction import MODULE, REMINDER_TOOLS, TOOLS, answer_now_part, instruction, web_search_part
 from ..host.served import clean
 from ..host.tools import TOOLS as CORE_TOOLS
 from .schema import one_line
@@ -16,7 +16,7 @@ from .store import Installed
 TOKEN_BUDGET = 10_000  # spec 10: instruction plus tools (owner: 7000 on 2026-12-04, 8000 on 2026-12-07, 10,000 on
 # 2026-12-22, for web search and modules)
 WEB_SEARCH_TOOL_TOKENS = 600  # #63: what OpenClaw's web_search says of itself, at most
-SAY_TOOL_TOKENS = 163  # #789: what the plugin's `say` says of itself (index.ts, SAY_TOOL), at most
+ANSWER_NOW_TOOL_TOKENS = 92  # #789: what the plugin's `answer_now` says of itself (index.ts, ANSWER_NOW_TOOL), at most
 
 _PART = """
 
@@ -77,5 +77,5 @@ def person_cost(*, search: bool, modules: str) -> int:
     of their own and are not counted."""
     shown = {*TOOLS, *REMINDER_TOOLS, MODULE}
     described = json.dumps([tool.spec() for tool in CORE_TOOLS if f"klepa__{tool.name}" in shown])
-    text = instruction("en") + (web_search_part() if search else "") + modules
-    return tokens(text) + tokens(described) + SAY_TOOL_TOKENS + (WEB_SEARCH_TOOL_TOKENS if search else 0)
+    text = instruction("en") + answer_now_part() + (web_search_part() if search else "") + modules
+    return tokens(text) + tokens(described) + ANSWER_NOW_TOOL_TOKENS + (WEB_SEARCH_TOOL_TOKENS if search else 0)
