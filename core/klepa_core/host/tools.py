@@ -30,7 +30,7 @@ from ..forgetting import Forgetting
 from ..gatekeeper.drafts import DraftRefused
 from ..gatekeeper.outbox import Outbox
 from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused, Said, normalize
-from ..locale import common_words, day_parts
+from ..locale import common_words, day_parts, weekday_words
 from ..matters import item_visible
 from ..merge import reindex, resolve
 from ..modules.schema import is_typed, wanted, yes_or_no
@@ -512,10 +512,11 @@ class ToolBox:
             return None
         if speaks_for(said, found.whose):
             return None
-        words = names(said, found.what)
+        words, telling = names(said, found.what), _telling(said, found.what)
         alike = [
             f"{ident} ({text})" for ident, text in found.own.items()
-            if (words <= names(text, found.what) if words else _same_words(text, found.what))
+            if telling <= _telling(text, found.what)
+            and (words <= names(text, found.what) if words else _same_words(text, found.what))
         ]  # fmt: skip
         return OF_THEIR_OWN.format(own=", ".join(alike[:3]), whose=", ".join(found.whose)) if alike else None
 
@@ -1209,10 +1210,35 @@ def names(said: str, what: str) -> set[str]:
             if any(other.startswith(_beginning(word)) for other in spoken):
                 found.add(word)
         elif len(word) == 4:
-            if word in spoken or any(other in _cases(word) or word in _cases(other) for other in spoken):
+            if any(
+                other == word or other in _cases(word) or word in _cases(other) for other in spoken if len(other) > 3
+            ):
                 found.add(word)
         elif word in spoken and len(word) >= 2 and original.isupper() and not shouted:
             found.add(word)
+    return found
+
+
+@functools.cache
+def _glue() -> frozenset[str]:
+    """The common words but the times of the day and the weekdays: they tell the morning drops from the evening ones."""
+    phrases = [_plain(entry) for entry in day_parts() | weekday_words()]
+    return _common()[0] - {phrase[-1] for phrase in phrases if phrase}  # "in the morning"
+
+
+def _telling(said: str, what: str) -> set[str]:
+    """The words of `what` that stand in what was said and may tell it from another thing, though too short or too
+    common to name it: "ear" drops, 10 mg, the evening ones. "A" is a word in "vitamin A" alone."""
+    exactly = set(_plain(said))
+    spoken = {word.casefold() for word in exactly}
+    found = set()
+    for original in _plain(what):
+        word = original.casefold()
+        if len(word) == 1 and original.isupper():
+            told = original in exactly
+        else:
+            told = word not in _glue() and not _cases(word).isdisjoint(spoken)
+        found |= {word} if told else set()
     return found
 
 

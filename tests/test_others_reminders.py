@@ -433,11 +433,33 @@ def test_nor_does_the_first_removal_take_it_for_the_persons_own(box, said):  # n
         ("cancel the vitamins", "Take the eye drops", "Vitamins"),  # nothing of theirs is called so
         ("cancel the ear drops of the clinic", "Take the eye drops", "Drops of the clinic"),
         ("it is over", "Take the eye drops", "Take the ear drops"),
+        ("remove the ear drops", "Take the eye drops", "Take the ear drops"),  # told apart by a short word
+        ("remove the vitamin D", "Take vitamin C", "Take vitamin D"),
+        ("remove vitamin A", "Take vitamin C", "Take vitamin A"),  # no article
+        ("the 10 mg pills are finished", "Pills 5 mg", "Pills 10 mg"),
+        ("remove the evening drops", "Morning drops", "Evening drops"),
+        ("remove the Monday drops", "Friday drops", "Monday drops"),
+        ("ukloni kapi za nos", "Kapi za oči", "Kapi za nos"),
+        ("skini kapi iz nosa", "Kapi za oči", "Kapi za nos"),  # in another case
     ],
 )
 def test_a_simple_order_about_the_others_thing_costs_no_press(box, said, mine, theirs):  # noqa: F811
     _, other = mine_and_theirs(box, said, mine, theirs)
     assert call(box, "drop", {"id": other})["status"] == "dropped"
+
+
+@pytest.mark.parametrize(
+    ("said", "mine", "theirs"),
+    [
+        ("remove the drops", "Take eye drops", "Take the ear drops"),  # "the" tells nothing apart
+        ("remove the ear drops", "Ear drops, clinic", "Take the ear drops"),
+        ("a drop of vitamin is over", "Take vitamin C", "Take vitamin A"),
+    ],
+)
+def test_words_that_tell_nothing_apart_leave_it_a_question(box, said, mine, theirs):  # noqa: F811
+    _, other = mine_and_theirs(box, said, mine, theirs)
+    with pytest.raises(ToolRefused, match="for Member"):
+        call(box, "drop", {"id": other})
 
 
 def test_nor_when_the_persons_own_is_over(box):  # noqa: F811

@@ -496,6 +496,10 @@ def test_a_yearless_date_in_another_month_word_is_refused():
         ("обриши све рачуне", "Платити рачун за струју"),
         ("убери водку", "Вода"),
         ("убери хлебницу", "Хлеб"),
+        ("нет", "Нета: день рождения"),  # a word of three letters is no case of one of four
+        ("купи лук", "Лука: тренировка"),
+        ("ja sam ga uzeo", "Sama: paket"),
+        ("pay him", "Hima: lesson"),
         ("remove the banker", "Call the bank"),
     ],
 )
@@ -507,6 +511,7 @@ def test_a_vague_request_names_no_item_in_any_language(said, what):
     ("said", "what"),
     [
         ("Убери оба напоминания про духовку и оба про витамины", "Проверить духовку"),
+        ("воды нет", "Вода: счётчик"),
         ("Убери оба напоминания про духовку и оба про витамины", "Принять витамины"),
         ("убери счёт EPS и счёт за отопление", "Оплатить счёт EPS за электричество"),
         ("убери счёт EPS и счёт за отопление", "Оплатить счёт Beogradske elektrane за отопление"),
