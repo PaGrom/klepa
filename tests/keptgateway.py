@@ -173,6 +173,7 @@ async def move_in(kept: KeptGateway, install: dict[str, Path], fake_tg: Any, ser
         install[name] = kept.install[name]
     inbound = install["data_dir"] / "host" / "state" / "media" / "inbound"  # what OpenClaw saved of the last test's
     left = [*inbound.iterdir()] if inbound.is_dir() else []
+    left += [path for path in (install["data_dir"] / "keys").iterdir() if path.is_dir()]  # the modules' passwords
     for path in [*install["data_dir"].iterdir(), *install["documents_dir"].iterdir(), *left]:
         if path.parent == install["data_dir"] and path.name in STAYS:
             continue

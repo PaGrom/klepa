@@ -52,7 +52,14 @@ async def test_the_next_test_finds_nothing_of_the_last_one(tmp_path):
         folder.mkdir(parents=True)
     for file in (data / "keys/adapter.key", data / "host/openclaw.json", outside / "theirs"):
         file.write_text("stays")
-    for file in (data / "core.db", data / "incoming/a.pdf", data / "host/state/media/inbound/b.jpg", documents / "c"):
+    (data / "keys/modules/demo").mkdir(parents=True)
+    for file in (
+        data / "keys/modules/demo/member.json",
+        data / "core.db",
+        data / "incoming/a.pdf",
+        data / "host/state/media/inbound/b.jpg",
+        documents / "c",
+    ):
         file.write_text("goes")
     (data / "link").symlink_to(outside)
     paths = {"data_dir": data, "documents_dir": documents, "token_file": data / "t", "service_token_file": data / "s"}
