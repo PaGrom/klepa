@@ -266,11 +266,10 @@ class FileTurns:
         self.turns.preregister(run_id, boot, row_id)
         text = late(str(message.get("text", "")), int(row["date"]), self.clock(), self.zone)
         thread = thread_of(source)
-        if self.place is not None:
-            thread = await self.place(int(row["chat_id"]), thread)
-        params = turn_params(row, thread, self.turns.agents, text, run_id)
         try:
-            await self.rpc(params)
+            if self.place is not None:
+                thread = await self.place(int(row["chat_id"]), thread)
+            await self.rpc(turn_params(row, thread, self.turns.agents, text, run_id))
         except Exception as exc:  # the gateway refused or did not answer: the run is over, and its row is recovery's
             log.warning("a file turn failed to start: %s", type(exc).__name__)  # its text carries a person's files
             self.turns.give_up(run_id)

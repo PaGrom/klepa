@@ -779,11 +779,10 @@ class Replay:
         if unsure:
             self.conn.execute("UPDATE host_message SET forwarded = 1 WHERE id = ?", (row_id,))
         self.turns.preregister(run_id, boot, row_id)
-        thread = await self.place(int(row["chat_id"]), thread_of(message))
-        params = turn_params(row, thread, self.turns.agents, text, run_id)
         self._asking.add(row_id)  # neither kept nor asked for again now: a text that comes meanwhile waits too (#818)
         try:
-            await self.rpc(params)
+            thread = await self.place(int(row["chat_id"]), thread_of(message))
+            await self.rpc(turn_params(row, thread, self.turns.agents, text, run_id))
         except Exception as exc:  # the gateway refused or did not answer: asked again while the row is open (#309)
             log.warning("a replay failed: %s", type(exc).__name__)  # its text may carry a person's data
             self.events.log("replay_failed", gatewaycall.failure(exc))

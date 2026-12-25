@@ -294,6 +294,15 @@ async def test_a_line_under_a_message_of_a_deleted_tab_goes_to_the_tab_of_today(
     assert fake_tg.created_topics == [(OWNER, "Klepa tab")] * 2
 
 
+async def test_a_deleted_system_tab_is_no_tab_of_the_conversation(fake_tg, topics_for):
+    fake_tg.topics_allowed = True
+    topics = topics_for(fake_tg)
+    topics.names[SERVICE] = "System"
+    system = await topics.thread(OWNER, SERVICE)
+    topics.forget(OWNER, system)
+    assert not topics.own_tab(OWNER, system)
+
+
 async def test_a_line_for_a_topic_that_was_never_klepas_goes_nowhere_else(fake_tg, topics_for):
     api, topics = await family(fake_tg, topics_for)
     await topics.thread(OWNER)

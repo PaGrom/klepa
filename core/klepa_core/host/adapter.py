@@ -793,9 +793,9 @@ class AdapterServer:
                 self.answer_sent(*asked, sent)
             return {"ok": True}
         refused, one_message = message.get("refused") is True, message.get("one_message") is True
-        if message.get("topic_gone") is True and self.replay is not None:  # #719: before the replay answers it
-            self.replay.tab_gone_under(run_id)
-        if self.turns.nothing_arrived(run_id, boot_id, refused=refused, one_message=one_message):
+        # #719: known before the replay answers it. Whatever of the answer had arrived went with the tab
+        gone = message.get("topic_gone") is True and self.replay is not None and self.replay.tab_gone_under(run_id)
+        if gone or self.turns.nothing_arrived(run_id, boot_id, refused=refused, one_message=one_message):
             if self.turns.reopen(run_id, refused=refused, one_message=one_message) is not None:
                 self.events.log("turn_reopened", None)
         elif self.turns.leave(run_id):
@@ -809,7 +809,7 @@ class AdapterServer:
         """#719: the answer of a run Core made itself went to a tab of Klepa's that is gone. OpenClaw tries again there,
         in vain: its message is open again, and the second run answers in the tab of today."""
         gone = self.replay is not None and self.replay.tab_gone(chat, thread)
-        if gone and self.turns.reopen(run_id, refused=True) is not None:
+        if gone and self.turns.tab_gone(run_id):
             self.events.log("turn_reopened", None)
 
     def _send_cancelled(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:

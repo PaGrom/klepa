@@ -1828,3 +1828,28 @@ async def test_a_topic_that_is_no_tab_of_klepas_is_not_given_up(stand):
     assert not stand.replay.tab_gone(MEMBER, None)
     assert await stand.replay.place(MEMBER, 77) == 77
     assert await stand.replay.place(MEMBER, None) is None
+
+
+async def test_a_deleted_tab_is_still_the_chats_conversation(stand):
+    """What waits there goes in one order with what is written in the chat or in the new tab (#818)."""
+    tabs = Tabs(stand)
+    stand.turns.agents.tab_of = lambda chat: tab_of(stand.journal.conn, chat)
+    await stand.message(thread_id=77)
+    tabs.forget(MEMBER, 77)
+    await tabs.thread(MEMBER, "chat")
+    assert stand.replay._talk(stand.row()) == SESSION
+    assert stand.intake._talk(MEMBER, 77) == stand.intake._talk(MEMBER, 88) == stand.intake._talk(MEMBER, None)
+    assert stand.intake._talk(MEMBER, 999) == 999
+
+
+async def test_a_text_written_while_the_new_tab_is_made_waits_behind(stand):
+    asking = []
+
+    async def place(chat, thread):
+        asking.append(set(stand.replay._asking))
+        return thread
+
+    stand.replay.place = place
+    row_id = await stand.message()
+    await stand.replay.press(5010)
+    assert asking == [{row_id}]
