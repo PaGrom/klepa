@@ -1073,6 +1073,86 @@ async def test_only_the_awaited_file_ends_the_wait(stand):
     assert ["the new contract" in call["message"] for call in stand.calls] == [True]
 
 
+# ---- #385: a press of a quick answer while a file of the same person is still being read ----
+def pressed(stand, words="Tomorrow", *, update_id=77, message_id=20):
+    """The button of a question Klepa asked after the file came: its turn began before, so it is not about the file."""
+    key = f"answers:{MEMBER}:{message_id}"
+    stand.outbox.enqueue_unbutton(key, MEMBER, message_id, {"inline_keyboard": []})
+    stand.conn.execute(
+        "INSERT INTO button_action(id, action, chat_id, outbound_key, expires_at) VALUES (?, ?, ?, ?, ?)",
+        ("b" * 32, f"answer:{words}", MEMBER, key, NOW + 3600),
+    )
+    press = {"id": "cb", "from": {"id": MEMBER}, "data": "klepa:" + "b" * 32,
+             "message": {"message_id": message_id, "chat": {"id": MEMBER}}}  # fmt: skip
+    stand.journal.append_batch([{"update_id": update_id, "callback_query": press}], "t")
+    stand.queue.enqueue(update_id, MEMBER, message_id, MEMBER, int(NOW))
+    stand.conn.execute("UPDATE host_message SET spooled_at = ? WHERE source_update_id = ?", (NOW - 60, update_id))
+
+
+def reads(stand, monkeypatch, over):
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: over)
+
+
+@pytest.mark.parametrize("taken", [True, False], ids=["a batch", "only taken"])
+async def test_a_press_waits_for_no_file(stand, monkeypatch, taken):
+    replay = stand.replay()
+    one_talk(stand, replay)
+    reads(stand, monkeypatch, False)
+    await (stand.photo() if taken else stand.take_only())
+    pressed(stand)
+    assert await replay.press(77) is True
+    assert [call["message"] for call in stand.calls] == ["Tomorrow"]
+
+
+@pytest.mark.parametrize("why", ["the gateway was away", "the chat was held", "Core started since"])
+async def test_a_press_that_could_not_start_goes_alone_and_never_into_the_files_turn(stand, monkeypatch, why):
+    replay = stand.replay()
+    one_talk(stand, replay)
+    reads(stand, monkeypatch, False)
+    await stand.photo()
+    pressed(stand)
+    if why == "the chat was held":
+        stand.queue.held = lambda chat: chat is not None
+        assert await replay.press(77) is False
+        stand.queue.held = lambda chat: False
+        assert await replay.release(MEMBER) is True
+    elif why == "the gateway was away":
+        stand.ready = False
+        assert await replay.press(77) is False
+        stand.ready = True
+        await replay.tick()
+    else:
+        await replay.tick()
+    assert [call["message"] for call in stand.calls] == ["Tomorrow"]
+    reads(stand, monkeypatch, True)
+    await stand.files.tick()
+    assert ["Tomorrow" in call["message"] for call in stand.calls] == [True, False]
+
+
+async def test_a_press_the_gateway_did_not_take_yet_is_left_out_of_the_files_turn(stand):
+    """The file's turn starts first: the words of a button do not stand under the file as if said about it."""
+    replay = stand.replay()
+    one_talk(stand, replay)
+    stand.ready = False
+    await stand.photo()
+    pressed(stand)
+    assert await replay.press(77) is False
+    stand.ready = True
+    await stand.files.tick()
+    assert next("Tomorrow" in call["message"] for call in stand.calls) is False
+    await replay.tick()
+    assert [call["message"] for call in stand.calls[1:]] == ["Tomorrow"]
+
+
+async def test_after_days_an_old_press_does_not_go_with_a_file(stand, monkeypatch):
+    """Nothing would answer it, so its person is told (host/skipped.py)."""
+    reads(stand, monkeypatch, False)
+    await stand.photo()
+    pressed(stand)
+    row = stand.conn.execute("SELECT * FROM host_message WHERE source_update_id = 77").fetchone()
+    assert stand.intake.goes_with_files(row) is False
+
+
 async def test_words_before_a_file_do_not_go_with_the_file_before_them(stand):
     stand.files.is_comment = stand.intake.is_comment
     first = await stand.photo(message_id=8, caption="")

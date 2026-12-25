@@ -3010,6 +3010,12 @@ itself, so Core puts the offered buttons on it after it is sent, with its own ed
   person's session, and not as forwarded text. It runs in the background: the plugin has its answer to the press
   at once, as the gateway call may outlast the 5 s it waits. The spool's #313 wait, which is for an OpenClaw run queued behind
   another, does not apply. If the gateway is not ready, the replay's ticks take it later.
+- **A press and what else goes on** (#385). The gateway runs the press's turn behind the live turn of the same session,
+  also while an answer in several messages is still being sent (a live test holds both). A press waits for no file that
+  is still being read, as a typed text does (#342), and never goes into the file's turn: no turn had the file yet, so
+  the question under the button is of a turn without it. Core cannot see that a question is about such a file all the
+  same (one asked for a text that waited its five minutes for it), and then the press runs at once too. A press that
+  could not start at once, as the gateway was away or the chat was held, goes alone as well, before the file.
 - **The person's own words** spend the buttons.
 
 ```mermaid
