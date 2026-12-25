@@ -446,13 +446,13 @@ def test_a_day_kept_private_of_a_thing_only_renamed(fb, statement, named):  # no
     assert not [one for one in others if f"{one} (" in say]
 
 
-def gathered(fb, text, *, by_other=True):  # noqa: F811
+def gathered(fb, text, *, by_other=True, day="2027-02-01"):  # noqa: F811
     """The letter lies in "Health" with a recipe, whose filing made this."""
     conn = fb[0].conn
     paper(fb)
     store(conn, "ev-other", "owner", "other.pdf")
     thing = call(fb, "matter", {"title": "Health", "records": ["ev-doc", "ev-other"]})["id"]
-    made = call(fb, "plan", {"text": text, "date": "2027-02-01", "matter": thing})["id"]
+    made = call(fb, "plan", {"text": text, "date": day, "matter": thing})["id"]
     if by_other:
         filing_run(conn, "ev-other", run_id="fil-2")
         filing = conn.execute("SELECT extraction_id FROM filing WHERE evidence_id = 'ev-other'").fetchone()[0]
@@ -468,11 +468,24 @@ def test_another_papers_number_in_the_same_thing_is_not_named(fb):  # noqa: F811
     assert f"{made} (" not in say
 
 
-@pytest.mark.parametrize(("text", "by_other"), [("Up to the floor, 12", True), ("Surgery 12", True), ("Up, 12", False)])
+@pytest.mark.parametrize(
+    ("text", "by_other"),
+    [("Up to the floor, 12", True), ("Surgery 12", True), ("Dentists, rm 12", True), ("Up, 12", False)],
+)
 def test_what_may_be_the_letters_too_still_is(fb, text, by_other):  # noqa: F811
     """Better one named too many than the private one left standing."""
     made, say = gathered(fb, text, by_other=by_other)
     assert f"{made} (" in say
+
+
+@pytest.mark.parametrize("text", ["Dr. Smith, 12", "Up, 12"])
+def test_on_a_day_the_letter_names_it_is_whatever_its_words(fb, text):  # noqa: F811
+    """Two letters of one visit: the first made it, and the second, which tells the room, adds nothing."""
+    conn = fb[0].conn
+    made, say = gathered(fb, text, day="2027-01-20")
+    assert f"{made} (" not in say
+    conn.execute("UPDATE evidence_text SET text = text || ' On 20.01.2027.' WHERE evidence_id = 'ev-doc'")
+    assert f"{made} (" in call(fb, "remember", ROOM | {"private": True})["say"]
 
 
 @pytest.mark.parametrize("by", ["filing", "fact"])

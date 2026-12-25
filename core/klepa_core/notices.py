@@ -35,6 +35,7 @@ from .locale import Locale, birth_words, month_words
 from .periods import end_day
 from .recurrence import in_quiet_hours
 from .reminders import NO_ACTION, ReminderRefused, Reminders
+from .still_says import share_a_word
 
 PAY_ACTION = "pay:"
 WAIT_SECONDS = 180  # after the sender's last fresh filing
@@ -95,9 +96,9 @@ _MADE = """
     LIMIT 1
 """
 # or in a thing the record is in. `own`: a thing made since, with nothing but what came in the same message. Any other
-# may be about something else too, so there the item has to be on a day the record names (#983)
+# may be about something else too, so there the item has to be on a day the record names, with a word in common (#983)
 _MADE_IN_ITS_THING = """
-    SELECT i.id, i.on_date, i.end_date, m.created_at >= :since AND NOT EXISTS (
+    SELECT i.text, i.on_date, i.end_date, m.created_at >= :since AND NOT EXISTS (
             SELECT 1 FROM matter_record o WHERE o.matter_id = m.id AND o.evidence_id != :record AND NOT EXISTS (
                 SELECT 1 FROM host_message_item a JOIN host_message_item b ON b.host_message_id = a.host_message_id
                 WHERE a.evidence_id = :record AND b.evidence_id = o.evidence_id)) AS own
@@ -524,17 +525,22 @@ class Notices:
         rows = self.conn.execute(_MADE_IN_ITS_THING, made).fetchall()
         if not rows or any(row["own"] for row in rows):
             return bool(rows)
-        facts = "SELECT field_value FROM fact WHERE source_evidence_id = :record AND field_kind LIKE 'date%' "
+        facts = (
+            "SELECT field_value, statement FROM fact WHERE source_evidence_id = :record AND field_kind LIKE 'date%' "
+        )
         facts += "AND superseded_by IS NULL"
-        named = {row[0] for row in self.conn.execute(facts, made)}
+        dates = self.conn.execute(facts, made).fetchall()
+        named = {str(row["field_value"]) for row in dates}
         pages = self.conn.execute("SELECT text FROM evidence_text WHERE evidence_id = :record", made)
         letter = "\n".join(str(row[0]) for row in pages)
-        its = {row[key] for row in rows for key in ("on_date", "end_date")}
+        said = [letter, *(str(row["statement"]) for row in dates)]
         for row in rows:
-            its |= {
-                due[0] for due in self.conn.execute("SELECT due_on FROM due_period WHERE item_id = ?", (row["id"],))
-            }
-        return any(day in named or names_day(letter, date.fromisoformat(day)) for day in its - {None})
+            for day in {row["on_date"], row["end_date"]} - {None}:
+                with suppress(ValueError):  # a day that is none holds no line back
+                    its_day = day in named or names_day(letter, date.fromisoformat(day))
+                    if its_day and share_a_word(str(row["text"]), said):
+                        return True
+        return False
 
     def _told_unfiled(self, record: str) -> bool:
         return bool(

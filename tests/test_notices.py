@@ -1921,19 +1921,17 @@ def test_an_item_in_a_new_thing_of_what_came_in_one_message_is_the_papers(scene)
     assert scene.notices.unfiled() == 0
 
 
-@pytest.mark.parametrize("by", ["fact", "text", "period", "end"])
+@pytest.mark.parametrize("by", ["fact", "text", "end"])
 def test_an_item_there_on_a_day_the_paper_names_is_the_papers(scene, by):
     record = failed(scene)
     thing = thing_with(scene, record, made=NOW - 90000)
-    item = item_in(scene, thing, "pay heating", date(2027, 1, 10) if by in ("period", "end") else date(2027, 1, 20))
-    if by == "period":
-        scene.conn.execute(
-            "INSERT INTO due_period(item_id, cycle, due_on, state, made_by, created_at, updated_at) "
-            "VALUES (?, '2027-01-10', '2027-01-20', 'open', 'rule', 1, 1)", (item,))  # fmt: skip
+    item = item_in(scene, thing, "pay heating", date(2027, 1, 10) if by == "end" else date(2027, 1, 20))
     if by == "end":
         scene.conn.execute("UPDATE item SET end_date = '2027-01-20' WHERE id = ?", (item,))
     if by == "text":
-        scene.conn.execute("INSERT INTO evidence_text VALUES (?, 1, 'pay by 20.01.2027', 'model', 1, NULL)", (record,))
+        scene.conn.execute(
+            "INSERT INTO evidence_text VALUES (?, 1, 'Heating: 20.01.2027', 'model', 1, NULL)", (record,)
+        )
     else:
         names_the_20th(scene, record)
     scene.clock.now += 1800  # past the wait for a text nobody looked at
@@ -1944,19 +1942,27 @@ def names_the_20th(scene, record):
     scene.conn.execute(
         "INSERT INTO fact(key, version, space_id, statement, field_kind, field_value, status, source_kind, "
         "source_evidence_id, quote, derived_under_external, created_by, created_at) VALUES "
-        "('fact:x', 1, 'shared', 's', 'date.due', '2027-01-20', 'extracted', 'record', ?, 'q', 0, 'owner', 1)",
+        "('fact:x', 1, 'shared', 'Heating is due', 'date.due', '2027-01-20', 'extracted', 'record', ?, 'q', 0, 'owner', 1)",
         (record,),
     )
 
 
-@pytest.mark.parametrize("why", ["it was there before the paper", "the date was put right since"])
+@pytest.mark.parametrize(
+    "why",
+    ["it was there before", "the date was put right since", "it is another matter", "its day is no day"],
+)
 def test_that_day_silences_nothing_when(scene, why):
     record = failed(scene)
     thing = thing_with(scene, record, made=NOW - 90000)
     names_the_20th(scene, record)
-    if why == "it was there before the paper":
-        item_in(scene, thing, made=NOW - 80000)
+    if why == "it was there before":
+        item_in(scene, thing, "heating", made=NOW - 80000)
+    elif why == "it is another matter":
+        item_in(scene, thing, "call the plumber")
+    elif why == "its day is no day":
+        item = item_in(scene, thing, "heating")
+        scene.conn.execute("UPDATE item SET on_date = 'soon' WHERE id = ?", (item,))
     else:
-        item_in(scene, thing)
+        item_in(scene, thing, "heating")
         scene.conn.execute("UPDATE fact SET superseded_by = id")
     assert scene.notices.unfiled() == 1

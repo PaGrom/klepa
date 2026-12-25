@@ -123,12 +123,17 @@ _OF_ANOTHER = """SELECT i.id, i.text FROM item i JOIN matter_record r ON r.matte
     AND NOT EXISTS (SELECT 1 FROM fact WHERE key = i.fact_key AND source_evidence_id = :record)"""
 
 
+def share_a_word(text: str, said: Collection[str]) -> bool:
+    """A word that may name a thing stands in both, in another form or cut short too."""
+    words = {word for one in said for word in naming_words(one)}
+    return any(one.startswith(other) or other.startswith(one) for one in naming_words(text) for other in words)
+
+
 def of_another_paper(conn: sqlite3.Connection, record: str, said: Collection[str]) -> set[int]:
     """The items in the things this record lies in that are surely not about it (#983): another paper's, with no word in
     common with what this one says. One that has such a word may be about both: a filing adds nothing that is there."""
-    words = {word for text in said for word in naming_words(text)}
     rows = conn.execute(_OF_ANOTHER, {"record": record})
-    return {int(row["id"]) for row in rows if not naming_words(str(row["text"])) & words}
+    return {int(row["id"]) for row in rows if not share_a_word(str(row["text"]), said)}
 
 
 def still_says(
@@ -141,13 +146,14 @@ def still_says(
     tied = {int(row[0]) for row in conn.execute(_TIED, {"record": record})}
     pages = conn.execute("SELECT text FROM evidence_text WHERE evidence_id = ? ORDER BY page", (record,))
     letter = "\n".join(str(row[0]) for row in pages)
-    tied -= of_another_paper(conn, record, (letter, fact.statement))
+    others_paper = of_another_paper(conn, record, (letter, fact.statement))
     found = []
     for item in conn.execute("SELECT * FROM item WHERE state != 'cancelled' ORDER BY id").fetchall():
         if not item_visible(conn, person, item) or not _family_sees(conn, item, others):
             continue
-        linked = int(item["id"]) in tied
-        that_day = not linked and _on_a_day_of(letter, item)
+        its_day = _on_a_day_of(letter, item)  # then it may be about both papers, whatever its words (#983)
+        linked = int(item["id"]) in tied and (its_day or int(item["id"]) not in others_paper)
+        that_day = not linked and its_day
         reminds = conn.execute(
             "SELECT text FROM reminder WHERE item_id = ? AND state = 'active' ORDER BY id", (item["id"],)
         )
