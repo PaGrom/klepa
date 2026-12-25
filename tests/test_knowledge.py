@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from helpers import Clock
+from helpers import OWNER, Clock, record
 from klepa_core.events import EventLog
 from klepa_core.knowledge import Knowledge, MessageSource, MigratedSource, RecordSource, Refused, numbers_held
 
@@ -40,6 +40,7 @@ def permit(memory, source, quote, value, *, space="shared", external=None):
 
 def test_a_fact_with_its_quote_in_the_source_is_remembered_and_recalled(memory):
     knowledge, conn, _ = memory
+    record(conn, "ev1", chat_id=OWNER, message_id=1)
     done = permit(memory, DOC, "Valid until 07.11.2026", "2026-11-07")
     assert (done.status, done.version) == ("remembered", 1)
     [item] = knowledge.recall(["shared"], about="residence permit")
