@@ -978,6 +978,10 @@ STILL_SAID = (  # #944
     "or notes: the words that are left as they are, nothing else changed); if that is refused or it is a thing's own "
     "date, say in the line where it still stands, and never say that it is out of the family's memory while it does"
 )
+THE_REST = (  # #944: a fact often joins two things, and they asked for one
+    "it said “{said}”. If they did not ask to forget all of that, the rest is still the family's: remember it from the "
+    "record at once, with a statement and a quote of its own, without private"
+)
 KEPT_BEFORE = (
     "they keep this from the record to themselves ({said}): it stays so. If you meant another fact, quote only its own "
     "words. "
@@ -1577,6 +1581,7 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         said = Said(*(fact[one] for one in ("statement", "quote", "field_kind", "field_value", "repeat")))
         still = _still_said(box, caller, str(fact["source_evidence_id"]), said)
         done |= {"say": still.removeprefix("; ")} if still else {}
+        done["rest"] = THE_REST.format(said=said.statement)
     return done
 
 

@@ -7,10 +7,12 @@ from __future__ import annotations
 import re
 import sqlite3
 from collections.abc import Collection
+from datetime import date
 
+from .kept import names_day
 from .knowledge import TELLING_DIGITS, Said, _backs, normalize, of_its_record
 from .locale import day_glue
-from .matters import item_visible
+from .matters import household_bill, item_visible
 from .originals import stems
 
 SHOWN = 5  # things named in one answer
@@ -44,7 +46,19 @@ def _within(part: str, text: str) -> bool:
 
 
 def _family_sees(conn: sqlite3.Connection, item: sqlite3.Row, others: Collection[str]) -> bool:
+    """Others of the family see the thing; one of a family matter is the family's with nobody else in it yet."""
+    if household_bill(item):
+        return True
+    if item["matter_id"] is not None:
+        matter = conn.execute("SELECT space_id FROM matter WHERE id = ?", (item["matter_id"],)).fetchone()
+        return bool(matter["space_id"] == "shared")
     return any(item_visible(conn, person, item) for person in others)
+
+
+def _on_a_day_of(letter: str, item: sqlite3.Row) -> bool:
+    """The record names the thing's day. A filing that gave a thing already there only other words leaves no trace of
+    it, nor does a turn that read the record."""
+    return item["on_date"] is not None and names_day(letter, date.fromisoformat(str(item["on_date"])))
 
 
 _TIED = f"""SELECT i.id FROM item i JOIN matter_record r ON r.matter_id = i.matter_id WHERE r.evidence_id = :record
@@ -61,11 +75,13 @@ def still_says(
     reminder's that keeps older words, or by standing on that day: each one's id and the text that does. What only
     another member sees is theirs: it is not told."""
     tied = {int(row[0]) for row in conn.execute(_TIED, {"record": record})}
+    pages = conn.execute("SELECT text FROM evidence_text WHERE evidence_id = ? ORDER BY page", (record,))
+    letter = "\n".join(str(row[0]) for row in pages)
     found = []
     for item in conn.execute("SELECT * FROM item WHERE state != 'cancelled' ORDER BY id").fetchall():
         if not item_visible(conn, person, item) or not _family_sees(conn, item, others):
             continue
-        linked = int(item["id"]) in tied
+        linked = int(item["id"]) in tied or _on_a_day_of(letter, item)
         reminds = conn.execute(
             "SELECT text FROM reminder WHERE item_id = ? AND state = 'active' ORDER BY id", (item["id"],)
         )

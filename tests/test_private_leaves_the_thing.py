@@ -226,3 +226,82 @@ def test_a_reminder_with_older_words_is_named_too(fb):  # noqa: F811
     assert f"{visit} (“Dentist, room 12, bring the card”)" in call(fb, "remember", ROOM | {"private": True})["say"]
     fb[0].conn.execute("UPDATE reminder SET state = 'done', next_due = NULL")
     assert f"{visit} (" not in call(fb, "remember", ROOM | {"private": True})["say"]
+
+
+# the walk of 0.3.91: the family's fact joined two things, and the model hid it between two calls of remember
+MOVED = "Your appointment is moved to Wednesday, 20 January 2027, 11:30.\n\nRoom 7. Bring the insurance card."
+JOINED = {"record": "ev-doc", "page": 1, "statement": "Bring the insurance card to the dentist and go to room 7",
+          "quote": "Room 7. Bring the insurance card.", "about": "Klepa Test", "field": "number", "what": "room",
+          "value": "7"}  # fmt: skip
+MINE = {"record": "ev-doc", "page": 1, "quote": "20 January 2027, 11:30.\n\nRoom 7.", "about": "dentist",
+        "field": "number", "what": "room", "value": "7", "private": True}  # fmt: skip
+RENAMED = "Appointment at the dentist, room 7. Bring the insurance card."
+
+
+def renamed(fb, visit):  # noqa: F811
+    """A thing there already, which the filing of a letter gave the room in its name, and the family's joined fact."""
+    conn = fb[0].conn
+    store(conn, "ev-doc", "owner", "letter.pdf", private=False)
+    read_as(conn, "ev-doc", MOVED)
+    filing_run(conn, "ev-doc")
+    call(fb, "plan", {"id": visit, "text": RENAMED}, run_id="fil-1")
+    shared = call(fb, "remember", JOINED, run_id="run-0")["fact"]
+    turn(fb, OWNER, "run-1", ONLY_ME, 11)
+    call(fb, "get", {"id": "ev-doc"})
+    return shared
+
+
+def the_walk(fb, shared):  # noqa: F811
+    with pytest.raises(ToolRefused, match="the statement holds a number the quote does not"):
+        call(fb, "remember", MINE | {"statement": "On 20.01 the dentist is in room 7", "quote": "Room 7."})
+    hidden = call(fb, "forget", {"item": shared})
+    return hidden, call(fb, "remember", MINE | {"statement": "The dentist is in room 7"})
+
+
+def test_a_familys_matter_is_the_familys_with_nobody_else_in_it_yet(fb):  # noqa: F811
+    """The test install has one member: with no others to see it, neither call said a word."""
+    fb[0].members = {OWNER: "owner"}
+    turn(fb, OWNER, "run-0", "the dentist on 20 January at 11:30", 9)
+    matter = call(fb, "matter", {"title": "Teeth"}, run_id="run-0")["id"]
+    plan = {"text": "Dentist", "date": "2027-01-20", "time": "11:30", "matter": matter}
+    visit = call(fb, "plan", plan | BOTH, run_id="run-0")["id"]
+    hidden, kept = the_walk(fb, renamed(fb, visit))
+    assert f"{visit} (“{RENAMED}”)" in hidden["say"]
+    assert f"{visit} (“{RENAMED}”)" in kept["say"]
+
+
+def loose(fb, day="2027-01-20"):  # noqa: F811
+    turn(fb, OWNER, "run-0", "the dentist at 11:30, for both of us", 9)
+    visit = call(fb, "plan", {"text": "Dentist", "date": day, "time": "11:30"} | BOTH, run_id="run-0")["id"]
+    fb[0].conn.execute('UPDATE reminder SET recipients = \'["owner", "member"]\'')
+    return visit
+
+
+def test_a_thing_the_letter_only_gave_a_name(fb):  # noqa: F811
+    """A filing that changes nothing but the words leaves no trace of it: the letter names the thing's day."""
+    visit = loose(fb)
+    hidden, kept = the_walk(fb, renamed(fb, visit))
+    assert f"{visit} (“{RENAMED}”)" in hidden["say"]
+    assert f"{visit} (“{RENAMED}”)" in kept["say"]
+
+
+def test_a_short_number_on_a_day_the_letter_does_not_name_is_another_one(fb):  # noqa: F811
+    visit = loose(fb, "2027-01-21")
+    _, kept = the_walk(fb, renamed(fb, visit))
+    assert f"{visit} (" not in kept["say"]
+
+
+def test_the_other_half_of_a_joined_fact_stays_the_familys(fb):  # noqa: F811
+    hidden, _ = the_walk(fb, renamed(fb, loose(fb)))
+    assert "“Bring the insurance card to the dentist and go to room 7”" in hidden["rest"]
+    rest = {"record": "ev-doc", "page": 1, "statement": "Bring the insurance card to the dentist",
+            "quote": "Bring the insurance card.", "about": "Klepa Test"}  # fmt: skip
+    assert call(fb, "remember", rest)["space"] == "shared"
+    told = str(call(fb, "recall", {"about": "Klepa Test"}))
+    assert "Bring the insurance card to the dentist" in told
+
+
+def test_a_fact_of_the_persons_own_words_has_no_other_half(fb):  # noqa: F811
+    turn(fb, OWNER, "run-1", "our door code is 4455", 9)
+    own = call(fb, "remember", {"statement": "The door code is 4455", "quote": "our door code is 4455"})["fact"]
+    assert "rest" not in call(fb, "forget", {"item": own})
