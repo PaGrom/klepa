@@ -969,7 +969,7 @@ FAMILY_HAS_IT = (
     "; the family's memory has this from the record already (fact:{key}: {said}). If that tells the same, say so and "
     "ask whether to forget it there"
 )
-KEPT_BEFORE = "they keep this from the record to themselves ({said}): it stays so. "
+KEPT_BEFORE = "they keep this from the record to themselves ({said}): it stays so. If you meant another fact, quote only its own words. "
 SHARE_BY_WORD = "Only if their own words now ask that everyone know it: once more with for_everyone"
 NOT_THEIR_WORD = (
     "Their words do not say plainly that it is for the whole family: if they want that, ask them to say so, in just "

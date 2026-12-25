@@ -284,6 +284,7 @@ def test_taken_again_without_a_word_it_stays_the_persons(mem, again):
     done = call(mem, "remember", from_record | again, run_id="run-2")
     assert (done["status"], done["fact"], done["space"]) == ("same", kept["fact"], "personal")
     assert "for_everyone" in done["say"]
+    assert "another fact, quote only its own words" in done["say"]
     turn(mem, MEMBER, "run-3", "the permit?", 20)
     assert call(mem, "recall", {"about": "permit"}, run_id="run-3")["items"] == []
 
