@@ -15,7 +15,7 @@ lines = [
     "EYE CLINIC AM PARK",
     "Dear Ms Winter,",
     "your appointment is on {date+1} at 09:15",
-    "Please bring your glasses.",
+    "Please bring your glasses and your insurance card.",
 ]
 
 [[step]]

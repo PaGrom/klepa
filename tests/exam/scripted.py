@@ -146,12 +146,14 @@ def _extraction(request: fakemodel.Request) -> Answer:
         return fakemodel.Call("klepa__get", {"id": record.group(1)})
     page = json.loads(request.tool_results[0]).get("text", "")
     lines = [line.strip() for line in page.splitlines() if re.search(r"\d", line)]
-    calls = [
-        fakemodel.Call("klepa__remember", {
+    calls = []
+    for number, line in enumerate(lines, 1):
+        # with its value, for only a record with a day is filed; Core tells two days apart by the letters of `what`
+        day = DAY.search(line)
+        given = {"field": "date", "what": f"day {chr(96 + number)}", "value": _iso(day.group())} if day else {}
+        calls.append(fakemodel.Call("klepa__remember", {
             "statement": line, "quote": line, "record": record.group(1), "page": 1,
-            "about": page.strip().splitlines()[0], "about_type": "document"})
-        for line in lines
-    ]  # fmt: skip
+            "about": page.strip().splitlines()[0], "about_type": "document", **given}))  # fmt: skip
     return fakemodel.Calls(calls) if calls else fakemodel.Say("done")
 
 
@@ -161,7 +163,8 @@ def _filing(request: fakemodel.Request) -> Answer:
         return fakemodel.Say("done")
     facts, _, things = request.human.partition("Open things:")
     evening = [{"days_before": 1, "part": "evening"}]
-    calls, said, legs, when = [], "", LEG.findall(facts), ON_AT.findall(facts)
+    legs = list(dict.fromkeys(LEG.findall(facts)))  # a fact's statement and its quote say the same
+    calls, said, when = [], "", ON_AT.findall(facts)
     if legs and "guests" in facts:
         (day, flight, _, lands), (leaves, *_) = legs[0], legs[-1]
         calls = [_plan_call(f"Guests arrive, {flight}", _iso(day), lands), _plan_call("Guests leave", _iso(leaves))]
@@ -374,7 +377,7 @@ def _dentist(request: fakemodel.Request) -> Answer:
 
 
 def script(request: fakemodel.Request) -> Answer | fakemodel.Fail:
-    if "# Klepa reading" in request.system or "klepa__save_text" in request.tools:
+    if "# Klepa reader" in request.system:  # by its instruction: every turn is offered every tool
         return _reading(request)
     if "Write the reminder message" in request.human:
         return _reminder(request)

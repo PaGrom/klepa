@@ -11,7 +11,8 @@ end = { still = 225 }
 file = "Heating.pdf"
 lines = [
     "WAERMEWERK NORD",
-    "Heating bill",
+    "Heating bill no. 7731-08 for the last month",
+    "Heating and hot water",
     "Customer: N. Winter",
     "Amount: 61.90 EUR",
     "Please pay by {date+6}",
