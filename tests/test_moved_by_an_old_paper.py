@@ -232,6 +232,58 @@ def test_one_message_for_all_of_them_and_no_more_than_five_lines(chat):  # noqa:
     assert ticks(chat, 3600) == []
 
 
+def fresh(chat, *plans, said=None, sender="owner"):  # noqa: F811
+    extraction, run = starts(chat, sender)
+    for plan in plans:
+        call(chat.box, "plan", plan, run_id=run)
+    ends(chat, extraction, run, said)
+
+
+def test_whom_the_old_paper_took_off_hears_of_it_though_one_sent_just_now_follows(chat):  # noqa: F811
+    visit = there(chat, **other("both"))
+    at(chat, 2027, 1, 17, 12)
+    chat.conn.execute("UPDATE item SET person_at = NULL")
+    files(chat, {"id": visit, "date": "2027-02-05", "remind": EVENING["remind"]})
+    fresh(chat, {"id": visit, "date": "2027-02-06"})
+    said = dict(ticks(chat, 200))
+    assert said[OWNER].startswith("Moved, by a new document: “Dentist” is now on 6 February at 10:00.")
+    assert said[MEMBER].endswith("I will not remind you of it any more.")
+    assert ticks(chat, 3600) == []
+
+
+def test_so_does_who_set_a_reminder_for_another(chat):  # noqa: F811
+    evening = EVENING["remind"][0]
+    visit = there(chat, MEMBER, remind=[evening | {"for": "owner"}, {"days_before": 3, "for": "owner"}])
+    chat.conn.execute("UPDATE reminder SET created_by = 'owner' WHERE days_before = 3")
+    chat.conn.execute("UPDATE item SET person_at = NULL")
+    at(chat, 2027, 1, 17, 12)
+    files(chat, {"id": visit, "remind": [{"days_before": 3}]})
+    fresh(chat, {"id": visit, "time": "11:00"})
+    assert "is off." in dict(ticks(chat, 200))[MEMBER]
+
+
+def test_an_old_paper_at_work_does_not_hold_the_notice_of_one_sent_just_now(chat, visit):  # noqa: F811
+    _, run = paper(chat)
+    call(chat.box, "plan", {"id": visit, "remind": [{"days_before": 2, "part": "evening"}]}, run_id=run)
+    fresh(chat, {"id": visit, "date": "2027-02-06"})
+    assert len(ticks(chat, 200)) == 1
+
+
+def test_the_new_papers_own_words_stay(chat, visit):  # noqa: F811
+    """What the old one did, another time of the reminder, is nothing to tell."""
+    files(chat, {"id": visit, "remind": [{"days_before": 2, "part": "evening"}]})
+    said = "The dentist is on 6 February at 10:00 now, take the card along."
+    fresh(chat, {"id": visit, "date": "2027-02-06"}, said=said)
+    assert ticks(chat, 200) == [(OWNER, said)]
+
+
+def test_the_same_move_is_not_said_twice(chat, visit):  # noqa: F811
+    files(chat, {"id": visit, "date": "2027-02-05"})
+    said = "The dentist is on 6 February at 10:00 now, and I added the concert."
+    fresh(chat, {"id": visit, "date": "2027-02-06"}, CONCERT | EVENING, said=said)
+    assert ticks(chat, 200) == [(OWNER, said)]
+
+
 # ---- when ----------------------------------------------------------------------------------------------------------
 def test_when_no_old_paper_waits(chat, visit):  # noqa: F811
     files(chat, {"id": visit, "date": "2027-02-05"})
@@ -242,12 +294,53 @@ def test_when_no_old_paper_waits(chat, visit):  # noqa: F811
 
 
 @pytest.mark.parametrize("now", [(2027, 2, 2, 12), (2027, 2, 4, 12)])
-def test_at_once_when_the_old_or_the_new_day_is_near(chat, visit, now):  # noqa: F811
+def test_in_three_minutes_when_the_old_or_the_new_day_is_near(chat, visit, now):  # noqa: F811
+    """Also while the paper that moved it is at work: it may take long over the rest."""
     at(chat, *now)
-    chat.conn.execute("UPDATE item SET state = 'open'")
+    _, run = paper(chat)
+    call(chat.box, "plan", {"id": visit, "date": "2027-02-05"}, run_id=run)
+    assert ticks(chat) == []
+    assert len(ticks(chat, 180)) == 1
+
+
+def test_near_ones_moved_one_after_another_come_in_one_message(chat):  # noqa: F811
+    things = [there(chat, text=f"Visit {n}", date="2027-02-03", time=f"{n + 10}:00") for n in range(3)]
+    at(chat, 2027, 2, 2, 12)
+    paper(chat)
+    for thing in things:
+        files(chat, {"id": thing, "time": "09:00"})
+        assert ticks(chat, 60) == []
+    [(_, text)] = ticks(chat, 180)
+    assert len(text.split("\n")) == 3
+
+
+def test_a_thing_of_every_week_is_near_on_the_eve_of_any_of_its_days(chat):  # noqa: F811
+    course = there(chat, text="Course", date="2027-01-20", repeat={"kind": "weekly", "weekdays": ["wed"]})
+    at(chat, 2027, 2, 2, 12)  # a Tuesday
+    files(chat, {"id": course, "time": "08:30"})
+    paper(chat)
+    assert len(ticks(chat, 200)) == 1
+
+
+def test_a_day_at_most_when_old_papers_go_on_and_on(chat, visit):  # noqa: F811
     files(chat, {"id": visit, "date": "2027-02-05"})
     paper(chat)
-    assert len(ticks(chat)) == 1
+    assert ticks(chat, 3600) == []
+    assert len(ticks(chat, 86400)) == 1
+
+
+def test_before_a_reminder_of_the_thing(chat, visit):  # noqa: F811
+    """Else the reminder names a day nobody was told of."""
+    files(chat, {"id": visit, "date": "2027-01-20", "remind": [{"days_before": 2, "part": "evening"}]})
+    paper(chat)
+    due = chat.conn.execute("SELECT next_due FROM reminder WHERE state = 'active'").fetchone()[0]
+    chat.clock.now = due + 1
+    count = len(everything(chat))
+    assert chat.reminders.fire_due() == 1
+    first, second = everything(chat)[count:]
+    assert first[1].startswith("Moved, by a document of 16 January: “Dentist” is now")
+    assert second[1].startswith("Reminder")
+    assert ticks(chat, 3600) == []
 
 
 def test_never_at_night(chat, visit):  # noqa: F811
@@ -268,6 +361,29 @@ def test_one_whose_line_cannot_be_made_keeps_no_other_back(chat, visit):  # noqa
     [(_, text)] = ticks(chat)
     assert "Notary" in text
     assert chat.conn.execute("SELECT COUNT(*) FROM event_log WHERE kind = 'notice_set_aside'").fetchone()[0] == 1
+
+
+def test_one_persons_message_that_fails_keeps_no_others_back(chat, monkeypatch):  # noqa: F811
+    visit = there(chat, **other("both"))
+    at(chat, 2027, 1, 17, 12)
+    files(chat, {"id": visit, "date": "2027-02-05"})
+    send = chat.notices.outbox.enqueue_text
+
+    def fails(key, chat_id, *rest, **more):
+        if chat_id == OWNER:
+            raise ValueError("no")
+        return send(key, chat_id, *rest, **more)
+
+    monkeypatch.setattr(chat.notices.outbox, "enqueue_text", fails)
+    assert [who for who, _ in ticks(chat)] == [MEMBER]
+
+
+def test_a_paper_with_no_time_has_no_day_of_1970(chat, visit):  # noqa: F811
+    chat.conn.execute("UPDATE item SET person_at = NULL")
+    files(chat, {"id": visit, "date": "2027-02-05"})
+    chat.conn.execute("UPDATE evidence SET received_at = '?'")
+    [(_, text)] = ticks(chat)
+    assert text.startswith("Moved, by a document of 17 January: ")  # when it was filed
 
 
 def test_the_key_says_what_kind_of_message_it_is(chat, visit):  # noqa: F811

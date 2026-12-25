@@ -47,7 +47,7 @@ EFFECT_SECONDS = 7 * 86400  # what a filing did is not told after a week
 NO_BUTTONS = 8
 CATCHUP_LINES = 2  # a catch-up of so few lines keeps the filings' own; a longer one is told in counts (#680)
 MOVES_NAMED = 5  # things moved by old documents in one message, then "and N more" (#895)
-SOON_SECONDS = 86400  # such a move of a day so near waits for no other document
+SOON_SECONDS = 86400  # a move of a day so near waits for no other old document, and any other no longer than this
 NAMED = 5  # periods named in it, then "and N more"
 NAME_CHARS = 100  # of each name
 MESSAGE_CHARS = 4000  # under Telegram's 4096
@@ -271,11 +271,14 @@ class _Move:
         self.other_day = len({each["day"] for each in stood}) > 1  # there and back too
         self.reminded = any(each["reminds"] for each in stood)
         self._off = off
-        self.silent = not any(row["fresh"] for row in rows)  # by old documents alone (#895)
+        self.fresh = [row for row in rows if row["fresh"]]
+        self.silent = not self.fresh  # by old documents alone (#895)
+        self.near = False  # its day, the old or the new, is near (`Notices._near`)
+        self.told_by = self.fresh[0] if self.fresh else rows[0]  # the filing its line stands with
 
     def sent(self, person: str) -> bool:
         """They sent one of the documents just now: an old one's sender is told as anybody is."""
-        return any(row["fresh"] and row["sender"] == person for row in self.rows)
+        return any(row["sender"] == person for row in self.fresh)
 
     def took_off(self, person: str) -> bool:
         """It reminded this person before, and does not now."""
@@ -484,6 +487,9 @@ class Notices:
                 ).fetchall()
                 if effects:
                     self._tell_each(str(effects[0]["sender"]), effects, now, at_once=True)
+            for person in self.members:  # what an old document moved of it, too (#895)
+                if moves := self._old_moves(person, now, only=item):
+                    self._tell_old_moves(person, moves, now)
         except Exception as exc:
             self.events.log("notice_first_failed", {"error": type(exc).__name__})
         return True
@@ -670,8 +676,11 @@ class Notices:
             if not (rows := self._untold_moves(person, item, now)):
                 continue
             added = any(row["kind"] == "added" and int(row["item_id"]) == item for row in rest)
+            fresh = [row for row in rows if row["fresh"]]
             if not added and (
-                self._still_to_be_added(person, item, now) or (not at_once and self._at_work(item, rows, now))
+                not fresh  # an old document's alone: `_old_moves`
+                or self._still_to_be_added(person, item, now)
+                or (not at_once and self._at_work(item, fresh, now))
             ):
                 continue
             row = self.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
@@ -717,63 +726,88 @@ class Notices:
             ).fetchall()
         )
 
-    def _at_work(self, item: int, rows: Sequence[sqlite3.Row], now: float) -> bool:
-        """A document that added the thing or moved it is still being filed; waited for READING_SECONDS at most."""
+    def _at_work(self, item: int, rows: Sequence[sqlite3.Row], now: float, *, silent: bool = False) -> bool:
+        """A document that added the thing or moved it is still being filed; waited for READING_SECONDS at most.
+        `silent`: an old one too, for which no notice of a document just sent waits."""
         if now - float(rows[0]["created_at"]) >= READING_SECONDS:
             return False
         return bool(
             self.conn.execute(
                 "SELECT 1 FROM filing_effect e JOIN filing f ON f.extraction_id = e.filing_id WHERE e.item_id = ? "
-                f"AND e.kind IN ('added', 'changed') AND f.state IN {_BUSY} LIMIT 1",
-                (item,),
+                f"AND e.kind IN ('added', 'changed') AND (f.fresh = 1 OR ?) AND f.state IN {_BUSY} LIMIT 1",
+                (item, silent),
             ).fetchone()
         )
 
     # ---- a thing an old document moved (#895) ------------------------------------------------------------------------
     def moved_by_old_ones(self) -> int:
         """What silent filings moved, to each person who has to hear of it and got no other message that says it: one
-        for all, when no silent filing waits, outside quiet hours; at once when the day is near. The messages sent."""
+        for all, when no silent filing waits, outside quiet hours. While one does, only what cannot wait. The messages
+        sent."""
         now, sent = self.clock(), 0
         if self._quiet(now):
             return 0
-        waits = self._catches_up()
+        waits, failed = self._catches_up(), None
         for person in self.members:
-            if moves := self._old_moves(person, now, soon=waits or not self._settled(person, now)):
-                sent += self._tell_old_moves(person, moves, now)
+            try:
+                moves = self._old_moves(person, now)
+                if waits or not self._settled(person, now):
+                    moves = self._cannot_wait(moves, now)
+                sent += self._tell_old_moves(person, moves, now) if moves else 0
+            except sqlite3.OperationalError:
+                raise
+            except Exception as exc:  # it keeps no other person's back
+                failed = exc
+        if failed is not None:
+            raise failed
         return sent
 
     def _catches_up(self) -> bool:
         waits = f"SELECT 1 FROM filing WHERE fresh = 0 AND state IN {_BUSY} LIMIT 1"
         return self.conn.execute(waits).fetchone() is not None
 
+    @staticmethod
+    def _cannot_wait(moves: list[_Move], now: float) -> list[_Move]:
+        """Those whose day, the old or the new, is near, together: WAIT_SECONDS after the last of them, for the papers
+        are filed one after another. And those that waited for a day: the old papers may go on for longer than a move
+        is told at all."""
+        near = [move for move in moves if move.near]
+        last = max((float(move.rows[-1]["created_at"]) for move in near), default=now)
+        first = min((float(move.rows[0]["created_at"]) for move in near), default=now)
+        go = now - last >= WAIT_SECONDS or now - first >= READING_SECONDS
+        return [move for move in moves if (move.near and go) or now - float(move.rows[0]["created_at"]) >= SOON_SECONDS]
+
     def _old_moves(
-        self, person: str, now: float, *, but: Collection[int] = (), soon: bool = False
+        self, person: str, now: float, *, but: Collection[int] = (), only: int | None = None
     ) -> list[_Move]:  # fmt: skip
-        """The things that only old documents moved, each to be told this person now. `but`: those a line speaks of
-        already; `soon`: only those whose day, the old or the new, is near."""
+        """The things that old documents moved, each to be told this person now. `but`: those a line speaks of already;
+        `only`: this one, a reminder of which is due."""
         found: list[_Move] = []
         told: set[int] | None = None
         for (item,) in self.conn.execute(
             "SELECT DISTINCT e.item_id FROM filing_effect e JOIN filing f ON f.extraction_id = e.filing_id "
-            "WHERE f.fresh = 0 AND e.kind = 'changed' AND e.created_at >= ? ORDER BY e.item_id",
-            (now - EFFECT_SECONDS,),
+            "WHERE f.fresh = 0 AND e.kind = 'changed' AND e.created_at >= ? AND e.item_id = COALESCE(?, e.item_id) "
+            "ORDER BY e.item_id",
+            (now - EFFECT_SECONDS, only),
         ).fetchall():
             told = self._told(person) if told is None else told  # once: this runs at every pass for a week
             rows = [] if item in but else self._untold_moves(person, int(item), now, told)
             if not rows:
                 continue
             try:
-                move = self._old_move(person, int(item), rows, now)
-                if move is not None and (not soon or self._near(move, now)):
+                move = self._old_move(person, int(item), rows, now, due=only is not None)
+                if move is not None:
                     self._move_line(person, move)  # one that cannot be made keeps no other back (#913)
                     found.append(move)
             except Exception as exc:
                 self._set_aside(person, [int(row["id"]) for row in rows], exc)
         return found
 
-    def _old_move(self, person: str, item: int, rows: list[sqlite3.Row], now: float) -> _Move | None:
-        if any(row["fresh"] for row in rows) or not any(person in self._moved_for(row) for row in rows):
-            return None  # the notice of the document just sent tells it
+    def _old_move(self, person: str, item: int, rows: list[sqlite3.Row], now: float, *, due: bool) -> _Move | None:
+        if any(row["fresh"] and person in self._concerned(row, str(row["sender"])) for row in rows):
+            return None  # the notice of the document just sent tells them
+        if not any(person in self._moved_for(row) for row in rows if not row["fresh"]):
+            return None
         if self._still_to_be_added(person, item, now) or self._at_work(item, rows, now):
             return None
         row = self.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
@@ -784,16 +818,18 @@ class Notices:
         if row["state"] != "open" or not (seen or (person in move.saw and move.took_off(person))):
             return None
         bills = matters.bill_person(row, self.owner) if move.before["nudge"] or move.now["nudge"] else None
-        return move if move.silently_concerns(bills, person, self.reminders.zone_now().date()) else None
+        if not move.silently_concerns(bills, person, self.reminders.zone_now().date()):
+            return None
+        move.near = self._near(row, move, now)
+        return move if due or move.near or not self._at_work(item, rows, now, silent=True) else None
 
-    def _near(self, move: _Move, now: float) -> bool:
-        """The thing was or is to begin within a day."""
-        zone = self.reminders.zone
+    def _near(self, item: sqlite3.Row, move: _Move, now: float) -> bool:
+        """The thing was or is to begin within a day, or is on now; of a repeat, its next day."""
         for stood in (move.before, move.now):
-            if stood["day"] is not None:
-                begins = datetime.fromisoformat(f"{stood['day']}T{stood['time'] or '00:00'}").replace(tzinfo=zone)
-                over = datetime.fromisoformat(f"{stood['end'] or stood['day']}T23:59").replace(tzinfo=zone)
-                if begins.timestamp() < now + SOON_SECONDS and now < over.timestamp():
+            thing = {"on_date": stood["day"], "end_date": stood["end"], "rule": stood["rule"]}
+            if (day := self.reminders.day_ahead(thing)) is not None:
+                begins = datetime.fromisoformat(f"{day}T{stood['time'] or '00:00'}").replace(tzinfo=self.reminders.zone)
+                if begins.timestamp() < now + SOON_SECONDS:
                     return True
         return False
 
@@ -822,7 +858,8 @@ class Notices:
 
     def _of(self, move: _Move) -> str:
         """The day the last of the old documents came."""
-        came = datetime.fromtimestamp(matters.moment(move.rows[-1]["received_at"]) or 0.0, self.reminders.zone)
+        last = move.rows[-1]  # with no time of its own, the day it was filed
+        came = datetime.fromtimestamp(matters.moment(last["received_at"]) or last["created_at"], self.reminders.zone)
         return day_word(self.locale, came.date(), self.reminders.zone_now().date(), plain=True)
 
     def _move_line(self, person: str, move: _Move) -> str:
@@ -924,19 +961,23 @@ class Notices:
         since, the line has the new day (and last day) with its month and the thing's hour, and their reminders of it
         are as before, for it may promise the old ones; nor does it know that nothing reminds of the thing any more, or
         that a reminder they set for another is off."""
-        item, rows = move.item, move.rows
-        if len({int(row["filing_id"]) for row in rows}) > 1 or not move.moved:
+        item, rows = move.item, move.fresh  # what an old document did before it, the line's filing saw (#895)
+        if len({int(row["filing_id"]) for row in rows}) != 1:
+            return False
+        before = json.loads(rows[0]["change"])["before"]
+        after = json.loads(rows[-1]["change"]).get("after") or move.now
+        if not move.moved or _when_of(before) == _when_of(move.now):
             return False
         if rows[-1]["ended"] is None or float(item["updated_at"]) > float(rows[-1]["ended"]):
             return False
         if self._none_left(move) or move.off(person):
             return False
-        if move.now != move.after or _reminds_of(move.before, person) != _reminds_of(move.now, person):
+        if move.now != after or _reminds_of(before, person) != _reminds_of(move.now, person):
             return False
         day, last = self._day_of(item), item["end_date"]
         if day is None:
             return False
-        if last is not None and last != move.before["end"] and not _names_day(said, date.fromisoformat(str(last))):
+        if last is not None and last != before["end"] and not _names_day(said, date.fromisoformat(str(last))):
             return False
         return _names_day(said, day) and (not item["at_time"] or _names_time(said, str(item["at_time"])))
 
@@ -1053,7 +1094,7 @@ class Notices:
         moved_by: dict[int, list[_Move]] = {}
         for move in (moves or {}).values():
             if move is not None:
-                moved_by.setdefault(int(move.rows[0]["filing_id"]), []).append(move)
+                moved_by.setdefault(int(move.told_by["filing_id"]), []).append(move)
         for filing in sorted({*by_filing, *moved_by}):
             rows, its_moves = by_filing.get(filing, []), moved_by.get(filing, [])
             items = {
@@ -1073,7 +1114,7 @@ class Notices:
             everything = self.conn.execute(
                 f"SELECT COUNT(*) FROM filing_effect WHERE filing_id = ? AND kind IN ({_TOLD_SQL})", (filing,)
             ).fetchone()[0]
-            of = rows[0] if rows else its_moves[0].rows[0]
+            of = rows[0] if rows else its_moves[0].told_by
             mine, said = person == of["sender"], of["said"]
             changed = {int(row["id"]) for row in kept if self._changed(row, items[int(row["item_id"])])}
             own = bool(said) and not paid and not changed and len(kept) == len(rows) == everything

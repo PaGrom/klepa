@@ -330,7 +330,7 @@ class Reminders:
         )  # fmt: skip
         return item, (day - start).days
 
-    def day_ahead(self, thing: sqlite3.Row) -> date | None:
+    def day_ahead(self, thing: sqlite3.Row | Mapping[str, Any]) -> date | None:
         """The day of the thing that a "now" is about: today or the next one, before its end; none when all are past.
         One of several days that has begun is on today's."""
         if thing["on_date"] is None:
