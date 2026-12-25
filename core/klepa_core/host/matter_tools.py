@@ -2657,6 +2657,7 @@ SAID_DONE_HOURS = (  # #964
     'hours: "all"; if about another time of the day, undo this and call done with that time as hours'
 )
 SAID_HOURS_OPENED = "Open again: the times in hours. Say it in your own words, in one line; Core adds nothing"
+SAID_HOURS_WHOSE = ". It was another member's time, whose says: say whose is marked; if they meant their own, undo this"
 SAID_HOURS_EARLIER = ". earlier came again beside it and is marked too: name it"
 SAID_HOURS_NEXT_OPEN = (
     ". That was of a day before, which nobody had marked: say which day. If what they did was for next_open, one of "
@@ -2665,7 +2666,8 @@ SAID_HOURS_NEXT_OPEN = (
 SAID_HOURS_BEFORE = (  # #964
     "Nothing was changed: what has come of it was marked done already, marked_at and by whom it says. Say so. next is "
     "when it comes next. Only if their words are plainly for that one too, call done with its date and its time as "
-    "hours: marked by mistake, it is not reminded of, so if you cannot tell, ask"
+    "hours: marked by mistake, it is not reminded of, so if you cannot tell, ask. others, if there, is another "
+    "member's and is left to them"
 )
 A_MOMENT_AGO = 24 * 3600  # "paid" within a day of a mark may be the same payment
 MEANT = "_meant"  # in `done`'s answer, for asked.py alone (#789): the day closed is the only one that can be meant
@@ -2702,7 +2704,7 @@ def _only_one_meant(
         return ahead <= LEAD_DAYS and clear
     if item["rule"] is None or item["on_date"] is None or Rule.from_json(str(item["rule"])).kind == "once":
         return True
-    if any(key in what for key in ("still", "others", "earlier")):
+    if any(key in what for key in ("still", "others", "earlier", "whose")):
         return False  # what is left to come is to be named (#964)
     came = what.get("came")
     if receipt or came is None or "older_open" in what or what.get("next_open") == now.date().isoformat():
@@ -2839,6 +2841,7 @@ def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if "hours" in what:
         said = SAID_HOURS_OPENED if undo else SAID_DONE_HOURS
         said += SAID_HOURS_EARLIER if "earlier" in what and not undo else ""
+        said += SAID_HOURS_WHOSE if "whose" in what else ""
         answer["say"] = said + (SAID_HOURS_NEXT_OPEN if "next_open" in what else "")
     elif "next_open" in what:
         answer["say"] = SAID_DONE_ITEM + SAID_NEXT_OPEN

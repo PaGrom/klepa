@@ -242,7 +242,9 @@ def test_the_others_hour_by_its_time(box):  # noqa: F811
     """The cat's evening pill, given for the other."""
     pills(box, "08:00", ("20:00", "member"))
     comes(box, 15, 20)
-    assert done(box, 2027, 1, 15, 20, 30, hours="20:00")["hours"] == ["20:00"]
+    answer = done(box, 2027, 1, 15, 20, 30, hours="20:00")
+    assert (answer["hours"], answer["whose"], MEANT in answer) == (["20:00"], ["Member"], False)
+    assert "whose" in answer["say"]
     assert again(box, 15, 21, 0) == 1  # the one's own morning one
     assert done(box, 2027, 1, 15, 21, 5, hours="all")["hours"] == ["08:00"]
 
@@ -895,16 +897,17 @@ def test_this_evenings_taken_early_after_last_evenings(box):  # noqa: F811
     assert done(box, 2027, 1, 16, 19, 2, date=SAT, hours="20:00")["occurrence"] == SAT
 
 
-def test_the_others_at_the_same_hour_after_ones_own(box):  # noqa: F811
+def test_a_time_of_ones_own_is_never_the_others(box):  # noqa: F811
+    """Said again, or after one's press, it would silently end the other's."""
     pills(box, "08:00", "20:00")
     said(box, (2027, 1, 15, 7, 1), "plan", {"id": "i1", "remind": [{"time": "08:00"}, {"time": "20:00"},
          {"time": "08:00", "for": "member"}]})  # fmt: skip
     comes(box, 15, 8)
-    done(box, 2027, 1, 15, 8, 5)
-    assert done(box, 2027, 1, 15, 8, 6, hours="08:00")["status"] == "done"
-    assert again(box, 15, 9, 10) == 0
-    answer = done(box, 2027, 1, 15, 9, 11, hours="08:00")
-    assert (answer["status"], answer["marked_at"]) == ("already done", f"{FRI} 08:05")
+    press(box, "owner", "08:00")
+    answer = done(box, 2027, 1, 15, 8, 6, hours="08:00")
+    assert (answer["status"], answer["others"]) == ("already done", [{"for": "Member", "time": "08:00"}])
+    assert "whose" not in answer
+    assert again(box, 15, 9, 10) == 1
 
 
 def test_of_a_past_day_nothing_is_still_to_come(box):  # noqa: F811
@@ -913,3 +916,37 @@ def test_of_a_past_day_nothing_is_still_to_come(box):  # noqa: F811
     comes(box, 15, 20)
     answer = done(box, 2027, 1, 16, 8, 5, date=FRI, hours="20:00")
     assert (answer["hours"], "still" in answer) == (["20:00"], False)
+
+
+def test_whose_it_was_when_nothing_else_is_left(box):  # noqa: F811
+    pills(box, "08:00", ("20:00", "member"))
+    comes(box, 15, 8)
+    assert "whose" not in done(box, 2027, 1, 15, 8, 5)
+    comes(box, 15, 20)
+    answer = done(box, 2027, 1, 15, 20, 5, hours="20:00")
+    assert (answer["whose"], MEANT in answer, marks(box)) == (["Member"], False, [FRI])
+
+
+def test_ones_own_time_is_not_told_as_anothers(box):  # noqa: F811
+    pills(box, "08:00", "20:00", ("08:00", "member"))
+    comes(box, 15, 8)
+    answer = done(box, 2027, 1, 15, 8, 5, hours="08:00")
+    assert (answer["hours"], "whose" in answer) == (["08:00"], False)
+    assert answer["others"] == [{"for": "Member", "time": "08:00"}]
+
+
+def test_what_others_have_marked_is_not_named_again(box):  # noqa: F811
+    pills(box, "08:00", "20:00", ("08:00", "member"))
+    comes(box, 15, 8)
+    press(box, "member", "08:00")
+    press(box, "owner", "08:00")
+    answer = done(box, 2027, 1, 15, 8, 6, hours="08:00")
+    assert (answer["status"], "others" in answer) == ("already done", False)
+
+
+def test_what_others_left_of_a_past_day_is_not_named(box):  # noqa: F811
+    pills(box, "08:00", "20:00", ("08:00", "member"))
+    comes(box, 15, 8)
+    press(box, "owner", "08:00")
+    answer = done(box, 2027, 1, 16, 7, 0, date=FRI, hours="08:00")
+    assert (answer["status"], "others" in answer) == ("already done", False)

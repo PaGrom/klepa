@@ -925,9 +925,8 @@ class Reminders:
         if day is None and not ahead:
             before = self._still_coming(row, occurrence, person)
         if which not in (None, "all"):
-            at_it = [h for h in mine if h.at == which] + [h for h in of_day if h.at == which and h not in mine]
-            asked = [h for h in at_it if not h.closed] or at_it
-            asked = [h for h in asked if (h in mine) == (asked[0] in mine)]  # one's own first, then the other's
+            # one's own at that time, marked or not: said again, it must not end another's of the same time
+            asked = [h for h in mine if h.at == which] or [h for h in of_day if h.at == which]
             if not asked:
                 raise ReminderRefused(f"no hour of it is then; its hours: {', '.join(h.at for h in of_day)}")
             before = {}
@@ -946,12 +945,14 @@ class Reminders:
                 asked = mine[:1]
         closing = {h.reminder for h in asked if not h.closed}
         if not closing and not before:
-            return self._hours_before(row, occurrence, asked if which else mine, mine)
+            return self._hours_before(row, occurrence, asked if which else mine, mine, of_day)
         if not closing:  # only the day before's
             occurrence, more = max(before), {"next_open": occurrence}
             closing = before.pop(occurrence)
             of_day = self._hours(row, occurrence)
             mine = hours.of_person(of_day, person)
+        if which and not any(h in mine for h in asked):
+            more["whose"] = self.names(sorted({who for h in asked for who in h.people}))
         named = self._times(closing)
         earlier = [f"{past} {at}" for past in sorted(before) for at in self._times(before[past])]
         for past, reminders in [*before.items(), (occurrence, closing)]:
@@ -965,10 +966,7 @@ class Reminders:
             left = [h for h in of_day if not (h.closed or h.gone) and h.reminder not in closing]
             if still := [h.at for h in left if h in mine]:
                 more["still"] = still
-            if theirs := [
-                {"for": who, "time": h.at} for h in left if h not in mine for who in self.names(sorted(h.people))
-            ]:
-                more["others"] = theirs
+            more |= self._others(left, mine)
         if earlier:
             more["earlier"] = earlier
         self.events.log("item_marked", {"item": item, "occurrence": occurrence, "kind": "done", "hours": len(closing)})
@@ -976,13 +974,24 @@ class Reminders:
         came = None if latest is None else self._local(float(latest["due_at"])).isoformat()
         return {"text": str(row["text"]), "occurrence": occurrence, "came": came, "hours": named, **more}
 
+    def _others(self, of_day: Sequence[hours.Hour], mine: Sequence[hours.Hour]) -> dict[str, object]:
+        """What is open of other members' that day."""
+        left = [h for h in of_day if not (h.closed or h.gone) and h not in mine]
+        found = [{"for": who, "time": h.at} for h in left for who in self.names(sorted(h.people))]
+        return {"others": found} if found else {}
+
     @staticmethod
     def _one_hour(which: str | None) -> None:
         if which not in (None, "all"):
             raise ReminderRefused("it has one time a day, or is done for the whole day: leave hours out")
 
     def _hours_before(
-        self, row: sqlite3.Row, occurrence: str, asked: Sequence[hours.Hour], mine: Sequence[hours.Hour]
+        self,
+        row: sqlite3.Row,
+        occurrence: str,
+        asked: Sequence[hours.Hour],
+        mine: Sequence[hours.Hour],
+        of_day: Sequence[hours.Hour],
     ) -> dict[str, object]:
         """Nothing is closed: these were marked before, when and by whom, and what comes next."""
         mark = hours.last_mark(self.conn, [h.reminder for h in asked], occurrence)
@@ -999,6 +1008,7 @@ class Reminders:
             "done_by": str(mark["done_by"]),
             "done_at": float(mark["done_at"]),
             **({"next": f"{min(ahead):%Y-%m-%d %H:%M}"} if ahead else {}),
+            **(self._others(of_day, mine) if occurrence >= self._now().date().isoformat() else {}),
         }
 
     def _times(self, reminders: Collection[int]) -> list[str]:
