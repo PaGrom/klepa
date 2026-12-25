@@ -26,7 +26,7 @@ from typing import Any
 
 from .. import __version__
 from ..host.egress import EgressProxy
-from ..processing.sandbox import module_profile, start_module, stop_module
+from ..processing.sandbox import MODULE_ENV, module_profile, start_module, stop_module
 from .bundle import Bundle
 from .forward import Forwarder
 
@@ -37,6 +37,23 @@ PROTOCOL = "2025-06-18"
 SAME_START_SECONDS = 3.0  # ps knows whole seconds, and Core notes the time just after the start
 _FOOTPRINT = 2 + 7  # ri_phys_footprint in rusage_info_v0, in numbers of 8 bytes
 BREATH_LINES = 100  # a module that writes without end must not hold Core's loop
+
+
+# What the person linked, a password among it, comes to the process as the first line of its stdin and becomes its
+# environment only there: what a program is started with can be read by every other program of the same user, for as
+# long as it runs. Byte by byte, since the lines after it are the server's own.
+_LINKED_FIRST = (
+    "import json, os, runpy, sys\n"
+    "line = bytearray()\n"
+    "while not line.endswith(b'\\n'):\n"
+    "    byte = os.read(0, 1)\n"
+    "    if not byte: sys.exit(1)\n"
+    "    line += byte\n"
+    "os.environ.update(json.loads(line))\n"
+    "del line, byte\n"
+    "del sys.argv[0]\n"
+    "runpy.run_path(os.path.abspath(sys.argv[0]), run_name='__main__')\n"
+)
 
 
 class ModuleFailed(Exception):
@@ -70,7 +87,7 @@ class ModuleProcess:
         self.data_dir = data_dir
         self.python = python
         self.running = running
-        self.env = dict(env or {})
+        self.env = dict(env or {})  # what its person linked
         self._new_proxy = proxy
         self._proxy: EgressProxy | None = None
         self._forwarders: list[Forwarder] = []
@@ -170,7 +187,7 @@ class ModuleProcess:
             head, *rest = text.split("${PLUGIN_ROOT}")
             return str(root).join(part.replace("${PLUGIN_DATA}", str(data)) for part in (head, *rest))
 
-        env = {name: expand(value) for name, value in self.bundle.env.items()} | self.env
+        env = {name: expand(value) for name, value in self.bundle.env.items() if name not in self.env}
         env |= {
             "PATH": "/usr/bin:/bin",
             "HOME": str(data),
@@ -180,9 +197,13 @@ class ModuleProcess:
             "PLUGIN_DATA": str(data),
             **way_out,
         }
+        linked = {name: value for name, value in self.env.items() if name not in env}
+        if refused := sorted(name for name in linked if not MODULE_ENV.fullmatch(name)):
+            raise ValueError(f"a module may not have the variables {', '.join(refused)}")
         python = Path(os.path.realpath(self.python))
+        first = ["-c", _LINKED_FIRST] if linked else []
         self._process = await start_module(
-            [str(python), "-I", "-B", *(expand(arg) for arg in self.bundle.args)],
+            [str(python), "-I", "-B", *first, *(expand(arg) for arg in self.bundle.args)],
             module_profile(python, root, data, ports),
             cwd=Path(expand(self.bundle.cwd)),
             env=env,
@@ -190,6 +211,8 @@ class ModuleProcess:
         )
         self._note = self.running / str(self._process.pid)
         self._note.write_text(str(time.time()))
+        if linked:
+            await self._write(json.dumps(linked))  # ASCII, and no line end in it
 
     def _folders(self) -> Path:
         """Its own folder, with what it needs in there. A link the module left there is taken away, not followed."""
@@ -229,9 +252,11 @@ class ModuleProcess:
             return message
 
     async def _send(self, message: dict[str, Any]) -> None:
+        await self._write(json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=False))
+
+    async def _write(self, line: str) -> None:
         if self._process is None or self._process.stdin is None:
             raise ModuleFailed("died")
-        line = json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=False)
         try:
             self._process.stdin.write(line.encode("utf-8", "replace") + b"\n")
             await self._process.stdin.drain()
