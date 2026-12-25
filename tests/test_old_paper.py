@@ -228,6 +228,19 @@ def test_a_new_name_or_place_does_not_stop_a_receipt(fb, params):  # noqa: F811
     assert fcall(fb, "done", {"id": "i1", "row": row}, run_id=run)["status"] == "done"
 
 
+@pytest.mark.parametrize("fresh", [False, True])
+def test_a_familys_paper_shows_no_private_thing_to_the_family(fb, fresh):  # noqa: F811
+    """Whenever it came: who may see a thing is the person's to say."""
+    conn = fb[0].conn
+    family = matters.new_matter(conn, space_id="shared", title="Teeth", notes="", created_by="owner", now=NOW)
+    own = matters.new_matter(conn, space_id="personal:owner", title="Mine", notes="", created_by="owner", now=NOW)
+    chat(fb, "plan", VISIT | {"matter": f"m{own}"})
+    run = paper(fb, "letter", "2027-01-20T10:00:00Z", fresh=fresh)
+    with pytest.raises(ToolRefused, match="private"):
+        fcall(fb, "plan", {"id": "i1", "matter": f"m{family}"}, run_id=run)
+    assert tuple(conn.execute("SELECT matter_id, space_id FROM item").fetchone()) == (own, "personal:owner")
+
+
 def test_the_name_and_the_matter_a_person_gave_stay_and_the_rest_is_the_papers(fb):  # noqa: F811
     conn = fb[0].conn
     first, second = (

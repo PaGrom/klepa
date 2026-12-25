@@ -2183,6 +2183,10 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     day = _day_of_now(reminders, params, day, rule, there=True)
     item_clock = clock or (None if row["at_time"] is None else _Clock(time.fromisoformat(str(row["at_time"])), True))
     matter = None if params.get("matter") is None else _open_matter(box, caller, params["matter"])
+    private = str(row["space_id"]).startswith("personal:")
+    if caller.filing is not None and private and matter is not None and matter["space_id"] != row["space_id"]:
+        raise ToolRefused("the thing is a person's private one, and a document shows it to nobody else: make the other "
+                          "changes without matter")  # fmt: skip
     _keeps_private(caller, params, _in_family(box, row) if matter is None else matter["space_id"] == "shared")
     if text != row["text"]:
         if row["space_id"] == "shared":
