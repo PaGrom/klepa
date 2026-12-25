@@ -74,6 +74,9 @@ from .host.workspaces import Workspaces
 from .journal import InboundJournal
 from .keys import KeyFileError, ensure_private_dir, load_or_create_key
 from .knowledge import Knowledge
+from .links.asked import AskedLinks
+from .links.desk import LinkDesk
+from .links.desk import forget_old as forget_old_looks
 from .modules import link, mailserver
 from .modules.builtin import LINKS
 from .modules.desk import ModuleDesk, forbidden_hosts
@@ -727,9 +730,6 @@ def _modules(
         forbidden_hosts=forbidden_hosts(cfg),
     )
     host.tools.modules = host.adapter.modules = hub
-    if host.adapter.intake is not None:  # #737: whose messages keep their links for a look
-        people = {member.telegram_id: member.person_id for member in cfg.members}
-        host.adapter.intake.keeps_links = lambda sender: LINKS.id in store.builtins_of(people.get(sender, ""))
     if outbox.api is not None and host.adapter.intake is not None:
         hub.linking = Linking(
             store,
@@ -751,11 +751,42 @@ def _modules(
             attachments.server_pressed = hub.linking.pressed
         host.adapter.intake.claim = hub.linking.claim
     loops: list[tuple[str, Loop]] = [("modules", hub.run)]
+    if host.adapter.intake is not None:
+        loops.append(("links", _links(cfg, conn, host, store, hub, host.adapter.intake, events).run))
     if bot is not None:
         desk = ModuleDesk(cfg, store, bot, events)
         desk.on_drop, bot.on_module = hub.drop, desk.pressed
         loops.append(("module_desk", desk.run))
     return loops
+
+
+def _links(
+    cfg: Config,
+    conn: sqlite3.Connection,
+    host: HostParts,
+    store: ModuleStore,
+    hub: ModuleHub,
+    intake: ChannelIntake,
+    events: EventLog,
+) -> LinkDesk:
+    """#737: the links of who has the entry are kept with their messages, and looked at when a turn of theirs asks."""
+    people = {member.telegram_id: member.person_id for member in cfg.members}
+
+    def has(person_id: str) -> bool:
+        return LINKS.id in store.builtins_of(person_id)
+
+    intake.keeps_links = lambda sender: has(people.get(sender, ""))
+    desk = LinkDesk(
+        conn,
+        AskedLinks(conn, intake.journal, time.time),
+        events,
+        members=people,
+        has=has,
+        paused=lambda: host.supervisor.paused,
+        forbidden=forbidden_hosts(cfg),
+    )
+    hub.builtins[f"{LINKS.id}_look"] = desk.ask
+    return desk
 
 
 ZONE_CHECK_SECONDS = 300.0
@@ -1434,6 +1465,7 @@ async def _voice_retention(cfg: Config, store: EvidenceStore, alerts: Alerts, da
     events = store.events
     ModuleStore(store.conn, cfg.modules_dir, cfg.module_keys_dir).forget_old()
     link.forget_old(store.conn, now=time.time())
+    forget_old_looks(store.conn, now=time.time())
     WebSearches(store.conn, events, zone=ZoneInfo(cfg.timezone)).forget_old()
     removed = await retention.remove_expired(
         store.conn, incoming_dir=store.incoming_dir, documents=store.documents, key=store.key,

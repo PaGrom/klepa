@@ -12,6 +12,7 @@ from helpers import MEMBER, OWNER, STRANGER, wait_until
 from klepa_core import app, db
 from klepa_core.events import EventLog
 from klepa_core.modules.bundle import pinned, read_bundle
+from klepa_core.modules.desk import forbidden_hosts
 from klepa_core.modules.store import CALL_LOG_SECONDS, RUNNING, ModuleStore
 from klepa_core.processing.sandbox import sandbox_available
 from modules_kit import CONNECT, serving, write_bundle
@@ -113,10 +114,12 @@ async def test_a_person_links_an_account_with_core_running(fake_tg, channel_conf
 
 
 def test_the_parts_of_modules_know_each_other(core_db):
-    cfg, conn, _ = core_db
-    intake = SimpleNamespace(claim=None)
+    cfg, conn, journal = core_db
+    intake = SimpleNamespace(claim=None, journal=journal)
     host = SimpleNamespace(
-        tools=SimpleNamespace(), adapter=SimpleNamespace(masks=SimpleNamespace(table=lambda: None), intake=intake)
+        tools=SimpleNamespace(),
+        adapter=SimpleNamespace(masks=SimpleNamespace(table=lambda: None), intake=intake),
+        supervisor=SimpleNamespace(paused=False),
     )
     family = SimpleNamespace(api=SimpleNamespace(delete_message=None), enqueue_text=None)
     bot = SimpleNamespace(on_module=None, conn=conn)
@@ -127,6 +130,14 @@ def test_the_parts_of_modules_know_each_other(core_db):
     assert not intake.keeps_links(MEMBER)
     hub.store.give_builtin("links", "member")
     assert [one for one in (MEMBER, OWNER, STRANGER) if intake.keeps_links(one)] == [MEMBER]
+    looks = loops["links"].__self__
+    assert loops["links"] == looks.run
+    assert hub.builtins == {"links_look": looks.ask}
+    assert [looks.has(person) for person in ("member", "owner")] == [True, False]
+    assert looks.paused() is False
+    host.supervisor.paused = True
+    assert looks.paused() is True
+    assert looks.forbidden == forbidden_hosts(cfg)
     assert hub.linking.attempt == hub.try_link
     assert loops["modules"] == hub.run
     desk = loops["module_desk"].__self__
@@ -135,7 +146,10 @@ def test_the_parts_of_modules_know_each_other(core_db):
     assert desk.on_drop == hub.drop
     assert desk.store is hub.store
     # with no service bot there is nobody to ask, and what is installed runs
-    assert [name for name, _ in app._modules(cfg, conn, host, family, None, None, EventLog(conn))] == ["modules"]
+    assert [name for name, _ in app._modules(cfg, conn, host, family, None, None, EventLog(conn))] == [
+        "modules",
+        "links",
+    ]
 
 
 async def test_old_calls_go_with_the_days_retention(core_db):
@@ -147,7 +161,9 @@ async def test_old_calls_go_with_the_days_retention(core_db):
         store.log("demo", "member", f"run-{days_ago}", "look", "read", {}, "ok", 1)
     assert CALL_LOG_SECONDS == 30 * 86_400
     conn.execute("INSERT INTO module_secret_message(chat_id, message_id, at) VALUES (1, 1, 5)")
+    conn.execute("INSERT INTO event_log(at, kind, data) VALUES ('2001-01-01', 'link_look', '{}')")
     with pytest.raises(AttributeError):  # a store without its folder
         await app._voice_retention(cfg, SimpleNamespace(conn=conn, events=EventLog(conn)), None, "2026-01-01")
     assert [row[0] for row in conn.execute("SELECT run_id FROM module_call")] == ["run-1"]
     assert conn.execute("SELECT COUNT(*) FROM module_secret_message").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM event_log WHERE kind = 'link_look'").fetchone()[0] == 0
