@@ -912,7 +912,7 @@ class Reminders:
         left = quiet_end(moment, self.quiet, self.zone) - moment
         half = moment - left  # as long ago as the night still lasts
         by_night, night_thing, late = (in_quiet_hours(at, self.quiet, self.zone) for at in (moment, coming, half))
-        return by_night and not late and not night_thing
+        return ahead > 0 and by_night and not late and not night_thing
 
     def _came_since(self, item: int, day: date, marked: str) -> bool:
         """Whether this day came, or was asked for, after that one ahead of it was marked."""

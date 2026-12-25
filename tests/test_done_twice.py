@@ -208,6 +208,13 @@ def test_the_day_before_closed_leaves_the_model_its_say(box):  # noqa: F811
     assert (answer["occurrence"], answer["next_open"], MEANT in answer) == ("2027-01-15", "2027-01-16", False)
 
 
+def test_a_thing_with_no_reminder_marked_late_each_night(box):  # noqa: F811
+    """A little earlier than the night before: its day is nearly over, so it is today's."""
+    older(box, DAILY, "2026-12-18")
+    done(box, 2027, 1, 15, 23, 40)
+    assert done(box, 2027, 1, 16, 23, 35)["occurrence"] == "2027-01-16"
+
+
 def test_a_thing_of_the_night_is_marked_a_little_early(box):  # noqa: F811
     pill(box, "09:00")
     box[0].conn.execute("UPDATE reminder SET at_time = '23:30'")
