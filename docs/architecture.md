@@ -4389,10 +4389,16 @@ flowchart TD
   - *A month's due day* (`periods.place_period`) stays when a person changed the bill since, or a paper that came later gave that month. A month that has no row is added as before; the same paper read again adds no second row beside the one it gave then (`new`).
   - *Nobody is told*, and the event log has `old_paper_left`: the thing's id, whether a person or a paper was newer, and which fields, never a word of either. A fresh filing changes things as before, for its notice tells of it.
   - *Things from before schema 61:* nothing says who changed them last, so what a person made, and what was changed since a paper made it, counts as a person's at its last change, its name and matter too (a reminder set later by a button too; a reminder taken off has no time and counts as of the upgrade, but for a bill's, whose own go when it becomes one).
-  - *Not held back yet:* a silent filing that makes a thing anew, with no id, when the person moved or dropped the one the same paper made (#1013); its instruction alone tells it not to.
+  - *Made anew* (#1013). A paper read again may call `plan` with no id, as when it made the thing. When the same paper gave a thing of the same words for that very day before, and that one is done or dropped, or somebody changed it since, the answer is `kept` and no second one is made (`matter_tools._made_before`). The days a paper gave are those of its `added` effects and of the moves of its `changed` ones (`matters.given_by`): the thing itself has the day until it moves, and then the effect keeps it (`filing_effect.line` of an `added` one, empty for no day). So another visit of that name on another day, missed the first time, is still added, and so is one the filing calls another (`again`). A thing that was moved before this came is not known by its old day, and one a person gave another name is not found (#1022).
 
 ```mermaid
 flowchart TD
+    M["a silent filing: plan with no id"] --> G{"did this paper give a thing of these words<br/>for this very day before?"}
+    G -- no --> NEW["added, unless it is there already"]
+    G -- "yes, and it is done or dropped" --> K
+    G -- "yes, and it is open" --> CH{"did a person, or a newer paper,<br/>change it since?"}
+    CH -- yes --> K
+    CH -- no --> NEW
     S["a silent filing: plan, done or ask_payment<br/>on a thing that is there"] --> P{"did a person change it<br/>after this paper came?"}
     P -- yes --> K["left as it is; old_paper_left in the log,<br/>nobody is told"]
     P -- no --> NM{"did a person give its name<br/>or its matter after it?"}

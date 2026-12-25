@@ -406,6 +406,127 @@ def test_the_same_bill_read_again_is_no_second_bill(fb):  # noqa: F811
     assert answer["period"]["status"] == "added"
 
 
+# ---- made anew (#1013) ----------------------------------------------------------------------------------------------
+
+
+def ways(conn):
+    return [tuple(row) for row in conn.execute("SELECT text, on_date, state FROM item ORDER BY id")]
+
+
+@pytest.mark.parametrize("fresh", [True, False])
+@pytest.mark.parametrize(
+    ("tool", "change"),
+    [
+        ("plan", {"date": "2027-02-12"}),
+        ("drop", {}),
+        ("done", {}),
+    ],
+)
+def test_a_paper_read_again_makes_no_second_thing(fb, fresh, tool, change):  # noqa: F811
+    """Its filing names no id, as when it made the thing."""
+    conn = fb[0].conn
+    fcall(fb, "plan", VISIT | {"todo": True}, run_id=paper(fb, "letter", "2026-12-01T10:00:00Z", fresh=fresh))
+    chat(fb, tool, {"id": "i1", **change})
+    before = stood(conn)
+    for _ in range(2):  # as often as it is read
+        answer = fcall(fb, "plan", VISIT | {"todo": True}, run_id=again(fb, "letter"))
+        assert answer["status"] == "kept"
+        assert ("id" in answer) == (tool == "plan")  # no other call can name a thing that is not open
+    assert stood(conn) == before
+    assert left(conn) == [{"item": 1, "newer": "person", "what": ["date", "remind", "text", "time", "todo"]}] * 2
+
+
+def test_nor_one_of_a_day_that_a_newer_paper_moved(fb):  # noqa: F811
+    conn = fb[0].conn
+    fcall(fb, "plan", VISIT, run_id=paper(fb, "letter", "2026-12-01T10:00:00Z"))
+    fcall(fb, "plan", {"id": "i1", "date": "2027-02-12"}, run_id=paper(fb, "second", "2026-12-10T10:00:00Z"))
+    assert fcall(fb, "plan", VISIT, run_id=again(fb, "letter"))["status"] == "kept"
+    assert ways(conn) == [("dentist", "2027-02-12", "open")]
+    assert left(conn)[0]["newer"] == "paper"
+
+
+@pytest.mark.parametrize("same_filing", [True, False])
+def test_the_day_a_paper_gave_last_is_its_day(fb, same_filing):  # noqa: F811
+    """It corrected itself, and then a person moved the thing."""
+    conn = fb[0].conn
+    run = paper(fb, "letter", "2026-12-01T10:00:00Z")
+    fcall(fb, "plan", VISIT, run_id=run)
+    fcall(fb, "plan", {"id": "i1", "date": "2027-02-06"}, run_id=run if same_filing else again(fb, "letter"))
+    for day in ("2027-02-12", "2027-02-19"):
+        chat(fb, "plan", {"id": "i1", "date": day})
+    answer = fcall(fb, "plan", VISIT | {"date": "2027-02-06"}, run_id=again(fb, "letter"))
+    assert answer["status"] == "kept"
+    assert ways(conn) == [("dentist", "2027-02-19", "open")]
+
+
+def test_a_thing_a_paper_only_moved_is_not_made_anew_by_it(fb):  # noqa: F811
+    conn = fb[0].conn
+    chat(fb, "plan", VISIT)
+    run = paper(fb, "letter", "2027-01-15T07:00:00Z", fresh=True)
+    fcall(fb, "plan", {"id": "i1", "date": "2027-02-12"}, run_id=run)
+    chat(fb, "plan", {"id": "i1", "date": "2027-02-19"})
+    assert fcall(fb, "plan", VISIT | {"date": "2027-02-12"}, run_id=again(fb, "letter"))["status"] == "kept"
+    assert ways(conn) == [("dentist", "2027-02-19", "open")]
+
+
+def test_an_undated_thing_that_got_a_day_is_not_made_anew(fb):  # noqa: F811
+    conn = fb[0].conn
+    fcall(fb, "plan", {"text": "dentist"}, run_id=paper(fb, "letter", "2026-12-01T10:00:00Z"))
+    chat(fb, "plan", {"id": "i1", "date": "2027-02-12"})
+    assert fcall(fb, "plan", {"text": "dentist"}, run_id=again(fb, "letter"))["status"] == "kept"
+    assert ways(conn) == [("dentist", "2027-02-12", "open")]
+
+
+@pytest.mark.parametrize(("tool", "change"), [("plan", {"date": "2027-02-12"}), ("drop", {})])
+def test_a_second_visit_of_the_name_that_the_paper_missed_is_added(fb, tool, change):  # noqa: F811
+    conn = fb[0].conn
+    fcall(fb, "plan", VISIT, run_id=paper(fb, "letter", "2026-12-01T10:00:00Z"))
+    chat(fb, tool, {"id": "i1", **change})
+    other = VISIT | {"date": "2027-03-05"}
+    assert fcall(fb, "plan", other, run_id=again(fb, "letter"))["status"] == "planned"
+    assert ways(conn)[1] == ("dentist", "2027-03-05", "open")
+
+
+def test_a_bill_read_again_is_no_second_bill_and_its_month_stays(fb):  # noqa: F811
+    conn = fb[0].conn
+    bill(fb)
+    chat(fb, "plan", {"id": "i1", "date": "2027-01-25"})
+    before = stood(conn)
+    again_given = BILL | {"period": {"due_on": "2027-01-20", "label": "January"}}
+    answer = fcall(fb, "plan", again_given, run_id=again(fb, "bill"))
+    assert (answer["status"], answer["id"]) == ("kept", "i1")
+    assert stood(conn) == before
+
+
+def test_the_same_day_twice_is_added_when_the_filing_says_so(fb):  # noqa: F811
+    """Two visits of one name on one day: `again`."""
+    conn = fb[0].conn
+    fcall(fb, "plan", VISIT, run_id=paper(fb, "letter", "2026-12-01T10:00:00Z"))
+    chat(fb, "drop", {"id": "i1"})
+    second = VISIT | {"time": "15:00", "again": True}
+    assert fcall(fb, "plan", second, run_id=again(fb, "letter"))["status"] == "planned"
+    assert [state for *_, state in ways(conn)] == ["cancelled", "open"]
+
+
+def test_another_papers_thing_or_another_name_is_added(fb):  # noqa: F811
+    conn = fb[0].conn
+    fcall(fb, "plan", VISIT, run_id=paper(fb, "letter", "2026-12-01T10:00:00Z"))
+    chat(fb, "drop", {"id": "i1"})
+    other = paper(fb, "second", "2026-12-10T10:00:00Z")
+    assert fcall(fb, "plan", VISIT, run_id=other)["status"] == "planned"
+    assert fcall(fb, "plan", VISIT | {"text": "x-ray"}, run_id=again(fb, "letter"))["status"] == "planned"
+    assert [state for *_, state in ways(conn)] == ["cancelled", "open", "open"]
+
+
+def test_a_paper_sent_just_now_makes_a_dropped_thing_anew(fb):  # noqa: F811
+    """Its notice tells of it, with "Not needed"."""
+    conn = fb[0].conn
+    fcall(fb, "plan", VISIT, run_id=paper(fb, "letter", "2026-12-01T10:00:00Z"))
+    chat(fb, "drop", {"id": "i1"})
+    assert fcall(fb, "plan", VISIT, run_id=again(fb, "letter", fresh=True))["status"] == "planned"
+    assert [state for *_, state in ways(conn)] == ["cancelled", "open"]
+
+
 # ---- who changed it --------------------------------------------------------------------------------------------------
 
 

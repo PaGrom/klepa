@@ -185,6 +185,7 @@ def bind_fact(conn: sqlite3.Connection, reminder: int, key: str, version: int) -
     on_date, days = _dated(
         None if value is None else value[0], start, Rule.from_json(str(row["rule"])), int(row["days_before"])
     )
+    _day_moves(conn, int(row["item_id"]), on_date.isoformat())
     conn.execute("UPDATE item SET on_date = ? WHERE id = ?", (on_date.isoformat(), row["item_id"]))
     conn.execute("UPDATE reminder SET days_before = ? WHERE id = ?", (days, reminder))
 
@@ -292,6 +293,7 @@ def follow_move(conn: sqlite3.Connection, reminder: int) -> None:
         on_date, days = on, (on - start).days
     else:
         on_date, days = start + timedelta(days=int(row["days_before"])), int(row["days_before"])
+    _day_moves(conn, int(row["item_id"]), on_date.isoformat())
     conn.execute(
         "UPDATE item SET on_date = ?, rule = ? WHERE id = ?", (on_date.isoformat(), row["rule"], row["item_id"])
     )
@@ -559,8 +561,42 @@ def update_item(conn: sqlite3.Connection, item: int, now: float, **fields: objec
     for column, value in fields.items():
         if column not in allowed:
             raise ValueError(f"no such item column: {column}")
+        if column == "on_date":
+            _day_moves(conn, item, value)
         conn.execute(f"UPDATE item SET {column} = ? WHERE id = ?", (value, item))
     conn.execute("UPDATE item SET updated_at = ? WHERE id = ?", (now, item))
+
+
+def _day_moves(conn: sqlite3.Connection, item: int, to: object) -> None:
+    """Before the thing's day changes: the day the paper that made it gave is kept with that paper's `added` effect
+    (`filing_effect.line`, empty for no day), once (#1013). Until then the thing itself has it."""
+    conn.execute(
+        "UPDATE filing_effect SET line = (SELECT COALESCE(on_date, '') FROM item WHERE id = :item) "
+        "WHERE kind = 'added' AND line IS NULL AND item_id = :item "
+        "AND (SELECT on_date FROM item WHERE id = :item) IS NOT :to",
+        {"item": item, "to": to},
+    )
+
+
+def day_by_filing(conn: sqlite3.Connection, filing: int, item: int) -> None:
+    """The filing that made the thing gave it another day: that one is its paper's now."""
+    conn.execute(
+        "UPDATE filing_effect SET line = NULL WHERE kind = 'added' AND filing_id = ? AND item_id = ?", (filing, item)
+    )
+
+
+def given_by(conn: sqlite3.Connection, record: str, text: str, on_date: date | None) -> list[sqlite3.Row]:
+    """The things, open or not, that this paper made for that day or moved to it, of the same words; the newest
+    first (#1013)."""
+    rows = conn.execute(
+        "SELECT DISTINCT i.* FROM filing_effect e JOIN filing f ON f.extraction_id = e.filing_id "
+        "JOIN item i ON i.id = e.item_id WHERE f.evidence_id = :record AND ("
+        "(e.kind = 'added' AND COALESCE(e.line, i.on_date, '') = :day) OR (e.kind = 'changed' "
+        "AND json_extract(e.change, '$.after.day') IS NOT json_extract(e.change, '$.before.day') "
+        "AND json_extract(e.change, '$.after.day') = :day)) ORDER BY i.id DESC",
+        {"record": record, "day": "" if on_date is None else on_date.isoformat()},
+    ).fetchall()
+    return [row for row in rows if gist(str(row["text"])) == gist(text)]
 
 
 def by_person(conn: sqlite3.Connection, item: int, now: float) -> None:

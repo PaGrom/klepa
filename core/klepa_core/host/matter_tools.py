@@ -1431,6 +1431,24 @@ def _left_as_it_is(box: ToolBox, caller: Caller, row: sqlite3.Row, params: dict[
     return answer | _period_filed(box, caller, item, params)
 
 
+def _made_before(
+    box: ToolBox, caller: Caller, params: dict[str, Any], text: str, day: date | None
+) -> dict[str, Any] | None:  # fmt: skip
+    """#1013: a silent filing makes a thing anew that the same paper gave once, for this very day, and that is done or
+    dropped, or that somebody changed since. `again` says that it is another one."""
+    if caller.filing is None or caller.filing[3] or params.get("again"):
+        return None
+    for row in matters.given_by(box.conn, caller.filing[1], text, day):
+        newer = _said_since(box, caller, row)
+        if row["state"] != "open":
+            _left(box, int(row["id"]), newer, SAYS & params.keys())
+            return {"status": "kept", "say": KEPT}
+        if newer is not None:
+            kept: dict[str, Any] = _left_as_it_is(box, caller, row, params, newer)
+            return kept
+    return None
+
+
 def _period_filed(box: ToolBox, caller: Caller, item: int, params: dict[str, Any]) -> dict[str, Any]:
     """Bills PR 2a: the period a document gave, when it gave one; a filing's is told, with no button (I9)."""
     if "period" not in params:
@@ -1646,6 +1664,9 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     entries = _entries(box, caller, list(params.get("remind", [])), rule, day, clock, todo)
     if day is None and rule.kind != "once":
         raise ToolRefused(REPEAT_UNDATED)
+    made = _made_before(box, caller, params, text, day)
+    if made is not None:
+        return made
     now_only = caller.filing is None and rule.kind == "once" and bool(entries) and all(entry.now for entry in entries)
     if now_only:  # #800: one message sends each person one
         already, served = _sent_now(box, caller, text)
@@ -2405,6 +2426,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         # a paper's month of a bill is no word of the bill itself, nor is its kind or its place
         if caller.filing is not None and (GIVES & params.keys() or not same_text):
             _said_by(box, caller, item)
+        if caller.filing is not None and fields.get("on_date", row["on_date"]) != row["on_date"]:
+            matters.day_by_filing(box.conn, caller.filing[0], item)
         if not_theirs:  # so another time of it is not theirs to set either
             box.conn.execute(
                 "UPDATE reminder SET run_id = NULL WHERE item_id = ? AND run_id NOT LIKE 'move:%'", (item,)
