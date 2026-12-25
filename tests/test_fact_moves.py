@@ -603,6 +603,32 @@ def test_put_back_before_they_were_told_says_nothing(scene):
     assert to(scene) == []
 
 
+def test_put_back_says_nothing_to_one_whose_message_never_arrived(scene):
+    remind(scene, "member")
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")
+    confirmed(scene)
+    scene.conn.execute("UPDATE outbound SET state = 'FAILED', telegram_message_id = NULL WHERE chat_id = 222222")
+    assert press(scene)
+    assert to(scene) == []
+
+
+def test_but_not_when_it_took_their_reminder_away(scene, monkeypatch):
+    """Of that they hear, with the day the thing has now."""
+    remind(scene, "member")
+    at(scene, 2027, 1, 15, 23, 30)
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")
+    shift = scene.moves._shift
+
+    def cancels(*args, **more):
+        remind(scene, "member", state="cancelled")
+        return shift(*args, **more)
+
+    monkeypatch.setattr(scene.moves, "_shift", cancels)
+    assert press(scene)
+    [(told, _)] = to(scene)
+    assert told["text"] == f"pay tax: moved to 10.02.2027.\n{scene.locale.text('fact_reminder_dropped')}"
+
+
 def test_put_back_tells_one_reminded_since_what_it_is(scene):
     """They were told of no move, so the thing has its name."""
     scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")

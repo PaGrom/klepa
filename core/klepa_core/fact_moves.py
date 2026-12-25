@@ -262,7 +262,8 @@ class FactMoves:
             morning = quiet_end(now, quiet, zone).timestamp() if in_quiet_hours(now, quiet, zone) else None
             for person in self._others(row, there, key):
                 theirs = f"{key}:{person}"
-                if put_back and self.outbox.withdraw(theirs):  # not told yet: nothing has changed for them
+                untold = put_back and (self.outbox.withdraw(theirs) or self.outbox.state(theirs) == "FAILED")
+                if untold and person not in went:  # nothing has changed for them
                     continue
                 answers = self.outbox.message_id(theirs) if put_back else None
                 text = self.locale.text("fact_moved" if answers is None else "fact_moved_back")
