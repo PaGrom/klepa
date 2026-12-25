@@ -100,6 +100,7 @@ async def _follow(
     resolve: Resolve,
     connect: Connect,
 ) -> Look:
+    own = {host.lower().removesuffix(".") for host in forbidden}
     if not sandbox_available():
         return Look("unreachable")
     before: Address | None = None
@@ -107,7 +108,7 @@ async def _follow(
     words = WORDS_FOR_A_QUESTION if question else WORDS
     for _ in range(REDIRECTS + 1):
         address = read(url)
-        if address is None or address.host in forbidden:
+        if address is None or address.host in own:
             return Look("refused")
         if before is not None and before.scheme == "https" and address.scheme != "https":
             return Look("refused")
@@ -168,7 +169,7 @@ async def _ask(
     address: Address, kind: str, words: int, seconds: float, *, events: EventLog, resolve: Resolve, connect: Connect
 ) -> Any:
     """What the program says of one request. Its process, its proxy and its folder are gone afterwards."""
-    folder = Path(os.path.realpath(await asyncio.to_thread(tempfile.mkdtemp, prefix="klepa-link-")))
+    folder = Path(os.path.realpath(tempfile.mkdtemp(prefix="klepa-link-")))
     proxy = EgressProxy(
         0, [(address.host, address.port)], events, resolve=resolve, connect=connect, quiet=True, own=at_home
     )

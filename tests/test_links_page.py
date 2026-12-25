@@ -57,6 +57,23 @@ def test_hidden_parts_are_no_words():
     assert told(html) == {"title": "T", "description": "", "text": "Bake slowly for an hour. Eat."}
 
 
+@pytest.mark.parametrize(
+    "hidden",
+    [
+        "<p hidden>a<p>",
+        "<p hidden>a<div>",
+        "<li hidden>a<li>",
+        "<li hidden>a<ul><li>b</li><li>c</li></ul>d</li>",
+        "<td hidden>a<table><tr><td>b</td></tr></table>c</td>",
+        "<param hidden>",
+        '<div style="color:red; DISPLAY : none">a<div>b</div></div>',
+        "<span style='visibility:hidden'>a</span>",
+    ],
+)
+def test_what_is_hidden_ends_where_a_browser_ends_it(hidden):
+    assert told(f"{hidden}seen")["text"] == "seen"
+
+
 def test_control_and_direction_characters_are_taken_out():
     assert told("<title>a\u202eb\u0000c\u200bd &#x202e;e\u2028f</title>x")["title"] == "abcd e f"
 

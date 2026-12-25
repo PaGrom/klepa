@@ -40,7 +40,7 @@ NO_CHARSET = {"idna", "punycode", "undefined", "unicode_escape", "raw_unicode_es
 CHARSET = re.compile(rb"<meta[^>]{0,200}charset\s*=\s*[\"']?([A-Za-z0-9_:-]{1,40})", re.IGNORECASE)
 
 UNSEEN = {"script", "style", "noscript", "template", "nav", "header", "footer", "svg", "select", "button", "textarea"}
-EMPTY = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+EMPTY = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
 IN_A_LINE = {
     "a",
     "abbr",
@@ -59,6 +59,10 @@ IN_A_LINE = {
     "sup",
     "u",
 }
+# A browser ends these by itself, where the next one begins; and a paragraph at whatever is no part of a line.
+ENDED_BY_THE_NEXT = {"dd", "dt", "li", "option", "p", "td", "th", "tr"}
+LISTS = {"dl", "ol", "select", "table", "ul"}
+HIDDEN = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden", re.IGNORECASE)
 TITLES = ("og:title", "twitter:title")
 DESCRIPTIONS = ("og:description", "twitter:description", "description")
 
@@ -70,7 +74,8 @@ class OutOfTime(Exception):
 
 
 def ask(url: str, proxy: int, seconds: float) -> tuple[int, http.client.HTTPMessage, bytes]:
-    """The status, the headers, and of the body what came in time, MAX_SENT at most."""
+    """The status, the headers, and of the body what came in time, MAX_SENT at most. The clock is for the site alone:
+    how long the page itself takes to read, Core sees to."""
 
     def ring(*_: object) -> None:
         raise OutOfTime
@@ -205,14 +210,20 @@ class Page(HTMLParser):
         self.words: list[str] = []
         self._in_title = False
         self._unseen: tuple[str, int] | None = None  # the element that hides, and how many of its name are open
+        self._holds_a_list = False  # it does, so the next of its name may be a part of it
         self.feed(html)
         self.close()
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if self._unseen is not None:
             name, open_ = self._unseen
-            self._unseen = (name, open_ + (tag == name))
-            return
+            self._holds_a_list = self._holds_a_list or tag in LISTS
+            ends = (tag == name in ENDED_BY_THE_NEXT and not self._holds_a_list) or (
+                name == "p" and tag not in IN_A_LINE | EMPTY
+            )
+            self._unseen = None if ends else (name, open_ + (tag == name))
+            if not ends:
+                return
         has = {name: value or "" for name, value in attrs}
         if tag == "meta":
             name = (has.get("property") or has.get("name") or "").lower()
@@ -222,8 +233,13 @@ class Page(HTMLParser):
             self._in_title = not self.title
         elif tag in EMPTY:
             self.words.append(" ")
-        elif tag in UNSEEN or "hidden" in has or has.get("aria-hidden", "").lower() == "true":
-            self._unseen = (tag, 1)
+        elif (
+            tag in UNSEEN
+            or "hidden" in has
+            or has.get("aria-hidden", "").lower() == "true"
+            or HIDDEN.search(has.get("style", ""))
+        ):
+            self._unseen, self._holds_a_list = (tag, 1), False
         elif tag not in IN_A_LINE:
             self.words.append(" ")
 

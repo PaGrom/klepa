@@ -4,11 +4,13 @@ import asyncio
 import json
 import logging
 import os
+import ssl
 import tempfile
 from pathlib import Path
 
 import pytest
 
+from fakeimap import certificate
 from klepa_core.events import EventLog
 from klepa_core.host.egress import open_tcp
 from klepa_core.links import look as looking
@@ -35,7 +37,9 @@ def site(monkeypatch, core_db):
             return answer
 
         async def look(self, url, question=False):
-            return await look(url, question=question, events=self.events, forbidden={"api.telegram.org"})
+            return await look(
+                url, question=question, events=self.events, forbidden={"api.telegram.org", "Klepa.Example.org."}
+            )
 
     found = Site()
     found.answers, found.asked = {}, []
@@ -59,6 +63,7 @@ async def test_a_page(site):
         ("http://192.168.1.1/", "refused"),
         ("https://nas.local/", "refused"),
         ("https://api.telegram.org/x", "refused"),
+        ("https://klepa.example.org/x", "refused"),
         ("https://chat.whatsapp.com/abc", "one_time"),
         ("https://example.org/unsubscribe?u=1", "one_time"),
     ],
@@ -97,8 +102,8 @@ async def test_four_redirects_and_no_more(site):
     ("url", "asked"),
     [
         (
-            "https://x.com/anna/status/12?s=20&igsh=1",
-            "https://publish.twitter.com/oembed?omit_script=1&url=https%3A%2F%2Fx.com%2Fanna%2Fstatus%2F12%3Fs%3D20",
+            "https://x.com/anna/status/12?lang=en&s=20",
+            "https://publish.twitter.com/oembed?omit_script=1&url=https%3A%2F%2Fx.com%2Fanna%2Fstatus%2F12%3Flang%3Den",
         ),
         (
             "https://www.tiktok.com/@anna/video/7123456789012345678",
@@ -301,6 +306,21 @@ async def test_an_address_at_home_is_never_dialled(real, monkeypatch, core_db, c
     rows = [tuple(row) for row in core_db[1].execute("SELECT kind, data FROM event_log")]
     assert [kind for kind, _ in rows] == ["egress_denied", "link_look"]
     assert "ecret" not in str(rows) + caplog.text
+
+
+@sandboxed
+async def test_a_certificate_nobody_vouches_for_ends_it_in_the_sandbox_too(real, tmp_path):
+    names = []
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(*certificate(tmp_path, "example.org"))
+    tls.sni_callback = lambda _, name, __: names.append(name)
+    asked = []
+    server = await asyncio.start_server(lambda reader, writer: asked.append(1), "127.0.0.1", 0, ssl=tls)
+    real.port = server.sockets[0].getsockname()[1]
+    async with server:
+        assert (await real.look("https://example.org/a")).ending == "unreachable"
+    assert (names, asked, real.dials) == (["example.org"], [], [("93.184.216.34", 443)])
+    nothing_is_left(real)
 
 
 @sandboxed

@@ -27,8 +27,21 @@ _MARKS = re.compile(
     r"utm_.*|igsh|igshid|si|fbclid|gclid|yclid|ref|ref_|ref_src|mc_cid|mc_eid|feature|share_id|unique_share_id"
     r"|source_impression_id|pvs"
 )
-_YOUTUBE = {"youtube.com", "m.youtube.com", "music.youtube.com", "youtu.be"}
-_YOUTUBE_MARKS = {"list", "index", "pp", "ab_channel"}
+# Of one site alone: elsewhere they may mean something.
+_YOUTUBE = {"list", "index", "pp", "ab_channel"}
+_X = {"s", "t"}
+_SITE_MARKS = {
+    "youtube.com": _YOUTUBE,
+    "m.youtube.com": _YOUTUBE,
+    "music.youtube.com": _YOUTUBE,
+    "youtu.be": _YOUTUBE,
+    "x.com": _X,
+    "twitter.com": _X,
+    "mobile.twitter.com": _X,
+    "threads.net": {"xmt", "slof"},
+    "threads.com": {"xmt", "slof"},
+    "linkedin.com": {"rcm"},
+}
 
 # Words that hardly stand in an ordinary address: refused as a part of a step of the path, of a parameter's name, or
 # of a short value. The last ones are Serbian and Russian in Latin letters.
@@ -117,9 +130,12 @@ _COUNTRY = r"(?:com|[a-z]{2}|com?\.[a-z]{2})"
 # Where a long random part is ordinary.
 _LONG_IDS = re.compile(
     rf"(?:maps\.)?google\.{_COUNTRY}/maps/(?:place|dir|search)/|yandex\.(?:ru|com)/maps/"
-    rf"|(?:[a-z]+\.)?airbnb\.{_COUNTRY}/rooms/|rutube\.ru/video/|(?:[a-z]+\.)?facebook\.com/.*pfbid"
+    rf"|(?:[a-z]+\.)?airbnb\.{_COUNTRY}/rooms/|rutube\.ru/video/"
     r"|open\.spotify\.com/(?:[a-z-]+/)?(?:track|album|playlist|artist|episode|show)/"
 )
+
+
+_FACEBOOK_POST = re.compile(r"pfbid[A-Za-z0-9]+")  # this one part, not the address it stands in
 
 
 @dataclass(frozen=True)
@@ -149,7 +165,7 @@ def read(url: str) -> Address | None:
         return None
     if port not in (None, _PORTS[parts.scheme]):
         return None
-    marks = _YOUTUBE_MARKS if host.removeprefix("www.") in _YOUTUBE else set()
+    marks = _SITE_MARKS.get(host.removeprefix("www."), set())
     kept = [
         pair
         for pair in parts.query.split("&")
@@ -178,7 +194,7 @@ def one_time(address: Address) -> bool:
     """Whether it looks like a link for one person or one use: a reset, an invitation, a payment."""
     parts = urlsplit(address.url)
     host = address.host.removeprefix("www.")
-    steps = [unquote(step) for step in parts.path.split("/") if step]
+    steps = [step for step in re.split("[/;]", unquote(parts.path)) if step]
     pairs = [pair.partition("=") for pair in parts.query.split("&") if pair]
     names = [unquote_plus(name) for name, _, _ in pairs]
     values = [unquote_plus(value) for _, _, value in pairs]
@@ -197,12 +213,13 @@ def one_time(address: Address) -> bool:
         return True
     if _LONG_IDS.match(host + parts.path):
         return False
-    return any(map(_random, [*steps, *values]))
+    posts = host == "facebook.com" or host.endswith(".facebook.com")
+    return any(_random(part) for part in [*steps, *values] if not (posts and _FACEBOOK_POST.fullmatch(part)))
 
 
 def _words(text: str) -> list[str]:
     split = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", text)
-    return [word.lower() for word in re.split(r"[-_.]+", split) if word]
+    return [word.lower() for word in re.split(r"[\W_]+", split) if word]
 
 
 def _says_so(text: str) -> bool:
