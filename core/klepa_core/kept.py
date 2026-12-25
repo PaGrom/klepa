@@ -6,7 +6,7 @@ from __future__ import annotations
 import itertools
 import re
 from collections.abc import Sequence
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from .locale import Locale
 
@@ -77,4 +77,43 @@ def days(locale: Locale, moments: Sequence[datetime], now: datetime, more: bool 
         numbers = joined([locale.text("days_day").format(day=day.day) for day in dates])
         said.append(locale.text("days_month").format(days=numbers, month=named))
     when = joined(said)
+    return locale.text("days_more").format(when=when) if more else when
+
+
+def day_word(locale: Locale, day: date, today: date, *, plain: bool = False) -> str:
+    """A day as said in a sentence: today, tomorrow, or its date; `plain`: the date alone, as in a span."""
+    months = locale.service_text("card_months").split(", ")
+    month = months[day.month - 1] + (f" {day.year}" if abs((day - today).days) >= 365 else "")
+    named = locale.text("day_plain").format(day=day.day, month=month)
+    if plain:
+        return named
+    if day == today:
+        return locale.text("day_today")
+    if day == today + timedelta(days=1):
+        return locale.text("days_tomorrow")
+    return locale.text("day_on").format(day=named)
+
+
+def span(locale: Locale, first: date, last: date, today: date, at: str | None = None) -> str:
+    """From one day to another as said in a sentence, the month once when both are of it; `at`: its hour."""
+    text, end = locale.text, day_word(locale, last, today, plain=True)
+    start = day_word(locale, first, today, plain=True)
+    if at is not None:
+        start = text("day_at").format(day=start, time=at)
+    elif (first.year, first.month) == (last.year, last.month):
+        start = text("days_day").format(day=first.day)
+    start = text("day_from_second" if first.day == 2 else "day_from").format(day=start)
+    return text("day_span").format(first=start, last=end)
+
+
+def times(locale: Locale, moments: Sequence[datetime], now: datetime, more: bool = False) -> str:
+    """When these reminders come, each with its hour (#874). `more`: as in `days`."""
+    coming, listed = sorted(set(moments)), locale.text("nudge_and")
+    if more or len(coming) > NAMED:
+        more, coming = True, coming[:1]
+    said = [
+        locale.text("day_at").format(day=day_word(locale, one.date(), now.date()), time=f"{one:%H:%M}")
+        for one in coming
+    ]
+    when = listed.join([", ".join(said[:-1]), said[-1]] if len(said) > 1 else said)
     return locale.text("days_more").format(when=when) if more else when

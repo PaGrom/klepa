@@ -1,9 +1,12 @@
 """Checks of the language data itself. The only test module with non-English text."""
 
+from datetime import date, datetime
+
 import pytest
 
 from klepa_core.called import asks, asks_for, called, called_all, is_name_of, says_for_all
 from klepa_core.host.tools import _stems, names, same_but_for_the_time
+from klepa_core.kept import day_word, span, times
 from klepa_core.locale import available_locales, load_locale
 from klepa_core.modules.bundle import read_bundle
 from klepa_core.modules.card import Card
@@ -870,3 +873,48 @@ def test_a_module_of_klepas_own_speaks_every_language(module):
         for one in () if bundle.connect is None else (*bundle.connect.plain, bundle.connect.secret):
             assert language == "en" or language in one.helps, (language, one.name)
         assert card_of(module, language).fits()
+
+
+@pytest.mark.parametrize(
+    ("language", "first", "last", "at", "said"),
+    [
+        ("ru", (2027, 2, 3), (2027, 2, 8), None, "с 3 по 8 февраля"),
+        ("ru", (2027, 2, 2), (2027, 2, 8), None, "со 2 по 8 февраля"),
+        ("ru", (2027, 2, 22), (2027, 2, 28), None, "с 22 по 28 февраля"),
+        ("ru", (2027, 1, 28), (2027, 2, 3), None, "с 28 января по 3 февраля"),
+        ("ru", (2027, 2, 2), (2027, 2, 8), "10:00", "со 2 февраля в 10:00 по 8 февраля"),
+        ("ru", (2027, 2, 3), (2028, 2, 8), None, "с 3 февраля по 8 февраля 2028"),
+        ("uk", (2027, 2, 2), (2027, 2, 8), None, "з 2 по 8 лютого"),
+        ("uk", (2027, 1, 28), (2027, 2, 3), None, "з 28 січня по 3 лютого"),
+        ("sr", (2027, 2, 3), (2027, 2, 8), None, "od 3. do 8. februara"),
+        ("sr", (2027, 1, 28), (2027, 2, 3), None, "od 28. januara do 3. februara"),
+        ("en", (2027, 2, 3), (2027, 2, 8), None, "from 3 to 8 February"),
+        ("en", (2027, 1, 28), (2027, 2, 3), None, "from 28 January to 3 February"),
+    ],
+)
+def test_a_span_of_days(language, first, last, at, said):
+    """#874: the month once when both days are of it."""
+    assert span(load_locale(language), date(*first), date(*last), date(2027, 1, 15), at) == said
+
+
+@pytest.mark.parametrize(
+    ("language", "days", "more", "said"),
+    [
+        ("ru", [(1, 15), (1, 16), (2, 4)], False, "сегодня в 19:00, завтра в 19:00 и 4 февраля в 19:00"),
+        ("ru", [(2, 1), (2, 2), (2, 3), (2, 4)], False, "1 февраля в 19:00 и потом ещё"),
+        ("ru", [(2, 4)], True, "4 февраля в 19:00 и потом ещё"),
+        ("uk", [(1, 15), (2, 4)], False, "сьогодні о 19:00 і 4 лютого о 19:00"),
+        ("sr", [(1, 16), (2, 4)], False, "sutra u 19:00 i 4. februara u 19:00"),
+        ("en", [(1, 16), (2, 4)], False, "tomorrow at 19:00 and on 4 February at 19:00"),
+    ],
+)
+def test_when_reminders_come(language, days, more, said):
+    """#874: three by name, of more the first."""
+    moments = [datetime(2027, month, day, 19) for month, day in days]
+    assert times(load_locale(language), moments, datetime(2027, 1, 15, 9), more) == said
+
+
+def test_a_day_a_year_ahead_has_its_year():
+    ru, today = load_locale("ru"), date(2027, 1, 15)
+    assert day_word(ru, date(2028, 2, 5), today) == "5 февраля 2028"
+    assert day_word(ru, date(2027, 12, 5), today) == "5 декабря"

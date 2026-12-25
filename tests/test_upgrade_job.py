@@ -152,6 +152,27 @@ def test_core_tells_a_kept_word_once(news):
     assert texts(conn) == [cfg.locale.service_text("upgrade_rolled_back", **said)]
 
 
+def test_the_word_that_names_resume_brings_the_button(news):
+    core, cfg, conn, bind = news
+    bind()
+    queued = []
+    core.with_resume = lambda *args: queued.append(args) or True
+    upgrade_job.keep_news(cfg, "upgrade_done_paused", {"version": __version__}, NOW - 60)
+    assert core.tell()
+    [(_, _, text)] = queued
+    assert text == cfg.locale.service_text("upgrade_done_paused", version=__version__)
+    assert texts(conn) == []
+
+
+def test_one_who_pressed_resume_meanwhile_reads_only_that_it_is_done(news):
+    core, cfg, conn, bind = news
+    bind()
+    core.paused = lambda: False
+    upgrade_job.keep_news(cfg, "upgrade_done_paused", {"version": __version__}, NOW - 60)
+    assert core.tell()
+    assert texts(conn) == [cfg.locale.service_text("upgrade_done", version=__version__)]
+
+
 def test_a_word_told_on_another_day_names_the_day(news):
     core, cfg, conn, bind = news
     bind()
