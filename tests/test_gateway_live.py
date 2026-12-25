@@ -13,6 +13,7 @@ import contextlib
 import dataclasses
 import functools
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -41,6 +42,7 @@ from helpers import (
     MEMBER,
     OWNER,
     STRANGER,
+    agents_of_run,
     free_gateway_port,
     free_port,
     in_family,
@@ -60,13 +62,15 @@ from klepa_core.host.adapter import AdapterServer
 from klepa_core.host.forgetsearch import SEARCH_OFF
 from klepa_core.host.instruction import BACKGROUND_TOOLS, MODULE, REMINDER_TOOLS, TOOLS, answer_now_part
 from klepa_core.host.served import RUNTIME_CARRIER as CARRIER
-from klepa_core.host.supervisor import HostTiming
+from klepa_core.host.supervisor import NOT_UP, HostTiming
 
 log = logging.getLogger(__name__)
 # Core's limits for a start are a family's: one gateway on a Mac that is not at work. The suite starts several beside
 # other tests, and a healthy one took over 60 s to its first heartbeat, and to its probe (#359). One start is held to a
 # family's limits all the same: test_the_real_gateway_passes_the_gate_and_answers_with_cores_text
 PATIENT = HostTiming(first_heartbeat=200.0, probe=150.0)
+# What Core itself may take for a start, one limit after the other, and some
+START_SECONDS = PATIENT.start_most + PATIENT.probe + 2 * PATIENT.model_probe + sum(PATIENT.model_retries) + 20.0
 RUNTIME = os.environ.get("KLEPA_TEST_RUNTIME")
 pytestmark = pytest.mark.skipif(not RUNTIME, reason="needs KLEPA_TEST_RUNTIME: an installed host runtime")
 STUB = "STUB: "
@@ -197,7 +201,7 @@ async def _live_stand(
         proxy_port = free_port()
     if callable(base):  # it names the fake Telegram's port, which is a kept gateway's now
         base = base()
-    label = f"klepa.gateway.test-{secrets.token_hex(4)}" if old is None else old.label
+    label = f"{agents_of_run()}{secrets.token_hex(4)}" if old is None else old.label
     plain = instance.label  # every other agent keeps its name; this stand's gateway gets one of its own
     monkeypatch.setattr(instance, "label", lambda name, part: label if part == "gateway" else plain(name, part))
     monkeypatch.setattr(gw, "_run", rt._run)  # the real launchctl, for this agent only
@@ -231,7 +235,7 @@ async def _live_stand(
     over = None
     if old is None:
         with keptgateway.spending("turn"):
-            over = await turn.enter_async_context(keptgateway.turn_to_start(install["tmp"].parents[1]))
+            over = await turn.enter_async_context(keptgateway.turn_to_start())
     try:
         with keptgateway.spending("prepare"):
             if old is None:
@@ -252,7 +256,7 @@ async def _live_stand(
     async def started():
         """The turn to start ends with the gate, whatever it says, not with the test."""
         with contextlib.suppress(AssertionError):  # too long: the others need not wait for it
-            await wait_until(lambda: current.state() in ("RUNNING", "STOPPED") or core.done(), timeout=240)
+            await wait_until(lambda: current.state() in ("RUNNING", "STOPPED") or core.done(), timeout=START_SECONDS)
         over()
 
     starting = asyncio.create_task(started()) if over is not None else None
@@ -328,7 +332,10 @@ async def ready(live):
 @pytest.mark.smoke
 async def test_the_real_gateway_passes_the_gate_and_answers_with_cores_text(stand_args):
     async with stand(stand_args, None, timing=HostTiming()) as live:
-        await ready(live)
+        try:
+            await ready(live)
+        except keptgateway.NotUp as slow:  # what this test is to show: it does not run again
+            raise AssertionError(str(slow)) from None
         assert [state["state"] for state in live.states()] == ["RUNNING"]  # at once, within a family's limits
         assert live.agent().process is not None
         live.telegram.add_text(MEMBER, "hello")
@@ -1915,12 +1922,51 @@ async def test_channel_stays_stopped_until_the_gate_then_opens(stand_args, fake_
 
 
 # ---- channel mode (v3 phase 1b-2): a person's text is a ledger row; OpenClaw's run of it answers and closes it ----
+def died(looks, kept):
+    """Whether a gateway's process ended while it started, by launchd's word look by look: `runs`, and whether it was
+    gone with exit code 0, which launchd does not bring back. Core loads its gateway anew, and then `runs` begins again
+    at 1: only launchd bringing back a dead process counts up. A kept one brings a count of its own."""
+    counts = [runs for runs, _ in looks]
+    before = [counts[0] if kept and counts else 1, *counts]
+    return any(ended for _, ended in looks) or any(now > max(last, 1) for last, now in itertools.pairwise(before))
+
+
 async def channel_open(live):
-    # four gateways that start at once on a busy Mac took over 90 s (#359); one that Core stopped is not waited for
+    """The first start is over. One still coming up is waited for as long as Core itself does. After that it is SLOW, as
+    one is that Core gave up only for its time: the test runs again (#834). Any other end of a start is a failure, and
+    so is one that was up before, or whose process died on the way: to Core that is a start out of time, too."""
     begun = asyncio.get_running_loop().time()
-    await wait_until(lambda: "channel_opened" in events(live.cfg) or live.state() == "STOPPED", timeout=240)
-    log.info("the channel opened %.0f s after the test asked", asyncio.get_running_loop().time() - begun)
-    assert "channel_opened" in events(live.cfg), live.states()
+    over = lambda: "channel_opened" in events(live.cfg) or live.state() == "STOPPED" or live.core.done()  # noqa: E731
+    looks = []
+
+    async def look():
+        with contextlib.suppress(gw.GatewayUnknown):
+            agent = await asyncio.to_thread(live.agent)
+            ended = agent.loaded and agent.process is None and agent.last_exit == 0
+            looks.append((agent.runs, ended and live.state() != "STOPPED"))  # Core itself ends one it gave up
+
+    async def look_on():
+        while True:
+            await look()
+            await asyncio.sleep(2)
+
+    looking = asyncio.create_task(look_on())
+    try:
+        with contextlib.suppress(AssertionError):
+            await wait_until(over, timeout=START_SECONDS)
+    finally:
+        looking.cancel()
+    took = asyncio.get_running_loop().time() - begun
+    states = live.states()
+    if "channel_opened" not in events(live.cfg):
+        await look()
+        gone = died(looks, keptgateway.SPENT.get("kept"))
+        said = f"after {took:.0f} s{', its process died on the way' if gone else ''}: {json.dumps(states)}"
+        given_up = [state["reason"] for state in states if state["state"] == "STOPPED"]
+        was_up = any(state["state"] in ("RUNNING", "HOLD") for state in states)
+        if live.core.done() or was_up or gone or any(reason not in NOT_UP for reason in given_up):
+            raise AssertionError(f"the start FAILED {said}")
+        raise keptgateway.NotUp(f"the start was SLOW: not up {said}")
     await wait_until(lambda: "getUpdates" in live.telegram.calls, timeout=30)
 
 

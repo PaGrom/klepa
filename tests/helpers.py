@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import os
 import random
+import secrets
 import socket
 import sqlite3
 from contextlib import closing
@@ -83,8 +84,11 @@ GATEWAY_PORTS = 111  # OpenClaw takes some up to its own + 110, and Core's local
 
 def free_gateway_port() -> int:
     """A gateway's port with all it takes above it free (#537). Each xdist worker has blocks of its own, below the
-    ports the system hands out, so no other stand's port lands in this one's."""
+    ports the system hands out, so no other stand's port lands in this one's. A small live run beside another one says
+    KLEPA_TEST_BESIDE=1: its blocks lie above the other's."""
     worker = int(os.environ.get("PYTEST_XDIST_WORKER", "gw0").removeprefix("gw"))
+    if os.environ.get("KLEPA_TEST_BESIDE"):
+        worker += 6
     blocks = list(range(21_000 + worker * 3_000, 24_000 + worker * 3_000 - GATEWAY_PORTS, GATEWAY_PORTS))
     random.shuffle(blocks)
     for base in blocks:
@@ -287,6 +291,8 @@ def live_suite_refusal(environ, numprocesses) -> str | None:
     live = [name for name in LIVE_SUITES if environ.get(name)]
     if not live or numprocesses in (None, 0):
         return None
+    if live == ["KLEPA_TEST_RUNTIME"] and environ.get("KLEPA_TEST_BESIDE") and numprocesses not in (1, 2):
+        return "a live run beside another one has two workers at most, and so has that one: add -n 2"
     if live == ["KLEPA_TEST_RUNTIME"] and isinstance(numprocesses, int) and numprocesses <= LIVE_WORKERS:
         return None
     if live == ["KLEPA_TEST_RUNTIME"]:
@@ -304,9 +310,16 @@ def silent_hang(environ, seconds) -> str | None:
     return f"passed, but after {seconds:.0f} s: something waited for a timeout that no test means to reach"
 
 
-def agents_left_behind(launchctl_list: str) -> list[str]:
-    """The live tests' gateway agents still loaded, from `launchctl list`."""
-    return [line.split("\t")[-1] for line in launchctl_list.splitlines() if "\tklepa.gateway.test-" in line]
+def agents_of_run() -> str:
+    """How the labels of this run's gateway agents begin. Another run's are not its own to count (#834): the run's
+    first process gives the name, and its workers take it over with the environment."""
+    return f"klepa.gateway.test-{os.environ.setdefault('KLEPA_TEST_RUN', secrets.token_hex(3))}-"
+
+
+def agents_left_behind(launchctl_list: str, prefix: str | None = None) -> list[str]:
+    """The gateway agents still loaded, from `launchctl list`: this live run's, or all that begin so."""
+    labels = [line.split("\t")[-1] for line in launchctl_list.splitlines()]
+    return [label for label in labels if label.startswith(prefix or agents_of_run())]
 
 
 def schemas_from(module, first):

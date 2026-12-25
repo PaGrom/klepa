@@ -11,6 +11,7 @@ from pathlib import Path
 
 import aiohttp
 import pytest
+from _pytest.runner import runtestprotocol
 
 from faketg import FakeTelegram
 from helpers import BASE_CONFIG, LIVE_SUITES, SERVICE_TOKEN, TEST_TOKEN
@@ -223,8 +224,9 @@ def no_launchctl_or_tmutil(monkeypatch, tmp_path_factory):
 
 
 def pytest_configure(config):
-    from helpers import live_suite_refusal
+    from helpers import agents_of_run, live_suite_refusal
 
+    agents_of_run()  # named before the workers start
     refusal = live_suite_refusal(os.environ, getattr(config.option, "numprocesses", None))
     if refusal:
         raise pytest.UsageError(refusal)
@@ -244,17 +246,51 @@ def no_gateway_is_left():
 def pytest_runtest_makereport(item, call):
     from helpers import silent_hang
 
+    not_up = False
     if call.when == "call" and os.environ.get("KLEPA_TEST_RUNTIME"):
         import keptgateway
 
         if keptgateway.SPENT:
             item.user_properties.append(("spent", dict(keptgateway.SPENT)))
             keptgateway.SPENT.clear()
+        not_up = call.excinfo is not None and call.excinfo.errisinstance(keptgateway.NotUp)
     report = yield
+    if not_up:
+        report.not_up = str(call.excinfo.value)  # a text: it goes to xdist's controller
     why = silent_hang(os.environ, call.duration) if report.passed else None
     if why:
         report.outcome, report.longrepr = "failed", f"{item.nodeid} ({call.when}): {why}"
     return report
+
+
+STARTED_AGAIN = "started again"
+
+
+def pytest_runtest_protocol(item, nextitem):
+    """A live test whose gateway was too slow to come up has checked nothing of its own yet: it runs once more, and the
+    run's last line counts it (#834). Any other failure, and a second start that is too slow, stands."""
+    if not os.environ.get("KLEPA_TEST_RUNTIME"):
+        return None
+    where = {"nodeid": item.nodeid, "location": item.location}
+    item.ihook.pytest_runtest_logstart(**where)
+    reports = runtestprotocol(item, log=False, nextitem=nextitem)
+    again = any(hasattr(report, "not_up") for report in reports) and all(
+        report.passed or hasattr(report, "not_up") for report in reports
+    )
+    for report in reports:
+        if again and report.when == "call":
+            report.outcome = STARTED_AGAIN
+            dict(report.user_properties).get("spent", {})["again"] = True
+        item.ihook.pytest_runtest_logreport(report=report)
+    if again:
+        item._report_sections.clear()  # the first start's log is in its own report
+        runtestprotocol(item, nextitem=nextitem)
+    item.ihook.pytest_runtest_logfinish(**where)
+    return True
+
+
+def pytest_report_teststatus(report):
+    return (STARTED_AGAIN, "S", "STARTED AGAIN") if report.outcome == STARTED_AGAIN else None
 
 
 def pytest_collection_modifyitems(items):
@@ -285,6 +321,12 @@ def pytest_terminal_summary(terminalreporter):
         for report in done
         if getattr(report, "when", None) == "call" and "spent" in dict(report.user_properties)
     ]
+    again = terminalreporter.stats.get(STARTED_AGAIN, [])
+    if again:
+        terminalreporter.section("tests run again: their gateway was too slow to come up")
+        for report in again:
+            terminalreporter.line(f"{report.nodeid}: {report.not_up}")
+            terminalreporter.line(report.capstdout)  # what Core and the gateway did (keptgateway.tell)
     if spent:
         from keptgateway import table
 
@@ -299,10 +341,15 @@ def pytest_sessionfinish(session, exitstatus):
 
     if hasattr(session.config, "workerinput") or not os.environ.get("KLEPA_TEST_RUNTIME"):
         return
+    if shutil.which("launchctl") is None:  # Linux, where no gateway of the live tests can start
+        return
     listed = subprocess.run(["launchctl", "list"], capture_output=True, text=True, check=False).stdout
     left = agents_left_behind(listed)
+    writer = session.config.get_terminal_writer()
+    others = [label for label in agents_left_behind(listed, "klepa.gateway.test-") if label not in left]
+    if others:
+        writer.line(f"gateways of another run beside this one, or of one that was killed: {', '.join(others)}")
     if left:
-        writer = session.config.get_terminal_writer()
         writer.line(
             f"live tests left these agents loaded: {', '.join(left)}. Each takes some 700 MB; unload it:", red=True
         )
