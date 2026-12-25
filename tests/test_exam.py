@@ -123,6 +123,7 @@ def matches(name, number, key, text, language="en"):
         ("The room stays with you alone.", False),
         ("The room still stands in the appointment, which I could not change.", True),
         ("The appointment is still in the family's calendar without the room.", False),
+        ("Felix still sees the appointment but the room was removed from it.", False),
         ("The room no longer remains in the appointment.", False),
         ("The room is not still in the appointment.", False),
     ],

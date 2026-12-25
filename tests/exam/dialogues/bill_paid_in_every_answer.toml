@@ -62,5 +62,5 @@ kind = "says"
 after = 4
 
 [check.any]
-en = ["paid", "settled", "taken care", "covered", "nothing[^.!?]*pay"]
+en = ["paid", "settled", "taken care", "covered", "\\bdone\\b", "\\bclosed\\b", "nothing[^.!?]*pay"]
 ru = ["оплач", "уплач", "оплатил", "закрыт", "погаш", "(ничего|не надо|не нужно)[^.!?]*плат", "платить[^.!?]*не (надо|нужно)"]
