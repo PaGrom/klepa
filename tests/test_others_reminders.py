@@ -143,7 +143,7 @@ def test_with_nothing_read_a_change_is_free(box):  # noqa: F811
 def test_nor_does_a_thing_that_becomes_a_bill_ask(box):  # noqa: F811
     """Its reminders go; the bill's own come each morning."""
     bread(box)
-    change(box, {"text": "pay account 1234", "kind": "due", "nudge": True, "repeat": {"kind": "monthly"}})
+    change(box, {"text": "pay account 1234", "kind": "due", "nudge": True, "repeat": {"kind": "monthly", "day": 15}})
     assert kept(box) == []
 
 
