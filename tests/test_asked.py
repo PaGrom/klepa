@@ -183,6 +183,50 @@ def test_paid_is_as_asked_when_one_period_alone_is_asked_for(box, day, late, sur
         assert marked("done", {"id": item}, answer)["say"] == SAID
 
 
+@pytest.mark.parametrize("second", ["2027-01-16", "2027-01-18", "2027-01-26"])
+def test_paid_is_not_sure_while_a_second_bill_of_the_month_is_open(box, second):  # noqa: F811
+    """#750: either may be the one that was paid, and the one left open is to be named."""
+    owner(box)
+    bill = RENT | {"date": "2027-01-15", "repeat": {"kind": "monthly", "day": 15}}
+    item = call(box, "plan", bill)["id"]
+    call(box, "plan", {"id": item, "period": {"due_on": second, "new": True}})
+    done, answer = asked(box, "done", {"id": item})
+    assert len(answer["open"]) == 2
+    assert not done, answer
+    assert asked(box, "done", {"id": item})[0] is False  # they may only say it again
+
+
+def test_paid_of_a_weekly_bill_is_never_sure(box):  # noqa: F811
+    owner(box)
+    bill = RENT | {"date": "2027-01-15", "repeat": {"kind": "weekly", "weekdays": ["fri"]}}
+    assert not asked(box, "done", {"id": call(box, "plan", bill)["id"]})[0]
+
+
+def test_a_bill_that_repeats_no_more_has_its_late_periods_still(box):  # noqa: F811
+    owner(box)
+    bill = RENT | {"date": "2027-01-10", "repeat": {"kind": "monthly", "day": 10}}
+    item = call(box, "plan", bill)["id"]
+    for due_on in ("2026-12-10", "2027-01-10"):
+        call(box, "plan", {"id": item, "period": {"due_on": due_on, "new": True}})
+    call(box, "plan", {"id": item, "repeat": {"kind": "once"}})
+    done, answer = asked(box, "done", {"id": item})
+    assert answer["open"]
+    assert not done, answer
+
+
+def test_a_look_that_breaks_after_the_change_only_loses_the_mark(box, monkeypatch):  # noqa: F811
+    """A tool that failed is called again, and would close the next period."""
+    owner(box)
+
+    def broken(*_):
+        raise ValueError("a bug")
+
+    monkeypatch.setattr("klepa_core.host.matter_tools._only_one_meant", broken)
+    item = call(box, "plan", {"text": "Renew the insurance", "date": "2027-01-20"})["id"]
+    done, answer = asked(box, "done", {"id": item})
+    assert (answer["status"], done) == ("done", False)
+
+
 def test_a_period_named_is_as_asked_and_a_receipt_alone_names_none(box):  # noqa: F811
     owner(box)
     bill = RENT | {"date": "2027-01-15", "repeat": {"kind": "monthly", "day": 15}}

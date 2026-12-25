@@ -2971,7 +2971,8 @@ tell.
   says "confirm it": the answer may have left already.
 - **What Core marks.** `asked.py` reads the call and its answer. A new item for today or tomorrow whose reminders are
   all for the person alone, each at the day and the time the call names; one for a later day of the week that begins
-  today, when the call has its weekday beside the date, which Core has checked (#902); one in the night, which Core
+  today, reminded that day or the day before, when the call has its weekday beside the date, which Core has checked
+  (#902); one in the night, which Core
   sets only once the person answered its question about that very moment; a thing dropped; a thing done (below); a
   fact that is new; a habit; buttons; a change of a thing only this person sees. Not marked: Core chose the hour or
   the day, the day is a later one with no weekday (the words name one, and it is the model's own reckoning) or a week
@@ -2980,8 +2981,9 @@ tell.
   never is.
 - **When "done" is sure.** The call names the day or the period; or no other can be meant. That is so for a thing with
   one day only; for a repeat, when the reminder of that very day came within the last 24 hours; for a bill, when it
-  closed the one period Klepa asks for now (from two days before its day), and the next is further from today than
-  that one. A receipt with no day named is sure only for a thing with one day, for it may be of another period.
+  closed the one period Klepa asks for now (from two days before its day), no second bill of a month is open
+  (#750), and the next one is more than a week away and further from today than that one;
+  none of its periods was paid within the last day, for a second "paid" may only repeat the first. A receipt with no day named is sure only for a thing with one day, for it may be of another period.
   `done` finds this out (`_only_one_meant`) and tells `asked.py` with a field that goes no further.
 - That others see a thing that is done or dropped is no reason: Core tells the model nothing of it either.
 - **Everything else is as before.** The words stay here, the model reads the results and answers. The result of its

@@ -2895,7 +2895,7 @@ async def test_channel_a_night_pressed_a_later_day_and_a_thing_done_are_answered
             assert len(fake_model.requests) - requests == (2 if asks else 1), asked
         assert [tuple(row) for row in query(live.cfg, "SELECT text, state FROM item ORDER BY id")] == [
             ("Boiler", "open"), ("Bread", "done")]  # fmt: skip
-        kept = query(live.cfg, "SELECT at_time, night_ok FROM reminder WHERE state = 'active'")
+        kept = query(live.cfg, "SELECT at_time, night_ok FROM reminder WHERE item_id = 1")
         assert [tuple(row) for row in kept] == [("23:30", 1)]
         no_notices(live)
 

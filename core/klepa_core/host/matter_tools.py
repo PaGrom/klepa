@@ -7,6 +7,7 @@ model sees carry a prefix, `m` for a matter and `i` for an item, so one is never
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sqlite3
 import unicodedata
@@ -2624,30 +2625,42 @@ SAID_PAID_OLDEST = (
 
 MEANT = "_meant"  # in `done`'s answer, for asked.py alone (#789): the day closed is the only one that can be meant
 JUST_CAME = timedelta(hours=24)
+APART_DAYS = 7  # a bill's other open period this near may be the one that was paid
+_log = logging.getLogger(__name__)
 
 
 def _only_one_meant(
     box: ToolBox, item: sqlite3.Row, what: Mapping[str, object], oldest: sqlite3.Row | None, receipt: bool
 ) -> bool:
-    """The call named no day, and Core took one. Nobody can have meant another when the thing has one day only; or when
-    a reminder of that very day came within the last day; or, of a bill, when it is the one period Klepa asks for now,
-    and the next is further from today than it. A receipt may be for another period."""
+    """The call named no day, and Core took one. Nobody can have meant another: of a bill, when it is the one period
+    Klepa asks for now, no second bill of a month is open (#750), and the next period is more than a week away and
+    further from today than it, and none was paid within the last day, which a second "paid" may only repeat; when the
+    thing has one day only; or when a reminder of that very day came within the last day. A receipt may be for another
+    period."""
+    now = _reminders(box).zone_now()
+    if oldest is not None:  # first: a bill that repeats no more may have late periods still
+        others = box.conn.execute(
+            "SELECT due_on, extra FROM due_period WHERE item_id = ? AND state = 'open' AND id != ?",
+            (item["id"], oldest["id"]),
+        ).fetchall()
+        again = box.conn.execute(
+            "SELECT 1 FROM item_done WHERE item_id = ? AND occurrence != ? AND done_at > ? LIMIT 1",
+            (item["id"], what["occurrence"], (now - JUST_CAME).timestamp()),
+        ).fetchone()
+        if receipt or again is not None:
+            return False
+        ahead = (date.fromisoformat(str(oldest["due_on"])) - now.date()).days
+        apart = max(APART_DAYS, abs(ahead))
+        clear = all(
+            not row["extra"] and (date.fromisoformat(row["due_on"]) - now.date()).days > apart for row in others
+        )
+        return ahead <= LEAD_DAYS and clear
     if item["rule"] is None or item["on_date"] is None or Rule.from_json(str(item["rule"])).kind == "once":
         return True
-    if receipt or "older_open" in what:
+    came = what.get("came")
+    if receipt or came is None or "older_open" in what:
         return False
-    now = _reminders(box).zone_now()
-    if oldest is None:
-        came = what.get("came")
-        return came is not None and timedelta(0) <= now - datetime.fromisoformat(str(came)) <= JUST_CAME
-    ahead = (date.fromisoformat(str(oldest["due_on"])) - now.date()).days
-    following = [
-        (date.fromisoformat(str(row[0])) - now.date()).days
-        for row in box.conn.execute(
-            "SELECT due_on FROM due_period WHERE item_id = ? AND state = 'open' AND id != ?", (item["id"], oldest["id"])
-        )
-    ]
-    return ahead <= LEAD_DAYS and all(days > max(LEAD_DAYS, abs(ahead)) for days in following)
+    return timedelta(0) <= now - datetime.fromisoformat(str(came)) <= JUST_CAME
 
 
 def _not_by_a_mail(box: ToolBox, caller: Caller) -> None:
@@ -2717,8 +2730,12 @@ def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             )
         ]
         answer["say"] = SAID_PAID_OLDEST
-    if status == "done" and not named and _only_one_meant(box, row, what, oldest, evidence is not None):
-        answer[MEANT] = True
+    if status == "done" and not named:
+        try:
+            if _only_one_meant(box, row, what, oldest, evidence is not None):
+                answer[MEANT] = True
+        except Exception as exc:  # it is done: a look at it must not say that it failed
+            _log.warning("whether another day was meant is not known: %s", type(exc).__name__)
     return answer
 
 
