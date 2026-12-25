@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from klepa_core.processing.sandbox import module_profile, sandbox_available, start_module, stop_module
+from klepa_core.processing.sandbox import end_group, module_profile, sandbox_available, start_module, stop_module
 
 pytestmark = pytest.mark.skipif(not sandbox_available(), reason="sandbox-exec exists on macOS only")
 
@@ -323,3 +323,11 @@ def test_a_quote_in_a_path_stays_inside_it(tmp_path):
     folder.mkdir()
 
     assert r"/a\" (subpath \"" in module_profile(PYTHON, folder, tmp_path, [])
+
+
+def test_a_program_that_has_just_ended_by_itself_is_stopped_without_an_error():
+    """macOS refuses a signal to a process that ended and that nobody has asked about yet."""
+    with subprocess.Popen(["/usr/bin/true"], start_new_session=True) as process:
+        os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+        end_group(process.pid)
+    end_group(process.pid)  # and when it was asked about
