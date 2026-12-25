@@ -6,7 +6,7 @@ import pytest
 from helpers import MEMBER, OWNER
 from klepa_core.host.tools import ToolRefused
 from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture box needs)
-from test_plan_tools import box  # noqa: F401  (box is a fixture)
+from test_plan_tools import box, rows  # noqa: F401  (box is a fixture)
 
 FOUR = "Tomorrow: my plane at 3, the oven at 5, the dentist at 10 and the gas meter in the evening"
 TEXTS = ("Departure, 03:00", "Check the oven", "Dentist", "Read the gas meter")
@@ -180,7 +180,7 @@ def test_a_message_that_waited_meanwhile_is_not_the_one(box):  # noqa: F811
 
 def test_nor_is_ones_own_of_that_minute_for_what_another_made(box):  # noqa: F811
     test_nor_does_it_for_another_person(box)
-    beside_it(box, 12, "my plane and the oven")
+    beside_it(box, 12, "my plane")
     turn(box, OWNER, "run-3", "no plane, no oven", 13)
     ids = [f"i{row[0]}" for row in box[0].conn.execute("SELECT id FROM item WHERE state = 'open' ORDER BY id")]
     assert len(ids) == 3
@@ -254,6 +254,7 @@ def test_a_thing_changed_since_is_known_by_its_text_alone(box):  # noqa: F811
     stamp = box[0].reminders.clock() + 60
     box[0].reminders.clock = box[0].clock = lambda: stamp
     turn(box, OWNER, "run-c", "no, it is the train", 14)
+    box[0].conn.execute("UPDATE host_message SET created_at = ? WHERE message_id = 14", (stamp,))
     call(box, "plan", {"id": departure, "text": "Trip to the lake"}, run_id="run-c")
     ended(box, "run-c")
     later(box, "the oven is off. The plane of my brother lands at noon")
@@ -265,6 +266,7 @@ def test_a_word_of_a_thing_that_is_over_is_still_that_things(box, over):  # noqa
     [departure] = made(box, "my plane is at 3 tomorrow", ("Departure",))
     [granny, oven] = made_beside(box, "Call granny about the plane", "Check the oven")
     turn(box, OWNER, "run-c", "granny knows", 14)
+    box[0].conn.execute("UPDATE host_message SET created_at = ? WHERE message_id = 14", (box[0].reminders.clock(),))
     call(box, over, {"id": granny}, run_id="run-c")
     ended(box, "run-c")
     box[0].conn.execute("UPDATE item SET updated_at = updated_at - 60 WHERE state != 'open'")
@@ -281,3 +283,27 @@ def test_of_two_messages_open_at_the_time_nothing_says_which_it_was(box, nth):  
     box[0].conn.execute("UPDATE host_message SET id = ? WHERE message_id = 12", (nth,))
     later(box, "no more oven, no more garden, no more plane")
     assert dropped(box, [ids[1], ids[0]]) == [ids[1]]
+
+
+def test_that_neither_has_a_word_of_theirs_leaves_it_open(box):  # noqa: F811
+    """One word is left, but two things it may mean."""
+    ids = made(box, "my plane at 3, the oven at 5", ("Departure", "Check the oven", "Pack a bag"))
+    later(box, "no more oven, no more plane")
+    assert dropped(box, [ids[1], ids[0], ids[2]]) == [ids[1]]
+
+
+def test_the_members_name_and_the_asking_leave_the_one_word(box):  # noqa: F811
+    ids = made(box, "Do not forget to remind Member of my plane at 3, and the oven at 5", TEXTS[:2])
+    later(box, "no more oven, no more plane")
+    assert dropped(box, [ids[1], ids[0]]) == [ids[1], ids[0]]
+
+
+def test_what_another_keeps_to_themselves_takes_no_word(box):  # noqa: F811
+    """Its text is not the person's to feel."""
+    ids = made(box, "my plane at 3, and the oven at 5", TEXTS[:2])
+    turn(box, MEMBER, "run-m", "the plane tickets, for me alone", 21)
+    call(box, "plan", {"text": "Print the plane tickets", "date": "2027-01-20", "private": True}, run_id="run-m")
+    box[0].conn.execute("UPDATE item SET state = 'done' WHERE text LIKE 'Print%'")
+    assert rows(box[0].conn, "SELECT space_id FROM item WHERE state = 'done'") == [("personal:member",)]
+    later(box, "no more oven, no more plane")
+    assert dropped(box, [ids[1], ids[0]]) == [ids[1], ids[0]]
