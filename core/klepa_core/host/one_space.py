@@ -9,15 +9,17 @@ of Core's own in them (`WAS`) holds what the way back needs; `ToolBox.call` take
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import date
+from itertools import pairwise
 from typing import Any
 
 from .. import matters
 from ..db import transaction
-from ..knowledge import Said, normalize
+from ..knowledge import Said
 from ..still_says import gives_away, named
 from .tools import Caller, ToolBox, ToolRefused
 
@@ -29,18 +31,24 @@ REFUSED = (
     "tell them that it was not put there, and that nobody is reminded by it"
 )
 THEIRS_TOO = "It tells what is kept for this person alone ({words}), so only they see it: say so"
-TOLD_TOO = ". {who} reads it too, by its reminder: say so, and never that the person alone knows it"
+TOLD_TOO = (
+    ". {who} reads it too, in an item of theirs or by its reminder: say so, and never that the person alone knows it"
+)
 WITH_IT = "{thing} is theirs alone too now"
 PUT_BACK = (
     "its words are out of {thing} again, which the whole family reads. It said “{text}”: write there now what else "
     "is in that, without {words}"
 )
 TAKEN_OUT = "{thing} is taken out of the family's matter and is theirs alone"
+SINCE = "What this wrote was taken back when the fact was kept for them alone: see the answer to remember"
 STANDS = (
     "kept in this person's own memory, but the family reads it in {things}: take just that out there now (matter with "
     "title or notes, plan with text), or say in the line where it stands, and never say that it is theirs alone while "
     "it does"
 )
+
+
+Writes = dict[str, list[dict[str, Any]]]  # by the thing's id, what each write of this message was and found there
 
 
 @dataclass
@@ -66,25 +74,35 @@ def _effects(box: ToolBox, caller: Caller, *names: str) -> list[tuple[int, dict[
 
 def _own_facts(box: ToolBox, caller: Caller) -> list[tuple[str, Said]]:
     """What this message keeps for its person alone, each by its key: as it stands and as it was said now, for a fact
-    known already keeps its older words. One the message shares too is no secret."""
-    facts, shared = [], set()
+    known already keeps its older words. What the family's memory has too is no secret."""
+    facts = []
     for _, answer in _effects(box, caller, "remember"):
-        key, now = str(answer.get("fact", "")).removeprefix("fact:"), answer.get(WAS) or {}
-        if answer.get("space") != "personal":
-            shared.add(normalize(now.get("quote", "")))
-            continue
+        key, now = str(answer.get("fact", "")).removeprefix("fact:"), answer.get(WAS)
         row = box.conn.execute(
-            "SELECT f.statement, f.quote, f.field_kind, f.field_value, f.repeat FROM fact f "
-            "LEFT JOIN evidence e ON e.id = f.source_evidence_id WHERE f.key = ? AND f.space_id = ? "
-            "AND f.superseded_by IS NULL AND f.status != 'hidden' "
+            "SELECT f.statement, f.quote, f.field_kind, f.field_value, f.repeat, n.name FROM fact f "
+            "LEFT JOIN evidence e ON e.id = f.source_evidence_id LEFT JOIN entity n ON n.id = f.entity_id "
+            "WHERE f.key = ? AND f.space_id = ? AND f.superseded_by IS NULL AND f.status != 'hidden' "
             "AND (f.source_kind = 'message' OR e.space_id = 'shared')",
             (key, f"personal:{caller.person_id}"),
         ).fetchone()
-        if row is not None:
-            facts.append((key, Said(*row)))
-            if now:
-                facts.append((key, Said(now["statement"], now["quote"], *row[2:])))
-    return [(key, one) for key, one in facts if normalize(one.quote) not in shared]
+        if row is None:
+            continue
+        said = [Said(*row[:5])] + ([Said(now["statement"], now["quote"], *row[2:5])] if now else [])
+        facts += [(key, one) for one in said if family_has(box, one, row["name"]) is None]
+    return facts
+
+
+def family_has(box: ToolBox, fact: Said, about: str | None) -> sqlite3.Row | None:
+    """The family's own fact that says all of this one. Another fact of the same thing's same day may say more: "on her
+    birthday I am giving a ring"."""
+    if box.knowledge is None:
+        return None
+    for row in box.knowledge.known_to_all(fact.statement, about, fact.kind, fact.value):
+        its = "\n".join((row["statement"], row["quote"], row["field_value"] or "", about or ""))
+        if not gives_away(f"{fact.statement}\n{fact.quote}", its, fact, _names(box)):
+            found: sqlite3.Row = row
+            return found
+    return None
 
 
 def _names(box: ToolBox) -> Collection[str]:
@@ -96,29 +114,51 @@ def quoted(found: Collection[str]) -> str:
 
 
 def told_by(
-    box: ToolBox, caller: Caller, text: str, before: str, *, day: date | None = None, fact: str | None = None
-) -> list[str]:
+    box: ToolBox, caller: Caller, text: str, before: str, *,
+    day: date | None = None, known: Collection[date] = (), fact: str | None = None,
+) -> list[str]:  # fmt: skip
     """What in a text tells something this message keeps for its person alone. `fact`: the one an item is bound to."""
     found: list[str] = []
     for key, one in _own_facts(box, caller):
-        found += gives_away(text, before, one, _names(box), day=day) or ([one.statement] if key == fact else [])
+        its = gives_away(text, before, one, _names(box), day=day, known=known)
+        found += its or ([one.statement] if key == fact else [])
     return list(dict.fromkeys(found))
 
 
-def read_there(box: ToolBox, matter: int) -> str:
-    """All that a matter's readers have in it."""
-    row = box.conn.execute("SELECT title, notes FROM matter WHERE id = ?", (matter,)).fetchone()
-    items = box.conn.execute("SELECT text FROM item WHERE matter_id = ? AND state != 'cancelled'", (matter,))
-    return "\n".join([str(row["title"]), str(row["notes"]), *(str(item[0]) for item in items)])
+def _items_there(box: ToolBox, matter: int, but: Collection[int] = ()) -> tuple[str, list[date]]:
+    """What the other items of a matter tell its readers: their texts, and their days. Not the small one that only
+    says such an item right now (`matters.AT_ONCE`): it is in no list."""
+    rows = box.conn.execute(
+        f"SELECT id, text, on_date FROM item i WHERE matter_id = ? AND state != 'cancelled' AND NOT {matters.AT_ONCE}",
+        (matter,),
+    )
+    items = [row for row in rows if row["id"] not in but]
+    days = [day for day in map(_day, items) if day is not None]
+    return "\n".join(str(row["text"]) for row in items), days
+
+
+def item_there(box: ToolBox, item: Any) -> list[str | None] | None:
+    """An item's text and its day, as they stand now."""
+    if not re.fullmatch(r"i\d+", str(item)):
+        return None
+    row = box.conn.execute("SELECT text, on_date FROM item WHERE id = ?", (int(str(item)[1:]),)).fetchone()
+    return None if row is None else list(row)
 
 
 def keep_out_of(
-    box: ToolBox, caller: Caller, matter: int, text: str, before: str = "", *,
+    box: ToolBox, caller: Caller, matter: int | None, text: str, before: str = "", *,
     day: date | None = None, fact: str | None = None,
 ) -> None:  # fmt: skip
-    """Refused, before anything is written, when the text would tell the family what is kept for one person."""
-    if found := told_by(box, caller, text, f"{read_there(box, matter)}\n{before}", day=day, fact=fact):
-        raise ToolRefused(REFUSED.format(thing=f"m{matter}", words=quoted(found)))
+    """Refused, before anything is written, when the text would tell the family what is kept for one person. Without a
+    matter: a household's bill."""
+    known: list[date] = []
+    if matter is not None:
+        items, known = _items_there(box, matter)
+        there = box.conn.execute("SELECT title, notes FROM matter WHERE id = ?", (matter,)).fetchone()
+        before = "\n".join((*there, items, before))
+    if found := told_by(box, caller, text, before, day=day, known=known, fact=fact):
+        thing = "that bill" if matter is None else f"m{matter}"
+        raise ToolRefused(REFUSED.format(thing=thing, words=quoted(found)))
 
 
 def others_told(box: ToolBox, caller: Caller, item: int) -> list[str]:
@@ -133,13 +173,21 @@ def others_told(box: ToolBox, caller: Caller, item: int) -> list[str]:
     return sorted(people - {caller.person_id})
 
 
+def others_reading(box: ToolBox, caller: Caller, item: sqlite3.Row) -> list[str]:
+    """The other members who see a loose item: whoever made it, and whom it reminds or would."""
+    members = () if box.reminders is None else box.reminders.members
+    seeing = {person for person in members if matters.item_visible(box.conn, person, item)}
+    return sorted((seeing | set(others_told(box, caller, int(item["id"])))) - {caller.person_id})
+
+
 def of_a_loose_one(box: ToolBox, caller: Caller, answer: dict[str, Any]) -> dict[str, Any]:
-    """The person's order that another member be reminded stands; but then that member knows it."""
+    """The person's order that another member be reminded stands, and so does what they write into another's item; but
+    then that member knows it."""
     ident = str(answer.get("id", ""))
     if caller.background or not ident.startswith("i"):
         return answer
     row = box.conn.execute("SELECT * FROM item WHERE id = ?", (int(ident[1:]),)).fetchone()
-    if row is None or _family_reads(box, row) or not (others := others_told(box, caller, int(row["id"]))):
+    if row is None or _family_reads(box, row) or not (others := others_reading(box, caller, row)):
         return answer
     if told_by(box, caller, str(row["text"]), "", day=_day(row), fact=row["fact_key"]):
         answer["say"] = str(answer.get("say", "")) + TOLD_TOO.format(who=_called(box, others))
@@ -149,87 +197,133 @@ def of_a_loose_one(box: ToolBox, caller: Caller, answer: dict[str, Any]) -> dict
 def settle(box: ToolBox, caller: Caller, key: str, facts: list[Said]) -> Settled:
     """The message has just kept this fact for its person alone: what it wrote before for the family to read, and tells
     the fact, goes to the person too or is taken back. What cannot be is named."""
-    found = Settled()
-    written = [(row, answer) for row, answer in _effects(box, caller, "matter", "plan") if WAS in answer]
-    ids = dict.fromkeys(str(answer["id"]) for _, answer in written)
+    found, writes = Settled(), Writes()
+    for _, answer in _effects(box, caller, "matter", "plan"):
+        if WAS in answer:
+            writes.setdefault(str(answer["id"]), []).append(answer[WAS])
     with transaction(box.conn):
-        for ident in (one for one in ids if one.startswith("m")):
-            _settle_matter(box, caller, int(ident[1:]), [one for one in written if one[1]["id"] == ident], facts, found)
-        for ident in (one for one in ids if one.startswith("i")):
-            made = any(answer[WAS].get("made") for _, answer in written if answer["id"] == ident)
-            _settle_item(box, caller, int(ident[1:]), made, key, facts, found)
+        for ident in writes:
+            if ident.startswith("m"):
+                _settle_matter(box, caller, int(ident[1:]), writes, facts, found)
+        for ident in writes:
+            if ident.startswith("i"):
+                _settle_item(box, caller, int(ident[1:]), writes, key, facts, found)
     return found
 
 
-def _tells(box: ToolBox, facts: list[Said], text: str, before: str, day: date | None = None) -> list[str]:
-    return [word for one in facts for word in gives_away(text, before, one, _names(box), day=day)]
+def _tells(
+    box: ToolBox, facts: list[Said], text: str, before: str, day: date | None = None, known: Collection[date] = ()
+) -> list[str]:
+    return [word for one in facts for word in gives_away(text, before, one, _names(box), day=day, known=known)]
 
 
 def _settle_matter(
-    box: ToolBox, caller: Caller, matter: int, writes: list[tuple[int, dict[str, Any]]], facts: list[Said],
-    found: Settled,
-) -> None:  # fmt: skip
+    box: ToolBox, caller: Caller, matter: int, writes: Writes, facts: list[Said], found: Settled
+) -> None:
     row = box.conn.execute("SELECT * FROM matter WHERE id = ?", (matter,)).fetchone()
     if row is None or row["space_id"] != "shared" or row["state"] == "removed":
         return
-    first = writes[0][1][WAS]
-    before = first["before"]
+    first = writes[f"m{matter}"][0]
+    before, made = first["before"], bool(first["made"])
+    items, days = _items_there(box, matter, _written_items(writes))
     text = f"{row['title']}\n{row['notes']}"
-    words = _tells(box, facts, text, "\n".join(before or ()))
+    words = _tells(box, facts, text, "\n".join((*(before or ()), items)), known=days)
     if not words:
         return
-    own = f"personal:{caller.person_id}"
-    if first.get("made") and _all_theirs(box, caller, matter):
+    untouched = _untouched(writes[f"m{matter}"], [row["title"], row["notes"]])
+    if made and untouched and _all_theirs(box, caller, matter, writes):
+        own = f"personal:{caller.person_id}"
         box.conn.execute("UPDATE matter SET space_id = ? WHERE id = ?", (own, matter))
+        inside = [f"i{one[0]}" for one in box.conn.execute("SELECT id FROM item WHERE matter_id = ?", (matter,))]
         box.conn.execute("UPDATE item SET space_id = ? WHERE matter_id = ?", (own, matter))
-        _answers_put_right(box, caller, matter)
+        _answers_put_right(box, caller, [f"m{matter}", *inside], {"seen_by": ALONE})
         found.done.append(WITH_IT.format(thing=f"m{matter} (“{row['title']}”)"))
-    elif before is not None and len(writes) == 1 and [row["title"], row["notes"]] == first["written"]:
-        title, notes = before
-        box.conn.execute("UPDATE matter SET title = ?, notes = ? WHERE id = ?", (title, notes, matter))
-        was = [new for new, old in zip(first["written"], before, strict=True) if new != old]
+    elif before is not None and untouched:
+        box.conn.execute("UPDATE matter SET title = ?, notes = ? WHERE id = ?", (*before, matter))
+        was = [new for new, old in zip((row["title"], row["notes"]), before, strict=True) if new != old]
+        _answers_put_right(box, caller, [f"m{matter}"], {"say": SINCE})
         found.done.append(PUT_BACK.format(thing=f"m{matter}", text=" / ".join(was), words=quoted(words)))
     else:
         found.stands.append((f"m{matter}", text.strip()))
 
 
 def _settle_item(
-    box: ToolBox, caller: Caller, item: int, made: bool, key: str, facts: list[Said], found: Settled
+    box: ToolBox, caller: Caller, item: int, writes: Writes, key: str, facts: list[Said], found: Settled
 ) -> None:
     row = box.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
     if row is None or row["state"] == "cancelled":
         return
-    there, where = _family_reads(box, row), None
-    if row["matter_id"] is not None:
-        where = box.conn.execute("SELECT title, notes FROM matter WHERE id = ?", (row["matter_id"],)).fetchone()
-    before = "" if where is None or not there else "\n".join(where)
-    if not _tells(box, facts, str(row["text"]), before, _day(row)) and row["fact_key"] != key:
+    there, its = _family_reads(box, row), writes[f"i{item}"]
+    had, made = its[0].get("before"), any(one.get("made") for one in its)
+    before, day, known = "" if had is None else str(had[0]), _day(row), list[date]()
+    if had is not None and had[1] == row["on_date"]:
+        day = None
+    if there and row["matter_id"] is not None:
+        matter = int(row["matter_id"])
+        first = writes.get(f"m{matter}")
+        now = box.conn.execute("SELECT title, notes FROM matter WHERE id = ?", (matter,)).fetchone()
+        items, known = _items_there(box, matter, _written_items(writes))
+        before = "\n".join((before, *(now if first is None else first[0]["before"] or ()), items))
+    if not _tells(box, facts, str(row["text"]), before, day, known) and row["fact_key"] != key:
         return
-    others = others_told(box, caller, item)
+    small = [] if row["matter_id"] is None else [int(one[0]) for one in box.conn.execute(
+        f"SELECT id FROM item i WHERE matter_id = ? AND text = ? AND id != ? AND {matters.AT_ONCE}",
+        (row["matter_id"], row["text"], item),
+    )]  # fmt: skip
     if not there:
-        found.told.update(others)
-    elif made and not others and row["matter_id"] is not None:
-        box.conn.execute("UPDATE item SET matter_id = NULL WHERE id = ?", (item,))
+        found.told.update(others_reading(box, caller, row))
+    elif (
+        made and row["matter_id"] is not None and not any(others_told(box, caller, one) for one in (item, *small))
+        and _untouched(its, [row["text"], row["on_date"]])
+    ):  # fmt: skip
+        box.conn.executemany("UPDATE item SET matter_id = NULL WHERE id = ?", [(one,) for one in (item, *small)])
+        _answers_put_right(box, caller, [f"i{item}"], {"seen_by": ALONE, "matter": None})
         found.done.append(TAKEN_OUT.format(thing=f"i{item} (“{row['text']}”)"))
     else:
         found.stands.append((f"i{item}", str(row["text"])))
 
 
-def _all_theirs(box: ToolBox, caller: Caller, matter: int) -> bool:
-    """Nobody else has a part in a matter of this message: no item of another's or that reminds one, nothing joined."""
-    items = box.conn.execute("SELECT id, created_by FROM item WHERE matter_id = ?", (matter,)).fetchall()
-    joined = box.conn.execute("SELECT 1 FROM matter WHERE joined_to = ?", (matter,)).fetchone()
-    return joined is None and all(
-        item["created_by"] == caller.person_id and not others_told(box, caller, int(item["id"])) for item in items
+def _written_items(writes: Writes) -> set[int]:
+    return {int(one[1:]) for one in writes if one.startswith("i")}
+
+
+def _untouched(writes: list[dict[str, Any]], now: list[Any]) -> bool:
+    """Nobody else wrote there between this message's writes, or since. A further time of an item writes no text."""
+    return writes[-1]["written"] == now and all(
+        then["written" if then["before"] is None else "before"] == one["written"] for one, then in pairwise(writes)
     )
 
 
-def _answers_put_right(box: ToolBox, caller: Caller, matter: int) -> None:
-    """A replay is given the stored answers again: they say who sees the matter now."""
-    inside = {f"i{row[0]}" for row in box.conn.execute("SELECT id FROM item WHERE matter_id = ?", (matter,))}
+def _all_theirs(box: ToolBox, caller: Caller, matter: int, writes: Writes) -> bool:
+    """Nobody else has a part in a matter of this message: every item is of this message, as it wrote it, and reminds
+    nobody else; no record is of another's; nothing was joined."""
+    others_record = box.conn.execute(
+        "SELECT 1 FROM matter_record WHERE matter_id = ? AND added_by != ?", (matter, caller.person_id)
+    ).fetchone()
+    joined = box.conn.execute("SELECT 1 FROM matter WHERE joined_to = ?", (matter,)).fetchone()
+    if others_record is not None or joined is not None:
+        return False
+    items = box.conn.execute(
+        f"SELECT id, text, on_date, {matters.AT_ONCE} AS small FROM item i WHERE matter_id = ?", (matter,)
+    ).fetchall()
+    return all(
+        (
+            item["small"]
+            or (
+                any(one.get("made") for one in writes.get(f"i{item['id']}", ()))
+                and _untouched(writes[f"i{item['id']}"], [item["text"], item["on_date"]])
+            )
+        )
+        and not others_told(box, caller, int(item["id"]))
+        for item in items
+    )
+
+
+def _answers_put_right(box: ToolBox, caller: Caller, things: Collection[str], now: Mapping[str, Any]) -> None:
+    """A replay is given the stored answers again: they say how it is now."""
     for row, answer in _effects(box, caller, "matter", "plan"):
-        if answer.get("id") in inside | {f"m{matter}"} and "seen_by" in answer:
-            answer["seen_by"] = ALONE
+        if answer.get("id") in things:
+            answer.update({name: one for name, one in now.items() if name in answer or name == "say"})
             box.conn.execute(
                 "UPDATE host_tool_effect SET result = ? WHERE rowid = ?", (json.dumps(answer, ensure_ascii=False), row)
             )
@@ -257,6 +351,13 @@ def line(settled: Settled, kept: str, box: ToolBox) -> str:
     elif settled.told:
         kept = "kept in this person's own memory" + TOLD_TOO.format(who=_called(box, sorted(settled.told)))
     return f"{kept}. Done with it by Core: {'; '.join(settled.done)}" if settled.done else kept
+
+
+def beside(settled: Settled, box: ToolBox) -> str:
+    """The same, for a fact of a family record, of which the answer has said already whose it is."""
+    said = [f" The family reads it in {named(settled.stands)}."] if settled.stands else []
+    said += [f" {_called(box, sorted(settled.told))} reads it too."] if settled.told else []
+    return "".join(said + [f" Done with it by Core: {'; '.join(settled.done)}."] * bool(settled.done))
 
 
 def without(answer: Any) -> Any:

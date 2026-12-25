@@ -1073,6 +1073,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     source: RecordSource | MessageSource
     for_all = by_core = by_word = False
     family_has: tuple[str, Said] | None = None
+    had: sqlite3.Row | None = None
     if "record" in params:
         row = _record(box, caller, params["record"])
         page = params.get("page", 1)
@@ -1133,9 +1134,9 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         by_word = by_core and for_all
         by_core = by_core and not for_all
         its_field = _field(params.get("field"), params.get("what"))
-        had = None if for_all or not (private or by_core) else knowledge.known_to_all(
-            params["statement"], params.get("about"), its_field, params.get("value")
-        )  # fmt: skip
+        now = Said(params["statement"], params["quote"], its_field, params.get("value"), params.get("repeat"))
+        if not for_all and (private or by_core):
+            had = one_space.family_has(box, now, params.get("about"))
         if by_core and had is not None:  # #1009: nothing is left to keep, and a second copy would be called a secret
             return {"status": "same", "fact": f"fact:{had['key']}", "version": had["version"], "space": "shared"}
         space = f"personal:{caller.person_id}" if private or by_core else "shared"
@@ -1175,17 +1176,18 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         "same",
     ):  # the person hears it was kept for them alone (I7)
         answer["say"] = "kept for this person alone: say so in the line"
-        if isinstance(source, MessageSource):
-            now = Said(params["statement"], params["quote"], its_field, params.get("value"), params.get("repeat"))
+        if had is not None:  # no secret, wherever else the family reads it
+            answer["say"] += FAMILY_KNOWS.format(key=had["key"], said=had["statement"])
+        elif isinstance(source, MessageSource):
             settled = one_space.settle(box, caller, done.key, [now, *knowledge.said(done.key)])
             say = KEPT_BY_CORE.format(message=source.message_id) if by_core else answer["say"]
             answer["say"] = one_space.line(settled, say, box)
-            if had is not None:
-                answer["say"] += FAMILY_KNOWS.format(key=had["key"], said=had["statement"])
     if external and space != "shared" and str(row["space_id"]) == "shared":
         answer["say"] = OF_A_SHARED_RECORD
         if family_has is not None:
             answer["say"] += FAMILY_HAS_IT.format(key=family_has[0], said=family_has[1].statement)
+        else:
+            answer["say"] += one_space.beside(one_space.settle(box, caller, done.key, [said]), box)
         answer["say"] += _still_said(box, caller, str(row["id"]), said)
     if not caller.background:
         answer[one_space.WAS] = {"statement": params["statement"], "quote": params["quote"]}
@@ -2293,4 +2295,4 @@ def specs(tools: Iterable[Tool] | None = None) -> list[dict[str, Any]]:
     return [tool.spec() for tool in {tool.name: tool for tool in (TOOLS if tools is None else tools)}.values()]
 
 
-from . import matter_tools, one_space  # noqa: E402  (they build on the names above and adds its tools to TOOLS, #286)
+from . import matter_tools, one_space  # noqa: E402  (they build on the names above, and `matter_tools` adds its tools to TOOLS, #286)

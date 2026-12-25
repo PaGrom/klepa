@@ -636,8 +636,6 @@ words = [
     "три", "увече", "уклони", "уплата", "уторак", "уторка", "ујутру", "хвала", "хоћу", "целе", "цели", "цео",
     "четвртак", "четвртка", "један", "једна", "једно", "још", "јуче", "њих",
 ]
-
-# #781: how a text names a time of the day; a phrase is one entry
 # #1009: small words two texts may share and still tell nothing of the same
 little = [
     "mene", "mnom", "tebe", "tobom", "sebe", "sobom", "njega", "nje", "njemu", "njoj", "njim", "njima", "samo",
@@ -649,9 +647,17 @@ little = [
     "сте", "није", "нису", "запамти", "запамтите", "запиши", "подсети", "поклањам", "поклања", "поклонићу",
     "дајем", "даје", "дати", "дао", "дала", "узети", "узео", "узела", "узмем", "купити", "купујем", "купио",
     "купила", "купи", "нови", "нова", "ново", "још", "један", "једна", "једно", "сада", "после", "онда", "врло",
-    "може", "треба",
+    "може", "треба", "moj", "moja", "moje", "moji", "mog", "moju", "mom", "mojim", "mojih", "svoj", "svoja",
+    "svoje", "svoji", "svog", "svoju", "svom", "svojim", "svojih", "tvoj", "tvoja", "naš", "naša", "naše", "naši",
+    "uradi", "uraditi", "uradio", "uradila", "dodaj", "dodati", "dodao", "dodala", "uskoro", "reci", "rekao",
+    "rekla", "reći", "hoću", "hoće", "zna", "znam", "ko", "šta", "gde", "kada", "koji", "koja", "kući", "мој",
+    "моја", "моје", "моји", "мог", "моју", "мом", "мојим", "мојих", "свој", "своја", "своје", "своји", "свог",
+    "своју", "свом", "својим", "својих", "твој", "твоја", "наш", "наша", "наше", "наши", "уради", "урадити",
+    "урадио", "урадила", "додај", "додати", "додао", "додала", "ускоро", "реци", "рекао", "рекла", "рећи", "хоћу",
+    "хоће", "зна", "знам", "ко", "шта", "где", "када", "који", "која", "кући",
 ]
 
+# #781: how a text names a time of the day; a phrase is one entry
 [day_parts]
 # what stands before a day or an hour, and more forms of the weekdays (#943)
 before = ["u", "do", "od", "za", "у", "до", "од", "за"]

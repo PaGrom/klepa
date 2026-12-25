@@ -618,9 +618,7 @@ def _item_seen_by(box: ToolBox, caller: Caller, item: int) -> str:
     if _in_family(box, row):
         return FAMILY
     reminders = _reminders(box)
-    people = {person for person in reminders.members if matters.item_visible(box.conn, person, row)}
-    people.update(one_space.others_told(box, caller, item))
-    others = sorted(people - {caller.person_id})
+    others = one_space.others_reading(box, caller, row)
     return f"{ALONE_TOO}, and {', '.join(reminders.names(others))} too" if others else ALONE
 
 
@@ -1628,10 +1626,13 @@ def _no_day_in_text(caller: Caller, text: str, days: Collection[date | None], cl
 
 
 def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    before = one_space.item_there(box, params.get("id"))
     answer = _planned(box, caller, params)
     if caller.filing is not None or answer.get("status") not in ("planned", "changed") or "id" not in answer:
         return answer
-    return {one_space.WAS: {"made": False}} | one_space.of_a_loose_one(box, caller, answer)
+    answer = one_space.of_a_loose_one(box, caller, answer)
+    was = {"made": False} | answer.get(one_space.WAS, {})
+    return answer | {one_space.WAS: was | {"before": before, "written": one_space.item_there(box, answer["id"])}}
 
 
 def _planned(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -2225,10 +2226,10 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     fact = _deadline_fact(box, caller, params["fact"]) if "fact" in params else None
     there_now = _in_family(box, row)
     into = row["matter_id"] if matter is None else matter["id"]
-    if caller.filing is None and into is not None and (there_now if matter is None else matter["space_id"] == "shared"):
+    if caller.filing is None and (there_now if matter is None else matter["space_id"] == "shared"):
         moves_in = not there_now or matter is not None
         one_space.keep_out_of(
-            box, caller, int(into), text, "" if not there_now else str(row["text"]),
+            box, caller, None if into is None else int(into), text, "" if not there_now else str(row["text"]),
             day=day if moves_in or day != old_day else None, fact=None if fact is None else fact[0],
         )  # fmt: skip
     if new_rule is not None and day is not None and until is not None:

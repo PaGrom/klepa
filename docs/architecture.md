@@ -4089,17 +4089,17 @@ flowchart TD
     N -->|"a matter the family had, and the new words tell it"| REF["refused whole, with the words that tell it:<br>the model writes the rest without them"]
     N -->|"words that tell nothing of it"| GO["written as asked"]
     W -->|"matter or plan"| B{"what did this message write?"}
-    B -->|"a new matter, with nobody else in it"| MOVE["it goes to the person with its items"]
-    B -->|"other words in a matter the family had, once, and nobody changed them since"| BACK["the old words are put back;<br>the answer quotes the new ones"]
-    B -->|"a new item there that reminds nobody else"| OUT["it is taken out: a loose one of the person's"]
+    B -->|"a new matter, as this message left it, with nothing of another member in it"| MOVE["it goes to the person with its items"]
+    B -->|"other words in a matter the family had, and nobody else wrote there since"| BACK["the old words are put back;<br>the answer quotes the new ones"]
+    B -->|"a new item there that reminds nobody else and that nobody else changed"| OUT["it is taken out: a loose one of the person's"]
     B -->|"anything else"| NAME["it stays, and the answer names where the family reads it:<br>never 'for you alone'"]
 ```
 
 - **An example.** The family has a matter "Felix's birthday". Nora was just shown something of her own and says: "remember, I am giving a ring for the birthday". She names the matter, but a present would be seen there by the one it is for. So no word of the ring stands in it; to share it takes a second message, "for everyone".
-- **What tells a fact** (`still_says.gives_away`): a word of its statement or quote in any form, its value, a number of four digits or more. Only what is new counts, against the matter's title, notes and items, so "birthday" in "Felix's birthday" tells nothing. Small words (`common.little` of each locale) and the members' names tell nothing. A day or a shorter number is many things', and counts only beside a word of the fact. A miss shows a secret, a false hit costs the model another word; a synonym passes.
+- **What tells a fact** (`still_says.gives_away`): a word of its statement or quote, also with another ending; a word of two letters only when it stands in capitals ("TV"); its value; a number of four digits or more, however its groups are spaced, but not a day, an hour or a year of now ("Taxes 2027"). Only what is new counts, against the matter's title, notes and items, so "birthday" in "Felix's birthday" tells nothing. Small words (`common.little` of each locale) and the members' names tell nothing. A day or a shorter number is many things', and counts only beside a word of the fact, and a day only when the family has nothing on it there. A miss shows a secret, a false hit costs the model another word; a synonym passes.
 - **What the message wrote** is read from the stored answers of its calls (`host_tool_effect`), so a replay after a restart sees it too. A key of Core's own in them (`_was`) says what was there before; `ToolBox.call` takes it off every answer. Another message is not looked at (#1020).
-- **An item for another member** is the person's order and stands, but then that member knows it: the answer says so, and she does not say "for you alone".
-- **What the family has already** is no secret: Core's caution makes no second copy of a shared fact (`Knowledge.known_to_all`), and one asked to be private hears that the family has it.
+- **A loose item another member reads**, because it is theirs or reminds them, is the person's order and stands, but then that member knows it: the answer says so, and she does not say "for you alone".
+- **What the family has already** is no secret: Core's caution makes no second copy of a shared fact, and one asked to be private hears that the family has it. The shared fact must say all of the new one (`one_space.family_has`): "on 4 March I am giving Felix a ring" is more than his birthday on 4 March, and is kept.
 
 | Tool | What it does | Removal |
 |---|---|---|

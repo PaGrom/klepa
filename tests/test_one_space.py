@@ -188,15 +188,14 @@ def test_an_identical_call_twice_keeps_the_way_back(home):
     assert "maintenance" not in family(home)
 
 
-@pytest.mark.parametrize("who", ["the other member", "this message"])
-def test_a_text_changed_since_is_named_and_not_put_back(home, who):
+@pytest.mark.parametrize("when", ["since", "between"])
+def test_a_text_another_member_changed_is_named_and_not_put_back(home, when):
     ask = said(home, SAID)
     ask("matter", {"id": home[1], "notes": "Present: a ring"})
-    if who == "the other member":
-        turn(home[0], MEMBER, "theirs", "add the cake", 30)
-        call(home[0], "matter", {"id": home[1], "notes": "Present: a ring. Cake: Olga"}, "theirs")
-    else:
-        ask("matter", {"id": home[1], "notes": "Present: a ring. Balloons"})
+    turn(home[0], MEMBER, "theirs", "add the cake", 30)
+    call(home[0], "matter", {"id": home[1], "notes": "Present: a ring. Cake: Olga"}, "theirs")
+    if when == "between":
+        ask("matter", {"id": home[1], "notes": "Present: a ring. Cake: Olga. Balloons"})
     says = ask("remember", RING)["say"]
     assert f"the family reads it in {home[1]}" in says
     assert "never say that it is theirs alone" in says
@@ -389,3 +388,208 @@ def test_no_answer_that_says_who_sees_it_ends_the_turn(home):
     assert MARK not in marked("remember", BOILER, kept)
     made = {"title": "Boiler maintenance", "notes": "Serviced on 12 May 2026"}
     assert MARK not in marked("matter", made, ask("matter", made))
+
+
+# ---- what the review of the code found -------------------------------------------------------------------------------
+BIRTHDAY = {"about": "Felix", "field": "date", "value": "2027-03-04"}
+
+
+def test_a_day_the_family_knows_does_not_swallow_what_else_is_said_of_it(home):
+    stand = home[0]
+    turn(stand, MEMBER, "theirs", "remember: Felix's birthday is on 4 March 2027", 5)
+    known = {"statement": "Felix's birthday is on 4 March 2027", "quote": "Felix's birthday is on 4 March 2027"}
+    assert call(stand, "remember", known | BIRTHDAY, "theirs")["space"] == "shared"
+    words = "on 4 March 2027 I am giving Felix a ring"
+    ask = said(home, f"remember: {words}")
+    kept = ask("remember", {"statement": f"Nora says: {words}", "quote": words} | BIRTHDAY)
+    assert (kept["status"], kept["space"]) == ("remembered", "personal")
+    assert "“ring”" in refused(ask, "matter", {"id": home[1], "notes": "Present: a ring"})
+
+
+def test_a_shared_fact_of_the_same_sentence_lifts_nothing(fb):  # noqa: F811
+    turn(fb, MEMBER, "theirs", "make a matter for my birthday", 5)
+    matter = call(fb, "matter", {"title": "Felix's birthday"}, "theirs")["id"]
+    words = "Felix's birthday is on 4 March, and only for me: I am giving a ring"
+    turn(fb, OWNER, "run-1", words, 10)
+    assert call(fb, "remember", {"statement": "Felix's birthday is on 4 March", "quote": words})["space"] == "shared"
+    ring = {"statement": "Nora is giving a ring", "quote": words, "private": True}
+    assert call(fb, "remember", ring)["space"] == "personal"
+    with pytest.raises(ToolRefused, match="ring"):
+        call(fb, "matter", {"id": matter, "notes": "Present: a ring"})
+
+
+@pytest.mark.parametrize("what", ["a text", "a record", "an item", "an item's text"])
+def test_a_new_matter_with_something_of_another_member_is_not_moved(home, what):
+    stand = home[0]
+    ask = said(home, SAID)
+    made = ask("matter", {"title": "The ring"})["id"]
+    thing = ask("plan", {"text": "Go to the jeweller", "matter": made})["id"]
+    turn(stand, MEMBER, "theirs", "write it down", 30)
+    if what == "a text":
+        call(stand, "matter", {"id": made, "notes": "Otto wants 80 euro in cash"}, "theirs")
+    elif what == "a record":
+        store(stand[0].conn, "bill", "member", "Jeweller.pdf")
+        call(stand, "matter", {"id": made, "records": ["bill"]}, "theirs")
+    elif what == "an item":
+        call(stand, "plan", {"text": "Pay Otto", "matter": made}, "theirs")
+    else:
+        call(stand, "plan", {"id": thing, "text": "Go to the jeweller, and pay Otto"}, "theirs")
+    assert f"the family reads it in {made}" in ask("remember", RING)["say"]
+    assert stand[0].conn.execute("SELECT space_id FROM matter WHERE id = ?", (int(made[1:]),)).fetchone()[0] == "shared"
+
+
+def test_an_item_another_member_changed_since_is_not_taken_out(home):
+    ask = said(home, SAID)
+    thing = ask("plan", {"text": "Pick up the ring", "matter": home[1]})["id"]
+    turn(home[0], MEMBER, "theirs", "and the cake", 30)
+    call(home[0], "plan", {"id": thing, "text": "Pick up the ring and the cake"}, "theirs")
+    assert f"the family reads it in {thing}" in ask("remember", RING)["say"]
+
+
+DATED = {"statement": "Nora is giving a ring for the birthday on 20 February 2027",
+         "quote": "I am giving a ring for the birthday on 20 February 2027"}  # fmt: skip
+
+
+@pytest.mark.parametrize("known", ["in the notes", "of an item"])
+@pytest.mark.parametrize("first", ["remember", "plan"])
+def test_a_day_the_family_has_there_tells_nothing(home, known, first):
+    earlier = said(home, "the party is on 20 February 2027", "early", 5)
+    if known == "in the notes":
+        earlier("matter", {"id": home[1], "notes": "Party on 20 February 2027"})
+    else:
+        earlier("plan", {"text": "Party", "date": "2027-02-20", "matter": home[1]})
+    ask = said(home, f"remember, {DATED['quote']}")
+    cake = {"text": "Cake delivery", "date": "2027-02-20", "matter": home[1]}
+    answers = {}
+    for tool in (first, "plan" if first == "remember" else "remember"):
+        answers[tool] = ask(tool, cake if tool == "plan" else DATED)
+    assert "Cake delivery" in family(home)
+    assert "first that it is theirs alone" in answers["remember"]["say"]
+    assert "Done with it" not in answers["remember"]["say"]
+
+
+def test_a_day_nobody_knows_there_still_tells(home):
+    ask = said(home, f"remember, {DATED['quote']}")
+    ask("remember", DATED)
+    assert "2027-02-20" in refused(ask, "plan", {"text": "Cake delivery", "date": "2027-02-20", "matter": home[1]})
+
+
+@pytest.mark.parametrize("first", ["remember", "plan"])
+def test_whoever_made_a_loose_item_reads_what_is_written_into_it(home, first):
+    stand = home[0]
+    turn(stand, MEMBER, "theirs", "remind Nora to buy a cake", 30)
+    remind = {"date": "2027-02-20", "remind": [{"time": "12:00", "for": "owner"}]}
+    cake = call(stand, "plan", {"text": "Buy a cake"} | remind, "theirs")["id"]
+    ask = said(home, SAID)
+    answers = {}
+    for tool in (first, "plan" if first == "remember" else "remember"):
+        answers[tool] = ask(tool, {"id": cake, "text": "Buy a cake and the ring"} if tool == "plan" else RING)
+    second = answers["plan" if first == "remember" else "remember"]["say"]
+    assert "Member reads it too" in second
+    assert first == "remember" or "first that it is theirs alone" not in second
+
+
+def test_an_item_is_named_or_mended_beside_its_matter(home):
+    ask = said(home, SAID)
+    ask("matter", {"id": home[1], "notes": "Present: a ring"})
+    ask("matter", {"id": home[1], "notes": "Present: a ring. Balloons"})
+    ask("plan", {"text": "Pick up the ring", "matter": home[1]})
+    says = ask("remember", RING)["say"]
+    assert "It said “Present: a ring. Balloons”" in says
+    assert "is taken out of" in says
+    assert "ring" not in family(home)
+    assert "Guests at 18:00" in family(home)
+
+
+def test_what_the_family_had_in_an_item_tells_nothing_in_the_notes(home):
+    earlier = said(home, "order the rings", "early", 5)
+    earlier("plan", {"text": "Order the rings", "matter": home[1]})
+    ask = said(home, SAID)
+    ask("matter", {"id": home[1], "notes": "Rings: ask Otto"})
+    assert "Done with it" not in ask("remember", RING)["say"]
+    assert "Rings: ask Otto" in family(home)
+
+
+def test_a_small_one_right_now_goes_out_with_its_item(home):
+    ask = said(home, SAID + ", and remind me right now")
+    order = {"text": "Order the ring", "date": "2027-01-15"}  # today
+    thing = ask("plan", order | {"matter": home[1], "remind": [{"time": "12:00"}]})["id"]
+    ask("plan", order | {"remind": [{"time": "now"}]})
+    assert f"{thing} (“Order the ring”) is taken out of" in ask("remember", RING)["say"]
+    left = home[0][0].conn.execute("SELECT 1 FROM item WHERE matter_id = ?", (int(home[1][1:]),))
+    assert left.fetchall() == []
+
+
+def test_a_bill_of_the_household_is_looked_at_too(home):
+    conn = home[0][0].conn
+    conn.execute(
+        "INSERT INTO item(space_id, created_by, text, todo, state, source, created_at, updated_at, kind, nudge) "
+        "VALUES ('shared', 'owner', 'Electricity', 0, 'open', 'document', 1, 1, 'task', 1)"
+    )
+    bill = f"i{conn.execute('SELECT MAX(id) FROM item').fetchone()[0]}"
+    ask = said(home, SAID)
+    ask("remember", RING)
+    assert "“ring”" in refused(ask, "plan", {"id": bill, "text": "Electricity, and the ring"})
+
+
+def test_what_is_private_of_a_family_paper_is_taken_back(home):
+    conn = home[0][0].conn
+    store(conn, "letter", "owner", "Clinic.pdf")
+    read_as(conn, "letter", "Please go to the green pavilion on 20 February")
+    ask = said(home, "remember only for me where in the clinic I have to go")
+    ask("matter", {"id": home[1], "notes": "Clinic: green pavilion"})
+    kept = ask("remember", {"statement": "Nora goes to the green pavilion", "quote": "go to the green pavilion",
+                            "record": "letter", "private": True})  # fmt: skip
+    assert "It said “Clinic: green pavilion”" in kept["say"]
+    assert "Guests at 18:00" in family(home)
+
+
+@pytest.mark.parametrize("order", [("remember", "plan"), ("plan", "remember")])
+def test_an_item_bound_to_the_kept_fact_tells_it(home, order):
+    words = "remember, my passport ends on 20 February 2027"
+    fact = {"statement": "the passport ends on 20 February 2027", "quote": "my passport ends on 20 February 2027",
+            "about": "passport", "field": "date", "value": "2027-02-20"}  # fmt: skip
+    key = said(home, words, "early", 5)("remember", fact)["fact"]
+    ask = said(home, words)
+    bound = {"text": "The day", "fact": key, "matter": home[1]}
+    if order[0] == "remember":
+        assert ask("remember", fact)["status"] == "same"
+        assert "passport" in refused(ask, "plan", bound)
+    else:
+        thing = ask("plan", bound)["id"]
+        assert f"{thing} (“The day”) is taken out of" in ask("remember", fact)["say"]
+
+
+def test_the_stored_answers_say_how_it_is_now(home):
+    ask = said(home, SAID)
+    notes = {"id": home[1], "notes": "Present: a ring"}
+    item = {"text": "Pick up the ring", "matter": home[1]}
+    ask("matter", notes)
+    ask("plan", item)
+    ask("remember", RING)
+    stored = [json.loads(row[0]) for row in home[0][0].conn.execute(
+        "SELECT result FROM host_tool_effect WHERE tool != 'remember' ORDER BY rowid DESC LIMIT 2")]  # fmt: skip
+    assert (stored[0]["matter"], stored[0]["seen_by"]) == (None, one_space.ALONE)
+    assert stored[1]["say"] == one_space.SINCE
+
+
+@pytest.mark.parametrize(
+    ("kept", "text", "found"),
+    [
+        ("I am giving Felix a TV", "Present: a TV", ["tv"]),
+        ("I am giving Felix a PS5", "Buy: PS5", ["ps5"]),
+        ("the safe code is 1984", "Pin 1984", ["1984"]),
+        ("my new number is 064 123 45 67", "Call 064 123 45 67", ["0641234567"]),
+        ("my new number is 064 123 45 67", "Call +381 64 1234567", ["381641234567"]),
+        ("pay to RS35 2600 0560 1001 6113 79", "RS35260005601001611379", ["35260005601001611379"]),
+        ("we go away in 2027", "Taxes 2027", []),
+        ("the shop is open 10-12", "Repairs 10-12", []),
+        ("the visit is on 12.05.2026 at 18:00", "Bins: 12.05.2026, 18:00", []),
+        ("my doctor said to rest", "Ask what the teacher said", []),
+        ("I bought a car", "Clean the carpet", []),
+        ("we meet at ten", "Milk at the shop", []),
+    ],
+)
+def test_short_words_and_numbers(kept, text, found):
+    given = gives_away(text, "", Said(kept, kept), ("Nora", "Felix"))
+    assert [one.casefold() for one in given][: len(found) or None] == found

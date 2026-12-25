@@ -600,11 +600,10 @@ class Knowledge:
                 return found
         return None
 
-    def known_to_all(
-        self, statement: str, about: str | None, kind: str | None, value: str | None
-    ) -> sqlite3.Row | None:
-        """#1009: what the whole family has already of this: the same words, or the same field and value of the same
-        thing."""
+    def known_to_all(self, statement: str, about: str | None, kind: str | None, value: str | None) -> list[sqlite3.Row]:
+        """#1009: what the whole family may have already of this: the same words, or the same field and value of the
+        same thing."""
+        found = []
         wanted, name = normalize(statement), None if about is None else normalize(about)
         for row in self.conn.execute(
             "SELECT f.*, e.name AS about, e.aliases FROM fact f LEFT JOIN entity e ON e.id = f.entity_id "
@@ -616,9 +615,8 @@ class Knowledge:
             same = same and name in [normalize(one) for one in names]
             same = same and _value_key(value, kind) == _value_key(row["field_value"], kind)
             if same or (normalize(row["statement"]) == wanted and value in (None, row["field_value"])):
-                found: sqlite3.Row = row
-                return found
-        return None
+                found.append(row)
+        return found
 
     def said(self, key: str) -> list[Said]:
         """The fact as it stands."""
