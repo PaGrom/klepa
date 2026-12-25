@@ -207,8 +207,8 @@ FIXED: dict[str, Any] = {
     "session.dmScope": "per-channel-peer",
     "session.reset.mode": "daily",
     "session.reset.atHour": 4,
-    # #517: OpenClaw 2026.12.16's cold-storage worker builds its env without OPENCLAW_SUPERVISOR_MODE, so under Core's
-    # ownership every pass fails; off until OpenClaw passes it on (#534; transcripts stay in the agents' stores). Do not
+    # #517: OpenClaw 2026.12.16's cold-storage worker built its env without OPENCLAW_SUPERVISOR_MODE, so under Core's
+    # ownership every pass failed. 2026.12.20 passes it on; off all the same until it is tried (#534). Do not
     # set session.maintenance.resetArchiveRetention: it re-arms the same job.
     "session.maintenance.coldStorage.enabled": False,
     # Off: sandbox, skills, scheduled jobs, statistics and updates. Since OpenClaw 2026.12 (#485) heartbeat turns are no
@@ -221,7 +221,8 @@ FIXED: dict[str, Any] = {
     "agents.defaults.skipBootstrap": True,
     # no utility route: OpenClaw would derive the provider's small model and send it rolling Activity recaps (transcript
     # excerpts), progress narration (the request, unmasked by its own docs) and notification summaries, all as isolated
-    # completions that before_model_request never sees. Seen live on 2026.10.33 and 2026.12.16 (spike round 3, V4).
+    # completions. before_model_request never saw them (live on 2026.10.33 and 2026.12.16; spike round 3, V4) and has
+    # masked them since 2026.12.20, but nobody asked for these requests.
     "agents.defaults.utilityModel": "",
     "agents.defaults.contextInjection": "never",
     # Internal hooks (session-memory among them) and ACP: off, whatever OpenClaw's defaults become.

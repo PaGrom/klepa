@@ -151,7 +151,7 @@ def test_a_failed_or_wrong_openclaw_install_is_reported(tmp_path):
     with_node(runtime)
     with pytest.raises(rt.HostRuntimeError, match="EINTEGRITY"):
         rt.ensure_openclaw(runtime, run=FakeRunner(runtime, npm_fails=True), say=lambda line: None)
-    with pytest.raises(rt.HostRuntimeError, match=r"not 2026\.12\.16"):
+    with pytest.raises(rt.HostRuntimeError, match=r"not 2026\.12\.20"):
         rt.ensure_openclaw(runtime, run=FakeRunner(runtime, reports="2026.9.5"), say=lambda line: None)
 
 
@@ -243,7 +243,7 @@ def test_downloads_are_https_only(tmp_path):
 def test_a_new_lockfile_installs_into_a_folder_of_its_own(tmp_path):
     runtime = rt.Runtime(tmp_path / "runtime")
     digest = hashlib.sha256(rt.packaged("runtime", "package-lock.json").read_bytes()).hexdigest()
-    assert runtime.openclaw_dir.name == f"openclaw-2026.12.16-{digest[:12]}"  # the upgrade's key: the test below
+    assert runtime.openclaw_dir.name == f"openclaw-2026.12.20-{digest[:12]}"  # the upgrade's key: the test below
 
 
 def test_private_files_are_replaced_whole_or_not_at_all(tmp_path, monkeypatch):

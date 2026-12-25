@@ -384,7 +384,7 @@ test("a heartbeat carries the hooks, the plugin's hash, the policy, the model an
       agents: { defaults: { model: { primary: "anthropic/m" }, models: { "anthropic/m": { agentRuntime: { id: "openclaw" } } } } },
     },
     logger: { warn() {} },
-    runtime: { version: "2026.12.16" },
+    runtime: { version: "2026.12.20" },
     on() {},
     registerService() {},
   };
@@ -395,7 +395,7 @@ test("a heartbeat carries the hooks, the plugin's hash, the policy, the model an
     policy: { "tools.profile": "minimal" },
     model: "anthropic/m",
     runtime: "openclaw",
-    version: "2026.12.16",
+    version: "2026.12.20",
   });
 });
 
@@ -748,6 +748,10 @@ test("a failure is named by its kind, never by its text", () => {
   assert.equal(failureKind(copy("Selected model is at capacity. Try a different model")), "provider");
   assert.equal(failureKind(copy("Couldn't reach the AI service. Try again in a moment.")), "provider");
   assert.equal(failureKind(copy("Couldn't connect to the AI service. For details")), "provider");
+  // reworded in OpenClaw 2026.12.18 to 2026.12.20
+  assert.equal(failureKind(copy("This chat has more information than the model can accept at once. If your message is long, try a shorter version.")), "context");
+  assert.equal(failureKind(copy("Anthropic is limiting requests. Wait a moment and try again.")), "rate_limit");
+  assert.equal(failureKind(copy("The AI service is temporarily overloaded. Please try again in a moment.")), "provider");
   assert.equal(failureKind(undefined), "other");
 });
 
@@ -2639,6 +2643,7 @@ test("OpenClaw's notices are cancelled first, even while the chat is open", asyn
       "The Gateway restarted, but this run could not resume. boom Resolve this error, then send a new message to continue.",
       "I couldn\u2019t deliver my reply. Please ask again.",
       "Follow-up completed, but OpenClaw could not deliver it to the originating channel.",
+      "The Gateway restarted and I couldn't continue your last request. Some steps may already be done. Check them, then send your message again.",
     ];
     for (const notice of samples) {
       assert.ok(NOTICES.some((shape) => shape.test(notice.trim())), notice);
@@ -3672,6 +3677,9 @@ test("OpenClaw's false note that no reminder was set is taken off a reply (#774)
   const { core, hooks, admit, cleanup } = sending();
   const unset = "Note: I did not schedule a reminder in this turn, so this will not trigger automatically.";
   const none = "Note: I didn\u2019t create a reminder or automation in this turn. Check whether it already exists before asking me to schedule it.";
+  // as OpenClaw 2026.12.18 words the two
+  const alone = "Note: This reply won\u2019t trigger a reminder on its own.";
+  const created = "Note: OpenClaw didn\u2019t create a new reminder or automation. Check whether one already exists before scheduling another.";
   try {
     const ctx = { conversationId: "telegram:333061" };
     const left = async (run: string, text: string) => {
@@ -3692,6 +3700,10 @@ test("OpenClaw's false note that no reminder was set is taken off a reply (#774)
       "Which day?\n\nNote: I did not schedule a reminder in this turn because you gave no time. Tell me when.",
     ]) assert.equal(await left("note-own", own), own);
     assert.equal(await left("note-4", `Your reminder is set.\n\n${none.replace("\u2019", "'")}`), "Your reminder is set.");
+    assert.equal(await left("note-6", `I will remind you this evening.\n\n${alone}`), "I will remind you this evening.");
+    assert.equal(await left("note-7", `Your reminder is set.\n\n${created}`), "Your reminder is set.");
+    const why = "Done.\n\nNote: This reply won\u2019t trigger a reminder on its own. Tell me a time.";
+    assert.equal(await left("note-8", why), why);
     const started = performance.now();
     const hostile = `Done.\n\n${unset}${" ".repeat(100_000)}\nx`; // it was a second and more for a looser pattern
     await admit("note-5", "333061");
@@ -4944,7 +4956,7 @@ test("a day after a yes with a known form, only the secret alone is held back", 
 
 const CACHE = Symbol.for("openclaw.telegram.messageCacheBuckets");
 
-/** OpenClaw's own memory of Telegram messages, as its Telegram plugin keeps it (2026.12.16). */
+/** OpenClaw's own memory of Telegram messages, as its Telegram plugin keeps it (2026.12.20). */
 function messageCache(texts: Record<string, string>) {
   (globalThis as unknown as Record<symbol, unknown>)[Symbol.for("klepa-adapter.secrets")] = undefined; // another test's
   const messages = new Map(Object.entries(texts).map(([id, said]) => [`scope:default:${id}`, { sourceMessage: { text: said } }]));
@@ -5017,6 +5029,27 @@ test("joined messages leave OpenClaw's memory whatever their formatting", async 
   const event = { messageId: "21", senderId: "222222", sessionKey: MEMBER_SESSION, content: "**abcd** `efgh`\n_done_" };
   await hookHandlers(one, () => {}).before_dispatch(event, { conversationId: "222222" });
   assert.deepEqual(cache.left(), ["222222:19"]);
+  cleanup();
+  delete (globalThis as unknown as Record<symbol, unknown>)[CACHE];
+});
+
+test("a waiting message is answered as it was sent: OpenClaw finds no edit of it (#959)", async () => {
+  const cache = messageCache({ "222222:20": "hello" });
+  const { link: one, cleanup } = link(fakeCore(() => ({ ok: true })).post);
+  const say = (messageId: string) =>
+    hookHandlers(one, () => {}).before_dispatch({ messageId, senderId: "222222", sessionKey: MEMBER_SESSION, content: "hello" }, { conversationId: "222222" });
+  const node = (id: string) => cache.messages.get(`scope:default:${id}`) as unknown as Record<string, unknown>;
+  const edit = (id: string) => cache.messages.set(`scope:default:${id}`, { sourceMessage: { text: "hullo" }, editUpdateId: 7, senderId: "222222" } as never);
+
+  edit("222222:20"); // edited before Core heard of the message
+  await say("20");
+  assert.equal("editUpdateId" in node("222222:20"), false);
+  assert.equal(edit("222222:20"), cache.messages); // and while it waits; a Map all the same
+  assert.deepEqual(node("222222:20"), { sourceMessage: { text: "hullo" }, senderId: "222222" }); // the rest of it stays
+  await say("21"); // another message, by another load of the plugin
+  edit("222222:21");
+  assert.equal("editUpdateId" in node("222222:21"), false);
+  assert.deepEqual(cache.left(), ["222222:20", "222222:21"]);
   cleanup();
   delete (globalThis as unknown as Record<symbol, unknown>)[CACHE];
 });

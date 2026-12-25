@@ -1,6 +1,6 @@
 """#494 part C (spec 5.4): what a member's memory search runs on, in Klepa's program folder beside Node. llama.cpp's
 llama-server, which OpenClaw starts on loopback, and the EmbeddingGemma 2 model it embeds notes with; both pinned to
-the release and the checksum OpenClaw 2026.12.16 itself verifies, fetched like Node: downloaded only when missing,
+the release and the checksum OpenClaw 2026.12.20 itself verifies, fetched like Node: downloaded only when missing,
 checked against SHA-256 before use, unpacked with no file or link outside its folder.
 
 Without them (not fetched, or a file changed since) a member's search is keyword-only, and Core says so once

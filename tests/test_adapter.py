@@ -992,7 +992,7 @@ async def test_a_blocked_channel_turn_ends_so_its_row_has_no_live_run(channel):
 
 async def test_a_turn_openclaw_resumes_is_refused_in_silence_and_takes_no_message(channel):
     """After a gateway's death OpenClaw goes on with the cut turn in a run of a new id that names no chat and no sender
-    (2026.12.16). The replay answers the cut message; the one that waits behind it is not this run's either."""
+    (2026.12.20). The replay answers the cut message; the one that waits behind it is not this run's either."""
     adapter_server, adapter, conn, journal = channel
     channel_row(adapter_server, journal, 1, 10, "one")
     channel_row(adapter_server, journal, 2, 11, "two")
