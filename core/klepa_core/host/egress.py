@@ -33,6 +33,7 @@ DENIED_LOG_SECONDS = 600.0
 MAX_DENIED_LOGS_PER_HOUR = 60  # refusals of names that never repeat must not flood the log either
 # Lookups get threads of their own: a resolver that hangs must not take the threads that write Core's files.
 _DNS = ThreadPoolExecutor(max_workers=2, thread_name_prefix="klepa-dns")
+_TRANSLATED = ipaddress.ip_network("64:ff9b::/96")  # an IPv4 address in an IPv6 one, a private one too
 _HOP_BY_HOP = ("proxy-", "connection:", "keep-alive:")
 log = logging.getLogger("klepa_core")
 
@@ -70,6 +71,27 @@ def _public(address: str) -> bool:
         return ipaddress.ip_address(address).is_global
     except ValueError:
         return False
+
+
+def _source(address: str) -> str | None:
+    """The address this Mac would speak from to that one. Nothing is sent: a UDP socket only picks its way."""
+    family = socket.AF_INET6 if ":" in address else socket.AF_INET
+    with contextlib.suppress(OSError), socket.socket(family, socket.SOCK_DGRAM) as way:
+        way.connect((address, 9))
+        return str(way.getsockname()[0])
+    return None
+
+
+def at_home(address: str) -> bool:
+    """Whether an address may be a device of the family's own: with IPv6 those may have public ones. A home gets 56
+    bits or more of its own, and may have several networks in them, one for guests for instance."""
+    ip = ipaddress.ip_address(address)
+    if ip in _TRANSLATED:
+        return True
+    mine = _source(address)
+    return mine is not None and ipaddress.ip_address(mine) in ipaddress.ip_network(
+        f"{address}/{56 if ip.version == 6 else 24}", strict=False
+    )
 
 
 def _name(host: str) -> str:
@@ -111,6 +133,7 @@ class EgressProxy:
         max_clients: int = MAX_CLIENTS,
         idle_timeout: float = IDLE_TIMEOUT_SECONDS,
         quiet: bool = False,
+        own: Callable[[str], bool] | None = None,
     ) -> None:
         self.port = port
         self.allow = frozenset((_name(host), port) for host, port in allow)
@@ -122,6 +145,7 @@ class EgressProxy:
         self.max_clients = max_clients
         self.idle_timeout = idle_timeout
         self.quiet = quiet  # a module's: a stranger may have chosen the name, so no log holds it
+        self.own = own  # which public addresses are refused all the same: `at_home`, when a stranger chose the name
         self._clients = 0
         self._denied_at: dict[tuple[str, int, str], float] = {}
         self._denied_hour: list[float] = []
@@ -177,6 +201,8 @@ class EgressProxy:
             except (OSError, TimeoutError):
                 raise Refused("dns", 502) from None
             if not addresses or not all(_public(address) for address in addresses):
+                raise Refused("not_public")
+            if self.own is not None and any(map(self.own, addresses)):
                 raise Refused("not_public")
         else:
             raise Refused("not_allowed")  # before any DNS lookup
