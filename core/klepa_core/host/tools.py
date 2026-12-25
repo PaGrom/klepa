@@ -43,6 +43,7 @@ from ..recurrence import WEEKDAY_NAMES
 from ..reminders import Reminders
 from ..search import find, reindex_page
 from ..signing import canonical_json
+from ..still_says import named, still_says
 from ..week import Week, WeekRefused
 from ..workflows import STEP_KINDS
 from .answers import QuickAnswers
@@ -971,6 +972,11 @@ FAMILY_HAS_IT = (
     "; the family's memory has this from the record already (fact:{key}: {said}). If that tells the same, say so and "
     "ask whether to forget it there"
 )
+STILL_SAID = (  # #944
+    "; the family still reads it in {things}. Take just that out of each text now (plan with text, matter with title "
+    "or notes: the words that are left as they are, nothing else changed); if that is refused or it is a thing's own "
+    "date, say in the line where it still stands, and never say that it is out of the family's memory while it does"
+)
 KEPT_BEFORE = (
     "they keep this from the record to themselves ({said}): it stays so. If you meant another fact, quote only its own "
     "words. "
@@ -996,6 +1002,12 @@ def _for_everyone(box: ToolBox, caller: Caller, source: int) -> bool:
     said = [box.messages.text(caller.chat_id, message, telegram_id, strict=True)
             for message in {caller.message_id, source} if message is not None]  # fmt: skip
     return any(text is not None and says_for_all(text) for text in said)
+
+
+def _still_said(box: ToolBox, caller: Caller, record: str, fact: Said) -> str:
+    """#944: which things the family sees tell a fact of a family record that is no longer to be theirs."""
+    found = still_says(box.conn, record, fact, set(box.members.values()) - {caller.person_id})
+    return STILL_SAID.format(things=named(found)) if found else ""
 
 
 def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -1103,6 +1115,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         answer["say"] = OF_A_SHARED_RECORD
         if family_has is not None:
             answer["say"] += FAMILY_HAS_IT.format(key=family_has[0], said=family_has[1].statement)
+        answer["say"] += _still_said(box, caller, str(row["id"]), said)
     return answer
 
 
@@ -1539,6 +1552,8 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     undo = params.get("undo", False)
     if ("item" in params) == ("words" in params) or (undo and "words" in params):
         raise ToolRefused("give item or words, not both; undo takes the item")
+    kind, _, key = str(params.get("item", "")).partition(":")
+    fact = knowledge.fact(["shared"], key) if kind == "fact" and not undo else None
     try:
         if "words" in params:
             params = params | {"item": _forget_words(box, caller, params["words"])}
@@ -1551,11 +1566,16 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         raise ToolRefused(str(exc)) from None
     if undo:
         return {"status": "restored", "item": params["item"]}
-    return {
+    done = {
         "status": "hidden",
         "item": params["item"],
         "note": "out of use from now on; the notes are cleaned in the background",
     }
+    if fact is not None and fact["source_kind"] == "record":
+        said = Said(*(fact[one] for one in ("statement", "quote", "field_kind", "field_value", "repeat")))
+        still = _still_said(box, caller, str(fact["source_evidence_id"]), said)
+        done |= {"say": still.removeprefix("; ")} if still else {}
+    return done
 
 
 def _job_kind(row: sqlite3.Row) -> str | None:

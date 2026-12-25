@@ -6,13 +6,16 @@ import pytest
 
 from klepa_core.called import asks, asks_for, called, called_all, is_name_of, is_of_noting, only_says, says_for_all
 from klepa_core.host.tools import _stems, names, same_but_for_the_time
-from klepa_core.kept import day_word, span, times
+from klepa_core.kept import day_word, span, timeless, times
 from klepa_core.locale import available_locales, load_locale
 from klepa_core.modules.bundle import read_bundle
 from klepa_core.modules.card import Card
 from klepa_core.modules.desk import SHIPPED, ships
 from klepa_core.search import find, index_names, index_pages
 from klepa_core.spaces import is_private_caption
+from test_moved_by_a_filing import filing, texts, there
+from test_notice_after_chat import chat  # noqa: F401  (fixture)
+from test_plan_tools import box, mem  # noqa: F401  (fixtures)
 
 
 @pytest.mark.parametrize(
@@ -196,7 +199,9 @@ def test_a_reading_saves_a_dense_cyrillic_page_in_one_part(core_db, tmp_path):
     cfg, conn, _ = core_db
     persons = {member.telegram_id: member.person_id for member in cfg.members}
     names = {member.person_id: member.name for member in cfg.members}
-    box = ToolBox(conn, b"k" * 32, persons, names, Outbox(conn, None, EventLog(conn), bot="family"), tmp_path / "in")
+    box = ToolBox(  # noqa: F811
+        conn, b"k" * 32, persons, names, Outbox(conn, None, EventLog(conn), bot="family"), tmp_path / "in"
+    )
     box.readers = {reader_of(space): space for space in SPACES}
     photo(conn, "p1", "owner")
     reading_run(conn, "p1", 1, "shared")
@@ -974,3 +979,48 @@ def test_one_with_other_words_is_not(said, old, new):
 def test_a_word_of_writing_down_names_no_thing(word, noting):
     """#743: "do not forget to write down my plane" names the plane alone."""
     assert is_of_noting(word) is noting
+
+
+@pytest.mark.parametrize(
+    ("text", "left"),
+    [
+        (
+            "Приём у стоматолога, 29 декабря в 15:00, кабинет 12. Взять карту.",
+            "Приём у стоматолога, кабинет 12. Взять карту.",
+        ),
+        ("Приём у стоматолога во вторник, 29 декабря 2026 г., в 15:00", "Приём у стоматолога"),
+        ("🦷 Приём у стоматолога 29.12.2026 в 15:00", "🦷 Приём у стоматолога"),
+        ("Оплатить аренду до 29 декабря", "Оплатить аренду"),
+        ("Прийом у стоматолога, 29 грудня о 15:00, кабінет 12", "Прийом у стоматолога, кабінет 12"),
+        ("Pregled kod zubara, utorak, 29. decembar u 15:00, soba 12", "Pregled kod zubara, soba 12"),
+        ("Pregled kod zubara 29.12. u 15:00", "Pregled kod zubara"),
+        ("Юбилей, 29 декабря 1990", "Юбилей, 29 декабря 1990"),
+        ("Кабинет 29, 15 декабря", "Кабинет 29, 15 декабря"),
+    ],
+)
+def test_a_things_own_day_goes_out_of_its_name(text, left):
+    """#943: in every language a family writes in."""
+    assert timeless(text, [date(2026, 12, 29)], ["15:00"]) == left
+
+
+@pytest.mark.parametrize(
+    ("code", "line"),
+    [
+        (
+            "ru",
+            "Перенесла по новому документу: «🦷 Приём у стоматолога», теперь 5 февраля в 10:00. "
+            "Напомню 4 февраля в 19:00.",
+        ),
+        (
+            "en",
+            "Moved, by a new document: “🦷 Приём у стоматолога” is now on 5 February at 10:00. "
+            "I will remind you on 4 February at 19:00.",
+        ),
+    ],
+)
+def test_the_line_of_a_move_says_the_day_once(chat, code, line):  # noqa: F811
+    """#943, as the walk through 0.3.89 found it: the name they knew, the new day, and nothing twice."""
+    visit = there(chat, text="🦷 Приём у стоматолога")
+    chat.notices.locale = load_locale(code)
+    filing(chat, {"id": visit, "date": "2027-02-05", "text": "Приём у стоматолога, кабинет 12. Взять карту"}, said=None)
+    assert [text for _, text in texts(chat)] == [line]

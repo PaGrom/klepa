@@ -114,3 +114,16 @@ def test_a_name_a_person_gave_since_is_the_one_told(chat):  # noqa: F811
     filing(chat, {"id": visit, "date": "2027-02-05", "text": "Appointment, room 12"}, said=None)
     says(chat, "it is the clinic", ("plan", {"id": visit, "text": "Clinic"}), who=MEMBER)
     assert [(who, "“Clinic”" in text) for who, text in texts(chat)] == [(OWNER, True)]
+
+
+@pytest.mark.parametrize("private", [False, True])
+def test_a_move_takes_the_old_day_out_of_an_older_name(chat, private):  # noqa: F811
+    """One filed before this rule would say the old day for good; a personal record may move it too, and gives no
+    words."""
+    visit = there(chat, text="Dentist 3 February at 10:00, room 12")
+    extraction, run = starts(chat, private=private)
+    assert call(chat.box, "plan", {"id": visit, "date": "2027-02-05"}, run_id=run)["status"] == "changed"
+    ends(chat, extraction, run)
+    assert [tuple(row) for row in chat.conn.execute("SELECT text FROM item UNION SELECT text FROM reminder")] == [
+        ("Dentist, room 12",)
+    ]

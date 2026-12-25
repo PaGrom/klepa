@@ -47,6 +47,7 @@ from ..reminders import (
     past_end,
     set_at_once,
 )
+from ..still_says import only_without_it
 from ..week import taken_off
 from . import tools
 from .messages import session_start
@@ -1084,7 +1085,8 @@ def _unasked(
     """Which reminders for others the change would give new words, or bring sooner, though the person's own message does
     not name them, in a turn that saw a record or a forward. Free is what only their own words changed ("and milk
     too"), another time of a reminder of their own (#805), and another hour of a thing they name ("move the dentist to
-    six"), but not right now. Each is judged by its own words, as the thing may have a letter's already, from a call
+    six"), but not right now; and in a reminder they set themself, a text with only a fact taken out that they keep to
+    themselves (#944). Each is judged by its own words, as the thing may have a letter's already, from a call
     before. `anew`: those set once more with the thing's text."""
     reminders, old_text = _reminders(box), str(item["text"])
     if caller.filing is not None or not _saw_a_record(box, caller):
@@ -1102,7 +1104,8 @@ def _unasked(
         entry = moved.get(int(old["id"]))
         was = str(old["text"])
         takes = (renamed or int(old["id"]) in anew) and not _same_text(text, was)
-        if takes and not any(only_says(one, was, text) for one in said):
+        less = str(old["created_by"]) == caller.person_id and only_without_it(box.conn, caller.person_id, was, text)
+        if takes and not less and not any(only_says(one, was, text) for one in said):
             found.words.add(int(old["id"]))
             if entry is not None or old["next_due"] is not None or reminders.still_again(int(old["id"])):
                 found.who += others
@@ -1111,7 +1114,10 @@ def _unasked(
             if not own and not (named and not _is_now(reminders, entry)):
                 found.sooner.add(int(old["id"]))
                 found.who += others
-    found.theirs = not found.words and any(only_says(one, old_text, text) for one in said)
+    found.theirs = not found.words and (
+        any(only_says(one, old_text, text) for one in said)
+        or only_without_it(box.conn, caller.person_id, old_text, text)
+    )
     return found
 
 
@@ -1881,6 +1887,11 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         if row["space_id"] == "shared":
             _keeps_words(caller)
         _no_day_in_text(caller, text, (day, until), item_clock)
+    elif caller.filing is not None:  # an older name with its day in it would say the old one for good (#943)
+        ends = {date.fromisoformat(str(row[one])) for one in ("on_date", "end_date") if row[one] is not None}
+        hour = None if item_clock is None or not item_clock.exact else f"{item_clock.at:%H:%M}"
+        if not ends <= {day, until} or row["at_time"] not in (None, hour):
+            text = timeless(text, ends, [] if row["at_time"] is None else [str(row["at_time"])])
     if caller.filing is not None and matter is not None:
         _filing_space(caller, matter)
     fact = _deadline_fact(box, caller, params["fact"]) if "fact" in params else None

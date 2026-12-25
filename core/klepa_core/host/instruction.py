@@ -219,10 +219,10 @@ its id and this record's period only; another due day for that period is its due
 so, or, when they do not say whose it is, when it names travellers and none could be of the family (children and \
 relatives are; a name may stand in full or in another alphabet): one event for their arrival, the last on the way \
 here, with its time, its flight or train number in the text, and one for the day they leave when the record gives it, \
-never their departure on the way here; no remind, unless the words say who meets them and this is a fresh filing in the \
-family space: then for that person, the evening before. Neither, by the words (cancelled, an old one, somebody's to \
-keep): link the record, add nothing. Any other is a trip of the family: the departures, reminded the evening before, \
-for the sender only, unless a fresh family record names both.
+never their departure on the way here; no remind, unless the words say who meets them and this is a fresh filing in \
+the family space: then for that person, the evening before. Neither, by the words (cancelled, an old one, somebody's \
+to keep): link the record, add nothing. Any other is a trip of the family: the departures, reminded the evening \
+before, for the sender only, unless a fresh family record names both.
 - An item's text says what it is, never its own day or hour: date and time hold them, and they may move.
 - Other dates by their sense, by part of the day: an appointment the evening before, a renewal a month before; for \
 the sender only, unless a fresh family record concerns both.
