@@ -158,6 +158,24 @@ TEXT_KEYS = (
     "days_day",
     "days_month",
     "days_more",
+    "day_plain",
+    "day_on",
+    "day_today",
+    "day_at",
+    "day_from",
+    "day_from_second",  # "from the 2nd" has a word of its own in some languages
+    "day_span",
+    "day_repeats",
+    "day_repeats_until",
+    "filed_moved",
+    "filed_new_reminders",
+    "filed_new_due",
+    "filed_remind_you",
+    "filed_remind_who",
+    "filed_remind_several",
+    "filed_remind_none",
+    "filed_remind_not_you",
+    "filed_not_yours",
     "filed_reminds",
     "unfiled",  # #646: what Klepa could not finish filing
     "unfiled_named",
@@ -256,6 +274,42 @@ TEXT_FIELDS: dict[str, tuple[str, ...]] = {
     "days_day": ("day",),
     "days_month": ("days", "month"),
     "days_more": ("when",),
+    "day_plain": (
+        "day",
+        "month",
+    ),
+    "day_on": ("day",),
+    "day_at": (
+        "day",
+        "time",
+    ),
+    "day_from": ("day",),
+    "day_from_second": ("day",),
+    "day_span": (
+        "first",
+        "last",
+    ),
+    "day_repeats": ("when",),
+    "day_repeats_until": ("when", "last"),
+    "filed_moved": (
+        "name",
+        "when",
+    ),
+    "filed_new_reminders": (
+        "name",
+        "when",
+    ),
+    "filed_new_due": (
+        "name",
+        "when",
+    ),
+    "filed_remind_you": ("when",),
+    "filed_remind_several": ("who", "when"),
+    "filed_remind_who": (
+        "who",
+        "when",
+    ),
+    "filed_not_yours": ("name",),
     "filed_reminds": ("times",),
     "unfiled_named": ("files",),
     "cancelled_named": ("what",),
@@ -571,6 +625,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_notes_still_off": ("klepa", "config"),
     "alert_jobs_not_starting": ("klepa", "config"),
     "alert_botapi_down": (),
+    "alert_notice_set_aside": (),
 }
 # Background reading's progress (2026-12-01): each text and the fields it must name; units after a number ("21
 # pages") and after "of N" ("of 21 pages"), whose form some languages choose by N differently.
