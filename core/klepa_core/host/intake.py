@@ -29,7 +29,7 @@ from ..aio import wake_or_stop
 from ..botapi import LOCAL_MAX_BYTES
 from ..buttons import button_id
 from ..gatekeeper.service import CHANNEL_FILE, OVERSIZE_FILE, UNREAD_ALBUM, Gatekeeper, taken_at_dispatch
-from ..journal import InboundJournal, message_of, thread_of
+from ..journal import InboundJournal, is_press, message_of, thread_of
 from ..locale import pointing_words
 from ..topics import CHAT, tab_of, topic_purpose
 from .adapter import as_id
@@ -403,8 +403,10 @@ class ChannelIntake:
         the file's turn, which takes it (host/files.py), at most FILE_HOLD_SECONDS; a cancelled batch lets it go on
         alone. Klepa's tab and the chat itself are one conversation (#718): a text in one waits for a file in the other,
         and then has a turn of its own behind the file's, for its answer goes where it was asked. So does any text while
-        the files' turn is being started, which takes seconds; `started`: it was."""
-        if row["kind"] != "text" or self._hold_over(row):
+        the files' turn is being started, which takes seconds; `started`: it was. A press of a quick answer waits for
+        none (#385): no turn had the file yet, so its question is of a turn without it, and a button is to work at
+        once."""
+        if row["kind"] != "text" or self._hold_over(row) or self._press(row):
             return False
         if int(row["chat_id"]) in self.starting and not started:
             return True
@@ -414,6 +416,9 @@ class ChannelIntake:
         """#733: another file of the sender's, sent after this one and before the text, is still on its way to its own
         turn: the text goes with that one."""
         return not self._hold_over(row) and self._file_before(row, after=file)
+
+    def _press(self, row: sqlite3.Row) -> bool:
+        return is_press(self.journal.get(int(row["source_update_id"])))
 
     def _file_before(self, row: sqlite3.Row, after: int = 0) -> bool:
         chat, sender, message_id = int(row["chat_id"]), int(row["sender_id"]), int(row["message_id"])
@@ -456,7 +461,7 @@ class ChannelIntake:
             "host_message_id = ? LIMIT 1",
             (row["id"], row["id"]),
         ).fetchone()
-        if row["spooled_at"] is None or ran is not None:
+        if row["spooled_at"] is None or ran is not None or self._press(row):
             return False
         if int(row["chat_id"]) in self.starting:  # it starts right behind the files whose turn starts just now
             return True

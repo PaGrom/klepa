@@ -3094,6 +3094,57 @@ async def test_channel_a_press_during_a_slow_turn_is_answered_at_once(stand_args
         assert not any("ANSWER to slow question" in text for text in live.sent())  # answered before the turn ended
 
 
+@pytest.mark.parametrize("when", ["while the model thinks", "while its answer is being sent"])
+async def test_channel_a_quick_answer_pressed_during_a_live_turn_goes_behind_it(stand_args, fake_model, when):
+    """#385: Core starts the turn of a press at once. The gateway runs it behind the live turn of the same session, and
+    an answer in several messages is not cut by the next one's."""
+
+    def script(request):
+        if request.human == "first" and not request.tool_results:
+            return fakemodel.Call("klepa__offer_answers", {"answers": ["Tonight", "Tomorrow"]}, delay=4)
+        if request.human == "first":
+            return fakemodel.Say("QUESTION")
+        if request.human == "second":
+            return fakemodel.Say("BEGIN " + "word " * 1300 + "END", delay=10 if when.endswith("thinks") else 1)
+        return fakemodel.Say(f"ANSWER to {request.human}")
+
+    fake_model.script = script
+    send = stand_args[2]._send_message
+
+    async def slowly(params):
+        if "word word" in params.get("text", ""):
+            await asyncio.sleep(3)  # a part of the long answer is three seconds on its way
+        return await send(params)
+
+    stand_args[2]._send_message = slowly
+    async with channel_stand(stand_args, fake_model, kept=True) as live:
+        await channel_open(live)
+        live.telegram.add_text(MEMBER, "first")
+        await wait_until(lambda: any(r.human == "first" for r in fake_model.requests), timeout=60)
+        live.telegram.add_text(MEMBER, "second")  # behind the first: it takes the buttons of what was asked before it
+        await wait_until(lambda: live.telegram.unbuttoned and "QUESTION" in live.sent(), timeout=60)
+        question = next(one for one in live.telegram.sent if one["params"].get("text") == "QUESTION")
+        data = live.telegram.unbuttoned[0]["reply_markup"]["inline_keyboard"][0][1]["callback_data"]
+        if when.endswith("thinks"):
+            await wait_until(lambda: any(r.human == "second" for r in fake_model.requests), timeout=60)
+        else:
+            await wait_until(lambda: any(text.startswith("BEGIN") for text in live.sent()), timeout=60)
+        assert not any(text.endswith("END") for text in live.sent())
+        live.telegram.press(MEMBER, question["message"], data)
+        started = "SELECT 1 FROM host_run r JOIN host_message m ON m.id = r.host_message_id WHERE m.message_id = ?"
+        await wait_until(lambda: query(live.cfg, started, question["message"]["message_id"]), timeout=20)
+        assert not any(text.endswith("END") for text in live.sent())  # Core did not wait: the order is the gateway's
+        await wait_until(lambda: any(text.startswith("ANSWER to") for text in live.sent()), timeout=120)
+        await asyncio.sleep(5)
+        said = live.sent()[live.sent().index("QUESTION") + 1 :]
+        assert said[0].startswith("BEGIN"), said
+        assert said[-2].endswith("END"), said
+        assert said[-1].startswith("ANSWER to"), said
+        assert said[-1].endswith("Tomorrow"), said
+        assert len(said) == 4  # the three parts and the press's own answer, each once
+        assert unanswered_texts(live) == 0
+
+
 # ---- channel mode (v3 phase 1b-4): background units are agent-RPC jobs on their own sessions ----
 def channel_readers_stand(stand_args, fake_model, tmp_path, more="", album_quiet=0.3, kept=False):
     readers = processing_section(processing_config(tmp_path / "readers"))
