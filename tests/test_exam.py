@@ -262,6 +262,13 @@ def test_what_was_filed_is_told_minutes_later_and_need_not_count_as_an_answer():
     assert check({"kind": "messages", "after": 1, "count": 1, "filing": False}, chat, database()).ok
 
 
+@pytest.mark.parametrize(("ids", "right"), [((8, 9), True), ((9, 8), False), ((9,), False), ((), False)])
+def test_what_was_filed_is_told_before_its_reminder_by_the_order_in_the_chat(ids, right):
+    came = [Shown(210.0, 1, None, "text", "x", message={"message_id": number}) for number in ids]  # in one second
+    chat = Played((100.0, 200.0), NOW, tuple(came), None, filings=frozenset({8}))
+    assert check({"kind": "told_first", "after": 2}, chat, database()).ok == right
+
+
 def test_what_is_to_come_what_is_paid_and_what_the_family_can_see():
     conn, chat = database(), played(shown(150.0, "The appointment still says it."), sent=(100.0,))
     at = datetime(2026, 5, 5, 7, 0, tzinfo=NOW.tzinfo).timestamp()

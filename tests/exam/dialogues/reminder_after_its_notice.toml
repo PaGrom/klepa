@@ -36,6 +36,7 @@ count = 1
 
 [[check]]
 kind = "told_first"
+after = 2
 
 [[check]]
 kind = "messages"

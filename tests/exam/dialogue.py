@@ -37,11 +37,12 @@ CHECKS: dict[str, set[str]] = {
     "shared": {"any", "after", "unless", *_COUNTS},  # things of the family that hold it; `unless` she says so
     "fired": _COUNTS,
     "worded": _COUNTS,
-    "told_first": set(),  # what a filing added was told of before its reminder came
+    "told_first": {"after"},  # what a filing added was told of before its reminder came
 }
 _SAID = {"after", "any"}
 NEEDS = {"says": _SAID, "never": _SAID, "once": _SAID, "order": _SAID, "place": {"after", "place"},
-         "messages": {"after"}, "asks": {"after"}, "fact": {"any"}, "shared": {"any"}}  # fmt: skip
+         "messages": {"after"}, "asks": {"after"}, "fact": {"any"}, "shared": {"any"},
+         "told_first": {"after"}}  # fmt: skip
 WORDS = ("any", "text", "unless")  # of a check: patterns, in the dialogue's language
 _PLACEHOLDER = re.compile(r"\{(time|date|iso|weekday|dayname|day|said)([+-]\d+)?\}")
 

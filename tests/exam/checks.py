@@ -200,14 +200,12 @@ def check(one: dict[str, Any], played: Played, conn: sqlite3.Connection) -> Verd
         told = "unless" in one and _any(one["unless"], [m.text for m in after(played, int(one["after"]))]) is not None
         what = f"the family's things that say {one['any']}: {_wanted(one)}" + (", or she says so" * ("unless" in one))
         return Verdict(what, _count(one, len(holding)) or told, f"{holding}{', and she says so' if told else ''}")
-    if kind == "told_first":
-        rows = conn.execute(
-            "SELECT f.created_at, (SELECT MIN(n.created_at) FROM filing_notice n, json_each(n.effects) j "
-            "WHERE j.value = e.id) FROM reminder_firing f JOIN reminder r ON r.id = f.reminder_id "
-            "JOIN filing_effect e ON e.item_id = r.item_id AND e.kind = 'added'"
-        ).fetchall()
-        ok = bool(rows) and all(told is not None and told <= came for came, told in rows)
-        return Verdict(
-            "told of what was filed before its reminder came", ok, str([f"{r[1]} then {r[0]}" for r in rows])
-        )
+    if kind == "told_first":  # as it came in the chat: Core writes both rows in one moment, in either order
+        step = int(one["after"])
+        came = [message.message.get("message_id") in played.filings for message in after(played, step)]
+        before = [message for message in played.shown if message.at < played.sent[step - 1]]
+        told = any(message.message.get("message_id") in played.filings for message in before)
+        ok = bool(came) and (told or came[0])
+        found = ["what was filed" if filing else "another" for filing in came]
+        return Verdict("told of what was filed before its reminder came", ok, str(found))
     raise ValueError(f"no check is called {kind}")
