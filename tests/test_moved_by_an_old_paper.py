@@ -272,6 +272,18 @@ def test_the_new_papers_words_hide_no_loss_of_the_old_one(chat):  # noqa: F811
     assert "I will not remind you of it any more." in dict(ticks(chat, 200))[OWNER]
 
 
+def test_nor_in_the_notice_of_a_paper_about_something_else(chat):  # noqa: F811
+    visit = there(chat, **other("both"))
+    at(chat, 2027, 1, 17, 12)
+    chat.conn.execute("UPDATE item SET person_at = NULL")
+    files(chat, {"id": visit, **EVENING})  # the owner's record: it reminds the member no more
+    fresh(chat, {"id": visit, "date": "2027-02-06"}, said="The dentist is on 6 February at 10:00 now.")
+    fresh(chat, CONCERT | EVENING, said="I added the concert.", sender="member")
+    text = dict(ticks(chat, 200))[MEMBER]
+    assert "I will not remind you of it any more." in text
+    assert "I added the concert." in text
+
+
 def test_nor_the_last_day_it_gave(chat, visit):  # noqa: F811
     files(chat, {"id": visit, "until": "2027-02-08"})
     fresh(chat, {"id": visit, "date": "2027-02-06"}, said="The dentist is on 6 February at 10:00 now.")
