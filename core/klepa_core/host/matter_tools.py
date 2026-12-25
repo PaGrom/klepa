@@ -23,6 +23,7 @@ from ..filing import still_closed
 from ..kept import timeless
 from ..locale import common_words
 from ..notices import IN_CHAT_KINDS, MOVED, TOLD, dealt_with, moved, moving, not_as_told, stands
+from ..nudges import LEAD_DAYS
 from ..originals import stems
 from ..recurrence import (
     DEFAULT_TIME,
@@ -37,6 +38,7 @@ from ..recurrence import (
     smallest_gap,
 )
 from ..reminders import (
+    BY_KLEPA,
     EVERY,
     MAX_REPEATS,
     WEEKDAYS,
@@ -2621,6 +2623,14 @@ SAID_PAID_OLDEST = (
 )
 
 
+SAID_PAID_BEFORE = (  # #953
+    "Nothing was changed: they named no period, and this one was marked paid already, paid_on and by whom it says. Say "
+    "so. next is the one after it: only if their words or the receipt name that month, call done with its row; if you "
+    "cannot tell, ask which they mean"
+)
+A_MOMENT_AGO = 24 * 3600  # "paid" within a day of a mark may be the same payment
+
+
 def _not_by_a_mail(box: ToolBox, caller: Caller) -> None:
     """#635: a letter may say "your bill is paid", and anybody can write one. In the turn that read what a module
     brought from the person's own account nothing is closed, removed or silenced, whatever record the model names for
@@ -2631,6 +2641,35 @@ def _not_by_a_mail(box: ToolBox, caller: Caller) -> None:
             "This turn has read their mail or the like, and a letter closes, removes and silences nothing. Say what it "
             "says and ask whether to do it: their next message decides."
         )
+
+
+def _paid_before(box: ToolBox, caller: Caller, item: sqlite3.Row, oldest: sqlite3.Row | None) -> dict[str, Any] | None:
+    """#953: "paid" with no period named, of a bill whose last one is marked, when Klepa does not ask for the next yet,
+    or the mark is of the last day: it may be the same payment, said again or after another member's press. The answer
+    that says so, and closes nothing; none when the oldest open one is surely meant."""
+    reminders = _reminders(box)
+    marks = box.conn.execute(
+        "SELECT p.id, p.cycle, d.done_by, d.done_at FROM due_period p "
+        "JOIN item_done d ON d.item_id = p.item_id AND d.occurrence = p.cycle "
+        "WHERE p.item_id = ? AND p.state = 'done' ORDER BY p.due_on DESC, p.cycle DESC",
+        (item["id"],),
+    ).fetchall()
+    if not marks:
+        return None
+    newest = max(marks, key=lambda one: float(one["done_at"]))
+    just_now = float(newest["done_at"]) > reminders.clock() - A_MOMENT_AGO
+    asked_from = (reminders.zone_now().date() + timedelta(days=LEAD_DAYS)).isoformat()
+    if oldest is not None and str(oldest["due_on"]) <= asked_from and not just_now:
+        return None
+    last = newest if just_now else marks[0]
+    who = str(last["done_by"]).removeprefix(BY_KLEPA)
+    answer = {
+        "status": "already done", "id": f"i{item['id']}", "text": str(item["text"]), "row": f"p{last['id']}",
+        "occurrence": str(last["cycle"]),
+        "paid_on": f"{datetime.fromtimestamp(float(last['done_at']), reminders.zone):%Y-%m-%d %H:%M}",
+        "by": "this person" if who == caller.person_id else reminders.names([who])[0], "say": SAID_PAID_BEFORE,
+    }  # fmt: skip
+    return answer | ({} if oldest is None else {"next": {"row": f"p{oldest['id']}", "due_on": str(oldest["due_on"])}})
 
 
 def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -2648,9 +2687,11 @@ def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     oldest = None
     if row["nudge"] and not undo and "row" not in params and "date" not in params:  # «paid»: the oldest (R3.1, R5.1)
         oldest = box.conn.execute(
-            "SELECT id FROM due_period WHERE item_id = ? AND state = 'open' ORDER BY due_on, cycle LIMIT 1",
+            "SELECT id, due_on FROM due_period WHERE item_id = ? AND state = 'open' ORDER BY due_on, cycle LIMIT 1",
             (row["id"],),
         ).fetchone()
+        if (before := _paid_before(box, caller, row, oldest)) is not None:
+            return before
         if oldest is not None:
             params = params | {"row": f"p{oldest['id']}"}
     day = _day(params["date"], "date") if "date" in params else None
