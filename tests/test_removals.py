@@ -42,13 +42,38 @@ def test_a_word_is_known_in_another_form_and_an_acronym_by_itself(box):  # noqa:
     assert [call(box, "drop", {"id": item})["status"] for item in ids] == ["dropped"] * 3
 
 
-def test_at_most_five_named_items_go_in_one_message(box):  # noqa: F811
-    turn(box, OWNER, "run-1", "remove the garage, the oven, the piano, the garden, the tyres and the fridge", 10)
-    ids = items(box, *(f"Check the {what}" for what in ("garage", "oven", "piano", "garden", "tyres", "fridge")))
-    for item in ids[:5]:
+SEVEN = "Remove the oven, the bread, the flowers, the call to the repairman, the rubbish, the school and the tyres"
+
+
+@pytest.mark.parametrize("backwards", [False, True])
+def test_all_that_a_message_names_goes_whatever_the_number(box, backwards):  # noqa: F811
+    """#942: seven were named, five went, and two needed a press."""
+    turn(box, OWNER, "run-1", SEVEN, 10)
+    ids = items(box, "Check the oven", "Buy bread", "Water the flowers", "Call the repairman", "Take out the rubbish",
+                "Pay the school", "Change the tyres", "Call granny")  # fmt: skip
+    named = ids[6::-1] if backwards else ids[:7]
+    assert [call(box, "drop", {"id": item})["status"] for item in named] == ["dropped"] * 7
+    with pytest.raises(ToolRefused, match="One removal per message"):  # not named, however many went
+        call(box, "drop", {"id": ids[7]})
+
+
+def test_what_is_asked_about_is_not_said_to_have_failed(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "cancel all my reminders", 10)
+    first, second = items(box, "dentist", "tea")
+    call(box, "drop", {"id": first})
+    with pytest.raises(ToolRefused, match="never that it could not be removed"):
+        call(box, "drop", {"id": second})
+
+
+def test_a_word_shared_by_many_names_none_after_others_went_by_name(box):  # noqa: F811
+    """With no number to stop at, it is still what the message names."""
+    turn(box, OWNER, "run-1", SEVEN + ", and the birthdays", 10)
+    named = items(box, "Check the oven", "Buy bread", "Water the flowers", "Call the repairman", "Take out the rubbish")
+    births = items(box, *(f"Birthday of {who}" for who in ("Ann", "Bob", "Kim", "Lee", "Max", "Zoe")))
+    for item in named:
         call(box, "drop", {"id": item})
     with pytest.raises(ToolRefused, match="One removal per message"):
-        call(box, "drop", {"id": ids[5]})
+        call(box, "drop", {"id": births[0]})
 
 
 @pytest.mark.parametrize(

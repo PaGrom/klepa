@@ -468,7 +468,8 @@ class ToolBox:
 
     def _more_may_go(self, tool: Tool, caller: Caller, params: dict[str, Any], along: bool) -> bool:
         """A removal after the turn's first: the person's own message (not a forwarded one, not a file) holds a word of
-        what goes, one that few on its list hold, and few have gone yet; or it is one thing with what went (`along`)."""
+        what goes, one that few on its list hold, however many have gone (#942); or it is one thing with what went
+        (`along`)."""
         try:
             said = _own_message(self, caller, {}).text
         except ToolRefused:
@@ -476,12 +477,12 @@ class ToolBox:
         if along:
             return True
         found = None if tool.named is None else tool.named(self, caller, params)
-        if found is None or self._removed(caller.run_id) >= NAMED_REMOVALS:
+        if found is None:
             return False
         what, listed, whose = found
         if whose and not asks_for(said, whose):  # "I have finished my drops" ends nobody else's (#811)
             return False
-        return any(sum(bool(names(word, text)) for text in listed) <= NAMED_REMOVALS for word in names(said, what))
+        return any(sum(bool(names(word, text)) for text in listed) <= NAMED_BY_A_WORD for word in names(said, what))
 
     def _remembered(self, run_id: str) -> int:
         return int(
@@ -1106,7 +1107,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     return answer
 
 
-NAMED_REMOVALS = 5  # in one message, all told: a list is not emptied by one word its items share
+NAMED_BY_A_WORD = 5  # a word more things share is a kind of thing and names none: it does not empty a list
 
 
 def _plain(text: str) -> list[str]:
@@ -1177,8 +1178,9 @@ def same_but_for_the_time(one: str, other: str, at: tuple[str | None, str | None
 
 
 ONE_AT_A_TIME = (
-    "One removal per message of the person's, but for what their own words name (the owner's rule): name the next one "
-    "and ask, with offer_answers (e.g. Cancel / Keep); their answer is a new message and allows the next"
+    "One removal per message of the person's, but for what their own words name (the owner's rule), and they do not "
+    "plainly name this one: name it and ask, with offer_answers (e.g. Cancel / Keep); their answer is a new message "
+    "and allows the next. Say that you ask to be sure, never that it could not be removed"
 )
 
 
