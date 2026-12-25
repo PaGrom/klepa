@@ -6,11 +6,13 @@ without a word to Core. A notes folder in it is enough, an empty one too, and Op
 
 So Core makes that folder each time it prepares the gateway's files, and looks after it while the gateway runs, before
 the ledger tells anybody that a message was lost. What OpenClaw refused meanwhile is run again, and the owner reads
-whose notes are gone.
+whose notes are gone. So they do of notes deleted while Klepa was stopped: a small file beside a member's workspace,
+`seen-m<k>`, says that Core has seen something in it. It is in no snapshot, so a restore on a new Mac is no loss.
 """
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import sqlite3
@@ -59,6 +61,10 @@ def make_notes_folder(workspace: Path) -> str | None:
     return None
 
 
+def _seen(workspace: Path) -> Path:
+    return workspace.with_name(workspace.name.replace("workspace", "seen", 1))
+
+
 class Workspaces:
     """`folders`: each agent's workspace. `people`: the name of the member an agent is of; the main agent has no notes
     about anybody."""
@@ -83,18 +89,27 @@ class Workspaces:
         self.clock = clock
         self._mended: dict[str, float] = {}  # agent: since when its folder is back, while a refused run may be left
         self._warned: set[str] = set()
+        self._marked: set[str] = set()
+
+    def at_start(self) -> None:
+        """Before the gateway's files are prepared, which puts the folder back without a word."""
+        self._mend({agent: folder for agent, folder in self.folders.items() if os.path.lexists(_seen(folder))})
 
     def mend(self) -> None:
         """Only while the gateway runs: before, a new member's workspace is not made yet."""
+        self._mend(self.folders)
+
+    def _mend(self, folders: Mapping[str, Path]) -> None:
         now = self.clock()
         for agent, since in list(self._mended.items()):
             if now - since >= REFUSED_SECONDS and self._start_again(agent, since):
                 del self._mended[agent]
         lost = []
-        for agent, folder in self.folders.items():
+        for agent, folder in folders.items():
             try:
                 if not looks_empty(folder):
                     self._warned.discard(agent)
+                    self._mark(agent, folder)
                     continue
                 problem = make_notes_folder(folder)
             except OSError as exc:
@@ -112,6 +127,12 @@ class Workspaces:
                 lost.append(self.people[agent])
         if lost:
             self.alerts.raise_("notes_gone", people=", ".join(lost))
+
+    def _mark(self, agent: str, folder: Path) -> None:
+        if agent in self.people and agent not in self._marked:
+            self._marked.add(agent)
+            with contextlib.suppress(OSError):  # without it a loss while Klepa is stopped goes untold
+                _seen(folder).touch(mode=0o600)
 
     def _take_over(self, agent: str) -> None:
         """The open texts no run was heard of: OpenClaw refused them, or has them still. As one from the plugin's spool,

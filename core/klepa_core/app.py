@@ -1798,12 +1798,14 @@ async def run_service(
                     host.queue.wrote = skipped.wrote
                     skipped.settled = adapter.replay.window_over
                     adapter.replay.sweep_old = adapter.files.sweep_old = skipped.sweep
+                    workspaces = _workspaces(cfg, conn, adapter.turns, alerts, events)
+                    workspaces.at_start()
                     ledger = Ledger(conn, journal, outbox, cfg.locale, events, silence.running,
                                     boot=boot, reset=alone, waits=adapter.intake.waits_for_files,
                                     owes=adapter.replay.owes, gone=adapter.replay.gone,
                                     agents=adapter.turns.agents,
                                     ran=adapter.replay.running_time,
-                                    mend=_workspaces(cfg, conn, adapter.turns, alerts, events).mend)  # fmt: skip
+                                    mend=workspaces.mend)  # fmt: skip
                     side_loops += [
                         ("silence", silence.run),
                         ("ledger", ledger.run),

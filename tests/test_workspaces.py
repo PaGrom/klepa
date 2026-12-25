@@ -217,6 +217,24 @@ def test_a_workspace_that_cannot_be_mended_is_warned_of_once(stand, caplog):
     assert stand.alerts.raised == [("notes_gone", {"people": "Member"})]
 
 
+def test_notes_deleted_while_klepa_was_stopped_are_told_at_the_start(stand):
+    """The gateway's files are prepared a moment later, and would put the folder back without a word."""
+    stand.workspaces.mend()  # it saw them all, and Klepa stops
+    stand.lose(whole=True)
+    stand.workspaces.at_start()
+    assert stand.alerts.raised == [("notes_gone", {"people": "Member"})]
+    assert (stand.folders["m2"] / "memory").is_dir()
+    stand.workspaces.at_start()
+    assert len(stand.alerts.raised) == 1
+
+
+def test_a_member_whose_notes_folder_was_never_seen_is_no_loss_at_the_start(stand):
+    """A new member, a new Mac after a restore, or the first start of a Klepa that looks."""
+    stand.lose(whole=True)
+    stand.workspaces.at_start()
+    assert (stand.alerts.raised, stand.logged(), stand.folders["m2"].exists()) == ([], 0, False)
+
+
 def test_every_agent_of_the_installation_is_looked_after(core_db, tmp_path):
     from types import SimpleNamespace
 
