@@ -2085,9 +2085,12 @@ Core's own memory (the facts and habits below, under "Memory") stays Core's; thi
   or on an agent of no stored member, is refused quietly (`internal_run_refused`): neither has a member's memory or
   Workshop. A hold (an upgrade's drain, a pause) does not stop a flush or a review: they send nothing, and OpenClaw
   runs the flush ahead of the member's turn and takes a refused one as done, so the cycle's notes would be lost. An
-  upgrade's restart may cut one; OpenClaw retries the flush on the next turn (the drain does not wait for it, #530). OpenClaw runs the flush under the
-  session's own prompt (live, G8): Core's instruction, then the member's memory part, which says what a flush message
-  is; its task is the run's message. `before_prompt_build` names no trigger, so the internal session alone tells it.
+  upgrade's restart may cut one; OpenClaw retries the flush on the next turn (the drain does not wait for it, #530). Each has a short
+  instruction of Core's own (`internal_instruction`): whose notes or skills these are, stand-ins only, nobody reads
+  along, and for a flush "one thing a line". OpenClaw 2026.12.16 lets the session's prompt stand first and puts Core's
+  after the task, as a "System prompt update" that tells each section before it as removed (live, G8, #516); since
+  2026.12.20 Core's stands alone. So whatever a flush must know stands there, and not in the memory part. Its task is
+  the run's message. `before_prompt_build` names no trigger, so the internal session alone tells it.
 - **A flush and a review see none of the archive's text** (#618, `withoutArchive`). A person's turn reads strangers' letters with
   `get`, `search`, `view_page` and `view_draft`, and a document they send comes with the beginning of its text between Core's marks
   (`served.py`); the session keeps both, so the next question ("and what
@@ -2148,7 +2151,7 @@ Core's own memory (the facts and habits below, under "Memory") stays Core's; thi
 flowchart TB
   R[a run on agent m&lt;k&gt;] --> K{runkind.run_kind}
   K -->|member's turn| MT[Core's instruction + memory part<br/>Core's tools + memory_search, memory_get, Workshop list/view]
-  K -->|flush| FL[session's prompt, task as message<br/>read, write: memory/*.md only]
+  K -->|flush| FL[Core's instruction for an internal run,<br/>task as message<br/>read, write: memory/*.md only]
   K -->|review| RV[Workshop list, view, draft]
   MT --> G{plugin: before_tool_call}
   FL --> G

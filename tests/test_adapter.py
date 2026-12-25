@@ -2017,6 +2017,7 @@ def test_the_internal_instruction_names_the_member_by_stand_in_and_is_short():
         assert "member3" in text
         assert len(text) < 600
         assert "no person" in text.lower()
+        assert ("one thing a line" in text) is (kind == "flush")  # a flush reads it nowhere else (#977)
 
 
 async def test_a_members_turn_ends_with_their_memory_part_after_cores_instruction(channel):

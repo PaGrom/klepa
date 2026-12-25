@@ -404,7 +404,8 @@ def instruction(locale_code: str) -> str:
 
 
 _INTERNAL = {
-    "flush": "the notes of {member}: before older turns are compacted, keep in memory/ what is worth remembering",
+    "flush": "the notes of {member}: before older turns are compacted, keep in memory/ what is worth remembering, "
+    "one thing a line",
     "workshop_review": "the learned skills of {member}: propose a draft only where a conversation showed a skill",
 }
 
@@ -412,7 +413,9 @@ _INTERNAL = {
 def internal_instruction(kind: str, agent: str) -> str:
     """#494 part C (spec 5.3): the system prompt of OpenClaw's memory flush and Skill Workshop review on a member's
     agent. OpenClaw's own task is in the run's user message (V7); this says what the run is for and what it must
-    never do. The member is named by their stand-in, as everything the run sees and writes."""
+    never do. A flush has no other word of Core's: OpenClaw tells it that the session's prompt, the member's memory part
+    in it, is removed, and since 2026.12.20 leaves that out (#516, #977). The member is named by their stand-in, as
+    everything the run sees and writes."""
     member = "member" + agent.removeprefix("m")
     return (
         f"# Klepa: an internal run\n\nYou maintain {_INTERNAL[kind].format(member=member)}. No person is present and "
