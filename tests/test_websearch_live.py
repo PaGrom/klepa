@@ -48,23 +48,31 @@ def key(install, no_brave):
     return path
 
 
-def searching(arguments):
-    """The model searches once and repeats what it was told."""
+def searching(searches, silent=()):
+    """The model searches once for each of these words of the person's and repeats what it was told, or only that it
+    was. Any other text it echoes."""
 
     def script(request):
-        if "SEARCH" not in request.human:
-            return fakemodel.Say("OK")
+        word = next((word for word in searches if word in request.human), None)
+        if word is None:
+            return fakemodel.echo(request)
         if not request.tool_results:
-            return fakemodel.Call("web_search", arguments)
-        return fakemodel.Say("TOLD: " + request.tool_results[-1])
+            return fakemodel.Call("web_search", searches[word])
+        return fakemodel.Say("TOLD: it" if word in silent else "TOLD: " + request.tool_results[-1])
 
     return script
 
 
-async def told(live, person=MEMBER):
-    live.telegram.add_text(person, "SEARCH it")
-    await wait_until(lambda: any(text.startswith("TOLD: ") for text in live.sent()), timeout=90)
-    return next(text for text in live.sent() if text.startswith("TOLD: "))
+async def told(live, text):
+    before = len(live.sent())
+    live.telegram.add_text(MEMBER, text)
+    await wait_until(lambda: any(said.startswith("TOLD: ") for said in live.sent()[before:]), timeout=90)
+    return next(said for said in live.sent()[before:] if said.startswith("TOLD: "))
+
+
+async def answered(live, person, text):
+    live.telegram.add_text(person, text)
+    await wait_until(lambda: f"STUB: {text}" in live.sent(), timeout=120)
 
 
 def stored(live):
@@ -84,27 +92,41 @@ def denied(cfg):
     return [json.loads(row["data"])["host_sha256"] for row in rows]
 
 
-def assert_stubs(live):
+def assert_stubs(live, count):
     found = results(live)
-    assert found
+    assert len(found) == count
     for message in found:
         assert message["content"] == [{"type": "text", "text": "web_search"}]
         assert not {"details", "errorMessage"} & set(message)
 
 
-async def test_what_brave_is_sent(stand_args, fake_model, key):  # noqa: F811
+async def test_a_search_with_a_stand_in_for_brave(stand_args, fake_model, key):  # noqa: F811
+    """One gateway for all that needs Brave to answer: a start with search in the config takes most of such a test."""
     fake_model.found = [
         {"title": f"Tides {n}", "url": f"https://tides{n}.example/", "description": FOUND} for n in range(2)
     ]
-    fake_model.script = searching(
-        {"query": "tide tables", "count": "3", "country": "Germany", "language": "de", "freshness": "week",
-         "ui_lang": "de-DE", "domain_filter": ["private.example"], "date_after": "2026-01-01"}
-    )  # fmt: skip
+    tides = {"query": "tide tables", "count": "3", "country": "Germany", "language": "de", "freshness": "week",
+             "ui_lang": "de-DE", "domain_filter": ["private.example"], "date_after": "2026-01-01"}  # fmt: skip
+    searches = {"NUMBER": {"query": "who has 555 0199 12"}, "TIDES": tides, "AGAIN": {"query": "high tide"}}
+    fake_model.script = searching(searches, silent=("TIDES",))
     change = {"plugins.entries.brave.config.webSearch.baseUrl": f"{fake_model.url}/brave"}
     async with stand(stand_args, fake_model, extra=PEOPLE, table_change=change) as live:
         await ready(live)
-        # what it says of Brave's answer reaches the person; its sources' text went to the model alone
-        await told(live)
+
+        # the other member is not shown it
+        await answered(live, MEMBER, "one")
+        await answered(live, OWNER, "two")
+        shown = {request.human: "web_search" in request.tools for request in fake_model.requests}
+        assert (shown["one"], shown["two"]) == (True, False)
+
+        # a query with a number never leaves
+        assert REASONS["digits"] in await told(live, "NUMBER")
+        assert fake_model.searched == []
+        assert denied(live.cfg) == []
+        assert_stubs(live, 1)
+
+        # what Brave is sent
+        await told(live, "TIDES")
         assert any(FOUND in raw.decode() for raw in fake_model.raw)
         assert len(fake_model.searched) == 1
         asked = fake_model.searched[0]
@@ -112,25 +134,9 @@ async def test_what_brave_is_sent(stand_args, fake_model, key):  # noqa: F811
         assert "Germany" not in asked.values()
         sent = json.dumps(asked)
         assert not [word for word in ("de-DE", "private.example", "2026-01-01") if word in sent], sent
-        assert_stubs(live)
-        # the model's own answer repeats it, and is kept as any answer: nothing else may hold it
-        assert not [m for m in stored(live) if m["role"] != "assistant" and FOUND in json.dumps(m)]
+        assert_stubs(live, 2)
 
-
-async def test_what_was_found_is_in_no_transcript_and_no_plain_file_of_the_host(stand_args, fake_model, key):  # noqa: F811
-    fake_model.found = [{"title": "Tides", "url": "https://tides.example/", "description": FOUND}]
-
-    def script(request):
-        if "SEARCH" in request.human and not request.tool_results:
-            return fakemodel.Call("web_search", {"query": "tide tables"})
-        return fakemodel.Say("TOLD: it" if request.tool_results else "OK")
-
-    fake_model.script = script
-    change = {"plugins.entries.brave.config.webSearch.baseUrl": f"{fake_model.url}/brave"}
-    async with stand(stand_args, fake_model, extra=PEOPLE, table_change=change) as live:
-        await ready(live)
-        await told(live)
-        assert any(FOUND in raw.decode() for raw in fake_model.raw)
+        # what was found is in no transcript and no plain file of the host
         assert FOUND not in json.dumps(stored(live))
         held = []
         for path in live.cfg.host_dir.rglob("*"):
@@ -139,15 +145,20 @@ async def test_what_was_found_is_in_no_transcript_and_no_plain_file_of_the_host(
                     held.append(path)
         assert held == []
 
+        # what the model says of Brave's answer reaches the person and is kept as any answer: nothing else may hold it
+        assert FOUND in await told(live, "AGAIN")
+        assert_stubs(live, 3)
+        assert not [m for m in stored(live) if m["role"] != "assistant" and FOUND in json.dumps(m)]
 
-async def test_a_search_goes_only_to_brave_through_cores_proxy(stand_args, fake_model, key):  # noqa: F811
-    fake_model.script = searching({"query": "tide tables"})
+
+async def test_a_search_goes_only_to_brave_until_its_key_is_removed(stand_args, fake_model, key):  # noqa: F811
+    fake_model.script = searching({"TIDES": {"query": "tide tables"}})
     async with stand(stand_args, fake_model, extra=PEOPLE) as live:
         await ready(live)
-        answer = await told(live)
+        answer = await told(live, "TIDES")
         assert "error" in answer.lower() or "fail" in answer.lower(), answer  # what the model was told
         assert set(denied(live.cfg)) == {hashlib.sha256(b"api.search.brave.com").hexdigest()[:12]}
-        assert_stubs(live)
+        assert_stubs(live, 1)
         rows = query(live.cfg, "SELECT person_id, query, refused FROM web_search_log")
         assert [tuple(row) for row in rows] == [("member", "tide tables", None)]
         # the tool as the gateway describes it to the model, within its share of the prompt's budget
@@ -156,37 +167,7 @@ async def test_a_search_goes_only_to_brave_through_cores_proxy(stand_args, fake_
         assert tools
         assert max(tokens(json.dumps(tool)) for tool in tools) <= WEB_SEARCH_TOOL_TOKENS
 
-
-async def test_the_other_member_is_not_shown_it(stand_args, fake_model, key):  # noqa: F811
-    async with stand(stand_args, fake_model, extra=PEOPLE) as live:
-        await ready(live)
-        for person, text in ((MEMBER, "one"), (OWNER, "two")):
-            live.telegram.add_text(person, text)
-            await wait_until(lambda text=text: f"STUB: {text}" in live.sent(), timeout=90)
-        shown = {request.human: "web_search" in request.tools for request in fake_model.requests}
-        assert (shown["one"], shown["two"]) == (True, False)
-
-
-async def test_a_query_with_a_number_never_leaves(stand_args, fake_model, key):  # noqa: F811
-    fake_model.script = searching({"query": "who has 555 0199 12"})
-    async with stand(stand_args, fake_model, extra=PEOPLE) as live:
-        await ready(live)
-        assert REASONS["digits"] in await told(live)
-        assert denied(live.cfg) == []
-        assert_stubs(live)
-
-
-async def test_the_gateway_starts_with_no_key(stand_args, fake_model, no_brave):  # noqa: F811
-    async with stand(stand_args, fake_model, extra=PEOPLE) as live:
-        await ready(live)
-        live.telegram.add_text(MEMBER, "hello")
-        await wait_until(lambda: "STUB: hello" in live.sent(), timeout=90)
-        assert not any("web_search" in request.tools for request in fake_model.requests)
-
-
-async def test_a_key_removed_turns_search_off_at_cores_next_start(stand_args, fake_model, key):  # noqa: F811
-    async with stand(stand_args, fake_model, extra=PEOPLE) as live:
-        await ready(live)
+        # with the key gone, search is off at Core's next start
         key.unlink()
         live.stop.set()
         await asyncio.wait_for(live.core, 30)
@@ -199,8 +180,16 @@ async def test_a_key_removed_turns_search_off_at_cores_next_start(stand_args, fa
             run_service(live.cfg, live.stop, copy_interval=0.2, retry_seconds=1.0, documents_grace=0.0)
         )
         await wait_until(lambda: any(s["state"] == "RUNNING" for s in live.states()[seen:]), timeout=120)
-        live.telegram.add_text(MEMBER, "after")
-        await wait_until(lambda: "STUB: after" in live.sent(), timeout=120)
-        assert not any(
-            "web_search" in request.tools for request in fake_model.requests[asked:] if request.human == "after"
-        )
+        await answered(live, MEMBER, "after")
+        after = [request for request in fake_model.requests[asked:] if request.human == "after"]
+        assert after
+        assert not any("web_search" in request.tools for request in after)
+
+
+async def test_with_no_key_nobody_is_shown_it(stand_args, fake_model, no_brave):  # noqa: F811
+    async with stand(stand_args, fake_model, extra=PEOPLE, kept=True) as live:  # its config is the ordinary one
+        await ready(live)
+        await answered(live, MEMBER, "hello")
+        asked = [request for request in fake_model.requests if request.human == "hello"]
+        assert asked
+        assert not any("web_search" in request.tools for request in asked)
