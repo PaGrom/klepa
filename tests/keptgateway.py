@@ -347,6 +347,8 @@ def _notes_gone(call: sessions.Call, layout: reference.HostLayout) -> bool:
         lines = {text.split("\n")[-1] for text in texts if text}  # one of each: a file leaves the index as a whole
         for path in notes:
             path.unlink()
+        if notes:  # OpenClaw answers nobody from a workspace it knew with something in it and finds empty
+            (workspace / "memory").mkdir(mode=0o700, exist_ok=True)
         until = time.monotonic() + SETTLE_SECONDS
         for line in lines:
             params = {"agentId": workspace.name.removeprefix("workspace-"), "query": line[:ASKED], "minScore": 0}

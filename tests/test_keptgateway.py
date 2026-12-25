@@ -267,6 +267,10 @@ def test_the_notes_go_and_are_searched_for_until_the_index_has_lost_them(tmp_pat
     assert keptgateway._notes_gone(index({"results": []}), layout)
     assert asked == [("memory.search", "m1", "- the last \ufffd line")]
     assert [path for path in tmp_path.rglob("*") if path.is_file()] == []
+    (tmp_path / "workspace-m1/memory").rmdir()
+    (tmp_path / "workspace-m1/MEMORY.md").write_text("- plums\n")
+    assert keptgateway._notes_gone(index({"results": []}), layout)
+    assert [path.name for path in (tmp_path / "workspace-m1").iterdir()] == ["memory"]  # empty, it would count as lost
     for still in ({"results": [{"text": "- plums"}]}, {"results": [], "stale": True}):
         noted()
         assert not keptgateway._notes_gone(index(still), layout)
