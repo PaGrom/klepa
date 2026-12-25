@@ -1,7 +1,7 @@
 """Whether a change was done exactly as asked (#789): then the words the model wrote in the same step, with its tool
-`say`, are the answer, and no further step of the model is needed. The model wrote them before it knew how the change
-went. So the mark is for what leaves nothing to tell: Core chose nothing, nothing waits, nobody else is told, nothing
-was there already. Whatever is not known here has no mark, and the model answers after it has read the result.
+`answer_now`, are the answer, and no further step of the model is needed. The model wrote them before it knew how the
+change went. So the mark is for what leaves nothing to tell: Core chose nothing, nothing waits, nobody else is told,
+nothing was there already. Whatever is not known here has no mark, and the model answers after it has read the result.
 
 It reads the call and its answer alone, so the answer a replay is given again (`host_tool_effect`) has the same mark."""
 
@@ -17,6 +17,8 @@ from .matter_tools import ALONE, SAID_DONE_ITEM, SAID_SET, day_given
 log = logging.getLogger(__name__)
 
 MARK = "as_asked"  # the plugin reads it in the tool's answer (index.ts, `doneAsAsked`)
+# in place of "confirm it": the answer may have gone out with the change, and later turns read this as well
+SAID = "Done exactly as asked. If your answer did not go with it, give it now, warmly, in your own words"
 
 Given = Mapping[str, Any]
 
@@ -104,4 +106,6 @@ def marked(tool: str, arguments: Given, answer: Any) -> Any:
     except Exception as exc:  # the change is made: a look at it must not say that it failed
         log.warning("a change could not be compared with its call: %s", type(exc).__name__)
         return answer
-    return {MARK: True} | answer if exactly else answer
+    if not exactly:
+        return answer
+    return {MARK: True} | answer | ({"say": SAID} if answer.get("say") in (SAID_SET, SAID_DONE_ITEM) else {})

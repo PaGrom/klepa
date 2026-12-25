@@ -23,7 +23,8 @@ from klepa_core.host.adapter import (
     sign_body,
 )
 from klepa_core.host.agents import Agents
-from klepa_core.host.instruction import TOOLS, instruction
+from klepa_core.host.asked import SAID
+from klepa_core.host.instruction import ANSWER_NOW, TOOLS, answer_now_part, instruction
 from klepa_core.host.matter_tools import SAID_DONE_ITEM
 from klepa_core.host.queue import HostQueue, text_digest
 from klepa_core.host.supervisor import PROBE_BLOCK, HostTiming
@@ -255,7 +256,9 @@ async def test_a_change_done_as_asked_bears_its_mark_to_the_plugin(server, short
         for _ in range(2):
             status, said = await post_tool(short_dir, call)
             assert (status, said["isError"]) == (200, False)
-            assert json.loads(said["content"][0]["text"]) == ({"as_asked": True} | answer if bears else answer)
+            assert json.loads(said["content"][0]["text"]) == (
+                {"as_asked": True} | answer | {"say": SAID} if bears else answer
+            )
 
 
 async def post_tool(short_dir, call):
@@ -1725,7 +1728,7 @@ async def test_a_members_turn_on_their_agent_may_use_their_memory_and_view_skill
     adapter_server, adapter, _, _ = channel
     adapter_server.turns.agents = Agents({MEMBER: "m1"})
     built = (await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS))[1]
-    assert built["tools_allow"] == [*TOOLS, *MEMBER_EXTRA, "say"]
+    assert built["tools_allow"] == [*TOOLS, *MEMBER_EXTRA, ANSWER_NOW]
     assert MEMBER_EXTRA == ("memory_search", "memory_get", "skill_workshop:list", "skill_workshop:view")
 
 
@@ -1738,7 +1741,7 @@ async def test_while_a_members_notes_are_off_their_turn_cannot_search_them(chann
     asked = []
     adapter_server.notes_off = lambda agent: asked.append(agent) or True
     built = (await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS))[1]
-    assert built["tools_allow"] == [*TOOLS, "skill_workshop:list", "skill_workshop:view", "say"]
+    assert built["tools_allow"] == [*TOOLS, "skill_workshop:list", "skill_workshop:view", ANSWER_NOW]
     assert asked == ["m1"]
     flush = (await adapter.send("prompt_built", run_id="run-2", **FLUSH_IDS))[1]
     assert FLUSH_TOOLS == ("read", "write")
@@ -1750,7 +1753,8 @@ async def test_a_turn_on_main_gets_no_memory_tool(channel):
 
     _, adapter, _, _ = channel
     built = (await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS))[1]
-    assert not {*MEMBER_EXTRA, "say"} & set(built["tools_allow"])
+    assert not {*MEMBER_EXTRA, ANSWER_NOW} & set(built["tools_allow"])
+    assert "## At once" not in built["instruction"]
 
 
 async def test_a_members_notes_are_not_searched_while_the_index_knows_a_forgotten_line(channel):
@@ -1947,8 +1951,8 @@ async def test_a_searchers_own_turn_may_search(channel):
     adapter_server, adapter, conn, _ = channel
     searching(adapter_server, conn, "member")
     built = (await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS))[1]
-    assert built["tools_allow"] == [*TOOLS, *MEMBER_EXTRA, "say", "web_search"]
-    assert built["instruction"] == instruction("en") + web_search_part()
+    assert built["tools_allow"] == [*TOOLS, *MEMBER_EXTRA, ANSWER_NOW, "web_search"]
+    assert built["instruction"] == instruction("en") + answer_now_part() + web_search_part()
 
 
 def either(built):
@@ -2073,12 +2077,12 @@ async def test_tools_allow_and_the_part_for_a_person_with_a_module(channel):
     adapter_server, adapter, conn, _ = channel
     having_modules(adapter_server, "member")
     built = (await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS))[1]
-    assert built["tools_allow"] == [*TOOLS, *MEMBER_EXTRA, "say", "klepa__module"]
-    assert built["instruction"] == instruction("en") + "\n\n## Modules\nx"
+    assert built["tools_allow"] == [*TOOLS, *MEMBER_EXTRA, ANSWER_NOW, "klepa__module"]
+    assert built["instruction"] == instruction("en") + answer_now_part() + "\n\n## Modules\nx"
     searching(adapter_server, conn, "member")
     built = (await adapter.send("prompt_built", run_id="run-2", **MEMBER_IDS))[1]
-    assert built["tools_allow"] == [*TOOLS, *MEMBER_EXTRA, "say", "web_search", "klepa__module"]
-    assert built["instruction"] == instruction("en") + web_search_part() + "\n\n## Modules\nx"
+    assert built["tools_allow"] == [*TOOLS, *MEMBER_EXTRA, ANSWER_NOW, "web_search", "klepa__module"]
+    assert built["instruction"] == instruction("en") + answer_now_part() + web_search_part() + "\n\n## Modules\nx"
 
 
 async def test_a_person_without_one_has_neither(channel):
@@ -2086,7 +2090,7 @@ async def test_a_person_without_one_has_neither(channel):
     having_modules(adapter_server, "owner")
     built = (await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS))[1]
     assert either(built) == (False, False)
-    assert built["instruction"] == instruction("en")
+    assert built["instruction"] == instruction("en") + answer_now_part()
 
 
 @pytest.mark.parametrize("error", [False, True])

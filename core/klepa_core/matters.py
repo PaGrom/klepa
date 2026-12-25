@@ -420,7 +420,6 @@ def find(conn: sqlite3.Connection, person: str, query: str, limit: int = 20) -> 
     """Open matters the person sees, by how many of the query's words their title, notes, records' names and open
     items hold in some form (`stems`: "for Anna" and "Anna's" are one list, #736), then by how many as they are; the
     most recently touched first among equals. A search for the model, never a decision."""
-    words = {word.casefold(): word if word.isdigit() else stems(word)[0] for word in _WORD.findall(query)}
     scored = []
     for matter in open_matters(conn, person):
         parts = [str(matter["title"]), str(matter["notes"])]
@@ -429,12 +428,26 @@ def find(conn: sqlite3.Connection, person: str, query: str, limit: int = 20) -> 
             str(row[0])
             for row in conn.execute("SELECT text FROM item WHERE matter_id = ? AND state = 'open'", (matter["id"],))
         ]
-        haystack = " ".join(parts).casefold()
-        score = sum(stem in haystack for stem in words.values())
-        exact = sum(word in haystack for word in words)
-        if score:
-            scored.append((-score, -exact, -float(matter["updated_at"]), -int(matter["id"]), matter))
+        if fit := _fit(query, " ".join(parts)):
+            scored.append((*fit, -float(matter["updated_at"]), -int(matter["id"]), matter))
     return [entry[4] for entry in sorted(scored, key=lambda entry: entry[:4])][:limit]
+
+
+def _fit(query: str, text: str, before: str = "") -> tuple[int, int] | None:
+    """How well the text holds the query's words, the least first: in some form, then as they are. None: not one.
+    `before` is what must stand before a word there."""
+    words = {word.casefold(): word if word.isdigit() else stems(word)[0] for word in _WORD.findall(query)}
+    haystack = text.casefold()
+    score = sum(before + stem in haystack for stem in words.values())
+    return (-score, -sum(before + word in haystack for word in words)) if score else None
+
+
+def find_loose(conn: sqlite3.Connection, person: str, query: str) -> list[sqlite3.Row]:
+    """The loose open items the person sees, found as `find` finds a matter; by their day among equals (#789).
+    By the beginnings of words: there are many, and "the dentist" is not in "Call mother"."""
+    rows = items_of(conn, None, person)
+    fits = [(_fit(query, " " + " ".join(_WORD.findall(str(row["text"]))), " "), row) for row in rows]
+    return [row for _, row in sorted(((fit, row) for fit, row in fits if fit), key=lambda entry: entry[0])]
 
 
 def items_of(conn: sqlite3.Connection, matter: int | None, person: str) -> list[sqlite3.Row]:

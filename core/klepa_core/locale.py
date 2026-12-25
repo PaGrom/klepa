@@ -699,6 +699,8 @@ class Locale:
     months: Mapping[int, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #429: words that back a date
     common: tuple[str, ...] = ()  # #653: words that name no thing
     day_parts: tuple[str, ...] = ()  # #781: how a text names a time of the day
+    day_glue: tuple[str, ...] = ()  # #943: small words that stand before a day or an hour
+    weekdays: tuple[str, ...] = ()  # and more forms of the weekdays, the short ones too
     pointing: tuple[str, ...] = ()  # #728: words that point at something
     birth: tuple[str, ...] = ()  # #680: how the words of a birthday begin
     short_names: tuple[str, ...] = ()  # #786: names that are one person's, each group in one line
@@ -787,6 +789,20 @@ def day_parts() -> frozenset[str]:
 
 
 @functools.cache
+def day_glue() -> frozenset[str]:
+    """#943: every locale's small words before a day or an hour ("on", "at")."""
+    return frozenset(word for code in available_locales() for word in load_locale(code).day_glue)
+
+
+@functools.cache
+def weekday_words() -> frozenset[str]:
+    """#943: every locale's weekdays, in their forms and short."""
+    locales = [load_locale(code) for code in available_locales()]
+    named = {day.strip().lower() for locale in locales for day in locale.texts["week_weekdays"].split(",")}
+    return frozenset(named.union(*(locale.weekdays for locale in locales)))
+
+
+@functools.cache
 def pointing_words() -> frozenset[str]:
     """#728: every locale's words that point at something (as `month_words`)."""
     return frozenset(word for code in available_locales() for word in load_locale(code).pointing)
@@ -860,6 +876,12 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     day_parts = (raw.get("day_parts") or {}).get("words") or []  # as common
     if not isinstance(day_parts, list) or not all(is_text(word) and word == word.lower() for word in day_parts):
         raise fail("day_parts.words must be a list of lower-case words")
+    day_glue = (raw.get("day_parts") or {}).get("before") or []
+    if not isinstance(day_glue, list) or not all(is_text(word) and word == word.lower() for word in day_glue):
+        raise fail("day_parts.before must be a list of lower-case words")
+    weekdays = (raw.get("day_parts") or {}).get("weekdays") or []
+    if not isinstance(weekdays, list) or not all(is_text(word) and word == word.lower() for word in weekdays):
+        raise fail("day_parts.weekdays must be a list of lower-case words")
     progress = raw.get("progress") or {}
     for key, fields in PROGRESS_FIELDS.items():
         template = progress.get(key)
@@ -935,6 +957,8 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         months={int(number): tuple(names) for number, names in months.items()},
         common=tuple(common),
         day_parts=tuple(day_parts),
+        day_glue=tuple(day_glue),
+        weekdays=tuple(weekdays),
         birth=tuple(birth),
         short_names=tuple(names.get("short") or []),
         name_endings={letter: tuple(those.split()) for letter, those in endings.items()},
