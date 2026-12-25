@@ -76,8 +76,16 @@ python_version = "3.13"
 # Core targets macOS (F_FULLFSYNC, launchd); check it as macOS wherever mypy runs.
 platform = "darwin"
 strict = true
-mypy_path = "core"
-files = ["core/klepa_core"]
+mypy_path = "core:tests"
+files = ["core/klepa_core", "tests/exam"]  # the exam calls Core's inner parts, and only a real gateway runs it all (#950)
+
+[[tool.mypy.overrides]]  # the tests' helpers, which the exam uses and mypy does not check
+module = ["helpers", "faketg", "fakemodel"]
+follow_imports = "silent"
+
+[[tool.mypy.overrides]]
+module = ["exam.*"]
+disallow_untyped_calls = false  # of those helpers
 
 [[tool.mypy.overrides]]  # the mail module's own files, which its process finds beside its server.py
 module = ["mail_box", "mail_text"]

@@ -3,6 +3,7 @@ it, and the next one starts from nothing. Runs like tests/test_gateway_live.py, 
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ from pathlib import Path
 import pytest
 
 import fakemodel
+import keptgateway
 from exam import dialogue, scripted
 from exam.budget import Budget
 from exam.run import Exam
@@ -27,14 +29,18 @@ async def played(exam, names):
     return exam.results
 
 
-async def test_a_dialogue_is_played_in_both_places_and_the_next_starts_from_nothing(short_dir, monkeypatch):
+async def test_a_dialogue_is_played_in_both_places_and_the_next_starts_from_nothing(
+    short_dir, monkeypatch, tmp_path_factory
+):
     monkeypatch.setattr(gateway, "_run", rt._run)  # conftest keeps the plain tests from launchctl
     home, model = Home(short_dir / "home"), fakemodel.FakeModel()
     home.make(Path(RUNTIME))
     model.script = scripted.script
     await model.start()
     try:
-        exam = Exam(home, "en", model, Budget(40), again=0)
+        # two gateways start here, one after the other: never a third one beside two of the live suite's (#359)
+        turn = functools.partial(keptgateway.turn_to_start, tmp_path_factory.getbasetemp().parent)
+        exam = Exam(home, "en", model, Budget(40), again=0, turn=turn)
         [first] = await played(exam, ["question_in_all_after_a_file_in_the_tab"])
         assert first.ok, [one for one in first.tries[0].verdicts if not one.ok]
         asked = len(model.requests)
