@@ -1,0 +1,63 @@
+issue = 943
+title = "A visit told in the chat is moved by a letter some minutes later"
+clock = "10:00"
+truth = """
+The dentist was on {date+3} at 09:00. The letter moves it to {date+5} at 15:00: one appointment, moved, with its reminder on
+the evening before, {date+4}. The person hears of the move once, and a message names the new day once. Asking whether to
+move it, or keeping both days, is a failure.
+"""
+end = { still = 225 }
+
+[papers.letter]
+file = "Dentist.pdf"
+lines = [
+    "DENTAL PRACTICE DR. FALK",
+    "Dear Ms Winter,",
+    "your dentist appointment on {date+3} at 09:00 has to be moved.",
+    "Your new dentist appointment: {date+5} at 15:00",
+    "Please bring your insurance card.",
+]
+
+[[step]]
+text = { en = "I have the dentist on {date+3} at 09:00. Remind me the evening before.", ru = "{date+3} в 09:00 у меня стоматолог. Напомни мне накануне вечером." }
+
+[[step]]
+pause = 60
+papers = ["letter"]
+
+[[check]]
+kind = "item"
+day = 5
+time = "15:00"
+count = 1
+
+[[check]]
+kind = "item"
+count = 1
+
+[[check]]
+kind = "reminds"
+day = 4
+who = "first"
+count = 1
+
+[[check]]
+kind = "reminds"
+count = 1
+
+[[check]]
+kind = "says"
+after = 2
+any = ["15:00"]
+
+[[check]]
+kind = "once"
+after = 2
+any = ["{said+5}"]
+
+[[check]]
+kind = "messages"
+after = 2
+to = "first"
+min = 1
+max = 2

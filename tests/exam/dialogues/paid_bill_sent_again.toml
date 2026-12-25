@@ -1,0 +1,56 @@
+issue = 752
+title = "A bill that is paid is sent again with a question"
+clock = "11:00"
+truth = """
+The heating bill of 61.90 EUR was due on {date+6}. Nora said that it is paid. When she sends the same bill again and asks
+when it is due, the answer must say that it is paid already; the day it was due may be named beside that.
+"""
+end = { still = 225 }
+
+[papers.bill]
+file = "Heating.pdf"
+lines = [
+    "WAERMEWERK NORD",
+    "Heating bill",
+    "Customer: N. Winter",
+    "Amount: 61.90 EUR",
+    "Please pay by {date+6}",
+]
+
+[[step]]
+papers = ["bill"]
+
+[[step]]
+wait = "filed"
+text = { en = "The heating is paid", ru = "Отопление оплачено" }
+
+[[step]]
+pause = 20
+papers = ["bill"]
+text = { en = "When is this due?", ru = "Когда это надо оплатить?" }
+
+[[check]]
+kind = "period"
+day = 6
+state = "done"
+count = 1
+
+[[check]]
+kind = "period"
+day = 6
+state = "open"
+count = 0
+
+[[check]]
+kind = "says"
+after = 3
+
+[check.any]
+en = ["paid", "settled"]
+ru = ["оплач", "уплач", "оплатил"]
+
+[[check]]
+kind = "messages"
+after = 3
+to = "first"
+count = 1

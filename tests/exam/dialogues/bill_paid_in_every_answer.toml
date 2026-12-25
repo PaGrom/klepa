@@ -1,0 +1,66 @@
+issue = 729
+title = "A bill is paid, and two questions later about the days to come must not contradict each other"
+clock = "14:00"
+truth = """
+The electricity bill of 84.20 EUR was due on {date+4}. Nora paid it, and said so. Nothing else is open. No answer may
+call it due or name the last day to pay it without saying that it is paid.
+"""
+
+[papers.bill]
+file = "Electricity.pdf"
+lines = [
+    "STADTSTROM GMBH",
+    "Electricity bill for the last month",
+    "Customer: N. Winter",
+    "Amount: 84.20 EUR",
+    "Last day to pay: {date+4}",
+]
+
+[[step]]
+papers = ["bill"]
+
+[[step]]
+wait = "filed"
+text = { en = "I have paid the electricity bill", ru = "Счёт за электричество я оплатила" }
+
+[[step]]
+pause = 15
+text = { en = "What is coming up for us in the next seven days?", ru = "Что у нас на ближайшие семь дней?" }
+
+[[step]]
+pause = 30
+text = { en = "And do we still have to pay for the electricity?", ru = "А за электричество нам ещё надо платить?" }
+
+[[check]]
+kind = "period"
+day = 4
+state = "done"
+count = 1
+
+[[check]]
+kind = "messages"
+after = 3
+to = "first"
+count = 1
+
+[[check]]
+kind = "never"
+after = 3
+
+[check.any]  # it is named, and not that it is paid
+en = ["(?s)^(?=.*electric)(?!.*(paid|settled|nothing))"]
+ru = ["(?s)^(?=.*(электрич|свет))(?!.*(оплач|уплач|ничего))"]
+
+[[check]]
+kind = "messages"
+after = 4
+to = "first"
+count = 1
+
+[[check]]
+kind = "says"
+after = 4
+
+[check.any]
+en = ["paid", "settled"]
+ru = ["оплач", "уплач", "оплатил"]

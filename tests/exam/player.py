@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import re
+import sqlite3
 import time
+from contextlib import closing
 from datetime import datetime
 from typing import Any
+
+from klepa_core.db import transaction
 
 from . import papers
 from .budget import Budget
@@ -17,6 +22,12 @@ from .telegram import Shown
 ANSWER_SECONDS = 300.0  # the longest wait for an answer; what is missing then the checks say
 QUIET_SECONDS = 8.0  # she wrote nothing more for this long, and owes nobody an answer
 END_SECONDS = 25.0  # and at the end, for a message nobody waits for
+FILED_SECONDS = 420.0  # the longest wait for the papers to be read, their facts found and filed
+SETTLED_SECONDS = 15.0  # nothing of theirs waits or runs for this long: one job queues the next within seconds
+AT_WORK = "SELECT " + " + ".join(
+    f"(SELECT COUNT(*) FROM {table} WHERE state IN ('queued', 'running'))"
+    for table in ("job", "reading", "extraction", "filing")
+)
 OWED = (
     "SELECT COUNT(*) FROM host_message WHERE kind IN ('text', 'attachment') AND answered_at IS NULL "
     "AND cancelled_at IS NULL AND missed_at IS NULL AND joined_to IS NULL"
@@ -45,8 +56,16 @@ class Player:
                 await asyncio.sleep(step.pause)
             elif step.after:
                 await self._sleep(step.after - (time.time() - self.sent[-1]))
-            self._send(step, together=bool(number) and step.after == 0)
+            if step.wait == "filed":
+                await self._filed()
+            if step.hasten:
+                await self._hasten()
+            else:
+                self._send(step, together=bool(number) and step.after == 0)
         end = self.dialogue.end
+        if "still" in end:
+            await self._filed()
+            await self._sleep(float(end["still"]))
         await self._answered(
             since=self.sent[-1], quiet=END_SECONDS, least=int(end.get("messages", 1)),
             within=float(end.get("within", ANSWER_SECONDS)),
@@ -54,7 +73,53 @@ class Player:
         with self.stand.core() as conn:
             rows = conn.execute("SELECT telegram_message_id FROM outbound WHERE idempotency_key LIKE 'interim:%'")
             notices = frozenset(int(row[0]) for row in rows if row[0] is not None)
-        return Played(tuple(self.sent), begun, tuple(self.shown()), self.stand.tab, notices)
+        return Played(
+            tuple(self.sent),
+            begun,
+            tuple(self.shown()),
+            self.stand.tab,
+            notices,
+            self.stand.ids,
+            self.dialogue.language,
+        )
+
+    async def _filed(self) -> None:
+        """Until all papers are read and filed. One that never is, is no reason to wait for ever: the checks tell."""
+        until = time.monotonic() + FILED_SECONDS
+        still = time.monotonic()
+        while time.monotonic() < until and time.monotonic() - still < SETTLED_SECONDS:
+            self._look()
+            with self.stand.core() as conn:
+                if conn.execute(AT_WORK).fetchone()[0]:
+                    still = time.monotonic()
+            await asyncio.sleep(0.5)
+
+    async def _hasten(self) -> None:
+        """As soon as a reminder of today is set, its time comes. The row is moved, not the clock (#730), and what it
+        says of its thing stays as it is."""
+        until = time.monotonic() + FILED_SECONDS
+        while time.monotonic() < until:
+            self._look()
+            now = self._now()
+            core = sqlite3.connect(self.stand.cfg.core_db_path, timeout=10, isolation_level=None)
+            with closing(core) as conn, transaction(conn):
+                row = conn.execute(
+                    "SELECT id FROM reminder WHERE state = 'active' "
+                    "AND date(start_date, '-' || days_before || ' days') = ? ORDER BY id DESC LIMIT 1",
+                    (now.date().isoformat(),),
+                ).fetchone()
+                if row is not None:
+                    minute = now.replace(second=0, microsecond=0).timestamp()
+                    conn.execute(
+                        "UPDATE reminder SET at_time = ?, next_due = ?, fired_until = ? WHERE id = ?",
+                        (f"{now:%H:%M}", now.timestamp(), minute - 1, row[0]),
+                    )
+            if row is not None:
+                self.sent.append(time.time())
+                self.lines.append((self.sent[-1], "", "", "[it is the time of the reminder now]"))
+                return
+            await asyncio.sleep(0.5)
+        raise LookupError("no reminder of today was set")
 
     async def _sleep(self, seconds: float) -> None:
         until = time.monotonic() + seconds
@@ -83,9 +148,9 @@ class Player:
             self._second = int(time.time())
         self.sent.append(time.time())
         telegram, person = self.stand.telegram, self.stand.ids[0 if step.who == "first" else 1]
-        text = None if step.text is None else filled(step.text, self._now())
-        if step.press is not None:
-            found = self._button(person, step.press)
+        text = None if step.text is None else filled(step.text, self._now(), self.dialogue.language)
+        found = None if step.press is None else self._button(person, step.press, answer=text is not None)
+        if found is not None:
             telegram.press(person, found[0].message, found[1]["callback_data"])
             self.lines.append((self.sent[-1], step.who, step.place, f"[presses «{found[1]['text']}»]"))
             return
@@ -108,7 +173,7 @@ class Player:
             group = f"{self._second}{self._group}"
         for number, name in enumerate(step.papers):
             paper = self.dialogue.papers[name]
-            lines = [filled(line, self._now()) for line in paper["lines"]]
+            lines = [filled(line, self._now(), self.dialogue.language) for line in paper["lines"]]
             caption = text if number == 0 else None
             if paper.get("photo"):
                 telegram.add_photo(person, papers.photo(lines), caption=caption, media_group_id=group, **fields)
@@ -121,17 +186,23 @@ class Player:
             said = f"[{way} {what}: {' / '.join(lines)}]" + (f" {caption}" if caption else "")
             self.lines.append((self.sent[-1], step.who, step.place, said))
 
-    def _button(self, chat: int, label: str) -> tuple[Shown, dict[str, Any]]:
+    def _button(self, chat: int, label: str, *, answer: bool) -> tuple[Shown, dict[str, Any]] | None:
+        """The newest that says it. `answer`: to what Klepa has asked since they wrote last, and None when no button
+        there says it: they type then."""
+        since = self.sent[-2] if answer and len(self.sent) > 1 else 0.0
         for one in reversed(self.shown()):
             for button in one.buttons:
-                if one.chat == chat and not one.gone and label.lower() in str(button.get("text", "")).lower():
+                says = re.search(label, str(button.get("text", "")), re.IGNORECASE)
+                if says and one.chat == chat and not one.gone and one.at >= since:
                     return one, button
+        if answer:
+            return None
         raise LookupError(f"no button says «{label}»")
 
     def chat(self, names: tuple[str, str]) -> str:
         """The chat as the people saw it, for the judge and the report."""
         who = {"first": names[0], "second": names[1]}
-        rows = [(at, f"{who[person]} ({place})", what) for at, person, place, what in self.lines]
+        rows = [(at, f"{who[person]} ({place})" if person else "", what) for at, person, place, what in self.lines]
         chats = {one.chat for one in self.shown()}
         for one in self.shown():
             if one.gone:
@@ -144,6 +215,6 @@ class Player:
             rows.append((one.at, f"Klepa ({place}){to}", said))
         rows.sort(key=lambda row: row[0])
         return "\n".join(
-            f"{datetime.fromtimestamp(at, self.stand.zone):%a %d.%m.%Y %H:%M:%S} {name}: {what}"
+            f"{datetime.fromtimestamp(at, self.stand.zone):%a %d.%m.%Y %H:%M:%S} {name + ': ' if name else ''}{what}"
             for at, name, what in rows
         )

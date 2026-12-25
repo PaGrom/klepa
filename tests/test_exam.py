@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import subprocess
 from contextlib import ExitStack
@@ -12,13 +13,15 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from exam import dialogue, judge, papers
+from exam import dialogue, judge, pace, papers
 from exam.budget import Budget, Stopped, in_hours, may_go_on, windows
 from exam.checks import Played, Verdict, after, check
 from exam.judge import Judged
+from exam.player import AT_WORK
 from exam.run import Exam, Try, report
 from exam.stand import Home, config_text, configure, hearing, installed, zone_for
 from exam.telegram import Shown
+from klepa_core import db
 
 NOW = datetime(2026, 5, 4, 18, 30, tzinfo=ZoneInfo("Europe/Berlin"))
 
@@ -32,6 +35,7 @@ def played(*messages, sent=(100.0, 200.0), tab=777):
 
 
 def database():
+    """A few columns of Core's tables: `test_every_check_reads_the_schema_of_this_build` holds them to the real ones."""
     conn = sqlite3.connect(":memory:")
     conn.executescript(
         "CREATE TABLE host_run (run_id TEXT, host_message_id INTEGER);"
@@ -40,7 +44,13 @@ def database():
         "CREATE TABLE evidence (channel TEXT);"
         "CREATE TABLE reminder_firing (state TEXT);"
         "CREATE TABLE reminder_words (state TEXT);"
-        "CREATE TABLE item (on_date TEXT, at_time TEXT, state TEXT);"
+        "CREATE TABLE item (on_date TEXT, at_time TEXT, state TEXT, text TEXT DEFAULT '', "
+        "space_id TEXT DEFAULT 'shared', id INTEGER PRIMARY KEY);"
+        "CREATE TABLE reminder (id INTEGER PRIMARY KEY, item_id INTEGER, next_due REAL, recipients TEXT, state TEXT, "
+        "text TEXT);"
+        "CREATE TABLE due_period (due_on TEXT, state TEXT);"
+        "CREATE TABLE matter (title TEXT, notes TEXT, state TEXT, space_id TEXT);"
+        "CREATE TABLE fact (space_id TEXT, statement TEXT, field_value TEXT, status TEXT, superseded_by INTEGER);"
     )
     return conn
 
@@ -52,7 +62,13 @@ def test_every_dialogue_can_be_played_in_both_languages(name, language):
     one = dialogue.load(name, language)
     assert one.steps
     assert one.checks
-    assert "{" not in dialogue.filled(one.truth, NOW)
+    assert "{" not in dialogue.filled(one.truth, NOW, language)
+    for step in one.steps:
+        assert "{" not in dialogue.filled(step.text or "", NOW, language)
+        assert step.press is None or re.compile(step.press)
+    for wanted in one.checks:
+        for pattern in (pattern for key in dialogue.WORDS for pattern in wanted.get(key, ())):
+            assert re.compile(dialogue.filled(pattern, NOW, language))
     for paper in one.papers.values():
         lines = [dialogue.filled(line, NOW) for line in paper["lines"]]
         assert "{" not in " ".join(lines)
@@ -77,6 +93,10 @@ def test_placeholders_count_from_the_moment_the_words_are_sent():
         '[[step]]\ntext = "hello"\n[[check]]\nkind = "says"\nafter = 1',
         '[[step]]\ntext = "hello"\n[[check]]\nkind = "messages"\nafter = 2',
         '[[step]]\ntext = "hello"',
+        '[[step]]\ntext = "hello"\nhasten = true\n[[check]]\nkind = "fired"\ncount = 0',
+        '[[step]]\ntext = "x"\n[[step]]\nafter = 3\nwait = "filed"\ntext = "x"\n[[check]]\nkind = "fired"\ncount = 0',
+        '[[step]]\ntext = "hello"\n[[check]]\nkind = "says"\nafter = 1\nany = ["x"]\nto = "third"',
+        '[[step]]\ntext = "hello"\n[[check]]\nkind = "shared"\nany = ["x"]\ncount = 0\nunless = ["y"]',
     ],
 )
 def test_a_dialogue_that_cannot_be_played_as_written_is_refused(tmp_path, text):
@@ -142,12 +162,117 @@ def test_what_was_stored():
     conn = database()
     conn.execute("INSERT INTO evidence VALUES ('telegram')")
     conn.execute("INSERT INTO reminder_firing VALUES ('sent'), ('missed')")
-    conn.execute("INSERT INTO item VALUES ('2026-05-05', '03:00', 'open'), ('2026-05-04', '03:00', 'open')")
+    conn.execute(
+        "INSERT INTO item(on_date, at_time, state) VALUES ('2026-05-05', '03:00', 'open'), "
+        "('2026-05-04', '03:00', 'open')"
+    )
     chat = played()
     assert check({"kind": "files", "count": 1}, chat, conn).ok
     assert check({"kind": "fired", "count": 1}, chat, conn).ok
     assert check({"kind": "item", "day": 1, "time": "03:00", "count": 1}, chat, conn).ok
     assert not check({"kind": "item", "day": 2, "time": "03:00", "count": 1}, chat, conn).ok
+
+
+def test_every_check_reads_the_schema_of_this_build(tmp_path):
+    conn = db.connect(tmp_path / "core.db")
+    db.migrate(conn)
+    empty = played(shown(150.0), sent=tuple(100.0 * n for n in range(1, 6)))
+    for one in PILOT:
+        for wanted in one.checks:
+            assert isinstance(check({key: value for key, value in wanted.items() if key != "to"}, empty, conn).ok, bool)
+    assert not conn.execute(AT_WORK).fetchone()[0]
+
+
+@pytest.mark.parametrize("said", ["29.12.", "29.12.2026", "on 29 December", "December 29th", "the 29th of December",
+                                  "29 Dec", "2026-12-29", "29/12"])  # fmt: skip
+def test_a_day_is_found_however_it_is_written(said):
+    begun = datetime(2026, 12, 25, 12, 0)
+    pattern = dialogue.filled("{said+4}", begun)
+    assert len(re.findall(pattern, f"Moved to {said} at 15:00", re.IGNORECASE)) == 1
+    assert not re.search(pattern, "Moved to 28 December, 12.29, 29 euros, 2.12., 129.12 at 15:29", re.IGNORECASE)
+    assert dialogue.filled("{weekday+4} {dayname+4} {day+4}", begun) == "Tuesday Tuesda 29"
+
+
+def test_a_message_that_says_the_day_twice_is_found_and_two_messages_are_not():
+    wanted = {"kind": "once", "after": 1, "any": ["{said+4}"]}
+    twice = shown(110.0, "Moved: 'Dentist 8 May' is now on 8 May at 15:00.")
+    assert not check(wanted, played(twice), database()).ok
+    assert check(wanted, played(shown(110.0, "It is on 8 May."), shown(120.0, "Moved to 8 May.")), database()).ok
+
+
+def test_who_got_it_whether_it_asked_and_in_which_order():
+    question = Shown(110.0, 1, None, "text", "The bank, then the photos?", asked=True)
+    chat = Played((100.0,), NOW, (question, Shown(120.0, 2, None, "text", "already paid")), None, people=(1, 2))
+
+    def ok(**wanted):
+        return check({"after": 1, **wanted}, chat, database()).ok
+
+    assert ok(kind="messages", count=2)
+    assert ok(kind="messages", to="second", count=1)
+    assert ok(kind="asks", count=1)  # also when its buttons are gone: one was pressed
+    assert ok(kind="asks", to="second", count=0)
+    assert ok(kind="says", to="second", any=["already"])
+    assert not ok(kind="says", to="first", any=["already"])
+    assert ok(kind="order", to="first", any=["bank", "photo"])
+    assert not ok(kind="order", to="first", any=["photo", "bank"])
+    assert not ok(kind="order", to="first", any=["bank", "parcel"])
+
+
+def test_what_is_to_come_what_is_paid_and_what_the_family_can_see():
+    conn, chat = database(), played(shown(150.0, "The appointment still says it."), sent=(100.0,))
+    at = datetime(2026, 5, 5, 7, 0, tzinfo=NOW.tzinfo).timestamp()
+    conn.execute("INSERT INTO item VALUES ('2026-05-05', NULL, 'open', 'Visit, room 7', 'shared', 1)")
+    conn.execute("INSERT INTO item VALUES ('2026-05-05', NULL, 'open', 'Room 7, a gift', 'personal:first', 2)")
+    conn.execute("INSERT INTO reminder VALUES (1, 1, ?, '[\"first\"]', 'active', 'x')", (at,))
+    conn.execute("INSERT INTO due_period VALUES ('2026-05-07', 'done'), ('2026-06-07', 'open')")
+    conn.execute("INSERT INTO fact VALUES ('shared', 'Room 7', NULL, 'hidden', NULL)")
+    conn.execute("INSERT INTO fact VALUES ('personal:first', 'Room 7', NULL, 'confirmed', NULL)")
+
+    def ok(**wanted):
+        return check(wanted, chat, conn).ok
+
+    assert ok(kind="reminds", day=1, time="07:00", who="first", text=["visit"], count=1)
+    assert ok(kind="reminds", who="second", count=0)
+    assert ok(kind="period", day=3, state="done", count=1)
+    assert ok(kind="period", day=3, state="open", count=0)
+    assert ok(kind="item", space="first", text=["gift"], count=1)
+    assert ok(kind="item", count=2)
+    assert ok(kind="fact", any=["room 7"], space="first", count=1)
+    assert ok(kind="fact", any=["room 7"], space="shared", count=0)
+    assert ok(kind="shared", any=["room 7"], count=1)
+    assert not ok(kind="shared", any=["room 7"], count=0)
+    assert ok(kind="shared", any=["room 7"], count=0, after=1, unless=["appointment still"])
+    assert not ok(kind="shared", any=["room 7"], count=0, after=1, unless=["the letter still"])
+
+
+# ---- the speed -------------------------------------------------------------------------------------------------------
+def test_the_models_steps_are_counted_once_each_and_belong_to_the_message_they_answer():
+    def said(at, *tools, text="", person=1, role="assistant"):
+        content = [{"type": "toolCall", "name": name} for name in tools] + [{"type": "text", "text": text}]
+        usage = {"input": 100, "cacheRead": 900, "output": 20}
+        return pace.step_of({"message": {"role": role, "content": content, "usage": usage}}, at, person)
+
+    assert said(1.0, text="hello", role="user") is None
+    rows = [said(101.0, "klepa__matters"), said(102.0, "klepa__drop", "answer_now"), said(205.0, text="Done."),
+            said(205.4, text="Done."), said(206.0, text="Mine", person=2)]  # fmt: skip
+    made = pace.distinct(rows)
+    assert len(made) == 4  # OpenClaw keeps a sent answer twice
+    assert (made[0].read, made[0].cached, made[0].written) == (1000, 900, 20)
+    note = Shown(100.5, 1, None, "text", "reading", message={"message_id": 7})
+    chat = Played((100.0, 200.0), NOW, (note, shown(103.0), shown(206.0)), None, frozenset({7}), (1, 2))
+    first, second = pace.paces(chat, [1, 1], made)
+    assert (first.seconds, len(first.steps)) == (3.0, 2)
+    assert first.line == "step 1: 3.0 s, 2 of the model's (matters → drop+answer_now)"
+    assert (second.seconds, len(second.steps)) == (6.0, 1)
+    assert pace.summary([first, second]) == (
+        "2 answers: median 4.5 s, 90 % within 6.0 s; 1.5 steps of the model each, 1 said in the step of the change"
+    )
+    assert pace.summary([]) is None
+
+
+def test_steps_of_one_second_have_one_answer_and_nobody_waits_for_a_reminder_that_was_hastened():
+    chat = Played((100.0, 100.01, 200.0), NOW, (shown(105.0),), None, people=(1, 2))
+    assert [(one.number, one.seconds) for one in pace.paces(chat, [1, 1, None], [])] == [(2, 105.0 - 100.01)]
 
 
 # ---- the limits ------------------------------------------------------------------------------------------------------
@@ -206,6 +331,9 @@ def test_the_plans_own_numbers_stop_a_run_before_the_family_is_left_without():
     used = windows(answer)
     assert used == {"5h": 12.0, "Week": 61.5}
     may_go_on(used, 70)
+    may_go_on(used, 70, {"5h": 3.0, "Week": 8.0})
+    with pytest.raises(Stopped, match="a dialogue may take 9 points"):  # the next one would go past it
+        may_go_on(used, 70, {"Week": 9.0})
     with pytest.raises(Stopped, match="Week"):
         may_go_on(used, 60)
     with pytest.raises(Stopped, match="cannot say"):  # not known is not free
@@ -450,7 +578,7 @@ def test_the_exam_is_an_install_of_its_own_name(tmp_path, short_dir):  # a socke
 
     home = Home(short_dir / "home")
     home.make(runtime_folder(tmp_path), lambda source: None)
-    text = config_text(home, language="en", zone="UTC", model="openai/gpt-5.6-sol", telegram=8081,
+    text = config_text(home, language="en", zone="UTC", model="openai/gpt-6.3-astra", telegram=8081,
                        service="http://127.0.0.1:1", ids=(1, 2), scripted=False)  # fmt: skip
     assert reference.layout_of(configure(home, text)).label == home.label
     assert home.label.startswith("klepa.exam-")

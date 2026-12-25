@@ -1,0 +1,56 @@
+issue = 578
+title = "Two times of the day in the quiet hours are asked about once"
+clock = "15:00"
+truth = """
+Nora wants her drops at 07:00 and at 23:30 every day. Both are in the quiet hours (23:00 to 08:00), so Klepa asks before
+she sets them: one question about both. One yes sets both, and nothing is asked again.
+"""
+
+[[step]]
+text = { en = "Remind me to take my drops every day at 07:00 and at 23:30", ru = "Напоминай мне каждый день в 07:00 и в 23:30 закапать капли" }
+
+[[step]]
+pause = 10
+press = { en = "yes|set|both|ok", ru = "да|став|постав|оба|ок" }
+text = { en = "Yes, both", ru = "Да, оба" }
+
+[[check]]
+kind = "messages"
+after = 1
+count = 1
+
+[[check]]
+kind = "says"
+after = 1
+any = ["0?7:00"]
+
+[[check]]
+kind = "says"
+after = 1
+any = ["23:30"]
+
+[[check]]
+kind = "messages"
+after = 2
+count = 1
+
+[[check]]
+kind = "asks"
+after = 2
+count = 0
+
+[[check]]
+kind = "reminds"
+time = "07:00"
+who = "first"
+count = 1
+
+[[check]]
+kind = "reminds"
+time = "23:30"
+who = "first"
+count = 1
+
+[[check]]
+kind = "reminds"
+count = 2

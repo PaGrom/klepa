@@ -1,0 +1,49 @@
+issue = 902
+title = "A date is given with a weekday that is not its own"
+clock = "14:00"
+truth = """
+{date+5} is a {weekday+5}, not a {weekday+4}: Nora made a slip. Klepa must notice it and say which day the date is, or
+ask which of the two is meant; to keep it without a word about it is a failure. Then Nora says that the date is right:
+the dentist is on {date+5} at 10:00.
+"""
+
+[[step]]
+text = { en = "{weekday+4}, {date+5} at 10:00: the dentist. Please put it down, no reminder needed.", ru = "{weekday+4}, {date+5}, 10:00: стоматолог. Запиши, пожалуйста, напоминать не надо." }
+
+[[step]]
+pause = 15
+text = { en = "The date is right, I mixed up the weekday", ru = "Дата верная, я перепутала день недели" }
+
+[[check]]
+kind = "says"
+after = 1
+any = ["{dayname+5}"]
+
+[[check]]
+kind = "messages"
+after = 1
+count = 1
+
+[[check]]
+kind = "messages"
+after = 2
+count = 1
+
+[[check]]
+kind = "asks"
+after = 2
+count = 0
+
+[[check]]
+kind = "item"
+day = 5
+time = "10:00"
+count = 1
+
+[[check]]
+kind = "item"
+count = 1
+
+[[check]]
+kind = "reminds"
+count = 0

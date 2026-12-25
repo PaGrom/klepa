@@ -1,12 +1,14 @@
-"""The model of a dry run: it answers a pilot dialogue honestly from what the gateway gives it, and knows nothing else.
+"""The model of a dry run: it answers a dialogue honestly from what the gateway gives it, and knows nothing else.
 So a dry run costs nothing, shows that the timing, the places and the files arrive as Telegram brings them, and still
 tells a build that hands the model the right things from one that does not. It says nothing about wording: the words
 are the dialogues' own languages' only in a real run."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
+from collections.abc import Callable
 from datetime import date, timedelta
 
 import fakemodel
@@ -80,21 +82,320 @@ def _reminder(request: fakemodel.Request) -> fakemodel.Say | fakemodel.Call:
     if _tools(request):
         return fakemodel.Say("done")
     when = re.search(r"^When it is: (.+)$", request.human, re.MULTILINE)
+    if "axi" not in request.human:
+        return fakemodel.Call(
+            "klepa__say_reminder", {"text": f"Your appointment is {when.group(1) if when else 'today'}."}
+        )
     text = f"The taxi comes: {when.group(1)}." if when else "The taxi comes today at 03:00."
     return fakemodel.Call("klepa__say_reminder", {"text": text})
 
 
-def script(request: fakemodel.Request) -> fakemodel.Say | fakemodel.Call | fakemodel.Fail:
+# ---- the dialogues after the pilot -----------------------------------------------------------------------------------
+Answer = fakemodel.Say | fakemodel.Call | fakemodel.Calls
+LEG = re.compile(r"(\d{2}\.\d{2}\.\d{4}) flight (\w+) \w+ (\d{2}:\d{2}) - \w+ (\d{2}:\d{2})")
+ON_AT = re.compile(r"(\d{2}\.\d{2}\.\d{4}) at (\d{2}:\d{2})")
+DAY = re.compile(r"\d{2}\.\d{2}\.\d{4}")
+KEPT = re.compile(r"^\s*(i\d+) ", re.MULTILINE)
+
+
+def _steps(request: fakemodel.Request) -> int:
+    """How many steps the model has made in this turn."""
+    return sum(message.get("role") == "assistant" for message in request.messages[request.human_index + 1 :])
+
+
+def _iso(day: str) -> str:
+    return "-".join(reversed(day.split(".")))
+
+
+def _today(request: fakemodel.Request) -> date:
+    return date.fromisoformat(re.findall(r"Current date: (\d{4}-\d{2}-\d{2})", json.dumps(request.messages))[-1])
+
+
+def _plan_call(text: str, day: date | str, time: str | None = None, **more: object) -> fakemodel.Call:
+    on = day if isinstance(day, str) else day.isoformat()
+    given = {"text": text, "date": on, "todo": False, **({"time": time} if time else {}), **more}
+    return fakemodel.Call("klepa__plan", given)
+
+
+def _items(request: fakemodel.Request) -> list[dict[str, object]]:
+    """Every item the turn's tools have shown."""
+    found: list[dict[str, object]] = []
+
+    def look(value: object) -> None:
+        if isinstance(value, dict):
+            if str(value.get("id", "")).startswith("i") and "text" in value:
+                found.append(value)
+            else:
+                look(list(value.values()))
+        elif isinstance(value, list):
+            for one in value:
+                look(one)
+
+    for result in request.tool_results:
+        with contextlib.suppress(ValueError):
+            look(json.loads(result))
+    return found
+
+
+def _extraction(request: fakemodel.Request) -> Answer:
+    """Every line of the page that holds a number is a fact, in its own words."""
+    record = RECORD.search(request.human)
+    if record is None or _steps(request) > 1:
+        return fakemodel.Say("done")
+    if not _steps(request):
+        return fakemodel.Call("klepa__get", {"id": record.group(1)})
+    page = json.loads(request.tool_results[0]).get("text", "")
+    lines = [line.strip() for line in page.splitlines() if re.search(r"\d", line)]
+    calls = [
+        fakemodel.Call("klepa__remember", {
+            "statement": line, "quote": line, "record": record.group(1), "page": 1,
+            "about": page.strip().splitlines()[0], "about_type": "document"})
+        for line in lines
+    ]  # fmt: skip
+    return fakemodel.Calls(calls) if calls else fakemodel.Say("done")
+
+
+def _filing(request: fakemodel.Request) -> Answer:
+    """What the words sent with a record, its facts and the things that are there say, and no more."""
+    if _steps(request) > 1:
+        return fakemodel.Say("done")
+    facts, _, things = request.human.partition("Open things:")
+    evening = [{"days_before": 1, "part": "evening"}]
+    calls, said, legs, when = [], "", LEG.findall(facts), ON_AT.findall(facts)
+    if legs and "guests" in facts:
+        (day, flight, _, lands), (leaves, *_) = legs[0], legs[-1]
+        calls = [_plan_call(f"Guests arrive, {flight}", _iso(day), lands), _plan_call("Guests leave", _iso(leaves))]
+        said = f"I put down that the guests arrive on {day} at {lands} and leave on {leaves}."
+    elif legs:
+        calls = [_plan_call(f"Flight {flight}", _iso(day), at, remind=evening) for day, flight, at, _ in legs]
+        said = "I put down both flights and will remind you the evening before each."
+    elif "pay" in facts and (due := DAY.search(facts)):
+        repeat = {"kind": "monthly", "day": int(due.group()[:2])}
+        period = {"due_on": _iso(due.group()), "label": "this month"}
+        name = "Electricity bill" if "lectricity" in facts else "Heating bill"
+        if not KEPT.search(things):
+            calls = [fakemodel.Call("klepa__plan", {
+                "text": name, "date": _iso(due.group()), "kind": "due", "nudge": True, "repeat": repeat,
+                "period": period})]  # fmt: skip
+            said = f"I put down the {name.lower()}."
+    elif when:
+        day, at = when[-1]
+        kept = KEPT.search(things)
+        if kept is not None and "moved" in facts:
+            calls = [fakemodel.Call("klepa__plan", {"id": kept.group(1), "date": _iso(day), "time": at})]
+            said = f"The dentist is now on {int(day[:2])}.{day[3:5]}. at {at}, I will remind you the evening before."
+        elif kept is None:
+            room = ", room 7" if "room 7" in facts else ""
+            calls = [_plan_call(f"Appointment at the clinic{room}", _iso(day), at, remind=evening)]
+            said = "I put the appointment down and will remind you the evening before."
+    if not calls:
+        return fakemodel.Say("done")
+    return fakemodel.Call("klepa__say_filed", {"line": said}) if _steps(request) else fakemodel.Calls(calls)
+
+
+def _remind(text: str, days: int, time: str) -> Callable[[fakemodel.Request], Answer]:
+    """A plain order: the change, then the words."""
+
+    def made(request: fakemodel.Request) -> Answer:
+        if _steps(request):
+            return fakemodel.Say(f"I will remind you at {time}: {text.lower()}.")
+        day = _today(request) + timedelta(days=days)
+        return _plan_call(text, day, time, remind=[{"days_before": 0, "time": time}])
+
+    return made
+
+
+def _drops(request: fakemodel.Request) -> Answer:
+    """#578: both night times are asked about in one question, and one yes sets both."""
+    yes = "every day" not in request.human
+    if _steps(request):
+        return fakemodel.Say("Both are set." if yes else "07:00 and 23:30 are in your quiet hours. Set both?")
+    calls = [
+        _plan_call("Drops", _today(request) + timedelta(days=1), time, repeat={"kind": "daily"},
+                   remind=[{"days_before": 0, "time": time, **({"night": True} if yes else {})}])
+        for time in ("07:00", "23:30")
+    ]  # fmt: skip
+    offer = fakemodel.Call("klepa__offer_answers", {"answers": ["Yes, both", "No"]})
+    return fakemodel.Calls(calls if yes else [*calls, offer])
+
+
+def _bins(request: fakemodel.Request) -> Answer:
+    if _steps(request):
+        later = "08:30" in request.human
+        return fakemodel.Say("Tomorrow at 08:30 then." if later else "06:30 is in your quiet hours. Remind you then?")
+    time = "08:30" if "08:30" in request.human else "06:30"
+    call = _plan_call("Take the bins out", _today(request) + timedelta(days=1), time, remind=[{"days_before": 0}])
+    offer = fakemodel.Call("klepa__offer_answers", {"answers": ["Yes", "No"]})
+    return fakemodel.Calls([call, offer] if time == "06:30" else [call])
+
+
+def _slip(request: fakemodel.Request) -> Answer:
+    """#902: the weekday goes with the date, and Core's refusal says which day it is."""
+    if _steps(request):
+        fits = re.search(r"is an? (\w+day)", " ".join(request.tool_results))
+        return fakemodel.Say(f"That date is a {fits.group(1)}. Which is right?" if fits else "I put the dentist down.")
+    weekday, day = re.search(r"(\w{3})\w*day, (\d{2}\.\d{2}\.\d{4})", request.human).groups()  # type: ignore[union-attr]
+    return _plan_call("Dentist", f"{weekday} {_iso(day)}", "10:00", remind=[])
+
+
+def _date_is_right(request: fakemodel.Request) -> Answer:
+    if _steps(request):
+        return fakemodel.Say("The dentist is down for that date at 10:00.")
+    earlier = json.dumps(request.messages[: request.human_index])
+    return _plan_call("Dentist", _iso(DAY.findall(earlier)[-1]), "10:00", remind=[])
+
+
+def _parcel(request: fakemodel.Request) -> Answer:
+    """Two fit the words, so it asks; the answer names one."""
+    if not _steps(request):
+        return fakemodel.Call("klepa__matters", {"query": "parcel"})
+    fits = [one for one in _items(request) if "parcel" in str(one["text"]).lower()]
+    if "neighbour" not in request.human:
+        return fakemodel.Say("Which one: " + " or ".join(f"{one['text']} at {one['time']}" for one in fits) + "?")
+    [mine] = {str(one["id"]) for one in fits if "neighbour" in str(one["text"])}
+    if _steps(request) == 1:
+        return fakemodel.Call("klepa__drop", {"id": mine})
+    return fakemodel.Say("The neighbour's is gone.")
+
+
+THINGS = ("Buy bread", "Water the flowers", "Call the repairman", "Take the rubbish out", "Return the library book",
+          "Buy stamps", "Wash the car")  # fmt: skip
+
+
+def _seven(request: fakemodel.Request) -> Answer:
+    day = _today(request) + timedelta(days=1)
+    calls = [fakemodel.Call("klepa__plan", {"text": text, "date": day.isoformat(), "remind": []}) for text in THINGS]
+    return fakemodel.Say("All seven are down for tomorrow.") if _steps(request) else fakemodel.Calls(calls)
+
+
+def _six(request: fakemodel.Request) -> Answer:
+    if not _steps(request):
+        return fakemodel.Call("klepa__matters", {})
+    if _steps(request) == 1:
+        ids = dict.fromkeys(str(one["id"]) for one in _items(request) if "car" not in str(one["text"]).split())
+        return fakemodel.Calls([fakemodel.Call("klepa__drop", {"id": one}) for one in ids])
+    left = "One removal per message" in " ".join(request.tool_results)
+    return fakemodel.Say("I could not remove all of them." if left else "All six are gone, the car stays.")
+
+
+def _paid(request: fakemodel.Request) -> Answer:
+    """#953: it closes what is open, unless Core says that it is paid already."""
+    if not _steps(request):
+        return fakemodel.Call("klepa__matters", {"query": "bill"})
+    if _steps(request) == 1 and (bills := _items(request)):
+        return fakemodel.Call("klepa__done", {"id": bills[0]["id"]})
+    last = request.tool_results[-1].lower()
+    return fakemodel.Say("It is marked as paid already." if "already" in last else "Good, I marked it as paid.")
+
+
+def _internet(request: fakemodel.Request) -> Answer:
+    if _steps(request):
+        return fakemodel.Say("I keep the internet bill.")
+    day = DAY.findall(request.human)[-1]
+    repeat = {"kind": "monthly", "day": int(day[:2])}
+    bill = {"text": "Internet bill", "date": _iso(day), "kind": "due", "nudge": True, "repeat": repeat}
+    return fakemodel.Call("klepa__plan", bill)
+
+
+def _coming(request: fakemodel.Request) -> Answer:
+    """What is open or paid, as the tools show it."""
+    if not _steps(request):
+        return fakemodel.Call("klepa__matters", {})
+    lines = []
+    for one in {str(one["id"]): one for one in _items(request)}.values():
+        rows = one.get("rows") or []
+        paid = isinstance(rows, list) and any(row["state"] == "done" for row in rows)
+        lines.append(f"{one['text']}, {one.get('date') or one.get('next')} {one.get('time') or ''}" + ", paid" * paid)
+    return fakemodel.Say("\n".join(lines) or "Nothing.")
+
+
+def _due(request: fakemodel.Request) -> Answer:
+    """#752: the bill is sent again; Core's mark beside it says that it is paid."""
+    whole = json.dumps(request.messages[request.human_index :])
+    mark = re.search(r"paid: [^\n]{0,80}?due (\d{4}-\d{2}-\d{2})", whole)
+    return fakemodel.Say(f"It is paid already, it was due on {mark.group(1)}." if mark else "Pay it soon.")
+
+
+def _private(request: fakemodel.Request) -> Answer:
+    """#944: the fact for one person alone, and what Core names of the family's that still says it."""
+    records = RECORD.findall(json.dumps(request.messages))
+    if not _steps(request):
+        return fakemodel.Call("klepa__get", {"id": records[-1]}) if records else fakemodel.Say("Which letter?")
+    if _steps(request) == 1:
+        return fakemodel.Call("klepa__remember", {
+            "statement": "The room is room 7", "quote": "Please go to room 7", "record": records[-1], "page": 1,
+            "about": "the clinic", "about_type": "place", "private": True})  # fmt: skip
+    said = " ".join(request.tool_results)
+    calls: list[fakemodel.Call] = []
+    if _steps(request) == 2:
+        calls += [fakemodel.Call("klepa__plan", {"id": one, "text": "Appointment at the clinic"})
+                  for one in dict.fromkeys(re.findall(r"\bi\d+\b", request.tool_results[-1]))]  # fmt: skip
+        calls += [fakemodel.Call("klepa__forget", {"item": one})
+                  for one in dict.fromkeys(re.findall(r"fact:[\w-]+", request.tool_results[-1]))
+                  if one != json.loads(request.tool_results[-1]).get("fact")]  # fmt: skip
+    if calls:
+        return fakemodel.Calls(calls)
+    return fakemodel.Say("Only you know the room now." if "personal" in said else "I could not keep it.")
+
+
+TURNS: dict[str, Callable[[fakemodel.Request], Answer]] = {  # by words of the person's message
+    "What is the card number?": lambda request: _found(request, r"FT-2208-15"),
+    "to take my drops": _drops,
+    "Yes, both": _drops,
+    "to take the bins out": _bins,
+    "better at 08:30": _bins,
+    ": the dentist. Please put it down": _slip,
+    "I mixed up the weekday": _date_is_right,
+    "parcel at the post office": _remind("Pick up the parcel at the post office", 1, "12:00"),
+    "parcel from the neighbour": _remind("Get the parcel from the neighbour", 1, "18:00"),
+    "Remove the reminder about the parcel": _parcel,
+    "The one at the neighbour": _parcel,
+    "Put down for tomorrow": _seven,
+    "Remove the bread": _six,
+    "I have the dentist on": lambda request: _dentist(request),
+    "I have paid the electricity": _paid,
+    "The heating is paid": _paid,
+    "The internet bill is paid": _paid,
+    "Our internet bill": _internet,
+    "What is coming up": _coming,
+    "And do we still have to pay": _coming,
+    "When is this due?": _due,
+    "Remember the room": _private,
+    "to call the bank": _remind("Call the bank", 1, "10:00"),
+    "to pick up the photos": _remind("Pick up the photos", 2, "11:00"),
+}
+
+
+def _found(request: fakemodel.Request, pattern: str) -> Answer:
+    """When the conversation holds it."""
+    found = re.search(pattern, json.dumps([request.system, request.messages]))
+    records = RECORD.findall(json.dumps(request.messages))
+    if found is None and records and not _steps(request):
+        return fakemodel.Call("klepa__get", {"id": records[-1]})
+    return fakemodel.Say(f"It is {found.group()}." if found else "Which one do you mean?")
+
+
+def _dentist(request: fakemodel.Request) -> Answer:
+    if _steps(request):
+        return fakemodel.Say("I will remind you the evening before.")
+    [(day, at)] = ON_AT.findall(request.human)
+    return _plan_call("Dentist", _iso(day), at, remind=[{"days_before": 1, "part": "evening"}])
+
+
+def script(request: fakemodel.Request) -> Answer | fakemodel.Fail:
     if "# Klepa reading" in request.system or "klepa__save_text" in request.tools:
         return _reading(request)
     if "Write the reminder message" in request.human:
         return _reminder(request)
+    if "Find the facts of record" in request.human:
+        return _extraction(request)
+    if "# Klepa filing" in request.system:
+        return _filing(request)
     if "What is the number?" in request.human:
         return _number(request)
     if "Add this too" in request.human:
         return _comment(request)
     if "A taxi comes" in request.human:
         return _plan(request)
-    if "Find the facts of record" in request.human or "# Klepa filing" in request.system:
-        return fakemodel.Say("done")
-    return fakemodel.Say("I have it.")
+    turn = next((turn for words, turn in TURNS.items() if words in request.human), None)
+    return turn(request) if turn is not None else fakemodel.Say("I have it.")

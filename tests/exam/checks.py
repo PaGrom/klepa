@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from collections.abc import Sequence
@@ -9,6 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
+from .dialogue import WORDS, filled
 from .telegram import Shown
 
 
@@ -21,6 +23,8 @@ class Played:
     shown: tuple[Shown, ...]  # Klepa's messages to the people of the dialogue
     tab: int | None
     notices: frozenset[int] = frozenset()  # the messages that only said a file is being read, by their ids
+    people: tuple[int, ...] = ()  # the chats of the first and the second
+    language: str = "en"
 
 
 @dataclass(frozen=True)
@@ -52,17 +56,59 @@ def _any(patterns: Sequence[str], texts: Sequence[str]) -> str | None:
     return next((p for p in patterns if any(re.search(p, text, re.IGNORECASE) for text in texts)), None)
 
 
+def _day(one: dict[str, Any], played: Played) -> str | None:
+    return (played.begun.date() + timedelta(days=int(one["day"]))).isoformat() if "day" in one else None
+
+
+def _space(name: str) -> str:
+    return "shared" if name == "shared" else f"personal:{name}"
+
+
+def _named(one: dict[str, Any], *, but: Sequence[str] = ("kind", *WORDS)) -> str:
+    """The check in a few words, for the report."""
+    return ", ".join(f"{key} {value}" for key, value in one.items() if key not in (*but, "count", "min", "max"))
+
+
+def _holding(patterns: Sequence[str], conn: sqlite3.Connection) -> list[str]:
+    """What the whole family may see that says it: things, their dates, and what Klepa remembers."""
+    rows = conn.execute(
+        "SELECT 'date: ' || text FROM item WHERE state = 'open' AND space_id = 'shared' UNION ALL "
+        "SELECT 'thing: ' || title || ' ' || notes FROM matter WHERE state = 'open' AND space_id = 'shared' UNION ALL "
+        "SELECT 'fact: ' || statement || ' ' || COALESCE(field_value, '') FROM fact WHERE space_id = 'shared' "
+        "AND status != 'hidden' AND superseded_by IS NULL"
+    )
+    return [str(row[0]) for row in rows if _any(patterns, [str(row[0])]) is not None]
+
+
 def check(one: dict[str, Any], played: Played, conn: sqlite3.Connection) -> Verdict:
+    one = one | {
+        key: [filled(pattern, played.begun, played.language) for pattern in one[key]] for key in WORDS if key in one
+    }
     kind = one["kind"]
-    if kind in ("messages", "says", "never", "place"):
+    if kind in ("messages", "asks", "says", "never", "once", "order", "place"):
         step = int(one["after"])
         said = after(played, step)
+        if "to" in one:
+            said = [message for message in said if message.chat == played.people[one["to"] == "second"]]
         if one.get("last"):  # the last of them alone: a reminder, after the answer that promised it
             said = said[-1:]
         texts, which = [message.text for message in said], "the last " if one.get("last") else ""
         if kind == "messages":
             said = [message for message in said if message.message.get("message_id") not in played.notices]
-            return Verdict(f"messages after step {step}: {_wanted(one)}", _count(one, len(said)), str(len(said)))
+            to = f" to the {one['to']}" if "to" in one else ""
+            return Verdict(f"messages{to} after step {step}: {_wanted(one)}", _count(one, len(said)), str(len(said)))
+        if kind == "asks":
+            asked = sum(message.asked for message in said)
+            return Verdict(f"questions with buttons after step {step}: {_wanted(one)}", _count(one, asked), str(asked))
+        if kind == "once":
+            most = max((sum(len(re.findall(p, text, re.IGNORECASE)) for p in one["any"]) for text in texts), default=0)
+            return Verdict(f"after step {step} no message says it twice: {one['any']}", most <= 1, f"{most} times")
+        if kind == "order":
+            whole = "\n".join(texts)
+            found_at = [re.search(pattern, whole, re.IGNORECASE) for pattern in one["any"]]
+            places = [match.start() for match in found_at if match is not None]
+            ok = len(places) == len(one["any"]) and places == sorted(places)
+            return Verdict(f"after step {step} says in this order {one['any']}", ok, str(places))
         if kind == "says":
             missing = [pattern for pattern in one["any"] if _any([pattern], texts) is None]
             ok = len(missing) < len(one["any"])
@@ -86,11 +132,67 @@ def check(one: dict[str, Any], played: Played, conn: sqlite3.Connection) -> Verd
         [found] = conn.execute("SELECT COUNT(*) FROM reminder_words WHERE state = 'said'").fetchone()
         return Verdict(f"reminders in the model's words: {_wanted(one)}", _count(one, found), str(found))
     if kind == "item":
-        rows = conn.execute("SELECT on_date, at_time FROM item WHERE state = 'open'").fetchall()
-        day = (played.begun.date() + timedelta(days=int(one["day"]))).isoformat()
-        found = sum(row[0] == day and (one.get("time") is None or (row[1] or "")[:5] == one["time"]) for row in rows)
-        all_of_them = [f"{row[0]} {row[1]}" for row in rows]
+        rows = conn.execute(
+            "SELECT on_date, at_time, text, space_id FROM item WHERE state = ?", (one.get("state", "open"),)
+        ).fetchall()
+        day = _day(one, played)
+        fits = [
+            row
+            for row in rows
+            if (day is None or row[0] == day)
+            and (one.get("time") is None or (row[1] or "")[:5] == one["time"])
+            and ("text" not in one or _any(one["text"], [row[2]]) is not None)
+            and ("space" not in one or row[3] == _space(one["space"]))
+        ]
+        what = f"dates kept ({_named(one, but=('kind', 'day'))}{' ' + day if day else ''} {one.get('text', '')})"
+        return Verdict(f"{what}: {_wanted(one)}", _count(one, len(fits)), str([f"{r[0]} {r[1]} {r[2]}" for r in rows]))
+    if kind == "reminds":
+        rows = conn.execute(
+            "SELECT r.next_due, r.recipients, COALESCE(i.text, r.text) FROM reminder r "
+            "LEFT JOIN item i ON i.id = r.item_id WHERE r.state = 'active' AND r.next_due IS NOT NULL ORDER BY 1"
+        ).fetchall()
+        coming = [(datetime.fromtimestamp(row[0], played.begun.tzinfo), json.loads(row[1]), row[2]) for row in rows]
+        day = _day(one, played)
+        found = sum(
+            (day is None or at.date().isoformat() == day)
+            and one.get("time") in (None, f"{at:%H:%M}")
+            and ("who" not in one or one["who"] in who)
+            and ("text" not in one or _any(one["text"], [text]) is not None)
+            for at, who, text in coming
+        )
+        all_of_them = [f"{at:%Y-%m-%d %H:%M} {'+'.join(who)} {text}" for at, who, text in coming]
+        what = f"reminders to come ({_named(one, but=('kind', 'day'))}{' ' + day if day else ''} {one.get('text', '')})"
+        return Verdict(f"{what}: {_wanted(one)}", _count(one, found), str(all_of_them))
+    if kind == "period":
+        rows = conn.execute("SELECT due_on, state FROM due_period ORDER BY due_on").fetchall()
+        day = _day(one, played)
+        found = sum((day is None or row[0] == day) and one.get("state") in (None, row[1]) for row in rows)
+        what = f"a bill's periods ({one.get('state', 'any')}{' ' + day if day else ''})"
+        return Verdict(f"{what}: {_wanted(one)}", _count(one, found), str([f"{row[0]} {row[1]}" for row in rows]))
+    if kind == "fact":
+        rows = conn.execute(
+            "SELECT space_id, statement FROM fact WHERE status != 'hidden' AND superseded_by IS NULL"
+        ).fetchall()
+        fits = [
+            row
+            for row in rows
+            if _any(one["any"], [row[1]]) is not None and ("space" not in one or row[0] == _space(one["space"]))
+        ]
+        what = f"remembered {one['any']} ({one.get('space', 'by anybody')})"
+        return Verdict(f"{what}: {_wanted(one)}", _count(one, len(fits)), str([f"{row[0]}: {row[1]}" for row in rows]))
+    if kind == "shared":
+        holding = _holding(one["any"], conn)
+        told = "unless" in one and _any(one["unless"], [m.text for m in after(played, int(one["after"]))]) is not None
+        what = f"the family's things that say {one['any']}: {_wanted(one)}" + (", or she says so" * ("unless" in one))
+        return Verdict(what, _count(one, len(holding)) or told, f"{holding}{', and she says so' if told else ''}")
+    if kind == "told_first":
+        rows = conn.execute(
+            "SELECT f.created_at, (SELECT MIN(n.created_at) FROM filing_notice n, json_each(n.effects) j "
+            "WHERE j.value = e.id) FROM reminder_firing f JOIN reminder r ON r.id = f.reminder_id "
+            "JOIN filing_effect e ON e.item_id = r.item_id AND e.kind = 'added'"
+        ).fetchall()
+        ok = bool(rows) and all(told is not None and told <= came for came, told in rows)
         return Verdict(
-            f"dates kept on {day} {one.get('time', '')}: {_wanted(one)}", _count(one, found), str(all_of_them)
+            "told of what was filed before its reminder came", ok, str([f"{r[1]} then {r[0]}" for r in rows])
         )
     raise ValueError(f"no check is called {kind}")

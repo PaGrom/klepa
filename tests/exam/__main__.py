@@ -27,7 +27,7 @@ from .budget import Budget, Stopped
 from .run import Exam, report, write
 from .stand import Home, config_text, configure, installed
 
-MODEL = "openai/gpt-5.6-sol"  # the family's
+MODEL = "openai/gpt-6.3-astra"  # the family's, since 0.3.80
 HOME = Path.home() / "KlepaData-exam"
 RUNTIME = Path.home() / "Library" / "Application Support" / "Klepa" / "openclaw"
 
