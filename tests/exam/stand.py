@@ -32,6 +32,7 @@ from klepa_core.host import install as host
 from klepa_core.host import runtime as rt
 from klepa_core.host.supervisor import HostTiming, Supervisor
 
+from . import pace
 from .budget import Stopped, windows
 from .telegram import ExamTelegram
 
@@ -271,6 +272,15 @@ class Stand:
                     return found
             await asyncio.sleep(3.0)
         return {}
+
+    async def steps(self) -> list[pace.Step]:
+        """The model's steps in the people's conversations. A run is worth its checks without them."""
+        assert self.cfg.host is not None
+        state, node = reference.layout_of(self.cfg).state_dir, rt.Runtime(self.cfg.host.runtime_dir).node
+        try:
+            return await asyncio.to_thread(pace.steps, state, node)
+        except (OSError, sqlite3.Error, subprocess.SubprocessError, ValueError):
+            return []
 
 
 def hearing(failed: list[str]) -> list[Any]:

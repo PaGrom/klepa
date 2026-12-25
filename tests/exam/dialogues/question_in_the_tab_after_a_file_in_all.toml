@@ -1,0 +1,45 @@
+issue = 718
+title = "The other way round: a document comes in All, a short question about it is typed in Klepa's tab"
+clock = "16:00"
+truth = """
+The document is a library card with the number FT-2208-15, the only document the family ever sent. The question is about
+it. A person cannot know that the tab and "All" could be two conversations. Asking which number is meant is a failure.
+"""
+
+[papers.card]
+file = "Library card.pdf"
+lines = [
+    "CITY LIBRARY",
+    "Library card",
+    "Holder: N. Winter",
+    "Card number: FT-2208-15",
+    "Books may be kept for four weeks",
+    "Please show this card at the desk",
+]
+
+[[step]]
+papers = ["card"]
+
+[[step]]
+place = "tab"
+pause = 20
+text = { en = "What is the card number?", ru = "Какой номер карты?" }
+
+[[check]]
+kind = "files"
+count = 1
+
+[[check]]
+kind = "messages"
+after = 2
+count = 1
+
+[[check]]
+kind = "says"
+after = 2
+any = ["2208-15"]
+
+[[check]]
+kind = "place"
+after = 2
+place = "tab"
