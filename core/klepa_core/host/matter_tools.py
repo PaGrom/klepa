@@ -2643,6 +2643,11 @@ SAID_PAID_BEFORE = (  # #953
     "so. next is the one after it: only if their words or the receipt name that month, call done with its row; if you "
     "cannot tell, ask which they mean"
 )
+SAID_DONE_BEFORE = (  # #958
+    "Nothing was changed: they named no day, and this one was marked done already, marked_at and by whom it says. Say "
+    "so. Only if their words or the receipt are for another of its days, call done with that date; a day ahead marked "
+    "by mistake is not reminded of, so if you cannot tell, ask"
+)
 A_MOMENT_AGO = 24 * 3600  # "paid" within a day of a mark may be the same payment
 MEANT = "_meant"  # in `done`'s answer, for asked.py alone (#789): the day closed is the only one that can be meant
 JUST_CAME = timedelta(hours=24)
@@ -2696,6 +2701,10 @@ def _not_by_a_mail(box: ToolBox, caller: Caller) -> None:
         )
 
 
+def _by_whom(box: ToolBox, caller: Caller, who: str) -> str:
+    return "this person" if who == caller.person_id else str(_reminders(box).names([who])[0])
+
+
 def _paid_before(box: ToolBox, caller: Caller, item: sqlite3.Row, oldest: sqlite3.Row | None) -> dict[str, Any] | None:
     """#953: "paid" with no period named, of a bill one of whose periods is marked: it may be the same payment, said
     again or after another member's press. So it is taken within a day of the last mark, and later while that period's
@@ -2731,7 +2740,7 @@ def _paid_before(box: ToolBox, caller: Caller, item: sqlite3.Row, oldest: sqlite
         "say": SAID_PAID_BEFORE,
     }  # fmt: skip
     if who in reminders.members:
-        answer["by"] = "this person" if who == caller.person_id else reminders.names([who])[0]
+        answer["by"] = _by_whom(box, caller, who)
     return answer | ({} if oldest is None else {"next": {"row": f"p{oldest['id']}", "due_on": str(oldest["due_on"])}})
 
 
@@ -2774,6 +2783,11 @@ def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
     status = "open" if undo else str(what.pop("status", "done"))
+    if status == "already done" and not named:
+        who, when = str(what.pop("done_by")).removeprefix(BY_KLEPA), float(str(what.pop("done_at")))
+        what |= {"marked_at": f"{datetime.fromtimestamp(when, _reminders(box).zone):%Y-%m-%d %H:%M}"}
+        what |= {"by": _by_whom(box, caller, who)} if who in _reminders(box).members else {}
+        return {"status": status, "id": f"i{row['id']}", **what, "say": SAID_DONE_BEFORE}
     if caller.filing is not None and status == "done":
         period = box.conn.execute(
             "SELECT id FROM due_period WHERE item_id = ? AND cycle = ?", (row["id"], what.get("occurrence"))
@@ -2975,7 +2989,8 @@ def _drop(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 DONE_TOOL = Tool(
     "done",
     'Mark an item done (its id) when a file or the person\'s words show it (a receipt, "paid", "I renewed it"). A '
-    "repeat: the day its last reminder was for, else its latest day, else its next; date names another day, row one "
+    "repeat: the day its last reminder was for, else its latest day; once that is marked, only a date marks another; "
+    "row: one "
     "of its periods (p12); evidence: the record that shows it. undo opens "
     "Klepa's own mark again. A repeating thing that is over for good: drop, not done.",
     {

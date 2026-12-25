@@ -38,7 +38,16 @@ from .gatekeeper.outbox import Outbox
 from .locale import Locale
 from .matters import FIRING_OPEN
 from .periods import half_gap
-from .recurrence import Rule, in_quiet_hours, next_occurrence, occurrence_for, occurrences, place, quiet_end
+from .recurrence import (
+    DEFAULT_TIME,
+    Rule,
+    in_quiet_hours,
+    next_occurrence,
+    occurrence_for,
+    occurrences,
+    place,
+    quiet_end,
+)
 
 NO_ACTION = "filing_no:"  # "Not needed" under what a filing added (bills PR 2a)
 ACTION = "remind:"  # a button that sets a reminder another person's turn could not set alone
@@ -751,8 +760,8 @@ class Reminders:
         self, person: str, item: int, day: date | None, *, undo: bool, evidence: str | None = None, exact: bool = False
     ) -> dict[str, object]:
         """Klepa marks the item's occurrence done when a file or the person's words show it (the owner, 2026-12-14:
-        "she decides, and only tells me"): for a repeat, the latest open day up to today, else the next one within
-        31 days, never one before the item existed (§5.9.3). `undo` opens Klepa's own mark, never a person's ✅, and
+        "she decides, and only tells me"): for a repeat, the day `_occurrence` finds, and when that is marked, none
+        ("already done", #958). `undo` opens Klepa's own mark, never a person's ✅, and
         its latest message comes again in an hour with its button."""
         row = self.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
         if row is None:
@@ -793,6 +802,17 @@ class Reminders:
                     raise ReminderRefused("nothing of it waits to be done")
                 # a period's own day is closed as it is (final review I3), else the rule says which day
                 occurrence, others = (day.isoformat(), {}) if exact and day else self._occurrence(row, day)
+                if others.get("status") == "already done":  # nothing is changed
+                    mark = matters.done_row(self.conn, item, occurrence)
+                    assert mark is not None
+                    by, when = str(mark["done_by"]), float(mark["done_at"])
+                    return {
+                        "text": str(row["text"]),
+                        "occurrence": occurrence,
+                        "done_by": by,
+                        "done_at": when,
+                        **others,
+                    }
                 self.close_occurrence(item, occurrence, person, now, by_klepa=True, evidence=evidence)
         self.events.log("item_marked", {"item": item, "occurrence": occurrence, "kind": "open" if undo else "done"})
         latest = self._latest_sent(item, occurrence)
@@ -801,9 +821,11 @@ class Reminders:
 
     def _occurrence(self, row: sqlite3.Row, day: date | None) -> tuple[str, dict[str, str]]:
         """The day of the item that is done now. With no day named: the day ahead its latest reminder was about, while
-        open (#461), else the latest past one, else the next within 31 days. With it the open day that may have been
-        meant instead, which a receipt for it names: `next_open` when a past day is closed (final review I1),
-        `older_open` when a day ahead is."""
+        open (#461), else the latest one that has come, else, when none was marked yet, the next within 31 days. With
+        it the open day that may have been meant instead, which a receipt for it names: `next_open` when a past day is
+        closed (final review I1), `older_open` when a day ahead is. #958: when that day is marked, it is the same
+        "done" said again, or after another's press: `status` "already done" with the last day marked, and `next`, the
+        open one after it. Closing that one would take its reminder away."""
         today = self._now().date()
         rule = Rule.from_json(row["rule"]) if row["rule"] else Rule("once")
         if rule.kind == "once" or row["on_date"] is None:
@@ -838,14 +860,49 @@ class Reminders:
         ).fetchone()
         ahead = None if told is None else next((d for d in open_days if d > today and d.isoformat() == told[0]), None)
         past = [d for d in days if d <= today]
+        if past and past[-1] == today and today in open_days and self._still_the_day_before(int(row["id"]), today):
+            past.pop()
+        older = {"older_open": past[-1].isoformat()} if past and past[-1] in open_days else {}
         if ahead is not None:
-            return ahead.isoformat(), {"older_open": past[-1].isoformat()} if past and past[-1] in open_days else {}
-        future = [d for d in open_days if d > today]
-        if past and past[-1] in open_days:
+            return ahead.isoformat(), older
+        future = [d for d in open_days if not past or d > past[-1]]
+        last = self._last_done(int(row["id"]))
+        if older and (last is None or last <= today.isoformat() or self._came_since(int(row["id"]), past[-1], last)):
             return past[-1].isoformat(), {"next_open": future[0].isoformat()} if future else {}
+        if last is not None:
+            following = {"next": future[0].isoformat()} if future else {}
+            return last, {"status": "already done", **following, **older}
         if not future:
             raise ReminderRefused("nothing of it waits to be done")
         return future[0].isoformat(), {}
+
+    def _still_the_day_before(self, item: int, today: date) -> bool:
+        """#958: whether a "done" now, before today's hour, is about an earlier day: nothing has asked for today's yet,
+        and the earlier one still comes again, or was asked for or marked nearer to now than today's hour is. Said after
+        midnight of the evening's pill, it took the next evening's away."""
+        now, day = self.clock(), today.isoformat()
+        hours = [str(one["at_time"]) for one in self.on_item(item, ("active",))]
+        hour = time_of_day.fromisoformat(min(hours)) if hours else DEFAULT_TIME
+        ahead = place(today, hour, self.zone).timestamp() - now
+        asked = self.conn.execute(
+            "SELECT f.item_occurrence AS day, f.due_at, f.next_repeat_at FROM reminder_firing f "
+            "JOIN reminder r ON r.id = f.reminder_id "
+            "WHERE r.item_id = ? AND f.state = 'sent' AND f.item_occurrence <= ?",
+            (item, day),
+        ).fetchall()
+        if any(one["day"] == day for one in asked):
+            return False
+        lately = [now if one["next_repeat_at"] is not None else float(one["due_at"]) for one in asked]
+        marks = self.conn.execute("SELECT done_at FROM item_done WHERE item_id = ?", (item,))
+        lately += [float(mark[0]) for mark in marks]
+        return bool(lately) and now - max(lately) < ahead
+
+    def _came_since(self, item: int, day: date, marked: str) -> bool:
+        """Whether this day came, or was asked for, after that one ahead of it was marked."""
+        mark = matters.done_row(self.conn, item, marked)
+        asked = self._latest_sent(item, day.isoformat())
+        came = place(day, time_of_day(0), self.zone).timestamp()
+        return mark is not None and max(came, 0 if asked is None else float(asked["due_at"])) > float(mark["done_at"])
 
     def _last_done(self, item: int, *, by_klepa: bool = False) -> str | None:
         row = self.conn.execute(
