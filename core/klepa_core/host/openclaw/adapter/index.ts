@@ -3206,7 +3206,10 @@ export function hookHandlers(
         const forwarded = forwardedRuns().has(runId) ? true : undefined; // later runs see it too
         const code = error ? refusalOf(runId, payload) : undefined;
         const kind = code !== undefined ? "request" : failureKind(payload.text, payload.failure);
-        const fields = { run_id: runId, error, error_kind: error ? kind : undefined, error_code: code, forwarded };
+        // #1018: whether this reply leaves as one message, should OpenClaw never tell how its send ended
+        const whole = typeof payload.text === "string" && payload.text.length <= ONE_MESSAGE_CHARS;
+        const said = { error_kind: error ? kind : undefined, error_code: code, forwarded, one_message: whole ? true : undefined };
+        const fields = { run_id: runId, error, ...said };
         void retries.send(link, "turn_reply", fields);
       }
       const failed = payload.isError === true && failure !== undefined && passed;
