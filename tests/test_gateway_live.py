@@ -256,8 +256,7 @@ async def _live_stand(
 
     starting = asyncio.create_task(started()) if over is not None else None
     keep = False
-    begun = time.time()
-    keptgateway.SPENT["kept"] = float(old is not None)
+    keptgateway.SPENT["kept"] = old is not None
     try:
         with keptgateway.spending("test"):
             yield current
@@ -267,29 +266,27 @@ async def _live_stand(
         keptgateway.tell(current, model)
         raise
     finally:
-        ended = contextlib.ExitStack()
-        ended.enter_context(keptgateway.spending("end"))
-        keptgateway.split_start(cfg, begun)
-        if starting is not None:
-            starting.cancel()
-        await turn.aclose()
-        current.stop.set()  # a test may have started Core again
-        try:
-            await asyncio.wait_for(current.core, 30)
-            if keep and await keptgateway.emptied(cfg, model):  # with Core gone nothing new begins
-                ports = {"telegram": fake_tg._port, "service": service_tg._port, "model": model.port}
-                keptgateway.put(old or keptgateway.KeptGateway.of(cfg, label, install, runtime, short_dir, **ports))
-            else:
+        with keptgateway.spending("end"):
+            if starting is not None:
+                starting.cancel()
+            await turn.aclose()
+            current.stop.set()  # a test may have started Core again
+            try:
+                await asyncio.wait_for(current.core, 30)
+                if keep and await keptgateway.emptied(cfg, model):  # with Core gone nothing new begins
+                    ports = {"telegram": fake_tg._port, "service": service_tg._port, "model": model.port}
+                    keptgateway.put(old or keptgateway.KeptGateway.of(cfg, label, install, runtime, short_dir, **ports))
+                else:
+                    keep = False
+            except BaseException:
                 keep = False
-        except BaseException:
-            keep = False
-            raise
-        finally:
-            if not keep:
-                await keptgateway.remove(label, folder)
-            if own_model:
-                await model.stop()
-            ended.close()
+                raise
+            finally:
+                if not keep:
+                    await keptgateway.remove(label, folder)
+                if own_model:
+                    await model.stop()
+        keptgateway.split_start(cfg, current.began)
 
 
 def host_alerts(live):
@@ -484,7 +481,7 @@ async def test_a_new_token_reaches_the_running_gateway(stand_args):
 async def test_an_unmarked_openclaw_cannot_write_the_gateways_state(stand_args):
     """The ownership claim (spec 4.6): another OpenClaw process pointed at the engine's state, without the external
     supervision mark, is refused before it writes; the engine's own wrapper is not."""
-    async with stand(stand_args, None, kept=True) as live:
+    async with stand(stand_args, None) as live:
         cfg = live.cfg
         runtime, layout = rt.Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
         env = rt.gateway_env(runtime, layout)
@@ -618,16 +615,14 @@ async def test_openclaws_daily_reset_carries_the_last_messages_over(stand_args, 
         store = agents / key.split(":")[1] / "agent" / "openclaw-agent.sqlite"
 
         def resets():  # OpenClaw keeps the session's id and draws a line in the transcript
-            with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as conn:
-                mine = "SELECT event_json, event_zstd FROM transcript_events WHERE created_at >= ?"
-                rows = stored_events(conn.execute(mine, (live.began * 1000,)).fetchall())
-            return [row["reason"] for row in rows if row.get("type") == "reset"]
+            return [row["reason"] for row in transcript(live, store) if row.get("type") == "reset"]
 
         def closed():  # else the restarted gateway may run the first message again, and that would carry the word
             with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as conn:
                 ended = "SELECT status, json_extract(entry_json, '$.endedAt') FROM session_nodes WHERE session_key = ?"
                 status, at = conn.execute(ended, (key,)).fetchone()
-            return status == "done" or at is not None
+            # a kept gateway's session has the end of an earlier test's run
+            return status == "done" if at is None else at >= live.began * 1000
 
         await wait_until(closed, timeout=60)
         assert resets() == []
@@ -4217,6 +4212,13 @@ def stored_events(rows):
     return [json.loads(text) for text, _ in rows if text is not None] + [json.loads(text) for text in unpacked]
 
 
+def transcript(live, store):
+    """What an agent's store has kept of this test's talks: a kept gateway holds the earlier tests' too."""
+    mine = "SELECT event_json, event_zstd FROM transcript_events WHERE created_at >= ?"
+    with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as conn:
+        return stored_events(conn.execute(mine, (live.began * 1000,)).fetchall())
+
+
 @pytest.mark.smoke
 async def test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds_and_another_member_does_not(
     stand_args, fake_model
@@ -4259,8 +4261,7 @@ async def test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds
         # PR C): a person's message, Core's results, the flush's call; its session key, a chat's, is no content
         agent = member_session(live.cfg, MEMBER).split(":")[1]
         store = reference.layout_of(live.cfg).state_dir / "agents" / agent / "agent" / "openclaw-agent.sqlite"
-        with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as db:
-            rows = stored_events(db.execute("SELECT event_json, event_zstd FROM transcript_events").fetchall())
+        rows = transcript(live, store)
         stored = [json.dumps(row["message"]["content"]) for row in rows if row.get("type") == "message"]
         assert any("ZEBRA42" in content for content in stored)  # the member's messages are there
         assert standins
@@ -4667,9 +4668,7 @@ async def test_a_forgotten_thing_is_in_no_request_after_the_quiet_hour(
             assert {params.get("message_thread_id") for params in answers} == {place["message_thread_id"]}
             [_] = talks(live)
         store = reference.layout_of(live.cfg).state_dir / "agents" / key.split(":")[1] / "agent/openclaw-agent.sqlite"
-        with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as conn:
-            rows = stored_events(conn.execute("SELECT event_json, event_zstd FROM transcript_events").fetchall())
-        assert any("ZEBRA42" in json.dumps(row) for row in rows)  # kept, as the owner wants it
+        assert any("ZEBRA42" in json.dumps(row) for row in transcript(live, store))  # kept, as the owner wants it
 
 
 @pytest.mark.parametrize("place", ["a reply", "Klepa's tab", "Klepa's tab, not bound yet"])

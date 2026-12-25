@@ -247,8 +247,9 @@ def pytest_runtest_makereport(item, call):
     if call.when == "call" and os.environ.get("KLEPA_TEST_RUNTIME"):
         import keptgateway
 
-        item.user_properties.append(("spent", dict(keptgateway.SPENT)))
-        keptgateway.SPENT.clear()
+        if keptgateway.SPENT:
+            item.user_properties.append(("spent", dict(keptgateway.SPENT)))
+            keptgateway.SPENT.clear()
     report = yield
     why = silent_hang(os.environ, call.duration) if report.passed else None
     if why:
@@ -278,8 +279,6 @@ def pytest_xdist_make_scheduler(config, log):
 
 def pytest_terminal_summary(terminalreporter):
     """After a live run: where its time went, test by test (#478)."""
-    from keptgateway import table
-
     done = [report for reports in terminalreporter.stats.values() for report in reports]
     spent = [
         (report.nodeid, report.duration, dict(report.user_properties)["spent"])
@@ -287,6 +286,8 @@ def pytest_terminal_summary(terminalreporter):
         if getattr(report, "when", None) == "call" and "spent" in dict(report.user_properties)
     ]
     if spent:
+        from keptgateway import table
+
         terminalreporter.section("the live tests' seconds")
         for line in table(spent):
             terminalreporter.line(line)

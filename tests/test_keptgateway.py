@@ -230,6 +230,65 @@ def test_the_tests_that_may_take_a_kept_gateway_come_first():
 
     items = [
         SimpleNamespace(path=Path(name), function=function)
-        for name, function in (("test_db.py", takes), ("test_gateway_live.py", own), ("test_gateway_live.py", takes))
+        for name, function in (
+            ("test_db.py", takes),
+            ("test_gateway_live.py", own),
+            ("test_gateway_live.py", takes),
+            ("test_modules_live.py", takes),
+        )
     ]
-    assert keptgateway.in_order(items) == [items[2], items[0], items[1]]
+    assert keptgateway.in_order(items) == [items[2], items[3], items[0], items[1]]
+
+
+def test_the_notes_go_and_are_searched_for_until_the_index_has_lost_them(tmp_path, monkeypatch):
+    monkeypatch.setattr(keptgateway, "SETTLE_SECONDS", 0.0)
+    monkeypatch.setattr(keptgateway.time, "sleep", lambda seconds: None)
+    layout = SimpleNamespace(host_dir=tmp_path)
+    asked = []
+
+    def noted():
+        (tmp_path / "workspace-m1/memory").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "workspace-m1/memory/2026-12-01.md").write_bytes(b"- plums\n- the last \xff line\n")
+        (tmp_path / "workspace-m1/MEMORY.md").write_text("")
+
+    def index(*answers):
+        left = list(answers)
+
+        def call(method, params, seconds):
+            asked.append((method, params["agentId"], params["query"]))
+            return left.pop(0) if len(left) > 1 else left[0]
+
+        return call
+
+    noted()
+    assert keptgateway._notes_gone(index({"results": []}), layout)
+    assert asked == [("memory.search", "m1", "- the last \ufffd line")]
+    assert [path for path in tmp_path.rglob("*") if path.is_file()] == []
+    for still in ({"results": [{"text": "- plums"}]}, {"results": [], "stale": True}):
+        noted()
+        assert not keptgateway._notes_gone(index(still), layout)
+    monkeypatch.setattr(keptgateway, "SETTLE_SECONDS", 60.0)
+    noted()
+    assert keptgateway._notes_gone(index({"results": [{"text": "- plums"}]}, {"results": []}), layout)
+
+
+def test_the_table_of_a_live_run():
+    lines = keptgateway.table(
+        [
+            ("quick", 10.0, {"kept": True, "start": 6.0, "test": 3.0, "end": 1.0, "to the model": [0.4]}),
+            ("slow", 60.0, {"kept": False, "turn": 20.0, "test": 40.0, "left": "the model failed", "to the model": []}),
+        ]
+    )
+    assert [line.split() for line in lines[:2]] == [
+        ["all", "turn", "prepare", "start", "test", "end"],
+        ["70", "20", "0", "6", "43", "1", "of", "all", "workers"],
+    ]
+    assert lines[2].endswith("own   slow  (left none: the model failed)")
+    assert lines[3].endswith("kept  quick")
+    assert "(1 texts)" in lines[4]
+
+
+def test_a_damaged_store_costs_only_its_numbers_in_the_table(tmp_path):
+    (tmp_path / "core.db").write_bytes(b"no database at all, and longer than its head would be" * 9)
+    keptgateway.split_start(SimpleNamespace(core_db_path=tmp_path / "core.db"), 0.0)
+    assert "start" not in keptgateway.SPENT

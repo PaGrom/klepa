@@ -37,6 +37,7 @@ async def test_a_dialogue_is_played_in_both_places_and_the_next_starts_from_noth
     home.make(Path(RUNTIME))
     model.script = scripted.script
     await model.start()
+    await keptgateway.drop()  # it starts gateways of its own, and each takes some 700 MB
     try:
         # two gateways start here, one after the other: never a third one beside two of the live suite's (#359)
         turn = functools.partial(keptgateway.turn_to_start, tmp_path_factory.getbasetemp().parent)
