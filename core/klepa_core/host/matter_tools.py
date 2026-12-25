@@ -1626,13 +1626,15 @@ def _no_day_in_text(caller: Caller, text: str, days: Collection[date | None], cl
 
 
 def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
-    before = one_space.item_there(box, params.get("id"))
+    before = one_space.item_there(box, caller, params.get("id"))
     answer = _planned(box, caller, params)
     if caller.filing is not None or answer.get("status") not in ("planned", "changed") or "id" not in answer:
         return answer
     answer = one_space.of_a_loose_one(box, caller, answer)
     was = {"made": False} | answer.get(one_space.WAS, {})
-    return answer | {one_space.WAS: was | {"before": before, "written": one_space.item_there(box, answer["id"])}}
+    return answer | {
+        one_space.WAS: was | {"before": before, "written": one_space.item_there(box, caller, answer["id"])}
+    }
 
 
 def _planned(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:

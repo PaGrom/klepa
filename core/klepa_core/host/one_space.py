@@ -20,7 +20,7 @@ from typing import Any
 from .. import matters
 from ..db import transaction
 from ..knowledge import Said
-from ..still_says import gives_away, named
+from ..still_says import gives_away, named, says_all
 from .tools import Caller, ToolBox, ToolRefused
 
 WAS = "_was"
@@ -97,11 +97,9 @@ def family_has(box: ToolBox, fact: Said, about: str | None) -> sqlite3.Row | Non
     birthday I am giving a ring"."""
     if box.knowledge is None:
         return None
-    its_words = f"{fact.statement}\n{fact.quote}"
-    told = Said(its_words, "", fact.kind, fact.value)  # by its words, in whatever order they stand
     for row in box.knowledge.known_to_all(fact.statement, about, fact.kind, fact.value):
-        its = "\n".join((row["statement"], row["quote"], row["field_value"] or "", about or ""))
-        if not gives_away(its_words, its, told, _names(box)):
+        its = " ".join((row["statement"], row["quote"], row["field_value"] or "", about or ""))
+        if says_all(fact.statement, its):
             found: sqlite3.Row = row
             return found
     return None
@@ -139,12 +137,16 @@ def _items_there(box: ToolBox, matter: int, but: Collection[int] = ()) -> tuple[
     return "\n".join(str(row["text"]) for row in items), days
 
 
-def item_there(box: ToolBox, item: Any) -> list[str | None] | None:
-    """An item's text and its day, as they stand now."""
+def item_there(box: ToolBox, caller: Caller, item: Any) -> list[Any] | None:
+    """An item's text and its day, as they stand now, and who else reads them there."""
     if not re.fullmatch(r"i\d+", str(item)):
         return None
-    row = box.conn.execute("SELECT text, on_date FROM item WHERE id = ?", (int(str(item)[1:]),)).fetchone()
-    return None if row is None else list(row)
+    row = box.conn.execute("SELECT * FROM item WHERE id = ?", (int(str(item)[1:]),)).fetchone()
+    return None if row is None else [row["text"], row["on_date"], _readers(box, caller, row)]
+
+
+def _readers(box: ToolBox, caller: Caller, item: sqlite3.Row) -> list[str]:
+    return ["the family"] if _family_reads(box, item) else others_reading(box, caller, item)
 
 
 def keep_out_of(
@@ -257,6 +259,8 @@ def _settle_item(
         return
     there, its = _family_reads(box, row), writes[f"i{item}"]
     had, made = its[0].get("before"), any(one.get("made") for one in its)
+    if had is not None and had[2] != _readers(box, caller, row):  # whoever reads it now did not read it then
+        had = None
     before, day, known = "" if had is None else str(had[0]), _day(row), list[date]()
     if had is not None and had[1] == row["on_date"]:
         day = None
@@ -276,7 +280,7 @@ def _settle_item(
         found.told.update(others_reading(box, caller, row))
     elif (
         made and row["matter_id"] is not None and not others_told(box, caller, item)
-        and _untouched(its, [row["text"], row["on_date"]])
+        and _untouched(its, [row["text"], row["on_date"], _readers(box, caller, row)])
     ):  # fmt: skip
         box.conn.executemany("UPDATE item SET matter_id = NULL WHERE id = ?", [(one,) for one in (item, *small)])
         _answers_put_right(box, caller, [f"i{item}"], {"seen_by": ALONE, "matter": None})
@@ -298,25 +302,24 @@ def _untouched(writes: list[dict[str, Any]], now: list[Any]) -> bool:
 
 def _all_theirs(box: ToolBox, caller: Caller, matter: int, writes: Writes) -> bool:
     """Nobody else has a part in a matter of this message: every item is of this message, as it wrote it, and reminds
-    nobody else; nothing was joined; and no record in it is the family's, whose matter would go from them for one
+    nobody else; and no record in it is the family's, whose matter would go from them for one
     detail of it (#944)."""
     others_record = box.conn.execute(
         "SELECT 1 FROM matter_record r JOIN evidence e ON e.id = r.evidence_id WHERE r.matter_id = ? "
         "AND (r.added_by != ? OR e.space_id = 'shared')",
         (matter, caller.person_id),
     ).fetchone()
-    joined = box.conn.execute("SELECT 1 FROM matter WHERE joined_to = ?", (matter,)).fetchone()
-    if others_record is not None or joined is not None:
+    if others_record is not None:
         return False
     items = box.conn.execute(
-        f"SELECT id, text, on_date, {matters.AT_ONCE} AS small FROM item i WHERE matter_id = ?", (matter,)
+        f"SELECT i.*, {matters.AT_ONCE} AS small FROM item i WHERE matter_id = ?", (matter,)
     ).fetchall()
     return all(
         (
             item["small"]
             or (
                 any(one.get("made") for one in writes.get(f"i{item['id']}", ()))
-                and _untouched(writes[f"i{item['id']}"], [item["text"], item["on_date"]])
+                and _untouched(writes[f"i{item['id']}"], [item["text"], item["on_date"], _readers(box, caller, item)])
             )
         )
         and not others_told(box, caller, int(item["id"]))
@@ -373,6 +376,7 @@ def without(answer: Any) -> Any:
 
 
 def carried(new: Mapping[str, Any], old: str | None) -> Mapping[str, Any]:
-    """The answer to store: of an identical call made twice in one turn the first knows what was there before."""
+    """The answer to store: of an identical call made twice in one turn the first knows what was there before.
+    What another member wrote between the two goes unseen: the second call has written over it."""
     was = None if old is None else json.loads(old).get(WAS)
     return new if was is None else {**new, WAS: was}

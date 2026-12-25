@@ -584,6 +584,18 @@ def test_the_stored_answers_say_how_it_is_now(home):
         ("my new number is 064 123 45 67", "Call +381 64 1234567", ["381641234567"]),
         ("pay to RS35 2600 0560 1001 6113 79", "RS35260005601001611379", ["35260005601001611379"]),
         ("we go away in 2027", "Taxes 2027", []),
+        ("my locker code is 2027", "The locker: 2027", ["locker", "2027"]),
+        ("my locker code is 4821", "Pin 4821 (3 tries)", ["4821"]),
+        ("my locker code is 4821", "Flat 12 - 4821", ["4821"]),
+        ("my salary is 120.000", "Budget: 120000", ["120000"]),
+        ("my salary is 120,000", "Budget: 120.000", ["120000"]),
+        ("my number is 064.123.45.67", "Call 064 1234567", ["0641234567"]),
+        ("the bank says 20-45-67", "Sort code 20-45-67", ["204567"]),
+        ("the bus is at 12.30", "Dinner 12.30", []),
+        ("I am giving hats", "Halt here", []),
+        ("I sell boats", "No need to boast", []),
+        ("REMEMBER: THE KEY IS IN THE BOX", "Tea is in", []),
+        ("GIVING A TV", "A cup of tea by the tv", []),
         ("the shop is open 10-12", "Repairs 10-12", []),
         ("the visit is on 12.05.2026 at 18:00", "Bins: 12.05.2026, 18:00", []),
         ("my doctor said to rest", "Ask what the teacher said", []),
@@ -711,9 +723,9 @@ def test_what_the_family_knows_is_the_same_field_of_the_same_thing(home):
     turn(stand, MEMBER, "theirs", "remember: Felix's birthday is on 4 March 2027; the code is new", 5)
     known = {"statement": "Felix's birthday is on 4 March 2027", "quote": "Felix's birthday is on 4 March 2027"}
     shared = call(stand, "remember", known | BIRTHDAY, "theirs")["fact"]
-    ask = said(home, "remember: the birthday of Felix is on 4 March 2027. Birthday on 4 March 2027")
-    again = {"statement": "the birthday of Felix is on 4 March 2027",
-             "quote": "the birthday of Felix is on 4 March 2027"}  # fmt: skip
+    ask = said(home, "remember: on 4 March 2027 is Felix's birthday. Birthday on 4 March 2027")
+    again = {"statement": "on 4 March 2027 is Felix's birthday",
+             "quote": "on 4 March 2027 is Felix's birthday"}  # fmt: skip
     assert ask("remember", again | BIRTHDAY)["fact"] == shared
     other = {"statement": "Birthday on 4 March 2027", "quote": "Birthday on 4 March 2027"}
     assert ask("remember", other | BIRTHDAY | {"about": "Olga"})["space"] == "personal"
@@ -734,3 +746,39 @@ def test_a_matter_with_a_paper_of_the_family_stays_theirs(home):
     ask = said(home, SAID)
     made = ask("matter", {"title": "The ring", "records": ["receipt"]})["id"]
     assert f"the family reads it in {made}" in ask("remember", RING)["say"]
+
+
+@pytest.mark.parametrize("reads", ["the family", "Felix", "nobody new"])
+def test_an_item_of_theirs_shown_to_others_by_this_message(home, reads):
+    """Its words are not new, but whoever reads them now did not before."""
+    earlier = said(home, "pick up the ring", "early", 5)
+    thing = earlier("plan", {"text": "Pick up the ring", "date": "2027-02-20"})["id"]
+    ask = said(home, SAID)
+    shown = {
+        "the family": {"matter": home[1]},
+        "Felix": {"remind": [{"time": "12:00", "for": "member"}]},
+        "nobody new": {"date": "2027-02-21"},
+    }
+    ask("plan", {"id": thing} | shown[reads])
+    says = ask("remember", RING)["say"]
+    wanted = {"the family": f"the family reads it in {thing}", "Felix": "Member reads it too",
+              "nobody new": "first that it is theirs alone"}  # fmt: skip
+    assert wanted[reads] in says
+    assert reads == "nobody new" or "first that it is theirs alone" not in says
+
+
+@pytest.mark.parametrize(
+    ("known", "news"),
+    [
+        ("The dinner is on 4 March 2027", "The dinner on 4 March 2027 is with Member"),
+        ("The party on 4 March 2027 is for Felix", "The party on 4 March 2027 is not for Felix"),
+        ("The visit is on 4 March 2027", "The visit is on 4 March 2027 at 10:30"),
+        ("The rent is due on 4 March 2027", "I could not pay the rent on 4 March 2027"),
+    ],
+)
+def test_news_of_a_known_day_is_kept(home, known, news):
+    of_it = {"about": "that day", "field": "date", "value": "2027-03-04"}
+    turn(home[0], MEMBER, "theirs", f"remember: {known}", 5)
+    call(home[0], "remember", {"statement": known, "quote": known} | of_it, "theirs")
+    kept = said(home, f"remember: {news}")("remember", {"statement": news, "quote": news} | of_it)
+    assert (kept["status"], kept["space"]) == ("remembered", "personal")
