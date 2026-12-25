@@ -1219,7 +1219,7 @@ export const SAID_IF =
 // earlier turns, all without the tool, would else teach it to answer a step later (tried on 2026-12-25).
 export const NEXT_TIME = "It went exactly as asked. Next time call answer_now in the same step: a step less to wait.";
 export const NOT_SAID = "Nothing was sent: a step has one answer_now, with words in it. Answer them now.";
-// counted in the budget of a person's tools (SAY_TOOL_TOKENS in modules/budget.py)
+// counted in the budget of a person's tools (ANSWER_NOW_TOOL_TOKENS in modules/budget.py)
 export const ANSWER_NOW_TOOL = {
   name: ANSWER_NOW,
   label: "answer_now",
@@ -1240,6 +1240,10 @@ function withAnswer(): Set<string> {
   return store[STEPS];
 }
 
+const COULD = Symbol.for("klepa-adapter.could-have");
+// the tools whose answers Core may mark (CHECKS in host/asked.py): a look beside them keeps every answer back
+export const CHANGES = new Set(["plan", "done", "drop", "matter", "remember", "learn_habit", "offer_answers"]);
+
 const callKey = (session: unknown, id: unknown): string => JSON.stringify([String(session), String(id)]);
 
 /** The model's own message, as it is stored before any of its calls runs. A provider may give an id again in a later
@@ -1250,9 +1254,14 @@ export function noteStep(message: Record<string, unknown>, session: unknown): vo
     (part): part is Record<string, unknown> => isRecord(part) && part.type === "toolCall",
   );
   const one = calls.filter((call) => call.name === ANSWER_NOW).length === 1;
+  // a step of changes alone, with no answer: one beside them could have gone out (NEXT_TIME)
+  const could = calls.every((call) => CHANGES.has(coreTool(String(call.name)).slice(TOOL_PREFIX.length)));
   for (const call of calls) {
-    withAnswer().delete(callKey(session, call.id));
-    if (one) remember(withAnswer(), callKey(session, call.id), STEPS_KEEP);
+    const key = callKey(session, call.id);
+    withAnswer().delete(key);
+    runSet(COULD).delete(key);
+    if (one) remember(withAnswer(), key, STEPS_KEEP);
+    if (could) remember(runSet(COULD), key, STEPS_KEEP);
   }
 }
 
@@ -1282,7 +1291,7 @@ export function toolResult(
   const core = coreTool(String(event.toolName)).startsWith(TOOL_PREFIX);
   if (!core || event.isError === true || !doneAsAsked(result)) return undefined;
   if (known) return { result: { ...result, terminate: true } };
-  if (!firstMissed(ctx?.runId)) return undefined;
+  if (!runSet(COULD).has(callKey(ctx?.sessionKey, event.toolCallId)) || !firstMissed(ctx?.runId)) return undefined;
   return { result: { ...result, content: [...(result.content as unknown[]), { type: "text", text: NEXT_TIME }] } };
 }
 

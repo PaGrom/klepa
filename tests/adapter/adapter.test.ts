@@ -2154,12 +2154,24 @@ test("a change that went as asked with no answer beside it says so once a run, w
     const hooks = hookHandlers(one, () => {}, { masker: tableMasker() });
     for (const runId of Object.keys(listed)) await hooks.before_prompt_build({}, { runId });
     const sessionKey = "agent:m1:miss";
+    const step = (...calls: [string, string][]) => {
+      const content = calls.map(([id, name]) => ({ type: "toolCall", id, name, arguments: {} }));
+      hooks.before_message_write({ message: { role: "assistant", content } }, { sessionKey });
+    };
     const told = (runId: string | undefined, id: string, answer: unknown = ASKED, isError = false, toolName = "klepa__plan") => {
       const result = { content: [{ type: "text", text: JSON.stringify(answer) }], details: {} };
       return toolResult({ toolCallId: id, toolName, isError, result }, { sessionKey, runId }) as
         | { result: { content: { text: string }[]; terminate?: boolean } }
         | undefined;
     };
+    // an answer there would have stayed: a look beside the change, or two answers, which say so themselves
+    step(["miss-g", "klepa__plan"], ["miss-h", "klepa__matters"]);
+    assert.equal(told("miss-1", "miss-g"), undefined);
+    step(["miss-g", "klepa__plan"], ["miss-h", "memory_search"]);
+    assert.equal(told("miss-1", "miss-g"), undefined);
+    step(["miss-g", "klepa__plan"], ["miss-h", ANSWER_NOW], ["miss-i", ANSWER_NOW]);
+    assert.equal(told("miss-1", "miss-g"), undefined);
+    step(["miss-a", "klepa__plan"], ["miss-b", "klepa__offer_answers-2"]);
     assert.equal(told("miss-1", "miss-a", { status: "not_set" }), undefined); // nothing to tell: it had to be answered after
     assert.equal(told("miss-1", "miss-a", ASKED, true), undefined);
     assert.equal(told("miss-1", "miss-a", ASKED, false, "memory_get"), undefined);
@@ -2167,10 +2179,10 @@ test("a change that went as asked with no answer beside it says so once a run, w
     assert.deepEqual(first.content.map((part) => part.text), [JSON.stringify(ASKED), NEXT_TIME]);
     assert.equal(first.terminate, undefined); // the run goes on, or it would end in silence
     assert.equal(told("miss-1", "miss-b"), undefined); // once
+    step(["miss-c", "klepa__plan"], ["miss-d", "klepa__plan"]);
     assert.equal(told("miss-2", "miss-c"), undefined); // a filing has no such tool
     assert.equal(told(undefined, "miss-d"), undefined);
-    const content = [["miss-e", "klepa__plan"], ["miss-f", ANSWER_NOW]].map(([id, name]) => ({ type: "toolCall", id, name, arguments: {} }));
-    hooks.before_message_write({ message: { role: "assistant", content } }, { sessionKey });
+    step(["miss-e", "klepa__plan"], ["miss-f", ANSWER_NOW]);
     const beside = told("miss-3", "miss-e")!.result;
     assert.deepEqual([beside.terminate, beside.content.length], [true, 1]);
   } finally {

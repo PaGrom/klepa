@@ -177,6 +177,24 @@ def test_what_is_as_asked_no_longer_tells_the_model_to_confirm_it(box):  # noqa:
     assert marked("plan", DAY | {"remind": [AT_NOON]}, unmarked) == unmarked
 
 
+def test_the_plugin_knows_which_tools_may_bear_the_mark():
+    """It says that an answer could have gone with a change only of a step of these alone."""
+    source = (Path(host.__file__).parent / "openclaw/adapter/index.ts").read_text()
+    listed = re.search(r"export const CHANGES = new Set\(\[(.*?)\]\)", source, re.S)
+    assert listed is not None
+    assert set(re.findall(r'"(\w+)"', listed[1])) == set(CHECKS)
+
+
+def test_a_change_made_twice_in_a_turn_is_made_once_and_bears_no_second_mark(box):  # noqa: F811
+    """A model that takes the hint for "do it again, with the answer"."""
+    owner(box)
+    params = DAY | {"remind": [AT_NOON]}
+    assert asked(box, "plan", params)[0]
+    assert not asked(box, "plan", params)[0]
+    assert box[0].conn.execute("SELECT COUNT(*) FROM item").fetchone()[0] == 1
+    assert box[0].conn.execute("SELECT COUNT(*) FROM reminder WHERE state = 'active'").fetchone()[0] == 1
+
+
 def test_the_mark_is_cores_alone_and_a_check_that_breaks_gives_none(monkeypatch):
     assert marked("module", {}, {MARK: True, "x": 1}) == {"x": 1}
     assert marked("plan", {}, {MARK: True, "status": "not_set"}) == {"status": "not_set"}

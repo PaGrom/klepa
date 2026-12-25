@@ -433,17 +433,20 @@ def find(conn: sqlite3.Connection, person: str, query: str, limit: int = 20) -> 
     return [entry[4] for entry in sorted(scored, key=lambda entry: entry[:4])][:limit]
 
 
-def _fit(query: str, text: str) -> tuple[int, int] | None:
-    """How well the text holds the query's words, the least first: in some form, then as they are. None: not one."""
+def _fit(query: str, text: str, before: str = "") -> tuple[int, int] | None:
+    """How well the text holds the query's words, the least first: in some form, then as they are. None: not one.
+    `before` is what must stand before a word there."""
     words = {word.casefold(): word if word.isdigit() else stems(word)[0] for word in _WORD.findall(query)}
     haystack = text.casefold()
-    score = sum(stem in haystack for stem in words.values())
-    return (-score, -sum(word in haystack for word in words)) if score else None
+    score = sum(before + stem in haystack for stem in words.values())
+    return (-score, -sum(before + word in haystack for word in words)) if score else None
 
 
 def find_loose(conn: sqlite3.Connection, person: str, query: str) -> list[sqlite3.Row]:
-    """The loose open items the person sees, found as `find` finds a matter; by their day among equals (#789)."""
-    fits = [(_fit(query, str(row["text"])), row) for row in items_of(conn, None, person)]
+    """The loose open items the person sees, found as `find` finds a matter; by their day among equals (#789).
+    By the beginnings of words: there are many, and "the dentist" is not in "Call mother"."""
+    rows = items_of(conn, None, person)
+    fits = [(_fit(query, " " + " ".join(_WORD.findall(str(row["text"]))), " "), row) for row in rows]
     return [row for _, row in sorted(((fit, row) for fit, row in fits if fit), key=lambda entry: entry[0])]
 
 

@@ -530,7 +530,10 @@ def test_matters_finds_a_thing_of_no_matter_by_its_word(box):  # noqa: F811
     assert [item["text"] for item in found["loose"]] == ["Visit the dentists", "Call the dentist"]
     assert call(box, "matters", {"query": "dentists"})["loose"][0]["text"] == "Visit the dentists"
     assert call(box, "matters", {"query": "tv"})["loose"] == []  # and so nothing is left to look for
-    assert len(call(box, "matters", {})["loose"]) == 3
+    call(box, "plan", {"text": "Come home, phone mother", "date": "2027-01-19"})  # "me", "the": inside its words
+    more = call(box, "matters", {"query": "remind me about the dentist"})["loose"]
+    assert [item["text"] for item in more] == ["Visit the dentists", "Call the dentist"]
+    assert len(call(box, "matters", {})["loose"]) == 4
 
 
 def test_matters_finds_by_a_word_only_what_the_person_sees(box):  # noqa: F811

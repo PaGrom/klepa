@@ -2965,7 +2965,7 @@ tell.
   turn has a short part after Core's instruction ("At once"): with changes or buttons, call it in the same step; if one
   of them went otherwise, nobody sees the words. The name is one that the instruction uses for nothing else; `say` stood
   there a dozen times as a plain word, and in Core's answers it is the field with what is to be told. And under a change
-  that went as asked with no answer beside it the plugin writes, once a run, that next time the answer could go with it:
+  that went as asked in a step of changes alone, with no answer beside it, the plugin writes, once a run, that next time the answer could go with it:
   a conversation is long, and its earlier turns show the model how it is done here. Of a marked change Core no longer
   says "confirm it": the answer may have left already.
 - **What Core marks.** `asked.py` reads the call and its answer. A new item for today or tomorrow whose reminders are
