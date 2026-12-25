@@ -3034,17 +3034,15 @@ def _drop(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 DONE_TOOL = Tool(
     "done",
     'Mark an item done (its id) when a file or the person\'s words show it (a receipt, "paid", "I renewed it"). A '
-    "repeat: the day its last reminder was for, else its latest day; once that is marked, only a date marks another. "
-    "Of a pill or the like with several times a day it closes the person's that have come, and the later ones still "
-    "come; hours: one time, or all when they mean the whole day. row: one "
-    "of its periods (p12); evidence: the record that shows it. undo opens "
-    "Klepa's own mark again. A repeating thing that is over for good: drop, not done.",
+    "repeat: the day its last reminder was for, else its latest; date names another, row one of its periods "
+    "(p12). Several times a day: those that have come, or hours: one (20:00) or all. evidence: the record's id. "
+    "undo opens Klepa's own mark again. A repeating thing over for good: drop.",
     {
         "id": {"type": "string"},
         "date": {"type": "string"},
-        "hours": {"type": "string", "description": "HH:MM, or all"},
-        "row": {"type": "string", "description": "A period's id, like p12"},
-        "evidence": {"type": "string", "description": "The record that shows it done"},
+        "hours": {"type": "string"},
+        "row": {"type": "string"},
+        "evidence": {"type": "string"},
         "undo": {"type": "boolean"},
     },
     ("id",),
