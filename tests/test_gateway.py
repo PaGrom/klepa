@@ -152,6 +152,59 @@ def test_a_pending_first_run_of_openclaw_is_removed_and_nothing_else(setup):
     assert (layout.workspace / "SOUL.md").exists()
 
 
+def agents_of(layout, *names):
+    from klepa_core.host.reference import agent_workspace
+
+    return {"agents.entries": {name: {"workspace": str(agent_workspace(layout, name))} for name in names}}
+
+
+def test_no_agents_workspace_is_ever_empty_for_openclaw(setup):
+    """#969: OpenClaw runs no turn in a workspace it finds empty within a day of having seen something in it, and the
+    person reads nothing. A folder in it is enough. What is there stays."""
+    runtime, layout, reference = setup
+    reference |= agents_of(layout, "main", "m1", "m2")
+    m1, m2 = (layout.host_dir / f"workspace-{agent}" for agent in ("m1", "m2"))
+    gw.prepare_host(runtime, layout, reference)
+    for workspace in (layout.workspace, m1, m2):
+        assert [path.name for path in workspace.iterdir()] == ["memory"]
+        assert stat.S_IMODE(workspace.stat().st_mode) == stat.S_IMODE((workspace / "memory").stat().st_mode) == 0o700
+    (m1 / "memory" / "2026-12-25.md").write_text("- a note\n")
+    m2.chmod(0o755)  # as OpenClaw may have made it: no reason to start no gateway
+    (m2 / "memory").rmdir()
+    gw.prepare_host(runtime, layout, reference)
+    assert (m1 / "memory" / "2026-12-25.md").read_text() == "- a note\n"
+    assert (m2 / "memory").is_dir()
+
+
+@pytest.mark.parametrize("wrong", ["a link", "a file", "a broken link inside", "a closed folder"])
+def test_a_workspace_that_cannot_be_mended_keeps_nobody_else_waiting(setup, tmp_path, wrong):
+    """The gateway starts for everybody; nothing is made behind a link."""
+    runtime, layout, reference = setup
+    reference |= agents_of(layout, "m1", "m2")
+    m1, m2 = (layout.host_dir / f"workspace-{agent}" for agent in ("m1", "m2"))
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    gw.ensure_private_dir(layout.host_dir)
+    if wrong == "a link":
+        m1.symlink_to(elsewhere)
+    elif wrong == "a file":
+        m1.write_text("")
+    else:
+        m1.mkdir()
+        if wrong == "a broken link inside":
+            (m1 / "memory").symlink_to(elsewhere / "gone")
+        else:
+            m1.chmod(0o500)
+    warnings: list[str] = []
+    gw.prepare_host(runtime, layout, reference, exclude=lambda path: None, warn=warnings.append)
+    assert len(warnings) == (0 if wrong == "a broken link inside" else 1), warnings
+    assert all("m1" in line for line in warnings)
+    assert (m2 / "memory").is_dir()
+    assert list(elsewhere.iterdir()) == []
+    if wrong == "a closed folder":
+        m1.chmod(0o700)
+
+
 async def test_start_loads_the_agent_with_the_spec_settings(setup):
     launchd = FakeLaunchd()
     gateway = control(setup, launchd)

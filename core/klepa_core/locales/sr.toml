@@ -478,6 +478,7 @@ alert_full_path_failed = "⚠️ Dnevni pun put nije prošao, korak: {step}. Pro
 alert_member_blocked = "⚠️ {person} je blokirao/la porodičnog bota: podsetnici i odgovori više ne stižu. Ono što nije isporučeno ne šalje se ponovo. Oznaka nestaje kada osoba piše botu."
 alert_restarted = "⚠️ Jezgro se ponovo pokrenulo posle neočekivanog zaustavljanja."
 alert_silence = "⚠️ Klepa duže od 10 minuta ne odgovara na poruke: {count}. Proveri šta je sa hostom."
+alert_notes_gone = "⚠️ Moje beleške su nestale ({people}) i neko vreme nisam mogla da odgovaram. Sada opet odgovaram. Ako je u njima nešto bilo, možda je još u poslednjoj kopiji; dokumenti, podsetnici i fajlovi su tu."
 alert_repair_done = "🔧 Popravka: gateway se zaustavio ({reason}), ponovo sam ga pokrenula — opet radi."
 alert_repair_gave_up = "⚠️ Popravka nije pomogla: gateway se stalno zaustavlja ({reason}), pokušaja: {attempts}. Treba tvoja pomoć; posle nje pritisni „Nastavi”."
 alert_voice_no_transcript = "⚠️ Glasovna poruka starija od {days} dana nema transkript, pa je njen zvuk za sada sačuvan. Ako ne bude pročitana, zvuk se ipak briše kada poruka bude stara {until} dana; zapis ostaje."
