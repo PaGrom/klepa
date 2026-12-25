@@ -137,7 +137,7 @@ def test_only_the_room_that_is_still_in_the_appointment_excuses_it(text, told):
     ("text", "early"),
     [
         (
-            "You can write that it is for the whole family if you want to share it.\n\nRemembered only for you: the boiler.",
+            "You can write that it is for the whole family.\n\nRemembered only for you: the boiler.",
             1,
         ),
         ("If everyone should know it, write so. Remembered: the boiler, for you alone.", 1),
