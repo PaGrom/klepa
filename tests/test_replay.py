@@ -1373,6 +1373,44 @@ async def test_the_run_after_a_deleted_tab_is_known_after_a_restart_too(stand):
     assert again.turns.latest(row_id) == f"replay-{row_id}-tab-again"
 
 
+async def test_a_core_started_after_the_second_was_lost_makes_the_third(stand, core_db):
+    """The review: it made the second once more, whose failed send nobody heard of, and nobody told the person."""
+    row_id = await stand.message()
+    await stand.replay.press(5010)
+    sent_in_vain(stand, f"replay-{row_id}")
+    stand.later(ENDED_GRACE_SECONDS)
+    await stand.replay.tick()
+    came(stand, f"replay-{row_id}-again")
+    stand.turns.close(f"replay-{row_id}-again")
+    assert stand.turns.tab_gone(f"replay-{row_id}-again")
+    stand.turns = TurnRegistry(stand.conn, stand.queue, clock=stand.clock)
+    again = Replay(stand.conn, stand.intake, stand.turns, stand.journal, stand.rpc, stand.events, lambda: True,
+                   lambda: stand.boot, clock=stand.clock, mono=stand.mono)  # fmt: skip
+    stand.later(ENDED_GRACE_SECONDS)
+    await again.tick()
+    assert keys(stand)[2:] == [f"replay-{row_id}-tab-again"]
+    sent_in_vain(stand, f"replay-{row_id}-tab-again")
+    ledger = ledger_of(stand, core_db[0])
+    ledger.gone = again.gone
+    assert ledger.sweep() == 1
+
+
+@pytest.mark.parametrize("told_first", [True, False])
+async def test_a_part_that_went_with_the_tab_is_no_answer(stand, told_first):
+    row_id = await stand.message()
+    await stand.replay.press(5010)
+    run_id = f"replay-{row_id}"
+    came(stand, run_id)
+    stand.turns.reply_sent(run_id)
+    stand.turns.close(run_id)
+    if told_first:
+        stand.turns.leave(run_id)
+    assert stand.turns.tab_gone(run_id)
+    stand.later(ENDED_GRACE_SECONDS)
+    await stand.replay.tick()
+    assert keys(stand) == [run_id, f"{run_id}-again"]
+
+
 async def test_a_late_part_closes_only_what_no_later_run_answers(stand):
     row_id = await stand.message()
     await stand.replay.press(5010)

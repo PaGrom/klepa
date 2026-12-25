@@ -2377,8 +2377,9 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
 
   **When an answer does not leave** (#797, #922, #698), it is made once more: an ordinary text's by its replay, that of
   a run Core made itself as `replay-<row>-again`, and when that one does not leave either, the person is told at once.
-  When it was a deleted tab that cost one of these two their answer (#719), the way is mended and not the answer: one
-  more follows them, `replay-<row>-tab-again` (`TurnRegistry.following`), and never another after it.
+  When the second did not leave, and a deleted tab cost one of the two their answer (#719), the way is mended and not
+  the answer: one more follows, `replay-<row>-tab-again` (`TurnRegistry.following`), and never another after it. What had
+  arrived of the answer went with the tab. A second run that dies with its gateway is the last, as ever.
   All this only when it is known that they got nothing, for a second answer beside the first is worse than a word
   (`TurnRegistry.nothing_arrived`):
   - *It never left:* the plugin stopped the run's only reply (only a record's id, or an approval that ran out), and says

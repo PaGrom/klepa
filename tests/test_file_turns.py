@@ -282,6 +282,7 @@ async def test_a_deleted_tab_costs_the_files_no_try(stand):
         assert [call["idempotencyKey"] for call in stand.calls] == runs[:number]
         stand.turns.close(run_id)
         assert stand.turns.tab_gone(run_id) if number == 2 else stand.turns.reopen(run_id, refused=True)
+        stand.turns._tab_cost.clear()  # as after a restart of Core
     stand.later(60)
     await stand.files.tick()
     assert len(stand.calls) == 3

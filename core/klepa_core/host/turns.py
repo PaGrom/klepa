@@ -313,19 +313,21 @@ class TurnRegistry:
         return next((run_id for run_id in ids if run_id in made), first)
 
     def following(self, row_id: int) -> str:
-        """The id of the run Core makes when the latest one brought no answer: the second, and one more when a tab that
-        is gone cost one of the two (`tab_cost`). Never another beside these."""
+        """The id of the run Core makes now that the latest one brought no answer: the second, or the one after it. The
+        second is followed only when a tab that is gone cost one of the two (`_answer_lost`), also by a Core started
+        since; never is there another beside these."""
         first, latest = f"{REPLAY_PREFIX}{row_id}", self.latest(row_id)
-        if latest == first + IN_NEW_TAB or (latest == first + AGAIN and row_id in self._tab_cost):
+        if latest == first + IN_NEW_TAB or (latest == first + AGAIN and self.send_failed(latest)):
             return first + IN_NEW_TAB
         return first + AGAIN
 
     def tab_cost(self, run_id: str) -> None:
         """#719: Telegram refused the answer of a run Core made itself, for its tab is gone. That is no fault of the
-        answer, and does not count against the message's two tries: it gets one more, once. Kept in memory: after a
-        restart of Core in between the two tries are all."""
+        answer, and does not count against the message's two tries: it gets one more, once. What had arrived of it went
+        with the tab. The first run's is kept in memory: after a restart of Core under the second, the two are all."""
         message = self.message_of(run_id) if run_id.startswith(REPLAY_PREFIX) else None
         if message is not None:
+            self.conn.execute("UPDATE host_run SET reply_sent_at = NULL WHERE run_id = ?", (run_id,))
             self._tab_cost[message] = None
             while len(self._tab_cost) > KEEP_REFUSED:
                 del self._tab_cost[next(iter(self._tab_cost))]
@@ -506,7 +508,7 @@ class TurnRegistry:
 
     def _answer_lost(self, run_id: str, refused: bool) -> None:
         """#797: the answer of a run Core made itself did not leave. A text's first one is due once more (`Replay.due`;
-        the file loop starts a batch again by itself), and so is the second when one more follows it (`following`).
+        the file loop starts a batch again by itself), and so is the second when a deleted tab cost one of them.
         After the last nothing more comes, and `replayed_at` 0 has the person told at once (`Replay.gone`). Only when it
         is known that they got nothing: a second answer to one that did arrive is worse than the ledger's ten
         minutes."""
@@ -518,8 +520,7 @@ class TurnRegistry:
                 (self.clock(), run_id),
             )
         elif run_id.endswith(AGAIN):
-            message = self.message_of(run_id)
-            last = message is None or self.following(message) == run_id
+            last = run_id.endswith(IN_NEW_TAB) or self.message_of(run_id) not in self._tab_cost
             self.conn.execute(
                 f"UPDATE host_message SET replayed_at = ? WHERE id = ({nothing_left})", (0 if last else None, run_id)
             )
