@@ -23,7 +23,7 @@ from ..db import transaction
 from ..filing import still_closed
 from ..kept import timeless
 from ..locale import common_words
-from ..notices import IN_CHAT_KINDS, MOVED, TOLD, dealt_with, moved, moving, not_as_told, stands
+from ..notices import IN_CHAT_KINDS, MOVED, TOLD, added_by, dealt_with, moved, moving, not_as_told, stands
 from ..nudges import LEAD_DAYS
 from ..originals import stems
 from ..recurrence import (
@@ -2174,12 +2174,16 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         spent_now = {int(one["id"]) for one in goes if not reminders.still_to_send(int(one["id"]))}
         spent_now -= {int(one["id"]) for one in was_on}
         for reminder in [*goes, *ended, *replaced, *old]:
-            # by its author: they hear of the whole change below, in one line (#266), or by a fresh filing's notice when
-            # it goes to them (#874); nothing else tells them of what a filing takes off. One with nothing more to send
-            # is over already: nobody is told that it goes (#916)
+            # by its author: they hear of the whole change below, in one line (#266), or by a fresh filing's notice,
+            # which goes to them too (#874, #921), but for a reminder for others on a thing it added itself; nothing
+            # else tells them of what a filing takes off. One with nothing more to send is over already: nobody is told
+            # that it goes (#916)
             by = author = str(reminder["created_by"])
             if caller.filing is not None and int(reminder["id"]) not in spent_now:
-                noticed = caller.filing[3] and author in {caller.person_id, *json.loads(reminder["recipients"])}
+                noticed = caller.filing[3] and (
+                    author in {caller.person_id, *json.loads(reminder["recipients"])}
+                    or not added_by(box.conn, caller.filing[0], item)
+                )
                 by = author if noticed else caller.person_id
             reminders.cancel(_actor(caller, reminder), int(reminder["id"]), item_too=False, by=by)
             touched.append(reminder)
@@ -2505,7 +2509,17 @@ def _by_filing(box: ToolBox, caller: Caller, params: dict[str, Any], run: Run, *
     assert caller.filing is not None
     item = _ident(params["id"], "i")
     before = stands(box.conn, item)
-    effect = moving(box.conn, caller.filing[0], item, _reminders(box).members, box.clock()) if moves else None
+    reminders = _reminders(box)
+    for_others = [
+        int(one["id"]) for one in reminders.on_item(item)
+        if str(one["created_by"]) not in json.loads(one["recipients"]) and (
+            one["next_due"] is not None
+            or reminders.still_again(int(one["id"]))
+            or reminders.still_to_send(int(one["id"]))
+        )
+    ]  # fmt: skip
+    filing, now = caller.filing[0], box.clock()
+    effect = moving(box.conn, filing, item, reminders.members, now, for_others) if moves else None
     try:
         return run(box, caller, params)
     finally:

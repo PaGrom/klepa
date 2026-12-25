@@ -873,6 +873,178 @@ def test_who_set_it_for_another_hears_that_it_is_taken_off(chat, author, reminde
     assert sorted(who for who, _ in said) == [OWNER, MEMBER]
 
 
+BOTH_OF_US = [{"days_before": 1, "part": "evening"}, {"days_before": 1, "part": "evening", "for": "member"}]
+OFF = "Your reminder for Member is off."
+
+
+def of_the_members_document(chat, *plans, remind=BOTH_OF_US, **more):  # noqa: F811
+    """What the owner, who set the reminders, is sent for a document of the member's."""
+    visit = there(chat, remind=remind)
+    count = len(everything(chat))
+    filing(chat, *({"id": visit} | plan for plan in plans), said=more.get("said"), sender="member")
+    texts(chat, 3600)
+    return [text for who, text in everything(chat)[count:] if who == OWNER]
+
+
+@pytest.mark.parametrize("remind", [BOTH_OF_US, BOTH_OF_US[::-1], BOTH_OF_US[1:]])
+def test_an_author_hears_once_of_all_that_a_document_took_off(chat, remind):  # noqa: F811
+    """#921: "Member cancelled your reminder" at once, and minutes later the notice."""
+    [text] = of_the_members_document(chat, {"remind": [{"days_before": 2, "part": "evening"}]}, remind=remind)
+    mine = "I will not remind you of it any more. " if len(remind) == 2 else ""
+    assert text == f"New reminders, by a new document: “Dentist”, on 3 February at 10:00. {mine}{OFF}"
+
+
+def test_also_with_the_thing_moved_and_their_own_put_back(chat):  # noqa: F811
+    plan = {"date": "2027-02-05", "remind": [{"days_before": 1, "part": "evening", "for": "owner"}]}
+    assert of_the_members_document(chat, plan) == [f"{MOVED} I will remind you on 4 February at 19:00. {OFF}"]
+
+
+def test_of_two_calls_too(chat):  # noqa: F811
+    """The first takes off the one for the member, the second moves the thing."""
+    first = {"remind": [{"days_before": 1, "part": "evening", "for": "owner"}]}
+    said = of_the_members_document(chat, first, {"date": "2027-02-05"})
+    assert said == [f"{MOVED} I will remind you on 4 February at 19:00. {OFF}"]
+
+
+def test_the_filings_own_words_do_not_know_of_it(chat):  # noqa: F811
+    plan = {"date": "2027-02-05", "remind": [{"days_before": 1, "part": "evening", "for": "owner"}]}
+    [text] = of_the_members_document(chat, plan, said="The dentist is on 5 February at 10:00 now.")
+    assert text.endswith(OFF)
+
+
+def test_with_none_left_one_sentence_says_it_all(chat):  # noqa: F811
+    [text] = of_the_members_document(chat, {"remind": []})
+    assert text.endswith("There are no more reminders of it.")
+    assert OFF not in text
+
+
+def test_the_sender_is_not_told_of_anothers(chat):  # noqa: F811
+    visit = there(chat, remind=BOTH_OF_US)
+    filing(chat, {"id": visit, "remind": [{"days_before": 2, "part": "evening"}]}, said=None, sender="member")
+    assert OFF not in dict(texts(chat))[MEMBER]
+
+
+def test_one_that_is_over_is_not_said_to_go(chat):  # noqa: F811
+    """#916: nothing more of it was to come."""
+    soon = {"date": "2027-01-16", "remind": [{"days_before": 1, "time": "18:00", "for": "member"}, {"time": "08:00"}]}
+    visit = there(chat, **soon)
+    chat.clock.now = chat.conn.execute("SELECT MIN(next_due) FROM reminder").fetchone()[0] + 1
+    assert chat.reminders.fire_due() == 1
+    chat.conn.execute("UPDATE outbound SET state = 'CONFIRMED', telegram_message_id = 7")
+    count = len(everything(chat))
+    plan = {"id": visit, "date": "2027-01-20", "remind": [{"days_before": 1, "part": "evening", "for": "owner"}]}
+    filing(chat, plan, said=None, sender="member")
+    texts(chat, 24 * 3600)
+    said = [text for who, text in everything(chat)[count:] if who == OWNER and "Reminder" not in text]
+    assert len(said) == 1
+    assert OFF not in said[0]
+
+
+def test_one_whose_message_has_not_left_is_said_to_go(chat):  # noqa: F811
+    """It came, and its message waits: the filing withdraws it. The thing stands as before but for that."""
+    visit = there(chat, date="2027-01-16", remind=[{"days_before": 1, "time": "18:00", "for": "member"}])
+    chat.clock.now = chat.conn.execute("SELECT next_due FROM reminder").fetchone()[0] + 1
+    assert chat.reminders.fire_due() == 1
+    count = len(everything(chat))
+    filing(chat, {"id": visit, "remind": []}, said=None, sender="member")
+    texts(chat, 3600)
+    assert [who for who, _ in everything(chat)[count:]].count(OWNER) == 1
+
+
+def test_one_that_still_comes_again_is_said_to_go(chat):  # noqa: F811
+    task = there(chat, todo=True, kind="due", date="2027-01-15", time="10:00", remind=[{"for": "member"}])
+    chat.clock.now = chat.conn.execute("SELECT next_due FROM reminder").fetchone()[0] + 1
+    assert chat.reminders.fire_due() == 1
+    chat.conn.execute("UPDATE outbound SET state = 'CONFIRMED', telegram_message_id = 7")
+    count = len(everything(chat))
+    plan = {"id": task, "remind": [{"part": "evening", "for": "owner"}]}
+    filing(chat, plan, said=None, sender="member")
+    [text] = [text for who, text in texts(chat) if who == OWNER]
+    assert text.endswith(OFF)
+    assert len([who for who, _ in everything(chat)[count:] if who == OWNER]) == 1
+
+
+def test_core_stopped_in_the_middle_of_the_call(chat, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("klepa_core.host.matter_tools.moved", lambda conn, effect: None)
+    [text] = of_the_members_document(chat, {"remind": [{"days_before": 2, "part": "evening"}]})
+    assert text.endswith(OFF)
+
+
+def test_what_somebody_took_off_since_is_not_the_documents(chat):  # noqa: F811
+    """The owner is told of that at once, as ever."""
+    visit = there(chat, remind=BOTH_OF_US)
+    filing(chat, {"id": visit, "date": "2027-02-05"}, said=None, sender="member")
+    theirs = chat.conn.execute("SELECT id FROM reminder WHERE recipients = '[\"member\"]'").fetchone()[0]
+    chat.reminders.cancel("owner", theirs, item_too=False, by="member")
+    assert (OWNER, "Member cancelled your reminder: Dentist") in everything(chat)
+    assert OFF not in dict(texts(chat))[OWNER]
+
+
+def test_nor_is_one_brought_back_since(chat):  # noqa: F811
+    visit = there(chat, remind=BOTH_OF_US)
+    filing(chat, {"id": visit, "remind": [{"days_before": 2, "part": "evening"}]}, said=None, sender="member")
+    theirs = chat.conn.execute("SELECT id FROM reminder WHERE recipients = '[\"member\"]' ORDER BY id").fetchone()[0]
+    chat.reminders.restore("owner", theirs, item_too=False)
+    assert OFF not in dict(texts(chat))[OWNER]
+
+
+def test_a_bill_made_of_it_says_it_too(chat):  # noqa: F811
+    bill = {key: value for key, value in HEATING.items() if key != "nudge"}
+    [made] = says(chat, "remind Member to pay the heating", ("plan", bill | {"remind": [{"for": "member"}]}))
+    chat.clock.now += 1000
+    count = len(everything(chat))
+    filing(chat, {"id": made["id"], "nudge": True}, said=None, sender="member")
+    texts(chat, 3600)
+    [text] = [text for who, text in everything(chat)[count:] if who == OWNER]
+    assert text.endswith(OFF)
+
+
+def test_of_a_thing_the_same_document_added_they_hear_at_once(chat):  # noqa: F811
+    """Its line says that it was added: no line of a move would say it."""
+    extraction, run = starts(chat, "member")
+    concert = call(chat.box, "plan", CONCERT | other("both"), run_id=run)["id"]
+    [_] = says(chat, "remind Member of the concert in the morning too",
+               ("plan", {"id": concert, "remind": [{"days_before": 1, "part": "evening", "for": "both"},
+                                                    {"time": "09:00", "for": "member"}]}))  # fmt: skip
+    count = len(everything(chat))
+    call(chat.box, "plan", {"id": concert} | other("both"), run_id=run)
+    assert [text for who, text in everything(chat)[count:] if who == OWNER] == [
+        f"Member cancelled your reminder: {CONCERT['text']}"
+    ]
+    ends(chat, extraction, run)
+
+
+def test_what_the_author_changed_since_does_not_hide_it(chat):  # noqa: F811
+    """The review of #921: their own change in the chat counts as having seen the move, and says nothing of this."""
+    visit = there(chat, remind=BOTH_OF_US)
+    filing(chat, {"id": visit, "remind": [{"days_before": 2, "part": "evening"}]}, said=None, sender="member")
+    says(chat, "the dentist is at eleven", ("plan", {"id": visit, "time": "11:00"}))
+    line = "New reminders, by a new document: “Dentist”, on 3 February at 11:00."
+    assert dict(texts(chat))[OWNER] == f"{line} I will not remind you of it any more. {OFF}"
+
+
+def test_nor_say_it_of_one_they_set_again(chat):  # noqa: F811
+    visit = there(chat, remind=BOTH_OF_US)
+    filing(chat, {"id": visit, "remind": [{"days_before": 2, "part": "evening"}]}, said=None, sender="member")
+    says(chat, "remind us both of the dentist the evening before", ("plan", {"id": visit, "remind": BOTH_OF_US}))
+    assert OWNER not in dict(texts(chat))
+
+
+def test_it_is_said_once(chat):  # noqa: F811
+    keep = [{"days_before": 1, "part": "evening", "for": "owner"}]
+    [_] = of_the_members_document(chat, {"remind": keep})
+    visit = chat.conn.execute("SELECT id FROM item").fetchone()[0]
+    filing(chat, {"id": f"i{visit}", "date": "2027-02-05"}, said=None, sender="member")
+    assert dict(texts(chat))[OWNER] == f"{MOVED} I will remind you on 4 February at 19:00."
+
+
+def test_nor_the_author_of_their_own_document(chat):  # noqa: F811
+    """They read whom it reminds now."""
+    visit = there(chat, remind=BOTH_OF_US)
+    filing(chat, {"id": visit, "remind": [{"days_before": 2, "part": "evening"}]}, said=None)
+    assert OFF not in dict(texts(chat))[OWNER]
+
+
 def test_whom_a_bill_made_of_it_reminds_no_more(chat):  # noqa: F811
     """The review's 2."""
     bill = {key: value for key, value in HEATING.items() if key != "nudge"}
