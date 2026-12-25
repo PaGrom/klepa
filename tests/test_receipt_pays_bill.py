@@ -72,6 +72,17 @@ def test_the_filing_is_told_the_one_open_period_with_its_sum(fb, fresh, value): 
     assert "3.202,00 RSD" in text
 
 
+def test_a_sum_someone_kept_private_is_not_told_to_the_familys_filing(fb):  # noqa: F811
+    """#739"""
+    the_bill(fb)
+    conn = fb[0].conn
+    store(conn, "receipt", "owner", "receipt.pdf")
+    amount(conn, "receipt", "3202 RSD", space="personal:owner")
+    text = told(fb, filing_run(conn, "receipt", fresh=True, run_id="run-receipt"))
+    assert "a sum of this record" not in text
+    assert "3202 RSD" not in text
+
+
 def test_it_closes_it_silently_or_not(fb):  # noqa: F811
     item, [row] = the_bill(fb)
     a_receipt(fb)

@@ -238,6 +238,43 @@ def test_remember_from_a_record_takes_its_space_and_is_external(mem):
     assert tuple(row) == ("extracted", 1, "ev-doc")
 
 
+def shared_permit(mem, *, chat=OWNER, message_id=10):
+    turn(mem, chat, "run-1", "remember the permit's date, and keep it to me", message_id)
+    store(mem[0].conn, "ev-doc", "owner", "permit.pdf")
+    read_as(mem[0].conn, "ev-doc", "Residence permit. Valid until 07.11.2026.")
+    return PERMIT | {"record": "ev-doc", "page": 1}
+
+
+def test_a_fact_asked_to_be_private_is_the_persons_also_from_a_shared_record(mem):
+    """#739: it was kept for the whole family, and nothing said that the wish was not followed."""
+    done = call(mem, "remember", shared_permit(mem) | {"private": True})
+    assert (done["status"], done["space"]) == ("remembered", "personal")
+    assert "this person alone" in done["say"]
+    assert "record itself" in done["say"]
+    row = mem[0].conn.execute("SELECT space_id, status, source_evidence_id FROM fact").fetchone()
+    assert tuple(row) == ("personal:owner", "extracted", "ev-doc")
+    turn(mem, MEMBER, "run-2", "what do you know about the permit?", 20)
+    assert call(mem, "recall", {"about": "permit"}, run_id="run-2")["items"] == []
+    turn(mem, OWNER, "run-3", "and mine?", 11)
+    assert len(call(mem, "recall", {"about": "permit"}, run_id="run-3")["items"]) == 1
+
+
+def test_a_private_fact_the_family_holds_from_the_record_already_says_so(mem):
+    """Another member may have seen it: it is not taken from them in silence, the person is asked."""
+    from_record = shared_permit(mem)
+    shared = call(mem, "remember", from_record)
+    kept = call(mem, "remember", from_record | {"private": True, "statement": "my permit runs out on 2026-11-07"})
+    assert kept["space"] == "personal"
+    assert kept["fact"] != shared["fact"]
+    assert shared["fact"] in kept["say"]
+    assert "family" in kept["say"]
+    again = call(mem, "remember", from_record | {"private": True})  # known to them already: the same is still true
+    assert again["status"] == "same"
+    assert shared["fact"] in again["say"]
+    call(mem, "forget", {"item": shared["fact"]})
+    assert shared["fact"] not in call(mem, "remember", from_record | {"private": True}).get("say", "")
+
+
 def test_remember_from_a_record_the_person_may_not_read_is_refused(mem):
     box = mem[0]
     turn(mem, MEMBER, "run-1", "remember the owner's permit", 20)

@@ -961,6 +961,16 @@ KEPT_BY_CORE = (
 )
 
 
+OF_A_SHARED_RECORD = (  # #739
+    "kept for this person alone, but the record itself is still the family's, and anyone may open it: say both in the "
+    "line"
+)
+FAMILY_HAS_IT = (
+    "; the family's memory holds it from this record already (fact:{key}): say so, and ask whether to forget it there"
+)
+LEFT_OUT = {"status": "left out", "say": "its sender keeps this one to themselves: go on with the others"}
+
+
 SHARED_BY_WORD = 2  # facts a turn; the rest wait for another "for everyone"
 
 
@@ -980,6 +990,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     knowledge = _memory(box)
     source: RecordSource | MessageSource
     for_all = by_core = by_word = False
+    family_has: sqlite3.Row | None = None
     if "record" in params:
         row = _record(box, caller, params["record"])
         page = params.get("page", 1)
@@ -995,6 +1006,19 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                 raise ToolRefused(READ_LATER)
             raise ToolRefused(f"page {page} of the record has no text")
         source, space, external = RecordSource(str(row["id"]), page, str(text[0])), str(row["space_id"]), True
+        if space == "shared":  # #739
+            theirs, same = f"personal:{caller.person_id}", {
+                "statement": params["statement"], "quote": params["quote"], "value": params.get("value"),
+                "kind": _field(params.get("field"), params.get("what")),
+            }  # fmt: skip
+            ident = source.evidence_id
+            if caller.background:  # nobody asked: a letter's own words make nothing private
+                known = knowledge.from_record(ident, "shared", private=None, **same)
+                if known is None and knowledge.from_record(ident, theirs, private="held", **same) is not None:
+                    return LEFT_OUT
+            elif params.get("private"):
+                space = theirs
+                family_has = knowledge.from_record(ident, "shared", private="new", **same)
     else:
         source, external = _own_message(box, caller, params), False
         private = params.get("private", False)
@@ -1044,6 +1068,10 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         answer["say"] = "kept for this person alone: say so in the line"
         if by_core and isinstance(source, MessageSource):
             answer["say"] = KEPT_BY_CORE.format(message=source.message_id)
+    if external and space != "shared" and str(row["space_id"]) == "shared":
+        answer["say"] = OF_A_SHARED_RECORD
+        if family_has is not None:
+            answer["say"] += FAMILY_HAS_IT.format(key=family_has["key"])
     return answer
 
 
@@ -1928,8 +1956,8 @@ TOOLS: tuple[Tool, ...] = (
         " a record's page (record, page). Core keeps it only if the quote is word for word in that source and holds"
         " the value. Name what it is about and, for a date, number, id or address, the field and its value (a date "
         "as YYYY-MM-DD, without a year --MM-DD, a monthly day ---DD). A fact the person calls private, pass "
-        "private. status updated: the older one is replaced; same: known; conflict: ask the person which is right; "
-        "say: what to tell them.",
+        "private, from a family record too. status updated: the older one is replaced; same: known; conflict: ask the "
+        "person which is right; say: what to tell them.",
         {
             "statement": {"type": "string", "description": "The fact, one short sentence."},
             "quote": {"type": "string", "description": "Words of the source, at most 300 characters."},

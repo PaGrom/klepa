@@ -13,6 +13,7 @@ from datetime import UTC, date, datetime, time, timedelta
 
 from . import payments
 from .db import transaction
+from .knowledge import of_its_record
 from .recurrence import next_date
 
 CATCHUP_AT = time(10, 0)
@@ -26,7 +27,7 @@ _WORDS_CHARS, _WORDS_SHOWN = 500, 5  # of what was written with a record: of eac
 _KEPT = ("stored", "processing", "processed", "failed")  # a record in another state is never filed (as reader.READABLE)
 _DATES = (
     "SELECT field_value, repeat FROM fact WHERE source_evidence_id = ? AND superseded_by IS NULL "
-    "AND status != 'hidden' AND field_kind LIKE 'date%'"
+    f"AND status != 'hidden' AND field_kind LIKE 'date%' AND {of_its_record()}"
 )
 
 
@@ -88,7 +89,7 @@ def catch_up(conn: sqlite3.Connection, today: date, now: float) -> int:
         f"WHERE e.state IN ({', '.join('?' * len(_KEPT))}) "
         "AND NOT EXISTS (SELECT 1 FROM matter_record m WHERE m.evidence_id = e.id) "
         "AND EXISTS (SELECT 1 FROM fact f WHERE f.source_evidence_id = e.id AND f.superseded_by IS NULL "
-        "AND f.status != 'hidden' AND f.field_kind LIKE 'date%')",
+        f"AND f.status != 'hidden' AND f.field_kind LIKE 'date%' AND {of_its_record('f')})",
         _KEPT,
     ).fetchall()
     ahead: list[tuple[str, str, int, bool]] = []
@@ -293,7 +294,7 @@ def filing_text(conn: sqlite3.Connection, extraction_id: int, names: Mapping[str
     ]
     for fact in conn.execute(
         "SELECT key, field_kind, field_value, repeat, statement, quote FROM fact WHERE source_evidence_id = ? "
-        "AND superseded_by IS NULL AND status != 'hidden' ORDER BY id",
+        f"AND superseded_by IS NULL AND status != 'hidden' AND {of_its_record()} ORDER BY id",
         (row["id"],),
     ):
         repeat = f" every {fact['repeat']}" if fact["repeat"] else ""
@@ -322,7 +323,7 @@ def filing_text(conn: sqlite3.Connection, extraction_id: int, names: Mapping[str
                 str(fact[0])
                 for fact in conn.execute(
                     "SELECT statement FROM fact WHERE source_evidence_id = ? AND superseded_by IS NULL "
-                    "AND status != 'hidden' ORDER BY id LIMIT 5",
+                    f"AND status != 'hidden' AND {of_its_record()} ORDER BY id LIMIT 5",
                     (linked[0],),
                 )
             ]
@@ -383,7 +384,7 @@ def _same_sum_lines(
     for paper in dict.fromkeys(one.record for one in found):
         facts = conn.execute(
             "SELECT statement FROM fact WHERE source_evidence_id = ? AND superseded_by IS NULL AND status != 'hidden' "
-            "AND space_id IN (SELECT value FROM json_each(?)) ORDER BY id LIMIT ?",
+            f"AND space_id IN (SELECT value FROM json_each(?)) AND {of_its_record()} ORDER BY id LIMIT ?",
             (paper, json.dumps(spaces), _BILL_FACTS),
         ).fetchall()
         if facts:

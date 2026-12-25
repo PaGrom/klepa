@@ -106,6 +106,12 @@ class MigratedSource:
 Source = RecordSource | MessageSource | MigratedSource
 
 
+def of_its_record(fact: str = "fact") -> str:
+    """A record's facts as the record itself is seen: not what somebody kept to themselves from a shared one (#739).
+    One the family had before the record was made private stays the family's."""
+    return f"{fact}.space_id IN ('shared', (SELECT space_id FROM evidence WHERE id = {fact}.source_evidence_id))"
+
+
 Status = Literal["remembered", "updated", "same", "conflict", "older", "forgotten"]
 
 
@@ -534,6 +540,43 @@ class Knowledge:
                 and _value_key(row["field_value"], field_kind) == _value_key(field_value, field_kind)
             )
             if same_field or normalize(row["statement"]) == normalize(statement):
+                found: sqlite3.Row = row
+                return found
+        return None
+
+    def from_record(
+        self,
+        record: str,
+        space: str,
+        *,
+        statement: str,
+        quote: str,
+        kind: str | None,
+        value: str | None,
+        private: Literal["held", "new"] | None,
+    ) -> sqlite3.Row | None:
+        """What this space holds of the same from this record (#739), whatever each calls the thing or the field: the
+        same value or the same words. Where one of the two is `private`, also when the other's quote is around its
+        quote; one of no value is all of its quote, so a part of it tells of it too."""
+        for row in self.conn.execute(
+            "SELECT key, version, statement, quote, field_kind, field_value, repeat FROM fact "
+            "WHERE source_kind = 'record' AND source_evidence_id = ? AND space_id = ? AND superseded_by IS NULL "
+            "AND status != 'hidden' ORDER BY id",
+            (record, space),
+        ):
+            held = row["field_value"]
+            same_value = (
+                held is not None
+                and value is not None
+                and (
+                    _value_key(held, row["field_kind"]) == _value_key(value, kind)
+                    or _same_day(str(held), value, row["repeat"])
+                )
+            )
+            words, held_words = normalize(quote), normalize(row["quote"])
+            its, other, its_value = (words, held_words, value) if private == "new" else (held_words, words, held)
+            around = private is not None and (its in other or (its_value is None and other in its))
+            if same_value or around or normalize(row["statement"]) == normalize(statement):
                 found: sqlite3.Row = row
                 return found
         return None
