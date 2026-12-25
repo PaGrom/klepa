@@ -2245,7 +2245,8 @@ async def test_channel_a_member_whose_notes_were_deleted_by_hand_is_answered(
         await channel_open(live)
         workspace = live.cfg.host_dir / f"workspace-m{standins.stored(live.cfg.core_db_path)['member']}"
         said = lambda text: live.sent().count(text)  # noqa: E731
-        gone = lambda: events(live.cfg).count("notes_folder_made")  # noqa: E731
+        at_start = events(live.cfg).count("notes_folder_made")  # each new member's, before the first message
+        gone = lambda: events(live.cfg).count("notes_folder_made") - at_start  # noqa: E731
         (workspace / "memory").mkdir(mode=0o700, exist_ok=True)
         (workspace / "memory" / "2026-12-01.md").write_text("- the plumber comes on Friday\n")
         await wait_until(lambda: workspace.with_name(workspace.name.replace("workspace", "seen")).exists(), timeout=60)
