@@ -21,6 +21,7 @@ from .queue import PART_STRIDE, HostQueue
 KEEP_REFUSED = 100
 TURN_TTL_SECONDS = 600.0  # a registration is short-lived (spec 4.5)
 JOB_PREFIX = "job-"  # Core's background jobs through the agent RPC (1b-4)
+REPORT_SECONDS = 600.0  # the plugin sends a run's reply and end again for this long; past it Core never hears of them
 REPLAY_PREFIX = "replay-"  # Core's own replay of a person's message (host/replay.py): its run id and idempotency key
 AGAIN = "-again"  # the run id of such a turn's second start: the gateway may keep the first one's key
 IN_NEW_TAB = "-tab" + AGAIN  # and of the one more it gets when a tab that is gone cost it one of the two (#719)
@@ -438,12 +439,12 @@ class TurnRegistry:
 
     def closed_for_nothing(self, run_id: str) -> bool:
         """The run ended well, and so closed its message, with no answer told to have left; and no later run answers
-        it."""
+        it, nor did the answer of an earlier one arrive after all (#922)."""
         row = self.conn.execute(
             "SELECT 1 FROM host_run r JOIN host_message m ON m.id = r.host_message_id WHERE r.run_id = ? "
             "AND r.succeeded = 1 AND r.reply_sent_at IS NULL AND r.send_failed_at IS NULL "
-            "AND m.answered_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM host_run o "
-            "WHERE o.host_message_id = m.id AND o.registered_at > r.registered_at)",
+            "AND m.answered_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM host_run o WHERE o.host_message_id = m.id "
+            "AND (o.registered_at > r.registered_at OR o.reply_sent_at IS NOT NULL))",
             (run_id,),
         ).fetchone()
         return row is not None

@@ -79,7 +79,7 @@ from .runkind import INTERNAL_KINDS, RunKind, agent_of, run_kind
 from .served import clean
 from .supervisor import PROBE_BLOCK, Supervisor
 from .tools import ANSWER_MAX, Outside, Picture, ToolBox, ToolRefused, parse_call
-from .turns import JOB_PREFIX, REPLAY_PREFIX, Prompt, Turn, TurnRegistry
+from .turns import JOB_PREFIX, REPLAY_PREFIX, REPORT_SECONDS, Prompt, Turn, TurnRegistry
 from .websearch import REASONS, WEB_SEARCH, WebSearches
 
 if TYPE_CHECKING:
@@ -209,6 +209,7 @@ class _Out:
     whole: bool = False  # the last reply was short enough for one message
     answer: bool = False  # one of them was no words of failure
     arrived: bool = False  # Telegram has one of them
+    over: bool = False  # the run ended well
 
 
 @dataclass(frozen=True)
@@ -877,8 +878,10 @@ class AdapterServer:
     def _wait_for(self, run_id: str, out: _Out) -> None:
         """#1021: an answer of a run Core made itself was let out. Its end tells how the send went, but not to a Core
         that started since, nor when the call timed out; and the plugin may not tell either (#1018)."""
-        if not run_id.startswith(REPLAY_PREFIX) or self.turns.reply_arrived(run_id) or self.turns.send_failed(run_id):
+        if not run_id.startswith(REPLAY_PREFIX) or out.over:
             return
+        if self.turns.reply_arrived(run_id) or self.turns.send_failed(run_id):
+            return  # this report came late
         known = self._unheard.get(run_id)
         if known is None or known.refused is None:
             self._unheard[run_id] = _Unheard(self.mono(), self.turns.clock(), None, out)
@@ -904,7 +907,8 @@ class AdapterServer:
                 self.turns.conn.execute("DELETE FROM host_setting WHERE key = ?", (UNHEARD_KEY,))
 
     def _kept_waits(self) -> dict[str, _Unheard]:
-        """What the Core before this one waited for."""
+        """What the Core before this one waited for. Not an answer let out so long ago that the plugin may have given up
+        saying it arrived."""
         row = self.turns.conn.execute("SELECT value FROM host_setting WHERE key = ?", (UNHEARD_KEY,)).fetchone()
         now, clock = self.mono(), self.turns.clock()
         try:
@@ -917,6 +921,7 @@ class AdapterServer:
                     _Out(int(replies), bool(whole), bool(answer), bool(arrived)),
                 )
                 for run_id, (at, refused, replies, whole, answer, arrived) in kept.items()
+                if refused is not None or clock - at <= REPORT_SECONDS
             }
         except (ValueError, TypeError, AttributeError):
             log.warning("the waits for unheard sends could not be read")
@@ -924,15 +929,18 @@ class AdapterServer:
 
     def answer_left(self, run_id: str) -> None:
         """A run Core made itself ended well: its answer was sent, or there was none."""
+        self._out_of(run_id).over = True
         self._heard(run_id)
 
     def send_ended(self, run_id: str, *, refused: bool) -> None:
         """#1018: a run Core made itself ended with an error, which may be that its answer did not leave; `refused`:
         Telegram did not take it. What the plugin says of the send counts. But OpenClaw's delivery queue may fall
         silent, and then it tells of no send any more: Core waits for so long only (`settle_sends`)."""
-        if not self.turns.send_failed(run_id):
-            self._unheard[run_id] = _Unheard(self.mono(), self.turns.clock(), refused, self._out_of(run_id))
-            self._keep_waits()
+        if self.turns.send_failed(run_id):
+            self._heard(run_id)  # known, and acted on
+            return
+        self._unheard[run_id] = _Unheard(self.mono(), self.turns.clock(), refused, self._out_of(run_id))
+        self._keep_waits()
 
     def settle_sends(self) -> None:
         """A failed send the plugin did not tell of in time is taken as if it had: refused in one message, the answer is

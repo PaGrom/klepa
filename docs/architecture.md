@@ -2430,12 +2430,16 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
     line. Core hears a run's end on the connection it asked for the run on. A Core that started since has it no more, and
     a call that timed out never had it. A run that ended well is waited for no longer (`answer_left`).
   - *An error, and no answer was let out:* after half a minute. Nothing is on its way. When the run's end had closed the
-    message all the same, it is open again and answered once more, unless a later run answers it.
+    message all the same, it is open again and answered once more, unless a later run answers it or the answer of
+    an earlier one arrived.
 
   What the plugin says in between counts, and what it says later changes nothing. A gateway that starts anew reads the
-  queue afresh and tells of what it finds, so Core's wait ends with the old one. The waits
-  are also kept in the database (`host_setting`, `sends_unheard`): a Core that starts anew under a gateway that lives on
-  waits on, and does nothing before that gateway speaks.
+  queue afresh and tells of what it finds, so Core's wait ends with the old one.
+
+  The waits are also kept in the database (`host_setting`, `sends_unheard`): a Core that starts anew under a gateway that
+  lives on waits on, and does nothing before that gateway speaks. The plugin repeats a report for ten minutes, so an
+  answer let out longer ago than that, with no end known, is not waited for: Core may have missed the word that it
+  arrived.
 
   Words of failure behind an answer do not undo it: when their send fails, the person may still have the answer, and gets
   the line, not a second answer (#1021).
