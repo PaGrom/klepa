@@ -2259,6 +2259,13 @@ def answers_to(live, text):
     return [sent for sent in live.sent() if sent.startswith("ANSWER to") and sent.endswith(text)]
 
 
+def waits_less(stand_args):
+    """Core gives a new gateway two minutes to bring what the dead one left. OpenClaw did it 3 s after its channel
+    opened (2026-12-25), so 30 s do in all but one of the kill tests, which has Core's own."""
+    for module in ("replay", "files"):
+        stand_args[-1].setattr(f"klepa_core.host.{module}.RESUME_WINDOW_SECONDS", 30.0)
+
+
 # in a topic Core's replay runs on the topic's session, whose agent-RPC hooks name no chat (the test Klepa, 2026-12-15)
 @pytest.mark.parametrize("in_topic", [False, True], ids=["plain", "topic"])
 async def test_channel_gateway_kill_mid_turn_is_answered_once(stand_args, fake_model, in_topic):
@@ -2270,6 +2277,8 @@ async def test_channel_gateway_kill_mid_turn_is_answered_once(stand_args, fake_m
         return fakemodel.Say(f"ANSWER to {request.human}", delay=40 if slow["on"] else 0)
 
     fake_model.script = script
+    if in_topic:
+        waits_less(stand_args)
     async with channel_stand(stand_args, fake_model, kept=True) as live:
         await channel_open(live)
         topic = {"message_thread_id": seed_chat_topic(live), "is_topic_message": True} if in_topic else {}
@@ -2302,6 +2311,7 @@ async def test_channel_gateway_kill_under_a_files_turn_is_answered_once(stand_ar
         return fakemodel.Say("ABOUT THE FILE", delay=40 if slow["on"] else 0)
 
     fake_model.script = script
+    waits_less(stand_args)
     async with channel_readers_stand(stand_args, fake_model, tmp_path, kept=True) as live:
         await channel_open(live)
         topic = {"message_thread_id": seed_chat_topic(live), "is_topic_message": True}
@@ -2329,6 +2339,7 @@ async def test_channel_a_gateway_kill_with_a_second_message_waiting_answers_each
         return fakemodel.Say(f"ANSWER to {request.human}", delay=40 if slow["on"] else 0)
 
     fake_model.script = script
+    waits_less(stand_args)
     async with channel_stand(stand_args, fake_model, kept=True) as live:
         await channel_open(live)
         live.telegram.add_text(MEMBER, "slow question")
@@ -3589,6 +3600,7 @@ async def test_channel_a_job_the_provider_refused_is_not_settled_as_done(stand_a
         return fakemodel.Say("ANSWERED")
 
     fake_model.script = script
+    stand_args[-1].setattr("klepa_core.host.turns.NEXT_ATTEMPT_SECONDS", 15.0)  # settled then, not in two minutes
     async with channel_readers_stand(stand_args, fake_model, tmp_path, kept=True) as live:
         await channel_open(live)
         live.telegram.add_document(MEMBER, "policy.pdf", quote.encode())
