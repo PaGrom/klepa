@@ -11,6 +11,7 @@ from channelcore import ChannelCore
 from helpers import MEMBER, OWNER, STRANGER, wait_until
 from klepa_core import app, db
 from klepa_core.events import EventLog
+from klepa_core.host.supervisor import GatewayState
 from klepa_core.modules.bundle import pinned, read_bundle
 from klepa_core.modules.desk import forbidden_hosts
 from klepa_core.modules.store import CALL_LOG_SECONDS, RUNNING, ModuleStore
@@ -118,8 +119,14 @@ def test_the_parts_of_modules_know_each_other(core_db):
     intake = SimpleNamespace(claim=None, journal=journal)
     host = SimpleNamespace(
         tools=SimpleNamespace(),
-        adapter=SimpleNamespace(masks=SimpleNamespace(table=lambda: None), intake=intake),
-        supervisor=SimpleNamespace(paused=False),
+        adapter=SimpleNamespace(
+            masks=SimpleNamespace(table=lambda: None),
+            intake=intake,
+            turns=SimpleNamespace(),
+            boots=SimpleNamespace(boot_id="boot-1"),
+        ),
+        supervisor=SimpleNamespace(paused=False, state=GatewayState.RUNNING, channel=SimpleNamespace(is_open=True)),
+        queue=SimpleNamespace(held=lambda chat: False),
     )
     family = SimpleNamespace(api=SimpleNamespace(delete_message=None), enqueue_text=None)
     bot = SimpleNamespace(on_module=None, conn=conn)
@@ -138,6 +145,29 @@ def test_the_parts_of_modules_know_each_other(core_db):
     host.supervisor.paused = True
     assert looks.paused() is True
     assert looks.forbidden == forbidden_hosts(cfg)
+    reads = loops["link_reader"].__self__
+    assert loops["link_reader"] == reads.run
+    assert looks.read == reads.take
+    assert (host.adapter.links, host.tools.links) == (reads, reads)
+    assert (host.queue.link_text, host.adapter.turns.is_link) == (reads.text, reads.is_turn)
+    assert (reads.has("member"), reads.has("owner"), reads.paused(), reads.boot()) == (True, False, True, "boot-1")
+    assert (reads.launch.key(7), reads.launch.seconds) == ("agent:main:klepa-link:7", 60)
+    assert reads.running() is True
+    host.supervisor.channel.is_open = False
+    assert reads.running() is False
+    assert reads.names() is None  # not read yet
+    rows = [("Quaxley", "", ["Oldname"], ["old_99"]), ("", "", ["Gone"], [])]
+    host.adapter.masks.table = lambda: [
+        dict(zip(("last_name", "username", "last_names", "usernames"), row, strict=True)) for row in rows
+    ]
+    assert reads.names() == {"Quaxley", "Oldname", "old_99", "Gone"}
+    row = "INSERT INTO host_message(id, kind, chat_id, message_id, sender_id, date, created_at) VALUES (5, 'text'"
+    conn.execute(f"{row}, 1, 1, 1, 1, 1)")
+    conn.execute(
+        "INSERT INTO link_look(person_id, chat_id, host_message_id, link, created_at) VALUES ('member',1,5,1,1)"
+    )
+    reads.ended(1, "nothing", "")
+    assert conn.execute("SELECT ending FROM link_look").fetchone()[0] == "nothing"
     assert hub.linking.attempt == hub.try_link
     assert loops["modules"] == hub.run
     desk = loops["module_desk"].__self__
@@ -149,6 +179,7 @@ def test_the_parts_of_modules_know_each_other(core_db):
     assert [name for name, _ in app._modules(cfg, conn, host, family, None, None, EventLog(conn))] == [
         "modules",
         "links",
+        "link_reader",
     ]
 
 

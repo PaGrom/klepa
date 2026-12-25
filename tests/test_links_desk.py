@@ -21,6 +21,7 @@ class Stand:
         self.conn, self.now = conn, NOW
         self.links, self.paused, self.having = [A, B], False, {"member"}
         self.looked, self.gate, self.ending = [], None, "ok"
+        self.taken, self.reads = [], True  # what the reader got, and does it answer at once?
         self.desk = LinkDesk(
             conn,
             self,
@@ -29,6 +30,7 @@ class Stand:
             has=lambda person: person in self.having,
             paused=lambda: self.paused,
             forbidden={"Klepa.Example"},
+            read=self.read,
             look=self.look,
             clock=lambda: self.now,
         )
@@ -44,6 +46,11 @@ class Stand:
         if isinstance(self.ending, Exception):
             raise self.ending
         return Look(self.ending, "example.org", "A title", "words of the page", "")
+
+    def read(self, look_id, person_id, asked_row, seen, question):  # LinkReader.take
+        self.taken.append((look_id, person_id, asked_row, seen.title, question))
+        if self.reads:
+            self.desk.ended(look_id, "ok", "words of the reader")
 
     def message(self, number=1):
         self.conn.execute(
@@ -236,12 +243,53 @@ async def test_a_stop_does_not_wait_for_a_look(stand):
     assert stand.rows("ending") == [None]  # the next start ends it
 
 
+async def test_a_page_that_opened_is_read_and_its_row_stays_open(stand, lane):
+    stand.reads = False
+    stand.ask(1, "how much", message=5)
+    stand.ask(2, message=5)
+    await wait_until(lambda: len(stand.taken) == 2)  # the lane goes on meanwhile, and opens none twice
+    assert stand.looked == [(A, True), (B, False)]
+    assert stand.taken == [(1, "member", 5, "A title", "how much"), (2, "member", 5, "A title", None)]
+    assert stand.rows("ending", "question") == [(None, "how much"), (None, None)]
+    assert stand.ask(1, message=5) == SAID
+    stand.desk.ended(1, "nothing", "")
+    assert stand.rows("ending", "ended_at", "question") == [("nothing", NOW, None), (None, None, None)]
+    stand.now += 5
+    stand.desk.ended(1, "ok", "late")
+    assert stand.rows("ending", "ended_at")[0] == ("nothing", NOW)
+
+
+@pytest.mark.parametrize("ending", ["nothing", "file", "refused", "one_time", "unreachable"])
+async def test_a_page_that_did_not_open_is_not_read(stand, lane, ending):
+    stand.ending = ending
+    stand.ask()
+    await ended(stand, ending)
+    assert stand.taken == []
+
+
+async def test_a_lane_started_again_ends_and_opens_nothing_that_is_being_read(stand):
+    """An error of the database starts the loop anew, with the same desk."""
+    stand.reads = False
+    for _ in range(2):
+        stop = asyncio.Event()
+        task = asyncio.create_task(stand.desk.run(stop))
+        await asyncio.sleep(0)
+        if not stand.taken:
+            stand.ask()
+        await wait_until(lambda: stand.taken)
+        await asyncio.sleep(0.05)
+        stop.set()
+        await task
+    assert len(stand.looked) == 1
+    assert stand.rows("ending") == [None]
+
+
 async def test_the_page_goes_nowhere_yet(stand, lane):
     stand.ask()
     await ended(stand, "ok")
     everything = [tuple(row) for row in stand.conn.execute("SELECT * FROM link_look")]
     everything += [tuple(row) for row in stand.conn.execute("SELECT * FROM event_log")]
-    assert "words of the page" not in repr(everything)
+    assert "words of the" not in repr(everything)
 
 
 # --- how long it is kept ---
