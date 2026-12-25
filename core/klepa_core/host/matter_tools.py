@@ -1858,6 +1858,49 @@ def _open_matter(box: ToolBox, caller: Caller, value: object) -> sqlite3.Row:
     return row
 
 
+SEVERAL_HOURS = (  # #966
+    "Nothing was changed: it has several times a day, and a new time alone does not say which of them. If their words "
+    "say which (the evening one), call again with remind, its whole set: that one changed, the rest as they are: {set}"
+    "; {own}. If they do not, ask which one, with offer_answers"
+)
+SEVERAL_HOURS_FILING = "it has several times a day, and a document does not say which is meant: leave time and part out"
+
+
+def _several_hours(there: Sequence[sqlite3.Row]) -> bool:
+    """Whether a thing repeats at more than one time of its day (#966): then a new time is not one for all of them. One
+    that comes once beside the repeat is no second time (#964); those of a course that has ended count, for a later
+    last day brings them back (#586)."""
+    return len({str(one["at_time"]) for one in _of_the_repeat(there) if int(one["days_before"]) == 0}) > 1
+
+
+def _of_the_repeat(there: Sequence[sqlite3.Row]) -> list[sqlite3.Row]:
+    return [one for one in there if not _once_rule(one)]
+
+
+def _which_hour(box: ToolBox, caller: Caller, row: sqlite3.Row, there: Sequence[sqlite3.Row]) -> str:
+    """What the model is told instead: the set to change one of, each named so that `remind` leaves it as it is."""
+    if caller.filing is not None:
+        return SEVERAL_HOURS_FILING
+    everyone = set(recipients(box, caller, "both"))
+    parts = {f"{at:%H:%M}": part for part, at in FLEXIBLE.items()}
+    named: list[dict[str, Any]] = []
+    for one in _of_the_repeat(there):
+        at, whom = str(one["at_time"]), json.loads(one["recipients"])
+        entry: dict[str, Any] = {"days_before": int(one["days_before"])} if one["days_before"] else {}
+        entry |= {"time": at} if one["exact"] or at not in parts else {"part": parts[at]}
+        again = {"comes_again": _again_as_given(one["again_every"], one["again_times"])} if one["until_done"] else {}
+        if set(whom) == everyone and len(everyone) > 1:
+            named.append(entry | {"for": "both"} | again)
+        else:
+            named += [
+                entry | ({} if who == caller.person_id else {"for": box.names.get(who, who)}) | again for who in whom
+            ]
+    own = row["at_time"]
+    at_own = any(str(one["at_time"]) == own and int(one["days_before"]) == 0 for one in _of_the_repeat(there))
+    say = f"time only for the one at {own}, the thing's own time" if at_own else "leave time out"
+    return SEVERAL_HOURS.format(set=json.dumps(named, ensure_ascii=False), own=say)
+
+
 def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     """The item changed: its fields, then every reminder follows its date, then the reminders' set if given. Each
     moment is checked first; a night not yet allowed changes nothing (the plan's ruling 6)."""
@@ -1916,12 +1959,17 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     alone: list[_Entry] = []  # the thing at its new time, for whom only such a one was of it
     alone_of: list[tuple[sqlite3.Row, _Entry]] = []  # with the one it was
     there = reminders.on_item(item) if day is not None and not becomes_bill else []
+    several = clock is not None and _several_hours(there)
+    as_it_was = clock is not None and clock.exact and f"{clock.at:%H:%M}" == row["at_time"]
+    if several and not as_it_was and "remind" not in params:
+        raise ToolRefused(_which_hour(box, caller, row, there))
     for reminder in sorted(there, key=for_right_now):  # by then it is known whom the others remind
         assert day is not None
         start = day - timedelta(days=int(reminder["days_before"]))
-        # the item's time, changed: the reminders at it follow (those on its day, or at its old time)
-        follows = clock is not None and (
-            int(reminder["days_before"]) == 0 or str(reminder["at_time"]) == str(row["at_time"])
+        # the item's time, changed: the reminders at it follow (those on its day, or at its old time); of several
+        # times a day only those at its old one (#966)
+        follows = (clock is not None and not (several and as_it_was)) and (
+            (int(reminder["days_before"]) == 0 and not several) or str(reminder["at_time"]) == str(row["at_time"])
         )
         # one for right now, of a thing that repeats already, is as such before it goes out too (#832)
         came = (reminder["state"] != "active" or not _once_rule(row)) and _once_rule(reminder)
