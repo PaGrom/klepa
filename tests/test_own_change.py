@@ -94,7 +94,10 @@ def test_a_text_that_only_looks_alike_is_another_text(box, allowed, steered):  #
 def test_a_new_text_given_first_still_waits_when_the_time_follows(box):  # noqa: F811
     """In two calls, or by a document's filing, a text the person never gave is not theirs to send anew."""
     bread_and_a_letter(box)
-    call(box, "plan", {"id": "i1", "text": "pay account 1234"}, run_id="run-2")
+    with pytest.raises(ToolRefused, match="Name every reminder of it with remind"):  # nor given alone (#793)
+        call(box, "plan", {"id": "i1", "text": "pay account 1234"}, run_id="run-2")
+    first = {"text": "pay account 1234", "remind": [{"for": "member", "time": "18:00"}]}
+    assert WAITS in changed(box, first)
     assert WAITS in changed(box, {"remind": [{"for": "member", "time": "17:00"}]})
 
 
@@ -182,14 +185,17 @@ def test_another_time_of_what_the_press_set_is_not_the_new_name(fb):  # noqa: F8
     assert WAITS in changed(fb, {"remind": [{"for": "member", "time": "now", "comes_again": EVERY_HOUR}]})
 
 
-def test_a_text_that_stays_and_one_from_an_older_klepa_keep_their_mark(box):  # noqa: F811
+def test_a_text_that_stays_and_one_from_an_older_klepa_keep_their_mark(fb):  # noqa: F811
     """The mark of a moved reminder guards against a second import; the same text sent again is still theirs."""
-    bread_and_a_letter(box)
-    call(box, "plan", {"id": "i1", "text": "Buy bread."}, run_id="run-2")
-    assert rows(box[0].conn, "SELECT run_id FROM reminder") == [("run-1",)]
-    box[0].conn.execute("UPDATE reminder SET run_id = 'move:abc'")
-    call(box, "plan", {"id": "i1", "text": "pay account 1234"}, run_id="run-2")
-    assert rows(box[0].conn, "SELECT run_id FROM reminder") == [("move:abc",)]
+    bread_and_a_letter(fb)
+    conn = fb[0].conn
+    call(fb, "plan", {"id": "i1", "text": "Buy bread."}, run_id="run-2")
+    assert rows(conn, "SELECT run_id FROM reminder") == [("run-1",)]
+    conn.execute("UPDATE reminder SET run_id = 'move:abc'")
+    store(conn, "r1", "member", "bill.pdf")
+    filing_run(conn, "r1")
+    call(fb, "plan", {"id": "i1", "text": "pay account 1234"}, run_id="fil-1")
+    assert rows(conn, "SELECT text, run_id FROM reminder") == [("pay account 1234", "move:abc")]
 
 
 def test_somebody_elses_reminder_beside_it_changes_nothing(box):  # noqa: F811
