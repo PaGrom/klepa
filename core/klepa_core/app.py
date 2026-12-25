@@ -919,6 +919,8 @@ def _turn_rpc(cfg: Config, adapter: AdapterServer) -> Callable[[dict[str, object
                 adapter.tab_gone(run_id, int(str(params["to"])), int(str(params["threadId"])))
             if frame.get("ok") is not True:
                 adapter.send_ended(run_id, refused=refused)
+            else:
+                adapter.answer_left(run_id)
 
         return await gatewaycall.call_followed(gateway, params, seconds=AGENT_CALL_SECONDS, ended=ended)
 

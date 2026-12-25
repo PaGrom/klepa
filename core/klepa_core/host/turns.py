@@ -431,6 +431,23 @@ class TurnRegistry:
             return True
         return refused or (one_message and run_id in self._send_refused) or row["boot_id"] != boot_id
 
+    def boot_of(self, run_id: str) -> str | None:
+        """The gateway a run is of."""
+        row = self.conn.execute("SELECT boot_id FROM host_run WHERE run_id = ?", (run_id,)).fetchone()
+        return None if row is None else str(row[0])
+
+    def closed_for_nothing(self, run_id: str) -> bool:
+        """The run ended well, and so closed its message, with no answer told to have left; and no later run answers
+        it."""
+        row = self.conn.execute(
+            "SELECT 1 FROM host_run r JOIN host_message m ON m.id = r.host_message_id WHERE r.run_id = ? "
+            "AND r.succeeded = 1 AND r.reply_sent_at IS NULL AND r.send_failed_at IS NULL "
+            "AND m.answered_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM host_run o "
+            "WHERE o.host_message_id = m.id AND o.registered_at > r.registered_at)",
+            (run_id,),
+        ).fetchone()
+        return row is not None
+
     def leave(self, run_id: str, at: float | None = None) -> bool:
         """The person may have the answer whose send failed, or a part of it (#922, #698): their message counts as
         answered, for a second answer beside the first is worse than a word (`Ledger.unsure`). `at`: when it failed, if

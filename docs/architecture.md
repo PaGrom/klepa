@@ -2416,29 +2416,41 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   **When nobody tells of it** (#1018). The plugin hears how a send of Core's own run ended from OpenClaw's delivery
   queue, which looks at a failed one again some seconds later. Sometimes that queue falls silent, and tells of no send
   any more. Why is not proved: it can take itself for empty while an entry waits in it, when a look and a new entry fall
-  together, and a look that hangs would do the same. But the end of the run told Core that something failed (`AdapterServer.send_ended`), so Core waits for the plugin only so long, and then acts as if it
-  had spoken (`settle_sends`, `send_unheard` in the log):
+  together, and a look that hangs would do the same. But the end of the run told Core that something failed
+  (`AdapterServer.send_ended`), so Core waits for the plugin only so long, and then acts as if it had spoken
+  (`settle_sends`, `send_unheard` in the log):
   - *Telegram refused it:* after half a minute. OpenClaw does not send such an entry again, so no second answer can come.
     The plugin says of each reply whether it leaves as one message (`one_message` of `turn_reply`): a single one is made
     again, or the person is told, and of any other they get the line of an uncertain answer.
   - *Any other error:* after half an hour, for OpenClaw's own five tries take 23 minutes. The person gets that line too,
     and no second answer, also of a turn that failed and whose words were on their way. The failure counts from the end
-    of the run, so nobody is told who wrote again in the half hour. Nothing is done when the run let no answer out, or
-    when the answer was told to have arrived.
+    of the run, so nobody is told who wrote again in the half hour. Nothing is done when the answer was told to have
+    arrived.
+  - *The end of the run is not known* (#1021): the same half hour, from the moment the answer was let out, and the same
+    line. Core hears a run's end on the connection it asked for the run on. A Core that started since has it no more, and
+    a call that timed out never had it. A run that ended well is waited for no longer (`answer_left`).
+  - *An error, and no answer was let out:* after half a minute. Nothing is on its way. When the run's end had closed the
+    message all the same, it is open again and answered once more, unless a later run answers it.
 
   What the plugin says in between counts, and what it says later changes nothing. A gateway that starts anew reads the
-  queue afresh and tells of what it finds, so Core's wait ends with the old one. The wait is kept in memory only: when
-  Core alone starts anew in it, under a gateway that lives on, nobody tells of that send (#1021).
+  queue afresh and tells of what it finds, so Core's wait ends with the old one. The waits
+  are also kept in the database (`host_setting`, `sends_unheard`): a Core that starts anew under a gateway that lives on
+  waits on, and does nothing before that gateway speaks.
+
+  Words of failure behind an answer do not undo it: when their send fails, the person may still have the answer, and gets
+  the line, not a second answer (#1021).
 
 ```mermaid
 flowchart TD
   F["the plugin: the send of an answer failed"] --> N{"known that nothing arrived?"}
-  E["the end of Core's own run: an error"] --> H{"does the plugin tell how the send ended,<br/>within 30 s of a refusal by Telegram,<br/>within 30 min of any other error?"}
+  E["the end of Core's own run: an error,<br/>or an answer let out and no end known"] --> H{"does the plugin tell how the send ended,<br/>within 30 s of a refusal by Telegram,<br/>or of an error with no answer let out,<br/>within 30 min of all else?"}
   H -->|"yes, it failed"| F
   H -->|"yes, it arrived"| Y["the person has the answer"]
   H -->|"no: one message that Telegram refused"| T
   H -->|"no: any other answer that was let out"| M
-  H -->|"no, and there was none"| Q["the ledger's ten minutes"]
+  H -->|"no, and none was let out"| O{"did the run's end close<br/>the message all the same?"}
+  O -->|no| Q["the ledger's ten minutes"]
+  O -->|yes| T
   N -->|"it never left, one message that Telegram<br/>refused, or only words of failure"| T{"whose run<br/>was it?"}
   N -->|"its gateway died under it"| D["OpenClaw's own run: the replay answers<br/>Core's: the ledger's ten minutes"]
   N -->|"no, or a part of it arrived"| M["no second answer:<br/>the message counts as answered"]
