@@ -483,11 +483,12 @@ def _matters(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     answer: dict[str, Any] = {"matters": [_matter_view(box, caller, row, ITEMS_PER_MATTER) for row in rows]}
     if len(every) > MATTERS_SHOWN:
         answer["more_matters"] = len(every) - MATTERS_SHOWN
-    if not query:
-        loose = matters.items_of(box.conn, None, caller.person_id)
-        answer["loose"] = [item_view(box, caller, row) for row in loose[:LOOSE_SHOWN]]
-        if len(loose) > LOOSE_SHOWN:
-            answer["more_loose"] = len(loose) - LOOSE_SHOWN
+    # with a query too: a thing that is in no matter was not found by its own word, and the model asked for all (#789)
+    loose = matters.find_loose(box.conn, caller.person_id, query) if query else matters.items_of(
+        box.conn, None, caller.person_id)  # fmt: skip
+    answer["loose"] = [item_view(box, caller, row) for row in loose[:LOOSE_SHOWN]]
+    if len(loose) > LOOSE_SHOWN:
+        answer["more_loose"] = len(loose) - LOOSE_SHOWN
     return answer
 
 
@@ -2864,7 +2865,7 @@ MATTERS_TOOL = Tool(
     "This is where Klepa's reminders are: asked what is set, call it without query and list every one, for whom and "
     "when it comes next; "
     "a reminder a record or note mentions is history, not Klepa's. query finds "
-    "things by words; id shows one whole; added: true, what Klepa itself added or marked paid from old documents "
+    "them by words; id shows one whole; added: true, what Klepa itself added or marked paid from old documents "
     "lately; more counts what a list left out. Look here before making a thing: use "
     "one that fits.",
     {

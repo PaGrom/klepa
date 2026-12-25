@@ -2947,18 +2947,27 @@ plugin lets out only what an admitted run or Core wrote:
 
 #### The answer in the step of the change (#789)
 
-Code: `klepa_core/host/asked.py`; the plugin's `SAY_TOOL`, `noteStep` and `toolResult`. Each step of the model takes
+Code: `klepa_core/host/asked.py`, `answer_now_part` in `klepa_core/host/instruction.py`; the plugin's
+`ANSWER_NOW_TOOL`, `noteStep` and `toolResult`. Each step of the model takes
 some 4 s, and after a plain change ("remind me tomorrow at noon") the last one only says that it is done. So the model
-may write those words in the step of the change, with the tool `say`. They are the answer only when nothing is left to
+may write those words in the step of the change, with the tool `answer_now`. They are the answer only when nothing is left to
 tell.
 
 - **The tool is the plugin's own,** not one of Core's over MCP: OpenClaw lets only a tool declared so
   (`canDeliverSourceReply`) hand over a finished reply. Core lists it for a person's own turn on their own agent
   alone.
 - **When the run ends.** OpenClaw ends a run, and sends the words, when every other call of that step is terminal. A
-  call is so only when Core marked its answer `as_asked`, the plugin saw the call beside one `say` in the model's own
+  call is so only when Core marked its answer `as_asked`, the plugin saw the call beside one `answer_now` in the model's own
   message, and it did not fail. The step is known by its conversation and the call's id, and forgotten when an id
-  comes again. With no `say` in its step nothing is terminal: the run would end in silence.
+  comes again. With no `answer_now` in its step nothing is terminal: the run would end in silence.
+- **How the model learns of it.** The real model did not call the tool while only the tool's own description spoke of
+  it, under the name `say`, in five turns that were made for it (2026-12-25). So three places say it. A person's own
+  turn has a short part after Core's instruction ("At once"): with changes or buttons, call it in the same step; if one
+  of them went otherwise, nobody sees the words. The name is one that the instruction uses for nothing else; `say` stood
+  there a dozen times as a plain word, and in Core's answers it is the field with what is to be told. And under a change
+  that went as asked with no answer beside it the plugin writes, once a run, that next time the answer could go with it:
+  a conversation is long, and its earlier turns show the model how it is done here. Of a marked change Core no longer
+  says "confirm it": the answer may have left already.
 - **What Core marks.** `asked.py` reads the call and its answer. A new item for today or tomorrow whose reminders are
   all for the person alone, each at the day and the time the call names; a thing dropped; a day of a thing done that
   the call names, or that its last reminder came for; a fact that is new; a habit; buttons; a change of a thing only
@@ -2966,8 +2975,8 @@ tell.
   reckoning until Core has said it; one written with the date is checked, #902, but the model need not write it), it was there already, somebody else is told, a button or the night question
   waits, more of a course is there, no reminder was made, or the answer holds any field that is not known here. A look
   never is. That others see a thing that is done or dropped is no reason: Core tells the model nothing of it either.
-- **Everything else is as before.** The words stay here, the model reads the results and answers. Its `say` told it
-  so.
+- **Everything else is as before.** The words stay here, the model reads the results and answers. The result of its
+  `answer_now` tells it so.
 - **On their way out** the words are the run's ordinary reply: the names come back, addresses are defused, the reply
   is approved, the buttons go under it, the message is closed, and a send that fails is replayed. The replay's changes
   give the answer they gave (`host_tool_effect`), mark and all, so nothing is made twice.
@@ -2983,13 +2992,13 @@ sequenceDiagram
     participant M as Model
     P->>G: remind me of the dentist tomorrow at noon
     G->>M: the message (step 1)
-    M->>G: klepa__plan {tomorrow, 12:00} + say "Done, tomorrow at noon"
+    M->>G: klepa__plan {tomorrow, 12:00} + answer_now "Done, tomorrow at noon"
     G->>Pl: before_message_write: the step's calls
     G->>C: klepa__plan
     alt done exactly as asked
         C-->>G: {as_asked: true, planned, ...}
         G->>Pl: the result: made terminal
-        G->>Pl: reply_payload_sending: the words of say
+        G->>Pl: reply_payload_sending: the words of answer_now
         G->>P: "Done, tomorrow at noon"
     else refused, or anything to tell
         C-->>G: {not_set, ask about the night}
@@ -3819,6 +3828,8 @@ erDiagram
 ### Matters for the model
 
 Matters PR 2/4 (schema 32: `reminder.dropped`). The model works on things, not on reminders: five tools, every id with its kind's prefix (`m12` a matter, `i7` an item), so one is never taken for the other. What a person sees (§5.9.1): a shared matter and its items, their own personal ones, and a loose item they made or one of its reminders goes to, or went to, unless a person took them off it (below). A family thing takes only family records.
+
+**Looking by a word** (`matters.find`, `matters.find_loose`). `klepa__matters` with a query gives the matters that hold its words and, beside them, the loose items that do (#789). An empty list says that there is none, so the model need not ask for everything.
 
 **Taken off a loose item** (#740; `Reminders.keep_out`, `matters.keep_out`). "Remind us both about a cake", then "only me, and it is a surprise: a kite": the other member sees the item no more, nor what changes in it, and the answer says so. Two things do it, both a person's own in the chat: a new set of reminders (`remind`) that leaves out somebody the item still reminded, and new words of the item, which are for those it still reminds, whoever made it and whoever changes it. Core writes it beside the names in the item's cancelled reminders (`recipients`: `["owner", "member", "-member"]`), so whom those were for stays known; only `item_visible` acts on the mark, and a new reminder for that person brings the item back to them. Nobody is hidden from by what no person asked for: a reminder that has come (new words reach that person too, and `seen_by` names them), one Core or a document took off, or all of them taken off at once with the words as they were. Who takes themselves off sees it still. The authors are told first, by the name they knew (#266); a filing's notice that goes later says no more than that it reminds them no more (#874).
 

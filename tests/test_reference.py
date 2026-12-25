@@ -532,7 +532,7 @@ def test_mains_search_is_off_and_a_members_tools_add_the_memory_ones_to_cores():
     assert table["agents.entries"]["main"]["memory"] == {"search": {"enabled": False}}
     also = table["agents.entries"]["m1"]["tools"]["alsoAllow"]
     # the flush's two, the search, the answer in the step of a change (#789); the Workshop with PR D
-    extra = {"read", "write", "memory_search", "memory_get", "say"}
+    extra = {"read", "write", "memory_search", "memory_get", "answer_now"}
     assert {name for name in also if not name.startswith("klepa__")} == extra
 
 

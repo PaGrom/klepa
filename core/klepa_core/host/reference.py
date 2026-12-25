@@ -22,7 +22,7 @@ from .. import instance
 from ..config import Config
 from . import memoryassets, standins
 from .agents import MAIN
-from .instruction import BACKGROUND_TOOLS, MODULE, REMINDER_TOOLS, SAY, TOOLS
+from .instruction import ANSWER_NOW, BACKGROUND_TOOLS, MODULE, REMINDER_TOOLS, TOOLS
 from .memoryassets import MemoryAssets
 from .supervisor import (
     CHANNEL_HOOKS,
@@ -395,7 +395,7 @@ def reader_spaces(cfg: Config) -> tuple[str, ...]:
 
 # #494 part C: what a member's agent may call besides Core's tools; the adapter narrows it per run (instruction.py)
 # the flush's two (FLUSH_TOOLS), the search, and the answer in the step of a change (#789)
-MEMBER_TOOLS = ("read", "write", "memory_search", "memory_get", SAY)
+MEMBER_TOOLS = ("read", "write", "memory_search", "memory_get", ANSWER_NOW)
 LLAMA_PLUGIN = "llama-cpp"
 
 

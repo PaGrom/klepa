@@ -135,7 +135,7 @@ export interface PluginApi {
   runtime?: { version?: string };
   on(hook: string, handler: (event: never, ctx: never) => unknown): void;
   registerService(service: Service): void;
-  registerTool?(tool: Record<string, unknown>): void; // #789: `say`
+  registerTool?(tool: Record<string, unknown>): void; // #789: `answer_now`
   registerAgentToolResultMiddleware?(
     handler: (event: Record<string, unknown> | undefined, ctx: { sessionKey?: unknown } | undefined) => unknown,
     options: { runtimes: string[] },
@@ -1201,29 +1201,30 @@ function runTools(): Map<string, ReadonlySet<string>> {
   return store[RUN_TOOLS];
 }
 
-// ---- #789: `say`, the model's answer in the same step as its changes --------------------------------------------
+// ---- #789: `answer_now`, the model's answer in the same step as its changes --------------------------------------------
 // OpenClaw ends a run without another step of the model, and sends a tool's own reply, when every other call of that
 // step is terminal (`terminate`). Core marks each answer that was done exactly as asked; only then is its call terminal
-// here, and only beside one `say`. Everything else leaves the run as it was: the model reads the results and answers.
+// here, and only beside one `answer_now`. Everything else leaves the run as it was: the model reads the results and answers.
 
-export const SAY = "say";
+export const ANSWER_NOW = "answer_now";
 const AS_ASKED = "as_asked"; // Core's mark (host/asked.py)
 const STEPS_KEEP = 200;
 const STEPS = Symbol.for("klepa-adapter.steps");
 // What the model reads under its words, in the same turn or in a later one. It holds whatever came of the step: the
-// result is stored as soon as `say` ran, which may be before the other calls did.
+// result is stored as soon as `answer_now` ran, which may be before the other calls did.
 export const SAID_IF =
   "The person got these words only if every other answer of this step has as_asked. If one has not, nothing was sent, " +
   "and your answer comes after the results.";
-export const NOT_SAID = "Nothing was sent: a step has one say, with words in it. Answer them now.";
+// Under a change that went as asked with no answer beside it, once a run: the model's own next steps read it, and its
+// earlier turns, all without the tool, would else teach it to answer a step later (tried on 2026-12-25).
+export const NEXT_TIME = "It went exactly as asked. Next time call answer_now in the same step: a step less to wait.";
+export const NOT_SAID = "Nothing was sent: a step has one answer_now, with words in it. Answer them now.";
 // counted in the budget of a person's tools (SAY_TOOL_TOKENS in modules/budget.py)
-export const SAY_TOOL = {
-  name: SAY,
-  label: "say",
+export const ANSWER_NOW_TOOL = {
+  name: ANSWER_NOW,
+  label: "answer_now",
   description:
-    "Your answer, in the step of the changes it tells of: a step less to wait. Sent only if every other call of it " +
-    "went exactly as asked; else answer after the results. With done, drop, remember, learn_habit, offer_answers, or " +
-    "plan of a new item for today or tomorrow with each reminder's time. Promise only what the calls hold.",
+    "Your whole answer, in the same step as the changes or buttons it tells of. Promise only what they hold.",
   parameters: {
     type: "object",
     properties: { text: { type: "string" } },
@@ -1232,8 +1233,8 @@ export const SAY_TOOL = {
   },
 };
 
-/** The calls of the model's steps that hold one `say`, by conversation and call id; both registrations share it. */
-function withSay(): Set<string> {
+/** The calls of the model's steps that hold one `answer_now`, by conversation and call id; both registrations share it. */
+function withAnswer(): Set<string> {
   const store = globalThis as unknown as Record<symbol, Set<string> | undefined>;
   store[STEPS] ??= new Set();
   return store[STEPS];
@@ -1242,16 +1243,16 @@ function withSay(): Set<string> {
 const callKey = (session: unknown, id: unknown): string => JSON.stringify([String(session), String(id)]);
 
 /** The model's own message, as it is stored before any of its calls runs. A provider may give an id again in a later
- *  step: what was known of it goes, or a change with no `say` beside it would end its run in silence. */
+ *  step: what was known of it goes, or a change with no `answer_now` beside it would end its run in silence. */
 export function noteStep(message: Record<string, unknown>, session: unknown): void {
   if (message.role !== "assistant" || !Array.isArray(message.content)) return;
   const calls = message.content.filter(
     (part): part is Record<string, unknown> => isRecord(part) && part.type === "toolCall",
   );
-  const one = calls.filter((call) => call.name === SAY).length === 1;
+  const one = calls.filter((call) => call.name === ANSWER_NOW).length === 1;
   for (const call of calls) {
-    withSay().delete(callKey(session, call.id));
-    if (one) remember(withSay(), callKey(session, call.id), STEPS_KEEP);
+    withAnswer().delete(callKey(session, call.id));
+    if (one) remember(withAnswer(), callKey(session, call.id), STEPS_KEEP);
   }
 }
 
@@ -1267,17 +1268,31 @@ function doneAsAsked(result: Record<string, unknown>): boolean {
 }
 
 /** Each tool's result before OpenClaw looks whether the step ends the run. */
-export function toolResult(event: Record<string, unknown> | undefined, ctx: { sessionKey?: unknown } | undefined): unknown {
+export function toolResult(
+  event: Record<string, unknown> | undefined,
+  ctx: { sessionKey?: unknown; runId?: unknown } | undefined,
+): unknown {
   const result = event?.result;
   if (event === undefined || !isRecord(result)) return undefined;
-  const known = withSay().has(callKey(ctx?.sessionKey, event.toolCallId));
-  if (event.toolName === SAY) {
+  const known = withAnswer().has(callKey(ctx?.sessionKey, event.toolCallId));
+  if (event.toolName === ANSWER_NOW) {
     // two answers in one step, or a step this plugin did not see: no words leave, and the model answers
     return known ? undefined : { result: { ...result, ...notSaid() } };
   }
   const core = coreTool(String(event.toolName)).startsWith(TOOL_PREFIX);
-  if (!known || !core || event.isError === true || !doneAsAsked(result)) return undefined;
-  return { result: { ...result, terminate: true } };
+  if (!core || event.isError === true || !doneAsAsked(result)) return undefined;
+  if (known) return { result: { ...result, terminate: true } };
+  if (!firstMissed(ctx?.runId)) return undefined;
+  return { result: { ...result, content: [...(result.content as unknown[]), { type: "text", text: NEXT_TIME }] } };
+}
+
+const MISSED = Symbol.for("klepa-adapter.missed");
+
+/** Whether this run has the tool and was not told of it yet: a filing or a reminder's words has no such answer. */
+function firstMissed(run: unknown): boolean {
+  if (typeof run !== "string" || runTools().get(run)?.has(ANSWER_NOW) !== true || runSet(MISSED).has(run)) return false;
+  remember(runSet(MISSED), run);
+  return true;
 }
 
 function notSaid() {
@@ -1677,7 +1692,7 @@ export function toolAllowed(name: string, params: unknown, allowed: ReadonlySet<
       const paths = patchPaths(given.input);
       return paths.length > 0 && paths.every((path) => isNote(path, MEMORY_NOTE));
     }
-    case SAY:
+    case ANSWER_NOW:
     case NOTES_SEARCH:  // before_tool_call asks Core, and pins its corpus (pinnedParams)
     case WEB_SEARCH:  // Core is asked about each query (before_tool_call)
       return true;
@@ -3575,7 +3590,7 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
     }
     api.registerAgentToolResultMiddleware(toolResult, { runtimes: ["openclaw"] });
     api.registerTool({
-      ...SAY_TOOL,
+      ...ANSWER_NOW_TOOL,
       canDeliverSourceReply: true,
       catalogMode: "direct-only",
       async execute(_id: string, params: unknown) {
@@ -3585,7 +3600,7 @@ export function register(api: PluginApi, post: Post = postUnix, source: string =
       },
     });
   } catch (error) {
-    warn(`say was not registered: ${why(error)}`); // she answers a step later, as before
+    warn(`answer_now was not registered: ${why(error)}`); // she answers a step later, as before
   }
   // #485: the model-request guard; listed while proven live (a miss takes it off, until the gateway restarts)
   try {

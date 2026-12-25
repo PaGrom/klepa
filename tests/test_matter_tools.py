@@ -517,6 +517,32 @@ def test_matters_finds_another_form_of_a_word_the_exact_one_first(box):  # noqa:
     assert call(box, "matters", {"query": "tv"})["matters"] == []
 
 
+def test_matters_finds_a_thing_of_no_matter_by_its_word(box):  # noqa: F811
+    """#789: the visit stood in no matter, the word found another one alone, and the model asked for everything."""
+    owner(box)
+    call(box, "matter", {"title": "Dentist bills"})
+    call(box, "plan", {"text": "Milk", "date": "2027-01-16"})
+    call(box, "plan", {"text": "Visit the dentists", "date": "2027-01-17"})
+    call(box, "plan", {"text": "Call the dentist", "date": "2027-01-18"})
+    call(box, "plan", {"text": "Pay the dentist", "matter": "m1", "date": "2027-01-18"})
+    found = call(box, "matters", {"query": "dentist"})
+    assert [m["id"] for m in found["matters"]] == ["m1"]
+    assert [item["text"] for item in found["loose"]] == ["Visit the dentists", "Call the dentist"]
+    assert call(box, "matters", {"query": "dentists"})["loose"][0]["text"] == "Visit the dentists"
+    assert call(box, "matters", {"query": "tv"})["loose"] == []  # and so nothing is left to look for
+    assert len(call(box, "matters", {})["loose"]) == 3
+
+
+def test_matters_finds_by_a_word_only_what_the_person_sees(box):  # noqa: F811
+    owner(box)
+    call(box, "plan", {"text": "A kite for the member", "private": True, "date": "2027-01-16"})
+    call(box, "plan", {"text": "Fly the kite", "date": "2027-01-16", "remind": [{"time": "12:00", "for": "both"}]})
+    assert len(call(box, "matters", {"query": "kite"})["loose"]) == 2
+    turn(box, MEMBER, "run-2", "the kite", 20)
+    seen = call(box, "matters", {"query": "kite"}, run_id="run-2")["loose"]
+    assert [item["text"] for item in seen] == ["Fly the kite"]
+
+
 def test_matters_does_not_take_one_year_for_another(box):  # noqa: F811
     owner(box)
     call(box, "matter", {"title": "Tax 2027"})
