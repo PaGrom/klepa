@@ -835,6 +835,27 @@ async def test_core_knows_of_a_refusal_from_the_end_of_its_own_run(channel):
     assert not answered(conn, row)
 
 
+async def test_a_deleted_tab_is_known_before_the_replay_answers(channel):
+    """#719: OpenClaw's own run, whatever its length, and one Core made itself."""
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.send("turn_reply", run_id="run-1", error=False)
+    told = []
+    adapter_server.replay = SimpleNamespace(
+        tab_gone_under=lambda run: told.append(run), tab_gone=lambda chat, thread: thread == 77
+    )
+    await adapter.send("turn_sent", run_id="run-1", success=False, refused=True, topic_gone=True)
+    assert told == ["run-1"]
+    assert not answered(conn, row)
+    for thread, open_again in ((78, False), (77, True)):
+        run = f"replay-{thread}"
+        conn.execute("UPDATE host_message SET answered_at = 5")
+        adapter_server.turns.preregister(run, adapter.boot_id, row)
+        adapter_server.tab_gone(run, MEMBER, thread)
+        assert answered(conn, row) is not open_again
+
+
 async def test_a_reply_beside_the_one_that_failed_says_nothing_of_it(channel):
     adapter_server, adapter, conn, journal = channel
     channel_row(adapter_server, journal, 1, 10, "hi")

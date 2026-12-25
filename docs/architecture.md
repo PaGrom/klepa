@@ -701,7 +701,12 @@ health, below).
   something in a chat (`THREADED`), unless the caller chose a tab itself. The service bot's `BotApi` has no topics. In one-bot mode the service outbox
   shares the family `BotApi` and always names the System tab itself (or, with no tab, none at all).
 - **A tab that is gone.** When Telegram answers "thread not found", the tab is forgotten, made again, and the send
-  is repeated once. A second refusal fails the send as any refusal does.
+  is repeated once. A second refusal fails the send as any refusal does. That it was Klepa's own tab is kept
+  (`topic_state`, `gone:<chat>:<thread>`), for a message written there may still wait (#719): its answer, and Core's
+  lines under it, go to the tab of today (`kept_thread`, `Replay.place`), made if need be, and its conversation is the
+  chat's as that of any of Klepa's tabs. Core hears that a tab is gone from a send of its own, from the plugin when an
+  answer of OpenClaw's own run was refused there (`topic_gone`, then the replay answers), or from the end of a run Core
+  made itself (`gatewaycall.topic_gone`): OpenClaw goes on trying that one in vain, so its second run answers at once.
 - **A tab that cannot be made.** With Telegram not reached, or asking to wait, the send is tried again later rather
   than landing outside the tab. When Telegram refuses the tab, the send goes without one and `topics_unavailable` tells
   the owner. A blocked bot, or a chat not started yet, is no refused tab: the send goes without one and its own answer
@@ -2342,8 +2347,8 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
     times in the measuring, and tells nobody.) Of a run Core made itself it tells of a refusal and of a broken
     connection in the same words (`unknown_after_send`). The end of the run has Telegram's own answer. So Core keeps
     the connection of its `agent` call open until then (`gatewaycall.call_followed`), and a 4xx counts, but no 408 or
-    429. Nor one that OpenClaw marks as not dispatched (a topic not found): it sends that again by itself, and nobody
-    tells how the last try ended. Core acts when the plugin says that the send failed.
+    429. Nor one that OpenClaw marks as not dispatched: it sends that again by itself, and nobody
+    tells how the last try ended (a tab of Klepa's that is gone counts all the same, "A tab that is gone"). Core acts when the plugin says that the send failed.
   - *It was no answer,* but the words of a turn that failed: whether they arrived or not, an answer is still to come. For
     a run Core made itself the ledger's ten minutes go on.
   - *Its gateway died under it.* The next gateway sends what the dead one had left, or tells that it could not. An

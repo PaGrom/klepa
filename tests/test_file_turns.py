@@ -282,6 +282,19 @@ async def test_a_file_turn_whose_answer_may_have_arrived_is_not_started_again(st
     assert stand.ledger.unsure() == 1
 
 
+async def test_a_files_answer_goes_where_its_place_is_now(stand):
+    """#719: the tab it was sent in may be gone."""
+
+    async def place(chat, thread):
+        return {77: 88}[thread]
+
+    topic_table(stand.journal.conn, (MEMBER, "chat", 77))
+    stand.files.place = place
+    await stand.photo(thread_id="77")
+    await stand.files.tick()
+    assert stand.calls[0]["threadId"] == "88"
+
+
 async def test_the_line_for_a_later_file_of_an_album_names_a_message_telegram_knows(stand):
     row_id = await stand.photo()
     stand.conn.execute("UPDATE host_message SET message_id = ? WHERE id = ?", (2 * PART_STRIDE + 10, row_id))

@@ -793,6 +793,8 @@ class AdapterServer:
                 self.answer_sent(*asked, sent)
             return {"ok": True}
         refused, one_message = message.get("refused") is True, message.get("one_message") is True
+        if message.get("topic_gone") is True and self.replay is not None:  # #719: before the replay answers it
+            self.replay.tab_gone_under(run_id)
         if self.turns.nothing_arrived(run_id, boot_id, refused=refused, one_message=one_message):
             if self.turns.reopen(run_id, refused=refused, one_message=one_message) is not None:
                 self.events.log("turn_reopened", None)
@@ -802,6 +804,13 @@ class AdapterServer:
             if asked is not None and self.run_ended is not None:  # no other answer comes that Core's lines could follow
                 self.run_ended(*asked)
         return {"ok": True}
+
+    def tab_gone(self, run_id: str, chat: int, thread: int | None) -> None:
+        """#719: the answer of a run Core made itself went to a tab of Klepa's that is gone. OpenClaw tries again there,
+        in vain: its message is open again, and the second run answers in the tab of today."""
+        gone = self.replay is not None and self.replay.tab_gone(chat, thread)
+        if gone and self.turns.reopen(run_id, refused=True) is not None:
+            self.events.log("turn_reopened", None)
 
     def _send_cancelled(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         """1b-6: the plugin stopped a send OpenClaw made, as no admitted run or Core wrote it. Only

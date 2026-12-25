@@ -14,7 +14,7 @@ from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.journal import InboundJournal
 from klepa_core.locale import load_locale
 from klepa_core.telegram.client import BadRequest, BotApi, NotSent
-from klepa_core.topics import CHAT, SERVICE, Topics
+from klepa_core.topics import CHAT, SERVICE, Topics, kept_thread
 
 NAMES = {CHAT: "Klepa tab"}
 
@@ -276,6 +276,30 @@ async def test_a_deleted_topic_is_made_again_once(fake_tg, topics_for):
     with pytest.raises(BadRequest):
         await api.send_message(OWNER, "refused twice")
     assert fake_tg.calls.count("sendMessage") == 2 + 2  # two sends before, then exactly one retry
+
+
+async def test_a_line_under_a_message_of_a_deleted_tab_goes_to_the_tab_of_today(fake_tg, topics_for):
+    """#719: also when the line is what tells Core that the tab is gone."""
+    api, topics = await family(fake_tg, topics_for)
+    first = await topics.thread(OWNER)
+    fake_tg.topics.pop(first)
+    await api.send_message(OWNER, "lost", 10, thread=first)
+    second = fake_tg.sent[-1]["params"]["message_thread_id"]
+    assert second != first
+    assert (kept_thread(topics.conn, OWNER, first), kept_thread(topics.conn, OWNER, second)) == (None, second)
+    refused = len(fake_tg.refused)
+    await api.send_message(OWNER, "lost too", 11, thread=first)
+    assert fake_tg.sent[-1]["params"]["message_thread_id"] == second
+    assert len(fake_tg.refused) == refused  # it is known to be gone
+    assert fake_tg.created_topics == [(OWNER, "Klepa tab")] * 2
+
+
+async def test_a_line_for_a_topic_that_was_never_klepas_goes_nowhere_else(fake_tg, topics_for):
+    api, topics = await family(fake_tg, topics_for)
+    await topics.thread(OWNER)
+    with pytest.raises(BadRequest):
+        await api.send_message(OWNER, "for another topic", thread=999)
+    assert kept_thread(topics.conn, OWNER, 999) == 999
 
 
 async def test_a_topic_that_cannot_be_made_sends_without_a_thread(fake_tg, topics_for):

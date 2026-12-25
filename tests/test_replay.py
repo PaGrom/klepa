@@ -37,6 +37,8 @@ from klepa_core.host.replay import (
 )
 from klepa_core.host.replies import CLOSING, OPENING, ReplyChain
 from klepa_core.host.turns import TurnRegistry
+from klepa_core.telegram.client import NotSent
+from klepa_core.topics import Topics, tab_of
 
 NOW = 1_800_000_000.0
 SESSION = f"agent:main:telegram:direct:{MEMBER}"
@@ -1785,3 +1787,44 @@ async def test_a_late_word_of_an_old_run_does_not_close_what_a_new_one_answers(s
     assert len(stand.calls) == 1
     assert not stand.turns.leave("run-1")
     assert stand.row()["answered_at"] is None
+
+
+# ---- #719: a message still open when Klepa's tab was deleted ----
+class Tabs:
+    """Topics as the replay uses them: one chat, whose tab was deleted."""
+
+    def __init__(self, stand, *, makes=88):
+        topic_table(stand.journal.conn, (MEMBER, "chat", 77))
+        self.real = Topics(stand.journal.conn, None, {}, {MEMBER}, stand.events)
+        self.makes = makes
+        self.own_tab, self.purpose_of, self.forget = self.real.own_tab, self.real.purpose_of, self.real.forget
+
+    async def thread(self, chat, purpose):
+        if self.makes is None:
+            raise NotSent("no network")
+        topic_table(self.real.conn, (chat, purpose, self.makes))
+        return self.makes
+
+
+@pytest.mark.parametrize("makes", [88, None])
+async def test_the_answer_goes_to_todays_tab_and_not_to_the_deleted_one(stand, makes):
+    stand.replay.topics = Tabs(stand, makes=makes)
+    stand.turns.agents.tab_of = lambda chat: tab_of(stand.journal.conn, chat)  # as app.py has it
+    row_id = await stand.message(thread_id=77)
+    stand.run("run-1", row_id)
+    stand.turns.close("run-1")
+    assert stand.replay.tab_gone_under("run-1")
+    assert stand.turns.reopen("run-1", refused=True) == row_id
+    stand.later(ENDED_GRACE_SECONDS)
+    await stand.replay.tick()
+    (call,) = stand.calls
+    assert call["sessionKey"] == SESSION  # the conversation of the chat and of its tab, not the old topic's
+    assert call.get("threadId") == (None if makes is None else "88")
+
+
+async def test_a_topic_that_is_no_tab_of_klepas_is_not_given_up(stand):
+    stand.replay.topics = Tabs(stand)
+    assert not stand.replay.tab_gone(MEMBER, 999)
+    assert not stand.replay.tab_gone(MEMBER, None)
+    assert await stand.replay.place(MEMBER, 77) == 77
+    assert await stand.replay.place(MEMBER, None) is None

@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import re
+from types import SimpleNamespace
 
 import pytest
 
@@ -394,17 +395,36 @@ async def test_the_channel_the_launches_and_the_forgets_go_to_cores_own_gateway(
 async def test_core_hears_that_telegram_refused_the_answer_of_a_turn_it_started(core_cfg, fake):
     heard = []
 
-    class Turns:
-        send_refused = staticmethod(heard.append)
+    class Adapter:
+        turns = SimpleNamespace(send_refused=heard.append)
 
     async def runs(ws, frame):
         await fake.say(ws, frame, payload={"status": "accepted"})
         await fake.say(ws, frame, error=refusal("UNAVAILABLE", SENT_IN_VAIN.format("400: Bad Request: no")))
 
     fake.answer = runs
-    await app._turn_rpc(core_cfg, Turns())({"message": "hi", "idempotencyKey": "replay-7"})
+    await app._turn_rpc(core_cfg, Adapter())({"message": "hi", "idempotencyKey": "replay-7"})
     await wait_until(lambda: heard)
     assert heard == ["replay-7"]
+
+
+async def test_core_hears_that_the_topic_of_an_answer_it_started_is_gone(core_cfg, fake):
+    heard = []
+
+    class Adapter:
+        turns = SimpleNamespace(send_refused=lambda run: heard.append("refused"))
+        tab_gone = staticmethod(lambda *facts: heard.append(facts))
+
+    async def runs(ws, frame):
+        words = SENT_IN_VAIN.format("400: Bad Request: message thread not found")
+        await fake.say(ws, frame, payload={"status": "accepted"})
+        await fake.say(ws, frame, error=refusal("UNAVAILABLE", f"{words} | OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED"))
+
+    fake.answer = runs
+    call = {"message": "hi", "idempotencyKey": "replay-7", "to": "222222", "threadId": "77"}
+    await app._turn_rpc(core_cfg, Adapter())(call)
+    await wait_until(lambda: heard)
+    assert heard == [("replay-7", 222222, 77)]
 
 
 async def test_the_notes_search_asks_for_one_agents_notes_whatever_the_score(core_cfg, fake):
