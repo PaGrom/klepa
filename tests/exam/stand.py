@@ -163,6 +163,8 @@ class Home:
         gone = [*self.data.glob("host/workspace-m*"), *self.data.glob("host/state/agents/m[0-9]*")]
         for path in [*gone, self.data / "host" / "state" / "media"]:
             shutil.rmtree(path, ignore_errors=True)
+        for mark in self.data.glob("host/seen-m*"):  # Core's, of notes it saw: the next owner would read of a loss
+            mark.unlink()
 
 
 def config_text(home: Home, *, language: str, zone: str, model: str, telegram: int, service: str, ids: tuple[int, int],

@@ -275,6 +275,10 @@ def test_the_notes_go_and_are_searched_for_until_the_index_has_lost_them(tmp_pat
     (tmp_path / "workspace-m1/MEMORY.md").write_text("- plums\n")
     assert keptgateway._notes_gone(index({"results": []}), layout)
     assert [path.name for path in (tmp_path / "workspace-m1").iterdir()] == ["memory"]  # empty, it would count as lost
+    (tmp_path / "workspace-m1/memory").rmdir()
+    workspaces._seen(tmp_path / "workspace-m1").touch()  # a test deleted the last note itself
+    assert keptgateway._notes_gone(index({"results": []}), layout)
+    assert sorted(path.name for path in tmp_path.rglob("*")) == ["memory", "workspace-m1"]
     for still in ({"results": [{"text": "- plums"}]}, {"results": [], "stale": True}):
         noted()
         assert not keptgateway._notes_gone(index(still), layout)

@@ -392,6 +392,8 @@ async def test_openclaw_that_cannot_tell_now_is_asked_again_before_the_home_coun
 
 
 def test_a_wipe_leaves_the_sign_in_and_nothing_of_the_last_people(tmp_path):
+    from klepa_core.host import workspaces
+
     home = Home(tmp_path / "home")
     home.make(runtime_folder(tmp_path), lambda source: None)
     kept = home.data / "host" / "state" / "agents" / "main"
@@ -399,9 +401,12 @@ def test_a_wipe_leaves_the_sign_in_and_nothing_of_the_last_people(tmp_path):
             home.root / "documents" / "2026"]  # fmt: skip
     for path in (kept, *gone):
         path.mkdir(parents=True)
-    (home.data / "core.db").touch()
+    mark = workspaces._seen(home.data / "host" / "workspace-m1")
+    for path in (home.data / "core.db", mark):
+        path.touch()
     home.wipe()
     assert kept.is_dir()
+    assert not mark.exists()
     assert not any(path.exists() for path in gone)
     assert not (home.data / "core.db").exists()
 
