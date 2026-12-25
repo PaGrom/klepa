@@ -289,6 +289,45 @@ def test_an_old_paper_takes_back_its_own_mark_and_that_is_no_persons_change(fb):
     assert person_at(conn) is None
 
 
+def test_a_mark_that_is_not_this_filings_own_stays(fb):  # noqa: F811
+    """A thing of every day has no periods; and a filing that runs again keeps what it did the first time."""
+    conn = fb[0].conn
+    run = paper(fb, "course", "2027-01-02T10:00:00Z")
+    drops = fcall(fb, "plan", {"text": "eye drops", "date": "2027-01-15", "todo": True, "kind": "task",
+                               "repeat": {"kind": "daily"}}, run_id=run)["id"]  # fmt: skip
+    conn.execute(
+        "INSERT INTO item_done(item_id, occurrence, done_by, done_at) VALUES (1, '2027-01-15', 'klepa:owner', 1)"
+    )
+    fcall(fb, "done", {"id": drops, "date": "2027-01-16"}, run_id=run)
+    with pytest.raises(ToolRefused, match="opens nothing"):
+        fcall(fb, "done", {"id": drops, "date": "2027-01-15", "undo": True}, run_id=run)
+    conn.execute(  # opened by the person, and marked by them: the paper is its proof since
+        "UPDATE item_done SET done_at = done_at + 60 WHERE occurrence = '2027-01-16'"
+    )
+    with pytest.raises(ToolRefused, match="opens nothing"):
+        fcall(fb, "done", {"id": drops, "date": "2027-01-16", "undo": True}, run_id=run)
+    assert paid(conn) == ["2027-01-15", "2027-01-16"]
+
+
+def test_two_bills_of_one_paper_are_both_kept(fb):  # noqa: F811
+    """The first of them is given by this very filing, which is no reason to leave the second out."""
+    chat(fb, "plan", {"text": "electricity", "date": "2027-01-20", "todo": True, "kind": "due", "nudge": True,
+                      "repeat": {"kind": "monthly", "day": 20}})  # fmt: skip
+    run = paper(fb, "bill", "2027-01-02T10:00:00Z")
+    given = [
+        fcall(fb, "plan", {"id": "i1", "period": period}, run_id=run)["period"]["status"]
+        for period in ({"due_on": "2027-01-20"}, {"due_on": "2027-01-28", "new": True})
+    ]
+    assert "kept" not in given
+    assert [row[0] for row in fb[0].conn.execute("SELECT due_on FROM due_period WHERE due_on < '2027-02-01'")] == [
+        "2027-01-20", "2027-01-28",
+    ]  # fmt: skip
+    chat(fb, "plan", {"id": "i1", "period": {"due_on": "2027-01-24"}})
+    fb[0].conn.execute("UPDATE filing SET started_at = ?", (NOW + 60,))  # the same filing runs again
+    again_given = fcall(fb, "plan", {"id": "i1", "period": {"due_on": "2027-01-20", "new": True}}, run_id=run)
+    assert again_given["period"]["status"] == "kept"
+
+
 def test_the_same_bill_read_again_is_no_second_bill(fb):  # noqa: F811
     """`new` says that it is another one; the month it gave itself stands on the day a person said."""
     conn = fb[0].conn

@@ -1401,7 +1401,10 @@ def _said_since(box: ToolBox, caller: Caller, item: sqlite3.Row) -> str | None:
     tells nobody (the catch-up, a record read again): what was sent just now is told by its notice."""
     if caller.filing is None or caller.filing[3]:
         return None
-    return matters.newer_than(box.conn, item, caller.filing[1])
+    came = matters.came_at(box.conn, caller.filing[1])
+    if item["person_at"] is not None and came < item["person_at"]:
+        return "person"
+    return "paper" if item["paper_at"] is not None and came < item["paper_at"] else None
 
 
 def _left(box: ToolBox, item: int, newer: str | None, what: Iterable[str]) -> None:
@@ -1488,7 +1491,7 @@ def _period(box: ToolBox, caller: Caller, item: int, value: object) -> dict[str,
     status, row = periods.place_period(
         box.conn, item, due_on, label, reminders.zone, box.clock(), new=bool(value.get("new", False)),
         came=matters.came_at(box.conn, caller.filing[1]) if caller.filing is not None and silent else None,
-        record=None if caller.filing is None else caller.filing[1],
+        filing=None if caller.filing is None else caller.filing[0],
     )  # fmt: skip
     if status == "kept":
         assert caller.filing is not None
@@ -3049,13 +3052,16 @@ def _which_hours(params: Mapping[str, Any], undo: bool) -> str | None:
 
 def _may_open(box: ToolBox, caller: Caller, item: int, day: date | None) -> bool:
     """A silent filing takes back only its own mark (#1010): a person who said that it is paid or done would hear
-    nothing of it."""
+    nothing of it. Its record is the mark's evidence, and the mark is of the moment it closed that day: what it did
+    before it ran again stays on its list, and a person may have marked the day since."""
     if caller.filing is None or caller.filing[3]:
         return True
     own = box.conn.execute(
-        "SELECT 1 FROM filing_effect WHERE filing_id = ? AND item_id = ? AND kind = 'closed' "
-        "AND row_id IS (SELECT id FROM due_period WHERE item_id = ? AND cycle = ?)",
-        (caller.filing[0], item, item, None if day is None else day.isoformat()),
+        "SELECT 1 FROM filing_effect e JOIN item_done d ON d.item_id = e.item_id "
+        "WHERE e.filing_id = ? AND e.item_id = ? AND e.kind = 'closed' AND d.occurrence = ? AND d.evidence = ? "
+        "AND e.row_id IS (SELECT id FROM due_period WHERE item_id = d.item_id AND cycle = d.occurrence) "
+        "AND e.created_at BETWEEN d.done_at AND d.done_at + 5",
+        (caller.filing[0], item, None if day is None else day.isoformat(), caller.filing[1]),
     )
     return own.fetchone() is not None
 
