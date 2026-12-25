@@ -216,3 +216,18 @@ def test_words_an_inline_bot_wrote_are_not_theirs(box):  # noqa: F811
     )
     later(box, ALL)
     assert dropped(box, [ids[1], ids[0]]) == [ids[1]]
+
+
+def test_a_members_name_names_no_thing(box):  # noqa: F811
+    """ "Remind Member of my plane" makes no word for the plane of their name."""
+    ids = made(box, "Remind Member of my plane at 3, and the oven at 5", TEXTS[:2])
+    later(box, "no more oven, Member is asleep")
+    assert dropped(box, [ids[1], ids[0]]) == [ids[1]]
+
+
+def test_a_word_in_another_things_text_is_that_things(box):  # noqa: F811
+    ids = made(box)
+    [tickets] = made_beside(box, "Print the plane tickets")
+    later(box, "no more oven and plane tickets")
+    assert dropped(box, [ids[1], ids[0]]) == [ids[1]]
+    assert dropped(box, [tickets]) == [tickets]

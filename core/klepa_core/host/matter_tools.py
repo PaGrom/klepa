@@ -17,7 +17,7 @@ from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
 from .. import first_time, matters, payments, periods
-from ..called import asks, asks_for, is_name_of, only_says, wished
+from ..called import asks, asks_for, called, is_name_of, only_says, wished
 from ..db import transaction
 from ..filing import still_closed
 from ..locale import common_words
@@ -2686,6 +2686,7 @@ def _as_they_called_it(box: ToolBox, caller: Caller, item: sqlite3.Row) -> set[s
         word
         for word in tools.names(said, said)
         if not any(tools.names(word, text) or tools.names(text, word) for text in beside)
+        and not any(called(word, name) for name in box.names.values())  # "remind Kate of my plane"
     }
 
 
@@ -2704,8 +2705,13 @@ def _item_named(box: ToolBox, caller: Caller, params: dict[str, Any]) -> tuple[s
         return None
     people = _reminded(box, ident)
     whose = [] if caller.person_id in people else [box.names.get(who, "") for who in sorted(people)]
-    called = " ".join([str(seen[ident]["text"]), *sorted(_as_they_called_it(box, caller, seen[ident]))])
-    return called, [str(row["text"]) for row in seen.values()], whose
+    others = [str(row["text"]) for one, row in seen.items() if one != ident]
+    theirs = [
+        word
+        for word in sorted(_as_they_called_it(box, caller, seen[ident]))
+        if not any(tools.names(word, text) or tools.names(text, word) for text in others)
+    ]
+    return " ".join([str(seen[ident]["text"]), *theirs]), [str(row["text"]) for row in seen.values()], whose
 
 
 def _reminded(box: ToolBox, item: int) -> frozenset[str]:
