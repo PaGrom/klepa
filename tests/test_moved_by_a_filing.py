@@ -1098,3 +1098,16 @@ def test_a_thing_that_only_a_now_reminded_of(chat):  # noqa: F811
     said = dict(texts(chat))
     assert said[MEMBER] == f"{MOVED} I will remind you on 5 February at 10:00."
     assert said[OWNER] == f"{MOVED} Member will get a reminder on 5 February at 10:00."
+
+
+def test_whose_thing_it_is_when_the_move_gives_it_its_first_reminder(chat):  # noqa: F811
+    """The "now" for the other one went, so it reminded nobody; its maker hears of the move by the other's document."""
+    now = [{"time": "now", "days_before": 19, "for": "member"}]
+    [made] = says(chat, "remind Member now of the dentist", ("plan", VISIT | {"remind": now}))
+    chat.clock.now += 30
+    assert chat.reminders.fire_due() == 1
+    chat.clock.now += 1000
+    filing(chat, {"id": made["id"], "date": "2027-02-05"}, said=None, sender="member")
+    said = dict(texts(chat))
+    assert said[OWNER] == MOVED
+    assert said[MEMBER] == f"{MOVED} I will remind you on 5 February at 10:00."

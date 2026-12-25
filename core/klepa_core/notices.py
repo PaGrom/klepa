@@ -527,13 +527,13 @@ class Notices:
 
     def _moved_for(self, effect: sqlite3.Row) -> set[str]:
         """Whom the thing reminded before the filing's call or after it, not those a person added since, and a bill's
-        one person; of a thing that reminds nobody, who made it."""
+        one person; of a thing that reminded nobody, who made it too."""
         item = self.conn.execute("SELECT * FROM item WHERE id = ?", (effect["item_id"],)).fetchone()
         bill = {matters.bill_person(item, self.owner)} if item["nudge"] else set()
         change = json.loads(effect["change"])
         stood = (change["before"], change.get("after") or stands(self.conn, int(item["id"])))
         reminded = {who for each in stood for one in each["reminds"] for who in one[-1]}
-        return reminded | bill or {str(item["created_by"])}
+        return reminded | bill | (set() if change["before"]["reminds"] or bill else {str(item["created_by"])})
 
     def _moves(
         self, person: str, effects: list[sqlite3.Row], now: float, at_once: bool
