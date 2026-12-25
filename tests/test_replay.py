@@ -1684,12 +1684,25 @@ async def test_the_line_waits_for_the_morning_and_goes_only_if_it_is_still_of_us
     ledger = ledger_of(stand, cfg)
     stand.clock.now = datetime(2027, 1, 14, 23, 30, tzinfo=zone).timestamp()
     await left(stand)
+    stand.conn.execute("UPDATE host_message SET date = ?", (stand.clock() - 570,))
+    stand.later(30)  # the message is ten minutes old: its person may sleep by now
+    assert ledger.unsure() == 0
     stand.later(8 * 3600)  # 7:30
     assert ledger.unsure() == 0
     if wrote:
         await wrote_again(stand)
     stand.later(1800)
     assert ledger.unsure() == (not wrote)
+
+
+async def test_who_wrote_minutes_ago_is_told_at_night_too(stand, core_db):
+    ledger = ledger_of(stand, core_db[0])
+    stand.clock.now = datetime(2027, 1, 14, 23, 30, tzinfo=ZoneInfo("Europe/Berlin")).timestamp()
+    await left(stand)
+    stand.conn.execute("UPDATE host_message SET date = ?", (stand.clock() - 569,))
+    stand.later(30)
+    assert ledger.unsure() == 1
+    assert lines(stand)[0][1]["silent"] is True
 
 
 async def test_the_line_goes_under_the_message_in_its_tab(stand, core_db):

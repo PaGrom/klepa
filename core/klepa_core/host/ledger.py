@@ -14,8 +14,8 @@ failed tries, and then sends only reminders the adapter cancels). Core resets th
 conversation starts afresh (spec 7, "tombstoned sessions").
 
 An answer whose send failed, while nobody knows whether Telegram has it, or that lost a part, is not given again (#922,
-#698). The person gets one line under their message instead (`Ledger.unsure`), which makes no sound and waits for the
-morning in the quiet hours; and none at all when they need none.
+#698). The person gets one line under their message instead (`Ledger.unsure`), which makes no sound and, in the quiet
+hours, waits for the morning unless they wrote minutes ago; and none at all when they need none.
 """
 
 from __future__ import annotations
@@ -41,6 +41,7 @@ from .queue import PART_STRIDE
 MISS_SECONDS = 600.0
 MISS_MOST_SECONDS = 1200.0  # of the gateway running, in all, since its turn died: no more waiting for OpenClaw
 TICK_SECONDS = 30.0
+AWAKE_SECONDS = 600.0  # who wrote so lately is awake, in the quiet hours too
 # a row from before (v2's, at the switchover) is never told: a v2 turn may end with no words, and it was long ago
 LOOKBACK_SECONDS = 24 * 3600.0
 RESET = "reset_session:"  # host_setting: a session to reset, by its key, until the gateway did
@@ -186,10 +187,12 @@ class Ledger:
         """Tell the persons whose answer may not have reached them whole (`TurnRegistry.leave`); how many were told now.
         Each failure waits for one look at least: OpenClaw may tell that the answer arrived after all. Nobody is told
         who wrote again since, or got a later answer: they read the chat, and ask for what they miss. The runs keep
-        what this needs, so a stop of Core loses nothing; the line's key keeps it to one for a message."""
+        what this needs, so a stop of Core loses nothing; the line's key keeps it to one for a message. At night
+        only who wrote minutes ago is told, for they are awake and wait; the others in the morning."""
         now = self.clock()
-        if not self.running() or in_quiet_hours(datetime.fromtimestamp(now, self.zone), self.quiet, self.zone):
+        if not self.running():
             return 0
+        night = in_quiet_hours(datetime.fromtimestamp(now, self.zone), self.quiet, self.zone)
         rows = self.conn.execute(
             "SELECT m.chat_id, m.message_id, m.source_update_id FROM host_run r "
             "JOIN host_message m ON m.id = r.host_message_id WHERE r.send_failed_at > ? AND r.send_failed_at <= ? "
@@ -200,8 +203,8 @@ class Ledger:
             "(o.host_message_id = m.id AND (o.registered_at > r.registered_at OR o.reply_sent_at IS NOT NULL)) "
             "OR (o.chat_id = m.chat_id AND o.reply_sent_at > r.send_failed_at))) "
             "AND NOT EXISTS (SELECT 1 FROM host_message n WHERE n.chat_id = m.chat_id AND n.id != m.id "
-            "AND n.kind IN ('text', 'attachment') AND n.created_at > r.send_failed_at) ORDER BY m.id",
-            (now - LOOKBACK_SECONDS, now - self.tick_seconds),
+            "AND n.kind IN ('text', 'attachment') AND n.created_at > r.send_failed_at) AND m.date > ? ORDER BY m.id",
+            (now - LOOKBACK_SECONDS, now - self.tick_seconds, now - AWAKE_SECONDS if night else 0),
         ).fetchall()
         told = 0
         for row in rows:

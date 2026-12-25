@@ -2358,8 +2358,8 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   and what waited behind the answer goes. The ledger then says one line under the message (`Ledger.unsure`,
   `answer_unsure`): the answer may not have come whole, and "repeat" brings it. The model has its answer in the
   conversation, whatever became of the send. The line makes no sound, comes once for a message, and only when it is of
-  use: not before the ledger's next look, as OpenClaw may still tell that the answer came; not in the quiet hours, but
-  after them; and not at all when the person wrote again since the failure, or a later answer of their chat arrived.
+  use: not before the ledger's next look, as OpenClaw may still tell that the answer came; in the quiet hours
+  only while the person's message is less than ten minutes old, for they are awake and wait, else after them; and not at all when the person wrote again since the failure, or a later answer of their chat arrived.
 
 ```mermaid
 flowchart TD
@@ -2370,7 +2370,7 @@ flowchart TD
   T -->|OpenClaw's own| R["the replay answers: replay-row"]
   T -->|Core's first| G["run once more: replay-row-again"]
   T -->|Core's second| P["the person is told now"]
-  M --> L{"at the ledger's next look, after the quiet hours:<br/>did the answer come after all, did the person write<br/>again, or did a later answer arrive?"}
+  M --> L{"at the ledger's next look, or after the quiet hours<br/>when the message is ten minutes old by then:<br/>did the answer come after all, did the person write<br/>again, or did a later answer arrive?"}
   L -->|yes| X["nothing is said"]
   L -->|no| W["one silent line: it may not have<br/>come whole, and repeat brings it"]
 ```
