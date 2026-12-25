@@ -275,6 +275,7 @@ async def test_a_row_with_no_run_that_was_never_spooled_is_not_replayed(stand):
 
 
 async def test_a_dead_runs_row_waits_for_openclaws_own_resume(stand):
+    assert RESUME_WINDOW_SECONDS == 120.0  # most live tests set less
     row_id = await stand.message()
     stand.run("run-old", row_id, boot="boot-dead-0")
     await stand.replay.tick()  # the gateway is ready from now

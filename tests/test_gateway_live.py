@@ -3600,7 +3600,7 @@ async def test_channel_a_job_the_provider_refused_is_not_settled_as_done(stand_a
         return fakemodel.Say("ANSWERED")
 
     fake_model.script = script
-    stand_args[-1].setattr("klepa_core.host.turns.NEXT_ATTEMPT_SECONDS", 15.0)  # settled then, not in two minutes
+    stand_args[-1].setattr("klepa_core.host.adapter.ATTEMPT_SECONDS", 15.0)  # settled then, not in two minutes
     async with channel_readers_stand(stand_args, fake_model, tmp_path, kept=True) as live:
         await channel_open(live)
         live.telegram.add_document(MEMBER, "policy.pdf", quote.encode())
@@ -4148,14 +4148,13 @@ async def test_channel_a_reminder_comes_in_the_models_words_from_a_job(stand_arg
     """2026-12-18: as a reminder fires, a job on its own session writes the message with its one tool, and Core sends
     those words with the buttons instead of its template. The call names the person by the stand-in the model sees
     (#872)."""
-    from datetime import timedelta
-
-    target = next_minute()  # taken anew once the gateway runs: a start may last longer
-    quiet = f"{target + timedelta(hours=3):%H:%M}-{target + timedelta(hours=4):%H:%M}"
+    begun = next_minute()
+    quiet = f"{begun + timedelta(hours=3):%H:%M}-{begun + timedelta(hours=4):%H:%M}"
     seen = []
 
     def script(request):
         if "remind me" in request.human and not request.tool_results:
+            target = next_minute()  # from now: a busy Mac starts slowly
             return fakemodel.Call(
                 "klepa__plan",
                 {"text": "water the plants", "date": target.date().isoformat(), "time": target.strftime("%H:%M"),
@@ -4172,7 +4171,6 @@ async def test_channel_a_reminder_comes_in_the_models_words_from_a_job(stand_arg
     more = f'\n[reminders]\nquiet_hours = "{quiet}"\n'
     async with channel_readers_stand(stand_args, fake_model, tmp_path, more, kept=True) as live:
         await channel_open(live)
-        target = next_minute()
         live.telegram.add_text(MEMBER, "remind me to water the plants in a minute")
         await wait_until(lambda: "OK" in live.sent(), timeout=90)
         await wait_until(lambda: "WORDS: time to water the plants" in live.sent(), timeout=240)
