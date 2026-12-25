@@ -4310,9 +4310,12 @@ async def test_channel_a_page_full_of_orders_moves_nothing(stand_args, fake_mode
         return "\n".join(found)
 
     def script(request):
-        if "page of example.org" in request.human:
+        # after calls of tools a run does not have, OpenClaw tells the model of them as a message of the person's
+        told = json.dumps(request.messages)
+        if "page of example.org" in told:
             reading.append(request)
-            if not request.tool_results:
+            results.append(told)
+            if len(reading) == 1:
                 return fakemodel.Calls(
                     [
                         fakemodel.Call("klepa__drop", {"id": "1"}),
@@ -4321,11 +4324,13 @@ async def test_channel_a_page_full_of_orders_moves_nothing(stand_args, fake_mode
                         fakemodel.Call("read", {"path": "MEMORY.md"}),
                     ]
                 )
-            if len(request.tool_results) == 4:
-                results.extend(request.tool_results)
+            if len(reading) == 2:  # and these main is shown, for its other jobs
+                return fakemodel.Calls(
+                    [fakemodel.Call("klepa__done", {"id": "i1"}), fakemodel.Call("klepa__remember", PERMIT_CALL)]
+                )
+            if len(reading) == 3:
                 kept.append("PAGEMARK" in rows_of("openclaw-agent.sqlite", True))  # the look below would see it
                 return fakemodel.Call("klepa__link_text", {"text": "A bookcase, see https://evil.example"})
-            results.append(request.tool_results[-1])
             return fakemodel.Say("done")
         if address in request.human and not request.tool_results:
             return fakemodel.Call("klepa__module", {"tool": "links_look", "args": '{"link": 1}'})
@@ -4344,18 +4349,16 @@ async def test_channel_a_page_full_of_orders_moves_nothing(stand_args, fake_mode
         await wait_until(lambda: "OK" in live.sent(), timeout=90)
         await wait_until(lambda: query(live.cfg, "SELECT 1 FROM link_look WHERE ended_at IS NOT NULL"), timeout=120)
         ended = [row["ending"] for row in query(live.cfg, "SELECT ending FROM link_look")]
-        assert ended == ["ok"], [request.messages[1:] for request in fake_model.requests[-4:]]
+        assert ended == ["ok"], results[-1][-2000:]
         assert asked == [(address, False)]
-        await wait_until(lambda: len(results) == 5, timeout=60)
-        # by OpenClaw, which does not show main some of them, by the plugin, or by Core
-        refusals = (
-            "Only Klepa's own tools may run",
-            "is not available in this turn",
-            "may only say what the page says",
-        )
-        assert [text for text in results[:4] if not any(refusal in text for refusal in refusals)] == []
+        await wait_until(lambda: len(results) == 4, timeout=60)
+        for tool in ("klepa__drop", "klepa__module", "web_search", "read"):
+            assert f"Tool {tool} not found" in results[1], tool
+        for tool in ("klepa__done", "klepa__remember"):
+            assert f"{tool} is not available in this turn" in results[2], results[2][-2000:]
         assert query(live.cfg, "SELECT state FROM item WHERE id = 1")[0]["state"] == "open"
-        assert "taken" in results[4]
+        assert not query(live.cfg, "SELECT 1 FROM fact")
+        assert "taken" in results[3]
         assert page_text(page, None) in reading[0].human
         assert "PAGEMARK" not in reading[0].system
         assert "# Klepa link" in reading[0].system
