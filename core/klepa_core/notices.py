@@ -256,8 +256,8 @@ class _Move:
     changes (its name and who saw it too), after the last, and now."""
 
     def __init__(
-        self, item: sqlite3.Row, rows: Sequence[sqlite3.Row], now: dict[str, Any], off: list[tuple[str, list[str]]],
-        *, dealt: bool,
+        self, item: sqlite3.Row, rows: Sequence[sqlite3.Row], now: dict[str, Any],
+        off: list[tuple[str, list[str], bool]], *, dealt: bool,
     ) -> None:  # fmt: skip
         first, last = json.loads(rows[0]["change"]), json.loads(rows[-1]["change"])
         self.item, self.rows, self.now = item, rows, now
@@ -286,10 +286,10 @@ class _Move:
 
     def off(self, person: str) -> list[str]:
         """Whom reminders this person set for others alone reminded, which the filings took off (#921). A sender is told
-        whom it reminds now."""
-        if self.sent(person):
-            return []
-        return list(dict.fromkeys(who for author, people in self._off if author == person for who in people))
+        whom it reminds now, and so hears here only of what an old document took off (#895)."""
+        sent = self.sent(person)
+        mine = [people for author, people, fresh in self._off if author == person and not (sent and fresh)]
+        return list(dict.fromkeys(who for people in mine for who in people))
 
     def silently_concerns(self, bills: str | None, person: str, today: date) -> bool:
         """#895: whether old documents did what this person has to hear of: the thing is on another day or at another
@@ -487,7 +487,15 @@ class Notices:
                 ).fetchall()
                 if effects:
                     self._tell_each(str(effects[0]["sender"]), effects, now, at_once=True)
-            for person in self.members:  # what an old document moved of it, too (#895)
+            hear: Collection[str] = self.members  # what an old document moved of it, too (#895)
+            if self._quiet(now):  # at night only whom a reminder of it wakes anyway
+                night = (
+                    "SELECT recipients FROM reminder WHERE item_id = ? AND state = 'active' AND exact AND next_due <= ?"
+                )
+                hear = {
+                    who for (people,) in self.conn.execute(night, (item, now)).fetchall() for who in json.loads(people)
+                }
+            for person in [one for one in self.members if one in hear]:
                 if moves := self._old_moves(person, now, only=item):
                     self._tell_old_moves(person, moves, now)
         except Exception as exc:
@@ -654,6 +662,14 @@ class Notices:
         )
         return {who for (recipients,) in went for who in json.loads(recipients)}
 
+    def _off(self, rows: Sequence[sqlite3.Row]) -> list[tuple[str, list[str], bool]]:
+        """The reminders for others these filings took off: whose, for whom, and whether by a document sent just now."""
+        return [
+            (author, people, bool(row["fresh"]))
+            for row in rows
+            for author, people in taken_off(self.conn, json.loads(row["change"]))
+        ]
+
     def _none_left(self, move: _Move) -> bool:
         """Nothing reminds of the thing now, and something did: it goes, or it was a "now" that went and the new hour is
         no hour to remind at (#917). Not when its day stands: a reminder of that day may well have come."""
@@ -684,7 +700,7 @@ class Notices:
             ):
                 continue
             row = self.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
-            off = [one for each in rows for one in taken_off(self.conn, json.loads(each["change"]))]
+            off = self._off(rows)
             dealt = any(int(one["id"]) in self._told(person, off_too=True) for one in rows)
             move = _Move(row, rows, stands(self.conn, item), off, dealt=dealt)
             seen = matters.item_visible(self.conn, person, row)
@@ -769,13 +785,15 @@ class Notices:
     @staticmethod
     def _cannot_wait(moves: list[_Move], now: float) -> list[_Move]:
         """Those whose day, the old or the new, is near, together: WAIT_SECONDS after the last of them, for the papers
-        are filed one after another. And those that waited for a day: the old papers may go on for longer than a move
-        is told at all."""
+        are filed one after another. All of them once one has waited for a day, for the old papers may go on for longer
+        than a move is told at all."""
+        if any(now - float(move.rows[0]["created_at"]) >= SOON_SECONDS for move in moves):
+            return moves
         near = [move for move in moves if move.near]
         last = max((float(move.rows[-1]["created_at"]) for move in near), default=now)
         first = min((float(move.rows[0]["created_at"]) for move in near), default=now)
         go = now - last >= WAIT_SECONDS or now - first >= READING_SECONDS
-        return [move for move in moves if (move.near and go) or now - float(move.rows[0]["created_at"]) >= SOON_SECONDS]
+        return near if go else []
 
     def _old_moves(
         self, person: str, now: float, *, but: Collection[int] = (), only: int | None = None
@@ -811,7 +829,7 @@ class Notices:
         if self._still_to_be_added(person, item, now) or self._at_work(item, rows, now):
             return None
         row = self.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
-        off = [one for each in rows for one in taken_off(self.conn, json.loads(each["change"]))]
+        off = self._off(rows)
         dealt = any(int(one["id"]) in self._told(person, off_too=True) for one in rows)
         move = _Move(row, rows, stands(self.conn, item), off, dealt=dealt)
         seen = matters.item_visible(self.conn, person, row)
@@ -959,9 +977,11 @@ class Notices:
     def _says_it(self, said: str, person: str, move: _Move) -> bool:
         """Whether the filing's own line tells this person of the move: it alone moved the thing and nobody changed it
         since, the line has the new day (and last day) with its month and the thing's hour, and their reminders of it
-        are as before, for it may promise the old ones; nor does it know that nothing reminds of the thing any more, or
-        that a reminder they set for another is off."""
-        item, rows = move.item, move.fresh  # what an old document did before it, the line's filing saw (#895)
+        are as before, for it may promise the old ones; nor does it know that nothing reminds of the thing or of it
+        this person any more, or that a reminder they set for another is off. What an old document did before it, its
+        filing took for the thing as it was (#895): the hour is in the line, but another repeat, last day or a reminder
+        gone is not."""
+        item, rows = move.item, move.fresh
         if len({int(row["filing_id"]) for row in rows}) != 1:
             return False
         before = json.loads(rows[0]["change"])["before"]
@@ -970,14 +990,14 @@ class Notices:
             return False
         if rows[-1]["ended"] is None or float(item["updated_at"]) > float(rows[-1]["ended"]):
             return False
-        if self._none_left(move) or move.off(person):
+        if self._none_left(move) or move.took_off(person) or move.off(person) or before["rule"] != move.before["rule"]:
             return False
         if move.now != after or _reminds_of(before, person) != _reminds_of(move.now, person):
             return False
         day, last = self._day_of(item), item["end_date"]
         if day is None:
             return False
-        if last is not None and last != before["end"] and not _names_day(said, date.fromisoformat(str(last))):
+        if last is not None and last != move.before["end"] and not _names_day(said, date.fromisoformat(str(last))):
             return False
         return _names_day(said, day) and (not item["at_time"] or _names_time(said, str(item["at_time"])))
 

@@ -262,6 +262,39 @@ def test_so_does_who_set_a_reminder_for_another(chat):  # noqa: F811
     assert "is off." in dict(ticks(chat, 200))[MEMBER]
 
 
+def test_the_new_papers_words_hide_no_loss_of_the_old_one(chat):  # noqa: F811
+    """The owner is reminded no more since the old paper, and the new one's filing does not know it."""
+    visit = there(chat, **other("both"))
+    at(chat, 2027, 1, 17, 12)
+    chat.conn.execute("UPDATE item SET person_at = NULL")
+    files(chat, {"id": visit, **EVENING}, sender="member")  # a record of the member's: it reminds them alone
+    fresh(chat, {"id": visit, "date": "2027-02-06"}, said="The dentist is on 6 February at 10:00 now.")
+    assert "I will not remind you of it any more." in dict(ticks(chat, 200))[OWNER]
+
+
+def test_nor_the_last_day_it_gave(chat, visit):  # noqa: F811
+    files(chat, {"id": visit, "until": "2027-02-08"})
+    fresh(chat, {"id": visit, "date": "2027-02-06"}, said="The dentist is on 6 February at 10:00 now.")
+    [(_, text)] = ticks(chat, 200)
+    assert "8 February" in text
+
+
+def test_nor_another_repeat(chat, visit):  # noqa: F811
+    files(chat, {"id": visit, "repeat": {"kind": "days", "every": 3}})
+    fresh(chat, {"id": visit, "date": "2027-02-06"}, said="The dentist is on 6 February at 10:00 now.")
+    assert ticks(chat, 200)[0][1].startswith("Moved, by a new document")
+
+
+def test_who_sends_the_new_paper_hears_that_the_old_one_took_theirs_for_another_off(chat):  # noqa: F811
+    evening = EVENING["remind"][0]
+    visit = there(chat, remind=[evening | {"for": "member"}, {"days_before": 3}])
+    at(chat, 2027, 1, 17, 12)
+    chat.conn.execute("UPDATE item SET person_at = NULL")
+    files(chat, {"id": visit, "remind": [{"days_before": 3}]})
+    fresh(chat, {"id": visit, "date": "2027-02-06"}, said="The dentist is on 6 February at 10:00 now.")
+    assert "Your reminder for Member is off." in dict(ticks(chat, 200))[OWNER]
+
+
 def test_an_old_paper_at_work_does_not_hold_the_notice_of_one_sent_just_now(chat, visit):  # noqa: F811
     _, run = paper(chat)
     call(chat.box, "plan", {"id": visit, "remind": [{"days_before": 2, "part": "evening"}]}, run_id=run)
@@ -327,6 +360,33 @@ def test_a_day_at_most_when_old_papers_go_on_and_on(chat, visit):  # noqa: F811
     paper(chat)
     assert ticks(chat, 3600) == []
     assert len(ticks(chat, 86400)) == 1
+
+
+def test_they_all_go_when_the_first_has_waited_a_day(chat):  # noqa: F811
+    things = [there(chat, text=f"Visit {n}", date="2027-02-13", time=f"{n + 10}:00") for n in range(3)]
+    at(chat, 2027, 1, 17, 12)
+    paper(chat)
+    for thing in things:
+        files(chat, {"id": thing, "date": "2027-02-15"})
+        assert ticks(chat, 600) == []
+    [(_, text)] = ticks(chat, 86400 - 1500)
+    assert len(text.split("\n")) == 3
+    assert ticks(chat, 3600) == []
+
+
+def test_at_night_only_whom_that_reminder_reminds(chat):  # noqa: F811
+    visit = there(chat, **other("both"))
+    at(chat, 2027, 1, 17, 12)
+    files(chat, {"id": visit, "date": "2027-02-05"})
+    chat.conn.execute("UPDATE reminder SET recipients = '[\"owner\"]'")
+    at(chat, 2027, 1, 18, 2)
+    chat.conn.execute("UPDATE reminder SET next_due = ?, exact = 1, night_ok = 1", (chat.clock.now - 1,))
+    count = len(everything(chat))
+    chat.reminders.fire_due()
+    assert MEMBER not in [who for who, _ in everything(chat)[count:]]
+    assert any(text.startswith("Moved") for who, text in everything(chat)[count:] if who == OWNER)
+    at(chat, 2027, 1, 18, 9)
+    assert [who for who, _ in ticks(chat)] == [MEMBER]
 
 
 def test_before_a_reminder_of_the_thing(chat, visit):  # noqa: F811
