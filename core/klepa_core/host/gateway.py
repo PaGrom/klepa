@@ -36,6 +36,7 @@ import aiohttp
 from .. import macos
 from ..instance import GENERIC_COMMAND
 from ..keys import KeyFileError, ensure_private_dir
+from ..notes import is_folder
 from . import runtime as rt
 from .reference import PLUGIN_ID, HostLayout, provider_of, render
 from .supervisor import GatewayUnknown
@@ -116,6 +117,21 @@ def plist_for(runtime: rt.Runtime, layout: HostLayout, channel_token: Path) -> d
     }
 
 
+def _keep_from_empty(workspace: Path) -> str | None:
+    """A notes folder in an agent's workspace, None when it is there; else what is wrong. OpenClaw runs no turn in a
+    workspace that is empty or gone within a day of having seen something in it, and the person gets no answer (#969).
+    A folder in it is enough. Nothing is made behind a link."""
+    try:
+        workspace.mkdir(mode=0o700, exist_ok=True)
+        if not is_folder(workspace):
+            return "it is a link"
+        if not os.path.lexists(workspace / "memory"):
+            (workspace / "memory").mkdir(mode=0o700)
+    except OSError as exc:
+        return type(exc).__name__
+    return None
+
+
 def prepare_host(
     runtime: rt.Runtime,
     layout: HostLayout,
@@ -139,6 +155,12 @@ def prepare_host(
     # system prompt tells the model to follow it before it answers. OpenClaw's own way out is to delete it.
     with contextlib.suppress(FileNotFoundError):
         (layout.workspace / "BOOTSTRAP.md").unlink()
+    for agent, entry in reference.get("agents.entries", {}).items():
+        problem = _keep_from_empty(Path(entry["workspace"]))
+        if problem is not None:  # the gateway starts for everybody else
+            warn(
+                f"the workspace of the agent {agent} has no notes folder, OpenClaw may answer nothing there: {problem}"
+            )
     config = (json.dumps(render(reference), indent=2, ensure_ascii=False) + "\n").encode()
     config_changed = not layout.config_path.exists() or layout.config_path.read_bytes() != config
     if config_changed:
