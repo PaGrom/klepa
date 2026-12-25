@@ -1595,9 +1595,11 @@ async def test_an_album_shows_its_reading_and_ends_with_what_was_read(stand_args
         saved = query(live.cfg, "SELECT 1 FROM evidence_text WHERE saved_by_reading IS NOT NULL")
         assert len(saved) == 3
         assert marks() in (["📄 reading: 0 of 3 photos…"], ["📄 reading…"])
-        counted = [re.fullmatch(r"📄 reading: (\d) of 3 photos…", edit["text"]) for edit in live.telegram.edited]
-        counts = [int(found[1]) for found in counted if found is not None]
-        assert counts == sorted(counts)
+        # what the mark said, one after the other: the count only grows, and nothing comes after its end
+        said = [*marks(), *(edit["text"] for edit in live.telegram.edited if edit["text"].startswith("📄"))]
+        counts = [int(number) for text in said for number in re.findall(r"\d(?= of 3 photos…$)", text)]
+        assert counts == sorted({*counts} & {0, 1, 2})
+        assert said.index("📄 read 3 photos") == len(said) - 1
 
 
 async def test_a_day_of_pictures_never_makes_a_request_carry_them_all(stand_args, fake_model, tmp_path):
