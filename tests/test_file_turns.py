@@ -28,7 +28,7 @@ from klepa_core.host.intake import (
     ChannelIntake,
 )
 from klepa_core.host.ledger import MISS_SECONDS, Ledger, after_pause
-from klepa_core.host.queue import HostQueue
+from klepa_core.host.queue import PART_STRIDE, HostQueue
 from klepa_core.host.replay import ENDED_GRACE_SECONDS, RESUME_WINDOW_SECONDS, SPOOL_GRACE_SECONDS, Replay
 from klepa_core.host.skipped import Skipped
 from klepa_core.host.turns import TurnRegistry
@@ -673,6 +673,9 @@ async def test_a_file_of_the_first_message_itself_is_no_later_one(stand):
     await stand.take_only(message_id=10)
     assert stand.intake.file_coming(MEMBER, 13, None, after=9) is True
     assert stand.intake.file_coming(MEMBER, 13, None, after=10) is False
+    second = {"chat": {"id": MEMBER}, "from": {"id": MEMBER}, "message_id": 10 + PART_STRIDE}
+    assert stand.intake._before(second, MEMBER, MEMBER, 13, None, after=9) is True
+    assert stand.intake._before(second, MEMBER, MEMBER, 13, None, after=10) is False
 
 
 @pytest.mark.parametrize("why", ["cancelled", "read for too long", "someone else's", "in another topic"])
