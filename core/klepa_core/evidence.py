@@ -564,7 +564,10 @@ class EvidenceStore:
         return copied
 
     async def copy_one(self, row: sqlite3.Row) -> bool:
-        """Copy one original and its signed card into the documents folder, verified by re-reading."""
+        """Copy one original and its signed card into the documents folder, verified by re-reading.
+
+        Where the copy goes is noted before it is written: a private word may come meanwhile, and the folder may hang
+        or Core stop before the copy is heard of (#700). A copy noted in another space's folder is taken back first."""
         folder = self.conn.execute("SELECT folder FROM space WHERE space_id=?", (row["space_id"],)).fetchone()["folder"]
         month = row["incoming_path"].rsplit("/", 1)[0]
         relative = Path(folder) / month / row["disk_name"]
@@ -574,6 +577,9 @@ class EvidenceStore:
             if await asyncio.to_thread(sha256_of, source) != row["sha256"]:
                 raise CopyConflict("incoming checksum mismatch")
             try:
+                if row["documents_path"] not in (None, str(relative)):
+                    await self.documents.call(self._take_back, str(row["documents_path"]), row["id"], row["sha256"])
+                self.conn.execute("UPDATE evidence SET documents_path=? WHERE id=?", (str(relative), row["id"]))
                 await self.documents.call(self._write_copy, relative.parent, row["disk_name"], source, card)
             except OSError as exc:
                 self.last_copy_error = (type(exc).__name__, exc.errno)
@@ -588,7 +594,11 @@ class EvidenceStore:
                 self.events.log("documents_copy_deferred", {"evidence_id": row["id"], "errno": exc.errno})
             return False
         self._deferred.pop(row["id"], None)
-        self._set_copy_state(row["id"], "copied", str(relative))
+        now = self.conn.execute("SELECT * FROM evidence WHERE id=?", (row["id"],)).fetchone()
+        if now is not None and now["space_id"] != row["space_id"]:
+            self.events.log("documents_copy_moved", {"evidence_id": row["id"]})
+            return await self.copy_one(now)
+        self._set_copy_state(row["id"], "copied")
         return True
 
     def retry_failed_copies(self) -> int:
@@ -613,6 +623,12 @@ class EvidenceStore:
             if sha256_of(directory / name) != digest:
                 raise
 
+    def _take_back(self, documents_path: str, evidence_id: str, sha256: str) -> None:
+        try:
+            merge.remove_copy(self.documents_dir, documents_path, evidence_id, sha256)
+        except merge.CopyChanged:  # no longer the bytes Core wrote: never deleted
+            raise CopyConflict("the copy in the other folder was changed") from None
+
     def _write_copy(self, relative_dir: Path, name: str, source: Path, card: dict[str, Any]) -> None:
         if not self.documents_dir.is_dir():
             # Never recreate a missing root: it may live on a volume that is not mounted yet.
@@ -631,11 +647,8 @@ class EvidenceStore:
             if cards.read_card(directory / cards.card_file_name(card["evidence_id"]), self.key) != card:
                 raise CopyConflict("existing card differs") from None
 
-    def _set_copy_state(self, evidence_id: str, state: str, documents_path: str | None = None) -> None:
-        self.conn.execute(
-            "UPDATE evidence SET copy_state=?, documents_path=COALESCE(?, documents_path) WHERE id=?",
-            (state, documents_path, evidence_id),
-        )
+    def _set_copy_state(self, evidence_id: str, state: str) -> None:
+        self.conn.execute("UPDATE evidence SET copy_state=? WHERE id=?", (state, evidence_id))
 
 
 def _marks(items: Sequence[object]) -> str:

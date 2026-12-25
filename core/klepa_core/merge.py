@@ -141,7 +141,7 @@ def reindex(conn: sqlite3.Connection, record_id: str) -> None:
     index_pages(conn, record_id, pages)
 
 
-class _CopyChanged(Exception):
+class CopyChanged(Exception):
     """The twin's documents copy is no longer the bytes Core wrote: the owner's, and kept."""
 
 
@@ -194,11 +194,11 @@ async def clean_merged(
         try:
             if row["documents_path"]:
                 await documents.call(
-                    _remove_copy, documents.root, str(row["documents_path"]), str(row["old_id"]), str(row["sha256"])
+                    remove_copy, documents.root, str(row["documents_path"]), str(row["old_id"]), str(row["sha256"])
                 )
             if row["incoming_path"]:
                 (incoming_dir / row["incoming_path"]).unlink(missing_ok=True)
-        except (OSError, DocumentsTimeout, _CopyChanged):
+        except (OSError, DocumentsTimeout, CopyChanged):
             kept_back += 1
             continue
         conn.execute("UPDATE merged_record SET cleaned = 1 WHERE old_id = ?", (row["old_id"],))
@@ -209,13 +209,14 @@ async def clean_merged(
     return cleaned
 
 
-def _remove_copy(root: Path, documents_path: str, old_id: str, sha256: str) -> None:
+def remove_copy(root: Path, documents_path: str, old_id: str, sha256: str) -> None:
+    """In the documents folder, through its guard: a record's copy and its card, if the copy is still Core's bytes."""
     if not root.is_dir():  # never touch a root that is not there: it may live on a volume not mounted yet
         raise FileNotFoundError(errno.ENOENT, "documents folder is missing")
     copy = root / documents_path
     try:
         if sha256_of(copy) != sha256:
-            raise _CopyChanged(old_id)
+            raise CopyChanged(old_id)
     except FileNotFoundError:
         pass
     copy.unlink(missing_ok=True)
