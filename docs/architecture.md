@@ -277,7 +277,9 @@ It is signed with HMAC-SHA256 over canonical JSON. A card without a valid signat
   everything of theirs stays (#703).
   Nothing else of OpenClaw's is taken: its stores hold the model's sign-in, the search index is built again from the
   notes, and the sessions are not needed.
-- The host's messages that wait to be sent are blanked in the copy, and `core.db` keeps no message's text. What a
+- The host's messages that waited to be sent (from before 0.3.71) are blanked in the copy, and `core.db` keeps no
+  message's text. Of an answer sent then the copy keeps one thing, the Telegram id of the message it replied to, so that a
+  reply chain goes on through it after a restore (#220). What a
   snapshot does hold of a conversation is what was drawn from it: facts with their quotes, reminders, and the notes, the
   model's own digest of each person's talk.
 - The signing key lives in `keys/` and on paper: `keys paper-backup` prints it for the owner.
