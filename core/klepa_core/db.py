@@ -1479,7 +1479,8 @@ def _v58(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO schema_version(version) VALUES (58)")
 
 
-# #981: which filing made a matter, until a person changes it; and, for one that went into another, which
+# #981: which filing made a matter, until a person changes it; and, for one that went into another, which. Those from
+# before stay as they are: nothing tells for sure who made them, or that two with one record are the same thing
 SCHEMA_V59: tuple[str, ...] = (
     "ALTER TABLE matter ADD COLUMN filed_in INTEGER",  # filing(extraction_id); no key: a merge of files deletes those
     "ALTER TABLE matter ADD COLUMN joined_to INTEGER REFERENCES matter(id)",
@@ -1487,12 +1488,9 @@ SCHEMA_V59: tuple[str, ...] = (
 
 
 def _v59(conn: sqlite3.Connection) -> None:
-    from .migrations.v59 import join_doubles
-
     with transaction(conn):
         for statement in SCHEMA_V59:
             conn.execute(statement)
-        join_doubles(conn)
         conn.execute("INSERT INTO schema_version(version) VALUES (59)")
 
 

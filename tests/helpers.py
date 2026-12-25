@@ -328,7 +328,6 @@ def at_schema_30(path):
         with (
             mock.patch("klepa_core.migrations.v31.migrate_reminders", return_value=None),
             mock.patch("klepa_core.db._v46_data", return_value=None),
-            mock.patch("klepa_core.migrations.v59.join_doubles", return_value=None),
         ):
             module.migrate(conn)
     finally:
@@ -350,10 +349,7 @@ def at_schema_45(path):
     for name in names:
         setattr(module, name, ())
     try:
-        with (
-            mock.patch("klepa_core.db._v46_data", return_value=None),
-            mock.patch("klepa_core.migrations.v59.join_doubles", return_value=None),
-        ):
+        with mock.patch("klepa_core.db._v46_data", return_value=None):
             module.migrate(conn)
     finally:
         for name, statements in saved.items():

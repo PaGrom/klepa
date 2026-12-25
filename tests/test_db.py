@@ -421,7 +421,6 @@ def at_schema_22(path):
         with (
             mock.patch("klepa_core.migrations.v31.migrate_reminders", return_value=None),
             mock.patch("klepa_core.db._v46_data", return_value=None),
-            mock.patch("klepa_core.migrations.v59.join_doubles", return_value=None),
         ):
             db.migrate(conn)
     finally:
@@ -761,7 +760,7 @@ def test_a_migrations_data_steps_import_nothing_of_klepas_own():
 
     folder = Path(db.__file__).parent / "migrations"
     modules = sorted(folder.glob("v*.py"))
-    assert [path.name for path in modules] == ["v31.py", "v46.py", "v59.py"]
+    assert [path.name for path in modules] == ["v31.py", "v46.py"]
     for path in modules:
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             names = [alias.name for alias in node.names] if isinstance(node, ast.Import) else []
@@ -793,93 +792,26 @@ def test_v58_leaves_every_mark_of_a_day(tmp_path, monkeypatch, make_config):
     assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 59
 
 
-def _doubles(conn, *, ended=200.0, made=150.0, touched=150.0, linked=None, state="done", notes="",
-             other_space="shared"):  # fmt: skip
-    """A filing's thing with one record, and one of the talk with the same record."""
-    for record in ("r1", "r2"):
-        conn.execute(
-            "INSERT INTO evidence(id, space_id, kind, original_name, disk_name, incoming_path, mime, size, sha256, "
-            "received_at, channel, chat_id, message_id, update_id, authenticated_subject, ingest_key, state) VALUES "
-            "(?, 'shared', 'file', 'a', ?, ?, 'x', 1, ?, 't', 'telegram', 1, 1, 1, 'owner', ?, 'stored')",
-            (record,) * 5,
-        )
-    conn.execute(
-        "INSERT INTO extraction(id, evidence_id, text_hash, space_id, state, queued_at) "
-        "VALUES (7, 'r1', 'h', 'shared', 'done', 1)"
-    )
-    conn.execute(
-        "INSERT INTO filing(extraction_id, evidence_id, fresh, state, queued_at, started_at, ended_at) "
-        "VALUES (7, 'r1', 0, ?, 50, 100, ?)",
-        (state, ended),
-    )
-    for ident, space, title, at, changed, note in (
-        (1, "shared", "Payment", made, touched, notes), (2, other_space, "Violin lessons", 300.0, 300.0, ""),
-    ):  # fmt: skip
-        conn.execute(
-            "INSERT INTO matter(id, space_id, title, notes, state, created_by, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, 'open', 'owner', ?, ?)",
-            (ident, space, title, note, at, changed),
-        )
-        conn.execute(
-            "INSERT INTO matter_record VALUES (?, 'r1', 'owner', ?)",
-            (ident, linked if linked is not None and ident == 1 else at),
-        )
-
-
-def _at_58(tmp_path, monkeypatch, make_config):
+def test_v59_joins_nothing_from_before(tmp_path, monkeypatch, make_config):
+    """#981: an old imported note told of two things, and the catch-up filed it into both, seconds apart. Neither is an
+    empty double of the other, and nothing in the rows tells them from two that are one."""
     conn = db.connect(tmp_path / "core.db")
     with monkeypatch.context() as older:
         older.setattr(db, "_v59", lambda conn: None)
         db.migrate(conn)
     db.seed(conn, make_config())
-    return conn
-
-
-def test_v59_joins_an_empty_double_to_the_one_of_the_talk(tmp_path, monkeypatch, make_config):
-    """#981. Its row and its record stay, so it can be opened again."""
-    conn = _at_58(tmp_path, monkeypatch, make_config)
-    _doubles(conn)
+    conn.execute(
+        "INSERT INTO evidence(id, space_id, kind, original_name, disk_name, incoming_path, mime, size, sha256, "
+        "received_at, channel, chat_id, message_id, update_id, authenticated_subject, ingest_key, state) VALUES "
+        "('r1', 'shared', 'file', 'a', 'a', 'a', 'x', 1, 'x', 't', 'vault', 1, 1, 1, 'owner', 'k', 'stored')"
+    )
+    for ident, title in enumerate(("Boiler", "Garden fence"), 1):
+        conn.execute(
+            "INSERT INTO matter(id, space_id, title, state, created_by, created_at, updated_at) "
+            "VALUES (?, 'shared', ?, 'open', 'owner', ?, ?)",
+            (ident, title, 100.0 + ident, 100.0 + ident),
+        )
+        conn.execute("INSERT INTO matter_record VALUES (?, 'r1', 'owner', ?)", (ident, 100.0 + ident))
     assert db.migrate(conn) == 59
-    rows = [tuple(row) for row in conn.execute("SELECT id, state, filed_in, joined_to FROM matter ORDER BY id")]
-    assert rows == [(1, "removed", 7, 2), (2, "open", None, None)]
-    assert conn.execute("SELECT COUNT(*) FROM matter_record").fetchone()[0] == 2
-
-
-@pytest.mark.parametrize(
-    "more",
-    [
-        {"made": 90.0, "touched": 90.0},  # before the filing ran
-        {"made": 90.0, "linked": 150.0},  # a person's, into which the filing linked its record
-        {"linked": 250.0},  # the record came later
-        {"made": 210.0, "touched": 210.0},  # after it
-        {"touched": 400.0},  # changed since
-        {"state": "failed"},
-        {"notes": "paid by card"},
-        {"other_space": "personal:owner"},
-    ],
-)
-def test_v59_leaves_what_may_be_a_persons_or_holds_more(tmp_path, monkeypatch, make_config, more):
-    conn = _at_58(tmp_path, monkeypatch, make_config)
-    _doubles(conn, **more)
-    db.migrate(conn)
-    assert [row[0] for row in conn.execute("SELECT state FROM matter ORDER BY id")] == ["open", "open"]
-
-
-@pytest.mark.parametrize("what", ["item", "record", "closed", "filed too"])
-def test_v59_leaves_one_that_holds_more_or_has_no_open_twin(tmp_path, monkeypatch, make_config, what):
-    conn = _at_58(tmp_path, monkeypatch, make_config)
-    _doubles(conn)
-    if what == "item":
-        item = matters.new_item(conn, space_id="shared", created_by="owner", text="pay", on_date=None, rule=None,
-                                todo=True, now=150.0)  # fmt: skip
-        matters.update_item(conn, item, 150.0, matter_id=1)
-        matters.set_state(conn, item, "cancelled", 160.0)
-    elif what == "record":
-        conn.execute("INSERT INTO matter_record VALUES (1, 'r2', 'owner', 150)")
-    elif what == "closed":
-        conn.execute("UPDATE matter SET state = 'closed' WHERE id = 2")
-    else:
-        conn.execute("UPDATE matter SET created_at = 160, updated_at = 160 WHERE id = 2")
-        conn.execute("UPDATE matter_record SET added_at = 160 WHERE matter_id = 2")
-    db.migrate(conn)
-    assert conn.execute("SELECT state FROM matter WHERE id = 1").fetchone()[0] == "open"
+    rows = [tuple(row) for row in conn.execute("SELECT title, state, filed_in, joined_to FROM matter ORDER BY id")]
+    assert rows == [("Boiler", "open", None, None), ("Garden fence", "open", None, None)]

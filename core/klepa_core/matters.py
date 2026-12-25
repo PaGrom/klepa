@@ -13,7 +13,7 @@ import json
 import re
 import sqlite3
 from collections.abc import Collection
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from .originals import stems
 from .recurrence import Rule
@@ -376,20 +376,47 @@ def new_matter(
     return int(cursor.lastrowid or 0)
 
 
-def filed_alone(conn: sqlite3.Connection, space_id: str, records: Collection[str]) -> list[int]:
-    """The open matters of the space that a filing made and no person changed, with one of these records and nothing
-    else in them: no notes, no other record, no item, a dropped one neither (its undo brings it back) (#981)."""
+JUST_SENT_SECONDS = 3600.0  # as long as the turn's prompt names a file the person sent (host/recent.py)
+
+
+def filed_alone(
+    conn: sqlite3.Connection, space_id: str, records: Collection[str], person: str, now: float, into: float
+) -> list[int]:
+    """The things of the space that are plainly what this person now speaks of when they put one of these records into a
+    thing made at `into` (#981). One paper may tell of two things, so every sign has to be there:
+    - the person sent it just now, and the thing they put it in is no older: an older one may only gather papers, and
+      the filing had it to choose;
+    - a fresh filing of it is over, made this one thing and did nothing else, and no other filing of it is to come;
+    - the record lies nowhere else;
+    - the thing is open and holds nothing more, no notes, no other record, no item, a dropped one neither (its undo
+      brings it back), and no person changed it."""
     marks = ", ".join("?" * len(records))
-    return [
-        int(row[0])
-        for row in conn.execute(
-            "SELECT m.id FROM matter m JOIN matter_record r ON r.matter_id = m.id WHERE m.state = 'open' "
-            f"AND m.space_id = ? AND m.filed_in IS NOT NULL AND m.notes = '' AND r.evidence_id IN ({marks}) "
-            "AND NOT EXISTS (SELECT 1 FROM item i WHERE i.matter_id = m.id) "
-            "AND (SELECT COUNT(*) FROM matter_record n WHERE n.matter_id = m.id) = 1 ORDER BY m.id",
-            (space_id, *records),
-        )
-    ]
+    rows = conn.execute(
+        "SELECT m.id, e.received_at FROM matter m JOIN filing f ON f.extraction_id = m.filed_in "
+        "JOIN matter_record r ON r.matter_id = m.id AND r.evidence_id = f.evidence_id "
+        "JOIN evidence e ON e.id = f.evidence_id "
+        "WHERE m.state = 'open' AND m.space_id = ? AND m.notes = '' "
+        f"AND r.evidence_id IN ({marks}) AND e.channel = 'telegram' AND e.authenticated_subject = ? "
+        "AND f.fresh = 1 AND f.state = 'done' "
+        "AND NOT EXISTS (SELECT 1 FROM matter o WHERE o.filed_in = m.filed_in AND o.id != m.id) "
+        "AND NOT EXISTS (SELECT 1 FROM filing_effect x WHERE x.filing_id = f.extraction_id) "
+        "AND NOT EXISTS (SELECT 1 FROM filing g WHERE g.evidence_id = f.evidence_id AND g.state IN "
+        "('queued', 'running')) "
+        "AND NOT EXISTS (SELECT 1 FROM item i WHERE i.matter_id = m.id) "
+        "AND (SELECT COUNT(*) FROM matter_record n WHERE n.matter_id = m.id) = 1 "
+        "AND (SELECT COUNT(*) FROM matter_record n WHERE n.evidence_id = f.evidence_id) = 1 ORDER BY m.id",
+        (space_id, *records, person),
+    ).fetchall()
+    since = now - JUST_SENT_SECONDS
+    return [int(row["id"]) for row in rows if (sent := _moment(row["received_at"])) and since <= sent <= into]
+
+
+def _moment(received_at: object) -> float | None:
+    try:
+        moment = datetime.fromisoformat(str(received_at))
+    except ValueError:
+        return None
+    return (moment if moment.tzinfo else moment.replace(tzinfo=UTC)).timestamp()
 
 
 def join(conn: sqlite3.Connection, matter: int, into: int, now: float) -> None:

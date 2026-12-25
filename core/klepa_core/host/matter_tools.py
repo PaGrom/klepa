@@ -471,7 +471,9 @@ def _matter_view(box: ToolBox, caller: Caller, matter: sqlite3.Row, items_limit:
 def _matter_row(box: ToolBox, caller: Caller, value: object) -> sqlite3.Row:
     row: sqlite3.Row | None = None
     ident: int | None = _ident(value, "m")
-    while ident is not None:  # one that went into another leads there (#981)
+    seen: set[int] = set()
+    while ident is not None and ident not in seen:  # one that went into another leads there (#981)
+        seen.add(ident)
         row = box.conn.execute("SELECT * FROM matter WHERE id = ?", (ident,)).fetchone()
         ident = None if row is None or row["state"] != "removed" else row["joined_to"]
     if row is None or row["state"] == "removed" or not matters.matter_visible(row, caller.person_id):
@@ -553,23 +555,37 @@ def _linkable(box: ToolBox, caller: Caller, space: str, records: list[str]) -> l
 
 
 ONE_THING = "a document's filing had made a thing for it alone: it is now this one, so there is one thing, not two"
-IN_IT_ALREADY = "The person has put this record in it: use it, by its id, for whatever the record means"
+IN_IT_ALREADY = (
+    "Not made: the person has put this record in that thing: use it, by its id. Only if the record tells of another "
+    "thing too, call again for that one: it is then made"
+)
 
 
-def _filed_alone(box: ToolBox, caller: Caller, space: str, records: list[str]) -> list[int]:
-    """The things filings made for these records alone, which the person's words about them take in (#981). A turn that
-    read a letter removes nothing (`_not_by_a_mail`)."""
+def _put_by_the_person(box: ToolBox, caller: Caller, space: str) -> int | None:
+    """The thing the person put a just sent record in before its filing came to it (#981). Said once a turn: a paper may
+    tell of two things."""
+    if caller.filing is None or not caller.filing[3]:
+        return None
+    calls = "SELECT COUNT(*) FROM host_tool_call WHERE run_id = ? AND tool = 'matter'"  # this one is among them
+    if box.conn.execute(calls, (caller.run_id,)).fetchone()[0] > 1:
+        return None
+    return matters.persons_with(box.conn, space, caller.filing[1])
+
+
+def _filed_alone(box: ToolBox, caller: Caller, space: str, records: list[str], into: float) -> list[int]:
+    """The things that fresh filings made for these records alone, which the person's words about them take in (#981;
+    `matters.filed_alone`). A turn that read a letter removes nothing (`_not_by_a_mail`)."""
     if caller.background or not records or _read_mail(box, caller):
         return []
-    return matters.filed_alone(box.conn, space, records)
+    return matters.filed_alone(box.conn, space, records, caller.person_id, box.clock(), into)
 
 
 def _named_meanwhile(box: ToolBox, caller: Caller, row: sqlite3.Row, asked: object) -> bool:
-    """A filing's call about a thing that a person made or named since the filing was queued: its name and notes are
-    theirs (#981)."""
+    """A filing's call about a thing that a person made or named since the record was read, also when the filing is
+    tried again: its name and notes are theirs (#981)."""
     if caller.filing is None or row["space_id"] != caller.filing[2]:
         return False
-    since = box.conn.execute("SELECT queued_at FROM filing WHERE extraction_id = ?", (caller.filing[0],)).fetchone()[0]
+    since = box.conn.execute("SELECT queued_at FROM extraction WHERE id = ?", (caller.filing[0],)).fetchone()[0]
     return row["id"] != _ident(asked, "m") or (row["filed_in"] is None and float(row["created_at"]) >= float(since))
 
 
@@ -658,7 +674,7 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             if caller.filing is None:
                 matters.by_a_person(box.conn, matter)
             if (state or row["state"]) == "open":  # in a closed one, what a filing still plans would be silent
-                alone = _filed_alone(box, caller, space, linked)
+                alone = _filed_alone(box, caller, space, linked, float(row["created_at"]))
             status = state or "changed"
         else:
             assert title is not None
@@ -675,11 +691,11 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                 return {"status": "already there", "id": f"m{own}", "seen_by": ALONE,
                         "say": "Use this one; change it with its id. Only if they want another one for the family: "
                         "call again with private: false"}  # fmt: skip
-            theirs = None if caller.filing is None else matters.persons_with(box.conn, space, caller.filing[1])
+            theirs = _put_by_the_person(box, caller, space)
             if theirs is not None:
                 return {"status": "already there", "id": f"m{theirs}", "seen_by": _seen_by(space), "say": IN_IT_ALREADY}
             linked = _linkable(box, caller, space, records)
-            alone = _filed_alone(box, caller, space, linked)
+            alone = _filed_alone(box, caller, space, linked, now)
             if alone:
                 matter, renamed = alone.pop(0), True
                 matters.update_matter(box.conn, matter, title=title, notes=notes, now=now)
