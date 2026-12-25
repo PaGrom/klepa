@@ -79,6 +79,7 @@ CLOSED_MX = {"browser": (".protection.outlook.com", ".mx.microsoft"), "no_imap":
 MICROSOFT = {"outlook", "hotmail"}  # with any ending, as hotmail.co.uk
 MICROSOFT_HOSTS = (".outlook.com", ".office365.com")
 TABLE = (*(one for service in SERVICES for one in service.domains), *(one for kind in CLOSED.values() for one in kind))
+ONE_ENDING = {"gmail", "googlemail", "icloud"}  # in every country the same
 NEIGHBOURS = {"mail.com", "ymail.com", "email.com"}  # services of their own, one letter from a large one
 MOST_DOMAIN = 64  # of a slip that is told: a message has its limit
 DISTINCT = {"gmail", "googlemail", "yandex", "icloud", "protonmail"}  # as no other service is called
@@ -144,7 +145,8 @@ def slip(words: Collection[str], address: str) -> str | None:
         if not at or theirs != part or wrote == domain or len(wrote) > MOST_DOMAIN or near_miss(wrote) != domain:
             continue
         name, _, ending = wrote.partition(".")
-        abroad = name == domain.partition(".")[0] and len(ending) == 2  # yandex.fr and outlook.cz are there
+        # yandex.fr and outlook.cz are there, gmail.co is not
+        abroad = name == domain.partition(".")[0] and len(ending) == 2 and name not in ONE_ENDING
         if not abroad and wrote not in NEIGHBOURS:
             return word
     return None

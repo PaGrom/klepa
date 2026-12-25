@@ -309,14 +309,15 @@ class Linking:
             text = text.format(address=address, near=found.near, domain=address.rpartition("@")[2])
             plain = json.loads(wait["plain"])
             plain[STATE] |= {"offered": found.near} if found.near else {"ending": found.kind}
-            self.conn.execute(
-                "UPDATE module_link_wait SET plain = ?, ended_at = ? WHERE person_id = ?",
-                (json.dumps(plain), None if found.near else self.clock(), person_id),
-            )
             if found.near:
-                self._ask_address(wait, text)
+                self._ask_with_buttons(wait, plain, key, text, {"address": found.near})
             else:
-                self.say(key, chat, text)
+                with transaction(self.conn):  # both or neither: what is not said is looked for again (`resume`)
+                    self.conn.execute(
+                        "UPDATE module_link_wait SET plain = ?, ended_at = ? WHERE person_id = ?",
+                        (json.dumps(plain), self.clock(), person_id),
+                    )
+                    self.say(key, chat, text)
         self.events.log("module_link_server", {"person": person_id, "found": _kind_of(found)})
 
     def _ask_about(self, wait: sqlite3.Row, found: Found, key: str) -> None:

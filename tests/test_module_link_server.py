@@ -159,6 +159,20 @@ async def test_what_was_answered_is_not_looked_for_after_a_start(stand, found):
     assert len(stand.said()) == 1
 
 
+@pytest.mark.parametrize("found", [Ending("near", "ann@gmail.com"), Ending("none"), OTHER])
+async def test_an_answer_that_could_not_be_sent_is_given_after_the_next_start(stand, found, monkeypatch):
+    stand.finder.found = found
+    with monkeypatch.context() as broken:
+        broken.setattr(stand.outbox, "enqueue_text", lambda *args, **more: 1 / 0)
+        broken.setattr(stand.linking, "say", stand.outbox.enqueue_text)
+        await stand.ask_to_link()
+    assert stand.said() == []
+    stand.linking = stand.new_linking()
+    await stand.linking.resume()
+    await stand.linking.settle()
+    assert len(stand.said()) == 1
+
+
 async def test_a_search_of_yesterday_is_not_taken_up(stand):
     stand.finder.found = asyncio.Event()
     await stand.ask_to_link(settle=False)

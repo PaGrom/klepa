@@ -599,6 +599,13 @@ async def test_a_slip_the_model_put_right_is_said_in_the_question(phone):
     assert "NO_REPLY" in told
 
 
+@pytest.mark.parametrize("wrote", ["ann@gmail.co", "ann@gmail.cm", "ann@gmal.com"])
+async def test_a_large_service_with_no_other_endings_has_a_slip_there(phone, wrote):
+    await phone.ask_to_link(f"link {wrote}", address="ann@gmail.com")
+    [question] = phone.said()
+    assert question.startswith(f"The address seems to have a slip: {wrote}.")
+
+
 @pytest.mark.parametrize(
     ("wrote", "offered"),
     [

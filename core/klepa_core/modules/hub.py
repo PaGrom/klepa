@@ -481,9 +481,9 @@ class ModuleHub:
         """Looks after what runs until Core stops, and then stops all of it."""
         self._closed = False
         try:
-            await self._guarded(self._first_look)
             if self.linking is not None:
                 await self._guarded(self.linking.resume)
+            await self._guarded(self._first_look)
             while not stop.is_set():
                 await self._guarded(self.look)
                 await sleep_or_stop(stop, LOOK_SECONDS)
