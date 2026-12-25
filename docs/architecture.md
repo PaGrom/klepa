@@ -1992,8 +1992,8 @@ what it remembers and learns per agent, so each member has an agent of their own
   - *While the gateway runs* Core looks every half a minute (`host/workspaces.py`), before it tells anybody that a
     message was lost. A workspace OpenClaw would take for empty gets its folder back (`notes_gone` in the log), and what
     was refused meanwhile is run once more. The member reads the answer and nothing else. The owner reads whose notes
-    are gone, once an hour for each member at the most. The last daily snapshot may still have them, and a restore puts
-    back what is missing.
+    are gone, once an hour for each member at the most. The last daily snapshot may still have them. A restore
+    puts back the notes that are missing, but it sets everything else back to that day as well.
   - *Deleted while Klepa was stopped:* the owner reads the same at Core's next start. A small file beside the member's
     workspace (`host/seen-m<k>`) says that Core has seen something in it. A new member has none, and it is in no
     snapshot, so a restore on a new Mac is not taken for a loss.
