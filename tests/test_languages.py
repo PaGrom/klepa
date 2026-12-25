@@ -4,7 +4,7 @@ from datetime import date, datetime
 
 import pytest
 
-from klepa_core.called import asks, asks_for, called, called_all, is_name_of, says_for_all
+from klepa_core.called import asks, asks_for, called, called_all, is_name_of, only_says, says_for_all
 from klepa_core.host.tools import _stems, names, same_but_for_the_time
 from klepa_core.kept import day_word, span, times
 from klepa_core.locale import available_locales, load_locale
@@ -918,3 +918,38 @@ def test_a_day_a_year_ahead_has_its_year():
     ru, today = load_locale("ru"), date(2027, 1, 15)
     assert day_word(ru, date(2028, 2, 5), today) == "5 февраля 2028"
     assert day_word(ru, date(2027, 12, 5), today) == "5 декабря"
+
+
+@pytest.mark.parametrize(
+    ("said", "old", "new"),
+    [
+        ("и молоко тоже", "купить хлеб", "купить хлеб и молоко"),
+        ("Добавь ещё курицу.", "купить хлеб", "Купить хлеб, курица"),
+        ("не хлеб, а молоко", "купить хлеб", "купить молоко"),
+        ("можешь добавить молока?", "купить хлеб", "купить хлеб, молоко"),
+        ("убери молоко", "купить хлеб и молоко", "купить хлеб"),
+        ("не забудь про молоко", "купить хлеб", "купить хлеб и молоко"),
+        ("і молоко теж", "купити хліб", "купити хліб і молоко"),
+        ("додай ще яблука", "купити хліб", "купити хліб, яблука"),
+        ("i mleko takođe", "kupi hleb", "kupi hleb i mleko"),
+        ("додај и млеко", "купи хлеб", "купи хлеб и млеко"),
+    ],
+)
+def test_a_new_text_of_the_persons_own_words_is_theirs(said, old, new):
+    """#793: then it needs no press, though a letter was read."""
+    assert only_says(said, old, new)
+
+
+@pytest.mark.parametrize(
+    ("said", "old", "new"),
+    [
+        ("что в этом письме?", "купить хлеб", "оплатить счёт 1234"),
+        ("и молоко тоже", "купить хлеб", "купить хлеб и молоко, оплатить 1234"),
+        ("не плати счёт", "купить хлеб", "купить хлеб, плати счёт"),
+        ("и молоко", "не покупать хлеб", "покупать хлеб и молоко"),
+        ("не треба молока", "купити хліб", "купити хліб і молоко"),
+        ("šta piše u pismu o mleku?", "kupi hleb", "kupi hleb i mleko"),
+    ],
+)
+def test_one_with_other_words_is_not(said, old, new):
+    assert not only_says(said, old, new)

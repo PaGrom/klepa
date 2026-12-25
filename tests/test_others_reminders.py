@@ -108,6 +108,10 @@ def test_nor_do_they_with_a_time_of_ones_own_beside_them(box):  # noqa: F811
         ("add milk", "buy bread", "buy bread, milk \U0001f6ab"),
         ("call Ann, then Bob", "call Kim before Lee", "call Lee before Kim"),
         ("", "buy bread", "buy bread now"),
+        ("add milk-free cream", "buy bread", "buy bread, milk"),
+        ("yes, do it", "give half a pill", "give a pill"),
+        ("add milk", "buy \U0001f6ab bread", "buy milk bread"),
+        ("add milk", "buy no bread", "buy milk bread"),
     ],
 )
 def test_words_they_did_not_say_are_not_theirs(said, old, new):
@@ -149,7 +153,7 @@ def test_nor_does_a_thing_that_becomes_a_bill_ask(box):  # noqa: F811
 
 def test_a_now_of_another_member_moved_says_nothing_new(box):  # noqa: F811
     """A thing only a "now" reminded of comes at its new time (#824), but not with a letter's words."""
-    bread(box, thing=BREAD | {"time": "16:00", "remind": [{"for": "member", "time": "now"}]})
+    bread(box, thing=BREAD | {"todo": False, "time": "16:00", "remind": [{"for": "member", "time": "now"}]})
     assert len(sent(box)) == 1
     with pytest.raises(ToolRefused, match=ANEW):
         change(box, {"text": "pay account 1234", "time": "18:00"})
@@ -163,9 +167,23 @@ def test_new_words_of_a_thing_that_came_wait_till_they_are_asked_for(box):  # no
     box[0].reminders.step()
     turn(box, OWNER, "run-3", STEERED, 31)
     call(box, "get", {"id": "ev-letter"}, run_id="run-3")
-    assert change(box, {"text": "pay account 1234"}, "run-3")["status"] == "changed"
+    new = {"text": "pay account 1234", "remind": [{"for": "member", "time": "16:00"}]}
+    with pytest.raises(ToolRefused, match=ANEW):  # both at once would say the new ones
+        change(box, {"text": "pay account 1234", "date": "2027-01-16"}, "run-3")
+    answer = change(box, new, "run-3")  # the one that came is all of it
+    assert (answer["status"], WAITS in [one["status"] for one in answer["reminders"]]) == ("changed", False)
     change(box, {"date": "2027-01-16"}, "run-3")
     assert kept(box) == [("buy bread", "2027-01-16", "16:00")]
+
+
+def test_brought_back_with_them_it_waits(box):  # noqa: F811
+    bread(box, thing=BREAD | {"todo": False})
+    at(box, 2027, 1, 15, 16, 0, 5)
+    box[0].reminders.step()
+    new = {"text": "pay account 1234", "remind": [{"for": "member", "time": "16:00"}]}
+    answer = change(box, new | {"date": "2027-01-16"})
+    assert WAITS in [one["status"] for one in answer["reminders"]]
+    assert [one[0] for one in kept(box)] == ["buy bread"]
 
 
 def test_what_comes_every_hour_till_it_is_done_takes_no_letters_words(box):  # noqa: F811
@@ -174,6 +192,8 @@ def test_what_comes_every_hour_till_it_is_done_takes_no_letters_words(box):  # n
     box[0].reminders.step()
     with pytest.raises(ToolRefused, match=ANEW):
         change(box, {"text": "pay account 1234"})
+    with pytest.raises(ToolRefused, match="that time has passed"):  # never "changed" while the old words go on
+        change(box, {"text": "pay account 1234", "remind": [{"for": "member", "time": "16:00"}]})
     change(box, {"text": "pay account 1234", "remind": [{"for": "member", "time": "18:00"}]})
     assert [one[0] for one in kept(box)] == ["buy bread"]
 
@@ -188,6 +208,16 @@ def test_what_another_set_does_not_come_sooner_by_a_letter(box, sooner):  # noqa
     with pytest.raises(ToolRefused, match=ANEW):
         change(box, sooner)
     assert kept(box) == AS_IT_WAS
+
+
+@pytest.mark.parametrize("again", [{"time": "now"}, {"time": "18:00"}])
+def test_nor_is_what_came_already_sent_again_today(box, again):  # noqa: F811
+    bread(box, who=MEMBER, thing=BOTH | {"todo": False})
+    at(box, 2027, 1, 15, 16, 0, 5)
+    box[0].reminders.step()
+    with pytest.raises(ToolRefused, match=ANEW):
+        change(box, again)
+    assert change(box, {"date": "2027-01-16"})["status"] == "changed"
 
 
 @pytest.mark.parametrize("words", [{}, {"text": "pay account 1234"}])
@@ -261,7 +291,9 @@ def test_nor_does_an_earlier_day(box):  # noqa: F811
         change(box, {"date": "2027-01-18"})
 
 
-@pytest.mark.parametrize("later", [{"date": "2027-01-16"}, {"time": "18:00"}, {"todo": False}, {"kind": "due"}])
+@pytest.mark.parametrize(
+    "later", [{"date": "2027-01-16"}, {"time": "18:00"}, {"time": "16:00"}, {"todo": False}, {"kind": "due"}]
+)
 def test_what_sends_nothing_new_stays_free(box, later):  # noqa: F811
     bread(box, who=MEMBER, thing=BREAD | {"remind": [{"for": "both", "time": "16:00"}], "time": "16:00"})
     assert change(box, later)["status"] == "changed"
@@ -323,7 +355,7 @@ def test_what_a_filing_made_comes_sooner_by_the_persons_words_alone(fb):  # noqa
 def test_a_filing_still_changes_it(fb):  # noqa: F811
     """Its notice tells them."""
     bread(fb)
-    store(fb[0].conn, "r1", "member", "bill.pdf")
+    store(fb[0].conn, "r1", "owner", "bill.pdf")
     filing_run(fb[0].conn, "r1")
     assert call(fb, "plan", {"id": "i1", "text": "pay account 1234"}, run_id="fil-1")["status"] == "changed"
 
@@ -371,3 +403,13 @@ def test_the_author_of_ones_own_reminder_hears_of_it_by_the_old_name(box, said, 
     change(box, {"text": "buy cheese", "time": "15:00"})
     [line] = rows(box[0].conn, "SELECT payload FROM outbound WHERE idempotency_key LIKE 'reminder_changed%'")
     assert told in line[0]
+
+
+def test_nor_does_the_line_with_no_next_time_give_the_new_one(box):  # noqa: F811
+    bread(box, who=MEMBER, thing=BREAD | {"todo": True, "remind": [{"for": "owner", "time": "16:00"}]})
+    at(box, 2027, 1, 15, 16, 0, 5)
+    box[0].reminders.step()
+    change(box, {"text": "buy cheese", "todo": False})
+    [line] = rows(box[0].conn, "SELECT payload FROM outbound WHERE idempotency_key LIKE 'reminder_changed%'")
+    assert "buy bread" in line[0]
+    assert "cheese" not in line[0]

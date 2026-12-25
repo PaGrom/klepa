@@ -1073,7 +1073,7 @@ class _Unasked:
     words: set[int] = field(default_factory=set)  # those that keep their text
     sooner: set[int] = field(default_factory=set)
     who: list[str] = field(default_factory=list)  # whom of them something is still to come to
-    theirs: bool = False  # the new text is of the person's own words
+    theirs: bool = False  # a new text is of the person's own words
 
 
 def _unasked(
@@ -1089,7 +1089,7 @@ def _unasked(
     asked_in = reminders.night_just_asked(caller.person_id, caller.chat_id, caller.message_id, text)
     said = _own_words(box, caller, asked_in)
     renamed = not _same_text(text, old_text)
-    found = _Unasked(theirs=renamed and any(only_says(one, old_text, text) for one in said))
+    found = _Unasked(theirs=any(only_says(one, old_text, text) for one in said))
     named = any(tools.names(wished(one), old_text) for one in said)
     moved = {int(old["id"]): entry for old, entry in moves}
     for old in reminders.on_item(int(item["id"])):
