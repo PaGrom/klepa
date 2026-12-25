@@ -165,11 +165,12 @@ cd tests/adapter && npm ci --ignore-scripts && npx tsc -p tsconfig.json && node 
 ```
 
 The tests against the real gateway run only where `KLEPA_TEST_RUNTIME` names an installed runtime, for example
-`KLEPA_TEST_RUNTIME="$HOME/Library/Application Support/Klepa/openclaw" uv run pytest -n 4 tests/test_gateway_live.py` (about 26 minutes; `-n 0` runs one at a time).
+`KLEPA_TEST_RUNTIME="$HOME/Library/Application Support/Klepa/openclaw" uv run pytest -n 4 tests/test_gateway_live.py`; `-n 0` runs one at a time. All of them are that file with
+`tests/test_modules_live.py tests/test_websearch_live.py tests/test_exam_live.py` in the same call.
 The tests of the real readers run only where `KLEPA_TEST_PROCESSORS` names a speech model and the programs are
 installed (`uv sync --extra processing`), for example
 `KLEPA_TEST_PROCESSORS=~/.cache/whisper/ggml-large-v3-turbo-q8_0.bin uv run pytest -n 0 tests/test_readers_real.py`.
-The readers suite runs alone (`-n 0`). The gateway suite runs on four workers at most. The run refuses anything else while either variable is set.
+The readers suite runs alone (`-n 0`). The tests against the gateway run on four workers at most. The run refuses anything else while either variable is set.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and the rules.
 

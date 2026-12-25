@@ -277,7 +277,8 @@ def job_of(conn, record_id, kind, state="queued", *pages, note=None):
 LIVE_SUITES = ("KLEPA_TEST_RUNTIME", "KLEPA_TEST_PROCESSORS")
 
 
-LIVE_WORKERS = 4  # the gateway suite on up to four workers (the owner, 2026-12-05); more would starve the gateways
+# The owner, 2026-12-05. Six starved the gateways: one test failed and the run was hardly shorter (2026-12-25).
+LIVE_WORKERS = 4
 
 
 def live_suite_refusal(environ, numprocesses) -> str | None:

@@ -26,7 +26,8 @@ gateway suite runs on four workers at most and in channel mode only (#442), the 
 - a change to the host (`core/klepa_core/host/`, the adapter plugin, the gateway's config or OpenClaw's version) runs
   `tests/test_gateway_live.py` before its pull request;
 - a change to the readers or the sandbox runs `tests/test_readers_real.py`;
-- each stage's acceptance runs both.
+- each stage's acceptance runs both, with `tests/test_modules_live.py`, `tests/test_websearch_live.py` and
+  `tests/test_exam_live.py` in the gateway suite's call.
 
 ## How we work
 

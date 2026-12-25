@@ -4699,7 +4699,8 @@ flowchart LR
 - **No naps at a stop.** The send loops nap on their wake and on the stop together (`aio.wake_or_stop`), so Core stops at once; the fake Telegram ends a long poll Core walked away from when it closes.
 - **The live suites:**
   - `tests/test_readers_real.py` runs the real readers alone: with `KLEPA_TEST_PROCESSORS` set, the run refuses anything but `-n 0`.
-  - `tests/test_gateway_live.py` may run on up to four workers, `-n 4`; the owner agreed to this on 2026-12-05. Every gateway is a launchd agent under a label of its own, with its own ports and folders. The whole suite takes about 26 minutes on four workers (115 tests, 2026-12-23). More workers would starve the gateways, so the run refuses `-n auto` and anything over four (`tests/test_suite_rules.py`).
+  - The tests against the real gateway are four files: `tests/test_gateway_live.py`, `tests/test_modules_live.py`, `tests/test_websearch_live.py` and `tests/test_exam_live.py`. They run in one call and share its workers and kept gateways (#478). Every gateway is a launchd agent under a label of its own, with its own ports and folders.
+  - They may run on up to four workers, `-n 4`; the owner agreed to this on 2026-12-05. The run refuses `-n auto` and anything over four (`tests/test_suite_rules.py`), for more starve the gateways. Six were tried once, with the owner's yes, on 2026-12-25 on the Mac of 8 cores and 16 GB. The Mac's load was 23 in the middle of the run and 71 at its peak, against 11 and 21 with four; the swap grew from 3.7 to 7.4 GB. The tests with a gateway of their own took twice as long, one test failed because its gateway was starved, and the run was hardly shorter.
   - The check that no test's agent stays loaded runs once every worker is done (`pytest_sessionfinish`), and fails the run if one did.
   - Running on four workers found a real bug: OpenClaw's restart notice was taken for an answer (#148).
 - **The exam** (`tests/exam`, #730) plays whole dialogues, as a family really talks, to the real Core and the real gateway with the **real model**. The suites above answer with a scripted model, one clean message at a time, and so miss the faults at the seams of a conversation.
@@ -4728,7 +4729,7 @@ flowchart LR
   - The command, from the repo's root: `PYTHONPATH=tests .venv/bin/python -m exam signin|dry|run|judge [dialogue ...]`. To examine an older build, copy `tests/exam` into a worktree of it. The exit code is 0 when all passed, 1 when one failed, 2 when the run was stopped.
 - **When the live suites run** (the owner, 2026-12-05):
   - A pull request that changes the host (`core/klepa_core/host/`, the adapter plugin, the gateway's config or OpenClaw's version) runs the gateway suite's tests for what it changes, plus the smoke set: `-m smoke`, seven tests, a few minutes. The smoke set checks that the gateway passes the gate and answers, that a model refusing the token stops the host at the gate, that the model has only Core's tools, that a person's text reaches the model with Core's instruction, that a stored file is found through a signed tool, that Core restarts under a running gateway, and that a memory flush's note is found by the member's fresh session and not by another member's (G8).
-  - The whole gateway suite takes about 26 minutes on four workers (`-n 4`; 2026-12-23), 36 before gateways were kept from one test to the next. More than half of it goes to the 41 tests that start a gateway of their own. It runs at each stage's acceptance, and before a large or risky host change: OpenClaw's version, the gateway's config or the adapter plugin.
+  - All four files (171 tests) took 44 minutes on four workers in three calls, before they shared one call and more tests took a kept gateway (2026-12-25). In one call they should take about half an hour; this is reckoned from the tests' own times, not measured yet. A table at the end of a live run says where each test's time went: the wait for its turn to start, the state it prepares, the gateway's start and the gate, the test itself, its end. It runs at each stage's acceptance, and before a large or risky host change: OpenClaw's version, the gateway's config or the adapter plugin.
   - A pull request that changes the readers or the sandbox runs the readers suite.
   - Not on every step.
 
@@ -4742,7 +4743,7 @@ flowchart LR
     readers -- no --> pr[pull request]
     gw --> pr
     rr --> pr
-    stage[a stage's acceptance,<br/>or a risky host change] --> full["the whole test_gateway_live.py<br/>-n 4, ~26 min"]
+    stage[a stage's acceptance,<br/>or a risky host change] --> full["all four live files in one call<br/>-n 4"]
 ```
 
 - **The live stand.** The gateway suite runs the real OpenClaw against the stand's own Telegram, with a scripted model:
@@ -4768,8 +4769,12 @@ flowchart LR
   - *When it is kept:* only after a test that passed and whose model never failed, for OpenClaw keeps away from a
     provider that refused it for a while. No turn or job may be open, and no chat the gateway owner's; then Core stops, and only then are the
     sessions emptied, so nothing new begins. After any other test it is stopped, and the next one starts its own.
-  - *Who does not ask for it:* a test of the start, the gate, a sign-in, a crash, a restore or a member's memory. It has
-    a gateway of its own, and the kept one goes first: each takes some 700 MB.
+  - *The members' notes* are deleted between two tests, and the next one begins only when OpenClaw's search finds none
+    of them. An empty `memory` folder stays: OpenClaw takes a workspace with nothing in it for a lost one and answers
+    nobody from it (#969).
+  - *Who does not ask for it:* a test of the start, the gate, a sign-in, a restore, or one whose gateway has another
+    config or another search. It has a gateway of its own, and the kept one goes first: each takes some 700 MB. A test
+    that kills the gateway does ask: launchd starts it again, and Core takes it through the gate as after any crash.
   - The state that `host install` and `host login` leave is made once a worker and copied into each new stand.
   - *Starts take turns* (#359): at most two gateways start at once, over all workers. With four, each took up to 73 s
     to listen instead of 27, past Core's own limit for the first heartbeat. So the tests that may take a kept gateway
@@ -4877,7 +4882,7 @@ flowchart LR
   - In `tests/test_gateway_live.py`: make_pdf's list of pages through the real gateway, signed by the plugin, and the PDF in that order after the model's answer; `not_a_document` through the real gateway.
 - **The adapter plugin.** `tests/adapter/` runs Node's own test runner on the plugin, and `tsc` checks its types. `tests/test_adapter_plugin.py` runs the real plugin under Node against Core's adapter server.
 - **Web search** (#63): `tests/test_websearch.py` (what a query may say, the limits, the log), `tests/test_websearch_command.py`, the adapter's tests on both sides, and `tests/test_websearch_live.py` through the real gateway with a key that is none: what Brave is sent (a stand-in for it on this Mac), what is stored, that nothing else is asked for, and that the tool's description keeps within its share of the prompt's budget.
-- **The real gateway** (`tests/test_gateway_live.py`). These tests run only where `KLEPA_TEST_RUNTIME` names an installed runtime, with `-n 0` or up to `-n 4`, and each loads a launchd agent of its own:
+- **The real gateway** (`tests/test_gateway_live.py`). These tests run only where `KLEPA_TEST_RUNTIME` names an installed runtime, with `-n 0` or up to `-n 4`, on a launchd agent of their own or on one the last test left:
   - the start gate and an answer of the model (a scripted one, reached through the egress proxy) through the real OpenClaw, with Core's instruction in the system prompt;
   - the model's answer comes as a reply to the person's message;
   - an album of three photos shows Core's reading mark at the hand-off and ends saying all three were read;
