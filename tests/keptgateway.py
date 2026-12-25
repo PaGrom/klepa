@@ -73,6 +73,10 @@ class KeptGateway:
         return cls(label, dict(install), runtime, short_dir, ports, masks=[tuple(row) for row in rows])
 
 
+class NotUp(AssertionError):
+    """The stand's gateway did not come up, so the test proved nothing yet: it is run once more (conftest.py)."""
+
+
 # where the time of the running test went, for the table at the end of a live run (conftest.py)
 SPENT: dict[str, float] = {}
 PHASES = ("turn", "prepare", "start", "test", "end")

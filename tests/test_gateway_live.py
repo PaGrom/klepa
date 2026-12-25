@@ -66,6 +66,7 @@ log = logging.getLogger(__name__)
 # other tests, and a healthy one took over 60 s to its first heartbeat, and to its probe (#359). One start is held to a
 # family's limits all the same: test_the_real_gateway_passes_the_gate_and_answers_with_cores_text
 PATIENT = HostTiming(first_heartbeat=200.0, probe=150.0)
+START_SECONDS = 500.0  # Core's own limits for a start, one after the other, as PATIENT has them, and some
 RUNTIME = os.environ.get("KLEPA_TEST_RUNTIME")
 pytestmark = pytest.mark.skipif(not RUNTIME, reason="needs KLEPA_TEST_RUNTIME: an installed host runtime")
 STUB = "STUB: "
@@ -1917,11 +1918,18 @@ async def test_channel_stays_stopped_until_the_gate_then_opens(stand_args, fake_
 
 # ---- channel mode (v3 phase 1b-2): a person's text is a ledger row; OpenClaw's run of it answers and closes it ----
 async def channel_open(live):
-    # four gateways that start at once on a busy Mac took over 90 s (#359); one that Core stopped is not waited for
+    """The first start is over. One still coming up is waited for as long as Core itself does; one that Core gave up is
+    not. Either way the failure says which it was (#834)."""
     begun = asyncio.get_running_loop().time()
-    await wait_until(lambda: "channel_opened" in events(live.cfg) or live.state() == "STOPPED", timeout=240)
-    log.info("the channel opened %.0f s after the test asked", asyncio.get_running_loop().time() - begun)
-    assert "channel_opened" in events(live.cfg), live.states()
+    over = lambda: "channel_opened" in events(live.cfg) or live.state() == "STOPPED" or live.core.done()  # noqa: E731
+    with contextlib.suppress(AssertionError):
+        await wait_until(over, timeout=START_SECONDS)
+    took = asyncio.get_running_loop().time() - begun
+    if "channel_opened" not in events(live.cfg):
+        states = json.dumps(live.states())
+        if over():
+            raise keptgateway.NotUp(f"the start FAILED after {took:.0f} s: {states}")
+        raise keptgateway.NotUp(f"the start was SLOW: still coming up after {took:.0f} s: {states}")
     await wait_until(lambda: "getUpdates" in live.telegram.calls, timeout=30)
 
 

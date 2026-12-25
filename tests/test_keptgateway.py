@@ -2,8 +2,11 @@
 
 import asyncio
 import contextlib
+import os
 import shlex
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -226,3 +229,40 @@ def test_the_tests_that_may_take_a_kept_gateway_come_first():
         for name, function in (("test_db.py", takes), ("test_gateway_live.py", own), ("test_gateway_live.py", takes))
     ]
     assert keptgateway.in_order(items) == [items[2], items[0], items[1]]
+
+
+STARTS = """
+import pathlib
+import keptgateway
+
+async def start(name, text, times):
+    tried = pathlib.Path(__file__).with_name(name)
+    tried.write_text(tried.read_text() + "x" if tried.exists() else "x")
+    if len(tried.read_text()) <= times:
+        raise keptgateway.NotUp(text)
+
+async def test_slow_once():
+    await start("slow", "the start was SLOW", 1)
+
+async def test_never_up():
+    await start("never", "the start FAILED", 9)
+
+async def test_wrong():
+    await start("wrong", "", 0)
+    assert False, "of its own"
+"""
+
+
+def test_a_live_test_whose_gateway_did_not_come_up_runs_once_more(tmp_path):
+    """#834: on a busy Mac eight live tests failed before any check of their own. A test's own failure is never run
+    again, and the last line of the run counts what was."""
+    (tmp_path / "test_starts.py").write_text(STARTS)
+    tests = Path(__file__).parent
+    env = os.environ | {"KLEPA_TEST_RUNTIME": "/nowhere", "PYTHONPATH": str(tests)}
+    env = {name: value for name, value in env.items() if not name.startswith(("PYTEST_", "KLEPA_TEST_PROCESSORS"))}
+    argv = ["-m", "pytest", "-c", str(tests.parent / "pyproject.toml"), "--rootdir", str(tmp_path), "-p", "conftest"]
+    argv += ["-p", "no:cacheprovider", "-n", "2", str(tmp_path)]
+    done = subprocess.run([sys.executable, *argv], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=120)
+    assert "2 failed, 1 passed, 2 started again" in done.stdout.splitlines()[-1], done.stdout + done.stderr
+    assert "test_slow_once: the start was SLOW" in done.stdout
+    assert [len((tmp_path / name).read_text()) for name in ("slow", "never", "wrong")] == [2, 2, 1]

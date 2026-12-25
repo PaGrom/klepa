@@ -11,6 +11,7 @@ from pathlib import Path
 
 import aiohttp
 import pytest
+from _pytest.runner import runtestprotocol
 
 from faketg import FakeTelegram
 from helpers import BASE_CONFIG, LIVE_SUITES, SERVICE_TOKEN, TEST_TOKEN
@@ -244,16 +245,48 @@ def no_gateway_is_left():
 def pytest_runtest_makereport(item, call):
     from helpers import silent_hang
 
+    not_up = False
     if call.when == "call" and os.environ.get("KLEPA_TEST_RUNTIME"):
         import keptgateway
 
         item.user_properties.append(("spent", dict(keptgateway.SPENT)))
         keptgateway.SPENT.clear()
+        not_up = call.excinfo is not None and call.excinfo.errisinstance(keptgateway.NotUp)
     report = yield
+    if not_up:
+        report.not_up = str(call.excinfo.value)  # a text: it goes to xdist's controller
     why = silent_hang(os.environ, call.duration) if report.passed else None
     if why:
         report.outcome, report.longrepr = "failed", f"{item.nodeid} ({call.when}): {why}"
     return report
+
+
+STARTED_AGAIN = "started again"
+
+
+def pytest_runtest_protocol(item, nextitem):
+    """A live test whose gateway did not come up has checked nothing of its own yet: it runs once more, and the run's
+    last line counts it (#834). Any other failure, and a second start that fails, stands."""
+    if not os.environ.get("KLEPA_TEST_RUNTIME"):
+        return None
+    where = {"nodeid": item.nodeid, "location": item.location}
+    item.ihook.pytest_runtest_logstart(**where)
+    reports = runtestprotocol(item, log=False, nextitem=nextitem)
+    again = any(hasattr(report, "not_up") for report in reports) and all(
+        report.passed or hasattr(report, "not_up") for report in reports
+    )
+    for report in reports:
+        if again and report.when == "call":
+            report.outcome = STARTED_AGAIN
+        item.ihook.pytest_runtest_logreport(report=report)
+    if again:
+        runtestprotocol(item, nextitem=nextitem)
+    item.ihook.pytest_runtest_logfinish(**where)
+    return True
+
+
+def pytest_report_teststatus(report):
+    return (STARTED_AGAIN, "S", "STARTED AGAIN") if report.outcome == STARTED_AGAIN else None
 
 
 def pytest_collection_modifyitems(items):
@@ -286,6 +319,11 @@ def pytest_terminal_summary(terminalreporter):
         for report in done
         if getattr(report, "when", None) == "call" and "spent" in dict(report.user_properties)
     ]
+    again = terminalreporter.stats.get(STARTED_AGAIN, [])
+    if again:
+        terminalreporter.section("tests run again: their gateway did not come up")
+        for report in again:
+            terminalreporter.line(f"{report.nodeid}: {report.not_up}")
     if spent:
         terminalreporter.section("the live tests' seconds")
         for line in table(spent):
