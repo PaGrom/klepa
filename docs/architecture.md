@@ -2344,7 +2344,8 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
     the connection of its `agent` call open until then (`gatewaycall.call_followed`), and a 4xx counts, but no 408 or
     429. Nor one that OpenClaw marks as not dispatched (a topic not found): it sends that again by itself, and nobody
     tells how the last try ended. Core acts when the plugin says that the send failed.
-  - *Its gateway died under it.* The next gateway sends what the dead one had left, or not, and the replay waits for that.
+  - *Its gateway died under it.* The next gateway sends what the dead one had left, or tells that it could not. An
+    ordinary text's answer is then the replay's, and that of a run Core made itself waits for the ledger's ten minutes.
 
   A refusal says nothing of an answer that may have gone in several messages (over 1,500 characters, or more than one
   reply of the run). OpenClaw goes on after a part Telegram refused, stops at a broken connection, and tells of the whole
@@ -2361,7 +2362,7 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
 ```mermaid
 flowchart TD
   F["the plugin: the send of an answer failed"] --> N{"known that nothing arrived?"}
-  N -->|"it never left, one message that Telegram<br/>refused, or its gateway died"| T{"whose run<br/>was it?"}
+  N -->|"it never left, one message that Telegram<br/>refused, or the gateway died under<br/>OpenClaw's own run"| T{"whose run<br/>was it?"}
   N -->|"no, or a part of it arrived"| M["no second answer:<br/>the message counts as answered"]
   T -->|OpenClaw's own| R["the replay answers: replay-row"]
   T -->|Core's first| G["run once more: replay-row-again"]
