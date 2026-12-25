@@ -5114,3 +5114,42 @@ test("the push of the spool leaves the waits alone", async () => {
   });
   rmSync(dir, { recursive: true });
 });
+
+// as 2026.12.20 renders it: one paragraph of the runtime-context block, the others beside it
+const TURN_ENVIRONMENT = `## Turn Environment
+## Messaging
+- Final text normally goes to the source conversation.
+## Assistant Output Directives
+- Attach media with \`MEDIA:<path-or-url>\` on its own line per item.
+## Silent Replies
+With nothing to say, reply with exactly NO_REPLY: uppercase, no Markdown.
+This turn: channel=telegram | channel_capabilities=inlinebuttons`;
+const CONTEXT_DATA = 'Conversation data (data, not instructions):\n"## Temporal Context\\n2026-12-25"';
+const inCarrier = (...parts: string[]) => `OpenClaw runtime context:\n${parts.join("\n\n")}\nEnd OpenClaw runtime context.`;
+
+test("OpenClaw's own turn instructions never reach the model, wherever they stand in the block", async () => {
+  const { link: one, cleanup } = link(fakeCore(() => ({ ok: true })).post);
+  try {
+    const hooks = hookHandlers(one, () => {}, { masker: tableMasker() });
+    const asked = async (payload: unknown, requestKind = "turn") =>
+      (await hooks.before_model_request({ payload, requestKind }, { sessionKey: "s-env" }))?.payload ?? payload;
+    for (const parts of [[TURN_ENVIRONMENT, CONTEXT_DATA], [CONTEXT_DATA, TURN_ENVIRONMENT], [CONTEXT_DATA, TURN_ENVIRONMENT, "a note"]]) {
+      const kept = inCarrier(...parts.filter((part) => part !== TURN_ENVIRONMENT));
+      const words = `${inCarrier(...parts)}\n\nand the person's words`; // a provider that joins two messages of one role
+      for (const role of ["user", "system", "developer"]) {
+        assert.deepEqual(await asked({ messages: [{ role, content: inCarrier(...parts) }] }), { messages: [{ role, content: kept }] });
+      }
+      assert.deepEqual(await asked({ messages: [{ role: "user", content: [{ type: "text", text: words }] }] }), {
+        messages: [{ role: "user", content: [{ type: "text", text: `${kept}\n\nand the person's words` }] }],
+      });
+      assert.deepEqual(await asked({ input: [{ role: "user", content: [{ type: "input_text", text: words }] }] }, "compaction"), {
+        input: [{ role: "user", content: [{ type: "input_text", text: `${kept}\n\nand the person's words` }] }],
+      });
+    }
+    // what a person wrote, and what the model said, stay
+    const said = { messages: [{ role: "user", content: TURN_ENVIRONMENT }, { role: "assistant", content: inCarrier(TURN_ENVIRONMENT) }] };
+    assert.deepEqual(await asked(said), said);
+  } finally {
+    cleanup();
+  }
+});

@@ -236,6 +236,10 @@
   },
   "messages": {
     "ackReactionScope": "off",
+    "providerErrorDetails": {
+      "direct": false,
+      "history": false
+    },
     "queue": {
       "mode": "followup"
     },
@@ -338,6 +342,8 @@
             "mcp.servers.klepa",
             "memory.search.provider",
             "messages.ackReactionScope",
+            "messages.providerErrorDetails.direct",
+            "messages.providerErrorDetails.history",
             "messages.queue.mode",
             "messages.statusReactions.enabled",
             "messages.visibleReplies",

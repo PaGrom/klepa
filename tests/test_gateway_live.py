@@ -536,6 +536,10 @@ async def test_a_persons_text_reaches_the_model_with_cores_instruction(stand_arg
         for index in carriers:
             assert fakemodel.text_of(messages[index].get("content")).rstrip().endswith(CARRIER[1])
             assert abs(index - fake_model.requests[-1].human_index) == 1
+        # since 2026.12.20 OpenClaw puts its own turn instructions there, past Core's; the plugin takes them out
+        body = fake_model.requests[-1].body
+        assert body
+        assert not [words for words in ("## Turn Environment", "MEDIA:", "[[") if words in body]
 
 
 async def test_the_models_answer_is_a_reply_to_the_persons_message(stand_args, fake_model):
@@ -1833,7 +1837,7 @@ def test_the_adapter_knows_openclaws_restart_notices_word_for_word(stand_args):
     # the two notes it puts under a promise of a reminder (#774): the adapter takes off the words of this very release
     note = _re.search(r"const REMINDER_NOTE =\n  /(.*)/;", adapter)
     assert note is not None
-    guard = shipped[shipped.index("agent-runner-reminder-guard.ts") :]
+    guard = shipped[shipped.index("agent-runner-reminder-guard.ts") :].split("//!", 1)[0]  # its module alone
     notes = _re.findall(r"_NOTE=[`\"'](Note: [^`\"]+?)[`\"'][,;]", guard)
     assert len(notes) == 2, notes
     for text in notes:
@@ -4243,10 +4247,10 @@ async def test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds
             live.telegram.add_text(MEMBER, f"turn {n}: the bike lock code is ZEBRA42, ask {OWNER} for the bike")
             await wait_until(lambda n=n: sum(text == "OK" for text in live.sent()) > n, timeout=90)
         await wait_until(lambda: flushes, timeout=90)
-        # G1, the flush's part: OpenClaw gives it the session's prompt, Core's instruction first and the member's memory
-        # part after it, which says what a flush is; the plugin's gate leaves it read and write only
-        assert flushes[0].system.startswith("# Klepa\n\nYou are Klepa")
-        assert "# This member's memory" in flushes[0].system
+        # G1, the flush's part: since OpenClaw 2026.12.20 it has the prompt Core gives an internal run and no other: whose
+        # notes these are, by stand-in; the plugin's gate leaves it read and write only
+        assert flushes[0].system.startswith("# Klepa: an internal run\n\nYou maintain the notes of member")
+        assert "You are Klepa, a family's" not in flushes[0].system
         assert FLUSH_TASK in flushes[0].human
         assert not [text for text in live.sent() if "NO_REPLY" in text]  # an internal run sends nothing
         assert "internal_run" in events(live.cfg)
@@ -4267,11 +4271,11 @@ async def test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds
         whole = [json.dumps(unrouted(row["message"])) for row in rows if row.get("type") == "message"]
         assert not [text for text in whole if str(MEMBER) in text or str(OWNER) in text]
         # #524: every other event too, OpenClaw's runtime-context block among them, which names the chat and the person:
-        # since 2026.12.18 it goes by the plugin's hook. One block, and no new one for each turn that changes nothing
+        # since 2026.12.18 it goes by the plugin's hook. Each turn has one of its own: the message's id is in it
         rest = [json.dumps(row) for row in rows if row.get("type") != "message"]
         assert not [text for text in rest if str(MEMBER) in text or str(OWNER) in text]
         blocks = [row for row in rows if row.get("customType") == "openclaw.runtime-context"]
-        print("runtime-context blocks:", len(blocks), "of", sum(row.get("type") == "message" for row in rows))
+        assert len(blocks) >= 3, len(blocks)  # the three turns' blocks were among what was looked through
         # #644: OpenClaw's debug recorder would keep the calls and results as they came, past every hook: it is off
         for each in (reference.layout_of(live.cfg).state_dir / "agents").glob("*/agent/openclaw-agent.sqlite"):
             with contextlib.closing(sqlite3.connect(f"file:{each}?mode=ro", uri=True)) as db:

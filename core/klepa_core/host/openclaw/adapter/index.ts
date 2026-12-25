@@ -2581,6 +2581,41 @@ export function guardPayload(payload: unknown, masker: Masker): unknown {
   return guardValue(payload, masker, "top");
 }
 
+// OpenClaw's runtime-context block in a request, and the one of its parts that instructs the model
+const CARRIER = /(OpenClaw runtime context:\n)([\s\S]*?)(\nEnd OpenClaw runtime context\.)/g;
+const TURN_ENVIRONMENT = "## Turn Environment\n";
+
+/** Since 2026.12.20 OpenClaw takes its own instructions for a turn (reply NO_REPLY when there is nothing to say, attach
+ *  with `MEDIA:`, its tags and commands) out of the system prompt, which Core's instruction replaces whole, and sends
+ *  them in the runtime-context block, past that. Core's instruction is the model's only one, so they go here: one
+ *  paragraph of the block; the rest of it stays. Never a person's own words nor the model's. The same object when
+ *  nothing changed. */
+export function withoutTurnEnvironment(payload: unknown): unknown {
+  if (!isRecord(payload)) return payload;
+  const where = Array.isArray(payload.messages) ? "messages" : "input"; // OpenAI's Responses have their items there
+  const said = payload[where];
+  if (!Array.isArray(said)) return payload;
+  const cut = (text: string): string =>
+    text.replace(CARRIER, (_all, begin: string, inside: string, end: string) =>
+      begin + inside.split("\n\n").filter((part) => !part.startsWith(TURN_ENVIRONMENT)).join("\n\n") + end);
+  const items = said.map((item: unknown) => {
+    if (!isRecord(item) || item.role === "assistant") return item;
+    if (typeof item.content === "string") {
+      const kept = cut(item.content);
+      return kept === item.content ? item : { ...item, content: kept };
+    }
+    if (!Array.isArray(item.content)) return item;
+    const blocks: unknown[] = item.content;
+    const content = blocks.map((block) => {
+      if (!isRecord(block) || typeof block.text !== "string") return block;
+      const kept = cut(block.text);
+      return kept === block.text ? block : { ...block, text: kept };
+    });
+    return content.some((block, i) => block !== blocks[i]) ? { ...item, content } : item;
+  });
+  return items.some((item, i) => item !== said[i]) ? { ...payload, [where]: items } : payload;
+}
+
 export const HELD = "[held: Klepa had no mask table yet]";
 
 type Stored = Record<string, unknown> & { role: string };
@@ -3309,7 +3344,7 @@ export function hookHandlers(
         }
       }
       const own = run !== undefined && internalRuns().has(run) ? withoutArchive(payload) : payload;
-      const next = guardPayload(sayLaterNames(own), masker);
+      const next = guardPayload(withoutTurnEnvironment(sayLaterNames(own)), masker);
       return next === payload ? undefined : { payload: next };
     },
     model_call_ended(event: HookFacts | undefined, ctx: HookFacts | undefined) {
