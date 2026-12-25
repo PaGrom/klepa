@@ -85,7 +85,7 @@ GATEWAY_PORTS = 111  # OpenClaw takes some up to its own + 110, and Core's local
 def free_gateway_port() -> int:
     """A gateway's port with all it takes above it free (#537). Each xdist worker has blocks of its own, below the
     ports the system hands out, so no other stand's port lands in this one's. A small live run beside another one says
-    KLEPA_TEST_BESIDE=1: its blocks (three workers' at most) lie above the other's."""
+    KLEPA_TEST_BESIDE=1: its blocks lie above the other's."""
     worker = int(os.environ.get("PYTEST_XDIST_WORKER", "gw0").removeprefix("gw"))
     if os.environ.get("KLEPA_TEST_BESIDE"):
         worker += 6
@@ -291,8 +291,8 @@ def live_suite_refusal(environ, numprocesses) -> str | None:
     live = [name for name in LIVE_SUITES if environ.get(name)]
     if not live or numprocesses in (None, 0):
         return None
-    if live == ["KLEPA_TEST_RUNTIME"] and environ.get("KLEPA_TEST_BESIDE") and numprocesses not in (1, 2, 3):
-        return "a live run beside another one has three workers at most: add -n 2"
+    if live == ["KLEPA_TEST_RUNTIME"] and environ.get("KLEPA_TEST_BESIDE") and numprocesses not in (1, 2):
+        return "a live run beside another one has two workers at most, and so has that one: add -n 2"
     if live == ["KLEPA_TEST_RUNTIME"] and isinstance(numprocesses, int) and numprocesses <= LIVE_WORKERS:
         return None
     if live == ["KLEPA_TEST_RUNTIME"]:

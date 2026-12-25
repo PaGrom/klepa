@@ -331,7 +331,8 @@ async def test_wrong():
 """
 
 
-def test_a_live_test_whose_gateway_did_not_come_up_runs_once_more(tmp_path):
+@pytest.mark.parametrize("path", [os.environ["PATH"], "/nowhere"], ids=["here", "without launchctl"])
+def test_a_live_test_whose_gateway_did_not_come_up_runs_once_more(tmp_path, path):
     """#834: on a busy Mac eight live tests failed before any check of their own. A test's own failure is never run
     again, and the last line of the run counts what was."""
     (tmp_path / "test_starts.py").write_text(STARTS)
@@ -340,6 +341,7 @@ def test_a_live_test_whose_gateway_did_not_come_up_runs_once_more(tmp_path):
     env = {name: value for name, value in env.items() if not name.startswith(("PYTEST_", "KLEPA_TEST_PROCESSORS"))}
     argv = ["-m", "pytest", "-c", str(tests.parent / "pyproject.toml"), "--rootdir", str(tmp_path), "-p", "conftest"]
     argv += ["-p", "no:cacheprovider", "-n", "2", str(tmp_path)]
+    env["PATH"] = path
     done = subprocess.run([sys.executable, *argv], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=120)
     assert "2 failed, 1 passed, 2 started again" in done.stdout.splitlines()[-1], done.stdout + done.stderr
     assert "test_slow_once: the start was SLOW" in done.stdout
@@ -347,16 +349,21 @@ def test_a_live_test_whose_gateway_did_not_come_up_runs_once_more(tmp_path):
 
 
 async def test_only_a_start_that_ran_out_of_time_is_called_slow(monkeypatch):
-    monkeypatch.setattr(test_gateway_live, "START_SECONDS", 0.0)
+    monkeypatch.setattr(test_gateway_live, "START_SECONDS", 0.2)
     monkeypatch.setattr(test_gateway_live, "events", lambda cfg: [])
     running = asyncio.get_running_loop().create_future()
     ended = asyncio.get_running_loop().create_future()
     ended.set_result(None)
 
-    async def start(*states, core=running):
+    async def start(*states, core=running, runs=1, kept=False):
+        monkeypatch.setitem(keptgateway.SPENT, "kept", kept)
         rows = [{"state": state, "reason": reason} for state, reason in states]
         live = SimpleNamespace(
-            cfg=None, core=core, states=lambda: rows, state=lambda: rows[-1]["state"] if rows else None
+            cfg=None,
+            core=core,
+            agent=lambda: SimpleNamespace(runs=runs),
+            states=lambda: rows,
+            state=lambda: rows[-1]["state"] if rows else None,
         )
         with pytest.raises(AssertionError) as raised:
             await test_gateway_live.channel_open(live)
@@ -368,3 +375,7 @@ async def test_only_a_start_that_ran_out_of_time_is_called_slow(monkeypatch):
     assert not await start(("STOPPED", "probe_refused"))
     assert not await start(("STOPPED", "model_auth"), ("STARTING", "repair"))  # Core tries a second time by itself
     assert not await start(("STARTING", None), core=ended)
+    assert not await start(("STARTING", None), ("RUNNING", None))  # it was up, and the channel stayed closed
+    assert not await start(("STARTING", None), ("RUNNING", None), ("HOLD", "silent"))
+    assert not await start(("STOPPED", "no_heartbeat"), runs=2)  # launchd brought it back: it died on the way
+    assert await start(("STARTING", None), runs=2, kept=True)  # what a kept one had before is no death

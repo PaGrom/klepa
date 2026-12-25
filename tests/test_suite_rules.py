@@ -17,7 +17,7 @@ def test_the_live_suites_refuse_to_run_in_parallel():
     assert live_suite_refusal(live, 2) is None
     assert live_suite_refusal({"KLEPA_TEST_PROCESSORS": "/model.bin"}, 4)
     assert live_suite_refusal({**live, "KLEPA_TEST_PROCESSORS": "/model.bin"}, 2)
-    assert live_suite_refusal({**live, "KLEPA_TEST_BESIDE": "1"}, 4)
+    assert live_suite_refusal({**live, "KLEPA_TEST_BESIDE": "1"}, 3)
     assert live_suite_refusal({**live, "KLEPA_TEST_BESIDE": "1"}, 2) is None
     assert live_suite_refusal(live, 0) is None
     assert live_suite_refusal(live, None) is None

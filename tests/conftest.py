@@ -283,6 +283,7 @@ def pytest_runtest_protocol(item, nextitem):
             dict(report.user_properties).get("spent", {})["again"] = True
         item.ihook.pytest_runtest_logreport(report=report)
     if again:
+        item._report_sections.clear()  # the first start's log is in its own report
         runtestprotocol(item, nextitem=nextitem)
     item.ihook.pytest_runtest_logfinish(**where)
     return True
@@ -339,6 +340,8 @@ def pytest_sessionfinish(session, exitstatus):
     from helpers import agents_left_behind
 
     if hasattr(session.config, "workerinput") or not os.environ.get("KLEPA_TEST_RUNTIME"):
+        return
+    if shutil.which("launchctl") is None:  # Linux, where no gateway of the live tests can start
         return
     listed = subprocess.run(["launchctl", "list"], capture_output=True, text=True, check=False).stdout
     left = agents_left_behind(listed)

@@ -68,7 +68,8 @@ log = logging.getLogger(__name__)
 # other tests, and a healthy one took over 60 s to its first heartbeat, and to its probe (#359). One start is held to a
 # family's limits all the same: test_the_real_gateway_passes_the_gate_and_answers_with_cores_text
 PATIENT = HostTiming(first_heartbeat=200.0, probe=150.0)
-START_SECONDS = 500.0  # Core's own limits for a start, one after the other, as PATIENT has them, and some
+# What Core itself may take for a start, one limit after the other, and some
+START_SECONDS = PATIENT.start_most + PATIENT.probe + 2 * PATIENT.model_probe + sum(PATIENT.model_retries) + 20.0
 RUNTIME = os.environ.get("KLEPA_TEST_RUNTIME")
 pytestmark = pytest.mark.skipif(not RUNTIME, reason="needs KLEPA_TEST_RUNTIME: an installed host runtime")
 STUB = "STUB: "
@@ -254,7 +255,7 @@ async def _live_stand(
     async def started():
         """The turn to start ends with the gate, whatever it says, not with the test."""
         with contextlib.suppress(AssertionError):  # too long: the others need not wait for it
-            await wait_until(lambda: current.state() in ("RUNNING", "STOPPED") or core.done(), timeout=240)
+            await wait_until(lambda: current.state() in ("RUNNING", "STOPPED") or core.done(), timeout=START_SECONDS)
         over()
 
     starting = asyncio.create_task(started()) if over is not None else None
@@ -1922,17 +1923,37 @@ async def test_channel_stays_stopped_until_the_gate_then_opens(stand_args, fake_
 # ---- channel mode (v3 phase 1b-2): a person's text is a ledger row; OpenClaw's run of it answers and closes it ----
 async def channel_open(live):
     """The first start is over. One still coming up is waited for as long as Core itself does. After that it is SLOW, as
-    one is that Core gave up only for its time: the test runs again (#834). Any other end of a start is a failure."""
+    one is that Core gave up only for its time: the test runs again (#834). Any other end of a start is a failure, and
+    so is one that was up before, or whose process died on the way: to Core that is a start out of time, too."""
     begun = asyncio.get_running_loop().time()
     over = lambda: "channel_opened" in events(live.cfg) or live.state() == "STOPPED" or live.core.done()  # noqa: E731
-    with contextlib.suppress(AssertionError):
-        await wait_until(over, timeout=START_SECONDS)
+    runs = []  # how often launchd had started the gateway, look by look
+
+    async def look():
+        with contextlib.suppress(gw.GatewayUnknown):
+            runs.append((await asyncio.to_thread(live.agent)).runs)
+
+    async def look_on():
+        while True:
+            await look()
+            await asyncio.sleep(2)
+
+    looking = asyncio.create_task(look_on())
+    try:
+        with contextlib.suppress(AssertionError):
+            await wait_until(over, timeout=START_SECONDS)
+    finally:
+        looking.cancel()
     took = asyncio.get_running_loop().time() - begun
     states = live.states()
     if "channel_opened" not in events(live.cfg):
-        said = f"after {took:.0f} s: {json.dumps(states)}"
+        await look()
+        meant = runs[0] + 1 if keptgateway.SPENT.get("kept") and runs else 1  # Core restarts a kept one for its config
+        died = max(runs, default=0) > meant
+        said = f"after {took:.0f} s{', its process died on the way' if died else ''}: {json.dumps(states)}"
         given_up = [state["reason"] for state in states if state["state"] == "STOPPED"]
-        if live.core.done() or any(reason not in NOT_UP for reason in given_up):
+        was_up = any(state["state"] in ("RUNNING", "HOLD") for state in states)
+        if live.core.done() or was_up or died or any(reason not in NOT_UP for reason in given_up):
             raise AssertionError(f"the start FAILED {said}")
         raise keptgateway.NotUp(f"the start was SLOW: not up {said}")
     await wait_until(lambda: "getUpdates" in live.telegram.calls, timeout=30)
