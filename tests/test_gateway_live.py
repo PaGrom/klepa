@@ -2594,6 +2594,8 @@ async def test_channel_an_answer_of_a_turn_core_started_is_given_once_more_when_
     of the run says which it was. The second answer refused too, the person is told soon. A send that Telegram may have
     taken is not made again: they get one line (#922). Two people's chats share one wait."""
     cases = {"the first": [{}], "both": [{}, {}], "its connection": [{"drop": True}]}
+    # Core tells of a broken send itself when OpenClaw's delivery queue falls silent (#1018): here not in half an hour
+    stand_args[-1].setattr("klepa_core.host.adapter.UNHEARD_SECONDS", 60.0)
 
     def script(request):  # each case in words of its own: the plugin remembers a text it let out
         return fakemodel.Say(next((f"ANSWER, {case} lost" for case in cases if case in request.human), "OK"))
