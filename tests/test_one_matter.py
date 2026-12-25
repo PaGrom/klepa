@@ -66,18 +66,9 @@ def test_a_new_thing_for_the_record_is_the_filings_own_renamed(fb):  # noqa: F81
     assert fb[0].conn.execute("SELECT notes FROM matter").fetchone()[0] == "8 lessons"
 
 
-def test_other_records_of_the_call_go_in_too(fb):  # noqa: F811
+def test_the_record_named_twice_is_one(fb):  # noqa: F811
     thing = filed(fb)
-    sent(fb, "r0")
-    says(fb, {"title": "Violin lessons", "records": ["r0", "r1"]})
-    assert things(fb) == [(thing, "Violin lessons", ["r0", "r1"])]
-
-
-def test_two_papers_just_sent_put_together_are_one(fb):  # noqa: F811
-    first, second = filed(fb), filed(fb, "r2", title="Payment two", run_id="fil-2")
-    says(fb, {"title": "Violin lessons", "records": ["r1", "r2"]})
-    assert things(fb) == [(first, "Violin lessons", ["r1", "r2"])]
-    assert says(fb, {"id": second}, tool="matters", run_id="look")["matter"]["id"] == first
+    assert says(fb, LESSONS | {"records": ["r1", "r1"]})["id"] == thing
 
 
 def test_a_thing_made_in_the_talk_and_then_given_the_record(fb):  # noqa: F811
@@ -124,6 +115,35 @@ def test_a_paper_filed_into_two_things_leaves_both(fb, fresh):  # noqa: F811
 
 def test_two_things_of_which_only_one_has_the_paper(fb):  # noqa: F811
     stays(fb, filed(fb, title="Boiler", also=[("matter", {"title": "Garden fence"})]), "Boiler")
+
+
+@pytest.mark.parametrize("with_the_paper", [False, True])
+def test_a_person_changing_the_second_thing_does_not_make_the_first_the_only_one(fb, with_the_paper):  # noqa: F811
+    second = {"title": "Garden fence"} | ({"records": ["r1"]} if with_the_paper else {})
+    boiler = filed(fb, title="Boiler", also=[("matter", second)])
+    says(fb, {"id": things(fb)[1][0], "notes": "ask the neighbour"}, run_id="t0")
+    stays(fb, boiler, "Boiler")
+
+
+def test_several_papers_put_together_are_gathered(fb):  # noqa: F811
+    """ "They are for the tax return": nobody said that the dentist's invoice is the tax return."""
+    filed(fb, title="Pharmacy")
+    filed(fb, "r2", title="Dentist", run_id="fil-2")
+    says(fb, {"title": "Tax return", "records": ["r1", "r2"]})
+    assert [title for _, title, _ in things(fb)] == ["Pharmacy", "Dentist", "Tax return"]
+
+
+def test_one_more_paper_beside_it_is_gathering_too(fb):  # noqa: F811
+    old = filed(fb)
+    sent(fb, "r0")
+    stays(fb, old, params={"title": "Tax return", "records": ["r0", "r1"]})
+
+
+def test_a_thing_of_the_talk_that_holds_another_paper_gathers(fb):  # noqa: F811
+    old = filed(fb)
+    sent(fb, "r0")
+    made = says(fb, {"title": "Tax return", "records": ["r0"]}, run_id="t0")["id"]
+    stays(fb, old, params={"id": made, "records": ["r1"]})
 
 
 def test_a_paper_that_the_filing_put_into_an_older_thing_too(fb):  # noqa: F811
@@ -276,7 +296,7 @@ def test_only_a_persons_words_join_never_another_filing(fb):  # noqa: F811
     filed(fb)
     sent(fb, "r2")
     filing_run(fb[0].conn, "r2", run_id="fil-2")
-    fcall(fb, "matter", {"title": "Lessons", "records": ["r1", "r2"]}, run_id="fil-2")
+    fcall(fb, "matter", {"title": "Lessons", "records": ["r1"]}, run_id="fil-2")
     assert len(things(fb)) == 2
 
 
@@ -292,16 +312,21 @@ def test_one_that_went_and_leads_nowhere_is_not_there(fb, leads):  # noqa: F811
 def test_a_filing_after_the_words_is_told_once_where_the_record_lies(fb):  # noqa: F811
     """The person was quicker than the reading of the paper. It may tell of another thing too, so asked again the filing
     makes it."""
-    conn = fb[0].conn
+    conn, flat = fb[0].conn, earlier(fb, "Flat")
     sent(fb, "r1")
     mine = says(fb, LESSONS)["id"]
     extraction = filing_run(conn, "r1")
-    assert "this record is in it already" in filing.filing_text(conn, extraction, {"owner": "Alex"}, date(2027, 1, 15))
-    fcall(fb, "matters", {"id": mine})  # it looks first
+    text = filing.filing_text(conn, extraction, {"owner": "Alex"}, date(2027, 1, 15))
+    assert f"- {mine} Violin lessons (family)\n  this record is in it already" in text
+    assert text.count("in it already") == 1
+    fcall(fb, "matters", {"id": mine})  # it looks first, notes in another thing, and is refused once
+    fcall(fb, "matter", {"id": flat, "notes": "rent paid"})
+    with pytest.raises(ToolRefused, match="notes: at most"):
+        fcall(fb, "matter", {"title": "Garden fence", "notes": "x" * (matters.NOTES_CHARS + 1), "records": ["r1"]})
     answer = fcall(fb, "matter", {"title": "Garden fence", "records": ["r1"]})
     assert (answer["status"], answer["id"]) == ("already there", mine)
     assert "another thing too, call again" in answer["say"]
-    assert things(fb) == [(mine, "Violin lessons", ["r1"])]
+    assert things(fb)[1:] == [(mine, "Violin lessons", ["r1"])]
     assert fcall(fb, "matter", {"title": "Garden fence", "records": ["r1"]})["status"] == "made"
 
 
@@ -314,6 +339,29 @@ def test_a_filing_tried_again_is_not_told_that_its_own_thing_is_the_persons(fb):
         "registered_at, expires_at FROM host_run WHERE run_id = 'fil-1'"
     )
     assert fcall(fb, "matter", {"title": "Trip", "records": ["r1"]}, "fil-again")["status"] == "made"
+
+
+def test_a_filing_tried_again_is_told_again(fb):  # noqa: F811
+    sent(fb, "r1")
+    says(fb, LESSONS)
+    filing_run(fb[0].conn, "r1")
+    fb[0].conn.execute("UPDATE filing SET told_in = 'fil-0'")
+    assert fcall(fb, "matter", {"title": "Payment", "records": ["r1"]})["status"] == "already there"
+
+
+def test_a_filing_tried_again_is_told_of_its_own_thing_that_a_person_named(fb):  # noqa: F811
+    old = filed(fb, over=False)
+    says(fb, {"id": old, "title": "Violin lessons"})
+    answer = fcall(fb, "matter", {"title": "Payment", "records": ["r1"]})
+    assert (answer["status"], answer["id"]) == ("already there", old)
+
+
+def test_a_filing_does_not_name_anew_what_a_person_made_meanwhile(fb):  # noqa: F811
+    sent(fb, "r1")
+    filing_run(fb[0].conn, "r1")
+    mine = says(fb, LESSONS)["id"]
+    fcall(fb, "matter", {"id": mine, "title": "Payment"})
+    assert things(fb) == [(mine, "Violin lessons", ["r1"])]
 
 
 def test_the_catch_up_makes_its_things_as_ever(fb):  # noqa: F811

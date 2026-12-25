@@ -380,23 +380,23 @@ JUST_SENT_SECONDS = 3600.0  # as long as the turn's prompt names a file the pers
 
 
 def filed_alone(
-    conn: sqlite3.Connection, space_id: str, records: Collection[str], person: str, now: float, into: float
-) -> list[int]:
-    """The things of the space that are plainly what this person now speaks of when they put one of these records into a
-    thing made at `into` (#981). One paper may tell of two things, so every sign has to be there:
+    conn: sqlite3.Connection, space_id: str, record: str, person: str, now: float, into: float
+) -> int | None:
+    """The thing of the space that is plainly what this person now speaks of when they put this record, and no other,
+    into a thing made at `into` that holds no other (#981). One paper may tell of two things, so every sign has to be
+    there:
     - the person sent it just now, and the thing they put it in is no older: an older one may only gather papers, and
       the filing had it to choose;
     - a fresh filing of it is over, made this one thing and did nothing else, and no other filing of it is to come;
     - the record lies nowhere else;
     - the thing is open and holds nothing more, no notes, no other record, no item, a dropped one neither (its undo
       brings it back), and no person changed it."""
-    marks = ", ".join("?" * len(records))
-    rows = conn.execute(
+    row = conn.execute(
         "SELECT m.id, e.received_at FROM matter m JOIN filing f ON f.extraction_id = m.filed_in "
         "JOIN matter_record r ON r.matter_id = m.id AND r.evidence_id = f.evidence_id "
         "JOIN evidence e ON e.id = f.evidence_id "
-        "WHERE m.state = 'open' AND m.space_id = ? AND m.notes = '' "
-        f"AND r.evidence_id IN ({marks}) AND e.channel = 'telegram' AND e.authenticated_subject = ? "
+        "WHERE m.state = 'open' AND m.space_id = ? AND m.notes = '' AND m.touched = 0 "
+        "AND r.evidence_id = ? AND e.channel = 'telegram' AND e.authenticated_subject = ? "
         "AND f.fresh = 1 AND f.state = 'done' "
         "AND NOT EXISTS (SELECT 1 FROM matter o WHERE o.filed_in = m.filed_in AND o.id != m.id) "
         "AND NOT EXISTS (SELECT 1 FROM filing_effect x WHERE x.filing_id = f.extraction_id) "
@@ -404,11 +404,11 @@ def filed_alone(
         "('queued', 'running')) "
         "AND NOT EXISTS (SELECT 1 FROM item i WHERE i.matter_id = m.id) "
         "AND (SELECT COUNT(*) FROM matter_record n WHERE n.matter_id = m.id) = 1 "
-        "AND (SELECT COUNT(*) FROM matter_record n WHERE n.evidence_id = f.evidence_id) = 1 ORDER BY m.id",
-        (space_id, *records, person),
-    ).fetchall()
-    since = now - JUST_SENT_SECONDS
-    return [int(row["id"]) for row in rows if (sent := _moment(row["received_at"])) and since <= sent <= into]
+        "AND (SELECT COUNT(*) FROM matter_record n WHERE n.evidence_id = f.evidence_id) = 1",
+        (space_id, record, person),
+    ).fetchone()
+    sent = None if row is None else _moment(row["received_at"])
+    return int(row["id"]) if sent is not None and now - JUST_SENT_SECONDS <= sent <= into else None
 
 
 def _moment(received_at: object) -> float | None:
@@ -425,15 +425,16 @@ def join(conn: sqlite3.Connection, matter: int, into: int, now: float) -> None:
 
 
 def by_a_person(conn: sqlite3.Connection, matter: int) -> None:
-    """A person changed it: it is no filing's own any more (#981)."""
-    conn.execute("UPDATE matter SET filed_in = NULL WHERE id = ?", (matter,))
+    """A person changed it. Which filing made it stays: it may have made another of that paper (#981)."""
+    conn.execute("UPDATE matter SET touched = 1 WHERE id = ?", (matter,))
 
 
 def persons_with(conn: sqlite3.Connection, space_id: str, evidence_id: str) -> int | None:
     """The open matter of the space that a person made or changed and that holds the record, the last linked (#981)."""
     row = conn.execute(
         "SELECT m.id FROM matter m JOIN matter_record r ON r.matter_id = m.id WHERE r.evidence_id = ? "
-        "AND m.space_id = ? AND m.state = 'open' AND m.filed_in IS NULL ORDER BY r.added_at DESC, m.id DESC LIMIT 1",
+        "AND m.space_id = ? AND m.state = 'open' AND (m.filed_in IS NULL OR m.touched = 1) "
+        "ORDER BY r.added_at DESC, m.id DESC LIMIT 1",
         (evidence_id, space_id),
     ).fetchone()
     return None if row is None else int(row[0])

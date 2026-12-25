@@ -562,22 +562,24 @@ IN_IT_ALREADY = (
 
 
 def _put_by_the_person(box: ToolBox, caller: Caller, space: str) -> int | None:
-    """The thing the person put a just sent record in before its filing came to it (#981). Said once a turn: a paper may
-    tell of two things."""
+    """The thing the person put a just sent record in before its filing came to it (#981). Said once a turn, at the
+    first new thing it asks for: a paper may tell of two things."""
     if caller.filing is None or not caller.filing[3]:
         return None
-    calls = "SELECT COUNT(*) FROM host_tool_call WHERE run_id = ? AND tool = 'matter'"  # this one is among them
-    if box.conn.execute(calls, (caller.run_id,)).fetchone()[0] > 1:
+    theirs = matters.persons_with(box.conn, space, caller.filing[1])
+    if theirs is None:
         return None
-    return matters.persons_with(box.conn, space, caller.filing[1])
+    told = "UPDATE filing SET told_in = ? WHERE extraction_id = ? AND told_in IS NOT ?"
+    return theirs if box.conn.execute(told, (caller.run_id, caller.filing[0], caller.run_id)).rowcount == 1 else None
 
 
-def _filed_alone(box: ToolBox, caller: Caller, space: str, records: list[str], into: float) -> list[int]:
-    """The things that fresh filings made for these records alone, which the person's words about them take in (#981;
-    `matters.filed_alone`). A turn that read a letter removes nothing (`_not_by_a_mail`)."""
-    if caller.background or not records or _read_mail(box, caller):
-        return []
-    return matters.filed_alone(box.conn, space, records, caller.person_id, box.clock(), into)
+def _filed_alone(box: ToolBox, caller: Caller, space: str, records: list[str], into: float) -> int | None:
+    """The thing that a fresh filing made for this record alone, which the person's words about it take in (#981;
+    `matters.filed_alone`). Several records are only gathered. A turn that read a letter removes nothing
+    (`_not_by_a_mail`)."""
+    if caller.background or len(set(records)) != 1 or _read_mail(box, caller):
+        return None
+    return matters.filed_alone(box.conn, space, records[0], caller.person_id, box.clock(), into)
 
 
 def _named_meanwhile(box: ToolBox, caller: Caller, row: sqlite3.Row, asked: object) -> bool:
@@ -586,7 +588,9 @@ def _named_meanwhile(box: ToolBox, caller: Caller, row: sqlite3.Row, asked: obje
     if caller.filing is None or row["space_id"] != caller.filing[2]:
         return False
     since = box.conn.execute("SELECT queued_at FROM extraction WHERE id = ?", (caller.filing[0],)).fetchone()[0]
-    return row["id"] != _ident(asked, "m") or (row["filed_in"] is None and float(row["created_at"]) >= float(since))
+    return row["id"] != _ident(asked, "m") or (
+        (row["filed_in"] is None or row["touched"] == 1) and float(row["created_at"]) >= float(since)
+    )
 
 
 FAMILY, ALONE_TOO = "the whole family", "the person who writes to you"
@@ -654,8 +658,7 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         raise ToolRefused(f"notes: at most {matters.NOTES_CHARS} characters; keep them short and current")
     records = [str(item) for item in params.get("records", [])]
     now, own = box.clock(), None
-    alone: list[int] = []
-    renamed = False
+    alone: int | None = None
     with transaction(box.conn):
         if "id" in params:
             row = _matter_row(box, caller, params["id"])
@@ -673,7 +676,7 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             matters.update_matter(box.conn, matter, title=title, notes=notes, state=state, now=now)
             if caller.filing is None:
                 matters.by_a_person(box.conn, matter)
-            if (state or row["state"]) == "open":  # in a closed one, what a filing still plans would be silent
+            if (state or row["state"]) == "open" and not matters.records_of(box.conn, matter):
                 alone = _filed_alone(box, caller, space, linked, float(row["created_at"]))
             status = state or "changed"
         else:
@@ -696,8 +699,8 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                 return {"status": "already there", "id": f"m{theirs}", "seen_by": _seen_by(space), "say": IN_IT_ALREADY}
             linked = _linkable(box, caller, space, records)
             alone = _filed_alone(box, caller, space, linked, now)
-            if alone:
-                matter, renamed = alone.pop(0), True
+            if alone is not None:
+                matter = alone
                 matters.update_matter(box.conn, matter, title=title, notes=notes, now=now)
                 matters.by_a_person(box.conn, matter)
             else:
@@ -708,10 +711,10 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             status = "made"
         for record in linked:
             matters.link_record(box.conn, matter, record, caller.person_id, now)
-        for one in alone:
-            matters.join(box.conn, one, matter, now)
+        if alone not in (None, matter):
+            matters.join(box.conn, alone, matter, now)
     answer = {"status": status, "id": f"m{matter}", "seen_by": _seen_by(space)}
-    if renamed or alone:
+    if alone is not None:
         answer["note"] = ONE_THING
     if status == "made" and caller.filing is None:
         answer["say"] = SAY_WHO_SEES

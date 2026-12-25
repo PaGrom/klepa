@@ -813,5 +813,7 @@ def test_v59_joins_nothing_from_before(tmp_path, monkeypatch, make_config):
         )
         conn.execute("INSERT INTO matter_record VALUES (?, 'r1', 'owner', ?)", (ident, 100.0 + ident))
     assert db.migrate(conn) == 59
-    rows = [tuple(row) for row in conn.execute("SELECT title, state, filed_in, joined_to FROM matter ORDER BY id")]
-    assert rows == [("Boiler", "open", None, None), ("Garden fence", "open", None, None)]
+    rows = [
+        tuple(row) for row in conn.execute("SELECT title, state, filed_in, touched, joined_to FROM matter ORDER BY id")
+    ]
+    assert rows == [("Boiler", "open", None, 0, None), ("Garden fence", "open", None, 0, None)]
