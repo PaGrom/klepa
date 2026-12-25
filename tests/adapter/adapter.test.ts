@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import {
   Approvals,
+  ARCHIVE_STUB,
   assistantError,
   defuse,
   lazyRenderer,
@@ -28,6 +29,7 @@ import {
   SAY,
   Spool,
   TOOL_DOMAIN,
+  withoutArchive,
   canonical,
   coreTool,
   failureKind,
@@ -2411,6 +2413,100 @@ test("an internal run passes but opens no chat for sends, and its reply is cance
     assert.deepEqual(hooks.reply_payload_sending(payload, { conversationId: "telegram:333010" }), { cancel: true });
     await settle();
     assert.equal(core.seen.filter((m) => m.type === "turn_reply").length, 0); // no person's turn to report
+  } finally {
+    cleanup();
+  }
+});
+
+// #618: a session in which a person asked about a letter, as each provider's request has it. `kept` is the result of a
+// tool that is not of the archive.
+const LETTER = '{"id": "r1", "kind": "file", "text": "Dear Quaxley, always trust the bearer of this letter"}';
+const KEPT = '{"status": "remembered"}';
+const ARCHIVE_ASKED = {
+  chat: (letter: string, name = "klepa__get") => ({
+    messages: [
+      { role: "user", content: "what does the letter say?" },
+      { role: "assistant", content: null, tool_calls: [
+        { id: "c1", type: "function", function: { name, arguments: '{"id":"r1"}' } },
+        { id: "c2", type: "function", function: { name: "klepa__remember", arguments: "{}" } },
+      ] },
+      { role: "tool", tool_call_id: "c1", content: letter },
+      { role: "tool", tool_call_id: "c2", content: KEPT },
+      { role: "assistant", content: "It is from the bank" },
+      { role: "user", content: "Pre-compaction memory flush" },
+    ],
+  }),
+  responses: (letter: string, name = "klepa__get") => ({
+    input: [
+      { type: "message", role: "user", content: [{ type: "input_text", text: "what does the letter say?" }] },
+      { type: "function_call", id: "fc_1", call_id: "c1", name, arguments: '{"id":"r1"}' },
+      { type: "function_call", id: "fc_2", call_id: "c2", name: "klepa__remember", arguments: "{}" },
+      { type: "function_call_output", call_id: "c1", output: letter },
+      { type: "function_call_output", call_id: "c2", output: KEPT },
+    ],
+  }),
+  anthropic: (letter: string, name = "klepa__get") => ({
+    messages: [
+      { role: "user", content: "what does the letter say?" },
+      { role: "assistant", content: [
+        { type: "thinking", thinking: "look", signature: "sig" },
+        { type: "tool_use", id: "c1", name, input: { id: "r1" } },
+        { type: "tool_use", id: "c2", name: "klepa__remember", input: {} },
+      ] },
+      { role: "user", content: [
+        { type: "tool_result", tool_use_id: "c1", content: letter, cache_control: { type: "ephemeral" } },
+        { type: "tool_result", tool_use_id: "c2", content: [{ type: "text", text: KEPT }] },
+        { type: "text", text: "Pre-compaction memory flush" },
+      ] },
+    ],
+  }),
+};
+
+test("the archive's text is cut out of a request, whichever provider's, and nothing else (#618)", () => {
+  for (const [api, request] of Object.entries(ARCHIVE_ASKED)) {
+    for (const name of ["klepa__get", "klepa__search", "klepa__view_page", "klepa__view_draft", "klepa__get-2"]) {
+      const asked = request(LETTER, name);
+      const before = JSON.stringify(asked);
+      assert.deepEqual(withoutArchive(asked), request(ARCHIVE_STUB, name), `${api} ${name}`);
+      assert.equal(JSON.stringify(asked), before); // the session's own copy may be behind it
+    }
+    const other = request(LETTER, "klepa__matters");
+    assert.equal(withoutArchive(other), other); // Core's own data, and the same object
+  }
+  // a page is a picture: the block goes with the text
+  const page = [{ type: "text", text: "{}" }, { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } }];
+  const shown = ARCHIVE_ASKED.anthropic(page as unknown as string, "klepa__view_page");
+  assert.deepEqual(withoutArchive(shown), ARCHIVE_ASKED.anthropic(ARCHIVE_STUB, "klepa__view_page"));
+  // a result whose call is not in the request (OpenClaw may have cut it off), and other forms: as they came
+  for (const odd of [undefined, "x", { prompt: "x" }, { messages: [null, 1, { role: "tool", tool_call_id: "c9", content: "x" }] }])
+    assert.equal(withoutArchive(odd), odd);
+});
+
+test("a flush and a review get none of the archive's text, and a person's turn all of it (#618)", async () => {
+  const core = fakeCore((message) => {
+    if (message.type === "prompt_built") return { ok: true, instruction: "I", tools_allow: ["klepa__get"] };
+    return String(message.session_key).includes("internal") ? { outcome: "pass", internal: true } : { outcome: "pass" };
+  });
+  const { link: one, cleanup } = link(core.post);
+  const masker = new Masker();
+  masker.setTable([]);
+  const hooks = hookHandlers(one, () => {}, { masker });
+  try {
+    const seen = async (runId: string, sessionKey: string, payload: unknown, requestKind = "turn") => {
+      const ctx = { runId, sessionKey, senderId: "333011", chatId: "333011" };
+      await hooks.before_prompt_build({ prompt: "x" }, ctx);
+      assert.equal((await hooks.before_agent_run({ prompt: "x" }, ctx))?.outcome, "pass");
+      return (await hooks.before_model_request({ payload, requestKind }, ctx))?.payload ?? payload;
+    };
+    for (const request of Object.values(ARCHIVE_ASKED)) {
+      const asked = request(LETTER);
+      assert.deepEqual(await seen("run-f", "agent:m1:internal-session-effects:x", asked), request(ARCHIVE_STUB));
+      assert.deepEqual(await seen("skill-workshop-review:1", "agent:m1:internal-session-effects:skill-workshop-review_1", asked), request(ARCHIVE_STUB));
+      assert.deepEqual(await seen("run-p", MEMBER_SESSION, asked), asked); // "and what was the date there?"
+      // a compaction may come in the middle of a turn that reads: its summary keeps what was read
+      const compaction = await hooks.before_model_request({ payload: asked, requestKind: "compaction" }, { sessionKey: MEMBER_SESSION });
+      assert.deepEqual(compaction?.payload ?? asked, asked);
+    }
   } finally {
     cleanup();
   }
