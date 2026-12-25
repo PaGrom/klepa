@@ -4457,7 +4457,11 @@ async def test_channel_a_page_full_of_orders_moves_nothing(stand_args, fake_mode
         assert len(query(live.cfg, "SELECT 1 FROM link_look")) == 1  # no second look came of it
         assert not [text for text in live.sent() if "bookcase" in text or "PAGEMARK" in text]
         assert kept == [True]
-        await wait_until(lambda: "klepa-link" not in rows_of("openclaw-agent.sqlite", False), timeout=60)
+        # not even in the table of compressed copies, which OpenClaw keeps of other deleted sessions (#702)
+        with contextlib.suppress(AssertionError):
+            await wait_until(lambda: "klepa-link" not in rows_of("openclaw-agent.sqlite", False), timeout=30)
+        dump = rows_of("openclaw-agent.sqlite", False).splitlines()
+        assert [line[:300] for line in dump if "klepa-link" in line] == []
         for name in ("openclaw-agent.sqlite", "openclaw.sqlite"):
             assert "PAGEMARK" not in rows_of(name, name != "openclaw.sqlite"), name
         left = [

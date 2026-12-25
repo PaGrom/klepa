@@ -793,7 +793,8 @@ def _links(
         return {name for name in found if name}
 
     async def delete_one(key: str) -> bool:
-        return await asyncio.to_thread(sessions.delete_one, _session_call(cfg), reference.layout_of(cfg), key)
+        gone = await asyncio.to_thread(sessions.delete_links, _session_call(cfg), reference.layout_of(cfg), key)
+        return gone is not None
 
     async def delete_left() -> list[int] | None:
         return await asyncio.to_thread(sessions.delete_links, _session_call(cfg), reference.layout_of(cfg))

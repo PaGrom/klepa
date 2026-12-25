@@ -936,12 +936,33 @@ def test_reminder_words_left_on_main_go_with_the_prune(tmp_path):
 LINK_JOBS = ["agent:main:klepa-link:7", "agent:main:klepa-link:x", "agent:main:klepa-link:8"]
 
 
-def test_delete_links_tells_whose_sessions_it_found(tmp_path):
-    """#737: what an earlier Core left; None when it failed, which is not "there was none"."""
+def test_delete_links_leaves_no_copy_and_tells_whose_sessions_it_found(tmp_path):
+    """#737: what an earlier Core left; None when it failed, which is not "there was none". A purge wants the session's
+    id, and leaves no compressed copy in OpenClaw's database, as every other delete does (#702)."""
     layout, _ = setup(tmp_path)
     others = [KEY, "agent:main:klepa-job:9"]
     gateway = Jobs([*others, *LINK_JOBS])
     assert module.delete_links(gateway, layout) == [7, 8]
-    assert [params["key"] for method, params in gateway.calls if method == "sessions.delete"] == LINK_JOBS
+    assert [params for method, params in gateway.calls if method == "sessions.delete"] == [
+        {"key": key, "purge": True, "expectedSessionId": f"id-{n}"} for n, key in enumerate(LINK_JOBS, 2)
+    ]
     assert module.delete_links(Jobs(others), layout) == []
     assert module.delete_links(Jobs(LINK_JOBS, delete={"ok": False}), layout) is None
+    assert module.delete_links(Jobs(LINK_JOBS, refuses="sessions.delete"), layout) is None
+    assert module.delete_links(Jobs(LINK_JOBS, refuses="sessions.list"), layout) is None
+
+
+def test_delete_links_takes_one_alone(tmp_path):
+    layout, _ = setup(tmp_path)
+    gateway = Jobs(LINK_JOBS)
+    assert module.delete_links(gateway, layout, LINK_JOBS[2]) == [8]
+    assert [params["key"] for method, params in gateway.calls if method == "sessions.delete"] == [LINK_JOBS[2]]
+    assert module.delete_links(Jobs([KEY]), layout, LINK_JOBS[2]) == []  # gone already
+
+
+def test_a_page_whose_session_has_no_id_is_not_called_gone(tmp_path):
+    layout, _ = setup(tmp_path)
+    gateway = Jobs(LINK_JOBS[:1])
+    gateway.rows[0]["sessionId"] = None
+    assert module.delete_links(gateway, layout) is None
+    assert [method for method, _ in gateway.calls] == ["sessions.list"]

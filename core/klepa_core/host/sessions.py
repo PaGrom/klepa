@@ -144,13 +144,21 @@ def _reset(call: Call, row: Mapping[str, Any], timeout: float) -> bool:
 _ONE_AT_A_TIME = threading.Lock()
 
 
-def _delete(call: Call, layout: HostLayout, key: str, *, session: object = None, again: Sequence[float] = ()) -> bool:
+def _delete(
+    call: Call,
+    layout: HostLayout,
+    key: str,
+    *,
+    session: object = None,
+    again: Sequence[float] = (),
+    purge: bool = False,
+) -> bool:
     """Delete one session with its transcript and unlink the archive the gateway names, inside its state folder.
     `session`: its id, so that one made anew meanwhile stays. Core asks as soon as a turn has ended, and the gateway,
     which still puts its run away, answers "still active; try again in a moment" (#803): `again`, the pauses before it
-    is asked again. Other deletes may go in a pause."""
+    is asked again. Other deletes may go in a pause. `purge`: OpenClaw keeps no copy of it either."""
     expected = {"expectedSessionId": session} if isinstance(session, str) else {}
-    params = {"key": key, "deleteTranscript": True} | expected
+    params: dict[str, object] = {"key": key, "purge" if purge else "deleteTranscript": True, **expected}
     begun = time.monotonic()
     for pause in (*again, None):
         try:
@@ -216,17 +224,22 @@ def delete_jobs(call: Call, layout: HostLayout) -> bool:
 LINK_SESSIONS = "agent:main:klepa-link:"  # turns.link_key: the runs that read a page (#737)
 
 
-def delete_links(call: Call, layout: HostLayout) -> list[int] | None:
-    """Delete the sessions of an earlier Core's runs that read a page, with their transcripts: the messages they were
-    for, or None when one is left."""
+def delete_links(call: Call, layout: HostLayout, only: str | None = None) -> list[int] | None:
+    """Delete the sessions of runs that read a page, or one of them: the messages they were for, or None when one is
+    left. For good: of every other deleted session OpenClaw keeps a compressed copy (#702), which is wanted of what the
+    family said, and not of a stranger's page."""
     found: list[str] = []
-
-    def takes(key: str) -> bool:
-        if key.startswith(LINK_SESSIONS):
+    try:
+        for row in listed(call):
+            key, session = str(row.get("key", "")), row.get("sessionId")
+            if not key.startswith(LINK_SESSIONS) or only not in (None, key):
+                continue
+            if not isinstance(session, str):  # the gateway purges none without it
+                return None
+            if not _delete(call, layout, key, session=session, again=DELETE_AGAIN_SECONDS, purge=True):
+                return None
             found.append(key.removeprefix(LINK_SESSIONS))
-        return key.startswith(LINK_SESSIONS)
-
-    if not _delete_listed(call, layout, takes, again=DELETE_AGAIN_SECONDS):
+    except (rt.HostRuntimeError, OSError):
         return None
     return [int(message) for message in found if message.isdecimal()]
 
