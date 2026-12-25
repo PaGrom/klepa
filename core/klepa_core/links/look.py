@@ -103,6 +103,7 @@ async def _follow(
     if not sandbox_available():
         return Look("unreachable")
     before: Address | None = None
+    writer = ""  # the site of a post, while it is asked for at the place its site has for that
     words = WORDS_FOR_A_QUESTION if question else WORDS
     for _ in range(REDIRECTS + 1):
         address = read(url)
@@ -115,9 +116,11 @@ async def _follow(
             to_sign_in = before is not None and _SIGN_IN.search(urlsplit(address.url).path)
             return Look("nothing" if to_sign_in else "one_time")
         post = _post(address)
+        if post is not None:
+            writer = address.host
         answer = await _ask(
             post or address,
-            "page" if post is None else "oembed",
+            "oembed" if writer else "page",
             words,
             until - time.monotonic() - LEFT_TO_READ,
             events=events,
@@ -127,7 +130,7 @@ async def _follow(
         if isinstance(answer, dict) and isinstance(to := answer.get("to"), str):
             before, url = address, to
             continue
-        return _seen(answer, address.host.removeprefix("www."), words, question)
+        return _seen(answer, (writer or address.host).removeprefix("www."), words, question)
     return Look("unreachable")
 
 

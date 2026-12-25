@@ -118,6 +118,14 @@ async def test_a_post_is_asked_for_where_the_site_shows_posts(site, url, asked):
     assert (await site.look(url)).ending == "one_time"
 
 
+async def test_the_place_for_posts_may_have_moved(site):
+    post = "url=https%3A%2F%2Fx.com%2Fanna%2Fstatus%2F12"
+    asked, moved = f"https://publish.twitter.com/oembed?omit_script=1&{post}", f"https://publish.x.com/oembed?{post}"
+    site.answers[asked] = {"to": moved}
+    assert (await site.look("https://x.com/anna/status/12")).site == "x.com"
+    assert site.asked == [(asked, "oembed", 1500), (moved, "oembed", 1500)]
+
+
 @pytest.mark.parametrize(
     "url", ["https://x.com/anna", "https://notx.com/anna/status/12", "https://x.com.example.org/status/1"]
 )

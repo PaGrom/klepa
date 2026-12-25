@@ -3453,6 +3453,42 @@ sequenceDiagram
 
 What this does not stop is in the [security model](#security-model).
 
+## Links
+
+Code: `klepa_core/links/`, `at_home` in `klepa_core/host/egress.py` (#737).
+
+**Not in use yet: nothing in Core calls it.** It is the first part of Klepa saying what is behind a link a person sent her. This part decides whether an address may be opened, and fetches one page.
+
+```mermaid
+sequenceDiagram
+    participant C as Core (links/look.py)
+    participant P as Program in the sandbox (program/page.py)
+    participant E as Proxy for this one host
+    participant W as Site
+    loop at most 5 requests, 10 seconds in all
+        C->>C: may this address be opened? (links/rule.py)
+        Note over C: no: it ends here, nothing was asked for
+        C->>E: started, for this host and port alone
+        C->>P: the address, on its standard input
+        P->>E: connect to the host
+        E->>E: are all its addresses public, and none at home?
+        E->>W: to the address just checked
+        P->>W: one GET, the certificate checked
+        W-->>P: a page, or a redirect
+        P-->>C: one line: title, description, first words, or where to go
+        C->>C: the process, the proxy and the folder go
+        Note over C,P: a redirect goes round again, from the rule on
+    end
+    C->>C: checks the line's shape, cleans it, cuts it
+```
+
+- **Never opened:** anything but `http` on port 80 and `https` on port 443; an address with a name or password in it; an IP address; a name with no dot, or of a home network; Klepa's own hosts; from `https` never on to `http`.
+- **Nothing at home.** A name must lead to public addresses alone. With IPv6 a device at home may have a public one, so the proxy also refuses what shares the Mac's own first 56 bits (24 for IPv4), and `64:ff9b::/96`, where a private IPv4 address may stand. A name for the home's own public IPv4 address is not known for what it is: one `GET` without a password may reach the router's public side.
+- **A link made for one person or one use** is refused: to open it may confirm, join, pay or unsubscribe. The rule looks for words (`reset`, `verify`, `invite`, `unsubscribe`), for known invitation hosts and for long random parts. It cannot know them all: the words are English but for a dozen, and a one-time link with a short plain address passes. It also refuses some ordinary pages, 33 of 1,441 public addresses it was measured on.
+- **What the site learns:** the address, the home's internet address and the time, as when somebody at home taps the link, and the name `Klepa`. It gets no cookie, no referrer and no language. The marks a share adds (`utm_source`, `igsh`, `fbclid`) are taken off first.
+- **Limits:** 2 MB as sent and 4 MB unpacked, of which what came in time is read; HTML only. Posts on X, TikTok and Reddit are asked for at the site's own address for embedding, which answers in JSON. No script runs.
+- **What is kept:** nothing. The words are in memory. `event_log` gets how a look ended, how long it took, and a short hash of the host, against which a guess can be checked. Without a working sandbox nothing is opened.
+
 ## Modules
 
 Code: `klepa_core/modules/`, the tool `module` in `klepa_core/host/tools.py`, `_offer_search` and `_own_turn` in `klepa_core/host/adapter.py`, `withoutOutside` and `unmaskArgs` in the adapter plugin, `module_profile` in `klepa_core/processing/sandbox.py` (#635). For who writes one: [Writing a module](modules.md). The commands: [configuration](configuration.md#commands).
