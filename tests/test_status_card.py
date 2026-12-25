@@ -142,6 +142,7 @@ async def test_a_dead_button_on_the_card_shows_the_status_and_does_nothing_else(
     """The Mac was off for a week, or a restore voided the buttons: the card must never have only dead ones."""
 
     class Paused:
+        gave_up = False
         paused, state, pauses = False, GatewayState.RUNNING, 0
 
         def pause(self):
@@ -503,6 +504,7 @@ async def test_after_a_restore_a_new_card_comes_once_klepa_runs(stand):
     statuscard.restored(stand.conn)
 
     class Host:
+        gave_up = False
         paused, state = False, GatewayState.STARTING
 
     stand.again()
@@ -533,6 +535,7 @@ async def test_a_card_made_during_a_start_is_edited_once_klepa_is_up(stand):
     """After a boot late in the morning, or a press of Resume, it would say "is starting" until the next day."""
 
     class Host:
+        gave_up = False
         paused, state = False, GatewayState.STARTING
 
     stand.again().supervisor = Host()

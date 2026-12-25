@@ -74,7 +74,8 @@ DEFAULT_LIMITS: dict[str, float] = {
     "repair_gave_up": 0,
     "voice_no_transcript": 0,  # #392: once per voice note, by its marker
 }
-WITH_RESUME = ("host_crashes_go_on",)  # its text says to press Resume: the button hangs under it
+# their texts say to press Resume: the button hangs under them (#904)
+WITH_RESUME = ("host_crashes_go_on", "repair_gave_up", "channel_lost_paused", "host_model_auth")
 DOCUMENTS_GRACE_SECONDS = 300.0
 DENIED = (errno.EPERM, errno.EACCES)
 FULL = (errno.ENOSPC, errno.EDQUOT)

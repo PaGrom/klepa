@@ -548,6 +548,7 @@ service_bot_refused = "⚠️ The service bot is off: Telegram refuses its token
 service_bot_taken = "⚠️ Another program reads the service bot's messages, so its buttons and /status do not work. Alerts still go out. Stop the other program, or give it a bot of its own."
 service_bot_unread = "⚠️ The service bot is off: its token file cannot be read, or others can read it. Alerts about Klepa do not reach you. Put the bot's token from @BotFather in\n{path}\n(only you may read the file: chmod 600), then run\n{klepa} service restart --config {config}"
 service_bot_same = "⚠️ The service bot is off: it was given the family bot's token, and it needs a bot of its own. Alerts about Klepa do not reach you. Make another bot with @BotFather, put its token in\n{path}\nand run\n{klepa} service restart --config {config}"
+service_bot_unbound = "🔔 The service bot does not know you yet, so my alerts do not reach you. To connect it, run these commands on my Mac, one after another. The first one stops me, the last one starts me again:\n{klepa} service uninstall --config {config}\n{klepa} service-bot bind --config {config}\n{klepa} service install --config {config}\nThe second one shows a link: open it from your Telegram, press Start, then confirm on the Mac."
 service_mark = "🔧 System · "
 
 # Words that name no thing: glue, days, and what every request or item is about. A person who says only these named

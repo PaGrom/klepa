@@ -380,6 +380,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "service_bot_taken": (),
     "service_bot_unread": ("path", "klepa", "config"),
     "service_bot_same": ("path", "klepa", "config"),
+    "service_bot_unbound": ("klepa", "config"),  # #903: so does this one
     "upgrade_button": (),
     "upgrade_later_button": (),
     "upgrade_starting": ("version",),

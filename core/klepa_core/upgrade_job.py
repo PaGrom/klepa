@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo
 from . import __version__
 from .aio import sleep_or_stop
 from .config import Config
-from .db import owner_service_chat
+from .db import owner_service_chat, transaction
 from .events import EventLog
 from .gatekeeper.outbox import Outbox
 from .instance import label
@@ -71,6 +71,7 @@ def running(cfg: Config) -> bool:
 
 
 NEWS_NAME = "upgrade_news.json"  # what an upgrade could not tell the owner itself (#841)
+NEWS_WITH_RESUME = "upgrade_done_paused"  # Core tells this one, not the upgrade: only Core can hang a button under it
 NEWS_SECONDS = 30.0
 NEWS_OLD_SECONDS = 7 * 86_400.0  # nobody could be told for a week: it is no news any more
 
@@ -92,6 +93,8 @@ class News:
         self.cfg, self.conn, self.outbox, self.events, self.clock = cfg, conn, outbox, events, clock
         self.path = cfg.data_dir / NEWS_NAME
         self._unread = False
+        self.with_resume: Callable[[str, int, str], bool] | None = None  # as for an alert that names Resume (#904)
+        self.paused: Callable[[], bool] = lambda: True  # whether Klepa still is, for the word that says so
 
     def tell(self) -> bool:
         """What was kept is queued now, and its file goes. Not while an upgrade runs: a rollback would undo it."""
@@ -111,14 +114,23 @@ class News:
             news = json.loads(kept)
             at = float(news["at"])
             fresh = self.clock() - at < NEWS_OLD_SECONDS
-            text = self._text(str(news["key"]), dict(news["values"])) if fresh else None
+            named = str(news["key"])
+            if named == NEWS_WITH_RESUME and not self.paused():  # the owner pressed Resume meanwhile
+                named = "upgrade_done"
+            text = self._text(named, dict(news["values"])) if fresh else None
         except (ValueError, KeyError, TypeError, OverflowError) as exc:
             self.events.log("upgrade_news_unread", {"error": type(exc).__name__})
             self.path.unlink(missing_ok=True)
             return False
-        told = text is not None and self.outbox.enqueue_text(f"upgrade_news:{at}", chat, text)
+        told = text is not None and self._queue(f"upgrade_news:{at}", chat, text, named == NEWS_WITH_RESUME)
         self.path.unlink(missing_ok=True)
         return told
+
+    def _queue(self, key: str, chat: int, text: str, resume: bool) -> bool:
+        if not resume or self.with_resume is None:
+            return self.outbox.enqueue_text(key, chat, text)
+        with transaction(self.conn):
+            return self.with_resume(key, chat, text)
 
     def _text(self, key: str, values: dict[str, object]) -> str | None:
         """None for a word that is true no more: another version runs by now."""

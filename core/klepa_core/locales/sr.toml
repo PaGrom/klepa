@@ -480,7 +480,7 @@ alert_spool_held = "⚠️ Poruku koju je porodični bot sačuvao dok Jezgro nij
 alert_tools_missing = "⚠️ Klepa je upravo nekome odgovorila bez dela svojih alata ({tools}), pa je možda rekla da nešto ne može da nađe ili zabeleži. Sa sledećom porukom pokušava ponovo. Ako se ponovi, proveri gateway:\n{klepa} host status --config {config}"
 alert_tabs_unbound = "⚠️ OpenClaw mi više ne dozvoljava da spojim moju karticu i ostatak četa u jedan razgovor. Za mene je to i dalje jedan razgovor, ali u mojoj kartici odgovori stižu malo kasnije. Ništa se ne gubi."
 alert_host_update_unread = "⚠️ Host je predao nešto što Core nije mogao da pročita ({shape}), pa niko nije odgovorio. Možda je ažuriranje gateway-a promenilo format četova."
-alert_host_model_auth = "⚠️ Model nije prihvatio prijavu: dok ponovo ne proradi, ljudi dobijaju fiksni odgovor. Pokreni\n{klepa} host login --config {config}\nnovi setup-token za Claude, ili se ponovo prijavi na ChatGPT. Ako je host zaustavljen, pritisni Resume."
+alert_host_model_auth = "⚠️ Model nije prihvatio prijavu: dok ponovo ne proradi, ljudi dobijaju fiksni odgovor. Pokreni\n{klepa} host login --config {config}\nnovi setup-token za Claude, ili se ponovo prijavi na ChatGPT. Ako je host zaustavljen, pritisni „Nastavi”."
 alert_host_model_unavailable = "⚠️ Model nije odgovorio na početnu proveru ({reason}). Host ipak radi: na svaku poruku ljudi dobijaju izvinjenje dok model ponovo ne odgovori."
 alert_egress_failed = "⚠️ Proksi za odlazni saobraćaj ne može da se pokrene. Host ne može da dođe do modela."
 alert_processing_unavailable = "⚠️ Prilozi se čuvaju, ali se ne čitaju ({missing}). Čekaju: kada se instalira ono što nedostaje i jezgro ponovo pokrene, biće pročitani."
@@ -571,6 +571,7 @@ service_bot_refused = "⚠️ Servisni bot ne radi: Telegram ne prihvata njegov 
 service_bot_taken = "⚠️ Poruke servisnog bota čita drugi program, pa njegova dugmad i /status ne rade. Upozorenja i dalje stižu. Zaustavi taj program ili mu daj posebnog bota."
 service_bot_unread = "⚠️ Servisni bot ne radi: fajl sa njegovim tokenom ne može da se pročita ili ga mogu čitati drugi. Upozorenja o Klepi ne stižu do tebe. Upiši token bota od @BotFather u\n{path}\n(samo ti smeš da čitaš fajl: chmod 600) i pokreni\n{klepa} service restart --config {config}"
 service_bot_same = "⚠️ Servisni bot ne radi: dobio je token porodičnog bota, a treba mu poseban bot. Upozorenja o Klepi ne stižu do tebe. Napravi još jednog bota kod @BotFather, upiši njegov token u\n{path}\ni pokreni\n{klepa} service restart --config {config}"
+service_bot_unbound = "🔔 Servisni bot te još ne poznaje, pa moja upozorenja ne stižu do tebe. Da ga povežeš, pokreni ove komande na mom Mac-u, jednu za drugom. Prva me zaustavlja, poslednja me ponovo pokreće:\n{klepa} service uninstall --config {config}\n{klepa} service-bot bind --config {config}\n{klepa} service install --config {config}\nDruga prikazuje link: otvori ga sa svog Telegrama, pritisni Start i potvrdi na Mac-u."
 service_mark = "🔧 Sistem · "
 
 # Words that name no thing: glue, days, and what every request or item is about. A person who says only these named
