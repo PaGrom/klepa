@@ -88,6 +88,11 @@ def spending(phase: str) -> Iterator[None]:
 def split_start(cfg: Any, begun: float) -> None:
     """Core's first start is a part of the test's own time: `begun` is when it began, by the clock on the wall."""
     rows = query(cfg, "SELECT at FROM event_log WHERE kind = 'channel_opened' ORDER BY id LIMIT 1")
+    turns = (
+        "SELECT r.reached_model_at - m.created_at AS s FROM host_run r JOIN host_message m ON m.id = r.host_message_id "
+        "WHERE m.kind = 'text' AND r.reached_model_at IS NOT NULL AND r.run_id NOT LIKE 'replay-%'"
+    )
+    SPENT["to the model"] = [float(row["s"]) for row in query(cfg, turns)]
     if rows:
         start = datetime.fromisoformat(rows[0]["at"]).timestamp() - begun
         SPENT["start"], SPENT["test"] = start, SPENT.get("test", 0.0) - start
@@ -102,6 +107,12 @@ def table(tests: list[tuple[str, float, dict[str, Any]]]) -> list[str]:
         numbers = "".join(f"{spent.get(phase, 0.0):9.0f}" for phase in PHASES)
         left = f"  (left none: {spent['left']})" if spent.get("left") else ""
         lines.append(f"{seconds:6.0f}{numbers}  {'kept' if spent.get('kept') else 'own '}  {name}{left}")
+    waits = sorted(wait for _, _, spent in tests for wait in spent.get("to the model", ()))
+    if waits:  # how a busy Mac shows in Klepa itself: from a person's text to the model's request
+        half, tenth = waits[len(waits) // 2], waits[len(waits) * 9 // 10]
+        lines.append(
+            f"a text reached the model after {half:.1f} s, one in ten after {tenth:.1f} s ({len(waits)} texts)"
+        )
     return lines
 
 
