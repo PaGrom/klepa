@@ -444,3 +444,56 @@ def test_a_day_kept_private_of_a_thing_only_renamed(fb, statement, named):  # no
     say = call(fb, "remember", day).get("say") or ""
     assert (f"{visit} (" in say) is named
     assert not [one for one in others if f"{one} (" in say]
+
+
+def gathered(fb, text, *, by_other=True):  # noqa: F811
+    """The letter lies in "Health" with a recipe, whose filing made this."""
+    conn = fb[0].conn
+    paper(fb)
+    store(conn, "ev-other", "owner", "other.pdf")
+    thing = call(fb, "matter", {"title": "Health", "records": ["ev-doc", "ev-other"]})["id"]
+    made = call(fb, "plan", {"text": text, "date": "2027-02-01", "matter": thing})["id"]
+    if by_other:
+        filing_run(conn, "ev-other", run_id="fil-2")
+        filing = conn.execute("SELECT extraction_id FROM filing WHERE evidence_id = 'ev-other'").fetchone()[0]
+        conn.execute("INSERT INTO filing_effect(filing_id, kind, item_id, created_at) VALUES (?, 'added', ?, 1)",
+                     (filing, int(made[1:])))  # fmt: skip
+    statement = "The surgery of the dentist is in room 12"
+    return made, call(fb, "remember", ROOM | {"private": True, "statement": statement})["say"]
+
+
+def test_another_papers_number_in_the_same_thing_is_not_named(fb):  # noqa: F811
+    """#983: the recipe's 12 drops are not the room, and "just that" would be taken out of them."""
+    made, say = gathered(fb, "Take 12 drops")
+    assert f"{made} (" not in say
+
+
+@pytest.mark.parametrize(("text", "by_other"), [("Up to the floor, 12", True), ("Surgery 12", True), ("Up, 12", False)])
+def test_what_may_be_the_letters_too_still_is(fb, text, by_other):  # noqa: F811
+    """Better one named too many than the private one left standing."""
+    made, say = gathered(fb, text, by_other=by_other)
+    assert f"{made} (" in say
+
+
+@pytest.mark.parametrize("by", ["filing", "fact"])
+def test_a_thing_both_papers_made_is_the_letters_too(fb, by):  # noqa: F811
+    conn = fb[0].conn
+    made, _ = gathered(fb, "Up, 12")
+    if by == "filing":
+        conn.execute("INSERT INTO filing_effect(filing_id, kind, item_id, created_at) SELECT extraction_id, 'closed', "
+                     "?, 1 FROM filing WHERE evidence_id = 'ev-doc'", (int(made[1:]),))  # fmt: skip
+    else:
+        conn.execute("UPDATE item SET fact_key = (SELECT key FROM fact WHERE source_evidence_id = 'ev-doc')")
+    assert f"{made} (" in call(fb, "remember", ROOM | {"private": True})["say"]
+
+
+def test_what_was_planned_from_another_papers_fact_is_that_papers(fb):  # noqa: F811
+    conn = fb[0].conn
+    made, say = gathered(fb, "Take 12 drops", by_other=False)
+    assert f"{made} (" in say
+    conn.execute(
+        "INSERT INTO fact(key, version, space_id, statement, status, source_kind, source_evidence_id, quote, "
+        "derived_under_external, created_by, created_at) "
+        "VALUES ('fact:x', 1, 'shared', 's', 'extracted', 'record', 'ev-other', 'q', 0, 'owner', 1)")  # fmt: skip
+    conn.execute("UPDATE item SET fact_key = 'fact:x'")
+    assert f"{made} (" not in call(fb, "remember", ROOM | {"private": True})["say"]

@@ -1345,7 +1345,7 @@ def test_a_document_the_person_made_an_item_for_is_not_told(scene, link):
     if link == "thing":
         thing = scene.conn.execute(
             "INSERT INTO matter(space_id, title, state, created_by, created_at, updated_at) "
-            "VALUES ('shared', 'flat', 'open', 'owner', 1, 1)").lastrowid  # fmt: skip
+            "VALUES ('shared', 'flat', 'open', 'owner', ?, 1)", (NOW - 150,)).lastrowid  # fmt: skip
         scene.conn.execute("INSERT INTO matter_record VALUES (?, ?, 'owner', ?)", (thing, record, NOW))
     item = matters.new_item(scene.conn, space_id="shared", created_by="owner", text="pay", on_date=date(2027, 1, 20),
                             rule=Rule("once"), todo=True, kind="due", now=NOW - 100,
@@ -1880,3 +1880,83 @@ def test_a_thing_of_two_effects_and_one_of_them_broken(scene, monkeypatch):
     assert "play" in text
     assert "heating" not in text
     assert [row["which"] for row in logged(scene, "notice_set_aside")] == [[1, 2]]
+
+
+# ---- #983: in the same thing is not about the same paper -------------------------------------------------------------
+def thing_with(scene, *records, made=NOW - 150, title="flat"):
+    thing = matters.new_matter(scene.conn, space_id="shared", title=title, notes="", created_by="owner", now=made)
+    for record in records:
+        matters.link_record(scene.conn, thing, record, "owner", NOW - 150)
+    return thing
+
+
+def item_in(scene, thing, text="call the plumber", day=date(2027, 1, 20), made=NOW - 100, **more):
+    item = matters.new_item(scene.conn, space_id="shared", created_by="member", text=text, on_date=day,
+                            rule=Rule("once"), todo=True, kind="task", now=made, source="person")  # fmt: skip
+    matters.update_item(scene.conn, item, made, matter_id=thing, **more)
+    return item
+
+
+@pytest.mark.parametrize("old", ["an older thing", "one that holds another paper"])
+@pytest.mark.parametrize("day", [date(2027, 1, 20), None])
+def test_an_item_of_another_matter_in_the_same_thing_hides_no_failure(scene, old, day):
+    """The paper was put with the flat's others; then somebody planned the plumber there."""
+    record = failed(scene)
+    if old == "an older thing":
+        thing = thing_with(scene, record, made=NOW - 90000)
+    else:
+        store(scene.conn, "lease", "owner", "lease.pdf")
+        thing = thing_with(scene, "lease", record)
+    item_in(scene, thing, day=day)
+    assert scene.notices.unfiled() == 1
+
+
+def test_an_item_in_a_new_thing_of_what_came_in_one_message_is_the_papers(scene):
+    """Two pages of an album, neither read: the person named the day themselves."""
+    first, second = failed(scene, at="reading"), failed(scene, at="reading")
+    answered(scene, first, at=NOW - 3000)
+    scene.conn.execute("INSERT INTO host_message_item(host_message_id, position, evidence_id) "
+                       "SELECT host_message_id, 2, ? FROM host_message_item", (second,))  # fmt: skip
+    item_in(scene, thing_with(scene, first, second), "pay heating")
+    assert scene.notices.unfiled() == 0
+
+
+@pytest.mark.parametrize("by", ["fact", "text", "period", "end"])
+def test_an_item_there_on_a_day_the_paper_names_is_the_papers(scene, by):
+    record = failed(scene)
+    thing = thing_with(scene, record, made=NOW - 90000)
+    item = item_in(scene, thing, "pay heating", date(2027, 1, 10) if by in ("period", "end") else date(2027, 1, 20))
+    if by == "period":
+        scene.conn.execute(
+            "INSERT INTO due_period(item_id, cycle, due_on, state, made_by, created_at, updated_at) "
+            "VALUES (?, '2027-01-10', '2027-01-20', 'open', 'rule', 1, 1)", (item,))  # fmt: skip
+    if by == "end":
+        scene.conn.execute("UPDATE item SET end_date = '2027-01-20' WHERE id = ?", (item,))
+    if by == "text":
+        scene.conn.execute("INSERT INTO evidence_text VALUES (?, 1, 'pay by 20.01.2027', 'model', 1, NULL)", (record,))
+    else:
+        names_the_20th(scene, record)
+    scene.clock.now += 1800  # past the wait for a text nobody looked at
+    assert scene.notices.unfiled() == 0
+
+
+def names_the_20th(scene, record):
+    scene.conn.execute(
+        "INSERT INTO fact(key, version, space_id, statement, field_kind, field_value, status, source_kind, "
+        "source_evidence_id, quote, derived_under_external, created_by, created_at) VALUES "
+        "('fact:x', 1, 'shared', 's', 'date.due', '2027-01-20', 'extracted', 'record', ?, 'q', 0, 'owner', 1)",
+        (record,),
+    )
+
+
+@pytest.mark.parametrize("why", ["it was there before the paper", "the date was put right since"])
+def test_that_day_silences_nothing_when(scene, why):
+    record = failed(scene)
+    thing = thing_with(scene, record, made=NOW - 90000)
+    names_the_20th(scene, record)
+    if why == "it was there before the paper":
+        item_in(scene, thing, made=NOW - 80000)
+    else:
+        item_in(scene, thing)
+        scene.conn.execute("UPDATE fact SET superseded_by = id")
+    assert scene.notices.unfiled() == 1

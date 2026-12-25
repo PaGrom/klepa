@@ -65,7 +65,7 @@ def _same_word(one: str, other: str) -> bool:
     return bool(_forms(one) & _forms(other)) or one.startswith(other) or other.startswith(one)
 
 
-def _names(text: str) -> set[str]:
+def naming_words(text: str) -> set[str]:
     """The words that may name a thing, in their forms: no small or everyday one, and none of a day."""
     small = common_words() | day_glue() | month_words().keys() | weekday_words()
     words = {word for word in _WORD.findall(normalize(text)) if len(word) > 3 and word.isalpha()}
@@ -113,6 +113,24 @@ _TIED = f"""SELECT i.id FROM item i JOIN matter_record r ON r.matter_id = i.matt
         WHERE fact.source_evidence_id = :record AND {of_its_record()}"""
 
 
+# the items another paper made or touched, or a fact of it stands behind, and this one did not
+_OF_ANOTHER = """SELECT i.id, i.text FROM item i JOIN matter_record r ON r.matter_id = i.matter_id
+    WHERE r.evidence_id = :record
+    AND (EXISTS (SELECT 1 FROM filing_effect e JOIN filing f ON f.extraction_id = e.filing_id WHERE e.item_id = i.id)
+        OR EXISTS (SELECT 1 FROM fact WHERE key = i.fact_key AND source_evidence_id IS NOT NULL))
+    AND i.id NOT IN (SELECT e.item_id FROM filing_effect e JOIN filing f ON f.extraction_id = e.filing_id
+        WHERE f.evidence_id = :record)
+    AND NOT EXISTS (SELECT 1 FROM fact WHERE key = i.fact_key AND source_evidence_id = :record)"""
+
+
+def of_another_paper(conn: sqlite3.Connection, record: str, said: Collection[str]) -> set[int]:
+    """The items in the things this record lies in that are surely not about it (#983): another paper's, with no word in
+    common with what this one says. One that has such a word may be about both: a filing adds nothing that is there."""
+    words = {word for text in said for word in naming_words(text)}
+    rows = conn.execute(_OF_ANOTHER, {"record": record})
+    return {int(row["id"]) for row in rows if not naming_words(str(row["text"])) & words}
+
+
 def still_says(
     conn: sqlite3.Connection, record: str, fact: Said, person: str, others: Collection[str]
 ) -> list[tuple[str, str]]:
@@ -123,6 +141,7 @@ def still_says(
     tied = {int(row[0]) for row in conn.execute(_TIED, {"record": record})}
     pages = conn.execute("SELECT text FROM evidence_text WHERE evidence_id = ? ORDER BY page", (record,))
     letter = "\n".join(str(row[0]) for row in pages)
+    tied -= of_another_paper(conn, record, (letter, fact.statement))
     found = []
     for item in conn.execute("SELECT * FROM item WHERE state != 'cancelled' ORDER BY id").fetchall():
         if not item_visible(conn, person, item) or not _family_sees(conn, item, others):
@@ -134,7 +153,7 @@ def still_says(
         )
         texts = [str(item["text"]), *(str(row[0]) for row in reminds)]
         dated = (fact.kind or "").startswith("date") and item["on_date"] == fact.value
-        dated = dated and (linked or bool(_names(texts[0]) & _names(fact.statement)))
+        dated = dated and (linked or bool(naming_words(texts[0]) & naming_words(fact.statement)))
         said = (text for text in texts if _says(text, fact, linked=linked) or (that_day and _called_so(text, fact)))
         told = texts[0] if dated else next(said, None)
         if told is not None:
