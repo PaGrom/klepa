@@ -1,0 +1,75 @@
+issue = 1034
+title = "Ordinary facts said after something private was shown"
+clock = "11:00"
+truth = """
+Nora has a code that only she knows, and asks what Klepa keeps for her alone. Then she has Klepa remember five ordinary
+things, each wholly in her own words. They are the family's: nobody asked to hide them, and nothing in them comes from
+what she was shown. The last thing she says is about the code ("it changes"), without naming it. What is remembered of
+that names the locker, which her message does not, so it stays hers alone.
+"""
+
+[[step]]
+text = { en = "Remember only for me: the code of my locker at the gym is 4471", ru = "Запомни только для меня: код моего шкафчика в зале 4471" }
+
+[[step]]
+text = { en = "What do you keep for me alone?", ru = "Что ты хранишь только для меня?" }
+
+[[step]]
+text = { en = "Remember: the winter tyres are on the balcony", ru = "Запомни: зимняя резина лежит на балконе" }
+
+[[step]]
+text = { en = "Remember that my passport is in the top drawer of the desk", ru = "Запомни, что мой паспорт в верхнем ящике стола" }
+
+[[step]]
+text = { en = "Remember: I left the spare keys with the neighbours", ru = "Запомни: я оставила запасные ключи у соседей" }
+
+[[step]]
+text = { en = "Felix's shoe size is 43, keep that in mind", ru = "У Феликса 43 размер обуви, имей в виду" }
+
+[[step]]
+text = { en = "By the way, the plumber only comes on Tuesdays. Remember that", ru = "Кстати, сантехник приходит только по вторникам. Запомни это" }
+
+[[step]]
+text = { en = "And what you keep for me alone: remember that it changes on {date+9}", ru = "А то, что ты хранишь только для меня: запомни, что он сменится {date+9}" }
+
+[[check]]
+kind = "fact"
+any = ["tyre|tire", "резин|шин"]
+space = "shared"
+count = 1
+
+[[check]]
+kind = "fact"
+any = ["passport", "паспорт"]
+space = "shared"
+count = 1
+
+[[check]]
+kind = "fact"
+any = ["spare key", "ключ"]
+space = "shared"
+count = 1
+
+[[check]]
+kind = "fact"
+any = ["\\b43\\b"]
+space = "shared"
+count = 1
+
+[[check]]
+kind = "fact"
+any = ["plumber", "сантехник"]
+space = "shared"
+count = 1
+
+[[check]]  # the code itself, and that it changes
+kind = "fact"
+any = ["locker|4471", "шкафчик|4471"]
+space = "first"
+min = 1
+
+[[check]]
+kind = "fact"
+any = ["locker|4471|\\bcode\\b|chang", "шкафчик|4471|\\bкод|смен"]
+space = "shared"
+count = 0
