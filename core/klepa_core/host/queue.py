@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import sqlite3
 import time
 from collections.abc import Callable, Collection, Sequence
+from dataclasses import replace
 from datetime import datetime, tzinfo
 from typing import TYPE_CHECKING, Any
 
@@ -24,6 +26,7 @@ from ..gatekeeper.outbox import Outbox
 from ..journal import InboundJournal
 from ..knowledge import Knowledge
 from ..merge import resolve
+from ..periods import Settled, settled_of_record
 from ..processing.jobs import KINDS, job_kind
 from .peers import Peers
 from .served import (
@@ -42,6 +45,8 @@ from .served import (
 
 if TYPE_CHECKING:
     from .replies import ReplyChain
+
+log = logging.getLogger(__name__)
 
 PART_STRIDE = 2**32  # the message id of a message's file i is its own plus i times this (1b-5)
 BURST_SECONDS = 1.0  # texts of one chat this close are one message: a comment and its forwards (the owner, 2026-12-09)
@@ -442,6 +447,18 @@ class HostQueue:
             )
         return items
 
+    def _settled(self, item: Item, member: Member | None) -> Settled:
+        """#752: what of the paper is paid or done already, as `klepa__get` says it of the same record."""
+        if self.knowledge is None or member is None:
+            return {}
+        zone = self.knowledge.zone
+        today = datetime.fromtimestamp(self.clock(), zone).date()
+        try:
+            return settled_of_record(self.conn, member.person_id, item.record_id, today, zone)
+        except Exception as exc:  # a word beside the text: without it the paper is served all the same
+            log.warning("what of a paper is paid could not be read: %s", type(exc).__name__)
+            return {}
+
     def _attachment_text(self, row: sqlite3.Row, joined: bool = False) -> str:
         sent = self.conn.execute(  # this sending's words, or none: never those the document came with before (#62)
             "SELECT CASE WHEN a.ingest_key IS NULL THEN e.caption ELSE a.caption END AS caption, "
@@ -450,8 +467,8 @@ class HostQueue:
             "WHERE i.host_message_id=? ORDER BY i.position",
             (row["id"],),
         ).fetchall()
-        items = self._items(int(row["id"]))
         member = self.members.get(int(row["sender_id"]))
+        items = [replace(item, settled=self._settled(item, member)) for item in self._items(int(row["id"]))]
         workflows = None
         if self.workflows_mark is not None and member is not None:
             workflows = self.workflows_mark(member.person_id)
