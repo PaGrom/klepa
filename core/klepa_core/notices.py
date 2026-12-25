@@ -347,6 +347,9 @@ class Notices:
 
         with suppress(Exception):
             return tell(effects)
+        effects = [row for row in effects if int(row["id"]) not in self._told(person)]
+        if not effects:  # it went, and what failed came after
+            return 1
         good: list[sqlite3.Row] = []
         for rows in _by_thing(effects):
             try:
@@ -1023,6 +1026,11 @@ class Notices:
                     self._catchup_text(some)
                 except Exception as exc:
                     broken(some, exc)
+            ours = [row for row in ours if int(row["id"]) not in aside]
+            try:
+                self._caught_up(ours)
+            except Exception as exc:  # each can be told, and all of them cannot
+                broken(ours, exc)
         return [row for row in ours if int(row["id"]) not in aside], [r for r in rows if int(r["id"]) not in aside]
 
     def _caught_up(self, ours: list[sqlite3.Row]) -> str:
@@ -1037,9 +1045,9 @@ class Notices:
             self.conn.execute(
                 "SELECT COUNT(*) FROM filing f JOIN evidence e ON e.id = f.evidence_id WHERE f.fresh = 0 "
                 "AND f.state = 'done' AND (f.extraction_id IN (SELECT value FROM json_each(?)) "
-                "OR e.space_id IN ('shared', ?)) AND f.ended_at > COALESCE((SELECT MAX(n.created_at) "
+                "OR (e.space_id IN ('shared', ?) AND f.ended_at > COALESCE((SELECT MAX(n.created_at) "
                 "FROM filing_notice n JOIN outbound o ON o.idempotency_key = n.outbound_key "
-                "WHERE n.mode = 'catchup'), 0)",
+                "WHERE n.mode = 'catchup'), 0)))",
                 (json.dumps(sorted(told)), f"personal:{self.owner}"),
             ).fetchone()[0]
         )

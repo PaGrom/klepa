@@ -1817,3 +1817,66 @@ def test_the_catch_up_goes_without_one_broken_elsewhere(scene, monkeypatch, wher
     assert "3 dates" in first
     assert ["dentist" in text for text in later] == ([True] if where == "_catchup_text" else [])
     assert [row["which"] for row in logged(scene, "notice_set_aside")] == [[2]]
+
+
+def test_an_error_after_the_message_went_is_no_broken_notice(scene, monkeypatch):
+    for name in ("play", "choir"):
+        effect(scene, filed(scene, "owner"), "added", dated(scene, name))
+    breaks(scene, monkeypatch)
+    log = scene.notices.events.log
+    monkeypatch.setattr(
+        scene.notices.events, "log", lambda kind, *data: 1 / 0 if kind == "filing_told" else log(kind, *data)
+    )
+    for _ in range(2):
+        scene.notices.tick()
+    assert len(messages(scene)) == 1
+    assert logged(scene, "notice_set_aside") == []
+    assert scene.notices.alerts.raised == []
+
+
+def test_the_catch_up_that_cannot_be_made_of_things_that_can(scene, monkeypatch):
+    """Set aside like a fresh one, not tried for ever as a failing step."""
+    for name in ("play", "choir"):
+        silent(scene, "added", dated(scene, name))
+    breaks(scene, monkeypatch)
+    lines = scene.notices._lines
+    monkeypatch.setattr(
+        scene.notices, "_lines", lambda who, by, rows, *more: 1 / 0 if len(rows) > 1 else lines(who, by, rows, *more)
+    )
+    for _ in range(2):
+        scene.notices.tick()
+    assert messages(scene) == []
+    assert [row["which"] for row in logged(scene, "notice_set_aside")] == [[1, 2]]
+    assert logged(scene, "notices_failed") == []
+
+
+def test_the_catch_up_of_one_set_aside_counts_its_documents(scene, monkeypatch):
+    things = [dated(scene, f"thing {n}") for n in range(7)]
+    for thing in things:
+        silent(scene, "added", thing)
+    with monkeypatch.context() as broken:
+        breaks(scene, broken, *things[4:])
+        scene.notices.tick()
+    scene.clock.now += 60
+    scene.notices.tick()
+    _, later = (text for _, text, _ in messages(scene))
+    assert later.startswith("I went through the old documents: 3.")
+
+
+def test_a_thing_of_two_effects_and_one_of_them_broken(scene, monkeypatch):
+    """It is told whole or not at all."""
+    item, row = bill(scene)
+    filing = filed(scene, "owner")
+    effect(scene, filing, "added", item)
+    effect(scene, filing, "period", item, row)
+    effect(scene, filed(scene, "owner"), "added", dated(scene, "play"))
+    breaks(scene, monkeypatch)
+    plain = scene.notices._plain
+    monkeypatch.setattr(
+        scene.notices, "_plain", lambda row, *a, **k: 1 / 0 if row["kind"] == "period" else plain(row, *a, **k)
+    )
+    scene.notices.tick()
+    [(_, text, _)] = messages(scene)
+    assert "play" in text
+    assert "heating" not in text
+    assert [row["which"] for row in logged(scene, "notice_set_aside")] == [[1, 2]]
