@@ -213,6 +213,24 @@ def delete_jobs(call: Call, layout: HostLayout) -> bool:
     return _delete_listed(call, layout, lambda key: key.startswith(JOB_SESSIONS), again=DELETE_AGAIN_SECONDS)
 
 
+LINK_SESSIONS = "agent:main:klepa-link:"  # turns.link_key: the runs that read a page (#737)
+
+
+def delete_links(call: Call, layout: HostLayout) -> list[int] | None:
+    """Delete the sessions of an earlier Core's runs that read a page, with their transcripts: the messages they were
+    for, or None when one is left."""
+    found: list[str] = []
+
+    def takes(key: str) -> bool:
+        if key.startswith(LINK_SESSIONS):
+            found.append(key.removeprefix(LINK_SESSIONS))
+        return key.startswith(LINK_SESSIONS)
+
+    if not _delete_listed(call, layout, takes, again=DELETE_AGAIN_SECONDS):
+        return None
+    return [int(message) for message in found if message.isdecimal()]
+
+
 PROBE_SESSIONS = (":klepa-probe:", ":klepa-modelprobe:")  # supervisor.Supervisor._issue_probe: the start gate's
 
 

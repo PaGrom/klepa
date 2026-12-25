@@ -151,6 +151,7 @@ class HostQueue:
         self.nudge_text: Callable[[int], str] | None = None  # bills PR 2b: a morning's bill nudge's message
         self.forget_text: Callable[[int], str] | None = None  # #627: a look through a member's notes
         self.filing_text: Callable[[int], str] | None = None  # bills PR 2a: a record's filing's message
+        self.link_text: Callable[[int], str | None] | None = None  # a page's reader's (#737)
         self.reminder_text: Callable[[int], str | None] | None = None  # a reminder message's turn (2026-12-18)
         self.files_records = False  # bills PR 2a: a reader files what comes, and the served text says so (#641)
         self.workflows_mark: Callable[[str], str | None] | None = None  # stage 5: a person's document workflows
@@ -293,6 +294,10 @@ class HostQueue:
             )
 
         return self._background(peer, bind)
+
+    def add_link(self, peer: int) -> int:
+        """The message of a run that reads a page (#737): the page itself is in nobody's table (links/reader.py)."""
+        return self._background(peer)
 
     def _background(self, peer: int, bind: Callable[[int], None] | None = None) -> int:
         now = self.clock()
@@ -613,6 +618,8 @@ class HostQueue:
     def background_text(self, host_message_id: int) -> str | None:
         """A background unit's text (a reading, an extraction, an imported group, a reminder or a Monday summary), as
         Core hands it to the gateway's agent RPC (1b-4); None otherwise."""
+        if self.link_text is not None and (page := self.link_text(host_message_id)) is not None:  # #737
+            return page
         reading = self.conn.execute(
             "SELECT evidence_id, page FROM reading WHERE host_message_id=?", (host_message_id,)
         ).fetchone()

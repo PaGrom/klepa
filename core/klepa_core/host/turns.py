@@ -33,6 +33,12 @@ def say_key(host_message_id: int) -> str:
     return f"agent:main:klepa-say:{host_message_id}"
 
 
+def link_key(host_message_id: int) -> str:
+    """The gateway's session of one run that reads a page (#737): never on a person's own agent, whose notes it would
+    see."""
+    return f"agent:main:klepa-link:{host_message_id}"
+
+
 def job_key(host_message_id: int) -> str:
     """The gateway's session of one background job: its own, deleted after it (spec §11)."""
     return f"agent:main:klepa-job:{host_message_id}"
@@ -95,6 +101,7 @@ class TurnRegistry:
                 (clock() - NEXT_ATTEMPT_SECONDS,),
             )
         }
+        self.is_link: Callable[[int], bool] | None = None  # is a background message a page's reader's (#737)?
         self._send_refused: dict[str, None] = {}  # runs whose answer Telegram refused (#797)
         self._given_up: set[str] = set()  # runs Core ended itself, and no hook has reported the end of (#346)
         self.prune()
@@ -280,7 +287,10 @@ class TurnRegistry:
             return None
         message = int(row[2])
         words = self.conn.execute("SELECT 1 FROM reminder_words WHERE host_message_id = ?", (message,)).fetchone()
-        if session_key != (job_key(message) if words is None else self.say_key(message)):  # its own kind's (#440)
+        own = job_key(message) if words is None else self.say_key(message)
+        if self.is_link is not None and self.is_link(message):
+            own = link_key(message)
+        if session_key != own:  # its own kind's (#440)
             return None
         return int(row[0]), int(row[1])
 

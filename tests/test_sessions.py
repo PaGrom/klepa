@@ -931,3 +931,17 @@ def test_reminder_words_left_on_main_go_with_the_prune(tmp_path):
     assert prune_person_sessions(gateway, layout) is True
     deleted = [params["key"] for call, params in gateway.calls if call == "sessions.delete"]
     assert deleted == ["agent:main:klepa-say:9"]
+
+
+LINK_JOBS = ["agent:main:klepa-link:7", "agent:main:klepa-link:x", "agent:main:klepa-link:8"]
+
+
+def test_delete_links_tells_whose_sessions_it_found(tmp_path):
+    """#737: what an earlier Core left; None when it failed, which is not "there was none"."""
+    layout, _ = setup(tmp_path)
+    others = [KEY, "agent:main:klepa-job:9"]
+    gateway = Jobs([*others, *LINK_JOBS])
+    assert module.delete_links(gateway, layout) == [7, 8]
+    assert [params["key"] for method, params in gateway.calls if method == "sessions.delete"] == LINK_JOBS
+    assert module.delete_links(Jobs(others), layout) == []
+    assert module.delete_links(Jobs(LINK_JOBS, delete={"ok": False}), layout) is None
