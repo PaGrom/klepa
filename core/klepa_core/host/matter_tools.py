@@ -1887,7 +1887,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         if row["space_id"] == "shared":
             _keeps_words(caller)
         _no_day_in_text(caller, text, (day, until), item_clock)
-    elif caller.filing is not None:  # an older name with its day in it would say the old one for good (#943)
+    elif caller.filing is not None and row["source"] == "document":
+        # a name an older filing gave, with the day in it, would say the old one for good (#943)
         ends = {date.fromisoformat(str(row[one])) for one in ("on_date", "end_date") if row[one] is not None}
         hour = None if item_clock is None or not item_clock.exact else f"{item_clock.at:%H:%M}"
         if not ends <= {day, until} or row["at_time"] not in (None, hour):

@@ -1006,7 +1006,7 @@ def _for_everyone(box: ToolBox, caller: Caller, source: int) -> bool:
 
 def _still_said(box: ToolBox, caller: Caller, record: str, fact: Said) -> str:
     """#944: which things the family sees tell a fact of a family record that is no longer to be theirs."""
-    found = still_says(box.conn, record, fact, set(box.members.values()) - {caller.person_id})
+    found = still_says(box.conn, record, fact, caller.person_id, set(box.members.values()) - {caller.person_id})
     return STILL_SAID.format(things=named(found)) if found else ""
 
 

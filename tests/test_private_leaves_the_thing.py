@@ -192,3 +192,37 @@ def test_nor_is_a_fact_of_the_persons_own_record(fb):  # noqa: F811
     call(fb, "remember", ROOM | {"record": "ev-own"})
     with pytest.raises(ToolRefused, match="Name every reminder of it with remind"):
         call(fb, "plan", {"id": visit, "text": "Dentist, bring the card"})
+
+
+def test_another_members_private_thing_is_not_told(fb):  # noqa: F811
+    """The review: their surprise was quoted to the very person."""
+    paper(fb, VISIT | BOTH)
+    turn(fb, MEMBER, "run-m", "a surprise party, only for me", 20)
+    party = {"text": "Surprise party, room 12", "date": "2027-01-21", "private": True}
+    hidden = call(fb, "plan", party | BOTH, run_id="run-m")["id"]
+    say = call(fb, "remember", ROOM | {"private": True})["say"]
+    assert "Surprise" not in say
+    assert f"{hidden} (" not in say
+
+
+@pytest.mark.parametrize(
+    ("was", "text"),
+    [
+        ("Dentist, do not take aspirin before, room 12", "Dentist, take aspirin before"),
+        ("Dentist, wait for the doctor at the door, room 12", "Dentist, wait the doctor door"),
+    ],
+)
+def test_words_that_stand_apart_from_the_fact_stay(fb, was, text):  # noqa: F811
+    [visit] = paper(fb, VISIT | BOTH | {"text": was})
+    call(fb, "remember", ROOM | {"private": True, "statement": "The room is 12, do not be late"})
+    with pytest.raises(ToolRefused, match="Name every reminder of it with remind"):
+        call(fb, "plan", {"id": visit, "text": text})
+
+
+def test_a_reminder_with_older_words_is_named_too(fb):  # noqa: F811
+    """One that waits for the press keeps the words it had (#793)."""
+    [visit] = paper(fb, VISIT | BOTH)
+    fb[0].conn.execute("UPDATE item SET text = 'Dentist, bring the card'")
+    assert f"{visit} (“Dentist, room 12, bring the card”)" in call(fb, "remember", ROOM | {"private": True})["say"]
+    fb[0].conn.execute("UPDATE reminder SET state = 'done', next_due = NULL")
+    assert f"{visit} (" not in call(fb, "remember", ROOM | {"private": True})["say"]

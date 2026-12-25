@@ -54,16 +54,26 @@ _TIED = f"""SELECT i.id FROM item i JOIN matter_record r ON r.matter_id = i.matt
         WHERE fact.source_evidence_id = :record AND {of_its_record()}"""
 
 
-def still_says(conn: sqlite3.Connection, record: str, fact: Said, others: Collection[str]) -> list[tuple[str, str]]:
-    """The things others of the family see that tell the fact of this record, in their text or by standing on that day:
-    each one's id and text."""
+def still_says(
+    conn: sqlite3.Connection, record: str, fact: Said, person: str, others: Collection[str]
+) -> list[tuple[str, str]]:
+    """The things this person and others of the family see that tell the fact of this record, in their text, in a
+    reminder's that keeps older words, or by standing on that day: each one's id and the text that does. What only
+    another member sees is theirs: it is not told."""
     tied = {int(row[0]) for row in conn.execute(_TIED, {"record": record})}
     found = []
     for item in conn.execute("SELECT * FROM item WHERE state != 'cancelled' ORDER BY id").fetchall():
-        text, linked = str(item["text"]), int(item["id"]) in tied
+        if not item_visible(conn, person, item) or not _family_sees(conn, item, others):
+            continue
+        linked = int(item["id"]) in tied
+        reminds = conn.execute(
+            "SELECT text FROM reminder WHERE item_id = ? AND state = 'active' ORDER BY id", (item["id"],)
+        )
+        texts = [str(item["text"]), *(str(row[0]) for row in reminds)]
         dated = linked and (fact.kind or "").startswith("date") and item["on_date"] == fact.value
-        if (dated or _says(text, fact, linked=linked)) and _family_sees(conn, item, others):
-            found.append((f"i{item['id']}", text))
+        told = texts[0] if dated else next((text for text in texts if _says(text, fact, linked=linked)), None)
+        if told is not None:
+            found.append((f"i{item['id']}", told))
     for matter in conn.execute(
         "SELECT m.*, EXISTS (SELECT 1 FROM matter_record r WHERE r.matter_id = m.id AND r.evidence_id = ?) AS tied "
         "FROM matter m WHERE m.space_id = 'shared' AND m.state != 'removed' ORDER BY m.id",
@@ -85,15 +95,20 @@ def named(found: list[tuple[str, str]]) -> str:
 
 def only_without_it(conn: sqlite3.Connection, person: str, before: str, after: str) -> bool:
     """Whether a new text is the old one with nothing but a fact taken out that this person keeps to themselves from a
-    family record: no word is new or moved, and those gone are the fact's, but for the name of what it is about."""
+    family record: no word is new or moved, and each stretch that is gone holds the value, or the quote when there is
+    none, and is the fact's words, but for the name of what it is about."""
     old, new = (_WORD.findall(normalize(text)) for text in (before, after))
-    gone, rest = [], iter(new)
+    gone: list[list[str]] = []
+    rest, stood = iter(new), True
     ahead = next(rest, None)
     for word in old:
         if word == ahead:
-            ahead = next(rest, None)
-        else:
-            gone.append(word)
+            ahead, stood = next(rest, None), True
+            continue
+        if stood:
+            gone.append([])
+        gone[-1].append(word)
+        stood = False
     if ahead is not None or not gone or not new:
         return False
     for row in conn.execute(
@@ -108,7 +123,12 @@ def only_without_it(conn: sqlite3.Connection, person: str, before: str, after: s
             continue
         its = {one for text in (fact.statement, fact.quote, fact.value or "") for one in _forms(text)}
         its -= _forms(row["about"])
-        if all(word in day_glue() or _forms(word) <= its for word in gone):
+        core = _forms(fact.value or fact.quote)
+        if all(
+            any(_forms(word) <= core for word in stretch)
+            and all(word in day_glue() or _forms(word) <= its for word in stretch)
+            for stretch in gone
+        ):
             return True
     return False
 

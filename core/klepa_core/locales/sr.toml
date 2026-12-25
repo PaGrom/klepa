@@ -629,7 +629,13 @@ words = [
 
 # #781: how a text names a time of the day; a phrase is one entry
 [day_parts]
-before = ["u", "do", "od", "za", "у", "до", "од", "за"]  # what stands before a day or an hour (#943)
+# what stands before a day or an hour, and more forms of the weekdays (#943)
+before = ["u", "do", "od", "za", "у", "до", "од", "за"]
+weekdays = [
+    "ponedeljka", "utorka", "sredu", "srede", "četvrtka", "petka", "subotu", "subote", "nedelju", "nedelje",
+    "понедељак", "понедељка", "уторак", "уторка", "среда", "среду", "среде", "четвртак", "четвртка", "петак",
+    "петка", "субота", "суботу", "суботе", "недеља", "недељу", "недеље", "pon", "uto", "sre", "čet", "sub", "ned",
+]
 words = [
     "jutro", "ujutru", "ujutro", "pre podne", "prepodne", "podne", "u podne", "posle podne", "popodne", "veče",
     "uveče", "večernje", "jutarnje", "noć", "noću", "za noć", "pre spavanja", "pred spavanje", "pre doručka",

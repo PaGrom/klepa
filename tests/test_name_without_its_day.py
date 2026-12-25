@@ -24,7 +24,12 @@ DAY = date(2027, 2, 5)
         ("Dentist 5 February at 10:00", "Dentist"),
         ("Dentist on Friday, 5 February 2027, 10:00", "Dentist"),
         ("Dentist (05.02.2027, 10:00)", "Dentist"),
-        ("Dentist - 05.02. at 10:00-11:00", "Dentist"),
+        ("Dentist - 05.02. at 10:00", "Dentist"),
+        ("Dentist 05.02 at 10:00, room 12", "Dentist, room 12"),
+        ("Dentist on Fri, 5 Feb at 10:00 am", "Dentist"),
+        ("Dentist, 5 February at 10:00-11:00", "Dentist, at 10:00-11:00"),
+        ("Pay by the 5th of February", "Pay"),
+        ("Turn the oven on at 10:00", "Turn the oven on"),
         ("February 5th: dentist", "dentist"),
         ("2027-02-05 dentist", "dentist"),
         ("Pay the rent by 5 February", "Pay the rent"),
@@ -46,10 +51,26 @@ def test_the_day_and_the_hour_go_out_of_a_name(text, left):
         "5 February at 10:00",  # nothing would be left
         "Call 05.02.99-17",
         "Contract 105.02.",
+        "Parking, pay 5.02 EUR",
+        "Pay by 5.02 EUR",
+        "Dentist, room 5.02",
+        "Flight LH 5.02 to Berlin",
+        "Version 5.2 update",
+        "Invoice 2027-02-05/3",
+        "Train 10:00 - 14:30 Munich",
+        "Open from 9:00 to 10:00",
+        "Call the 10:00 hotline about the bill",
+        "The 5 February agreement",
+        "Pay the rent for 5 February - 5 March",
+        "Dentist at 10:00 pm",
     ],
 )
 def test_anything_else_stays(text):
     assert timeless(text, [DAY], ["10:00"]) == text
+
+
+def test_both_ends_of_a_span_go():
+    assert timeless("The fair, 5 February - 8 February", [DAY, date(2027, 2, 8)], []) == "The fair"
 
 
 def test_with_no_hour_of_its_own_one_in_the_text_stays():
@@ -121,6 +142,7 @@ def test_a_move_takes_the_old_day_out_of_an_older_name(chat, private):  # noqa: 
     """One filed before this rule would say the old day for good; a personal record may move it too, and gives no
     words."""
     visit = there(chat, text="Dentist 3 February at 10:00, room 12")
+    chat.conn.execute("UPDATE item SET source = 'document'")
     extraction, run = starts(chat, private=private)
     assert call(chat.box, "plan", {"id": visit, "date": "2027-02-05"}, run_id=run)["status"] == "changed"
     ends(chat, extraction, run)
@@ -142,6 +164,7 @@ def test_the_last_day_of_a_span_too(chat):  # noqa: F811
 )
 def test_an_older_name_loses_them_only_when_the_thing_moves(chat, change, text):  # noqa: F811
     visit = there(chat, text="Dentist 3 February at 10:00")
+    chat.conn.execute("UPDATE item SET source = 'document'")
     extraction, run = starts(chat)
     call(chat.box, "plan", {"id": visit} | change, run_id=run)
     ends(chat, extraction, run)
@@ -153,3 +176,9 @@ def test_who_did_not_know_the_thing_hears_its_new_name(chat):  # noqa: F811
     filing(chat, {"id": visit, "date": "2027-02-05", "text": "Clinic"} | other("both"), said=None)
     named = {who: ("“Dentist”" in text, "“Clinic”" in text) for who, text in texts(chat)}
     assert named == {OWNER: (True, False), MEMBER: (False, True)}
+
+
+def test_a_name_a_person_gave_stays_as_they_gave_it(chat):  # noqa: F811
+    visit = there(chat, text="Dentist 3 February at 10:00")
+    filing(chat, {"id": visit, "date": "2027-02-05"}, said=None)
+    assert chat.conn.execute("SELECT text FROM item").fetchone()[0] == "Dentist 3 February at 10:00"
