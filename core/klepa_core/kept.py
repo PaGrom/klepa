@@ -109,6 +109,12 @@ _EDGE = " ,;:-\u2013\u2014"
 def timeless(text: str, days: Collection[date], hours: Collection[str]) -> str:
     """#943: a thing's name without its own day and hour, which are fields of its and may move ("Dentist, 5 February at
     10:00, room 12" is "Dentist, room 12"). As it was when nothing else is left of it."""
+    while (left := _without(text, days, hours)) != text:  # what is left is left for good: a refusal gives it once
+        text = left
+    return text
+
+
+def _without(text: str, days: Collection[date], hours: Collection[str]) -> str:
     left = text
     for start, end in reversed(_said_in(text, days, hours)):
         before, after = left[:start].rstrip(), left[end:]

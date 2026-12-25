@@ -73,6 +73,12 @@ def test_both_ends_of_a_span_go():
     assert timeless("The fair, 5 February - 8 February", [DAY, date(2027, 2, 8)], []) == "The fair"
 
 
+@pytest.mark.parametrize("text", ["Dentist (until 5.02: on 05.02.)", "Dentist: on 5 February to 05.02."])
+def test_what_is_left_is_left_for_good(text):
+    """The review: the text a refusal gives was refused again."""
+    assert timeless(text, [DAY], ["10:00"]) == "Dentist"
+
+
 def test_with_no_hour_of_its_own_one_in_the_text_stays():
     assert timeless("Pills at 10:00", [DAY], []) == "Pills at 10:00"
 
