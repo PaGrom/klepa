@@ -299,6 +299,67 @@ def test_a_missing_token_file_is_a_failed_call(tmp_path):
     assert (failed.value.code, failed.value.sent) == ("NO_TOKEN", False)
 
 
+# ---- #797: the end of a run Core started, behind its first answer ----
+SENT_IN_VAIN = "Call to 'sendMessage' failed! ({})"
+
+
+@pytest.mark.parametrize(
+    ("message", "refused"),
+    [
+        (SENT_IN_VAIN.format("400: Bad Request: chat not found"), True),
+        (
+            f"Telegram send failed: ... Telegram API said: {SENT_IN_VAIN.format('403: Forbidden: blocked')}. Fix: ...",
+            True,
+        ),
+        (SENT_IN_VAIN.format("400: Bad Request: no topic") + " | OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED", False),
+        (SENT_IN_VAIN.format("429: Too Many Requests: retry after 5"), False),
+        (SENT_IN_VAIN.format("500: Internal Server Error"), False),
+        ("Network request for 'sendMessage' failed!", False),
+        ("the provider refused the request (400: invalid_request_error)", False),
+    ],
+)
+async def test_the_end_of_an_accepted_run_says_whether_telegram_refused_its_answer(fake, at, message, refused):
+    go_on, ends = asyncio.Event(), []
+
+    async def runs(ws, frame):
+        await fake.say(ws, frame, payload={"status": "accepted", "runId": "r"})
+        await go_on.wait()
+        await ws.send_json({"type": "event", "event": "chat", "payload": {}})
+        await fake.say(ws, frame, payload={"status": "error"}, error=refusal("UNAVAILABLE", message))
+
+    fake.answer = runs
+    accepted = await gatewaycall.call_followed(at(fake.port), {"message": "hi"}, seconds=5, ended=ends.append)
+    assert accepted == {"status": "accepted", "runId": "r"}
+    assert (ends, fake.open) == ([], 1)
+    go_on.set()
+    await wait_until(lambda: ends and fake.open == 0)
+    assert [gatewaycall.telegram_refused(frame) for frame in ends] == [refused]
+    assert len(fake.asked) == 1
+
+
+@pytest.mark.parametrize("how", ["the gateway goes", "it never ends", "whoever hears it fails"])
+async def test_a_run_whose_end_is_not_heard_leaves_no_connection_and_no_second_request(
+    fake, at, monkeypatch, caplog, how
+):
+    monkeypatch.setattr(gatewaycall, "FOLLOW_SECONDS", 0.2 if how == "it never ends" else 30)
+
+    async def runs(ws, frame):
+        await fake.say(ws, frame, payload={"status": "accepted"})
+        if how == "the gateway goes":
+            await ws.close()
+        elif how != "it never ends":
+            await fake.say(ws, frame, payload={"status": "ok"})
+
+    def ended(frame):
+        raise ValueError(SECRET_WORDS)
+
+    fake.answer = runs
+    await gatewaycall.call_followed(at(fake.port), {}, seconds=5, ended=ended)
+    await wait_until(lambda: fake.open == 0 and not gatewaycall._following)
+    assert len(fake.asked) == 1
+    assert SECRET_WORDS not in caplog.text
+
+
 # ---- Core's own calls (app.py) ----
 @pytest.fixture
 def core_cfg(make_config, short_dir, tmp_path, fake):
@@ -328,6 +389,22 @@ async def test_the_channel_the_launches_and_the_forgets_go_to_cores_own_gateway(
     assert await app._forget_chat(core_cfg)("agent:m1:telegram:direct:1") == ("reset", ("agent:m1:telegram:direct:1",))
     methods = ["channels.status", "agent", "sessions.list", "sessions.reset"]
     assert [method for method, _ in fake.asked] == methods
+
+
+async def test_core_hears_that_telegram_refused_the_answer_of_a_turn_it_started(core_cfg, fake):
+    heard = []
+
+    class Turns:
+        send_refused = staticmethod(heard.append)
+
+    async def runs(ws, frame):
+        await fake.say(ws, frame, payload={"status": "accepted"})
+        await fake.say(ws, frame, error=refusal("UNAVAILABLE", SENT_IN_VAIN.format("400: Bad Request: no")))
+
+    fake.answer = runs
+    await app._turn_rpc(core_cfg, Turns())({"message": "hi", "idempotencyKey": "replay-7"})
+    await wait_until(lambda: heard)
+    assert heard == ["replay-7"]
 
 
 async def test_the_notes_search_asks_for_one_agents_notes_whatever_the_score(core_cfg, fake):

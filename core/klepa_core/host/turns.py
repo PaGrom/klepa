@@ -18,6 +18,7 @@ from ..topics import CHAT, topic_purpose
 from .agents import MAIN, Agents
 from .queue import PART_STRIDE, HostQueue
 
+KEEP_REFUSED = 100
 TURN_TTL_SECONDS = 600.0  # a registration is short-lived (spec 4.5)
 JOB_PREFIX = "job-"  # Core's background jobs through the agent RPC (1b-4)
 REPLAY_PREFIX = "replay-"  # Core's own replay of a person's message (host/replay.py): its run id and idempotency key
@@ -94,6 +95,7 @@ class TurnRegistry:
                 (clock() - NEXT_ATTEMPT_SECONDS,),
             )
         }
+        self._send_refused: dict[str, None] = {}  # runs whose answer Telegram refused (#797)
         self._given_up: set[str] = set()  # runs Core ended itself, and no hook has reported the end of (#346)
         self.prune()
 
@@ -359,11 +361,29 @@ class TurnRegistry:
         # a later file of an album is known by an id of Core's own (queue.PART_STRIDE), which no reply may name (#344)
         return int(row[0]) % PART_STRIDE if row is not None and row[0] is not None else None
 
-    def reopen(self, run_id: str) -> int | None:
+    def send_refused(self, run_id: str) -> None:
+        """#797: Telegram refused a message of the run's answer. Which run's send that ended, and whether the answer was
+        one message, the plugin says (`reopen`)."""
+        self._send_refused[run_id] = None
+        while len(self._send_refused) > KEEP_REFUSED:
+            del self._send_refused[next(iter(self._send_refused))]
+
+    def arrived_after_all(self, run_id: str) -> None:
+        """A part of the answer of Core's own run arrived behind one that did not: the message has its answer, unless
+        its second run was asked for already."""
+        self.conn.execute(
+            "UPDATE host_message SET answered_at = ? WHERE id = (SELECT host_message_id FROM host_run WHERE run_id = ? "
+            "AND send_failed_at IS NOT NULL AND substr(run_id, 1, ?) = ?) AND missed_at IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = host_message.id AND r.run_id = ?)",
+            (self.clock(), run_id, len(REPLAY_PREFIX), REPLAY_PREFIX, run_id + AGAIN),
+        )
+
+    def reopen(self, run_id: str, *, refused: bool = False, one_message: bool = False) -> int | None:
         """Channel mode: OpenClaw failed to send the run's reply, so the rows its end closed have no answer (1b-2b).
         The run keeps it, so its reply or end coming later (resent, or read first) closes nothing; and it opens its
         message once: told again, or of another part, it may be open no more because its replay answered it. The id of
-        the reopened message, or None when the run closed none."""
+        the reopened message, or None when the run closed none. `refused`: it is known that nobody got the answer, and
+        nobody will; `one_message`: so it is when Telegram refused it (`send_refused`), for it had no other part."""
         self._given_up.discard(run_id)
         if self.send_failed(run_id):
             return None
@@ -372,6 +392,9 @@ class TurnRegistry:
             "succeeded = 0 WHERE run_id = ?",
             (self.clock(), self.clock(), run_id),
         )
+        if run_id.startswith(REPLAY_PREFIX):
+            self._answer_lost(run_id, refused or (one_message and run_id in self._send_refused))
+        self._send_refused.pop(run_id, None)
         row = self.conn.execute(
             "SELECT m.id FROM host_run r JOIN host_message m ON m.id = r.host_message_id WHERE r.run_id = ? "
             "AND m.kind IN ('text', 'attachment') AND m.answered_at IS NOT NULL AND m.missed_at IS NULL",
@@ -384,6 +407,25 @@ class TurnRegistry:
             "UPDATE host_message SET answered_at = NULL WHERE id = ? OR joined_to = ?", (message, message)
         )
         return message
+
+    def _answer_lost(self, run_id: str, refused: bool) -> None:
+        """#797: the answer of a run Core made itself did not leave. A text's first one is due once more (`Replay.due`;
+        the file loop starts a batch again by itself); after the second nothing more comes, and `replayed_at` 0 has the
+        person told at once (`Replay.gone`). Only when it is known that they got nothing: a second answer to one that
+        did arrive is worse than the ledger's ten minutes."""
+        nothing_left = "SELECT host_message_id FROM host_run WHERE run_id = ? AND reply_sent_at IS NULL"
+        if not refused:  # the ten minutes, also when the calls for it had failed (`Replay._replay`)
+            self.conn.execute(
+                "UPDATE host_message SET replayed_at = ? WHERE id = "
+                "(SELECT host_message_id FROM host_run WHERE run_id = ?) AND replayed_at = 0",
+                (self.clock(), run_id),
+            )
+        elif run_id.endswith(AGAIN):
+            self.conn.execute(f"UPDATE host_message SET replayed_at = 0 WHERE id = ({nothing_left})", (run_id,))
+        else:
+            self.conn.execute(
+                f"UPDATE host_message SET replayed_at = NULL WHERE id = ({nothing_left}) AND kind = 'text'", (run_id,)
+            )
 
     def replied(self, run_id: str, ok: bool) -> tuple[str, int] | None:
         """A turn that reached the model replied, with the model's answer or with its error: the kind and the id of the

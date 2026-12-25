@@ -144,6 +144,9 @@ class ChannelIntake:
         self.agents = Agents()  # whose key a chat's session has (#494)
         self.running_time: Callable[[], float] = clock  # the replay's: the gateway's running time
         self._held_from: dict[int, float] = {}  # row id: the running time its hold for a file was first asked about
+        # #818: rows of texts Core took from OpenClaw itself, which no run of OpenClaw's brings: the replay's, in order
+        self.own: set[int] = set()
+        self.before: Callable[[sqlite3.Row], bool] = lambda row: False  # an older one still waits (Replay.before)
         self._replays: set[asyncio.Task[object]] = set()  # kept till they end: the loop holds tasks only weakly
         # #353, #364: the raw Telegram message OpenClaw keeps until the dispatch ends (host/ingress.read_update)
         self.updates: Callable[[int], Coroutine[Any, Any, dict[str, Any] | None]] | None = None
@@ -318,11 +321,16 @@ class ChannelIntake:
                 self._comments[int(row["id"])] = None
                 while len(self._comments) > KEEP_HELD:
                     del self._comments[next(iter(self._comments))]
-            if self._held_back(row):
+            # Or an older text of the conversation still waits for its turn: this one goes behind it (#818). One of the
+            # spool may have a run of OpenClaw's of its own, which Core cannot hold back any more
+            taken = facts.get("spooled") is not True
+            if self._held_back(row) or (taken and self.before(row)):
                 self.queue.conn.execute(
                     "UPDATE host_message SET spooled_at = COALESCE(spooled_at, ?) WHERE id = ?",
                     (self.clock(), row["id"]),
                 )
+                if taken:
+                    self.own.add(int(row["id"]))
                 return True
             if self._replaying(row):
                 return True  # handed over again while Core's own turn of it is on: that turn answers it

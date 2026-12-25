@@ -774,6 +774,7 @@ class AdapterServer:
             return {"ok": True}  # only the run whose reply failed: never "the chat's last answer" (1b-2b re-review)
         self._between.pop(run_id, None)
         if message["success"] and self.turns.failed(run_id) and not self.turns.answered(run_id):
+            self.turns.arrived_after_all(run_id)
             return {"ok": True}  # the text of a hold, which a gateway sent after its restart: the answer is to come
         if message["success"]:  # 1b-7a (F3): the answer left: a draft's PDF may follow it
             self.turns.reply_sent(run_id)
@@ -785,7 +786,12 @@ class AdapterServer:
                 # 1b-8 (#350): the quick answers on it, when its id is known; #541: Core's lines
                 self.answer_sent(asked[0], asked[1], as_id(message.get("message_id")))
             return {"ok": True}
-        if self.turns.reopen(run_id) is not None:
+        if (
+            self.turns.reopen(
+                run_id, refused=message.get("refused") is True, one_message=message.get("one_message") is True
+            )
+            is not None
+        ):
             self.events.log("turn_reopened", None)
         return {"ok": True}
 

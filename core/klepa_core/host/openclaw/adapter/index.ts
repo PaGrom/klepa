@@ -1304,6 +1304,7 @@ const PASSED = Symbol.for("klepa-adapter.passed");
 const HELD_RUNS = Symbol.for("klepa-adapter.held-runs");
 const INSTRUCTED = Symbol.for("klepa-adapter.instructed");
 const KEEP_RUNS = 1000;
+const ONE_MESSAGE_CHARS = 1500; // a reply this short leaves as one message: half of Core's textChunkLimit (reference.py)
 
 function runSet(name: symbol): Set<string> {
   const store = globalThis as unknown as Record<symbol, Set<string> | undefined>;
@@ -1444,6 +1445,12 @@ function replyByHash(chat: string | undefined, content: string): string | undefi
   );
   if (found !== undefined) found.told = true;
   return found?.runId;
+}
+
+/** The run's only reply so far. */
+function onlyReply(runId: string): SentReply | undefined {
+  const replies = recentReplies().filter((reply) => reply.runId === runId);
+  return replies.length === 1 ? replies[0] : undefined;
 }
 
 /** The run a send was of. OpenClaw names it, or sends a reply to an ordinary text without a name: then the reply in
@@ -3062,7 +3069,8 @@ export function hookHandlers(
       // an admitted run's reply that still did not leave: Core opens its message again, and its replay answers it
       const lost = content === undefined || approvals.spent(chat, content) ? undefined : replyByHash(chat, content);
       if (lost !== undefined) {
-        retries.send(link, "turn_sent", { run_id: lost, success: false }).catch((e: unknown) => warn(`turn_sent: ${why(e)}`));
+        const refused = onlyReply(lost) !== undefined ? true : undefined; // it never left (#797)
+        retries.send(link, "turn_sent", { run_id: lost, success: false, refused }).catch((e: unknown) => warn(`turn_sent: ${why(e)}`));
       }
       return cancelled("unapproved", chat);
     },
@@ -3112,7 +3120,7 @@ export function hookHandlers(
         // nothing but a record's id: OpenClaw would send nothing, and the person would wait. The message is open
         // again, and its replay answers it (#357), unless the run said something else already
         if (!recentReplies().some((reply) => reply.runId === runId)) {
-          void retries.send(link, "turn_sent", { run_id: runId, success: false });
+          void retries.send(link, "turn_sent", { run_id: runId, success: false, refused: true });
         }
         return cancelled("empty", chatOf(ctx));
       }
@@ -3282,7 +3290,10 @@ export function hookHandlers(
       const runId = replyOf(text(event?.runId ?? ctx?.runId), chatOf(ctx) ?? bare(event?.to), content);
       if (runId === undefined || heldRuns().has(runId)) return undefined;
       try {
-        await retries.send(link, "turn_sent", { run_id: runId, success: false });
+        // #797: Telegram's refusal of an answer in several messages does not say whether the first ones arrived
+        const only = onlyReply(runId);
+        const whole = only !== undefined && only.text.length <= ONE_MESSAGE_CHARS ? true : undefined;
+        await retries.send(link, "turn_sent", { run_id: runId, success: false, one_message: whole });
       } catch (error) {
         warn(`turn_sent: ${why(error)}`);
       }
