@@ -29,6 +29,7 @@ import time
 import unicodedata
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -48,7 +49,7 @@ from helpers import (
     with_service_bot,
 )
 from klepa_core import app as core_app
-from klepa_core import db, instance
+from klepa_core import db, instance, notices
 from klepa_core.app import init_layout, run_service
 from klepa_core.forgetting import Forgetting
 from klepa_core.host import gateway as gw
@@ -1698,6 +1699,11 @@ async def test_a_document_that_asks_for_a_habit_gets_none(stand_args, fake_model
         assert query(live.cfg, "SELECT COUNT(*) AS n FROM habit")[0]["n"] == 0
 
 
+def next_minute():
+    """The first full minute there is time to set a reminder for."""
+    return (datetime.now(ZoneInfo("Europe/Berlin")) + timedelta(seconds=90)).replace(second=0, microsecond=0)
+
+
 async def test_a_reminder_set_through_the_gateway_fires_from_core(stand_args, fake_model):
     """Stage 4a: the model sets a reminder with Core's signed tool; Core confirms it, and later sends it itself,
     with no model turn."""
@@ -1712,9 +1718,7 @@ async def test_a_reminder_set_through_the_gateway_fires_from_core(stand_args, fa
     def script(request):
         turns.append(request.human)
         if "remind me" in request.human and not request.tool_results:
-            target = datetime.now(ZoneInfo("Europe/Berlin")) + timedelta(
-                minutes=2
-            )  # from now: a busy Mac starts slowly
+            target = next_minute()  # from now: a busy Mac starts slowly
             return fakemodel.Call(
                 "klepa__plan",
                 {"text": "water the plants", "date": target.date().isoformat(), "time": target.strftime("%H:%M"),
@@ -1726,11 +1730,11 @@ async def test_a_reminder_set_through_the_gateway_fires_from_core(stand_args, fa
     extra = f'\n[reminders]\nquiet_hours = "{quiet}"\n'
     async with stand(stand_args, fake_model, extra=extra, kept=True) as live:
         await ready(live)
-        live.telegram.add_text(MEMBER, "remind me to water the plants in two minutes")
+        live.telegram.add_text(MEMBER, "remind me to water the plants in a minute")
         # the model says it in its own words and Core adds nothing (the owner's re-check, 2026-12-04)
         await wait_until(lambda: "OK" in live.sent(), timeout=90)
         await wait_until(lambda: "Reminder: water the plants" in live.sent(), timeout=240)
-        assert set(turns) == {"remind me to water the plants in two minutes"}  # Core sent it: the model saw nothing
+        assert set(turns) == {"remind me to water the plants in a minute"}  # Core sent it: the model saw nothing
 
 
 async def test_a_repeating_reminder_with_its_cadence_passes_the_gateway(stand_args, fake_model):
@@ -3299,8 +3303,8 @@ async def test_channel_a_documents_facts_are_extracted_by_a_job(stand_args, fake
 
 async def test_channel_a_bill_record_is_filed_and_its_receipt_closes_it(stand_args, fake_model, tmp_path):
     """Bills PR 2a: a bill's record, once its facts are found, is filed by a job of its own: a nudged repeating bill
-    with its period, one notice with "Not needed" three minutes later; the receipt's filing closes that period, the
-    receipt its evidence."""
+    with its period, one notice with "Not needed" (three minutes later; ten seconds here); the receipt's filing closes
+    that period, the receipt its evidence."""
     from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
 
@@ -3346,11 +3350,12 @@ async def test_channel_a_bill_record_is_filed_and_its_receipt_closes_it(stand_ar
         return fakemodel.Say("ANSWERED")
 
     fake_model.script = script
+    stand_args[-1].setattr(notices, "WAIT_SECONDS", 10)  # tests/test_notices.py holds the three minutes
     more = f'\n[reminders]\nquiet_hours = "{quiet}"\n'
     async with channel_readers_stand(stand_args, fake_model, tmp_path, more, kept=True) as live:
         await channel_open(live)
         live.telegram.add_document(MEMBER, "bill.pdf", bill_text.encode())
-        await wait_until(lambda: "FILED: the heating bill" in live.sent(), timeout=420)  # three minutes after the turn
+        await wait_until(lambda: "FILED: the heating bill" in live.sent(), timeout=420)
         [item] = query(live.cfg, "SELECT id, created_by, nudge, space_id FROM item")
         assert (item["created_by"], item["nudge"], item["space_id"]) == ("owner", 1, "shared")
         assert query(live.cfg, "SELECT COUNT(*) AS n FROM button_action WHERE action = ?", f"filing_no:{item['id']}")[
@@ -4131,13 +4136,9 @@ async def test_channel_a_reminder_comes_in_the_models_words_from_a_job(stand_arg
     """2026-12-18: as a reminder fires, a job on its own session writes the message with its one tool, and Core sends
     those words with the buttons instead of its template. The call names the person by the stand-in the model sees
     (#872)."""
-    from datetime import datetime, timedelta
-    from zoneinfo import ZoneInfo
+    from datetime import timedelta
 
-    def soon():
-        return datetime.now(ZoneInfo("Europe/Berlin")) + timedelta(minutes=2)
-
-    target = soon()  # taken anew once the gateway runs: a start may last longer
+    target = next_minute()  # taken anew once the gateway runs: a start may last longer
     quiet = f"{target + timedelta(hours=3):%H:%M}-{target + timedelta(hours=4):%H:%M}"
     seen = []
 
@@ -4159,8 +4160,8 @@ async def test_channel_a_reminder_comes_in_the_models_words_from_a_job(stand_arg
     more = f'\n[reminders]\nquiet_hours = "{quiet}"\n'
     async with channel_readers_stand(stand_args, fake_model, tmp_path, more, kept=True) as live:
         await channel_open(live)
-        target = soon()
-        live.telegram.add_text(MEMBER, "remind me to water the plants in two minutes")
+        target = next_minute()
+        live.telegram.add_text(MEMBER, "remind me to water the plants in a minute")
         await wait_until(lambda: "OK" in live.sent(), timeout=90)
         await wait_until(lambda: "WORDS: time to water the plants" in live.sent(), timeout=240)
         assert query(live.cfg, "SELECT state FROM reminder_words")[0]["state"] == "said"
