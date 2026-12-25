@@ -123,6 +123,21 @@ async def test_a_text_after_a_voice_note_reaches_the_host_after_it(cfg, fake_tg,
         assert both.endswith("\n\nwhat did I say?")
 
 
+async def test_words_after_two_voice_notes_go_with_the_second(cfg, fake_tg, monkeypatch):
+    """#733: all three come while the first note is still being read."""
+    async with ChannelCore(cfg, monkeypatch, fake_tg) as s:
+        fake_tg.add_voice(OWNER, b"PAUSE the first note")
+        await wait_until(lambda: query(cfg, "SELECT 1 FROM host_message WHERE kind = 'attachment'"), timeout=20)
+        fake_tg.add_voice(OWNER, b"PAUSE the second note")
+        fake_tg.add_text(OWNER, "and what of this one?")
+        await wait_until(lambda: len(host_texts(s)) == 2, timeout=30)
+        first, second = host_texts(s)
+        assert "the first note" in first
+        assert "and what of this one?" not in first
+        assert "the second note" in second
+        assert second.endswith("\n\nand what of this one?")
+
+
 @pytest.mark.parametrize("wire", ["as_sent", "bare"])
 async def test_cancel_by_the_button_stops_the_reading_and_core_edits_its_answer(cfg, fake_tg, wire, monkeypatch):
     """`bare`: a button sent before the klepa: prefix, pressed through the whole gatekeeper (#274)."""

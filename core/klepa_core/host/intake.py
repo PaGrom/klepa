@@ -410,10 +410,15 @@ class ChannelIntake:
             return True
         return self.is_comment(row) or self._file_before(row)
 
-    def _file_before(self, row: sqlite3.Row) -> bool:
+    def waits_for_later_file(self, row: sqlite3.Row, file: int) -> bool:
+        """#733: another file of the sender's, sent after this one and before the text, is still on its way to its own
+        turn: the text goes with that one."""
+        return not self._hold_over(row) and self._file_before(row, after=file)
+
+    def _file_before(self, row: sqlite3.Row, after: int = 0) -> bool:
         chat, sender, message_id = int(row["chat_id"]), int(row["sender_id"]), int(row["message_id"])
         thread = self._thread(row["source_update_id"])
-        if self.file_coming(chat, message_id, thread, sender):
+        if self.file_coming(chat, message_id, thread, sender, after=after):
             return True
         talk = self._talk(chat, thread)
         for batch in self.queue.conn.execute(
@@ -423,7 +428,7 @@ class ChannelIntake:
             (chat, sender),
         ):
             if (
-                int(batch["message_id"]) % PART_STRIDE < message_id
+                after < int(batch["message_id"]) % PART_STRIDE < message_id
                 and self._talk(chat, self._thread(batch["source_update_id"])) == talk
             ):
                 return True
@@ -563,12 +568,15 @@ class ChannelIntake:
         words = set(re.findall(r"\w+", text.casefold()))
         return not words.isdisjoint(self.pointing)
 
-    def file_coming(self, chat: int, message_id: int, thread: int | None, sender: int | None = None) -> bool:
-        """The person's file, sent before this message in that conversation, is taken and has no batch yet."""
+    def file_coming(
+        self, chat: int, message_id: int, thread: int | None, sender: int | None = None, after: int = 0
+    ) -> bool:
+        """The person's file, sent before this message in that conversation, is taken and has no batch yet. `after`:
+        sent after that one."""
         talk = self._talk(chat, thread)
         return any(
             taken_at_dispatch(update)
-            and self._before(update.get("message") or {}, chat, sender or chat, message_id, talk)
+            and self._before(update.get("message") or {}, chat, sender or chat, message_id, talk, after)
             for _, update in self.journal.pending()
         )
 
@@ -586,11 +594,13 @@ class ChannelIntake:
     def _thread(self, update_id: object) -> int | None:
         return thread_of(message_of(self.journal.get(update_id))) if isinstance(update_id, int) else None
 
-    def _before(self, message: dict[str, Any], chat: int, sender: int, message_id: int, talk: int | None) -> bool:
+    def _before(
+        self, message: dict[str, Any], chat: int, sender: int, message_id: int, talk: int | None, after: int
+    ) -> bool:
         """The journaled file's message is the sender's, in that chat's conversation, and came before the text."""
         mine = (message.get("chat") or {}).get("id") == chat and (message.get("from") or {}).get("id") == sender
         part = message.get("message_id")
-        before = mine and isinstance(part, int) and part % PART_STRIDE < message_id
+        before = mine and isinstance(part, int) and after < part % PART_STRIDE < message_id
         return before and self._talk(chat, thread_of(message)) == talk
 
     def _unread(self, what: str, missing: list[str], facts: dict[str, Any]) -> None:
