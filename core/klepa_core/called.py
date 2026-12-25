@@ -6,7 +6,9 @@ is an everyday word too ("doubtful") counts only with a capital letter inside a 
 
 from __future__ import annotations
 
+import difflib
 import functools
+import itertools
 import re
 import unicodedata
 from collections.abc import Sequence
@@ -25,6 +27,8 @@ _LINK = re.compile(r"\S*(?:://|@|www\.)\S*|\b[\w-]+\.[a-z]{2,}\b\S*", re.ASCII) 
 # a full stop inside a sentence ("e.g. about") ends none: what follows one begins with no small letter and no digit
 _SENTENCE = re.compile(r"(?<=[!?])\s+|(?<=[.\u2026])\s+(?![^\W\d_A-Z\u0400-\u042f]|\d)")
 _CLAUSE = re.compile(r"[,;:.!?()\u2026\u2013\u2014]|\s-\s")
+_CLAUSE_OF_TEXT = re.compile(r"[,;:.!?()\u2026\u2013\u2014](?=\s|$)|\s-\s")  # but no point inside "1.5"
+_EDGES = " .,;:!?()\"'\u00ab\u00bb\u201c\u201d\u201e\u2018\u2019\u2026\u2013\u2014"
 _WORD = re.compile(r"[^\W\d_]+")
 _INSIDE = re.compile(
     r"[\w,;)\"'\u00bb\u201d\u2019-]\s*[\"'(\u00ab\u201c\u201e\u2018]?$"
@@ -255,3 +259,87 @@ def asks(said: str) -> bool:
             if _asks_here(words) and (_has(words, "them") or not _has(after[:1], "about")):
                 return True
     return False
+
+
+def _wished(said: str) -> list[str]:
+    """What was said, clause by clause, without mere questions and without what is refused."""
+    clauses = []
+    for sentence in _SENTENCE.split(_unlinked(said)):
+        words = _words(sentence)
+        if "?" in sentence and (
+            _has(words, "about")  # "can you read what it says about 1234?"
+            or not (_has(words, "can") or any(word.startswith(_asking()) for word in words))
+        ):
+            continue
+        clauses += [clause for clause in _CLAUSE_OF_TEXT.split(sentence) if not _refused(_words(clause))]
+    return clauses
+
+
+def wished(said: str) -> str:
+    """What was said without its mere questions and what it refuses: "do not move the dentist" wishes nothing of it."""
+    return ", ".join(_wished(said))
+
+
+def _bits(text: str) -> list[str]:
+    """A text's words as written, signs and all: "1.5" is no "15", and an emoji may be a number or a "do not"."""
+    folded = unicodedata.normalize("NFC", text).casefold().replace("\ufe0f", "")
+    return [bit for bit in (one.strip(_EDGES) for one in folded.split()) if bit]
+
+
+def _has_digit(bit: str) -> bool:
+    return any(sign.isdigit() for sign in bit)
+
+
+def _is_said(bit: str, said: Sequence[str]) -> bool:
+    """A plain word in any of its forms (as `tools.names` has it), anything else as it is."""
+    if bit.isalpha() and len(bit) >= 4:
+        return any(one.isalpha() and one.startswith(bit[: max(4, len(bit) - 2)]) for one in said)
+    return bit in said
+
+
+def is_of_noting(word: str) -> bool:
+    """#743: whether a word only asks to write something down ("write", "do not forget"), so that it names no thing."""
+    return any(plain(word).startswith(plain(one[0])) for one in _table("noting"))
+
+
+def _beside(bits: Sequence[str], at: int) -> list[str]:
+    return [bits[near] for near in (at - 1, at + 1) if 0 <= near < len(bits)]
+
+
+def _number_said(after: Sequence[str], at: int, wish: Sequence[str]) -> bool:
+    """A number is said of what stands beside it: "in 15 minutes" gives no "15 ml"."""
+    near = [bit for nth, bit in enumerate(wish) if bit == after[at] for bit in _beside(wish, nth)]
+    return any(_is_said(bit, near) for bit in _beside(after, at))
+
+
+def only_says(said: str, old: str, new: str) -> bool:
+    """#793: whether a new text differs from the old one by the person's own words alone ("and milk too": "buy bread
+    and milk"), so that nothing of it can come from a document. What is new in it they said, in no mere question and
+    in nothing they refused; what is gone they said too, or it made way for what they said: a number for a number, never
+    a "not". A miss costs a press."""
+    before, after = _bits(old), _bits(new)
+    without = {one[0] for one in _table("without")}
+    wish = []
+    for clause in _wished(said):
+        bits = _bits(clause)
+        if without.isdisjoint(after):  # "something without aspirin" asks for no aspirin
+            bits = list(itertools.takewhile(lambda bit: bit not in without, bits))
+        wish += bits
+    spoken = _bits(_unlinked(said))
+    small = {one[0] for one in _table("also") if len(one) == 1}
+    for change, i, j, k, m in difflib.SequenceMatcher(None, before, after, autojunk=False).get_opcodes():
+        if change == "equal":
+            continue
+        added = [bit for bit in after[k:m] if bit not in small]
+        if not all(_is_said(bit, wish) for bit in added):
+            return False
+        if any(_has_digit(after[at]) and not _number_said(after, at, wish) for at in range(k, m)):
+            return False
+        numbers = any(_has_digit(bit) for bit in added)
+        for bit in before[i:j]:
+            makes_way = (
+                numbers if _has_digit(bit) else bool(added) and bit.isalpha() and (bit,) not in _table("refusing")
+            )
+            if not (makes_way or bit in small or _is_said(bit, spoken)):
+                return False
+    return True

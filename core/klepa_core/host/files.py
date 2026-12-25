@@ -26,7 +26,7 @@ from typing import Any
 
 from ..aio import sleep_or_stop
 from ..events import EventLog
-from ..journal import InboundJournal, message_of, thread_of
+from ..journal import InboundJournal, is_press, message_of, thread_of
 from ..topics import tab_of
 from . import gatewaycall
 from .intake import JOIN_SECONDS
@@ -180,6 +180,7 @@ class FileTurns:
                 ),
             )
             if self.intake_thread(row) == thread
+            and not is_press(self.journal.get(int(row["source_update_id"])))  # it answers another question (#385)
             # the words before another file go with that one
             and (int(row["message_id"]) < file or not (self.is_comment(row) or self.later_file(row, file)))
         ]

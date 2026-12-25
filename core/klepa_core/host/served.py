@@ -10,8 +10,8 @@ and the mark says how the model reads the rest. Nothing here touches the databas
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 
 from ..filing import DOCUMENTS
 from ..names import sanitize_original_name
@@ -36,6 +36,12 @@ FILED = (  # #641: said with the file, for the same words in a tool's descriptio
     "minutes and tells the person then. Offer no reminder for it, in words or as answers to press, even if you did "
     "before, unless their words ask. A date further off is not filed: offer that one. All else that the marks above "
     "and your instruction ask of you holds"
+)
+# #729: the bill was paid, and an answer from the document's text still called its day "the last day to pay"
+SAID_SETTLED = (
+    "paid and done list what is paid or done already: say so of that thing and that day, whatever a deadline in a fact "
+    "or a document says; they tell nothing of another day or thing, and what is under open or items is still to pay or "
+    "do"
 )
 _DONE = "done"
 # A mark's brackets and the ones that look like them: no text may hold any of them.
@@ -72,6 +78,7 @@ class Item:
     pages: int = 0  # how many pages its text has in all; 0: as many as texts holds
     reading: int = 0  # stage 2c-2: its pages the model is still reading in the background
     kept_since: str | None = None  # #62: the space had the document already, since this date (ISO)
+    settled: Mapping[str, Sequence[Mapping[str, str]]] = field(default_factory=dict)  # periods.settled_of_record
 
 
 @dataclass(frozen=True)
@@ -102,7 +109,12 @@ def clean(text: str) -> str:
 
 def _name(name: str) -> str:
     """A file's name as a mark may hold it: one line, no control or format character, no quote of a mark's own."""
-    one = " ".join(clean(sanitize_original_name(name)).split())  # Unicode's line separators too
+    return _quotable(sanitize_original_name(name))
+
+
+def _quotable(text: str) -> str:
+    """Somebody's words that stand between a mark's quotes: they end at the second quote and nowhere else."""
+    one = " ".join(clean(text).split())  # Unicode's line separators too
     one = one.replace("«", '"').replace("»", '"')
     return one if len(one) <= NAME_CHARS else one[: NAME_CHARS - 1] + "…"
 
@@ -242,11 +254,26 @@ def attachment_text(
     images = [item.record_id for item in items if item.reader == "image"]
     if loose and len(images) == 1:
         lines.append(f"{OPEN}loose photos · {_loose(loose, images[0])}{CLOSE}")
+    if settled := {item.record_id: _settled(item) for item in items if item.settled}:  # #752: whatever its text says
+        told = ". ".join(f"record {record}: {what}" for record, what in settled.items())
+        lines.append(f"{OPEN}paid or done already · {told}. {SAID_SETTLED}{CLOSE}")
     if workflows:  # stage 5: the person's taught workflows the model may offer for these files
         lines.append(f"{OPEN}{workflows}{CLOSE}")
     if filed and any(_to_file(item) for item in items):
         lines.append(f"{OPEN}{FILED}{CLOSE}")
     return "\n".join(lines)
+
+
+def _settled(item: Item) -> str:
+    """What the document asks for and is met, and what else of the same things is due, in the words `get` has."""
+    told = []
+    for word, things in item.settled.items():
+        named = []
+        for thing in things:
+            on = thing.get(f"{word}_on")
+            named.append(f"«{_quotable(thing['text'])}», due {thing['due_on']}" + (f", {word} on {on}" if on else ""))
+        told.append(f"{word}: {'; '.join(named)}")
+    return ". ".join(told)
 
 
 def _loose(records: Sequence[str], image: str) -> str:

@@ -342,6 +342,8 @@ polite = ["please", "pls", "yes", "yeah", "ok", "okay"]
 tell = ["tell", "ping", "nudge"]
 also = ["and", "too", "also", "as well", "right", "again"]
 about = ["what", "when", "where", "how", "who", "which", "why"]
+without = ["without"]
+noting = ["write", "note", "list", "forget", "remember", "save", "keep", "record"]
 
 [progress]
 reading = "📄 reading: {done} of {total} {of_units}…"

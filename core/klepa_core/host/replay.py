@@ -40,7 +40,7 @@ from typing import Any
 
 from ..aio import sleep_or_stop
 from ..events import EventLog
-from ..journal import InboundJournal, message_of, thread_of
+from ..journal import InboundJournal, is_press, message_of, thread_of
 from ..topics import topic_purpose
 from . import gatewaycall
 from .adapter import as_id
@@ -663,7 +663,10 @@ class Replay:
             return False
 
     def _behind_a_file(self, row: sqlite3.Row) -> bool:
-        """A batch of files sent before the text has no turn yet, however long the text waited for it already."""
+        """A batch of files sent before the text has no turn yet, however long the text waited for it already. A press
+        goes behind none (#385)."""
+        if is_press(self.journal.get(int(row["source_update_id"]))):
+            return False
         found = self.conn.execute(
             "SELECT 1 FROM host_message m WHERE kind = 'attachment' AND chat_id = ? AND message_id % ? < ? "
             "AND answered_at IS NULL AND missed_at IS NULL AND cancelled_at IS NULL AND joined_to IS NULL "

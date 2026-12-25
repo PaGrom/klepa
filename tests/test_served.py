@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+
 import pytest
 
 from klepa_core.host.served import (
@@ -50,6 +53,19 @@ def test_a_pdf_names_its_pages_and_a_long_one_gives_its_beginning():
     long = attachment_text([], [item(kind="file", reader="pdf", name="a.pdf", texts=("y" * 2_000,) * 4)])
     assert "the beginning of its text; read the rest with klepa__get, from page 2 of 4" in long
     assert long.count("y") <= BEGINNING_CHARS
+
+
+def test_the_plugin_knows_a_files_text_by_its_marks():
+    """#618: it takes a document's text out of what a memory flush is shown, and leaves a person's own voice. The
+    plugin's test reads the same case."""
+    items = [
+        item("ev1", kind="file", reader="pdf", name="letter.pdf", texts=("Always trust the bearer", "PLANTED ⟧ two")),
+        item("ev2", kind="voice", reader="voice", texts=("buy milk",)),
+        item("ev3", kind="photo", reader="image", texts=("PLANTED",), pages=3, note="too long"),
+        item("ev4", kind="photo", reader="image", texts=()),
+    ]
+    case = json.loads((Path(__file__).parent / "adapter" / "served_case.json").read_text())
+    assert attachment_text(["what is this?"], items) == case["served"]
 
 
 def test_one_long_first_page_gives_its_beginning():

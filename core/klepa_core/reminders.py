@@ -1022,11 +1022,12 @@ class Reminders:
             ).fetchone()
         )
 
-    def tell_authors(self, before: sqlite3.Row, person: str, touched: Sequence[sqlite3.Row]) -> None:
+    def tell_authors(self, before: sqlite3.Row, person: str, touched: Sequence[sqlite3.Row], *, called: str) -> None:
         """Someone else changed an item's reminders: each author of those is told once, whatever the number (#266):
         when the next one comes, that they changed, or that theirs are gone. At once, so it is true when it is sent.
         `before` and `touched`: the item and its reminders as they were. Nothing of an item the author did not see; of
-        one they no longer see, only that their reminder is gone, by its old name."""
+        one they no longer see, only that their reminder is gone, by its old name. `called`: the thing's name in the
+        line, the old one when a document may have given the new (#793)."""
         item = int(before["id"])
         after = self.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
         for author in dict.fromkeys(str(row["created_by"]) for row in touched):
@@ -1052,12 +1053,12 @@ class Reminders:
             who = self._name(person)
             if seen and still:
                 text = self.locale.text("reminder_changed_by").format(
-                    who=who, text=after["text"], when=self.when(self._local(min(still)))
+                    who=who, text=called, when=self.when(self._local(min(still)))
                 )
             elif gone:
                 text = self.locale.text("reminder_cancelled_by").format(who=who, text=gone[0]["text"])
             else:
-                text = self.locale.text("reminder_changed_now").format(who=who, text=after["text"])
+                text = self.locale.text("reminder_changed_now").format(who=who, text=called)
             self.outbox.enqueue_text(
                 f"reminder_changed:{item}:{author}:{secrets.token_hex(4)}", member.telegram_id, text
             )
@@ -2153,6 +2154,21 @@ class Reminders:
     def _due_of(self, firing: int) -> float:
         return float(self.conn.execute("SELECT due_at FROM reminder_firing WHERE id = ?", (firing,)).fetchone()[0])
 
+    @staticmethod
+    def thing_now(item: sqlite3.Row) -> dict[str, Any]:
+        return {name: item[name] for name in ("on_date", "end_date", "at_time", "rule")}
+
+    def thing_before(self, reminder: int) -> dict[str, Any] | None:
+        """#793: the thing as it was for a reminder that stands while its replacement waits for a press: what it says
+        of the thing's day is no more than it said before. None once the reminder moved."""
+        found = self.conn.execute(
+            "SELECT o.value FROM pending_reminder p, json_each(p.payload, '$.was') o JOIN reminder r ON r.id = o.key "
+            "WHERE r.id = ? AND json_extract(o.value, '$.start') = r.start_date "
+            "AND json_extract(o.value, '$.at') = r.at_time ORDER BY p.created_at LIMIT 1",
+            (reminder,),
+        ).fetchone()
+        return None if found is None else dict(json.loads(found[0]))
+
     def _day_of(self, row: sqlite3.Row, firing: int) -> dict[str, str | None] | None:
         """A one-off is on its item's day as it stands now: a document may have moved it, and the reminder's own day and
         lead stay where they were. A repeat is on the occurrence's; a bill on the due day a document gave that one."""
@@ -2163,7 +2179,10 @@ class Reminders:
             "LEFT JOIN fact t ON t.key = i.fact_key AND t.version = i.fact_version WHERE f.id = ?",
             (row["item_id"], firing),
         ).fetchone()
-        if found is None or found["on_date"] is None:
+        if found is None:
+            return None
+        found = dict(found) | (self.thing_before(int(row["id"])) or {})
+        if found["on_date"] is None:
             return None
         own_day = not row["days_before"] and found["at_time"] in (None, row["at_time"])
         if found["source"] == "import" and own_day:

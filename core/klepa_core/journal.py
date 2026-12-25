@@ -20,6 +20,11 @@ def message_of(update: Mapping[str, Any] | None) -> dict[str, Any]:
     return message if isinstance(message, dict) else {}
 
 
+def is_press(update: Mapping[str, Any] | None) -> bool:
+    """The update is a press of a button, not a message."""
+    return isinstance((update or {}).get("callback_query"), dict)
+
+
 def thread_of(message: Mapping[str, Any]) -> int | None:
     """The topic a message was written in, None in the chat's root conversation."""
     thread = message.get("message_thread_id")

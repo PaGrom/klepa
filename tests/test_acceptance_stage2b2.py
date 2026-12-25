@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+import test_paid_said
 from channelcore import ChannelCore, model_turns
 from fakereaders import processing_config, processing_section
 from helpers import BASE_CONFIG, MEMBER, OWNER, query, wait_until, with_service_bot
@@ -92,6 +93,27 @@ async def test_a_quick_file_gets_neither_a_receipt_nor_an_interim_answer(cfg, fa
         assert "the spare key is under the mat" in host_texts(s)[0]
         assert not sent(fake_tg, "📄 reading…")
         assert no_receipts(fake_tg)
+
+
+async def test_a_bill_sent_again_after_it_was_paid_reaches_the_model_as_paid(cfg, fake_tg, monkeypatch):
+    """#752: the bill's own text still says when to pay it."""
+    letter = b"Heating. Last day to pay: the 16th"
+    async with ChannelCore(cfg, monkeypatch, fake_tg) as s:
+        fake_tg.add_document(OWNER, "bill.txt", letter, mime="text/plain")
+        await wait_until(lambda: host_texts(s), timeout=20)
+        assert "paid or done already" not in host_texts(s)[0]
+        with closing(sqlite3.connect(cfg.core_db_path, isolation_level=None)) as conn:
+            conn.row_factory = sqlite3.Row
+            [record] = [row[0] for row in conn.execute("SELECT id FROM evidence")]
+            item, row = test_paid_said.bill(conn)
+            test_paid_said.filed(conn, record, (item, row))
+            conn.execute("UPDATE due_period SET state = 'done' WHERE id = ?", (row,))
+        fake_tg.add_document(OWNER, "bill.txt", letter, mime="text/plain")
+        await wait_until(lambda: len(host_texts(s)) == 2, timeout=20)
+        again = host_texts(s)[1]
+        assert "Last day to pay: the 16th" in again
+        assert "paid or done already" in again
+        assert "paid: «heating», due 2027-01-16" in again
 
 
 async def test_the_word_cancel_while_a_voice_note_is_read_stops_it_and_neither_reaches_the_model(

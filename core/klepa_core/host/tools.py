@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .. import payments
-from ..called import says_for_all
+from ..called import asks_for, says_for_all
 from ..db import transaction
 from ..events import EventLog
 from ..forgetting import Forgetting
@@ -47,7 +47,7 @@ from ..week import Week, WeekRefused
 from ..workflows import STEP_KINDS
 from .answers import QuickAnswers
 from .messages import OwnMessages, session_start
-from .served import clean
+from .served import SAID_SETTLED, clean
 
 if TYPE_CHECKING:
     from ..gatekeeper.drafts import Drafts
@@ -216,7 +216,7 @@ class Tool:
     removes: Callable[[Mapping[str, Any]], bool] | None = None
     # what the call takes off, in words: named in the person's own message, it goes with others (the owner, 2026-12-22)
     # with its list as it stands: a word that many of it share is a kind of thing, no name
-    named: Callable[[ToolBox, Caller, dict[str, Any]], tuple[str, list[str]] | None] | None = None
+    named: Callable[[ToolBox, Caller, dict[str, Any]], tuple[str, list[str], list[str]] | None] | None = None
     # whether what the call takes off is one thing with what this turn has taken off already (#781: a course's times)
     along: Callable[[ToolBox, Caller, dict[str, Any]], bool] | None = None
 
@@ -478,7 +478,9 @@ class ToolBox:
         found = None if tool.named is None else tool.named(self, caller, params)
         if found is None or self._removed(caller.run_id) >= NAMED_REMOVALS:
             return False
-        what, listed = found
+        what, listed, whose = found
+        if whose and not asks_for(said, whose):  # "I have finished my drops" ends nobody else's (#811)
+            return False
         return any(sum(bool(names(word, text)) for text in listed) <= NAMED_REMOVALS for word in names(said, what))
 
     def _remembered(self, run_id: str) -> int:
@@ -1456,14 +1458,6 @@ def _recall(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     return {"items": items} | _say_settled(items)
 
 
-# #729: the bill was paid, and an answer from the document's text still called its day "the last day to pay"
-SAID_SETTLED = (
-    "paid and done list what is paid or done already: say so of that thing and that day, whatever a deadline in a fact "
-    "or a document says; they tell nothing of another day or thing, and what is under open or items is still to pay or "
-    "do"
-)
-
-
 def _settle_fact(box: ToolBox, caller: Caller, item: dict[str, Any]) -> None:
     if item["kind"] == "fact" and box.knowledge is not None:
         zone = box.knowledge.zone
@@ -1599,13 +1593,15 @@ async def _view_page(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Pi
         _record(box, caller, row["id"])  # moved away while it was drawn: not shown (review 2's N7)
         if pictures.withheld(row, caller.person_id):
             raise ToolRefused("no such record")
+        meta: dict[str, Any] = {"id": row["id"], "page": page, "size": size, "note": _SHOWN}
+        if pages is not None and kind == "pdf":
+            meta["pages"] = pages
+        if caller.arrange is None:  # #752: the picture shows the day to pay as the text does
+            _settle_record(box, caller, meta)
         pictures.record(caller.run_id, caller.chat_id, caller.person_id, size, data, [(row["id"], page)])
     except PictureRefused as exc:
         raise ToolRefused(_with_draft_hint(box, caller, str(exc))) from None
-    meta: dict[str, Any] = {"id": row["id"], "page": page, "size": size, "note": _SHOWN}
-    if pages is not None and kind == "pdf":
-        meta["pages"] = pages
-    return Picture(meta, data)
+    return Picture(meta | _say_settled([meta]), data)
 
 
 def _with_draft_hint(box: ToolBox, caller: Caller, reason: str) -> str:
