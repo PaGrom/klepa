@@ -1982,6 +1982,12 @@ what it remembers and learns per agent, so each member has an agent of their own
 - **When.** Core stores the indexes at its start, before it builds the gateway's table, so a new member has an agent
   from their first message. An install or a hold, which run before Core, read what Core stored; a member Core has not
   numbered yet has no binding until then.
+- **A workspace is never empty.** OpenClaw refuses every turn in a workspace that it finds empty or gone within a day of
+  having seen something in it ("This agent's workspace is missing"), and the person gets no answer. So each time Core
+  prepares the gateway's files, at its own start and at an install, it makes a `memory` folder in every agent's
+  workspace that has none; an empty one is enough (#969). It touches nothing that is there and makes nothing behind a
+  link; one it cannot make is a warning in Core's log, and the gateway starts for everybody else. A folder deleted
+  while Core runs comes back at Core's next start.
 - **What each is shown** (#621, `reference.shown_tools`). OpenClaw shows an agent all its tools in every turn, whatever
   the turn may call, and each costs its description. So a member's agent has what a person's turn and a reminder's words
   call, and `main` what the background jobs call (`BACKGROUND_TOOLS`): `write_week` or `save_text` is never shown to a
