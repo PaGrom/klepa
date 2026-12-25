@@ -362,8 +362,8 @@ class TurnRegistry:
         return int(row[0]) % PART_STRIDE if row is not None and row[0] is not None else None
 
     def send_refused(self, run_id: str) -> None:
-        """#797: Telegram refused a message of the run's answer. OpenClaw may still send it again by itself: only the
-        plugin's word that the send failed is the end of it (`reopen`)."""
+        """#797: Telegram refused a message of the run's answer. Which run's send that ended, and whether the answer was
+        one message, the plugin says (`reopen`)."""
         self._send_refused[run_id] = None
         while len(self._send_refused) > KEEP_REFUSED:
             del self._send_refused[next(iter(self._send_refused))]

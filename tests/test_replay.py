@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from helpers import MEMBER, Clock, host_peers, topic_table
+from helpers import MEMBER, OWNER, Clock, host_peers, topic_table
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.gatekeeper.receipts import ReceiptBatcher
@@ -1513,6 +1513,10 @@ async def test_a_text_core_fails_at_holds_up_no_other_chat_and_is_told_lost(stan
     one_by_one(stand)
     await kept(stand, 10)
     assert await stand.intake.dispatch(facts("text 11", message_id=11)) is True
+    other = {"sender_id": str(OWNER), "chat_id": str(OWNER), "session_key": SESSION.replace(str(MEMBER), str(OWNER))}
+    stand.intake.holding = lambda: True
+    await stand.intake.dispatch(facts("text 12", message_id=12) | other)
+    stand.intake.holding = lambda: False
     real = stand.replay._replay
 
     async def broken(row):
@@ -1522,6 +1526,10 @@ async def test_a_text_core_fails_at_holds_up_no_other_chat_and_is_told_lost(stan
 
     monkeypatch.setattr(stand.replay, "_replay", broken)
     ledger = ledger_of(stand, core_db[0])
+    await stand.replay.tick()
+    assert keys(stand) == [f"replay-{stand.row(12)['id']}"]  # the other chat's, in the same tick
+    stand.turns.close(keys(stand)[0])
+    stand.calls.clear()
     for _ in range(int(HOLD_AFTER_SECONDS / 5) + 2):
         await stand.replay.tick()
         assert ledger.sweep() == 0
@@ -1534,6 +1542,43 @@ async def test_a_text_core_fails_at_holds_up_no_other_chat_and_is_told_lost(stan
         stand.later(5)
     assert ledger.sweep() == 1
     assert stand.row(10)["missed_at"] is not None
+
+
+async def test_a_text_that_comes_while_the_gateway_is_asked_for_an_older_one_waits_too(stand):
+    one_by_one(stand)
+    await kept(stand, 10)
+    seen = []
+
+    async def slow(params):
+        seen.append(await stand.intake.dispatch(facts("text 11", message_id=11)))
+        raise RuntimeError("no answer")
+
+    real, stand.replay.rpc = stand.replay.rpc, slow
+    await stand.replay.tick()
+    stand.replay.rpc = real
+    assert seen == [True]
+    stand.later(RETRY_SECONDS[0])
+    await stand.replay.tick()
+    assert keys(stand) == [f"replay-{stand.row(message_id)['id']}" for message_id in (10, 11)]
+
+
+async def test_a_text_whose_calls_all_fail_holds_up_the_next_for_two_minutes(stand):
+    one_by_one(stand)
+    await kept(stand, 10)
+    assert await stand.intake.dispatch(facts("text 11", message_id=11)) is True
+    first = f"replay-{stand.row(10)['id']}"
+
+    async def refuses_the_first(params):
+        if params["idempotencyKey"] == first:
+            raise RuntimeError("no")
+        stand.calls.append(params)
+
+    stand.replay.rpc = refuses_the_first
+    began = stand.clock()
+    while not stand.calls and stand.clock() - began < 600:
+        await stand.replay.tick()
+        stand.later(5)
+    assert BEHIND_SECONDS <= stand.clock() - began <= BEHIND_SECONDS + 15
 
 
 async def test_what_is_kept_in_memory_of_texts_goes_with_them(stand):

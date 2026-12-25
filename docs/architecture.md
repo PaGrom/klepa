@@ -2293,10 +2293,11 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   - *It never left:* the plugin stopped it (only a record's id, or an approval that ran out), and says `refused`.
   - *Telegram refused it.* To the plugin OpenClaw tells of a refusal and of a broken connection in the same words
     (`unknown_after_send`). The end of the run has Telegram's own answer. So Core keeps the connection of its `agent`
-    call open until then (`gatewaycall.call_followed`), and a 4xx counts, but no 408 or 429. OpenClaw may still send the
-    answer again by itself, so nothing happens before the plugin says that the send failed. Nor for an answer that
-    may have gone in several messages (over 1,500 characters, or more than one reply of the run): the first ones may
-    have arrived.
+    call open until then (`gatewaycall.call_followed`), and a 4xx counts, but no 408 or 429. Nor one that OpenClaw
+    marks as not dispatched (a topic not found): it sends that again by itself, and nobody tells how the last try
+    ended. A plain refusal it does not send again (measured on the pinned version). Nor does it count for an answer
+    that may have gone in several messages (over 1,500 characters, or more than one reply of the run), as the first
+    ones may have arrived. Core acts when the plugin says that the send failed.
   - *Anything else* (a broken connection, a 5xx, a Core that started since) is not known. The ledger's ten minutes go
     on as before, and no second answer is made.
 

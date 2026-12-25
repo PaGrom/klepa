@@ -166,6 +166,7 @@ class Replay:
         self._waited_for: dict[int, float] = {}
         self._overdue: set[int] = set()
         self._broken: dict[int, tuple[int, float]] = {}  # row id: (replays Core itself failed at, time of the first)
+        self._asking: set[int] = set()  # rows whose call the gateway has not answered yet
         self._started = clock()
         self._ran, self._looked, self._was_ready = 0.0, mono(), False  # running_time's
         self._pruned = mono()
@@ -504,7 +505,8 @@ class Replay:
                 continue
             if not await self._try(row):
                 return  # the gateway does not take calls now: the rest waits for the next tick, in its order
-        for row in sorted([*self.due(), *self._own()], key=lambda row: int(row["id"])):
+        rows = {int(row["id"]): row for row in [*self.due(), *self._own()]}
+        for _, row in sorted(rows.items()):
             if self._waits(row, held) or self.before(row):
                 continue  # an earlier message of the conversation goes first
             if row["replayed_at"] is not None and self._behind_files(row):
@@ -585,7 +587,7 @@ class Replay:
         chat, row_id = int(row["chat_id"]), int(row["id"])
         asked = [
             again
-            for old in self._again
+            for old in {*self._again, *self._asking}
             if old < row_id
             for again in self.conn.execute(
                 "SELECT * FROM host_message WHERE id = ? AND chat_id = ? AND answered_at IS NULL "
@@ -609,8 +611,8 @@ class Replay:
             return False
         live = self.conn.execute(
             "SELECT 1 FROM host_run WHERE chat_id = ? AND boot_id = ? AND ended_at IS NULL AND expires_at > ? "
-            "AND substr(run_id, 1, ?) != ?",
-            (chat, self.boot(), self.clock(), len(JOB_PREFIX), JOB_PREFIX),
+            "AND substr(run_id, 1, ?) != ? AND host_message_id IS NOT ?",  # its own: a call that failed leaves one
+            (chat, self.boot(), self.clock(), len(JOB_PREFIX), JOB_PREFIX, old_id),
         ).fetchone()
         ran = self.running_time()
         if live is not None or self.intake.holding() or self.intake.queue.held(chat):
@@ -744,6 +746,7 @@ class Replay:
             self.conn.execute("UPDATE host_message SET forwarded = 1 WHERE id = ?", (row_id,))
         self.turns.preregister(run_id, boot, row_id)
         params = turn_params(row, thread_of(message), self.turns.agents, text, run_id)
+        self._asking.add(row_id)  # neither kept nor asked for again now: a text that comes meanwhile waits too (#818)
         try:
             await self.rpc(params)
         except Exception as exc:  # the gateway refused or did not answer: asked again while the row is open (#309)
@@ -757,6 +760,8 @@ class Replay:
                 self.turns.ended(run_id)
                 self.conn.execute("UPDATE host_message SET replayed_at = 0 WHERE id = ?", (row_id,))
             return False
+        finally:
+            self._asking.discard(row_id)
         self.events.log("message_replayed", {"chat_id": int(row["chat_id"])})
         return True
 

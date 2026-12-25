@@ -311,6 +311,7 @@ SENT_IN_VAIN = "Call to 'sendMessage' failed! ({})"
             f"Telegram send failed: ... Telegram API said: {SENT_IN_VAIN.format('403: Forbidden: blocked')}. Fix: ...",
             True,
         ),
+        (SENT_IN_VAIN.format("400: Bad Request: no topic") + " | OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED", False),
         (SENT_IN_VAIN.format("429: Too Many Requests: retry after 5"), False),
         (SENT_IN_VAIN.format("500: Internal Server Error"), False),
         ("Network request for 'sendMessage' failed!", False),

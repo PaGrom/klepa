@@ -107,13 +107,16 @@ async def call_followed(
 
 
 # OpenClaw's error of a send names the call and Telegram's answer to it (grammY's words). 408 and 429 are no refusals
+_SENT_AGAIN = "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED"  # its delivery queue sends such a message again by itself
 _REFUSED = re.compile(r"Call to 'send\w+' failed! \(4(?!08|29)\d\d: ")
 
 
 def telegram_refused(frame: Mapping[str, Any]) -> bool:
-    """The last frame of a run says that Telegram refused a message of its answer. A lost connection, or an error of
-    Telegram's own, is none: the message may have arrived."""
-    return _REFUSED.search(str(_object(frame.get("error")).get("message"))) is not None
+    """The last frame of a run says that Telegram refused a message of its answer, and OpenClaw does not send it again.
+    A lost connection, or an error of Telegram's own, is no refusal: the message may have arrived. Nor is one after
+    which OpenClaw tries again (a topic not found): how the last try ended is not told."""
+    message = str(_object(frame.get("error")).get("message"))
+    return _REFUSED.search(message) is not None and _SENT_AGAIN not in message
 
 
 def call_blocking(gateway: Gateway, method: str, params: Mapping[str, Any], *, seconds: float) -> dict[str, Any]:
