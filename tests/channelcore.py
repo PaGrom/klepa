@@ -99,6 +99,7 @@ class ChannelCore:
         mp.setattr(app, "_channel", self._channel)
         mp.setattr(app, "_agent_probes", lambda cfg, events: (self._probe, self._forget))
         mp.setattr(app, "_agent_rpc", lambda cfg: self._agent_rpc)
+        mp.setattr(app, "_turn_rpc", lambda cfg, turns: self._agent_rpc)
         mp.setattr(app, "_notes_search", lambda cfg: self._found_nothing)
         mp.setattr(app, "_raw_updates", lambda cfg: self._raw)
         mp.setattr(app, "_raw_album", lambda cfg: self._raw_album)
@@ -114,6 +115,7 @@ class ChannelCore:
         )  # a cut turn OpenClaw gave up
         mp.setattr(rt, "openclaw_json", self._refused)
         mp.setattr(app.gatewaycall, "call", self._refused)
+        mp.setattr(app.gatewaycall, "call_followed", self._refused)
         mp.setattr(app.gatewaycall, "call_blocking", self._refused)
 
     def _gateway(self, cfg: Any, *, indexes: Any = None) -> tuple[Expectations, FakeControl]:
