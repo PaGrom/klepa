@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from channelcore import ChannelCore
-from helpers import MEMBER, wait_until
+from helpers import MEMBER, OWNER, STRANGER, wait_until
 from klepa_core import app, db
 from klepa_core.events import EventLog
 from klepa_core.modules.bundle import pinned, read_bundle
@@ -124,6 +124,9 @@ def test_the_parts_of_modules_know_each_other(core_db):
     hub = host.tools.modules
     assert host.adapter.modules is hub
     assert intake.claim == hub.linking.claim
+    assert not intake.keeps_links(MEMBER)
+    hub.store.give_builtin("links", "member")
+    assert [one for one in (MEMBER, OWNER, STRANGER) if intake.keeps_links(one)] == [MEMBER]
     assert hub.linking.attempt == hub.try_link
     assert loops["modules"] == hub.run
     desk = loops["module_desk"].__self__

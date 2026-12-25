@@ -20,7 +20,7 @@ import sqlite3
 import stat
 import time
 import unicodedata
-from collections.abc import Callable, Collection, Coroutine, Mapping
+from collections.abc import Callable, Collection, Coroutine, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -30,6 +30,7 @@ from ..botapi import LOCAL_MAX_BYTES
 from ..buttons import button_id
 from ..gatekeeper.service import CHANNEL_FILE, OVERSIZE_FILE, UNREAD_ALBUM, Gatekeeper, taken_at_dispatch
 from ..journal import InboundJournal, is_press, message_of, thread_of
+from ..links.sent import MAX_LINKS, links_of
 from ..locale import pointing_words
 from ..topics import CHAT, kept_thread, tab_of, topic_purpose
 from .adapter import as_id
@@ -163,6 +164,7 @@ class ChannelIntake:
         self.pointing = pointing_words()
         self.mono: Callable[[], float] = time.monotonic
         self.sleep: Callable[[float], Coroutine[Any, Any, None]] = asyncio.sleep
+        self.keeps_links: Callable[[int], bool] = lambda sender: False  # #737: whose links the journal keeps
         self.claim: Callable[[dict[str, Any]], Coroutine[Any, Any, bool]] | None = None  # modules/link.py
 
     async def dispatch(self, facts: dict[str, Any]) -> bool:
@@ -270,6 +272,7 @@ class ChannelIntake:
         # what a text answers and whether it was forwarded no hook tells (#558, #561): read while OpenClaw has it
         text_as_sent = as_sent if facts.get("media") is not True else None
         sent_text = _alone(text_as_sent, message_id)
+        links = {} if sent_text is None else self._links(sender, [sent_text])
         if sent_text is None and text_as_sent is not None and "forward_origin" in text_as_sent:
             # several forwards made one, as for files: held for a file, no run of OpenClaw's would mark them (#755)
             sent_text = {key: text_as_sent[key] for key in ("forward_origin", "via_bot") if key in text_as_sent}
@@ -292,7 +295,7 @@ class ChannelIntake:
             if self.journal.get(update_id) is None:
                 update = self._update(update_id, chat, sender, message_id, text, facts)
                 if sent_text is not None:
-                    update["message"] |= _as_sent(sent_text)
+                    update["message"] |= _as_sent(sent_text) | links
                 elif facts.get("media") is True:
                     update["message"] |= whose
                 self.journal.append_batch([update], self._now())
@@ -631,6 +634,14 @@ class ChannelIntake:
             return None
         return raw if raw is not None and (raw.get("chat") or {}).get("id") == chat else None
 
+    def _links(self, sender: int, raws: Sequence[dict[str, Any]]) -> dict[str, Any]:
+        """#737: the links of a person's message, for who has Klepa look at them: none is said too, and nothing is where
+        Telegram's own copy could not be read. And whether it answers another message, whose link may be meant."""
+        if not raws or not self.keeps_links(sender):
+            return {}
+        links = [link for raw in raws for link in links_of(raw)][:MAX_LINKS]
+        return {"links": links} | ({"answers": True} if any(map(_answers, raws)) else {})
+
     async def _parts(self, chat: int, group: str) -> list[dict[str, Any]]:
         """The raw messages of the album's parts this dispatch carries, in the order sent; none if they cannot be
         read."""
@@ -719,6 +730,11 @@ class ChannelIntake:
         album = group if group is not None else _unread_album(chat, message_id) if unread or len(files) > 1 else None
         names = _SentNames(sent)
         parts: list[int] = []
+        # a caption with a copy missing may be of the part that is not here: its links are not known
+        whole = caption is None or (len(files) <= len(sent) and any(map(_typed, sent)))
+        links = self._links(sender, sent if whole else [])
+        if links and caption is None:  # words in a copy are then of a part that comes in a dispatch of its own
+            links["links"] = []
         async with self._lock:
             for index, fact in enumerate(files):
                 part = message_id + index * PART_STRIDE
@@ -733,7 +749,8 @@ class ChannelIntake:
                         update["message"]["caption"] = caption
                     if album is not None:
                         update["message"]["media_group_id"] = album
-                    update["message"] |= whose
+                    # the first that was taken has the links, as it has the caption
+                    update["message"] |= whose | ({"links": []} if links and parts else links)
                     self.journal.append_batch([update], self._now())
                 parts.append(part_update)
         self.files_waiting.set()  # kept off the dispatch, which OpenClaw waits for only 5 s (final review I1)
@@ -798,7 +815,7 @@ class ChannelIntake:
         forwarded, as Telegram sent them, and runs the person's turn itself, as a pressed answer's (Replay.press):
         OpenClaw runs none. The turn gets the reply chain v2's served texts got (host/replies.py)."""
         update = self._update(update_id, chat, sender, message_id, text, facts | {"media": False})
-        update["message"] |= _as_sent(raw) | {"core_turn": True}
+        update["message"] |= _as_sent(raw) | {"core_turn": True} | self._links(sender, [raw])
         async with self._lock:
             if self.journal.get(update_id) is None:
                 self.journal.append_batch([update], self._now())

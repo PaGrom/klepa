@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from ..processing.sandbox import MODULE_ENV
+from .builtin import BUILTINS
 from .schema import NAME, SchemaRefused, check_schema, plain
 
 MODULE_API = (1, 1)  # 1.1: [about], and server of [connect]
@@ -190,9 +191,12 @@ def read_bundle(root: Path, *, forbidden_hosts: Collection[str]) -> Bundle:
     connect = _connect(manifest.get("connect", {}), {tool.name for tool in tools})
     if connect is not None and connect.server and hosts:
         raise BundleRefused("connect: a module with a server has no hosts of its own")
+    module_id = _matching(manifest, "id", ID)
+    if module_id in BUILTINS:
+        raise BundleRefused(f"id: {module_id} is a name of Klepa's own")
     return Bundle(
         root=root,
-        id=_matching(manifest, "id", ID),
+        id=module_id,
         version=_matching(manifest, "version", VERSION),
         title=_text(manifest, "title", 60),
         author=_text(manifest, "author", 80),

@@ -3509,9 +3509,22 @@ What this does not stop is in the [security model](#security-model).
 
 ## Links
 
-Code: `klepa_core/links/`, `at_home` in `klepa_core/host/egress.py` (#737).
+Code: `klepa_core/links/`, `at_home` in `klepa_core/host/egress.py`, `_links` in `klepa_core/host/intake.py`, `klepa_core/modules/builtin.py` (#737).
 
-**Not in use yet: nothing in Core calls it.** It is the first part of Klepa saying what is behind a link a person sent her. This part decides whether an address may be opened, and fetches one page.
+**Not in use yet: nobody can be given it, and nothing in Core opens a link.** These are the first parts of Klepa saying what is behind a link a person sent her: whose links are known, whether an address may be opened, and the fetching of one page.
+
+**Whose links Core knows.** For a person who has the entry `links` ([Modules](#modules)), the inbound journal keeps the addresses of their message with it: the first three, as Telegram marks them in the text or caption, also those behind words. They come from Telegram's own copy of the message, which OpenClaw has for a moment. That there is no link is written down too, and nothing at all when that copy could not be read, a file was too large, or OpenClaw made one message of several (forwards, a long text Telegram split): then Core says it knows none, and never takes another link for it. One case is left open: an album that OpenClaw hands over in two parts, with links in the captions of both, may count a link of the one with the other. Whether the message answers another is kept beside it. For everybody else the journal is as it was.
+
+```mermaid
+flowchart LR
+    T[a message] --> H{does its sender<br/>have the entry links?}
+    H -->|no| J1[journal: as before]
+    H -->|yes| C{Telegram's own copy read?}
+    C -->|no| J2[journal: nothing said of links]
+    C -->|yes| J3["journal: links, up to three or none,<br/>and whether it answers a message"]
+```
+
+**One look:**
 
 ```mermaid
 sequenceDiagram
@@ -3541,7 +3554,7 @@ sequenceDiagram
 - **A link made for one person or one use** is refused: to open it may confirm, join, pay or unsubscribe. The rule looks for words (`reset`, `verify`, `invite`, `unsubscribe`), for known invitation hosts and for long random parts. It cannot know them all: the words are English but for a dozen, and a one-time link with a short plain address passes. It also refuses some ordinary pages, 34 of 1,441 public addresses it was measured on.
 - **What the site learns:** the address, the home's internet address and the time, as when somebody at home taps the link, and the name `Klepa`. It gets no cookie, no referrer and no language. The marks a share adds (`utm_source`, `igsh`, `fbclid`, the `s` and `t` of X) are taken off first.
 - **Limits:** 2 MB as sent and 4 MB unpacked, of which what came in time is read; HTML only. Posts on X, TikTok and Reddit are asked for at the site's own address for embedding, which answers in JSON. No script runs.
-- **What is kept:** nothing. The words are in memory. `event_log` gets how a look ended, how long it took, and a short hash of the host, against which a guess can be checked. Without a working sandbox nothing is opened.
+- **What is kept of a page:** nothing. Its words are in memory. `event_log` gets how a look ended, how long it took, and a short hash of the host, against which a guess can be checked. Without a working sandbox nothing is opened.
 
 ## Modules
 
@@ -3556,6 +3569,7 @@ flowchart LR
         DK["desk<br>checks, card, press"]
         ST[("store<br>module, module_person,<br>module_call; files")]
         HB["hub<br>who may call, limits,<br>starts and ends processes"]
+        BI["an entry of Core's own<br>(links): no process"]
         TL[tool klepa__module]
         P1["egress listener<br>its hosts only"]
     end
@@ -3564,6 +3578,7 @@ flowchart LR
     DK --> ST
     ST --> HB
     M[model] -->|signed call| TL --> HB
+    HB --> BI
     subgraph box["sandbox-exec: one process for each module and person"]
         MP["the module's MCP server<br>Core's Python"]
     end
@@ -3571,6 +3586,8 @@ flowchart LR
     MP -->|HTTPS_PROXY| P1 --> NET["the hosts of its manifest,<br>or the person's mail server"]
     MP <--> DT[("modules/&lt;id&gt;/data/&lt;person&gt;")]
 ```
+
+**An entry of Core's own.** `links` (#737) stands among the modules and has no folder, no process and no row in `module`: `modules/builtin.py` declares it, `module_builtin_person` (schema 60) says who has it, and Core answers its calls itself, so its answers are no outside text. It is offered only where the sandbox works and something in Core answers for it, which nothing does yet; it counts in the same 10,000 tokens, and no module may take its name. There is no command yet that gives it to anybody.
 
 **One tool for all.** Every member's agent has `klepa__module {tool, args}` always, so installing a module or turning one on restarts nothing. What a person has is said in their turn's instruction, one line a tool, after Core's. All of it, with Core's tools and web search, stays within the person's 10,000 tokens: an install or a turning on that would pass them is refused, and the card says by how much.
 
