@@ -22,8 +22,12 @@ STATES = ("open", "done", "cancelled")
 SOURCES = ("person", "document", "import", "workflow")
 KINDS = ("event", "due", "task")  # what happens, what must be done by a day, a to-do with no real day (schema 46)
 
-# a firing `f` of reminder `r` whose item occurrence nobody marked done
-FIRING_OPEN = "NOT EXISTS (SELECT 1 FROM item_done d WHERE d.item_id = r.item_id AND d.occurrence = f.item_occurrence)"
+# a firing `f` of reminder `r` whose item occurrence nobody marked done, nor its own hour of it (#964)
+FIRING_OPEN = (
+    "(NOT EXISTS (SELECT 1 FROM item_done d WHERE d.item_id = r.item_id AND d.occurrence = f.item_occurrence) "
+    "AND NOT EXISTS (SELECT 1 FROM hour_done h WHERE h.reminder_id = f.reminder_id "
+    "AND h.occurrence = f.item_occurrence))"
+)
 
 
 def default_kind(todo: bool, source: str) -> str:
@@ -126,6 +130,7 @@ def is_over(conn: sqlite3.Connection, item: int) -> bool:
 def not_done(conn: sqlite3.Connection, item: int, now: float | None = None) -> None:
     for (occurrence,) in conn.execute("SELECT occurrence FROM item_done WHERE item_id = ?", (item,)).fetchall():
         reopen(conn, item, str(occurrence), now)
+    conn.execute("DELETE FROM hour_done WHERE reminder_id IN (SELECT id FROM reminder WHERE item_id = ?)", (item,))
 
 
 def done_row(conn: sqlite3.Connection, item: int, occurrence: str) -> sqlite3.Row | None:

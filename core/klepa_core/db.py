@@ -1461,6 +1461,24 @@ SCHEMA_V57: tuple[str, ...] = (
 )
 
 
+# #964: one hour of an item's day marked done while another of that day is open; the day itself is in `item_done`
+SCHEMA_V58: tuple[str, ...] = (
+    """CREATE TABLE hour_done (
+        reminder_id INTEGER NOT NULL REFERENCES reminder(id),
+        occurrence TEXT NOT NULL,
+        done_by TEXT NOT NULL,
+        done_at REAL NOT NULL,
+        PRIMARY KEY (reminder_id, occurrence))""",
+)
+
+
+def _v58(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V58:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (58)")
+
+
 def _v57(conn: sqlite3.Connection) -> None:
     with transaction(conn):
         for statement in SCHEMA_V57:
@@ -1812,6 +1830,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 57:
         _v57(conn)
         current = 57
+    if current < 58:
+        _v58(conn)
+        current = 58
     return current
 
 
