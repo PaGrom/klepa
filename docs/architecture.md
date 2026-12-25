@@ -2982,8 +2982,9 @@ tell.
 - **When "done" is sure.** The call names the day or the period; or no other can be meant. That is so for a thing with
   one day only; for a repeat, when the reminder of that very day came within the last 24 hours; for a bill, when it
   closed the one period Klepa asks for now (from two days before its day), no second bill of a month is open
-  (#750), and the next one is more than a week away and further from today than that one;
-  none of its periods was paid within the last day, for a second "paid" may only repeat the first. A receipt with no day named is sure only for a thing with one day, for it may be of another period.
+  (#750), the next one is more than a week away and further from today than that one, and none of its periods was paid
+  within the last day, for a second "paid" may only repeat the first. A receipt with no day named is sure only for a
+  thing with one day, for it may be of another period.
   `done` finds this out (`_only_one_meant`) and tells `asked.py` with a field that goes no further.
 - That others see a thing that is done or dropped is no reason: Core tells the model nothing of it either.
 - **Everything else is as before.** The words stay here, the model reads the results and answers. The result of its
