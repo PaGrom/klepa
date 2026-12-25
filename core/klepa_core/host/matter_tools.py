@@ -23,6 +23,7 @@ from ..filing import still_closed
 from ..kept import timeless
 from ..locale import common_words
 from ..notices import IN_CHAT_KINDS, MOVED, TOLD, dealt_with, moved, moving, not_as_told, stands
+from ..nudges import LEAD_DAYS
 from ..originals import stems
 from ..recurrence import (
     DEFAULT_TIME,
@@ -2621,6 +2622,34 @@ SAID_PAID_OLDEST = (
 )
 
 
+MEANT = "_meant"  # in `done`'s answer, for asked.py alone (#789): the day closed is the only one that can be meant
+JUST_CAME = timedelta(hours=24)
+
+
+def _only_one_meant(
+    box: ToolBox, item: sqlite3.Row, what: Mapping[str, object], oldest: sqlite3.Row | None, receipt: bool
+) -> bool:
+    """The call named no day, and Core took one. Nobody can have meant another when the thing has one day only; or when
+    a reminder of that very day came within the last day; or, of a bill, when it is the one period Klepa asks for now,
+    and the next is further from today than it. A receipt may be for another period."""
+    if item["rule"] is None or item["on_date"] is None or Rule.from_json(str(item["rule"])).kind == "once":
+        return True
+    if receipt or "older_open" in what:
+        return False
+    now = _reminders(box).zone_now()
+    if oldest is None:
+        came = what.get("came")
+        return came is not None and timedelta(0) <= now - datetime.fromisoformat(str(came)) <= JUST_CAME
+    ahead = (date.fromisoformat(str(oldest["due_on"])) - now.date()).days
+    following = [
+        (date.fromisoformat(str(row[0])) - now.date()).days
+        for row in box.conn.execute(
+            "SELECT due_on FROM due_period WHERE item_id = ? AND state = 'open' AND id != ?", (item["id"], oldest["id"])
+        )
+    ]
+    return ahead <= LEAD_DAYS and all(days > max(LEAD_DAYS, abs(ahead)) for days in following)
+
+
 def _not_by_a_mail(box: ToolBox, caller: Caller) -> None:
     """#635: a letter may say "your bill is paid", and anybody can write one. In the turn that read what a module
     brought from the person's own account nothing is closed, removed or silenced, whatever record the model names for
@@ -2645,10 +2674,10 @@ def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             params = params | {"evidence": caller.filing[1]}
     if "row" in params and "date" in params:
         raise ToolRefused("row or date, not both")
-    oldest = None
+    oldest, named = None, "row" in params or "date" in params
     if row["nudge"] and not undo and "row" not in params and "date" not in params:  # «paid»: the oldest (R3.1, R5.1)
         oldest = box.conn.execute(
-            "SELECT id FROM due_period WHERE item_id = ? AND state = 'open' ORDER BY due_on, cycle LIMIT 1",
+            "SELECT id, due_on FROM due_period WHERE item_id = ? AND state = 'open' ORDER BY due_on, cycle LIMIT 1",
             (row["id"],),
         ).fetchone()
         if oldest is not None:
@@ -2688,6 +2717,8 @@ def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             )
         ]
         answer["say"] = SAID_PAID_OLDEST
+    if status == "done" and not named and _only_one_meant(box, row, what, oldest, evidence is not None):
+        answer[MEANT] = True
     return answer
 
 
