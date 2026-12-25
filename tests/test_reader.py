@@ -1327,6 +1327,26 @@ def test_no_extraction_starts_while_a_persons_file_is_still_being_read(worker):
     assert extractions(conn)[0] == ("d1", "running")
 
 
+def test_a_file_whose_program_is_missing_holds_up_no_others_facts(worker):
+    """#715: Homebrew moved the program, and the file's job waits for a start of Core that has it. One being read, or
+    one of a kind Core reads, still goes first."""
+    from helpers import OWNER, job_of, record
+
+    reader, conn, _clock, _, _, _, queue = worker
+    document(conn)
+    record(conn, "v1", chat_id=OWNER, message_id=50, kind="voice")
+    job_of(conn, "v1", "voice", "queued")
+    asyncio.run(reader.step())
+    assert extractions(conn) == [("d1", "queued")]
+    queue.readable = lambda: frozenset({"pdf", "image"})
+    conn.execute("UPDATE job SET state = 'running' WHERE evidence_id = 'v1'")
+    asyncio.run(reader.step())
+    assert extractions(conn) == [("d1", "queued")]
+    conn.execute("UPDATE job SET state = 'queued' WHERE evidence_id = 'v1'")
+    asyncio.run(reader.step())
+    assert extractions(conn) == [("d1", "running")]
+
+
 def waiting_file(conn, at):
     """A person's file whose answer is still to come, sent at `at`."""
     conn.execute(
