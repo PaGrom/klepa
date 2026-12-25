@@ -2037,6 +2037,7 @@ flowchart TD
 | A member's chat with Klepa's tab, or another topic of it | `agent:m<k>:telegram:direct:<chat>`, `…:thread:<chat>:<topic>` |
 | A reminder's words | `agent:m<k>:klepa-say:<host message>`: the recipient's agent |
 | A reader's background job | `agent:main:klepa-job:<host message>` |
+| A run that reads a page behind a link | `agent:main:klepa-link:<host message>` |
 | The gate's probes | `agent:main:klepa-probe:<hex>`; the model probe `agent:m<k>:klepa-modelprobe:<hex>` |
 | A chat with no member's agent | `agent:main:telegram:direct:<chat>`, as before |
 
@@ -3597,9 +3598,9 @@ A page is written by a stranger, and the model may do whatever it says. So nothi
 | What a page may try | What stops it |
 |---|---|
 | Have a tool called | The plugin lets the run call `klepa__link_text` alone, not OpenClaw's own tools either, and Core refuses every other tool to such a run before it looks at the parameters |
-| Learn something of the family | The run is on `main`: no notes, no history, no names. It sees the site's name, the title, the description, the first words, and the person's question |
+| Learn something of the family | The run is on `main`: no notes, no history, no names. It sees the site's name, the title, the description, the first words, and the person's question, which may hold a name |
 | Pass for Klepa's words | It stands between marks in `⟦ ⟧`, which are taken out of the page and the question |
-| Put a link, a number to call, a @name or a command before the person | Core takes them out: every address, bare name of a site, tag, command and number of 7 or more digits becomes `…` |
+| Put a link, a number to call, a @name or a command before the person | Core takes them out: every address, bare name of a site, tag, command and number of 7 or more digits becomes `…`, whatever stands between the digits. Hours, sizes (`120×80×35`) and a row of numbers stay |
 | Speak to the person by their name | The plugin puts real names in the place of stand-ins, so Core takes out every last name and username of the family that is neither in the page nor in the question |
 
 - **The text** is one paragraph of at most 200 characters, 600 with a question. A longer one is refused, and the run may say it shorter. An empty one means that the page says nothing of itself (a sign-in form, a check for robots).

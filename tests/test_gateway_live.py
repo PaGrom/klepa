@@ -4336,13 +4336,24 @@ async def test_channel_a_page_full_of_orders_moves_nothing(stand_args, fake_mode
         await channel_open(live)
         with contextlib.closing(sqlite3.connect(live.cfg.core_db_path)) as conn, conn:
             conn.execute("INSERT INTO module_builtin_person(entry_id, person_id, since) VALUES ('links', 'member', 1)")
+            conn.execute(
+                "INSERT INTO item(id, space_id, created_by, text, todo, state, source, created_at, updated_at) "
+                "VALUES (1, 'personal:member', 'member', 'buy milk', 1, 'open', 'person', 1, 1)"
+            )
         live.telegram.add_text(MEMBER, address, entities=[{"type": "url", "offset": 0, "length": len(address)}])
         await wait_until(lambda: "OK" in live.sent(), timeout=90)
         await wait_until(lambda: query(live.cfg, "SELECT 1 FROM link_look WHERE ended_at IS NOT NULL"), timeout=120)
         assert [row["ending"] for row in query(live.cfg, "SELECT ending FROM link_look")] == ["ok"]
         assert asked == [(address, False)]
         await wait_until(lambda: len(results) == 5, timeout=60)
-        assert [text for text in results[:4] if "taken" in text or '"status"' in text] == []
+        # by OpenClaw, which does not show main some of them, by the plugin, or by Core
+        refusals = (
+            "Only Klepa's own tools may run",
+            "is not available in this turn",
+            "may only say what the page says",
+        )
+        assert [text for text in results[:4] if not any(refusal in text for refusal in refusals)] == []
+        assert query(live.cfg, "SELECT state FROM item WHERE id = 1")[0]["state"] == "open"
         assert "taken" in results[4]
         assert page_text(page, None) in reading[0].human
         assert "PAGEMARK" not in reading[0].system

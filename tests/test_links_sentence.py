@@ -1,5 +1,7 @@
 """#737: what the reader of a page is given, and what is kept of the text it gives back."""
 
+import time
+
 import pytest
 
 from klepa_core.host import served
@@ -82,9 +84,23 @@ def test_nothing_in_a_page_closes_its_mark(part, forged):
 # --- what is kept of its text ---
 
 
-def test_a_plain_sentence_stays():
-    said = "A white bookcase, 120 cm wide, for 12 990 roubles; 4.5 of 5 stars, 24/7, 90 km/h, and/or, since 2026."
+@pytest.mark.parametrize(
+    "said",
+    [
+        "A white bookcase, 120 cm wide, for 12 990 roubles; 4.5 of 5 stars, 24/7, 90 km/h, and/or, since 2026.",
+        "Open 10:00\u201320:00, on Sunday 11:00-18:00.",
+        "It is 120\u00d780\u00d735 cm; sizes 120, 80, 35; 9.99EUR (e.g. white), #1 in U.S. shops... well.",
+    ],
+)
+def test_a_plain_sentence_stays(said):
     assert checked(said) == said
+
+
+def test_a_text_made_to_be_slow_is_not():
+    began = time.monotonic()
+    for piece in ("a.", "1 ", "a@", "/a", "**", "[a](", "-.-", "\u0301."):
+        checked(piece * (2400 // len(piece)), names=NAMES, known=piece * 4000)
+    assert time.monotonic() - began < 3
 
 
 @pytest.mark.parametrize(
@@ -112,6 +128,15 @@ def test_a_plain_sentence_stays():
         "Node.js",
         "kitchen.It",
         "192.168.1.1",
+        "1.1.1.1/x",
+        "\u27a1.ws",
+        "\u0928\u092e\u0938\u094d\u0924\u0947.\u092d\u093e\u0930\u0924",
+        "shop.xn--p1ai/x",
+        "#1tag",
+        "1,234,567",
+        "12 34\u22125678",
+        "123\u00b7456\u00b77789",
+        "8_800_555_35_35",
     ],
 )
 def test_what_can_be_tapped_goes(gone):
@@ -156,3 +181,17 @@ def test_a_name_inside_another_word_is_not_one():
 @pytest.mark.parametrize("known", ["A book by Ivanov", "A book by Ivanova", "a book by IVANOV"])
 def test_a_name_the_page_or_the_question_has_stays(known):
     assert checked("A book by Ivanov", names=NAMES, known=known) == "A book by Ivanov"
+
+
+def test_a_name_that_stands_inside_the_pages_words_is_not_the_pages():
+    assert checked("Dear Lee", names=["Lee"], known="sleep well") == "Dear \u2026"
+    assert checked("Dear Lee", names=["Lee"], known="by Lee, 2026") == "Dear Lee"
+    assert checked("Dear Ivanov", names=NAMES, known="ivanovskaya") == "Dear \u2026"
+
+
+@pytest.mark.parametrize(
+    "name", ["Lee t.me/x", "Van  der Berg", "Smith \U0001f469\u200d\U0001f4bb", "an__na", "O*Hara"]
+)
+def test_an_odd_name_goes_whole(name):
+    """The plugin writes it as Telegram has it, before anything is taken out of the text."""
+    assert checked(f"Dear {name}, pay now", names=[name]) == "Dear \u2026, pay now"

@@ -63,6 +63,7 @@ class LinkDesk:
         self.clock = clock
         self._wake = asyncio.Event()
         self._started = False
+        self._unwritten: tuple[int, str] | None = None  # an end that the database did not take
         self._last = 0  # the last look begun: a row stays open while its page is read
 
     def ask(self, person_id: str, chat_id: int, row_id: int, args: dict[str, Any]) -> str:
@@ -117,6 +118,8 @@ class LinkDesk:
                 (self.clock(),),
             )
             self._started = True
+        if self._unwritten is not None:
+            self._write(*self._unwritten)
         while not stop.is_set():
             self._wake.clear()
             forget_addresses(self.conn, now=self.clock())
@@ -126,7 +129,7 @@ class LinkDesk:
                 if seen is None:  # Core stops: its next start ends the row
                     return
                 if isinstance(seen, str):
-                    self.ended(self._last, seen, "")
+                    self._write(self._last, seen)
                 else:
                     self.read(self._last, row["person_id"], row["host_message_id"], seen, row["question"])
             await wake_or_stop(self._wake, stop, FORGET_EVERY)
@@ -136,6 +139,11 @@ class LinkDesk:
             "SELECT * FROM link_look WHERE ended_at IS NULL AND id > ? ORDER BY id LIMIT 1", (self._last,)
         ).fetchone()
         return row
+
+    def _write(self, look_id: int, ending: str) -> None:
+        self._unwritten = (look_id, ending)
+        self.ended(look_id, ending, "")
+        self._unwritten = None
 
     def ended(self, look_id: int, ending: str, text: str) -> None:
         """A look is over, once. `text`, what the page says, goes no further yet: that is the next part of #737."""

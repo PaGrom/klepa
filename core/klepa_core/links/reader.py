@@ -186,8 +186,8 @@ class LinkReader:
                 elif self.current is None and now - page.free_since > RUN_SECONDS:
                     ending = "busy"
             if ending is not None:
+                self.ended(page.look_id, ending, "")  # first: what cannot be written now is told again
                 self._pages.remove(page)
-                self.ended(page.look_id, ending, "")
 
     def _live(self, row_id: int) -> bool:
         """Whether a turn on the message is still on. Without a gateway nobody can say; a run of an earlier boot is
@@ -240,9 +240,9 @@ class LinkReader:
             self._end(job, self._stopped(job.page) or ("nothing" if ok else "busy"), "")
 
     def _end(self, job: _Job, ending: str, text: str) -> None:
-        page, job.page = job.page, None
-        assert page is not None
-        self.ended(page.look_id, ending, text)
+        assert job.page is not None
+        self.ended(job.page.look_id, ending, text)  # first: what cannot be written now is told again
+        job.page = None
 
     def _over(self, message: int, job: _Job) -> None:
         job.over = True

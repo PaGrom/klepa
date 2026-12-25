@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import sqlite3
 
 import pytest
 
@@ -377,6 +378,33 @@ async def test_what_an_earlier_core_left_goes_first_and_once(stand):
     assert len(stand.launched) == 1
     answered = stand.conn.execute("SELECT answered_at FROM host_message WHERE id = ?", (row,)).fetchone()[0]
     assert answered is not None
+
+
+async def test_an_end_that_cannot_be_written_is_told_again(stand, monkeypatch):
+    """The database was locked: else the row would stay open until Core starts anew."""
+    broken = [True]
+
+    def ended(*end):
+        if broken[0]:
+            raise sqlite3.OperationalError("locked")
+        stand.ends.append(end)
+
+    monkeypatch.setattr(stand.reader, "ended", ended)
+    stand.take(1, seen=Look("ok", "vk.com", "VK"))
+    with pytest.raises(sqlite3.OperationalError):
+        await stand.steps()
+    broken[0] = False
+    await stand.steps()
+    assert stand.ends == [(1, "nothing", "")]
+    stand.take(2)
+    await stand.steps()
+    broken[0] = True
+    with pytest.raises(sqlite3.OperationalError):
+        stand.reader.on_end(stand.job, True)
+    broken[0] = False
+    stand.now += 61
+    await stand.steps()
+    assert stand.ends[1:] == [(2, "busy", "")]
 
 
 async def test_the_loop_and_its_stop(stand):

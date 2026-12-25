@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import sqlite3
 
 import pytest
 
@@ -257,6 +258,29 @@ async def test_a_page_that_opened_is_read_and_its_row_stays_open(stand, lane):
     stand.now += 5
     stand.desk.ended(1, "ok", "late")
     assert stand.rows("ending", "ended_at")[0] == ("nothing", NOW)
+
+
+async def test_an_end_that_cannot_be_written_is_written_when_the_loop_starts_again(stand, monkeypatch):
+    stand.ending, ended_, broken = "nothing", stand.desk.ended, [True]
+
+    def ended(*end):
+        if broken[0]:
+            raise sqlite3.OperationalError("locked")
+        ended_(*end)
+
+    monkeypatch.setattr(stand.desk, "ended", ended)
+    stop = asyncio.Event()
+    task = asyncio.create_task(stand.desk.run(stop))
+    await asyncio.sleep(0)
+    stand.ask()
+    with pytest.raises(sqlite3.OperationalError):
+        await asyncio.wait_for(task, 2)
+    broken[0] = False
+    task = asyncio.create_task(stand.desk.run(stop))
+    await wait_until(lambda: stand.rows("ending") == ["nothing"])
+    assert len(stand.looked) == 1
+    stop.set()
+    await task
 
 
 @pytest.mark.parametrize("ending", ["nothing", "file", "refused", "one_time", "unreachable"])
