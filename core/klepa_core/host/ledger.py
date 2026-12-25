@@ -84,8 +84,10 @@ class Ledger:
         gone: Callable[[sqlite3.Row], bool] = lambda row: False,
         agents: Agents | None = None,
         ran: Callable[[], float] = lambda: 0.0,
+        mend: Callable[[], None] = lambda: None,
     ) -> None:
         self.conn = conn
+        self.mend = mend  # what OpenClaw refused for want of a notes folder is answered after all (host/workspaces.py)
         self.ran = ran  # how long the gateway ran since this Core started (Replay.running_time)
         self._open_from: dict[int, float] = {}  # row id -> what it said when the row last had no turn to wait for
         self.agents = agents or Agents()  # #494: a died run's session is on the member's own agent
@@ -207,6 +209,8 @@ class Ledger:
 
     async def run(self, stop: asyncio.Event) -> None:
         while not stop.is_set():
+            if self.running():
+                self.mend()  # first: nobody is told lost what can be answered
             self.sweep()
             await self.reset_sessions()
             await sleep_or_stop(stop, self.tick_seconds)

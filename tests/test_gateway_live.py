@@ -2219,6 +2219,46 @@ async def test_channel_a_photo_in_klepas_tab_is_answered_there(stand_args, fake_
         assert not query(live.cfg, "SELECT 1 FROM host_message WHERE kind = 'text'")
 
 
+async def test_channel_a_member_whose_notes_were_deleted_by_hand_is_answered(stand_args, fake_model, tmp_path):
+    """#969: OpenClaw runs no turn in a workspace it finds empty, neither its own nor one Core starts for a file. Core
+    makes the notes folder anew and has both messages answered. The member reads nothing else, the owner reads why."""
+
+    def script(request):
+        if reading_of(request):
+            return read_the_page(request)
+        if "Find the facts of record" in request.human:
+            return fakemodel.Say("done")
+        for words in ("FIRST", "SECOND"):
+            if words in request.human:
+                return fakemodel.Say(f"ANSWER {words}")
+        return fakemodel.Say("ABOUT THE FILE" if re.search(r"record ev\w+", request.human) else "done")
+
+    fake_model.script = script
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        workspace = live.cfg.host_dir / f"workspace-m{standins.stored(live.cfg.core_db_path)['member']}"
+        said = lambda text: live.sent().count(text)  # noqa: E731
+        gone = lambda: events(live.cfg).count("notes_gone")  # noqa: E731
+        live.telegram.add_text(MEMBER, "FIRST")
+        await wait_until(lambda: said("ANSWER FIRST"), timeout=120)
+        shutil.rmtree(workspace)
+        live.telegram.add_text(MEMBER, "SECOND")
+        await wait_until(lambda: said("ANSWER SECOND"), timeout=150)
+        assert (gone(), (workspace / "memory").is_dir()) == (1, True)
+        for path in workspace.iterdir():
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
+        live.telegram.add_photo(MEMBER, page_photo("a receipt", "red"))
+        await wait_until(lambda: said("ABOUT THE FILE"), timeout=240)
+        await asyncio.sleep(30)  # nothing is answered twice
+        assert [said(text) for text in ("ANSWER FIRST", "ANSWER SECOND", "ABOUT THE FILE")] == [1, 1, 1]
+        assert gone() == 2
+        assert live.cfg.locale.text("message_lost") not in live.sent()
+        no_notices(live)
+        name = next(m.name for m in live.cfg.members if m.person_id == "member")
+        line = live.cfg.locale.service_text("alert_notes_gone", people=name)
+        await wait_until(lambda: [sent["params"]["text"] for sent in live.alerts.sent].count(line) == 2, timeout=30)
+
+
 @pytest.mark.parametrize(
     ("words", "gap"),
     [("the new contract", 0.0), ("the new contract", 0.15), ("add this too", 1.5)],
