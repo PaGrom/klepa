@@ -1332,6 +1332,64 @@ async def test_a_text_core_ran_itself_gets_a_second_try_and_then_its_person_is_t
     assert len(stand.calls) == 2
 
 
+@pytest.mark.parametrize("cost", ["the first", "the second", "both", "all"])
+async def test_a_deleted_tab_costs_no_try(stand, core_db, cost):
+    """#719, the gate of 0.3.94: Telegram refused the first answer, the tab was deleted under the second, and the person
+    read that their message was lost."""
+    row_id = await stand.message()
+    await stand.replay.press(5010)
+    ledger = ledger_of(stand, core_db[0])
+    ledger.gone = stand.replay.gone
+    runs = [f"replay-{row_id}", f"replay-{row_id}-again", f"replay-{row_id}-tab-again"]
+    gone = {"the first": runs[:1], "the second": runs[1:2], "both": runs[:2], "all": runs}[cost]
+    for number, run_id in enumerate(runs, 1):
+        assert keys(stand) == runs[:number]
+        if run_id in gone:
+            came(stand, run_id)
+            stand.turns.close(run_id)
+            assert stand.turns.tab_gone(run_id)
+        else:
+            sent_in_vain(stand, run_id)
+        stand.later(ENDED_GRACE_SECONDS)
+        assert ledger.sweep() == (number == 3)  # bounded: after the third the person is told, and at once
+        await stand.replay.tick()
+        await stand.replay.tick()
+    assert keys(stand) == runs
+
+
+async def test_the_run_after_a_deleted_tab_is_known_after_a_restart_too(stand):
+    """Core stopped in the middle of asking for it: asked for again, under its own key."""
+    row_id = await stand.message()
+    await stand.replay.press(5010)
+    for run_id in (f"replay-{row_id}", f"replay-{row_id}-again"):
+        came(stand, run_id)
+        stand.turns.close(run_id)
+        stand.turns.tab_gone(run_id)
+        stand.later(ENDED_GRACE_SECONDS)
+        await stand.replay.tick()
+    again = Replay(stand.conn, stand.intake, stand.turns, stand.journal, stand.rpc, stand.events, lambda: True,
+                   lambda: stand.boot, clock=stand.clock, mono=stand.mono)  # fmt: skip
+    assert list(again._again) == [row_id]
+    assert again.turns.latest(row_id) == f"replay-{row_id}-tab-again"
+
+
+async def test_a_late_part_closes_only_what_no_later_run_answers(stand):
+    row_id = await stand.message()
+    await stand.replay.press(5010)
+    first, second = f"replay-{row_id}", f"replay-{row_id}-again"
+    sent_in_vain(stand, first)
+    stand.later(ENDED_GRACE_SECONDS)
+    await stand.replay.tick()
+    came(stand, second)
+    stand.turns.close(second)
+    stand.turns.tab_gone(second)
+    stand.later(ENDED_GRACE_SECONDS)
+    await stand.replay.tick()
+    for run_id in (first, second):
+        stand.turns.arrived_after_all(run_id)
+        assert stand.row()["answered_at"] is None
+
+
 async def test_an_answer_that_was_only_a_records_id_is_asked_for_again(stand):
     """The plugin stops it before the run's end is heard (#357): the end closes nothing then."""
     row_id = await stand.message()

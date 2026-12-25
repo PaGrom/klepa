@@ -33,7 +33,7 @@ from .intake import JOIN_SECONDS
 from .ledger import LOOKBACK_SECONDS
 from .queue import PART_STRIDE, HostQueue, late
 from .replay import ENDED_GRACE_SECONDS, REPORT_SECONDS, RESUME_WINDOW_SECONDS, turn_params
-from .turns import AGAIN, REPLAY_PREFIX, TurnRegistry
+from .turns import REPLAY_PREFIX, TurnRegistry
 
 log = logging.getLogger(__name__)
 
@@ -113,7 +113,7 @@ class FileTurns:
             if self._held_back(row, held):
                 continue
             first = f"{REPLAY_PREFIX}{int(row['id'])}"
-            run_id = f"{first}{AGAIN}"
+            run_id = self.turns.following(int(row["id"]))
             if first in self._refused:  # its start's call failed: the gateway may have taken it all the same
                 self._refused.discard(first)
                 took = self.conn.execute(

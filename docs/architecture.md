@@ -710,7 +710,8 @@ health, below).
   lines under it, go to the tab of today (`kept_thread`, `Replay.place`), made if need be, and its conversation is the
   chat's as that of any of Klepa's tabs. Core hears that a tab is gone from a send of its own, from the plugin when an
   answer of OpenClaw's own run was refused there (`topic_gone`, then the replay answers), or from the end of a run Core
-  made itself (`gatewaycall.topic_gone`): OpenClaw goes on trying that one in vain, so its second run answers at once.
+  made itself (`gatewaycall.topic_gone`): OpenClaw goes on trying that one in vain, so its next run answers at once.
+  Such an answer does not count against the message's two tries ("When an answer does not leave").
 - **A tab that cannot be made.** With Telegram not reached, or asking to wait, the send is tried again later rather
   than landing outside the tab. When Telegram refuses the tab, the send goes without one and `topics_unavailable` tells
   the owner. A blocked bot, or a chat not started yet, is no refused tab: the send goes without one and its own answer
@@ -2376,6 +2377,8 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
 
   **When an answer does not leave** (#797, #922, #698), it is made once more: an ordinary text's by its replay, that of
   a run Core made itself as `replay-<row>-again`, and when that one does not leave either, the person is told at once.
+  When it was a deleted tab that cost one of these two their answer (#719), the way is mended and not the answer: one
+  more follows them, `replay-<row>-tab-again` (`TurnRegistry.following`), and never another after it.
   All this only when it is known that they got nothing, for a second answer beside the first is worse than a word
   (`TurnRegistry.nothing_arrived`):
   - *It never left:* the plugin stopped the run's only reply (only a record's id, or an approval that ran out), and says
@@ -2386,7 +2389,8 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
     connection in the same words (`unknown_after_send`). The end of the run has Telegram's own answer. So Core keeps
     the connection of its `agent` call open until then (`gatewaycall.call_followed`), and a 4xx counts, but no 408 or
     429. Nor one that OpenClaw marks as not dispatched: it sends that again by itself, and nobody
-    tells how the last try ended (a tab of Klepa's that is gone counts all the same, "A tab that is gone"). Core acts when the plugin says that the send failed.
+    tells how the last try ended (a tab of Klepa's that is gone counts all the same, "A tab that is gone"). Core acts when
+    the plugin says that the send failed.
   - *It was no answer,* but the words of a turn that failed: whether they arrived or not, an answer is still to come. For
     a run Core made itself the ledger's ten minutes go on.
   - *Its gateway died under it.* The next gateway sends what the dead one had left, or tells that it could not. An
@@ -2413,7 +2417,10 @@ flowchart TD
   N -->|"no, or a part of it arrived"| M["no second answer:<br/>the message counts as answered"]
   T -->|OpenClaw's own| R["the replay answers: replay-row"]
   T -->|Core's first| G["run once more: replay-row-again"]
-  T -->|Core's second| P["the person is told now"]
+  T -->|Core's second| B{"did a deleted tab<br/>cost one of the two?"}
+  T -->|the one after it| P["the person is told now"]
+  B -->|yes| Z["run once more: replay-row-tab-again"]
+  B -->|no| P
   M --> L{"at the ledger's next look, or after the quiet hours<br/>when the message is ten minutes old by then:<br/>did the answer come after all, did the person write<br/>again, or did a later answer arrive?"}
   L -->|yes| X["nothing is said"]
   L -->|no| W["one silent line: it may not have<br/>come whole, and repeat brings it"]

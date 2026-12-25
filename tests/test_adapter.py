@@ -861,6 +861,19 @@ async def test_a_deleted_tab_is_known_before_the_replay_answers(channel):
         assert due is (thread == 77)
 
 
+async def test_the_plugins_word_of_a_deleted_tab_costs_cores_run_no_try(channel):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    adapter_server.replay = SimpleNamespace(tab_gone_under=lambda run: True)
+    for run, due in ((f"replay-{row}-again", True), (f"replay-{row}-tab-again", False)):
+        conn.execute("UPDATE host_message SET answered_at = 5, replayed_at = 5")
+        adapter_server.turns.preregister(run, adapter.boot_id, row)
+        await adapter.send("turn_sent", run_id=run, success=False, refused=True, topic_gone=True)
+        assert not answered(conn, row)
+        (replayed,) = conn.execute("SELECT replayed_at FROM host_message WHERE id = ?", (row,)).fetchone()
+        assert replayed is None if due else replayed == 0  # 0: the person is told now
+
+
 async def test_a_reply_beside_the_one_that_failed_says_nothing_of_it(channel):
     adapter_server, adapter, conn, journal = channel
     channel_row(adapter_server, journal, 1, 10, "hi")

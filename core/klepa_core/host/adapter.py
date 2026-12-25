@@ -795,6 +795,8 @@ class AdapterServer:
         refused, one_message = message.get("refused") is True, message.get("one_message") is True
         # #719: known before the replay answers it. Whatever of the answer had arrived went with the tab
         gone = message.get("topic_gone") is True and self.replay is not None and self.replay.tab_gone_under(run_id)
+        if gone:
+            self.turns.tab_cost(run_id)
         if gone or self.turns.nothing_arrived(run_id, boot_id, refused=refused, one_message=one_message):
             if self.turns.reopen(run_id, refused=refused, one_message=one_message) is not None:
                 self.events.log("turn_reopened", None)

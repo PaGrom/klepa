@@ -23,6 +23,7 @@ TURN_TTL_SECONDS = 600.0  # a registration is short-lived (spec 4.5)
 JOB_PREFIX = "job-"  # Core's background jobs through the agent RPC (1b-4)
 REPLAY_PREFIX = "replay-"  # Core's own replay of a person's message (host/replay.py): its run id and idempotency key
 AGAIN = "-again"  # the run id of such a turn's second start: the gateway may keep the first one's key
+IN_NEW_TAB = "-tab" + AGAIN  # and of the one more it gets when a tab that is gone cost it one of the two (#719)
 KEEP_RUNS_SECONDS = 7 * 24 * 3600
 NEXT_ATTEMPT_SECONDS = 120.0  # OpenClaw's next attempt of a run that said nothing comes at once: well within this
 
@@ -96,6 +97,7 @@ class TurnRegistry:
             )
         }
         self._send_refused: dict[str, None] = {}  # runs whose answer Telegram refused (#797)
+        self._tab_cost: dict[int, None] = {}  # messages that lost an answer of Core's own run to a tab that is gone
         self._given_up: set[str] = set()  # runs Core ended itself, and no hook has reported the end of (#346)
         self.prune()
 
@@ -303,6 +305,31 @@ class TurnRegistry:
             (run_id, boot_id, now, now + TURN_TTL_SECONDS, host_message_id),
         )
 
+    def latest(self, row_id: int) -> str:
+        """The id of the latest run Core made for the message, or of its first when it made none."""
+        first = f"{REPLAY_PREFIX}{row_id}"
+        ids = (first + IN_NEW_TAB, first + AGAIN)
+        made = {row[0] for row in self.conn.execute("SELECT run_id FROM host_run WHERE run_id IN (?, ?)", ids)}
+        return next((run_id for run_id in ids if run_id in made), first)
+
+    def following(self, row_id: int) -> str:
+        """The id of the run Core makes when the latest one brought no answer: the second, and one more when a tab that
+        is gone cost one of the two (`tab_cost`). Never another beside these."""
+        first, latest = f"{REPLAY_PREFIX}{row_id}", self.latest(row_id)
+        if latest == first + IN_NEW_TAB or (latest == first + AGAIN and row_id in self._tab_cost):
+            return first + IN_NEW_TAB
+        return first + AGAIN
+
+    def tab_cost(self, run_id: str) -> None:
+        """#719: Telegram refused the answer of a run Core made itself, for its tab is gone. That is no fault of the
+        answer, and does not count against the message's two tries: it gets one more, once. Kept in memory: after a
+        restart of Core in between the two tries are all."""
+        message = self.message_of(run_id) if run_id.startswith(REPLAY_PREFIX) else None
+        if message is not None:
+            self._tab_cost[message] = None
+            while len(self._tab_cost) > KEEP_REFUSED:
+                del self._tab_cost[next(iter(self._tab_cost))]
+
     def failed(self, run_id: str) -> bool:
         """The run ended without an answer: it was blocked, or failed."""
         row = self.conn.execute("SELECT ended_at, succeeded FROM host_run WHERE run_id = ?", (run_id,)).fetchone()
@@ -373,12 +400,14 @@ class TurnRegistry:
 
     def arrived_after_all(self, run_id: str) -> None:
         """A part of the answer of Core's own run arrived behind one that did not: the message has its answer, unless
-        its second run was asked for already."""
+        its next run was asked for already."""
+        message = self.message_of(run_id)
+        if message is None or self.latest(message) != run_id:
+            return
         self.conn.execute(
             "UPDATE host_message SET answered_at = ? WHERE id = (SELECT host_message_id FROM host_run WHERE run_id = ? "
-            "AND send_failed_at IS NOT NULL AND substr(run_id, 1, ?) = ?) AND missed_at IS NULL "
-            "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = host_message.id AND r.run_id = ?)",
-            (self.clock(), run_id, len(REPLAY_PREFIX), REPLAY_PREFIX, run_id + AGAIN),
+            "AND send_failed_at IS NOT NULL) AND missed_at IS NULL",
+            (self.clock(), run_id),
         )
 
     def nothing_arrived(self, run_id: str, boot_id: str, *, refused: bool, one_message: bool) -> bool:
@@ -458,6 +487,7 @@ class TurnRegistry:
     def tab_gone(self, run_id: str) -> bool:
         """#719: the tab the answer of a run Core made itself went to is gone, so nobody has it: its message is open
         again, also when the plugin told of the failed send first and it was left as it was (`leave`)."""
+        self.tab_cost(run_id)
         if not self.send_failed(run_id):
             return self.reopen(run_id, refused=True) is not None
         row = self.conn.execute(
@@ -476,9 +506,10 @@ class TurnRegistry:
 
     def _answer_lost(self, run_id: str, refused: bool) -> None:
         """#797: the answer of a run Core made itself did not leave. A text's first one is due once more (`Replay.due`;
-        the file loop starts a batch again by itself); after the second nothing more comes, and `replayed_at` 0 has the
-        person told at once (`Replay.gone`). Only when it is known that they got nothing: a second answer to one that
-        did arrive is worse than the ledger's ten minutes."""
+        the file loop starts a batch again by itself), and so is the second when one more follows it (`following`).
+        After the last nothing more comes, and `replayed_at` 0 has the person told at once (`Replay.gone`). Only when it
+        is known that they got nothing: a second answer to one that did arrive is worse than the ledger's ten
+        minutes."""
         nothing_left = "SELECT host_message_id FROM host_run WHERE run_id = ? AND reply_sent_at IS NULL"
         if not refused:  # the ten minutes, also when the calls for it had failed (`Replay._replay`)
             self.conn.execute(
@@ -487,7 +518,11 @@ class TurnRegistry:
                 (self.clock(), run_id),
             )
         elif run_id.endswith(AGAIN):
-            self.conn.execute(f"UPDATE host_message SET replayed_at = 0 WHERE id = ({nothing_left})", (run_id,))
+            message = self.message_of(run_id)
+            last = message is None or self.following(message) == run_id
+            self.conn.execute(
+                f"UPDATE host_message SET replayed_at = ? WHERE id = ({nothing_left})", (0 if last else None, run_id)
+            )
         else:
             self.conn.execute(
                 f"UPDATE host_message SET replayed_at = NULL WHERE id = ({nothing_left}) AND kind = 'text'", (run_id,)
