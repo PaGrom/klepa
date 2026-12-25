@@ -364,6 +364,33 @@ def test_a_folder_that_is_not_the_exams_is_neither_taken_nor_wiped(tmp_path):
     assert (other / "data").is_dir()
 
 
+def test_a_second_run_leaves_the_links_of_the_one_that_plays(tmp_path):
+    home, source = Home(tmp_path / "home"), runtime_folder(tmp_path)
+    home.make(source, lambda source: None)
+    links = {path: path.lstat().st_ino for path in (home.root / "runtime").iterdir() if path.is_symlink()}
+    assert len(links) == 3
+    home.make(source, lambda source: None)
+    assert {path: path.lstat().st_ino for path in links} == links
+
+
+@pytest.mark.parametrize(
+    ("told", "signed_in"), [([None, None, True], True), ([None, False], False), ([None] * 9, None)]
+)
+async def test_openclaw_that_cannot_tell_now_is_asked_again_before_the_home_counts_as_not_signed_in(
+    monkeypatch, told, signed_in
+):
+    import exam.stand as module
+
+    answers = iter(told)
+    monkeypatch.setattr(module, "ASK_AGAIN_SECONDS", 0)
+    monkeypatch.setattr(module.host, "has_model_access", lambda cfg: next(answers))
+    if signed_in is None:
+        with pytest.raises(Stopped, match="cannot say"):
+            await module._signed_in(None)
+    else:
+        assert await module._signed_in(None) is signed_in
+
+
 def test_a_wipe_leaves_the_sign_in_and_nothing_of_the_last_people(tmp_path):
     home = Home(tmp_path / "home")
     home.make(runtime_folder(tmp_path), lambda source: None)

@@ -30,7 +30,7 @@ from klepa_core.config import OPENAI_HOSTS, Config, load_config
 from klepa_core.host import adapter, gateway, memoryassets, reference, sessions
 from klepa_core.host import install as host
 from klepa_core.host import runtime as rt
-from klepa_core.host.supervisor import Supervisor
+from klepa_core.host.supervisor import HostTiming, Supervisor
 
 from .budget import Stopped, windows
 from .telegram import ExamTelegram
@@ -38,7 +38,9 @@ from .telegram import ExamTelegram
 MARK = ".klepa-exam"  # only a folder with it is ever wiped
 SCRIPTED_TOKEN = "sk-ant-oat01-TEST-ONLY-NOT-A-TOKEN-" + "x" * 64
 PEOPLE = {"en": ("Nora", "Felix"), "ru": ("Nora", "Felix")}
-READY_SECONDS = 180.0
+READY_SECONDS = 400.0
+PATIENT = HostTiming(first_heartbeat=200.0, probe=150.0)  # as the live suite: a busy Mac is no fault of a dialogue
+ASK_AGAIN_SECONDS = 3.0
 TAB_SECONDS = 12.0  # two heartbeats: the plugin has bound the tab
 # One zone for each hour of the day: the family lives where it is the dialogue's hour now, so no clock is faked.
 ZONES = (
@@ -126,6 +128,8 @@ class Home:
         mine.root.mkdir(mode=0o700, exist_ok=True)
         for path in (real.node_dir, real.openclaw_dir, source / "memory"):
             link = mine.root / path.name
+            if link.is_symlink() and link.readlink() == path:
+                continue  # a run that plays now reads through it
             if link.is_symlink():
                 link.unlink()
             link.symlink_to(path)
@@ -262,12 +266,9 @@ class Stand:
         runtime, layout = rt.Runtime(self.cfg.host.runtime_dir), reference.layout_of(self.cfg)
         argv = ("gateway", "call", "usage.status", "--params", "{}")
         for _ in range(3):
-            try:
-                found = windows(await asyncio.to_thread(rt.openclaw_json, runtime, layout, *argv))
-            except rt.HostRuntimeError:
-                return {}
-            if found:
-                return found
+            with contextlib.suppress(rt.HostRuntimeError):
+                if found := windows(await asyncio.to_thread(rt.openclaw_json, runtime, layout, *argv)):
+                    return found
             await asyncio.sleep(3.0)
         return {}
 
@@ -314,9 +315,24 @@ def _tab(cfg: Config, telegram: ExamTelegram, chat: int) -> int:
         return thread
 
 
+async def _signed_in(cfg: Config) -> bool:
+    """OpenClaw cannot tell while something else holds its state for a moment: that is not "not signed in"."""
+    for _ in range(5):
+        found = await asyncio.to_thread(host.has_model_access, cfg)
+        if found is not None:
+            return found
+        await asyncio.sleep(ASK_AGAIN_SECONDS)
+    raise Stopped("OpenClaw cannot say whether this home is signed in: run it again")
+
+
+Turn = Callable[[], contextlib.AbstractAsyncContextManager[object]]
+
+
 @contextlib.asynccontextmanager
-async def stand(home: Home, *, language: str, clock: str, model: str | fakemodel.FakeModel) -> AsyncIterator[Stand]:
-    """`model`: the account's (`openai/<id>`), with the home's sign-in, or a scripted one."""
+async def stand(home: Home, *, language: str, clock: str, model: str | fakemodel.FakeModel,
+                turn: Turn = contextlib.nullcontext) -> AsyncIterator[Stand]:  # fmt: skip
+    """`model`: the account's (`openai/<id>`), with the home's sign-in, or a scripted one. `turn`: held while the
+    gateway starts, for a run beside the live suite's."""
     scripted = isinstance(model, fakemodel.FakeModel)
     await _down(home)  # one that a killed run left
     home.wipe()
@@ -363,13 +379,15 @@ async def stand(home: Home, *, language: str, clock: str, model: str | fakemodel
             await asyncio.to_thread(installed, cfg)
             if scripted:
                 await asyncio.to_thread(host.login, cfg, SCRIPTED_TOKEN)
-            elif not await asyncio.to_thread(host.has_model_access, cfg):
+            elif not await _signed_in(cfg):
                 raise Stopped("this home is not signed in: python -m exam signin")
             stop = asyncio.Event()
-            core = asyncio.create_task(app.run_service(cfg, stop, documents_grace=0.0))
             made = Stand(cfg, telegram, service, ids, ZoneInfo(zone), failed)
+            core: asyncio.Task[bool] | None = None
             try:
-                await _open(made, core, probed)
+                async with turn():
+                    core = asyncio.create_task(app.run_service(cfg, stop, documents_grace=0.0, host_timing=PATIENT))
+                    await _open(made, core, probed)
                 # a job the last dialogue's end cut left its session, and this one's first job may have its number
                 call = app._session_call(cfg)  # Core's own way to its gateway
                 if not await asyncio.to_thread(sessions.delete_jobs, call, reference.layout_of(cfg)):
@@ -379,8 +397,9 @@ async def stand(home: Home, *, language: str, clock: str, model: str | fakemodel
                 yield made
             finally:
                 stop.set()
-                with contextlib.suppress(asyncio.TimeoutError):  # wait_for cancels one that does not end
-                    await asyncio.wait_for(core, 60)
+                if core is not None:
+                    with contextlib.suppress(asyncio.TimeoutError):  # wait_for cancels one that does not end
+                        await asyncio.wait_for(core, 60)
                 await _down(home)
     finally:
         await telegram.stop()
