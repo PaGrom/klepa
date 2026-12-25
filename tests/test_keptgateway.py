@@ -11,8 +11,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pytest
+
 import conftest
 import keptgateway
+import test_gateway_live
 from helpers import MEMBER, OWNER
 from klepa_core import db
 from klepa_core.host import reference, standins
@@ -336,3 +339,27 @@ def test_a_live_test_whose_gateway_did_not_come_up_runs_once_more(tmp_path):
     assert "2 failed, 1 passed, 2 started again" in done.stdout.splitlines()[-1], done.stdout + done.stderr
     assert "test_slow_once: the start was SLOW" in done.stdout
     assert [len((tmp_path / name).read_text()) for name in ("slow", "never", "wrong")] == [2, 2, 1]
+
+
+async def test_only_a_start_that_ran_out_of_time_is_called_slow(monkeypatch):
+    monkeypatch.setattr(test_gateway_live, "START_SECONDS", 0.0)
+    monkeypatch.setattr(test_gateway_live, "events", lambda cfg: [])
+    running = asyncio.get_running_loop().create_future()
+    ended = asyncio.get_running_loop().create_future()
+    ended.set_result(None)
+
+    async def start(*states, core=running):
+        rows = [{"state": state, "reason": reason} for state, reason in states]
+        live = SimpleNamespace(
+            cfg=None, core=core, states=lambda: rows, state=lambda: rows[-1]["state"] if rows else None
+        )
+        with pytest.raises(AssertionError) as raised:
+            await test_gateway_live.channel_open(live)
+        return isinstance(raised.value, keptgateway.NotUp)
+
+    assert await start()
+    assert await start(("STARTING", None))
+    assert await start(("STOPPED", "no_heartbeat"))
+    assert not await start(("STOPPED", "probe_refused"))
+    assert not await start(("STOPPED", "model_auth"), ("STARTING", "repair"))  # Core tries a second time by itself
+    assert not await start(("STARTING", None), core=ended)

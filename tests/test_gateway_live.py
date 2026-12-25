@@ -1928,11 +1928,13 @@ async def channel_open(live):
     with contextlib.suppress(AssertionError):
         await wait_until(over, timeout=START_SECONDS)
     took = asyncio.get_running_loop().time() - begun
+    states = live.states()
     if "channel_opened" not in events(live.cfg):
-        states = json.dumps(live.states())
-        if live.core.done() or (live.state() == "STOPPED" and live.states()[-1]["reason"] not in NOT_UP):
-            raise AssertionError(f"the start FAILED after {took:.0f} s: {states}")
-        raise keptgateway.NotUp(f"the start was SLOW: not up after {took:.0f} s: {states}")
+        said = f"after {took:.0f} s: {json.dumps(states)}"
+        given_up = [state["reason"] for state in states if state["state"] == "STOPPED"]
+        if live.core.done() or any(reason not in NOT_UP for reason in given_up):
+            raise AssertionError(f"the start FAILED {said}")
+        raise keptgateway.NotUp(f"the start was SLOW: not up {said}")
     await wait_until(lambda: "getUpdates" in live.telegram.calls, timeout=30)
 
 
