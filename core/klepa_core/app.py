@@ -75,6 +75,7 @@ from .journal import InboundJournal
 from .keys import KeyFileError, ensure_private_dir, load_or_create_key
 from .knowledge import Knowledge
 from .modules import link, mailserver
+from .modules.builtin import LINKS
 from .modules.desk import ModuleDesk, forbidden_hosts
 from .modules.hub import ModuleHub
 from .modules.link import Linking
@@ -725,6 +726,9 @@ def _modules(
         forbidden_hosts=forbidden_hosts(cfg),
     )
     host.tools.modules = host.adapter.modules = hub
+    if host.adapter.intake is not None:  # #737: whose messages keep their links for a look
+        people = {member.telegram_id: member.person_id for member in cfg.members}
+        host.adapter.intake.keeps_links = lambda sender: LINKS.id in store.builtins_of(people.get(sender, ""))
     if outbox.api is not None and host.adapter.intake is not None:
         hub.linking = Linking(
             store,
