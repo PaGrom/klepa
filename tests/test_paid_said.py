@@ -333,6 +333,77 @@ def test_a_paper_only_linked_to_the_thing_it_is_about_counts_by_its_day(scene, m
         assert given[word] == [{"text": "heating", "due_on": "2027-01-16", f"{word}_on": "2027-01-15"}]
 
 
+def two_bills(conn, *, own=True, says="Water: pay by the 16th"):
+    """Water and electricity, due the same day, with both their papers in "Flat"."""
+    matter = matters.new_matter(conn, space_id="shared", title="Flat", notes="", created_by="owner", now=NOW)
+    for each in ("bill", "other"):
+        store(conn, each, "owner", f"{each}.pdf")
+        matters.link_record(conn, matter, each, "owner", NOW)
+    fact(conn)
+    conn.execute("UPDATE fact SET statement = ?, quote = 'by the 16th'", (says,))
+    water, power = bill(conn, "water"), bill(conn, "electricity")
+    for each, _ in (water, power):
+        matters.update_item(conn, each, NOW, matter_id=matter)
+    filed(conn, "other", power)
+    if own:
+        filed(conn, "bill", water)
+    return water, power
+
+
+def told_of_bill(scene, word="paid"):
+    given = (call(scene, "recall", {"about": "16th"})["items"][0], call(scene, "get", {"id": "bill"}))
+    return [[one["text"] for one in each.get(word, [])] for each in given]
+
+
+def test_another_papers_bill_of_that_day_in_the_same_thing_is_not_this_papers(scene):
+    """#983: the electricity is still open, and yet the water's letter is paid; and the other way round."""
+    water, power = two_bills(scene[0].conn)
+    pay(scene, *water)
+    assert told_of_bill(scene) == [["water"], ["water"]]
+    call(scene, "done", {"id": f"i{water[0]}", "row": f"p{water[1]}", "undo": True})
+    pay(scene, *power)
+    assert told_of_bill(scene) == [[], []]
+    pay(scene, *water)
+    assert told_of_bill(scene) == [["water"], ["water"]]
+
+
+@pytest.mark.parametrize("why", ["it names both", "nothing is surely its own"])
+def test_a_paper_that_may_be_about_both_is_paid_with_both(scene, why):
+    """A filing adds no bill that is there already, so another paper's may be this one's too."""
+    both = why == "it names both"
+    says = "Water and electricity: pay by the 16th" if both else "Amount due by the 16th"
+    water, power = two_bills(scene[0].conn, own=both, says=says)
+    pay(scene, *water)
+    assert told_of_bill(scene) == [[], []]
+    pay(scene, *power)
+    assert told_of_bill(scene) == [["water", "electricity"]] * 2
+
+
+def test_a_paper_whose_text_names_both_is_paid_with_both(scene):
+    conn = scene[0].conn
+    water, _ = two_bills(conn)
+    conn.execute("INSERT INTO evidence_text VALUES ('bill', 1, 'For water and electricity', 'model', 1, NULL)")
+    pay(scene, *water)
+    assert told_of_bill(scene) == [[], []]
+
+
+def test_a_bill_planned_from_the_papers_own_date_is_surely_its_own(scene):
+    """No filing touched it; the person had it made from the fact."""
+    conn = scene[0].conn
+    water, _ = two_bills(conn, own=False)
+    matters.update_item(conn, water[0], NOW, fact_key="k1", fact_version=1)
+    pay(scene, *water)
+    assert told_of_bill(scene)[0] == ["water"]
+
+
+def test_a_bill_nobody_filed_in_the_same_thing_still_counts(scene):
+    conn = scene[0].conn
+    water, power = two_bills(conn)
+    conn.execute("DELETE FROM filing_effect WHERE item_id = ?", (power[0],))
+    pay(scene, *water)
+    assert told_of_bill(scene) == [[], []]
+
+
 def test_a_period_moved_by_a_later_paper_is_still_the_first_papers(scene):
     conn = scene[0].conn
     store(conn, "bill", "owner", "heating.pdf")

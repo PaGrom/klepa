@@ -184,7 +184,7 @@ flowchart TD
 
 A secret that fits your `pattern` is taken from under a picture too, as its caption; so are the 16 letters of a mailbox, but no other password of one. Its formatting (bold, code) is no part of it. The model is told of all this in its instruction, next to your module's lines, until the account is linked or the linking is a day old.
 
-Your server gets the values in its environment, `KLEPA_` and the field's name in capitals (`KLEPA_ADDRESS`, `KLEPA_APP_PASSWORD`). It is also started without them, to list its tools: read them at the call. When the service does not accept them, answer with `isError` and
+Your server gets the values in its environment, `KLEPA_` and the field's name in capitals (`KLEPA_ADDRESS`, `KLEPA_APP_PASSWORD`). It is also started without them, to list its tools: read them at the call. Core hands them over the process's stdin and puts them into `os.environ` before your file runs, so no other program sees them in the list of processes. For that, `args` in `mcp.json` must begin with your server's file, not with an option of Python's; a bundle with one is refused. Do not start another program with them in its arguments. When the service does not accept them, answer with `isError` and
 
 ```json
 "structuredContent": {"link": "refused"}
