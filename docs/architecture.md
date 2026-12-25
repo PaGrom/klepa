@@ -1987,6 +1987,9 @@ what it remembers and learns per agent, so each member has an agent of their own
   call, and `main` what the background jobs call (`BACKGROUND_TOOLS`): `write_week` or `save_text` is never shown to a
   person's turn, nor `search` or `workflows` to a job. While no member has an agent, `main` keeps every tool. The
   instruction and all a member's agent is shown of Core's stay within 10,000 tokens (`tests/test_instruction.py`).
+  A tool's text says what the model needs to choose the tool and to fill it in. What Core says anyway when it matters
+  (in the mark of a draft, beside a picture, in an answer or a refusal) is not said there too;
+  `tests/test_tool_texts.py` holds each such rule where it is said.
 - **The sign-in.** The gate's model probe runs on the first member's agent, so a start (an upgrade among them) passes
   only if a member's turn can reach the model with the inherited sign-in.
 - **The upgrade.** Nothing in `core.db` stores a session key (a test keeps it so): each is built from a chat and an
@@ -3317,7 +3320,7 @@ Code: `klepa_core/host/tools.py`, `klepa_core/host/instruction.py`, `klepa_core/
 
 **The tools**, as the model sees them:
 - `klepa__search` finds stored records by the beginnings of words, so other forms of a word match too: in their names, captions and, from stage 2b, texts. The best matches come first (FTS5's bm25, a name or caption weighing twice a page), each record once. A record whose text matches names its best page and quotes the words around, even when its name or caption ranks first. Without words it lists the latest records (1 to 50 results). The space filter is in the query itself, before the ranking (spec 5.6).
-- `klepa__get` reads one record and its text page by page, up to 10,000 characters of a page (a longer one is cut and says so). `text_status` says whether the text is there:
+- `klepa__get` reads one record and its text page by page, up to 10,000 characters of a page (a longer one is cut and says so). `text_status` says whether the text is there, and `text_note` in the answer what that means (`TEXT_NOTES`; the tool's own text, which every turn carries, does not list them):
   - `read`, with `partial` when a limit cut what was read;
   - `reading`;
   - `waiting`: its kind is not read until the owner installs what reading it needs;

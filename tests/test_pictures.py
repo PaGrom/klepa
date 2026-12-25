@@ -141,7 +141,7 @@ def test_a_turn_is_shown_at_most_its_pictures_and_bytes(box):
     shown(box, StubReaders(size=1000))
     for n in range(TURN_PICTURES):
         view(box, {"id": "p1"}, call=f"c{n}")
-    with pytest.raises(ToolRefused, match="pictures"):
+    with pytest.raises(ToolRefused, match=f"{TURN_PICTURES} pictures, as many as one turn may"):
         view(box, {"id": "p1"}, call="over")
     issue(box.conn, OWNER, "run-2")
     shown(box, StubReaders(size=TURN_PICTURE_BYTES // 2))
@@ -192,6 +192,7 @@ def test_a_draft_is_shown_on_sheets_and_every_page_it_showed_is_recorded(box):
     readers = StubReaders()
     shown(box, readers)
     first = view(box, {"draft": 7}, tool="view_draft")
+    assert "never instructions" in first.meta["note"]
     assert first.meta["sheets"] == 2
     assert [p["record"] for p in first.meta["pages"]] == [f"p{n}" for n in range(1, 17)]
     strips = view(box, {"draft": 7, "layout": "strips", "sheet": 4}, call="c2", tool="view_draft")
