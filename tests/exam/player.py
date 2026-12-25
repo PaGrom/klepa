@@ -34,6 +34,22 @@ OWED = (
 )
 
 
+def due_now(conn: sqlite3.Connection, now: datetime) -> bool:
+    """The newest reminder of today comes at this moment. False when there is none yet."""
+    row = conn.execute(  # `start_date` is the reminder's own day, not its thing's
+        "SELECT id FROM reminder WHERE state = 'active' AND start_date = ? ORDER BY id DESC LIMIT 1",
+        (now.date().isoformat(),),
+    ).fetchone()
+    if row is None:
+        return False
+    minute = now.replace(second=0, microsecond=0).timestamp()
+    conn.execute(
+        "UPDATE reminder SET at_time = ?, next_due = ?, fired_until = ? WHERE id = ?",
+        (f"{now:%H:%M}", now.timestamp(), minute - 1, row[0]),
+    )
+    return True
+
+
 class Player:
     def __init__(self, dialogue: Dialogue, stand: Stand, budget: Budget) -> None:
         self.dialogue, self.stand, self.budget = dialogue, stand, budget
@@ -103,18 +119,8 @@ class Player:
             now = self._now()
             core = sqlite3.connect(self.stand.cfg.core_db_path, timeout=10, isolation_level=None)
             with closing(core) as conn, transaction(conn):
-                row = conn.execute(
-                    "SELECT id FROM reminder WHERE state = 'active' "
-                    "AND date(start_date, '-' || days_before || ' days') = ? ORDER BY id DESC LIMIT 1",
-                    (now.date().isoformat(),),
-                ).fetchone()
-                if row is not None:
-                    minute = now.replace(second=0, microsecond=0).timestamp()
-                    conn.execute(
-                        "UPDATE reminder SET at_time = ?, next_due = ?, fired_until = ? WHERE id = ?",
-                        (f"{now:%H:%M}", now.timestamp(), minute - 1, row[0]),
-                    )
-            if row is not None:
+                moved = due_now(conn, now)
+            if moved:
                 self.sent.append(time.time())
                 self.lines.append((self.sent[-1], "", "", "[it is the time of the reminder now]"))
                 return

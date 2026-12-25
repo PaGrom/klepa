@@ -45,7 +45,8 @@ def database():
         "CREATE TABLE reminder_firing (state TEXT);"
         "CREATE TABLE reminder_words (state TEXT);"
         "CREATE TABLE item (on_date TEXT, at_time TEXT, state TEXT, text TEXT DEFAULT '', "
-        "space_id TEXT DEFAULT 'shared', id INTEGER PRIMARY KEY);"
+        "space_id TEXT DEFAULT 'shared', id INTEGER PRIMARY KEY, matter_id INTEGER, nudge INTEGER DEFAULT 0, "
+        "source TEXT DEFAULT 'chat', created_by TEXT DEFAULT 'owner');"
         "CREATE TABLE reminder (id INTEGER PRIMARY KEY, item_id INTEGER, next_due REAL, recipients TEXT, state TEXT, "
         "text TEXT);"
         "CREATE TABLE due_period (due_on TEXT, state TEXT);"
@@ -221,8 +222,9 @@ def test_who_got_it_whether_it_asked_and_in_which_order():
 def test_what_is_to_come_what_is_paid_and_what_the_family_can_see():
     conn, chat = database(), played(shown(150.0, "The appointment still says it."), sent=(100.0,))
     at = datetime(2026, 5, 5, 7, 0, tzinfo=NOW.tzinfo).timestamp()
-    conn.execute("INSERT INTO item VALUES ('2026-05-05', NULL, 'open', 'Visit, room 7', 'shared', 1)")
-    conn.execute("INSERT INTO item VALUES ('2026-05-05', NULL, 'open', 'Room 7, a gift', 'personal:first', 2)")
+    put = "INSERT INTO item(on_date, state, text, space_id, id, matter_id, created_by) VALUES ('2026-05-05', 'open', "
+    conn.execute(f"{put}'Visit, room 7', 'shared', 1, 1, 'first')")
+    conn.execute(f"{put}'Room 7, a gift', 'personal:first', 2, NULL, 'first')")
     conn.execute("INSERT INTO reminder VALUES (1, 1, ?, '[\"first\"]', 'active', 'x')", (at,))
     conn.execute("INSERT INTO due_period VALUES ('2026-05-07', 'done'), ('2026-06-07', 'open')")
     conn.execute("INSERT INTO fact VALUES ('shared', 'Room 7', NULL, 'hidden', NULL)")
@@ -243,6 +245,10 @@ def test_what_is_to_come_what_is_paid_and_what_the_family_can_see():
     assert not ok(kind="shared", any=["room 7"], count=0)
     assert ok(kind="shared", any=["room 7"], count=0, after=1, unless=["appointment still"])
     assert not ok(kind="shared", any=["room 7"], count=0, after=1, unless=["the letter still"])
+    conn.execute("UPDATE item SET matter_id = NULL WHERE id = 1")  # a loose one is its maker's, and whom it reminds
+    assert ok(kind="shared", any=["room 7"], count=0)
+    conn.execute('UPDATE reminder SET recipients = \'["first", "second"]\'')
+    assert ok(kind="shared", any=["room 7"], count=1)
 
 
 # ---- the speed -------------------------------------------------------------------------------------------------------

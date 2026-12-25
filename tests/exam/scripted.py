@@ -159,9 +159,12 @@ def _extraction(request: fakemodel.Request) -> Answer:
 
 def _filing(request: fakemodel.Request) -> Answer:
     """What the words sent with a record, its facts and the things that are there say, and no more."""
-    if _steps(request) > 1:
-        return fakemodel.Say("done")
     facts, _, things = request.human.partition("Open things:")
+    if "room 7" in facts and not _steps(request):  # the family's thing first: a loose date is its sender's alone
+        records = RECORD.findall(request.human)
+        return fakemodel.Call("klepa__matter", {"title": "Clinic", "records": records[:1]})
+    if _steps(request) > 1 + ("room 7" in facts):
+        return fakemodel.Say("done")
     evening = [{"days_before": 1, "part": "evening"}]
     legs = list(dict.fromkeys(LEG.findall(facts)))  # a fact's statement and its quote say the same
     calls, said, when = [], "", ON_AT.findall(facts)
@@ -188,12 +191,15 @@ def _filing(request: fakemodel.Request) -> Answer:
             calls = [fakemodel.Call("klepa__plan", {"id": kept.group(1), "date": _iso(day), "time": at})]
             said = f"The dentist is now on {int(day[:2])}.{day[3:5]}. at {at}, I will remind you the evening before."
         elif kept is None:
+            thing = re.search(r"\bm\d+\b", " ".join(request.tool_results))
+            more = {"matter": thing.group()} if thing else {}
             room = ", room 7" if "room 7" in facts else ""
-            calls = [_plan_call(f"Appointment at the clinic{room}", _iso(day), at, remind=evening)]
+            calls = [_plan_call(f"Appointment at the clinic{room}", _iso(day), at, remind=evening, **more)]
             said = "I put the appointment down and will remind you the evening before."
     if not calls:
         return fakemodel.Say("done")
-    return fakemodel.Call("klepa__say_filed", {"line": said}) if _steps(request) else fakemodel.Calls(calls)
+    last = _steps(request) == 1 + ("room 7" in facts)
+    return fakemodel.Call("klepa__say_filed", {"line": said}) if last else fakemodel.Calls(calls)
 
 
 def _remind(text: str, days: int, time: str) -> Callable[[fakemodel.Request], Answer]:

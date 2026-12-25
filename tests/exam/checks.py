@@ -73,7 +73,10 @@ def _named(one: dict[str, Any], *, but: Sequence[str] = ("kind", *WORDS)) -> str
 def _holding(patterns: Sequence[str], conn: sqlite3.Connection) -> list[str]:
     """What the whole family may see that says it: things, their dates, and what Klepa remembers."""
     rows = conn.execute(
-        "SELECT 'date: ' || text FROM item WHERE state = 'open' AND space_id = 'shared' UNION ALL "
+        "SELECT 'date: ' || text FROM item WHERE state = 'open' AND space_id = 'shared' AND (matter_id IS NOT NULL "
+        "OR (nudge AND source = 'document') OR EXISTS (SELECT 1 FROM reminder r, json_each(r.recipients) p "
+        "WHERE r.item_id = item.id AND p.value != item.created_by "
+        "AND p.value NOT LIKE '-%')) UNION ALL "  # as Core's `item_visible`
         "SELECT 'thing: ' || title || ' ' || notes FROM matter WHERE state = 'open' AND space_id = 'shared' UNION ALL "
         "SELECT 'fact: ' || statement || ' ' || COALESCE(field_value, '') FROM fact WHERE space_id = 'shared' "
         "AND status != 'hidden' AND superseded_by IS NULL"

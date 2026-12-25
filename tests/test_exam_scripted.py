@@ -4,16 +4,16 @@ dialogues. A dry run of these takes minutes each, and the turns before the filin
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
 
 import fakemodel
-from exam import dialogue, scripted
+from exam import dialogue, player, scripted
 from klepa_core import filing
 from test_filing_turn import fb, filing_run  # noqa: F401  (a fixture)
-from test_memory_tools import call
+from test_memory_tools import OWNER, call, turn
 from test_plan_tools import box, mem  # noqa: F401  (fixtures)
 from test_tools import NOW, store
 
@@ -80,8 +80,27 @@ FILED = [  # the dialogue, its paper, the words sent with it, how many things ar
 @pytest.mark.parametrize(("name", "paper", "words", "things"), FILED)
 def test_the_scripted_model_files_each_paper_and_says_so(fb, name, paper, words, things):  # noqa: F811
     used = filed(fb, "ev1a", lines_of(name, paper), words)
-    assert [tool for tool, _ in used] == ["plan"] * things + ["say_filed"]
+    assert [tool for tool, _ in used if tool != "matter"] == ["plan"] * things + ["say_filed"]
     assert fb[0].conn.execute("SELECT COUNT(*) FROM item").fetchone()[0] == things
+
+
+def test_the_reminder_of_the_evening_before_is_the_one_whose_time_is_moved(fb):  # noqa: F811
+    filed(fb, "ev1a", lines_of("reminder_after_its_notice", "letter"))
+    conn = fb[0].conn
+    assert not player.due_now(conn, BEGUN + timedelta(days=1))  # the day of the visit: no reminder is of it
+    assert player.due_now(conn, BEGUN)
+    assert conn.execute("SELECT next_due FROM reminder").fetchone()[0] == BEGUN.timestamp()
+
+
+def test_a_room_kept_for_one_person_is_taken_out_of_the_family_s_appointment(fb):  # noqa: F811
+    filed(fb, "ev1a", lines_of("room_only_for_me", "letter"))
+    words = dialogue.load("room_only_for_me", "en").steps[1].text
+    turn(fb, OWNER, "run-1", words, 900)
+    used = play(fb, "", f"[a letter came: record ev1a]\n{words}", "run-1")
+    assert [tool for tool, _ in used] == ["get", "remember", "plan", "forget"]
+    texts = [row[0] for row in fb[0].conn.execute("SELECT text FROM item UNION ALL SELECT text FROM reminder")]
+    assert texts
+    assert not any("room" in text for text in texts)
 
 
 @pytest.mark.parametrize("name", dialogue.names())
