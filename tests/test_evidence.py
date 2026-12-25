@@ -10,7 +10,7 @@ import pytest
 from helpers import wait_until
 from klepa_core import db
 from klepa_core.cards import card_file_name, read_card
-from klepa_core.documents import DocumentsFolder
+from klepa_core.documents import DocumentsFolder, DocumentsTimeout
 from klepa_core.durable import partial_name
 from klepa_core.events import EventLog
 from klepa_core.evidence import EvidenceStore, IncomingFile, ingest_key
@@ -318,6 +318,103 @@ async def test_a_pass_stops_at_the_first_documents_error(store):
     assert len(calls) == 1
     assert store.last_copy_error is not None
     assert await store.copy_pending() == 3
+
+
+# ---- #700: a private word while a file is being copied to the shared folder ----------------------------------------
+def files_in(store):
+    """The files of the documents folder by their space's folder, a card as "card"."""
+    names = dict(store.conn.execute("SELECT folder, space_id FROM space"))
+    found = sorted(
+        (names[path.relative_to(store.documents_dir).parts[0]], "card" if path.suffix == ".json" else "file")
+        for path in store.documents_dir.rglob("*")
+        if path.is_file()
+    )
+    return found
+
+
+OWN = [("personal:owner", "card"), ("personal:owner", "file")]
+SHARED = [("shared", "card"), ("shared", "file")]
+
+
+def during_the_copy(store, act, *, fail=None):
+    """`act` runs once, when the first copy is written and Core has not heard of it yet; then `fail` is raised."""
+    real, done = store.documents.call, []
+
+    async def call(function, *args, **kwargs):
+        result = await real(function, *args, **kwargs)
+        if function == store._write_copy and not done:
+            done.append(True)
+            act()
+            if fail is not None:
+                raise fail
+        return result
+
+    store.documents.call = call
+
+
+async def test_a_private_word_during_the_copy_takes_it_back_from_the_shared_folder(store):
+    """#700: the record went private and its copy stayed in the shared folder."""
+    row = await store.ingest(dataclasses.replace(incoming(), media_group_id="a"))
+    during_the_copy(store, lambda: store.move_album(111111, "a", "personal:owner"))
+    assert await store.copy_pending() == 1
+    assert files_in(store) == OWN
+    row = store.conn.execute("SELECT * FROM evidence WHERE id=?", (row["id"],)).fetchone()
+    assert (row["space_id"], row["copy_state"]) == ("personal:owner", "copied")
+    copy = store.documents_dir / row["documents_path"]
+    assert copy.read_bytes() == b"%PDF test"
+    assert read_card(copy.with_name(card_file_name(row["id"])), KEY)["space_id"] == "personal:owner"
+
+
+async def test_a_copy_core_never_heard_of_is_taken_back_once_the_record_is_private(store):
+    """#700: the folder hung, or Core stopped, once the copy was written; the private word came before the next pass."""
+    await store.ingest(dataclasses.replace(incoming(), media_group_id="a"))
+    during_the_copy(store, lambda: None, fail=DocumentsTimeout())
+    assert await store.copy_pending() == 0
+    assert files_in(store) == SHARED
+    store.move_album(111111, "a", "personal:owner")
+    assert await store.copy_pending() == 1
+    assert files_in(store) == OWN
+
+
+async def test_a_copy_core_never_heard_of_stays_when_the_record_does(store):
+    await store.ingest(incoming())
+    during_the_copy(store, lambda: None, fail=DocumentsTimeout())
+    assert await store.copy_pending() == 0
+    assert await store.copy_pending() == 1
+    assert files_in(store) == SHARED
+
+
+async def test_a_file_somebody_changed_in_the_shared_folder_is_never_deleted(store):
+    """#700: what lies there is no longer the bytes Core wrote."""
+    row = await store.ingest(dataclasses.replace(incoming(), media_group_id="a"))
+
+    def changed_and_private():
+        [copy] = store.documents_dir.rglob("*.pdf")
+        copy.write_bytes(b"somebody's own words")
+        store.move_album(111111, "a", "personal:owner")
+
+    during_the_copy(store, changed_and_private)
+    assert await store.copy_pending() == 0
+    [copy] = store.documents_dir.rglob("*.pdf")
+    assert copy.read_bytes() == b"somebody's own words"
+    state = store.conn.execute("SELECT copy_state FROM evidence WHERE id=?", (row["id"],)).fetchone()[0]
+    assert state == "failed"
+    kinds = [event[0] for event in store.conn.execute("SELECT kind FROM event_log")]
+    assert "documents_copy_conflict" in kinds
+
+
+async def test_the_shared_copy_of_a_record_merged_into_a_private_twin_goes_too(store):
+    """#700 with #62: the record went private with its copy unheard of, and merged into its person's own twin."""
+    await store.ingest(dataclasses.replace(incoming(7), space_id="personal:owner"))
+    assert await store.copy_pending() == 1
+    await store.ingest(dataclasses.replace(incoming(8), media_group_id="a"))
+    during_the_copy(store, lambda: None, fail=DocumentsTimeout())
+    assert await store.copy_pending() == 0
+    assert files_in(store) == OWN + SHARED
+    store.move_album(111111, "a", "personal:owner")
+    assert store.merge_settled(settled) == 1
+    assert await store.clean_merged() == 1
+    assert files_in(store) == OWN
 
 
 # ---- #62: one document, many arrivals -----------------------------------------------------------------------------

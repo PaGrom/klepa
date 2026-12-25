@@ -258,6 +258,24 @@ It is signed with HMAC-SHA256 over canonical JSON. A card without a valid signat
 
 **It may be unavailable.** Its volume may not be mounted yet, macOS may deny access, or the disk may be full. Intake does not depend on that folder: files still land in `incoming/`, files still reach the model, while copies stay pending and are retried. Core never recreates a missing documents root, because the root may live on a volume that is not mounted yet.
 
+**A private word while a copy is being made** (#700). Where a copy goes is noted on its record before it is written
+(`documents_path`, with `copy_state` still `pending`). After the copy Core looks at the record's space once more. If it
+changed, the copy and its card are taken back from the shared folder, and the file is copied to the person's own. The note
+also covers a folder that hung and a Core that stopped before the copy was heard of, for which the time may be minutes. A
+file somebody changed there meanwhile is no longer Core's bytes: it is left, the event log has `documents_copy_conflict`, and
+the status card counts the record among the failed copies. What a sync client already sent to other devices is that client's to remove.
+
+```mermaid
+flowchart LR
+  P[pending] --> O{a copy noted in<br/>another space's folder?}
+  O -->|yes| T[take it back:<br/>only Core's own bytes] --> N
+  O -->|no| N[note where it goes] --> W[write the copy and its card]
+  W --> S{the record's space<br/>as before?}
+  S -->|yes| C[copied]
+  S -->|a private word came| P
+  W -. hung, or Core stopped .-> P
+```
+
 **It may hang.** A stalled sync client, a network volume that went away or an unanswered macOS prompt can block a file call for minutes. Every call into the folder therefore runs on a worker thread, one at a time, with a timeout (20 seconds, 10 minutes for copying or pruning snapshots); while one call hangs, the others fail at once. Core's event loop never waits on the folder. A problem is reported to the owner once it has lasted five minutes, because at login the volume may mount after Core starts.
 
 **Conflicts.** If the documents folder already holds different bytes under Core's name, the copy is marked as a conflict. It counts on the status card and is tried again after each restart, once the conflict is cleared.
@@ -2706,8 +2724,8 @@ it:
   #657), and Core does not guess which: a private caption on any of them makes them all private, whichever dispatch
   came first. It counts on a part that was lost or could not be taken too: the journal keeps its words. Files already copied to the
   documents folder, or merged into a document the family has, stay shared: the person is told how many
-  (`album_left_shared`). Not covered: a private word that comes in the very moment a part is being copied there. The
-  record goes private, the copy stays, and nobody is told. A message whose files
+  (`album_left_shared`). A private word that comes in the very moment a part is being copied there takes the copy back
+  (#700, Storage). A message whose files
   were all refused is answered "unsupported". An album's dispatch carries its last part's id; when that part is the one
   over the server's limit, it is told under that id and the saved files go under the last part that was saved.
 - **A restart in the middle (#559).** A part whose file the store took before Core stopped is still journaled `new`.
