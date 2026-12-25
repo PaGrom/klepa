@@ -20,6 +20,7 @@ from .. import first_time, matters, payments, periods
 from ..called import asks, asks_for, called, is_name_of, is_of_noting, only_says, wished
 from ..db import transaction
 from ..filing import still_closed
+from ..kept import timeless
 from ..locale import common_words
 from ..notices import IN_CHAT_KINDS, MOVED, TOLD, dealt_with, moved, moving, not_as_told, stands
 from ..originals import stems
@@ -1402,6 +1403,23 @@ def _repeat(spec: dict[str, Any]) -> Rule:
         raise ToolRefused(str(exc)) from None
 
 
+TEXT_HOLDS_ITS_DAY = (
+    "the item's own day and hour stay out of its text: they are its date and time, and when it moves the text would be "
+    "wrong. Call again with a text like “{text}”"
+)
+
+
+def _no_day_in_text(caller: Caller, text: str, days: Collection[date | None], clock: _Clock | None) -> None:
+    """#943: a filing wrote "Dentist, 5 February at 10:00", which every line then said twice. A person calls a thing as
+    they like."""
+    if caller.filing is None:
+        return
+    hours = [f"{clock.at:%H:%M}"] if clock is not None and clock.exact else []
+    left = timeless(text, {day for day in days if day is not None}, hours)
+    if left != text:
+        raise ToolRefused(TEXT_HOLDS_ITS_DAY.format(text=left))
+
+
 def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if "id" in params:
         return _change(box, caller, params)
@@ -1420,6 +1438,7 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     _bill_check(params, rule, kind or matters.default_kind(todo, "person"), False)
     clock = _clock(params, reminders, caller)
     day = _day_of_now(reminders, params, day, rule)
+    _no_day_in_text(caller, text, (day, until), clock)
     private = bool(params.get("private", False))
     matter = None if params.get("matter") is None else _open_matter(box, caller, params["matter"])
     _keeps_private(caller, params, matter is not None and matter["space_id"] == "shared")
@@ -1858,8 +1877,10 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     item_clock = clock or (None if row["at_time"] is None else _Clock(time.fromisoformat(str(row["at_time"])), True))
     matter = None if params.get("matter") is None else _open_matter(box, caller, params["matter"])
     _keeps_private(caller, params, _in_family(box, row) if matter is None else matter["space_id"] == "shared")
-    if text != row["text"] and row["space_id"] == "shared":
-        _keeps_words(caller)
+    if text != row["text"]:
+        if row["space_id"] == "shared":
+            _keeps_words(caller)
+        _no_day_in_text(caller, text, (day, until), item_clock)
     if caller.filing is not None and matter is not None:
         _filing_space(caller, matter)
     fact = _deadline_fact(box, caller, params["fact"]) if "fact" in params else None

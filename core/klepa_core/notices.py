@@ -30,7 +30,7 @@ from .events import EventLog
 from .filing import _KEPT, DOCUMENTS, FRESH_SECONDS, _age, paid_since, still_closed
 from .gatekeeper.outbox import Outbox
 from .host.turns import JOB_PREFIX
-from .kept import brief, day_word, days, nested, span, times
+from .kept import brief, day_word, days, nested, span, timeless, times
 from .locale import Locale, birth_words, month_words
 from .periods import end_day
 from .recurrence import in_quiet_hours
@@ -628,7 +628,7 @@ class Notices:
         quotes = text("filed_kept_quotes")
         if not matters.item_visible(self.conn, person, item):  # by the name they knew, and nothing of it as it is
             return str(text("filed_not_yours").format(name=nested(brief(move.name), quotes)))
-        name, when = nested(brief(str(item["text"])), quotes), self._when(item)
+        name, when = nested(brief(self._known_as(person, move)), quotes), self._when(item)
         after = f", {when}" if when else ""
         no_more = [text("filed_remind_not_you")] if move.took_off(person) else []
         if item["nudge"]:  # the bill's own message reminds its person of it
@@ -663,6 +663,16 @@ class Notices:
         if not coming and (move.before["reminds"] or self._none_left(move)):
             lines.append(text("filed_remind_none"))
         return " ".join(lines)
+
+    def _known_as(self, person: str, move: _Move) -> str:
+        """The thing's name in the line of its move: the one this person knew, unless somebody gave it another since;
+        without its day and hour, old and new, for the line says when it is now (#943)."""
+        ended, name = move.rows[-1]["ended"], str(move.item["text"])
+        if person in move.saw and ended is not None and float(move.item["updated_at"]) <= float(ended):
+            name = move.name
+        stood = (move.before, move.now)
+        ends = {date.fromisoformat(str(each[one])) for each in stood for one in ("day", "end") if each[one]}
+        return timeless(name, ends, {str(each["time"]) for each in stood if each["time"]})
 
     def _when(self, item: sqlite3.Row) -> str:
         """The thing's day as said in a sentence: with its hour, its last day, or that it repeats."""

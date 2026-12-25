@@ -1,0 +1,116 @@
+"""#943: a thing's day and hour are its fields, so a filing leaves them out of its name, and the notice of a move says
+the new day once, with the name the person knew."""
+
+from datetime import date
+
+import pytest
+
+from helpers import MEMBER, OWNER
+from klepa_core.host.instruction import filing_instruction
+from klepa_core.host.tools import ToolRefused
+from klepa_core.kept import timeless
+from test_memory_tools import call, mem  # noqa: F401  (a fixture box needs)
+from test_moved_by_a_filing import MOVED, VISIT, ends, filing, other, says, starts, texts, there
+from test_notice_after_chat import chat  # noqa: F401  (fixture)
+from test_plan_tools import box  # noqa: F401  (fixture)
+
+DAY = date(2027, 2, 5)
+
+
+@pytest.mark.parametrize(
+    ("text", "left"),
+    [
+        ("Dentist, 5 February at 10:00, room 12. Bring the card.", "Dentist, room 12. Bring the card."),
+        ("Dentist 5 February at 10:00", "Dentist"),
+        ("Dentist on Friday, 5 February 2027, 10:00", "Dentist"),
+        ("Dentist (05.02.2027, 10:00)", "Dentist"),
+        ("Dentist - 05.02. at 10:00-11:00", "Dentist"),
+        ("February 5th: dentist", "dentist"),
+        ("2027-02-05 dentist", "dentist"),
+        ("Pay the rent by 5 February", "Pay the rent"),
+        ("At 10:00 the dentist", "the dentist"),
+    ],
+)
+def test_the_day_and_the_hour_go_out_of_a_name(text, left):
+    assert timeless(text, [DAY], ["10:00"]) == left
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Dentist, room 12",
+        "Birthday of Ann, 5 February 1990",  # another year is another day
+        "Dentist, 15 February at 10:30",
+        "Pay 10.00 EUR",
+        "Pills 1:10:00",
+        "5 February at 10:00",  # nothing would be left
+        "Call 05.02.99-17",
+        "Contract 105.02.",
+    ],
+)
+def test_anything_else_stays(text):
+    assert timeless(text, [DAY], ["10:00"]) == text
+
+
+def test_with_no_hour_of_its_own_one_in_the_text_stays():
+    assert timeless("Pills at 10:00", [DAY], []) == "Pills at 10:00"
+
+
+# ---- the filing ----------------------------------------------------------------------------------------------------
+NEW = "Dentist, 5 February at 10:00, room 12. Bring the card."
+
+
+@pytest.mark.parametrize("there_already", [True, False])
+def test_a_filing_gives_no_name_with_the_day_in_it(chat, there_already):  # noqa: F811
+    ids = {"id": there(chat)} if there_already else {}
+    extraction, run = starts(chat)
+    with pytest.raises(ToolRefused, match=r"Dentist, room 12\. Bring the card\.") as refused:
+        call(chat.box, "plan", VISIT | ids | {"text": NEW, "date": "2027-02-05"}, run_id=run)
+    assert "date and time" in str(refused.value)
+    assert chat.conn.execute("SELECT COUNT(*) FROM item WHERE on_date = '2027-02-05'").fetchone()[0] == 0
+    done = call(chat.box, "plan", VISIT | ids | {"text": "Dentist, room 12", "date": "2027-02-05"}, run_id=run)
+    assert done["status"] == ("changed" if there_already else "planned")
+    ends(chat, extraction, run)
+
+
+def test_a_name_that_was_there_may_be_given_again_as_it_is(chat):  # noqa: F811
+    """A personal record may not reword a family thing, so it could go no further."""
+    visit = there(chat, text="Dentist, 5 February", date="2027-02-05")
+    extraction, run = starts(chat)
+    given = {"id": visit, "text": "Dentist, 5 February", "time": "11:00"}
+    assert call(chat.box, "plan", given, run_id=run)["status"] == "changed"
+    ends(chat, extraction, run)
+
+
+def test_a_person_calls_a_thing_as_they_like(chat):  # noqa: F811
+    [made] = says(chat, "remind me", ("plan", VISIT | {"text": "Dentist 3 February at 10:00"}))
+    assert made["status"] == "planned"
+
+
+def test_the_filing_is_told_so():
+    text = filing_instruction("en")
+    assert "never its own day or hour" in text
+    assert "its time and flight" not in text
+
+
+# ---- the notice ----------------------------------------------------------------------------------------------------
+def test_the_notice_says_the_new_day_once_with_the_name_they_knew(chat):  # noqa: F811
+    visit = there(chat)
+    filing(chat, {"id": visit, "date": "2027-02-05", "text": "Appointment with the dentist, room 12"}, said=None)
+    assert texts(chat) == [(OWNER, f"{MOVED} I will remind you on 4 February at 19:00.")]
+
+
+def test_an_older_name_with_a_day_in_it_is_told_without_it(chat):  # noqa: F811
+    """One filed before this rule: neither the old day nor the new one stands in the name."""
+    visit = there(chat, text="Dentist 3 February at 10:00")
+    filing(chat, {"id": visit, "date": "2027-02-05"}, said=None)
+    chat.conn.execute("UPDATE item SET text = 'Dentist 5 February at 10:00'")  # as an older Klepa's filing did
+    [(_, text)] = texts(chat)
+    assert text.startswith(MOVED)
+
+
+def test_a_name_a_person_gave_since_is_the_one_told(chat):  # noqa: F811
+    visit = there(chat, **other("both"))
+    filing(chat, {"id": visit, "date": "2027-02-05", "text": "Appointment, room 12"}, said=None)
+    says(chat, "it is the clinic", ("plan", {"id": visit, "text": "Clinic"}), who=MEMBER)
+    assert [(who, "“Clinic”" in text) for who, text in texts(chat)] == [(OWNER, True)]

@@ -629,6 +629,7 @@ words = [
 
 # #781: how a text names a time of the day; a phrase is one entry
 [day_parts]
+before = ["u", "do", "od", "za", "у", "до", "од", "за"]  # what stands before a day or an hour (#943)
 words = [
     "jutro", "ujutru", "ujutro", "pre podne", "prepodne", "podne", "u podne", "posle podne", "popodne", "veče",
     "uveče", "večernje", "jutarnje", "noć", "noću", "za noć", "pre spavanja", "pred spavanje", "pre doručka",

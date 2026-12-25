@@ -3,12 +3,13 @@ as a person would say them."""
 
 from __future__ import annotations
 
+import functools
 import itertools
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import date, datetime, timedelta
 
-from .locale import Locale
+from .locale import Locale, day_glue, month_words
 
 SHORT = 30  # characters: a text no longer than this is its own name
 LONGEST = 60  # and no name is longer
@@ -18,6 +19,56 @@ _QUOTE = re.compile('[\u00ab\u00bb\u201e\u201c\u201d"]')
 # where a name ends and its details begin; a full stop only after a whole word, not after "Dr"
 _STOP = re.compile(r"[,;]\s|\s\(|\s[-\u2013\u2014]\s|(?<=[^\W\d_]{4})\.\s")
 _LETTER = re.compile(r"[^\W\d_]")
+_GONE = "\0"  # where a day or an hour stood
+_END = r"(?![\w:]|[.,-]\d)"
+
+
+@functools.cache
+def _day_said(day: date) -> re.Pattern[str]:
+    """A day in a text: in figures, or with its month in words of any language Core knows; one with another year is
+    another day ("born on 5 February 1990")."""
+    number, year = f"0?{day.day}", rf"(?:{day.year}|{day.year % 100:02d})"
+    names = sorted((word for word, month in month_words().items() if month == day.month), key=len, reverse=True)
+    month = rf"(?:{'|'.join(map(re.escape, names))})\b\.?"
+    its_year = rf"(?:,?\s+{day.year}\b(?:\s*[^\W\d_]\.)?|(?!,?\s+\d{{4}}\b))"
+    ways = [
+        rf"{day.isoformat()}",
+        rf"{number}\.0?{day.month}(?:\.{year}|\.(?!\d))?{_END}",
+        rf"{number}(?:[^\W\d_]{{1,2}}\b|\.)?\s+(?:of\s+)?{month}{its_year}",
+        rf"{month}\s+{number}(?:[^\W\d_]{{2}})?\b(?![:.]\d){its_year}",
+    ]
+    return re.compile(rf"(?<![\w:])(?<!\d[.,-])(?:{'|'.join(ways)})", re.IGNORECASE)
+
+
+@functools.cache
+def _tidy() -> tuple[tuple[re.Pattern[str], str], ...]:
+    """What goes with a day or an hour that went: the small words before it, a bracket around it, the comma at it."""
+    glue = "|".join(sorted(day_glue(), key=len, reverse=True))
+    return (
+        (re.compile(rf"(?:\b(?:{glue})\b[\s,]*)+{_GONE}", re.IGNORECASE), _GONE),
+        (re.compile(rf"{_GONE}(?:[\s,]*{_GONE})+"), _GONE),
+        (re.compile(rf"\(\s*{_GONE}\s*\)"), _GONE),
+        (re.compile(rf"^\s*{_GONE}[\s,.;:\u2013\u2014-]*"), ""),
+        (re.compile(rf"[\s,;:\u2013\u2014-]*{_GONE}(?=\s*(?:[,.;:!?)]|$))"), ""),
+        (re.compile(rf"\s*{_GONE}\s*"), " "),
+    )
+
+
+def timeless(text: str, days: Collection[date], hours: Collection[str]) -> str:
+    """#943: a thing's name without its own day and hour, which are fields of its and may move ("Dentist, 5 February at
+    10:00, room 12" is "Dentist, room 12"). As it was when nothing else is left of it."""
+    left = text
+    for day in days:
+        left = _day_said(day).sub(_GONE, left)
+    for hour in hours:
+        one, minute = hour.split(":")[:2]
+        until = r"(?:\s*[-\u2013]\s*\d{1,2}:\d{2})?"
+        left = re.sub(rf"(?<![\d:.])0?{int(one)}:{minute}{until}(?![\d:])", _GONE, left)
+    if left == text:
+        return text
+    for what, instead in _tidy():
+        left = what.sub(instead, left)
+    return left.strip() if _LETTER.search(left) else text
 
 
 def brief(text: str) -> str:

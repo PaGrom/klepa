@@ -596,6 +596,7 @@ words = [
 
 # #781: how a text names a time of the day; a phrase is one entry
 [day_parts]
+before = ["on", "at", "by", "until", "till", "from", "for", "the"]  # what stands before a day or an hour (#943)
 words = [
     "morning", "in the morning", "noon", "at noon", "midday", "afternoon", "in the afternoon", "evening",
     "in the evening", "night", "at night", "for the night", "bedtime", "at bedtime", "before bed", "before bedtime",
