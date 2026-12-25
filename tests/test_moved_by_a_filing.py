@@ -833,7 +833,7 @@ def test_a_silent_filings_reminder_taken_off_is_told_once_too(chat):  # noqa: F8
     """In the one message of what old papers moved (#895), and in none of its own."""
     visit = there(chat, who=MEMBER, **other("both"))
     count = len(everything(chat))
-    chat.conn.execute("UPDATE item SET person_at = NULL")
+    chat.conn.execute("UPDATE item SET person_at = NULL")  # the paper came after they set it (#1010)
     filing(chat, {"id": visit, "remind": []}, said=None, fresh=False)
     assert len(everything(chat)) == count
     chat.notices.tick()

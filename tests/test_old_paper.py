@@ -139,7 +139,7 @@ def test_an_old_paper_leaves_a_thing_in_the_matter_a_person_chose(fb):  # noqa: 
         for title in ("Teeth", "Health")
     )
     fcall(fb, "plan", VISIT | {"matter": f"m{first}"}, run_id=paper(fb, "letter", "2026-12-01T10:00:00Z", fresh=True))
-    chat(fb, "plan", {"id": "i1", "matter": f"m{second}"})
+    chat(fb, "plan", {"id": "i1", "matter": f"m{second}", "time": "11:00"})
     before = stood(conn)
     answer = fcall(fb, "plan", {"id": "i1", "matter": f"m{first}"}, run_id=again(fb, "letter"))
     assert answer["status"] == "kept"
@@ -212,6 +212,31 @@ def test_an_old_receipt_closes_nothing_a_person_opened_again(fb):  # noqa: F811
     assert conn.execute("SELECT COUNT(*) FROM payment_question").fetchone()[0] == 0
     assert nothing_told(conn)
     assert left(conn) == [{"item": 1, "newer": "person", "what": ["done"]}]
+
+
+@pytest.mark.parametrize(
+    "params", [{"text": "pay the heating of the flat"}, {"matter": "m1"}, {"in_summary": True}, {"date": "2027-01-20"}]
+)
+def test_a_new_name_or_place_does_not_stop_a_receipt(fb, params):  # noqa: F811
+    """Else a person is reminded of what they have paid: only when it is, when it reminds and whom is theirs."""
+    conn = fb[0].conn
+    row = bill(fb)
+    matters.new_matter(conn, space_id="shared", title="Flat", notes="", created_by="owner", now=NOW)
+    assert chat(fb, "plan", {"id": "i1", **params})["status"] == "changed"
+    assert person_at(conn) is None
+    run = paper(fb, "receipt", "2027-01-05T10:00:00Z")
+    assert fcall(fb, "done", {"id": "i1", "row": row}, run_id=run)["status"] == "done"
+
+
+@pytest.mark.parametrize("params", [
+    {"text": "the dentist, first floor", "date": "2027-02-08"}, {"time": "11:00"}, {"until": "2027-02-06"},
+    {"repeat": {"kind": "monthly", "day": 5}}, {"remind": []}, {"remind": [{"days_before": 1, "for": "both"}]},
+])  # fmt: skip
+def test_when_it_is_and_whom_it_reminds_is_a_persons_change(fb, params):  # noqa: F811
+    conn = fb[0].conn
+    fcall(fb, "plan", VISIT, run_id=paper(fb, "letter", "2026-12-01T10:00:00Z", fresh=True))
+    assert chat(fb, "plan", {"id": "i1", **params})["status"] == "changed"
+    assert person_at(conn) == NOW
 
 
 def test_a_person_who_paid_one_month_does_not_stop_the_receipt_of_another(fb):  # noqa: F811

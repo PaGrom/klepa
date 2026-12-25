@@ -1429,8 +1429,11 @@ def _period_filed(box: ToolBox, caller: Caller, item: int, params: dict[str, Any
     if "period" not in params:
         return {}
     placed = _period(box, caller, item, params["period"])
-    if caller.filing is not None and placed.get("status") in ("adopted", "added"):
-        _filed(box, caller, "period", item, int(placed["row"][1:]))
+    if placed.get("status") in ("adopted", "added"):
+        if caller.filing is not None:
+            _filed(box, caller, "period", item, int(placed["row"][1:]))
+        else:  # a due day they gave
+            matters.by_person(box.conn, item, box.clock())
     return {"period": placed}
 
 
@@ -1609,7 +1612,7 @@ def _no_day_in_text(caller: Caller, text: str, days: Collection[date | None], cl
 
 def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if "id" in params:
-        return _change(box, caller, params)
+        return _changed(box, caller, params)
     reminders = _reminders(box)
     text = str(params.get("text") or "").strip()
     if not text:
@@ -2109,6 +2112,20 @@ def _which_hour(box: ToolBox, caller: Caller, row: sqlite3.Row, there: Sequence[
     return SEVERAL_HOURS.format(set=json.dumps(named, ensure_ascii=False), own=say)
 
 
+def _changed(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    """`_change`, and whether a person changed by it when the thing is, or when and whom it reminds, also when the call
+    is refused half way (#1010). Not its name, its place or a word of it: a receipt must still close it."""
+    if caller.filing is not None:
+        return _change(box, caller, params)
+    item = _ident(params["id"], "i")
+    before = stands(box.conn, item)
+    try:
+        return _change(box, caller, params)
+    finally:
+        if stands(box.conn, item) != before:
+            matters.by_person(box.conn, item, box.clock())
+
+
 def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     """The item changed: its fields, then every reminder follows its date, then the reminders' set if given. Each
     moment is checked first; a night not yet allowed changes nothing (the plan's ruling 6)."""
@@ -2357,7 +2374,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     with transaction(box.conn):
         matters.update_item(box.conn, item, now, **fields)
         # a paper's month of a bill is no word of the bill itself, nor is its kind or its place
-        if caller.filing is None or GIVES & params.keys() or not same_text:
+        if caller.filing is not None and (GIVES & params.keys() or not same_text):
             _said_by(box, caller, item)
         if not_theirs:  # so another time of it is not theirs to set either
             box.conn.execute(
