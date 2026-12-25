@@ -2411,6 +2411,13 @@ async def test_channel_an_answer_telegram_refuses_is_given_once_more(stand_args,
         assert row["answered_at"] is not None
 
 
+def awake():
+    """A configuration whose quiet hours are not now: what waits for the morning goes at once."""
+    now = datetime.now()
+    begin, end = now + timedelta(hours=3), now + timedelta(hours=4)
+    return BASE_CONFIG + f'\n[reminders]\nquiet_hours = "{begin:%H:%M}-{end:%H:%M}"\n'
+
+
 class Failing(dict):
     """Telegram's answers to the next sendMessage calls of the bot, one by one; None lets a call through."""
 
@@ -2432,20 +2439,51 @@ async def test_channel_an_answer_of_a_turn_core_started_is_given_once_more_when_
 ):
     """#797: OpenClaw tells the plugin of a refused send and of one whose connection broke in the same words; the end
     of the run says which it was. The second answer refused too, the person is told soon. A send that Telegram may have
-    taken is not made again."""
+    taken is not made again: they get one line (#922)."""
     fake_model.script = lambda request: fakemodel.Say("ANSWER")
     lost = {"the first": [{}], "both": [{}, {}], "its connection": [{"drop": True}]}[fails]
-    async with channel_stand(stand_args, fake_model) as live:
+    async with channel_stand(stand_args, fake_model, base=awake()) as live:
         await channel_open(live)
         live.telegram.failures = Failing({}, *lost)  # the first answer is OpenClaw's own turn's: Core's runs follow
         live.telegram.add_text(MEMBER, "a question")
         note = live.cfg.locale.text("message_lost")
-        if fails != "its connection":
-            await wait_until(lambda: live.sent(), timeout=180)
+        unsure = live.cfg.locale.text("answer_unsure")
+        await wait_until(lambda: live.sent(), timeout=180)
         await asyncio.sleep(45)
-        assert live.sent() == {"the first": ["ANSWER"], "both": [note], "its connection": []}[fails]
+        assert live.sent() == {"the first": ["ANSWER"], "both": [note], "its connection": [unsure]}[fails]
         assert live.telegram.failures.answers == []
         assert events(live.cfg).count("message_replayed") == (1 if fails == "its connection" else 2)
+
+
+@pytest.mark.parametrize("fails", ["its connection", "a middle part"])
+async def test_channel_an_answer_that_may_have_arrived_is_not_given_again_but_on_request(stand_args, fake_model, fails):
+    """#922, #698: OpenClaw's own answer to an ordinary text. Telegram may have it, or has all of it but one part. A
+    second whole answer would be read twice, so the person gets one line instead; what they then ask for the model has
+    in the conversation, though it never arrived."""
+    long = "\n\n".join(f"PART {number}. " + "word " * 500 for number in range(1, 4))
+    answer, lost = ("ANSWER", [{"drop": True}]) if fails == "its connection" else (long, [None, {}])
+    asked = []
+
+    def script(request):
+        asked.append(request)
+        return fakemodel.Say("AGAIN" if "repeat" in request.human else answer)
+
+    fake_model.script = script
+    async with channel_stand(stand_args, fake_model, base=awake()) as live:
+        await channel_open(live)
+        live.telegram.failures = Failing(*lost)
+        live.telegram.add_text(MEMBER, "a question")
+        note = live.cfg.locale.text("answer_unsure")
+        await wait_until(lambda: note in live.sent(), timeout=180)
+        await asyncio.sleep(45)  # neither a second answer nor a second line
+        came = [text[:6] for text in live.sent() if text != note]
+        assert came == ([] if fails == "its connection" else ["PART 1", "PART 3"])
+        assert live.sent().count(note) == 1
+        assert "message_replayed" not in events(live.cfg)
+        live.telegram.add_text(MEMBER, "repeat")
+        await wait_until(lambda: "AGAIN" in live.sent(), timeout=120)
+        said = [fakemodel.text_of(m.get("content")) for m in asked[-1].messages if m.get("role") == "assistant"]
+        assert any(answer.split(".")[0] in text and text.endswith(answer[-9:].strip()) for text in said), said
 
 
 async def test_channel_a_text_written_right_after_a_pause_is_answered_behind_those_of_the_pause(

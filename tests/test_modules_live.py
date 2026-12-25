@@ -292,6 +292,11 @@ def rows_with(cfg, secrets=SECRETS):
     for path in databases(cfg):
         if path.name.endswith(("-wal", "-shm", "-journal")):
             continue
+        if path.suffix == ".seal":  # OpenClaw's note beside a store it has checked: JSON, gone again after a start
+            with contextlib.suppress(FileNotFoundError):
+                if any(secret in path.read_bytes() for secret in secrets):
+                    found.add(path.name)
+            continue
         with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as conn:
             tables = [
                 name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
