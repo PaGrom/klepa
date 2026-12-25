@@ -2164,6 +2164,11 @@ async def test_channel_a_message_in_a_tab_not_bound_yet_opens_no_second_conversa
     fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
     stand_args[2].has_topics_enabled = True
     threads, bases, numbers = {}, {}, {MEMBER: "4512", OWNER: "7781"}
+
+    def over():
+        running = query(live.cfg, "SELECT 1 FROM host_run WHERE ended_at IS NULL")
+        return not (running or keptgateway._open(live.cfg) or keptgateway._under_way(reference.layout_of(live.cfg)))
+
     async with channel_stand(stand_args, fake_model) as live:
         await channel_open(live)
         for person, number in numbers.items():
@@ -2178,9 +2183,7 @@ async def test_channel_a_message_in_a_tab_not_bound_yet_opens_no_second_conversa
                 assert begun.how == "reset"
             else:
                 # the turn before is over for Core and for OpenClaw: else its answer may come again, and rightly so
-                layout, running = reference.layout_of(live.cfg), "SELECT 1 FROM host_run WHERE ended_at IS NULL"
-                over = lambda: not (keptgateway._open(live.cfg) or keptgateway._under_way(layout))  # noqa: E731
-                await wait_until(lambda: over() and not query(live.cfg, running), timeout=60)  # noqa: B023
+                await wait_until(over, timeout=60)
                 await asyncio.sleep(2)
                 opened = events(live.cfg).count("channel_opened")
                 os.kill(live.agent().process.pid, signal.SIGKILL)
