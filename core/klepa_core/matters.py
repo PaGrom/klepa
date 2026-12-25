@@ -413,16 +413,17 @@ def filed_alone(
         "AND (SELECT COUNT(*) FROM matter_record n WHERE n.evidence_id = f.evidence_id) = 1",
         (space_id, record, person),
     ).fetchone()
-    sent = None if row is None else _moment(row["received_at"])
+    sent = None if row is None else moment(row["received_at"])
     return int(row["id"]) if sent is not None and now - JUST_SENT_SECONDS <= sent <= into else None
 
 
-def _moment(received_at: object) -> float | None:
+def moment(received_at: object) -> float | None:
+    """When a record came, of its `received_at`; None when that is no time."""
     try:
-        moment = datetime.fromisoformat(str(received_at))
+        at = datetime.fromisoformat(str(received_at))
     except ValueError:
         return None
-    return (moment if moment.tzinfo else moment.replace(tzinfo=UTC)).timestamp()
+    return (at if at.tzinfo else at.replace(tzinfo=UTC)).timestamp()
 
 
 def join(conn: sqlite3.Connection, matter: int, into: int, now: float) -> None:
@@ -581,7 +582,7 @@ def by_paper(conn: sqlite3.Connection, item: int, record: str) -> None:
 def came_at(conn: sqlite3.Connection, record: str) -> float:
     """When the record came; one with no time is older than any other."""
     row = conn.execute("SELECT received_at FROM evidence WHERE id = ?", (record,)).fetchone()
-    return (None if row is None else _moment(row["received_at"])) or 0.0
+    return (None if row is None else moment(row["received_at"])) or 0.0
 
 
 def same_items(conn: sqlite3.Connection, person: str, text: str, on_date: date | None) -> list[int]:

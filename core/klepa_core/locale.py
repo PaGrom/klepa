@@ -179,6 +179,9 @@ TEXT_KEYS = (
     "filed_remind_not_you",
     "filed_yours_off",  # #921
     "filed_not_yours",
+    "filed_moved_of",
+    "filed_reminders_of",
+    "filed_not_yours_of",
     "filed_reminds",
     "unfiled",  # #646: what Klepa could not finish filing
     "unfiled_named",
@@ -314,6 +317,9 @@ TEXT_FIELDS: dict[str, tuple[str, ...]] = {
     ),
     "filed_yours_off": ("who",),
     "filed_not_yours": ("name",),
+    "filed_moved_of": ("sent", "name", "when"),
+    "filed_reminders_of": ("sent", "name"),
+    "filed_not_yours_of": ("sent", "name"),
     "filed_reminds": ("times",),
     "unfiled_named": ("files",),
     "cancelled_named": ("what",),
