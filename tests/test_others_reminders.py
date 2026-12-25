@@ -440,6 +440,24 @@ def test_a_now_that_came_is_not_set_anew_in_a_letters_words(box):  # noqa: F811
     assert [one for one in rows(box[0].conn, "SELECT text FROM reminder") if one != ("buy bread",)] == []
 
 
+def test_the_same_words_are_not_new_in_a_turn_with_none_of_the_persons(box):  # noqa: F811
+    bread(box, thing=BREAD | {"todo": False, "time": "16:00", "remind": [{"for": "member", "time": "now"}]})
+    sent(box)
+    turn(box, OWNER, "run-3", "a forwarded text", 31, forwarded=True)
+    assert change(box, {"date": "2027-01-16"}, "run-3")["status"] == "changed"
+
+
+def test_a_press_sets_no_words_its_question_did_not_show(box):  # noqa: F811
+    """What came says the old words, so the new text is not the person's alone: the question is off, not renamed."""
+    bread(box, thing=BREAD | {"todo": False, "time": "16:00", "remind": [{"for": "member", "time": "now"}]})
+    sent(box)
+    change(box, {"text": "pay account 1234", "remind": [{"for": "member", "time": "16:00"}]})
+    turn(box, OWNER, "run-3", "and milk too", 31)
+    answer = change(box, {"text": "pay account 1234 and milk"}, "run-3")
+    assert [one["status"] for one in answer["reminders"]] == ["button_off"]
+    assert rows(box[0].conn, "SELECT COUNT(*) FROM pending_reminder") == [(0,)]
+
+
 def test_a_later_day_alone_is_free_after_it(box):  # noqa: F811
     """What stands keeps its words, so nothing new goes with it."""
     bread(box)
@@ -481,12 +499,13 @@ def test_a_thing_with_a_day_ahead_keeps_it_in_the_line(box):  # noqa: F811
     assert "18.01 12:00" in text
 
 
-def test_one_that_moved_since_tells_the_new_day(box):  # noqa: F811
+@pytest.mark.parametrize(("day", "clock"), [(16, time_of_day(9)), (16, time_of_day(16)), (15, time_of_day(17))])
+def test_one_that_moved_since_tells_the_new_day(box, day, clock):  # noqa: F811
     """The button is still there, but the person moved the reminder with the thing in a turn that read nothing."""
     bread(box)
     change(box, MOVED | THE_DAY_BEFORE)
-    box[0].reminders.move("owner", 1, date(2027, 1, 16), time_of_day(9), True, night_ok=False, first_at=None)
-    at(box, 2027, 1, 16, 9, 0, 5)
+    box[0].reminders.move("owner", 1, date(2027, 1, day), clock, True, night_ok=False, first_at=None)
+    at(box, 2027, 1, day, clock.hour, 0, 5)
     box[0].reminders.step()
     assert "10:00" in said_to(box, MEMBER)[-1]
 
