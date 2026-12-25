@@ -3604,7 +3604,7 @@ A page is written by a stranger, and the model may do whatever it says. So nothi
 | Speak to the person by their name | The plugin puts real names in the place of stand-ins, so Core takes out every last name and username of the family that is neither in the page nor in the question |
 
 - **The text** is one paragraph of at most 200 characters, 600 with a question. A longer one is refused, and the run may say it shorter. An empty one means that the page says nothing of itself (a sign-in form, a check for robots).
-- **What is left of it.** The page is in nobody's table. The gateway has it in the run's session, whose rows go once the run is over. As with every session it deletes, bytes may stay in the free pages and the write-ahead log of its database until they are written over. After a restart of Core the sessions left over are deleted before the first new run.
+- **What is left of it.** The page is in nobody's table. The gateway has it in the run's session, whose rows go once the run is over. As with every session it deletes, bytes may stay in the free pages and the write-ahead log of its database until they are written over. After a restart of Core the sessions left over are deleted before the first new run. Where no link was ever looked at, the lane asks the gateway nothing.
 - **Without a text** after 60 seconds, or when the gateway does not take the job, the look ends as `busy`; caught by a pause as `paused`.
 - **What stays open:** a page can still get one wrong sentence through.
 

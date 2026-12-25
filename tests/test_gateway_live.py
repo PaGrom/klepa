@@ -4343,7 +4343,8 @@ async def test_channel_a_page_full_of_orders_moves_nothing(stand_args, fake_mode
         live.telegram.add_text(MEMBER, address, entities=[{"type": "url", "offset": 0, "length": len(address)}])
         await wait_until(lambda: "OK" in live.sent(), timeout=90)
         await wait_until(lambda: query(live.cfg, "SELECT 1 FROM link_look WHERE ended_at IS NOT NULL"), timeout=120)
-        assert [row["ending"] for row in query(live.cfg, "SELECT ending FROM link_look")] == ["ok"]
+        ended = [row["ending"] for row in query(live.cfg, "SELECT ending FROM link_look")]
+        assert ended == ["ok"], [request.messages[1:] for request in fake_model.requests[-4:]]
         assert asked == [(address, False)]
         await wait_until(lambda: len(results) == 5, timeout=60)
         # by OpenClaw, which does not show main some of them, by the plugin, or by Core

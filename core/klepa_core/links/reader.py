@@ -145,7 +145,7 @@ class LinkReader:
         while not stop.is_set():
             self._wake.clear()
             await until_stopped(stop, self.step())
-            busy = self._pages or self._jobs or not self._tidy
+            busy = self._pages or self._jobs or (not self._tidy and self._used())
             await wake_or_stop(self._wake, stop, TICK_SECONDS if busy else IDLE_SECONDS)
 
     async def step(self) -> None:
@@ -159,8 +159,12 @@ class LinkReader:
         if self.running():
             await self._delete_sessions()
 
+    def _used(self) -> bool:
+        """Whether there was ever a look: where nobody has links, the gateway is asked nothing."""
+        return self.conn.execute("SELECT 1 FROM link_look LIMIT 1").fetchone() is not None
+
     async def _tidy_up(self) -> None:
-        if self._tidy or not self.running() or self.clock() < self._tidy_at:
+        if self._tidy or not self.running() or self.clock() < self._tidy_at or not self._used():
             return
         left = await self.delete_left()
         if left is None:

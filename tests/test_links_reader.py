@@ -44,6 +44,16 @@ class Stand:
             clock=lambda: self.now,
         )
         self.queue.link_text = self.reader.text
+        self.looked()
+
+    def looked(self):
+        """An earlier look, long ended: of no page here."""
+        self.conn.execute(
+            "INSERT INTO host_message(id, kind, chat_id, message_id, sender_id, date, created_at) "
+            "VALUES (999, 'text', 1, 999, 1, 1, 1)"
+        )
+        row = "INSERT INTO link_look(person_id, chat_id, host_message_id, link, created_at, ended_at)"
+        self.conn.execute(f"{row} VALUES ('member', 1, 999, 1, 1, 1)")
 
     async def launch(self, message):
         # the job's hooks may come before the gateway's answer
@@ -96,6 +106,18 @@ class Stand:
 @pytest.fixture
 def stand(core_db):
     return Stand(core_db)
+
+
+async def test_with_no_look_ever_the_gateway_is_asked_nothing(stand):
+    """An install where nobody has links: the lane runs there too."""
+    stand.conn.execute("DELETE FROM link_look")
+    stand.conn.execute("DELETE FROM host_message")
+    await stand.steps(2)
+    assert stand.tidied == 0
+    stand.looked()  # the first one, and what an older Core left goes before its run
+    stand.take()
+    await stand.steps()
+    assert (stand.tidied, len(stand.launched)) == (1, 1)
 
 
 # --- when it starts ---
