@@ -224,6 +224,10 @@ class _Move:
         self.after: dict[str, Any] = last.get("after") or now  # none: Core stopped in the middle
         self.name, self.saw = str(first["name"]), list(first["saw"])
         self.moved = _when_of(self.before) != _when_of(now)
+        changes = [json.loads(row["change"]) for row in rows]
+        stood = [now, *(one[side] for one in changes for side in ("before", "after") if side in one)]
+        self.other_day = len({each["day"] for each in stood}) > 1  # there and back too
+        self.reminded = any(each["reminds"] for each in stood)
 
     def sent(self, person: str) -> bool:
         return any(row["sender"] == person for row in self.rows)
@@ -550,7 +554,7 @@ class Notices:
         if move.now["reminds"]:
             return False
         return bool(move.before["reminds"]) or (
-            move.before["day"] != move.now["day"] and bool(self._went_to(move.rows[-1]))
+            move.other_day and (move.reminded or bool(self._went_to(move.rows[-1])))
         )
 
     def _moves(

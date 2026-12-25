@@ -1854,11 +1854,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     )
     going = {int(reminder["id"]) for reminder in plan["gone"]}
     if wanted is None and unfit:
-        raise ToolRefused(f"{next(iter(unfit.values()))}; or name its reminders anew with remind in the same call")
-    for reminder, entry in moves:  # nor is a night asked about for one that goes
-        if int(reminder["id"]) in going and entry.quiet:
-            unfit[int(reminder["id"])] = "at night"
-    moves = [(reminder, entry) for reminder, entry in moves if int(reminder["id"]) not in unfit]
+        raise ToolRefused(f"its reminder cannot go with it: {next(iter(unfit.values()))}. Name its reminders anew with "
+                          "remind in the same call")  # fmt: skip
     ended = [reminder for reminder in ended if int(reminder["id"]) not in going]
     if matter is not None and str(matter["space_id"]).startswith("personal:") and matter["space_id"] != row["space_id"]:
         gone = going | {int(reminder["id"]) for reminder in [*ended, *replaced]}
@@ -1876,6 +1873,11 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     plan["new"] += alone  # for whom the thing reminded before: a move, which needs no press
     for entry in plan["new"]:
         _checked(reminders, caller, text, rule, entry, until)
+    held = {int(old["id"]) for kept in _kept_for_the_press(box, caller, plan, unfit).values() for old in kept}
+    for reminder, entry in moves:  # nor is a night asked about for one that goes, unless it stays till a press (#612)
+        if int(reminder["id"]) in going - held and entry.quiet:
+            unfit[int(reminder["id"])] = "at night"
+    moves = [(reminder, entry) for reminder, entry in moves if int(reminder["id"]) not in unfit]
     again = bool(plan["new"]) or todo > row["todo"]
     if (
         caller.filing is not None
@@ -2002,7 +2004,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                 touched += [one] if answers[-1]["status"] == "changed" else []
         goes = [one for one in plan["gone"] if int(one["id"]) not in {*waiting, *stay}]
         was_on = [one for one in goes if one["next_due"] is not None or reminders.still_again(int(one["id"]))]
-        spent_now = {int(one["id"]) for one in goes} - {int(one["id"]) for one in was_on}
+        spent_now = {int(one["id"]) for one in goes if not reminders.still_to_send(int(one["id"]))}
+        spent_now -= {int(one["id"]) for one in was_on}
         for reminder in [*goes, *ended, *replaced, *old]:
             # by its author: they hear of the whole change below, in one line (#266), or by a fresh filing's notice when
             # it goes to them (#874); nothing else tells them of what a filing takes off. One with nothing more to send

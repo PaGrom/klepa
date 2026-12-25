@@ -53,7 +53,7 @@ def test_one_that_stays_must_still_have_a_time_ahead(box, named):  # noqa: F811
 
 def test_the_refusal_says_the_way_out(box):  # noqa: F811
     set_there(box)
-    with pytest.raises(ToolRefused, match="name its reminders anew with remind in the same call"):
+    with pytest.raises(ToolRefused, match=r"^its reminder cannot go with it: that time has passed\. Name its"):
         change(box, **TODAY)
 
 
@@ -93,6 +93,18 @@ def test_one_whose_new_one_waits_for_the_press_goes_all_the_same(box):  # noqa: 
     assert "stays as it was" not in waits["say"]
     assert [one["for"] for one in answer["reminders"] if one["status"] == "taken off"] == [["Owner"]]
     assert to_come(box) == []
+
+
+def test_at_night_it_stays_till_the_press_and_is_asked_about(box):  # noqa: F811
+    """It could follow the thing, so it is there until its new one is set (#612): the night is asked about first."""
+    set_there(box, remind=[{}])
+    turn(box, OWNER, "run-3", "the dentist is at seven", 12)
+    store(box[0].conn, "ev-letter", "owner", "letter.pdf")
+    read_as(box[0].conn, "ev-letter", "The visit is at 07:00.")
+    call(box, "get", {"id": "ev-letter"}, run_id="run-3")
+    new = {"id": "i1", "time": "07:00", "remind": [EVENING | {"for": "member"}]}
+    assert call(box, "plan", new, run_id="run-3")["status"] == "not_set"
+    assert to_come(box) == [("2027-02-05 10:00:00", '["owner"]')]
 
 
 def test_a_document_moves_it_nearer(chat):  # noqa: F811
@@ -139,6 +151,7 @@ def went(chat, **more):  # noqa: F811
     [made] = says(chat, "remind Member now of the dentist", ("plan", VISIT | {"remind": [NOW]} | more))
     chat.clock.now += 30
     assert chat.reminders.fire_due() == 1
+    chat.conn.execute("UPDATE outbound SET state = 'CONFIRMED', telegram_message_id = id")
     chat.clock.now += 1000
     return made["id"]
 
@@ -154,11 +167,34 @@ def test_a_reminder_that_went_is_not_told_as_cancelled_by_a_document(chat):  # n
     assert [text for who, text in everything(chat)[count:] if who == OWNER] == []
 
 
-def test_nor_by_a_person(chat):  # noqa: F811
+@pytest.mark.parametrize("words", [True, False])
+def test_nor_by_a_person(chat, words):  # noqa: F811
+    """Whether a turn wrote its words, as it does in a family, or Core's template went."""
+    chat.reminders.words = words
     visit = went(chat)
+    chat.conn.execute("UPDATE reminder_words SET state = 'said'")
     count = len(everything(chat))
     says(chat, "remind me the evening before", ("plan", {"id": visit} | NEW_SET), who=MEMBER)
     assert [text for who, text in everything(chat)[count:] if who == OWNER] == []
+
+
+@pytest.mark.parametrize("by", ["document", "person"])
+@pytest.mark.parametrize("waits", ["words", "send"])
+def test_one_whose_message_is_not_out_yet_is(chat, waits, by):  # noqa: F811
+    """A turn writes its words still, or its send waits for Telegram: it is taken back, and its author knows."""
+    chat.reminders.words = waits == "words"
+    [made] = says(chat, "remind Member now of the dentist", ("plan", VISIT | {"remind": [NOW]}))
+    chat.clock.now += 30
+    chat.reminders.fire_due()
+    chat.conn.execute("UPDATE outbound SET state = 'RETRY_WAIT' WHERE idempotency_key LIKE 'reminder:%'")
+    count = len(everything(chat))
+    if by == "document":
+        filing(chat, {"id": made["id"]} | NEW_SET, said=None, sender="member")
+    else:
+        says(chat, "remind me the evening before", ("plan", {"id": made["id"]} | NEW_SET), who=MEMBER)
+    told = [text for who, text in everything(chat)[count:] if who == OWNER]
+    assert len(told) == 1
+    assert "cancelled your reminder" in told[0] or "changed" in told[0]
 
 
 @pytest.mark.parametrize("by", ["document", "person"])
@@ -183,6 +219,15 @@ def test_a_document_moves_it_into_the_night_and_nothing_reminds_of_it(chat, said
     visit = went(chat)
     filing(chat, {"id": visit, "date": "2027-02-05", "time": "07:30"}, said=said)
     assert sorted(texts(chat)) == [(who, f"{MOVED[:-6]}07:30. {NOTHING}") for who in (OWNER, MEMBER)]
+
+
+def test_there_and_back_into_the_night_too(chat):  # noqa: F811
+    """What the first document set goes with the second: nothing reminds, on the day it was on before."""
+    visit = went(chat)
+    filing(chat, {"id": visit, "date": "2027-02-05"}, said=None)
+    filing(chat, {"id": visit, "date": "2027-02-03", "time": "07:30", "remind": []}, said=None)
+    line = f"Moved, by a new document: “Dentist” is now on 3 February at 07:30. {NOTHING}"
+    assert sorted(texts(chat)) == [(OWNER, line), (MEMBER, line)]
 
 
 def test_by_day_it_is_reminded_of_at_its_time(chat):  # noqa: F811
