@@ -4389,16 +4389,20 @@ flowchart TD
   - *A month's due day* (`periods.place_period`) stays when a person changed the bill since, or a paper that came later gave that month. A month that has no row is added as before; the same paper read again adds no second row beside the one it gave then (`new`).
   - *Nobody is told*, and the event log has `old_paper_left`: the thing's id, whether a person or a paper was newer, and which fields, never a word of either. A fresh filing changes things as before, for its notice tells of it.
   - *Things from before schema 61:* nothing says who changed them last, so what a person made, and what was changed since a paper made it, counts as a person's at its last change, its name and matter too (a reminder set later by a button too; a reminder taken off has no time and counts as of the upgrade, but for a bill's, whose own go when it becomes one).
-  - *Made anew* (#1013). A paper read again may call `plan` with no id, as when it made the thing. When the same paper gave a thing of the same words for that very day before, and that one is done or dropped, or somebody changed it since, the answer is `kept` and no second one is made (`matter_tools._made_before`). The days a paper gave are those of its `added` effects and of the moves of its `changed` ones (`matters.given_by`): the thing itself has the day and hour until they change, and then the effect keeps them (`filing_effect.line` of an `added` one, "day hour"). The day the thing is on by now counts too, for a paper misread once may be read better, and any day of a repeat. Another visit of that name on another day, missed the first time, is still added. For another on the same day the answer names the hour the paper gave, and tells the filing to call again with `again: true`, which adds it. A thing the paper's sender cannot see any more is not named. `old_paper_left` has no `newer` for a thing that nobody touched and that is over. A thing that was moved before this came is not known by its old day, and one a person gave another name is not found (#1022).
+  - *Made anew* (#1013). A paper read again may call `plan` with no id, as when it made the thing (`matter_tools._made_before`). When the same paper gave a thing of the same words for that very day and hour before, and that one is done or dropped, or somebody changed it since, the answer is `kept` and no second one is made. When it gave that day but another hour, the call may be a visit the paper was not read to give the first time. The answer then names each day and hour the paper gave for it, and where the thing is by now, and tells the filing to call again with `again: true` if the record names one more. Another day is added, and a thing nobody touched is `already there`, both as before.
+    - *What a paper gave* (`matters.given_by`) are its `added` effects and those of its `changed` ones that moved the day. The thing itself has the day and hour until either changes, and then the effect keeps them (`filing_effect.line` of an `added` one, "day hour").
+    - *The same thing* is also one that is on this day and hour by now, for a paper misread once may be read better, and a repeat on a later day of the same kind of repeat, counted from the day the paper gave.
+    - *Not found:* a thing that was moved before this came, by its old day, and one a person gave another name (#1022). A thing the paper's sender cannot see any more is not named and gets no month. `old_paper_left` has no `newer` for a thing that is over and that nobody touched.
 
 ```mermaid
 flowchart TD
-    M["a silent filing: plan with no id"] --> G{"did this paper give a thing of these words<br/>for this very day before?"}
-    G -- "no, or the call says that it is another one (again)" --> NEW["added, unless it is there already"]
-    G -- "yes, and it is done or dropped" --> K2["left as it is, in the log; the answer tells the filing<br/>how to add another one of that day"]
-    G -- "yes, and it is open" --> CH{"did a person, or a newer paper,<br/>change it since?"}
-    CH -- yes --> K2
-    CH -- no --> NEW
+    M["a silent filing: plan with no id"] --> G{"did this paper give a thing of these words<br/>for this day, that is over now or that<br/>somebody changed since?"}
+    G -- no --> NEW["added, unless it is there already"]
+    G -- yes --> HR{"for this very hour too?"}
+    HR -- "yes, and one of these is open and as it was" --> NEW
+    HR -- yes --> K
+    HR -- "no, and the call says again" --> NEW
+    HR -- no --> K2["nothing added; the answer names what the paper gave,<br/>and how to add one more"]
     S["a silent filing: plan, done or ask_payment<br/>on a thing that is there"] --> P{"did a person change it<br/>after this paper came?"}
     P -- yes --> K["left as it is; old_paper_left in the log,<br/>nobody is told"]
     P -- no --> NM{"did a person give its name<br/>or its matter after it?"}

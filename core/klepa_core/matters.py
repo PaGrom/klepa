@@ -14,9 +14,10 @@ import re
 import sqlite3
 from collections.abc import Collection
 from datetime import UTC, date, datetime, timedelta
+from typing import NamedTuple
 
 from .originals import stems
-from .recurrence import Rule
+from .recurrence import Rule, anchored, occurrence_for
 
 STATES = ("open", "done", "cancelled")
 SOURCES = ("person", "document", "import", "workflow")
@@ -578,47 +579,68 @@ def _moves(conn: sqlite3.Connection, item: int, column: str, to: object) -> None
         )
 
 
-def moved_by_filing(conn: sqlite3.Connection, filing: int, item: int) -> None:
-    """The filing that made the thing gave it another day or hour: those are its paper's now."""
-    conn.execute(
-        "UPDATE filing_effect SET line = NULL WHERE kind = 'added' AND filing_id = ? AND item_id = ?", (filing, item)
-    )
+def moved_by_filing(conn: sqlite3.Connection, filing: int, item: int, columns: Collection[str]) -> None:
+    """The filing that made the thing gave it another day or hour (`columns`): that is its paper's now."""
+    row = conn.execute(
+        "SELECT e.id, e.line, i.on_date, i.at_time FROM filing_effect e JOIN item i ON i.id = e.item_id "
+        "WHERE e.kind = 'added' AND e.line IS NOT NULL AND e.filing_id = ? AND e.item_id = ?",
+        (filing, item),
+    ).fetchone()
+    if row is not None:
+        day, hour = str(row["line"]).split(" ")
+        day = (row["on_date"] or "") if "on_date" in columns else day
+        hour = (row["at_time"] or "") if "at_time" in columns else hour
+        conn.execute("UPDATE filing_effect SET line = ? WHERE id = ?", (f"{day} {hour}", row["id"]))
 
 
-def given_by(
-    conn: sqlite3.Connection, record: str, text: str, on_date: date | None, repeats: bool
-) -> list[tuple[sqlite3.Row, str | None]]:  # fmt: skip
-    """The things, open or not, of the same words that this paper made for that day or moved to it, the newest first,
-    each with the hour the paper gave (#1013). One that is on that day by now counts too, for the paper may be read
-    better this time, and so does a repeat for a repeat, whatever day of it is given."""
-    wanted, day = gist(text), "" if on_date is None else on_date.isoformat()
-    found: dict[int, tuple[sqlite3.Row, str | None]] = {}
+class Given(NamedTuple):
+    """A thing a paper gave, and the day and hour it gave (#1013), empty for none."""
+
+    row: sqlite3.Row
+    day: str
+    hour: str
+
+    def on(self, day: str, rule: Rule) -> bool:
+        """Whether a call for that day may mean this one: the paper gave the day, or the thing is on it by now, for
+        the paper may be read better this time, or it is a later day of the same kind of repeat."""
+        if day in (self.day, self.row["on_date"] or ""):
+            return True
+        if not self.day or not day or rule.kind == "once" or self.row["rule"] is None:
+            return False
+        its, first, wanted = (
+            Rule.from_json(str(self.row["rule"])),
+            date.fromisoformat(self.day),
+            date.fromisoformat(day),
+        )
+        return its.kind == rule.kind and occurrence_for(anchored(its, first), first, 0, wanted) == wanted
+
+    def at(self, day: str, hour: str) -> bool:
+        """Whether the hour is its own too: the paper's, or on the day the thing is on by now, the one it has."""
+        now = (self.row["on_date"] or "", self.row["at_time"] or "")
+        return (day, hour) == now or (hour == self.hour and (day != now[0] or day == self.day))
+
+
+def given_by(conn: sqlite3.Connection, record: str, text: str) -> list[Given]:
+    """The things of the same words, open or not, that this paper made or moved to another day, the newest first."""
+    wanted, found = gist(text), []
     for row in conn.execute(
         "SELECT i.*, e.kind AS did, e.line AS gave, e.change AS moved FROM filing_effect e "
         "JOIN filing f ON f.extraction_id = e.filing_id JOIN item i ON i.id = e.item_id "
         "WHERE f.evidence_id = ? AND e.kind IN ('added', 'changed') ORDER BY i.id DESC, e.id DESC",
         (record,),
-    ).fetchall():
+    ):
         if gist(str(row["text"])) != wanted:
             continue
-        its, now = int(row["id"]), f"{row['on_date'] or ''} {row['at_time'] or ''}"
         if row["did"] == "added":
-            gave, hour = (now if row["gave"] is None else str(row["gave"])).split(" ")
+            now = f"{row['on_date'] or ''} {row['at_time'] or ''}"
+            day, hour = (now if row["gave"] is None else str(row["gave"])).split(" ")
+            found.append(Given(row, day, hour))
         else:
             change = json.loads(row["moved"])
             before, after = change["before"], change.get("after", change["before"])
-            if before.get("day") == after.get("day"):
-                continue
-            gave, hour = after.get("day") or "", after.get("time") or ""
-        if gave == day and (its not in found or found[its][1] is None):
-            found[its] = (row, hour or None)
-        elif row["on_date"] == (day or None) or (repeats and _repeats(row["rule"])):
-            found.setdefault(its, (row, None))
-    return list(found.values())
-
-
-def _repeats(rule: str | None) -> bool:
-    return rule is not None and Rule.from_json(rule).kind != "once"
+            if before.get("day") != after.get("day"):
+                found.append(Given(row, after.get("day") or "", after.get("time") or ""))
+    return found
 
 
 def by_person(conn: sqlite3.Connection, item: int, now: float) -> None:

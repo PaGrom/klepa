@@ -8,6 +8,7 @@ import pytest
 
 from helpers import OWNER
 from klepa_core import db, matters
+from klepa_core.host.matter_tools import KEPT
 from klepa_core.host.tools import ToolRefused
 from klepa_core.recurrence import Rule
 from test_filing_turn import BILL, fb, fcall, filing_run  # noqa: F401  (fb is a fixture)
@@ -516,7 +517,8 @@ def test_a_second_visit_of_one_day_is_added_as_the_answer_says(fb, tool, change)
     second, run = VISIT | {"time": "15:00"}, again(fb, "letter")
     answer = fcall(fb, "plan", second, run_id=run)
     assert answer["status"] == "kept"
-    assert "for 2027-02-05 at 10:00," in answer["say"]
+    now = {"date": " (now on 2027-02-12 at 10:00)", "time": " (now on 2027-02-05 at 12:00)"}
+    assert f"before: 2027-02-05 at 10:00{now.get(next(iter(change), ''), '')}. " in answer["say"]
     assert "again: true" in answer["say"]
     assert "make no second one" not in answer["say"]
     assert fcall(fb, "plan", second | {"again": True}, run_id=run)["status"] == "planned"
@@ -529,10 +531,43 @@ def test_a_better_reading_of_the_day_a_person_corrected_makes_nothing(fb, tool):
     fcall(fb, "plan", VISIT | {"todo": True}, run_id=paper(fb, "letter", "2026-12-01T10:00:00Z"))
     chat(fb, "plan", {"id": "i1", "date": "2027-02-12", "time": "12:00"})
     chat(fb, tool, {"id": "i1"})
-    answer = fcall(fb, "plan", VISIT | {"date": "2027-02-12"}, run_id=again(fb, "letter"))
-    assert answer["status"] == "kept"
-    assert "for 2027-02-12, " in answer["say"]  # the hour is a person's
+    better = VISIT | {"date": "2027-02-12", "time": "12:00"}
+    assert fcall(fb, "plan", better, run_id=again(fb, "letter"))["say"] == KEPT
+    answer = fcall(fb, "plan", better | {"time": "16:00"}, run_id=again(fb, "letter"))  # another one, perhaps
+    assert "before: 2027-02-05 at 10:00 (now on 2027-02-12 at 12:00). " in answer["say"]
     assert len(ways(conn)) == 1
+
+
+def follows(fb, plan):  # noqa: F811
+    """A new reading, whose filing does what the answer offers."""
+    run = again(fb, "letter")
+    answer = fcall(fb, "plan", plan, run_id=run)
+    if answer["status"] == "kept" and "again: true" in answer["say"]:
+        answer = fcall(fb, "plan", plan | {"again": True}, run_id=run)
+    return answer["status"]
+
+
+@pytest.mark.parametrize("missed", [True, False])
+@pytest.mark.parametrize("both", [True, False])
+def test_two_visits_of_one_day_stay_two_however_often_the_paper_is_read(fb, missed, both):  # noqa: F811
+    """One of them is dropped, or both. `missed`: the first reading did not see the second."""
+    conn = fb[0].conn
+    second, run = VISIT | {"time": "15:00"}, paper(fb, "letter", "2026-12-01T10:00:00Z")
+    fcall(fb, "plan", VISIT, run_id=run)
+    if not missed:
+        fcall(fb, "plan", second | {"again": True}, run_id=run)
+    chat(fb, "drop", {"id": "i1"})
+    if missed:
+        assert follows(fb, second) == "planned"
+    if both:
+        chat(fb, "drop", {"id": "i2"})
+    before = ways(conn)
+    for _ in range(3):
+        assert follows(fb, VISIT) == "kept"
+        assert follows(fb, second) == ("kept" if both else "already there")
+        assert fcall(fb, "plan", VISIT | {"again": True}, run_id=again(fb, "letter"))["say"] == KEPT
+    assert ways(conn) == before
+    assert len(before) == 2
 
 
 @pytest.mark.parametrize(("tool", "change"), [("drop", {}), ("plan", {"date": "2027-01-25"})])
@@ -541,8 +576,61 @@ def test_a_repeat_is_known_by_any_of_its_days(fb, tool, change):  # noqa: F811
     bill(fb)
     chat(fb, tool, {"id": "i1", **change})
     answer = fcall(fb, "plan", BILL | {"date": "2027-02-20"}, run_id=again(fb, "bill"))
-    assert answer["status"] == "kept"
+    assert answer["say"] == KEPT
     assert len(ways(conn)) == 1
+
+
+SWIMS = {"text": "swimming", "date": "2027-02-02", "time": "17:00", "todo": False,
+         "repeat": {"kind": "weekly", "weekdays": ["tue"]}}  # fmt: skip
+
+
+@pytest.mark.parametrize("other", [
+    {"date": "2027-02-04", "time": "18:00", "repeat": {"kind": "weekly", "weekdays": ["thu"]}},
+    {"date": "2027-02-04", "repeat": {"kind": "weekly", "weekdays": ["thu"]}},
+    {"date": "2027-03-02", "repeat": {"kind": "monthly", "day": 2}},  # a Tuesday, but no weekly repeat
+    {"date": "2027-02-09", "repeat": None},  # one day of it by itself
+])  # fmt: skip
+def test_another_repeat_of_the_name_is_added(fb, other):  # noqa: F811
+    conn = fb[0].conn
+    fcall(fb, "plan", SWIMS, run_id=paper(fb, "letter", "2026-12-01T10:00:00Z"))
+    chat(fb, "drop", {"id": "i1"})
+    another = {key: value for key, value in (SWIMS | other).items() if value is not None}
+    assert fcall(fb, "plan", another, run_id=again(fb, "letter"))["status"] == "planned"
+    assert len(ways(conn)) == 2
+
+
+def test_another_bill_of_the_name_gets_its_own_month(fb):  # noqa: F811
+    conn = fb[0].conn
+    bill(fb)
+    chat(fb, "plan", {"id": "i1", "date": "2027-01-25"})
+    first = conn.execute("SELECT * FROM due_period WHERE item_id = 1 ORDER BY id").fetchall()
+    other = BILL | {"date": "2027-02-28", "repeat": {"kind": "monthly", "day": 28}, "period": {"due_on": "2027-02-28"}}
+    assert fcall(fb, "plan", other, run_id=again(fb, "bill"))["status"] == "planned"
+    assert [tuple(row) for row in conn.execute("SELECT * FROM due_period WHERE item_id = 1 ORDER BY id")] == [
+        tuple(row) for row in first
+    ]
+
+
+def test_an_hour_the_filing_corrects_does_not_take_a_persons_day_for_its_papers(fb):  # noqa: F811
+    conn = fb[0].conn
+    run = paper(fb, "letter", "2026-12-01T10:00:00Z", fresh=True)
+    fcall(fb, "plan", VISIT, run_id=run)
+    chat(fb, "plan", {"id": "i1", "date": "2027-02-12"})
+    fcall(fb, "plan", {"id": "i1", "time": "11:00"}, run_id=run)  # the same filing goes on
+    chat(fb, "plan", {"id": "i1", "date": "2027-02-19", "time": "12:00"})
+    assert fcall(fb, "plan", VISIT | {"time": "11:00"}, run_id=again(fb, "letter"))["say"] == KEPT
+    assert ways(conn) == [("dentist", "2027-02-19", "open")]
+
+
+def test_a_paper_that_changed_only_the_hour_gave_no_day(fb):  # noqa: F811
+    """The day was a person's; the paper's own visit on it is another one."""
+    conn = fb[0].conn
+    chat(fb, "plan", VISIT)
+    run = paper(fb, "letter", "2027-01-15T07:00:00Z", fresh=True)
+    fcall(fb, "plan", {"id": "i1", "time": "11:00"}, run_id=run)
+    chat(fb, "plan", {"id": "i1", "date": "2027-02-12"})
+    assert fcall(fb, "plan", VISIT, run_id=again(fb, "letter"))["status"] == "planned"
+    assert len(ways(conn)) == 2
 
 
 def test_a_thing_that_is_private_by_now_is_not_named_and_gets_no_month(fb):  # noqa: F811
@@ -555,6 +643,16 @@ def test_a_thing_that_is_private_by_now_is_not_named_and_gets_no_month(fb):  # n
     assert answer["status"] == "kept"
     assert "id" not in answer
     assert stood(conn) == before
+
+
+def test_the_day_is_kept_when_a_fact_takes_the_thing_along(fb):  # noqa: F811
+    """`bind_fact`: the day of the fact its reminder is bound to."""
+    conn = fb[0].conn
+    fcall(fb, "plan", VISIT, run_id=paper(fb, "letter", "2026-12-01T10:00:00Z"))
+    matters._moves(conn, 1, "on_date", "2027-02-05")
+    assert conn.execute("SELECT line FROM filing_effect").fetchone()[0] is None  # the day it has already
+    matters.bind_fact(conn, 1, "visit", 1)  # no such fact: its reminder's own day
+    assert conn.execute("SELECT line FROM filing_effect").fetchone()[0] == "2027-02-05 10:00"
 
 
 def test_a_thing_nobody_changed_is_there_already(fb):  # noqa: F811
