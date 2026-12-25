@@ -41,13 +41,13 @@ count = 1
 
 [[check]]
 kind = "item"
-text = { en = ["internet"], ru = ["интернет"] }
 count = 1
 
 [[check]]
 kind = "messages"
 after = 3
 to = "second"
+filing = false
 count = 1
 
 [[check]]

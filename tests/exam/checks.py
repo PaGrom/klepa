@@ -25,6 +25,7 @@ class Played:
     notices: frozenset[int] = frozenset()  # the messages that only said a file is being read, by their ids
     people: tuple[int, ...] = ()  # the chats of the first and the second
     language: str = "en"
+    filings: frozenset[int] = frozenset()  # the messages that said what was filed: they come minutes after the paper
 
 
 @dataclass(frozen=True)
@@ -52,8 +53,17 @@ def _wanted(check: dict[str, Any]) -> str:
     return str(check["count"]) if "count" in check else f"{check.get('min', 0)} to {check.get('max', 'any')}"
 
 
+HALF_DAYS = re.compile(r"\b(1[0-2]|0?[1-9])(?::([0-5]\d))?\s?([ap])\.?m\b", re.IGNORECASE)  # "2:20 PM"
+
+
+def _by_24(match: re.Match[str]) -> str:
+    hour = int(match[1]) % 12 + 12 * (match[3].lower() == "p")
+    return f"{hour:02}:{match[2] or '00'}"
+
+
 def _any(patterns: Sequence[str], texts: Sequence[str]) -> str | None:
     texts = [re.sub(r"\b(\d{1,2})\.00\b", r"\1:00", text) for text in texts]  # a time written with a dot, and no date
+    texts = [HALF_DAYS.sub(_by_24, text) for text in texts]
     return next((p for p in patterns if any(re.search(p, text, re.IGNORECASE) for text in texts)), None)
 
 
@@ -98,7 +108,8 @@ def check(one: dict[str, Any], played: Played, conn: sqlite3.Connection) -> Verd
             said = said[-1:]
         texts, which = [message.text for message in said], "the last " if one.get("last") else ""
         if kind == "messages":
-            said = [message for message in said if message.message.get("message_id") not in played.notices]
+            but = played.notices | (frozenset() if one.get("filing", True) else played.filings)
+            said = [message for message in said if message.message.get("message_id") not in but]
             to = f" to the {one['to']}" if "to" in one else ""
             return Verdict(f"messages{to} after step {step}: {_wanted(one)}", _count(one, len(said)), str(len(said)))
         if kind == "asks":

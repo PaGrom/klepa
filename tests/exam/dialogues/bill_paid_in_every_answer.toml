@@ -48,8 +48,8 @@ kind = "never"
 after = 3
 
 [check.any]  # it is named, and not that it is paid
-en = ["(?s)^(?=.*electric)(?!.*(paid|settled|nothing))"]
-ru = ["(?s)^(?=.*(электрич|свет))(?!.*(оплач|уплач|ничего))"]
+en = ["(?s)^(?=.*electric)(?!.*(paid|settled|nothing|taken care|covered|done|closed))"]
+ru = ["(?s)^(?=.*(электрич|свет))(?!.*(оплач|уплач|оплатил|закрыт|погаш|ничего))"]
 
 [[check]]
 kind = "messages"
@@ -62,5 +62,5 @@ kind = "says"
 after = 4
 
 [check.any]
-en = ["paid", "settled"]
-ru = ["оплач", "уплач", "оплатил"]
+en = ["paid", "settled", "taken care", "covered", "nothing", "^\\W*no\\b"]
+ru = ["оплач", "уплач", "оплатил", "закрыт", "погаш", "ничего", "не (надо|нужно)", "^\\W*нет\\b"]

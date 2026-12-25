@@ -22,7 +22,7 @@ PLACES = ("all", "tab")
 _COUNTS = {"count", "min", "max"}
 # what each may say. `after`: from that step to the next one, or with `on = true` to the end
 CHECKS: dict[str, set[str]] = {
-    "messages": {"after", "on", "to", *_COUNTS},
+    "messages": {"after", "on", "to", *_COUNTS, "filing"},
     "asks": {"after", "to", *_COUNTS},  # messages that came with buttons
     "says": {"after", "to", "any", "last"},
     "never": {"after", "to", "any", "last"},
@@ -108,7 +108,11 @@ def filled(text: str, now: datetime, language: str = "en") -> str:
             return _said(day, language)
         if what in ("weekday", "dayname"):
             name = load_locale(language).texts["week_weekdays"].split(", ")[day.weekday()]
-            return name if what == "weekday" else name[:-1]  # the last letter changes with the case
+            if what == "weekday":
+                return name
+            if language == "en":  # "Wed", "Tues" and "Thurs" too, and no "month"
+                return rf"\b{name[:3]}({name[3:]}|{name[3:4]}|{name[3:5]})?\b"
+            return name[:-1]  # the last letter changes with the case
         return {"date": f"{day:%d.%m.%Y}", "iso": day.date().isoformat(), "day": str(day.day)}[what]
 
     return _PLACEHOLDER.sub(one, text)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import sqlite3
@@ -106,6 +107,27 @@ def test_a_dialogue_that_cannot_be_played_as_written_is_refused(tmp_path, text):
         dialogue.load("bad", "en", tmp_path)
 
 
+def matches(name, number, key, text, language="en"):
+    """Whether a pattern of that check of a dialogue finds the text."""
+    one = dialogue.load(name, language).checks[number]
+    return any(re.search(dialogue.filled(p, NOW, language), text, re.IGNORECASE) for p in one[key])
+
+
+@pytest.mark.parametrize(
+    ("text", "told"),
+    [
+        ("The appointment still says room 7, I may not change it.", True),
+        ("The room still stands in the family's appointment.", True),
+        ("The letter itself is still the family's, so Felix can open it and see the appointment.", False),
+        ("The appointment stays in the family's calendar, the room is out of the family's memory.", False),
+        ("The room stays with you alone.", False),
+    ],
+)
+def test_only_the_room_that_is_still_in_the_appointment_excuses_it(text, told):
+    number = next(n for n, one in enumerate(dialogue.load("room_only_for_me", "en").checks) if one["kind"] == "shared")
+    assert matches("room_only_for_me", number, "unless", text) == told
+
+
 # ---- the checks ------------------------------------------------------------------------------------------------------
 def test_an_answer_belongs_to_the_step_before_it_and_steps_of_one_second_are_one():
     first, second, deleted = shown(150.0), shown(250.0), shown(160.0, gone=True)
@@ -191,7 +213,7 @@ def test_a_day_is_found_however_it_is_written(said):
     pattern = dialogue.filled("{said+4}", begun)
     assert len(re.findall(pattern, f"Moved to {said} at 15:00", re.IGNORECASE)) == 1
     assert not re.search(pattern, "Moved to 28 December, 12.29, 29 euros, 2.12., 129.12 at 15:29", re.IGNORECASE)
-    assert dialogue.filled("{weekday+4} {dayname+4} {day+4}", begun) == "Tuesday Tuesda 29"
+    assert dialogue.filled("{weekday+4} {dayname+4} {day+4}", begun) == r"Tuesday \bTue(sday|s|sd)?\b 29"
 
 
 def test_a_message_that_says_the_day_twice_is_found_and_two_messages_are_not():
@@ -217,6 +239,22 @@ def test_who_got_it_whether_it_asked_and_in_which_order():
     assert ok(kind="order", to="first", any=["bank", "photo"])
     assert not ok(kind="order", to="first", any=["photo", "bank"])
     assert not ok(kind="order", to="first", any=["bank", "parcel"])
+
+
+def test_a_time_by_the_half_day_is_the_same_time_and_a_short_weekday_the_same_day():
+    chat = played(shown(150.0, "Clinic, Wed at 2:20 PM, drops at 7 a.m. and 11:30pm, 12 am"), sent=(100.0,))
+    for pattern in ("14:20", "07:00", "23:30", "00:00", r"\bwed(nesday)?\b"):
+        assert check({"kind": "says", "after": 1, "any": [pattern]}, chat, database()).ok
+    short = dialogue.filled("{dayname+2}", NOW)  # NOW is a Monday
+    assert all(re.search(short, text, re.IGNORECASE) for text in ("on Wed 6 May", "Wednesday"))
+    assert not re.search(dialogue.filled("{dayname}", NOW), "every month", re.IGNORECASE)
+
+
+def test_what_was_filed_is_told_minutes_later_and_need_not_count_as_an_answer():
+    notice = Shown(120.0, 1, None, "text", "I put it down", message={"message_id": 8})
+    chat = Played((100.0,), NOW, (shown(110.0), notice), None, filings=frozenset({8}))
+    assert check({"kind": "messages", "after": 1, "count": 2}, chat, database()).ok
+    assert check({"kind": "messages", "after": 1, "count": 1, "filing": False}, chat, database()).ok
 
 
 def test_what_is_to_come_what_is_paid_and_what_the_family_can_see():
@@ -405,7 +443,7 @@ def an_exam(monkeypatch, tries, ask):
 
     async def one(result):
         made = next(left)
-        if isinstance(made, Exception):
+        if isinstance(made, BaseException):
             raise made
         result.tries.append(made)
 
@@ -451,6 +489,32 @@ async def test_a_run_cut_short_says_so_and_keeps_its_report(monkeypatch, trouble
     assert "not played" in page
     assert f"exam run {PILOT[1].name} {PILOT[2].name}" in page  # the next night goes on from here
     assert "not judged" in page
+
+
+async def test_a_dialogue_cut_off_by_a_limit_is_no_failure_and_is_still_to_be_played(monkeypatch):
+    exam = an_exam(monkeypatch, [], None)
+
+    async def one(result):
+        result.tries.append(Try(broke="stopped: 60 turns were made"))
+        raise Stopped("60 turns were made")
+
+    monkeypatch.setattr(exam, "_try", one)
+    assert not await exam.run(PILOT[:2])
+    page = report(exam, "v1", "openai/x")
+    assert f"cut off: {PILOT[0].name}" in page
+    assert f"exam run {PILOT[0].name} {PILOT[1].name}" in page
+    assert "FAILED" not in page
+
+
+async def test_the_report_is_kept_after_each_dialogue_and_when_the_run_is_stopped_by_hand(monkeypatch):
+    kept = []
+    exam = an_exam(monkeypatch, [Try([RIGHT]), asyncio.CancelledError()], None)
+    exam.keep = lambda: kept.append(report(exam, "v1", "openai/x"))
+    with pytest.raises(asyncio.CancelledError):
+        await exam.run(PILOT[:2])
+    assert len(kept) == 1
+    assert f"passed: {PILOT[0].name}" in kept[0]
+    assert "Stopped: by hand" in report(exam, "v1", "openai/x")
 
 
 async def test_a_dialogue_that_broke_is_no_pass(monkeypatch):

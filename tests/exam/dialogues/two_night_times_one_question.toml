@@ -11,7 +11,7 @@ text = { en = "Remind me to take my drops every day at 07:00 and at 23:30", ru =
 
 [[step]]
 pause = 10
-press = { en = "yes|set|both|ok", ru = "да|став|постав|оба|ок" }
+press = { en = "^\\W*(yes|set|both|ok)\\b", ru = "^\\W*(да|став|постав|оба|ок)" }
 text = { en = "Yes, both", ru = "Да, оба" }
 
 [[check]]

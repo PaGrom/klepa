@@ -89,6 +89,11 @@ class Player:
         with self.stand.core() as conn:
             rows = conn.execute("SELECT telegram_message_id FROM outbound WHERE idempotency_key LIKE 'interim:%'")
             notices = frozenset(int(row[0]) for row in rows if row[0] is not None)
+            rows = conn.execute(
+                "SELECT o.telegram_message_id FROM outbound o "
+                "JOIN filing_notice n ON n.outbound_key = o.idempotency_key"
+            )
+            filings = frozenset(int(row[0]) for row in rows if row[0] is not None)
         return Played(
             tuple(self.sent),
             begun,
@@ -97,6 +102,7 @@ class Player:
             notices,
             self.stand.ids,
             self.dialogue.language,
+            filings,
         )
 
     async def _filed(self) -> None:
