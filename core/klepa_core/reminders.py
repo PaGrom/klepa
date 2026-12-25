@@ -2453,15 +2453,16 @@ class Reminders:
 
     def _wanted(self, key: str) -> sqlite3.Row | None:
         """The firing and the reminder of a message that is still to come: nobody marked it done, moved or cancelled
-        the reminder, and neither the message's next repeat nor the next occurrence came."""
+        the reminder, and neither the message's next repeat nor the next occurrence came or is due this moment."""
         parts = key.split(":")
         n = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
         row: sqlite3.Row | None = self.conn.execute(
             "SELECT f.due_at, r.exact, r.night_ok FROM reminder_firing f JOIN reminder r ON r.id = f.reminder_id "
-            f"WHERE f.id = ? AND f.repeats <= ? AND f.version = r.version AND r.state IN ('active', 'done') "
+            "WHERE f.id = ? AND f.repeats <= ? AND (f.next_repeat_at IS NULL OR f.next_repeat_at > ?) "
+            f"AND f.version = r.version AND r.state IN ('active', 'done') "
             f"AND {FIRING_OPEN} AND NOT EXISTS (SELECT 1 FROM reminder_firing n "
             "WHERE n.reminder_id = f.reminder_id AND n.id > f.id AND n.state = 'sent')",
-            (int(parts[1]) if parts[1].isdigit() else -1, n),
+            (int(parts[1]) if parts[1].isdigit() else -1, n, self.clock()),
         ).fetchone()
         return row
 

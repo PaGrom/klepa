@@ -419,7 +419,37 @@ async def test_a_stop_waits_for_no_more_than_the_send_under_way(stand, fake_tg, 
     await wait_until(lambda: stand.outbox.state("a") == "SENDING")
     stop.set()
     await asyncio.wait_for(running, 1.0)
-    assert [stand.outbox.state(key) for key in "abc"] == ["SENDING", "PENDING", "PENDING"]  # resolved at the next start
+    assert [stand.outbox.state(key) for key in "abc"] == ["UNKNOWN", "PENDING", "PENDING"]
+
+
+async def test_a_reminder_cut_by_a_stop_comes_after_the_start(stand, fake_tg, monkeypatch):
+    """It may have left or not, as one whose answer never came. (One a crash cut is never sent again by itself.)"""
+    monkeypatch.setattr(outbox, "STOP_SECONDS", 0.1)
+    fake_tg.fail("sendMessage", status=429, description="Too Many Requests", retry_after=8, hold=0.4)
+    stand.remind()
+    stand.reminders.step()
+    stop = asyncio.Event()
+    running = asyncio.create_task(stand.outbox.run(stop))
+    await wait_until(lambda: stand.states()[0][0] == "SENDING")
+    stop.set()
+    await running
+    stand.outbox.recover()
+    await stand.work(2)
+    [text] = pills(fake_tg)
+    assert text.endswith(stand.cfg.locale.text("reminder_duplicate"))
+
+
+async def test_a_reminder_put_off_till_morning_gives_way_to_its_repeat(stand, fake_tg):
+    """Both are due as the quiet hours end, and either loop may look first."""
+    refuse(fake_tg, retry_after=1800)
+    stand.remind(at=time(22, 50), exact=False, until_done=True)
+    stand.now = datetime(2027, 1, 15, 22, 50, 1, tzinfo=ZONE).timestamp()
+    await stand.work(10, seconds=600)
+    assert pills(fake_tg) == []
+    stand.now = datetime(2027, 1, 16, 8, 0, 1, tzinfo=ZONE).timestamp()
+    await stand.outbox.send_due()
+    await stand.work(2)
+    assert len(pills(fake_tg)) == 1
 
 
 # ---- the wiring -----------------------------------------------------------------------------------------------------

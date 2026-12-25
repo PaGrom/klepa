@@ -484,6 +484,10 @@ class Outbox:
             except Ambiguous as exc:
                 self._set(row["id"], "UNKNOWN", last_error=type(exc).__name__)
                 self.events.log("outbound_unknown", {"outbound_id": row["id"]})
+            except asyncio.CancelledError:  # Core stops in good order: nobody waits for the answer, which is no crash
+                self._set(row["id"], "UNKNOWN", last_error="Ambiguous")
+                self.events.log("outbound_unknown", {"outbound_id": row["id"]})
+                raise
             except Exception as exc:  # a request that could not even be built: this send fails, Core goes on
                 self._set(row["id"], "FAILED", last_error=type(exc).__name__)
                 self.events.log("outbound_failed", {"outbound_id": row["id"], "error": type(exc).__name__})

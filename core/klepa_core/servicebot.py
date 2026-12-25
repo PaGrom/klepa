@@ -138,6 +138,7 @@ async def bind_owner_chat(
 
 BUTTON_TTL_SECONDS = 7 * 24 * 3600
 CARD_CHECK_SECONDS = 15.0  # how soon the status card is pinned after its send, or sent again when it is gone
+CARD_AGAIN_SECONDS = 600.0  # an edit of the card nobody answered is made again after so long
 ATTENTION = "attention"  # alert_state class: when the list was last told (#398)
 ATTENTION_ITEM = "attention_item"  # alert_state class prefix: each item last told, by its digest (#401)
 ATTENTION_EVERY = 24 * 3600  # the list again a day later, like the old Klepa's; at once only for a new item
@@ -187,6 +188,7 @@ class ServiceBot:
         self.version = __version__
         self.owner = next(member for member in cfg.members if member.role == "owner")
         self._rejected_at: dict[int | None, float] = {}
+        self._edited_at = 0.0  # when `tend_card` last wrote the card
 
     def _is_owner(self, chat: dict[str, Any], sender: dict[str, Any]) -> bool:
         bound = owner_service_chat(self.conn, self.cfg)
@@ -363,9 +365,12 @@ class ServiceBot:
                         statuscard.save(self.conn, card)
                         return
             elif self._starting() or not (
-                card.starting or card.slow != self.health.telegram_slow() or self.outbox.state(card.key) == "UNKNOWN"
+                card.starting
+                or card.slow != self.health.telegram_slow()
+                or (self.outbox.state(card.key) == "UNKNOWN" and self.clock() - self._edited_at >= CARD_AGAIN_SECONDS)
             ):
                 return
+        self._edited_at = self.clock()
         text = (await self._look()).card
         if self._card(chat_id) == card:  # nobody put another one meanwhile
             self._put_card(chat_id, text)

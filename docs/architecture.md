@@ -4627,7 +4627,7 @@ and payload generations wait for one; each rule holds today as follows.
 | 8. A generation per start, so old leases can be taken | Not needed: no leases. |
 | 9. Recipients are independent | One outbox row per recipient; a blocked member fails alone. |
 
-**Honest statuses.** A send that may have left without being confirmed becomes UNKNOWN. It is never resent automatically. This happens at start and whenever a send loop starts again after an error, so no row stays SENDING. At a clean stop a send under way gets five seconds and the last sends ten, so `core_stopped` is logged before launchd's kill and the next start is not read as a crash.
+**Honest statuses.** A send that may have left without being confirmed becomes UNKNOWN. It is never resent automatically. This happens at start and whenever a send loop starts again after an error, so no row stays SENDING. At a clean stop a send under way gets five seconds (cut off, it counts as one whose answer never came, so a reminder comes once more, marked) and the last sends ten, so `core_stopped` is logged before launchd's kill and the next start is not read as a crash.
 
 **When Telegram is slow** (#999, `slowsends.py`). Telegram may have trouble taking messages. The own Bot API server then tries a send again after 1, 2 and 4 s, and answers `429 Too Many Requests: retry after 8`, so a call is held for half a minute and more before it is refused. Core waits 60 s for a message (`client.SEND_SECONDS`), as OpenClaw does: whoever hangs up earlier does not learn whether it left, and a reminder came twice or not at all.
 
@@ -4643,7 +4643,7 @@ flowchart LR
 - The owner gets no message about it: it would wait with the others. The card is edited at both changes, once Telegram takes the edit.
 - An upload may well take minutes, so of files only a refusal counts.
 - A refused send counts for as long as it waits, and no longer once it is withdrawn. An answer OpenClaw never reports is forgotten after ten minutes, when a send begun a minute after it gets through, or when the gateway starts anew.
-- The card remembers whether it has the line (`StatusCard.slow`), so the line also goes after a restart of Core. An edit whose fate is unknown is made again: it can do no harm twice.
+- The card remembers whether it has the line (`StatusCard.slow`), so the line also goes after a restart of Core. An edit whose fate is unknown is made again after ten minutes: it can do no harm twice, but each may hold the service bot's other sends for a minute.
 - A message that Telegram took and delivers late looks sent to Core.
 - **A 429 is no proof that nothing was sent,** though it nearly always means so. Read in the pinned server (TDLib f10611ee):
   - `td/telegram/net/NetQueryDelayer.cpp`, lines 28-30 and 105: any internal error of Telegram's (500 or a negative code) is tried again and then told as `429 … retry after 8`.

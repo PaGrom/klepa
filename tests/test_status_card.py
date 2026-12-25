@@ -15,7 +15,7 @@ from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.health import Health, Probe
 from klepa_core.host.supervisor import GatewayState
 from klepa_core.journal import InboundJournal
-from klepa_core.servicebot import BUTTON_TTL_SECONDS, ServiceBot
+from klepa_core.servicebot import BUTTON_TTL_SECONDS, CARD_AGAIN_SECONDS, ServiceBot
 
 
 class Stand:
@@ -578,11 +578,26 @@ async def test_the_line_goes_though_core_started_anew_or_the_edit_was_not_answer
     monkeypatch.setattr("klepa_core.telegram.client.SEND_SECONDS", 0.1)
     stand.tg.fail("editMessageText", status=200, hold=0.3)
     await stand.settle()
+    stand.now += CARD_AGAIN_SECONDS
     await stand.settle()
     await stand.settle()
     assert line not in stand.tg.edited[-1]["text"]
     [state] = stand.bot.conn.execute("SELECT state FROM outbound ORDER BY id DESC LIMIT 1").fetchone()
     assert state == "CONFIRMED"
+
+
+async def test_edits_nobody_answers_are_few(stand, monkeypatch):
+    """#999: each holds the service bot's other sends for a minute."""
+    await stand.morning("2026-10-05")
+    monkeypatch.setattr("klepa_core.telegram.client.SEND_SECONDS", 0.02)
+    stand.tg.fail("editMessageText", status=200, hold=0.1, times=100)
+    stand.health.telegram_slow = lambda: True
+    before = stand.tg.calls.count("editMessageText")
+    for _ in range(20):  # twenty minutes
+        stand.now += 60
+        await stand.outbox.send_due()
+        await stand.bot.tend_card()
+    assert stand.tg.calls.count("editMessageText") - before in (2, 3)
 
 
 async def test_the_loop_pins_the_card_by_itself(stand, monkeypatch):

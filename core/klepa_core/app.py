@@ -200,7 +200,7 @@ async def _final_flush(
     outbox: Outbox, service_outbox: Outbox | None, events: EventLog, *, seconds: float = FINAL_FLUSH_SECONDS
 ) -> None:
     """The last sends before a clean stop, bounded so that core_stopped is logged before launchd's kill (stage 1b's
-    deferred minor): a send cut off stays SENDING and is resolved at the next start."""
+    deferred minor): a send cut off is one whose answer never came."""
     try:
         async with asyncio.timeout(seconds):
             await outbox.send_due()
