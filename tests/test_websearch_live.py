@@ -190,6 +190,5 @@ async def test_with_no_key_nobody_is_shown_it(stand_args, fake_model, no_brave):
     async with stand(stand_args, fake_model, extra=PEOPLE, kept=True) as live:  # its config is the ordinary one
         await ready(live)
         await answered(live, MEMBER, "hello")
-        asked = [request for request in fake_model.requests if request.human == "hello"]
-        assert asked
-        assert not any("web_search" in request.tools for request in asked)
+        assert any(request.human == "hello" for request in fake_model.requests)
+        assert not any("web_search" in request.tools for request in fake_model.requests)

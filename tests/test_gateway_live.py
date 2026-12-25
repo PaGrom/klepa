@@ -2186,6 +2186,9 @@ async def test_channel_a_message_in_a_tab_not_bound_yet_opens_no_second_conversa
             await wait_until(lambda: answers_to(live, f"not {number[::-1]}?"), timeout=90)  # noqa: B023
         await asyncio.sleep(15)  # nothing is answered again
         for person, number in numbers.items():
+            own = [text for text in live.sent_to(person) if text.startswith("ANSWER to")]
+            assert len(own) == 3  # nobody reads the other's
+            assert all(number in text or number[::-1] in text for text in own), own
             assert place_of(live, f"the number is {number}") == threads[person]
             assert place_of(live, f"not {number[::-1]}?") is None
             assert f"the number is {number}" in json.dumps(last_request(fake_model, f"not {number[::-1]}?").messages)
@@ -2597,11 +2600,13 @@ async def test_channel_an_answer_of_a_turn_core_started_is_given_once_more_when_
         await asyncio.sleep(45)
         assert live.sent_to(MEMBER) == ["ANSWER, the first lost"]
         assert live.sent_to(OWNER) == [note]
+        assert len(live.sent()) == 2  # and nothing to anybody else
         assert replayed() == 4
         await lose(MEMBER, "its connection")
         await asyncio.sleep(45)
         assert live.sent_to(MEMBER) == ["ANSWER, the first lost", unsure]
         assert live.sent_to(OWNER) == [note]
+        assert len(live.sent()) == 3
         assert replayed() == 5
 
 
@@ -2635,6 +2640,7 @@ async def test_channel_an_answer_that_may_have_arrived_is_not_given_again_but_on
         for person, came in ((MEMBER, []), (OWNER, ["PART 1", "PART 3"])):
             assert [text[:6] for text in live.sent_to(person) if text != note] == came
             assert live.sent_to(person).count(note) == 1
+        assert len(live.sent()) == 4  # and nothing to anybody else
         assert "message_replayed" not in events(live.cfg)
         for case, person in people.items():
             live.telegram.add_text(person, f"repeat, {case}")
