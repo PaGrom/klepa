@@ -2626,6 +2626,8 @@ async def test_channel_an_answer_of_a_turn_core_started_is_given_once_more_when_
         assert live.sent_to(OWNER) == [note]
         assert len(live.sent()) == 3
         assert replayed() == 5
+        # after a silence Core acts by itself; of all four failed sends the plugin is not to be silent
+        assert events(live.cfg).count("send_unheard") < 4
 
 
 async def test_channel_an_answer_that_may_have_arrived_is_not_given_again_but_on_request(stand_args, fake_model):
