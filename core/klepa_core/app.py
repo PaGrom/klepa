@@ -1805,7 +1805,8 @@ async def run_service(
                                     owes=adapter.replay.owes, gone=adapter.replay.gone,
                                     agents=adapter.turns.agents,
                                     ran=adapter.replay.running_time,
-                                    mend=workspaces.mend)  # fmt: skip
+                                    mend=workspaces.mend,
+                                    quiet=cfg.quiet_hours, zone=ZoneInfo(cfg.timezone))  # fmt: skip
                     side_loops += [
                         ("silence", silence.run),
                         ("ledger", ledger.run),
