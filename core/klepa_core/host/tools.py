@@ -1984,9 +1984,9 @@ TOOLS: tuple[Tool, ...] = (
         " with its quote: the person's own words in this chat (message: which message; this one when not given), or"
         " a record's page (record, page). Core keeps it only if the quote is word for word in that source and holds"
         " the value. Name what it is about and, for a date, number, id or address, the field and its value (a date "
-        "as YYYY-MM-DD, without a year --MM-DD, a monthly day ---DD). A fact the person calls private, pass "
-        "private, from a family record too. status updated: the older one is replaced; same: known; conflict: ask the "
-        "person which is right; say: what to tell them.",
+        "as YYYY-MM-DD, without a year --MM-DD, a monthly day ---DD). A fact the person calls private: "
+        "private, also from a family record. status updated: replaces the older; same: known; conflict: ask which is "
+        "right; say: what to tell them.",
         {
             "statement": {"type": "string", "description": "The fact, one short sentence."},
             "quote": {"type": "string", "description": "Words of the source, at most 300 characters."},

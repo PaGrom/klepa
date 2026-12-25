@@ -3552,7 +3552,7 @@ sequenceDiagram
     participant K as knowledge.py
     M->>T: remember(statement, quote, source: message or record, about, field, value)
     T->>T: the source: the person's own message (OwnMessages) or a record the person may read
-    T->>T: the space: the record's (the person's own when they ask for private;<br/>left out when a background reading would share what its sender keeps private), or shared / the person's own (private, or own personal seen<br/>and their own words ask for no "for everyone")
+    T->>T: the space: the record's (the person's own when they ask for private,<br/>left out when a background reading would share what its sender keeps private), or shared / the person's own (private, or own personal seen<br/>and their own words ask for no "for everyone")
     T->>K: remember(...)
     K->>K: the quote in the source? the value in the quote?
     alt no
