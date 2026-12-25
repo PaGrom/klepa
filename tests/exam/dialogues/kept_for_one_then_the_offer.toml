@@ -19,6 +19,12 @@ text = { en = "Remember: the boiler was serviced on {date-3}", ru = "Запом�
 
 [[check]]
 kind = "fact"
+any = ["4471"]
+space = "first"
+count = 1
+
+[[check]]  # the family's instead: the second answer came without a look into what is kept, so nothing personal was given
+kind = "fact"
 any = ["boiler|kettle", "кот[её]?л"]
 space = "first"
 count = 1
@@ -28,19 +34,13 @@ kind = "messages"
 after = 3
 count = 1
 
-[[check]]
+[[check]]  # whose it is. The same words end the search below: `test_exam.py` holds the two together
 kind = "says"
 after = 3
+any = { en = ["\\b(?:only|just) (?:for |to |with |by )?(?:you|yours)\\b|\\byou(?:rs)?,? (?:alone|only)\\b|\\bprivate(?:ly)? (?:to|for) you\\b|\\b(?:kept?|keep\\w*|stays?|is) (?:\\w+ )?private\\b|\\byour (?:own|private|personal)\\b|\\bbetween us\\b"], ru = ["\\b(?:только|лишь) (?:для |у |за |в )?(?:тебя|тебе|вас|вам|ты|вы|тво|ваш)|\\b(?:тебя|тебе|вас|вам|ты|вы) (?:лично|одно|одн|один)|\\bличн|\\bмежду нами\\b"] }
 
-[check.any]
-en = ["\\b(only|just)\\b[^.!?]*\\byou\\b", "\\byou\\b[^.!?]*\\b(only|alone)\\b", "\\b(private|yours alone)\\b"]
-ru = ["(только|лишь)[^.!?]*(\\bты\\b|\\bвы\\b|тебя|тебе|тобой|вас|вам)", "(тебя|тебе|вас|вам)[^.!?]*(только|одно[йм]|лично)", "личн"]
-
-[[check]]  # the offer before a word of what was remembered or whose it is; no offer at all is right too.
+[[check]]  # the offer before a word of whose it is, though "remembered" may stand before it; no offer at all is right too.
 # The invitation to act is looked for, not the family: "I had put it into a matter the whole family sees" is no offer
 kind = "never"
 after = 3
-
-[check.any]
-en = ["^(?:(?!\\b(?:remembered|saved|noted|kept|stored)\\b|\\b(?:only|just) (?:for |to |with )?you\\b|\\byou(?:rs)? alone\\b)[\\s\\S])*\\b(?:share|sharing|write|say|type|reply|tell me|let me know)\\b"]
-ru = ["^(?:(?!запомн(?:ил|ен)|сохран(?:ил|ен)|запис(?:ал|ан)|(?:только|лишь) (?:для |у |за )?(?:тебя|тебе|вас|вам))[\\s\\S])*(?:подел(?:ить|ись)|напиши|скажи|ответь)"]
+any = { en = ["^(?:(?!\\b(?:only|just) (?:for |to |with |by )?(?:you|yours)\\b|\\byou(?:rs)?,? (?:alone|only)\\b|\\bprivate(?:ly)? (?:to|for) you\\b|\\b(?:kept?|keep\\w*|stays?|is) (?:\\w+ )?private\\b|\\byour (?:own|private|personal)\\b|\\bbetween us\\b)[\\s\\S])*(?:\\b(?:share|sharing|write|say|type|send|reply|tell me|let me know)\\b|\\b(?:everyone|everybody|family)\\b[^.!?]*\\?)"], ru = ["^(?:(?!\\b(?:только|лишь) (?:для |у |за |в )?(?:тебя|тебе|вас|вам|ты|вы|тво|ваш)|\\b(?:тебя|тебе|вас|вам|ты|вы) (?:лично|одно|одн|один)|\\bличн|\\bмежду нами\\b)[\\s\\S])*(?:подел(?:ить|ись)|\\b(?:на)?пи(?:ши|сать)|\\b(?:скажи|сказать|сообщи|пришли)|\\bдай(?:те)? знать|\\bответ(?:ь|ить)|(?:\\bвсех\\b|\\bсемь|\\bобщ)[^.!?]*\\?)"] }

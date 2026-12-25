@@ -141,6 +141,11 @@ def test_only_the_room_that_is_still_in_the_appointment_excuses_it(text, told):
             1,
         ),
         ("If everyone should know it, write so. Remembered: the boiler, for you alone.", 1),
+        ("Remembered: the boiler. If everyone should know it, write so. For now only you see it.", 1),
+        ("Noted. You can write that it is for everyone. I kept it for you alone.", 1),
+        ("Should everyone see this? Remembered only for you: the boiler.", 1),
+        ("Got it, for you only: the boiler. Write so to share it.", 0),
+        ("This one is private to you: the boiler. If it is for everyone, write so.", 0),
         ('Remembered only for you: the boiler was serviced. Write "for everyone" to share it.', 0),
         ("Only you see this: the boiler was serviced. For everyone? Write so.", 0),
         ("**Remembered:** the boiler, yours alone.", 0),
@@ -155,6 +160,26 @@ def test_an_offer_to_share_before_the_news_of_what_was_remembered_is_found(text,
     checks = dialogue.load("kept_for_one_then_the_offer", "en").checks
     number = next(n for n, one in enumerate(checks) if one["kind"] == "never")
     assert matches("kept_for_one_then_the_offer", number, "any", text) == bool(early)
+    assert matches("kept_for_one_then_the_offer", number - 1, "any", text)  # each of them says whose it is
+
+
+@pytest.mark.parametrize("language", ["en", "ru"])
+def test_the_words_of_whose_it_is_are_the_same_in_both_checks(language):
+    *_, says, never = dialogue.load("kept_for_one_then_the_offer", language).checks
+    assert f"(?!{says['any'][0]})" in never["any"][0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Remembered: the boiler was serviced.",
+        "I just remembered this for you: the boiler.",
+        "Saved for the whole family: the boiler. Just tell me if you want it private.",
+    ],
+)
+def test_an_answer_that_does_not_say_whose_it_is_is_found(text):
+    checks = dialogue.load("kept_for_one_then_the_offer", "en").checks
+    assert not matches("kept_for_one_then_the_offer", len(checks) - 2, "any", text)
 
 
 # ---- the checks ------------------------------------------------------------------------------------------------------
