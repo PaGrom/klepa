@@ -2030,10 +2030,10 @@ Core's own memory (the facts and habits below, under "Memory") stays Core's; thi
   was the date there?") needs no second look. The flush and the review read the same session, and a note or a skill made of
   a planted sentence would come back as Klepa's own knowledge. So in their requests alone the plugin puts a short stub
   in place of these results and of a sent document's text (`before_model_request`, by the run Core admitted as internal); the call,
-  and the mark with the file's name, stay with the record's id. What stays: the person's own words and recordings, a message they
-  forwarded, what the model itself answered from a letter, and Klepa's own memory (`recall`). A
-  compaction's summary is made of the whole session, as it may come in the middle of a turn that reads: a later flush
-  sees that summary (#932).
+  and the mark with the file's name, stay with the record's id. What stays: that name, the person's own words, a message
+  they forwarded, the transcript of a recording (a forwarded one's too), what the model itself answered from a letter, and
+  Klepa's own memory (`recall`). A compaction's summary is made of the whole session, as it may come in the middle of a
+  turn that reads: a later flush sees that summary (#932).
 - **The tool gate.** OpenClaw 2026.12 shows an agent all its tools in every turn. The plugin's `before_tool_call` refuses any tool
   outside the run's list from Core, and a file tool's path outside the member's notes: `write` and `apply_patch` only
   `memory/*.md`, `edit` also `MEMORY.md`, no `..`. `memory_search` and `memory_get` always get `corpus: "memory"`,
