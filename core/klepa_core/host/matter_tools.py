@@ -1407,6 +1407,13 @@ def _said_since(box: ToolBox, caller: Caller, item: sqlite3.Row) -> str | None:
     return "paper" if item["paper_at"] is not None and came < item["paper_at"] else None
 
 
+def _named_since(box: ToolBox, caller: Caller, item: sqlite3.Row) -> bool:
+    """A person gave the thing its name or its matter after the record of this silent filing came (#1010)."""
+    if caller.filing is None or caller.filing[3] or item["named_at"] is None:
+        return False
+    return matters.came_at(box.conn, caller.filing[1]) < float(item["named_at"])
+
+
 def _left(box: ToolBox, item: int, newer: str | None, what: Iterable[str]) -> None:
     _reminders(box).events.log("old_paper_left", {"item": item, "newer": newer, "what": sorted(what)})
 
@@ -2114,16 +2121,37 @@ def _which_hour(box: ToolBox, caller: Caller, row: sqlite3.Row, there: Sequence[
 
 def _changed(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     """`_change`, and whether a person changed by it when the thing is, or when and whom it reminds, also when the call
-    is refused half way (#1010). Not its name, its place or a word of it: a receipt must still close it."""
+    is refused half way (#1010). Its name and its matter have a time of their own: a receipt must still close it."""
     if caller.filing is not None:
-        return _change(box, caller, params)
+        return _by_an_old_paper(box, caller, params)
     item = _ident(params["id"], "i")
-    before = stands(box.conn, item)
+    names = "SELECT text, matter_id FROM item WHERE id = ?"
+    before, named = stands(box.conn, item), box.conn.execute(names, (item,)).fetchone()
     try:
         return _change(box, caller, params)
     finally:
         if stands(box.conn, item) != before:
             matters.by_person(box.conn, item, box.clock())
+        if box.conn.execute(names, (item,)).fetchone() != named:
+            matters.named_by_person(box.conn, item, box.clock())
+
+
+def _by_an_old_paper(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    """`_change` for a filing. What a person or a newer paper gave since the record came stays, when nobody hears of the
+    filing: all of the thing, or its name and its matter alone (#1010)."""
+    row = _item_row(box, caller, params["id"])
+    given = {"text", "matter"} if row["matter_id"] is not None else {"text"}  # a loose one still gets its matter
+    if (SAYS | given) & params.keys() and (newer := _said_since(box, caller, row)) is not None:
+        return _left_as_it_is(box, caller, row, params, newer)
+    theirs = sorted(given & params.keys()) if _named_since(box, caller, row) else []
+    if not theirs:
+        return _change(box, caller, params)
+    _left(box, int(row["id"]), "person", theirs)
+    params = {key: value for key, value in params.items() if key not in theirs}
+    if params.keys() == {"id"}:
+        return {"status": "kept", "id": f"i{row['id']}", "say": KEPT}
+    answer = _change(box, caller, params)
+    return answer | {"left": theirs} if isinstance(answer, dict) else answer
 
 
 def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -2132,9 +2160,6 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     reminders = _reminders(box)
     row = _item_row(box, caller, params["id"])
     item = int(row["id"])
-    says = SAYS & params.keys() or ("matter" in params and row["matter_id"] is not None)
-    if says and (newer := _said_since(box, caller, row)) is not None:
-        return _left_as_it_is(box, caller, row, params, newer)
     silenced = params.get("remind") == [] and reminders.on_item(item)
     if silenced or (row["nudge"] and params.get("nudge") is False):
         _not_by_a_mail(box, caller)  # open and silent is as good as closed

@@ -228,6 +228,31 @@ def test_a_new_name_or_place_does_not_stop_a_receipt(fb, params):  # noqa: F811
     assert fcall(fb, "done", {"id": "i1", "row": row}, run_id=run)["status"] == "done"
 
 
+def test_the_name_and_the_matter_a_person_gave_stay_and_the_rest_is_the_papers(fb):  # noqa: F811
+    conn = fb[0].conn
+    first, second = (
+        matters.new_matter(conn, space_id="shared", title=title, notes="", created_by="owner", now=NOW)
+        for title in ("Teeth", "Health")
+    )
+    fcall(fb, "plan", VISIT | {"matter": f"m{first}"}, run_id=paper(fb, "letter", "2026-12-01T10:00:00Z", fresh=True))
+    chat(fb, "plan", {"id": "i1", "text": "Doctor Petrovic"})
+    chat(fb, "plan", {"id": "i1", "matter": f"m{second}"})
+    before = stood(conn)
+    run = again(fb, "letter")
+    old = {"id": "i1", "text": "dentist, room 4", "matter": f"m{first}"}
+    assert fcall(fb, "plan", old, run_id=run)["status"] == "kept"
+    assert stood(conn) == before
+    answer = fcall(fb, "plan", old | {"date": "2027-02-06"}, run_id=run)
+    assert (answer["status"], answer["left"]) == ("changed", ["matter", "text"])
+    assert tuple(conn.execute("SELECT text, matter_id, on_date FROM item").fetchone()) == (
+        "Doctor Petrovic", second, "2027-02-06",
+    )  # fmt: skip
+    assert left(conn) == [{"item": 1, "newer": "person", "what": ["matter", "text"]}] * 2
+    newer = paper(fb, "newer", "2027-01-20T10:00:00Z")
+    assert fcall(fb, "plan", {"id": "i1", "text": "dentist, room 4"}, run_id=newer)["status"] == "changed"
+    assert conn.execute("SELECT text FROM item").fetchone()[0] == "dentist, room 4"
+
+
 @pytest.mark.parametrize("params", [
     {"text": "the dentist, first floor", "date": "2027-02-08"}, {"time": "11:00"}, {"until": "2027-02-06"},
     {"repeat": {"kind": "monthly", "day": 5}}, {"remind": []}, {"remind": [{"days_before": 1, "for": "both"}]},
@@ -509,4 +534,10 @@ def test_v61_takes_whatever_may_be_a_persons_for_a_persons(tmp_path, monkeypatch
         "of a paper with no time": (None, None),
         "a paper's, made a bill": (None, None),  # whose own reminder the filing took off
     }
+    named = {name for name, item in things.items() if after[item - 1]["named_at"] is not None}
+    assert named == {
+        "a person's", "a person's, changed", "brought over", "a paper's, corrected", "a paper's, done",
+        "a paper's, dropped",
+    }  # fmt: skip
+    assert after[things["a paper's, corrected"] - 1]["named_at"] == 3000
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
