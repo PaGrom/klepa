@@ -16,6 +16,7 @@ turn_failed = "I couldn't answer just now: something broke on my side, and the o
 turn_failed_owner = "I couldn't answer just now: something broke on my side. I've sent you the details as a System message. Please ask again a bit later."
 spooled = "I saved your message and will answer as soon as I can."
 message_lost = "I didn't get to answer this message. Please send it again."
+answer_unsure = "I'm not sure all of my answer reached you. If something is missing, write “repeat”."
 link_secret = "I have it. Checking whether it works."
 link_ok = "{title}: the account is linked. Ask me again for what you wanted."
 link_refused = "{title}: the service did not accept it, so I did not keep it. Send it again, alone in a message. What I need: {help}. To leave it, write: {word}."

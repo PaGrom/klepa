@@ -1589,3 +1589,129 @@ async def test_what_is_kept_in_memory_of_texts_goes_with_them(stand):
     stand.later(PRUNE_SECONDS)
     await stand.replay.tick()
     assert stand.intake.own == {int(stand.row(11)["id"])}
+
+
+# ---- #922, #698: an answer nobody knows the fate of, or that lost a part ----
+def unsure_ledger(stand, cfg, **more):
+    book = ledger_of(stand, cfg)
+    for name, value in more.items():
+        setattr(book, name, value)
+    return book
+
+
+async def left(stand, message_id=10, run_id="run-1", **more):
+    """OpenClaw's own run answered the message, and its send failed: Telegram may have it."""
+    row_id = await stand.message(message_id=message_id, **more)
+    stand.run(run_id, row_id)
+    stand.turns.close(run_id)
+    assert stand.turns.leave(run_id)
+    return row_id
+
+
+def lines(stand):
+    found = stand.conn.execute(
+        "SELECT idempotency_key, payload FROM outbound WHERE idempotency_key LIKE 'unsure:%' ORDER BY id"
+    )
+    return [(row[0], json.loads(row[1])) for row in found]
+
+
+async def test_an_answer_that_may_have_arrived_gets_one_silent_line_and_no_second_answer(stand, core_db):
+    cfg = core_db[0]
+    ledger = unsure_ledger(stand, cfg)
+    await left(stand, thread_id=None)
+    assert ledger.unsure() == 0  # its outcome may still be told
+    for _ in range(40):
+        stand.later(30)
+        await stand.replay.tick()
+        ledger.sweep()
+        ledger.unsure()
+    ((key, payload),) = lines(stand)
+    assert key == f"unsure:{MEMBER}:10"
+    assert payload == {"text": cfg.locale.text("answer_unsure"), "reply_to": 10, "silent": True}
+    assert stand.calls == []
+    assert stand.row()["missed_at"] is None
+
+
+async def arrived(stand):
+    stand.turns.reply_sent("run-1")
+
+
+async def wrote_again(stand):
+    await stand.message("and one more thing", message_id=11)
+
+
+async def answered_later(stand):
+    stand.run("run-2", await stand.message("before it", message_id=9))
+    stand.conn.execute("UPDATE host_message SET created_at = 1 WHERE message_id = 9")  # it was there already
+    stand.turns.reply_sent("run-2")
+
+
+async def answered_by_another(stand):
+    stand.run("run-2", stand.row()["id"])
+    stand.conn.execute("UPDATE host_run SET succeeded = 1, ended_at = 1 WHERE run_id = 'run-2'")
+
+
+@pytest.mark.parametrize("since", [arrived, wrote_again, answered_later, answered_by_another])
+async def test_nobody_is_told_who_needs_no_line(stand, core_db, since):
+    ledger = unsure_ledger(stand, core_db[0])
+    await left(stand)
+    stand.later(5)
+    await since(stand)
+    stand.later(60)
+    assert ledger.unsure() == 0
+
+
+async def test_a_part_that_arrived_before_the_failure_does_not_stop_the_line(stand, core_db):
+    ledger = unsure_ledger(stand, core_db[0])
+    row_id = await stand.message()
+    stand.run("run-1", row_id)
+    stand.turns.reply_sent("run-1")
+    stand.later(1)
+    assert stand.turns.leave("run-1")
+    stand.later(30)
+    assert ledger.unsure() == 1
+
+
+async def test_a_message_of_the_person_from_before_the_failure_does_not_stop_the_line(stand, core_db):
+    ledger = unsure_ledger(stand, core_db[0])
+    row_id = await stand.message()
+    stand.run("run-1", row_id)
+    await stand.message("written while the answer was made", message_id=11)
+    stand.later(1)
+    assert stand.turns.leave("run-1")
+    stand.later(30)
+    assert ledger.unsure() == 1
+
+
+@pytest.mark.parametrize("wrote", [False, True])
+async def test_the_line_waits_for_the_morning_and_goes_only_if_it_is_still_of_use(stand, core_db, wrote):
+    zone = ZoneInfo("Europe/Berlin")
+    cfg = core_db[0]
+    ledger = unsure_ledger(stand, cfg, quiet=cfg.quiet_hours, zone=zone)
+    stand.clock.now = datetime(2027, 1, 14, 23, 30, tzinfo=zone).timestamp()
+    await left(stand)
+    stand.later(8 * 3600)  # 7:30
+    assert ledger.unsure() == 0
+    if wrote:
+        await wrote_again(stand)
+    stand.later(1800)
+    assert ledger.unsure() == (not wrote)
+
+
+async def test_the_line_goes_under_the_message_in_its_tab(stand, core_db):
+    topic_table(stand.journal.conn, (MEMBER, "chat", 77))
+    ledger = unsure_ledger(stand, core_db[0])
+    await left(stand, thread_id=77)
+    stand.later(30)
+    assert ledger.unsure() == 1
+    assert lines(stand)[0][1]["thread"] == 77
+
+
+async def test_a_late_word_of_an_old_run_does_not_close_what_a_new_one_answers(stand):
+    row_id = await stand.message()
+    stand.run("run-1", row_id, ended=True)
+    stand.later(ENDED_GRACE_SECONDS)
+    await stand.replay.tick()
+    assert len(stand.calls) == 1
+    assert not stand.turns.leave("run-1")
+    assert stand.row()["answered_at"] is None

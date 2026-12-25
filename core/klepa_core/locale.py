@@ -35,6 +35,7 @@ TEXT_KEYS = (
     "turn_failed_owner",
     "spooled",
     "message_lost",
+    "answer_unsure",
     "link_secret",
     "link_ok",
     "link_refused",

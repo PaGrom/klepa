@@ -270,6 +270,16 @@ async def test_a_file_turn_with_no_answer_the_person_got_is_started_again_once(s
     assert len(stand.calls) == 2
 
 
+async def test_a_file_turn_whose_answer_may_have_arrived_is_not_started_again(stand):
+    row_id = await stand.photo()
+    await stand.files.tick()
+    assert stand.turns.leave(f"replay-{row_id}")
+    stand.later(ENDED_GRACE_SECONDS + 60)
+    await stand.files.tick()
+    assert len(stand.calls) == 1
+    assert stand.ledger.unsure() == 1
+
+
 async def test_a_file_turn_that_died_with_the_gateway_is_started_again_after_the_resume_window(stand):
     row_id = await stand.photo()
     await stand.files.tick()
