@@ -1,7 +1,7 @@
 """Bills PR 2a: the filing turn. A background turn on the record's space's reader files one record: its things, items,
 bill periods and the payments it shows; Core forces the space, the bill's owner and the reminders' rules."""
 
-from datetime import date
+from datetime import date, time
 
 import pytest
 
@@ -699,3 +699,19 @@ def test_a_filings_change_is_told_by_its_notice_alone(fb):
     filing_run(conn, "r1")
     assert fcall(fb, "plan", {"id": planned["id"], "date": "2027-02-02"})["status"] == "changed"
     assert conn.execute("SELECT COUNT(*) FROM outbound WHERE idempotency_key LIKE 'reminder_c%'").fetchone()[0] == 0
+
+
+def test_a_filing_that_closes_a_part_of_a_day_closed_nothing_whole(fb):
+    """#964: "closed" is told of a day; the evening one still comes."""
+    conn, reminders = fb[0].conn, fb[0].reminders
+    item = matters.new_item(conn, space_id="shared", created_by="owner", text="pill", on_date=date(2027, 1, 15),
+                            rule=Rule("daily"), todo=True, now=NOW)  # fmt: skip
+    for hour in (10, 20):
+        reminders.create(creator="owner", recipients=["owner"], text="pill", rule=Rule("daily"), private=False,
+                         start=date(2027, 1, 15), at=time(hour), exact=True, night_ok=False, run_id=None,
+                         item=item)  # fmt: skip
+    store(conn, "receipt", "owner", "receipt.pdf")
+    filing_run(conn, "receipt")
+    answer = fcall(fb, "done", {"id": f"i{item}", "date": "2027-01-15"})
+    assert (answer["hours"], answer["still"]) == (["10:00"], ["20:00"])
+    assert effects(conn) == []

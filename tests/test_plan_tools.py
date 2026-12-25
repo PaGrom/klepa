@@ -587,7 +587,9 @@ def test_done_on_a_repeat_picks_the_latest_open_occurrence_on_or_before_today(bo
                      on_date=datetime(2026, 12, 10).date(), rule=Rule.parse({"kind": "monthly", "day": 10}),
                      todo=True, now=NOW - 40 * 86400)  # fmt: skip
     assert call(box, "done", {"id": "i1"})["occurrence"] == "2027-01-10"
-    assert call(box, "done", {"id": "i1"})["occurrence"] == "2027-02-10"
+    again = call(box, "done", {"id": "i1"})  # #958: said again, it closes no other
+    assert (again["status"], again["occurrence"], again["next"]) == ("already done", "2027-01-10", "2027-02-10")
+    assert call(box, "done", {"id": "i1", "date": "2027-02-10"})["occurrence"] == "2027-02-10"
 
 
 def test_an_occurrence_before_the_item_existed_never_counts(box):
@@ -2617,7 +2619,9 @@ def test_done_after_a_lead_closes_the_day_it_was_about(box):
     assert box[0].reminders.fire_due() >= 1
     answer = call(box, "done", {"id": "i1"})
     assert (answer["occurrence"], answer["older_open"]) == ("2027-02-20", "2027-01-20")  # it may have meant that one
-    assert call(box, "done", {"id": "i1"})["occurrence"] == "2027-01-20"  # and then the older one
+    again = call(box, "done", {"id": "i1"})  # #958: said again, it closes no other, and names the older one
+    assert (again["status"], again["older_open"]) == ("already done", "2027-01-20")
+    assert call(box, "done", {"id": "i1", "date": "2027-01-20"})["occurrence"] == "2027-01-20"
 
 
 def test_a_reminder_set_inside_the_lead_of_the_last_day_comes_and_is_shown(box):

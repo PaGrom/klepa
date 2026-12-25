@@ -770,7 +770,8 @@ class AdapterServer:
     def _turn_sent(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:
         """OpenClaw sent a run's reply: what waited for it goes now (`answer_sent`). Or it failed to, after the run's
         end closed the person's message (a gateway restart: the 1b-2b live capture): the message is open again, and
-        the replay answers it."""
+        the replay answers it. Only when the person certainly has nothing of it: else it stays answered, and the ledger
+        may say a word of it (`Ledger.unsure`)."""
         run_id = message.get("run_id")
         if not isinstance(message.get("success"), bool):
             return {"ok": True}
@@ -781,7 +782,8 @@ class AdapterServer:
             self.turns.arrived_after_all(run_id)
             return {"ok": True}  # the text of a hold, which a gateway sent after its restart: the answer is to come
         if message["success"]:  # 1b-7a (F3): the answer left: a draft's PDF may follow it
-            self.turns.reply_sent(run_id)
+            if message.get("other") is not True:  # else a reply beside the one that failed, of which it says nothing
+                self.turns.reply_sent(run_id)
             self._closed(run_id, "replied")  # also one the gateway sent after its restart: its report may have died
             asked = self.turns.asked(run_id)
             sent = as_id(message.get("message_id"))
@@ -790,13 +792,15 @@ class AdapterServer:
             if asked is not None and self.answer_sent is not None:  # #541: Core's lines
                 self.answer_sent(*asked, sent)
             return {"ok": True}
-        if (
-            self.turns.reopen(
-                run_id, refused=message.get("refused") is True, one_message=message.get("one_message") is True
-            )
-            is not None
-        ):
-            self.events.log("turn_reopened", None)
+        refused, one_message = message.get("refused") is True, message.get("one_message") is True
+        if self.turns.nothing_arrived(run_id, boot_id, refused=refused, one_message=one_message):
+            if self.turns.reopen(run_id, refused=refused, one_message=one_message) is not None:
+                self.events.log("turn_reopened", None)
+        elif self.turns.leave(run_id):
+            self.events.log("answer_unsure", None)
+            asked = self.turns.asked(run_id)
+            if asked is not None and self.run_ended is not None:  # no other answer comes that Core's lines could follow
+                self.run_ended(*asked)
         return {"ok": True}
 
     def _send_cancelled(self, boot_id: str, message: dict[str, Any]) -> dict[str, Any]:

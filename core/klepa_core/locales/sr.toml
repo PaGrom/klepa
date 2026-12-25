@@ -16,6 +16,7 @@ turn_failed = "Nisam uspela da odgovorim: nešto se pokvarilo kod mene, i vlasni
 turn_failed_owner = "Nisam uspela da odgovorim: nešto se pokvarilo kod mene, detalje sam poslala kao sistemsku poruku. Pitaj ponovo malo kasnije, molim te."
 spooled = "Sačuvala sam tvoju poruku i odgovoriću čim budem mogla."
 message_lost = "Nisam stigla da odgovorim na ovu poruku. Pošalji je, molim te, ponovo."
+answer_unsure = "Nisam sigurna da je moj odgovor stigao ceo. Ako nešto nedostaje, napiši „ponovi“."
 link_secret = "Primila sam. Proveravam da li radi."
 link_ok = "{title}: nalog je povezan. Ponovi šta ti je trebalo."
 link_refused = "{title}: servis to nije prihvatio, pa ništa nisam sačuvala. Pošalji ponovo, u zasebnoj poruci. Treba mi: {help}. Da odustaneš, napiši: {word}."
@@ -330,6 +331,8 @@ doubtful = [
 everyone = ["podseti nas", "podsećaj nas", "podsjeti nas", "podsetite nas", "nas oboje", "nas dvoje", "sve nas", "подсети нас", "подсећај нас", "нас обоје", "нас двоје"]
 asking = ["podset", "podseć", "podsjet", "podsjeć", "подсет", "подсећ", "подсјет", "подсјећ"]
 for_all = ["za sve", "za nas", "za celu porodicu", "za cijelu porodicu", "za porodicu", "za našu porodicu", "sa svima", "neka svi znaju", "da svi znaju", "svima nama", "celoj porodici", "за све", "за нас", "за целу породицу", "за цијелу породицу", "за породицу", "за нашу породицу", "са свима", "нека сви знају", "да сви знају", "свима нама", "целој породици"]
+# whoever a thing is for: a removal said so takes another member's too (#937)
+anyones = ["nikome", "nikom", "ni za koga", "никоме", "ником", "ни за кога"]
 
 [names.endings]
 "a" = "e i u om"

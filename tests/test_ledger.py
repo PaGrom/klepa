@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -22,7 +23,8 @@ def ledger(core_db):
     events = EventLog(conn)
     running = {"on": True}
     book = Ledger(conn, journal, Outbox(conn, None, events), cfg.locale, events, lambda: running["on"],
-                  clock=clock, mono=mono, boot=lambda: "boot-now-1")  # fmt: skip
+                  clock=clock, mono=mono, boot=lambda: "boot-now-1",
+                  quiet=cfg.quiet_hours, zone=ZoneInfo("Europe/Berlin"))  # fmt: skip
     return book, queue, journal, conn, (clock, mono), running, cfg
 
 
@@ -205,7 +207,8 @@ async def test_a_reset_the_person_was_told_of_outlives_a_restart_of_core(ledger)
     later(clocks, MISS_SECONDS)
     book.sweep()
     again = Ledger(conn, journal, book.outbox, cfg.locale, book.events, lambda: running["on"], clock=clocks[0],
-                   mono=clocks[1], boot=lambda: "boot-now-1", reset=reset)  # fmt: skip
+                   mono=clocks[1], boot=lambda: "boot-now-1", reset=reset,
+                   quiet=cfg.quiet_hours, zone=ZoneInfo("Europe/Berlin"))  # fmt: skip
     running["on"] = False
     await again.reset_sessions()
     assert resets == []  # no gateway to ask
