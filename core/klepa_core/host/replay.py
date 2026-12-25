@@ -41,7 +41,8 @@ from typing import Any
 from ..aio import sleep_or_stop
 from ..events import EventLog
 from ..journal import InboundJournal, is_press, message_of, thread_of
-from ..topics import topic_purpose
+from ..telegram.client import Ambiguous, NotSent, TelegramError
+from ..topics import CHAT, Topics, kept_thread, topic_purpose
 from . import gatewaycall
 from .adapter import as_id
 from .agents import Agents
@@ -151,6 +152,7 @@ class Replay:
         self.mono = mono
         self.zone = zone  # the family's: a message brought back late says when it was written
         self.sweep_old: Callable[[float], object] | None = None  # what is too old for an answer goes first (Skipped)
+        self.topics: Topics | None = None  # Klepa's tabs: the answer to a message of a deleted one goes to today's
         self._ready_since: tuple[str, float] | None = None  # (boot, monotonic time) the gateway was first seen ready
         # an entry Core cannot take, put aside: its person was promised an answer, so they and the owner are told
         # (#307, #371); (chat, message id) from the entry's name, None for a name not of the plugin's; its topic
@@ -578,8 +580,36 @@ class Replay:
 
     def _talk(self, row: sqlite3.Row) -> str:
         """The conversation the row is of: a topic is one of its own, Klepa's tab is the chat's."""
-        update = self.journal.get(int(row["source_update_id"])) or {}
-        return session_key(int(row["chat_id"]), thread_of(message_of(update)), self.turns.agents)
+        chat, message = int(row["chat_id"]), message_of(self.journal.get(int(row["source_update_id"])) or {})
+        return session_key(chat, kept_thread(self.journal.conn, chat, thread_of(message)), self.turns.agents)
+
+    def tab_gone(self, chat: int, thread: int | None) -> bool:
+        """Telegram says that the topic is gone: whether it was Klepa's own tab, which is forgotten now (#719)."""
+        if self.topics is None or thread is None or not self.topics.own_tab(chat, thread):
+            return False
+        self.topics.forget(chat, thread)
+        return True
+
+    def tab_gone_under(self, run_id: str) -> bool:
+        """`tab_gone`, of the topic of the message OpenClaw's own run answered."""
+        row = self.conn.execute(
+            "SELECT m.chat_id, m.source_update_id FROM host_run r JOIN host_message m ON m.id = r.host_message_id "
+            "WHERE r.run_id = ? AND m.source_update_id IS NOT NULL",
+            (run_id,),
+        ).fetchone()
+        if row is None:
+            return False
+        return self.tab_gone(int(row[0]), thread_of(message_of(self.journal.get(int(row[1])) or {})))
+
+    async def place(self, chat: int, thread: int | None) -> int | None:
+        """The topic an answer goes to now: the message's own, or Klepa's tab of today, made if need be, when that one
+        was deleted. None, the chat itself, when Telegram makes none."""
+        if self.topics is None or kept_thread(self.journal.conn, chat, thread) == thread:
+            return thread
+        try:
+            return await self.topics.thread(chat, CHAT)
+        except (TelegramError, NotSent, Ambiguous):
+            return None
 
     def before(self, row: sqlite3.Row) -> bool:
         """#818: an older text of the conversation still waits for its turn, so this one goes behind it. Not behind one
@@ -748,10 +778,10 @@ class Replay:
         if unsure:
             self.conn.execute("UPDATE host_message SET forwarded = 1 WHERE id = ?", (row_id,))
         self.turns.preregister(run_id, boot, row_id)
-        params = turn_params(row, thread_of(message), self.turns.agents, text, run_id)
         self._asking.add(row_id)  # neither kept nor asked for again now: a text that comes meanwhile waits too (#818)
         try:
-            await self.rpc(params)
+            thread = await self.place(int(row["chat_id"]), thread_of(message))
+            await self.rpc(turn_params(row, thread, self.turns.agents, text, run_id))
         except Exception as exc:  # the gateway refused or did not answer: asked again while the row is open (#309)
             log.warning("a replay failed: %s", type(exc).__name__)  # its text may carry a person's data
             self.events.log("replay_failed", gatewaycall.failure(exc))

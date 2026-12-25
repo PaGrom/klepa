@@ -35,6 +35,7 @@ from ..gatekeeper.outbox import Outbox
 from ..journal import InboundJournal, message_of, thread_of
 from ..locale import Locale
 from ..recurrence import in_quiet_hours
+from ..topics import kept_thread
 from .agents import Agents
 from .queue import PART_STRIDE
 
@@ -171,7 +172,7 @@ class Ledger:
             if died:  # its session may be tombstoned: start it afresh before the person writes again
                 self.conn.execute(
                     "INSERT INTO host_setting(key, value) VALUES (?, '1') ON CONFLICT(key) DO NOTHING",
-                    (RESET + self.agents.person_key(chat, thread),),
+                    (RESET + self.agents.person_key(chat, kept_thread(self.journal.conn, chat, thread)),),
                 )
             self.outbox.enqueue_text(
                 f"lost:{chat}:{message_id}",

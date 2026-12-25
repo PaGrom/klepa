@@ -2486,6 +2486,36 @@ async def test_channel_an_answer_that_may_have_arrived_is_not_given_again_but_on
         assert any(answer.split(".")[0] in text and text.endswith(answer[-9:].strip()) for text in said), said
 
 
+@pytest.mark.parametrize("whose", ["openclaws", "cores"])
+async def test_channel_an_answer_for_a_tab_deleted_meanwhile_goes_to_a_new_one(stand_args, fake_model, whose):
+    """#719: the person deletes Klepa's tab while the model thinks. Telegram refuses the answer there, whether the run
+    is OpenClaw's own or one of Core's, and the person gets it once, in the tab Klepa has then."""
+    stand_args[2].has_topics_enabled = stand_args[2].topics_allowed = True
+    turns = []
+
+    def script(request):
+        turns.append(request.human)
+        return fakemodel.Say("ANSWER", delay=8 if len(turns) == (1 if whose == "openclaws" else 2) else 0)
+
+    fake_model.script = script
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        old = chat_topic(live) or seed_chat_topic(live)
+        turns.clear()  # the gate's probes
+        if whose == "cores":
+            live.telegram.failures = Failing({})  # OpenClaw's own answer is refused: Core's run follows
+        live.telegram.add_text(MEMBER, "a question", message_thread_id=old, is_topic_message=True)
+        await wait_until(lambda: len(turns) == (1 if whose == "openclaws" else 2), timeout=120)
+        live.telegram.topics.pop(old)
+        await wait_until(lambda: "ANSWER" in live.sent(), timeout=180)
+        await asyncio.sleep(45)  # nothing answers it again
+        assert live.sent().count("ANSWER") == 1
+        answer = next(item for item in live.telegram.sent if item["params"].get("text") == "ANSWER")
+        new = chat_topic(live)
+        assert new not in (None, old)
+        assert answer["params"].get("message_thread_id") == new
+
+
 async def test_channel_a_text_written_right_after_a_pause_is_answered_behind_those_of_the_pause(
     stand_args, fake_model, monkeypatch
 ):

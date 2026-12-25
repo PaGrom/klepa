@@ -455,6 +455,25 @@ class TurnRegistry:
         )
         return message
 
+    def tab_gone(self, run_id: str) -> bool:
+        """#719: the tab the answer of a run Core made itself went to is gone, so nobody has it: its message is open
+        again, also when the plugin told of the failed send first and it was left as it was (`leave`)."""
+        if not self.send_failed(run_id):
+            return self.reopen(run_id, refused=True) is not None
+        row = self.conn.execute(
+            "SELECT m.id FROM host_run r JOIN host_message m ON m.id = r.host_message_id WHERE r.run_id = ? "
+            "AND m.answered_at IS NOT NULL AND m.missed_at IS NULL AND NOT EXISTS (SELECT 1 FROM host_run o "
+            "WHERE o.host_message_id = m.id AND o.registered_at > r.registered_at)",
+            (run_id,),
+        ).fetchone()
+        if row is None:
+            return False
+        self._answer_lost(run_id, True)
+        self.conn.execute(
+            "UPDATE host_message SET answered_at = NULL WHERE id = ? OR joined_to = ?", (row["id"], row["id"])
+        )
+        return True
+
     def _answer_lost(self, run_id: str, refused: bool) -> None:
         """#797: the answer of a run Core made itself did not leave. A text's first one is due once more (`Replay.due`;
         the file loop starts a batch again by itself); after the second nothing more comes, and `replayed_at` 0 has the
