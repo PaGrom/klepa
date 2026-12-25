@@ -144,6 +144,9 @@ class ChannelIntake:
         self.agents = Agents()  # whose key a chat's session has (#494)
         self.running_time: Callable[[], float] = clock  # the replay's: the gateway's running time
         self._held_from: dict[int, float] = {}  # row id: the running time its hold for a file was first asked about
+        # #818: rows of texts Core took from OpenClaw itself, which no run of OpenClaw's brings: the replay's, in order
+        self.own: set[int] = set()
+        self.before: Callable[[sqlite3.Row], bool] = lambda row: False  # an older one still waits (Replay.before)
         self._replays: set[asyncio.Task[object]] = set()  # kept till they end: the loop holds tasks only weakly
         # #353, #364: the raw Telegram message OpenClaw keeps until the dispatch ends (host/ingress.read_update)
         self.updates: Callable[[int], Coroutine[Any, Any, dict[str, Any] | None]] | None = None
@@ -318,11 +321,16 @@ class ChannelIntake:
                 self._comments[int(row["id"])] = None
                 while len(self._comments) > KEEP_HELD:
                     del self._comments[next(iter(self._comments))]
-            if self._held_back(row):
+            # Or an older text of the conversation still waits for its turn: this one goes behind it (#818). One of the
+            # spool may have a run of OpenClaw's of its own, which Core cannot hold back any more
+            taken = facts.get("spooled") is not True
+            if self._held_back(row) or (taken and self.before(row)):
                 self.queue.conn.execute(
                     "UPDATE host_message SET spooled_at = COALESCE(spooled_at, ?) WHERE id = ?",
                     (self.clock(), row["id"]),
                 )
+                if taken:
+                    self.own.add(int(row["id"]))
                 return True
             if self._replaying(row):
                 return True  # handed over again while Core's own turn of it is on: that turn answers it
@@ -402,10 +410,15 @@ class ChannelIntake:
             return True
         return self.is_comment(row) or self._file_before(row)
 
-    def _file_before(self, row: sqlite3.Row) -> bool:
+    def waits_for_later_file(self, row: sqlite3.Row, file: int) -> bool:
+        """#733: another file of the sender's, sent after this one and before the text, is still on its way to its own
+        turn: the text goes with that one."""
+        return not self._hold_over(row) and self._file_before(row, after=file)
+
+    def _file_before(self, row: sqlite3.Row, after: int = 0) -> bool:
         chat, sender, message_id = int(row["chat_id"]), int(row["sender_id"]), int(row["message_id"])
         thread = self._thread(row["source_update_id"])
-        if self.file_coming(chat, message_id, thread, sender):
+        if self.file_coming(chat, message_id, thread, sender, after=after):
             return True
         talk = self._talk(chat, thread)
         for batch in self.queue.conn.execute(
@@ -415,7 +428,7 @@ class ChannelIntake:
             (chat, sender),
         ):
             if (
-                int(batch["message_id"]) % PART_STRIDE < message_id
+                after < int(batch["message_id"]) % PART_STRIDE < message_id
                 and self._talk(chat, self._thread(batch["source_update_id"])) == talk
             ):
                 return True
@@ -555,12 +568,15 @@ class ChannelIntake:
         words = set(re.findall(r"\w+", text.casefold()))
         return not words.isdisjoint(self.pointing)
 
-    def file_coming(self, chat: int, message_id: int, thread: int | None, sender: int | None = None) -> bool:
-        """The person's file, sent before this message in that conversation, is taken and has no batch yet."""
+    def file_coming(
+        self, chat: int, message_id: int, thread: int | None, sender: int | None = None, after: int = 0
+    ) -> bool:
+        """The person's file, sent before this message in that conversation, is taken and has no batch yet. `after`:
+        sent after that one."""
         talk = self._talk(chat, thread)
         return any(
             taken_at_dispatch(update)
-            and self._before(update.get("message") or {}, chat, sender or chat, message_id, talk)
+            and self._before(update.get("message") or {}, chat, sender or chat, message_id, talk, after)
             for _, update in self.journal.pending()
         )
 
@@ -578,11 +594,13 @@ class ChannelIntake:
     def _thread(self, update_id: object) -> int | None:
         return thread_of(message_of(self.journal.get(update_id))) if isinstance(update_id, int) else None
 
-    def _before(self, message: dict[str, Any], chat: int, sender: int, message_id: int, talk: int | None) -> bool:
+    def _before(
+        self, message: dict[str, Any], chat: int, sender: int, message_id: int, talk: int | None, after: int
+    ) -> bool:
         """The journaled file's message is the sender's, in that chat's conversation, and came before the text."""
         mine = (message.get("chat") or {}).get("id") == chat and (message.get("from") or {}).get("id") == sender
         part = message.get("message_id")
-        before = mine and isinstance(part, int) and part % PART_STRIDE < message_id
+        before = mine and isinstance(part, int) and after < part % PART_STRIDE < message_id
         return before and self._talk(chat, thread_of(message)) == talk
 
     def _unread(self, what: str, missing: list[str], facts: dict[str, Any]) -> None:

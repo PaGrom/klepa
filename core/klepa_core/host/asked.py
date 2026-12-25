@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Mapping
-from datetime import date, time, timedelta
+from datetime import time, timedelta
 from typing import Any
 
-from .matter_tools import ALONE, SAID_DONE_ITEM, SAID_SET
+from .matter_tools import ALONE, SAID_DONE_ITEM, SAID_SET, day_given
 
 log = logging.getLogger(__name__)
 
@@ -46,7 +46,7 @@ def _at_its_time(asked: Given, entry: Given, made: Given) -> bool:
     if set(made) != {"status", "reminder", "when", "for", "comes_again"} or made["status"] != "set":
         return False
     try:
-        day = date.fromisoformat(asked["date"]) - timedelta(days=int(entry.get("days_before", 0)))
+        day = day_given(asked["date"])[0] - timedelta(days=int(entry.get("days_before", 0)))
         at = time.fromisoformat(entry.get("time", asked.get("time")))
     except (KeyError, TypeError, ValueError, OverflowError):  # a part of the day, "now", none: Core chose the time
         return False
@@ -59,7 +59,10 @@ def _done(asked: Given, answer: Given) -> bool:
     """One day of a thing closed: the day the call names, or the one its latest reminder came for."""
     if set(asked) - {"id", "date"} or set(answer) != {"status", "id", "say", "text", "occurrence", "came"}:
         return False
-    day = asked["date"] == answer["occurrence"] if "date" in asked else answer["came"] is not None
+    if "date" in asked:
+        day = day_given(asked["date"])[0].isoformat() == answer["occurrence"]
+    else:
+        day = answer["came"] is not None
     return bool(answer["status"] == "done" and answer["say"] == SAID_DONE_ITEM and day)
 
 

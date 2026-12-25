@@ -417,14 +417,14 @@ def test_who_gets_the_reminders_of_a_private_item_is_named(box):  # noqa: F811
 
 
 @pytest.mark.parametrize("remind", [[{}], []])
-def test_one_taken_off_a_private_item_who_still_sees_it_is_named(box, remind):  # noqa: F811
-    """Never "only you" while another member reads it."""
+def test_one_taken_off_a_private_item_sees_its_new_words_no_more(box, remind):  # noqa: F811
+    """#740, and never "only you" while another member reads it."""
     owner(box)
     call(box, "plan", {"text": "a cake", "private": True, "date": "2027-01-20", "remind": [{"for": "both"}]})
     changed = call(box, "plan", {"id": "i1", "text": "a surprise", "private": True, "remind": remind})
     member(box)
     seen = [item["text"] for item in call(box, "matters", {}, run_id="run-2")["loose"]]
-    assert (seen, changed["seen_by"]) == (["a surprise"], "the person who writes to you, and Member too")
+    assert (seen, changed["seen_by"]) == ([], ALONE)
 
 
 def test_one_whose_reminder_came_and_comes_again_is_named(box):  # noqa: F811

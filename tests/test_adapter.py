@@ -1652,12 +1652,16 @@ async def test_a_sent_answer_tells_core_its_telegram_id_for_the_quick_answers(ch
     adapter_server, adapter, _, journal = channel
     channel_row(adapter_server, journal, 1, 10, "hi")
     await channel_turn(adapter, "run-1", "hi")
-    seen = []
+    seen, buttons = [], []
     adapter_server.answer_sent = lambda chat, asked, sent: seen.append((chat, asked, sent))
+    adapter_server.answered_by = lambda *answer: buttons.append(answer)
     await adapter.send("turn_sent", run_id="run-1", success=True, message_id="4321")
     await adapter.send("turn_sent", run_id="run-1", success=True)  # no id: no buttons, but Core's lines go (#548)
+    await adapter.send("turn_sent", run_id="run-1", success=True, message_id="4323", in_parts=True)  # #383
     await adapter.send("turn_sent", run_id="run-1", success=False, message_id="4322")
-    assert seen == [(MEMBER, 10, 4321), (MEMBER, 10, None)]
+    assert seen == [(MEMBER, 10, 4321), (MEMBER, 10, None), (MEMBER, 10, 4323)]
+    assert buttons == [(MEMBER, 10, "run-1", 4321, False), (MEMBER, 10, "run-1", None, False),
+                       (MEMBER, 10, "run-1", 4323, True)]  # fmt: skip
 
 
 async def test_a_run_that_ended_well_is_told_for_the_lines_that_wait_for_its_answer(channel):

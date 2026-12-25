@@ -49,7 +49,7 @@ from .answers import answer_text
 from .intake import ChannelIntake, thread_of_session
 from .ledger import LOOKBACK_SECONDS
 from .queue import PART_STRIDE, late
-from .turns import AGAIN, REPLAY_PREFIX, TurnRegistry
+from .turns import AGAIN, JOB_PREFIX, REPLAY_PREFIX, TurnRegistry
 
 log = logging.getLogger(__name__)
 
@@ -69,6 +69,8 @@ REPLAY_TRIES = 1 + len(RETRY_SECONDS)
 SETTLE_SECONDS = 60.0  # a run ended this lately: what starts it again (here, or the file turns) looks at it in a moment
 REPORT_SECONDS = 600.0  # the plugin sends a run's reply and end again for this long; past it Core never hears of them
 PRUNE_SECONDS = 3600.0
+# a kept text whose turn may start and does not holds up what its person writes after it for so long at the most (#818)
+BEHIND_SECONDS = 120.0
 
 _TEMPORARY = re.compile(r"\.(-?\d+-\d+)\.[0-9a-f]+\.tmp")  # the plugin's name for an entry while it writes it
 
@@ -159,6 +161,12 @@ class Replay:
         self._failing: dict[str, tuple[int, float]] = {}  # entry name: (failed tries, monotonic time of the first)
         # row id: the calls made for its replay that failed, and when (monotonic) the next is due
         self._again: dict[int, tuple[int, float]] = {}
+        # #818: row id: since when, by the running time, later texts wait for it and it could have its turn; and those
+        # that wait for it no more
+        self._waited_for: dict[int, float] = {}
+        self._overdue: set[int] = set()
+        self._broken: dict[int, tuple[int, float]] = {}  # row id: (replays Core itself failed at, time of the first)
+        self._asking: set[int] = set()  # rows whose call the gateway has not answered yet
         self._started = clock()
         self._ran, self._looked, self._was_ready = 0.0, mono(), False  # running_time's
         self._pruned = mono()
@@ -380,8 +388,11 @@ class Replay:
         return since is not None and since[0] == self.boot() and self.mono() - since[1] >= RESUME_WINDOW_SECONDS
 
     def gone(self, row: sqlite3.Row) -> bool:
-        """Core's second turn of the row, a text's or a file's, died with its gateway too, and nothing brings an answer
-        any more: its person is told now, not after the ledger's ten minutes."""
+        """Core's second turn of the row, a text's or a file's, died with its gateway too, or its answer did not leave
+        either (#797, `TurnRegistry.reopen`), and nothing brings an answer any more: its person is told now, not after
+        the ledger's ten minutes."""
+        if row["replayed_at"] == 0 and self.turns.send_failed(f"{REPLAY_PREFIX}{int(row['id'])}{AGAIN}"):
+            return True
         if not self.window_over() or int(row["id"]) in self._again:
             return False
         return self._died(f"{REPLAY_PREFIX}{int(row['id'])}{AGAIN}")
@@ -484,6 +495,7 @@ class Replay:
         if self.mono() - self._pruned >= PRUNE_SECONDS:
             self._pruned = self.mono()
             self.turns.prune()
+            self._forget_closed()
         await self.drain()
         held: set[int] = set()  # chats passed over in this tick: a hold that ends meanwhile lets no later message pass
         await self.intake.look_again()
@@ -491,18 +503,37 @@ class Replay:
         for row in self._retries():
             if self._waits(row, held):
                 continue
-            if not await self._replay(row):
+            if not await self._try(row):
                 return  # the gateway does not take calls now: the rest waits for the next tick, in its order
-        for row in self.due():
-            if any(self._chat_of(row_id) == row["chat_id"] for row_id in self._again):
-                continue  # an earlier message of the chat goes first
-            if self._waits(row, held):
-                continue
+        rows = {int(row["id"]): row for row in [*self.due(), *self._own()]}
+        for _, row in sorted(rows.items()):
+            if self._waits(row, held) or self.before(row):
+                continue  # an earlier message of the conversation goes first
             if row["replayed_at"] is not None and self._behind_files(row):
                 continue
-            still = self.due(int(row["id"]))  # an earlier replay's RPC was awaited: a run may have taken it (#313)
-            if still and not await self._replay(still[0]):
+            # an earlier replay's RPC was awaited: a run may have taken it (#313)
+            still = self.due(int(row["id"])) or self._own(int(row["id"]))
+            if still and not await self._try(still[0]):
                 return
+
+    async def _try(self, row: sqlite3.Row) -> bool:
+        """`_replay`. A row Core itself fails at holds up no other: it is tried again, and after a minute it is left to
+        the ledger, whose ten minutes are no longer put off."""
+        row_id = int(row["id"])
+        try:
+            took = await self._replay(row)
+        except Exception as exc:
+            tries, first = self._broken.get(row_id, (0, self.mono()))
+            self._broken[row_id] = (tries + 1, first)
+            log.warning("a replay could not be made: %s", type(exc).__name__)  # its text may carry a person's data
+            if tries + 1 >= HOLD_AFTER_TRIES and self.mono() - first >= HOLD_AFTER_SECONDS:
+                del self._broken[row_id]
+                self._again.pop(row_id, None)
+                self.conn.execute("UPDATE host_message SET replayed_at = 0 WHERE id = ?", (row_id,))
+                self.events.log("replay_failed", gatewaycall.failure(exc))
+            return True
+        self._broken.pop(row_id, None)
+        return took
 
     def _waits(self, row: sqlite3.Row, held: set[int]) -> bool:
         """The row's talk begins anew now (#627, #815), or did when an earlier row was looked at: a later tick's."""
@@ -511,17 +542,100 @@ class Replay:
             held.add(chat)
         return chat in held
 
-    def _waited(self, chat: int) -> list[sqlite3.Row]:
-        """#627: the chat's messages that wait for a hold's end, in order. One from before the rule of `skip_too_old`
-        that nobody answered for a day is nobody's any more, as in due()."""
+    def _kept(self, chat: int) -> list[sqlite3.Row]:
+        """The chat's texts that wait for a turn of Core's, in order: kept back (#627, #818), or open again after a run
+        that brought no answer (#815). One from before the rule of `skip_too_old` that nobody answered for a day is
+        nobody's any more, as in due()."""
         return self.conn.execute(
-            "SELECT * FROM host_message m WHERE kind = 'text' AND chat_id = ? AND spooled_at IS NOT NULL "
-            "AND MAX(created_at, spooled_at) > ? "
-            "AND answered_at IS NULL AND missed_at IS NULL AND cancelled_at IS NULL AND joined_to IS NULL "
-            "AND replayed_at IS NULL AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id) "
-            "ORDER BY id",
+            "SELECT * FROM host_message m WHERE kind = 'text' AND chat_id = ? "
+            "AND MAX(created_at, COALESCE(spooled_at, 0)) > ? AND answered_at IS NULL AND missed_at IS NULL "
+            "AND cancelled_at IS NULL AND joined_to IS NULL AND replayed_at IS NULL "
+            "AND (spooled_at IS NOT NULL OR EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id)) "
+            "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = m.id "
+            "AND (r.ended_at IS NULL OR r.succeeded = 1)) ORDER BY id",
             (chat, self.clock() - LOOKBACK_SECONDS),
         ).fetchall()
+
+    def _own(self, only: int | None = None) -> list[sqlite3.Row]:
+        """The kept texts Core took from OpenClaw itself, so that no run of OpenClaw's can come (`ChannelIntake.own`):
+        they need no wait for one, and the gateway runs each behind the turn before it. Not one with a file sent before
+        it, whose turn the file loop starts first."""
+        if not self.ready() or self.boot() is None:
+            return []
+        ids = self.intake.own if only is None else self.intake.own & {only}
+        chats = {self._chat_of(row_id) for row_id in ids} - {None}
+        rows = [row for chat in chats for row in self._kept(chat) if int(row["id"]) in ids]  # type: ignore[arg-type]
+        return [row for row in rows if not self.intake.waits_for_files(row) and not self._behind_a_file(row)
+                and not self._just_ended(row)]  # fmt: skip
+
+    def _just_ended(self, row: sqlite3.Row) -> bool:
+        """A run of the row ended a moment ago: its answer, or its failed send, may still be reported."""
+        found = self.conn.execute(
+            "SELECT 1 FROM host_run WHERE host_message_id = ? AND ended_at > ?",
+            (row["id"], self.clock() - ENDED_GRACE_SECONDS),
+        ).fetchone()
+        return found is not None
+
+    def _talk(self, row: sqlite3.Row) -> str:
+        """The conversation the row is of: a topic is one of its own, Klepa's tab is the chat's."""
+        update = self.journal.get(int(row["source_update_id"])) or {}
+        return session_key(int(row["chat_id"]), thread_of(message_of(update)), self.turns.agents)
+
+    def before(self, row: sqlite3.Row) -> bool:
+        """#818: an older text of the conversation still waits for its turn, so this one goes behind it. Not behind one
+        that waits for a file: the file loop starts those. And behind none for ever (`_blocks`)."""
+        chat, row_id = int(row["chat_id"]), int(row["id"])
+        asked = [
+            again
+            for old in {*self._again, *self._asking}
+            if old < row_id
+            for again in self.conn.execute(
+                "SELECT * FROM host_message WHERE id = ? AND chat_id = ? AND answered_at IS NULL "
+                "AND missed_at IS NULL AND cancelled_at IS NULL",
+                (old, chat),
+            )
+        ]
+        older = [*(old for old in self._kept(chat) if int(old["id"]) < row_id), *asked]
+        if not older:
+            return False
+        talk = self._talk(row)
+        return any(
+            self._talk(old) == talk and not self.intake.waits_for_files(old) and self._blocks(old) for old in older
+        )
+
+    def _blocks(self, old: sqlite3.Row) -> bool:
+        """A kept text holds up the later ones for BEHIND_SECONDS in which it could have had its turn: not while its
+        chat is held or a person's turn runs in it, and only while the gateway runs. After that it holds up none."""
+        old_id, chat = int(old["id"]), int(old["chat_id"])
+        if old_id in self._overdue:
+            return False
+        live = self.conn.execute(
+            "SELECT 1 FROM host_run WHERE chat_id = ? AND boot_id = ? AND ended_at IS NULL AND expires_at > ? "
+            "AND substr(run_id, 1, ?) != ? AND host_message_id IS NOT ?",  # its own: a call that failed leaves one
+            (chat, self.boot(), self.clock(), len(JOB_PREFIX), JOB_PREFIX, old_id),
+        ).fetchone()
+        ran = self.running_time()
+        if live is not None or self.intake.holding() or self.intake.queue.held(chat):
+            self._waited_for.pop(old_id, None)
+            return True
+        if ran - self._waited_for.setdefault(old_id, ran) < BEHIND_SECONDS:
+            return True
+        del self._waited_for[old_id]
+        self._overdue.add(old_id)
+        self.events.log("kept_text_passed", None)
+        return False
+
+    def _forget_closed(self) -> None:
+        """What is kept in memory of rows that are over goes."""
+        rows = self.conn.execute(
+            "SELECT id FROM host_message WHERE kind = 'text' AND answered_at IS NULL AND missed_at IS NULL "
+            "AND cancelled_at IS NULL AND joined_to IS NULL"
+        )
+        still = {int(row[0]) for row in rows}
+        self.intake.own &= still
+        self._overdue &= still
+        self._waited_for = {row_id: at for row_id, at in self._waited_for.items() if row_id in still}
+        self._broken = {row_id: tried for row_id, tried in self._broken.items() if row_id in still}
 
     async def release(self, chat: int) -> bool:
         """#627: that chat's hold ends. The first of its messages that waited is run now, before the chat may go on, so
@@ -532,12 +646,12 @@ class Replay:
         self.skip_too_old()
         if self.repairing(chat):
             return False
-        waited = self._waited(chat)
+        waited = self._kept(chat)
         first = next((row for row in waited if not self.intake.waits_for_files(row)), None)
-        if first is None or not self.ready() or self.boot() is None:
+        if first is None or not self.ready() or self.boot() is None or self._just_ended(first):
             return False
         if self._behind_a_file(first):  # their grace counts from now: else a tick of the replay's may be before its
-            again = [(self.clock(), row["id"]) for row in waited]
+            again = [(self.clock(), row["id"]) for row in waited if row["spooled_at"] is not None]
             self.conn.executemany("UPDATE host_message SET spooled_at = ? WHERE id = ?", again)
             return False
         if any(self._chat_of(row_id) == chat for row_id in self._again):
@@ -585,8 +699,9 @@ class Replay:
         ).fetchone()
         if row is None:
             return True
-        if self._waits(row, set()):
-            return False
+        self.intake.own.add(int(row["id"]))
+        if self._waits(row, set()) or self.before(row):
+            return False  # its turn comes behind what waits already (#818)
         try:
             return await self._replay(row)
         except Exception:  # it runs in the background: told here, and the ledger tells the row lost in its time
@@ -617,7 +732,9 @@ class Replay:
             return True
         run_id = self._run_of(row_id)
         tries, _ = self._again.pop(row_id, (0, 0.0))
-        # its gateway died under it (`due`), or its conversation began anew: it was refused, or cut (host/repair.py)
+        self.intake.own.discard(row_id)
+        # its gateway died under it (`due`), its answer did not leave (#797), or its conversation began anew: it was
+        # refused, or cut (host/repair.py)
         if tries == 0 and (self._died(run_id) or self.turns.failed(run_id)):
             run_id = f"{REPLAY_PREFIX}{row_id}{AGAIN}"
         if tries == 0:  # before the call: a stop in the middle, or a call that times out, leaves the ledger waiting
@@ -629,6 +746,7 @@ class Replay:
             self.conn.execute("UPDATE host_message SET forwarded = 1 WHERE id = ?", (row_id,))
         self.turns.preregister(run_id, boot, row_id)
         params = turn_params(row, thread_of(message), self.turns.agents, text, run_id)
+        self._asking.add(row_id)  # neither kept nor asked for again now: a text that comes meanwhile waits too (#818)
         try:
             await self.rpc(params)
         except Exception as exc:  # the gateway refused or did not answer: asked again while the row is open (#309)
@@ -642,6 +760,8 @@ class Replay:
                 self.turns.ended(run_id)
                 self.conn.execute("UPDATE host_message SET replayed_at = 0 WHERE id = ?", (row_id,))
             return False
+        finally:
+            self._asking.discard(row_id)
         self.events.log("message_replayed", {"chat_id": int(row["chat_id"])})
         return True
 

@@ -75,6 +75,8 @@ class FileTurns:
         # the text is a comment on a file behind it (ChannelIntake.is_comment)
         self.sweep_old: Callable[[float], object] | None = None  # what is too old for an answer goes first (Skipped)
         self.is_comment: Callable[[sqlite3.Row], bool] = lambda row: False
+        # another file between this one and the text still waits (ChannelIntake.waits_for_later_file)
+        self.later_file: Callable[[sqlite3.Row, int], bool] = lambda row, file: False
         self.starting: set[int] = set()  # the chats whose files' turn is being started: a text of theirs waits for it
         self.waits: Callable[[sqlite3.Row], bool] = lambda row: (
             False
@@ -157,8 +159,9 @@ class FileTurns:
     def _join_held(self, batch: sqlite3.Row) -> None:
         """#342: the texts its sender wrote after the files in that chat and topic, which Core kept off OpenClaw while
         the files were read (ChannelIntake.waits_for_files), go with the files' turn, after them; and before them the
-        comment they were sent with (#728)."""
-        thread = self.intake_thread(batch)
+        comment they were sent with (#728). Words after two files go with the second, also when the first one's turn
+        starts late (#733)."""
+        thread, file = self.intake_thread(batch), int(batch["message_id"]) % PART_STRIDE
         held = [
             int(row["id"])
             for row in self.conn.execute(
@@ -171,14 +174,14 @@ class FileTurns:
                 (
                     batch["chat_id"],
                     batch["sender_id"],
-                    int(batch["message_id"]) % PART_STRIDE,
+                    file,
                     int(batch["date"]) - JOIN_SECONDS,
                     batch["date"],
                 ),
             )
             if self.intake_thread(row) == thread
             # the words before another file go with that one
-            and (int(row["message_id"]) < int(batch["message_id"]) % PART_STRIDE or not self.is_comment(row))
+            and (int(row["message_id"]) < file or not (self.is_comment(row) or self.later_file(row, file)))
         ]
         self.conn.executemany("UPDATE host_message SET joined_to = ? WHERE id = ?", [(batch["id"], i) for i in held])
 

@@ -1833,6 +1833,49 @@ test("replies of one text are told by their own runs, in the order they were mad
   }
 });
 
+test("a sent answer says that it may have gone as several messages (#383)", async () => {
+  const { core, hooks, admit, cleanup } = sending();
+  try {
+    const chat = "333044";
+    const ctx = { conversationId: `telegram:${chat}` };
+    for (const [runId, reply] of [["short-1", "Done"], ["long-1", "word ".repeat(400)]] as const) {
+      await admit(runId, chat);
+      hooks.reply_payload_sending({ payload: { text: reply }, runId }, ctx);
+      await hooks.message_sent({ success: true, content: reply, to: chat, messageId: 901 }, { conversationId: chat });
+    }
+    await settle();
+    await settle();
+    assert.deepEqual(
+      core.seen.filter((m) => m.type === "turn_sent").map((m) => [m.run_id, m.message_id, m.in_parts]),
+      [["short-1", "901", undefined], ["long-1", "901", true]],
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("a failed send says whether the answer was one message (#797)", async () => {
+  const { core, hooks, admit, cleanup } = sending();
+  try {
+    const chat = "333043";
+    const ctx = { conversationId: `telegram:${chat}` };
+    const long = "word ".repeat(400);
+    for (const [runId, replies] of [["replay-1", ["Done"]], ["replay-2", [long]], ["replay-3", ["First.", "Second."]]] as const) {
+      await admit(runId, chat);
+      for (const reply of replies) hooks.reply_payload_sending({ payload: { text: reply }, runId }, ctx);
+      await hooks.message_sent({ success: false, content: replies[0], to: chat, runId, error: "unknown_after_send" }, ctx);
+    }
+    await settle();
+    await settle();
+    assert.deepEqual(
+      core.seen.filter((m) => m.type === "turn_sent").map((m) => [m.run_id, m.success, m.one_message, m.refused]),
+      [["replay-1", false, true, undefined], ["replay-2", false, undefined, undefined], ["replay-3", false, undefined, undefined]],
+    );
+  } finally {
+    cleanup();
+  }
+});
+
 test("a send without a name is not taken for a named run's, one cancelled, or one that never left", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const { core, hooks, admit, cleanup } = sending();
@@ -3472,6 +3515,7 @@ test("a reply that is only a record's id opens its message again, and nothing em
     await settle();
     const told = core.seen.filter((m) => ["turn_sent", "send_cancelled"].includes(m.type as string));
     assert.deepEqual(told.map((m) => [m.type, m.success ?? m.reason]).sort(), [["send_cancelled", "empty"], ["turn_sent", false]]);
+    assert.equal(told.find((m) => m.type === "turn_sent")?.refused, true); // #797: Core knows that nothing left
     // after an answer of the same run it is dropped alone: the message has its answer
     await admit("id-2", "333061");
     core.seen.length = 0;

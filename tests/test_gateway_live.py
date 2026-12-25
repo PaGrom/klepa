@@ -1570,7 +1570,9 @@ async def test_a_forgotten_reading_leaves_the_gateways_sessions(stand_args, fake
 
 async def test_an_album_shows_its_reading_and_ends_with_what_was_read(stand_args, fake_model, tmp_path):
     """The owner's live run of 2026-12-01: a file read in the background showed nothing. An album of three photos
-    gets Core's mark at the hand-off, counting its photos, and the mark ends saying all three were read."""
+    gets Core's mark, and the mark ends saying all three were read. It counts the photos from the hand-off, or says
+    only that Klepa reads when the files took over two seconds before it. No reading ends before the mark is out: with
+    two photos left at the hand-off there would be none."""
 
     def script(request):
         if reading_of(request):
@@ -1581,13 +1583,23 @@ async def test_an_album_shows_its_reading_and_ends_with_what_was_read(stand_args
     readers = processing_section(processing_config(tmp_path / "readers"))
     async with stand(stand_args, fake_model, extra=readers, kept=True) as live:
         await ready(live)
+
+        def marks():
+            return [text for text in live.sent() if text.startswith("📄 reading")]
+
+        fake_model.held = lambda request: reading_of(request) is not None and not marks()
         for colour in ("red", "green", "blue"):
             live.telegram.add_photo(MEMBER, page_photo(f"page {colour}", colour), media_group_id="album")
-        await wait_until(lambda: "📄 reading: 0 of 3 photos…" in live.sent(), timeout=120)
+        await wait_until(marks, timeout=120)
         await wait_until(lambda: any(e["text"] == "📄 read 3 photos" for e in live.telegram.edited), timeout=240)
         saved = query(live.cfg, "SELECT 1 FROM evidence_text WHERE saved_by_reading IS NOT NULL")
         assert len(saved) == 3
-        assert [text for text in live.sent() if text.startswith("📄 reading")] == ["📄 reading: 0 of 3 photos…"]
+        assert marks() in (["📄 reading: 0 of 3 photos…"], ["📄 reading…"])
+        # what the mark said, one after the other: the count only grows, and nothing comes after its end
+        said = [*marks(), *(edit["text"] for edit in live.telegram.edited if edit["text"].startswith("📄"))]
+        counts = [int(number) for text in said for number in re.findall(r"\d(?= of 3 photos…$)", text)]
+        assert counts == sorted({*counts} & {0, 1, 2})
+        assert said.index("📄 read 3 photos") == len(said) - 1
 
 
 async def test_a_day_of_pictures_never_makes_a_request_carry_them_all(stand_args, fake_model, tmp_path):
@@ -2409,6 +2421,83 @@ async def test_channel_an_answer_telegram_refuses_is_given_once_more(stand_args,
         assert row["answered_at"] is not None
 
 
+class Failing(dict):
+    """Telegram's answers to the next sendMessage calls of the bot, one by one; None lets a call through."""
+
+    def __init__(self, *answers):
+        super().__init__()
+        self.answers = list(answers)
+
+    def get(self, method, default=None):
+        if method != "sendMessage" or not self.answers:
+            return super().get(method, default)
+        answer = self.answers.pop(0)
+        base = {"status": 400, "description": "Bad Request: refused by the test", "retry_after": None, "drop": False}
+        return None if answer is None else [base | {"stall": False, "file_id": None} | answer]
+
+
+@pytest.mark.parametrize("fails", ["the first", "both", "its connection"])
+async def test_channel_an_answer_of_a_turn_core_started_is_given_once_more_when_telegram_refused_it(
+    stand_args, fake_model, fails
+):
+    """#797: OpenClaw tells the plugin of a refused send and of one whose connection broke in the same words; the end
+    of the run says which it was. The second answer refused too, the person is told soon. A send that Telegram may have
+    taken is not made again."""
+    fake_model.script = lambda request: fakemodel.Say("ANSWER")
+    lost = {"the first": [{}], "both": [{}, {}], "its connection": [{"drop": True}]}[fails]
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        live.telegram.failures = Failing({}, *lost)  # the first answer is OpenClaw's own turn's: Core's runs follow
+        live.telegram.add_text(MEMBER, "a question")
+        note = live.cfg.locale.text("message_lost")
+        if fails != "its connection":
+            await wait_until(lambda: live.sent(), timeout=180)
+        await asyncio.sleep(45)
+        assert live.sent() == {"the first": ["ANSWER"], "both": [note], "its connection": []}[fails]
+        assert live.telegram.failures.answers == []
+        assert events(live.cfg).count("message_replayed") == (1 if fails == "its connection" else 2)
+
+
+async def test_channel_a_text_written_right_after_a_pause_is_answered_behind_those_of_the_pause(
+    stand_args, fake_model, monkeypatch
+):
+    """#818: what came in the pause is still kept when it is over. The next text, in the chat itself, is of the same
+    conversation as Klepa's tab: OpenClaw gets no turn of it, and Core starts all three in their order."""
+    from klepa_core.host.replay import Replay
+
+    fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}", delay=2)
+    stand_args[2].has_topics_enabled = True
+    wait = {"on": True}
+    real = Replay.tick
+
+    async def tick(self):
+        if not wait["on"]:
+            await real(self)
+
+    monkeypatch.setattr(Replay, "tick", tick)
+    async with channel_stand(stand_args, fake_model, one_bot=True) as live:
+        await channel_open(live)
+        await press_status(live, live.cfg.locale.service_text("pause_button"))
+        await wait_until(lambda: live.state() == "HOLD", timeout=60)
+        thread = chat_topic(live, OWNER) or seed_chat_topic(live, chat=OWNER)
+        for number, said in enumerate(("the first", "the second"), 1):  # one by one: OpenClaw joins texts of a moment
+            live.telegram.add_text(OWNER, said, message_thread_id=thread, is_topic_message=True)
+            await wait_until(lambda: unanswered_texts(live) == number, timeout=60)  # noqa: B023
+        await press_status(live, live.cfg.locale.service_text("resume_button"))
+        await wait_until(lambda: live.state() == "RUNNING", timeout=120)
+        live.telegram.add_text(OWNER, "the third")
+        await wait_until(lambda: unanswered_texts(live) == 3, timeout=60)
+        await asyncio.sleep(5)
+        said = ("the first", "the second", "the third")
+        assert not [text for text in live.sent() if text.startswith("ANSWER to")]
+        wait["on"] = False
+        await wait_until(lambda: unanswered_texts(live) == 0, timeout=180)
+        await asyncio.sleep(10)
+        answers = [text for text in live.sent() if text.startswith("ANSWER to")]
+        assert len(answers) == 3, answers
+        assert all(answer.endswith(text) for answer, text in zip(answers, said, strict=True)), answers
+
+
 async def test_channel_a_gateway_killed_before_core_has_the_message_brings_it_again(
     stand_args, fake_model, monkeypatch
 ):
@@ -2609,6 +2698,43 @@ async def test_channel_quick_answers_go_under_the_answer_and_a_press_is_the_pers
         rows = query(live.cfg, "SELECT forwarded FROM host_message WHERE message_id = ?", sent_id)
         assert [row["forwarded"] for row in rows] == [0]  # the person's own word
         no_notices(live)
+
+
+async def test_channel_the_buttons_of_a_long_answer_go_under_its_last_message(stand_args, fake_model):
+    """#383: of an answer in several messages OpenClaw names the first when it ran the turn itself, and the last when
+    Core did. What the model writes beside its calls is never sent, so no buttons can go on that."""
+    long = "BEGIN " + "word " * 1300 + "END"
+
+    def script(request):
+        if request.human.endswith(("a long question", "Again")) and not request.tool_results:
+            return fakemodel.Calls(
+                [fakemodel.Call("klepa__offer_answers", {"answers": ["Again", "No"]})], text="BESIDE"
+            )
+        return fakemodel.Say(long)
+
+    fake_model.script = script
+    async with channel_stand(stand_args, fake_model, kept=True) as live:
+        await channel_open(live)
+
+        def ends():
+            return [one["message"] for one in live.telegram.sent if one["params"].get("text", "").endswith("END")]
+
+        def buttons():
+            edits = live.telegram.unbuttoned
+            return [edit for edit in edits if "disabled" not in edit["reply_markup"]["inline_keyboard"][0][0]]
+
+        live.telegram.add_text(MEMBER, "a long question")
+        for number in (1, 2):  # OpenClaw's own turn, then Core's of the press
+            await wait_until(lambda: len(buttons()) == number, timeout=90)  # noqa: B023
+            assert len(ends()) == number
+            assert buttons()[-1]["message_id"] == ends()[-1]["message_id"], number
+            if number == 1:
+                data = buttons()[0]["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+                live.telegram.press(MEMBER, ends()[0], data)
+        assert not [text for text in live.sent() if "BESIDE" in text]
+        parts = [text for text in live.sent() if text.startswith("BEGIN")]
+        assert len(parts) == 2
+        assert len(live.sent()) >= 6  # each answer went as three
 
 
 async def test_channel_looks_and_buttons_go_in_one_step(stand_args, fake_model):

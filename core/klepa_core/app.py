@@ -47,7 +47,7 @@ from .host.files import FileTurns
 from .host.forgetreset import ForgetReset
 from .host.forgetsearch import ForgetSearch
 from .host.gateway import LaunchdGateway
-from .host.ingress import IngressWatch, read_album, read_later, read_received, read_update
+from .host.ingress import IngressWatch, read_album, read_last_sent, read_later, read_received, read_update
 from .host.instruction import instruction
 from .host.intake import ChannelIntake
 from .host.jobs import JobLauncher
@@ -867,6 +867,21 @@ def _agent_rpc(cfg: Config) -> Callable[[dict[str, object]], Awaitable[dict[str,
     return rpc
 
 
+def _turn_rpc(cfg: Config, turns: TurnRegistry) -> Callable[[dict[str, object]], Awaitable[dict[str, object]]]:
+    """The same for a person's turn that Core starts, whose answer OpenClaw sends: Core also hears whether Telegram
+    refused it, which the plugin is not told (#797)."""
+    gateway = _own_gateway(cfg)
+
+    async def rpc(params: dict[str, object]) -> dict[str, object]:
+        def ended(frame: dict[str, Any]) -> None:
+            if gatewaycall.telegram_refused(frame):
+                turns.send_refused(str(params["idempotencyKey"]))
+
+        return await gatewaycall.call_followed(gateway, params, seconds=AGENT_CALL_SECONDS, ended=ended)
+
+    return rpc
+
+
 def _notes_search(cfg: Config) -> Callable[[str, str], Awaitable[dict[str, Any]]]:
     """The gateway's own search of an agent's notes (#627). `minScore`: a piece that holds the line but scores low must
     not be left out, or it would read as gone."""
@@ -917,7 +932,7 @@ def _replay(
     cfg.spool_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     cfg.spool_dir.chmod(0o700)
     supervisor, adapter = host.supervisor, host.adapter
-    rpc = _agent_rpc(cfg)
+    rpc = _turn_rpc(cfg, adapter.turns)
 
     def ready() -> bool:  # and not while a restore's forget waits (1b-7a, F5)
         gate = supervisor.channel
@@ -981,7 +996,8 @@ def _file_turns(
         return supervisor.state is GatewayState.RUNNING and gate is not None and gate.is_open
 
     return FileTurns(
-        conn, host.queue, adapter.turns, journal, _agent_rpc(cfg), events, ready, lambda: adapter.boots.boot_id,
+        conn, host.queue, adapter.turns, journal, _turn_rpc(cfg, adapter.turns), events, ready,
+        lambda: adapter.boots.boot_id,
         holding=lambda: supervisor.paused, zone=ZoneInfo(cfg.timezone),
     )  # fmt: skip
 
@@ -1579,6 +1595,7 @@ async def run_service(
                     host.adapter.replay.held = functools.partial(_spool_held, cfg, outbox, alerts)  # #307, #371
                     host.adapter.intake.pressed = host.adapter.replay.press  # 1b-8 (#350): a quick answer at once
                     host.adapter.intake.running_time = host.adapter.replay.running_time
+                    host.adapter.intake.before = host.adapter.replay.before  # #818: behind what waits already
                     host.adapter.intake.agents = host.adapter.turns.agents
                     host.adapter.intake.updates = _raw_updates(cfg)  # #353, #364: a file's own name and size
                     host.adapter.intake.received = _received_at(cfg)  # #859
@@ -1589,6 +1606,7 @@ async def run_service(
                     files.release = host.adapter.replay.press  # #718: a question asked in the other place
                     files.waits = functools.partial(host.adapter.intake.waits_for_files, started=True)
                     files.is_comment = host.adapter.intake.is_comment  # #728: not with a file before it
+                    files.later_file = host.adapter.intake.waits_for_later_file  # #733
                     host.adapter.intake.starting = files.starting
                     host.adapter.intake.boot = host.adapter.replay.boot
                     host_layout = reference.layout_of(cfg)
@@ -1696,8 +1714,9 @@ async def run_service(
                     scheduler.jobs.append(DailyJob("workflows", SUMMARY_AT, runner.on_day))
                     loops_of_workflows: list[tuple[str, Loop]] = [("workflows", workflow_buttons.run)]
                     # once OpenClaw sent the answer: its buttons on it (#350), then Core's lines under it (#541)
-                    host.adapter.answered_by = answers.answered_by  # #383
-                    host.adapter.answer_sent = _each(answers.attach, reminders.say_now, workflow_buttons.say_now)
+                    answers.sent_after = functools.partial(read_last_sent, _openclaw_db(cfg))  # #383
+                    host.adapter.answered_by = _each(answers.answered_by)
+                    host.adapter.answer_sent = _each(reminders.say_now, workflow_buttons.say_now)
                     host.adapter.run_ended = _each(reminders.run_ended, workflow_buttons.run_ended)  # #548
                     if attachments is not None:
                         attachments.answers = answers

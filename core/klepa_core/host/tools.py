@@ -29,7 +29,7 @@ from ..events import EventLog
 from ..forgetting import Forgetting
 from ..gatekeeper.drafts import DraftRefused
 from ..gatekeeper.outbox import Outbox
-from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused, normalize
+from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused, Said, normalize
 from ..locale import common_words, day_parts
 from ..matters import item_visible
 from ..merge import reindex, resolve
@@ -961,6 +961,26 @@ KEPT_BY_CORE = (
 )
 
 
+OF_A_SHARED_RECORD = (  # #739
+    "kept for this person alone, but the record itself is still the family's, and anyone may open it: say both in the "
+    "line"
+)
+FAMILY_HAS_IT = (
+    "; the family's memory has this from the record already (fact:{key}: {said}). If that tells the same, say so and "
+    "ask whether to forget it there"
+)
+KEPT_BEFORE = (
+    "they keep this from the record to themselves ({said}): it stays so. If you meant another fact, quote only its own "
+    "words. "
+)
+SHARE_BY_WORD = "Only if their own words now ask that everyone know it: once more with for_everyone"
+NOT_THEIR_WORD = (
+    "Their words do not say plainly that it is for the whole family: if they want that, ask them to say so, in just "
+    "those words"
+)
+LEFT_OUT = {"status": "left out", "say": "its sender keeps this one to themselves: go on with the others"}
+
+
 SHARED_BY_WORD = 2  # facts a turn; the rest wait for another "for everyone"
 
 
@@ -980,6 +1000,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     knowledge = _memory(box)
     source: RecordSource | MessageSource
     for_all = by_core = by_word = False
+    family_has: tuple[str, Said] | None = None
     if "record" in params:
         row = _record(box, caller, params["record"])
         page = params.get("page", 1)
@@ -995,6 +1016,38 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                 raise ToolRefused(READ_LATER)
             raise ToolRefused(f"page {page} of the record has no text")
         source, space, external = RecordSource(str(row["id"]), page, str(text[0])), str(row["space_id"]), True
+        if space == "shared":  # #739
+            its, theirs = source.evidence_id, f"personal:{caller.person_id}"
+            kind = _field(params.get("field"), params.get("what"))
+            said = Said(params["statement"], params["quote"], kind, params.get("value"), params.get("repeat"))
+            shared, asked = knowledge.said_of(its, "shared"), bool(params.get("private")) and not caller.background
+            kept = None if asked else next(
+                ((key, one) for key, one in knowledge.said_of(its, theirs)
+                 if one.told_by(said, at_a_guess=caller.background)), None
+            )  # fmt: skip
+            if asked:
+                space = theirs
+                family_has = next(((key, one) for key, one in shared if said.told_by(one, at_a_guess=True)), None)
+            elif kept is not None and caller.background:
+                if caller.extraction is not None:  # what the family has of it already is not gone from the text
+                    known = [
+                        (caller.extraction[0], key) for key, one in shared
+                        if one.told_by(said, at_a_guess=True)
+                        or (one.value is None and said.told_by(one, at_a_guess=True))
+                    ]  # fmt: skip
+                    box.conn.executemany(
+                        "INSERT INTO extraction_fact(extraction_id, fact_key, created) VALUES (?, ?, 0) "
+                        "ON CONFLICT DO NOTHING",
+                        known,
+                    )
+                return LEFT_OUT
+            elif kept is not None:
+                own = caller.message_id
+                by_word = bool(params.get("for_everyone") and own is not None and _for_everyone(box, caller, own))
+                if not by_word:
+                    return {"status": "same", "fact": f"fact:{kept[0]}", "space": "personal",
+                            "say": KEPT_BEFORE.format(said=kept[1].statement)
+                            + (NOT_THEIR_WORD if params.get("for_everyone") else SHARE_BY_WORD)}  # fmt: skip
     else:
         source, external = _own_message(box, caller, params), False
         private = params.get("private", False)
@@ -1044,6 +1097,10 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         answer["say"] = "kept for this person alone: say so in the line"
         if by_core and isinstance(source, MessageSource):
             answer["say"] = KEPT_BY_CORE.format(message=source.message_id)
+    if external and space != "shared" and str(row["space_id"]) == "shared":
+        answer["say"] = OF_A_SHARED_RECORD
+        if family_has is not None:
+            answer["say"] += FAMILY_HAS_IT.format(key=family_has[0], said=family_has[1].statement)
     return answer
 
 
@@ -1927,9 +1984,9 @@ TOOLS: tuple[Tool, ...] = (
         " with its quote: the person's own words in this chat (message: which message; this one when not given), or"
         " a record's page (record, page). Core keeps it only if the quote is word for word in that source and holds"
         " the value. Name what it is about and, for a date, number, id or address, the field and its value (a date "
-        "as YYYY-MM-DD, without a year --MM-DD, a monthly day ---DD). A fact the person calls private, pass "
-        "private. status updated: the older one is replaced; same: known; conflict: ask the person which is right; "
-        "say: what to tell them.",
+        "as YYYY-MM-DD, without a year --MM-DD, a monthly day ---DD). A fact the person calls private: "
+        "private, also from a family record. status updated: replaces the older; same: known; conflict: ask which is "
+        "right; say: what to tell them.",
         {
             "statement": {"type": "string", "description": "The fact, one short sentence."},
             "quote": {"type": "string", "description": "Words of the source, at most 300 characters."},

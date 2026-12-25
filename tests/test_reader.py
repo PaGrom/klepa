@@ -1006,12 +1006,12 @@ def test_the_served_task_names_the_record_and_the_tool(worker):
 
 
 # ---- stage 3b: an extraction's turn --------------------------------------------------------------------------------
-def extraction_run(conn, evidence_id, space, run_id="ext-1", state="running"):
+def extraction_run(conn, evidence_id, space, run_id="ext-1", state="running", text_hash="h"):
     """An extraction, its message in the space's reader chat, and the reader's registered turn for it."""
     peer = reader_of(space)
     extraction = conn.execute(
-        "INSERT INTO extraction(evidence_id, text_hash, space_id, state, queued_at) VALUES (?, 'h', ?, ?, ?)",
-        (evidence_id, space, state, NOW),
+        "INSERT INTO extraction(evidence_id, text_hash, space_id, state, queued_at) VALUES (?, ?, ?, ?, ?)",
+        (evidence_id, text_hash, space, state, NOW),
     ).lastrowid
     message = conn.execute(
         "INSERT INTO host_message(source_update_id, kind, chat_id, message_id, sender_id, date, created_at) "
@@ -1089,6 +1089,155 @@ def test_a_personal_records_facts_stay_personal(box):
     extraction_run(box.conn, "doc", "personal:member")
     assert remembered(box, "doc")["space"] == "personal"
     assert box.conn.execute("SELECT space_id FROM fact").fetchone()[0] == "personal:member"
+
+
+def keep_private(box, person="owner", **extra):
+    from klepa_core.knowledge import RecordSource
+
+    text = "Policy 4512 is valid until 07.05.2027."
+    fact = {"statement": "the policy ends on 2027-05-07", "quote": "valid until 07.05.2027", "entity": "my policy",
+            "field_kind": "date:expiry", "field_value": "2027-05-07"} | extra  # fmt: skip
+    return box.knowledge.remember(
+        person=person, space=f"personal:{person}", source=RecordSource("doc", 1, text), external=True, **fact
+    )
+
+
+DATED = {"about": "Policy 4512", "field": "date", "what": "end", "value": "2027-05-07"}
+
+
+@pytest.mark.parametrize(
+    ("kept", "read"),
+    [
+        ({}, DATED),  # the same day, whatever each calls the thing and the field
+        ({}, {}),  # its words, within the ones the reading quotes
+        ({"field_kind": None, "field_value": None, "entity": None}, {"quote": "until 07.05.2027"}),
+        # a shorter part of the words, with the day in it: no value, or one of another kind (the review)
+        ({}, {"statement": "The policy runs until 07.05.2027", "quote": "until 07.05.2027"}),
+        ({}, {"quote": "07.05.2027", "field": "other", "value": "07.05.2027"}),
+    ],
+)
+def test_the_reading_of_a_record_does_not_share_what_its_sender_kept_private(box, kept, read):
+    """#739: the family's reader came to the same page a minute later and remembered it for everyone."""
+    read_document(box, "doc")
+    keep_private(box, **kept)
+    extraction_run(box.conn, "doc", "shared")
+    answer = remembered(box, "doc", **read)
+    assert answer["status"] == "left out"
+    assert "fact" not in answer
+    assert box.conn.execute("SELECT COUNT(*) FROM fact WHERE space_id = 'shared'").fetchone()[0] == 0
+    assert box.conn.execute("SELECT COUNT(*) FROM extraction_fact").fetchone()[0] == 0
+
+
+def test_the_rest_of_the_record_is_still_the_familys(box):
+    read_document(box, "doc")
+    keep_private(box)
+    extraction_run(box.conn, "doc", "shared")
+    number = {"statement": "The policy's number is 4512", "quote": "Policy 4512", "about": "policy", "field": "number",
+              "value": "4512"}  # fmt: skip
+    assert remembered(box, "doc", **number)["status"] == "remembered"
+
+
+def test_another_fact_of_the_same_sentence_opens_nothing(box):
+    """The family's fact quotes a part of the same line: it is not the one kept private."""
+    read_document(box, "doc")
+    extraction_run(box.conn, "doc", "shared")
+    remembered(box, "doc", statement="The policy's number is 4512", quote="Policy 4512", field="number", value="4512",
+               about="policy")  # fmt: skip
+    keep_private(box)
+    assert remembered(box, "doc", call="r2")["status"] == "left out"
+
+
+def test_another_members_private_copy_takes_nothing_from_the_family(box):
+    read_document(box, "doc")
+    keep_private(box, person="member")
+    extraction_run(box.conn, "doc", "shared")
+    assert remembered(box, "doc", **DATED)["status"] == "remembered"
+
+
+def test_a_private_fact_forgotten_since_holds_nothing_back(box):
+    read_document(box, "doc")
+    key = keep_private(box).key
+    box.knowledge.forget(["personal:owner"], "owner", f"fact:{key}")
+    extraction_run(box.conn, "doc", "shared")
+    assert remembered(box, "doc", **DATED)["status"] == "remembered"
+
+
+def test_the_same_day_from_another_place_of_the_record_is_left_out(box):
+    read_document(box, "doc", text="Policy 4512 is valid until 07.05.2027.\n\nEnd of cover: 7 May 2027.")
+    keep_private(box)
+    extraction_run(box.conn, "doc", "shared")
+    again = remembered(box, "doc", statement="The cover ends on 7 May 2027", quote="End of cover: 7 May 2027")
+    assert again["status"] == "left out"
+
+
+def test_the_familys_other_fact_of_that_day_opens_nothing(box):
+    """A premium due the same day is known to the family: that tells it nothing of the policy."""
+    text = "Policy 4512 is valid until 07.05.2027. The premium is due on 07.05.2027."
+    read_document(box, "doc", text=text)
+    extraction_run(box.conn, "doc", "shared")
+    remembered(box, "doc", statement="The premium is due on 2027-05-07", quote="premium is due on 07.05.2027",
+               about="premium", field="date", value="2027-05-07")  # fmt: skip
+    keep_private(box)
+    assert remembered(box, "doc", call="r2", **DATED)["status"] == "left out"
+    shared = box.conn.execute("SELECT statement FROM fact WHERE space_id = 'shared'").fetchall()
+    assert [row[0] for row in shared] == ["The premium is due on 2027-05-07"]
+
+
+def test_what_the_family_knows_already_stays_known_when_the_record_is_read_again(box):
+    """Left out with nothing said of it, it would be retired as gone from the text, and a member may have seen it."""
+    read_document(box, "doc")
+    extraction_run(box.conn, "doc", "shared")
+    first = remembered(box, "doc", **DATED)
+    keep_private(box)
+    again = extraction_run(box.conn, "doc", "shared", run_id="ext-2", text_hash="h2")
+    answer = remembered(box, "doc", run="ext-2", call="r2", **DATED)
+    assert answer["status"] == "left out"
+    assert "fact" not in answer
+    assert seen_by(box, again) == {first["fact"]}
+
+
+def seen_by(box, extraction):
+    rows = box.conn.execute("SELECT fact_key, created FROM extraction_fact WHERE extraction_id = ?", (extraction,))
+    return {f"fact:{key}" for key, created in rows if not created}
+
+
+@pytest.mark.parametrize("value", [{}, DATED])
+def test_what_the_family_knows_stays_known_when_it_is_read_at_another_place(box, value):
+    """The review: the date stood twice in the paper, and the family's was hidden as gone from it. Every fact of that
+    day stays: which of them the reading means nobody can tell."""
+    text = "Policy 4512 is valid until 07.05.2027.\n\nThe premium is due on 07.05.2027.\n\nExpiry: 07.05.2027."
+    read_document(box, "doc", text=text)
+    first = extraction_run(box.conn, "doc", "shared")
+    remembered(box, "doc", statement="The premium is due on 2027-05-07", quote="premium is due on 07.05.2027",
+               about="premium", field="date", value="2027-05-07")  # fmt: skip
+    remembered(box, "doc", call="r2", statement="It is valid until 07.05.2027", quote="valid until 07.05.2027", **DATED)
+    known = {f"fact:{row[0]}" for row in box.conn.execute("SELECT key FROM fact WHERE space_id = 'shared'")}
+    assert len(known) == 2
+    box.conn.execute("UPDATE extraction SET state = 'done' WHERE id = ?", (first,))
+    keep_private(box)
+    again = extraction_run(box.conn, "doc", "shared", run_id="ext-2", text_hash="h2")
+    read = {"statement": "It expires on 07.05.2027", "quote": "Expiry: 07.05.2027"} | value
+    assert remembered(box, "doc", run="ext-2", call="r3", **read)["status"] == "left out"
+    assert seen_by(box, again) == known
+
+
+def test_a_fact_left_out_keeps_no_other_of_its_sentence(box):
+    """The number was not read this time: that a date of the same line was says nothing of it."""
+    read_document(box, "doc")
+    first = extraction_run(box.conn, "doc", "shared")
+    remembered(box, "doc", statement="The policy's number is 4512", field="number", value="4512", about="policy")
+    box.conn.execute("UPDATE extraction SET state = 'done' WHERE id = ?", (first,))
+    keep_private(box)
+    again = extraction_run(box.conn, "doc", "shared", run_id="ext-2", text_hash="h2")
+    left = remembered(box, "doc", run="ext-2", call="r2", quote="valid until 07.05.2027", **DATED)
+    assert left["status"] == "left out"
+    assert seen_by(box, again) == set()
+
+
+def test_a_letter_makes_nothing_private(box):
+    read_document(box, "doc")
+    extraction_run(box.conn, "doc", "shared")
+    assert remembered(box, "doc", private=True)["space"] == "shared"
 
 
 def test_an_extraction_remembers_at_most_30_facts(box, monkeypatch):

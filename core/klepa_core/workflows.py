@@ -23,7 +23,7 @@ from .config import Member
 from .db import transaction
 from .events import EventLog
 from .gatekeeper.outbox import Outbox
-from .knowledge import ASKED_REMINDER_KINDS, Knowledge
+from .knowledge import ASKED_REMINDER_KINDS, Knowledge, of_its_record
 from .locale import Locale
 from .merge import reindex, resolve
 from .names import sanitize_original_name
@@ -547,6 +547,7 @@ class Runner:
             "SELECT key, version, field_value FROM fact WHERE source_evidence_id = ? AND superseded_by IS NULL "
             "AND status != 'hidden' AND conflict_with IS NULL AND field_kind LIKE 'date%' AND field_kind NOT LIKE ? "
             "AND field_value GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' AND field_value > ? "
+            f"AND {of_its_record()} "
             "ORDER BY field_value LIMIT 1",
             (record_id, ASKED_REMINDER_KINDS, today),
         ).fetchone()

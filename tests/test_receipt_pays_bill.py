@@ -72,6 +72,34 @@ def test_the_filing_is_told_the_one_open_period_with_its_sum(fb, fresh, value): 
     assert "3.202,00 RSD" in text
 
 
+def test_a_sum_someone_kept_private_is_not_told_to_the_familys_filing(fb):  # noqa: F811
+    """#739"""
+    the_bill(fb)
+    conn = fb[0].conn
+    store(conn, "receipt", "owner", "receipt.pdf")
+    amount(conn, "receipt", "3202 RSD", space="personal:owner")
+    text = told(fb, filing_run(conn, "receipt", fresh=True, run_id="run-receipt"))
+    assert "a sum of this record" not in text
+    assert "3202 RSD" not in text
+
+
+def test_what_someone_kept_private_of_a_bill_is_told_with_no_record(fb):  # noqa: F811
+    """Neither beside the thing it is linked to nor beside the period of its sum."""
+    the_bill(fb)
+    conn = fb[0].conn
+    amount(conn, "bill0", "a present for Member", kind="other:note", space="personal:owner")
+    thing = conn.execute(
+        "INSERT INTO matter(space_id, title, notes, state, created_by, created_at, updated_at) "
+        "VALUES ('shared', 'Heating', '', 'open', 'owner', ?, ?)",
+        (NOW, NOW),
+    ).lastrowid
+    noon = filing._now_of(TODAY)
+    conn.execute("INSERT INTO matter_record VALUES (?, 'bill0', 'owner', ?)", (thing, noon))
+    text = told(fb, a_receipt(fb))
+    assert text.count("  record bill0: Heating Ltd: 3.202,00 RSD") == 2
+    assert "a present" not in text
+
+
 def test_it_closes_it_silently_or_not(fb):  # noqa: F811
     item, [row] = the_bill(fb)
     a_receipt(fb)

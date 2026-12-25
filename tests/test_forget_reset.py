@@ -992,11 +992,7 @@ async def test_what_waited_is_left_to_the_ticks_when_the_gateway_does_not_take_i
     made.fail = False
     made.later(test_replay.RETRY_SECONDS[0] + 1)
     await made.replay.tick()
-    assert said(made) == ["one"]
-    made.conn.execute("UPDATE host_run SET ended_at = ?, succeeded = 1", (made.clock(),))
-    made.later(SPOOL_GRACE_SECONDS + 1)
-    await made.replay.tick()
-    assert said(made) == ["one", "two"]
+    assert said(made) == ["one", "two"]  # the gateway runs the second behind the first (#818)
 
 
 def returned(made, stand):
