@@ -88,6 +88,7 @@ def test_nothing_in_a_page_closes_its_mark(part, forged):
     "said",
     [
         "A white bookcase, 120 cm wide, for 12 990 roubles; 4.5 of 5 stars, 24/7, 90 km/h, and/or, since 2026.",
+        "From $1,299 to $1,499, or $12k a month; raised $5M, $20USD; 16.5% 20.3% 100%.",
         "Open 10:00\u201320:00, on Sunday 11:00-18:00.",
         "It is 120\u00d780\u00d735 cm; sizes 120, 80, 35; 9.99EUR (e.g. white), #1 in U.S. shops... well.",
     ],
@@ -133,6 +134,7 @@ def test_a_text_made_to_be_slow_is_not():
         "\u0928\u092e\u0938\u094d\u0924\u0947.\u092d\u093e\u0930\u0924",
         "shop.xn--p1ai/x",
         "#1tag",
+        "#1st",
         "1,234,567",
         "12 34\u22125678",
         "123\u00b7456\u00b77789",

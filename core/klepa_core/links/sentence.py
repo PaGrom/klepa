@@ -24,9 +24,10 @@ _NOT_KEPT = re.compile(
     | (?<![\w/])/\w+                                  # a bot's command
     | (?<![\w.])\d+(?:\.\d+){3}(?![\w.])(?:[/:]\S*)?  # an address in numbers
     | [^\s.]+(?:\.[^\s.]+)*\.(?=[^\W\d_])[^\s.]{2,}\S*  # a bare name of a site: Telegram makes a link of many
-    | [\#$]\w*[^\W\d_]\w*                             # a tag
-    # a number of 7 or more digits, whatever stands between them; but hours, sizes and a row of numbers are none
-    | \+?\(?\d(?:(?:(?![:\u00d7]|[,;]\s)[\W_]){0,3}\d){6,}
+    | \#\w*[^\W\d_]\w*|\$[^\W\d_]\w*                  # a tag
+    # a number of 7 or more digits, with up to three signs between them; hours, shares, sizes and a row of numbers
+    # are none
+    | \+?\(?\d(?:(?:(?![:%\u00d7]|[,;]\s)[\W_]){0,3}\d){6,}
     """,
     re.VERBOSE | re.IGNORECASE,
 )
