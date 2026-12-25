@@ -136,3 +136,59 @@ def test_a_thing_nothing_ties_to_the_record(fb, text, named):  # noqa: F811
     made = call(fb, "plan", {"text": text, "date": "2027-01-20"} | BOTH)["id"]
     fb[0].conn.execute('UPDATE reminder SET recipients = \'["owner", "member"]\'')
     assert (made in call(fb, "remember", ROOM | {"private": True})["say"]) is named
+
+
+def test_a_fact_without_a_value_is_not_found_by_a_short_number_alone(fb):  # noqa: F811
+    paper(fb)
+    made = call(fb, "plan", {"text": "Buy 12 eggs", "date": "2027-01-20"} | BOTH)["id"]
+    fb[0].conn.execute('UPDATE reminder SET recipients = \'["owner", "member"]\'')
+    bare = {"record": "ev-doc", "page": 1, "statement": "The dentist is in room 12", "quote": "Room 12, second floor"}
+    assert made not in call(fb, "remember", bare | {"private": True})["say"]
+
+
+def test_what_is_gone_or_the_persons_own_is_not_named(fb):  # noqa: F811
+    [visit] = paper(fb, VISIT | BOTH)
+    gone = call(fb, "matter", {"title": "Room 12 at the dentist"})["id"]
+    own = call(fb, "matter", {"title": "My room 12", "private": True})["id"]
+    fb[0].conn.execute("UPDATE matter SET state = 'removed' WHERE id = ?", (int(gone[1:]),))
+    fb[0].conn.execute("UPDATE item SET state = 'cancelled'")
+    say = call(fb, "remember", ROOM | {"private": True})["say"]
+    assert [one for one in (visit, gone, own) if f"{one} (" in say] == []
+
+
+@pytest.mark.parametrize(
+    ("was", "text"), [("Dentist, room 12, card", "card"), ("Dentist, room 12, door 12", "Dentist, door 12")]
+)
+def test_the_things_own_name_stays_and_the_fact_goes_whole(fb, was, text):  # noqa: F811
+    [visit] = paper(fb, VISIT | BOTH | {"text": was})
+    call(fb, "remember", ROOM | {"private": True})
+    with pytest.raises(ToolRefused, match="Name every reminder of it with remind"):
+        call(fb, "plan", {"id": visit, "text": text})
+
+
+def test_the_small_word_before_it_goes_too(fb):  # noqa: F811
+    """And who set the reminder stays known, so that another time of it is still theirs to set."""
+    conn = fb[0].conn
+    [visit] = paper(fb, VISIT | BOTH | {"text": "Dentist at room 12"})
+    conn.execute("UPDATE reminder SET run_id = 'run-0'")
+    call(fb, "remember", ROOM | {"private": True})
+    assert call(fb, "plan", {"id": visit, "text": "Dentist"})["status"] == "changed"
+    assert rows(conn, "SELECT text, run_id FROM reminder") == [("Dentist", "run-0")]
+
+
+def test_a_private_fact_forgotten_since_is_no_reason(fb):  # noqa: F811
+    [visit] = paper(fb, VISIT | BOTH)
+    kept = call(fb, "remember", ROOM | {"private": True})["fact"]
+    call(fb, "forget", {"item": kept})
+    with pytest.raises(ToolRefused, match="Name every reminder of it with remind"):
+        call(fb, "plan", {"id": visit, "text": "Dentist, bring the card"})
+
+
+def test_nor_is_a_fact_of_the_persons_own_record(fb):  # noqa: F811
+    """Nobody asked there that the family should not know it."""
+    [visit] = paper(fb, VISIT | BOTH)
+    store(fb[0].conn, "ev-own", "owner", "own.pdf", private=True)
+    read_as(fb[0].conn, "ev-own", LETTER)
+    call(fb, "remember", ROOM | {"record": "ev-own"})
+    with pytest.raises(ToolRefused, match="Name every reminder of it with remind"):
+        call(fb, "plan", {"id": visit, "text": "Dentist, bring the card"})

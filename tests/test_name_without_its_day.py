@@ -127,3 +127,29 @@ def test_a_move_takes_the_old_day_out_of_an_older_name(chat, private):  # noqa: 
     assert [tuple(row) for row in chat.conn.execute("SELECT text FROM item UNION SELECT text FROM reminder")] == [
         ("Dentist, room 12",)
     ]
+
+
+def test_the_last_day_of_a_span_too(chat):  # noqa: F811
+    extraction, run = starts(chat)
+    span = {"text": "The fair, until 8 February", "date": "2027-02-05", "until": "2027-02-08", "todo": False}
+    with pytest.raises(ToolRefused, match="like “The fair”"):
+        call(chat.box, "plan", span, run_id=run)
+    ends(chat, extraction, run)
+
+
+@pytest.mark.parametrize(
+    ("change", "text"), [({"time": "11:00"}, "Dentist"), (other("both"), "Dentist 3 February at 10:00")]
+)
+def test_an_older_name_loses_them_only_when_the_thing_moves(chat, change, text):  # noqa: F811
+    visit = there(chat, text="Dentist 3 February at 10:00")
+    extraction, run = starts(chat)
+    call(chat.box, "plan", {"id": visit} | change, run_id=run)
+    ends(chat, extraction, run)
+    assert chat.conn.execute("SELECT text FROM item").fetchone()[0] == text
+
+
+def test_who_did_not_know_the_thing_hears_its_new_name(chat):  # noqa: F811
+    visit = there(chat)
+    filing(chat, {"id": visit, "date": "2027-02-05", "text": "Clinic"} | other("both"), said=None)
+    named = {who: ("“Dentist”" in text, "“Clinic”" in text) for who, text in texts(chat)}
+    assert named == {OWNER: (True, False), MEMBER: (False, True)}
