@@ -395,7 +395,10 @@ def test_one_forgotten_six_days_ago_is_kept_and_seven_days_ago_forgotten(core_db
     assert forgotten(conn, "owner") == clock() - 6 * DAY
 
 
-@pytest.mark.parametrize("waits", ["nothing", "a message", "one of last week", "one joined to a file", "a file"])
+@pytest.mark.parametrize(
+    "waits",
+    ["nothing", "a message", "one of last week", "one joined to a file", "a file", "a file whose program is missing"],
+)
 def test_a_conversation_a_gateway_call_created_is_made_anew_at_the_next_night_unless_something_waits(core_db, waits):
     """#766: a message Core starts itself in the empty place would create it as the gateway's once more. What will
     never be answered any more does not hold it back for ever."""
@@ -422,21 +425,24 @@ def test_a_conversation_a_gateway_call_created_is_made_anew_at_the_next_night_un
         batch = conn.execute(message, (4, clock() - 60, None)).lastrowid
         conn.execute("UPDATE host_message SET missed_at = 1 WHERE id = ?", (batch,))  # told lost: the batch alone
         conn.execute(message, (5, clock() - 60, batch))
-    elif waits == "a file":
+    elif waits.startswith("a file"):
+        kind, state = ("pdf", "running") if waits == "a file" else ("voice", "queued")
         conn.execute("PRAGMA foreign_keys = OFF")
-        conn.execute("INSERT INTO job(evidence_id, kind, state, created_at) VALUES ('ev1', 'pdf', 'running', 0)")
+        conn.execute("INSERT INTO job(evidence_id, kind, state, created_at) VALUES ('ev1', ?, ?, 0)", (kind, state))
 
     async def made():
         return {"session-owner", "session-member:thread:1002:7"}
 
-    async def remake(key, made, others):
+    async def remake(key, made, others, still):
+        assert still()
         remakes.append((key, set(made), others))
         return True
 
     members = {"owner": (1001, "session-owner"), "member": (1002, "session-member"), "third": (1003, "session-third")}
     pruner = SessionPruner(
-        conn, members, forgets, "Europe/Berlin", EventLog(conn), clock=clock, made=made, remake=remake
-    )
+        conn, members, forgets, "Europe/Berlin", EventLog(conn), clock=clock, made=made, remake=remake,
+        readable=lambda: {"pdf"},
+    )  # fmt: skip
     asyncio.run(pruner.run("2026-12-02"))
     owners = ("session-owner", {"session-owner"}, False)
     members_ = ("session-member", {"session-member:thread:1002:7"}, True)
@@ -450,6 +456,48 @@ def test_a_conversation_a_gateway_call_created_is_made_anew_at_the_next_night_un
     assert forgotten(conn, "owner") == clock() - DAY  # the others of the chat keep their week
     assert forgotten(conn, "member") == clock()
     assert forgotten(conn, "third") == clock() - DAY
+
+
+@pytest.mark.parametrize("came", ["nothing", "a message", "one that has its answer", "another's"])
+def test_a_conversation_used_since_the_job_began_waits_for_the_next_night(core_db, came):
+    """#778: the delete waits for the lock all resets share, and somebody may write and get the answer meanwhile."""
+    import asyncio
+
+    from helpers import Clock
+    from klepa_core.events import EventLog
+    from klepa_core.host.sessions import SessionPruner
+
+    _, conn, _ = core_db
+    clock, forgets, said = Clock(NIGHT), Forgets(), []
+
+    async def made():
+        return {"session-member"}
+
+    async def remake(key, made, others, still):
+        clock.advance(20)
+        if came != "nothing":
+            chat = 1001 if came == "another's" else 1002
+            answered = clock() + 5 if came == "one that has its answer" else None
+            conn.execute(
+                "INSERT INTO host_message(kind, chat_id, message_id, sender_id, date, created_at, answered_at) "
+                "VALUES ('text', ?, 5, ?, 0, ?, ?)",
+                (chat, chat, clock(), answered),
+            )
+        clock.advance(10)
+        said.append(still())
+        return True if said[-1] else None
+
+    pruner = SessionPruner(
+        conn, {"member": (1002, "session-member")}, forgets, "Europe/Berlin", EventLog(conn), clock=clock, made=made,
+        remake=remake,
+    )  # fmt: skip
+    asyncio.run(pruner.run("2026-12-02"))
+    kinds = [row[0] for row in conn.execute("SELECT kind FROM event_log WHERE kind LIKE 'session_%'")]
+    if came in ("nothing", "another's"):
+        assert (said, kinds, forgotten(conn, "member")) == ([True], [], clock())
+    else:  # its week too: the next night looks again
+        assert (said, kinds, forgotten(conn, "member")) == ([False], ["session_remake_waits"], None)
+    assert forgets.keys == []
 
 
 def test_nothing_is_deleted_of_a_member_who_had_something_forgotten(core_db):
@@ -581,7 +629,8 @@ def test_the_nightly_forget_covers_each_members_chat(core_db, monkeypatch):
     cfg, conn, _ = core_db
     backups = SimpleNamespace(daily=None)
     agents = Agents({cfg.members[0].telegram_id: "m1"})
-    host = SimpleNamespace(reader=None, adapter=SimpleNamespace(turns=SimpleNamespace(agents=agents)),
+    host = SimpleNamespace(reader=None, queue=SimpleNamespace(readable=frozenset),
+                           adapter=SimpleNamespace(turns=SimpleNamespace(agents=agents)),
                            supervisor=SimpleNamespace(may_release=bool))  # fmt: skip
     reset = SimpleNamespace(put_away=bool, remade=bool, forgetting=SimpleNamespace(keeps=bool))
     jobs = {job.name: job for job in _daily_jobs(cfg, backups, None, host, conn, forget_reset=reset)}
@@ -758,7 +807,7 @@ def test_the_nightly_and_restore_forgets_take_each_members_own_chat(core_db, mon
     cfg, conn, _ = core_db
     mark(conn)
     peers = host_peers()
-    queue = SimpleNamespace(peers=peers, held=lambda chat: False)
+    queue = SimpleNamespace(peers=peers, held=lambda chat: False, readable=frozenset)
     first, *rest = cfg.members
     agents = Agents(
         {first.telegram_id: "m1"}, by_person={first.person_id: "m1"}

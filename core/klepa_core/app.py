@@ -1452,7 +1452,7 @@ def _daily_jobs(
         pruner = sessions.SessionPruner(
             conn, _member_sessions(cfg, host), forget_reset.put_away(_forget_chat(cfg)), cfg.timezone, EventLog(conn),
             ready=host.supervisor.may_release, made=_gateway_made(cfg), remake=forget_reset.remade(_remake_chat(cfg)),
-            keeps=lambda person: keeps(agents.by_person.get(person, MAIN)),
+            keeps=lambda person: keeps(agents.by_person.get(person, MAIN)), readable=host.queue.readable,
         )  # fmt: skip
         jobs.append(DailyJob("forget_sessions", sessions.PRUNE_AT, pruner.run))
     # stage 4c: a test file through the live queue, reader and search, then deleted. Last: a catch-up run waits for
