@@ -1234,6 +1234,8 @@ def _telling(said: str, what: str) -> set[str]:
     found = set()
     for original in _plain(what):
         word = original.casefold()
+        if names(word, word):  # one that names it: `names` compares it, in any of its forms
+            continue
         if len(word) == 1 and original.isupper():
             told = original in exactly
         else:

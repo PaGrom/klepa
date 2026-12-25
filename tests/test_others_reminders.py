@@ -454,6 +454,8 @@ def test_a_simple_order_about_the_others_thing_costs_no_press(box, said, mine, t
         ("remove the drops", "Take eye drops", "Take the ear drops"),  # "the" tells nothing apart
         ("remove the ear drops", "Ear drops, clinic", "Take the ear drops"),
         ("a drop of vitamin is over", "Take vitamin C", "Take vitamin A"),
+        ("remove the drops", "Eye drop", "Take the ear drops"),  # one's own in another number
+        ("the pills are finished", "Pill at nine", "Pills after dinner"),
     ],
 )
 def test_words_that_tell_nothing_apart_leave_it_a_question(box, said, mine, theirs):  # noqa: F811
