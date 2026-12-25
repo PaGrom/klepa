@@ -417,6 +417,7 @@ async def test_core_hears_that_a_run_it_started_ended_with_an_error(core_cfg, fa
     class Adapter:
         turns = SimpleNamespace(send_refused=lambda run: heard.append("refused"))
         send_ended = staticmethod(lambda run, *, refused: heard.append((run, refused)))
+        answer_left = staticmethod(lambda run: heard.append((run, "left")))
 
     async def runs(ws, frame):
         await fake.say(ws, frame, payload={"status": "accepted"})
@@ -428,7 +429,7 @@ async def test_core_hears_that_a_run_it_started_ended_with_an_error(core_cfg, fa
     fake.answer = runs
     await app._turn_rpc(core_cfg, Adapter())({"message": "hi", "idempotencyKey": "replay-7"})
     await wait_until(lambda: not gatewaycall._following)
-    assert heard == ([("replay-7", False)] if fails else [])
+    assert heard == [("replay-7", False if fails else "left")]
 
 
 async def test_core_hears_that_the_topic_of_an_answer_it_started_is_gone(core_cfg, fake):

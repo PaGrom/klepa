@@ -50,7 +50,7 @@ from .answers import answer_text
 from .intake import ChannelIntake, thread_of_session
 from .ledger import LOOKBACK_SECONDS
 from .queue import PART_STRIDE, late
-from .turns import AGAIN, IN_NEW_TAB, JOB_PREFIX, REPLAY_PREFIX, TurnRegistry
+from .turns import AGAIN, IN_NEW_TAB, JOB_PREFIX, REPLAY_PREFIX, REPORT_SECONDS, TurnRegistry
 
 log = logging.getLogger(__name__)
 
@@ -68,7 +68,6 @@ ENDED_GRACE_SECONDS = 5.0  # a failed send is reported a little after the run's 
 RETRY_SECONDS = (30.0, 120.0, 240.0)
 REPLAY_TRIES = 1 + len(RETRY_SECONDS)
 SETTLE_SECONDS = 60.0  # a run ended this lately: what starts it again (here, or the file turns) looks at it in a moment
-REPORT_SECONDS = 600.0  # the plugin sends a run's reply and end again for this long; past it Core never hears of them
 PRUNE_SECONDS = 3600.0
 # a kept text whose turn may start and does not holds up what its person writes after it for so long at the most (#818)
 BEHIND_SECONDS = 120.0
