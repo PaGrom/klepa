@@ -97,9 +97,11 @@ def family_has(box: ToolBox, fact: Said, about: str | None) -> sqlite3.Row | Non
     birthday I am giving a ring"."""
     if box.knowledge is None:
         return None
+    its_words = f"{fact.statement}\n{fact.quote}"
+    told = Said(its_words, "", fact.kind, fact.value)  # by its words, in whatever order they stand
     for row in box.knowledge.known_to_all(fact.statement, about, fact.kind, fact.value):
         its = "\n".join((row["statement"], row["quote"], row["field_value"] or "", about or ""))
-        if not gives_away(f"{fact.statement}\n{fact.quote}", its, fact, _names(box)):
+        if not gives_away(its_words, its, told, _names(box)):
             found: sqlite3.Row = row
             return found
     return None
@@ -273,7 +275,7 @@ def _settle_item(
     if not there:
         found.told.update(others_reading(box, caller, row))
     elif (
-        made and row["matter_id"] is not None and not any(others_told(box, caller, one) for one in (item, *small))
+        made and row["matter_id"] is not None and not others_told(box, caller, item)
         and _untouched(its, [row["text"], row["on_date"]])
     ):  # fmt: skip
         box.conn.executemany("UPDATE item SET matter_id = NULL WHERE id = ?", [(one,) for one in (item, *small)])
@@ -296,9 +298,12 @@ def _untouched(writes: list[dict[str, Any]], now: list[Any]) -> bool:
 
 def _all_theirs(box: ToolBox, caller: Caller, matter: int, writes: Writes) -> bool:
     """Nobody else has a part in a matter of this message: every item is of this message, as it wrote it, and reminds
-    nobody else; no record is of another's; nothing was joined."""
+    nobody else; nothing was joined; and no record in it is the family's, whose matter would go from them for one
+    detail of it (#944)."""
     others_record = box.conn.execute(
-        "SELECT 1 FROM matter_record WHERE matter_id = ? AND added_by != ?", (matter, caller.person_id)
+        "SELECT 1 FROM matter_record r JOIN evidence e ON e.id = r.evidence_id WHERE r.matter_id = ? "
+        "AND (r.added_by != ? OR e.space_id = 'shared')",
+        (matter, caller.person_id),
     ).fetchone()
     joined = box.conn.execute("SELECT 1 FROM matter WHERE joined_to = ?", (matter,)).fetchone()
     if others_record is not None or joined is not None:
@@ -353,11 +358,13 @@ def line(settled: Settled, kept: str, box: ToolBox) -> str:
     return f"{kept}. Done with it by Core: {'; '.join(settled.done)}" if settled.done else kept
 
 
-def beside(settled: Settled, box: ToolBox) -> str:
-    """The same, for a fact of a family record, of which the answer has said already whose it is."""
-    said = [f" The family reads it in {named(settled.stands)}."] if settled.stands else []
-    said += [f" {_called(box, sorted(settled.told))} reads it too."] if settled.told else []
-    return "".join(said + [f" Done with it by Core: {'; '.join(settled.done)}."] * bool(settled.done))
+def beside(settled: Settled, still: str, box: ToolBox) -> str:
+    """The same, for a fact of a family record, of which the answer has said already whose it is; `still`: what it says
+    of the things tied to the record."""
+    stands = [one for one in settled.stands if f"{one[0]} (" not in still]
+    said = [f"; the family reads it in {named(stands)}: take just that out there"] if stands else []
+    said += [f"; {_called(box, sorted(settled.told))} reads it too"] if settled.told else []
+    return "".join(said + [f"; done with it by Core: {'; '.join(settled.done)}"] * bool(settled.done))
 
 
 def without(answer: Any) -> Any:

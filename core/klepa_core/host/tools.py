@@ -1186,9 +1186,11 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         answer["say"] = OF_A_SHARED_RECORD
         if family_has is not None:
             answer["say"] += FAMILY_HAS_IT.format(key=family_has[0], said=family_has[1].statement)
+            settled = one_space.Settled()  # no secret, wherever the family reads it
         else:
-            answer["say"] += one_space.beside(one_space.settle(box, caller, done.key, [said]), box)
-        answer["say"] += _still_said(box, caller, str(row["id"]), said)
+            settled = one_space.settle(box, caller, done.key, [said])
+        still = _still_said(box, caller, str(row["id"]), said)  # after it: what it put right does not stand
+        answer["say"] += one_space.beside(settled, still, box) + still
     if not caller.background:
         answer[one_space.WAS] = {"statement": params["statement"], "quote": params["quote"]}
     return answer

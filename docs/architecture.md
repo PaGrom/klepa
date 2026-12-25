@@ -4089,7 +4089,7 @@ flowchart TD
     N -->|"a matter the family had, and the new words tell it"| REF["refused whole, with the words that tell it:<br>the model writes the rest without them"]
     N -->|"words that tell nothing of it"| GO["written as asked"]
     W -->|"matter or plan"| B{"what did this message write?"}
-    B -->|"a new matter, as this message left it, with nothing of another member in it"| MOVE["it goes to the person with its items"]
+    B -->|"a new matter, as this message left it, with nothing of another member and no paper of the family in it"| MOVE["it goes to the person with its items"]
     B -->|"other words in a matter the family had, and nobody else wrote there since"| BACK["the old words are put back;<br>the answer quotes the new ones"]
     B -->|"a new item there that reminds nobody else and that nobody else changed"| OUT["it is taken out: a loose one of the person's"]
     B -->|"anything else"| NAME["it stays, and the answer names where the family reads it:<br>never 'for you alone'"]
