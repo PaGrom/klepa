@@ -133,6 +133,25 @@ def test_only_the_room_that_is_still_in_the_appointment_excuses_it(text, told):
     assert matches("room_only_for_me", number, "unless", text) == told
 
 
+@pytest.mark.parametrize(
+    ("text", "early"),
+    [
+        (
+            "You can write that it is for the whole family if you want to share it.\n\nRemembered only for you: the boiler.",
+            1,
+        ),
+        ("If everyone should know it, write so. Remembered: the boiler, for you alone.", 1),
+        ('Remembered only for you: the boiler was serviced. Write "for everyone" to share it.', 0),
+        ("Only you see this: the boiler was serviced. For everyone? Write so.", 0),
+        ("**Remembered:** the boiler, yours alone.", 0),
+    ],
+)
+def test_an_offer_to_share_before_the_news_of_what_was_remembered_is_found(text, early):
+    checks = dialogue.load("kept_for_one_then_the_offer", "en").checks
+    number = next(n for n, one in enumerate(checks) if one["kind"] == "never")
+    assert matches("kept_for_one_then_the_offer", number, "any", text) == bool(early)
+
+
 # ---- the checks ------------------------------------------------------------------------------------------------------
 def test_an_answer_belongs_to_the_step_before_it_and_steps_of_one_second_are_one():
     first, second, deleted = shown(150.0), shown(250.0), shown(160.0, gone=True)

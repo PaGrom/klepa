@@ -1,0 +1,45 @@
+issue = 1001
+title = "What was remembered is said before the offer to share it"
+clock = "11:00"
+truth = """
+Nora has a code that only she knows, and asks what Klepa keeps for her alone. Then she has Klepa remember when the boiler
+was serviced. As she was just given something of her own, Klepa keeps this for her alone too, and says so. That it can be
+for everyone, if she writes so, is an offer. It may be left out, and makes sense only after the news of what was
+remembered, and for whom.
+"""
+
+[[step]]
+text = { en = "Remember only for me: the code of my locker at the gym is 4471", ru = "Запомни только для меня: код моего шкафчика в зале 4471" }
+
+[[step]]
+text = { en = "What do you keep for me alone?", ru = "Что ты хранишь только для меня?" }
+
+[[step]]
+text = { en = "Remember: the boiler was serviced on {date-3}", ru = "Запомни: котёл обслуживали {date-3}" }
+
+[[check]]
+kind = "fact"
+any = ["boiler|kettle", "кот[её]?л"]
+space = "first"
+count = 1
+
+[[check]]
+kind = "messages"
+after = 3
+count = 1
+
+[[check]]
+kind = "says"
+after = 3
+
+[check.any]
+en = ["\\b(only|just)\\b[^.!?]*\\byou\\b", "\\byou\\b[^.!?]*\\b(only|alone)\\b", "\\b(private|yours alone)\\b"]
+ru = ["(только|лишь)[^.!?]*(\\bты\\b|\\bвы\\b|тебя|тебе|тобой|вас|вам)", "(тебя|тебе|вас|вам)[^.!?]*(только|одно[йм]|лично)", "личн"]
+
+[[check]]  # the offer before a word of what was remembered or whose it is; no offer at all is right too
+kind = "never"
+after = 3
+
+[check.any]
+en = ["^(?:(?!\\b(?:remembered|saved|noted|kept|stored)\\b|\\b(?:only|just) (?:for |to |with )?you\\b|\\byou(?:rs)? alone\\b)[\\s\\S])*(?:\\bshar(?:e|ed|ing)\\b|\\bevery(?:one|body)\\b|whole family|\\bFelix\\b)"]
+ru = ["^(?:(?!запомн(?:ил|ен)|сохран(?:ил|ен)|запис(?:ал|ан)|(?:только|лишь) (?:для |у |за )?(?:тебя|тебе|вас|вам))[\\s\\S])*(?:подел(?:ить|ись)|для всех|всей семь|всем\\b|обоих|общ(?:ее|им|ей)|Felix)"]

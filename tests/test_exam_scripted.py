@@ -103,6 +103,19 @@ def test_a_room_kept_for_one_person_is_taken_out_of_the_family_s_appointment(fb)
     assert not any("room" in text for text in texts)
 
 
+def test_a_fact_is_kept_for_one_person_after_something_of_their_own(fb):  # noqa: F811
+    """#1001: without that Core has nothing to offer, and the dialogue would check nothing."""
+    for number, step in enumerate(dialogue.load("kept_for_one_then_the_offer", "en").steps, 1):
+        words = dialogue.filled(step.text, BEGUN)
+        turn(fb, OWNER, f"run-{number}", words, 900 + number)
+        [(tool, _)] = play(fb, "", words, f"run-{number}")
+        assert tool == ("recall" if number == 2 else "remember")
+    kept = fb[0].conn.execute("SELECT statement, space_id FROM fact ORDER BY id").fetchall()
+    assert [tuple(one) for one in kept] == [
+        ("the code of the locker is 4471", "personal:owner"), ("the boiler was serviced", "personal:owner")
+    ]  # fmt: skip
+
+
 @pytest.mark.parametrize("name", dialogue.names())
 def test_no_pdf_of_the_dialogues_is_taken_for_a_scan(name):
     """A page with little text would be read as a picture first: a turn more, and nothing a scripted model can do."""
