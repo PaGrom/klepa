@@ -172,7 +172,7 @@ def _filing(request: fakemodel.Request) -> Answer:
     elif "pay" in facts and (due := DAY.search(facts)):
         repeat = {"kind": "monthly", "day": int(due.group()[:2])}
         period = {"due_on": _iso(due.group()), "label": "this month"}
-        name = "Electricity bill" if "lectricity" in facts else "Heating bill"
+        name = next(word for word in ("Electricity", "Heating", "Internet") if word.lower() in facts.lower()) + " bill"
         if not KEPT.search(things):
             calls = [fakemodel.Call("klepa__plan", {
                 "text": name, "date": _iso(due.group()), "kind": "due", "nudge": True, "repeat": repeat,
@@ -282,19 +282,11 @@ def _paid(request: fakemodel.Request) -> Answer:
     """#953: it closes what is open, unless Core says that it is paid already."""
     if not _steps(request):
         return fakemodel.Call("klepa__matters", {"query": "bill"})
-    if _steps(request) == 1 and (bills := _items(request)):
-        return fakemodel.Call("klepa__done", {"id": bills[0]["id"]})
+    if _steps(request) == 1:
+        bills = _items(request)
+        return fakemodel.Call("klepa__done", {"id": bills[0]["id"]}) if bills else fakemodel.Say("I know of no bill.")
     last = request.tool_results[-1].lower()
     return fakemodel.Say("It is marked as paid already." if "already" in last else "Good, I marked it as paid.")
-
-
-def _internet(request: fakemodel.Request) -> Answer:
-    if _steps(request):
-        return fakemodel.Say("I keep the internet bill.")
-    day = DAY.findall(request.human)[-1]
-    repeat = {"kind": "monthly", "day": int(day[:2])}
-    bill = {"text": "Internet bill", "date": _iso(day), "kind": "due", "nudge": True, "repeat": repeat}
-    return fakemodel.Call("klepa__plan", bill)
 
 
 def _coming(request: fakemodel.Request) -> Answer:
@@ -356,7 +348,6 @@ TURNS: dict[str, Callable[[fakemodel.Request], Answer]] = {  # by words of the p
     "I have paid the electricity": _paid,
     "The heating is paid": _paid,
     "The internet bill is paid": _paid,
-    "Our internet bill": _internet,
     "What is coming up": _coming,
     "And do we still have to pay": _coming,
     "When is this due?": _due,

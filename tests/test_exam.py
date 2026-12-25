@@ -443,6 +443,7 @@ async def test_a_run_cut_short_says_so_and_keeps_its_report(monkeypatch, trouble
     assert f"1 of {len(PILOT)} dialogues passed" in page
     assert str(trouble) in page
     assert "not played" in page
+    assert f"exam run {PILOT[1].name} {PILOT[2].name}" in page  # the next night goes on from here
     assert "not judged" in page
 
 

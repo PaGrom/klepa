@@ -20,13 +20,14 @@ from klepa_core.locale import load_locale
 FOLDER = Path(__file__).parent / "dialogues"
 PLACES = ("all", "tab")
 _COUNTS = {"count", "min", "max"}
-CHECKS: dict[str, set[str]] = {  # what each may say
-    "messages": {"after", "to", *_COUNTS},
+# what each may say. `after`: from that step to the next one, or with `on = true` to the end
+CHECKS: dict[str, set[str]] = {
+    "messages": {"after", "on", "to", *_COUNTS},
     "asks": {"after", "to", *_COUNTS},  # messages that came with buttons
     "says": {"after", "to", "any", "last"},
     "never": {"after", "to", "any", "last"},
     "once": {"after", "to", "any"},  # no message says it twice
-    "order": {"after", "to", "any"},  # the first of them is said before the second, and so on
+    "order": {"after", "on", "to", "any"},  # the first of them is said before the second, and so on
     "place": {"after", "to", "place"},
     "files": _COUNTS,
     "item": {"day", "time", "text", "state", "space", *_COUNTS},

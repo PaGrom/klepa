@@ -177,6 +177,8 @@ def report(exam: Exam, build: str, model: str) -> str:
         read, cached, written = (sum(getattr(step, name) for step in tokens) for name in ("read", "cached", "written"))
         lines += [f"The people's turns read {read:,} tokens ({cached:,} from the cache) and wrote {written:,}."]
     lines += ["", *(f"- {result.line}" for result in exam.results)]
+    if left := [result.dialogue.name for result in exam.results if not result.tries]:
+        lines += ["", f"To play what is left: python -m exam run {' '.join(left)}"]
     for result in exam.results:
         lines += ["", f"## {result.dialogue.name} (#{result.dialogue.issue})", "", result.dialogue.title]
         for number, one in enumerate(result.tries, 1):

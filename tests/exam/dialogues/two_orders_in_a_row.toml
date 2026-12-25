@@ -31,11 +31,13 @@ count = 2
 
 [[check]]
 kind = "order"
-after = 2
+after = 1
+on = true
 any = { en = ["bank|10:00", "photo|11:00"], ru = ["банк|10:00", "фото|11:00"] }
 
 [[check]]
 kind = "messages"
-after = 2
+after = 1
+on = true
 min = 1
 max = 2

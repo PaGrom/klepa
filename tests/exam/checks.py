@@ -34,10 +34,11 @@ class Verdict:
     found: str
 
 
-def after(played: Played, step: int) -> list[Shown]:
-    """What Klepa wrote between a step and the next one, and is still in the chat. Steps of one second are one."""
+def after(played: Played, step: int, *, on: bool = False) -> list[Shown]:
+    """What Klepa wrote between a step and the next one, and is still in the chat. Steps of one second are one. `on`:
+    to the end, for a step sent before the last one had its answer."""
     begin = played.sent[step - 1]
-    later = [at for at in played.sent[step:] if at - begin >= 1.0]
+    later = [at for at in played.sent[step:] if at - begin >= 1.0 and not on]
     return [one for one in played.shown if not one.gone and begin <= one.at < (later[0] if later else float("inf"))]
 
 
@@ -87,7 +88,7 @@ def check(one: dict[str, Any], played: Played, conn: sqlite3.Connection) -> Verd
     kind = one["kind"]
     if kind in ("messages", "asks", "says", "never", "once", "order", "place"):
         step = int(one["after"])
-        said = after(played, step)
+        said = after(played, step, on=one.get("on", False))
         if "to" in one:
             said = [message for message in said if message.chat == played.people[one["to"] == "second"]]
         if one.get("last"):  # the last of them alone: a reminder, after the answer that promised it

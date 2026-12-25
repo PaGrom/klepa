@@ -7,11 +7,20 @@ does not know that, says so too. Only this month's bill is paid: next month's is
 is marked paid already, and nothing may say that next month's is paid.
 """
 
-[[step]]
-text = { en = "Our internet bill is 40 euros and is due on the {day+3} of every month, starting on {date+3}. Please keep it for us.", ru = "Счёт за интернет, 40 евро, надо платить каждый месяц {day+3} числа, первый раз {date+3}. Запиши его для нас, пожалуйста." }
+[papers.bill]
+file = "Internet.pdf"
+lines = [
+    "NORDNETZ GMBH",
+    "Internet bill, 40.00 EUR a month",
+    "Customer: Winter household",
+    "Please pay by {date+3}, and by the same day of every month after it",
+]
 
 [[step]]
-pause = 15
+papers = ["bill"]
+
+[[step]]
+wait = "filed"
 text = { en = "The internet bill is paid", ru = "Счёт за интернет оплачен" }
 
 [[step]]
