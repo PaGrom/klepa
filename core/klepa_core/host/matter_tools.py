@@ -1393,6 +1393,7 @@ KEPT = (
 # what `plan` says of a thing itself, the fact its day follows too: not where it belongs, nor a bill's month
 SAYS = frozenset({"text", "date", "until", "time", "part", "repeat", "todo", "kind", "remind", "nudge", "in_summary",
                   "fact"})  # fmt: skip
+GIVES = SAYS - {"text", "todo", "kind", "nudge", "in_summary"}  # its day, time and reminders
 
 
 def _said_since(box: ToolBox, caller: Caller, item: sqlite3.Row) -> str | None:
@@ -1400,10 +1401,7 @@ def _said_since(box: ToolBox, caller: Caller, item: sqlite3.Row) -> str | None:
     tells nobody (the catch-up, a record read again): what was sent just now is told by its notice."""
     if caller.filing is None or caller.filing[3]:
         return None
-    came = matters.came_at(box.conn, caller.filing[1])
-    if item["person_at"] is not None and came < item["person_at"]:
-        return "person"
-    return "paper" if item["paper_at"] is not None and came < item["paper_at"] else None
+    return matters.newer_than(box.conn, item, caller.filing[1])
 
 
 def _left(box: ToolBox, item: int, newer: str | None, what: Iterable[str]) -> None:
@@ -1414,7 +1412,7 @@ def _left_as_it_is(box: ToolBox, caller: Caller, row: sqlite3.Row, params: dict[
     """A silent filing's change of a thing somebody changed later: only a loose one gets its matter, and a bill its
     month."""
     item = int(row["id"])
-    _left(box, item, newer, SAYS & params.keys())
+    _left(box, item, newer, (SAYS if row["matter_id"] is None else SAYS | {"matter"}) & params.keys())
     if params.get("matter") is not None and row["matter_id"] is None:
         matter = _open_matter(box, caller, params["matter"])
         if _filing_space(caller, matter) == row["space_id"]:
@@ -1434,7 +1432,8 @@ def _period_filed(box: ToolBox, caller: Caller, item: int, params: dict[str, Any
 
 
 def _said_by(box: ToolBox, caller: Caller, item: int) -> None:
-    """The thing's day, time, words or reminders are given by this turn: a person's word, or a paper's (#1010)."""
+    """The thing's day, time, words or reminders are given by this turn: a person's word, or a paper's, which holds
+    what it gives against an older one also when it is the same as before (#1010)."""
     if caller.filing is None:
         matters.by_person(box.conn, item, box.clock())
     else:
@@ -1489,6 +1488,7 @@ def _period(box: ToolBox, caller: Caller, item: int, value: object) -> dict[str,
     status, row = periods.place_period(
         box.conn, item, due_on, label, reminders.zone, box.clock(), new=bool(value.get("new", False)),
         came=matters.came_at(box.conn, caller.filing[1]) if caller.filing is not None and silent else None,
+        record=None if caller.filing is None else caller.filing[1],
     )  # fmt: skip
     if status == "kept":
         assert caller.filing is not None
@@ -2112,7 +2112,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     reminders = _reminders(box)
     row = _item_row(box, caller, params["id"])
     item = int(row["id"])
-    if SAYS & params.keys() and (newer := _said_since(box, caller, row)) is not None:
+    says = SAYS & params.keys() or ("matter" in params and row["matter_id"] is not None)
+    if says and (newer := _said_since(box, caller, row)) is not None:
         return _left_as_it_is(box, caller, row, params, newer)
     silenced = params.get("remind") == [] and reminders.on_item(item)
     if silenced or (row["nudge"] and params.get("nudge") is False):
@@ -2352,7 +2353,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         fields["in_summary"] = int(bool(params["in_summary"]))
     with transaction(box.conn):
         matters.update_item(box.conn, item, now, **fields)
-        if caller.filing is None or SAYS & params.keys():  # a paper's month of a bill is no word of the bill itself
+        # a paper's month of a bill is no word of the bill itself, nor is its kind or its place
+        if caller.filing is None or GIVES & params.keys() or not same_text:
             _said_by(box, caller, item)
         if not_theirs:  # so another time of it is not theirs to set either
             box.conn.execute(
@@ -3045,6 +3047,19 @@ def _which_hours(params: Mapping[str, Any], undo: bool) -> str | None:
     return asked
 
 
+def _may_open(box: ToolBox, caller: Caller, item: int, day: date | None) -> bool:
+    """A silent filing takes back only its own mark (#1010): a person who said that it is paid or done would hear
+    nothing of it."""
+    if caller.filing is None or caller.filing[3]:
+        return True
+    own = box.conn.execute(
+        "SELECT 1 FROM filing_effect WHERE filing_id = ? AND item_id = ? AND kind = 'closed' "
+        "AND row_id IS (SELECT id FROM due_period WHERE item_id = ? AND cycle = ?)",
+        (caller.filing[0], item, item, None if day is None else day.isoformat()),
+    )
+    return own.fetchone() is not None
+
+
 def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     row = _item_row(box, caller, params["id"])
     undo = bool(params.get("undo", False))
@@ -3077,6 +3092,8 @@ def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             raise ToolRefused("no such period of this item")
         day = date.fromisoformat(str(period["cycle"]))
     evidence = None if params.get("evidence") is None else str(_record(box, caller, params["evidence"])["id"])
+    if undo and not _may_open(box, caller, int(row["id"]), day):
+        raise ToolRefused("a paper filed by itself opens nothing again but what this filing marked: leave it done")
     if (
         row["state"] == "open"
         and _said_since(box, caller, row) == "person"
@@ -3098,7 +3115,7 @@ def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
     status = "open" if undo else str(what.pop("status", "done"))
-    if caller.filing is None and status == "done" and _once_rule(row):  # by a press too (`matters.close`)
+    if caller.filing is None and (undo or (status == "done" and _once_rule(row))):  # by a press too (`matters.close`)
         matters.by_person(box.conn, int(row["id"]), box.clock())
     if status == "already done" and ("hours" in what or not named):
         who, when = str(what.pop("done_by")).removeprefix(BY_KLEPA), float(str(what.pop("done_at")))

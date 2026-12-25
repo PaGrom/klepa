@@ -346,13 +346,13 @@ def reanchored_in(conn: sqlite3.Connection, item: int, today: date, zone: ZoneIn
 
 def place_period(
     conn: sqlite3.Connection, item: int, due_on: date, label: str | None, zone: ZoneInfo, now: float, *, new: bool,
-    came: float | None = None,
+    came: float | None = None, record: str | None = None,
 ) -> tuple[str, int]:  # fmt: skip
     """A bill's period, as a document gives it (bills PR 2a): the item's row within half a gap of `due_on` takes its
     day and label ("adopted"), unless it is paid already ("paid", nothing changes) and `new` is not given; otherwise a
     row of its own comes at the rule's cycle nearest `due_on`, or beside it when that is taken ("added"). `came`: when
     the document came, for one filed by itself: a due day a person or a newer document gave since stays ("kept",
-    #1010)."""
+    #1010), and `new` makes no second row beside the one this `record` gave already."""
     row = conn.execute("SELECT rule, on_date FROM item WHERE id = ?", (item,)).fetchone()
     found = None if row is None else _item_rule(row)
     if found is None:
@@ -378,11 +378,22 @@ def place_period(
                 (due_on.isoformat(), label, now, near["id"]),
             )
             return "adopted", int(near["id"])
+        if came is not None and near is not None and _gave(conn, near, record) and said_since(conn, near, came):
+            return "kept", int(near["id"])
         taken = _row_days(conn, item)
         if new:  # another bill than one done with no row: on its day it would be born paid
             taken |= _done_days(conn, item)
         cycle, extra = _place(rule, anchor, due_on, taken, new, zone)
         return "added", add_row(conn, item, cycle, due_on, label, "filing", now, extra=extra)
+
+
+def _gave(conn: sqlite3.Connection, period: sqlite3.Row, record: str | None) -> bool:
+    gave = conn.execute(
+        "SELECT 1 FROM filing_effect x JOIN filing f ON f.extraction_id = x.filing_id "
+        "WHERE x.row_id = ? AND x.kind IN ('added', 'period') AND f.evidence_id = ?",
+        (period["id"], record),
+    )
+    return gave.fetchone() is not None
 
 
 def said_since(conn: sqlite3.Connection, period: sqlite3.Row, came: float) -> str | None:

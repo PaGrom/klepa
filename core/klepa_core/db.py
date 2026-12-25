@@ -1538,8 +1538,9 @@ SCHEMA_V61: tuple[str, ...] = (
     "UPDATE item SET person_at = MAX(COALESCE(person_at, 0), (SELECT MAX(r.created_at) FROM reminder r "
     "WHERE r.item_id = item.id)) WHERE EXISTS (SELECT 1 FROM reminder r WHERE r.item_id = item.id "
     "AND r.created_at > item.updated_at + 60)",
-    "UPDATE item SET person_at = unixepoch('now') WHERE state = 'open' AND EXISTS (SELECT 1 FROM reminder r "
-    "WHERE r.item_id = item.id AND r.state = 'cancelled')",
+    # not a bill's: its own went when it became one, whoever made it so
+    "UPDATE item SET person_at = unixepoch('now') WHERE state = 'open' AND nudge = 0 "
+    "AND EXISTS (SELECT 1 FROM reminder r WHERE r.item_id = item.id AND r.state = 'cancelled')",
     "UPDATE item SET paper_at = (SELECT MAX(unixepoch(e.received_at)) FROM filing_effect x "
     "JOIN filing f ON f.extraction_id = x.filing_id JOIN evidence e ON e.id = f.evidence_id "
     "WHERE x.item_id = item.id AND x.kind IN ('added', 'period', 'changed'))",

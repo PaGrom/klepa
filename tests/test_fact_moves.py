@@ -110,6 +110,22 @@ def test_whose_word_a_moved_day_is(scene):
     assert scene.conn.execute(at, (scene.item,)).fetchone()[0] == NOW
 
 
+@pytest.mark.parametrize("newer", ["person_at", "paper_at"])
+def test_a_paper_read_late_moves_nothing_said_after_it_came(scene, newer):
+    """#1010: its date is the fact's newest, and the thing stands on a day a person or a later paper gave since."""
+    store(scene.conn, "letter", "owner", "letter.pdf", received="2027-01-10T10:00:00Z")
+    scene.conn.execute(f"UPDATE item SET person_at = NULL, {newer} = ? WHERE id = ?", (1799575200 + 60, scene.item))
+    before = tuple(item(scene)), starts(scene)
+    word(scene, 2, "2027-02-20", record="letter")
+    assert scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20") == 0
+    assert (tuple(item(scene)), starts(scene)) == before
+    assert sent(scene) == []
+    kept = scene.conn.execute("SELECT data FROM event_log WHERE kind = 'old_paper_left'").fetchall()
+    assert [json.loads(row[0]) for row in kept] == [{"item": scene.item, "newer": newer[:-3], "what": ["date"]}]
+    word(scene, 3, "2027-02-22")  # a person's own word moves it still
+    assert scene.moves.changed("fact:x", 2, "fact:x", 3, "2027-02-22") == 1
+
+
 def test_the_move_is_told_once(scene):
     scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")
     scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")

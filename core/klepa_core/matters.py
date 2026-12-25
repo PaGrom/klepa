@@ -571,6 +571,14 @@ def by_paper(conn: sqlite3.Connection, item: int, record: str) -> None:
     conn.execute("UPDATE item SET paper_at = MAX(COALESCE(paper_at, 0), ?) WHERE id = ?", (came_at(conn, record), item))
 
 
+def newer_than(conn: sqlite3.Connection, item: sqlite3.Row, record: str) -> str | None:
+    """Who gave the thing its day, time, words or reminders after that record came: "person", "paper" or None."""
+    came = came_at(conn, record)
+    if item["person_at"] is not None and came < item["person_at"]:
+        return "person"
+    return "paper" if item["paper_at"] is not None and came < item["paper_at"] else None
+
+
 def came_at(conn: sqlite3.Connection, record: str) -> float:
     """When the record came; one with no time is older than any other."""
     row = conn.execute("SELECT received_at FROM evidence WHERE id = ?", (record,)).fetchone()

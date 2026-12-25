@@ -54,7 +54,8 @@ class FactMoves:
 
     def changed(self, old_key: str, old_version: int, new_key: str, new_version: int, new_date: str) -> int:
         """The fact's new date: each open item bound to an older version moves by the gap and binds to the new one; its
-        creator is told once. A date standing in conflict with a person's word moves nothing. The items moved."""
+        creator is told once. A date standing in conflict with a person's word moves nothing, nor does a paper's date
+        a thing changed since that paper came (#1010). The items moved."""
         fact = self.conn.execute(
             "SELECT conflict_with, field_value, repeat, source_evidence_id FROM fact WHERE key = ? AND version = ?",
             (new_key, new_version),
@@ -81,13 +82,18 @@ class FactMoves:
             "SELECT * FROM item WHERE fact_key = ? AND fact_version <= ? AND state = 'open' ORDER BY id",
             (old_key, old_version),
         ).fetchall()
+        paper = None if fact is None or fact["source_evidence_id"] is None else str(fact["source_evidence_id"])
         for row in items:
             try:  # the fact is kept already: one item's failure is no failure of the model's call (#599)
+                if paper is not None and (newer := matters.newer_than(self.conn, row, paper)) is not None:
+                    what = {"item": int(row["id"]), "newer": newer, "what": ["date"]}
+                    self.events.log("old_paper_left", what)
+                    continue
                 if not self._follow(row, new, day, written, same, new_key, new_version):
                     continue
                 moved += 1
-                if fact is not None and fact["source_evidence_id"] is not None:  # whose word the day is now (#1010)
-                    matters.by_paper(self.conn, int(row["id"]), str(fact["source_evidence_id"]))
+                if paper is not None:  # whose word the day is now (#1010)
+                    matters.by_paper(self.conn, int(row["id"]), paper)
                 else:
                     matters.by_person(self.conn, int(row["id"]), self.clock())
             except Exception as exc:
