@@ -2359,7 +2359,8 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   `answer_unsure`): the answer may not have come whole, and "repeat" brings it. The model has its answer in the
   conversation, whatever became of the send. The line makes no sound, comes once for a message, and only when it is of
   use: not before the ledger's next look, as OpenClaw may still tell that the answer came; in the quiet hours
-  only while the person's message is less than ten minutes old, for they are awake and wait, else after them; and not at all when the person wrote again since the failure, or a later answer of their chat arrived.
+  only while the person's message is less than ten minutes old, for they are awake and wait, else after them; and not at
+  all when the person wrote again since the failure, or a later answer of their chat arrived.
 
 ```mermaid
 flowchart TD
