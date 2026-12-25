@@ -603,9 +603,9 @@ class Reminders:
         self.events.log("reminders_taken_off", {"item": item, "reminders": [int(row["id"]) for row in gone]})
 
     def keep_out(self, person: str, item: int, off: Sequence[sqlite3.Row]) -> list[str]:
-        """#740: `person` took the reminders `off` a loose item, or gave it new words: whom they were for sees it no more,
-        but for whom it reminds still or will at a press, and for `person`. Whom it is hidden from now. Runs in the
-        caller's transaction."""
+        """#740: `person` took the reminders `off` a loose item, or gave it new words: whom they were for sees it no
+        more, but for whom it reminds still or will at a press, and for `person`. Whom it is hidden from now. Runs in
+        the caller's transaction."""
         still = {who for one in self.on_item(item) for who in json.loads(one["recipients"])} | {person}
         still |= {who for asked in self.waiting(item) for who in asked["recipients"]}
         people = ({who for one in off for who in json.loads(one["recipients"])} - still) & self.members.keys()
