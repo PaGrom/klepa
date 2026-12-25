@@ -291,12 +291,44 @@ def test_notes_deleted_while_klepa_was_stopped_are_told_at_the_start(stand, left
     assert len(stand.alerts.raised) == 1
 
 
-def test_notes_core_never_saw_are_no_loss_at_the_start(stand):
-    """A new member, a new Mac after a restore, or the first start of a Klepa that looks."""
+async def test_notes_core_never_saw_are_no_loss_at_the_start(stand):
+    """A new member, a new Mac after a restore, or the first start of a Klepa that looks. What was refused before Core
+    stopped is answered all the same."""
     stand.bare("m2")
     stand.lose(whole=True)
+    await stand.text("hello")
     stand.workspaces.at_start()
-    assert (stand.alerts.raised, stand.logged(), stand.folders["m2"].exists()) == ([], 0, False)
+    assert stand.alerts.raised == []
+    stand.later(SPOOL_GRACE_SECONDS)
+    await stand.ticks()
+    assert len(stand.calls) == 1
+
+
+def test_a_first_start_with_no_host_folder_yet_is_quiet(stand, caplog):
+    shutil.rmtree(stand.host)
+    stand.workspaces.at_start()
+    assert (stand.alerts.raised, stand.host.exists(), caplog.records) == ([], False, [])
+
+
+@pytest.mark.parametrize("moved", ["workspace-m2", "workspace-m2/memory"])
+def test_notes_moved_behind_a_link_are_no_loss(stand, tmp_path, moved):
+    (stand.host / moved).rename(tmp_path / "elsewhere")
+    (stand.host / moved).symlink_to(tmp_path / "elsewhere")
+    stand.workspaces.at_start()
+    stand.workspaces.mend()
+    assert (stand.alerts.raised, (stand.host / "seen-m2").exists()) == ([], True)
+
+
+def test_a_notes_folder_that_cannot_be_read_fills_no_log(stand, caplog):
+    stand.workspaces._marked.clear()
+    closed = stand.folders["m2"] / "memory"
+    closed.chmod(0o000)
+    try:
+        for _ in range(3):
+            stand.workspaces.mend()
+    finally:
+        closed.chmod(0o700)
+    assert caplog.records == []
 
 
 def test_a_forgotten_note_and_one_that_cannot_be_read_are_no_loss(stand):

@@ -63,9 +63,12 @@ def make_notes_folder(workspace: Path) -> str | None:
 
 
 def _has_notes(workspace: Path) -> bool:
-    """A file is a note, though a forget took its last line. An OSError when it cannot be read."""
+    """A file is a note, though a forget took its last line. An OSError when it cannot be said: a closed folder, or a
+    link, behind which the notes may stand."""
     if not os.path.lexists(workspace):
         return False
+    if workspace.is_symlink() or (workspace / "memory").is_symlink():
+        raise OSError("a link stands where a folder was")
     os.listdir(workspace)  # `names` takes what is closed for empty
     if is_folder(workspace / "memory"):
         os.listdir(workspace / "memory")
@@ -106,14 +109,14 @@ class Workspaces:
         """Notes that went while Klepa was stopped, or whose loss could not be told: before the gateway's files are
         prepared, though an install may have put the folder back already. Core starts whatever happens here."""
         try:
-            lost = {}
+            lost = []
             for agent in self.people:
                 folder = self.folders[agent]
                 with contextlib.suppress(OSError):  # what cannot be read is not gone
                     if os.path.lexists(_seen(folder)) and not _has_notes(folder):
-                        lost[agent] = folder
-            self._mend(lost)
-            self._tell(list(lost))
+                        lost.append(agent)
+            self._mend({agent: folder for agent, folder in self.folders.items() if folder.parent.is_dir()})
+            self._tell(lost)
         except Exception as exc:
             log.warning("the members' notes folders were not looked at: %s", type(exc).__name__)
 
@@ -159,9 +162,12 @@ class Workspaces:
                     _seen(self.folders[agent]).unlink()
 
     def _mark(self, agent: str, folder: Path) -> None:
-        if agent in self.people and agent not in self._marked and _has_notes(folder):
-            _seen(folder).touch(mode=0o600)
-            self._marked.add(agent)
+        if agent not in self.people or agent in self._marked:
+            return
+        with contextlib.suppress(OSError):  # not to be read now: the next look
+            if _has_notes(folder):
+                _seen(folder).touch(mode=0o600)
+                self._marked.add(agent)
 
     def _take_over(self, agent: str) -> None:
         """The open texts no run was heard of: OpenClaw refused them, or has them still. As one from the plugin's spool,

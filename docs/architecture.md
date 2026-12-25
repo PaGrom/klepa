@@ -1996,7 +1996,8 @@ what it remembers and learns per agent, so each member has an agent of their own
     restore puts back the notes that are missing, but it sets everything else back to that day as well.
   - *How Core knows of a loss:* a small file beside the member's workspace (`host/seen-m<k>`) says that Core has seen a
     note there. It goes once the owner is told. When Core starts, that file and no note left are a loss too, so what
-    was deleted while Klepa was stopped is told then, whoever made the folder again meanwhile. A new member has no such
+    was deleted while Klepa was stopped is told then, also when an install made the folder again, but not when a new
+    note was written before. Notes moved behind a link are no loss. A new member has no such
     file, and no snapshot has it, so a restore on a new Mac is not taken for a loss. When the whole `host` folder is
     deleted, nobody is told.
 
