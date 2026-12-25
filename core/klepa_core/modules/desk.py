@@ -34,6 +34,7 @@ from ..servicebot import MODULE_ACTION, MODULE_DETAILS, ServiceBot
 from ..signing import canonical_json
 from ..upgrade_job import running as upgrade_running
 from .budget import TOKEN_BUDGET, module_lines, modules_part, person_cost
+from .builtin import BUILTINS, builtin_lines
 from .bundle import ID, Bundle, BundleRefused, copy_bundle, digest, pinned, read_bundle
 from .card import Before, Card, fits
 from .needs import MAX_PLAN, NeedsRefused, needed_by, needs_of, plan
@@ -539,7 +540,8 @@ class ModuleDesk:
         over = {}
         for person_id in people:
             modules = {module.id: module for module in (*self.store.of(person_id), *new)}
-            part = modules_part([modules[one] for one in sorted(modules)])
+            own = [line for one in self.store.builtins_of(person_id) for line in builtin_lines(BUILTINS[one])]
+            part = modules_part([modules[one] for one in sorted(modules)], own=own)
             more = person_cost(search=person_id in self.searchers, modules=part) - TOKEN_BUDGET
             if more > 0:
                 over[person_id] = more

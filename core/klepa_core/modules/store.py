@@ -24,6 +24,7 @@ from ..host.runtime import write_private
 from ..keys import ensure_private_dir
 from ..processing.jobs import remove as remove_folder
 from ..signing import canonical_json
+from .builtin import BUILTINS
 from .bundle import Bundle, Connect, Field, copy_bundle
 from .mailserver import of_table
 
@@ -295,6 +296,25 @@ class ModuleStore:
                 None if bundle.connect is None else json.dumps(asdict(bundle.connect)),
             ),
         )
+
+    # --- entries of Core's own (builtin.py): no row in `module`, which stands for a folder the owner approved ---
+
+    def give_builtin(self, entry_id: str, person_id: str) -> None:
+        self.conn.execute(
+            "INSERT OR IGNORE INTO module_builtin_person(entry_id, person_id, since) VALUES (?, ?, ?)",
+            (entry_id, person_id, self.clock()),
+        )
+
+    def take_builtin(self, entry_id: str, person_id: str) -> None:
+        self.conn.execute(
+            "DELETE FROM module_builtin_person WHERE entry_id = ? AND person_id = ?", (entry_id, person_id)
+        )
+
+    def builtins_of(self, person_id: str) -> list[str]:
+        rows = self.conn.execute(
+            "SELECT entry_id FROM module_builtin_person WHERE person_id = ? ORDER BY entry_id", (person_id,)
+        )
+        return [str(row["entry_id"]) for row in rows if row["entry_id"] in BUILTINS]
 
     def _give(self, module_id: str, person_id: str) -> None:
         self.conn.execute(
