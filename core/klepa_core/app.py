@@ -1714,7 +1714,7 @@ async def run_service(
                     loops_of_workflows: list[tuple[str, Loop]] = [("workflows", workflow_buttons.run)]
                     # once OpenClaw sent the answer: its buttons on it (#350), then Core's lines under it (#541)
                     answers.sent_after = functools.partial(read_last_sent, _openclaw_db(cfg))  # #383
-                    host.adapter.answered_by = answers.answered_by
+                    host.adapter.answered_by = _each(answers.answered_by)
                     host.adapter.answer_sent = _each(reminders.say_now, workflow_buttons.say_now)
                     host.adapter.run_ended = _each(reminders.run_ended, workflow_buttons.run_ended)  # #548
                     if attachments is not None:

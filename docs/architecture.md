@@ -2996,10 +2996,10 @@ itself, so Core puts the offered buttons on it after it is sent, with its own ed
   (`turn_sent {message_id}`). Core finds the person's message the run answers and queues an `editMessageReplyMarkup`
   of the sent message under the key `answers:<chat>:<sent message>`. Each button's row names that key. An
   answer over 3,000 characters goes as several messages, and the buttons go under the last one (#383). For a turn Core
-  started OpenClaw names that one; for its own turn it names the first. So the plugin says that the answer was long
-  (`in_parts`), and Core looks for the last message in what OpenClaw's Telegram channel keeps of its sends
-  (`telegram.sent-messages`, `ingress.read_last_sent`). When that cannot be read, or another turn of the chat may have
-  sent it, they go on the message OpenClaw named. What the model writes beside its calls is not sent, so it gets none.
+  started OpenClaw names that one; for its own turn it names the first. So the plugin says that the answer was over 1,500
+  characters (`in_parts`; a margin, for a short one is one message for certain), and Core looks for the last message in what OpenClaw's Telegram channel keeps of its sends
+  (`telegram.sent-messages`, `ingress.read_last_sent`). When that cannot be read, or another turn of the chat went on
+  since the offer was made and may have sent it, they go on the message OpenClaw named. What the model writes beside its calls is not sent, so it gets none.
   The send loop confirms an edit under the message
   it edited, so a press finds its message by that key.
 - **A press is the person's word.** The plugin hands the press to Core (1b-3); the gatekeeper's press path checks it,

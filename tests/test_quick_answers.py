@@ -12,7 +12,7 @@ from klepa_core.events import EventLog
 from klepa_core.gatekeeper.attachments import Attachments
 from klepa_core.gatekeeper.intake import Classified
 from klepa_core.gatekeeper.outbox import Outbox
-from klepa_core.host.answers import OFFER_SECONDS, OTHERS_SECONDS, QuickAnswers, answer_text
+from klepa_core.host.answers import OFFER_SECONDS, QuickAnswers, answer_text
 from klepa_core.host.messages import OwnMessages
 from klepa_core.host.queue import HostQueue
 from klepa_core.host.tools import ToolRefused
@@ -264,25 +264,39 @@ def test_an_offer_goes_only_on_the_answer_of_the_run_that_made_it(setup):
     assert answers.answered_by(OWNER, 10, "replay-7", 4322) is True
 
 
-@pytest.mark.parametrize("other", [None, "a live turn", "a turn answered just now", "a turn of long ago", "a reading"])
-def test_the_buttons_of_a_long_answer_go_on_its_last_message(setup, other):
+@pytest.mark.parametrize(
+    "other",
+    [
+        None,
+        "a live turn",
+        "a turn whose answer is not told of yet",
+        "a turn answered meanwhile",
+        "a turn before",
+        "a reading",
+    ],
+)
+def test_the_buttons_of_a_long_answer_go_on_its_last_message(setup, monkeypatch, other):
     """#383: OpenClaw names the first. Not when another turn of the chat may have sent the last one."""
-    answers, _, queue, _, conn = setup
+    answers, _, _, _, conn = setup
     asked = []
     answers.sent_after = lambda chat, first: asked.append((chat, first)) or 4323
     if other is not None:
-        now = queue.clock()
-        ago = now - OTHERS_SECONDS - 1
+        now = answers.clock()
+        ago = now - 1
+        monkeypatch.setattr(answers, "clock", lambda: now)
         ended, sent = {"a live turn": (None, None), "a reading": (None, None),
-                       "a turn answered just now": (now, now)}.get(other, (ago, ago))  # fmt: skip
+                       "a turn whose answer is not told of yet": (now + 1, None),
+                       "a turn answered meanwhile": (ago, now + 1)}.get(other, (ago, ago))  # fmt: skip
         conn.execute(
             "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, registered_at, expires_at, ended_at, "
             "reply_sent_at) VALUES (?, 'b', ?, ?, ?, ?, ?, ?)",
             ("job-3" if other == "a reading" else "other", OWNER, OWNER, ago, now + 600, ended, sent),
         )
     answers.offer(OWNER, 10, ["Set it"], "run-1")
+    now = answers.clock()
+    monkeypatch.setattr(answers, "clock", lambda: now + 300)  # the report comes late
     assert answers.answered_by(OWNER, 10, "run-1", 4321, in_parts=True) is True
-    last = other in (None, "a turn of long ago", "a reading")
+    last = other in (None, "a turn before", "a reading")
     keys = [row[0] for row in conn.execute("SELECT idempotency_key FROM outbound")]
     assert keys == [f"answers:{OWNER}:{4323 if last else 4321}"]
     assert asked == ([(OWNER, 4321)] if last else [])

@@ -212,7 +212,8 @@ def read_last_sent(db_path: Path, chat: int, after: int) -> int | None:
             "AND value_json ->> '$.chatId' = ?",
             ((time.time() - SENT_SECONDS) * 1000, str(chat)),
         ).fetchone()
-    except sqlite3.Error:  # OpenClaw's own table, not a contract
+    except sqlite3.Error as exc:  # OpenClaw's own table, not a contract
+        log.warning("OpenClaw's sent messages could not be read: %s", type(exc).__name__)
         return None
     finally:
         conn.close()

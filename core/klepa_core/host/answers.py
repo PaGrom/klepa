@@ -25,7 +25,6 @@ ANSWER = "answer:"  # a button_action whose press is the person's message with t
 MAX_ANSWERS = 3
 MAX_LENGTH = 30
 TTL_SECONDS = 24 * 3600.0
-OTHERS_SECONDS = 60.0  # a long answer leaves in less
 OFFER_SECONDS = 600.0  # an offer whose answer never came is dropped
 ROW_WIDTH = 40  # characters a phone's row holds, the pressed mark included (the owner's test, 2026-12-04)
 ATTACHED = "answers:"  # the edit (1b-8) that put the buttons on OpenClaw's sent answer, by its key
@@ -97,17 +96,17 @@ class QuickAnswers:
         offer = self._offered.get((chat_id, reply_to))
         if offer is None or offer[2] != run:
             return False
-        if in_parts and sent_message_id is not None and not self._others_answer(chat_id, run):
+        if in_parts and sent_message_id is not None and not self._others_answer(chat_id, run, offer[0]):
             sent_message_id = self.sent_after(chat_id, sent_message_id) or sent_message_id
         return self.attach(chat_id, reply_to, sent_message_id)
 
-    def _others_answer(self, chat_id: int, run: str) -> bool:
-        """Another turn of the chat (a topic's) runs, or was answered just now: the last message may be its answer."""
-        now = self.clock()
+    def _others_answer(self, chat_id: int, run: str, since: float) -> bool:
+        """Another turn of the chat went on since this one made its offer: the chat's last message may be its answer.
+        A turn's end and its answer are told in either order, and the report of an answer may come late."""
         found = self.conn.execute(
             "SELECT 1 FROM host_run WHERE chat_id = ? AND run_id != ? AND substr(run_id, 1, ?) != ? "
-            "AND ((ended_at IS NULL AND expires_at > ?) OR reply_sent_at > ?)",
-            (chat_id, run, len(JOB_PREFIX), JOB_PREFIX, now, now - OTHERS_SECONDS),
+            "AND ((ended_at IS NULL AND expires_at > ?) OR ended_at >= ? OR reply_sent_at >= ?)",
+            (chat_id, run, len(JOB_PREFIX), JOB_PREFIX, since, since, since),
         ).fetchone()
         return found is not None
 
