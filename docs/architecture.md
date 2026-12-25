@@ -2724,9 +2724,9 @@ sequenceDiagram
   batch), or in a batch not yet issued (`ChannelIntake.waits_for_files`). Core answers its dispatch `handled`, so
   OpenClaw runs no turn on it, and marks the row spooled. `FileTurns` joins such texts to the batch just before it
   starts the turn, and the model reads them after the files, in the messages' order, in one answer. Words written after
-  two files go with the second, also when the first one's turn starts later than they came (#733): that turn does not
-  have the second file. Words between the two go with the first. The replay and the
-  ledger pass a held text over while it waits. It waits at most five minutes (`FILE_HOLD_SECONDS`) of the gateway's running
+  two files go with the second as long as that one waits for its turn, also when the first one's turn starts later than
+  they came (#733): that turn does not have the second file. Words between the two go with the first, but for a comment
+  on the second (#728). The replay and the ledger pass a held text over while it waits. It waits at most five minutes (`FILE_HOLD_SECONDS`) of the gateway's running
   time, well inside the ledger's ten. A batch that was cancelled, or is gone, lets it go on alone, through the replay. A text that went on
   alone reaches the model as not the person's own words, as every replay does when no model saw it first. A text
   joined to a file turn is that turn's: a dispatch of it again is answered handled.

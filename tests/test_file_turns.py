@@ -658,13 +658,21 @@ async def test_words_after_two_files_go_with_the_second_though_the_first_starts_
         monkeypatch.setattr(stand.queue, "read_ended", lambda row: row["id"] == first)
         await stand.files.tick()
         assert spoken_to(stand) == [(10, ["of the first"])]
-        assert await stand.text("and this one?", message_id=13) is True  # it waits on
+        [waits] = stand.conn.execute("SELECT joined_to FROM host_message WHERE message_id = 13")
+        assert waits["joined_to"] is None
     await stand.intake.process_files()
     for _ in range(5):
         await asyncio.sleep(0)
     monkeypatch.setattr(stand.queue, "read_ended", lambda row: True)
     await stand.files.tick()
     assert spoken_to(stand) == [(10, ["of the first"]), (12, ["and this one?"])]
+
+
+async def test_a_file_of_the_first_message_itself_is_no_later_one(stand):
+    """A second file of one message is known by an id of Core's own (PART_STRIDE), and may still be journaled."""
+    await stand.take_only(message_id=10)
+    assert stand.intake.file_coming(MEMBER, 13, None, after=9) is True
+    assert stand.intake.file_coming(MEMBER, 13, None, after=10) is False
 
 
 @pytest.mark.parametrize("why", ["cancelled", "read for too long", "someone else's", "in another topic"])
