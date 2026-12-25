@@ -764,3 +764,24 @@ def test_a_migrations_data_steps_import_nothing_of_klepas_own():
                 assert node.level == 0, path.name
                 names = [str(node.module)]
             assert not [name for name in names if name.split(".")[0] == "klepa_core"], path.name
+
+
+def test_v58_leaves_every_mark_of_a_day(tmp_path, monkeypatch, make_config):
+    """#964: a table for a part of a day, empty; a day marked before stays done for all its hours."""
+    conn = db.connect(tmp_path / "core.db")
+    with monkeypatch.context() as older:
+        older.setattr(db, "_v58", lambda conn: None)
+        assert db.migrate(conn) == 58
+    db.seed(conn, make_config())
+    with pytest.raises(sqlite3.OperationalError):
+        conn.execute("SELECT * FROM hour_done")
+    item = matters.new_item(conn, space_id="shared", created_by="owner", text="pill", on_date=date(2027, 1, 15),
+                            rule=Rule("daily"), todo=True, now=1.0)  # fmt: skip
+    matters.close(conn, item, "2027-01-15", "owner", 2.0)
+    before = [tuple(row) for row in conn.execute("SELECT * FROM item_done")]
+
+    assert db.migrate(conn) == 58
+
+    assert [tuple(row) for row in conn.execute("SELECT * FROM item_done")] == before
+    assert conn.execute("SELECT COUNT(*) FROM hour_done").fetchone()[0] == 0
+    assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 58
