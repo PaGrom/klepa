@@ -209,6 +209,15 @@ class _Out:
     arrived: bool = False  # Telegram has one of them
 
 
+@dataclass(frozen=True)
+class _Unheard:
+    """The end of a run said that something failed (#1018)."""
+
+    since: float  # by `mono`, for the wait
+    at: float  # by the clock, for the ledger
+    refused: bool  # by Telegram
+
+
 class AdapterServer:
     def __init__(
         self,
@@ -274,7 +283,7 @@ class AdapterServer:
         self._job_failures: dict[str, str] = {}  # how a job's last attempt that ended failed, until the job is over
         self._attempts: dict[str, int] = {}  # the latest attempt of each run, as the plugin counts them
         self._out: dict[str, _Out] = {}  # what left of the newest INTERNAL_KEEP runs (#1018)
-        self._unheard: dict[str, tuple[float, bool]] = {}  # failed sends: heard of when, and whether Telegram refused
+        self._unheard: dict[str, _Unheard] = {}  # failed sends the plugin has not told of yet
 
     async def serve_forever(self, stop: asyncio.Event) -> None:
         ensure_private_dir(self.path.parent)
@@ -808,7 +817,9 @@ class AdapterServer:
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": True}  # only the run whose reply failed: never "the chat's last answer" (1b-2b re-review)
         self._between.pop(run_id, None)
-        self._unheard.pop(run_id, None)
+        unheard = self._unheard.get(run_id)
+        if unheard is not None and not (unheard.refused and message["success"]):  # else another part arrived
+            del self._unheard[run_id]
         self._out_of(run_id).arrived |= message["success"]
         if self.slow is not None:
             self.slow.ended(ANSWER + run_id, through=message["success"])
@@ -838,7 +849,11 @@ class AdapterServer:
         if gone or self.turns.nothing_arrived(run_id, boot_id, refused=refused, one_message=one_message):
             if self.turns.reopen(run_id, refused=refused, one_message=one_message) is not None:
                 self.events.log("turn_reopened", None)
-        elif self.turns.leave(run_id):
+        else:
+            self._left(run_id)
+
+    def _left(self, run_id: str, at: float | None = None) -> None:
+        if self.turns.leave(run_id, at):
             self.events.log("answer_unsure", None)
             asked = self.turns.asked(run_id)
             if asked is not None and self.run_ended is not None:  # no other answer comes that Core's lines could follow
@@ -852,27 +867,29 @@ class AdapterServer:
 
     def send_ended(self, run_id: str, *, refused: bool) -> None:
         """#1018: a run Core made itself ended with an error, which may be that its answer did not leave; `refused`:
-        Telegram did not take it. What the plugin says of the send counts. But OpenClaw's delivery queue may take itself
-        for empty, and then it tells of no send any more: Core waits for so long only (`settle_sends`)."""
+        Telegram did not take it. What the plugin says of the send counts. But OpenClaw's delivery queue may fall
+        silent, and then it tells of no send any more: Core waits for so long only (`settle_sends`)."""
         if not self.turns.send_failed(run_id):
-            self._unheard[run_id] = (self.mono(), refused)
+            self._unheard[run_id] = _Unheard(self.mono(), self.turns.clock(), refused)
 
     def settle_sends(self) -> None:
         """A failed send the plugin did not tell of in time is taken as if it had: refused in one message, the answer is
         made again; else the person may have it, or a part, and is told so. An error of a run that let no answer out, or
         whose answer arrived, was of no send."""
         now = self.mono()
-        for run_id, (since, refused) in list(self._unheard.items()):
-            if now - since < (UNHEARD_REFUSED_SECONDS if refused else UNHEARD_SECONDS):
+        for run_id, failed in list(self._unheard.items()):
+            if now - failed.since < (UNHEARD_REFUSED_SECONDS if failed.refused else UNHEARD_SECONDS):
                 continue
             del self._unheard[run_id]
             out = self._out.get(run_id, _Out())
-            if not refused and (out.replies == 0 or out.arrived):
+            if not failed.refused and (out.replies == 0 or out.arrived):
                 continue
             try:
-                self.events.log("send_unheard", {"refused": refused})
-                nobody = refused and out.replies == 1 and out.whole  # of several messages the first may have arrived
-                self._send_failed(run_id, self.boots.boot_id or "", refused=nobody, one_message=nobody)
+                self.events.log("send_unheard", {"refused": failed.refused})
+                if failed.refused and out.replies == 1 and out.whole:  # of several messages the first may have arrived
+                    self._send_failed(run_id, self.boots.boot_id or "", refused=True, one_message=True)
+                else:
+                    self._left(run_id, failed.at)
             except Exception:  # one run's trouble must not end the link
                 log.exception("settling a run's send failed")
 

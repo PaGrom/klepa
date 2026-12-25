@@ -431,10 +431,10 @@ class TurnRegistry:
             return True
         return refused or (one_message and run_id in self._send_refused) or row["boot_id"] != boot_id
 
-    def leave(self, run_id: str) -> bool:
+    def leave(self, run_id: str, at: float | None = None) -> bool:
         """The person may have the answer whose send failed, or a part of it (#922, #698): their message counts as
-        answered, for a second answer beside the first is worse than a word (`Ledger.unsure`). False: told before, no
-        message of a person's, or one that a later run answers."""
+        answered, for a second answer beside the first is worse than a word (`Ledger.unsure`). `at`: when it failed, if
+        not now. False: told before, no message of a person's, or one that a later run answers."""
         self._given_up.discard(run_id)
         self._send_refused.pop(run_id, None)
         if self.send_failed(run_id):
@@ -442,9 +442,10 @@ class TurnRegistry:
         now = self.clock()
         with transaction(self.conn):
             self.conn.execute(
-                "UPDATE host_run SET send_failed_at = ?, ended_at = COALESCE(ended_at, ?), succeeded = 0 "
-                "WHERE run_id = ?",
-                (now, now, run_id),
+                # a part told to have arrived since is not the whole of it: `Ledger.unsure` goes by which was later
+                "UPDATE host_run SET send_failed_at = MAX(?, COALESCE(reply_sent_at, 0)), "
+                "ended_at = COALESCE(ended_at, ?), succeeded = 0 WHERE run_id = ?",
+                (now if at is None else at, now, run_id),
             )
             row = self.conn.execute(
                 "SELECT m.id FROM host_run r JOIN host_message m ON m.id = r.host_message_id WHERE r.run_id = ? "

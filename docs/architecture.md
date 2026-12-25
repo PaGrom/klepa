@@ -2411,18 +2411,21 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   all when the person wrote again since the failure, or a later answer of their chat arrived.
 
   **When nobody tells of it** (#1018). The plugin hears how a send of Core's own run ended from OpenClaw's delivery
-  queue, which looks at a failed one again some seconds later. That queue may take itself for empty while an entry waits
-  in it, when a look and a new entry fall together. Then it tells of no send any more. But the end of the run told Core
-  that something failed (`AdapterServer.send_ended`), so Core waits for the plugin only so long, and then acts as if it
+  queue, which looks at a failed one again some seconds later. Sometimes that queue falls silent, and tells of no send
+  any more. Why is not proved: it can take itself for empty while an entry waits in it, when a look and a new entry fall
+  together, and a look that hangs would do the same. But the end of the run told Core that something failed (`AdapterServer.send_ended`), so Core waits for the plugin only so long, and then acts as if it
   had spoken (`settle_sends`, `send_unheard` in the log):
   - *Telegram refused it:* after half a minute. OpenClaw does not send such an entry again, so no second answer can come.
     The plugin says of each reply whether it leaves as one message (`one_message` of `turn_reply`): a single one is made
     again, or the person is told, and of any other they get the line of an uncertain answer.
   - *Any other error:* after half an hour, for OpenClaw's own five tries take 23 minutes. The person gets that line too,
-    and no second answer. Nothing is done when the run let no answer out, or when the answer was told to have arrived.
+    and no second answer, also of a turn that failed and whose words were on their way. The failure counts from the end
+    of the run, so nobody is told who wrote again in the half hour. Nothing is done when the run let no answer out, or
+    when the answer was told to have arrived.
 
   What the plugin says in between counts, and what it says later changes nothing. A gateway that starts anew reads the
-  queue afresh and tells of what it finds, so Core's wait ends with the old one.
+  queue afresh and tells of what it finds, so Core's wait ends with the old one. The wait is kept in memory only: when
+  Core alone starts anew in it, under a gateway that lives on, nobody tells of that send (#1021).
 
 ```mermaid
 flowchart TD
@@ -2430,7 +2433,8 @@ flowchart TD
   E["the end of Core's own run: an error"] --> H{"does the plugin tell how the send ended,<br/>within 30 s of a refusal by Telegram,<br/>within 30 min of any other error?"}
   H -->|"yes, it failed"| F
   H -->|"yes, it arrived"| Y["the person has the answer"]
-  H -->|"no, and an answer was let out"| N
+  H -->|"no: one message that Telegram refused"| T
+  H -->|"no: any other answer that was let out"| M
   H -->|"no, and there was none"| Q["the ledger's ten minutes"]
   N -->|"it never left, one message that Telegram<br/>refused, or only words of failure"| T{"whose run<br/>was it?"}
   N -->|"its gateway died under it"| D["OpenClaw's own run: the replay answers<br/>Core's: the ledger's ten minutes"]

@@ -878,6 +878,7 @@ async def core_run_ends(channel, *replies, refused):
     adapter_server.mono = lambda: now[0]
     row = channel_row(adapter_server, journal, 1, 10, "hi")
     run = f"replay-{row}"
+    await adapter.heartbeat()  # its gateway lives
     adapter_server.turns.preregister(run, adapter.boot_id, row)
     conn.execute("UPDATE host_message SET replayed_at = 5")
     for one_message in replies:
@@ -990,6 +991,47 @@ async def test_a_part_refused_behind_one_that_arrived_is_told_of(channel):
     kinds = EventLog(conn).kinds()
     assert "answer_unsure" in kinds
     assert "turn_reopened" not in kinds
+
+
+async def test_so_is_one_whose_other_part_is_told_to_have_arrived_later(channel):
+    """`turn_sent` of the first part, behind the end of the run that says the second was refused."""
+    adapter_server, adapter, conn, _ = channel
+    _, run, now = await core_run_ends(channel, True, True, refused=True)
+    await adapter.send("turn_sent", run_id=run, success=True, message_id="7")
+    now[0] += UNHEARD_REFUSED_SECONDS
+    adapter_server.settle_sends()
+    kinds = EventLog(conn).kinds()
+    assert "answer_unsure" in kinds
+    assert "turn_reopened" not in kinds
+    late = conn.execute("SELECT send_failed_at >= reply_sent_at FROM host_run WHERE run_id = ?", (run,)).fetchone()[0]
+    assert late  # else the ledger takes the answer for arrived
+
+
+@pytest.mark.parametrize("errors", [(False, True), (True,)])
+async def test_an_error_beside_an_answer_makes_no_second_one(channel, errors):
+    """Words of failure count as no answer, but the reply before them was one. And of a broken connection nobody knows
+    whether the words arrived: the one line, for both."""
+    adapter_server, adapter, conn, _ = channel
+    row, run, now = await core_run_ends(channel, refused=None)
+    for error in errors:
+        await adapter.send("turn_reply", run_id=run, error=error, one_message=True)
+    adapter_server.send_ended(run, refused=False)
+    now[0] += UNHEARD_SECONDS
+    adapter_server.settle_sends()
+    assert answered(conn, row)
+    assert "answer_unsure" in EventLog(conn).kinds()
+
+
+async def test_the_send_failed_when_its_run_ended_not_when_core_gave_up_waiting(channel):
+    """So the ledger says nothing to a person who wrote again in between (`Ledger.unsure`)."""
+    adapter_server, _, conn, _ = channel
+    clock = [2000.0]
+    adapter_server.turns.clock = lambda: clock[0]
+    _, run, now = await core_run_ends(channel, True, refused=False)
+    now[0] += UNHEARD_SECONDS
+    clock[0] += UNHEARD_SECONDS
+    adapter_server.settle_sends()
+    assert conn.execute("SELECT send_failed_at FROM host_run WHERE run_id = ?", (run,)).fetchone()[0] == 2000.0
 
 
 async def test_a_run_that_let_no_answer_out_is_no_unheard_send(channel):
