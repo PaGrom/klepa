@@ -1095,6 +1095,7 @@ def reads(stand, monkeypatch, over):
 
 @pytest.mark.parametrize("taken", [True, False], ids=["a batch", "only taken"])
 async def test_a_press_waits_for_no_file(stand, monkeypatch, taken):
+    """As it always did when it could start at once; the tests below are of one that could not."""
     replay = stand.replay()
     one_talk(stand, replay)
     reads(stand, monkeypatch, False)
@@ -1144,13 +1145,22 @@ async def test_a_press_the_gateway_did_not_take_yet_is_left_out_of_the_files_tur
     assert [call["message"] for call in stand.calls[1:]] == ["Tomorrow"]
 
 
-async def test_after_days_an_old_press_does_not_go_with_a_file(stand, monkeypatch):
-    """Nothing would answer it, so its person is told (host/skipped.py)."""
+async def test_after_days_an_old_press_is_told_unanswered_and_does_not_go_with_a_file(stand, core_db, monkeypatch):
+    replay = stand.replay()
+    one_talk(stand, replay)
+    skipped = resume_of(stand, core_db[0])
     reads(stand, monkeypatch, False)
     await stand.photo()
     pressed(stand)
-    row = stand.conn.execute("SELECT * FROM host_message WHERE source_update_id = 77").fetchone()
-    assert stand.intake.goes_with_files(row) is False
+    stand.later(2 * 86_400)
+    with transaction(stand.conn):
+        assert skipped.at_resume(stand.clock() - 2 * 86_400, stand.clock()) == 1
+    missed = stand.conn.execute("SELECT kind FROM host_message WHERE missed_at IS NOT NULL").fetchall()
+    assert [row["kind"] for row in missed] == ["text"]
+    reads(stand, monkeypatch, True)
+    await replay.tick()
+    await stand.files.tick()
+    assert ["Tomorrow" in call["message"] for call in stand.calls] == [False]
 
 
 async def test_words_before_a_file_do_not_go_with_the_file_before_them(stand):
