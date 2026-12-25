@@ -1,6 +1,7 @@
 """One module's process (#635): it lists its tools, answers calls, and whatever else it does harms nobody."""
 
 import asyncio
+import ctypes
 import json
 import logging
 import os
@@ -97,6 +98,35 @@ async def test_what_it_finds_around_it(tmp_path, monkeypatch):
     }
     assert (cwd, argv) == (f"{data}/work/deep", [f"--data={data}/x", "$HOME"])
     assert (tmp_path / "data" / "demo" / "1").stat().st_mode & 0o777 == 0o700
+
+
+def started_with(pid):
+    """What every program of this user can read of a process: its arguments and its environment, as they were given
+    to it when it started."""
+    libc = ctypes.CDLL(None)
+    size, out = ctypes.c_size_t(1 << 20), ctypes.create_string_buffer(1 << 20)
+    assert libc.sysctl((ctypes.c_int * 3)(1, 49, pid), 3, out, ctypes.byref(size), None, 0) == 0
+    return out.raw[: size.value].decode("utf-8", "replace")
+
+
+async def test_what_its_person_linked_stands_in_no_list_of_processes(tmp_path):
+    secret = 'pass "word"\n\u00e9 \\ $HOME'
+    body = """
+        def call(name, args, id):
+            return text(json.dumps([dict(os.environ), sys.argv[1:], __file__, __name__]))
+    """
+    server = {"args": ["${PLUGIN_ROOT}/server.py", "--x"], "env": {"KLEPA_KEY": "of the bundle", "MODE": "a"}}
+    linked = {"KLEPA_KEY": secret, "PATH": "/else"}
+    async with started(tmp_path, body, server=server, env=linked) as process:
+        env, argv, file, name = json.loads((await look(process)).text)
+        seen = started_with(process.pid)
+    assert env["KLEPA_KEY"] == secret  # as the module's guide says: in its environment
+    assert (env["PATH"], env["MODE"]) == ("/usr/bin:/bin", "a")  # Core's own names stay Core's
+    assert (argv, file, name) == (["--x"], os.path.realpath(tmp_path / "bundle" / "server.py"), "__main__")
+    assert "server.py" in seen
+    assert "PLUGIN_DATA" in seen
+    assert "KLEPA_KEY" not in seen
+    assert "word" not in seen
 
 
 async def test_a_link_it_left_in_its_folder_is_not_followed(tmp_path):

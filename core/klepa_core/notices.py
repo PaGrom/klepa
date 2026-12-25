@@ -30,11 +30,12 @@ from .events import EventLog
 from .filing import _KEPT, DOCUMENTS, FRESH_SECONDS, _age, paid_since, still_closed
 from .gatekeeper.outbox import Outbox
 from .host.turns import JOB_PREFIX
-from .kept import brief, day_word, days, nested, span, timeless, times
+from .kept import brief, day_word, days, names_day, nested, span, timeless, times
 from .locale import Locale, birth_words, month_words
 from .periods import end_day
 from .recurrence import in_quiet_hours
 from .reminders import NO_ACTION, ReminderRefused, Reminders
+from .still_says import share_a_word
 
 PAY_ACTION = "pay:"
 WAIT_SECONDS = 180  # after the sender's last fresh filing
@@ -81,19 +82,29 @@ _UNFILED = f"""
     FROM recent WHERE COALESCE(reading_failed, extraction_failed, filing_failed) IS NOT NULL
     ORDER BY received_at, message_id
 """
-# an item made for a record since it came: in a thing the record is in, from a fact of it, or in the turn that answered
-# it; not one the failed filing itself added, which nobody was told of
+# an item made for a record since it came: from a fact of it, or in the turn that answered it; not one the failed filing
+# itself added, which nobody was told of
 _MADE = """
     SELECT 1 FROM item i WHERE i.id NOT IN (SELECT item_id FROM filing_effect WHERE kind = 'added')
     AND (i.fact_key IN (SELECT key FROM fact WHERE source_evidence_id = :record
             AND space_id IN ('shared', 'personal:' || :sender))
-        OR (i.created_at >= :since AND i.matter_id IN (SELECT matter_id FROM matter_record WHERE evidence_id = :record))
         OR i.id IN (SELECT m.item_id FROM host_message_item t JOIN host_run h ON h.host_message_id = t.host_message_id
             JOIN reminder m ON m.run_id = h.run_id WHERE t.evidence_id = :record)
         OR (i.created_by = :sender AND EXISTS (SELECT 1 FROM host_message_item t JOIN host_run h
             ON h.host_message_id = t.host_message_id WHERE t.evidence_id = :record
             AND i.created_at BETWEEN h.registered_at AND COALESCE(h.ended_at, h.expires_at))))
     LIMIT 1
+"""
+# or in a thing the record is in. `own`: a thing made since, with nothing but what came in the same message. Any other
+# may be about something else too, so there the item has to be on a day the record names, with a word in common (#983)
+_MADE_IN_ITS_THING = """
+    SELECT i.text, i.on_date, i.end_date, m.created_at >= :since AND NOT EXISTS (
+            SELECT 1 FROM matter_record o WHERE o.matter_id = m.id AND o.evidence_id != :record AND NOT EXISTS (
+                SELECT 1 FROM host_message_item a JOIN host_message_item b ON b.host_message_id = a.host_message_id
+                WHERE a.evidence_id = :record AND b.evidence_id = o.evidence_id)) AS own
+    FROM matter_record r JOIN matter m ON m.id = r.matter_id JOIN item i ON i.matter_id = m.id
+    WHERE r.evidence_id = :record AND i.created_at >= :since
+    AND i.id NOT IN (SELECT item_id FROM filing_effect WHERE kind = 'added')
 """
 _TOLD_SQL = ", ".join(f"'{kind}'" for kind in TOLD)
 LOOP_SECONDS = 30.0
@@ -493,7 +504,7 @@ class Notices:
                 continue
             sender = str(row["authenticated_subject"])
             made = {"record": row["id"], "since": now - age, "sender": sender}
-            if self.conn.execute(_MADE, made).fetchone() is None:
+            if self.conn.execute(_MADE, made).fetchone() is None and not self._made_in_its_thing(made):
                 senders.setdefault(sender, []).append(row)
         sent = 0
         for sender, rows in senders.items():
@@ -509,6 +520,27 @@ class Notices:
             except Exception as exc:
                 self._set_aside(sender, [str(row["id"]) for row in rows], exc)
         return sent
+
+    def _made_in_its_thing(self, made: Mapping[str, Any]) -> bool:
+        rows = self.conn.execute(_MADE_IN_ITS_THING, made).fetchall()
+        if not rows or any(row["own"] for row in rows):
+            return bool(rows)
+        facts = (
+            "SELECT field_value, statement FROM fact WHERE source_evidence_id = :record AND field_kind LIKE 'date%' "
+        )
+        facts += "AND superseded_by IS NULL"
+        dates = self.conn.execute(facts, made).fetchall()
+        named = {str(row["field_value"]) for row in dates}
+        pages = self.conn.execute("SELECT text FROM evidence_text WHERE evidence_id = :record", made)
+        letter = "\n".join(str(row[0]) for row in pages)
+        said = [letter, *(str(row["statement"]) for row in dates)]
+        for row in rows:
+            for day in {row["on_date"], row["end_date"]} - {None}:
+                with suppress(ValueError):  # a day that is none holds no line back
+                    its_day = day in named or names_day(letter, date.fromisoformat(day))
+                    if its_day and share_a_word(str(row["text"]), said):
+                        return True
+        return False
 
     def _told_unfiled(self, record: str) -> bool:
         return bool(
