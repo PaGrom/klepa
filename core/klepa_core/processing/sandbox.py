@@ -298,9 +298,14 @@ class Sandbox:
                 )
 
 
+def end_group(pid: int) -> None:
+    """It may have ended by itself a moment ago. Until that is asked about, macOS says "not permitted" of it."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pid, signal.SIGKILL)
+
+
 async def _kill(process: asyncio.subprocess.Process) -> None:
-    with contextlib.suppress(ProcessLookupError):
-        os.killpg(process.pid, signal.SIGKILL)
+    end_group(process.pid)
     await process.wait()
 
 
@@ -376,8 +381,7 @@ async def stop_module(process: asyncio.subprocess.Process) -> None:
     """Ends it whatever it is doing. The caller has stopped reading: what it wrote and nobody read is thrown away here,
     since asyncio calls a process ended only once its output is read to the end."""
     if process.returncode is None:  # of one that ended by itself, the number may be another program's by now
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGKILL)
+        end_group(process.pid)
     if process.stdout is not None:
         while await process.stdout.read(1 << 16):
             pass
