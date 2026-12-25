@@ -47,7 +47,7 @@ from xdist.scheduler import LoadScheduling
 from helpers import free_gateway_port, query, wait_until
 from klepa_core import app as core_app
 from klepa_core.forgetting import ASKED
-from klepa_core.host import forgetsearch, reference, sessions
+from klepa_core.host import forgetsearch, reference, sessions, workspaces
 from klepa_core.host import runtime as rt
 from klepa_core.host.gateway import NOT_LOADED
 
@@ -341,8 +341,9 @@ def _notes_gone(call: sessions.Call, layout: reference.HostLayout) -> bool:
         lines = {text.split("\n")[-1] for text in texts if text}  # one of each: a file leaves the index as a whole
         for path in notes:
             path.unlink()
-        if notes:  # OpenClaw answers nobody from a workspace it knew with something in it and finds empty
-            (workspace / "memory").mkdir(mode=0o700, exist_ok=True)
+        # nothing here is a loss: neither to OpenClaw, nor to the next Core, which would tell the owner (#969)
+        workspaces.make_notes_folder(workspace)
+        workspaces._seen(workspace).unlink(missing_ok=True)
         until = time.monotonic() + SETTLE_SECONDS
         for line in lines:
             params = {"agentId": workspace.name.removeprefix("workspace-"), "query": line[:ASKED], "minScore": 0}

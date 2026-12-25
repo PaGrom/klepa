@@ -4795,7 +4795,7 @@ flowchart LR
   - The command, from the repo's root: `PYTHONPATH=tests .venv/bin/python -m exam signin|dry|run|judge [dialogue ...]`. To examine an older build, copy `tests/exam` into a worktree of it. The exit code is 0 when all passed, 1 when one failed, 2 when the run was stopped.
 - **When the live suites run** (the owner, 2026-12-05):
   - A pull request that changes the host (`core/klepa_core/host/`, the adapter plugin, the gateway's config or OpenClaw's version) runs the gateway suite's tests for what it changes, plus the smoke set: `-m smoke`, seven tests, a few minutes. The smoke set checks that the gateway passes the gate and answers, that a model refusing the token stops the host at the gate, that the model has only Core's tools, that a person's text reaches the model with Core's instruction, that a stored file is found through a signed tool, that Core restarts under a running gateway, and that a memory flush's note is found by the member's fresh session and not by another member's (G8).
-  - All four files (171 tests) took 44 minutes on four workers in three calls, before they shared one call and more tests took a kept gateway (2026-12-25). In one call they should take about half an hour; this is reckoned from the tests' own times, not measured yet. A table at the end of a live run says where each test's time went: the wait for its turn to start, the state it prepares, the gateway's start and the gate, the test itself, its end. It runs at each stage's acceptance, and before a large or risky host change: OpenClaw's version, the gateway's config or the adapter plugin.
+  - All four files, then 171 tests, took 44 minutes on four workers in three calls, before they shared one call and more tests took a kept gateway (2026-12-25). In one call they should take about half an hour; this is reckoned from the tests' own times, not measured yet. A table at the end of a live run says where each test's time went: the wait for its turn to start, the state it prepares, the gateway's start and the gate, the test itself, its end. It runs at each stage's acceptance, and before a large or risky host change: OpenClaw's version, the gateway's config or the adapter plugin.
   - A pull request that changes the readers or the sandbox runs the readers suite.
   - Not on every step.
 
@@ -4836,8 +4836,8 @@ flowchart LR
     provider that refused it for a while. No turn or job may be open, and no chat the gateway owner's; then Core stops, and only then are the
     sessions emptied, so nothing new begins. After any other test it is stopped, and the next one starts its own.
   - *The members' notes* are deleted between two tests, and the next one begins only when OpenClaw's search finds none
-    of them. An empty `memory` folder stays: a workspace that had something in it and is empty now, OpenClaw takes
-    for a lost one and answers nobody from it (#969).
+    of them. To OpenClaw and to the next Core this is no loss (#969): the `memory` folder stays, and Core's mark that it
+    saw a note there goes, or the owner of the next test would read that the notes are gone.
   - *Who does not ask for it:* mostly a test of the start, the gate or a sign-in; one that looks for a member's real
     name or id in all that OpenClaw stored or sent; one that needs a tab or a conversation OpenClaw does not know yet, or
     leaves one broken; and one with another model or search. It has a gateway of its own, and the kept one goes first:

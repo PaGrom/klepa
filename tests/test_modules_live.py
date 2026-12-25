@@ -504,7 +504,7 @@ async def test_klepas_question_is_the_only_message(stand_args, fake_model, tmp_p
         return fakemodel.Call("klepa__module", {"tool": "demo_link", "args": args})
 
     fake_model.script = silent
-    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path, connect=IMAP)) as live:
+    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path, connect=IMAP), kept=True) as live:
         await ready(live)
         before = len(live.sent())
         live.telegram.add_text(MEMBER, "LINK my mailbox someone@gmial.com")

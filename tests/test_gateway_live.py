@@ -2247,7 +2247,7 @@ async def test_channel_a_member_whose_notes_were_deleted_by_hand_is_answered(
         return fakemodel.Say("ABOUT THE FILE" if re.search(r"record ev\w+", request.human) else "done")
 
     fake_model.script = script
-    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+    async with channel_readers_stand(stand_args, fake_model, tmp_path, kept=True) as live:
         await channel_open(live)
         workspace = live.cfg.host_dir / f"workspace-m{standins.stored(live.cfg.core_db_path)['member']}"
         said = lambda text: live.sent().count(text)  # noqa: E731
