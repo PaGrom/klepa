@@ -4,6 +4,7 @@ sends nothing new stays free, and so does a simple order of the person's own. #8
 reach a thing that reminds somebody else only."""
 
 from datetime import date
+from datetime import time as time_of_day
 
 import pytest
 
@@ -15,7 +16,7 @@ from test_filing_turn import fb, filing_run  # noqa: F401  (fb is a fixture)
 from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture box needs)
 from test_one_message import EVERY_HOUR, WAITS, a_letter, press, sent
 from test_own_change import BREAD
-from test_plan_tools import at, box, rows  # noqa: F401  (box is a fixture)
+from test_plan_tools import at, box, rows, texts  # noqa: F401  (box is a fixture)
 from test_tools import store
 
 STEERED = "what does this letter say?"
@@ -413,3 +414,105 @@ def test_nor_does_the_line_with_no_next_time_give_the_new_one(box):  # noqa: F81
     [line] = rows(box[0].conn, "SELECT payload FROM outbound WHERE idempotency_key LIKE 'reminder_changed%'")
     assert "buy bread" in line[0]
     assert "cheese" not in line[0]
+
+
+# ---- two calls in place of one --------------------------------------------------------------------------------------
+def test_what_is_added_to_a_letters_words_brings_them_along_no_more(box):  # noqa: F811
+    """The thing has the letter's words already, its reminder not: "and milk too" is not all that would be new to it."""
+    bread(box)
+    change(box, {"text": "pay account 1234", "remind": [{"for": "member", "time": "16:00"}]})
+    turn(box, OWNER, "run-3", "and milk too", 31)
+    with pytest.raises(ToolRefused, match=ANEW):
+        change(box, {"text": "pay account 1234 and milk"}, "run-3")
+    assert kept(box) == AS_IT_WAS
+    answer = change(box, {"text": "pay account 1234 and milk", "remind": [{"for": "member", "time": "16:00"}]}, "run-3")
+    assert WAITS in [one["status"] for one in answer["reminders"]]
+    assert kept(box) == AS_IT_WAS
+
+
+def test_a_now_that_came_is_not_set_anew_in_a_letters_words(box):  # noqa: F811
+    """Renamed while nothing was to come, then given a later day: the member would get the new words."""
+    bread(box, thing=BREAD | {"todo": False, "time": "now", "remind": [{"for": "member", "time": "now"}]})
+    sent(box)
+    change(box, {"text": "pay account 1234"})
+    with pytest.raises(ToolRefused, match=ANEW):
+        change(box, {"date": "2027-01-16", "time": "10:00"})
+    assert [one for one in rows(box[0].conn, "SELECT text FROM reminder") if one != ("buy bread",)] == []
+
+
+def test_a_later_day_alone_is_free_after_it(box):  # noqa: F811
+    """What stands keeps its words, so nothing new goes with it."""
+    bread(box)
+    change(box, {"text": "pay account 1234", "remind": [{"for": "member", "time": "16:00"}]})
+    turn(box, OWNER, "run-3", "move it to tomorrow", 31)
+    change(box, {"date": "2027-01-16"}, "run-3")
+    assert kept(box) == [("buy bread", "2027-01-16", "16:00")]
+
+
+# ---- when the thing is ----------------------------------------------------------------------------------------------
+def said_to(box, chat):  # noqa: F811
+    return [text for to, text in texts(box[0].conn, "reminder:") if to == chat]
+
+
+MOVED = {"date": "2027-01-16", "time": "10:00", "text": "pay account 1234"}
+THE_DAY_BEFORE = {"remind": [{"for": "member", "days_before": 1, "time": "15:00"}]}
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_the_one_that_stands_tells_the_old_day_of_the_thing(box, again):  # noqa: F811
+    bread(box)
+    change(box, MOVED | THE_DAY_BEFORE)
+    if again:  # the second question keeps what the first one knew
+        change(box, MOVED | THE_DAY_BEFORE)
+    sent(box, after=8 * 3600)
+    [text] = said_to(box, MEMBER)
+    assert "buy bread" in text
+    assert "16.01" not in text
+    assert "10:00" not in text
+
+
+def test_a_thing_with_a_day_ahead_keeps_it_in_the_line(box):  # noqa: F811
+    thing = BREAD | {"date": "2027-01-18", "time": "12:00", "remind": [{"for": "both", "days_before": 1}]}
+    bread(box, who=MEMBER, thing=thing)
+    change(box, {"date": "2027-01-17", "time": "10:00", "remind": [{"for": "both", "days_before": 1}]})
+    at(box, 2027, 1, 17, 12, 0, 5)
+    box[0].reminders.step()
+    [text] = said_to(box, MEMBER)
+    assert "18.01 12:00" in text
+
+
+def test_one_that_moved_since_tells_the_new_day(box):  # noqa: F811
+    """The button is still there, but the person moved the reminder with the thing in a turn that read nothing."""
+    bread(box)
+    change(box, MOVED | THE_DAY_BEFORE)
+    box[0].reminders.move("owner", 1, date(2027, 1, 16), time_of_day(9), True, night_ok=False, first_at=None)
+    at(box, 2027, 1, 16, 9, 0, 5)
+    box[0].reminders.step()
+    assert "10:00" in said_to(box, MEMBER)[-1]
+
+
+# ---- a meaning of its own made of the person's words ----------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("said", "old", "new"),
+    [
+        ("remind her again in 15 minutes", "give 1 ml", "give 15 ml"),
+        ("at 15", "give 1 ml", "give 15 ml"),
+        ("something without aspirin", "give paracetamol", "give paracetamol, aspirin"),
+        ("Can you read what it says about account 1234?", "buy bread", "buy bread, account 1234"),
+    ],
+)
+def test_words_said_of_something_else_are_no_new_text(said, old, new):
+    assert not only_says(said, old, new)
+
+
+@pytest.mark.parametrize(
+    ("said", "old", "new"),
+    [
+        ("milk without sugar", "buy bread", "buy bread, milk without sugar"),
+        ("make it 15 ml", "give 1 ml", "give 15 ml"),
+        ("no, 3 loaves", "buy 2 loaves", "buy 3 loaves"),
+        ("Can you add account 1234?", "buy bread", "buy bread, account 1234"),
+    ],
+)
+def test_nor_do_these_cost_a_press(said, old, new):
+    assert only_says(said, old, new)

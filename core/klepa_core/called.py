@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import difflib
 import functools
+import itertools
 import re
 import unicodedata
 from collections.abc import Sequence
@@ -265,7 +266,10 @@ def _wished(said: str) -> list[str]:
     clauses = []
     for sentence in _SENTENCE.split(_unlinked(said)):
         words = _words(sentence)
-        if "?" in sentence and not _has(words, "can") and not any(word.startswith(_asking()) for word in words):
+        if "?" in sentence and (
+            _has(words, "about")  # "can you read what it says about 1234?"
+            or not (_has(words, "can") or any(word.startswith(_asking()) for word in words))
+        ):
             continue
         clauses += [clause for clause in _CLAUSE_OF_TEXT.split(sentence) if not _refused(_words(clause))]
     return clauses
@@ -293,13 +297,29 @@ def _is_said(bit: str, said: Sequence[str]) -> bool:
     return bit in said
 
 
+def _beside(bits: Sequence[str], at: int) -> list[str]:
+    return [bits[near] for near in (at - 1, at + 1) if 0 <= near < len(bits)]
+
+
+def _number_said(after: Sequence[str], at: int, wish: Sequence[str]) -> bool:
+    """A number is said of what stands beside it: "in 15 minutes" gives no "15 ml"."""
+    near = [bit for nth, bit in enumerate(wish) if bit == after[at] for bit in _beside(wish, nth)]
+    return any(_is_said(bit, near) for bit in _beside(after, at))
+
+
 def only_says(said: str, old: str, new: str) -> bool:
     """#793: whether a new text differs from the old one by the person's own words alone ("and milk too": "buy bread
     and milk"), so that nothing of it can come from a document. What is new in it they said, in no mere question and
     in nothing they refused; what is gone they said too, or it made way for what they said: a number for a number, never
     a "not". A miss costs a press."""
     before, after = _bits(old), _bits(new)
-    wish = [bit for clause in _wished(said) for bit in _bits(clause)]
+    without = {one[0] for one in _table("without")}
+    wish = []
+    for clause in _wished(said):
+        bits = _bits(clause)
+        if without.isdisjoint(after):  # "something without aspirin" asks for no aspirin
+            bits = list(itertools.takewhile(lambda bit: bit not in without, bits))
+        wish += bits
     spoken = _bits(_unlinked(said))
     small = {one[0] for one in _table("also") if len(one) == 1}
     for change, i, j, k, m in difflib.SequenceMatcher(None, before, after, autojunk=False).get_opcodes():
@@ -307,6 +327,8 @@ def only_says(said: str, old: str, new: str) -> bool:
             continue
         added = [bit for bit in after[k:m] if bit not in small]
         if not all(_is_said(bit, wish) for bit in added):
+            return False
+        if any(_has_digit(after[at]) and not _number_said(after, at, wish) for at in range(k, m)):
             return False
         numbers = any(_has_digit(bit) for bit in added)
         for bit in before[i:j]:
