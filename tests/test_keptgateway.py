@@ -18,6 +18,7 @@ import keptgateway
 import test_gateway_live
 from helpers import MEMBER, OWNER
 from klepa_core import db
+from klepa_core.host import gateway as gw
 from klepa_core.host import reference, standins, workspaces
 from klepa_core.host import runtime as rt
 
@@ -355,13 +356,13 @@ async def test_only_a_start_that_ran_out_of_time_is_called_slow(monkeypatch):
     ended = asyncio.get_running_loop().create_future()
     ended.set_result(None)
 
-    async def start(*states, core=running, runs=1, kept=False):
+    async def start(*states, core=running, runs=1, last_exit=None, kept=False):
         monkeypatch.setitem(keptgateway.SPENT, "kept", kept)
         rows = [{"state": state, "reason": reason} for state, reason in states]
         live = SimpleNamespace(
             cfg=None,
             core=core,
-            agent=lambda: SimpleNamespace(runs=runs),
+            agent=lambda: gw.AgentState(loaded=True, last_exit=last_exit, runs=runs),
             states=lambda: rows,
             state=lambda: rows[-1]["state"] if rows else None,
         )
@@ -378,4 +379,24 @@ async def test_only_a_start_that_ran_out_of_time_is_called_slow(monkeypatch):
     assert not await start(("STARTING", None), ("RUNNING", None))  # it was up, and the channel stayed closed
     assert not await start(("STARTING", None), ("RUNNING", None), ("HOLD", "silent"))
     assert not await start(("STOPPED", "no_heartbeat"), runs=2)  # launchd brought it back: it died on the way
+    assert not await start(("STARTING", None), last_exit=0)  # it ended by itself, and launchd leaves it
+    assert await start(("STOPPED", "no_heartbeat"), last_exit=0)  # Core ended that one
     assert await start(("STARTING", None), runs=2, kept=True)  # what a kept one had before is no death
+
+
+@pytest.mark.parametrize(
+    ("runs", "kept", "dead"),
+    [
+        ([], False, False),
+        ([0, 1, 1], False, False),
+        ([0, 1, 2], False, True),
+        ([2], False, True),
+        ([1, 1, 2], True, True),
+        ([3, 3], True, False),
+        ([3, 0, 1], True, False),  # Core loaded it anew for another config
+        ([3, 1, 2], True, True),
+        ([3, 0, 2], True, True),
+    ],
+)
+def test_a_gateway_that_died_on_the_way_is_seen_by_launchds_count(runs, kept, dead):
+    assert test_gateway_live.died([(count, False) for count in runs], kept) is dead

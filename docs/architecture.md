@@ -4856,8 +4856,8 @@ flowchart LR
     still coming up then, or given up by Core only for its time (`supervisor.NOT_UP`), was SLOW: the test has checked
     nothing yet, so it runs once more by itself. The run's last line counts such tests ("1 started again"), and a
     section of its own gives each one's seconds, states and log. Any other end of a start says "the start FAILED" and
-    stands: a refusal, a gateway that was up before, and one whose process died on the way (launchd brings it back, and
-    Core sees only a start out of time). A second slow start stands too, and so does a test's own failure. The smoke
+    stands: a refusal, a gateway that was up before, and one whose process ended on the way, by launchd's count of its starts
+    or its exit code (Core sees only a start out of time). A second slow start stands too, and so does a test's own failure. The smoke
     test within a family's limits never runs again.
 
 ```mermaid
