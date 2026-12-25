@@ -13,6 +13,7 @@ import json
 import sqlite3
 import time
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -83,6 +84,9 @@ class Outbox:
         self.bot = bot
         self.on_failed = on_failed  # an original that will not go out: the person who asked for it hears so
         self.on_blocked: Callable[[str], object] | None = None  # a member newly blocked the family bot
+        # asked before a send is tried again, with its key and since when it waits: None, it goes; a time to wait for;
+        # or why it never goes any more (its last_error)
+        self.before_retry: Callable[[str, float], float | str | None] = lambda key, since: None
         self.slow: SlowSends | None = None  # #999: where a slow time of Telegram's is noticed
         self._wake = asyncio.Event()
         # one-bot mode (2026-12-13): the service part's sends go into the owner's System tab, or carry `mark`
@@ -296,6 +300,14 @@ class Outbox:
             is not None
         )
 
+    def _goes_again(self, row: sqlite3.Row) -> bool:
+        answer = self.before_retry(row["idempotency_key"], datetime.fromisoformat(row["created_at"]).timestamp())
+        if isinstance(answer, str):
+            self._set(row["id"], "FAILED", last_error=answer)
+        elif answer is not None:
+            self._set(row["id"], "RETRY_WAIT", next_attempt_at=answer)
+        return answer is None
+
     def error(self, key: str) -> str | None:
         """Why the send or edit of this key failed, once it did."""
         row = self.conn.execute(
@@ -325,15 +337,6 @@ class Outbox:
             ).rowcount
             == 1
         )
-
-    def give_up(self, prefix: str, before: str) -> int:
-        """Sends Telegram has refused for now ever since `before`: they have lost their sense. They count as
-        undelivered, so the owner reads to whom (health.UNDELIVERED)."""
-        return self.conn.execute(
-            "UPDATE outbound SET state='FAILED', last_error='late', updated_at=? WHERE state='RETRY_WAIT' "
-            "AND last_error='TooManyRequests' AND idempotency_key LIKE ? AND created_at < ?",
-            (utc_now_iso(), prefix + "%", before),
-        ).rowcount
 
     async def _send_in_tab(self, chat_id: int, payload: dict[str, Any], purpose: str) -> dict[str, Any]:
         """The service part's send (one-bot mode): into its tab, made again once when Telegram says it is gone (the
@@ -396,6 +399,10 @@ class Outbox:
         ).fetchall()
         confirmed = 0
         for row in rows:
+            if row["state"] == "RETRY_WAIT" and not self._goes_again(row):
+                if self.slow is not None:
+                    self.slow.ended(f"{self.bot}:{row['id']}", through=False)
+                continue
             with transaction(self.conn):
                 claimed = self.conn.execute(
                     "UPDATE outbound SET state='SENDING', attempts=attempts+1, updated_at=? "

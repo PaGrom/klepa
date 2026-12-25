@@ -45,10 +45,12 @@ class Stand:
         return [(row["kind"], json.loads(row["data"])) for row in rows]
 
     def remind(self, **kw):
-        fields = {"rule": Rule("once"), "until_done": False} | kw
+        fields = {
+            "rule": Rule("once"), "until_done": False, "at": time(10), "exact": True, "night_ok": False
+        } | kw  # fmt: skip
         self.reminders.create(
-            creator="owner", recipients=["owner"], text="take the pill", start=date(2027, 1, 15), at=time(10),
-            exact=True, night_ok=False, private=False, run_id=None, **fields,
+            creator="owner", recipients=["owner"], text="take the pill", start=date(2027, 1, 15), private=False,
+            run_id=None, **fields,
         )  # fmt: skip
         self.now = datetime(2027, 1, 15, 10, 0, 1, tzinfo=ZONE).timestamp()
 
@@ -236,6 +238,64 @@ async def test_a_reminder_refused_for_a_day_is_given_up_and_the_owner_can_see_it
     assert count == 1
     kinds = [row[0] for row in stand.conn.execute("SELECT kind FROM event_log")]
     assert kinds.count("reminder_undelivered") == 1
+
+
+def refuse(fake_tg, times=1, retry_after=60):
+    fake_tg.fail("sendMessage", status=429, description="Too Many Requests", retry_after=retry_after, times=times)
+
+
+@pytest.mark.parametrize("what", ["done", "done by a mark alone", "moved", "cancelled"])
+async def test_a_refused_reminder_no_longer_wanted_never_comes(stand, fake_tg, what):
+    refuse(fake_tg)
+    stand.remind(until_done=True)
+    await stand.work(1)
+    [row] = stand.conn.execute("SELECT id, item_id FROM reminder").fetchall()
+    if what == "done":
+        stand.reminders.done_item("owner", int(row["item_id"]), None, undo=False)
+    elif what == "done by a mark alone":  # whoever writes it, and whether or not they think of the outbox
+        stand.conn.execute(
+            "INSERT INTO item_done(item_id, occurrence, done_by, done_at) "
+            "SELECT ?, item_occurrence, 'owner', ? FROM reminder_firing",
+            (row["item_id"], stand.now),
+        )
+    elif what == "moved":
+        stand.reminders.move("owner", int(row["id"]), date(2027, 1, 16), time(11))
+    else:
+        stand.reminders.cancel("owner", int(row["id"]))
+    await stand.work(3, seconds=60)
+    assert (pills(fake_tg), stand.states()) == ([], [("FAILED", "withdrawn")])
+
+
+async def test_a_refused_reminder_gives_way_to_the_next_occurrence(stand, fake_tg):
+    refuse(fake_tg, retry_after=24 * 3600 - 60)
+    stand.remind(rule=Rule("daily"))
+    await stand.work(1)
+    stand.now = datetime(2027, 1, 16, 10, 0, 1, tzinfo=ZONE).timestamp()
+    await stand.work(2)
+    assert len(pills(fake_tg)) == 1
+    assert [state for state, _ in stand.states()] == ["FAILED", "CONFIRMED"]
+
+
+@pytest.mark.parametrize(
+    ("exact", "night_ok", "refused", "comes"),
+    [
+        (False, False, 300, (8, 0)),  # flexible: not at night
+        (True, False, 300, (23, 3)),  # an exact time, some minutes late: it still counts
+        (True, False, 7200, (8, 0)),  # hours late: nobody is woken by it
+        (True, True, 7200, (0, 58)),  # the person allowed the night
+    ],
+)
+async def test_a_refused_reminder_keeps_the_night_rule(stand, fake_tg, exact, night_ok, refused, comes):
+    refuse(fake_tg, retry_after=refused)
+    stand.remind(at=time(22, 58), exact=exact, night_ok=night_ok)
+    stand.now = datetime(2027, 1, 15, 22, 58, 1, tzinfo=ZONE).timestamp()
+    for _ in range(11 * 60):
+        await stand.work(1, seconds=60)
+        if pills(fake_tg):
+            break
+    came = datetime.fromtimestamp(stand.now - 60, ZONE)
+    assert (came.hour, came.minute) in (comes, (comes[0], comes[1] + 1))
+    assert len(pills(fake_tg)) == 1
 
 
 # ---- the wiring -----------------------------------------------------------------------------------------------------

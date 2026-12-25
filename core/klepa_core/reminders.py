@@ -58,6 +58,7 @@ WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", 
 SAY_WAIT_SECONDS = 120.0  # Core's line waits this long for the model's answer to join, then goes alone
 ENDED_WAIT_SECONDS = 30.0  # and this long once the run has ended (#548), as a draft's PDF does
 CATCH_UP_SECONDS = 24 * 3600.0  # later than this, an occurrence has lost its sense
+NIGHT_LATE_SECONDS = 3600.0  # an exact time shortly before the night that could not be sent still comes for so long
 LATE_MARK_SECONDS = 5 * 60.0  # later than this, the reminder says how late it is
 TICK_SECONDS = 1.0
 # stage 4b, part 1 (the owner, 2026-12-04): a reminder comes again until someone marks it done
@@ -150,6 +151,7 @@ class Reminders:
         self.events = events
         self.clock = clock
         self.wake = asyncio.Event()
+        outbox.before_retry = self.before_retry
         # 2026-12-18: each message of a firing is written by a turn as it fires (host/voice.py); off, the template goes
         self.words = False
         self.words_wake: Callable[[], None] = lambda: None
@@ -2429,14 +2431,33 @@ class Reminders:
             self.outbox.enqueue_text(f"{row['idempotency_key']}:again", int(row["chat_id"]), text)
         return len(rows)
 
-    def give_up_late(self) -> int:
-        """One Telegram has refused for a day has lost its sense (#999), as an occurrence that late has. The owner's
-        list of undelivered messages names it."""
-        before = datetime.fromtimestamp(self.clock() - CATCH_UP_SECONDS, UTC).isoformat(timespec="milliseconds")
-        given_up = self.outbox.give_up("reminder:", before)
-        if given_up:
-            self.events.log("reminder_undelivered", {"messages": given_up})
-        return given_up
+    def before_retry(self, key: str, since: float) -> float | str | None:
+        """Whether a reminder that could not be sent `since` then goes now (#999, `Outbox.before_retry`): never when
+        it is done, moved, cancelled, or its next occurrence came; nor after a day, as an occurrence that late (the
+        owner's list of undelivered messages names it). At night it waits for the morning, unless the person allowed
+        the night, or its time was exact and is not an hour ago."""
+        kind, _, rest = key.partition(":")
+        if kind != "reminder":
+            return None
+        row = self.conn.execute(
+            f"SELECT f.version AS fired, {FIRING_OPEN} AS waits, r.version, r.state, r.exact, r.night_ok, "
+            "EXISTS (SELECT 1 FROM reminder_firing n WHERE n.reminder_id = f.reminder_id AND n.id > f.id "
+            "AND n.state = 'sent') AS newer "
+            "FROM reminder_firing f JOIN reminder r ON r.id = f.reminder_id WHERE f.id = ?",
+            (int(rest.split(":")[0]),),
+        ).fetchone()
+        gone = row is None or row["state"] == "cancelled" or row["fired"] != row["version"]
+        if gone or not row["waits"] or row["newer"]:
+            return "withdrawn"
+        late, now = self.clock() - since, self._now()
+        if late > CATCH_UP_SECONDS:
+            self.events.log("reminder_undelivered", None)
+            return "late"
+        if not in_quiet_hours(now, self.quiet, self.zone) or row["night_ok"]:
+            return None
+        return (
+            None if row["exact"] and late <= NIGHT_LATE_SECONDS else quiet_end(now, self.quiet, self.zone).timestamp()
+        )
 
     def _still_wanted(self, key: str) -> bool:
         """The send's reminder is not cancelled or moved since, and its occurrence still makes sense (the final
@@ -2461,7 +2482,6 @@ class Reminders:
         self.fire_due()
         self.repeat_due()
         self.retry_unknown()
-        self.give_up_late()
         self.say_unsaid()
         if self.words:
             self.fall_back_due()
