@@ -423,3 +423,24 @@ def test_a_short_number_is_known_by_the_word_beside_it(text, told):
 )
 def test_whether_words_of_the_record_tell_it(text, fact, told):
     assert tells(text, fact) is told
+
+
+@pytest.mark.parametrize(
+    ("statement", "named"),
+    [
+        ("The dentist is on 2027-01-20", True),
+        ("The check-up is on 20 January 2027", False),  # nothing says that it is this one
+    ],
+)
+def test_a_day_kept_private_of_a_thing_only_renamed(fb, statement, named):  # noqa: F811
+    """The second review: the letter leaves no trace in it, and it stands on the very day."""
+    turn(fb, OWNER, "run-00", "for both of us", 8)
+    others = [call(fb, "plan", {"text": text, "date": "2027-01-20"} | BOTH, run_id="run-00")["id"]
+              for text in ("Granny's birthday", "The January sale")]  # fmt: skip
+    visit = loose(fb)
+    renamed(fb, visit)
+    day = {"record": "ev-doc", "page": 1, "statement": statement, "quote": "20 January 2027", "about": "Klepa Test",
+           "field": "date", "value": "2027-01-20", "private": True}  # fmt: skip
+    say = call(fb, "remember", day).get("say") or ""
+    assert (f"{visit} (" in say) is named
+    assert not [one for one in others if f"{one} (" in say]

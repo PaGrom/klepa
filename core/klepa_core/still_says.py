@@ -11,7 +11,7 @@ from datetime import date
 
 from .kept import names_day
 from .knowledge import TELLING_DIGITS, Said, _backs, normalize, of_its_record
-from .locale import day_glue
+from .locale import common_words, day_glue, month_words, weekday_words
 from .matters import household_bill, item_visible
 from .originals import stems
 
@@ -63,6 +63,13 @@ def _beside(text: str, numbers: Collection[str]) -> set[str]:
 def _same_word(one: str, other: str) -> bool:
     """In another form, or cut short ("tel" of "telephone")."""
     return bool(_forms(one) & _forms(other)) or one.startswith(other) or other.startswith(one)
+
+
+def _names(text: str) -> set[str]:
+    """The words that may name a thing, in their forms: no small or everyday one, and none of a day."""
+    small = common_words() | day_glue() | month_words().keys() | weekday_words()
+    words = {word for word in _WORD.findall(normalize(text)) if len(word) > 3 and word.isalpha()}
+    return {form for word in words - small for form in _forms(word)}
 
 
 def tells(text: str, fact: Said) -> bool:
@@ -126,7 +133,8 @@ def still_says(
             "SELECT text FROM reminder WHERE item_id = ? AND state = 'active' ORDER BY id", (item["id"],)
         )
         texts = [str(item["text"]), *(str(row[0]) for row in reminds)]
-        dated = linked and (fact.kind or "").startswith("date") and item["on_date"] == fact.value
+        dated = (fact.kind or "").startswith("date") and item["on_date"] == fact.value
+        dated = dated and (linked or bool(_names(texts[0]) & _names(fact.statement)))
         said = (text for text in texts if _says(text, fact, linked=linked) or (that_day and _called_so(text, fact)))
         told = texts[0] if dated else next(said, None)
         if told is not None:
