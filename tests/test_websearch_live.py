@@ -68,17 +68,19 @@ async def told(live, person=MEMBER):
     return next(text for text in live.sent() if text.startswith("TOLD: "))
 
 
-def stored(cfg):
-    """The member's messages as OpenClaw keeps them."""
+def stored(live):
+    """The member's messages of this test as OpenClaw keeps them."""
+    cfg = live.cfg
     agent = member_session(cfg, MEMBER).split(":")[1]
     store = reference.layout_of(cfg).state_dir / "agents" / agent / "agent" / "openclaw-agent.sqlite"
     with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as conn:
-        rows = stored_events(conn.execute("SELECT event_json, event_zstd FROM transcript_events").fetchall())
+        mine = "SELECT event_json, event_zstd FROM transcript_events WHERE created_at >= ?"
+        rows = stored_events(conn.execute(mine, (live.began * 1000,)).fetchall())
     return [row["message"] for row in rows if row.get("type") == "message"]
 
 
-def results(cfg):
-    return [message for message in stored(cfg) if message.get("toolName") == "web_search"]
+def results(live):
+    return [message for message in stored(live) if message.get("toolName") == "web_search"]
 
 
 def denied(cfg):
@@ -86,8 +88,8 @@ def denied(cfg):
     return [json.loads(row["data"])["host_sha256"] for row in rows]
 
 
-def assert_stubs(cfg):
-    found = results(cfg)
+def assert_stubs(live):
+    found = results(live)
     assert found
     for message in found:
         assert message["content"] == [{"type": "text", "text": "web_search"}]
@@ -114,9 +116,9 @@ async def test_what_brave_is_sent(stand_args, fake_model, key):  # noqa: F811
         assert "Germany" not in asked.values()
         sent = json.dumps(asked)
         assert not [word for word in ("de-DE", "private.example", "2026-01-01") if word in sent], sent
-        assert_stubs(live.cfg)
+        assert_stubs(live)
         # the model's own answer repeats it, and is kept as any answer: nothing else may hold it
-        assert not [m for m in stored(live.cfg) if m["role"] != "assistant" and FOUND in json.dumps(m)]
+        assert not [m for m in stored(live) if m["role"] != "assistant" and FOUND in json.dumps(m)]
 
 
 async def test_what_was_found_is_in_no_transcript_and_no_plain_file_of_the_host(stand_args, fake_model, key):  # noqa: F811
@@ -133,7 +135,7 @@ async def test_what_was_found_is_in_no_transcript_and_no_plain_file_of_the_host(
         await ready(live)
         await told(live)
         assert any(FOUND in raw.decode() for raw in fake_model.raw)
-        assert FOUND not in json.dumps(stored(live.cfg))
+        assert FOUND not in json.dumps(stored(live))
         held = []
         for path in live.cfg.host_dir.rglob("*"):
             with contextlib.suppress(OSError):  # a socket, or a file gone meanwhile
@@ -149,7 +151,7 @@ async def test_a_search_goes_only_to_brave_through_cores_proxy(stand_args, fake_
         answer = await told(live)
         assert "error" in answer.lower() or "fail" in answer.lower(), answer  # what the model was told
         assert set(denied(live.cfg)) == {hashlib.sha256(b"api.search.brave.com").hexdigest()[:12]}
-        assert_stubs(live.cfg)
+        assert_stubs(live)
         rows = query(live.cfg, "SELECT person_id, query, refused FROM web_search_log")
         assert [tuple(row) for row in rows] == [("member", "tide tables", None)]
         # the tool as the gateway describes it to the model, within its share of the prompt's budget
@@ -175,7 +177,7 @@ async def test_a_query_with_a_number_never_leaves(stand_args, fake_model, key): 
         await ready(live)
         assert REASONS["digits"] in await told(live)
         assert denied(live.cfg) == []
-        assert_stubs(live.cfg)
+        assert_stubs(live)
 
 
 async def test_the_gateway_starts_with_no_key(stand_args, fake_model, no_brave):  # noqa: F811

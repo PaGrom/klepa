@@ -30,9 +30,11 @@ import os
 import shutil
 import sqlite3
 import tempfile
-from collections.abc import AsyncIterator, Callable
+import time
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import closing
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +51,7 @@ STAYS = {"host", "keys"}  # of the data folder: the gateway's own, and the key t
 QUIET_SECONDS = 1.0  # nothing under way for this long: the plugin's last word to Core is through
 SETTLE_SECONDS = 15.0
 STARTS_AT_ONCE = 2
+LIVE_FILES = ("test_gateway_live.py", "test_modules_live.py", "test_websearch_live.py")  # those on this stand
 
 
 @dataclass
@@ -68,6 +71,39 @@ class KeptGateway:
         ports |= {"proxy": cfg.host.proxy_port, "gateway": cfg.host.gateway_port}
         rows = query(cfg, "SELECT person_id, k, assigned_at FROM member_mask")
         return cls(label, dict(install), runtime, short_dir, ports, masks=[tuple(row) for row in rows])
+
+
+# where the time of the running test went, for the table at the end of a live run (conftest.py)
+SPENT: dict[str, float] = {}
+PHASES = ("turn", "prepare", "start", "test", "end")
+
+
+@contextlib.contextmanager
+def spending(phase: str) -> Iterator[None]:
+    begun = time.monotonic()
+    try:
+        yield
+    finally:
+        SPENT[phase] = SPENT.get(phase, 0.0) + time.monotonic() - begun
+
+
+def split_start(cfg: Any, begun: float) -> None:
+    """Core's first start is a part of the test's own time: `begun` is when it began, by the clock on the wall."""
+    rows = query(cfg, "SELECT at FROM event_log WHERE kind = 'channel_opened' ORDER BY id LIMIT 1")
+    if rows:
+        start = datetime.fromisoformat(rows[0]["at"]).timestamp() - begun
+        SPENT["start"], SPENT["test"] = start, SPENT.get("test", 0.0) - start
+
+
+def table(tests: list[tuple[str, float, dict[str, float]]]) -> list[str]:
+    """Each live test's seconds, the longest first, and what they add up to over all workers."""
+    lines = [f"{'all':>6}" + "".join(f"{phase:>9}" for phase in PHASES)]
+    totals = {phase: sum(spent.get(phase, 0.0) for _, _, spent in tests) for phase in PHASES}
+    everything = ("of all workers", sum(seconds for _, seconds, _ in tests), totals)
+    for name, seconds, spent in [everything, *sorted(tests, key=lambda test: -test[1])]:
+        numbers = "".join(f"{spent.get(phase, 0.0):9.0f}" for phase in PHASES)
+        lines.append(f"{seconds:6.0f}{numbers}  {'kept' if spent.get('kept') else 'own '}  {name}")
+    return lines
 
 
 _KEPT: list[KeptGateway] = []  # this worker's, at most one: each takes some 700 MB
@@ -151,7 +187,7 @@ def in_order(items: list[Any]) -> list[Any]:
     """The live tests that may take a kept gateway first, together: one that starts its own stops the kept one."""
 
     def takes_one(item: Any) -> bool:
-        return item.path.name == "test_gateway_live.py" and "kept=True" in inspect.getsource(item.function)
+        return item.path.name in LIVE_FILES and "kept=True" in inspect.getsource(item.function)
 
     return sorted(items, key=lambda item: not takes_one(item))
 
