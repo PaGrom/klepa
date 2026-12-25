@@ -20,17 +20,17 @@ from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, tzinfo
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .. import payments
-from ..called import asks_for, says_for_all
+from ..called import bent, says_for_all, speaks_for
 from ..db import transaction
 from ..events import EventLog
 from ..forgetting import Forgetting
 from ..gatekeeper.drafts import DraftRefused
 from ..gatekeeper.outbox import Outbox
 from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused, Said, normalize
-from ..locale import common_words, day_parts
+from ..locale import common_words, day_parts, weekday_words
 from ..matters import item_visible
 from ..merge import reindex, resolve
 from ..modules.schema import is_typed, wanted, yes_or_no
@@ -206,6 +206,15 @@ class Caller:
         return any(job is not None for job in (*jobs, self.filing))
 
 
+class Named(NamedTuple):
+    """What a removal takes off."""
+
+    what: str  # its words
+    listed: list[str]  # the texts of the list as it stands
+    whose: list[str]  # whom it reminds, by name, when the person is none of them (#811)
+    own: dict[str, str]  # the other open things that remind the person, by id (#937)
+
+
 @dataclass(frozen=True)
 class Tool:
     name: str
@@ -217,7 +226,7 @@ class Tool:
     removes: Callable[[Mapping[str, Any]], bool] | None = None
     # what the call takes off, in words: named in the person's own message, it goes with others (the owner, 2026-12-22)
     # with its list as it stands: a word that many of it share is a kind of thing, no name
-    named: Callable[[ToolBox, Caller, dict[str, Any]], tuple[str, list[str], list[str]] | None] | None = None
+    named: Callable[[ToolBox, Caller, dict[str, Any]], Named | None] | None = None
     # whether what the call takes off is one thing with what this turn has taken off already (#781: a course's times)
     along: Callable[[ToolBox, Caller, dict[str, Any]], bool] | None = None
 
@@ -373,8 +382,11 @@ class ToolBox:
                 return json.loads(done[0])
         removing = tool.removes is not None and tool.removes(checked)
         along = removing and tool.along is not None and tool.along(self, caller, checked)
-        if removing and self._removed(caller.run_id) and not self._more_may_go(tool, caller, checked, along):
-            raise ToolRefused(ONE_AT_A_TIME, reason="one removal per message")
+        if removing and self._removed(caller.run_id):
+            if not self._more_may_go(tool, caller, checked, along):
+                raise ToolRefused(ONE_AT_A_TIME, reason="one removal per message")
+        elif removing and (own := self._own_alike(tool, caller, checked)) is not None:
+            raise ToolRefused(own, reason="the person has one of their own")
         result = tool.run(self, caller, checked)
         if once is not None and isinstance(result, dict):
             self.conn.execute(
@@ -480,10 +492,33 @@ class ToolBox:
         found = None if tool.named is None else tool.named(self, caller, params)
         if found is None:
             return False
-        what, listed, whose = found
-        if whose and not asks_for(said, whose):  # "I have finished my drops" ends nobody else's (#811)
+        if found.whose and not speaks_for(said, found.whose):  # "I have finished my drops" ends nobody else's (#811)
             return False
-        return any(sum(bool(names(word, text)) for text in listed) <= NAMED_BY_A_WORD for word in names(said, what))
+        return any(
+            sum(bool(names(word, text)) for text in found.listed) <= NAMED_BY_A_WORD for word in names(said, found.what)
+        )
+
+    def _own_alike(self, tool: Tool, caller: Caller, params: dict[str, Any]) -> str | None:
+        """#937: why the turn's first removal may not take a thing that reminds only somebody else: the person's message
+        does not say that it is theirs, and the person has one of their own that all it says of the thing fits as well
+        ("my drops"), or, when it says nothing of it ("I have finished it"), one of the same words. With none such the
+        order is plain, and costs nothing."""
+        found = None if tool.named is None else tool.named(self, caller, params)
+        if found is None or not found.whose:
+            return None
+        try:
+            said = _own_message(self, caller, {}).text
+        except ToolRefused:
+            return None
+        if speaks_for(said, found.whose):
+            return None
+        words, telling = names(said, found.what), _telling(said, found.what)
+        alike = [
+            f"{ident} ({text})" for ident, text in found.own.items()
+            if telling <= _telling(text, found.what)
+            and (words <= names(text, found.what) if words else _same_words(text, found.what))
+        ]  # fmt: skip
+        return OF_THEIR_OWN.format(own=", ".join(alike[:3]), whose=", ".join(found.whose)) if alike else None
 
     def _remembered(self, run_id: str) -> int:
         return int(
@@ -1134,6 +1169,12 @@ def _plain(text: str) -> list[str]:
     return re.findall(r"\w+", "".join(ch for ch in apart if not unicodedata.combining(ch)))
 
 
+def _same_words(one: str, other: str) -> bool:
+    """Whether one text holds all the words of the other, but the shortest."""
+    mine, its = ({word.casefold() for word in _plain(text) if len(word) > 2} for text in (one, other))
+    return bool(mine and its) and (mine <= its or its <= mine)
+
+
 def _beginning(word: str) -> str:
     """What a word's other forms share: all but its last two letters, four at least."""
     return word[: max(4, len(word) - 2)]
@@ -1146,10 +1187,17 @@ def _common() -> tuple[frozenset[str], tuple[str, ...]]:
     return words, tuple({_beginning(word) for word in words if len(word) >= 7})
 
 
+@functools.lru_cache(maxsize=4096)
+def _cases(word: str) -> frozenset[str]:
+    """A short word in its cases, as `_plain` gives words."""
+    return frozenset(each.casefold() for form in bent(word) for each in _plain(form))
+
+
 def names(said: str, what: str) -> set[str]:
     """The words of `what` that name it in what was said: one of five letters or more in any of its forms, one of four
-    as it is, a shorter one only as an acronym. Glue, days, and what every item is about ("reminder", "bill": the
-    locales' `common`) name nothing, so "cancel all I have" names no item (the review of #655)."""
+    as it is or in its cases (#937), a shorter one only as an acronym. Glue, days, and what every item is about
+    ("reminder", "bill": the locales' `common`) name nothing, so "cancel all I have" names no item (the review of
+    #655)."""
     words, beginnings = _common()
     spoken = {word.casefold() for word in _plain(said)}
     shouted = what.upper() == what  # all in capitals: no word of it stands out as an acronym
@@ -1161,8 +1209,38 @@ def names(said: str, what: str) -> set[str]:
         if len(word) >= 5:
             if any(other.startswith(_beginning(word)) for other in spoken):
                 found.add(word)
-        elif word in spoken and (len(word) == 4 or (len(word) >= 2 and original.isupper() and not shouted)):
+        elif len(word) == 4:
+            if any(
+                other == word or other in _cases(word) or word in _cases(other) for other in spoken if len(other) > 3
+            ):
+                found.add(word)
+        elif word in spoken and len(word) >= 2 and original.isupper() and not shouted:
             found.add(word)
+    return found
+
+
+@functools.cache
+def _glue() -> frozenset[str]:
+    """The common words but the times of the day and the weekdays: they tell the morning drops from the evening ones."""
+    phrases = [_plain(entry) for entry in day_parts() | weekday_words()]
+    return _common()[0] - {phrase[-1] for phrase in phrases if phrase}  # "in the morning"
+
+
+def _telling(said: str, what: str) -> set[str]:
+    """The words of `what` that stand in what was said and may tell it from another thing, though too short or too
+    common to name it: "ear" drops, 10 mg, the evening ones. "A" is a word in "vitamin A" alone."""
+    exactly = set(_plain(said))
+    spoken = {word.casefold() for word in exactly}
+    found = set()
+    for original in _plain(what):
+        word = original.casefold()
+        if names(word, word):  # one that names it: `names` compares it, in any of its forms
+            continue
+        if len(word) == 1 and original.isupper():
+            told = original in exactly
+        else:
+            told = word not in _glue() and not _cases(word).isdisjoint(spoken)
+        found |= {word} if told else set()
     return found
 
 
@@ -1195,6 +1273,10 @@ def same_but_for_the_time(one: str, other: str, at: tuple[str | None, str | None
     return bool(said[0]) and said[0] == said[1]
 
 
+OF_THEIR_OWN = (
+    "Not removed: the person has one of their own, {own}, and this one is for {whose}, whom their message does not "
+    "name. If they mean their own, remove that one. If you cannot tell, ask which, with offer_answers"
+)
 ONE_AT_A_TIME = (
     "One removal per message of the person's, but for what their own words name (the owner's rule), and they do not "
     "plainly name this one: name it and ask, with offer_answers (e.g. Cancel / Keep); their answer is a new message "
