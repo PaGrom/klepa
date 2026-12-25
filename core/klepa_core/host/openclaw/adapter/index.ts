@@ -1997,23 +1997,29 @@ export class Masker {
     for (const [name, klepa] of [...this.names].sort((a, b) => b[0].length - a[0].length)) {
       next = next.replace(pattern(EDGE_BEFORE + escaped(name) + EDGE_AFTER, "gu"), klepa);
     }
-    // every member's current last name first, then the ones read before; a past one that would take another
-    // member's current name is left out (review of #507: a daughter's maiden name is her mother's name)
+    // every member's current last name first, then the ones read before; a past one that is another member's current
+    // name is left out (review of #507: a daughter's maiden name is her mother's name): each one's pattern takes the
+    // other. One that only resembles it is masked, or nothing else would cover it (#709)
     const current = rows.map((row) => row.last_name.trim()).filter((last) => last !== "");
     for (const row of rows) if (row.last_name.trim() !== "") next = next.replace(lastNamePattern(row.last_name.trim()), surnameOf(row));
     for (const row of rows) {
       for (const last of (row.last_names ?? []).map((name) => name.trim())) {
-        if (last === "" || current.some((name) => name.match(lastNamePattern(last)) !== null)) continue;
+        const same = (name: string) => name.search(lastNamePattern(last)) >= 0 && last.search(lastNamePattern(name)) >= 0;
+        if (last === "" || current.some(same)) continue;
         next = next.replace(lastNamePattern(last), surnameOf(row));
       }
     }
-    // usernames: what message_received saw, then past ones, then current ones, each later one winning
+    // usernames: what message_received saw, then past ones, then current ones, each later one winning; of two past ones
+    // the first, as Core lists who left after the current members (#709)
     const usernames = new Map(this.usernames);
     const currentUsernames = new Set(rows.map((row) => row.username.trim().toLowerCase()).filter((name) => name !== ""));
+    const past = new Set<string>();
     for (const row of rows) {
       for (const username of (row.usernames ?? []).map((name) => name.trim().toLowerCase())) {
         const live = this.usernames.get(username);
         if (username === "" || currentUsernames.has(username) || (live !== undefined && live !== userOf(row))) continue;
+        if (past.has(username)) continue;
+        past.add(username);
         usernames.set(username, userOf(row));
       }
     }

@@ -3136,7 +3136,7 @@ the provider. First names go through, as the owner chose (spec §13):
 - **A member who left** (#703) stays in the table, after the current ones: old conversations, notes and facts name them
   still. Their id, name and index come from `core.db`, which keeps the row of everyone who was ever a member. Telegram
   is not asked about them; the last names and usernames they were read with go as past ones, so a current member with
-  the same surname keeps it. Someone who left before the indexes were stored gets one, and only their id is masked, as
+  the same surname keeps it, and so does one who had the same username before (#709). Someone who left before the indexes were stored gets one, and only their id is masked, as
   no name of theirs was kept.
 - **Stable stand-ins** (#494, `host/standins.py`). OpenClaw keeps text written with stand-ins (sessions, and with
   #494 each member's memory and learned skills), so a member's `k` is stored in `core.db` (`member_mask`) and never
@@ -3145,7 +3145,8 @@ the provider. First names go through, as the owner chose (spec §13):
   with no table beside such folders (a snapshot from before it) is not numbered by order either. An index is never
   reused, and a member who returns gets theirs back. Every form a member was read with is kept (`member_mask_form`):
   an old last name or username still masks to the same stand-in, unless it is another member's current one (a
-  daughter's maiden name may be her mother's name), and a stand-in whose name was cleared unmasks to the last form
+  daughter's maiden name may be her mother's name: each of the two names fits the other's pattern; a past name that only
+  resembles a current one is masked as its own, #709), and a stand-in whose name was cleared unmasks to the last form
   read. Core works the table out at each refresh; the heartbeat serves it from memory.
 - **What the plugin learns itself.** `message_received` names the sender's Telegram name (first and last joined) and
   username. A member's name of two words or more maps to their name in Klepa, and their username to their stand-in.

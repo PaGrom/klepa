@@ -4098,6 +4098,36 @@ test("masks: one member's past last name never takes another member's current on
   assert.equal(masker.mask("ask @mum"), "ask @user2");
 });
 
+test("masks: a past last name that only resembles a current one is masked too (#709)", () => {
+  const masker = new Masker();
+  const current = { ...ROW, last_name: "Smithers" };
+  const left = { ...ROW, id: "333333", stand_in: "member2", name: "Bob", last_name: "", username: "", last_names: ["Smithe"] };
+  masker.setTable([current, left]); // who left has past forms alone (#703)
+  assert.equal(masker.mask("Smithe, Smithes and Smithers"), "Surname2, Surname2 and Surname1");
+  assert.equal(masker.unmaskReply("Surname2 and Surname1"), "Smithe and Smithers");
+  // a short current name is matched whole: a past one a letter longer is another name
+  masker.setTable([{ ...current, last_name: "Kova" }, { ...left, last_names: ["Kovac"] }]);
+  assert.equal(masker.mask("Kova and Kovac"), "Surname1 and Surname2");
+  // the longer of the two is the one of who left
+  masker.setTable([{ ...current, last_name: "Smithe" }, { ...left, last_names: ["Smithersen"] }]);
+  assert.equal(masker.mask("Smithe and Smithersen"), "Surname1 and Surname2");
+});
+
+test("masks: a last name whose current one covers it stays with who has it now (#507, #709)", () => {
+  const masker = new Masker();
+  const left = { ...ROW, id: "333333", stand_in: "member2", last_name: "", username: "", last_names: ["Smithso"] };
+  masker.setTable([{ ...ROW, last_name: "Smithson" }, left]); // each one's pattern takes the other's name
+  assert.equal(masker.mask("Smithson, Smithso"), "Surname1, Surname1");
+});
+
+test("masks: a username two members had before is a current member's, not one's who left (#709)", () => {
+  const masker = new Masker();
+  const now = { ...ROW, username: "fresh", usernames: ["shared"] };
+  const left = { ...ROW, id: "333333", stand_in: "member2", last_name: "", username: "", usernames: ["shared", "gone"] };
+  masker.setTable([now, left]); // Core lists who left after the current ones
+  assert.equal(masker.mask("ask @shared, @gone, @fresh"), "ask @user1, @user2, @user1");
+});
+
 test("masks: a past username never takes one another member is seen with live", () => {
   const masker = new Masker();
   masker.setTable([{ ...ROW, username: "", usernames: ["shared"] }, { ...ROW, id: "333333", stand_in: "member2", username: "" }]);
