@@ -2921,7 +2921,7 @@ def _item_named(box: ToolBox, caller: Caller, params: dict[str, Any]) -> tools.N
     ]
     own = {} if not whose else {
         f"i{one}": str(row["text"]) for one, row in seen.items()
-        if one != ident and row["state"] == "open" and caller.person_id in _reminded(box, one)
+        if row["state"] == "open" and caller.person_id in _reminded(box, one)
     }  # fmt: skip
     return tools.Named(
         " ".join([str(seen[ident]["text"]), *theirs]), [str(row["text"]) for row in seen.values()], whose, own

@@ -446,6 +446,28 @@ def test_nor_when_the_persons_own_is_over(box):  # noqa: F811
     assert call(box, "drop", {"id": theirs})["status"] == "dropped"
 
 
+@pytest.mark.parametrize(
+    ("mine", "theirs"), [("Eye drops", "Take the eye drops"), ("Take the eye drops", "Eye drops, please")]
+)
+def test_said_of_nothing_one_of_the_same_words_is_the_persons(box, mine, theirs):  # noqa: F811
+    _, other = mine_and_theirs(box, "I have finished it", mine, theirs.removesuffix(", please"))
+    with pytest.raises(ToolRefused, match="one of their own"):
+        call(box, "drop", {"id": other})
+
+
+def test_nor_when_it_went_while_this_was_answered(box):  # noqa: F811
+    mine, theirs = mine_and_theirs(box, "no more drops")
+    turn(box, OWNER, "run-2", "no more drops", 11)
+    call(box, "drop", {"id": mine}, run_id="run-2")
+    assert call(box, "drop", {"id": theirs})["status"] == "dropped"
+
+
+def test_nor_when_both_are_the_other_members(box):  # noqa: F811
+    _, theirs = mine_and_theirs(box, "no more drops")
+    box[0].conn.execute("UPDATE reminder SET recipients = '[\"member\"]'")
+    assert call(box, "drop", {"id": theirs})["status"] == "dropped"
+
+
 def test_a_drop_taken_back_asks_nothing(box):  # noqa: F811
     _, theirs = mine_and_theirs(box, "no more drops for Member")
     call(box, "drop", {"id": theirs})
@@ -489,6 +511,7 @@ def test_named_again_to_come_more_often_it_waits_for_the_press(box, again):  # n
         (DAILY, {"every": "day", "until_done": True}, True),  # until it is done
         (DAILY, DAILY | {"times": 2}, False),
         (EVERY_HOUR, DAILY, False),
+        (DAILY, DAILY | {"every": "hour"}, True),
     ],
 )
 def test_only_more_of_it_waits(box, was, now, waits):  # noqa: F811
@@ -496,6 +519,19 @@ def test_only_more_of_it_waits(box, was, now, waits):  # noqa: F811
     bread(box, who=MEMBER, thing=BOTH | {"todo": True, "remind": [one | {"comes_again": was}]})
     answer = change(box, {"remind": [one | {"comes_again": now}]})
     assert (WAITS in [each["status"] for each in answer["reminders"]]) is waits
+
+
+def test_what_changes_no_repeat_or_ends_one_is_free(box):  # noqa: F811
+    one = {"for": "both", "time": "16:00"}
+    bread(box, who=MEMBER, thing=BOTH | {"todo": True, "remind": [one | {"comes_again": DAILY}]})
+    box[0].conn.execute("UPDATE item SET todo = 0")
+    answer = change(box, {"todo": True, "remind": [one | {"comes_again": DAILY}]})
+    assert WAITS not in [each["status"] for each in answer["reminders"]]
+    assert change(box, {"todo": True})["status"] == "changed"  # it was to do already
+    assert rows(box[0].conn, AGAIN) == [(1, "day", 3)]
+    answer = change(box, {"todo": False, "remind": [one]})
+    assert WAITS not in [each["status"] for each in answer["reminders"]]
+    assert rows(box[0].conn, AGAIN)[0][0] == 0
 
 
 @pytest.mark.parametrize(
@@ -538,6 +574,21 @@ def test_a_bills_line_does_not_take_a_letters_words_to_the_other_member(box, sou
         change(box, {"text": "pay account 1234"})
     assert rows(box[0].conn, "SELECT text FROM item") == [("Heating",)]
     assert change(box, {"date": "2027-01-21"})["status"] == "changed"
+
+
+def test_nor_to_the_one_who_made_it(box):  # noqa: F811
+    """A person's own bill reminds them, not the owner."""
+    a_bill(box, STEERED, "person", who=OWNER)
+    box[0].conn.execute("UPDATE item SET created_by = 'member'")
+    with pytest.raises(ToolRefused, match="Member is reminded of this bill"):
+        change(box, {"text": "pay account 1234"})
+
+
+def test_what_they_keep_may_go_out_of_it(box, monkeypatch):  # noqa: F811
+    """#944: as from a reminder."""
+    a_bill(box, STEERED)
+    monkeypatch.setattr("klepa_core.host.matter_tools.only_without_it", lambda *_: True)
+    assert change(box, {"text": "Heat"})["status"] == "changed"
 
 
 @pytest.mark.parametrize(

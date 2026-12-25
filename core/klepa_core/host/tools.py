@@ -1209,7 +1209,7 @@ def names(said: str, what: str) -> set[str]:
             if any(other.startswith(_beginning(word)) for other in spoken):
                 found.add(word)
         elif len(word) == 4:
-            if word in spoken or any(other in _cases(word) or word in _cases(other) for other in spoken - words):
+            if word in spoken or any(other in _cases(word) or word in _cases(other) for other in spoken):
                 found.add(word)
         elif word in spoken and len(word) >= 2 and original.isupper() and not shouted:
             found.add(word)
