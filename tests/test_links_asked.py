@@ -181,6 +181,12 @@ async def test_a_link_sent_since_the_last_look_is_what_they_mean(family, raw, st
     assert meant(family) == still
 
 
+async def test_a_link_sent_after_the_question_does_not_change_what_was_asked(family):
+    await send(family, {"text": "how much is it?"}, "how much is it?")
+    await send(family, marked(C, C), C, message_id=11)
+    assert meant(family) == [B]
+
+
 async def test_a_press_since_the_last_look_changes_nothing(family):
     a_press(family, 9)
     await send(family, {"text": "how much is it?"}, "how much is it?")

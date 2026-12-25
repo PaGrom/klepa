@@ -62,7 +62,7 @@ class AskedLinks:
 
     def _replied(self, telegram_id: int, chat_id: int, message: dict[str, Any]) -> list[str]:
         """Only of a message the person sent themself. Telegram's copy has it as it is now, changed since perhaps. An
-        album's part may lack the words there, and the journal has them. Of a file Core does not know what it answers."""
+        album's part may lack the words there, and the journal has them. What a file answers is not known."""
         copy = message.get("reply_to_message")
         if (
             not isinstance(copy, dict)
@@ -94,7 +94,7 @@ class AskedLinks:
             return []
         since = self.conn.execute(
             "SELECT id, kind, source_update_id FROM host_message WHERE chat_id = ? AND sender_id = ? AND id > ? "
-            "AND id != ? AND COALESCE(joined_to, 0) NOT IN (?, ?)",
+            "AND id < ? AND COALESCE(joined_to, 0) NOT IN (?, ?)",
             (chat_id, telegram_id, last["host_message_id"], row_id, last["host_message_id"], row_id),
         ).fetchall()
         for update in (update for row in since for update in self._updates(row)):
