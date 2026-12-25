@@ -47,7 +47,7 @@ from ..week import Week, WeekRefused
 from ..workflows import STEP_KINDS
 from .answers import QuickAnswers
 from .messages import OwnMessages, session_start
-from .served import clean
+from .served import SAID_SETTLED, clean
 
 if TYPE_CHECKING:
     from ..gatekeeper.drafts import Drafts
@@ -1456,14 +1456,6 @@ def _recall(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     return {"items": items} | _say_settled(items)
 
 
-# #729: the bill was paid, and an answer from the document's text still called its day "the last day to pay"
-SAID_SETTLED = (
-    "paid and done list what is paid or done already: say so of that thing and that day, whatever a deadline in a fact "
-    "or a document says; they tell nothing of another day or thing, and what is under open or items is still to pay or "
-    "do"
-)
-
-
 def _settle_fact(box: ToolBox, caller: Caller, item: dict[str, Any]) -> None:
     if item["kind"] == "fact" and box.knowledge is not None:
         zone = box.knowledge.zone
@@ -1605,7 +1597,9 @@ async def _view_page(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Pi
     meta: dict[str, Any] = {"id": row["id"], "page": page, "size": size, "note": _SHOWN}
     if pages is not None and kind == "pdf":
         meta["pages"] = pages
-    return Picture(meta, data)
+    if caller.arrange is None:  # #752: the picture shows the day to pay as the text does
+        _settle_record(box, caller, meta)
+    return Picture(meta | _say_settled([meta]), data)
 
 
 def _with_draft_hint(box: ToolBox, caller: Caller, reason: str) -> str:
