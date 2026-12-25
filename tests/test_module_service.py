@@ -114,7 +114,8 @@ async def test_a_person_links_an_account_with_core_running(fake_tg, channel_conf
     assert "ijkl" not in caplog.text
 
 
-def test_the_parts_of_modules_know_each_other(core_db):
+def test_the_parts_of_modules_know_each_other(core_db, monkeypatch):
+    monkeypatch.setattr(app, "_agent_rpc", lambda cfg: None)  # of a host, which this configuration has not
     cfg, conn, journal = core_db
     intake = SimpleNamespace(claim=None, journal=journal)
     host = SimpleNamespace(
