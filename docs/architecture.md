@@ -4767,7 +4767,8 @@ flowchart LR
   - `tests/test_readers_real.py` runs the real readers alone: with `KLEPA_TEST_PROCESSORS` set, the run refuses anything but `-n 0`.
   - The tests against the real gateway are four files: `tests/test_gateway_live.py`, `tests/test_modules_live.py`, `tests/test_websearch_live.py` and `tests/test_exam_live.py`. They run in one call and share its workers, and the first two their kept gateways (#478). Every gateway is a launchd agent under a label of its own, with its own ports and folders.
   - They may run on up to four workers, `-n 4`; the owner agreed to this on 2026-12-05. The run refuses `-n auto` and anything over four (`tests/test_suite_rules.py`), for more starve the gateways. Six were tried once, with the owner's yes, on 2026-12-25 on the Mac of 8 cores and 16 GB. The run took 31:33. The Mac's load was 23 at the median and 71 at its highest (in the gate of the same day, with four workers: 11 and 21), and the swap grew from 3.7 to 7.4 GB. The tests with a gateway of their own took twice as long as in that gate, so two more workers did no more work. One test failed: a text sent right after a file came too late for the file's turn and got one of its own, probably because its gateway was starved.
-  - The check that no test's agent stays loaded runs once every worker is done (`pytest_sessionfinish`), and fails the run if one did.
+  - The check that no test's agent stays loaded runs once every worker is done (`pytest_sessionfinish`), and fails the run if one did. It counts the run's own agents, whose labels begin with the run's name (`KLEPA_TEST_RUN`); another run's, or a killed one's, it only names.
+  - A second, small live run may go beside one with `KLEPA_TEST_BESIDE=1`: its gateways take their ports from other blocks, and it has three workers at most. The turns to start are one set for the whole Mac.
   - Running on four workers found a real bug: OpenClaw's restart notice was taken for an answer (#148).
 - **The exam** (`tests/exam`, #730) plays whole dialogues, as a family really talks, to the real Core and the real gateway with the **real model**. The suites above answer with a scripted model, one clean message at a time, and so miss the faults at the seams of a conversation.
   - A dialogue is a file in `tests/exam/dialogues`: who writes what, in the plain chat or in Klepa's tab, how long after the step before (`after = 0`: the same second, in one batch from Telegram), made-up papers, what must be true afterwards, and what is true, for the judge. Each has its words in English and Russian.
@@ -4844,12 +4845,18 @@ flowchart LR
     each takes some 700 MB. A test that kills the gateway does ask: launchd starts it again, and Core takes it through
     the gate as after any crash.
   - The state that `host install` and `host login` leave is made once a worker and copied into each new stand.
-  - *Starts take turns* (#359): at most two gateways start at once, over all workers. With four, each took up to 73 s
+  - *Starts take turns* (#359): at most two gateways start at once, over all workers of all live runs on this Mac. With four, each took up to 73 s
     to listen instead of 27, past Core's own limit for the first heartbeat. So the tests that may take a kept gateway
     come first, together, and every second worker takes its tests from the other end, where the rest are: with all
     workers there at once each start waited half a minute.
   - *Patience:* the live tests wait longer for a first heartbeat and a probe than a family's Core does (`PATIENT`).
     One smoke test starts its gateway within a family's limits, so that a slower OpenClaw shows.
+  - *A slow start is not a failed one* (#834). A test waits for its channel as long as Core itself waits for a start,
+    500 s with the live tests' limits. A gateway still coming up then, or given up by Core only for its time
+    (`supervisor.NOT_UP`), was SLOW: the test has checked nothing yet, so it runs once more by itself. The run's last
+    line counts such tests ("1 started again"), and a section of its own gives each one's seconds, states and log. Any
+    other end of a start says "the start FAILED" and stands, as do a second slow start and a test's own failure. The
+    smoke test within a family's limits never runs again.
 
 ```mermaid
 flowchart TB
