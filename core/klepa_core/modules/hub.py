@@ -33,7 +33,7 @@ from ..processing.sandbox import MODULE_FILE_BYTES, sandbox_available, usage
 from .budget import link_line, modules_part, tool_lines, unlink_line
 from .bundle import OWN_TOOLS, Bundle, BundleRefused, pinned, read_bundle
 from .link import Linking
-from .mailserver import PORT
+from .mailserver import PORT, slip
 from .needs import needs_of
 from .process import CALL_SECONDS, Answer, ModuleFailed, ModuleProcess, memory_of, whole
 from .schema import SchemaRefused, check_args, one_line
@@ -342,8 +342,11 @@ class ModuleHub:
                         )
                     # a button that carries the whole address is as good as writing it
                     known = {*words, (last or "").casefold(), (pressed or "").strip().casefold()}
-                    ask = self.linking.ask_server if address.casefold() in known else self.linking.offer_address
-                    text = ask(person_id, chat_id, module.id, address, server or None)
+                    asked = (person_id, chat_id, module.id, address, server or None)
+                    if address.casefold() in known:
+                        text = self.linking.ask_server(*asked)
+                    else:
+                        text = self.linking.offer_address(*asked, slip(words, address))
                 else:
                     text = self.linking.ask(person_id, chat_id, module.id, values)
         except ToolRefused:
@@ -478,6 +481,8 @@ class ModuleHub:
         """Looks after what runs until Core stops, and then stops all of it."""
         self._closed = False
         try:
+            if self.linking is not None:
+                await self._guarded(self.linking.resume)
             await self._guarded(self._first_look)
             while not stop.is_set():
                 await self._guarded(self.look)

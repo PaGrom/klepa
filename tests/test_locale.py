@@ -38,6 +38,7 @@ link_refused_mail_other = "link_refused_mail_other {server} {login} {help} {word
 link_early = "link_early"
 link_changed = "link_changed {title}"
 link_address_ask = "link_address_ask {address}"
+link_address_slip = "link_address_slip {wrong} {address}"
 link_wrong_letters = "link_wrong_letters {count} {needed}"
 link_wrong_signs = "link_wrong_signs {needed}"
 link_wrong_words = "link_wrong_words"
