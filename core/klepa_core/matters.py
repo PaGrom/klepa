@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from collections.abc import Collection
 from datetime import date, datetime, timedelta
 
 from .originals import stems
@@ -320,18 +321,35 @@ def bill_person(item: sqlite3.Row, owner: str) -> str:
     return space.removeprefix("personal:") if space.startswith("personal:") else str(item["created_by"])
 
 
+KEPT_OUT = "-"  # before a person's id in a cancelled reminder's recipients (#740)
+
+
+def keep_out(conn: sqlite3.Connection, item: int, people: Collection[str]) -> None:
+    """A person took these people off the item (#740): it is theirs to see no more, until a reminder of it is for them
+    again. Said beside their names in its cancelled reminders, so whom those were for stays known."""
+    for row in conn.execute(
+        "SELECT id, recipients FROM reminder WHERE item_id = ? AND state = 'cancelled'", (item,)
+    ).fetchall():
+        there = json.loads(row["recipients"])
+        marks = [KEPT_OUT + who for who in there if who in people and KEPT_OUT + who not in there]
+        if marks:
+            conn.execute("UPDATE reminder SET recipients = ? WHERE id = ?", (json.dumps([*there, *marks]), row["id"]))
+
+
 def item_visible(conn: sqlite3.Connection, person: str, item: sqlite3.Row) -> bool:
     """§5.9 call 1: a shared matter's items are the family's; a personal matter's are its owner's; a loose item is its
-    creator's and its reminders' recipients'; a household bill (shared and nudged, the owner's by Core's rule) is the
-    family's, whoever pays it (bills PR 2a: one a document made; a person's own stays theirs)."""
+    creator's and its reminders' recipients', but for whom a person took off it (`keep_out`); a household bill (shared
+    and nudged, the owner's by Core's rule) is the family's, whoever pays it (bills PR 2a: one a document made; a
+    person's own stays theirs)."""
     if item["matter_id"] is not None:
         matter = conn.execute("SELECT space_id FROM matter WHERE id = ?", (item["matter_id"],)).fetchone()
         return matter_visible(matter, person)
     if item["created_by"] == person or household_bill(item):
         return True
     return any(
-        person in json.loads(row[0])
-        for row in conn.execute("SELECT recipients FROM reminder WHERE item_id = ?", (item["id"],))
+        person in people and KEPT_OUT + person not in people
+        for (recipients,) in conn.execute("SELECT recipients FROM reminder WHERE item_id = ?", (item["id"],))
+        for people in (json.loads(recipients),)
     )
 
 

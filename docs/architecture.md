@@ -3743,7 +3743,21 @@ erDiagram
 
 ### Matters for the model
 
-Matters PR 2/4 (schema 32: `reminder.dropped`). The model works on things, not on reminders: five tools, every id with its kind's prefix (`m12` a matter, `i7` an item), so one is never taken for the other. What a person sees (§5.9.1): a shared matter and its items, their own personal ones, and a loose item they made or one of its reminders goes to. A family thing takes only family records.
+Matters PR 2/4 (schema 32: `reminder.dropped`). The model works on things, not on reminders: five tools, every id with its kind's prefix (`m12` a matter, `i7` an item), so one is never taken for the other. What a person sees (§5.9.1): a shared matter and its items, their own personal ones, and a loose item they made or one of its reminders goes to, or went to, unless a person took them off it (below). A family thing takes only family records.
+
+**Taken off a loose item** (#740; `Reminders.keep_out`, `matters.keep_out`). "Remind us both about a cake", then "only me, and it is a surprise: a kite": the other member sees the item no more, nor what changes in it, and the answer says so. Two things do it, both a person's own in the chat: a new set of reminders (`remind`) that leaves out somebody the item still reminded, and new words of the item, which are for those it still reminds, whoever made it and whoever changes it. Core writes it beside the names in the item's cancelled reminders (`recipients`: `["owner", "member", "-member"]`), so whom those were for stays known; `item_visible` alone reads the mark, and a new reminder for that person brings the item back to them. Nobody is hidden from by what no person asked for: a reminder that has come, one Core or a document took off, or all of them taken off at once with the words as they were. Who takes themselves off sees it still. The authors are told first, by the name they knew (#266); a filing's notice that goes later says no more than that it reminds them no more (#874).
+
+```mermaid
+flowchart TD
+    C[A person changes a loose item] --> S{a new set without somebody<br/>it still reminded?}
+    C --> W{new words?}
+    S -->|yes| L{does another reminder of it,<br/>or a waiting button, remind them?}
+    W -->|yes, everyone it once reminded| L
+    L -->|yes| V[they go on seeing it]
+    L -->|no| K[kept out: not seen from now on]
+    S -->|no, or the set is empty| V
+    K -->|a new reminder for them| V
+```
 
 **Gifts and surprises** (#736) are private to the person who sends them, unless they say who may know: the instruction and `private` of `matter`, `plan` and `remember` say so to the model. A thing made without a word on it is the family's, so the answer to a new one names who sees it, and `matters` shows it for each (`seen_by`); an item's answer also names whoever its reminders go to, and one moved into a family thing says that the family sees it now. What is asked to be private is refused in a family thing, never written there in silence; a filing of a personal record changes no title, notes or item's text there either. A family thing with the title of the person's private one is made only when `private: false` is said. `matters` finds a thing by another form of a word too (`stems`), the exact form first, so that a second list is not made beside the first.
 
