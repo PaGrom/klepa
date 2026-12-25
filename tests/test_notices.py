@@ -1942,7 +1942,8 @@ def names_the_20th(scene, record):
     scene.conn.execute(
         "INSERT INTO fact(key, version, space_id, statement, field_kind, field_value, status, source_kind, "
         "source_evidence_id, quote, derived_under_external, created_by, created_at) VALUES "
-        "('fact:x', 1, 'shared', 'Heating is due', 'date.due', '2027-01-20', 'extracted', 'record', ?, 'q', 0, 'owner', 1)",
+        "('fact:x', 1, 'shared', 'Heating is due', 'date.due', '2027-01-20', 'extracted', 'record', ?, 'q', 0, "
+        "'owner', 1)",
         (record,),
     )
 
