@@ -3068,6 +3068,34 @@ test("a web search of no call, or of a run Core did not list it for, asks nothin
   }
 });
 
+test("OpenClaw's runtime-context block is stored with stand-ins, its text and its fragments (#524)", () => {
+  // since 2026.12.18 (openclaw#228814) the hook gets what goes into the session beside the messages, as role "custom"
+  const { link: one, cleanup } = link(fakeCore(() => ({ ok: true })).post);
+  try {
+    const hooks = hookHandlers(one, () => {}, { masker: tableMasker() });
+    const sender = { id: "222222", name: "Anna Quaxley", username: "wombat" };
+    const said = `Conversation info:\n${JSON.stringify({ chat_id: "telegram:222222", sender, topic_id: "7" }, null, 2)}`;
+    const message = {
+      role: "custom",
+      customType: "openclaw.runtime-context",
+      content: said,
+      display: false,
+      details: { source: "openclaw-runtime-context", fragments: [{ kind: "conversation-data", text: said }] },
+      timestamp: 5,
+    };
+    const stored = hooks.before_message_write({ message }, { sessionKey: "agent:m1:telegram:direct:222222" })?.message as typeof message;
+    for (const real of ["222222", "Quaxley", "wombat"]) assert.ok(!JSON.stringify(stored).includes(real), real);
+    assert.ok(stored.content.includes('"topic_id": "7"'));
+    assert.equal(stored.details.fragments[0]!.text, stored.content);
+    assert.deepEqual({ ...stored, content: "", details: {} }, { ...message, content: "", details: {} });
+    assert.equal(stored.details.source, message.details.source);
+    const bare = hookHandlers(one, () => {}, { masker: new Masker() });
+    assert.deepEqual(bare.before_message_write({ message }, {}), { block: true }); // no table yet: nothing raw
+  } finally {
+    cleanup();
+  }
+});
+
 test("the persistence hooks are channel mode's", () => {
   assert.ok(CHANNEL_HOOKS.includes("before_message_write"));
   assert.ok(CHANNEL_HOOKS.includes("tool_result_persist"));
