@@ -121,6 +121,17 @@ def test_one_whose_reminder_has_come_goes_on_seeing_it(box):  # noqa: F811
     assert sees(box) == ["a cake"]
 
 
+def test_new_words_reach_one_whose_reminder_has_come_unless_it_is_theirs_alone_now(box):  # noqa: F811
+    item = cake(box, todo=False, remind=[{"for": "both", "days_before": 3}])
+    at(box, 2027, 1, 17, 9, 1)
+    box[0].reminders.fire_due()
+    says_it(box, {"id": item, "text": "a big cake"}, run="run-2", message=11)
+    assert sees(box) == ["a big cake"]
+    changed = says_it(box, {"id": item, "text": "a surprise: a kite"} | ME, run="run-3", message=12)
+    assert "Member no longer sees it" in changed["say"]
+    assert sees(box) == []
+
+
 def test_taken_off_by_a_set_that_waits_for_a_press_it_is_hidden_with_the_press(box):  # noqa: F811
     """The old reminder stays until then."""
     box[0].reminders.members["third"] = dataclasses.replace(box[0].reminders.members["member"], person_id="third")
