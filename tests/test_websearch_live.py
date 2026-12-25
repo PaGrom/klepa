@@ -7,7 +7,6 @@ import contextlib
 import dataclasses
 import hashlib
 import json
-import sqlite3
 from pathlib import Path
 
 import pytest
@@ -25,7 +24,7 @@ from test_gateway_live import (  # noqa: F401 (two are fixtures)
     ready,
     stand,
     stand_args,
-    stored_events,
+    transcript,
 )
 from test_instruction import WEB_SEARCH_TOOL_TOKENS, tokens
 
@@ -73,10 +72,7 @@ def stored(live):
     cfg = live.cfg
     agent = member_session(cfg, MEMBER).split(":")[1]
     store = reference.layout_of(cfg).state_dir / "agents" / agent / "agent" / "openclaw-agent.sqlite"
-    with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as conn:
-        mine = "SELECT event_json, event_zstd FROM transcript_events WHERE created_at >= ?"
-        rows = stored_events(conn.execute(mine, (live.began * 1000,)).fetchall())
-    return [row["message"] for row in rows if row.get("type") == "message"]
+    return [row["message"] for row in transcript(live, store) if row.get("type") == "message"]
 
 
 def results(live):

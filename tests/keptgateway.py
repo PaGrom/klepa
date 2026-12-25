@@ -7,15 +7,20 @@ gateway knows. Core takes the running gateway through its whole gate, as after i
 itself when the config is another one.
 
 What a test leaves in the gateway could reach the next one. Its chats are reset, as Core forgets one (sessions.py), and
-all other sessions deleted. Not a chat's: with no reset time of a session OpenClaw's Telegram plugin puts the last
-messages it remembers into the next turn, and a reset after a delete makes the chat the gateway owner's, whose tools
-change their names (#766). A gateway is kept only after a test that passed, whose model never failed (OpenClaw then
-keeps away from the provider for a while), that left nothing under way, and no chat of the gateway owner's. After any
-other it goes, and the next test starts one.
-What stays besides: gateway.log; the texts of forgotten conversations, in the agents' stores; and what the plugin holds
-in memory for a while under a chat and a text: a send approved but never made, for 10 minutes, and a message
-dispatched, for an hour. So a test that looks through a whole store, or asserts that no send was cancelled, looks for
-words of its own or starts its own gateway.
+all other sessions deleted; the members' notes go too, and are searched for until OpenClaw's index has lost them. A chat
+is not deleted: with no reset time of a session OpenClaw's Telegram plugin puts the last messages it remembers into the
+next turn, and a reset after a delete makes the chat the gateway owner's, whose tools change their names (#766). A
+gateway is kept only after a test that passed, whose model never failed (OpenClaw then keeps away from the provider for
+a while), that left nothing under way, and no chat of the gateway owner's. After any other it goes, and the next test
+starts one.
+What stays besides:
+- gateway.log, and the last test's config until Core writes the next one's;
+- the texts of forgotten conversations, in the agents' stores: a test reads its own there (`transcript`);
+- what the plugin holds in memory: a tab's binding, members' names and usernames as their messages
+  gave them, and for a while, under a chat and a text, a send approved but never made (10 minutes) and a message
+  dispatched (an hour).
+So a test that looks through a whole store, or asserts that no send was cancelled, looks for words of its own or starts
+its own gateway.
 """
 
 from __future__ import annotations
@@ -41,6 +46,7 @@ from xdist.scheduler import LoadScheduling
 
 from helpers import free_gateway_port, query, wait_until
 from klepa_core import app as core_app
+from klepa_core.forgetting import ASKED
 from klepa_core.host import forgetsearch, reference, sessions
 from klepa_core.host import runtime as rt
 from klepa_core.host.gateway import NOT_LOADED
@@ -92,15 +98,18 @@ def spending(phase: str) -> Iterator[None]:
 
 def split_start(cfg: Any, begun: float) -> None:
     """Core's first start is a part of the test's own time: `begun` is when it began, by the clock on the wall."""
-    rows = query(cfg, "SELECT at FROM event_log WHERE kind = 'channel_opened' ORDER BY id LIMIT 1")
     turns = (
         "SELECT r.reached_model_at - m.created_at AS s FROM host_run r JOIN host_message m ON m.id = r.host_message_id "
         "WHERE m.kind = 'text' AND r.reached_model_at IS NOT NULL AND r.run_id NOT LIKE 'replay-%'"
     )
-    SPENT["to the model"] = [float(row["s"]) for row in query(cfg, turns)]
-    if rows:
+    try:
+        rows = query(cfg, "SELECT at FROM event_log WHERE kind = 'channel_opened' ORDER BY id LIMIT 1")
+        SPENT["to the model"] = [float(row["s"]) for row in query(cfg, turns)]
+    except sqlite3.Error:  # a test may leave anything there, and this is a table's number
+        return
+    if rows and "test" in SPENT:
         start = datetime.fromisoformat(rows[0]["at"]).timestamp() - begun
-        SPENT["start"], SPENT["test"] = start, SPENT.get("test", 0.0) - start
+        SPENT["start"], SPENT["test"] = start, max(SPENT["test"] - start, 0.0)
 
 
 def table(tests: list[tuple[str, float, dict[str, Any]]]) -> list[str]:
@@ -110,8 +119,9 @@ def table(tests: list[tuple[str, float, dict[str, Any]]]) -> list[str]:
     everything = ("of all workers", sum(seconds for _, seconds, _ in tests), totals)
     for name, seconds, spent in [everything, *sorted(tests, key=lambda test: -test[1])]:
         numbers = "".join(f"{spent.get(phase, 0.0):9.0f}" for phase in PHASES)
+        whose = {True: "kept", False: "own", None: ""}[spent.get("kept")]
         left = f"  (left none: {spent['left']})" if spent.get("left") else ""
-        lines.append(f"{seconds:6.0f}{numbers}  {'kept' if spent.get('kept') else 'own '}  {name}{left}")
+        lines.append(f"{seconds:6.0f}{numbers}  {whose:4}  {name}{left}")
     waits = sorted(wait for _, _, spent in tests for wait in spent.get("to the model", ()))
     if waits:  # how a busy Mac shows in Klepa itself: from a person's text to the model's request
         half, tenth = waits[len(waits) // 2], waits[len(waits) * 9 // 10]
@@ -332,15 +342,14 @@ def _notes_gone(call: sessions.Call, layout: reference.HostLayout) -> bool:
     """The members' notes are deleted and out of OpenClaw's index: only a search gets it refreshed, and that one still
     answers from the old one (host/forgetsearch.py)."""
     for workspace in layout.host_dir.glob("workspace-m*"):
-        notes = [path for path in (workspace / "MEMORY.md", *(workspace / "memory").rglob("*")) if path.is_file()]
-        lines = {path.read_text().strip().split("\n")[-1] for path in notes} - {
-            ""
-        }  # one of each: a file goes as a whole
+        notes = [path for path in (workspace / "MEMORY.md", *(workspace / "memory").glob("*.md")) if path.is_file()]
+        texts = [path.read_text(encoding="utf-8", errors="replace").strip() for path in notes]
+        lines = {text.split("\n")[-1] for text in texts if text}  # one of each: a file leaves the index as a whole
         for path in notes:
             path.unlink()
         until = time.monotonic() + SETTLE_SECONDS
         for line in lines:
-            params = {"agentId": workspace.name.removeprefix("workspace-"), "query": line[:200], "minScore": 0}
+            params = {"agentId": workspace.name.removeprefix("workspace-"), "query": line[:ASKED], "minScore": 0}
             while not (forgetsearch._fresh(found := call("memory.search", params, 10.0)) and not found["results"]):
                 if time.monotonic() > until:
                     return False
