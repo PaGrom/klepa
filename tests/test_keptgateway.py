@@ -190,6 +190,35 @@ async def test_what_openclaw_has_not_ended_or_sent_keeps_no_gateway(tmp_path, mo
 def test_telling_never_takes_the_failures_place(capsys):
     keptgateway.tell(SimpleNamespace(cfg=None), SimpleNamespace(crashes=[]))
     assert "cannot be told" in capsys.readouterr().out
+    with keptgateway.telling_the_stop(None, True):
+        pass
+    assert "cannot be told" in capsys.readouterr().out
+
+
+def test_a_failed_test_tells_of_the_delivery_queue_and_of_the_gateways_stop(tmp_path, monkeypatch, capsys):
+    log = tmp_path / "gateway.log"
+    log.write_text('{"0": "before the stop"}\n')
+    layout = SimpleNamespace(state_dir=tmp_path, gateway_log=log)
+    monkeypatch.setattr(reference, "layout_of", lambda cfg: layout)
+    monkeypatch.setattr(keptgateway, "query", lambda *args: [])
+    (tmp_path / "state").mkdir()
+    with contextlib.closing(sqlite3.connect(tmp_path / "state/openclaw.sqlite", isolation_level=None)) as conn:
+        conn.execute(
+            "CREATE TABLE delivery_queue_entries(id, status, recovery_state, retry_count, enqueued_at, "
+            "last_attempt_at, updated_at, entry_json)"
+        )
+        conn.execute("INSERT INTO delivery_queue_entries VALUES ('e1', 'pending', NULL, 1, 5, 6, 7, 'THE TEXT')")
+    keptgateway.tell(SimpleNamespace(cfg=None), SimpleNamespace(crashes=[]))
+    out = capsys.readouterr().out
+    assert "before the stop" in out
+    assert "delivery queue: e1 pending None 1 5 6 7" in out
+    assert "THE TEXT" not in out
+    for failed in (True, False):
+        with keptgateway.telling_the_stop(None, failed), log.open("a") as more:
+            more.write('{"0": "recovery is still pending"}\n')
+        out = capsys.readouterr().out
+        assert ("still pending" in out) is failed
+        assert "before the stop" not in out
 
 
 def test_half_of_the_workers_take_the_tests_with_a_gateway_of_their_own():

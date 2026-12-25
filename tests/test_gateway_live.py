@@ -264,7 +264,7 @@ async def _live_stand(
         over()
 
     starting = asyncio.create_task(started()) if over is not None else None
-    keep = False
+    keep = failed = False
     keptgateway.SPENT["kept"] = old is not None
     try:
         with keptgateway.spending("test"):
@@ -272,6 +272,7 @@ async def _live_stand(
         with keptgateway.spending("end"):
             keep = folder is not None and await keptgateway.quiet(current, model)
     except BaseException:
+        failed = True
         keptgateway.tell(current, model)
         raise
     finally:
@@ -292,7 +293,8 @@ async def _live_stand(
                 raise
             finally:
                 if not keep:
-                    await keptgateway.remove(label, folder)
+                    with keptgateway.telling_the_stop(cfg, failed):
+                        await keptgateway.remove(label, folder)
                 if own_model:
                     await model.stop()
         keptgateway.split_start(cfg, current.began)
