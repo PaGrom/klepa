@@ -8,6 +8,7 @@ import pytest
 
 from helpers import OWNER
 from klepa_core import db, matters
+from klepa_core.host.tools import ToolRefused
 from klepa_core.recurrence import Rule
 from test_filing_turn import BILL, fb, fcall, filing_run  # noqa: F401  (fb is a fixture)
 from test_memory_tools import call, turn
@@ -131,6 +132,39 @@ def test_an_old_paper_still_puts_a_loose_thing_where_it_belongs(fb):  # noqa: F8
     assert tuple(conn.execute("SELECT matter_id, on_date FROM item").fetchone()) == (matter, "2027-02-05")
 
 
+def test_an_old_paper_leaves_a_thing_in_the_matter_a_person_chose(fb):  # noqa: F811
+    conn = fb[0].conn
+    first, second = (
+        matters.new_matter(conn, space_id="shared", title=title, notes="", created_by="owner", now=NOW)
+        for title in ("Teeth", "Health")
+    )
+    fcall(fb, "plan", VISIT | {"matter": f"m{first}"}, run_id=paper(fb, "letter", "2026-12-01T10:00:00Z", fresh=True))
+    chat(fb, "plan", {"id": "i1", "matter": f"m{second}"})
+    before = stood(conn)
+    answer = fcall(fb, "plan", {"id": "i1", "matter": f"m{first}"}, run_id=again(fb, "letter"))
+    assert answer["status"] == "kept"
+    assert stood(conn) == before
+    assert left(conn) == [{"item": 1, "newer": "person", "what": ["matter"]}]
+
+
+@pytest.mark.parametrize("params", [{"in_summary": False}, {"kind": "event"}, {"text": "dentist"}])
+def test_a_newer_paper_that_gave_no_day_leaves_it_to_an_older_one(fb, params):  # noqa: F811
+    conn = fb[0].conn
+    fcall(fb, "plan", VISIT, run_id=paper(fb, "first", "2026-12-01T10:00:00Z"))
+    came = conn.execute("SELECT paper_at FROM item").fetchone()[0]
+    fcall(fb, "plan", {"id": "i1", **params}, run_id=paper(fb, "third", "2026-12-20T10:00:00Z"))
+    assert conn.execute("SELECT paper_at FROM item").fetchone()[0] == came
+    second = paper(fb, "second", "2026-12-10T10:00:00Z")
+    assert fcall(fb, "plan", {"id": "i1", "date": "2027-02-08"}, run_id=second)["status"] == "changed"
+
+
+def test_a_newer_paper_that_gave_the_same_day_holds_it(fb):  # noqa: F811
+    fcall(fb, "plan", VISIT, run_id=paper(fb, "first", "2026-12-01T10:00:00Z"))
+    fcall(fb, "plan", {"id": "i1", "date": VISIT["date"]}, run_id=paper(fb, "third", "2026-12-20T10:00:00Z"))
+    second = paper(fb, "second", "2026-12-10T10:00:00Z")
+    assert fcall(fb, "plan", {"id": "i1", "date": "2027-02-08"}, run_id=second)["status"] == "kept"
+
+
 # ---- paid or not ----------------------------------------------------------------------------------------------------
 
 
@@ -225,6 +259,49 @@ def test_an_older_bill_does_not_move_the_due_day_a_newer_one_gave(fb):  # noqa: 
     newer = paper(fb, "reminder", "2027-01-12T10:00:00Z")
     answer = fcall(fb, "plan", {"id": "i1", "period": {"due_on": "2027-01-22"}}, run_id=newer)
     assert answer["period"]["status"] == "adopted"
+
+
+def test_an_old_paper_opens_nothing_again(fb):  # noqa: F811
+    """The person said that it is paid; the paper read again would make them pay twice (the review of #1011)."""
+    conn = fb[0].conn
+    row = bill(fb)
+    chat(fb, "done", {"id": "i1", "row": row})
+    once = chat(fb, "plan", {"text": "tax return", "date": "2027-01-30", "todo": True})["id"]
+    chat(fb, "done", {"id": once})
+    for person_changed_it in (False, True):
+        if person_changed_it:
+            chat(fb, "plan", {"id": "i1", "text": "pay the heating of the flat"})
+        before = stood(conn)
+        run = again(fb, "bill")
+        for which in ({"id": "i1", "row": row}, {"id": once, "date": "2027-01-30"}):
+            with pytest.raises(ToolRefused, match="opens nothing"):
+                fcall(fb, "done", which | {"undo": True}, run_id=run)
+        assert stood(conn) == before
+
+
+def test_an_old_paper_takes_back_its_own_mark_and_that_is_no_persons_change(fb):  # noqa: F811
+    conn = fb[0].conn
+    row = bill(fb)
+    run = paper(fb, "receipt", "2027-01-05T10:00:00Z")
+    fcall(fb, "done", {"id": "i1", "row": row}, run_id=run)
+    assert fcall(fb, "done", {"id": "i1", "row": row, "undo": True}, run_id=run)["status"] == "open"
+    assert paid(conn) == []
+    assert person_at(conn) is None
+
+
+def test_the_same_bill_read_again_is_no_second_bill(fb):  # noqa: F811
+    """`new` says that it is another one; the month it gave itself stands on the day a person said."""
+    conn = fb[0].conn
+    bill(fb)
+    chat(fb, "plan", {"id": "i1", "period": {"due_on": "2027-01-25"}})
+    before = stood(conn)
+    run = again(fb, "bill")
+    answer = fcall(fb, "plan", {"id": "i1", "period": {"due_on": "2027-01-20", "new": True}}, run_id=run)
+    assert answer["period"]["status"] == "kept"
+    assert stood(conn) == before
+    second = paper(fb, "second", "2027-01-03T10:00:00Z")  # another paper's is another bill
+    answer = fcall(fb, "plan", {"id": "i1", "period": {"due_on": "2027-01-20", "new": True}}, run_id=second)
+    assert answer["period"]["status"] == "added"
 
 
 # ---- who changed it --------------------------------------------------------------------------------------------------
@@ -334,14 +411,17 @@ def test_v61_takes_whatever_may_be_a_persons_for_a_persons(tmp_path, monkeypatch
         "a paper's, a reminder set later": thing("i", "document"),
         "a paper's, a reminder taken off": thing("j", "document"),
         "of a paper with no time": thing("k", "document"),
+        "a paper's, made a bill": thing("l", "document", rule=monthly),
     }
+    conn.execute("UPDATE item SET nudge = 1 WHERE text = 'l'")
     for name in ("a paper's", "a paper's, corrected", "a paper's, repeated"):
         filed(things[name], "jan")
     filed(things["a paper's, repeated"], "feb", "period")
     filed(things["of a paper with no time"], "odd")
     reminder(things["a paper's"], 1000.2)  # its own, set in the same call
     reminder(things["a paper's, a reminder set later"], 9000)
-    reminder(things["a paper's, a reminder taken off"], 1000.2, "cancelled")
+    for name in ("a paper's, a reminder taken off", "a paper's, made a bill"):
+        reminder(things[name], 1000.2, "cancelled")
     before = [tuple(row) for row in conn.execute("SELECT * FROM item ORDER BY id")]
     conn.execute("DELETE FROM schema_version WHERE version = 61")
 
@@ -363,5 +443,6 @@ def test_v61_takes_whatever_may_be_a_persons_for_a_persons(tmp_path, monkeypatch
         "a paper's, repeated": (None, february),
         "a paper's, a reminder set later": (9000, None),
         "of a paper with no time": (None, None),
+        "a paper's, made a bill": (None, None),  # whose own reminder the filing took off
     }
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []

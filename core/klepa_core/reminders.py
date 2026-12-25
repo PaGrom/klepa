@@ -898,7 +898,6 @@ class Reminders:
             hours.reopen(self.conn, int(one["reminder"]), str(one["occurrence"]))
         for occurrence in sorted({last} | {str(m["occurrence"]) for m in parts}):
             matters.reopen(self.conn, item, occurrence, now)
-            matters.by_person(self.conn, item, now)
             for message in self._latest_for_each(item, occurrence):
                 self._comes_again(message, now)
         opened = sorted(str(m["at"]) for m in parts if m["occurrence"] == last)
