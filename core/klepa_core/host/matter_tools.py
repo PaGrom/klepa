@@ -20,6 +20,7 @@ from .. import first_time, matters, payments, periods
 from ..called import asks, asks_for, called, is_name_of, is_of_noting, only_says, wished
 from ..db import transaction
 from ..filing import still_closed
+from ..kept import timeless
 from ..locale import common_words
 from ..notices import IN_CHAT_KINDS, MOVED, TOLD, dealt_with, moved, moving, not_as_told, stands
 from ..originals import stems
@@ -46,6 +47,7 @@ from ..reminders import (
     past_end,
     set_at_once,
 )
+from ..still_says import only_without_it
 from ..week import taken_off
 from . import tools
 from .messages import session_start
@@ -1083,7 +1085,8 @@ def _unasked(
     """Which reminders for others the change would give new words, or bring sooner, though the person's own message does
     not name them, in a turn that saw a record or a forward. Free is what only their own words changed ("and milk
     too"), another time of a reminder of their own (#805), and another hour of a thing they name ("move the dentist to
-    six"), but not right now. Each is judged by its own words, as the thing may have a letter's already, from a call
+    six"), but not right now; and in a reminder they set themself, a text with only a fact taken out that they keep to
+    themselves (#944). Each is judged by its own words, as the thing may have a letter's already, from a call
     before. `anew`: those set once more with the thing's text."""
     reminders, old_text = _reminders(box), str(item["text"])
     if caller.filing is not None or not _saw_a_record(box, caller):
@@ -1101,7 +1104,8 @@ def _unasked(
         entry = moved.get(int(old["id"]))
         was = str(old["text"])
         takes = (renamed or int(old["id"]) in anew) and not _same_text(text, was)
-        if takes and not any(only_says(one, was, text) for one in said):
+        less = str(old["created_by"]) == caller.person_id and only_without_it(box.conn, caller.person_id, was, text)
+        if takes and not less and not any(only_says(one, was, text) for one in said):
             found.words.add(int(old["id"]))
             if entry is not None or old["next_due"] is not None or reminders.still_again(int(old["id"])):
                 found.who += others
@@ -1110,7 +1114,10 @@ def _unasked(
             if not own and not (named and not _is_now(reminders, entry)):
                 found.sooner.add(int(old["id"]))
                 found.who += others
-    found.theirs = not found.words and any(only_says(one, old_text, text) for one in said)
+    found.theirs = not found.words and (
+        any(only_says(one, old_text, text) for one in said)
+        or only_without_it(box.conn, caller.person_id, old_text, text)
+    )
     return found
 
 
@@ -1402,6 +1409,23 @@ def _repeat(spec: dict[str, Any]) -> Rule:
         raise ToolRefused(str(exc)) from None
 
 
+TEXT_HOLDS_ITS_DAY = (
+    "the item's own day and hour stay out of its text: they are its date and time, and when it moves the text would be "
+    "wrong. Call again with a text like “{text}”"
+)
+
+
+def _no_day_in_text(caller: Caller, text: str, days: Collection[date | None], clock: _Clock | None) -> None:
+    """#943: a filing wrote "Dentist, 5 February at 10:00", which every line then said twice. A person calls a thing as
+    they like."""
+    if caller.filing is None:
+        return
+    hours = [f"{clock.at:%H:%M}"] if clock is not None and clock.exact else []
+    left = timeless(text, {day for day in days if day is not None}, hours)
+    if left != text:
+        raise ToolRefused(TEXT_HOLDS_ITS_DAY.format(text=left))
+
+
 def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if "id" in params:
         return _change(box, caller, params)
@@ -1420,6 +1444,7 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     _bill_check(params, rule, kind or matters.default_kind(todo, "person"), False)
     clock = _clock(params, reminders, caller)
     day = _day_of_now(reminders, params, day, rule)
+    _no_day_in_text(caller, text, (day, until), clock)
     private = bool(params.get("private", False))
     matter = None if params.get("matter") is None else _open_matter(box, caller, params["matter"])
     _keeps_private(caller, params, matter is not None and matter["space_id"] == "shared")
@@ -1858,8 +1883,16 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     item_clock = clock or (None if row["at_time"] is None else _Clock(time.fromisoformat(str(row["at_time"])), True))
     matter = None if params.get("matter") is None else _open_matter(box, caller, params["matter"])
     _keeps_private(caller, params, _in_family(box, row) if matter is None else matter["space_id"] == "shared")
-    if text != row["text"] and row["space_id"] == "shared":
-        _keeps_words(caller)
+    if text != row["text"]:
+        if row["space_id"] == "shared":
+            _keeps_words(caller)
+        _no_day_in_text(caller, text, (day, until), item_clock)
+    elif caller.filing is not None and row["source"] == "document":
+        # a name an older filing gave, with the day in it, would say the old one for good (#943)
+        ends = {date.fromisoformat(str(row[one])) for one in ("on_date", "end_date") if row[one] is not None}
+        hour = None if item_clock is None or not item_clock.exact else f"{item_clock.at:%H:%M}"
+        if not ends <= {day, until} or row["at_time"] not in (None, hour):
+            text = timeless(text, ends, [] if row["at_time"] is None else [str(row["at_time"])])
     if caller.filing is not None and matter is not None:
         _filing_space(caller, matter)
     fact = _deadline_fact(box, caller, params["fact"]) if "fact" in params else None
