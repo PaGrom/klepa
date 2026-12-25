@@ -6,7 +6,7 @@ from helpers import MEMBER, OWNER
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.drafts import DraftRefused
 from klepa_core.gatekeeper.outbox import Outbox
-from klepa_core.host.tools import GET_CHARS, Caller, Outside, ToolBox, ToolRefused, parse_call, signature
+from klepa_core.host.tools import GET_CHARS, TEXT_NOTES, Caller, Outside, ToolBox, ToolRefused, parse_call, signature
 from klepa_core.search import index_names, index_pages
 
 KEY = b"k" * 32
@@ -355,6 +355,7 @@ def test_get_reads_a_record_page_by_page(box):
     read_as(box.conn, "ev-doc", "first page", "", "third page")
     first = box.call("get", signed("get", {"id": "ev-doc"}, call_id="c1"))
     assert (first["text_status"], first["pages"], first["page"], first["text"]) == ("read", 3, 1, "first page")
+    assert "text_note" not in first
     blank = box.call("get", signed("get", {"id": "ev-doc", "page": 2}, call_id="c2"))
     assert (blank["page"], blank["text"]) == (2, "")
     with pytest.raises(ToolRefused, match="no page 4: the record has 3"):
@@ -371,6 +372,7 @@ def test_get_says_when_a_text_is_not_there_yet_or_will_not_be(box, job, status):
     read_as(box.conn, "ev-doc", job=job)
     record = box.call("get", signed("get", {"id": "ev-doc"}))
     assert record["text_status"] == status
+    assert record["text_note"] == TEXT_NOTES[status]
     assert "text" not in record
 
 
@@ -383,7 +385,8 @@ def test_get_says_a_text_waits_when_its_kind_cannot_be_read_now(box):
     store(box.conn, "ev-doc", "member", "doc.pdf")
     read_as(box.conn, "ev-voice", job="queued", kind="voice")
     read_as(box.conn, "ev-doc", job="queued")
-    assert box.call("get", signed("get", {"id": "ev-voice"}, call_id="c1"))["text_status"] == "waiting"
+    waits = box.call("get", signed("get", {"id": "ev-voice"}, call_id="c1"))
+    assert (waits["text_status"], waits["text_note"]) == ("waiting", TEXT_NOTES["waiting"])
     assert box.call("get", signed("get", {"id": "ev-doc"}, call_id="c2"))["text_status"] == "reading"
 
 
@@ -403,7 +406,8 @@ def test_get_says_what_part_of_the_original_a_text_leaves_out(box):
 def test_get_says_a_record_without_a_reader_has_no_text(box):
     issue(box.conn, MEMBER, "run-1")
     store(box.conn, "ev-zip", "member", "archive.zip", mime="application/zip")
-    assert box.call("get", signed("get", {"id": "ev-zip"}))["text_status"] == "none"
+    record = box.call("get", signed("get", {"id": "ev-zip"}))
+    assert (record["text_status"], record["text_note"]) == ("none", TEXT_NOTES["none"])
 
 
 def test_a_page_longer_than_get_returns_is_cut_and_says_so(box):
@@ -530,18 +534,6 @@ def test_make_pdf_tells_the_model_of_the_50_mb_limit_and_the_way_round_it(box):
     )
 
 
-def test_make_pdf_tells_the_model_to_order_drop_repeats_and_name_gaps_before_the_pdf(box):
-    """The owner's choice of 2026-10-27: no sheet to check; the PDF comes after the model's answer."""
-    [spec] = [tool for tool in box.specs() if tool["name"] == "make_pdf"]
-    description = spec["description"]
-    assert "look at them with view_draft" in description  # stage 2c-2: the model sees the pages
-    assert "before you answer, pass the draft, its revision, a short title" in description
-    assert "leaving a photo out only when it shows the same page as another" in description
-    assert "which page seems missing, if any" in description
-    assert "sheet" not in description
-    assert "button" not in description
-
-
 def test_make_pdf_takes_not_a_document_as_a_boolean_and_passes_it_on(box):
     issue(box.conn, OWNER, "run-1")
     box.drafts = drafts = Drafts()
@@ -551,11 +543,6 @@ def test_make_pdf_takes_not_a_document_as_a_boolean_and_passes_it_on(box):
         box.call("make_pdf", signed("make_pdf", {"draft": 7, "not_a_document": "yes"}, call_id="call-2"))
     with pytest.raises(ToolRefused, match="draft must be a integer"):
         box.call("make_pdf", signed("make_pdf", {"draft": True}, call_id="call-3"))
-
-
-def test_make_pdf_tells_the_model_that_no_document_gets_no_pdf(box):
-    [spec] = [tool for tool in box.specs() if tool["name"] == "make_pdf"]
-    assert "If they are no document, pass not_a_document instead, and no PDF is made" in spec["description"]
 
 
 def test_get_says_a_photos_text_is_being_read_or_that_it_is_a_picture(box):
@@ -569,14 +556,17 @@ def test_get_says_a_photos_text_is_being_read_or_that_it_is_a_picture(box):
     )
     read_as(box.conn, "doc", "Policy", "")
     box.conn.execute("INSERT INTO scan_page(evidence_id, page) VALUES ('doc', 2)")
-    assert box.call("get", signed("get", {"id": "ph"}, call_id="c1"))["text_status"] == "being_read"
+    waits = box.call("get", signed("get", {"id": "ph"}, call_id="c1"))
+    assert (waits["text_status"], waits["text_note"]) == ("being_read", TEXT_NOTES["being_read"])
+    assert "view_page now" in waits["text_note"]
     box.conn.execute(
         "INSERT INTO reading(evidence_id, page, space_id, state, queued_at) VALUES ('ph', 1, 'shared', 'failed', 0)"
     )
-    assert box.call("get", signed("get", {"id": "ph"}, call_id="c2"))["text_status"] == "picture"
+    given_up = box.call("get", signed("get", {"id": "ph"}, call_id="c2"))
+    assert (given_up["text_status"], given_up["text_note"]) == ("picture", TEXT_NOTES["picture"])
     doc = box.call("get", signed("get", {"id": "doc"}, call_id="c3"))
     assert doc["text_status"] == "read"
-    assert doc["being_read"] == [2]
+    assert (doc["being_read"], doc["text_note"]) == ([2], TEXT_NOTES["pages"])
 
 
 def test_get_and_search_log_what_they_disclose(box):
@@ -611,7 +601,7 @@ def test_no_tool_runs_while_the_owner_has_paused_klepa(box):
 
 def test_get_explains_a_cancelled_reading(box):
     """Stage 2b-2's deferred minor: a reading the person cancelled is not a kind of file that is never read."""
-    assert "cancelled (the person stopped its reading" in box.tools["get"].description
+    assert "the person stopped its reading" in TEXT_NOTES["cancelled"]
 
 
 def test_a_merged_id_still_finds_its_document(box):

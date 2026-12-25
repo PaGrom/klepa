@@ -18,7 +18,7 @@ import keptgateway
 import test_gateway_live
 from helpers import MEMBER, OWNER
 from klepa_core import db
-from klepa_core.host import reference, standins
+from klepa_core.host import reference, standins, workspaces
 from klepa_core.host import runtime as rt
 
 
@@ -256,6 +256,7 @@ def test_the_notes_go_and_are_searched_for_until_the_index_has_lost_them(tmp_pat
         (tmp_path / "workspace-m1/memory").mkdir(parents=True, exist_ok=True)
         (tmp_path / "workspace-m1/memory/2026-12-01.md").write_bytes(b"- plums\n- the last \xff line\n")
         (tmp_path / "workspace-m1/MEMORY.md").write_text("")
+        workspaces._seen(tmp_path / "workspace-m1").touch()  # Core's mark: without the notes, a loss to tell (#969)
 
     def index(*answers):
         left = list(answers)

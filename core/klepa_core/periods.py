@@ -20,6 +20,7 @@ from .host.served import clean
 from .knowledge import of_its_record
 from .matters import close_past, done_row, item_visible
 from .recurrence import Rule, next_occurrence, occurrences, place
+from .still_says import of_another_paper
 
 _log = logging.getLogger(__name__)
 Settled = dict[str, list[dict[str, str]]]  # what is paid and what is done, each named with its day (#729)
@@ -506,6 +507,21 @@ def settled_between(conn: sqlite3.Connection, person: str, start: date, end: dat
     return {word: told for word, told in here.items() if told}
 
 
+def _its_own(conn: sqlite3.Connection, record: str, rows: Sequence[sqlite3.Row], key: str = "") -> list[sqlite3.Row]:
+    """Two bills of one day may lie in one thing with both their papers (#983): once one is surely this paper's, those
+    that are surely another's say nothing of it. With none that is, all count: nothing tells which it is about."""
+    sure = {row[0] for row in conn.execute(f"SELECT e.item_id {_FILED}", {"record": record})}
+    if not any(row["id"] in sure or (key and row["fact_key"] == key) for row in rows):
+        return list(rows)
+    said = conn.execute(
+        "SELECT statement || ' ' || quote FROM fact WHERE source_evidence_id = :record AND superseded_by IS NULL "
+        f"AND {of_its_record()} UNION ALL SELECT text FROM evidence_text WHERE evidence_id = :record",
+        {"record": record},
+    )
+    others = of_another_paper(conn, record, [str(row[0]) for row in said])
+    return [row for row in rows if row["id"] not in others]
+
+
 def settled_of_record(conn: sqlite3.Connection, person: str, record: str, today: date, zone: tzinfo) -> Settled:
     """What a document asks for, once all of it is met: the periods and one-offs its filing touched, and, for an
     item it named no period of, what is due on a day the document itself gives."""
@@ -518,7 +534,7 @@ def settled_of_record(conn: sqlite3.Connection, person: str, record: str, today:
         "ORDER BY d.due_on, d.id",
         {"record": record},
     ).fetchall()
-    return _all_settled(conn, person, rows, today, zone)
+    return _all_settled(conn, person, _its_own(conn, record, rows), today, zone)
 
 
 def settled_of_fact(conn: sqlite3.Connection, person: str, key: str, today: date, zone: tzinfo) -> Settled:
@@ -540,4 +556,4 @@ def settled_of_fact(conn: sqlite3.Connection, person: str, key: str, today: date
         "ORDER BY d.due_on, d.id",
         {"day": fact["field_value"], "key": key, "record": record},
     ).fetchall()
-    return _all_settled(conn, person, rows, today, zone)
+    return _all_settled(conn, person, _its_own(conn, str(record), rows, key), today, zone)
