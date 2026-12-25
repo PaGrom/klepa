@@ -175,6 +175,10 @@ class EgressProxy:
         finally:
             await self.stop()
 
+    @property
+    def has_refused(self) -> bool:
+        return bool(self._denied_at)
+
     def denied(self, target: Target, reason: str) -> None:
         """Logged once per destination and reason every ten minutes. The event carries a hash of the name: a name
         may itself carry data. The service log, which stays on this Mac, names it, but for a quiet proxy."""
