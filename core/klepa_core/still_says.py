@@ -9,9 +9,10 @@ import sqlite3
 from collections.abc import Collection
 from datetime import date
 
+from .called import called
 from .kept import names_day
 from .knowledge import TELLING_DIGITS, Said, _backs, normalize, of_its_record
-from .locale import common_words, day_glue, month_words, weekday_words
+from .locale import common_words, day_glue, little_words, month_words, weekday_words
 from .matters import household_bill, item_visible
 from .originals import stems
 
@@ -78,6 +79,66 @@ def tells(text: str, fact: Said) -> bool:
     if (fact.kind or "").startswith("date"):
         return _within(fact.quote, text)
     return _says(text, fact, linked=False) or _called_so(text, fact)
+
+
+def gives_away(text: str, before: str, fact: Said, names: Collection[str], *, day: date | None = None) -> list[str]:
+    """#1009: what in a new text tells a fact that is kept for one person alone, as it stands there; nothing when it
+    tells none of it. What the readers have in `before` gives nothing away, nor do the members' names. A miss shows a
+    secret and a false hit costs another word, so one telling word is enough; but a day (also the thing's own, `day`)
+    or a number of few digits is many things', and counts only beside a word of the fact."""
+    its = _telling(" ".join((fact.statement, fact.quote, fact.value or "")), names)
+    old = _telling(before, names)
+    found = [
+        word for word in _telling(text, names)
+        if any(_one_word(word, one) for one in its) and not any(_one_word(word, one) for one in old)
+    ]  # fmt: skip
+
+    def new(value: str, kind: str | None = None) -> bool:
+        return _backs(text, kind, value) and not _backs(before, kind, value)
+
+    dated = (fact.kind or "").startswith("date")
+    said = _figures(fact.quote if fact.value is None or dated else f"{fact.quote} {fact.value}").split()
+    found += [one for one in said if sum(ch.isdigit() for ch in one) >= TELLING_DIGITS and not _YEAR.fullmatch(one)
+              and new(one)]  # fmt: skip
+    if any(_one_word(word, one) for word in (*old, *_telling(text, names)) for one in its):
+        on = _iso(fact.value) if dated else None
+        if day is not None and (day == on or names_day(f"{fact.statement}\n{fact.quote}", day)):
+            found.append(day.isoformat())
+        if on is not None:
+            found += [on.isoformat()] if names_day(text, on) and not names_day(before, on) else []
+        elif fact.value is not None and any(ch.isdigit() for ch in fact.value):
+            found += [fact.value] if new(fact.value, fact.kind) else []
+        elif said and new(" ".join(said)):
+            found.append(" ".join(said))
+    if not found and re.search(r"[^\W\d_]{3}", fact.quote) and _within(fact.quote, text):
+        found += [] if _within(fact.quote, before) else [fact.quote]
+    return list(dict.fromkeys(found))
+
+
+_YEAR = re.compile(r"(?:19|20)\d\d")
+
+
+def _iso(value: str | None) -> date | None:
+    try:
+        return None if value is None else date.fromisoformat(value.strip())
+    except ValueError:  # one without its year, or a day of each month
+        return None
+
+
+def _telling(text: str, names: Collection[str]) -> list[str]:
+    """The words of a text that may tell something: three letters or more, no small one, none of a day, no member."""
+    small = common_words() | little_words() | day_glue() | month_words().keys() | weekday_words()
+    words = [(word, normalize(word)) for word in _WORD.findall(text)]
+    return [low for word, low in words if len(low) > 2 and low.isalpha() and low not in small
+            and not any(called(word, name) for name in names)]  # fmt: skip
+
+
+def _one_word(one: str, other: str) -> bool:
+    """One word in two forms: they begin alike and differ in an ending ("ring" and "rings", but not "cars" and
+    "carpets")."""
+    alike = next((at for at, (a, b) in enumerate(zip(one, other, strict=False)) if a != b), min(len(one), len(other)))
+    ends = max(len(one), len(other)) - alike
+    return alike >= 3 and ends <= 3 and alike >= 0.7 * min(len(one), len(other))
 
 
 def _figures(text: str) -> str:

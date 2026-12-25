@@ -638,6 +638,20 @@ words = [
 ]
 
 # #781: how a text names a time of the day; a phrase is one entry
+# #1009: small words two texts may share and still tell nothing of the same
+little = [
+    "mene", "mnom", "tebe", "tobom", "sebe", "sobom", "njega", "nje", "njemu", "njoj", "njim", "njima", "samo",
+    "bilo", "bila", "bili", "biće", "će", "ću", "smo", "ste", "nije", "nisu", "zapamti", "zapamtite", "zapiši",
+    "podseti", "poklanjam", "poklanja", "pokloniću", "dajem", "daje", "dati", "dao", "dala", "uzeti", "uzeo",
+    "uzela", "uzmem", "kupiti", "kupujem", "kupio", "kupila", "kupi", "novi", "nova", "novo", "još", "jedan",
+    "jedna", "jedno", "sada", "posle", "onda", "vrlo", "može", "treba", "мене", "мном", "тебе", "тобом", "себе",
+    "собом", "њега", "ње", "њему", "њој", "њим", "њима", "само", "било", "била", "били", "биће", "ће", "ћу", "смо",
+    "сте", "није", "нису", "запамти", "запамтите", "запиши", "подсети", "поклањам", "поклања", "поклонићу",
+    "дајем", "даје", "дати", "дао", "дала", "узети", "узео", "узела", "узмем", "купити", "купујем", "купио",
+    "купила", "купи", "нови", "нова", "ново", "још", "један", "једна", "једно", "сада", "после", "онда", "врло",
+    "може", "треба",
+]
+
 [day_parts]
 # what stands before a day or an hour, and more forms of the weekdays (#943)
 before = ["u", "do", "od", "za", "у", "до", "од", "за"]

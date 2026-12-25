@@ -711,6 +711,7 @@ class Locale:
     config_path: str = "<config>"  # its config, quoted
     months: Mapping[int, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #429: words that back a date
     common: tuple[str, ...] = ()  # #653: words that name no thing
+    little: tuple[str, ...] = ()  # #1009: and small ones two texts may share and tell nothing of the same
     day_parts: tuple[str, ...] = ()  # #781: how a text names a time of the day
     day_glue: tuple[str, ...] = ()  # #943: small words that stand before a day or an hour
     weekdays: tuple[str, ...] = ()  # and more forms of the weekdays, the short ones too
@@ -794,6 +795,12 @@ def month_words() -> dict[str, int]:
 def common_words() -> frozenset[str]:
     """#653: every locale's words that name no thing (as `month_words`: a family speaks more than one language)."""
     return frozenset(word for code in available_locales() for word in load_locale(code).common)
+
+
+@functools.cache
+def little_words() -> frozenset[str]:
+    """#1009: every locale's small words two texts may share and still tell nothing of the same."""
+    return frozenset(word for code in available_locales() for word in load_locale(code).little)
 
 
 @functools.cache
@@ -887,6 +894,9 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     common = (raw.get("common") or {}).get("words") or []  # a locale without them leaves it to the others'
     if not isinstance(common, list) or not all(is_text(word) and word == word.lower() for word in common):
         raise fail("common.words must be a list of lower-case words")
+    little = (raw.get("common") or {}).get("little") or []
+    if not isinstance(little, list) or not all(is_text(word) and word == word.lower() for word in little):
+        raise fail("common.little must be a list of lower-case words")
     day_parts = (raw.get("day_parts") or {}).get("words") or []  # as common
     if not isinstance(day_parts, list) or not all(is_text(word) and word == word.lower() for word in day_parts):
         raise fail("day_parts.words must be a list of lower-case words")
@@ -970,6 +980,7 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         progress_units={unit: {c: progress[unit][c] for c in PLURAL_RULES[rule][0]} for unit in PROGRESS_UNITS},
         months={int(number): tuple(names) for number, names in months.items()},
         common=tuple(common),
+        little=tuple(little),
         day_parts=tuple(day_parts),
         day_glue=tuple(day_glue),
         weekdays=tuple(weekdays),
