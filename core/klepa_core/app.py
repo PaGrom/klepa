@@ -1589,6 +1589,7 @@ async def run_service(
                     files.release = host.adapter.replay.press  # #718: a question asked in the other place
                     files.waits = functools.partial(host.adapter.intake.waits_for_files, started=True)
                     files.is_comment = host.adapter.intake.is_comment  # #728: not with a file before it
+                    files.later_file = host.adapter.intake.waits_for_later_file  # #733
                     host.adapter.intake.starting = files.starting
                     host.adapter.intake.boot = host.adapter.replay.boot
                     host_layout = reference.layout_of(cfg)

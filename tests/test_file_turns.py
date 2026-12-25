@@ -633,6 +633,59 @@ async def test_a_question_in_all_waits_for_every_file_before_it(stand, monkeypat
     assert ["which is newer?" in call["message"] for call in stand.calls] == [False, False, True]
 
 
+def spoken_to(stand):
+    """The message id of each file's turn, with the words of the person's it took."""
+    words = ("and this one?", "of the first")
+    ids = {f"replay-{row['id']}": row["message_id"] for row in stand.conn.execute("SELECT * FROM host_message")}
+    return [(ids[call["idempotencyKey"]], [w for w in words if w in call["message"]]) for call in stand.calls]
+
+
+@pytest.mark.parametrize("second", ["being read", "read too", "only taken"])
+async def test_words_after_two_files_go_with_the_second_though_the_first_starts_late(stand, monkeypatch, second):
+    """#733: all of it came while the first was still being read; its turn does not have the second."""
+    stand.files.later_file = stand.intake.waits_for_later_file
+    first = await stand.photo(message_id=10)
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: False)
+    await stand.text("of the first", message_id=11)
+    if second == "only taken":
+        await stand.take_only(message_id=12)
+    else:
+        await stand.photo(message_id=12)
+    await stand.text("and this one?", message_id=13)
+    await stand.files.tick()
+    assert stand.calls == []
+    if second != "read too":
+        monkeypatch.setattr(stand.queue, "read_ended", lambda row: row["id"] == first)
+        await stand.files.tick()
+        assert spoken_to(stand) == [(10, ["of the first"])]
+        assert await stand.text("and this one?", message_id=13) is True  # it waits on
+    await stand.intake.process_files()
+    for _ in range(5):
+        await asyncio.sleep(0)
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: True)
+    await stand.files.tick()
+    assert spoken_to(stand) == [(10, ["of the first"]), (12, ["and this one?"])]
+
+
+@pytest.mark.parametrize("why", ["cancelled", "read for too long", "someone else's", "in another topic"])
+async def test_words_go_with_the_first_file_when_no_other_one_takes_them(stand, monkeypatch, why):
+    topic_table(stand.journal.conn, (MEMBER, "week", 88))
+    stand.files.later_file = stand.intake.waits_for_later_file
+    first = await stand.photo(message_id=10)
+    second = await stand.photo(message_id=11, thread_id="88" if why == "in another topic" else None)
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: False)
+    await stand.text("and this one?", message_id=12)
+    if why == "cancelled":
+        stand.conn.execute("UPDATE host_message SET cancelled_at = 1, answered_at = 1 WHERE id = ?", (second,))
+    elif why == "someone else's":
+        stand.conn.execute("UPDATE host_message SET sender_id = sender_id + 1 WHERE id = ?", (second,))
+    elif why == "read for too long":
+        stand.later(FILE_HOLD_SECONDS + 1)
+    monkeypatch.setattr(stand.queue, "read_ended", lambda row: row["id"] == first)
+    await stand.files.tick()
+    assert spoken_to(stand) == [(10, ["and this one?"])]
+
+
 async def test_a_held_text_is_not_replayed_while_its_file_is_read_and_is_once_the_batch_is_cancelled(
     stand, monkeypatch
 ):
