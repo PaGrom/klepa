@@ -960,7 +960,11 @@ class Reminders:
         if occurrence >= self._now().date().isoformat() or self._now().time() < NIGHT_UNTIL:
             more.pop("next_open", None)  # nothing was closed in place of today's, or it is still last night
         elif "next_open" in more:  # they may have meant one of that day's (the answer says how to mark it)
-            following = hours.of_person(self._hours(row, str(more["next_open"])), person)
+            following = self._hours(row, str(more["next_open"]))
+            if "whose" in more:  # another's time was named: the same of that day, not one's own
+                following = [h for h in following if h.reminder in closing]
+            else:
+                following = hours.of_person(following, person)
             more["next_hours"] = [h.at for h in following if not (h.closed or h.gone)]
         if occurrence >= self._now().date().isoformat():
             left = [h for h in of_day if not (h.closed or h.gone) and h.reminder not in closing]

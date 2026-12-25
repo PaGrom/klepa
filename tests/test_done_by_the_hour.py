@@ -950,3 +950,12 @@ def test_what_others_left_of_a_past_day_is_not_named(box):  # noqa: F811
     press(box, "owner", "08:00")
     answer = done(box, 2027, 1, 16, 7, 0, date=FRI, hours="08:00")
     assert (answer["status"], "others" in answer) == ("already done", False)
+
+
+def test_the_way_to_anothers_time_names_that_time(box):  # noqa: F811
+    """Not one's own open ones: marked by mistake, one of those would not come."""
+    pills(box, "08:00", ("20:00", "member"))
+    comes(box, 15, 20)
+    answer = done(box, 2027, 1, 16, 8, 30, hours="20:00")
+    assert (answer["occurrence"], answer["whose"]) == (FRI, ["Member"])
+    assert (answer["next_open"], answer["next_hours"]) == (SAT, ["20:00"])
