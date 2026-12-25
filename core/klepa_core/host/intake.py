@@ -729,8 +729,11 @@ class ChannelIntake:
         album = group if group is not None else _unread_album(chat, message_id) if unread or len(files) > 1 else None
         names = _SentNames(sent)
         parts: list[int] = []
-        # a caption that stands in none of these copies is of a part that is not here: its links are not known
-        links = self._links(sender, sent if caption is None or any(map(_typed, sent)) else [])
+        # a caption with a copy missing may be of the part that is not here: its links are not known
+        whole = caption is None or (len(files) <= len(sent) and any(map(_typed, sent)))
+        links = self._links(sender, sent if whole else [])
+        if links and caption is None:  # words in a copy are then of a part that comes in a dispatch of its own
+            links["links"] = []
         async with self._lock:
             for index, fact in enumerate(files):
                 part = message_id + index * PART_STRIDE

@@ -28,7 +28,8 @@ def _marked(message: Mapping[str, Any], words: str, marks: str) -> Iterator[str]
         if not isinstance(entity, dict):
             continue
         if entity.get("type") == "text_link":
-            if isinstance(url := entity.get("url"), str) and url:
+            url = entity.get("url")
+            if isinstance(url, str) and url and url.isprintable():  # half a sign could not be journaled
                 yield url
         elif entity.get("type") == "url" and (part := _part(units, entity.get("offset"), entity.get("length"))):
             yield part

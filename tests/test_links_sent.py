@@ -78,6 +78,9 @@ def test_nothing_else_is_a_link(kind):
         [{"type": "url", "offset": 1, "length": 3}],  # cuts the emoji in two
         [{"type": "text_link", "offset": 0, "length": 1, "url": 5}],
         [{"type": "text_link", "offset": 0, "length": 1}],
+        [
+            {"type": "text_link", "offset": 0, "length": 1, "url": "https://example.org/\ud800"}
+        ],  # the journal cannot hold it
     ],
 )
 def test_what_is_not_as_telegram_sends_it_is_left_out(marks):
@@ -93,6 +96,35 @@ def kept(ch):  # noqa: F811
     """Only the member has the entry."""
     ch[0].keeps_links = lambda sender: sender == MEMBER
     return ch
+
+
+async def test_a_part_has_no_links_of_one_that_comes_in_a_later_dispatch(kept):
+    """OpenClaw holds the copies of the whole album: the caption, and its links, are the later part's (#560)."""
+    intake, _, journal, inbound, _ = kept
+    raw_album(intake, (5000, 9, {"reply_to_message": {"message_id": 3}}), (5001, 10, marked(A, A, key="caption")))
+    await intake.dispatch(facts([picture(inbound, 1)], message_id=9, update_id="5000"))
+    await intake.dispatch(facts([picture(inbound, 2)], text=A, message_id=10))
+    await settled(intake)
+    first, second = journaled(journal, 9, 10)
+    assert (first["links"], first["answers"], second["links"]) == ([], True, [A])
+
+
+async def test_a_caption_beside_another_parts_copy_says_nothing(kept):
+    """Two captions, and the copy of only one part: the first one's links are not known."""
+    intake, _, journal, inbound, _ = kept
+    raw_album(intake, (5001, 10, marked(B, B, key="caption")))
+    await intake.dispatch(facts([picture(inbound, 1), picture(inbound, 2)], text=f"{A}\n{B}"))
+    await settled(intake)
+    assert not any("links" in one for one in journaled(journal))
+
+
+async def test_a_too_large_file_says_nothing(kept):
+    intake, _, journal, _, _ = kept
+    film = {"video": {"file_id": "f", "file_size": 3 * 1024**3, "file_name": "film.mov"}}
+    intake.updates, _ = raw_updates(film | marked(A, A, key="caption"))
+    await intake.dispatch(facts([], text=A))
+    await settled(intake)
+    assert not any("links" in one for one in journaled(journal))
 
 
 def journaled(journal, *message_ids):
@@ -138,11 +170,18 @@ async def test_several_forwards_made_one_say_nothing(kept):
 
 
 async def test_who_does_not_have_it_has_the_journal_of_before(ch):  # noqa: F811
-    intake, _, journal, _, _ = ch
-    raw = marked(f"see {A}", A) | {"reply_to_message": {"message_id": 3, "text": "x"}}
-    await text(intake, raw, f"see {A}")
-    [message] = journaled(journal)
-    assert not {"links", "answers", "entities"} & set(message)
+    intake, _, journal, inbound, _ = ch
+    quoted = {"message_id": 3, "text": "x"}
+    await text(intake, marked(f"see {A}", A) | {"reply_to_message": quoted}, f"see {A}")
+    photo = {"message_id": 11, "photo": [{"file_id": "f"}], "reply_to_message": quoted} | marked(A, A, key="caption")
+    intake.updates, _ = raw_updates(photo)
+    await intake.dispatch(facts([picture(inbound, 1)], text=A, message_id=11, update_id="5002"))
+    await settled(intake)
+    plain = {"date": 1797320655, "chat": {"id": MEMBER, "type": "private"}, "from": {"id": MEMBER, "is_bot": False}}
+    first, second = journaled(journal)
+    assert first == plain | {"message_id": 10, "text": f"see {A}", "reply_to_message": quoted, "as_sent": True}
+    assert second.pop("photo")
+    assert second == plain | {"message_id": 11, "caption": A, "as_sent": True}
 
 
 async def test_that_it_answers_another_is_kept(kept):
