@@ -104,11 +104,20 @@ def test_of_two_with_words_of_klepas_own_neither_is_known(box):  # noqa: F811
     assert dropped(box, [ids[1], ids[0], ids[2]]) == [ids[1]]
 
 
-def test_a_thing_alone_in_its_message_is_known_by_it(box):  # noqa: F811
-    [departure] = made(box, "my plane is at 3 tomorrow", ("Departure",))
+@pytest.mark.parametrize(
+    ("said", "today"),
+    [
+        ("yes, go ahead", "no more oven, I will go ahead of you"),
+        ("urgent", "no more oven, it is not urgent"),
+        ("my plane is at 3 tomorrow", "forget the plane and the oven"),
+    ],
+)
+def test_a_thing_alone_in_its_message_is_asked_about(box, said, today):  # noqa: F811
+    """A bare answer to Klepa's own proposal names nothing; that a message is a list of things, the others show."""
+    [departure] = made(box, said, ("Departure",))
     [oven] = made_beside(box, "Check the oven")
-    later(box, "forget the plane and the oven")
-    assert dropped(box, [oven, departure]) == [oven, departure]
+    later(box, today)
+    assert dropped(box, [oven, departure]) == [oven]
 
 
 def made_beside(box, *texts):  # noqa: F811
@@ -123,10 +132,9 @@ def made_beside(box, *texts):  # noqa: F811
 
 
 def test_a_text_that_kept_a_word_of_theirs_is_known_by_its_text_alone(box):  # noqa: F811
-    [ticket] = made(box, "print the plane ticket and call a taxi", ("Print the ticket",))
-    [oven] = made_beside(box, "Check the oven")
+    ids = made(box, "print the plane ticket, and the oven at 5", ("Print the ticket", "Check the oven"))
     later(box, "no more oven, and I took the plane")
-    assert dropped(box, [oven, ticket]) == [oven]
+    assert dropped(box, [ids[1], ids[0]]) == [ids[1]]
 
 
 def test_words_of_another_member_or_a_forward_do_not_name_it(box):  # noqa: F811
@@ -180,7 +188,9 @@ def test_a_message_that_waited_meanwhile_is_not_the_one(box):  # noqa: F811
 
 def test_nor_is_ones_own_of_that_minute_for_what_another_made(box):  # noqa: F811
     test_nor_does_it_for_another_person(box)
-    beside_it(box, 12, "my plane")
+    beside_it(box, 12, "my plane, and the parrot")
+    parrot = call(box, "plan", {"text": "Feed the parrot", "date": "2027-01-20"}, run_id="run-12")["id"]
+    call(box, "drop", {"id": parrot}, run_id="run-12")
     turn(box, OWNER, "run-3", "no plane, no oven", 13)
     ids = [f"i{row[0]}" for row in box[0].conn.execute("SELECT id FROM item WHERE state = 'open' ORDER BY id")]
     assert len(ids) == 3
@@ -232,25 +242,22 @@ def test_a_word_in_another_things_text_is_that_things(box):  # noqa: F811
 @pytest.mark.parametrize(
     ("said", "today"),
     [
-        ("My plane is on Friday, I must not forget the passport", "the oven is off, and I cannot find my passport"),
-        ("My plane is on Friday, I must not forget the passport", "no more oven and no plane"),
-        ("yes, write it down", "the oven is off, write to me when it is done"),
-        ("Please add it to the list", "the oven is off, add salt"),
-        ("Note that, will you", "the oven is off, note it"),
+        ("My plane, the oven, and I must not forget the passport", "the oven is off, and I cannot find my passport"),
+        ("My plane, the oven, and I must not forget the passport", "no more oven and no plane"),
+        ("yes, write it down, and the oven too", "the oven is off, write to me when it is done"),
+        ("Note that, and the oven", "the oven is off, note it"),
     ],
 )
 def test_only_one_word_that_is_left_names_it(box, said, today):  # noqa: F811
     """Of several, or of a word that only asks to write something down, nothing says that it is the thing."""
-    [departure] = made(box, said, ("Departure",))
-    [oven] = made_beside(box, "Check the oven")
+    ids = made(box, said, TEXTS[:2])
     later(box, today)
-    assert dropped(box, [oven, departure]) == [oven]
+    assert dropped(box, [ids[1], ids[0]]) == [ids[1]]
 
 
 def test_a_thing_changed_since_is_known_by_its_text_alone(box):  # noqa: F811
     """ "No, it is the train, not a plane": the word was taken back."""
-    [departure] = made(box, "my plane is at 3 tomorrow", ("Departure",))
-    [oven] = made_beside(box, "Check the oven")
+    [departure, oven] = made(box, "my plane at 3, and the oven at 5", TEXTS[:2])
     stamp = box[0].reminders.clock() + 60
     box[0].reminders.clock = box[0].clock = lambda: stamp
     turn(box, OWNER, "run-c", "no, it is the train", 14)
@@ -263,8 +270,8 @@ def test_a_thing_changed_since_is_known_by_its_text_alone(box):  # noqa: F811
 
 @pytest.mark.parametrize("over", ["done", "drop"])
 def test_a_word_of_a_thing_that_is_over_is_still_that_things(box, over):  # noqa: F811
-    [departure] = made(box, "my plane is at 3 tomorrow", ("Departure",))
-    [granny, oven] = made_beside(box, "Call granny about the plane", "Check the oven")
+    [departure, oven] = made(box, "my plane at 3, and the oven at 5", TEXTS[:2])
+    [granny] = made_beside(box, "Call granny about the plane")
     turn(box, OWNER, "run-c", "granny knows", 14)
     box[0].conn.execute("UPDATE host_message SET created_at = ? WHERE message_id = 14", (box[0].reminders.clock(),))
     call(box, over, {"id": granny}, run_id="run-c")

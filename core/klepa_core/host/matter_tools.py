@@ -2662,7 +2662,8 @@ OVER_LATELY_SECONDS = 30 * 24 * 3600  # how long a word still means a thing that
 
 def _as_they_called_it(box: ToolBox, caller: Caller, item: sqlite3.Row) -> set[str]:
     """#743: the words by which the person knows a thing they made and Klepa wrote down in words of her own ("my plane"
-    is "Departure"): the one word of the message it was made with that names nothing else made with it. None in any
+    is "Departure"): the one word of the message it was made with that names nothing else made with it, in a list of
+    things. A bare "yes, go ahead" names nothing, so a thing alone in its message has none. None either in any
     doubt: it was changed since; another thing of that message has none either; more
     than one word is left, or more than one message was open then."""
     telegram_id = next((tid for tid, person in box.members.items() if person == caller.person_id), None)
@@ -2691,7 +2692,7 @@ def _as_they_called_it(box: ToolBox, caller: Caller, item: sqlite3.Row) -> set[s
             (caller.person_id, item["id"], message["created_at"], message["answered_at"]),
         )
     ]
-    if not all(tools.names(said, text) for text in beside):
+    if not beside or not all(tools.names(said, text) for text in beside):
         return set()
     left = {
         word
