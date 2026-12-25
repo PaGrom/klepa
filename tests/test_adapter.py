@@ -805,6 +805,36 @@ async def test_an_answer_its_gateway_died_under_is_the_replays(channel):
     assert not answered(conn, row)
 
 
+async def test_words_of_failure_that_did_not_leave_are_no_answer(channel):
+    """The connection broke under the model's call, and under the words that said so: the replay answers."""
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.send("turn_reply", run_id="run-1", error=True, error_kind="provider")
+    assert answered(conn, row)
+    await adapter.send("turn_sent", run_id="run-1", success=False)
+    assert not answered(conn, row)
+
+
+async def test_another_attempt_of_a_run_whose_answer_is_in_doubt_is_refused(channel):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.send("turn_end", run_id="run-1", session_key=CHANNEL_IDS["session_key"], success=True)
+    await adapter.send("turn_sent", run_id="run-1", success=False)
+    assert (await channel_turn(adapter, "run-1", "hi"))["outcome"] != "pass"
+    assert answered(conn, row)
+
+
+async def test_core_knows_of_a_refusal_from_the_end_of_its_own_run(channel):
+    adapter_server, adapter, conn, journal = channel
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    adapter_server.turns.send_refused("run-1")
+    await adapter.send("turn_sent", run_id="run-1", success=False, one_message=True)
+    assert not answered(conn, row)
+
+
 async def test_a_reply_beside_the_one_that_failed_says_nothing_of_it(channel):
     adapter_server, adapter, conn, journal = channel
     channel_row(adapter_server, journal, 1, 10, "hi")

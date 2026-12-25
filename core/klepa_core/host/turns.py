@@ -383,11 +383,16 @@ class TurnRegistry:
 
     def nothing_arrived(self, run_id: str, boot_id: str, *, refused: bool, one_message: bool) -> bool:
         """A send of the run's answer failed: whether the person certainly has nothing of it, so that another answer is
-        no second one. `refused`, `one_message`: as `reopen` has them. And so is one its gateway died under: what that
-        gateway left is sent, or not, by the one after it, and the replay waits for that (host/replay.py)."""
-        row = self.conn.execute("SELECT boot_id, reply_sent_at FROM host_run WHERE run_id = ?", (run_id,)).fetchone()
+        no second one. `refused`, `one_message`: as `reopen` has them. Words of failure are no answer either, arrived or
+        not. And so is one its gateway died under: what that gateway left is sent, or not, by the one after it, and the
+        replay waits for that (host/replay.py)."""
+        row = self.conn.execute(
+            "SELECT boot_id, reply_sent_at, succeeded FROM host_run WHERE run_id = ?", (run_id,)
+        ).fetchone()
         if row is None or row["reply_sent_at"] is not None:
             return False  # a part of it arrived
+        if row["succeeded"] == 0 and not self.send_failed(run_id):  # `leave` marks a run so too
+            return True
         return refused or (one_message and run_id in self._send_refused) or row["boot_id"] != boot_id
 
     def leave(self, run_id: str) -> bool:

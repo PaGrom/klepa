@@ -4,6 +4,7 @@ delivery on, on the person's own session, and v2's served text of the batch is t
 
 import asyncio
 import functools
+import json
 import sqlite3
 from datetime import time
 from types import SimpleNamespace
@@ -77,6 +78,7 @@ class Stand:
         self.ledger = Ledger(
             self.conn, self.journal, outbox, cfg.locale, self.events, lambda: True,
             clock=self.clock, mono=self.mono, boot=lambda: self.boot, waits=self.intake.waits_for_files,
+            quiet=cfg.quiet_hours, zone=ZoneInfo("Europe/Berlin"),
         )  # fmt: skip
 
     def later(self, seconds):
@@ -278,6 +280,17 @@ async def test_a_file_turn_whose_answer_may_have_arrived_is_not_started_again(st
     await stand.files.tick()
     assert len(stand.calls) == 1
     assert stand.ledger.unsure() == 1
+
+
+async def test_the_line_for_a_later_file_of_an_album_names_a_message_telegram_knows(stand):
+    row_id = await stand.photo()
+    stand.conn.execute("UPDATE host_message SET message_id = ? WHERE id = ?", (2 * PART_STRIDE + 10, row_id))
+    await stand.files.tick()
+    assert stand.turns.leave(f"replay-{row_id}")
+    stand.later(30)
+    assert stand.ledger.unsure() == 1
+    row = stand.conn.execute("SELECT payload FROM outbound WHERE idempotency_key = ?", (f"unsure:{MEMBER}:10",))
+    assert json.loads(row.fetchone()[0])["reply_to"] == 10
 
 
 async def test_a_file_turn_that_died_with_the_gateway_is_started_again_after_the_resume_window(stand):

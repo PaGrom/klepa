@@ -93,8 +93,8 @@ class Ledger:
         gone: Callable[[sqlite3.Row], bool] = lambda row: False,
         agents: Agents | None = None,
         ran: Callable[[], float] = lambda: 0.0,
-        quiet: tuple[clock_time, clock_time] | None = None,
-        zone: ZoneInfo | None = None,
+        quiet: tuple[clock_time, clock_time],
+        zone: ZoneInfo,
     ) -> None:
         self.conn = conn
         self.quiet, self.zone = quiet, zone
@@ -188,18 +188,16 @@ class Ledger:
         who wrote again since, or got a later answer: they read the chat, and ask for what they miss. The runs keep
         what this needs, so a stop of Core loses nothing; the line's key keeps it to one for a message."""
         now = self.clock()
-        if not self.running():
-            return 0
-        if self.quiet and self.zone and in_quiet_hours(datetime.fromtimestamp(now, self.zone), self.quiet, self.zone):
+        if not self.running() or in_quiet_hours(datetime.fromtimestamp(now, self.zone), self.quiet, self.zone):
             return 0
         rows = self.conn.execute(
             "SELECT m.chat_id, m.message_id, m.source_update_id FROM host_run r "
             "JOIN host_message m ON m.id = r.host_message_id WHERE r.send_failed_at > ? AND r.send_failed_at <= ? "
             "AND (r.reply_sent_at IS NULL OR r.reply_sent_at <= r.send_failed_at) "
             "AND m.kind IN ('text', 'attachment') AND m.answered_at IS NOT NULL AND m.missed_at IS NULL "
-            # another run answered it, or their chat went on
+            # a later run has the message (this one's was opened again), another answer arrived, or the chat went on
             "AND NOT EXISTS (SELECT 1 FROM host_run o WHERE o.run_id != r.run_id AND ("
-            "(o.host_message_id = m.id AND (o.succeeded = 1 OR o.reply_sent_at IS NOT NULL)) "
+            "(o.host_message_id = m.id AND (o.registered_at > r.registered_at OR o.reply_sent_at IS NOT NULL)) "
             "OR (o.chat_id = m.chat_id AND o.reply_sent_at > r.send_failed_at))) "
             "AND NOT EXISTS (SELECT 1 FROM host_message n WHERE n.chat_id = m.chat_id AND n.id != m.id "
             "AND n.kind IN ('text', 'attachment') AND n.created_at > r.send_failed_at) ORDER BY m.id",

@@ -2344,6 +2344,8 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
     the connection of its `agent` call open until then (`gatewaycall.call_followed`), and a 4xx counts, but no 408 or
     429. Nor one that OpenClaw marks as not dispatched (a topic not found): it sends that again by itself, and nobody
     tells how the last try ended. Core acts when the plugin says that the send failed.
+  - *It was no answer,* but the words of a turn that failed: whether they arrived or not, an answer is still to come. For
+    a run Core made itself the ledger's ten minutes go on.
   - *Its gateway died under it.* The next gateway sends what the dead one had left, or tells that it could not. An
     ordinary text's answer is then the replay's, and that of a run Core made itself waits for the ledger's ten minutes.
 
@@ -2362,7 +2364,8 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
 ```mermaid
 flowchart TD
   F["the plugin: the send of an answer failed"] --> N{"known that nothing arrived?"}
-  N -->|"it never left, one message that Telegram<br/>refused, or the gateway died under<br/>OpenClaw's own run"| T{"whose run<br/>was it?"}
+  N -->|"it never left, one message that Telegram<br/>refused, or only words of failure"| T{"whose run<br/>was it?"}
+  N -->|"its gateway died under it"| D["OpenClaw's own run: the replay answers<br/>Core's: the ledger's ten minutes"]
   N -->|"no, or a part of it arrived"| M["no second answer:<br/>the message counts as answered"]
   T -->|OpenClaw's own| R["the replay answers: replay-row"]
   T -->|Core's first| G["run once more: replay-row-again"]
@@ -3193,7 +3196,7 @@ sequenceDiagram
         G->>T: sendMessage (reply to m)
         G->>P: message_sent {success}
         P--)C: turn_sent {r, success}
-        C->>C: reply_sent_at, or the message open again
+        C->>C: reply_sent_at, or the message open again, or left as answered with a line to come
     else
         P-->>G: cancel
         P--)C: send_cancelled {unapproved, chat}
