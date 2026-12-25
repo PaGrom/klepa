@@ -12,7 +12,7 @@ from klepa_core.host import matter_tools, one_space
 from klepa_core.host.asked import MARK, marked
 from klepa_core.host.tools import ToolRefused
 from klepa_core.knowledge import Said
-from klepa_core.still_says import gives_away
+from klepa_core.still_says import gives_away, says_all
 from test_filing_turn import fb  # noqa: F401  (a fixture)
 from test_memory_tools import MEMBER, OWNER, call, mem, read_as, store, turn  # noqa: F401  (mem is a fixture)
 from test_one_matter import filed, things
@@ -793,3 +793,17 @@ def test_the_familys_own_words_with_a_quote_that_says_more_are_no_known_fact(hom
     ask = said(home, words)
     assert ask("remember", known | BIRTHDAY | {"quote": words})["space"] == "personal"
     assert "ring" in refused(ask, "matter", {"id": home[1], "notes": "Present: a ring"})
+
+
+def test_a_year_of_now_and_a_number_in_groups_beside_what_is_there():
+    code = Said("the locker code is 2027", "my locker code is 2027")
+    assert gives_away("Now 2027", "Locker", code, ()) == ["2027"]
+    assert gives_away("Now 2027", "Locker 2027", code, ()) == []
+    assert gives_away("Now 2031", "Locker", code, ()) == []
+    bank = Said("pay to 2600 0560 1001", "pay to 2600 0560 1001")
+    assert gives_away("Account 2600 0560 1001", "", bank, ()) == ["260005601001"]  # once, and not each group
+
+
+def test_a_day_with_a_nought_is_the_same_day():
+    assert says_all("The visit is on 4 March", "The visit is on 04 March")
+    assert not says_all("The visit is on 5 March", "The visit is on 04 March")
