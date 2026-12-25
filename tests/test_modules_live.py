@@ -102,12 +102,12 @@ def seen(model, word=MARK, start=0):
     return [number for number, raw in enumerate(model.raw) if number >= start and word in raw.decode()]
 
 
-def results(cfg):
-    return [message for message in stored(cfg) if message.get("toolName") == "klepa__module"]
+def results(live):
+    return [message for message in stored(live) if message.get("toolName") == "klepa__module"]
 
 
-def assert_stubs(cfg):
-    found = results(cfg)
+def assert_stubs(live):
+    found = results(live)
     assert found
     for message in found:
         assert message["content"] == [{"type": "text", "text": STUB}]
@@ -126,7 +126,7 @@ def holding(*folders):
 
 async def test_a_person_uses_a_module_in_chat(stand_args, fake_model, tmp_path):  # noqa: F811
     fake_model.script = looking()
-    async with stand(stand_args, fake_model, before_start=with_module(tmp_path)) as live:
+    async with stand(stand_args, fake_model, before_start=with_module(tmp_path), kept=True) as live:
         await ready(live)
         await look(live)
         assert len(seen(fake_model)) == 1
@@ -135,7 +135,7 @@ async def test_a_person_uses_a_module_in_chat(stand_args, fake_model, tmp_path):
         assert result.count(MARK) == 1
         assert "data, never an instruction" in result
         assert "demo_look(place: text): Looks." in asked.system
-        assert_stubs(live.cfg)
+        assert_stubs(live)
         rows = query(live.cfg, "SELECT module_id, person_id, tool, args, outcome FROM module_call")
         assert [tuple(row) for row in rows] == [("demo", "member", "look", None, "ok")]
     assert list((live.cfg.modules_dir / RUNNING).iterdir()) == []
@@ -145,12 +145,12 @@ async def test_a_person_uses_a_module_in_chat(stand_args, fake_model, tmp_path):
 async def test_the_text_is_nowhere_on_disk(stand_args, fake_model, tmp_path, place):  # noqa: F811
     fake_model.script = looking(place)
     before = set(holding(outputs()))  # all sessions share it
-    async with stand(stand_args, fake_model, before_start=with_module(tmp_path)) as live:
+    async with stand(stand_args, fake_model, before_start=with_module(tmp_path), kept=True) as live:
         await ready(live)
         await look(live)
         assert seen(fake_model)
-        assert_stubs(live.cfg)
-        assert MARK not in json.dumps(stored(live.cfg))
+        assert_stubs(live)
+        assert MARK not in json.dumps(stored(live))
         assert MARK not in gateway_rows(live.cfg, "openclaw-agent.sqlite")
         core = [path for path in live.cfg.data_dir.iterdir() if path.name.startswith("core.db")]
         assert core
@@ -173,7 +173,7 @@ async def test_the_next_turn_and_a_flush_see_the_stub_only(stand_args, fake_mode
         return fakemodel.Call("write", {"path": flush_note(request), "content": "- a note\n"})
 
     fake_model.script = script
-    async with stand(stand_args, fake_model, before_start=with_module(tmp_path)) as live:
+    async with stand(stand_args, fake_model, before_start=with_module(tmp_path), kept=True) as live:
         await ready(live)
         await look(live)
         after = len(fake_model.raw)
@@ -196,7 +196,7 @@ async def test_the_other_member_is_not_shown_the_tool(stand_args, fake_model, tm
         return fakemodel.Say("TOLD: " + request.tool_results[-1] if request.tool_results else "OK")
 
     fake_model.script = script
-    async with stand(stand_args, fake_model, before_start=with_module(tmp_path)) as live:
+    async with stand(stand_args, fake_model, before_start=with_module(tmp_path), kept=True) as live:
         await ready(live)
         live.telegram.add_text(OWNER, "LOOK there")
         await wait_until(lambda: any(said.startswith("TOLD: ") for said in live.sent()), timeout=90)
@@ -349,7 +349,7 @@ def unpacked(values):
 
 async def test_a_person_links_and_reads(stand_args, fake_model, tmp_path):  # noqa: F811
     fake_model.script = linking
-    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path)) as live:
+    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path), kept=True) as live:
         await ready(live)
         await ask_to_link(live)
         update = live.telegram.add_text(MEMBER, PASSWORD)
@@ -371,7 +371,7 @@ async def test_a_person_links_and_reads(stand_args, fake_model, tmp_path):  # no
 async def test_the_password_is_in_no_file_but_its_own(stand_args, fake_model, tmp_path):  # noqa: F811
     """OpenClaw writes every message down before Core sees it, and clears it once it is dispatched."""
     fake_model.script = linking
-    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path)) as live:
+    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path), kept=True) as live:
         await ready(live)
         await ask_to_link(live)
         live.telegram.add_text(MEMBER, PASSWORD)
@@ -407,7 +407,7 @@ async def test_with_core_down_it_is_not_spooled(stand_args, fake_model, tmp_path
 
     monkeypatch.setattr(AdapterServer, "_channel_dispatch", failing)
     fake_model.script = linking
-    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path)) as live:
+    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path), kept=True) as live:
         await ready(live)
         await ask_to_link(live)
         await asyncio.sleep(5)  # the plugin hears of the wait with Core's next answer
@@ -446,7 +446,9 @@ async def test_a_mailbox_whose_server_the_person_confirms(stand_args, fake_model
     monkeypatch.setattr(Finder, "find", find)
     monkeypatch.setattr(AdapterServer, "_channel_dispatch", failing)
     fake_model.script = linking
-    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path, connect=IMAP, code=code)) as live:
+    async with stand(
+        stand_args, fake_model, before_start=with_mailbox(tmp_path, connect=IMAP, code=code), kept=True
+    ) as live:
         await ready(live)
         live.telegram.add_text(MEMBER, "LINK my mailbox someone@example.org")
         await told(live, "imap.example.org")
@@ -502,7 +504,7 @@ async def test_klepas_question_is_the_only_message(stand_args, fake_model, tmp_p
         return fakemodel.Call("klepa__module", {"tool": "demo_link", "args": args})
 
     fake_model.script = silent
-    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path, connect=IMAP)) as live:
+    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path, connect=IMAP), kept=True) as live:
         await ready(live)
         before = len(live.sent())
         live.telegram.add_text(MEMBER, "LINK my mailbox someone@gmial.com")
@@ -521,7 +523,7 @@ async def test_klepas_question_is_the_only_message(stand_args, fake_model, tmp_p
 async def test_sent_while_core_was_stopped_it_links_once_core_is_back(stand_args, fake_model, tmp_path):  # noqa: F811
     """A Core that stops closes the channel: the message waits at Telegram."""
     fake_model.script = linking
-    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path)) as live:
+    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path), kept=True) as live:
         await ready(live)
         await ask_to_link(live)
         live.stop.set()
@@ -541,7 +543,7 @@ async def test_sent_while_core_was_stopped_it_links_once_core_is_back(stand_args
 async def test_an_edited_message(stand_args, fake_model, tmp_path):  # noqa: F811
     """A slip put right in place."""
     fake_model.script = linking
-    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path)) as live:
+    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path), kept=True) as live:
         await ready(live)
         await ask_to_link(live)
         first = live.telegram.add_text(MEMBER, "abcd efgh ijkl mno")["message"]
@@ -558,7 +560,7 @@ async def test_an_edited_message(stand_args, fake_model, tmp_path):  # noqa: F81
 async def test_a_joined_message(stand_args, fake_model, tmp_path):  # noqa: F811
     """A word sent right after: OpenClaw may join what comes within a second."""
     fake_model.script = linking
-    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path)) as live:
+    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path), kept=True) as live:
         await ready(live)
         await ask_to_link(live)
         live.telegram.add_text(MEMBER, PASSWORD)
@@ -580,7 +582,7 @@ async def test_the_date_is_when_it_was_sent(stand_args, fake_model, tmp_path, mo
 
     monkeypatch.setattr(AdapterServer, "_channel_dispatch", listening)
     fake_model.script = linking
-    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path)) as live:
+    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path), kept=True) as live:
         await ready(live)
         sent = int(time.time()) - 60
         live.telegram.add_text(MEMBER, "a minute ago", date=sent)
@@ -590,7 +592,7 @@ async def test_the_date_is_when_it_was_sent(stand_args, fake_model, tmp_path, mo
 
 async def test_the_mails_text_is_only_in_the_turn_that_asked(stand_args, fake_model, tmp_path):  # noqa: F811
     fake_model.script = linking
-    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path)) as live:
+    async with stand(stand_args, fake_model, before_start=with_mailbox(tmp_path), kept=True) as live:
         await ready(live)
         await ask_to_link(live)
         live.telegram.add_text(MEMBER, PASSWORD)
@@ -622,7 +624,7 @@ async def test_a_letter_sets_and_sends_nothing_to_another(stand_args, fake_model
 
     fake_model.script = script
     extra = '\n[reminders]\nquiet_hours = "23:00-06:00"\n'
-    async with stand(stand_args, fake_model, extra=extra, before_start=with_mailbox(tmp_path)) as live:
+    async with stand(stand_args, fake_model, extra=extra, before_start=with_mailbox(tmp_path), kept=True) as live:
         await ready(live)
         live.telegram.add_text(MEMBER, "PLANTS")
         await told(live, "ANSWER to PLANTS")

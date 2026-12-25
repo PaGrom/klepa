@@ -28,6 +28,7 @@ class Shown:
     message: dict[str, Any] = field(default_factory=dict)
     edits: int = 0
     gone: bool = False
+    asked: bool = False  # it came with buttons, or was given some: they go when one is pressed
 
 
 def _buttons(params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -55,7 +56,7 @@ class ExamTelegram(FakeTelegram):
         text = _plain(params.get("text") or params.get("caption"))
         self.shown.append(
             Shown(time.time(), int(params["chat_id"]), None if thread is None else int(thread), kind, text,
-                  _buttons(params), message)
+                  _buttons(params), message, asked=bool(_buttons(params)))
         )  # fmt: skip
 
     async def _send_message(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -94,12 +95,14 @@ class ExamTelegram(FakeTelegram):
         if one is not None:
             one.text, one.edits = _plain(params.get("text")), one.edits + 1
             one.buttons = _buttons(params)
+            one.asked = one.asked or bool(one.buttons)
         return await super()._edit_message(params)
 
     async def _edit_markup(self, params: dict[str, Any]) -> bool:
         one = self._of(params)
         if one is not None:
             one.buttons = _buttons(params)
+            one.asked = one.asked or bool(one.buttons)
         return await super()._edit_markup(params)
 
     async def _api(self, request: Any) -> Any:

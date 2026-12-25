@@ -489,7 +489,7 @@ flowchart TD
 | Video, video note, animation | ffprobe looks for sound; ffmpeg takes it, and it is read as a voice message's. A video without sound has no text, and its job says so. |
 | PDF | pdftotext reads the text layer page by page. A page with fewer than 100 letters may be a scan (a page number, a stamp or a scanner app's mark is text too): it is named in `scan_page`, the first 100 of them, and the model reads it in the background (below). |
 | Photo, image | ffprobe reads the size first, 100 megapixels at most; an iPhone's HEIC photo is a grid of tiles, and its size is the grid's. ffmpeg turns HEIC into PNG, joining the tiles, and Core's renderer draws it once, at most 1,568 pixels long, kept in `pictures/` by the original's bytes. The model reads it in the background (below). |
-| Word, RTF, OpenDocument text, HTML | macOS's `textutil`. |
+| Word, RTF, OpenDocument text, HTML | macOS's `textutil`. A docx or odt is a zip, and `textutil` would unpack whatever is in it without a limit. So a program of Core's (`klepa_core/processing/documents.py`), in the sandbox like the others, first makes a new file of its XML members alone, and `textutil` gets that one. By the zip's own list they may be 64 MB together, and none is unpacked further than the list says. Pictures, macros and embedded files never reach it, nor does a member that is damaged, has a password, is packed in a way no office program uses or declares a DOCTYPE: if that is the text itself, the document is not read. How long `textutil` may take over odd XML is bounded by the step's 120 seconds alone. |
 | Spreadsheet: xlsx, xlsm, ods | Core's own reader (`klepa_core/processing/sheets.py`), run as a program in the sandbox like the others: a sheet is a page, a row a line with its cells joined by tabs, empty rows and cells left out. Every member's unpacked size is checked before anything is read, and a member that declares a DOCTYPE (which no real spreadsheet does) makes the file no spreadsheet. The old binary `.xls` is not read. |
 | Archive: zip, tar, tar.gz, tgz, tar.bz2, tar.xz | Core's own lister (`klepa_core/processing/archives.py`, part c of #137), run in the sandbox like the others. It reads a ZIP's central directory or a tar's headers only: no member's bytes are read or written, so nothing unpacks into gigabytes or lands outside the job's folder. Page 1 sums the archive up: format, number of files, unpacked size, kinds (photos, videos, audio, documents), date range, and the top folders with their counts. The pages after it list the members, one a line (`path`, size, date), 200 a page, so search finds a name inside. The listing stops after 10 000 members and at 2 MB of text. An encrypted ZIP lists its names, which are not encrypted. Core copies the original into the job folder in a thread, never on its event loop. Archives kept before this reader existed get a job at the next start. RAR and 7z are not read. |
 | Text file | `.txt`, `.md`, `.csv`: Core decodes it itself. A byte order mark first, then UTF-8, then Windows' Cyrillic code page (cp1251, which Excel still saves CSV in) when its letters come out Cyrillic, else UTF-8 with the bad bytes replaced. |
@@ -705,7 +705,13 @@ health, below).
   something in a chat (`THREADED`), unless the caller chose a tab itself. The service bot's `BotApi` has no topics. In one-bot mode the service outbox
   shares the family `BotApi` and always names the System tab itself (or, with no tab, none at all).
 - **A tab that is gone.** When Telegram answers "thread not found", the tab is forgotten, made again, and the send
-  is repeated once. A second refusal fails the send as any refusal does.
+  is repeated once. A second refusal fails the send as any refusal does. That it was Klepa's own tab is kept
+  (`topic_state`, `gone:<chat>:<thread>`), for a message written there may still wait (#719): its answer, and Core's
+  lines under it, go to the tab of today (`kept_thread`, `Replay.place`), made if need be, and its conversation is the
+  chat's as that of any of Klepa's tabs. Core hears that a tab is gone from a send of its own, from the plugin when an
+  answer of OpenClaw's own run was refused there (`topic_gone`, then the replay answers), or from the end of a run Core
+  made itself (`gatewaycall.topic_gone`): OpenClaw goes on trying that one in vain, so its next run answers at once.
+  Such an answer does not count against the message's two tries ("When an answer does not leave").
 - **A tab that cannot be made.** With Telegram not reached, or asking to wait, the send is tried again later rather
   than landing outside the tab. When Telegram refuses the tab, the send goes without one and `topics_unavailable` tells
   the owner. A blocked bot, or a chat not started yet, is no refused tab: the send goes without one and its own answer
@@ -2372,6 +2378,9 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
 
   **When an answer does not leave** (#797, #922, #698), it is made once more: an ordinary text's by its replay, that of
   a run Core made itself as `replay-<row>-again`, and when that one does not leave either, the person is told at once.
+  When the second did not leave, and a deleted tab cost one of the two their answer (#719), the way is mended and not
+  the answer: one more follows, `replay-<row>-tab-again` (`TurnRegistry.following`), and never another after it. What had
+  arrived of the answer went with the tab. A second run that dies with its gateway is the last, as ever.
   All this only when it is known that they got nothing, for a second answer beside the first is worse than a word
   (`TurnRegistry.nothing_arrived`):
   - *It never left:* the plugin stopped the run's only reply (only a record's id, or an approval that ran out), and says
@@ -2381,8 +2390,9 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
     times in the measuring, and tells nobody.) Of a run Core made itself it tells of a refusal and of a broken
     connection in the same words (`unknown_after_send`). The end of the run has Telegram's own answer. So Core keeps
     the connection of its `agent` call open until then (`gatewaycall.call_followed`), and a 4xx counts, but no 408 or
-    429. Nor one that OpenClaw marks as not dispatched (a topic not found): it sends that again by itself, and nobody
-    tells how the last try ended. Core acts when the plugin says that the send failed.
+    429. Nor one that OpenClaw marks as not dispatched: it sends that again by itself, and nobody
+    tells how the last try ended (a tab of Klepa's that is gone counts all the same, "A tab that is gone"). Core acts when
+    the plugin says that the send failed.
   - *It was no answer,* but the words of a turn that failed: whether they arrived or not, an answer is still to come. For
     a run Core made itself the ledger's ten minutes go on.
   - *Its gateway died under it.* The next gateway sends what the dead one had left, or tells that it could not. An
@@ -2409,7 +2419,10 @@ flowchart TD
   N -->|"no, or a part of it arrived"| M["no second answer:<br/>the message counts as answered"]
   T -->|OpenClaw's own| R["the replay answers: replay-row"]
   T -->|Core's first| G["run once more: replay-row-again"]
-  T -->|Core's second| P["the person is told now"]
+  T -->|Core's second| B{"did a deleted tab<br/>cost one of the two?"}
+  T -->|the one after it| P["the person is told now"]
+  B -->|yes| Z["run once more: replay-row-tab-again"]
+  B -->|no| P
   M --> L{"at the ledger's next look, or after the quiet hours<br/>when the message is ten minutes old by then:<br/>did the answer come after all, did the person write<br/>again, or did a later answer arrive?"}
   L -->|yes| X["nothing is said"]
   L -->|no| W["one silent line: it may not have<br/>come whole, and repeat brings it"]
@@ -4886,11 +4899,13 @@ flowchart LR
 - **No naps at a stop.** The send loops nap on their wake and on the stop together (`aio.wake_or_stop`), so Core stops at once; the fake Telegram ends a long poll Core walked away from when it closes.
 - **The live suites:**
   - `tests/test_readers_real.py` runs the real readers alone: with `KLEPA_TEST_PROCESSORS` set, the run refuses anything but `-n 0`.
-  - `tests/test_gateway_live.py` may run on up to four workers, `-n 4`; the owner agreed to this on 2026-12-05. Every gateway is a launchd agent under a label of its own, with its own ports and folders. The whole suite takes about 26 minutes on four workers (115 tests, 2026-12-23). More workers would starve the gateways, so the run refuses `-n auto` and anything over four (`tests/test_suite_rules.py`).
-  - The check that no test's agent stays loaded runs once every worker is done (`pytest_sessionfinish`), and fails the run if one did.
+  - The tests against the real gateway are four files: `tests/test_gateway_live.py`, `tests/test_modules_live.py`, `tests/test_websearch_live.py` and `tests/test_exam_live.py`. They run in one call and share its workers, and the first two their kept gateways (#478). Every gateway is a launchd agent under a label of its own, with its own ports and folders.
+  - They may run on up to four workers, `-n 4`; the owner agreed to this on 2026-12-05. The run refuses `-n auto` and anything over four (`tests/test_suite_rules.py`), for more starve the gateways. Six were tried once, with the owner's yes, on 2026-12-25 on the Mac of 8 cores and 16 GB. The run took 31:33. The Mac's load was 23 at the median and 71 at its highest (in the gate of the same day, with four workers: 11 and 21), and the swap grew from 3.7 to 7.4 GB. The tests with a gateway of their own took twice as long as in that gate, so two more workers did no more work. One test failed: a text sent right after a file came too late for the file's turn and got one of its own, probably because its gateway was starved.
+  - The check that no test's agent stays loaded runs once every worker is done (`pytest_sessionfinish`), and fails the run if one did. It counts the run's own agents, whose labels begin with the run's name (`KLEPA_TEST_RUN`); another run's, or a killed one's, it only names.
+  - A second, small live run may go beside one with `KLEPA_TEST_BESIDE=1`: its gateways take their ports from other blocks. Each of the two has two workers at most, so together they keep to the four above; of the second one the suite checks it. The turns to start are one set for the whole Mac.
   - Running on four workers found a real bug: OpenClaw's restart notice was taken for an answer (#148).
 - **The exam** (`tests/exam`, #730) plays whole dialogues, as a family really talks, to the real Core and the real gateway with the **real model**. The suites above answer with a scripted model, one clean message at a time, and so miss the faults at the seams of a conversation.
-  - A dialogue is a file in `tests/exam/dialogues`: who writes what, in the plain chat or in Klepa's tab, how long after the step before (`after = 0`: the same second, in one batch from Telegram), made-up papers, what must be true afterwards, and what is true, for the judge. Each has its words in English and Russian.
+  - A dialogue is a file in `tests/exam/dialogues`: who writes what, in the plain chat or in Klepa's tab, how long after the step before (`after = 0`: the same second, in one batch from Telegram), made-up papers, what must be true afterwards, and what is true, for the judge. Each has its words in English and Russian. A step may also press a button, or type the answer when no button says it, and may wait until the papers are filed (`wait`). What was filed Klepa tells minutes later: a dialogue that wants to see that message waits for it at its end (`still`), and a count of answers may leave it out (`filing = false`).
 
 ```mermaid
 flowchart LR
@@ -4906,16 +4921,17 @@ flowchart LR
     B["limits: turns, the plan's share, hours"] -. "stop the run" .-> P
 ```
 
-  - **Judged is what a person gets.** Code checks the facts: files and dates stored, reminders sent, how many messages came, where, and what they say or must not say. A second model (`claude -p`, no tools, this Mac's own Claude Code sign-in) answers four questions about the chat: understood at once, right, nothing asked twice, no needless message. A judge that does not answer is no pass; it is asked before a run spends anything, and a dialogue is not played again for its sake. `exam judge` tries the judge on chats with a known verdict.
-  - **A failed dialogue is played twice more** and reported as "FAILED n of 3". A pass on a repeat is not a pass.
-  - **No clock is faked.** The family of a dialogue lives in a time zone where it is the dialogue's hour now, and a reminder is asked for a few minutes ahead.
+  - **Judged is what a person gets.** Code checks the facts: files and dates stored, for whom, a bill's periods, reminders set and sent, how many messages came, to whom, where, in which order, and what they say or must not say. A second model (`claude -p`, no tools, this Mac's own Claude Code sign-in) answers four questions about the chat: understood at once, right, nothing asked twice, no needless message. A judge that does not answer is no pass; it is asked before a run spends anything, and a dialogue is not played again for its sake. `exam judge` tries the judge on chats with a known verdict.
+  - **A failed dialogue is played twice more** and reported as "FAILED n of 3". A pass on a repeat is not a pass. One that a limit cut off is no failure: it is named among those left to play. The report is written anew after each dialogue, and when the run is stopped by hand.
+  - **No clock is faked.** The family of a dialogue lives in a time zone where it is the dialogue's hour now, and a reminder is asked for a few minutes ahead. One whose time the dialogue cannot choose, such as "the evening before", is made due now in Core's database (`hasten`).
+  - **The speed is noted** (#789): for each message, the seconds until its answer, the model's steps with the tools of each, and whether the answer came in the same step as the change (`answer_now`); for the run, the median, the slowest tenth and the tokens. They come from the exam's own agents' transcripts. A slow answer fails nothing.
   - **It has a home of its own**, `~/KlepaData-exam`, an install with a name of its own: its launchd agents, ports and folders are no other Klepa's. It reads the Node, the OpenClaw and the search files of an installed Klepa through links; when they are not whole for this build it stops, and mends nothing there. Only the gateway's folder stays between dialogues, for the sign-in in it; Core's data, the documents and the members' agents are wiped, and the next people have new Telegram ids. The owner signs it in once with `exam signin`; no token of another install is read or copied.
-  - **Limits**, for the account may be the family's: a run stops after `--turns` turns of the model (60), when its `--hours` end (01:00-06:00, by the Mac's clock), and at once when the account refuses a turn because its limit is reached, a person's or a background one, or a person's because the sign-in is gone; it does not start then either. Before each try it asks the gateway how much of the plan is used, and stops at `--most-used` (50 %), or when the gateway cannot say; `any` lifts it.
-  - **`exam dry`** plays the dialogues with a scripted model in a throwaway home. It costs nothing. That model answers honestly from what it is given, so a dry run already tells a build that hands it the right things from one that does not; it says nothing about wording. A run of either kind starts a gateway: the live suites' rules hold for it. Its test is `tests/test_exam_live.py`.
-  - The command, from the repo's root: `PYTHONPATH=tests .venv/bin/python -m exam signin|dry|run|judge [dialogue ...]`. To examine an older build, copy `tests/exam` into a worktree of it. The exit code is 0 when all passed, 1 when one failed, 2 when the run was stopped.
+  - **Limits**, for the account may be the family's: a run stops after `--turns` turns of the model (60), when its `--hours` end (01:00-06:00, by the Mac's clock), and at once when the account refuses a turn because its limit is reached, a person's or a background one, or a person's because the sign-in is gone; it does not start then either. Before each try it asks the gateway how much of each of the plan's windows is used. It stops at `--most-used` (50 %), when the next dialogue could pass that share (judged by the dearest one so far), or when the gateway cannot say; `any` lifts it. The report says how many points of each window a dialogue took, and names the dialogues left to play. What to expect, by the dry runs: a dialogue takes 2 to 7 turns, all 18 about 80, so 60 turns are some 13 dialogues. Points are not measured yet: about 200 background turns once used up a window (#419), so half a point a turn, 1 to 4 a dialogue and about 40 for all is the guess; a dialogue that fails costs three times that, and `--again 0` plays none again. The first dialogue has none before it to be judged by. The judge's questions, one or two a dialogue, are taken from the Claude plan and not counted here.
+  - **`exam dry`** plays the dialogues with a scripted model in a throwaway home. It costs nothing. That model answers honestly from what it is given, so a dry run already tells a build that hands it the right things from one that does not; it says nothing about wording. A run of either kind starts a gateway: the live suites' rules hold for it. Its test is `tests/test_exam_live.py`; what the scripted model makes of the papers is held to Core's own tools without a gateway (`tests/test_exam_scripted.py`).
+  - The command, from the repo's root: `PYTHONPATH=tests .venv/bin/python -m exam signin|dry|run|judge [dialogue ...]`. The model is `--model`, by default the one Klepa runs on (`openai/gpt-6.3-astra`). The worktree needs an environment of its own with everything in it (`uv sync --all-extras`): Core's readers look into no other. To examine an older build, copy `tests/exam` into a worktree of it. The exit code is 0 when all passed, 1 when one failed, 2 when the run was stopped.
 - **When the live suites run** (the owner, 2026-12-05):
   - A pull request that changes the host (`core/klepa_core/host/`, the adapter plugin, the gateway's config or OpenClaw's version) runs the gateway suite's tests for what it changes, plus the smoke set: `-m smoke`, seven tests, a few minutes. The smoke set checks that the gateway passes the gate and answers, that a model refusing the token stops the host at the gate, that the model has only Core's tools, that a person's text reaches the model with Core's instruction, that a stored file is found through a signed tool, that Core restarts under a running gateway, and that a memory flush's note is found by the member's fresh session and not by another member's (G8).
-  - The whole gateway suite takes about 26 minutes on four workers (`-n 4`; 2026-12-23), 36 before gateways were kept from one test to the next. More than half of it goes to the 41 tests that start a gateway of their own. It runs at each stage's acceptance, and before a large or risky host change: OpenClaw's version, the gateway's config or the adapter plugin.
+  - All four files, then 171 tests, took 44 minutes on four workers in three calls, before they shared one call and more tests took a kept gateway (2026-12-25). In one call they should take about half an hour; this is reckoned from the tests' own times, not measured yet. A table at the end of a live run says where each test's time went: the wait for its turn to start, the state it prepares, the gateway's start and the gate, the test itself, its end. It runs at each stage's acceptance, and before a large or risky host change: OpenClaw's version, the gateway's config or the adapter plugin.
   - A pull request that changes the readers or the sandbox runs the readers suite.
   - Not on every step.
 
@@ -4929,7 +4945,7 @@ flowchart LR
     readers -- no --> pr[pull request]
     gw --> pr
     rr --> pr
-    stage[a stage's acceptance,<br/>or a risky host change] --> full["the whole test_gateway_live.py<br/>-n 4, ~26 min"]
+    stage[a stage's acceptance,<br/>or a risky host change] --> full["all four live files in one call<br/>-n 4"]
 ```
 
 - **The live stand.** The gateway suite runs the real OpenClaw against the stand's own Telegram, with a scripted model:
@@ -4955,15 +4971,29 @@ flowchart LR
   - *When it is kept:* only after a test that passed and whose model never failed, for OpenClaw keeps away from a
     provider that refused it for a while. No turn or job may be open, and no chat the gateway owner's; then Core stops, and only then are the
     sessions emptied, so nothing new begins. After any other test it is stopped, and the next one starts its own.
-  - *Who does not ask for it:* a test of the start, the gate, a sign-in, a crash, a restore or a member's memory. It has
-    a gateway of its own, and the kept one goes first: each takes some 700 MB.
+  - *The members' notes* are deleted between two tests, and the next one begins only when OpenClaw's search finds none
+    of them. To OpenClaw and to the next Core this is no loss (#969): the `memory` folder stays, and Core's mark that it
+    saw a note there goes, or the owner of the next test would read that the notes are gone.
+  - *Who does not ask for it:* mostly a test of the start, the gate or a sign-in; one that looks for a member's real
+    name or id in all that OpenClaw stored or sent; one that needs a tab or a conversation OpenClaw does not know yet, or
+    leaves one broken; and one with another model or search. It has a gateway of its own, and the kept one goes first:
+    each takes some 700 MB. A test that kills the gateway does ask: launchd starts it again, and Core takes it through
+    the gate as after any crash.
   - The state that `host install` and `host login` leave is made once a worker and copied into each new stand.
-  - *Starts take turns* (#359): at most two gateways start at once, over all workers. With four, each took up to 73 s
+  - *Starts take turns* (#359): at most two gateways start at once, over all workers of all live runs on this Mac. With four, each took up to 73 s
     to listen instead of 27, past Core's own limit for the first heartbeat. So the tests that may take a kept gateway
     come first, together, and every second worker takes its tests from the other end, where the rest are: with all
     workers there at once each start waited half a minute.
   - *Patience:* the live tests wait longer for a first heartbeat and a probe than a family's Core does (`PATIENT`).
     One smoke test starts its gateway within a family's limits, so that a slower OpenClaw shows.
+  - *A slow start is not a failed one* (#834). A test that waits with `ready` or `channel_open`, as nearly all do, gives
+    its gateway as long as Core itself may take for a start: 800 s, all of Core's limits one after the other. A gateway
+    still coming up then, or given up by Core only for its time (`supervisor.NOT_UP`), was SLOW: the test has checked
+    nothing yet, so it runs once more by itself. The run's last line counts such tests ("1 started again"), and a
+    section of its own gives each one's seconds, states and log. Any other end of a start says "the start FAILED" and
+    stands: a refusal, a gateway that was up before, and one whose process ended on the way, by launchd's count of its starts
+    or its exit code (Core sees only a start out of time). A second slow start stands too, and so does a test's own failure. The smoke
+    test within a family's limits never runs again.
 
 ```mermaid
 flowchart TB
@@ -4974,7 +5004,7 @@ flowchart TB
     new --> run[the test]
     core --> run
     run --> good{"passed, kept=True,<br/>no model failure,<br/>nothing under way?"}
-    good -- yes --> keep["Core stops, chats reset,<br/>other sessions deleted: kept"]
+    good -- yes --> keep["Core stops, chats reset,<br/>other sessions deleted,<br/>notes gone from the search: kept"]
     good -- no --> stop[stopped]
 ```
 
@@ -5064,7 +5094,7 @@ flowchart LR
   - In `tests/test_gateway_live.py`: make_pdf's list of pages through the real gateway, signed by the plugin, and the PDF in that order after the model's answer; `not_a_document` through the real gateway.
 - **The adapter plugin.** `tests/adapter/` runs Node's own test runner on the plugin, and `tsc` checks its types. `tests/test_adapter_plugin.py` runs the real plugin under Node against Core's adapter server.
 - **Web search** (#63): `tests/test_websearch.py` (what a query may say, the limits, the log), `tests/test_websearch_command.py`, the adapter's tests on both sides, and `tests/test_websearch_live.py` through the real gateway with a key that is none: what Brave is sent (a stand-in for it on this Mac), what is stored, that nothing else is asked for, and that the tool's description keeps within its share of the prompt's budget.
-- **The real gateway** (`tests/test_gateway_live.py`). These tests run only where `KLEPA_TEST_RUNTIME` names an installed runtime, with `-n 0` or up to `-n 4`, and each loads a launchd agent of its own:
+- **The real gateway** (`tests/test_gateway_live.py`). These tests run only where `KLEPA_TEST_RUNTIME` names an installed runtime, with `-n 0` or up to `-n 4`, on a launchd agent of their own or on one the last test left:
   - the start gate and an answer of the model (a scripted one, reached through the egress proxy) through the real OpenClaw, with Core's instruction in the system prompt;
   - the model's answer comes as a reply to the person's message;
   - an album of three photos shows Core's reading mark at the hand-off and ends saying all three were read;

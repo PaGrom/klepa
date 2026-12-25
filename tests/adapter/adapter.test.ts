@@ -1892,6 +1892,7 @@ test("a failed answer to an ordinary text says whether nothing of it arrived (#9
       ["server", "Four", "Call to 'sendMessage' failed! (500: Internal Server Error)", undefined, undefined],
       ["broken", "Five", "Network request for 'sendMessage' failed!", undefined, undefined],
       ["parts", "word ".repeat(400), refusal, undefined, undefined],
+      ["no-tab", "words ".repeat(400), "Call to 'sendMessage' failed! (400: Bad Request: message thread not found)", undefined, true],
       ["replay-7", "Six", refusal, "replay-7", undefined], // Core hears of it from the run's end
     ] as const;
     for (const [runId, reply, error, named] of cases) {
@@ -1902,8 +1903,8 @@ test("a failed answer to an ordinary text says whether nothing of it arrived (#9
     await settle();
     await settle();
     assert.deepEqual(
-      core.seen.filter((m) => m.type === "turn_sent").map((m) => [m.run_id, m.refused]),
-      cases.map(([runId, , , , refused]) => [runId, refused]),
+      core.seen.filter((m) => m.type === "turn_sent").map((m) => [m.run_id, m.refused, m.topic_gone]),
+      cases.map(([runId, , , , refused]) => [runId, refused, runId === "no-tab" ? true : undefined]),
     );
   } finally {
     cleanup();
