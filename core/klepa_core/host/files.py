@@ -27,13 +27,13 @@ from typing import Any
 from ..aio import sleep_or_stop
 from ..events import EventLog
 from ..journal import InboundJournal, is_press, message_of, thread_of
-from ..topics import tab_of
+from ..topics import kept_thread, tab_of
 from . import gatewaycall
 from .intake import JOIN_SECONDS
 from .ledger import LOOKBACK_SECONDS
 from .queue import PART_STRIDE, HostQueue, late
 from .replay import ENDED_GRACE_SECONDS, REPORT_SECONDS, RESUME_WINDOW_SECONDS, turn_params
-from .turns import AGAIN, REPLAY_PREFIX, TurnRegistry
+from .turns import REPLAY_PREFIX, TurnRegistry
 
 log = logging.getLogger(__name__)
 
@@ -72,6 +72,7 @@ class FileTurns:
         self.mono = mono
         self.zone = zone
         self.release: Callable[[int], Awaitable[bool]] | None = None  # the replay runs a held text now (Replay.press)
+        self.place: Callable[[int, int | None], Awaitable[int | None]] | None = None  # Replay.place
         # the text is a comment on a file behind it (ChannelIntake.is_comment)
         self.sweep_old: Callable[[float], object] | None = None  # what is too old for an answer goes first (Skipped)
         self.is_comment: Callable[[sqlite3.Row], bool] = lambda row: False
@@ -112,7 +113,7 @@ class FileTurns:
             if self._held_back(row, held):
                 continue
             first = f"{REPLAY_PREFIX}{int(row['id'])}"
-            run_id = f"{first}{AGAIN}"
+            run_id = self.turns.following(int(row["id"]))
             if first in self._refused:  # its start's call failed: the gateway may have taken it all the same
                 self._refused.discard(first)
                 took = self.conn.execute(
@@ -233,7 +234,8 @@ class FileTurns:
         return first == second
 
     def intake_thread(self, row: sqlite3.Row) -> int | None:
-        return thread_of(message_of(self.journal.get(int(row["source_update_id"]))))
+        thread = thread_of(message_of(self.journal.get(int(row["source_update_id"]))))
+        return kept_thread(self.journal.conn, int(row["chat_id"]), thread)
 
     def _unanswered(self, boot: str, window_over: bool) -> list[sqlite3.Row]:
         """The batches whose turn the person got no answer from, to start once more until the ledger told them lost."""
@@ -263,9 +265,11 @@ class FileTurns:
         source = (self.journal.get(int(row["source_update_id"])) or {}).get("message") or {}
         self.turns.preregister(run_id, boot, row_id)
         text = late(str(message.get("text", "")), int(row["date"]), self.clock(), self.zone)
-        params = turn_params(row, thread_of(source), self.turns.agents, text, run_id)
+        thread = thread_of(source)
         try:
-            await self.rpc(params)
+            if self.place is not None:
+                thread = await self.place(int(row["chat_id"]), thread)
+            await self.rpc(turn_params(row, thread, self.turns.agents, text, run_id))
         except Exception as exc:  # the gateway refused or did not answer: the run is over, and its row is recovery's
             log.warning("a file turn failed to start: %s", type(exc).__name__)  # its text carries a person's files
             self.turns.give_up(run_id)

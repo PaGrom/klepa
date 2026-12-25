@@ -872,15 +872,18 @@ def _agent_rpc(cfg: Config) -> Callable[[dict[str, object]], Awaitable[dict[str,
     return rpc
 
 
-def _turn_rpc(cfg: Config, turns: TurnRegistry) -> Callable[[dict[str, object]], Awaitable[dict[str, object]]]:
+def _turn_rpc(cfg: Config, adapter: AdapterServer) -> Callable[[dict[str, object]], Awaitable[dict[str, object]]]:
     """The same for a person's turn that Core starts, whose answer OpenClaw sends: Core also hears whether Telegram
-    refused it, which the plugin is not told (#797)."""
+    refused it, or that its topic is gone, which the plugin is not told (#797, #719)."""
     gateway = _own_gateway(cfg)
 
     async def rpc(params: dict[str, object]) -> dict[str, object]:
         def ended(frame: dict[str, Any]) -> None:
+            run_id = str(params["idempotencyKey"])
             if gatewaycall.telegram_refused(frame):
-                turns.send_refused(str(params["idempotencyKey"]))
+                adapter.turns.send_refused(run_id)
+            elif gatewaycall.topic_gone(frame) and "threadId" in params:
+                adapter.tab_gone(run_id, int(str(params["to"])), int(str(params["threadId"])))
 
         return await gatewaycall.call_followed(gateway, params, seconds=AGENT_CALL_SECONDS, ended=ended)
 
@@ -937,7 +940,7 @@ def _replay(
     cfg.spool_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     cfg.spool_dir.chmod(0o700)
     supervisor, adapter = host.supervisor, host.adapter
-    rpc = _turn_rpc(cfg, adapter.turns)
+    rpc = _turn_rpc(cfg, adapter)
 
     def ready() -> bool:  # and not while a restore's forget waits (1b-7a, F5)
         gate = supervisor.channel
@@ -1001,7 +1004,7 @@ def _file_turns(
         return supervisor.state is GatewayState.RUNNING and gate is not None and gate.is_open
 
     return FileTurns(
-        conn, host.queue, adapter.turns, journal, _turn_rpc(cfg, adapter.turns), events, ready,
+        conn, host.queue, adapter.turns, journal, _turn_rpc(cfg, adapter), events, ready,
         lambda: adapter.boots.boot_id,
         holding=lambda: supervisor.paused, zone=ZoneInfo(cfg.timezone),
     )  # fmt: skip
@@ -1608,6 +1611,7 @@ async def run_service(
                     )
                     host.adapter.replay = _replay(cfg, conn, host, journal, events)  # v3 1b-2b: and what it lost
                     host.adapter.replay.held = functools.partial(_spool_held, cfg, outbox, alerts)  # #307, #371
+                    host.adapter.replay.topics = topics  # #719: an answer to a message of a deleted tab
                     host.adapter.intake.pressed = host.adapter.replay.press  # 1b-8 (#350): a quick answer at once
                     host.adapter.intake.running_time = host.adapter.replay.running_time
                     host.adapter.intake.before = host.adapter.replay.before  # #818: behind what waits already
@@ -1618,6 +1622,7 @@ async def run_service(
                     host.adapter.intake.later = _raw_later(cfg)  # #728: a file on its way behind its comment
                     files = _file_turns(cfg, conn, host, journal, events)  # 1b-5: and its files' turns
                     host.adapter.files = files  # by its own name here, so that the type check sees what is set
+                    files.place = host.adapter.replay.place
                     files.release = host.adapter.replay.press  # #718: a question asked in the other place
                     files.waits = functools.partial(host.adapter.intake.waits_for_files, started=True)
                     files.is_comment = host.adapter.intake.is_comment  # #728: not with a file before it

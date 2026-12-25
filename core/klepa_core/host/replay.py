@@ -41,7 +41,8 @@ from typing import Any
 from ..aio import sleep_or_stop
 from ..events import EventLog
 from ..journal import InboundJournal, is_press, message_of, thread_of
-from ..topics import topic_purpose
+from ..telegram.client import Ambiguous, NotSent, TelegramError
+from ..topics import CHAT, Topics, kept_thread, topic_purpose
 from . import gatewaycall
 from .adapter import as_id
 from .agents import Agents
@@ -49,7 +50,7 @@ from .answers import answer_text
 from .intake import ChannelIntake, thread_of_session
 from .ledger import LOOKBACK_SECONDS
 from .queue import PART_STRIDE, late
-from .turns import AGAIN, JOB_PREFIX, REPLAY_PREFIX, TurnRegistry
+from .turns import AGAIN, IN_NEW_TAB, JOB_PREFIX, REPLAY_PREFIX, TurnRegistry
 
 log = logging.getLogger(__name__)
 
@@ -151,6 +152,7 @@ class Replay:
         self.mono = mono
         self.zone = zone  # the family's: a message brought back late says when it was written
         self.sweep_old: Callable[[float], object] | None = None  # what is too old for an answer goes first (Skipped)
+        self.topics: Topics | None = None  # Klepa's tabs: the answer to a message of a deleted one goes to today's
         self._ready_since: tuple[str, float] | None = None  # (boot, monotonic time) the gateway was first seen ready
         # an entry Core cannot take, put aside: its person was promised an answer, so they and the owner are told
         # (#307, #371); (chat, message id) from the entry's name, None for a name not of the plugin's; its topic
@@ -174,10 +176,11 @@ class Replay:
         # gateway may have run it meanwhile, but without Core the plugin let nothing reach the model
         for (row_id,) in conn.execute(
             "SELECT m.id FROM host_message m JOIN host_run r ON r.run_id = COALESCE((SELECT a.run_id FROM host_run a "
-            "WHERE a.run_id = ? || m.id || ?), ? || m.id) WHERE m.kind = 'text' "
+            "WHERE a.run_id = ? || m.id || ?), (SELECT a.run_id FROM host_run a WHERE a.run_id = ? || m.id || ?), "
+            "? || m.id) WHERE m.kind = 'text' "
             "AND m.answered_at IS NULL AND m.missed_at IS NULL AND m.replayed_at > ? AND r.prompt_built_at IS NULL "
             "AND r.ended_at IS NULL",
-            (REPLAY_PREFIX, AGAIN, REPLAY_PREFIX, clock() - LOOKBACK_SECONDS),
+            (REPLAY_PREFIX, IN_NEW_TAB, REPLAY_PREFIX, AGAIN, REPLAY_PREFIX, clock() - LOOKBACK_SECONDS),
         ).fetchall():
             self._again[int(row_id)] = (1, mono() + RETRY_SECONDS[0])
 
@@ -388,26 +391,23 @@ class Replay:
         return since is not None and since[0] == self.boot() and self.mono() - since[1] >= RESUME_WINDOW_SECONDS
 
     def gone(self, row: sqlite3.Row) -> bool:
-        """Core's second turn of the row, a text's or a file's, died with its gateway too, or its answer did not leave
+        """Core's last turn of the row, a text's or a file's, died with its gateway too, or its answer did not leave
         either (#797, `TurnRegistry.reopen`), and nothing brings an answer any more: its person is told now, not after
         the ledger's ten minutes."""
-        if row["replayed_at"] == 0 and self.turns.send_failed(f"{REPLAY_PREFIX}{int(row['id'])}{AGAIN}"):
+        run_id = self.turns.latest(int(row["id"]))
+        if not run_id.endswith(AGAIN):
+            return False
+        if row["replayed_at"] == 0 and self.turns.send_failed(run_id):
             return True
         if not self.window_over() or int(row["id"]) in self._again:
             return False
-        return self._died(f"{REPLAY_PREFIX}{int(row['id'])}{AGAIN}")
+        return self._died(run_id)
 
     def _died(self, run_id: str) -> bool:
         found = self.conn.execute(
             "SELECT 1 FROM host_run WHERE run_id = ? AND ended_at IS NULL AND boot_id != ?", (run_id, self.boot())
         ).fetchone()
         return found is not None
-
-    def _run_of(self, row_id: int) -> str:
-        """The run id of the row's latest replay."""
-        first = f"{REPLAY_PREFIX}{row_id}"
-        found = self.conn.execute("SELECT 1 FROM host_run WHERE run_id = ?", (first + AGAIN,)).fetchone()
-        return first if found is None else first + AGAIN
 
     def owes(self, row: sqlite3.Row, late: bool = False) -> bool:
         """Whether an answer to the row is still to come, so that nobody is told it was lost: its replay is due or asked
@@ -476,7 +476,7 @@ class Replay:
                 "AND cancelled_at IS NULL",
                 (row_id,),
             ).fetchone()
-            if row is None or self._came(self._run_of(row_id)):
+            if row is None or self._came(self.turns.latest(row_id)):
                 del self._again[row_id]
             elif not self._held(row_id):
                 rows.append(row)
@@ -487,7 +487,7 @@ class Replay:
         found = self.conn.execute(
             "SELECT 1 FROM host_run WHERE host_message_id = ? AND run_id != ? AND ended_at IS NULL AND expires_at > ? "
             "AND boot_id = ?",
-            (row_id, self._run_of(row_id), self.clock(), self.boot()),
+            (row_id, self.turns.latest(row_id), self.clock(), self.boot()),
         ).fetchone()
         return found is not None
 
@@ -578,8 +578,36 @@ class Replay:
 
     def _talk(self, row: sqlite3.Row) -> str:
         """The conversation the row is of: a topic is one of its own, Klepa's tab is the chat's."""
-        update = self.journal.get(int(row["source_update_id"])) or {}
-        return session_key(int(row["chat_id"]), thread_of(message_of(update)), self.turns.agents)
+        chat, message = int(row["chat_id"]), message_of(self.journal.get(int(row["source_update_id"])) or {})
+        return session_key(chat, kept_thread(self.journal.conn, chat, thread_of(message)), self.turns.agents)
+
+    def tab_gone(self, chat: int, thread: int | None) -> bool:
+        """Telegram says that the topic is gone: whether it was Klepa's own tab, which is forgotten now (#719)."""
+        if self.topics is None or thread is None or not self.topics.own_tab(chat, thread):
+            return False
+        self.topics.forget(chat, thread)
+        return True
+
+    def tab_gone_under(self, run_id: str) -> bool:
+        """`tab_gone`, of the topic of the message OpenClaw's own run answered."""
+        row = self.conn.execute(
+            "SELECT m.chat_id, m.source_update_id FROM host_run r JOIN host_message m ON m.id = r.host_message_id "
+            "WHERE r.run_id = ? AND m.source_update_id IS NOT NULL",
+            (run_id,),
+        ).fetchone()
+        if row is None:
+            return False
+        return self.tab_gone(int(row[0]), thread_of(message_of(self.journal.get(int(row[1])) or {})))
+
+    async def place(self, chat: int, thread: int | None) -> int | None:
+        """The topic an answer goes to now: the message's own, or Klepa's tab of today, made if need be, when that one
+        was deleted. None, the chat itself, when Telegram makes none."""
+        if self.topics is None or kept_thread(self.journal.conn, chat, thread) == thread:
+            return thread
+        try:
+            return await self.topics.thread(chat, CHAT)
+        except (TelegramError, NotSent, Ambiguous):
+            return None
 
     def before(self, row: sqlite3.Row) -> bool:
         """#818: an older text of the conversation still waits for its turn, so this one goes behind it. Not behind one
@@ -733,13 +761,13 @@ class Replay:
         row_id = int(row["id"])
         if boot is None:
             return True
-        run_id = self._run_of(row_id)
+        run_id = self.turns.latest(row_id)
         tries, _ = self._again.pop(row_id, (0, 0.0))
         self.intake.own.discard(row_id)
         # its gateway died under it (`due`), its answer did not leave (#797), or its conversation began anew: it was
         # refused, or cut (host/repair.py)
         if tries == 0 and (self._died(run_id) or self.turns.failed(run_id)):
-            run_id = f"{REPLAY_PREFIX}{row_id}{AGAIN}"
+            run_id = self.turns.following(row_id)
         if tries == 0:  # before the call: a stop in the middle, or a call that times out, leaves the ledger waiting
             self.conn.execute("UPDATE host_message SET replayed_at = ? WHERE id = ?", (self.clock(), row_id))
         if not isinstance(text, str) or not text:
@@ -748,10 +776,10 @@ class Replay:
         if unsure:
             self.conn.execute("UPDATE host_message SET forwarded = 1 WHERE id = ?", (row_id,))
         self.turns.preregister(run_id, boot, row_id)
-        params = turn_params(row, thread_of(message), self.turns.agents, text, run_id)
         self._asking.add(row_id)  # neither kept nor asked for again now: a text that comes meanwhile waits too (#818)
         try:
-            await self.rpc(params)
+            thread = await self.place(int(row["chat_id"]), thread_of(message))
+            await self.rpc(turn_params(row, thread, self.turns.agents, text, run_id))
         except Exception as exc:  # the gateway refused or did not answer: asked again while the row is open (#309)
             log.warning("a replay failed: %s", type(exc).__name__)  # its text may carry a person's data
             self.events.log("replay_failed", gatewaycall.failure(exc))
