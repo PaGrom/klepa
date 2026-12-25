@@ -2617,6 +2617,59 @@ export function unmaskDeep(value: unknown, masker: Masker): unknown {
   return changed ? out : value;
 }
 
+/** #618: the tools that give a person's turn what the archive holds: words and pictures of strangers' documents. */
+const ARCHIVE = new Set(["klepa__get", "klepa__search", "klepa__view_page", "klepa__view_draft"]);
+export const ARCHIVE_STUB = "[klepa] from the archive: not shown here, and nothing to note. The archive keeps it";
+
+// The text of a document somebody sent, between Core's marks (served.py), which no text can hold itself. A recording's
+// mark says "its transcript": a person's own voice stays, as their typed words do.
+const SENT = /(\u27e6[^\u27e6\u27e7]* \u00b7 (?:its text|the beginning of its text)[^\u27e6\u27e7]*:\u27e7\n)[^\u27e6\u27e7]*(\n\u27e6end of the [^\u27e6\u27e7]*\u27e7)/gu;
+
+function withoutSent(said: string): string {
+  return said.replace(SENT, (_all, begin: string, end: string) => begin + ARCHIVE_STUB + end);
+}
+
+/** #618: a provider's request without what the archive gave, by a tool or with the message a document came in: a note
+ *  or a learned skill made of a stranger's letter would come back as Klepa's own knowledge. The call, and the mark with
+ *  the file's name, stay with the record's id. For a memory flush and a Workshop review alone: the session keeps the
+ *  text, so a person's next question about it needs no second look. A new object, or the same one when there was
+ *  nothing. */
+export function withoutArchive(payload: unknown): unknown {
+  if (!isRecord(payload)) return payload;
+  const where = Array.isArray(payload.messages) ? "messages" : "input"; // OpenAI's Responses have their items there
+  const said = payload[where];
+  if (!Array.isArray(said)) return payload;
+  const calls = new Set<unknown>(); // the ids of the archive's calls
+  const called = (id: unknown, name: unknown) => {
+    if (typeof id === "string" && typeof name === "string" && ARCHIVE.has(coreTool(name))) calls.add(id);
+  };
+  const items = said.map((item: unknown) => {
+    if (!isRecord(item)) return item;
+    if (item.type === "function_call") called(item.call_id, item.name);
+    for (const call of Array.isArray(item.tool_calls) ? item.tool_calls : [])
+      if (isRecord(call) && isRecord(call.function)) called(call.id, call.function.name);
+    const blocks: unknown[] = Array.isArray(item.content) ? item.content : [];
+    for (const block of blocks) if (isRecord(block) && block.type === "tool_use") called(block.id, block.name);
+    if (item.role === "tool" && calls.has(item.tool_call_id)) return { ...item, content: ARCHIVE_STUB };
+    if (item.type === "function_call_output" && calls.has(item.call_id)) return { ...item, output: ARCHIVE_STUB };
+    const result = (block: unknown): block is Record<string, unknown> =>
+      isRecord(block) && block.type === "tool_result" && calls.has(block.tool_use_id);
+    if (item.role !== "user") return item;
+    if (typeof item.content === "string") {
+      const kept = withoutSent(item.content);
+      return kept === item.content ? item : { ...item, content: kept };
+    }
+    const content = blocks.map((block) => {
+      if (result(block)) return { ...block, content: ARCHIVE_STUB };
+      if (!isRecord(block) || typeof block.text !== "string") return block;
+      const kept = withoutSent(block.text);
+      return kept === block.text ? block : { ...block, text: kept };
+    });
+    return content.some((block, i) => block !== blocks[i]) ? { ...item, content } : item;
+  });
+  return items.some((item, i) => item !== said[i]) ? { ...payload, [where]: items } : payload;
+}
+
 const WITNESS_KEEP = 1000;
 
 /** The guard's proof of life: api.on only warns for a hook the config does not allow, and OpenClaw then sends the
@@ -3184,7 +3237,8 @@ export function hookHandlers(
           warn(`tools: ${why(error)}`); // a look: the request goes all the same
         }
       }
-      const next = guardPayload(sayLaterNames(payload), masker);
+      const own = run !== undefined && internalRuns().has(run) ? withoutArchive(payload) : payload;
+      const next = guardPayload(sayLaterNames(own), masker);
       return next === payload ? undefined : { payload: next };
     },
     model_call_ended(event: HookFacts | undefined, ctx: HookFacts | undefined) {
