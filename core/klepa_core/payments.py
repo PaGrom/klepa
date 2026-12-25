@@ -11,6 +11,8 @@ from collections.abc import Collection, Sequence
 from datetime import date, timedelta
 from typing import NamedTuple
 
+from .knowledge import of_its_record
+
 # an open period of a bill Klepa reminds of (`nudge`), its thing not closed
 _OPEN = (
     "SELECT d.id AS period, d.due_on, d.label, i.* FROM due_period d JOIN item i ON i.id = d.item_id "
@@ -63,7 +65,8 @@ def sums(conn: sqlite3.Connection, records: Collection[str]) -> dict[str, set[st
     for record, value, quote in conn.execute(
         "SELECT source_evidence_id, COALESCE(field_value, statement), quote FROM fact "
         "WHERE source_evidence_id IN (SELECT value FROM json_each(?)) AND superseded_by IS NULL "
-        "AND status != 'hidden' AND (field_kind IS NULL OR field_kind LIKE 'other%' OR field_kind LIKE 'number%')",
+        "AND status != 'hidden' AND (field_kind IS NULL OR field_kind LIKE 'other%' OR field_kind LIKE 'number%') "
+        f"AND {of_its_record()}",
         (json.dumps(sorted(records)),),
     ):
         quoted = _numbers(str(quote or ""))

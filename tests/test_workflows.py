@@ -271,6 +271,20 @@ def test_a_remind_step_waits_for_a_date_and_sets_it_once_found(scene):
     assert runner.due() == 0
 
 
+def test_a_remind_step_takes_no_day_someone_kept_private(scene):
+    """#739: its text would tell the other member the day."""
+    conn, flows, runner, _, knowledge = scene
+    add(conn, "r1")
+    for space, day in (("personal:owner", "2027-02-10"), ("shared", "2027-03-10")):
+        knowledge.remember(person="owner", space=space, statement=f"It is due on {day}",
+                           source=RecordSource("r1", 1, f"due {day}"), quote=f"due {day}",
+                           field_kind="date", field_value=day, external=False)  # fmt: skip
+    wid = approved(flows, [{"kind": "remind", "to": "member", "before_days": 2}])
+    (result,) = runner.run(wid, "owner", OWNER, "r1")
+    assert result.ok
+    assert [row[0] for row in conn.execute("SELECT start_date FROM reminder")] == ["2027-03-08"]
+
+
 def test_a_remind_step_with_no_date_after_extraction_says_so(scene):
     conn, flows, runner, _, _ = scene
     add(conn, "r1")

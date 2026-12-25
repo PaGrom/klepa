@@ -27,12 +27,12 @@ def doc(conn, rid, *, message_id, channel="telegram", received=NOW - 3600, state
     return cursor.lastrowid
 
 
-def fact(conn, rid, value, *, repeat=None, kind="date:due", superseded=False, hidden=False):
+def fact(conn, rid, value, *, repeat=None, kind="date:due", superseded=False, hidden=False, space="shared"):
     conn.execute(
         "INSERT INTO fact(key, version, space_id, statement, field_kind, field_value, source_kind, "
         "source_evidence_id, quote, status, superseded_by, derived_under_external, created_by, created_at, repeat) "
-        "VALUES (?, 1, 'shared', 's', ?, ?, 'record', ?, 'q', ?, ?, 0, 'owner', 1, ?)",
-        (f"fact:{rid}:{value}:{kind}", kind, value, rid, "hidden" if hidden else "extracted",
+        "VALUES (?, 1, ?, 's', ?, ?, 'record', ?, 'q', ?, ?, 0, 'owner', 1, ?)",
+        (f"fact:{rid}:{value}:{kind}", space, kind, value, rid, "hidden" if hidden else "extracted",
          99 if superseded else None, repeat),
     )  # fmt: skip
 
@@ -50,6 +50,32 @@ def test_a_fresh_record_with_a_date_is_queued_fresh(core_db):
     fact(conn, "d1", "2027-02-10")
     assert filing.queue_for(conn, extraction, NOW) is True
     assert filings(conn) == [("d1", 1, "queued")]
+
+
+def test_a_day_someone_kept_private_files_no_family_record(core_db):
+    """#739: the family's filing would name it, and set a reminder of it for everyone."""
+    _, conn, _ = core_db
+    extraction = doc(conn, "d1", message_id=1)
+    fact(conn, "d1", "2027-02-10", space="personal:owner")
+    assert filing.queue_for(conn, extraction, NOW) is False
+    assert filing.catch_up(conn, TODAY, NOW) == 0
+    fact(conn, "d1", "2027-02-20")
+    assert filing.queue_for(conn, extraction, NOW) is True
+    text = filing.filing_text(conn, extraction, {"owner": "Owner", "member": "Member"}, TODAY)
+    assert "2027-02-20" in text
+    assert "2027-02-10" not in text
+
+
+def test_a_fact_the_family_had_before_its_record_was_made_private_is_still_filed(core_db):
+    _, conn, _ = core_db
+    extraction = doc(conn, "d1", message_id=1)
+    conn.execute("UPDATE evidence SET space_id = 'personal:owner' WHERE id = 'd1'")
+    fact(conn, "d1", "2027-02-10")
+    fact(conn, "d1", "2027-02-11", space="personal:owner")
+    assert filing.queue_for(conn, extraction, NOW) is True
+    text = filing.filing_text(conn, extraction, {"owner": "Owner", "member": "Member"}, TODAY)
+    assert "2027-02-10" in text
+    assert "2027-02-11" in text
 
 
 def test_a_vault_or_old_record_is_queued_silent(core_db):
