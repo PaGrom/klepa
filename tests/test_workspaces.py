@@ -224,7 +224,7 @@ def test_every_agent_of_the_installation_is_looked_after(core_db, tmp_path):
     from klepa_core.host.reference import layout_of
 
     cfg, conn, _ = core_db
-    cfg = dataclasses.replace(cfg, host=SimpleNamespace(port=1))
+    cfg = dataclasses.replace(cfg, host=SimpleNamespace(runtime_dir=tmp_path))
     first, second, *_ = cfg.members
     turns = SimpleNamespace(agents=Agents({first.telegram_id: "m1", second.telegram_id: "m2"}))
     made = _workspaces(cfg, conn, turns, Alerts(), None)
