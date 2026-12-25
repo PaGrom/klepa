@@ -277,7 +277,7 @@ def job_of(conn, record_id, kind, state="queued", *pages, note=None):
 LIVE_SUITES = ("KLEPA_TEST_RUNTIME", "KLEPA_TEST_PROCESSORS")
 
 
-# The owner, 2026-12-05. Six starved the gateways: one test failed and the run was hardly shorter (2026-12-25).
+# The owner, 2026-12-05. With six (tried 2026-12-25) tests took twice as long and one failed: docs/architecture.md.
 LIVE_WORKERS = 4
 
 

@@ -4700,7 +4700,7 @@ flowchart LR
 - **The live suites:**
   - `tests/test_readers_real.py` runs the real readers alone: with `KLEPA_TEST_PROCESSORS` set, the run refuses anything but `-n 0`.
   - The tests against the real gateway are four files: `tests/test_gateway_live.py`, `tests/test_modules_live.py`, `tests/test_websearch_live.py` and `tests/test_exam_live.py`. They run in one call and share its workers, and the first two their kept gateways (#478). Every gateway is a launchd agent under a label of its own, with its own ports and folders.
-  - They may run on up to four workers, `-n 4`; the owner agreed to this on 2026-12-05. The run refuses `-n auto` and anything over four (`tests/test_suite_rules.py`), for more starve the gateways. Six were tried once, with the owner's yes, on 2026-12-25 on the Mac of 8 cores and 16 GB. The Mac's load was 23 in the middle of the run and 71 at its peak, against 11 and 21 with four; the swap grew from 3.7 to 7.4 GB. The tests with a gateway of their own took twice as long, one test failed because its gateway was starved, and the run was hardly shorter.
+  - They may run on up to four workers, `-n 4`; the owner agreed to this on 2026-12-05. The run refuses `-n auto` and anything over four (`tests/test_suite_rules.py`), for more starve the gateways. Six were tried once, with the owner's yes, on 2026-12-25 on the Mac of 8 cores and 16 GB. The run took 31:33. The Mac's load was 23 at the median and 71 at its highest (in the gate of the same day, with four workers: 11 and 21), and the swap grew from 3.7 to 7.4 GB. The tests with a gateway of their own took twice as long as in that gate, so two more workers did no more work. One test failed: a text sent right after a file came too late for the file's turn and got one of its own, probably because its gateway was starved.
   - The check that no test's agent stays loaded runs once every worker is done (`pytest_sessionfinish`), and fails the run if one did.
   - Running on four workers found a real bug: OpenClaw's restart notice was taken for an answer (#148).
 - **The exam** (`tests/exam`, #730) plays whole dialogues, as a family really talks, to the real Core and the real gateway with the **real model**. The suites above answer with a scripted model, one clean message at a time, and so miss the faults at the seams of a conversation.
@@ -4770,11 +4770,13 @@ flowchart LR
     provider that refused it for a while. No turn or job may be open, and no chat the gateway owner's; then Core stops, and only then are the
     sessions emptied, so nothing new begins. After any other test it is stopped, and the next one starts its own.
   - *The members' notes* are deleted between two tests, and the next one begins only when OpenClaw's search finds none
-    of them. An empty `memory` folder stays: OpenClaw takes a workspace with nothing in it for a lost one and answers
-    nobody from it (#969).
-  - *Who does not ask for it:* a test of the start, the gate, a sign-in, a restore, or one whose gateway has another
-    config or another search. It has a gateway of its own, and the kept one goes first: each takes some 700 MB. A test
-    that kills the gateway does ask: launchd starts it again, and Core takes it through the gate as after any crash.
+    of them. An empty `memory` folder stays: a workspace that had something in it and is empty now, OpenClaw takes
+    for a lost one and answers nobody from it (#969).
+  - *Who does not ask for it:* mostly a test of the start, the gate or a sign-in; one that looks for a member's real
+    name or id in all that OpenClaw stored or sent; one that needs a tab or a conversation OpenClaw does not know yet, or
+    leaves one broken; and one with another model or search. It has a gateway of its own, and the kept one goes first:
+    each takes some 700 MB. A test that kills the gateway does ask: launchd starts it again, and Core takes it through
+    the gate as after any crash.
   - The state that `host install` and `host login` leave is made once a worker and copied into each new stand.
   - *Starts take turns* (#359): at most two gateways start at once, over all workers. With four, each took up to 73 s
     to listen instead of 27, past Core's own limit for the first heartbeat. So the tests that may take a kept gateway
@@ -4792,7 +4794,7 @@ flowchart TB
     new --> run[the test]
     core --> run
     run --> good{"passed, kept=True,<br/>no model failure,<br/>nothing under way?"}
-    good -- yes --> keep["Core stops, chats reset,<br/>other sessions deleted: kept"]
+    good -- yes --> keep["Core stops, chats reset,<br/>other sessions deleted,<br/>notes gone from the search: kept"]
     good -- no --> stop[stopped]
 ```
 
