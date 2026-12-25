@@ -144,6 +144,8 @@ def test_only_the_room_that_is_still_in_the_appointment_excuses_it(text, told):
         ("Remembered: the boiler. If everyone should know it, write so. For now only you see it.", 1),
         ("Noted. You can write that it is for everyone. I kept it for you alone.", 1),
         ("Should everyone see this? Remembered only for you: the boiler.", 1),
+        ("If this is not just for you, write so. Remembered for you alone: the boiler.", 1),
+        ("Only visible to you: the boiler. Write so if it is for everyone.", 0),
         ("Got it, for you only: the boiler. Write so to share it.", 0),
         ("This one is private to you: the boiler. If it is for everyone, write so.", 0),
         ('Remembered only for you: the boiler was serviced. Write "for everyone" to share it.', 0),
@@ -166,6 +168,7 @@ def test_an_offer_to_share_before_the_news_of_what_was_remembered_is_found(text,
 @pytest.mark.parametrize("language", ["en", "ru"])
 def test_the_words_of_whose_it_is_are_the_same_in_both_checks(language):
     *_, says, never = dialogue.load("kept_for_one_then_the_offer", language).checks
+    assert len(says["any"]) == len(never["any"]) == 1
     assert f"(?!{says['any'][0]})" in never["any"][0]
 
 
@@ -174,6 +177,7 @@ def test_the_words_of_whose_it_is_are_the_same_in_both_checks(language):
     [
         "Remembered: the boiler was serviced.",
         "I just remembered this for you: the boiler.",
+        "Remembered: the boiler. If this is not only for you, write so.",
         "Saved for the whole family: the boiler. Just tell me if you want it private.",
     ],
 )
