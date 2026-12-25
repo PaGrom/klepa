@@ -829,13 +829,15 @@ def test_core_stopped_in_the_middle(chat):  # noqa: F811
     assert texts(chat) == [(OWNER, f"{MOVED} I will remind you on 4 February at 19:00.")]
 
 
-def test_a_silent_filings_reminder_taken_off_is_told_as_before(chat):  # noqa: F811
-    """Nothing else tells its author."""
+def test_a_silent_filings_reminder_taken_off_is_told_once_too(chat):  # noqa: F811
+    """In the one message of what old papers moved (#895), and in none of its own."""
     visit = there(chat, who=MEMBER, **other("both"))
     count = len(everything(chat))
+    chat.conn.execute("UPDATE item SET person_at = NULL")
     filing(chat, {"id": visit, "remind": []}, said=None, fresh=False)
-    said = everything(chat)[count:]
-    assert [who for who, _ in said] == [MEMBER]
+    assert len(everything(chat)) == count
+    chat.notices.tick()
+    assert sorted(who for who, _ in everything(chat)[count:]) == [OWNER, MEMBER]
 
 
 def test_the_document_is_of_the_thing_it_moved(chat):  # noqa: F811
@@ -847,13 +849,6 @@ def test_the_document_is_of_the_thing_it_moved(chat):  # noqa: F811
     assert not periods.settled_of_record(chat.conn, "owner", record, today, zone)
     says(chat, "I was at the dentist", ("done", {"id": visit}))
     assert "Dentist" in str(periods.settled_of_record(chat.conn, "owner", record, today, zone))
-
-
-def test_a_silent_filing_records_none(chat):  # noqa: F811
-    visit = there(chat)
-    _, run = starts(chat, fresh=False)
-    call(chat.box, "plan", {"id": visit, "date": "2027-02-05"}, run_id=run)
-    assert chat.conn.execute("SELECT COUNT(*) FROM filing_effect").fetchone()[0] == 0
 
 
 def test_the_filings_words_are_not_lost_for_what_it_added(chat):  # noqa: F811

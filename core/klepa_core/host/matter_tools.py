@@ -2444,15 +2444,14 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         spent_now = {int(one["id"]) for one in goes if not reminders.still_to_send(int(one["id"]))}
         spent_now -= {int(one["id"]) for one in was_on}
         for reminder in [*goes, *ended, *replaced, *old]:
-            # by its author: they hear of the whole change below, in one line (#266), or by a fresh filing's notice,
-            # which goes to them too (#874, #921), but for a reminder for others on a thing it added itself; nothing
+            # by its author: they hear of the whole change below, in one line (#266), or by a filing's notice, which
+            # goes to them too (#874, #895, #921), but for a reminder for others on a thing it added itself; nothing
             # else tells them of what a filing takes off. One with nothing more to send is over already: nobody is told
             # that it goes (#916)
             by = author = str(reminder["created_by"])
             if caller.filing is not None and int(reminder["id"]) not in spent_now:
-                noticed = caller.filing[3] and (
-                    author in {caller.person_id, *json.loads(reminder["recipients"])}
-                    or not added_by(box.conn, caller.filing[0], item)
+                noticed = author in {caller.person_id, *json.loads(reminder["recipients"])} or not added_by(
+                    box.conn, caller.filing[0], item
                 )
                 by = author if noticed else caller.person_id
             reminders.cancel(_actor(caller, reminder), int(reminder["id"]), item_too=False, by=by)
@@ -2753,7 +2752,7 @@ def _in_chat(run: Run, kinds: Sequence[str]) -> Run:
     (#867): Core sends them no notice of it. A thing that was there already was only shown."""
 
     def dealt(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
-        if caller.filing is not None and caller.filing[3] and "id" in params:
+        if caller.filing is not None and "id" in params:
             return _by_filing(box, caller, params, run, moves=MOVED in kinds)
         answer = run(box, caller, params)
         if caller.background or not isinstance(answer, dict) or answer.get("status") == "not_set" or "id" not in answer:
@@ -2769,7 +2768,7 @@ def _in_chat(run: Run, kinds: Sequence[str]) -> Run:
 
 
 def _by_filing(box: ToolBox, caller: Caller, params: dict[str, Any], run: Run, *, moves: bool) -> Any:
-    """A fresh filing's call on a thing that is there: what it moved is kept for its notice (#874), also when the call
+    """A filing's call on a thing that is there: what it moved is kept for its notice (#874, #895), also when the call
     is refused after the thing itself was changed."""
     assert caller.filing is not None
     item = _ident(params["id"], "i")
