@@ -39,6 +39,7 @@ from ..recurrence import (
     smallest_gap,
 )
 from ..reminders import (
+    BY_KLEPA,
     EVERY,
     MAX_REPEATS,
     WEEKDAYS,
@@ -2637,6 +2638,12 @@ SAID_PAID_OLDEST = (
 )
 
 
+SAID_PAID_BEFORE = (  # #953
+    "Nothing was changed: they named no period, and this one was marked paid already, paid_on and by whom it says. Say "
+    "so. next is the one after it: only if their words or the receipt name that month, call done with its row; if you "
+    "cannot tell, ask which they mean"
+)
+A_MOMENT_AGO = 24 * 3600  # "paid" within a day of a mark may be the same payment
 MEANT = "_meant"  # in `done`'s answer, for asked.py alone (#789): the day closed is the only one that can be meant
 JUST_CAME = timedelta(hours=24)
 APART_DAYS = 7  # a bill's other open period this near may be the one that was paid
@@ -2689,6 +2696,45 @@ def _not_by_a_mail(box: ToolBox, caller: Caller) -> None:
         )
 
 
+def _paid_before(box: ToolBox, caller: Caller, item: sqlite3.Row, oldest: sqlite3.Row | None) -> dict[str, Any] | None:
+    """#953: "paid" with no period named, of a bill one of whose periods is marked: it may be the same payment, said
+    again or after another member's press. So it is taken within a day of the last mark, and later while that period's
+    day or its mark is nearer than the next one's day and Klepa does not ask for that yet; but not once a morning's
+    message has asked for the open one since. The answer that says so, and closes nothing; none when the open one is
+    meant."""
+    reminders = _reminders(box)
+    last = box.conn.execute(
+        "SELECT p.id, p.cycle, p.due_on, d.done_by, d.done_at FROM due_period p "
+        "JOIN item_done d ON d.item_id = p.item_id AND d.occurrence = p.cycle "
+        "WHERE p.item_id = ? AND p.state = 'done' ORDER BY d.done_at DESC, p.due_on DESC LIMIT 1",
+        (item["id"],),
+    ).fetchone()
+    if last is None:
+        return None
+    if oldest is not None:
+        asked_since = box.conn.execute(
+            "SELECT 1 FROM bill_nudge_line l JOIN bill_nudge n ON n.id = l.nudge_id, json_each(l.row_ids) r "
+            "WHERE l.item_id = ? AND r.value = ? AND n.sent_at > ? LIMIT 1",
+            (item["id"], oldest["id"], last["done_at"]),
+        ).fetchone()
+        today, ahead = reminders.zone_now().date(), date.fromisoformat(str(oldest["due_on"]))
+        marked = datetime.fromtimestamp(float(last["done_at"]), reminders.zone).date()
+        behind = max(date.fromisoformat(str(last["due_on"])), marked)
+        meant = ahead - today <= timedelta(days=LEAD_DAYS) or ahead - today < today - behind
+        if asked_since is not None or (meant and float(last["done_at"]) <= reminders.clock() - A_MOMENT_AGO):
+            return None
+    who = str(last["done_by"]).removeprefix(BY_KLEPA)
+    answer = {
+        "status": "already done", "id": f"i{item['id']}", "text": str(item["text"]), "row": f"p{last['id']}",
+        "occurrence": str(last["cycle"]),
+        "paid_on": f"{datetime.fromtimestamp(float(last['done_at']), reminders.zone):%Y-%m-%d %H:%M}",
+        "say": SAID_PAID_BEFORE,
+    }  # fmt: skip
+    if who in reminders.members:
+        answer["by"] = "this person" if who == caller.person_id else reminders.names([who])[0]
+    return answer | ({} if oldest is None else {"next": {"row": f"p{oldest['id']}", "due_on": str(oldest["due_on"])}})
+
+
 def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     row = _item_row(box, caller, params["id"])
     undo = bool(params.get("undo", False))
@@ -2707,6 +2753,8 @@ def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             "SELECT id, due_on FROM due_period WHERE item_id = ? AND state = 'open' ORDER BY due_on, cycle LIMIT 1",
             (row["id"],),
         ).fetchone()
+        if (before := _paid_before(box, caller, row, oldest)) is not None:
+            return before
         if oldest is not None:
             params = params | {"row": f"p{oldest['id']}"}
     day = _day(params["date"], "date") if "date" in params else None
