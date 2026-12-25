@@ -2688,6 +2688,43 @@ async def test_channel_quick_answers_go_under_the_answer_and_a_press_is_the_pers
         no_notices(live)
 
 
+async def test_channel_the_buttons_of_a_long_answer_go_under_its_last_message(stand_args, fake_model):
+    """#383: of an answer in several messages OpenClaw names the first when it ran the turn itself, and the last when
+    Core did. What the model writes beside its calls is never sent, so no buttons can go on that."""
+    long = "BEGIN " + "word " * 1300 + "END"
+
+    def script(request):
+        if request.human.endswith(("a long question", "Again")) and not request.tool_results:
+            return fakemodel.Calls(
+                [fakemodel.Call("klepa__offer_answers", {"answers": ["Again", "No"]})], text="BESIDE"
+            )
+        return fakemodel.Say(long)
+
+    fake_model.script = script
+    async with channel_stand(stand_args, fake_model, kept=True) as live:
+        await channel_open(live)
+
+        def ends():
+            return [one["message"] for one in live.telegram.sent if one["params"].get("text", "").endswith("END")]
+
+        def buttons():
+            edits = live.telegram.unbuttoned
+            return [edit for edit in edits if "disabled" not in edit["reply_markup"]["inline_keyboard"][0][0]]
+
+        live.telegram.add_text(MEMBER, "a long question")
+        for number in (1, 2):  # OpenClaw's own turn, then Core's of the press
+            await wait_until(lambda: len(buttons()) == number, timeout=90)  # noqa: B023
+            assert len(ends()) == number
+            assert buttons()[-1]["message_id"] == ends()[-1]["message_id"], number
+            if number == 1:
+                data = buttons()[0]["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+                live.telegram.press(MEMBER, ends()[0], data)
+        assert not [text for text in live.sent() if "BESIDE" in text]
+        parts = [text for text in live.sent() if text.startswith("BEGIN")]
+        assert len(parts) == 2
+        assert len(live.sent()) >= 6  # each answer went as three
+
+
 async def test_channel_looks_and_buttons_go_in_one_step(stand_args, fake_model):
     """#789: OpenClaw and Core carry several calls in one step: looks together, and the buttons with the change. When
     Core refuses the change, the model takes back the buttons it offered with it."""

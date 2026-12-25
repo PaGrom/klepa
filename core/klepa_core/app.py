@@ -47,7 +47,7 @@ from .host.files import FileTurns
 from .host.forgetreset import ForgetReset
 from .host.forgetsearch import ForgetSearch
 from .host.gateway import LaunchdGateway
-from .host.ingress import IngressWatch, read_album, read_later, read_received, read_update
+from .host.ingress import IngressWatch, read_album, read_last_sent, read_later, read_received, read_update
 from .host.instruction import instruction
 from .host.intake import ChannelIntake
 from .host.jobs import JobLauncher
@@ -1713,8 +1713,9 @@ async def run_service(
                     scheduler.jobs.append(DailyJob("workflows", SUMMARY_AT, runner.on_day))
                     loops_of_workflows: list[tuple[str, Loop]] = [("workflows", workflow_buttons.run)]
                     # once OpenClaw sent the answer: its buttons on it (#350), then Core's lines under it (#541)
-                    host.adapter.answered_by = answers.answered_by  # #383
-                    host.adapter.answer_sent = _each(answers.attach, reminders.say_now, workflow_buttons.say_now)
+                    answers.sent_after = functools.partial(read_last_sent, _openclaw_db(cfg))  # #383
+                    host.adapter.answered_by = answers.answered_by
+                    host.adapter.answer_sent = _each(reminders.say_now, workflow_buttons.say_now)
                     host.adapter.run_ended = _each(reminders.run_ended, workflow_buttons.run_ended)  # #548
                     if attachments is not None:
                         attachments.answers = answers

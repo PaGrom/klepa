@@ -12,7 +12,7 @@ from klepa_core.events import EventLog
 from klepa_core.gatekeeper.attachments import Attachments
 from klepa_core.gatekeeper.intake import Classified
 from klepa_core.gatekeeper.outbox import Outbox
-from klepa_core.host.answers import OFFER_SECONDS, QuickAnswers, answer_text
+from klepa_core.host.answers import OFFER_SECONDS, OTHERS_SECONDS, QuickAnswers, answer_text
 from klepa_core.host.messages import OwnMessages
 from klepa_core.host.queue import HostQueue
 from klepa_core.host.tools import ToolRefused
@@ -206,8 +206,7 @@ def test_a_replay_that_offers_the_same_answers_gets_its_buttons(mem):  # noqa: F
         "registered_at + 9, expires_at + 9 FROM host_run WHERE run_id = 'run-1'"
     )
     assert call(mem, "offer_answers", {"answers": ["Yes", "No"]}, "replay-1")["status"] == "offered"
-    box.answers.answered_by(OWNER, 10, "replay-1")
-    assert box.answers.attach(OWNER, 10, 900)
+    assert box.answers.answered_by(OWNER, 10, "replay-1", 900)
 
 
 @pytest.mark.parametrize("labels", [["a", "b", "c", "d"], ["x" * 31], [" "]])
@@ -252,18 +251,52 @@ def test_the_offered_answers_go_on_the_sent_answer(setup):
     assert labels == ["Set it", "At 22:00"]
     keys = {row[0] for row in conn.execute("SELECT outbound_key FROM button_action")}
     assert keys == {f"answers:{OWNER}:4321"}
-    assert answers.attach(OWNER, 10, 4322) is False  # once: a long answer's later parts get none
+    assert answers.attach(OWNER, 10, 4322) is False  # once
 
 
 def test_an_offer_goes_only_on_the_answer_of_the_run_that_made_it(setup):
     """#383: the first run's answer never left; the replay answers the same message and offers nothing."""
     answers = setup[0]
     answers.offer(OWNER, 10, ["Set it", "At 22:00"], "run-1")
-    answers.answered_by(OWNER, 10, "replay-7")
-    assert answers.attach(OWNER, 10, 4321) is False
+    assert answers.answered_by(OWNER, 10, "replay-7", 4321) is False
     answers.offer(OWNER, 10, ["Tonight"], "replay-7")
-    answers.answered_by(OWNER, 10, "replay-7")
-    assert answers.attach(OWNER, 10, 4322) is True
+    assert answers.answered_by(OWNER, 10, "run-1", 4320) is False  # the first one's answer, told of late
+    assert answers.answered_by(OWNER, 10, "replay-7", 4322) is True
+
+
+@pytest.mark.parametrize("other", [None, "a live turn", "a turn answered just now", "a turn of long ago", "a reading"])
+def test_the_buttons_of_a_long_answer_go_on_its_last_message(setup, other):
+    """#383: OpenClaw names the first. Not when another turn of the chat may have sent the last one."""
+    answers, _, queue, _, conn = setup
+    asked = []
+    answers.sent_after = lambda chat, first: asked.append((chat, first)) or 4323
+    if other is not None:
+        now = queue.clock()
+        ago = now - OTHERS_SECONDS - 1
+        ended, sent = {"a live turn": (None, None), "a reading": (None, None),
+                       "a turn answered just now": (now, now)}.get(other, (ago, ago))  # fmt: skip
+        conn.execute(
+            "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, registered_at, expires_at, ended_at, "
+            "reply_sent_at) VALUES (?, 'b', ?, ?, ?, ?, ?, ?)",
+            ("job-3" if other == "a reading" else "other", OWNER, OWNER, ago, now + 600, ended, sent),
+        )
+    answers.offer(OWNER, 10, ["Set it"], "run-1")
+    assert answers.answered_by(OWNER, 10, "run-1", 4321, in_parts=True) is True
+    last = other in (None, "a turn of long ago", "a reading")
+    keys = [row[0] for row in conn.execute("SELECT idempotency_key FROM outbound")]
+    assert keys == [f"answers:{OWNER}:{4323 if last else 4321}"]
+    assert asked == ([(OWNER, 4321)] if last else [])
+
+
+def test_a_short_answer_is_its_own_last_message_and_so_is_one_whose_parts_are_not_known(setup):
+    answers, _, _, _, conn = setup
+    answers.offer(OWNER, 10, ["Set it"], "run-1")
+    assert answers.answered_by(OWNER, 10, "run-1", 4321, in_parts=True) is True  # none was found behind it
+    answers.sent_after = lambda chat, first: 4400
+    answers.offer(OWNER, 11, ["Set it"], "run-2")
+    assert answers.answered_by(OWNER, 11, "run-2", 4330) is True
+    keys = [row[0] for row in conn.execute("SELECT idempotency_key FROM outbound ORDER BY id")]
+    assert keys == [f"answers:{OWNER}:4321", f"answers:{OWNER}:4330"]
 
 
 def test_an_offer_whose_answer_came_too_late_is_dropped(setup, monkeypatch):
@@ -272,8 +305,7 @@ def test_an_offer_whose_answer_came_too_late_is_dropped(setup, monkeypatch):
     monkeypatch.setattr(answers, "clock", lambda: now[0])
     answers.offer(OWNER, 10, ["Set it"], "run-1")
     now[0] += OFFER_SECONDS + 1
-    answers.answered_by(OWNER, 10, "run-1")
-    assert answers.attach(OWNER, 10, 4321) is False
+    assert answers.answered_by(OWNER, 10, "run-1", 4321) is False
 
 
 def test_nothing_is_attached_without_an_offer(setup):

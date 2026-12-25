@@ -33,6 +33,7 @@ log = logging.getLogger(__name__)
 
 EVERY_SECONDS = 2.0
 KEEP_SEEN = 1000
+SENT_SECONDS = 600.0  # how far back a sent answer's last part is looked for
 RECENT_SECONDS = 3600.0  # a download still on its way; an older row OpenClaw left failed is no news
 _COLUMNS = {"channel_id", "event_id", "status", "payload_json", "received_at"}
 _FILES = ("document", "video", "audio", "voice", "animation", "video_note")
@@ -192,6 +193,30 @@ def read_received(db_path: Path, update_id: int) -> float | None:
     finally:
         conn.close()
     return row[0] / 1000 if row is not None and isinstance(row[0], int) else None
+
+
+def read_last_sent(db_path: Path, chat: int, after: int) -> int | None:
+    """#383: the last message OpenClaw sent into the chat in the last minutes, behind this one: an answer too long for
+    one message leaves as several, and OpenClaw tells its plugin of the first alone. Its Telegram channel keeps the id
+    of each message it sent. None when there is none, or it cannot be read."""
+    if not db_path.exists():
+        return None
+    try:
+        conn = _connect(db_path)
+    except sqlite3.Error:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT MAX(CAST(value_json ->> '$.messageId' AS INTEGER)) FROM plugin_state_entries "
+            "WHERE plugin_id = 'telegram' AND namespace = 'telegram.sent-messages' AND created_at > ? "
+            "AND value_json ->> '$.chatId' = ?",
+            ((time.time() - SENT_SECONDS) * 1000, str(chat)),
+        ).fetchone()
+    except sqlite3.Error:  # OpenClaw's own table, not a contract
+        return None
+    finally:
+        conn.close()
+    return row[0] if isinstance(row[0], int) and row[0] > after else None
 
 
 def read_album(db_path: Path, chat: int, group: str) -> list[dict[str, Any]]:
