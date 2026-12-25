@@ -2391,7 +2391,7 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
     the connection of its `agent` call open until then (`gatewaycall.call_followed`), and a 4xx counts, but no 408 or
     429. Nor one that OpenClaw marks as not dispatched: it sends that again by itself, and nobody
     tells how the last try ended (a tab of Klepa's that is gone counts all the same, "A tab that is gone"). Core acts when
-    the plugin says that the send failed.
+    the plugin says that the send failed, or by itself when the plugin stays silent (below).
   - *It was no answer,* but the words of a turn that failed: whether they arrived or not, an answer is still to come. For
     a run Core made itself the ledger's ten minutes go on.
   - *Its gateway died under it.* The next gateway sends what the dead one had left, or tells that it could not. An
@@ -2410,9 +2410,28 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   only while the person's message is less than ten minutes old, for they are awake and wait, else after them; and not at
   all when the person wrote again since the failure, or a later answer of their chat arrived.
 
+  **When nobody tells of it** (#1018). The plugin hears how a send of Core's own run ended from OpenClaw's delivery
+  queue, which looks at a failed one again some seconds later. That queue may take itself for empty while an entry waits
+  in it, when a look and a new entry fall together. Then it tells of no send any more. But the end of the run told Core
+  that something failed (`AdapterServer.send_ended`), so Core waits for the plugin only so long, and then acts as if it
+  had spoken (`settle_sends`, `send_unheard` in the log):
+  - *Telegram refused it:* after half a minute. OpenClaw does not send such an entry again, so no second answer can come.
+    The plugin says of each reply whether it leaves as one message (`one_message` of `turn_reply`): a single one is made
+    again, or the person is told, and of any other they get the line of an uncertain answer.
+  - *Any other error:* after half an hour, for OpenClaw's own five tries take 23 minutes. The person gets that line too,
+    and no second answer. Nothing is done when the run let no answer out, or when the answer was told to have arrived.
+
+  What the plugin says in between counts, and what it says later changes nothing. A gateway that starts anew reads the
+  queue afresh and tells of what it finds, so Core's wait ends with the old one.
+
 ```mermaid
 flowchart TD
   F["the plugin: the send of an answer failed"] --> N{"known that nothing arrived?"}
+  E["the end of Core's own run: an error"] --> H{"does the plugin tell how the send ended,<br/>within 30 s of a refusal by Telegram,<br/>within 30 min of any other error?"}
+  H -->|"yes, it failed"| F
+  H -->|"yes, it arrived"| Y["the person has the answer"]
+  H -->|"no, and an answer was let out"| N
+  H -->|"no, and there was none"| Q["the ledger's ten minutes"]
   N -->|"it never left, one message that Telegram<br/>refused, or only words of failure"| T{"whose run<br/>was it?"}
   N -->|"its gateway died under it"| D["OpenClaw's own run: the replay answers<br/>Core's: the ledger's ten minutes"]
   N -->|"no, or a part of it arrived"| M["no second answer:<br/>the message counts as answered"]

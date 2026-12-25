@@ -877,10 +877,13 @@ def _turn_rpc(cfg: Config, adapter: AdapterServer) -> Callable[[dict[str, object
     async def rpc(params: dict[str, object]) -> dict[str, object]:
         def ended(frame: dict[str, Any]) -> None:
             run_id = str(params["idempotencyKey"])
-            if gatewaycall.telegram_refused(frame):
+            refused = gatewaycall.telegram_refused(frame)
+            if refused:
                 adapter.turns.send_refused(run_id)
             elif gatewaycall.topic_gone(frame) and "threadId" in params:
                 adapter.tab_gone(run_id, int(str(params["to"])), int(str(params["threadId"])))
+            if frame.get("ok") is not True:
+                adapter.send_ended(run_id, refused=refused)
 
         return await gatewaycall.call_followed(gateway, params, seconds=AGENT_CALL_SECONDS, ended=ended)
 

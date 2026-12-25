@@ -28,6 +28,7 @@ import stat
 import time
 from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -101,6 +102,11 @@ SEARCH_KEEP = 200  # and the runs that may search the web (#63)
 # the run is taken as over
 ATTEMPT_SECONDS = 120.0
 ATTEMPT_CHECK_SECONDS = 5.0
+# The end of a run Core made itself says that its answer did not leave, and the plugin says nothing of it (#1018).
+# OpenClaw tells the plugin of a refusal within some ten seconds, and of another failure when its own tries are over:
+# five in 23 minutes
+UNHEARD_REFUSED_SECONDS = 30.0
+UNHEARD_SECONDS = 1800.0
 TABS_GRACE_SECONDS = 120.0  # a tab not bound for this long, with the gateway running, is a fault and not a start
 FINAL_KINDS = frozenset({"billing", "model"})  # and never after one of these; a refused sign-in may be renewed
 CALL_ID_MAX = 256
@@ -194,6 +200,15 @@ class BootSequence:
 SPOOL_MENDS = frozenset({"no_issued_message", "prompt_unmatched", "no_prompt_build"})
 
 
+@dataclass
+class _Out:
+    """What the plugin let out of a run's answer (#1018)."""
+
+    replies: int = 0
+    whole: bool = False  # the last reply was short enough for one message
+    arrived: bool = False  # Telegram has one of them
+
+
 class AdapterServer:
     def __init__(
         self,
@@ -258,6 +273,8 @@ class AdapterServer:
         self._between: dict[str, tuple[float, dict[str, Any]]] = {}  # a failed attempt's end: when, and the message
         self._job_failures: dict[str, str] = {}  # how a job's last attempt that ended failed, until the job is over
         self._attempts: dict[str, int] = {}  # the latest attempt of each run, as the plugin counts them
+        self._out: dict[str, _Out] = {}  # what left of the newest INTERNAL_KEEP runs (#1018)
+        self._unheard: dict[str, tuple[float, bool]] = {}  # failed sends: heard of when, and whether Telegram refused
 
     async def serve_forever(self, stop: asyncio.Event) -> None:
         ensure_private_dir(self.path.parent)
@@ -276,6 +293,7 @@ class AdapterServer:
             os.chmod(self.path, 0o600)
             while not stop.is_set():
                 self.settle_attempts()
+                self.settle_sends()
                 await sleep_or_stop(stop, ATTEMPT_CHECK_SECONDS)
         finally:
             # A start cut half-way leaves a socket nobody closes, which goes on answering with Core's databases closed
@@ -343,8 +361,10 @@ class AdapterServer:
             return self._reply(400, {"ok": False, "error": "malformed"})
         before = self.boots.boot_id
         refusal = self.boots.refusal(boot_id, seq)
-        if self.slow is not None and self.boots.boot_id != before:
-            self.slow.only(ANSWER, ())  # another gateway runs now: it reports nothing of the last one's answers
+        if self.boots.boot_id != before:
+            self._unheard.clear()  # another gateway runs now, and tells of what the last one left to send
+            if self.slow is not None:
+                self.slow.only(ANSWER, ())  # it reports nothing of the last one's answers
         if refusal is not None:  # only a "repeat" tells the plugin's resend that Core has it (1b-2b review M1)
             self._rejected("sequence")
             return self._reply(409, {"ok": False, "error": refusal, "boot_id": boot_id, "seq": seq})
@@ -636,6 +656,8 @@ class AdapterServer:
         if probe is not None:  # the gate's model probe, which no chat of a person carries
             self.supervisor.on_model_probe_reply(probe, ok, None if ok else reason)
             return {"ok": True}
+        out = self._out_of(run_id)
+        out.replies, out.whole = out.replies + 1, message.get("one_message") is True
         replied = self.turns.replied(run_id, ok)
         kind = None if replied is None else replied[0]
         if kind not in (None, "reading"):  # OpenClaw sent it: the row is answered
@@ -786,6 +808,8 @@ class AdapterServer:
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": True}  # only the run whose reply failed: never "the chat's last answer" (1b-2b re-review)
         self._between.pop(run_id, None)
+        self._unheard.pop(run_id, None)
+        self._out_of(run_id).arrived |= message["success"]
         if self.slow is not None:
             self.slow.ended(ANSWER + run_id, through=message["success"])
         if message["success"] and self.turns.failed(run_id) and not self.turns.answered(run_id):
@@ -807,6 +831,10 @@ class AdapterServer:
         gone = message.get("topic_gone") is True and self.replay is not None and self.replay.tab_gone_under(run_id)
         if gone:
             self.turns.tab_cost(run_id)
+        self._send_failed(run_id, boot_id, refused=refused, one_message=one_message, gone=gone)
+        return {"ok": True}
+
+    def _send_failed(self, run_id: str, boot_id: str, *, refused: bool, one_message: bool, gone: bool = False) -> None:
         if gone or self.turns.nothing_arrived(run_id, boot_id, refused=refused, one_message=one_message):
             if self.turns.reopen(run_id, refused=refused, one_message=one_message) is not None:
                 self.events.log("turn_reopened", None)
@@ -815,7 +843,38 @@ class AdapterServer:
             asked = self.turns.asked(run_id)
             if asked is not None and self.run_ended is not None:  # no other answer comes that Core's lines could follow
                 self.run_ended(*asked)
-        return {"ok": True}
+
+    def _out_of(self, run_id: str) -> _Out:
+        out = self._out.setdefault(run_id, _Out())
+        while len(self._out) > INTERNAL_KEEP:
+            self._out.pop(next(iter(self._out)))
+        return out
+
+    def send_ended(self, run_id: str, *, refused: bool) -> None:
+        """#1018: a run Core made itself ended with an error, which may be that its answer did not leave; `refused`:
+        Telegram did not take it. What the plugin says of the send counts. But OpenClaw's delivery queue may take itself
+        for empty, and then it tells of no send any more: Core waits for so long only (`settle_sends`)."""
+        if not self.turns.send_failed(run_id):
+            self._unheard[run_id] = (self.mono(), refused)
+
+    def settle_sends(self) -> None:
+        """A failed send the plugin did not tell of in time is taken as if it had: refused in one message, the answer is
+        made again; else the person may have it, or a part, and is told so. An error of a run that let no answer out, or
+        whose answer arrived, was of no send."""
+        now = self.mono()
+        for run_id, (since, refused) in list(self._unheard.items()):
+            if now - since < (UNHEARD_REFUSED_SECONDS if refused else UNHEARD_SECONDS):
+                continue
+            del self._unheard[run_id]
+            out = self._out.get(run_id, _Out())
+            if not refused and (out.replies == 0 or out.arrived):
+                continue
+            try:
+                self.events.log("send_unheard", {"refused": refused})
+                nobody = refused and out.replies == 1 and out.whole  # of several messages the first may have arrived
+                self._send_failed(run_id, self.boots.boot_id or "", refused=nobody, one_message=nobody)
+            except Exception:  # one run's trouble must not end the link
+                log.exception("settling a run's send failed")
 
     def tab_gone(self, run_id: str, chat: int, thread: int | None) -> None:
         """#719: the answer of a run Core made itself went to a tab of Klepa's that is gone. OpenClaw tries again there,
