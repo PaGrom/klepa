@@ -35,7 +35,7 @@ def queued(conn):
 
 def test_before_the_bot_is_bound_alerts_are_logged_and_not_muted(setup):
     cfg, conn, events, outbox, now = setup
-    alerts = Alerts(conn, outbox, events, cfg.locale, clock=lambda: now[0])
+    alerts = Alerts(conn, outbox, events, cfg, clock=lambda: now[0])
     assert alerts.raise_("restarted") is False
     assert alerts.raise_("restarted") is False
     assert queued(conn) == []
@@ -48,7 +48,7 @@ def test_before_the_bot_is_bound_alerts_are_logged_and_not_muted(setup):
 def test_one_alert_per_class_per_period(setup):
     cfg, conn, events, outbox, now = setup
     bind(conn)
-    alerts = Alerts(conn, outbox, events, cfg.locale, clock=lambda: now[0])
+    alerts = Alerts(conn, outbox, events, cfg, clock=lambda: now[0])
     assert alerts.raise_("channel_dead", error="Unauthorized") is True
     assert alerts.raise_("channel_dead", error="Unauthorized") is False
     assert alerts.raise_("restarted") is True  # another class is not held back
@@ -65,7 +65,7 @@ def test_one_alert_per_class_per_period(setup):
 def test_documents_problem_names_the_permission_when_macos_denies_access(setup):
     cfg, conn, events, outbox, now = setup
     bind(conn)
-    alerts = Alerts(conn, outbox, events, cfg.locale, clock=lambda: now[0], documents_grace=0)
+    alerts = Alerts(conn, outbox, events, cfg, clock=lambda: now[0], documents_grace=0)
     assert alerts.documents_failed("PermissionError", errno.EPERM)
     assert alerts.documents_failed("FileNotFoundError", errno.ENOENT)
     denied, missing = (text for _, text in queued(conn))
@@ -77,7 +77,7 @@ def test_documents_problem_names_the_permission_when_macos_denies_access(setup):
 def test_a_documents_problem_is_reported_only_once_it_has_lasted_the_grace_period(setup):
     cfg, conn, events, outbox, now = setup
     bind(conn)
-    alerts = Alerts(conn, outbox, events, cfg.locale, clock=lambda: now[0], documents_grace=300)
+    alerts = Alerts(conn, outbox, events, cfg, clock=lambda: now[0], documents_grace=300)
     assert alerts.documents_failed("FileNotFoundError", errno.ENOENT) is False  # at login the volume mounts late
     now[0] += 200
     assert alerts.documents_failed("FileNotFoundError", errno.ENOENT) is False
@@ -92,13 +92,13 @@ def test_a_documents_problem_is_reported_only_once_it_has_lasted_the_grace_perio
 def test_unknown_alert_is_a_programming_error(setup):
     cfg, conn, events, outbox, _ = setup
     with pytest.raises(ValueError, match="unknown alert"):
-        Alerts(conn, outbox, events, cfg.locale).raise_("sky_is_falling")
+        Alerts(conn, outbox, events, cfg).raise_("sky_is_falling")
 
 
 def test_a_folder_that_does_not_answer_points_at_a_waiting_macos_prompt(setup):
     cfg, conn, events, outbox, now = setup
     bind(conn)
-    alerts = Alerts(conn, outbox, events, cfg.locale, clock=lambda: now[0], documents_grace=0)
+    alerts = Alerts(conn, outbox, events, cfg, clock=lambda: now[0], documents_grace=0)
     # The live run: macOS waited 13 hours for an answer, and the alert gave no hint.
     assert alerts.documents_failed("DocumentsTimeout", errno.ETIMEDOUT)
     (text,) = (text for _, text in queued(conn))
@@ -135,7 +135,7 @@ def test_a_blip_long_after_a_stale_failure_waits_its_own_grace_period(setup):
     blip days later alert at once."""
     cfg, conn, events, outbox, now = setup
     bind(conn)
-    alerts = Alerts(conn, outbox, events, cfg.locale, clock=lambda: now[0], documents_grace=300)
+    alerts = Alerts(conn, outbox, events, cfg, clock=lambda: now[0], documents_grace=300)
     assert alerts.documents_failed("FileNotFoundError", errno.ENOENT) is False
     now[0] += 3 * 24 * 3600  # nothing to copy since: no success, no failure
     assert alerts.documents_failed("FileNotFoundError", errno.ENOENT) is False  # a new problem, a new clock
@@ -150,7 +150,7 @@ def test_an_alert_says_a_full_disk_in_words_and_the_log_keeps_the_code(setup):
     """Stage 1b's deferred minor: a full disk read "(OSError)"; #865: no code in what the owner reads."""
     cfg, conn, events, outbox, now = setup
     bind(conn)
-    alerts = Alerts(conn, outbox, events, cfg.locale, clock=lambda: now[0], documents_grace=0)
+    alerts = Alerts(conn, outbox, events, cfg, clock=lambda: now[0], documents_grace=0)
     assert alerts.documents_failed("OSError", errno.ENOSPC) is True
     (text,) = (text for _, text in queued(conn))
     assert text.startswith("⚠️ The disk with the documents folder is full. Files")

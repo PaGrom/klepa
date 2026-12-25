@@ -113,6 +113,30 @@ def test_hold_replies_go_once_per_new_message_at_most_every_ten_minutes(setup):
     assert all(key.startswith(f"hold:{OWNER}:") for key in keys)
 
 
+@pytest.mark.parametrize("kind", ["text", "attachment"])
+def test_a_person_whose_turn_was_cut_hears_so_while_the_gateway_is_stopped(setup, kind):
+    """#762: OpenClaw had the message, so it did not count as waiting, and its person heard nothing."""
+    queue, journal, conn, clock = setup
+    outbox = Outbox(conn, None, EventLog(conn))
+    enqueue(queue, journal, 1, OWNER, 10)
+    hand_over(queue)
+    conn.execute("UPDATE host_message SET kind = ?", (kind,))
+    row_id = conn.execute("SELECT id FROM host_message").fetchone()[0]
+    conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, host_message_id, registered_at, expires_at) "
+        "VALUES ('r', 'gone', ?, ?, ?, ?, ?)",
+        (OWNER, OWNER, row_id, clock(), clock() + 600),
+    )
+    assert queue.send_hold_replies(outbox, "on hold") == 0  # a hold for silence: the turn may still end
+    queue.stopped = lambda: True
+    assert queue.send_hold_replies(outbox, "on hold") == 1
+    clock.advance(600)
+    assert queue.send_hold_replies(outbox, "on hold") == 0
+    conn.execute("DELETE FROM host_notice")
+    conn.execute("UPDATE host_run SET ended_at = 1, succeeded = 1")  # it chose to say nothing
+    assert queue.send_hold_replies(outbox, "on hold") == 0
+
+
 def test_a_message_just_after_a_notice_gets_the_next_one_at_ten_minutes(setup):
     """#434: the notice waits its ten minutes; the message is not forgotten meanwhile."""
     queue, journal, conn, clock = setup

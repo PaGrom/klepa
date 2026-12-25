@@ -242,9 +242,7 @@ class Health:
             moment = datetime.fromtimestamp(at, self.tz) if isinstance(at, float) else datetime.fromisoformat(at)
         except (TypeError, ValueError):
             return "?"
-        local, loc = moment.astimezone(self.tz), self.cfg.locale
-        month = loc.service_text("card_months").split(", ")[local.month - 1]
-        return loc.service_text("card_moment", day=local.day, month=month, time=local.strftime("%H:%M"))
+        return self.cfg.locale.moment(moment.astimezone(self.tz))
 
     def environment(self) -> Environment:
         """Probe the Mac. It runs programs and touches the disk, so the service bot calls it in a thread."""

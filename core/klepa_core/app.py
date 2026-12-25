@@ -623,6 +623,7 @@ def _host(
         channel=_channel(cfg, events),
     )
     supervisor.upgrading = upgrade_job.UnderWay(cfg)
+    queue.stopped = lambda: supervisor.state is GatewayState.STOPPED
     supervisor.agent_probe, supervisor.forget_session = _agent_probes(
         cfg, events
     )  # the gate's probes, by the agent RPC
@@ -1396,11 +1397,13 @@ async def _voice_retention(cfg: Config, store: EvidenceStore, alerts: Alerts, da
 
 
 def _gate_of(host: HostParts | None) -> Callable[[], str | None]:
-    """The gateway's gate for the watchdog's brief: what an upgrade waits for. None without a host."""
+    """The gateway's gate for the watchdog's brief: what an upgrade waits for. None without a host. While the owner's
+    Pause lasts the gate waits for Resume, and a gateway that is well counts as one that passed it (#842). It says so in
+    the word an older version's upgrade knows."""
     if host is None:
         return lambda: None
     supervisor = host.supervisor
-    return lambda: supervisor.state.value
+    return lambda: GatewayState.RUNNING.value if supervisor.well_while_paused() else supervisor.state.value
 
 
 def _failure_of(host: HostParts | None) -> Callable[[], str | None]:
@@ -1499,7 +1502,7 @@ async def run_service(
                     service_outbox.recover()
                 elif cfg.service_token_file is not None and not cfg.service_in_family:
                     tell_dead(cfg, outbox, events, _no_token_why(cfg), time.time())  # #228
-                alerts = Alerts(conn, service_outbox, events, cfg.locale, documents_grace=documents_grace)
+                alerts = Alerts(conn, service_outbox, events, cfg, documents_grace=documents_grace)
                 outbox.on_blocked = functools.partial(_member_blocked, cfg, alerts)
                 topics = await _topics(cfg, journal, api, alerts, events)
                 held = restore.pending_report(conn)
@@ -1526,6 +1529,7 @@ async def run_service(
                     service_bot = ServiceBot(
                         cfg, service_api, conn, service_outbox, health, events, probe=probe, supervisor=supervisor
                     )
+                    alerts.with_resume = service_bot.queue_with_resume
                     service_bot.on_upgrade = _start_upgrade(cfg)
                     service_bot.family = None if cfg.service_in_family else outbox  # #228
                     # one-bot mode: OpenClaw answers each press's callback (#319); in a restore hold Core does
@@ -1724,12 +1728,14 @@ async def run_service(
                             events,
                             host_state=_gate_of(host),
                             host_reason=_failure_of(host),
+                            paused=lambda: host is not None and host.supervisor.paused,
                             thread=_system_tab(cfg, topics),
                         ).run,
                     ),
                 ]
                 if service_bot is not None and service_outbox is not None:
                     side_loops += _service_loops(cfg, service_bot, service_outbox)
+                    side_loops.append(("upgrade_news", upgrade_job.News(cfg, conn, service_outbox, events).run))
                     if cfg.service_in_family:  # the System tab is there from the first start, with the status card
                         side_loops.append(("system_tab", _first_status(service_bot, topics)))
                 if host is not None:
@@ -1760,7 +1766,8 @@ async def run_service(
                     ledger = Ledger(conn, journal, outbox, cfg.locale, events, silence.running,
                                     boot=boot, reset=alone, waits=adapter.intake.waits_for_files,
                                     owes=adapter.replay.owes, gone=adapter.replay.gone,
-                                    agents=adapter.turns.agents)  # fmt: skip
+                                    agents=adapter.turns.agents,
+                                    ran=adapter.replay.running_time)  # fmt: skip
                     side_loops += [
                         ("silence", silence.run),
                         ("ledger", ledger.run),

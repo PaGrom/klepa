@@ -573,6 +573,60 @@ def test_a_gate_that_never_passes_puts_the_old_venv_and_the_databases_back(world
     assert text == w.cfg.locale.service_text("upgrade_rolled_back", version=NEW, previous=OLD, since=since, log=log)
 
 
+def news(w):
+    path = w.cfg.data_dir / upgrade_job.NEWS_NAME
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def test_a_rollback_telegram_did_not_take_is_kept_for_core(world):
+    """#841: the network was away, the one message was only logged, and the owner heard nothing."""
+    w = world(gate=False)
+    w.send = lambda *args: False
+    assert w.go() is upgrade.Outcome.ROLLED_BACK
+    kept = news(w)
+    assert kept["key"] == "upgrade_rolled_back"
+    assert (kept["values"]["version"], kept["values"]["previous"], kept["values"]["stopped_at"]) == (NEW, OLD, SINCE)
+    assert (w.cfg.data_dir / upgrade_job.NEWS_NAME).stat().st_mode & 0o777 == 0o600
+
+
+def test_a_call_for_help_nobody_got_is_told_as_a_rollback_later(world):
+    """Core can only say it once the old version runs after all."""
+    w = world(gate=False, fail={"venv/bin/python -m klepa_core service install"})
+    w.send = lambda *args: False
+    assert w.go() is upgrade.Outcome.STUCK
+    assert news(w)["key"] == "upgrade_rolled_back"
+
+
+def test_what_the_owner_was_told_is_not_kept_nor_an_older_word(world):
+    w = world()
+    upgrade_job.keep_news(w.cfg, "upgrade_not_done", {"version": "0.0.1", "log": "l"}, SINCE)
+    assert w.go() is upgrade.Outcome.UPGRADED
+    assert news(w) is None
+
+
+def test_a_word_that_cannot_even_be_kept_undoes_nothing(world, monkeypatch):
+    w = world()
+    w.send = lambda *args: False
+    monkeypatch.setattr(upgrade, "keep_news", lambda *args: (_ for _ in ()).throw(OSError("full")))
+    assert w.go() is upgrade.Outcome.UPGRADED
+
+
+def test_an_older_word_that_cannot_be_removed_undoes_nothing(world):
+    """The owner has just read that it is done: a rollback now would make that a lie."""
+    w = world()
+    (w.cfg.data_dir / upgrade_job.NEWS_NAME).mkdir()
+    assert w.go() is upgrade.Outcome.UPGRADED
+
+
+def test_the_owner_reads_that_klepa_is_still_paused(world):
+    """#842: it never passed the gate, and was rolled back though nothing was wrong."""
+    w = world(own_gateway=True)
+    w.pending = {"version": 1, "chat_id": 4242, "core_version": NEW, "host": "RUNNING", "paused": True}
+    w.gate = False
+    assert w.go() is upgrade.Outcome.UPGRADED
+    assert [text for _, _, text in w.sent] == [w.cfg.locale.service_text("upgrade_done_paused", version=NEW)]
+
+
 def test_the_log_says_why_the_gate_did_not_pass(world):
     w = world(gate=False, own_gateway=True)
     failed = {"version": 1, "chat_id": 4242, "core_version": NEW, "host": "STOPPED", "host_reason": "no_heartbeat"}

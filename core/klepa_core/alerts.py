@@ -16,10 +16,10 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from .config import Config
 from .db import owner_service_chat, transaction
 from .events import EventLog
 from .gatekeeper.outbox import Outbox
-from .locale import Locale
 
 DEFAULT_LIMITS: dict[str, float] = {
     "documents_unavailable": 6 * 3600,
@@ -38,6 +38,9 @@ DEFAULT_LIMITS: dict[str, float] = {
     "host_silent": 3600,
     "host_slow": 3600,  # #840: a gateway that is still coming up after two minutes
     "host_exited": 3600,
+    "host_crashing": 0,  # #762: it goes by itself again and again; the supervisor says it once per trouble
+    "host_crashes_over": 0,
+    "host_crashes_go_on": 0,
     "host_request_refused": 3600,  # #815: the provider takes no request of the conversation, or of this message
     "host_conversation_begun_anew": 3600,  # and what Core did about it
     "channel_lost_paused": 6 * 3600,  # #323: Resume and every message come through the channel
@@ -72,6 +75,7 @@ DEFAULT_LIMITS: dict[str, float] = {
     "notice_set_aside": 24 * 3600,  # #913: what a document changed could not be told to somebody
     "voice_no_transcript": 0,  # #392: once per voice note, by its marker
 }
+WITH_RESUME = ("host_crashes_go_on",)  # its text says to press Resume: the button hangs under it
 DOCUMENTS_GRACE_SECONDS = 300.0
 DENIED = (errno.EPERM, errno.EACCES)
 FULL = (errno.ENOSPC, errno.EDQUOT)
@@ -83,7 +87,7 @@ class Alerts:
         conn: sqlite3.Connection,
         outbox: Outbox | None,
         events: EventLog,
-        locale: Locale,
+        cfg: Config,
         *,
         clock: Callable[[], float] = time.time,
         limits: dict[str, float] | None = None,
@@ -92,10 +96,12 @@ class Alerts:
         self.conn = conn
         self.outbox = outbox
         self.events = events
-        self.locale = locale
+        self.cfg = cfg
         self.clock = clock
         self.limits = DEFAULT_LIMITS if limits is None else limits
         self.documents_grace = documents_grace
+        # the service bot's, once it is made: queues a text with a Resume button, in the caller's transaction
+        self.with_resume: Callable[[str, int, str], object] | None = None
         self._unsent_logged: dict[str, float] = {}
         self._documents_failing_since: float | None = None
         self._documents_failed_at: float | None = None
@@ -111,21 +117,25 @@ class Alerts:
         row = self.conn.execute("SELECT last_sent_at FROM alert_state WHERE class=?", (name,)).fetchone()
         if row is not None and now - float(row["last_sent_at"]) < period:
             return False
-        chat_id = owner_service_chat(self.conn)
+        chat_id = owner_service_chat(self.conn, self.cfg)
         if self.outbox is None or chat_id is None:
             # Nobody to tell yet. Log it once per period; the class stays open for when the bot is bound.
             if now - self._unsent_logged.get(name, float("-inf")) >= period:
                 self._unsent_logged[name] = now
                 self.events.log("alert_unsent", logged)
             return False
-        text = self.locale.service_text(f"alert_{name}", **fields)
+        text = self.cfg.locale.service_text(f"alert_{name}", **fields)
         with transaction(self.conn):
             self.conn.execute(
                 "INSERT INTO alert_state(class, last_sent_at) VALUES (?, ?) "
                 "ON CONFLICT(class) DO UPDATE SET last_sent_at=excluded.last_sent_at",
                 (name, now),
             )
-            self.outbox.enqueue_text(f"alert:{name}:{secrets.token_hex(8)}", chat_id, text)
+            key = f"alert:{name}:{secrets.token_hex(8)}"
+            if name in WITH_RESUME and self.with_resume is not None:
+                self.with_resume(key, chat_id, text)
+            else:
+                self.outbox.enqueue_text(key, chat_id, text)
         self.events.log("alert_queued", logged)
         return True
 

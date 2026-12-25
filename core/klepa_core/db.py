@@ -1849,9 +1849,12 @@ def seed(conn: sqlite3.Connection, cfg: Config) -> None:
             )
 
 
-def owner_service_chat(conn: sqlite3.Connection) -> int | None:
-    """The owner's private chat with the service bot, once bound."""
+def owner_service_chat(conn: sqlite3.Connection, cfg: Config) -> int | None:
+    """The owner's private chat with the service bot, once bound: the config's owner, never a stored role, which stays
+    on the row of one who is the owner no more (#710). A private chat's id is the person's Telegram id, so a binding
+    from before another person took over the same person_id does not count either."""
+    owner = next(member for member in cfg.members if member.role == "owner")
     row = conn.execute(
-        "SELECT b.chat_id FROM service_binding b JOIN member m ON m.person_id = b.person_id WHERE m.role = 'owner'"
+        "SELECT chat_id FROM service_binding WHERE person_id = ? AND chat_id = ?", (owner.person_id, owner.telegram_id)
     ).fetchone()
     return None if row is None else int(row[0])

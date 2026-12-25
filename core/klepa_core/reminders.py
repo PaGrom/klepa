@@ -1115,6 +1115,27 @@ class Reminders:
         self.wake.set()
         return first, int(row["version"]) + 1
 
+    def leave_behind(self, reminder: int, day: date) -> None:
+        """#824: its thing moved to `day`, and one for right now does not follow. One still to go out goes, about the
+        thing as it is now, and so does one whose words are still being written, in the template's. One that went comes
+        no more by itself; its buttons work as before."""
+        row = self.conn.execute("SELECT * FROM reminder WHERE id = ?", (reminder,)).fetchone()
+        if row["state"] == "active":
+            lead = (day - date.fromisoformat(str(row["start_date"]))).days
+            self.conn.execute("UPDATE reminder SET days_before = ? WHERE id = ?", (max(lead, 0), reminder))
+            return
+        self.conn.execute("UPDATE reminder_firing SET next_repeat_at = NULL WHERE reminder_id = ?", (reminder,))
+        for words in self.conn.execute(
+            "SELECT w.id, w.firing_id, w.person_id, w.facts FROM reminder_words w "
+            "JOIN reminder_firing f ON f.id = w.firing_id WHERE f.reminder_id = ? AND w.state IN ('queued', 'running')",
+            (reminder,),
+        ).fetchall():
+            facts, firing = json.loads(words["facts"]), int(words["firing_id"])
+            text = self._text(row, str(words["person_id"]), facts["late_minutes"] * 60, facts["missed"],
+                              self._thing(row, firing))  # fmt: skip
+            self.conn.execute("UPDATE reminder_words SET fallback = ? WHERE id = ?", (text, words["id"]))
+            self.fall_back(int(words["id"]))
+
     def reanchor(self, reminder: int, start: date, rule: Rule | None) -> None:
         """A repeat's later days changed and not the one it stands on (#469: from the 28th to the 31st, in February):
         its rule (None: as it is) and first day, and its next time by them. What came or was done stays; a time already
@@ -2223,6 +2244,17 @@ class Reminders:
 
 def _once(rule: object) -> bool:
     return rule is None or Rule.from_json(str(rule)).kind == "once"
+
+
+def set_at_once(reminder: sqlite3.Row) -> bool:
+    """Whether it was set to go out at once, however its minute was written; a repeat may begin so."""
+    soon = first_time.FIRST_AT_ONCE_SECONDS
+    return reminder["first_at"] is not None and float(reminder["first_at"]) - float(reminder["created_at"]) <= soon
+
+
+def for_right_now(reminder: sqlite3.Row) -> bool:
+    """A reminder of that moment only (#786, #824)."""
+    return set_at_once(reminder) and _once(reminder["rule"])
 
 
 def again_at(every: str, due_at: float, now: datetime, zone: ZoneInfo) -> float:

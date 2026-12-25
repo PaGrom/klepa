@@ -12,6 +12,7 @@ import re
 import tomllib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from importlib import resources
 from importlib.resources.abc import Traversable
 from pathlib import Path
@@ -441,6 +442,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "upgrade_current": ("version",),
     "upgrade_running": (),
     "upgrade_done": ("version",),
+    "upgrade_done_paused": ("version",),
     "upgrade_not_done": ("version", "log"),
     "upgrade_rolled_back": ("version", "previous", "since", "log"),
     "upgrade_stuck": ("version", "log", "klepa", "config"),
@@ -535,6 +537,9 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_host_silent": (),
     "alert_host_slow": (),
     "alert_host_exited": (),
+    "alert_host_crashing": (),
+    "alert_host_crashes_over": (),
+    "alert_host_crashes_go_on": (),
     "alert_egress_failed": (),
     "alert_processing_unavailable": ("missing",),
     "alert_memory_search_degraded": ("command", "config"),
@@ -709,6 +714,11 @@ class Locale:
 
     def service_text(self, key: str, **fields: object) -> str:
         return self.service[key].format(**({"klepa": self.command, "config": self.config_path} | fields))
+
+    def moment(self, local: datetime) -> str:
+        """A date and time in words, never "today": it may be read days later."""
+        month = self.service_text("card_months").split(", ")[local.month - 1]
+        return self.service_text("card_moment", day=local.day, month=month, time=local.strftime("%H:%M"))
 
     def count(self, key: str, n: int, **fields: object) -> str:
         """A thing counted, in the form its number takes."""

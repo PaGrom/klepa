@@ -27,7 +27,7 @@ import stat
 import subprocess
 import time
 import unicodedata
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -2362,6 +2362,30 @@ async def test_channel_a_provider_busy_for_a_moment_costs_the_person_nothing(sta
         assert not host_alerts(live)
 
 
+async def test_channel_no_reminder_note_of_openclaws_under_an_answer(stand_args, fake_model):
+    """#774: OpenClaw puts a note under an English promise of a reminder that its own scheduling did not make. Klepa's
+    reminders are made by Core, so the note is false. It has two wordings: the second is for a turn with no call. Seen
+    to fail with both notes when the plugin leaves them (2026-12-24)."""
+    day = (datetime.now().date() + timedelta(days=30)).isoformat()
+    said = {"remind me of the dentist": "I will remind you of it in time.", "is it set?": "Your reminder is set."}
+
+    def script(request):
+        if request.human == "remind me of the dentist" and not request.tool_results:
+            remind = [{"days_before": 0, "time": "12:00"}]
+            plan = {"text": "Go to the dentist", "date": day, "time": "15:00", "todo": False, "remind": remind}
+            return fakemodel.Call("klepa__plan", plan)
+        return fakemodel.Say(said[request.human])
+
+    fake_model.script = script
+    async with channel_stand(stand_args, fake_model, kept=True) as live:
+        await channel_open(live)
+        for asked, answer in said.items():
+            live.telegram.add_text(MEMBER, asked)
+            await wait_until(lambda: any(text.startswith(answer) for text in live.sent()), timeout=90)  # noqa: B023
+        assert live.sent() == list(said.values())
+        assert query(live.cfg, "SELECT COUNT(*) AS n FROM reminder WHERE state = 'active'")[0]["n"] == 1
+
+
 async def test_channel_an_answer_telegram_refuses_is_given_once_more(stand_args, fake_model):
     """#304: OpenClaw's reply to an ordinary text is sent once, and its failure names no run: the plugin finds the run
     by the text, long and formatted as it is, Core opens the message again, and its replay answers it."""
@@ -2585,6 +2609,141 @@ async def test_channel_quick_answers_go_under_the_answer_and_a_press_is_the_pers
         rows = query(live.cfg, "SELECT forwarded FROM host_message WHERE message_id = ?", sent_id)
         assert [row["forwarded"] for row in rows] == [0]  # the person's own word
         no_notices(live)
+
+
+async def test_channel_looks_and_buttons_go_in_one_step(stand_args, fake_model):
+    """#789: OpenClaw and Core carry several calls in one step: looks together, and the buttons with the change. When
+    Core refuses the change, the model takes back the buttons it offered with it."""
+    day = (datetime.now().date() + timedelta(days=30)).isoformat()
+    offer = fakemodel.Call("klepa__offer_answers", {"answers": ["Remind me", "No"]})
+
+    def script(request):
+        asked, results = request.human, request.tool_results
+        if asked == "what is on" and not results:
+            return fakemodel.Calls([fakemodel.Call("klepa__recall"), fakemodel.Call("klepa__matters")])
+        if asked == "the dentist" and not results:
+            plan = {"text": "Go to the dentist", "date": day, "time": "15:00", "todo": False}
+            return fakemodel.Calls([fakemodel.Call("klepa__plan", plan), offer])
+        if asked == "the other one" and not results:
+            return fakemodel.Calls([fakemodel.Call("klepa__plan", {"id": "i999", "date": day}), offer])
+        if asked == "the other one" and len(results) == 2:
+            return fakemodel.Call("klepa__offer_answers", {"answers": []})
+        return fakemodel.Say(f"ANSWER to {asked} after {len(results)}")
+
+    fake_model.script = script
+    async with channel_stand(stand_args, fake_model, kept=True) as live:
+        await channel_open(live)
+        for asked, after in (("what is on", 2), ("the dentist", 2), ("the other one", 3)):
+            live.telegram.add_text(MEMBER, asked)
+            await wait_until(lambda: f"ANSWER to {asked} after {after}" in live.sent(), timeout=90)  # noqa: B023
+        ids = {item["params"]["text"].split(" after")[0][10:]: item["message"]["message_id"]
+               for item in live.telegram.sent if item["params"].get("text", "").startswith("ANSWER to ")}  # fmt: skip
+        keys = "SELECT DISTINCT outbound_key AS key FROM button_action WHERE action LIKE 'answer:%'"
+        await wait_until(lambda: query(live.cfg, keys), timeout=30)
+        # Core writes an answer's buttons down as it hears that the answer was sent
+        sent = "SELECT COUNT(*) AS n FROM host_run WHERE reply_sent_at IS NOT NULL"
+        await wait_until(lambda: query(live.cfg, sent)[0]["n"] >= 3, timeout=30)
+        assert [row["key"] for row in query(live.cfg, keys)] == [f"answers:{MEMBER}:{ids['the dentist']}"]
+        assert [row["text"] for row in query(live.cfg, "SELECT text FROM item")] == ["Go to the dentist"]
+        steps = [request.human for request in fake_model.requests if request.human in ids]
+        assert [steps.count(asked) for asked in ("what is on", "the dentist", "the other one")] == [2, 2, 3]
+        no_notices(live)
+
+
+def plan_call(text, **more):
+    """A new thing for tomorrow with a reminder at a named time: Core does it exactly as asked."""
+    day = (datetime.now().date() + timedelta(days=1)).isoformat()
+    remind = [{"days_before": 0, "time": "12:00"}]
+    return fakemodel.Call("klepa__plan", {"text": text, "date": day, "todo": False, "remind": remind, **more})
+
+
+async def test_channel_an_answer_said_with_the_change_goes_out_only_when_all_was_done(stand_args, fake_model):
+    """#789: the model's words in the step of its changes are the answer, with no further step, when Core did each of
+    them exactly as asked. With a look, a refusal or anything to tell in the step, nothing of them leaves."""
+    offer = fakemodel.Call("klepa__offer_answers", {"answers": ["Tonight", "No"]})
+    refused = fakemodel.Call("klepa__plan", {"id": "i999", "time": "15:00"})
+    steps = {
+        "one change": [plan_call("Dentist")],
+        "one refused": [plan_call("Vet"), refused],
+        "Core chose the hour": [plan_call("Barber", remind=[{}])],
+        "a look": [fakemodel.Call("klepa__recall")],
+        "with buttons": [plan_call("Cinema"), offer],
+        "Tonight": [plan_call("Cinema tonight")],
+    }
+    whole = ("one change", "with buttons", "Tonight")
+
+    def script(request):
+        asked = next((words for words in steps if request.human.endswith(words)), None)
+        if asked is None or request.tool_results:
+            return fakemodel.Say(f"ANSWER to {request.human}")
+        said = fakemodel.Call("say", {"text": f"SAID to {asked}, member2 Surname2"})
+        if asked == "one change":  # before its change: OpenClaw waits for the whole step. The text beside is not sent
+            return fakemodel.Calls([said, *steps[asked]], text="BESIDE")
+        return fakemodel.Calls([*steps[asked], said])
+
+    fake_model.script = script
+    who = {"id": MEMBER, "is_bot": False, "first_name": "Zorka", "last_name": "Quaxley", "username": "wombatuser"}
+    stand_args[2].chats[MEMBER] = {"id": MEMBER, "type": "private", **{k: v for k, v in who.items() if k != "id"}}
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        for asked in steps:
+            before, requests = len(live.sent()), len(fake_model.requests)
+            if asked == "Tonight":
+                await wait_until(lambda: live.telegram.unbuttoned, timeout=30)
+                [question] = [one for one in live.telegram.sent if "SAID to with" in one["params"].get("text", "")]
+                button = live.telegram.unbuttoned[0]["reply_markup"]["inline_keyboard"][0][0]
+                assert live.telegram.unbuttoned[0]["message_id"] == question["message"]["message_id"]
+                live.telegram.press(MEMBER, question["message"], button["callback_data"])
+            else:
+                live.telegram.add_text(MEMBER, asked, **{"from": who})
+            await wait_until(lambda: len(live.sent()) > before, timeout=90)  # noqa: B023
+            await asyncio.sleep(2)
+            [answer] = live.sent()[before:]
+            if asked in whole:
+                assert answer == f"SAID to {asked}, Member Quaxley"  # the names back, and no id
+                assert len(fake_model.requests) - requests == 1
+            else:
+                assert answer.startswith("ANSWER to "), (asked, answer)
+                assert len(fake_model.requests) - requests == 2
+        # what a later turn knows: the words, and by Core's marks beside them whether they went out
+        live.telegram.add_text(MEMBER, "the last one", **{"from": who})
+        await wait_until(lambda: "ANSWER to the last one" in live.sent(), timeout=90)
+        known = {}
+        for request in fake_model.requests:
+            earlier = request.messages[: request.human_index]
+            results = {message.get("tool_call_id"): fakemodel.text_of(message["content"]) for message in earlier}
+            for calls in (message["tool_calls"] for message in earlier if message.get("tool_calls")):
+                said = [
+                    json.loads(call["function"]["arguments"]) for call in calls if call["function"]["name"] == "say"
+                ]
+                others = [results[call["id"]] for call in calls if call["function"]["name"] != "say"]
+                if said:
+                    asked = said[0]["text"].removeprefix("SAID to ").split(",")[0]
+                    known[asked] = all('"as_asked": true' in result for result in others)
+        assert known == {asked: asked in whole for asked in steps}
+        assert query(live.cfg, "SELECT COUNT(*) AS n FROM host_message WHERE answered_at IS NULL")[0]["n"] == 0
+        assert [row["text"] for row in query(live.cfg, "SELECT text FROM item ORDER BY id")] == [
+            "Dentist", "Vet", "Barber", "Cinema", "Cinema tonight"]  # fmt: skip
+        no_notices(live)
+
+
+async def test_channel_an_answer_said_with_the_change_that_telegram_refuses_is_given_once_more(stand_args, fake_model):
+    """#789, as #304 for an ordinary answer: the replay makes its change no second time, and its words go out."""
+    fake_model.script = lambda request: fakemodel.Calls(
+        [plan_call("Dentist"), fakemodel.Call("say", {"text": f"SAID to {request.human[-10:]}"})]
+    )
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        live.telegram.fail("sendMessage", status=400, description="Bad Request: refused by the test", times=20)
+        live.telegram.add_text(MEMBER, "a question")
+        await wait_until(lambda: "turn_reopened" in events(live.cfg), timeout=120)
+        assert 20 - len(live.telegram.failures.pop("sendMessage")) == 1
+        await wait_until(lambda: live.telegram.sent, timeout=120)
+        await asyncio.sleep(10)
+        assert live.sent() == ["SAID to a question"]
+        assert query(live.cfg, "SELECT COUNT(*) AS n FROM item")[0]["n"] == 1
+        assert query(live.cfg, "SELECT COUNT(*) AS n FROM reminder WHERE state = 'active'")[0]["n"] == 1
+        assert query(live.cfg, "SELECT COUNT(*) AS n FROM host_message WHERE answered_at IS NULL")[0]["n"] == 0
 
 
 @pytest.mark.parametrize("in_topic", [False, True], ids=["plain", "topic"])

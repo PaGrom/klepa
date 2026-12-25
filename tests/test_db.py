@@ -1,3 +1,4 @@
+import dataclasses
 import sqlite3
 import time
 from datetime import UTC, date, datetime
@@ -85,9 +86,31 @@ def test_owner_service_chat(tmp_path, make_config):
     conn = db.connect(tmp_path / "core.db")
     db.migrate(conn)
     db.seed(conn, cfg)
-    assert db.owner_service_chat(conn) is None
+    assert db.owner_service_chat(conn, cfg) is None
     conn.execute("INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES ('owner', 111111, 't')")
-    assert db.owner_service_chat(conn) == 111111
+    assert db.owner_service_chat(conn, cfg) == 111111
+
+
+@pytest.mark.parametrize("same_name", [False, True])
+def test_a_former_owner_gets_nothing_of_the_new_ones(tmp_path, make_config, same_name):
+    """#710: a member who left the config keeps the row with the role `owner`, and the binding. `same_name`: setup calls
+    every owner's person_id "owner", so the new one may have the old one's."""
+    cfg = make_config()
+    conn = db.connect(tmp_path / "core.db")
+    db.migrate(conn)
+    db.seed(conn, cfg)
+    conn.execute("INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES ('owner', 111111, 't')")
+    owner = next(member for member in cfg.members if member.role == "owner")
+    new = dataclasses.replace(owner, telegram_id=999, name="New", person_id="owner" if same_name else "new")
+    cfg = dataclasses.replace(cfg, members=(new, *(member for member in cfg.members if member is not owner)))
+    db.seed(conn, cfg)
+    assert db.owner_service_chat(conn, cfg) is None
+    conn.execute(
+        "INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES (?, 999, 't') "
+        "ON CONFLICT(person_id) DO UPDATE SET chat_id = excluded.chat_id",
+        (new.person_id,),
+    )
+    assert db.owner_service_chat(conn, cfg) == 999
 
 
 def test_host_messages_take_kinds_that_later_stages_add(tmp_path):

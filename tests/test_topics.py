@@ -182,7 +182,7 @@ async def test_a_refused_system_tab_is_told_once_without_a_tab(fake_tg, topics_f
     conn.execute("INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES ('owner', ?, 't')", (OWNER,))
     api, topics = await service_outbox(fake_tg, topics_for)
     outbox = Outbox(conn, api, EventLog(conn), bot="service", topic=SERVICE, mark="MARK ")
-    alerts = Alerts(conn, outbox, EventLog(conn), cfg.locale)
+    alerts = Alerts(conn, outbox, EventLog(conn), cfg)
     topics.on_refused = lambda _why: alerts.raise_("topics_unavailable")
     fake_tg.fail("createForumTopic", status=400, description="Bad Request: no", times=100)
     outbox.enqueue_text("svc:1", OWNER, "line")
