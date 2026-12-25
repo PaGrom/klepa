@@ -180,7 +180,7 @@ def test_the_next_day_marked_done_ends_the_one_before_the_repeat(box):  # noqa: 
     came(box, TUESDAY.replace(hour=9, minute=30))
     call(box, "plan", {"id": "i1", "remind": [MINE | HOURLY, THEIRS | HOURLY | EVENING]} | DAILY)
     came(box, WEDNESDAY.replace(hour=8, minute=30))
-    call(box, "done", {"id": "i1", "date": "2027-01-20"})
+    call(box, "done", {"id": "i1", "date": "2027-01-20", "hours": "all"})
     mine, _ = came(box, WEDNESDAY.replace(hour=18, minute=10))
     assert came(box, THURSDAY.replace(hour=8, minute=55))[0] == mine
 

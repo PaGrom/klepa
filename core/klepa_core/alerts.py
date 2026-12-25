@@ -69,6 +69,7 @@ DEFAULT_LIMITS: dict[str, float] = {
     "jobs_not_starting": 6 * 3600,  # v3 1b-4: the gateway refuses the background units' jobs
     "botapi_down": 3600,  # an own Bot API server (#137)
     "topics_unavailable": 24 * 3600,  # the family bot's tabs could not be turned on or read
+    "notes_gone": 0,  # #969: it names the members, and host/workspaces.py says each loss once
     "silence": 3600,  # stage 4c: a person's message without an answer for ten minutes
     "repair_done": 0,  # stage 4c: repair step 1 (spec 9.4)
     "repair_gave_up": 0,

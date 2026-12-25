@@ -13,7 +13,7 @@ import json
 import re
 import sqlite3
 from collections.abc import Collection
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from .originals import stems
 from .recurrence import Rule
@@ -22,8 +22,12 @@ STATES = ("open", "done", "cancelled")
 SOURCES = ("person", "document", "import", "workflow")
 KINDS = ("event", "due", "task")  # what happens, what must be done by a day, a to-do with no real day (schema 46)
 
-# a firing `f` of reminder `r` whose item occurrence nobody marked done
-FIRING_OPEN = "NOT EXISTS (SELECT 1 FROM item_done d WHERE d.item_id = r.item_id AND d.occurrence = f.item_occurrence)"
+# a firing `f` of reminder `r` whose item occurrence nobody marked done, nor its own hour of it (#964)
+FIRING_OPEN = (
+    "(NOT EXISTS (SELECT 1 FROM item_done d WHERE d.item_id = r.item_id AND d.occurrence = f.item_occurrence) "
+    "AND NOT EXISTS (SELECT 1 FROM hour_done h WHERE h.reminder_id = f.reminder_id "
+    "AND h.occurrence = f.item_occurrence))"
+)
 
 
 def default_kind(todo: bool, source: str) -> str:
@@ -126,6 +130,7 @@ def is_over(conn: sqlite3.Connection, item: int) -> bool:
 def not_done(conn: sqlite3.Connection, item: int, now: float | None = None) -> None:
     for (occurrence,) in conn.execute("SELECT occurrence FROM item_done WHERE item_id = ?", (item,)).fetchall():
         reopen(conn, item, str(occurrence), now)
+    conn.execute("DELETE FROM hour_done WHERE reminder_id IN (SELECT id FROM reminder WHERE item_id = ?)", (item,))
 
 
 def done_row(conn: sqlite3.Connection, item: int, occurrence: str) -> sqlite3.Row | None:
@@ -353,13 +358,86 @@ def item_visible(conn: sqlite3.Connection, person: str, item: sqlite3.Row) -> bo
     )
 
 
-def new_matter(conn: sqlite3.Connection, *, space_id: str, title: str, notes: str, created_by: str, now: float) -> int:
+def new_matter(
+    conn: sqlite3.Connection,
+    *,
+    space_id: str,
+    title: str,
+    notes: str,
+    created_by: str,
+    now: float,
+    filed_in: int | None = None,
+) -> int:
     cursor = conn.execute(
-        "INSERT INTO matter(space_id, title, notes, state, created_by, created_at, updated_at) "
-        "VALUES (?, ?, ?, 'open', ?, ?, ?)",
-        (space_id, title.strip(), notes.strip(), created_by, now, now),
+        "INSERT INTO matter(space_id, title, notes, state, created_by, created_at, updated_at, filed_in) "
+        "VALUES (?, ?, ?, 'open', ?, ?, ?, ?)",
+        (space_id, title.strip(), notes.strip(), created_by, now, now, filed_in),
     )
     return int(cursor.lastrowid or 0)
+
+
+JUST_SENT_SECONDS = 3600.0  # as long as the turn's prompt names a file the person sent (host/recent.py)
+
+
+def filed_alone(
+    conn: sqlite3.Connection, space_id: str, record: str, person: str, now: float, into: float
+) -> int | None:
+    """The thing of the space that is plainly what this person now speaks of when they put this record, and no other,
+    into a thing made at `into` that holds no other (#981). One paper may tell of two things, so every sign has to be
+    there:
+    - the person sent it just now, and the thing they put it in is no older: an older one may only gather papers, and
+      the filing had it to choose;
+    - a fresh filing of it is over, made this one thing and did nothing else, and no other filing of it is to come;
+    - the record lies nowhere else;
+    - the thing is open and holds nothing more, no notes, no other record, no item, a dropped one neither (its undo
+      brings it back), and no person changed it."""
+    row = conn.execute(
+        "SELECT m.id, e.received_at FROM matter m JOIN filing f ON f.extraction_id = m.filed_in "
+        "JOIN matter_record r ON r.matter_id = m.id AND r.evidence_id = f.evidence_id "
+        "JOIN evidence e ON e.id = f.evidence_id "
+        "WHERE m.state = 'open' AND m.space_id = ? AND m.notes = '' AND m.touched = 0 "
+        "AND r.evidence_id = ? AND e.channel = 'telegram' AND e.authenticated_subject = ? "
+        "AND f.fresh = 1 AND f.state = 'done' "
+        "AND NOT EXISTS (SELECT 1 FROM matter o WHERE o.filed_in = m.filed_in AND o.id != m.id) "
+        "AND NOT EXISTS (SELECT 1 FROM filing_effect x WHERE x.filing_id = f.extraction_id) "
+        "AND NOT EXISTS (SELECT 1 FROM filing g WHERE g.evidence_id = f.evidence_id AND g.state IN "
+        "('queued', 'running')) "
+        "AND NOT EXISTS (SELECT 1 FROM item i WHERE i.matter_id = m.id) "
+        "AND (SELECT COUNT(*) FROM matter_record n WHERE n.matter_id = m.id) = 1 "
+        "AND (SELECT COUNT(*) FROM matter_record n WHERE n.evidence_id = f.evidence_id) = 1",
+        (space_id, record, person),
+    ).fetchone()
+    sent = None if row is None else _moment(row["received_at"])
+    return int(row["id"]) if sent is not None and now - JUST_SENT_SECONDS <= sent <= into else None
+
+
+def _moment(received_at: object) -> float | None:
+    try:
+        moment = datetime.fromisoformat(str(received_at))
+    except ValueError:
+        return None
+    return (moment if moment.tzinfo else moment.replace(tzinfo=UTC)).timestamp()
+
+
+def join(conn: sqlite3.Connection, matter: int, into: int, now: float) -> None:
+    """The matter goes, for what it holds lies in the other; its id leads there (#981)."""
+    conn.execute("UPDATE matter SET state = 'removed', joined_to = ?, updated_at = ? WHERE id = ?", (into, now, matter))
+
+
+def by_a_person(conn: sqlite3.Connection, matter: int) -> None:
+    """A person changed it. Which filing made it stays: it may have made another of that paper (#981)."""
+    conn.execute("UPDATE matter SET touched = 1 WHERE id = ?", (matter,))
+
+
+def persons_with(conn: sqlite3.Connection, space_id: str, evidence_id: str) -> int | None:
+    """The open matter of the space that a person made or changed and that holds the record, the last linked (#981)."""
+    row = conn.execute(
+        "SELECT m.id FROM matter m JOIN matter_record r ON r.matter_id = m.id WHERE r.evidence_id = ? "
+        "AND m.space_id = ? AND m.state = 'open' AND (m.filed_in IS NULL OR m.touched = 1) "
+        "ORDER BY r.added_at DESC, m.id DESC LIMIT 1",
+        (evidence_id, space_id),
+    ).fetchone()
+    return None if row is None else int(row[0])
 
 
 def same_title(conn: sqlite3.Connection, space_id: str, title: str) -> int | None:

@@ -42,6 +42,7 @@ from ..reminders import (
     BY_KLEPA,
     EVERY,
     MAX_REPEATS,
+    NIGHT_UNTIL,
     WEEKDAYS,
     QuietHours,
     ReminderRefused,
@@ -468,10 +469,14 @@ def _matter_view(box: ToolBox, caller: Caller, matter: sqlite3.Row, items_limit:
 
 
 def _matter_row(box: ToolBox, caller: Caller, value: object) -> sqlite3.Row:
-    row: sqlite3.Row | None = box.conn.execute(
-        "SELECT * FROM matter WHERE id = ? AND state != 'removed'", (_ident(value, "m"),)
-    ).fetchone()
-    if row is None or not matters.matter_visible(row, caller.person_id):
+    row: sqlite3.Row | None = None
+    ident: int | None = _ident(value, "m")
+    seen: set[int] = set()
+    while ident is not None and ident not in seen:  # one that went into another leads there (#981)
+        seen.add(ident)
+        row = box.conn.execute("SELECT * FROM matter WHERE id = ?", (ident,)).fetchone()
+        ident = None if row is None or row["state"] != "removed" else row["joined_to"]
+    if row is None or row["state"] == "removed" or not matters.matter_visible(row, caller.person_id):
         raise ToolRefused("no such matter")
     return row
 
@@ -536,14 +541,56 @@ def _from_documents(box: ToolBox, caller: Caller) -> dict[str, Any]:
     return answer
 
 
-def _link(box: ToolBox, caller: Caller, matter: int, space: str, records: list[str], now: float) -> None:
+def _linkable(box: ToolBox, caller: Caller, space: str, records: list[str]) -> list[str]:
+    """The records a thing of this space takes; refused before anything is written."""
+    found = []
     for ident in records:
         record = _record(box, caller, ident)
         if space == "shared" and record["space_id"] != "shared":
             if caller.filing is not None:  # a personal receipt stays out of a family thing (R2.8)
                 continue
             raise ToolRefused("a family thing takes only family records")
-        matters.link_record(box.conn, matter, str(record["id"]), caller.person_id, now)
+        found.append(str(record["id"]))
+    return found
+
+
+ONE_THING = "a document's filing had made a thing for it alone: it is now this one, so there is one thing, not two"
+IN_IT_ALREADY = (
+    "Not made: the person has put this record in that thing: use it, by its id. Only if the record tells of another "
+    "thing too, call again for that one: it is then made"
+)
+
+
+def _put_by_the_person(box: ToolBox, caller: Caller, space: str) -> int | None:
+    """The thing the person put a just sent record in before its filing came to it (#981). Said once a turn, at the
+    first new thing it asks for: a paper may tell of two things."""
+    if caller.filing is None or not caller.filing[3]:
+        return None
+    theirs = matters.persons_with(box.conn, space, caller.filing[1])
+    if theirs is None:
+        return None
+    told = "UPDATE filing SET told_in = ? WHERE extraction_id = ? AND told_in IS NOT ?"
+    return theirs if box.conn.execute(told, (caller.run_id, caller.filing[0], caller.run_id)).rowcount == 1 else None
+
+
+def _filed_alone(box: ToolBox, caller: Caller, space: str, records: list[str], into: float) -> int | None:
+    """The thing that a fresh filing made for this record alone, which the person's words about it take in (#981;
+    `matters.filed_alone`). Several records are only gathered. A turn that read a letter removes nothing
+    (`_not_by_a_mail`)."""
+    if caller.background or len(set(records)) != 1 or _read_mail(box, caller):
+        return None
+    return matters.filed_alone(box.conn, space, records[0], caller.person_id, box.clock(), into)
+
+
+def _named_meanwhile(box: ToolBox, caller: Caller, row: sqlite3.Row, asked: object) -> bool:
+    """A filing's call about a thing that a person made or named since the record was read, also when the filing is
+    tried again: its name and notes are theirs (#981)."""
+    if caller.filing is None or row["space_id"] != caller.filing[2]:
+        return False
+    since = box.conn.execute("SELECT queued_at FROM extraction WHERE id = ?", (caller.filing[0],)).fetchone()[0]
+    return row["id"] != _ident(asked, "m") or (
+        (row["filed_in"] is None or row["touched"] == 1) and float(row["created_at"]) >= float(since)
+    )
 
 
 FAMILY, ALONE_TOO = "the whole family", "the person who writes to you"
@@ -611,10 +658,13 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         raise ToolRefused(f"notes: at most {matters.NOTES_CHARS} characters; keep them short and current")
     records = [str(item) for item in params.get("records", [])]
     now, own = box.clock(), None
+    alone: int | None = None
     with transaction(box.conn):
         if "id" in params:
             row = _matter_row(box, caller, params["id"])
             _keeps_private(caller, params, row["space_id"] == "shared")
+            if _named_meanwhile(box, caller, row, params["id"]):
+                title = notes = None
             written = title not in (None, row["title"]) or notes not in (None, row["notes"])
             if row["space_id"] == "shared" and written:
                 _keeps_words(caller)
@@ -622,8 +672,12 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             if params.get("close"):
                 _not_by_a_mail(box, caller)
             state = None if "close" not in params else ("closed" if params["close"] else "open")
+            linked = _linkable(box, caller, space, records)
             matters.update_matter(box.conn, matter, title=title, notes=notes, state=state, now=now)
-            _link(box, caller, matter, space, records, now)
+            if caller.filing is None:
+                matters.by_a_person(box.conn, matter)
+            if (state or row["state"]) == "open" and not matters.records_of(box.conn, matter):
+                alone = _filed_alone(box, caller, space, linked, float(row["created_at"]))
             status = state or "changed"
         else:
             assert title is not None
@@ -640,12 +694,28 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                 return {"status": "already there", "id": f"m{own}", "seen_by": ALONE,
                         "say": "Use this one; change it with its id. Only if they want another one for the family: "
                         "call again with private: false"}  # fmt: skip
-            matter = matters.new_matter(
-                box.conn, space_id=space, title=title, notes=notes or "", created_by=caller.person_id, now=now
-            )
-            _link(box, caller, matter, space, records, now)
+            theirs = _put_by_the_person(box, caller, space)
+            if theirs is not None:
+                return {"status": "already there", "id": f"m{theirs}", "seen_by": _seen_by(space), "say": IN_IT_ALREADY}
+            linked = _linkable(box, caller, space, records)
+            alone = _filed_alone(box, caller, space, linked, now)
+            if alone is not None:
+                matter = alone
+                matters.update_matter(box.conn, matter, title=title, notes=notes, now=now)
+                matters.by_a_person(box.conn, matter)
+            else:
+                matter = matters.new_matter(
+                    box.conn, space_id=space, title=title, notes=notes or "", created_by=caller.person_id, now=now,
+                    filed_in=None if caller.filing is None else caller.filing[0],
+                )  # fmt: skip
             status = "made"
+        for record in linked:
+            matters.link_record(box.conn, matter, record, caller.person_id, now)
+        if alone not in (None, matter):
+            matters.join(box.conn, alone, matter, now)
     answer = {"status": status, "id": f"m{matter}", "seen_by": _seen_by(space)}
+    if alone is not None:
+        answer["note"] = ONE_THING
     if status == "made" and caller.filing is None:
         answer["say"] = SAY_WHO_SEES
         if own is not None:
@@ -1066,6 +1136,29 @@ def _text_not_theirs(box: ToolBox, caller: Caller, item: int, asked_in: Sequence
     return bool(others) and _saw_a_record(box, caller) and not _asked_in_their_words(box, caller, others, asked_in)
 
 
+BILLS_WORDS = (
+    "Not changed: {who} is reminded of this bill each morning by its text, and this message of the person's neither "
+    "names them nor says these words. Leave the text as it is, and make the other changes without it"
+)
+
+
+def _bills_words(box: ToolBox, caller: Caller, item: sqlite3.Row, text: str) -> None:
+    """#934: a bill has no reminders that could wait for a press; its line of each morning takes its text. In a turn
+    that saw a record or a forward a new one reaches another member's morning only by their name in the person's own
+    message, or in the person's own words."""
+    old_text = str(item["text"])
+    if caller.filing is not None or _same_text(text, old_text) or not _saw_a_record(box, caller):
+        return
+    owner = next(person for person, member in _reminders(box).members.items() if member.role == "owner")
+    person = matters.bill_person(item, owner)
+    if person == caller.person_id or _asked_in_their_words(box, caller, [person]):
+        return
+    if any(only_says(one, old_text, text) for one in _own_words(box, caller, ())):
+        return
+    if not only_without_it(box.conn, caller.person_id, old_text, text):
+        raise ToolRefused(BILLS_WORDS.format(who=_reminders(box).names([person])[0]))
+
+
 ASK_ANEW = (
     "Not changed: {who} would get it {what}, and this message of the person's does not name them. Name every reminder "
     "of it with remind in the same call: what they did not ask for by name then waits for their press on a button"
@@ -1077,21 +1170,23 @@ class _Unasked:
     """#793: what a change would send another member that no words of the person's ask for, by the reminder."""
 
     words: set[int] = field(default_factory=set)  # those that keep their text
-    sooner: set[int] = field(default_factory=set)
+    sooner: set[int] = field(default_factory=set)  # or more often (#934)
     who: list[str] = field(default_factory=list)  # whom of them something is still to come to
+    how: str = "sooner"
     theirs: bool = False  # a new text is of the person's own words
 
 
 def _unasked(
     box: ToolBox, caller: Caller, item: sqlite3.Row, text: str, moves: Sequence[tuple[sqlite3.Row, _Entry]],
-    anew: Collection[int],
+    anew: Collection[int], again: Mapping[int, tuple[object, ...]],
 ) -> _Unasked:  # fmt: skip
-    """Which reminders for others the change would give new words, or bring sooner, though the person's own message does
-    not name them, in a turn that saw a record or a forward. Free is what only their own words changed ("and milk
-    too"), another time of a reminder of their own (#805), and another hour of a thing they name ("move the dentist to
-    six"), but not right now; and in a reminder they set themself, a text with only a fact taken out that they keep to
-    themselves (#944). Each is judged by its own words, as the thing may have a letter's already, from a call
-    before. `anew`: those set once more with the thing's text."""
+    """Which reminders for others the change would give new words, or bring sooner or more often, though the person's
+    own message does not name them, in a turn that saw a record or a forward. Free is what only their own words changed
+    ("and milk too"), another time or repeat of a reminder of their own (#805), and another hour or repeat of a thing
+    they name ("move the dentist to six"), but not right now; and in a reminder they set themself, a text with only a
+    fact taken out that they keep to themselves (#944). Each is judged by its own words, as the thing may have a
+    letter's already, from a call before. `anew`: those set once more with the thing's text; `again`: how those of which
+    that changes would come again, as `_Entry.cadence`."""
     reminders, old_text = _reminders(box), str(item["text"])
     if caller.filing is not None or not _saw_a_record(box, caller):
         return _Unasked()
@@ -1118,6 +1213,11 @@ def _unasked(
             if not own and not (named and not _is_now(reminders, entry)):
                 found.sooner.add(int(old["id"]))
                 found.who += others
+        oftener = int(old["id"]) in again and _comes_oftener(old, again[int(old["id"])])
+        if oftener and not named and not _theirs(caller, [old], old_text):
+            found.sooner.add(int(old["id"]))
+            found.who += others
+            found.how = "more often"
     found.theirs = not found.words and (
         any(only_says(one, old_text, text) for one in said)
         or only_without_it(box.conn, caller.person_id, old_text, text)
@@ -1132,6 +1232,16 @@ def _comes_sooner(reminders: Reminders, old: sqlite3.Row, entry: _Entry) -> bool
     if before is None:
         return entry.first.date() <= reminders.zone_now().date()
     return entry.first < before
+
+
+def _comes_oftener(old: sqlite3.Row, again: tuple[object, ...]) -> bool:
+    """Whether it would come again when it did not, or every hour and not daily, or more times (#934)."""
+    until_done, every, times = again
+    if not until_done or not old["until_done"]:
+        return bool(until_done)
+    before = old["again_times"]
+    more = before is not None and (times is None or int(str(times)) > int(before))
+    return more or (every == "hour" and str(old["again_every"]) != "hour")
 
 
 def _is_now(reminders: Reminders, entry: _Entry) -> bool:
@@ -1857,6 +1967,80 @@ def _open_matter(box: ToolBox, caller: Caller, value: object) -> sqlite3.Row:
     return row
 
 
+SEVERAL_HOURS = (  # #966
+    "Nothing was changed: it has several times a day, and a new time alone does not say which of them. If their words "
+    "say which (the evening one), call again with remind, its whole set: that one changed, the rest as they are: {set}"
+    "; {own}. If they do not, ask which one, with offer_answers"
+)
+SEVERAL_HOURS_FILING = "it has several times a day, and a document does not say which is meant: leave time and part out"
+
+
+OWN_TIME_STAYS = (
+    "Nothing was changed: time is the thing's own, now {own}, and remind still has one at {own}. If another one is "
+    "meant, leave time out; if that one, give it the new time in remind too"
+)
+
+
+def _names_its_own(row: sqlite3.Row, wanted: object) -> bool:
+    """Whether the set keeps the one at the thing's own time, which a new time would draw away."""
+    entries = [one for one in wanted if isinstance(one, dict)] if isinstance(wanted, list) else []
+    return any(not one.get("days_before") and one.get("time") == row["at_time"] is not None for one in entries)
+
+
+def _several_hours(there: Sequence[sqlite3.Row]) -> bool:
+    """Whether a thing repeats at more than one time of its day (#966): then a new time is not one for all of them. One
+    that comes once beside the repeat is no second time (#964); those of a course that has ended count, for a later
+    last day brings them back (#586)."""
+    return len({str(one["at_time"]) for one in _of_the_repeat(there) if int(one["days_before"]) == 0}) > 1
+
+
+def _its_hour(reminders: Reminders, day: date, own: str | None, reminder: sqlite3.Row, clock: _Clock) -> _Clock:
+    """The new time of a reminder on the thing's day once the thing has another (#973). One at the thing's own time goes
+    with it, and one an hour before it stays an hour before; one for a part of the day keeps it while it is still on the
+    same side of the thing. Where that is another day, in the quiet hours or past, it comes with the thing: a move is no
+    question about a night nobody asked for."""
+    at = str(reminder["at_time"])
+    if own is None or at == own:
+        return clock
+    was, is_at, new = (int(one[:2]) * 60 + int(one[3:5]) for one in (own, at, f"{clock.at:%H:%M}"))
+    stays = not reminder["exact"] and (is_at < was) == (is_at < new) and is_at != new
+    minutes = is_at if stays else new + is_at - was
+    if not 0 <= minutes < 24 * 60:
+        return clock
+    moment = place(day, time(minutes // 60, minutes % 60), reminders.zone)
+    if moment <= reminders.zone_now() or in_quiet_hours(moment, reminders.quiet, reminders.zone):
+        return clock
+    return _Clock(moment.time(), not stays)
+
+
+def _of_the_repeat(there: Sequence[sqlite3.Row]) -> list[sqlite3.Row]:
+    return [one for one in there if not _once_rule(one)]
+
+
+def _which_hour(box: ToolBox, caller: Caller, row: sqlite3.Row, there: Sequence[sqlite3.Row]) -> str:
+    """What the model is told instead: the set to change one of, each named so that `remind` leaves it as it is."""
+    if caller.filing is not None:
+        return SEVERAL_HOURS_FILING
+    everyone = set(recipients(box, caller, "both"))
+    parts = {f"{at:%H:%M}": part for part, at in FLEXIBLE.items()}
+    named: list[dict[str, Any]] = []
+    for one in _of_the_repeat(there):
+        at, whom = str(one["at_time"]), json.loads(one["recipients"])
+        entry: dict[str, Any] = {"days_before": int(one["days_before"])} if one["days_before"] else {}
+        entry |= {"time": at} if one["exact"] or at not in parts else {"part": parts[at]}
+        again = {"comes_again": _again_as_given(one["again_every"], one["again_times"])} if one["until_done"] else {}
+        if set(whom) == everyone and len(everyone) > 1:
+            named.append(entry | {"for": "both"} | again)
+        else:
+            named += [
+                entry | ({} if who == caller.person_id else {"for": box.names.get(who, who)}) | again for who in whom
+            ]
+    own = row["at_time"]
+    at_own = any(str(one["at_time"]) == own and int(one["days_before"]) == 0 for one in _of_the_repeat(there))
+    say = f"time only for the one at {own}, the thing's own time" if at_own else "leave time out"
+    return SEVERAL_HOURS.format(set=json.dumps(named, ensure_ascii=False), own=say)
+
+
 def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     """The item changed: its fields, then every reminder follows its date, then the reminders' set if given. Each
     moment is checked first; a night not yet allowed changes nothing (the plan's ruling 6)."""
@@ -1915,13 +2099,23 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     alone: list[_Entry] = []  # the thing at its new time, for whom only such a one was of it
     alone_of: list[tuple[sqlite3.Row, _Entry]] = []  # with the one it was
     there = reminders.on_item(item) if day is not None and not becomes_bill else []
+    several = clock is not None and _several_hours(there)
+    as_it_was = clock is not None and clock.exact and f"{clock.at:%H:%M}" == row["at_time"]
+    if several and not as_it_was and "remind" not in params:
+        raise ToolRefused(_which_hour(box, caller, row, there))
+    if several and not as_it_was and _names_its_own(row, params["remind"]):
+        raise ToolRefused(OWN_TIME_STAYS.format(own=row["at_time"]))
     for reminder in sorted(there, key=for_right_now):  # by then it is known whom the others remind
         assert day is not None
         start = day - timedelta(days=int(reminder["days_before"]))
-        # the item's time, changed: the reminders at it follow (those on its day, or at its old time)
-        follows = clock is not None and (
-            int(reminder["days_before"]) == 0 or str(reminder["at_time"]) == str(row["at_time"])
+        # the item's time, changed: the reminders at it follow (those on its day, or at its old time); of several
+        # times a day only those at its old one (#966)
+        follows = (clock is not None and not (several and as_it_was)) and (
+            (int(reminder["days_before"]) == 0 and not several) or str(reminder["at_time"]) == str(row["at_time"])
         )
+        its = clock
+        if clock is not None and follows and not for_right_now(reminder):  # that one is of its moment only (#824)
+            its = _its_hour(reminders, start, row["at_time"], reminder, clock)
         # one for right now, of a thing that repeats already, is as such before it goes out too (#832)
         came = (reminder["state"] != "active" or not _once_rule(row)) and _once_rule(reminder)
         if came and rule.kind != "once":  # it came before the thing repeated: neither a new repeat nor a move brings it
@@ -1930,7 +2124,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         if start == date.fromisoformat(str(reminder["start_date"])) and not follows and new_rule is None:
             continue
         if for_right_now(reminder):
-            if reminder["state"] == "active" and clock is not None and clock.now and follows:
+            if reminder["state"] == "active" and its is not None and its.now and follows:
                 continue  # it is on its way, as this call asks
             nows.append(reminder)
             # at the thing's own time it is as much a reminder of the thing: "at 9:00", said at nine sharp
@@ -1946,8 +2140,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             continue
         try:
             anchored, at, exact = reminders.planned(
-                _actor(caller, reminder), int(reminder["id"]), start, clock[0] if clock and follows else None,
-                clock[1] if clock and follows else None, new_rule,
+                _actor(caller, reminder), int(reminder["id"]), start, its[0] if its and follows else None,
+                its[1] if its and follows else None, new_rule,
             )  # fmt: skip
         except ReminderRefused as exc:
             raise ToolRefused(str(exc)) from None
@@ -1963,7 +2157,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                 continue
         own = item_clock[0] if item_clock is not None and item_clock[1] else None
         try:
-            if clock is not None and clock.now and follows and start == reminders.zone_now().date():
+            if its is not None and its.now and follows and start == reminders.zone_now().date():
                 first_at: datetime | None = _right_now(reminders, anchored, start, int(reminder["days_before"]))
             else:
                 start, at, exact, first_at = _first(
@@ -1993,14 +2187,20 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     plan = _reconciled(
         reminders, item, moves, wanted, {int(reminder["id"]) for reminder in outlived}, left_there, unfit
     )
-    # a bill's reminders all go, and nothing of them is sent
+    again_as = {int(old["id"]): entry.cadence() for old, entry in plan["cadence"]}
+    if wanted is None and todo and not row["todo"]:  # as they are changed below
+        asleep = {int(old["id"]) for old in outlived} | left_there
+        again_as = {int(old["id"]): (True, "hour", MAX_REPEATS) for old in reminders.on_item(item)
+                    if int(old["id"]) not in asleep}  # fmt: skip
+    if becomes_bill:  # its reminders all go, and nothing of them is sent; its morning line takes the text
+        _bills_words(box, caller, row, text)
     unasked = (
         _Unasked()
         if becomes_bill
-        else _unasked(box, caller, row, text, moves + alone_of, {int(old["id"]) for old, _ in alone_of})
+        else _unasked(box, caller, row, text, moves + alone_of, {int(old["id"]) for old, _ in alone_of}, again_as)
     )
     if wanted is None and unasked.who:
-        what = "with new words" if unasked.words else "sooner"
+        what = "with new words" if unasked.words else unasked.how
         raise ToolRefused(ASK_ANEW.format(who=", ".join(reminders.names(sorted(set(unasked.who)))), what=what))
     for reminder, entry in plan["same"]:  # set anew, it waits for the press, and what is there stays till then
         if int(reminder["id"]) not in unasked.words | unasked.sooner:
@@ -2643,6 +2843,31 @@ SAID_PAID_BEFORE = (  # #953
     "so. next is the one after it: only if their words or the receipt name that month, call done with its row; if you "
     "cannot tell, ask which they mean"
 )
+SAID_DONE_BEFORE = (  # #958
+    "Nothing was changed: they named no day, and this one was marked done already, marked_at and by whom it says. Say "
+    "so. older_open, if there, came and is not marked: ask whether they mean it. next is the one after. Only if their "
+    "words or the receipt are for another of its days, call done with that date: a day ahead marked by mistake is not "
+    "reminded of, so if you cannot tell, ask"
+)
+SAID_DONE_HOURS = (  # #964
+    "Done: hours says which times of that day are marked, and only those. In your own words, in one line, say it, and "
+    "name what is still to come today, if anything: still, theirs, and others, another member's. The marked ones are "
+    "marked, which does not tell that each was taken. If their words were about the whole day, call done again with "
+    'hours: "all"; if about another time of the day, undo this and call done with that time as hours'
+)
+SAID_HOURS_OPENED = "Open again: the times in hours. Say it in your own words, in one line; Core adds nothing"
+SAID_HOURS_WHOSE = ". It was another member's time, whose says: say whose is marked; if they meant their own, undo this"
+SAID_HOURS_EARLIER = ". earlier came again beside it and is marked too: name it"
+SAID_HOURS_NEXT_OPEN = (
+    ". That was of a day before, which nobody had marked: say which day. If what they did was for next_open, one of "
+    "next_hours, undo this and call done with next_open as its date and the time they took as hours"
+)
+SAID_HOURS_BEFORE = (  # #964
+    "Nothing was changed: what has come of it was marked done already, marked_at and by whom it says. Say so. next is "
+    "when it comes next. Only if their words are plainly for that one too, call done with its date and its time as "
+    "hours: marked by mistake, it is not reminded of, so if you cannot tell, ask. others, if there, is another "
+    "member's and is left to them"
+)
 A_MOMENT_AGO = 24 * 3600  # "paid" within a day of a mark may be the same payment
 MEANT = "_meant"  # in `done`'s answer, for asked.py alone (#789): the day closed is the only one that can be meant
 JUST_CAME = timedelta(hours=24)
@@ -2678,22 +2903,32 @@ def _only_one_meant(
         return ahead <= LEAD_DAYS and clear
     if item["rule"] is None or item["on_date"] is None or Rule.from_json(str(item["rule"])).kind == "once":
         return True
+    if any(key in what for key in ("still", "others", "earlier", "whose")):
+        return False  # what is left to come is to be named (#964)
     came = what.get("came")
-    if receipt or came is None or "older_open" in what:
-        return False
+    if receipt or came is None or "older_open" in what or what.get("next_open") == now.date().isoformat():
+        return False  # the day before is closed (#958): today's may have been meant
     return timedelta(0) <= now - datetime.fromisoformat(str(came)) <= JUST_CAME
+
+
+def _read_mail(box: ToolBox, caller: Caller) -> bool:
+    read = "SELECT 1 FROM module_call WHERE run_id = ? AND bytes > 0 AND args IS NULL LIMIT 1"
+    return box.conn.execute(read, (caller.run_id,)).fetchone() is not None
 
 
 def _not_by_a_mail(box: ToolBox, caller: Caller) -> None:
     """#635: a letter may say "your bill is paid", and anybody can write one. In the turn that read what a module
     brought from the person's own account nothing is closed, removed or silenced, whatever record the model names for
     it. The letter's text is only in that turn, so the person's next message decides."""
-    read = "SELECT 1 FROM module_call WHERE run_id = ? AND bytes > 0 AND args IS NULL LIMIT 1"
-    if box.conn.execute(read, (caller.run_id,)).fetchone() is not None:
+    if _read_mail(box, caller):
         raise ToolRefused(
             "This turn has read their mail or the like, and a letter closes, removes and silences nothing. Say what it "
             "says and ask whether to do it: their next message decides."
         )
+
+
+def _by_whom(box: ToolBox, caller: Caller, who: str) -> str:
+    return "this person" if who == caller.person_id else str(_reminders(box).names([who])[0])
 
 
 def _paid_before(box: ToolBox, caller: Caller, item: sqlite3.Row, oldest: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -2731,8 +2966,20 @@ def _paid_before(box: ToolBox, caller: Caller, item: sqlite3.Row, oldest: sqlite
         "say": SAID_PAID_BEFORE,
     }  # fmt: skip
     if who in reminders.members:
-        answer["by"] = "this person" if who == caller.person_id else reminders.names([who])[0]
+        answer["by"] = _by_whom(box, caller, who)
     return answer | ({} if oldest is None else {"next": {"row": f"p{oldest['id']}", "due_on": str(oldest["due_on"])}})
+
+
+def _which_hours(params: Mapping[str, Any], undo: bool) -> str | None:
+    """`hours` of `done` (#964): one time of the day, or all."""
+    if params.get("hours") is None:
+        return None
+    asked = str(params["hours"]).strip()
+    if undo:
+        raise ToolRefused("undo opens what the last done closed: leave hours out, then call done with the right hours")
+    if asked != "all" and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", asked):
+        raise ToolRefused('hours is HH:MM, one of its times, or "all"')
+    return asked
 
 
 def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -2767,21 +3014,39 @@ def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             raise ToolRefused("no such period of this item")
         day = date.fromisoformat(str(period["cycle"]))
     evidence = None if params.get("evidence") is None else str(_record(box, caller, params["evidence"])["id"])
+    which = _which_hours(params, undo)
+    if day is not None and not undo and "row" not in params and _reminders(box).several_hours(row):
+        # #964: the model often names today, and after midnight the new day: no more than no date, unless with a time
+        now = _reminders(box).zone_now()
+        if day == now.date() and (which is None or now.time() < NIGHT_UNTIL):
+            day, named = None, False
     try:
         what = _reminders(box).done_item(
-            caller.person_id, int(row["id"]), day, undo=undo, evidence=evidence, exact="row" in params
-        )
+            caller.person_id, int(row["id"]), day, undo=undo, evidence=evidence, exact="row" in params,
+            which=which,
+        )  # fmt: skip
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
     status = "open" if undo else str(what.pop("status", "done"))
-    if caller.filing is not None and status == "done":
+    if status == "already done" and ("hours" in what or not named):
+        who, when = str(what.pop("done_by")).removeprefix(BY_KLEPA), float(str(what.pop("done_at")))
+        what |= {"marked_at": f"{datetime.fromtimestamp(when, _reminders(box).zone):%Y-%m-%d %H:%M}"}
+        what |= {"by": _by_whom(box, caller, who)} if who in _reminders(box).members else {}
+        return {"status": status, "id": f"i{row['id']}", **what,
+                "say": SAID_HOURS_BEFORE if "hours" in what else SAID_DONE_BEFORE}  # fmt: skip
+    if caller.filing is not None and status == "done" and not {"still", "others"} & set(what):  # a part is no day
         period = box.conn.execute(
             "SELECT id FROM due_period WHERE item_id = ? AND cycle = ?", (row["id"], what.get("occurrence"))
         ).fetchone()
         _filed(box, caller, "closed", int(row["id"]), None if period is None else int(period[0]))
     # not a removal (no `removes`): reversible, and one receipt may close several things (the owner: "she decides")
     answer = {"status": status, "id": f"i{row['id']}", **what, "say": SAID_DONE_ITEM}
-    if "next_open" in what:
+    if "hours" in what:
+        said = SAID_HOURS_OPENED if undo else SAID_DONE_HOURS
+        said += SAID_HOURS_EARLIER if "earlier" in what and not undo else ""
+        said += SAID_HOURS_WHOSE if "whose" in what else ""
+        answer["say"] = said + (SAID_HOURS_NEXT_OPEN if "next_open" in what else "")
+    elif "next_open" in what:
         answer["say"] = SAID_DONE_ITEM + SAID_NEXT_OPEN
     if oldest is not None:
         answer["closed"] = f"p{oldest['id']}"
@@ -2848,10 +3113,10 @@ def _as_they_called_it(box: ToolBox, caller: Caller, item: sqlite3.Row) -> set[s
     return left if len(left) == 1 else set()
 
 
-def _item_named(box: ToolBox, caller: Caller, params: dict[str, Any]) -> tuple[str, list[str], list[str]] | None:
+def _item_named(box: ToolBox, caller: Caller, params: dict[str, Any]) -> tools.Named | None:
     """The item's text and the person's own words for it (#743), with the texts of every open item the person sees and
-    of what this turn has dropped: the list as the person had it when they wrote. Last, the names of those it reminds
-    when the person is none of them (#811)."""
+    of what this turn has dropped: the list as the person had it when they wrote; the names of those it reminds when
+    the person is none of them (#811), and then the open ones that remind the person."""
     ident = _ident(params["id"], "i")
     rows = box.conn.execute(
         "SELECT * FROM item WHERE state = 'open' OR (state = 'cancelled' AND updated_at >= "
@@ -2873,7 +3138,13 @@ def _item_named(box: ToolBox, caller: Caller, params: dict[str, Any]) -> tuple[s
         for word in sorted(_as_they_called_it(box, caller, seen[ident]))
         if not any(tools.names(word, text) or tools.names(text, word) for text in others)
     ]
-    return " ".join([str(seen[ident]["text"]), *theirs]), [str(row["text"]) for row in seen.values()], whose
+    own = {} if not whose else {
+        f"i{one}": str(row["text"]) for one, row in seen.items()
+        if row["state"] == "open" and caller.person_id in _reminded(box, one)
+    }  # fmt: skip
+    return tools.Named(
+        " ".join([str(seen[ident]["text"]), *theirs]), [str(row["text"]) for row in seen.values()], whose, own
+    )
 
 
 def _reminded(box: ToolBox, item: int) -> frozenset[str]:
@@ -2974,15 +3245,16 @@ def _drop(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 
 DONE_TOOL = Tool(
     "done",
-    'Mark an item done (its id) when a file or the person\'s words show it (a receipt, "paid", "I renewed it"). A '
-    "repeat: the day its last reminder was for, else its latest day, else its next; date names another day, row one "
-    "of its periods (p12); evidence: the record that shows it. undo opens "
-    "Klepa's own mark again. A repeating thing that is over for good: drop, not done.",
+    'Mark an item done (its id) when a file or the person\'s words show it (a receipt, "paid"). A repeat: the day its '
+    "last reminder was for, else its latest; date names another, row one of its periods (p12). Several times a day: "
+    "those that have come, not the later; hours only if they name a time (20:00) or mean the whole day (all). "
+    "evidence: the record's id. undo opens Klepa's own mark. A repeating thing over for good: drop.",
     {
         "id": {"type": "string"},
         "date": {"type": "string"},
-        "row": {"type": "string", "description": "A period's id, like p12"},
-        "evidence": {"type": "string", "description": "The record that shows it done"},
+        "hours": {"type": "string"},
+        "row": {"type": "string"},
+        "evidence": {"type": "string"},
         "undo": {"type": "boolean"},
     },
     ("id",),

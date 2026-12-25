@@ -70,6 +70,7 @@ from .host.tools import ToolBox
 from .host.turns import TurnRegistry
 from .host.voice import ReminderVoice
 from .host.websearch import WebSearches
+from .host.workspaces import Workspaces
 from .journal import InboundJournal
 from .keys import KeyFileError, ensure_private_dir, load_or_create_key
 from .knowledge import Knowledge
@@ -1005,6 +1006,16 @@ def _file_turns(
     )  # fmt: skip
 
 
+def _workspaces(
+    cfg: Config, conn: sqlite3.Connection, turns: TurnRegistry, alerts: Alerts, events: EventLog
+) -> Workspaces:
+    """#969: every agent's workspace, looked after while the gateway runs."""
+    layout, by_chat = reference.layout_of(cfg), turns.agents.by_chat
+    folders = {agent: reference.agent_workspace(layout, agent) for agent in (MAIN, *by_chat.values())}
+    people = {by_chat[m.telegram_id]: m.name for m in cfg.members if m.telegram_id in by_chat}
+    return Workspaces(conn, turns, folders, people, alerts, events)
+
+
 def _ledger_parts(
     cfg: Config, host: HostParts | None
 ) -> tuple[Callable[[], str | None], Callable[[str], Awaitable[sessions.Begun]] | None]:
@@ -1455,7 +1466,7 @@ def _daily_jobs(
         pruner = sessions.SessionPruner(
             conn, _member_sessions(cfg, host), forget_reset.put_away(_forget_chat(cfg)), cfg.timezone, EventLog(conn),
             ready=host.supervisor.may_release, made=_gateway_made(cfg), remake=forget_reset.remade(_remake_chat(cfg)),
-            keeps=lambda person: keeps(agents.by_person.get(person, MAIN)),
+            keeps=lambda person: keeps(agents.by_person.get(person, MAIN)), readable=host.queue.readable,
         )  # fmt: skip
         jobs.append(DailyJob("forget_sessions", sessions.PRUNE_AT, pruner.run))
     # stage 4c: a test file through the live queue, reader and search, then deleted. Last: a catch-up run waits for
@@ -1792,11 +1803,14 @@ async def run_service(
                     host.queue.wrote = skipped.wrote
                     skipped.settled = adapter.replay.window_over
                     adapter.replay.sweep_old = adapter.files.sweep_old = skipped.sweep
+                    workspaces = _workspaces(cfg, conn, adapter.turns, alerts, events)
+                    workspaces.at_start()
                     ledger = Ledger(conn, journal, outbox, cfg.locale, events, silence.running,
                                     boot=boot, reset=alone, waits=adapter.intake.waits_for_files,
                                     owes=adapter.replay.owes, gone=adapter.replay.gone,
                                     agents=adapter.turns.agents,
                                     ran=adapter.replay.running_time,
+                                    mend=workspaces.mend,
                                     quiet=cfg.quiet_hours, zone=ZoneInfo(cfg.timezone))  # fmt: skip
                     side_loops += [
                         ("silence", silence.run),
