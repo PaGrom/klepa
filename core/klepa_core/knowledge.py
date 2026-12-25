@@ -777,7 +777,7 @@ class Knowledge:
         else:
             source = {"chat": row["source_chat_id"], "message": row["source_message_id"]}
         conflict = None if row["conflict_key"] is None else f"fact:{row['conflict_key']}"
-        if row["source_kind"] == "record" and row["migrated_from"] is None:  # who may open the record may read of it
+        if row["source_kind"] == "record":  # who may open the record may read of it
             may_read = row["record_space"] == "shared" or (
                 viewer is not None and row["record_space"] == f"personal:{viewer}"
             )
