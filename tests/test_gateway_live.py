@@ -3131,8 +3131,8 @@ async def test_channel_a_quick_answer_pressed_during_a_live_turn_goes_behind_it(
             await wait_until(lambda: any(text.startswith("BEGIN") for text in live.sent()), timeout=60)
         assert not any(text.endswith("END") for text in live.sent())
         live.telegram.press(MEMBER, question["message"], data)
-        started = "SELECT 1 FROM host_run WHERE run_id LIKE 'replay-%'"
-        await wait_until(lambda: query(live.cfg, started), timeout=20)
+        started = "SELECT 1 FROM host_run r JOIN host_message m ON m.id = r.host_message_id WHERE m.message_id = ?"
+        await wait_until(lambda: query(live.cfg, started, question["message"]["message_id"]), timeout=20)
         assert not any(text.endswith("END") for text in live.sent())  # Core did not wait: the order is the gateway's
         await wait_until(lambda: any(text.startswith("ANSWER to") for text in live.sent()), timeout=120)
         await asyncio.sleep(5)
