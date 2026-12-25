@@ -152,3 +152,67 @@ def test_the_word_must_be_in_todays_message_too(box):  # noqa: F811
     ids = made(box)
     later(box, "cancel everything, please")
     assert dropped(box, ids) == [ids[0]]  # the first one of a message always goes
+
+
+def test_a_word_in_another_form_is_the_other_things_too(box):  # noqa: F811
+    ids = made(box, texts=("Departure", "Check both ovens"))
+    later(box, "the dentist and the oven, no more")
+    assert dropped(box, [ids[1], ids[0]]) == [ids[1], ids[0]]  # "dentist" is left for the departure alone
+    call(box, "drop", {"id": ids[0], "undo": True}, run_id="run-2")
+    call(box, "drop", {"id": ids[1], "undo": True}, run_id="run-2")
+    turn(box, OWNER, "run-3", "the oven, the oven", 13)
+    call(box, "drop", {"id": ids[1]}, run_id="run-3")
+    with pytest.raises(ToolRefused, match="One removal per message"):
+        call(box, "drop", {"id": ids[0]}, run_id="run-3")
+
+
+def beside_it(box, message_id, said):  # noqa: F811
+    """Another message of the owner's, not answered before the first one's turn was over."""
+    stamp = box[0].reminders.clock()
+    turn(box, OWNER, f"run-{message_id}", said, message_id)
+    box[0].conn.execute(
+        "UPDATE host_message SET created_at = ?, answered_at = ? WHERE message_id = ?",
+        (stamp - 3, stamp + 9, message_id),
+    )
+
+
+def test_a_message_that_waited_meanwhile_is_not_the_one(box):  # noqa: F811
+    ids = made(box, "my plane at 3 and the oven", TEXTS[:2])
+    beside_it(box, 12, "and what of the parrot and the oven")
+    later(box, "no more parrot, no more oven")
+    assert dropped(box, [ids[1], ids[0]]) == [ids[1]]
+
+
+def test_nor_is_ones_own_of_that_minute_for_what_another_made(box):  # noqa: F811
+    test_nor_does_it_for_another_person(box)
+    beside_it(box, 12, "my plane and the oven")
+    turn(box, OWNER, "run-3", "no plane, no oven", 13)
+    ids = [f"i{row[0]}" for row in box[0].conn.execute("SELECT id FROM item WHERE state = 'open' ORDER BY id")]
+    assert len(ids) == 3
+    call(box, "drop", {"id": ids[1]}, run_id="run-3")
+    with pytest.raises(ToolRefused, match="One removal per message"):
+        call(box, "drop", {"id": ids[0]}, run_id="run-3")
+
+
+def test_a_message_in_two_parts_gives_the_words_of_both(box):  # noqa: F811
+    ids = made(box, "the oven at 5 too", TEXTS[:2])
+    conn = box[0].conn
+    turn(box, OWNER, "run-0", "my plane at 3", 9)  # sent just before, and answered with the other
+    box[1].journal.conn.execute("UPDATE inbound_update SET raw = json_set(raw, '$.message.as_sent', json('true'))")
+    conn.execute("DELETE FROM host_run WHERE run_id = 'run-0'")
+    conn.execute(
+        "UPDATE host_message SET id = 0, joined_to = (SELECT id FROM host_message WHERE message_id = 10), "
+        "created_at = (SELECT created_at FROM host_message WHERE message_id = 10), "
+        "answered_at = (SELECT answered_at FROM host_message WHERE message_id = 10) WHERE message_id = 9"
+    )
+    later(box, "no more plane and oven")
+    assert dropped(box, [ids[1], ids[0]]) == [ids[1], ids[0]]
+
+
+def test_words_an_inline_bot_wrote_are_not_theirs(box):  # noqa: F811
+    ids = made(box)
+    box[1].journal.conn.execute(
+        "UPDATE inbound_update SET raw = json_set(raw, '$.message.via_bot', json('{\"id\": 5}'))"
+    )
+    later(box, ALL)
+    assert dropped(box, [ids[1], ids[0]]) == [ids[1]]
