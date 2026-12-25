@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import sqlite3
 import time
@@ -44,6 +45,8 @@ from .served import (
 
 if TYPE_CHECKING:
     from .replies import ReplyChain
+
+log = logging.getLogger(__name__)
 
 PART_STRIDE = 2**32  # the message id of a message's file i is its own plus i times this (1b-5)
 BURST_SECONDS = 1.0  # texts of one chat this close are one message: a comment and its forwards (the owner, 2026-12-09)
@@ -450,7 +453,11 @@ class HostQueue:
             return {}
         zone = self.knowledge.zone
         today = datetime.fromtimestamp(self.clock(), zone).date()
-        return settled_of_record(self.conn, member.person_id, item.record_id, today, zone)
+        try:
+            return settled_of_record(self.conn, member.person_id, item.record_id, today, zone)
+        except Exception as exc:  # a word beside the text: without it the paper is served all the same
+            log.warning("what of a paper is paid could not be read: %s", type(exc).__name__)
+            return {}
 
     def _attachment_text(self, row: sqlite3.Row, joined: bool = False) -> str:
         sent = self.conn.execute(  # this sending's words, or none: never those the document came with before (#62)

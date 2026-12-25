@@ -113,7 +113,7 @@ async def test_a_bill_sent_again_after_it_was_paid_reaches_the_model_as_paid(cfg
         again = host_texts(s)[1]
         assert "Last day to pay: the 16th" in again
         assert "paid or done already" in again
-        assert "paid: heating, due 2027-01-16" in again
+        assert "paid: «heating», due 2027-01-16" in again
 
 
 async def test_the_word_cancel_while_a_voice_note_is_read_stops_it_and_neither_reaches_the_model(

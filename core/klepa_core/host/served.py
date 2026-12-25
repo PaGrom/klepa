@@ -109,7 +109,12 @@ def clean(text: str) -> str:
 
 def _name(name: str) -> str:
     """A file's name as a mark may hold it: one line, no control or format character, no quote of a mark's own."""
-    one = " ".join(clean(sanitize_original_name(name)).split())  # Unicode's line separators too
+    return _quotable(sanitize_original_name(name))
+
+
+def _quotable(text: str) -> str:
+    """Somebody's words that stand between a mark's quotes: they end at the second quote and nowhere else."""
+    one = " ".join(clean(text).split())  # Unicode's line separators too
     one = one.replace("«", '"').replace("»", '"')
     return one if len(one) <= NAME_CHARS else one[: NAME_CHARS - 1] + "…"
 
@@ -266,8 +271,7 @@ def _settled(item: Item) -> str:
         named = []
         for thing in things:
             on = thing.get(f"{word}_on")
-            text = " ".join(clean(thing["text"]).split())
-            named.append(f"{text}, due {thing['due_on']}" + (f", {word} on {on}" if on else ""))
+            named.append(f"«{_quotable(thing['text'])}», due {thing['due_on']}" + (f", {word} on {on}" if on else ""))
         told.append(f"{word}: {'; '.join(named)}")
     return ". ".join(told)
 

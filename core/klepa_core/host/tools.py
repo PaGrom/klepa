@@ -1591,14 +1591,14 @@ async def _view_page(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Pi
         _record(box, caller, row["id"])  # moved away while it was drawn: not shown (review 2's N7)
         if pictures.withheld(row, caller.person_id):
             raise ToolRefused("no such record")
+        meta: dict[str, Any] = {"id": row["id"], "page": page, "size": size, "note": _SHOWN}
+        if pages is not None and kind == "pdf":
+            meta["pages"] = pages
+        if caller.arrange is None:  # #752: the picture shows the day to pay as the text does
+            _settle_record(box, caller, meta)
         pictures.record(caller.run_id, caller.chat_id, caller.person_id, size, data, [(row["id"], page)])
     except PictureRefused as exc:
         raise ToolRefused(_with_draft_hint(box, caller, str(exc))) from None
-    meta: dict[str, Any] = {"id": row["id"], "page": page, "size": size, "note": _SHOWN}
-    if pages is not None and kind == "pdf":
-        meta["pages"] = pages
-    if caller.arrange is None:  # #752: the picture shows the day to pay as the text does
-        _settle_record(box, caller, meta)
     return Picture(meta | _say_settled([meta]), data)
 
 
