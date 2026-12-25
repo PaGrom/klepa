@@ -180,13 +180,14 @@ def copied_count(cfg) -> int:
 
 
 async def wait_until(condition, *, timeout=5.0):
-    """Poll `condition()` until it is true."""
+    """Poll `condition()` until it is true: less often in a live run, where it mostly opens a database, for minutes."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
+    pause = 0.05 if os.environ.get("KLEPA_TEST_RUNTIME") else 0.01
     while not condition():
         if loop.time() > deadline:
             raise AssertionError("condition not reached in time")
-        await asyncio.sleep(0.01)
+        await asyncio.sleep(pause)
 
 
 HOST_KEY = b"h" * 32  # the adapter key of tests that build the host's parts by hand
@@ -276,7 +277,8 @@ def job_of(conn, record_id, kind, state="queued", *pages, note=None):
 LIVE_SUITES = ("KLEPA_TEST_RUNTIME", "KLEPA_TEST_PROCESSORS")
 
 
-LIVE_WORKERS = 4  # the gateway suite on up to four workers (the owner, 2026-12-05); more would starve the gateways
+# The owner, 2026-12-05. With six (tried 2026-12-25) tests took twice as long and one failed: docs/architecture.md.
+LIVE_WORKERS = 4
 
 
 def live_suite_refusal(environ, numprocesses) -> str | None:

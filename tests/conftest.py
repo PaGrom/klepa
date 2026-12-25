@@ -1,3 +1,4 @@
+import asyncio
 import importlib
 import os
 import shutil
@@ -229,10 +230,26 @@ def pytest_configure(config):
         raise pytest.UsageError(refusal)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def no_gateway_is_left():
+    """The gateway this worker kept between two live tests goes with its last one."""
+    yield
+    if os.environ.get("KLEPA_TEST_RUNTIME"):
+        import keptgateway
+
+        asyncio.run(keptgateway.drop())
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_makereport(item, call):
     from helpers import silent_hang
 
+    if call.when == "call" and os.environ.get("KLEPA_TEST_RUNTIME"):
+        import keptgateway
+
+        if keptgateway.SPENT:
+            item.user_properties.append(("spent", dict(keptgateway.SPENT)))
+            keptgateway.SPENT.clear()
     report = yield
     why = silent_hang(os.environ, call.duration) if report.passed else None
     if why:
@@ -258,6 +275,22 @@ def pytest_xdist_make_scheduler(config, log):
     from keptgateway import FromBothEnds
 
     return FromBothEnds(config, log)
+
+
+def pytest_terminal_summary(terminalreporter):
+    """After a live run: where its time went, test by test (#478)."""
+    done = [report for reports in terminalreporter.stats.values() for report in reports]
+    spent = [
+        (report.nodeid, report.duration, dict(report.user_properties)["spent"])
+        for report in done
+        if getattr(report, "when", None) == "call" and "spent" in dict(report.user_properties)
+    ]
+    if spent:
+        from keptgateway import table
+
+        terminalreporter.section("the live tests' seconds")
+        for line in table(spent):
+            terminalreporter.line(line)
 
 
 def pytest_sessionfinish(session, exitstatus):

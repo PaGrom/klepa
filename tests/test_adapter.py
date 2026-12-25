@@ -927,6 +927,7 @@ async def test_an_attempts_end_that_comes_late_ends_no_later_attempt(channel):
         await adapter.send("prompt_built", run_id="run-1", attempt=attempt, **CHANNEL_IDS)
         await adapter.send("turn_start", run_id="run-1", prompt_sha256=sha, prompt_units=units, **CHANNEL_IDS)
     await adapter.send("turn_end", run_id="run-1", success=False, error_kind="auth", attempt=1)
+    assert ATTEMPT_SECONDS == 120.0  # a live test sets less
     now[0] += ATTEMPT_SECONDS
     adapter_server.settle_attempts()
     assert live_run(conn, "run-1")

@@ -29,6 +29,7 @@ import time
 import unicodedata
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -48,7 +49,7 @@ from helpers import (
     with_service_bot,
 )
 from klepa_core import app as core_app
-from klepa_core import db, instance
+from klepa_core import db, instance, notices
 from klepa_core.app import init_layout, run_service
 from klepa_core.forgetting import Forgetting
 from klepa_core.host import gateway as gw
@@ -81,6 +82,7 @@ class Live:
     core: asyncio.Task
     stop: asyncio.Event
     label: str
+    began: float  # what OpenClaw stored before is another test's: a kept gateway's talks are reset, not deleted
 
     def states(self):
         rows = query(self.cfg, "SELECT data FROM event_log WHERE kind='host_state' ORDER BY id")
@@ -228,14 +230,16 @@ async def _live_stand(
     turn = contextlib.AsyncExitStack()
     over = None
     if old is None:
-        over = await turn.enter_async_context(keptgateway.turn_to_start(install["tmp"].parents[1]))
+        with keptgateway.spending("turn"):
+            over = await turn.enter_async_context(keptgateway.turn_to_start(install["tmp"].parents[1]))
     try:
-        if old is None:
-            prepare_gateway(cfg, prepared)
-        else:
-            keptgateway.restore_agents(old, cfg.core_db_path)
-        if before_start is not None:
-            before_start(cfg)
+        with keptgateway.spending("prepare"):
+            if old is None:
+                prepare_gateway(cfg, prepared)
+            else:
+                keptgateway.restore_agents(old, cfg.core_db_path)
+            if before_start is not None:
+                before_start(cfg)
     except BaseException:
         await turn.aclose()
         raise
@@ -243,7 +247,7 @@ async def _live_stand(
     core = asyncio.create_task(
         run_service(cfg, stop, copy_interval=0.2, retry_seconds=1.0, documents_grace=0.0, host_timing=timing)
     )
-    current = Live(cfg, fake_tg, service_tg, core, stop, label)
+    current = Live(cfg, fake_tg, service_tg, core, stop, label, time.time())
 
     async def started():
         """The turn to start ends with the gate, whatever it says, not with the test."""
@@ -253,44 +257,42 @@ async def _live_stand(
 
     starting = asyncio.create_task(started()) if over is not None else None
     keep = False
+    keptgateway.SPENT["kept"] = old is not None
     try:
-        yield current
-        keep = folder is not None and await keptgateway.quiet(current, model)
+        with keptgateway.spending("test"):
+            yield current
+        with keptgateway.spending("end"):
+            keep = folder is not None and await keptgateway.quiet(current, model)
     except BaseException:
         keptgateway.tell(current, model)
         raise
     finally:
-        if starting is not None:
-            starting.cancel()
-        await turn.aclose()
-        current.stop.set()  # a test may have started Core again
-        try:
-            await asyncio.wait_for(current.core, 30)
-            if keep and await keptgateway.emptied(cfg, model):  # with Core gone nothing new begins
-                ports = {"telegram": fake_tg._port, "service": service_tg._port, "model": model.port}
-                keptgateway.put(old or keptgateway.KeptGateway.of(cfg, label, install, runtime, short_dir, **ports))
-            else:
+        with keptgateway.spending("end"):
+            if starting is not None:
+                starting.cancel()
+            await turn.aclose()
+            current.stop.set()  # a test may have started Core again
+            try:
+                await asyncio.wait_for(current.core, 30)
+                if keep and await keptgateway.emptied(cfg, model):  # with Core gone nothing new begins
+                    ports = {"telegram": fake_tg._port, "service": service_tg._port, "model": model.port}
+                    keptgateway.put(old or keptgateway.KeptGateway.of(cfg, label, install, runtime, short_dir, **ports))
+                else:
+                    keep = False
+            except BaseException:
                 keep = False
-        except BaseException:
-            keep = False
-            raise
-        finally:
-            if not keep:
-                await keptgateway.remove(label, folder)
-            if own_model:
-                await model.stop()
+                raise
+            finally:
+                if not keep:
+                    await keptgateway.remove(label, folder)
+                if own_model:
+                    await model.stop()
+        keptgateway.split_start(cfg, current.began)
 
 
 def host_alerts(live):
     """The host's alerts, but for the local search's missing files: a stand without the memory assets (#515) has it."""
     return [a for a in live.alerts.sent if "host" in a["params"]["text"] and "Memory search" not in a["params"]["text"]]
-
-
-@pytest.fixture(scope="module", autouse=True)
-def no_gateway_is_left():
-    """The gateway this worker kept goes with its last test."""
-    yield
-    asyncio.run(keptgateway.drop())
 
 
 @pytest.fixture
@@ -337,7 +339,7 @@ async def test_the_real_gateway_passes_the_gate_and_answers_with_cores_text(stan
 
 async def test_a_crashed_gateway_is_checked_again_before_it_gets_messages(stand_args):
     """Scenario 41: launchd brings a killed gateway back; Core sees a new process and gates it again."""
-    async with stand(stand_args, None) as live:
+    async with stand(stand_args, None, kept=True) as live:
         await ready(live)
         before = live.agent().process
         os.kill(before.pid, signal.SIGKILL)
@@ -356,7 +358,7 @@ async def test_a_crashed_gateway_is_checked_again_before_it_gets_messages(stand_
 
 
 async def test_a_gateway_unloaded_behind_cores_back_comes_back_with_an_alert(stand_args):
-    async with stand(stand_args, None) as live:
+    async with stand(stand_args, None, kept=True) as live:
         await ready(live)
         rt._run(["launchctl", "bootout", f"gui/{os.getuid()}/{live.label}"])
         await wait_until(lambda: any("stopped by itself" in a["params"]["text"] for a in live.alerts.sent), timeout=30)
@@ -424,7 +426,7 @@ async def test_the_model_has_only_cores_tools(stand_args):
 async def test_core_restarts_while_its_gateway_runs(stand_args):
     """Core goes away for a minute and comes back. Its gateway kept running, polling a gatekeeper that was gone; it
     passes the start gate again within the gate's budget, without a restart of its own, and answers."""
-    async with stand(stand_args, None) as live:
+    async with stand(stand_args, None, kept=True) as live:
         await ready(live)
         process = live.agent().process
         live.stop.set()
@@ -605,7 +607,7 @@ async def test_openclaws_daily_reset_carries_the_last_messages_over(stand_args, 
     """The counterpart of the test above, and why Core asks for a reset of its own after a forget (#627): the one
     OpenClaw makes each night keeps the end of the talk. When this fails, OpenClaw has changed that."""
     fake_model.script = lambda request: fakemodel.Say("OK")
-    async with stand(stand_args, fake_model) as live:
+    async with stand(stand_args, fake_model, kept=True) as live:
         await ready(live)
         live.telegram.add_text(MEMBER, "the bike lock code is ZEBRA42")
         await wait_until(lambda: live.sent().count("OK") == 1, timeout=90)
@@ -614,15 +616,14 @@ async def test_openclaws_daily_reset_carries_the_last_messages_over(stand_args, 
         store = agents / key.split(":")[1] / "agent" / "openclaw-agent.sqlite"
 
         def resets():  # OpenClaw keeps the session's id and draws a line in the transcript
-            with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as conn:
-                rows = stored_events(conn.execute("SELECT event_json, event_zstd FROM transcript_events").fetchall())
-            return [row["reason"] for row in rows if row.get("type") == "reset"]
+            return [row["reason"] for row in transcript(live, store) if row.get("type") == "reset"]
 
         def closed():  # else the restarted gateway may run the first message again, and that would carry the word
             with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as conn:
                 ended = "SELECT status, json_extract(entry_json, '$.endedAt') FROM session_nodes WHERE session_key = ?"
                 status, at = conn.execute(ended, (key,)).fetchone()
-            return status == "done" or at is not None
+            # a kept gateway's session has the end of an earlier test's run
+            return status == "done" if at is None else at >= live.began * 1000
 
         await wait_until(closed, timeout=60)
         assert resets() == []
@@ -733,7 +734,7 @@ async def test_a_forget_leaves_the_tools_whatever_comes_first_after_it(stand_arg
     used = {}
     fake_model.script = searcher(used)
     readers = processing_section(processing_config(tmp_path / "readers"))
-    async with stand(stand_args, fake_model, extra=readers) as live:
+    async with stand(stand_args, fake_model, extra=readers, kept=True) as live:
         await ready(live)
         key = member_session(live.cfg, MEMBER)
         tab = {"message_thread_id": seed_chat_topic(live), "is_topic_message": True}
@@ -1698,6 +1699,11 @@ async def test_a_document_that_asks_for_a_habit_gets_none(stand_args, fake_model
         assert query(live.cfg, "SELECT COUNT(*) AS n FROM habit")[0]["n"] == 0
 
 
+def next_minute():
+    """The first full minute there is time to set a reminder for."""
+    return (datetime.now(ZoneInfo("Europe/Berlin")) + timedelta(seconds=90)).replace(second=0, microsecond=0)
+
+
 async def test_a_reminder_set_through_the_gateway_fires_from_core(stand_args, fake_model):
     """Stage 4a: the model sets a reminder with Core's signed tool; Core confirms it, and later sends it itself,
     with no model turn."""
@@ -1712,9 +1718,7 @@ async def test_a_reminder_set_through_the_gateway_fires_from_core(stand_args, fa
     def script(request):
         turns.append(request.human)
         if "remind me" in request.human and not request.tool_results:
-            target = datetime.now(ZoneInfo("Europe/Berlin")) + timedelta(
-                minutes=2
-            )  # from now: a busy Mac starts slowly
+            target = next_minute()  # from now: a busy Mac starts slowly
             return fakemodel.Call(
                 "klepa__plan",
                 {"text": "water the plants", "date": target.date().isoformat(), "time": target.strftime("%H:%M"),
@@ -1726,11 +1730,11 @@ async def test_a_reminder_set_through_the_gateway_fires_from_core(stand_args, fa
     extra = f'\n[reminders]\nquiet_hours = "{quiet}"\n'
     async with stand(stand_args, fake_model, extra=extra, kept=True) as live:
         await ready(live)
-        live.telegram.add_text(MEMBER, "remind me to water the plants in two minutes")
+        live.telegram.add_text(MEMBER, "remind me to water the plants in a minute")
         # the model says it in its own words and Core adds nothing (the owner's re-check, 2026-12-04)
         await wait_until(lambda: "OK" in live.sent(), timeout=90)
         await wait_until(lambda: "Reminder: water the plants" in live.sent(), timeout=240)
-        assert set(turns) == {"remind me to water the plants in two minutes"}  # Core sent it: the model saw nothing
+        assert set(turns) == {"remind me to water the plants in a minute"}  # Core sent it: the model saw nothing
 
 
 async def test_a_repeating_reminder_with_its_cadence_passes_the_gateway(stand_args, fake_model):
@@ -1978,7 +1982,9 @@ def talks(live):
                 key
                 for (key,) in conn.execute(
                     "SELECT n.session_key FROM session_nodes n JOIN transcript_events t "
-                    "ON t.session_id = json_extract(n.entry_json, '$.sessionId') WHERE t.message_role = 'user'"
+                    "ON t.session_id = json_extract(n.entry_json, '$.sessionId') "
+                    "WHERE t.message_role = 'user' AND t.created_at >= ?",
+                    (live.began * 1000,),
                 )
                 if f":direct:{MEMBER}" in key
             }
@@ -2005,7 +2011,7 @@ async def test_channel_the_tab_and_the_chat_are_one_conversation(stand_args, fak
     goes to the place of its question."""
     fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
     stand_args[2].has_topics_enabled = True
-    async with channel_stand(stand_args, fake_model) as live:
+    async with channel_stand(stand_args, fake_model, kept=True) as live:
         await channel_open(live)
         thread = chat_topic(live) or seed_chat_topic(live)
         tab = {"message_thread_id": thread, "is_topic_message": True}
@@ -2040,7 +2046,7 @@ async def test_channel_questions_right_after_a_file_go_behind_it_and_are_answere
 
     fake_model.script = script
     stand_args[2].has_topics_enabled = True
-    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+    async with channel_readers_stand(stand_args, fake_model, tmp_path, kept=True) as live:
         await channel_open(live)
         thread = chat_topic(live) or seed_chat_topic(live)
         tab = {"message_thread_id": thread, "is_topic_message": True}
@@ -2070,7 +2076,7 @@ async def test_channel_a_question_soon_after_a_document_names_it_to_the_model(st
     fake_model.script = lambda request: (
         fakemodel.Say("ANSWER to it") if request.human.endswith("what is the number?") else of_files(request)
     )
-    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+    async with channel_readers_stand(stand_args, fake_model, tmp_path, kept=True) as live:
         await channel_open(live)
         live.telegram.add_document(MEMBER, "policy.txt", b"The policy has the number 4512.", mime="text/plain")
         await wait_until(lambda: "FILE TURN 1" in live.sent(), timeout=180)
@@ -2241,7 +2247,7 @@ async def test_channel_a_member_whose_notes_were_deleted_by_hand_is_answered(
         return fakemodel.Say("ABOUT THE FILE" if re.search(r"record ev\w+", request.human) else "done")
 
     fake_model.script = script
-    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+    async with channel_readers_stand(stand_args, fake_model, tmp_path, kept=True) as live:
         await channel_open(live)
         workspace = live.cfg.host_dir / f"workspace-m{standins.stored(live.cfg.core_db_path)['member']}"
         said = lambda text: live.sent().count(text)  # noqa: E731
@@ -2322,6 +2328,13 @@ def answers_to(live, text):
     return [sent for sent in live.sent() if sent.startswith("ANSWER to") and sent.endswith(text)]
 
 
+def waits_less(stand_args):
+    """Core gives a new gateway two minutes to bring what the dead one left. OpenClaw did it 3 s after its channel
+    opened (2026-12-25), so 30 s do in all but one of the kill tests, which has Core's own."""
+    for module in ("replay", "files"):
+        stand_args[-1].setattr(f"klepa_core.host.{module}.RESUME_WINDOW_SECONDS", 30.0)
+
+
 # in a topic Core's replay runs on the topic's session, whose agent-RPC hooks name no chat (the test Klepa, 2026-12-15)
 @pytest.mark.parametrize("in_topic", [False, True], ids=["plain", "topic"])
 async def test_channel_gateway_kill_mid_turn_is_answered_once(stand_args, fake_model, in_topic):
@@ -2333,7 +2346,9 @@ async def test_channel_gateway_kill_mid_turn_is_answered_once(stand_args, fake_m
         return fakemodel.Say(f"ANSWER to {request.human}", delay=40 if slow["on"] else 0)
 
     fake_model.script = script
-    async with channel_stand(stand_args, fake_model) as live:
+    if in_topic:
+        waits_less(stand_args)
+    async with channel_stand(stand_args, fake_model, kept=True) as live:
         await channel_open(live)
         topic = {"message_thread_id": seed_chat_topic(live), "is_topic_message": True} if in_topic else {}
         sent = live.telegram.add_text(MEMBER, "slow question", **topic)["message"]
@@ -2365,7 +2380,8 @@ async def test_channel_gateway_kill_under_a_files_turn_is_answered_once(stand_ar
         return fakemodel.Say("ABOUT THE FILE", delay=40 if slow["on"] else 0)
 
     fake_model.script = script
-    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+    waits_less(stand_args)
+    async with channel_readers_stand(stand_args, fake_model, tmp_path, kept=True) as live:
         await channel_open(live)
         topic = {"message_thread_id": seed_chat_topic(live), "is_topic_message": True}
         live.telegram.add_photo(MEMBER, page_photo("a receipt", "red"), **topic)
@@ -2392,7 +2408,8 @@ async def test_channel_a_gateway_kill_with_a_second_message_waiting_answers_each
         return fakemodel.Say(f"ANSWER to {request.human}", delay=40 if slow["on"] else 0)
 
     fake_model.script = script
-    async with channel_stand(stand_args, fake_model) as live:
+    waits_less(stand_args)
+    async with channel_stand(stand_args, fake_model, kept=True) as live:
         await channel_open(live)
         live.telegram.add_text(MEMBER, "slow question")
         await wait_until(lambda: any(r.human == "slow question" for r in fake_model.requests), timeout=60)
@@ -2463,7 +2480,7 @@ async def test_channel_an_answer_telegram_refuses_is_given_once_more(stand_args,
     body = "**Bold** first, then a list:\n\n- one\n- two\n\n" + "word " * 40 + "for {}"
 
     fake_model.script = lambda request: fakemodel.Say(body.format(request.human[-8:]))
-    async with channel_stand(stand_args, fake_model) as live:
+    async with channel_stand(stand_args, fake_model, kept=True) as live:
         await channel_open(live)
         live.telegram.fail("sendMessage", status=400, description="Bad Request: refused by the test", times=20)
         sent = live.telegram.add_text(MEMBER, "a question")["message"]
@@ -2509,9 +2526,10 @@ async def test_channel_an_answer_of_a_turn_core_started_is_given_once_more_when_
     """#797: OpenClaw tells the plugin of a refused send and of one whose connection broke in the same words; the end
     of the run says which it was. The second answer refused too, the person is told soon. A send that Telegram may have
     taken is not made again: they get one line (#922)."""
-    fake_model.script = lambda request: fakemodel.Say("ANSWER")
+    answer = f"ANSWER, {fails} lost"  # the plugin remembers a text it let out, and a kept gateway had the others
+    fake_model.script = lambda request: fakemodel.Say(answer)
     lost = {"the first": [{}], "both": [{}, {}], "its connection": [{"drop": True}]}[fails]
-    async with channel_stand(stand_args, fake_model, base=awake()) as live:
+    async with channel_stand(stand_args, fake_model, base=awake(), kept=True) as live:
         await channel_open(live)
         live.telegram.failures = Failing({}, *lost)  # the first answer is OpenClaw's own turn's: Core's runs follow
         live.telegram.add_text(MEMBER, "a question")
@@ -2519,7 +2537,7 @@ async def test_channel_an_answer_of_a_turn_core_started_is_given_once_more_when_
         unsure = live.cfg.locale.text("answer_unsure")
         await wait_until(lambda: live.sent(), timeout=180)
         await asyncio.sleep(45)
-        assert live.sent() == {"the first": ["ANSWER"], "both": [note], "its connection": [unsure]}[fails]
+        assert live.sent() == {"the first": [answer], "both": [note], "its connection": [unsure]}[fails]
         assert live.telegram.failures.answers == []
         assert events(live.cfg).count("message_replayed") == (1 if fails == "its connection" else 2)
 
@@ -2530,15 +2548,16 @@ async def test_channel_an_answer_that_may_have_arrived_is_not_given_again_but_on
     second whole answer would be read twice, so the person gets one line instead; what they then ask for the model has
     in the conversation, though it never arrived."""
     long = "\n\n".join(f"PART {number}. " + "word " * 500 for number in range(1, 4))
-    answer, lost = ("ANSWER", [{"drop": True}]) if fails == "its connection" else (long, [None, {}])
+    answer, lost = ("ANSWER, once", [{"drop": True}]) if fails == "its connection" else (long, [None, {}])
+    again = f"AGAIN, {fails}"  # each case in words of its own: the plugin remembers a text it let out
     asked = []
 
     def script(request):
         asked.append(request)
-        return fakemodel.Say("AGAIN" if "repeat" in request.human else answer)
+        return fakemodel.Say(again if "repeat" in request.human else answer)
 
     fake_model.script = script
-    async with channel_stand(stand_args, fake_model, base=awake()) as live:
+    async with channel_stand(stand_args, fake_model, base=awake(), kept=True) as live:
         await channel_open(live)
         live.telegram.failures = Failing(*lost)
         live.telegram.add_text(MEMBER, "a question")
@@ -2550,7 +2569,7 @@ async def test_channel_an_answer_that_may_have_arrived_is_not_given_again_but_on
         assert live.sent().count(note) == 1
         assert "message_replayed" not in events(live.cfg)
         live.telegram.add_text(MEMBER, "repeat")
-        await wait_until(lambda: "AGAIN" in live.sent(), timeout=120)
+        await wait_until(lambda: again in live.sent(), timeout=120)
         said = [fakemodel.text_of(m.get("content")) for m in asked[-1].messages if m.get("role") == "assistant"]
         assert any(answer.split(".")[0] in text and text.endswith(answer[-9:].strip()) for text in said), said
 
@@ -2602,7 +2621,7 @@ async def test_channel_a_text_written_right_after_a_pause_is_answered_behind_tho
             await real(self)
 
     monkeypatch.setattr(Replay, "tick", tick)
-    async with channel_stand(stand_args, fake_model, one_bot=True) as live:
+    async with channel_stand(stand_args, fake_model, one_bot=True, kept=True) as live:
         await channel_open(live)
         await press_status(live, live.cfg.locale.service_text("pause_button"))
         await wait_until(lambda: live.state() == "HOLD", timeout=60)
@@ -2641,7 +2660,7 @@ async def test_channel_a_gateway_killed_before_core_has_the_message_brings_it_ag
         return await real(self, message)
 
     monkeypatch.setattr(AdapterServer, "_channel_dispatch", hanging)
-    async with channel_stand(stand_args, fake_model) as live:
+    async with channel_stand(stand_args, fake_model, kept=True) as live:
         await channel_open(live)
         hang["on"] = True
         live.telegram.add_text(MEMBER, "said just before")
@@ -2661,7 +2680,7 @@ async def test_channel_a_text_written_in_a_pause_is_answered_in_its_topic_after_
     owner's chat: with one bot, only that chat has tabs."""
     fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
     stand_args[2].has_topics_enabled = True
-    async with channel_stand(stand_args, fake_model, one_bot=True) as live:
+    async with channel_stand(stand_args, fake_model, one_bot=True, kept=True) as live:
         await channel_open(live)
 
         await press_status(live, live.cfg.locale.service_text("pause_button"))
@@ -2727,7 +2746,7 @@ async def test_channel_message_core_did_not_take_is_answered_once_it_does(stand_
         return await real(self, message)
 
     monkeypatch.setattr(AdapterServer, "_channel_dispatch", failing)
-    async with channel_stand(stand_args, fake_model) as live:
+    async with channel_stand(stand_args, fake_model, kept=True) as live:
         await channel_open(live)
         thread = chat_topic(live)
         topic = {} if thread is None else {"message_thread_id": thread, "is_topic_message": True}
@@ -2937,7 +2956,7 @@ async def test_channel_an_answer_said_with_the_change_goes_out_only_when_all_was
     fake_model.script = script
     who = {"id": MEMBER, "is_bot": False, "first_name": "Zorka", "last_name": "Quaxley", "username": "wombatuser"}
     stand_args[2].chats[MEMBER] = {"id": MEMBER, "type": "private", **{k: v for k, v in who.items() if k != "id"}}
-    async with channel_stand(stand_args, fake_model) as live:
+    async with channel_stand(stand_args, fake_model, kept=True) as live:
         await channel_open(live)
         for asked in steps:
             before, requests = len(live.sent()), len(fake_model.requests)
@@ -3032,7 +3051,7 @@ async def test_channel_a_change_with_no_answer_beside_it_is_told_that_it_could_h
     and a hint under the change that could have had it. The answer called alone after that goes out like any other."""
     said = fakemodel.Call("answer_now", {"text": "SAID after the change"})
     fake_model.script = lambda request: said if request.tool_results else plan_call("Dentist")
-    async with channel_stand(stand_args, fake_model) as live:
+    async with channel_stand(stand_args, fake_model, kept=True) as live:
         await channel_open(live)
         live.telegram.add_text(MEMBER, "the dentist")
         await wait_until(lambda: live.sent(), timeout=90)
@@ -3056,7 +3075,7 @@ async def test_channel_an_answer_said_with_the_change_that_telegram_refuses_is_g
     fake_model.script = lambda request: fakemodel.Calls(
         [plan_call("Dentist"), fakemodel.Call("answer_now", {"text": f"SAID to {request.human[-10:]}"})]
     )
-    async with channel_stand(stand_args, fake_model) as live:
+    async with channel_stand(stand_args, fake_model, kept=True) as live:
         await channel_open(live)
         live.telegram.fail("sendMessage", status=400, description="Bad Request: refused by the test", times=20)
         live.telegram.add_text(MEMBER, "a question")
@@ -3162,7 +3181,7 @@ async def test_channel_what_waited_over_a_day_is_not_answered_after_resume_and_i
     """#323: a text of two days ago and one of now wait in a pause. The person gets one line for the old one, then the
     answer to the new one."""
     fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
-    async with channel_stand(stand_args, fake_model, one_bot=True) as live:
+    async with channel_stand(stand_args, fake_model, one_bot=True, kept=True) as live:
         await channel_open(live)
         await press_status(live, live.cfg.locale.service_text("pause_button"))
         await wait_until(lambda: live.state() == "HOLD", timeout=60)
@@ -3188,7 +3207,7 @@ async def test_channel_one_bot_system_tab_hears_the_owner_while_the_channel_is_c
     delivery of the same press changes nothing."""
     fake_model.script = lambda request: fakemodel.Say(f"ANSWER to {request.human}")
     stand_args[2].has_topics_enabled = True
-    async with channel_stand(stand_args, fake_model, one_bot=True) as live:
+    async with channel_stand(stand_args, fake_model, one_bot=True, kept=True) as live:
         await channel_open(live)
         await wait_until(lambda: status_lines(live), timeout=120)
         line = status_lines(live)[-1]
@@ -3433,8 +3452,8 @@ async def test_channel_a_documents_facts_are_extracted_by_a_job(stand_args, fake
 
 async def test_channel_a_bill_record_is_filed_and_its_receipt_closes_it(stand_args, fake_model, tmp_path):
     """Bills PR 2a: a bill's record, once its facts are found, is filed by a job of its own: a nudged repeating bill
-    with its period, one notice with "Not needed" three minutes later; the receipt's filing closes that period, the
-    receipt its evidence."""
+    with its period, one notice with "Not needed" (three minutes later; ten seconds here); the receipt's filing closes
+    that period, the receipt its evidence."""
     from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
 
@@ -3480,11 +3499,12 @@ async def test_channel_a_bill_record_is_filed_and_its_receipt_closes_it(stand_ar
         return fakemodel.Say("ANSWERED")
 
     fake_model.script = script
+    stand_args[-1].setattr(notices, "WAIT_SECONDS", 10)  # tests/test_notices.py holds the three minutes
     more = f'\n[reminders]\nquiet_hours = "{quiet}"\n'
     async with channel_readers_stand(stand_args, fake_model, tmp_path, more, kept=True) as live:
         await channel_open(live)
         live.telegram.add_document(MEMBER, "bill.pdf", bill_text.encode())
-        await wait_until(lambda: "FILED: the heating bill" in live.sent(), timeout=420)  # three minutes after the turn
+        await wait_until(lambda: "FILED: the heating bill" in live.sent(), timeout=420)
         [item] = query(live.cfg, "SELECT id, created_by, nudge, space_id FROM item")
         assert (item["created_by"], item["nudge"], item["space_id"]) == ("owner", 1, "shared")
         assert query(live.cfg, "SELECT COUNT(*) AS n FROM button_action WHERE action = ?", f"filing_no:{item['id']}")[
@@ -3718,6 +3738,7 @@ async def test_channel_a_job_the_provider_refused_is_not_settled_as_done(stand_a
         return fakemodel.Say("ANSWERED")
 
     fake_model.script = script
+    stand_args[-1].setattr("klepa_core.host.adapter.ATTEMPT_SECONDS", 15.0)  # settled then, not in two minutes
     async with channel_readers_stand(stand_args, fake_model, tmp_path, kept=True) as live:
         await channel_open(live)
         live.telegram.add_document(MEMBER, "policy.pdf", quote.encode())
@@ -4265,18 +4286,13 @@ async def test_channel_a_reminder_comes_in_the_models_words_from_a_job(stand_arg
     """2026-12-18: as a reminder fires, a job on its own session writes the message with its one tool, and Core sends
     those words with the buttons instead of its template. The call names the person by the stand-in the model sees
     (#872)."""
-    from datetime import datetime, timedelta
-    from zoneinfo import ZoneInfo
-
-    def soon():
-        return datetime.now(ZoneInfo("Europe/Berlin")) + timedelta(minutes=2)
-
-    target = soon()  # taken anew once the gateway runs: a start may last longer
-    quiet = f"{target + timedelta(hours=3):%H:%M}-{target + timedelta(hours=4):%H:%M}"
+    begun = next_minute()
+    quiet = f"{begun + timedelta(hours=3):%H:%M}-{begun + timedelta(hours=4):%H:%M}"
     seen = []
 
     def script(request):
         if "remind me" in request.human and not request.tool_results:
+            target = next_minute()  # from now: a busy Mac starts slowly
             return fakemodel.Call(
                 "klepa__plan",
                 {"text": "water the plants", "date": target.date().isoformat(), "time": target.strftime("%H:%M"),
@@ -4293,8 +4309,7 @@ async def test_channel_a_reminder_comes_in_the_models_words_from_a_job(stand_arg
     more = f'\n[reminders]\nquiet_hours = "{quiet}"\n'
     async with channel_readers_stand(stand_args, fake_model, tmp_path, more, kept=True) as live:
         await channel_open(live)
-        target = soon()
-        live.telegram.add_text(MEMBER, "remind me to water the plants in two minutes")
+        live.telegram.add_text(MEMBER, "remind me to water the plants in a minute")
         await wait_until(lambda: "OK" in live.sent(), timeout=90)
         await wait_until(lambda: "WORDS: time to water the plants" in live.sent(), timeout=240)
         assert query(live.cfg, "SELECT state FROM reminder_words")[0]["state"] == "said"
@@ -4346,6 +4361,13 @@ def stored_events(rows):
     return [json.loads(text) for text, _ in rows if text is not None] + [json.loads(text) for text in unpacked]
 
 
+def transcript(live, store):
+    """What an agent's store has kept of this test's talks: a kept gateway holds the earlier tests' too."""
+    mine = "SELECT event_json, event_zstd FROM transcript_events WHERE created_at >= ?"
+    with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as conn:
+        return stored_events(conn.execute(mine, (live.began * 1000,)).fetchall())
+
+
 @pytest.mark.smoke
 async def test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds_and_another_member_does_not(
     stand_args, fake_model
@@ -4370,7 +4392,7 @@ async def test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds
         return fakemodel.Say("OK")
 
     fake_model.script = script
-    async with stand(stand_args, fake_model) as live:
+    async with stand(stand_args, fake_model, kept=True) as live:
         await ready(live)
         for n in range(3):  # the second answer's count puts the session near compaction: the third turn flushes first
             fake_model.prompt_tokens = 25000 if n == 1 else 10
@@ -4388,8 +4410,7 @@ async def test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds
         # PR C): a person's message, Core's results, the flush's call; its session key, a chat's, is no content
         agent = member_session(live.cfg, MEMBER).split(":")[1]
         store = reference.layout_of(live.cfg).state_dir / "agents" / agent / "agent" / "openclaw-agent.sqlite"
-        with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as db:
-            rows = stored_events(db.execute("SELECT event_json, event_zstd FROM transcript_events").fetchall())
+        rows = transcript(live, store)
         stored = [json.dumps(row["message"]["content"]) for row in rows if row.get("type") == "message"]
         assert any("ZEBRA42" in content for content in stored)  # the member's messages are there
         assert standins
@@ -4440,7 +4461,7 @@ async def test_channel_a_flush_gets_no_text_of_the_archive_and_the_next_question
         return fakemodel.Say("OK")
 
     fake_model.script = script
-    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+    async with channel_readers_stand(stand_args, fake_model, tmp_path, kept=True) as live:
         await channel_open(live)
 
         async def answered(send):
@@ -4549,7 +4570,7 @@ async def test_a_forgotten_thing_leaves_the_notes(stand_args, fake_model, tmp_pa
         return fakemodel.Say("OK")
 
     fake_model.script = script
-    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+    async with channel_readers_stand(stand_args, fake_model, tmp_path, kept=True) as live:
         await channel_open(live)
         index = {row["person_id"]: row["k"] for row in query(live.cfg, "SELECT person_id, k FROM member_mask")}
         filler = [f"- shelf {n} holds jars of plums and a box of nails\n" for n in range(500)]  # most of a part
@@ -4630,7 +4651,7 @@ async def test_a_line_that_left_after_a_restart_is_not_found(stand_args, fake_mo
         return fakemodel.Say("OK")
 
     fake_model.script = script
-    async with stand(stand_args, fake_model) as live:
+    async with stand(stand_args, fake_model, kept=True) as live:
         await ready(live)
         agent = f"m{standins.stored(live.cfg.core_db_path)['member']}"
         note = live.cfg.host_dir / f"workspace-{agent}" / "memory" / "2026-12-01.md"
@@ -4679,7 +4700,7 @@ async def test_what_is_only_in_the_notes_is_forgotten_by_words_and_a_press(
         return fakemodel.Say("OK")
 
     fake_model.script = script
-    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+    async with channel_readers_stand(stand_args, fake_model, tmp_path, kept=True) as live:
         await channel_open(live)
         index = {row["person_id"]: row["k"] for row in query(live.cfg, "SELECT person_id, k FROM member_mask")}
         text = "".join(f"- ZEBRA42 at {n}\n" for n in range(forgetting.CAP + 1)) + "- the plumber comes on Friday\n"
@@ -4743,7 +4764,7 @@ async def test_a_forgotten_thing_is_in_no_request_after_the_quiet_hour(
 
     fake_model.script = script
     stand_args[2].has_topics_enabled = "tab" in first
-    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+    async with channel_readers_stand(stand_args, fake_model, tmp_path, kept=True) as live:
         await channel_open(live)
         place = {}
         if "tab" in first:
@@ -4796,9 +4817,7 @@ async def test_a_forgotten_thing_is_in_no_request_after_the_quiet_hour(
             assert {params.get("message_thread_id") for params in answers} == {place["message_thread_id"]}
             [_] = talks(live)
         store = reference.layout_of(live.cfg).state_dir / "agents" / key.split(":")[1] / "agent/openclaw-agent.sqlite"
-        with contextlib.closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True)) as conn:
-            rows = stored_events(conn.execute("SELECT event_json, event_zstd FROM transcript_events").fetchall())
-        assert any("ZEBRA42" in json.dumps(row) for row in rows)  # kept, as the owner wants it
+        assert any("ZEBRA42" in json.dumps(row) for row in transcript(live, store))  # kept, as the owner wants it
 
 
 @pytest.mark.parametrize("place", ["a reply", "Klepa's tab", "Klepa's tab, not bound yet"])
@@ -4844,7 +4863,7 @@ async def test_a_message_from_the_moment_the_talk_begins_anew_carries_nothing_fo
 
     fake_model.script = script
     stand_args[2].has_topics_enabled = "tab" in place
-    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+    async with channel_readers_stand(stand_args, fake_model, tmp_path, kept=True) as live:
         await channel_open(live)
         where = {}
         if "tab" in place:
@@ -5012,7 +5031,7 @@ async def test_after_a_restore_a_forgotten_thing_is_neither_found_nor_said_again
         return fakemodel.Say("OK")
 
     fake_model.script = script
-    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+    async with channel_readers_stand(stand_args, fake_model, tmp_path, kept=True) as live:
         await channel_open(live)
         cfg, key = live.cfg, member_session(live.cfg, MEMBER)
         agent = key.split(":")[1]
@@ -5075,7 +5094,7 @@ async def test_g7_every_request_of_a_turn_a_flush_a_compaction_and_a_search_pass
         return fakemodel.Say("OK")
 
     fake_model.script = script
-    async with stand(stand_args, fake_model) as live:
+    async with stand(stand_args, fake_model, kept=True) as live:
         await ready(live)
         for n, tokens in enumerate((10, 25000, 31500, 10, 10)):  # near compaction: a flush; then over it: a compaction
             fake_model.prompt_tokens = tokens
@@ -5106,7 +5125,7 @@ async def test_g1_a_members_turn_and_flush_are_cores_instruction_then_stand_ins_
         return fakemodel.Say("OK")
 
     fake_model.script = script
-    async with stand(stand_args, fake_model) as live:
+    async with stand(stand_args, fake_model, kept=True) as live:
         await ready(live)
         for n, tokens in enumerate((10, 25000, 10)):
             fake_model.prompt_tokens = tokens
