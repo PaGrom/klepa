@@ -1949,7 +1949,7 @@ def names_the_20th(scene, record):
 
 @pytest.mark.parametrize(
     "why",
-    ["it was there before", "the date was put right since", "it is another matter", "its day is no day"],
+    ["it was there before", "the date was put right", "another matter", "its day is no day"],
 )
 def test_that_day_silences_nothing_when(scene, why):
     record = failed(scene)
@@ -1957,7 +1957,7 @@ def test_that_day_silences_nothing_when(scene, why):
     names_the_20th(scene, record)
     if why == "it was there before":
         item_in(scene, thing, "heating", made=NOW - 80000)
-    elif why == "it is another matter":
+    elif why == "another matter":
         item_in(scene, thing, "call the plumber")
     elif why == "its day is no day":
         item = item_in(scene, thing, "heating")
