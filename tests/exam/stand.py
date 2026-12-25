@@ -258,6 +258,7 @@ class Stand:
     async def usage(self) -> dict[str, float]:
         """How much of each of the plan's limits is used, asked by the gateway with its own sign-in: Core's proxy, in
         this loop, carries the question. Empty when it cannot tell; its first answer may come before it has asked."""
+        assert self.cfg.host is not None
         runtime, layout = rt.Runtime(self.cfg.host.runtime_dir), reference.layout_of(self.cfg)
         argv = ("gateway", "call", "usage.status", "--params", "{}")
         for _ in range(3):
@@ -294,17 +295,11 @@ def hearing(failed: list[str]) -> list[Any]:
 
 
 def _scripted(cfg: Config, model: fakemodel.FakeModel) -> tuple[Config, list[Any]]:
-    """The scripted model in the real one's place, and the one address on this Mac the proxy lets the gateway reach."""
-
-    class ModelProxy(app.EgressProxy):
-        async def _open(self, target: Any) -> Any:
-            if (target.host, target.port) == ("127.0.0.1", model.port):
-                return await self.connect(target.host, target.port)
-            return await super()._open(target)
-
+    """The scripted model in the real one's place. It is on this Mac, and OpenClaw asks it past Core's proxy."""
+    assert cfg.host is not None
     cfg = replace(cfg, host=replace(cfg.host, model=fakemodel.MODEL))
     table = reference.FIXED | fakemodel.provider_table(model.url)
-    return cfg, [mock.patch.object(app, "EgressProxy", ModelProxy), mock.patch.object(reference, "FIXED", table)]
+    return cfg, [mock.patch.object(reference, "FIXED", table)]
 
 
 def _tab(cfg: Config, telegram: ExamTelegram, chat: int) -> int:
@@ -376,8 +371,8 @@ async def stand(home: Home, *, language: str, clock: str, model: str | fakemodel
             try:
                 await _open(made, core, probed)
                 # a job the last dialogue's end cut left its session, and this one's first job may have its number
-                runtime, layout = rt.Runtime(cfg.host.runtime_dir), reference.layout_of(cfg)
-                if not await asyncio.to_thread(sessions.delete_jobs, runtime, layout):
+                call = app._session_call(cfg)  # Core's own way to its gateway
+                if not await asyncio.to_thread(sessions.delete_jobs, call, reference.layout_of(cfg)):
                     raise Stopped("the last dialogue's sessions could not be deleted")
                 made.tab = _tab(cfg, telegram, ids[0])
                 await asyncio.sleep(TAB_SECONDS)

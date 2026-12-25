@@ -216,19 +216,9 @@ async def _live_stand(
     else:
         text = with_service_bot(base or BASE_CONFIG, install["service_token_file"], service_tg.url) + section + extra
     cfg = make_config(api_root=fake_tg.url, text=text)
-    if True:  # the scripted model, reached through the egress proxy like the real one
-        cfg = dataclasses.replace(cfg, host=dataclasses.replace(cfg.host, model=fakemodel.MODEL))
-        table_change = (table_change or {}) | fakemodel.provider_table(model.url)
-
-        class ModelProxy(core_app.EgressProxy):
-            """The real proxy lets nothing through to this Mac; the scripted model is its one exception here."""
-
-            async def _open(self, target):
-                if (target.host, target.port) == ("127.0.0.1", model.port):
-                    return await self.connect(target.host, target.port)
-                return await super()._open(target)
-
-        monkeypatch.setattr(core_app, "EgressProxy", ModelProxy)
+    # the scripted model is on this Mac: OpenClaw asks it past Core's proxy
+    cfg = dataclasses.replace(cfg, host=dataclasses.replace(cfg.host, model=fakemodel.MODEL))
+    table_change = (table_change or {}) | fakemodel.provider_table(model.url)
     init_layout(cfg)
     conn = db.connect(cfg.core_db_path)
     conn.execute("INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES ('owner', ?, 't')", (OWNER,))
