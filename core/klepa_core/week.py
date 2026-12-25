@@ -30,7 +30,7 @@ from .gatekeeper.outbox import Outbox
 from .host.served import clean
 from .locale import Locale
 from .nudges import KEPT
-from .recurrence import Rule, in_quiet_hours, occurrences, place
+from .recurrence import OFTEN_DAYS, Rule, in_quiet_hours, occurrences, often, place
 
 MODES = ("on", "off", "skip_empty")
 WEEK_AT = time_of_day(9)  # the owner, 2026-12-06: "on Monday morning"
@@ -42,7 +42,6 @@ MONTH_LATE_DAYS = 3  # a month missed on the 1st is still sent up to the 3rd (R2
 LINES = 40  # a summary's template, cut by whole lines (R2.7)
 LINE_CHARS = 600  # one thing's own line: a longer one would leave no room for the others
 LEFT_DAYS = 14  # a to-do not done is left over this long (§5.3; a bill's unpaid periods have no cut, R2.6)
-OFTEN_DAYS = 7  # a rule more often than this is listed once, at the top (#585)
 _NOON = time_of_day(12)
 
 
@@ -102,15 +101,6 @@ def _iso(value: object) -> date | None:
         return None
 
 
-def _often(rule: Rule) -> bool:
-    """A rule that comes more often than weekly (#585): listed once, never on each of its days."""
-    return (
-        rule.kind == "daily"
-        or (rule.kind == "days" and rule.every < OFTEN_DAYS)
-        or (rule.kind == "weekly" and rule.every == 1 and len(rule.weekdays) > 1)
-    )
-
-
 def _weekly(rule: Rule) -> bool:
     """Every week: once at the top of a month, by its day in a week (#608)."""
     return (rule.kind in ("weekly", "weeks") and rule.every == 1) or (rule.kind == "days" and rule.every == OFTEN_DAYS)
@@ -123,7 +113,7 @@ def taken_off(conn: sqlite3.Connection, item: sqlite3.Row) -> bool:
     if not item["todo"] or item["nudge"] or item["rule"] is None:
         return False
     rule = Rule.from_json(str(item["rule"]))
-    if not (_often(rule) or _weekly(rule)):
+    if not (often(rule) or _weekly(rule)):
         return False
     states = {str(row[0]) for row in conn.execute("SELECT state FROM reminder WHERE item_id = ?", (item["id"],))}
     return states == {"cancelled"}  # one that came its last time is done: its thing is still to do
@@ -213,13 +203,13 @@ class Week:
         if row["nudge"]:
             return self._bill(ident, text, start, end, left=left)
         event = kind == "event"
-        if rule is not None and rule.kind != "once" and (_often(rule) or (month and _weekly(rule))):
+        if rule is not None and rule.kind != "once" and (often(rule) or (month and _weekly(rule))):
             days = self._days(rule, first, start, end, last)
             weekdays = _weekdays(rule, first) if (_weekly(rule) or rule.kind == "weekly") and not _daily(rule) else ()
             found = [WeekItem(f"f{ident}", "often", days[0], None, text, last, self._times(row), _daily(rule),
                               weekdays)] if days else []  # fmt: skip
             return found + self._left(ident, text, rule, first, start, last, todo=bool(row["todo"]) or kind == "due",
-                                      left=left and not event and month and not _often(rule))  # fmt: skip
+                                      left=left and not event and month and not often(rule))  # fmt: skip
         at = str(row["at_time"]) if event and row["at_time"] else None
         if (rule is None or rule.kind == "once") and last is not None and last > first:  # a span (§5.3.1)
             if first > end or last < start - timedelta(days=LEFT_DAYS):

@@ -42,6 +42,7 @@ from ..reminders import (
     BY_KLEPA,
     EVERY,
     MAX_REPEATS,
+    NIGHT_UNTIL,
     WEEKDAYS,
     QuietHours,
     ReminderRefused,
@@ -2649,6 +2650,23 @@ SAID_DONE_BEFORE = (  # #958
     "words or the receipt are for another of its days, call done with that date: a day ahead marked by mistake is not "
     "reminded of, so if you cannot tell, ask"
 )
+SAID_DONE_HOURS = (  # #964
+    "Done: hours says which times of that day are marked, and only those. In your own words, in one line, say it, and "
+    "name what is still to come today, if anything: still, theirs, and others, another member's. The marked ones are "
+    "marked, which does not tell that each was taken. If their words were about the whole day, call done again with "
+    'hours: "all"; if about another time of the day, undo this and call done with that time as hours'
+)
+SAID_HOURS_OPENED = "Open again: the times in hours. Say it in your own words, in one line; Core adds nothing"
+SAID_HOURS_EARLIER = ". earlier came again beside it and is marked too: name it"
+SAID_HOURS_NEXT_OPEN = (
+    ". That was of a day before, which nobody had marked. next_open is the day after: if what they did was for that "
+    "one, undo this and call done with next_open as its date and that time as hours"
+)
+SAID_HOURS_BEFORE = (  # #964
+    "Nothing was changed: what has come of it was marked done already, marked_at and by whom it says. Say so. next is "
+    "when it comes next. Only if their words are plainly for that one too, call done with its date and its time as "
+    "hours: marked by mistake, it is not reminded of, so if you cannot tell, ask"
+)
 A_MOMENT_AGO = 24 * 3600  # "paid" within a day of a mark may be the same payment
 MEANT = "_meant"  # in `done`'s answer, for asked.py alone (#789): the day closed is the only one that can be meant
 JUST_CAME = timedelta(hours=24)
@@ -2684,6 +2702,8 @@ def _only_one_meant(
         return ahead <= LEAD_DAYS and clear
     if item["rule"] is None or item["on_date"] is None or Rule.from_json(str(item["rule"])).kind == "once":
         return True
+    if any(key in what for key in ("still", "others", "earlier")):
+        return False  # what is left to come is to be named (#964)
     came = what.get("came")
     if receipt or came is None or "older_open" in what or what.get("next_open") == now.date().isoformat():
         return False  # the day before is closed (#958): today's may have been meant
@@ -2745,6 +2765,18 @@ def _paid_before(box: ToolBox, caller: Caller, item: sqlite3.Row, oldest: sqlite
     return answer | ({} if oldest is None else {"next": {"row": f"p{oldest['id']}", "due_on": str(oldest["due_on"])}})
 
 
+def _which_hours(params: Mapping[str, Any], undo: bool) -> str | None:
+    """`hours` of `done` (#964): one time of the day, or all."""
+    if params.get("hours") is None:
+        return None
+    asked = str(params["hours"]).strip()
+    if undo:
+        raise ToolRefused("undo opens what the last done closed: leave hours out, then call done with the right hours")
+    if asked != "all" and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", asked):
+        raise ToolRefused('hours is HH:MM, one of its times, or "all"')
+    return asked
+
+
 def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     row = _item_row(box, caller, params["id"])
     undo = bool(params.get("undo", False))
@@ -2777,18 +2809,26 @@ def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             raise ToolRefused("no such period of this item")
         day = date.fromisoformat(str(period["cycle"]))
     evidence = None if params.get("evidence") is None else str(_record(box, caller, params["evidence"])["id"])
+    which = _which_hours(params, undo)
+    if day is not None and not undo and "row" not in params and _reminders(box).several_hours(row):
+        # #964: the model often names today, and after midnight the new day: no more than no date, unless with a time
+        now = _reminders(box).zone_now()
+        if day == now.date() and (which is None or now.time() < NIGHT_UNTIL):
+            day, named = None, False
     try:
         what = _reminders(box).done_item(
-            caller.person_id, int(row["id"]), day, undo=undo, evidence=evidence, exact="row" in params
-        )
+            caller.person_id, int(row["id"]), day, undo=undo, evidence=evidence, exact="row" in params,
+            which=which,
+        )  # fmt: skip
     except ReminderRefused as exc:
         raise ToolRefused(str(exc)) from None
     status = "open" if undo else str(what.pop("status", "done"))
-    if status == "already done" and not named:
+    if status == "already done" and ("hours" in what or not named):
         who, when = str(what.pop("done_by")).removeprefix(BY_KLEPA), float(str(what.pop("done_at")))
         what |= {"marked_at": f"{datetime.fromtimestamp(when, _reminders(box).zone):%Y-%m-%d %H:%M}"}
         what |= {"by": _by_whom(box, caller, who)} if who in _reminders(box).members else {}
-        return {"status": status, "id": f"i{row['id']}", **what, "say": SAID_DONE_BEFORE}
+        return {"status": status, "id": f"i{row['id']}", **what,
+                "say": SAID_HOURS_BEFORE if "hours" in what else SAID_DONE_BEFORE}  # fmt: skip
     if caller.filing is not None and status == "done":
         period = box.conn.execute(
             "SELECT id FROM due_period WHERE item_id = ? AND cycle = ?", (row["id"], what.get("occurrence"))
@@ -2796,7 +2836,11 @@ def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         _filed(box, caller, "closed", int(row["id"]), None if period is None else int(period[0]))
     # not a removal (no `removes`): reversible, and one receipt may close several things (the owner: "she decides")
     answer = {"status": status, "id": f"i{row['id']}", **what, "say": SAID_DONE_ITEM}
-    if "next_open" in what:
+    if "hours" in what:
+        said = SAID_HOURS_OPENED if undo else SAID_DONE_HOURS
+        said += SAID_HOURS_EARLIER if "earlier" in what and not undo else ""
+        answer["say"] = said + (SAID_HOURS_NEXT_OPEN if "next_open" in what else "")
+    elif "next_open" in what:
         answer["say"] = SAID_DONE_ITEM + SAID_NEXT_OPEN
     if oldest is not None:
         answer["closed"] = f"p{oldest['id']}"
@@ -2990,13 +3034,15 @@ def _drop(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 DONE_TOOL = Tool(
     "done",
     'Mark an item done (its id) when a file or the person\'s words show it (a receipt, "paid", "I renewed it"). A '
-    "repeat: the day its last reminder was for, else its latest day; once that is marked, only a date marks another; "
-    "row: one "
+    "repeat: the day its last reminder was for, else its latest day; once that is marked, only a date marks another. "
+    "Of a pill or the like with several times a day it closes the person's that have come, and the later ones still "
+    "come; hours: one time, or all when they mean the whole day. row: one "
     "of its periods (p12); evidence: the record that shows it. undo opens "
     "Klepa's own mark again. A repeating thing that is over for good: drop, not done.",
     {
         "id": {"type": "string"},
         "date": {"type": "string"},
+        "hours": {"type": "string", "description": "HH:MM, or all"},
         "row": {"type": "string", "description": "A period's id, like p12"},
         "evidence": {"type": "string", "description": "The record that shows it done"},
         "undo": {"type": "boolean"},
