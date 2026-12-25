@@ -37,7 +37,7 @@ gateway suite runs on four workers at most and in channel mode only (#442), the 
 
 ## Style
 
-- ruff decides formatting (120 columns) and lint. mypy runs in strict mode over `core/klepa_core`.
+- ruff decides formatting (120 columns) and lint. mypy runs in strict mode over `core/klepa_core` and `tests/exam`.
 - The adapter plugin is TypeScript that runs without a build step: erasable syntax only, checked by `tsc` in strict mode.
 - Everything is in English: code, comments, docs, issues, commit messages.
 - Code carries no other languages. User-facing texts live in [`core/klepa_core/locales/`](core/klepa_core/locales/). The only test module with non-English text is `tests/test_languages.py`, because it checks that data.

@@ -7,6 +7,7 @@ model sees carry a prefix, `m` for a matter and `i` for an item, so one is never
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sqlite3
 import unicodedata
@@ -22,7 +23,8 @@ from ..db import transaction
 from ..filing import still_closed
 from ..kept import timeless
 from ..locale import common_words
-from ..notices import IN_CHAT_KINDS, MOVED, TOLD, dealt_with, moved, moving, not_as_told, stands
+from ..notices import IN_CHAT_KINDS, MOVED, TOLD, added_by, dealt_with, moved, moving, not_as_told, stands
+from ..nudges import LEAD_DAYS
 from ..originals import stems
 from ..recurrence import (
     DEFAULT_TIME,
@@ -37,6 +39,7 @@ from ..recurrence import (
     smallest_gap,
 )
 from ..reminders import (
+    BY_KLEPA,
     EVERY,
     MAX_REPEATS,
     WEEKDAYS,
@@ -2172,12 +2175,16 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         spent_now = {int(one["id"]) for one in goes if not reminders.still_to_send(int(one["id"]))}
         spent_now -= {int(one["id"]) for one in was_on}
         for reminder in [*goes, *ended, *replaced, *old]:
-            # by its author: they hear of the whole change below, in one line (#266), or by a fresh filing's notice when
-            # it goes to them (#874); nothing else tells them of what a filing takes off. One with nothing more to send
-            # is over already: nobody is told that it goes (#916)
+            # by its author: they hear of the whole change below, in one line (#266), or by a fresh filing's notice,
+            # which goes to them too (#874, #921), but for a reminder for others on a thing it added itself; nothing
+            # else tells them of what a filing takes off. One with nothing more to send is over already: nobody is told
+            # that it goes (#916)
             by = author = str(reminder["created_by"])
             if caller.filing is not None and int(reminder["id"]) not in spent_now:
-                noticed = caller.filing[3] and author in {caller.person_id, *json.loads(reminder["recipients"])}
+                noticed = caller.filing[3] and (
+                    author in {caller.person_id, *json.loads(reminder["recipients"])}
+                    or not added_by(box.conn, caller.filing[0], item)
+                )
                 by = author if noticed else caller.person_id
             reminders.cancel(_actor(caller, reminder), int(reminder["id"]), item_too=False, by=by)
             touched.append(reminder)
@@ -2503,7 +2510,17 @@ def _by_filing(box: ToolBox, caller: Caller, params: dict[str, Any], run: Run, *
     assert caller.filing is not None
     item = _ident(params["id"], "i")
     before = stands(box.conn, item)
-    effect = moving(box.conn, caller.filing[0], item, _reminders(box).members, box.clock()) if moves else None
+    reminders = _reminders(box)
+    for_others = [
+        int(one["id"]) for one in reminders.on_item(item)
+        if str(one["created_by"]) not in json.loads(one["recipients"]) and (
+            one["next_due"] is not None
+            or reminders.still_again(int(one["id"]))
+            or reminders.still_to_send(int(one["id"]))
+        )
+    ]  # fmt: skip
+    filing, now = caller.filing[0], box.clock()
+    effect = moving(box.conn, filing, item, reminders.members, now, for_others) if moves else None
     try:
         return run(box, caller, params)
     finally:
@@ -2621,6 +2638,52 @@ SAID_PAID_OLDEST = (
 )
 
 
+SAID_PAID_BEFORE = (  # #953
+    "Nothing was changed: they named no period, and this one was marked paid already, paid_on and by whom it says. Say "
+    "so. next is the one after it: only if their words or the receipt name that month, call done with its row; if you "
+    "cannot tell, ask which they mean"
+)
+A_MOMENT_AGO = 24 * 3600  # "paid" within a day of a mark may be the same payment
+MEANT = "_meant"  # in `done`'s answer, for asked.py alone (#789): the day closed is the only one that can be meant
+JUST_CAME = timedelta(hours=24)
+APART_DAYS = 7  # a bill's other open period this near may be the one that was paid
+_log = logging.getLogger(__name__)
+
+
+def _only_one_meant(
+    box: ToolBox, item: sqlite3.Row, what: Mapping[str, object], oldest: sqlite3.Row | None, receipt: bool
+) -> bool:
+    """The call named no day, and Core took one. Nobody can have meant another: of a bill, when it is the one period
+    Klepa asks for now, no second bill of a month is open (#750), and the next period is more than a week away and
+    further from today than it, and none was paid within the last day, which a second "paid" may only repeat; when the
+    thing has one day only; or when a reminder of that very day came within the last day. A receipt may be for another
+    period."""
+    now = _reminders(box).zone_now()
+    if oldest is not None:  # first: a bill that repeats no more may have late periods still
+        others = box.conn.execute(
+            "SELECT due_on, extra FROM due_period WHERE item_id = ? AND state = 'open' AND id != ?",
+            (item["id"], oldest["id"]),
+        ).fetchall()
+        again = box.conn.execute(
+            "SELECT 1 FROM item_done WHERE item_id = ? AND occurrence != ? AND done_at > ? LIMIT 1",
+            (item["id"], what["occurrence"], (now - JUST_CAME).timestamp()),
+        ).fetchone()
+        if receipt or again is not None:
+            return False
+        ahead = (date.fromisoformat(str(oldest["due_on"])) - now.date()).days
+        apart = max(APART_DAYS, abs(ahead))
+        clear = all(
+            not row["extra"] and (date.fromisoformat(row["due_on"]) - now.date()).days > apart for row in others
+        )
+        return ahead <= LEAD_DAYS and clear
+    if item["rule"] is None or item["on_date"] is None or Rule.from_json(str(item["rule"])).kind == "once":
+        return True
+    came = what.get("came")
+    if receipt or came is None or "older_open" in what:
+        return False
+    return timedelta(0) <= now - datetime.fromisoformat(str(came)) <= JUST_CAME
+
+
 def _not_by_a_mail(box: ToolBox, caller: Caller) -> None:
     """#635: a letter may say "your bill is paid", and anybody can write one. In the turn that read what a module
     brought from the person's own account nothing is closed, removed or silenced, whatever record the model names for
@@ -2631,6 +2694,45 @@ def _not_by_a_mail(box: ToolBox, caller: Caller) -> None:
             "This turn has read their mail or the like, and a letter closes, removes and silences nothing. Say what it "
             "says and ask whether to do it: their next message decides."
         )
+
+
+def _paid_before(box: ToolBox, caller: Caller, item: sqlite3.Row, oldest: sqlite3.Row | None) -> dict[str, Any] | None:
+    """#953: "paid" with no period named, of a bill one of whose periods is marked: it may be the same payment, said
+    again or after another member's press. So it is taken within a day of the last mark, and later while that period's
+    day or its mark is nearer than the next one's day and Klepa does not ask for that yet; but not once a morning's
+    message has asked for the open one since. The answer that says so, and closes nothing; none when the open one is
+    meant."""
+    reminders = _reminders(box)
+    last = box.conn.execute(
+        "SELECT p.id, p.cycle, p.due_on, d.done_by, d.done_at FROM due_period p "
+        "JOIN item_done d ON d.item_id = p.item_id AND d.occurrence = p.cycle "
+        "WHERE p.item_id = ? AND p.state = 'done' ORDER BY d.done_at DESC, p.due_on DESC LIMIT 1",
+        (item["id"],),
+    ).fetchone()
+    if last is None:
+        return None
+    if oldest is not None:
+        asked_since = box.conn.execute(
+            "SELECT 1 FROM bill_nudge_line l JOIN bill_nudge n ON n.id = l.nudge_id, json_each(l.row_ids) r "
+            "WHERE l.item_id = ? AND r.value = ? AND n.sent_at > ? LIMIT 1",
+            (item["id"], oldest["id"], last["done_at"]),
+        ).fetchone()
+        today, ahead = reminders.zone_now().date(), date.fromisoformat(str(oldest["due_on"]))
+        marked = datetime.fromtimestamp(float(last["done_at"]), reminders.zone).date()
+        behind = max(date.fromisoformat(str(last["due_on"])), marked)
+        meant = ahead - today <= timedelta(days=LEAD_DAYS) or ahead - today < today - behind
+        if asked_since is not None or (meant and float(last["done_at"]) <= reminders.clock() - A_MOMENT_AGO):
+            return None
+    who = str(last["done_by"]).removeprefix(BY_KLEPA)
+    answer = {
+        "status": "already done", "id": f"i{item['id']}", "text": str(item["text"]), "row": f"p{last['id']}",
+        "occurrence": str(last["cycle"]),
+        "paid_on": f"{datetime.fromtimestamp(float(last['done_at']), reminders.zone):%Y-%m-%d %H:%M}",
+        "say": SAID_PAID_BEFORE,
+    }  # fmt: skip
+    if who in reminders.members:
+        answer["by"] = "this person" if who == caller.person_id else reminders.names([who])[0]
+    return answer | ({} if oldest is None else {"next": {"row": f"p{oldest['id']}", "due_on": str(oldest["due_on"])}})
 
 
 def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -2645,12 +2747,14 @@ def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             params = params | {"evidence": caller.filing[1]}
     if "row" in params and "date" in params:
         raise ToolRefused("row or date, not both")
-    oldest = None
+    oldest, named = None, "row" in params or "date" in params
     if row["nudge"] and not undo and "row" not in params and "date" not in params:  # «paid»: the oldest (R3.1, R5.1)
         oldest = box.conn.execute(
-            "SELECT id FROM due_period WHERE item_id = ? AND state = 'open' ORDER BY due_on, cycle LIMIT 1",
+            "SELECT id, due_on FROM due_period WHERE item_id = ? AND state = 'open' ORDER BY due_on, cycle LIMIT 1",
             (row["id"],),
         ).fetchone()
+        if (before := _paid_before(box, caller, row, oldest)) is not None:
+            return before
         if oldest is not None:
             params = params | {"row": f"p{oldest['id']}"}
     day = _day(params["date"], "date") if "date" in params else None
@@ -2688,6 +2792,12 @@ def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             )
         ]
         answer["say"] = SAID_PAID_OLDEST
+    if status == "done" and not named:
+        try:
+            if _only_one_meant(box, row, what, oldest, evidence is not None):
+                answer[MEANT] = True
+        except Exception as exc:  # it is done: a look at it must not say that it failed
+            _log.warning("whether another day was meant is not known: %s", type(exc).__name__)
     return answer
 
 

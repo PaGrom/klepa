@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -15,7 +16,7 @@ from .checks import Verdict, check
 from .dialogue import Dialogue, filled
 from .judge import Ask, Judged, answers, judge
 from .player import Player
-from .stand import PEOPLE, Home, stand
+from .stand import PEOPLE, Home, Turn, stand
 
 AGAIN = 2  # a failed dialogue is played this often once more: how often it fails is worth knowing, a pass is no pardon
 
@@ -71,6 +72,7 @@ class Exam:
     most_used: float | None = None  # percent of the plan; None: any
     again: int = AGAIN
     say: Callable[[str], None] = print
+    turn: Turn = nullcontext  # held while a gateway starts
     results: list[Result] = field(default_factory=list)
     used: list[dict[str, float]] = field(default_factory=list)  # the plan's windows, before and after each try
     stopped: str | None = None
@@ -98,7 +100,9 @@ class Exam:
         self.budget.on_time()
         dialogue, one, begun = result.dialogue, Try(), time.monotonic()
         try:
-            async with stand(self.home, language=self.language, clock=dialogue.clock, model=self.model) as made:
+            async with stand(
+                self.home, language=self.language, clock=dialogue.clock, model=self.model, turn=self.turn
+            ) as made:
                 real = isinstance(self.model, str)
                 if real:
                     self._usage(await made.usage())
