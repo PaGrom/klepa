@@ -6,6 +6,7 @@ import pytest
 
 from klepa_core.host import tools
 from klepa_core.host.instruction import extractor_instruction, instruction
+from klepa_core.host.pictures import TURN_PICTURES
 from klepa_core.host.served import Draft, _draft
 from klepa_core.host.tools import TEXT_NOTES, TOOLS
 
@@ -42,6 +43,11 @@ def test_make_pdf_still_says_how_to_change_one():
     for rule in ("call this with the draft", "numbered after the draft's pages", "Never show the draft's id",
                  "split the pages into two drafts", "when unsure, make the PDF"):  # fmt: skip
         assert rule in TEXTS["make_pdf"].replace("\\'", "'")
+
+
+def test_view_page_says_how_many_pictures_a_turn_may_have():
+    """All looks go in one step, so the model has to choose them before the refusal could tell it."""
+    assert f"At most {TURN_PICTURES} pictures a turn" in TEXTS["view_page"]
 
 
 def test_each_state_of_a_text_is_explained_in_the_answer():

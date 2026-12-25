@@ -1961,7 +1961,7 @@ TOOLS: tuple[Tool, ...] = (
         "view_page",
         "Look at one page of a stored record as a picture: a photo or an image (page 1), or a page of a PDF. Use it"
         " when a record's text is not there yet or not enough (a table, a stamp, handwriting, a tick in a box). "
-        "small to glance, large (the default) to read.",
+        "small to glance, large (the default) to read. At most 10 pictures a turn.",
         {
             "id": {"type": "string"},
             "page": {"type": "integer"},
