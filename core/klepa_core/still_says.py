@@ -132,13 +132,6 @@ def gives_away(
     return list(dict.fromkeys(found))
 
 
-def says_all(statement: str, known: str) -> bool:
-    """#1009: whether what is known says every word and number of a statement, a "not", a name and an hour too: whoever
-    calls news known loses it, and a wrong no costs a second copy."""
-    said, its = ({word.lstrip("0") for word in _WORD.findall(normalize(one))} for one in (statement, known))
-    return said <= its
-
-
 _DAY, _MONTH = r"(?:0?[1-9]|[12]\d|3[01])", r"(?:0?[1-9]|1[0-2])"
 _A_DATE = re.compile(
     rf"(?<![\d.:])(?:\d{{4}}-\d\d-\d\d|{_DAY}([./-]){_MONTH}\1(?:\d{{4}}|\d\d)|{_MONTH}([./-]){_DAY}\2(?:\d{{4}}|\d\d)"

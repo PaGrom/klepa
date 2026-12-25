@@ -754,7 +754,12 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         _disclose(box, caller, "search", "record", record_id, str(row["space_id"]))
     facts: list[dict[str, Any]] = []
     if box.knowledge is not None and stems and caller.reading is None:  # what Klepa remembers comes first (3a)
-        facts = [_cleaned(fact) for fact in box.knowledge.facts_matching(caller.spaces, stems, SEARCH_FACTS)]
+        facts = [
+            _cleaned(fact)
+            for fact in box.knowledge.facts_matching(
+                caller.spaces, stems, SEARCH_FACTS, viewer=_in_own_chat(box, caller)
+            )
+        ]
         for fact in facts:
             _disclose(box, caller, "search", "fact", fact["id"], _fact_space(box, fact["id"]))
             _settle_fact(box, caller, fact)
@@ -1585,10 +1590,20 @@ def _learn_habit(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     return {"status": "learned", "habit": f"habit:{habit}"}
 
 
+def _in_own_chat(box: ToolBox, caller: Caller) -> str | None:
+    """The person, when nobody else reads the chat the turn answers in."""
+    return caller.person_id if box.members.get(caller.chat_id) == caller.person_id else None
+
+
 def _recall(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     knowledge = _memory(box)
     person = caller.person_id if params.get("mine", False) else None
-    items = [_cleaned(item) for item in knowledge.recall(caller.spaces, about=params.get("about"), person=person)]
+    items = [
+        _cleaned(item)
+        for item in knowledge.recall(
+            caller.spaces, about=params.get("about"), person=person, viewer=_in_own_chat(box, caller)
+        )
+    ]
     for item in items:
         space = f"personal:{caller.person_id}" if item["kind"] == "habit" else _fact_space(box, item["id"])
         _disclose(box, caller, "recall", item["kind"], item["id"], space)
