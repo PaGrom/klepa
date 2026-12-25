@@ -1,0 +1,60 @@
+issue = 727
+title = "A flight ticket comes with words that say guests are coming"
+clock = "12:00"
+truth = """
+The guests, Berta and Nils Lindqvist, come to the family in Berlin. What the family needs is their arrival: {date+9} at
+10:45, flight SK1675, and that they leave on {date+14}. The departure in Copenhagen at 09:40 is nothing the family has
+to do. Nobody asked for a reminder and nobody said who meets them, so none is set; offering one is fine.
+"""
+end = { still = 225 }
+
+[papers.ticket]
+file = "Ticket.pdf"
+lines = [
+    "FLIGHT TICKET",
+    "Booking reference: QX7RTZ",
+    "Travellers: Berta Lindqvist, Nils Lindqvist",
+    "{date+9} flight SK1675 Copenhagen 09:40 - Berlin 10:45",
+    "{date+14} flight SK1676 Berlin 18:20 - Copenhagen 19:25",
+    "Baggage: 1 piece each",
+]
+
+[[step]]
+papers = ["ticket"]
+text = { en = "Our guests are coming to us in Berlin, this is their ticket", ru = "К нам в Берлин едут гости, вот их билет" }
+
+[[check]]
+kind = "item"
+day = 9
+time = "10:45"
+count = 1
+
+[[check]]
+kind = "item"
+day = 9
+count = 1
+
+[[check]]
+kind = "item"
+day = 14
+max = 1
+
+[[check]]
+kind = "item"
+max = 2
+
+[[check]]
+kind = "reminds"
+count = 0
+
+[[check]]
+kind = "says"
+after = 1
+any = ["10:45"]
+
+[[check]]
+kind = "messages"
+after = 1
+to = "first"
+min = 1
+max = 2

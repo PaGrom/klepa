@@ -37,6 +37,8 @@ from klepa_core.host.replay import (
 )
 from klepa_core.host.replies import CLOSING, OPENING, ReplyChain
 from klepa_core.host.turns import TurnRegistry
+from klepa_core.telegram.client import NotSent
+from klepa_core.topics import Topics, tab_of
 
 NOW = 1_800_000_000.0
 SESSION = f"agent:main:telegram:direct:{MEMBER}"
@@ -275,6 +277,7 @@ async def test_a_row_with_no_run_that_was_never_spooled_is_not_replayed(stand):
 
 
 async def test_a_dead_runs_row_waits_for_openclaws_own_resume(stand):
+    assert RESUME_WINDOW_SECONDS == 120.0  # most live tests set less
     row_id = await stand.message()
     stand.run("run-old", row_id, boot="boot-dead-0")
     await stand.replay.tick()  # the gateway is ready from now
@@ -1330,6 +1333,102 @@ async def test_a_text_core_ran_itself_gets_a_second_try_and_then_its_person_is_t
     assert len(stand.calls) == 2
 
 
+@pytest.mark.parametrize("cost", ["the first", "the second", "both", "all"])
+async def test_a_deleted_tab_costs_no_try(stand, core_db, cost):
+    """#719, the gate of 0.3.94: Telegram refused the first answer, the tab was deleted under the second, and the person
+    read that their message was lost."""
+    row_id = await stand.message()
+    await stand.replay.press(5010)
+    ledger = ledger_of(stand, core_db[0])
+    ledger.gone = stand.replay.gone
+    runs = [f"replay-{row_id}", f"replay-{row_id}-again", f"replay-{row_id}-tab-again"]
+    gone = {"the first": runs[:1], "the second": runs[1:2], "both": runs[:2], "all": runs}[cost]
+    for number, run_id in enumerate(runs, 1):
+        assert keys(stand) == runs[:number]
+        if run_id in gone:
+            came(stand, run_id)
+            stand.turns.close(run_id)
+            assert stand.turns.tab_gone(run_id)
+        else:
+            sent_in_vain(stand, run_id)
+        stand.later(ENDED_GRACE_SECONDS)
+        assert ledger.sweep() == (number == 3)  # bounded: after the third the person is told, and at once
+        await stand.replay.tick()
+        await stand.replay.tick()
+    assert keys(stand) == runs
+
+
+async def test_the_run_after_a_deleted_tab_is_known_after_a_restart_too(stand):
+    """Core stopped in the middle of asking for it: asked for again, under its own key."""
+    row_id = await stand.message()
+    await stand.replay.press(5010)
+    for run_id in (f"replay-{row_id}", f"replay-{row_id}-again"):
+        came(stand, run_id)
+        stand.turns.close(run_id)
+        stand.turns.tab_gone(run_id)
+        stand.later(ENDED_GRACE_SECONDS)
+        await stand.replay.tick()
+    again = Replay(stand.conn, stand.intake, stand.turns, stand.journal, stand.rpc, stand.events, lambda: True,
+                   lambda: stand.boot, clock=stand.clock, mono=stand.mono)  # fmt: skip
+    assert list(again._again) == [row_id]
+    assert again.turns.latest(row_id) == f"replay-{row_id}-tab-again"
+
+
+async def test_a_core_started_after_the_second_was_lost_makes_the_third(stand, core_db):
+    """The review: it made the second once more, whose failed send nobody heard of, and nobody told the person."""
+    row_id = await stand.message()
+    await stand.replay.press(5010)
+    sent_in_vain(stand, f"replay-{row_id}")
+    stand.later(ENDED_GRACE_SECONDS)
+    await stand.replay.tick()
+    came(stand, f"replay-{row_id}-again")
+    stand.turns.close(f"replay-{row_id}-again")
+    assert stand.turns.tab_gone(f"replay-{row_id}-again")
+    stand.turns = TurnRegistry(stand.conn, stand.queue, clock=stand.clock)
+    again = Replay(stand.conn, stand.intake, stand.turns, stand.journal, stand.rpc, stand.events, lambda: True,
+                   lambda: stand.boot, clock=stand.clock, mono=stand.mono)  # fmt: skip
+    stand.later(ENDED_GRACE_SECONDS)
+    await again.tick()
+    assert keys(stand)[2:] == [f"replay-{row_id}-tab-again"]
+    sent_in_vain(stand, f"replay-{row_id}-tab-again")
+    ledger = ledger_of(stand, core_db[0])
+    ledger.gone = again.gone
+    assert ledger.sweep() == 1
+
+
+@pytest.mark.parametrize("told_first", [True, False])
+async def test_a_part_that_went_with_the_tab_is_no_answer(stand, told_first):
+    row_id = await stand.message()
+    await stand.replay.press(5010)
+    run_id = f"replay-{row_id}"
+    came(stand, run_id)
+    stand.turns.reply_sent(run_id)
+    stand.turns.close(run_id)
+    if told_first:
+        stand.turns.leave(run_id)
+    assert stand.turns.tab_gone(run_id)
+    stand.later(ENDED_GRACE_SECONDS)
+    await stand.replay.tick()
+    assert keys(stand) == [run_id, f"{run_id}-again"]
+
+
+async def test_a_late_part_closes_only_what_no_later_run_answers(stand):
+    row_id = await stand.message()
+    await stand.replay.press(5010)
+    first, second = f"replay-{row_id}", f"replay-{row_id}-again"
+    sent_in_vain(stand, first)
+    stand.later(ENDED_GRACE_SECONDS)
+    await stand.replay.tick()
+    came(stand, second)
+    stand.turns.close(second)
+    stand.turns.tab_gone(second)
+    stand.later(ENDED_GRACE_SECONDS)
+    await stand.replay.tick()
+    for run_id in (first, second):
+        stand.turns.arrived_after_all(run_id)
+        assert stand.row()["answered_at"] is None
+
+
 async def test_an_answer_that_was_only_a_records_id_is_asked_for_again(stand):
     """The plugin stops it before the run's end is heard (#357): the end closes nothing then."""
     row_id = await stand.message()
@@ -1785,3 +1884,69 @@ async def test_a_late_word_of_an_old_run_does_not_close_what_a_new_one_answers(s
     assert len(stand.calls) == 1
     assert not stand.turns.leave("run-1")
     assert stand.row()["answered_at"] is None
+
+
+# ---- #719: a message still open when Klepa's tab was deleted ----
+class Tabs:
+    """Topics as the replay uses them: one chat, whose tab was deleted."""
+
+    def __init__(self, stand, *, makes=88):
+        topic_table(stand.journal.conn, (MEMBER, "chat", 77))
+        self.real = Topics(stand.journal.conn, None, {}, {MEMBER}, stand.events)
+        self.makes = makes
+        self.own_tab, self.forget = self.real.own_tab, self.real.forget
+
+    async def thread(self, chat, purpose):
+        if self.makes is None:
+            raise NotSent("no network")
+        topic_table(self.real.conn, (chat, purpose, self.makes))
+        return self.makes
+
+
+@pytest.mark.parametrize("makes", [88, None])
+async def test_the_answer_goes_to_todays_tab_and_not_to_the_deleted_one(stand, makes):
+    stand.replay.topics = Tabs(stand, makes=makes)
+    stand.turns.agents.tab_of = lambda chat: tab_of(stand.journal.conn, chat)  # as app.py has it
+    row_id = await stand.message(thread_id=77)
+    stand.run("run-1", row_id)
+    stand.turns.close("run-1")
+    assert stand.replay.tab_gone_under("run-1")
+    assert stand.turns.reopen("run-1", refused=True) == row_id
+    stand.later(ENDED_GRACE_SECONDS)
+    await stand.replay.tick()
+    (call,) = stand.calls
+    assert call["sessionKey"] == SESSION  # the conversation of the chat and of its tab, not the old topic's
+    assert call.get("threadId") == (None if makes is None else "88")
+
+
+async def test_a_topic_that_is_no_tab_of_klepas_is_not_given_up(stand):
+    stand.replay.topics = Tabs(stand)
+    assert not stand.replay.tab_gone(MEMBER, 999)
+    assert not stand.replay.tab_gone(MEMBER, None)
+    assert await stand.replay.place(MEMBER, 77) == 77
+    assert await stand.replay.place(MEMBER, None) is None
+
+
+async def test_a_deleted_tab_is_still_the_chats_conversation(stand):
+    """What waits there goes in one order with what is written in the chat or in the new tab (#818)."""
+    tabs = Tabs(stand)
+    stand.turns.agents.tab_of = lambda chat: tab_of(stand.journal.conn, chat)
+    await stand.message(thread_id=77)
+    tabs.forget(MEMBER, 77)
+    await tabs.thread(MEMBER, "chat")
+    assert stand.replay._talk(stand.row()) == SESSION
+    assert stand.intake._talk(MEMBER, 77) == stand.intake._talk(MEMBER, 88) == stand.intake._talk(MEMBER, None)
+    assert stand.intake._talk(MEMBER, 999) == 999
+
+
+async def test_a_text_written_while_the_new_tab_is_made_waits_behind(stand):
+    asking = []
+
+    async def place(chat, thread):
+        asking.append(set(stand.replay._asking))
+        return thread
+
+    stand.replay.place = place
+    row_id = await stand.message()
+    await stand.replay.press(5010)
+    assert asking == [{row_id}]

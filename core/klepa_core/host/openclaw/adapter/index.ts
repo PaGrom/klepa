@@ -3400,8 +3400,10 @@ export function hookHandlers(
         const ordinary = text(event?.runId ?? ctx?.runId) === undefined && SEND_REFUSED.test(String(event?.error));
         const failed = failedReply(runId, content);
         if (failed !== undefined) failed.failed = true;
-        const refused = whole === true && ordinary ? true : undefined;
-        await retries.send(link, "turn_sent", { run_id: runId, success: false, one_message: whole, refused });
+        // #719: the tab was deleted. Whatever of the answer went there is gone with it
+        const gone = ordinary && String(event?.error).includes("message thread not found") ? true : undefined;
+        const refused = (whole === true && ordinary) || gone === true ? true : undefined;
+        await retries.send(link, "turn_sent", { run_id: runId, success: false, one_message: whole, refused, topic_gone: gone });
       } catch (error) {
         warn(`turn_sent: ${why(error)}`);
       }

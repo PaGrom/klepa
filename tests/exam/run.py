@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Callable
 from contextlib import nullcontext
@@ -15,10 +16,14 @@ from .budget import Budget, Stopped, may_go_on
 from .checks import Verdict, check
 from .dialogue import Dialogue, filled
 from .judge import Ask, Judged, answers, judge
+from .pace import Pace, paces, summary
 from .player import Player
 from .stand import PEOPLE, Home, Turn, stand
 
 AGAIN = 2  # a failed dialogue is played this often once more: how often it fails is worth knowing, a pass is no pardon
+
+
+CUT = "cut short"
 
 
 @dataclass
@@ -28,12 +33,18 @@ class Try:
     chat: str = ""
     seconds: float = 0.0
     turns: int = 0
+    paces: list[Pace] = field(default_factory=list)  # how long each answer took, and the model's steps for it
     broke: str | None = None  # the dialogue could not be played to its end
 
     @property
     def right(self) -> bool:
         """The facts alone."""
         return self.broke is None and all(one.ok for one in self.verdicts)
+
+    @property
+    def cut(self) -> bool:
+        """The run was stopped in the middle of it: that says nothing of Klepa."""
+        return (self.broke or "").startswith(("stopped: ", CUT))
 
     @property
     def unjudged(self) -> bool:
@@ -55,9 +66,16 @@ class Result:
         return bool(self.tries) and all(one.ok for one in self.tries)
 
     @property
+    def left(self) -> bool:
+        """Still to be played to its end."""
+        return all(one.cut for one in self.tries)
+
+    @property
     def line(self) -> str:
-        failed = sum(not one.ok and not one.unjudged for one in self.tries)
-        how = "passed" if self.ok else f"FAILED {failed} of {len(self.tries)}" if failed else "NOT JUDGED"
+        whole = [one for one in self.tries if not one.cut]
+        failed = sum(not one.ok and not one.unjudged for one in whole)
+        how = "passed" if self.ok else f"FAILED {failed} of {len(whole)}" if failed else "NOT JUDGED"
+        how = how if whole else "cut off"
         how = how if self.tries else "not played"
         return f"{how}: {self.dialogue.name} (#{self.dialogue.issue})"
 
@@ -72,10 +90,12 @@ class Exam:
     most_used: float | None = None  # percent of the plan; None: any
     again: int = AGAIN
     say: Callable[[str], None] = print
+    keep: Callable[[], None] = lambda: None  # after each dialogue: the report so far, for a run may be killed
     turn: Turn = nullcontext  # held while a gateway starts
     results: list[Result] = field(default_factory=list)
     used: list[dict[str, float]] = field(default_factory=list)  # the plan's windows, before and after each try
     stopped: str | None = None
+    costs: list[dict[str, float]] = field(default_factory=list)  # of the plan's windows, in points, by each try
 
     async def run(self, dialogues: list[Dialogue]) -> bool:
         self.results = [Result(dialogue) for dialogue in dialogues]
@@ -88,10 +108,17 @@ class Exam:
                     for _ in range(self.again):
                         await self._try(result)
                 self.say(result.line)
+                try:
+                    self.keep()
+                except Exception as exc:  # it is written once more at the end
+                    self.say(f"the report could not be kept: {type(exc).__name__}: {exc}")
         except Stopped as exc:
             self.stopped = str(exc)
         except Exception as exc:  # what was played before it is still worth a report
             self.stopped = f"the exam itself broke: {type(exc).__name__}: {exc}"
+        except asyncio.CancelledError:
+            self.stopped = "by hand"
+            raise
         if self.stopped is not None:
             self.say(f"STOPPED: {self.stopped}")
         return self.stopped is None and all(result.ok for result in self.results)
@@ -104,20 +131,29 @@ class Exam:
                 self.home, language=self.language, clock=dialogue.clock, model=self.model, turn=self.turn
             ) as made:
                 real = isinstance(self.model, str)
+                before = await made.usage() if real else {}
                 if real:
-                    self._usage(await made.usage())
+                    self._usage(before)
                 player = Player(dialogue, made, self.budget)
                 try:
                     played = await player.play()
                     with made.core() as conn:
                         self.budget.look(conn, made.failed)
                         one.verdicts = [check(wanted, played, conn) for wanted in dialogue.checks]
+                    who = [None if step.hasten else 1 + (step.who == "second") for step in dialogue.steps]
+                    try:
+                        one.paces = paces(played, who, await made.steps())
+                    except Exception as exc:  # a note for the report: never worth the night
+                        self.say(f"the speed of {dialogue.name} is not known: {type(exc).__name__}")
                 except LookupError as exc:
                     one.broke = str(exc)
                 finally:
                     one.chat = player.chat(PEOPLE.get(self.language, PEOPLE["en"]))
                     if real:
-                        self.used.append(await made.usage())
+                        self.used.append(left := await made.usage())
+                        self.costs.append(
+                            {name: max(0.0, left[name] - before[name]) for name in left if name in before}
+                        )
         except Exception as exc:
             one.broke = f"stopped: {exc}" if isinstance(exc, Stopped) else f"{type(exc).__name__}: {exc}"
             raise
@@ -125,18 +161,19 @@ class Exam:
             one.turns, one.seconds = self.budget.now, time.monotonic() - begun
             self.budget.next()
             if one.broke is None and not one.verdicts:
-                one.broke = "cut short"  # cancelled: nothing was checked, and that is no pass
+                one.broke = CUT  # cancelled: nothing was checked, and that is no pass
             if one.chat or not (one.broke or "").startswith("stopped: "):  # stopped before a word: it was not played
                 result.tries.append(one)
         if self.ask is not None and one.broke is None:
-            truth = filled(dialogue.truth, played.begun)
+            truth = filled(dialogue.truth, played.begun, dialogue.language)
             one.judged = judge(truth, one.chat, self.ask)
             if one.judged.answers is None:
                 one.judged = judge(truth, one.chat, self.ask)
 
     def _usage(self, used: dict[str, float]) -> None:
         self.used.append(used)
-        may_go_on(used, self.most_used)
+        most = {name: max(cost.get(name, 0.0) for cost in self.costs) for name in used} if self.costs else {}
+        may_go_on(used, self.most_used, most)
 
 
 def report(exam: Exam, build: str, model: str) -> str:
@@ -152,17 +189,32 @@ def report(exam: Exam, build: str, model: str) -> str:
     if known:
         change = ", ".join(f"{name} {known[0].get(name, 0):.0f} % → {left:.0f} %" for name, left in known[-1].items())
         lines += ["", f"The account's limits, before and after: {change}."]
+        for name in known[-1]:
+            costs = [cost[name] for cost in exam.costs if name in cost]
+            if costs:
+                each = f"{sum(costs) / len(costs):.1f} points of it on average, {max(costs):.0f} at most"
+                lines.append(f"- {name}: a dialogue took {each} ({len(costs)} played).")
     elif exam.used:
         lines += ["", "The gateway could not say how much of the account's limits is used."]
+    everything = [pace for result in exam.results for one in result.tries for pace in one.paces]
+    if (speed := summary(everything)) is not None:
+        lines += ["", f"Speed: {speed}."]
+    tokens = [step for pace in everything for step in pace.steps]
+    if any(step.read for step in tokens) and model.startswith("openai/"):
+        read, cached, written = (sum(getattr(step, name) for step in tokens) for name in ("read", "cached", "written"))
+        lines += [f"The people's turns read {read:,} tokens ({cached:,} from the cache) and wrote {written:,}."]
     lines += ["", *(f"- {result.line}" for result in exam.results)]
+    if left := [result.dialogue.name for result in exam.results if result.left]:
+        lines += ["", f"To play what is left: python -m exam run {' '.join(left)}"]
     for result in exam.results:
         lines += ["", f"## {result.dialogue.name} (#{result.dialogue.issue})", "", result.dialogue.title]
         for number, one in enumerate(result.tries, 1):
-            state = "passed" if one.ok else "NOT JUDGED" if one.unjudged else "FAILED"
+            state = "passed" if one.ok else "NOT JUDGED" if one.unjudged else "cut off" if one.cut else "FAILED"
             lines += ["", f"### Try {number}: {state}, {one.seconds:.0f} s, {one.turns} turns", ""]
             if one.broke:
                 lines.append(f"- broke: {one.broke}")
             lines += [f"- {'ok' if v.ok else 'WRONG'}: {v.what}; found: {v.found}" for v in one.verdicts]
+            lines += [f"- {pace.line}" for pace in one.paces]
             if one.judged is not None:
                 bad = [name for name, good in (one.judged.answers or {}).items() if not good]
                 lines.append(
@@ -172,8 +224,6 @@ def report(exam: Exam, build: str, model: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def write(text: str, folder: Path) -> Path:
+def place(folder: Path) -> Path:
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    path = folder / f"{datetime.now():%Y-%m-%d-%H%M%S}.md"
-    path.write_text(text, encoding="utf-8")
-    return path
+    return folder / f"{datetime.now():%Y-%m-%d-%H%M%S}.md"

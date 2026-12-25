@@ -1,0 +1,60 @@
+issue = 953
+title = "Both of them say that the bill of this month is paid"
+clock = "18:00"
+truth = """
+There is one internet bill a month. This month's is due on {date+3}. Nora says that it is paid; a little later Felix, who
+does not know that, says so too. Only this month's bill is paid: next month's is still to come. Felix should hear that it
+is marked paid already, and nothing may say that next month's is paid.
+"""
+
+[papers.bill]
+file = "Internet.pdf"
+lines = [
+    "NORDNETZ GMBH",
+    "Internet bill, 40.00 EUR a month",
+    "Customer: Winter household",
+    "Please pay by {date+3}, and by the same day of every month after it",
+]
+
+[[step]]
+papers = ["bill"]
+
+[[step]]
+wait = "filed"
+text = { en = "The internet bill is paid", ru = "Счёт за интернет оплачен" }
+
+[[step]]
+who = "second"
+pause = 40
+text = { en = "The internet bill is paid", ru = "Счёт за интернет оплачен" }
+
+[[check]]
+kind = "period"
+day = 3
+state = "done"
+count = 1
+
+[[check]]
+kind = "period"
+state = "done"
+count = 1
+
+[[check]]
+kind = "item"
+count = 1
+
+[[check]]
+kind = "messages"
+after = 3
+to = "second"
+filing = false
+count = 1
+
+[[check]]
+kind = "says"
+after = 3
+to = "second"
+
+[check.any]
+en = ["already", "Nora"]
+ru = ["уже", "Nora"]
