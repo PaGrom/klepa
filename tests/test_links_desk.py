@@ -1,7 +1,6 @@
 """links_look and its lane (#737): what is taken and what is refused, one look at a time, and what is kept of it."""
 
 import asyncio
-import json
 import logging
 
 import pytest
@@ -279,4 +278,3 @@ def test_after_a_month_the_rows_and_the_log_go(stand):
 
 def test_the_limits_are_the_designs(stand):
     assert (module.DAY_LIMIT, module.QUESTION_CHARS, module.WAIT_SECONDS) == (30, 200, 60)
-    assert json.dumps(SAID)

@@ -25,7 +25,7 @@ def look(conn, address, at, *, person="member", message=None):
     row = conn.execute(
         "INSERT INTO host_message(kind, chat_id, message_id, sender_id, date, created_at) "
         "VALUES ('text', ?, ?, ?, 1, 1)",
-        (MEMBER, message or int(at), MEMBER),
+        (MEMBER, message or int(at), MEMBER if person == "member" else OWNER),
     ).lastrowid
     conn.execute(
         "INSERT INTO link_look(person_id, chat_id, host_message_id, link, address, created_at, ended_at, ending) "
@@ -120,13 +120,23 @@ async def test_a_reply_to_their_own_message(family, how):
         await send(family, marked(A, A), A, message_id=3)
         family[0].keeps_links = lambda sender: True
     quoted = marked(A, A) | {"message_id": 3, "from": {"id": MEMBER}}
-    if how == "with its links":
-        quoted.pop("entities")  # the journal is enough
     await send(family, {"text": "what is it?", "reply_to_message": quoted}, "what is it?")
     assert meant(family) == [A]
 
 
+async def test_a_reply_to_a_message_they_changed_since(family):
+    """The person sees it as it is now, and Core's journal has it as it was."""
+    await send(family, marked(A, A), A, message_id=3)
+    for now, links in ((marked(C, C), [C]), ({"text": "never mind"}, [])):
+        quoted = now | {"message_id": 3, "from": {"id": MEMBER}}
+        await send(
+            family, {"text": "what is it?", "reply_to_message": quoted}, "what is it?", message_id=10 + len(links)
+        )
+        assert meant(family, 10 + len(links)) == links
+
+
 async def test_a_reply_to_their_own_photo(family):
+    """Of an album Telegram may show a part without the words: the journal has them."""
     await photo(family, marked(A, A, key="caption"), message_id=3)
     quoted = {"message_id": 3, "from": {"id": MEMBER}}
     await send(family, {"text": "what is it?", "reply_to_message": quoted}, "what is it?")
@@ -142,8 +152,6 @@ async def test_a_plain_question_means_the_last_look_for_an_hour(family):
     assert meant(family, now=NOW - 60 + 3599) == [B]
     assert meant(family, now=NOW - 60 + 3601) == []
     look(family[1], D, NOW - 5, person="owner", message=77)
-    assert meant(family) == [B]
-    look(family[1], None, NOW - 4, message=78)  # its address is gone
     assert meant(family) == [B]
     look(family[1], C, NOW - 3, message=79)
     assert meant(family) == [C]
@@ -163,6 +171,34 @@ async def test_a_plain_message_in_a_topic_answers_nothing(family):
 async def test_a_photo_without_a_link_may_ask_about_the_last_one(family):
     await photo(family, {"caption": "like this one?"})
     assert meant(family) == [B]
+
+
+@pytest.mark.parametrize(("raw", "still"), [(marked(C, C), []), (None, []), ({"text": "thanks"}, [B])])
+async def test_a_link_sent_since_the_last_look_is_what_they_mean(family, raw, still):
+    """It was refused, or not asked about, or Core could not read the message: B is not it any more."""
+    await send(family, raw, "some words", message_id=9)
+    await send(family, {"text": "how much is it?"}, "how much is it?")
+    assert meant(family) == still
+
+
+async def test_a_press_since_the_last_look_changes_nothing(family):
+    a_press(family, 9)
+    await send(family, {"text": "how much is it?"}, "how much is it?")
+    assert meant(family) == [B]
+
+
+async def test_a_text_that_came_with_the_message_looked_at_is_no_newer_one(family):
+    await photo(family, marked(C, C, key="caption"), message_id=5)
+    await send(family, marked(D, D), D, message_id=6)
+    join(family, 6, 5)
+    row = family[1].execute("SELECT id FROM host_message WHERE message_id = 5").fetchone()[0]
+    family[1].execute(
+        "INSERT INTO link_look(person_id, chat_id, host_message_id, link, address, created_at) "
+        "VALUES ('member', ?, ?, 1, ?, ?)",
+        (MEMBER, row, C, NOW - 5),
+    )
+    await send(family, {"text": "how much is it?"}, "how much is it?")
+    assert meant(family) == [C]
 
 
 # --- not known: never B ---
@@ -186,15 +222,19 @@ async def test_several_forwards_made_one(family):
     assert meant(family) == []
 
 
-async def test_a_press(family):
+def a_press(family, message_id):
     _, conn, journal, _, _ = family
     press = {"id": "p", "data": "x", "from": {"id": MEMBER}, "message": {"message_id": 5, "links": [A]}}
     journal.append_batch([{"update_id": 7, "callback_query": press}], "t")
     conn.execute(
         "INSERT INTO host_message(source_update_id, kind, chat_id, message_id, sender_id, date, created_at) "
-        "VALUES (7, 'text', ?, 10, ?, 1, 1)",
-        (MEMBER, MEMBER),
+        "VALUES (7, 'text', ?, ?, ?, 1, 1)",
+        (MEMBER, message_id, MEMBER),
     )
+
+
+async def test_a_press(family):
+    a_press(family, 10)
     assert meant(family) == []
 
 

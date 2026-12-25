@@ -9,7 +9,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ..host.queue import PART_STRIDE
-from ..journal import InboundJournal
+from ..journal import InboundJournal, is_press
 from .sent import MAX_LINKS, links_of
 
 LAST_SECONDS = 3600.0  # how long "and how much is it?" means the link looked at last
@@ -29,7 +29,7 @@ class AskedLinks:
             return own[:MAX_LINKS]
         if answering := [message for message in messages if message.get("answers")]:
             return self._replied(telegram_id, chat_id, answering[0])
-        return self._last(person_id)
+        return self._last(person_id, telegram_id, chat_id, row_id)
 
     def _answered(self, telegram_id: int, chat_id: int, row_id: int) -> list[dict[str, Any]]:
         """The messages the row stands for, in the order sent: its own, and the texts that came with its files. By the
@@ -41,17 +41,18 @@ class AskedLinks:
         ).fetchall()
         found = []
         for row in sorted(rows, key=lambda row: int(row["message_id"]) % PART_STRIDE):
-            updates = [row["source_update_id"]] if row["kind"] == "text" else self._files(int(row["id"]))
-            found += [self._journaled(update) for update in updates]
+            found += [self._journaled(update) for update in self._updates(row)]
         return found
 
-    def _files(self, row_id: int) -> list[Any]:
+    def _updates(self, row: sqlite3.Row) -> list[Any]:
+        if row["kind"] == "text":
+            return [row["source_update_id"]]
         rows = self.conn.execute(
             "SELECT a.update_id FROM host_message_item i LEFT JOIN arrival a ON a.ingest_key = i.arrival_key "
             "WHERE i.host_message_id = ? ORDER BY i.position",
-            (row_id,),
+            (row["id"],),
         )
-        return [row["update_id"] for row in rows]
+        return [item["update_id"] for item in rows]
 
     def _journaled(self, update_id: Any) -> dict[str, Any]:
         """Never a press's: its message is Klepa's, with the button."""
@@ -60,10 +61,17 @@ class AskedLinks:
         return message if isinstance(message, dict) else {}
 
     def _replied(self, telegram_id: int, chat_id: int, message: dict[str, Any]) -> list[str]:
-        """Only of a message the person sent themself. A file's journal does not say which it answers."""
+        """Only of a message the person sent themself. Telegram's copy has it as it is now, changed since perhaps. An
+        album's part may lack the words there, and the journal has them. Of a file Core does not know what it answers."""
         copy = message.get("reply_to_message")
-        if not isinstance(copy, dict) or type(target := copy.get("message_id")) is not int:
+        if (
+            not isinstance(copy, dict)
+            or type(target := copy.get("message_id")) is not int
+            or not _of(copy, telegram_id)
+        ):
             return []
+        if "text" in copy or "caption" in copy:
+            return links_of(copy)
         rows = self.conn.execute(
             "SELECT source_update_id FROM host_message WHERE chat_id = ? AND message_id = ? AND kind = 'text' "
             "UNION ALL SELECT update_id FROM arrival WHERE chat_id = ? AND message_id = ?",
@@ -72,15 +80,29 @@ class AskedLinks:
         for known in (self._journaled(row[0]) for row in rows):
             if isinstance(known.get("links"), list) and _of(known, telegram_id):
                 return [str(link) for link in known["links"]]
-        return links_of(copy) if _of(copy, telegram_id) else []
+        return []
 
-    def _last(self, person_id: str) -> list[str]:
-        row = self.conn.execute(
-            "SELECT address FROM link_look WHERE person_id = ? AND address IS NOT NULL AND created_at > ? "
-            "ORDER BY created_at DESC, id DESC LIMIT 1",
+    def _last(self, person_id: str, telegram_id: int, chat_id: int, row_id: int) -> list[str]:
+        """The link looked at last, unless the person sent since then a link nobody looked at, or a message whose links
+        are not known: they mean that one."""
+        last = self.conn.execute(
+            "SELECT address, host_message_id FROM link_look WHERE person_id = ? AND address IS NOT NULL "
+            "AND created_at > ? ORDER BY created_at DESC, id DESC LIMIT 1",
             (person_id, self.clock() - LAST_SECONDS),
         ).fetchone()
-        return [] if row is None else [str(row["address"])]
+        if last is None:
+            return []
+        since = self.conn.execute(
+            "SELECT id, kind, source_update_id FROM host_message WHERE chat_id = ? AND sender_id = ? AND id > ? "
+            "AND id != ? AND COALESCE(joined_to, 0) NOT IN (?, ?)",
+            (chat_id, telegram_id, last["host_message_id"], row_id, last["host_message_id"], row_id),
+        ).fetchall()
+        for update in (update for row in since for update in self._updates(row)):
+            if update is not None and is_press(self.journal.get(int(update))):
+                continue
+            if self._journaled(update).get("links") != []:
+                return []
+        return [str(last["address"])]
 
 
 def _of(message: dict[str, Any], telegram_id: int) -> bool:

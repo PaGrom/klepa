@@ -3517,7 +3517,7 @@ flowchart TD
     B -->|yes, but there was no look| R
     B -->|no| K{are the links of the<br/>message known?}
     K -->|no| R[refused, with the reason:<br/>she asks for a few words]
-    K -->|yes| W["the link of that number: the message's own;<br/>else of their own message it answers;<br/>else, if it answers none, the last look's, for an hour"]
+    K -->|yes| W["the link of that number: the message's own;<br/>else of their own message it answers;<br/>else, if it answers none, the last look's, for an hour,<br/>unless a newer link came since"]
     W -->|none| R
     W --> Q{may it be opened, and fewer<br/>than 30 looks since yesterday?}
     Q -->|no| R
@@ -3530,7 +3530,8 @@ flowchart TD
 ```
 
 - **The numbers** follow the message as it was sent: a photo's caption and a text that came with it count together, a repeat counts again, and a bare name like `readme.md` does not count beside a full address. If the links of any part are not known, no number means anything.
-- **Whose links.** Of the person's own message, one they forwarded too. A reply to a message of Klepa's lends no link.
+- **Whose links.** Of the person's own message, one they forwarded too. Of a message they answer, as it is now, if they changed it since. A reply to a message of Klepa's lends no link.
+- **The last look's link** is meant only while no newer message of theirs has a link, or has links Core does not know: after a link that was refused, "how much is it?" is not about the one before.
 - **After a restart** a look that was open is not begun again; the row ends as `stopped`.
 - **What is kept** (`link_look`, schema 60): who, the message, the number, when, how it ended, for 30 days. The question goes when the look has ended, the address after a day (the lane clears them every hour). A snapshot holds the addresses of its day for as long as it is kept, up to a year, those only asked about too.
 
