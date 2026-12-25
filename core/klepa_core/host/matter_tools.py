@@ -38,6 +38,7 @@ from ..recurrence import (
 from ..reminders import (
     EVERY,
     MAX_REPEATS,
+    WEEKDAYS,
     QuietHours,
     ReminderRefused,
     Reminders,
@@ -739,11 +740,38 @@ class _Entry:
         return (self.until_done, self.every if self.until_done else None, self.times if self.until_done else None)
 
 
+# a date with the weekday the person named, before or after it (#902)
+_WITH_WEEKDAY = re.compile(r"(?:([a-z]+),?\s+)?(\d{4}-\d\d-\d\d)(?:,?\s+\(?([a-z]+)\)?)?", re.IGNORECASE)
+_BY_WEEKDAY = {name.lower(): day for day, long in enumerate(WEEKDAYS) for name in (long, long[:3])}
+
+
+def day_given(value: object) -> tuple[date, int | None]:
+    """A day as the model writes it, and the weekday beside it (0 is Monday), if any. ValueError: it is no day."""
+    if (found := _WITH_WEEKDAY.fullmatch(str(value))) is None or not (found[1] or found[3]):
+        return date.fromisoformat(str(value)), None
+    if found[1] and found[3]:
+        raise ValueError("two weekdays")
+    named = _BY_WEEKDAY.get((found[1] or found[3]).lower())
+    if named is None:
+        raise ValueError("no weekday")
+    return date.fromisoformat(found[2]), named
+
+
 def _day(value: object, name: str) -> date:
+    """The day of a field. One that is not the weekday beside it is refused before anything is changed (#902): which of
+    the two is wrong only the person's words say, so both days next to it are named."""
     try:
-        return date.fromisoformat(str(value))
+        day, named = day_given(value)
     except ValueError:
-        raise ToolRefused(f"{name} must be YYYY-MM-DD") from None
+        raise ToolRefused(f"{name} must be YYYY-MM-DD, a weekday beside it in English, like Fri") from None
+    if named is None or named == day.weekday():
+        return day
+    before = day - timedelta(days=(day.weekday() - named) % 7)
+    raise ToolRefused(
+        f"{name}: {day} is a {WEEKDAYS[day.weekday()]}, not a {WEEKDAYS[named]}. The {WEEKDAYS[named]}s next to it: "
+        f"{before}, {before + timedelta(days=7)}. Take the one they mean; if they named the date itself, leave the "
+        "weekday out and tell them which it is"
+    )
 
 
 class _Clock(NamedTuple):
@@ -2352,8 +2380,9 @@ PLAN_TOOL = Tool(
         },
         "date": {
             "type": "string",
-            "description": "YYYY-MM-DD. None given: ask when, once, with offer_answers by day (Tonight / Tomorrow / "
-            "At the weekend); never ask for an hour the thing does not have. New repeat: its first day",
+            "description": "YYYY-MM-DD; a weekday they named goes first: Fri YYYY-MM-DD. None given: ask when, once, "
+            "with offer_answers by day (Tonight / Tomorrow / At the weekend); never ask for an hour the "
+            "thing does not have. New repeat: its first day",
         },
         "time": {
             "type": "string",
@@ -2366,7 +2395,7 @@ PLAN_TOOL = Tool(
         "todo": {"type": "boolean"},
         "kind": {
             "type": "string",
-            "description": "event for what happens (a visit, a flight, a course of pills), due for what must be done "
+            "description": "event for what happens (a visit, a course of pills), due for what must be done "
             "by a day (a bill, a renewal), task for a to-do with no real day; left out, due for a "
             "to-do, else event",
         },
@@ -2379,7 +2408,7 @@ PLAN_TOOL = Tool(
         "night": {"type": "boolean"},
         "remind": {"type": "array", "items": REMIND_ENTRY},
         "nudge": {"type": "boolean", "description": "A bill: reminded two days before and each morning till paid"},
-        "in_summary": {"type": "boolean", "description": "false: not in summaries"},
+        "in_summary": {"type": "boolean"},
         "period": {
             "type": "object",
             "description": "A bill's period from its document; new: true for another one beside a paid one",
