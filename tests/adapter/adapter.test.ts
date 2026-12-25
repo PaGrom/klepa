@@ -2175,8 +2175,18 @@ test("a change that went as asked with no answer beside it says so once a run, w
     assert.equal(told("miss-1", "miss-a", { status: "not_set" }), undefined); // nothing to tell: it had to be answered after
     assert.equal(told("miss-1", "miss-a", ASKED, true), undefined);
     assert.equal(told("miss-1", "miss-a", ASKED, false, "memory_get"), undefined);
-    const first = told("miss-1", "miss-a")!.result;
-    assert.deepEqual(first.content.map((part) => part.text), [JSON.stringify(ASKED), NEXT_TIME]);
+    const written = '{"as_asked": true, "status": "planned", "id": 12345678901234567890, "say": "a } and \\"}\\""}\n';
+    const answer = { content: [{ type: "text", text: written }, { type: "text", text: "more" }], details: {} };
+    const event = { toolCallId: "miss-a", toolName: "klepa__plan", isError: false, result: answer };
+    const { result: first } = toolResult(event, { sessionKey, runId: "miss-1" }) as {
+      result: { content: { text: string }[]; terminate?: boolean };
+    };
+    // one JSON value still, with every word of Core's as it was written, spaces and a long number too
+    assert.equal(first.content.length, 2);
+    const [text, more] = first.content.map((part) => part.text);
+    assert.deepEqual(JSON.parse(text!), { ...JSON.parse(written), hint: NEXT_TIME });
+    assert.ok(text!.startsWith(written.trimEnd().slice(0, -1)));
+    assert.equal(more, "more");
     assert.equal(first.terminate, undefined); // the run goes on, or it would end in silence
     assert.equal(told("miss-1", "miss-b"), undefined); // once
     step(["miss-c", "klepa__plan"], ["miss-d", "klepa__plan"]);
