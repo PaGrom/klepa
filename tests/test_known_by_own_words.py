@@ -1,0 +1,154 @@
+"""#743: a thing Klepa wrote down in words of her own ("Departure" for "my plane") is known by the person's words of the
+message it was made with too, so a removal of several by name takes it along. In doubt it is asked about, as before."""
+
+import pytest
+
+from helpers import MEMBER, OWNER
+from klepa_core.host.tools import ToolRefused
+from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture box needs)
+from test_plan_tools import box  # noqa: F401  (box is a fixture)
+
+FOUR = "Tomorrow: my plane at 3, the oven at 5, the dentist at 10 and the gas meter in the evening"
+TEXTS = ("Departure, 03:00", "Check the oven", "Dentist", "Read the gas meter")
+ALL = "No more plane, oven, dentist or gas meter"
+
+
+def ended(box, run_id):  # noqa: F811
+    """The turn is over: its message is answered."""
+    conn, now = box[0].conn, box[0].reminders.clock()
+    conn.execute(
+        "UPDATE host_message SET answered_at = ? WHERE id = (SELECT host_message_id FROM host_run WHERE run_id = ?)",
+        (now, run_id),
+    )
+
+
+def made(box, said=FOUR, texts=TEXTS, who=OWNER, **how):  # noqa: F811
+    """Things made in one turn; the next message comes an hour later."""
+    clock = box[0].reminders.clock
+    box[0].conn.execute("DELETE FROM host_message")
+    turn(box, who, "run-1", said, 10, **how)
+    box[0].conn.execute("UPDATE host_message SET created_at = ?", (clock() - 5,))
+    ids = [call(box, "plan", {"text": text, "date": "2027-01-20", "time": "10:00"})["id"] for text in texts]
+    ended(box, "run-1")
+    return ids
+
+
+def later(box, said, who=OWNER, **how):  # noqa: F811
+    stamp = box[0].reminders.clock() + 3600
+    turn(box, who, "run-2", said, 11, **how)
+    box[0].conn.execute("UPDATE host_message SET created_at = ? WHERE message_id = 11", (stamp,))
+
+
+def dropped(box, ids):  # noqa: F811
+    done = []
+    for item in ids:
+        try:
+            call(box, "drop", {"id": item}, run_id="run-2")
+        except ToolRefused:
+            continue
+        done.append(item)
+    return done
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2, 3), (1, 0, 2, 3), (3, 2, 1, 0)])
+def test_the_four_go_by_the_words_they_were_asked_with(box, order):  # noqa: F811
+    ids = made(box)
+    later(box, ALL)
+    assert len(dropped(box, [ids[nth] for nth in order])) == 4
+
+
+def test_weeks_later_too(box):  # noqa: F811
+    """The runs go after a week, a person's messages stay."""
+    ids = made(box)
+    later(box, ALL)
+    box[0].conn.execute("DELETE FROM host_tool_effect")
+    box[0].conn.execute("DELETE FROM host_run WHERE run_id = 'run-1'")
+    assert len(dropped(box, [ids[1], ids[0], ids[2], ids[3]])) == 4
+
+
+@pytest.mark.parametrize("said", ["cancel the oven and all the rest", "no more oven, dentist, gas meter"])
+def test_what_no_word_of_theirs_names_is_asked_about(box, said):  # noqa: F811
+    ids = made(box)
+    later(box, said)
+    assert ids[0] not in dropped(box, [ids[1], ids[0]])
+
+
+@pytest.mark.parametrize("filed", [("Departure",), ("Check the oven", "Dentist", "Read the gas meter")])
+def test_what_a_documents_filing_made_meanwhile_has_no_words_of_theirs(box, filed):  # noqa: F811
+    """It is no thing of that message, neither as the one asked about nor beside it."""
+    ids = made(box)
+    marks = ", ".join("?" * len(filed))
+    box[0].conn.execute(f"UPDATE item SET source = 'document' WHERE text LIKE 'Dep%' OR text IN ({marks})", filed)
+    later(box, ALL)
+    assert dropped(box, [ids[1], ids[0]]) == [ids[1]]
+
+
+def test_nor_does_it_make_the_word_doubtful(box):  # noqa: F811
+    ids = made(box, texts=(*TEXTS, "Invoice of the school"))
+    box[0].conn.execute("UPDATE item SET source = 'document' WHERE id = 5")
+    later(box, ALL)
+    assert dropped(box, [ids[1], ids[0]]) == [ids[1], ids[0]]
+
+
+def test_a_word_of_another_thing_of_that_message_does_not_name_it(box):  # noqa: F811
+    """ "The oven" is the oven's, though the message the departure was made with holds it."""
+    ids = made(box, FOUR.replace("oven", "ovens and the oven"))
+    later(box, "no more oven, no more ovens")
+    assert dropped(box, [ids[1], ids[0]]) == [ids[1]]
+
+
+def test_of_two_with_words_of_klepas_own_neither_is_known(box):  # noqa: F811
+    """Which of them "the plane" is, nothing says."""
+    ids = made(box, "my plane at 3, the oven at 5, granny at noon", ("Departure", "Check the oven", "Family visit"))
+    later(box, "no more plane and oven")
+    assert dropped(box, [ids[1], ids[0], ids[2]]) == [ids[1]]
+
+
+def test_a_thing_alone_in_its_message_is_known_by_it(box):  # noqa: F811
+    [departure] = made(box, "my plane is at 3 tomorrow", ("Departure",))
+    [oven] = made_beside(box, "Check the oven")
+    later(box, "forget the plane and the oven")
+    assert dropped(box, [oven, departure]) == [oven, departure]
+
+
+def made_beside(box, *texts):  # noqa: F811
+    """Things of another message, some minutes after."""
+    stamp = box[0].reminders.clock() + 60
+    box[0].reminders.clock = box[0].clock = lambda: stamp
+    turn(box, OWNER, "run-b", "and the oven at 5", 12)
+    box[0].conn.execute("UPDATE host_message SET created_at = ? WHERE message_id = 12", (stamp - 5,))
+    ids = [call(box, "plan", {"text": text, "date": "2027-01-20"}, run_id="run-b")["id"] for text in texts]
+    ended(box, "run-b")
+    return ids
+
+
+def test_a_text_that_kept_a_word_of_theirs_is_known_by_its_text_alone(box):  # noqa: F811
+    [ticket] = made(box, "print the plane ticket and call a taxi", ("Print the ticket",))
+    [oven] = made_beside(box, "Check the oven")
+    later(box, "no more oven, and I took the plane")
+    assert dropped(box, [oven, ticket]) == [oven]
+
+
+def test_words_of_another_member_or_a_forward_do_not_name_it(box):  # noqa: F811
+    ids = made(box, forwarded=True)
+    later(box, ALL)
+    assert dropped(box, [ids[1], ids[0]]) == [ids[1]]
+
+
+def test_nor_does_it_for_another_person(box):  # noqa: F811
+    """What Member called it, only Member's words can say; the owner sees the thing's text."""
+    clock = box[0].reminders.clock
+    turn(box, MEMBER, "run-1", FOUR, 10)
+    box[0].conn.execute("UPDATE host_message SET created_at = ?", (clock() - 5,))
+    shared = call(box, "matter", {"title": "Trip", "private": False})["id"]
+    thing = {"date": "2027-01-20", "matter": shared}
+    ids = [call(box, "plan", {"text": text} | thing)["id"] for text in TEXTS]
+    ended(box, "run-1")
+    later(box, ALL)
+    assert dropped(box, [ids[1], ids[0]]) == [ids[1]]
+
+
+def test_the_word_must_be_in_todays_message_too(box):  # noqa: F811
+    ids = made(box)
+    later(box, "cancel everything, please")
+    assert dropped(box, ids) == [ids[0]]  # the first one of a message always goes
