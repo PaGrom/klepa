@@ -276,7 +276,7 @@ async def _live_stand(
         keptgateway.tell(current, model)
         raise
     finally:
-        with keptgateway.spending("end"):
+        with keptgateway.telling_the_stop(cfg, failed), keptgateway.spending("end"):
             if starting is not None:
                 starting.cancel()
             await turn.aclose()
@@ -293,8 +293,7 @@ async def _live_stand(
                 raise
             finally:
                 if not keep:
-                    with keptgateway.telling_the_stop(cfg, failed):
-                        await keptgateway.remove(label, folder)
+                    await keptgateway.remove(label, folder)
                 if own_model:
                     await model.stop()
         keptgateway.split_start(cfg, current.began)

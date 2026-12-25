@@ -280,21 +280,24 @@ def _telling() -> Iterator[None]:
 
 @contextlib.contextmanager
 def telling_the_stop(cfg: Any, failed: bool) -> Iterator[None]:
-    """What a failed test's gateway says while it stops: OpenClaw tells there of a delivery recovery that hangs
-    (#1018)."""
-    log_path = began = None
-    if failed:
-        with _telling():
-            log_path = reference.layout_of(cfg).gateway_log
-            began = log_path.stat().st_size
+    """Around the end of a stand: what the gateway says from there on, when the test failed or its end does. OpenClaw
+    tells at its stop of a delivery recovery that hangs (#1018)."""
+    log_path, began = None, 0
+    with contextlib.suppress(Exception):  # no log yet: from its first line
+        log_path = reference.layout_of(cfg).gateway_log
+        began = log_path.stat().st_size
     try:
         yield
+    except BaseException:
+        failed = True
+        raise
     finally:
-        if began is not None:
-            with _telling(), log_path.open("rb") as log:
-                log.seek(began)
+        if failed:
+            with _telling():
+                assert log_path is not None
+                said = log_path.read_bytes()[began:].decode("utf-8", "replace")
                 print("the gateway's stop:")
-                _print_log(log.read().decode("utf-8", "replace").splitlines()[-30:])
+                _print_log(said.splitlines()[-30:])
 
 
 def _tell(live: Any, model: Any, lines: int = 60) -> None:

@@ -219,6 +219,10 @@ def test_a_failed_test_tells_of_the_delivery_queue_and_of_the_gateways_stop(tmp_
         out = capsys.readouterr().out
         assert ("still pending" in out) is failed
         assert "before the stop" not in out
+    with pytest.raises(TimeoutError), keptgateway.telling_the_stop(None, False), log.open("a") as more:
+        more.write('{"0": "the stop itself fails"}\n')
+        raise TimeoutError
+    assert "the stop itself fails" in capsys.readouterr().out
 
 
 def test_half_of_the_workers_take_the_tests_with_a_gateway_of_their_own():
