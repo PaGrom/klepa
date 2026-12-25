@@ -2496,13 +2496,13 @@ def test_done_on_a_bill_with_no_row_closes_its_oldest_open_period(box):
     assert answer["open"] == [f"p{newer}"]
 
 
-def test_done_on_a_bill_with_no_open_period_answers_as_before(box):
+def test_done_on_a_bill_with_no_open_period_says_when_it_was_paid(box):
     owner(box)
     call(box, "plan", BILL | {"nudge": True})
     period = rows(box[0].conn, "SELECT id FROM due_period")[0][0]
     call(box, "done", {"id": "i1", "row": f"p{period}"})
-    with pytest.raises(ToolRefused, match="nothing of it waits to be done"):
-        call(box, "done", {"id": "i1"})
+    answer = call(box, "done", {"id": "i1"})
+    assert (answer["status"], answer["row"], "next" in answer) == ("already done", f"p{period}", False)
 
 
 def test_done_on_an_item_not_nudged_still_closes_the_latest(box):

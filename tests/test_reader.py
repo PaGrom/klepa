@@ -1137,6 +1137,25 @@ def test_the_rest_of_the_record_is_still_the_familys(box):
     assert remembered(box, "doc", **number)["status"] == "remembered"
 
 
+def test_a_short_number_kept_private_is_not_read_back_with_the_rest(box):
+    """#944: the room was the person's alone, and another reading joined it to what is the family's."""
+    from klepa_core.knowledge import RecordSource
+
+    text = "Dentist, 20.01.2027. Room 7. Bring the insurance card and 7 photos."
+    read_document(box, "doc", text=text)
+    box.knowledge.remember(
+        person="owner", space="personal:owner", source=RecordSource("doc", 1, text), external=True, field_value="7",
+        statement="The dentist is in room 7", quote="20.01.2027. Room 7.", entity="dentist", field_kind="number:room",
+    )  # fmt: skip
+    extraction_run(box.conn, "doc", "shared")
+    joined = {"statement": "Bring the card to the dentist", "quote": "Room 7. Bring the insurance card"}
+    assert remembered(box, "doc", **joined)["status"] == "left out"
+    by_the_statement = {"statement": "Bring 7 photos to room 7", "quote": "Bring the insurance card and 7 photos"}
+    assert remembered(box, "doc", call="r3", **by_the_statement)["status"] == "left out"
+    rest = {"statement": "Bring the card and 7 photos", "quote": "Bring the insurance card and 7 photos"}
+    assert remembered(box, "doc", call="r2", **rest)["status"] == "remembered"
+
+
 def test_another_fact_of_the_same_sentence_opens_nothing(box):
     """The family's fact quotes a part of the same line: it is not the one kept private."""
     read_document(box, "doc")

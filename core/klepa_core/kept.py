@@ -41,6 +41,11 @@ def _day_said(day: date) -> tuple[re.Pattern[str], re.Pattern[str]]:
     return re.compile(rf"{before}(?:{'|'.join(ways)})", re.IGNORECASE), re.compile(before + bare)
 
 
+def names_day(text: str, day: date) -> bool:
+    """A text of some length, a letter, says this day somewhere."""
+    return any(way.search(text) for way in _day_said(day))
+
+
 def _hour_said(hour: str) -> re.Pattern[str]:
     one, minute = (int(part) for part in hour.split(":")[:2])
     half = r"(?!\s?p\.?m\b)(?:\s?a\.?m\b\.?)?" if one < 12 else ""
