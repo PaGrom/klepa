@@ -115,7 +115,9 @@ def test_remember_after_a_module_read_the_persons_own_account_is_personal(mem, t
 
 WIFI = {"statement": "the wifi password is pine", "quote": "the wifi password is pine"}
 ALL = {"for_everyone": True}
-FOR_ALL = "theirs alone, and that they can write that it is for everyone (a button does not count)"
+FOR_ALL = (
+    "first that it is theirs alone, only then that they can write that it is for everyone (a button does not count)"
+)
 
 
 def spaces(mem):
