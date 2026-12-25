@@ -1954,23 +1954,23 @@ def _several_hours(there: Sequence[sqlite3.Row]) -> bool:
     return len({str(one["at_time"]) for one in _of_the_repeat(there) if int(one["days_before"]) == 0}) > 1
 
 
-def _its_hour(reminders: Reminders, day: date, own: str | None, at: str, clock: _Clock) -> _Clock | None:
+def _its_hour(reminders: Reminders, day: date, own: str | None, reminder: sqlite3.Row, clock: _Clock) -> _Clock:
     """The new time of a reminder on the thing's day once the thing has another (#973). One at the thing's own time goes
-    with it. Another keeps its hour, None, while it is still on the same side of it, before or after; else it comes as
-    long before or after as it did: at noon for three, and the visit is at eleven now. Where that is another day, in
-    the quiet hours or past, it comes with the thing: a move is no question about a night nobody asked for."""
+    with it, and one an hour before it stays an hour before; one for a part of the day keeps it while it is still on the
+    same side of the thing. Where that is another day, in the quiet hours or past, it comes with the thing: a move is no
+    question about a night nobody asked for."""
+    at = str(reminder["at_time"])
     if own is None or at == own:
         return clock
     was, is_at, new = (int(one[:2]) * 60 + int(one[3:5]) for one in (own, at, f"{clock.at:%H:%M}"))
-    if (is_at < was) == (is_at < new) and is_at != new:
-        return None
-    minutes = new + is_at - was
+    stays = not reminder["exact"] and (is_at < was) == (is_at < new) and is_at != new
+    minutes = is_at if stays else new + is_at - was
     if not 0 <= minutes < 24 * 60:
         return clock
     moment = place(day, time(minutes // 60, minutes % 60), reminders.zone)
     if moment <= reminders.zone_now() or in_quiet_hours(moment, reminders.quiet, reminders.zone):
         return clock
-    return _Clock(moment.time(), True)
+    return _Clock(moment.time(), not stays)
 
 
 def _of_the_repeat(there: Sequence[sqlite3.Row]) -> list[sqlite3.Row]:
@@ -2074,9 +2074,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             (int(reminder["days_before"]) == 0 and not several) or str(reminder["at_time"]) == str(row["at_time"])
         )
         its = clock
-        if clock is not None and follows:
-            its = _its_hour(reminders, start, row["at_time"], str(reminder["at_time"]), clock)
-            follows = its is not None
+        if clock is not None and follows and not for_right_now(reminder):  # that one is of its moment only (#824)
+            its = _its_hour(reminders, start, row["at_time"], reminder, clock)
         # one for right now, of a thing that repeats already, is as such before it goes out too (#832)
         came = (reminder["state"] != "active" or not _once_rule(row)) and _once_rule(reminder)
         if came and rule.kind != "once":  # it came before the thing repeated: neither a new repeat nor a move brings it

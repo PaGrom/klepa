@@ -1,5 +1,5 @@
 """#973: a visit moved to another hour drew its earlier reminder of that day to the same moment, and that one was
-lost. Only the reminder at the visit's own time goes with it."""
+lost. It stays as long before the visit as it was."""
 
 import pytest
 
@@ -22,20 +22,37 @@ def hours(box):  # noqa: F811
 @pytest.mark.parametrize(
     ("reminds", "new", "then"),
     [
-        (["12:00", ""], "17:00", ["12:00", "17:00"]),
-        (["12:00", ""], "14:00", ["12:00", "14:00"]),
-        (["12:00"], "17:00", ["12:00"]),  # alone it would come when the visit is on
-        (["12:00", ""], "12:00", ["09:00", "12:00"]),  # too late now: as long before as it was
-        (["12:00", ""], "11:30", ["08:30", "11:30"]),
+        (["12:00", ""], "17:00", ["14:00", "17:00"]),
+        (["12:00", ""], "12:00", ["09:00", "12:00"]),
+        (["14:45"], "17:00", ["16:45"]),  # a quarter before it; at 17:00 it would come when the visit is on
         (["16:00", ""], "17:00", ["17:00", "18:00"]),  # one after it stays after it
-        (["16:00", ""], "16:00", ["16:00", "17:00"]),
-        (["18:00", ""], "17:00", ["17:00", "18:00"]),
+        (["09:00", "12:00", ""], "16:00", ["10:00", "13:00", "16:00"]),
     ],
 )
-def test_only_the_reminder_at_the_visits_own_time_goes_with_it(box, reminds, new, then):  # noqa: F811
+def test_a_reminder_stays_as_long_before_the_visit_as_it_was(box, reminds, new, then):  # noqa: F811
     ident = visit(box, *reminds)
-    call(box, "plan", {"id": ident, "time": new})
+    answer = call(box, "plan", {"id": ident, "time": new})
     assert hours(box) == then
+    assert len(answer["reminders"]) == len(then)  # so the person hears of each
+    call(box, "plan", {"id": ident, "time": "15:00"})
+    assert hours(box) == sorted(time or "15:00" for time in reminds)
+
+
+@pytest.mark.parametrize(
+    ("part", "own", "new", "then"),
+    [
+        ("morning", "15:00", "17:00", "09:00"),
+        ("evening", "15:00", "17:00", "19:00"),
+        ("evening", "15:00", "19:00", "19:00"),  # four hours after it is at night
+        ("evening", "18:00", "19:00", "20:00"),
+        ("morning", "10:00", "09:00", "08:00"),  # not before it any more
+    ],
+)
+def test_one_for_a_part_of_the_day_keeps_it(box, part, own, new, then):  # noqa: F811
+    turn(box, OWNER, "run-1", "the dentist", 10)
+    ident = call(box, "plan", VISIT | {"time": own, "remind": [{"part": part}]})["id"]
+    assert call(box, "plan", {"id": ident, "time": new})["reminders"]
+    assert hours(box) == [then]
 
 
 @pytest.mark.parametrize(
@@ -59,17 +76,28 @@ def test_nor_does_one_whose_hour_is_past_stop_the_move(box):  # noqa: F811
     assert hours(box) == ["09:30", "09:30"]
 
 
-def test_one_that_stays_is_not_touched_and_one_that_goes_comes_to_the_minute(box):  # noqa: F811
-    ident = visit(box, "12:00", "14:00", "")
-    call(box, "plan", {"id": ident, "time": "13:00"})
-    found = rows(box[0].conn, "SELECT at_time, version, exact FROM reminder ORDER BY at_time, id")
-    assert [tuple(one) for one in found] == [("12:00", 1, 1), ("12:00", 2, 1), ("13:00", 2, 1)]
+def test_a_visit_today_moved_from_another_day_is_not_refused(box):  # noqa: F811
+    ident = visit(box, "08:30", "")
+    assert call(box, "plan", {"id": ident, "date": "2027-01-15", "time": "15:30"})["status"] == "changed"
+    assert hours(box) == ["15:30", "15:30"]
 
 
 def test_a_visit_right_now_leaves_what_comes_after_it(box):  # noqa: F811
     ident = visit(box, "18:00", "", date="2027-01-15")
     call(box, "plan", {"id": ident, "time": "now"})
-    assert hours(box)[-1] == "18:00"
+    due = "SELECT datetime(next_due, 'unixepoch', '+1 hour') FROM reminder WHERE state = 'active' ORDER BY next_due"
+    assert rows(box[0].conn, due)[-1][0] == "2027-01-15 12:00:00"
+
+
+def test_a_time_said_to_the_minute_stays_one_and_a_part_of_the_day_too(box):  # noqa: F811
+    turn(box, OWNER, "run-1", "the dentist", 10)
+    reminds = [{"time": "14:00"}, {"part": "morning"}, {}]
+    ident = call(box, "plan", VISIT | {"remind": reminds})["id"]
+    exact = "SELECT at_time, exact FROM reminder ORDER BY at_time"
+    call(box, "plan", {"id": ident, "time": "17:00"})
+    assert [tuple(one) for one in rows(box[0].conn, exact)] == [("09:00", 0), ("16:00", 1), ("17:00", 1)]
+    call(box, "plan", {"id": ident, "part": "evening"})
+    assert [tuple(one) for one in rows(box[0].conn, exact)] == [("09:00", 0), ("18:00", 1), ("19:00", 0)]
 
 
 def test_the_visits_own_time_said_again_moves_nothing(box):  # noqa: F811
@@ -101,5 +129,5 @@ def test_so_it_does_when_the_day_moves_too(box):  # noqa: F811
     ident = visit(box, "12:00", "")
     call(box, "plan", {"id": ident, "date": "2027-01-21", "time": "17:00"})
     assert rows(box[0].conn, "SELECT start_date, at_time FROM reminder ORDER BY at_time") == [
-        ("2027-01-21", "12:00"), ("2027-01-21", "17:00"),
+        ("2027-01-21", "14:00"), ("2027-01-21", "17:00"),
     ]  # fmt: skip
