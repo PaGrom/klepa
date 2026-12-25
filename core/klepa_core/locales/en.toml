@@ -603,6 +603,16 @@ words = [
     "what", "when", "where", "which", "while", "who", "whole", "will", "with", "without", "work", "would", "year",
     "yearly", "years", "yes", "yesterday", "you", "your",
 ]
+# #1009: small words two texts may share and still tell nothing of the same
+little = [
+    "and", "are", "but", "can", "did", "does", "get", "give", "gives", "giving", "given", "gave", "had", "has",
+    "her", "here", "him", "his", "how", "its", "just", "may", "might", "must", "nor", "not", "note", "now", "off",
+    "one", "our", "out", "put", "remember", "remind", "remembered", "she", "tell", "told", "take", "taken", "than",
+    "that", "them", "then", "there", "they", "this", "those", "two", "will", "with", "would", "new", "any", "all",
+    "also", "about", "into", "again", "please", "buy", "bought", "keep", "kept", "my", "your", "own", "add",
+    "added", "got", "gets", "visit", "visits", "visited", "home", "say", "says", "said", "soon", "today", "let",
+    "make", "made", "want", "wants", "need", "needs", "know", "knows", "who", "what", "when", "where", "which",
+]
 
 # #781: how a text names a time of the day; a phrase is one entry
 [day_parts]

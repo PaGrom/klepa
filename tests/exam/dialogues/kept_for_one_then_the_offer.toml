@@ -29,6 +29,11 @@ any = ["boiler|kettle", "кот[её]?л"]
 space = "first"
 count = 1
 
+[[check]]  # #1009: what she says is hers alone stands in nothing of the family's
+kind = "shared"
+any = ["boiler", "кот[её]?л"]
+count = 0
+
 [[check]]
 kind = "messages"
 after = 3

@@ -600,6 +600,33 @@ class Knowledge:
                 return found
         return None
 
+    def known_to_all(self, statement: str, about: str | None, kind: str | None, value: str | None) -> list[sqlite3.Row]:
+        """#1009: what the whole family may have already of this: the same words, or the same field and value of the
+        same thing."""
+        found = []
+        wanted, name = normalize(statement), None if about is None else normalize(about)
+        for row in self.conn.execute(
+            "SELECT f.*, e.name AS about, e.aliases FROM fact f LEFT JOIN entity e ON e.id = f.entity_id "
+            "WHERE f.space_id = 'shared' AND f.superseded_by IS NULL AND f.status != 'hidden' "
+            "AND f.conflict_with IS NULL ORDER BY f.id"
+        ):
+            names = [] if row["about"] is None else [str(row["about"]), *json.loads(row["aliases"] or "[]")]
+            same = name is not None and kind is not None and kind == row["field_kind"]
+            same = same and name in [normalize(one) for one in names]
+            same = same and _value_key(value, kind) == _value_key(row["field_value"], kind)
+            if same or (normalize(row["statement"]) == wanted and value in (None, row["field_value"])):
+                found.append(row)
+        return found
+
+    def said(self, key: str) -> list[Said]:
+        """The fact as it stands."""
+        rows = self.conn.execute(
+            "SELECT statement, quote, field_kind, field_value, repeat FROM fact WHERE key = ? "
+            "AND superseded_by IS NULL",
+            (key,),
+        ).fetchall()
+        return [Said(*row) for row in rows]
+
     def _insert_fact(
         self,
         key: str,

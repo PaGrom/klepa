@@ -53,7 +53,7 @@ from ..reminders import (
 )
 from ..still_says import only_without_it
 from ..week import taken_off
-from . import tools
+from . import one_space, tools
 from .messages import session_start
 from .served import clean
 from .tools import REPEAT_SCHEMA, Caller, Tool, ToolBox, ToolRefused, _record
@@ -618,12 +618,7 @@ def _item_seen_by(box: ToolBox, caller: Caller, item: int) -> str:
     if _in_family(box, row):
         return FAMILY
     reminders = _reminders(box)
-    people = {person for person in reminders.members if matters.item_visible(box.conn, person, row)}
-    for reminder in reminders.on_item(item, ("active", "done")):  # one that came may come again until ✅
-        people.update(json.loads(reminder["recipients"]))
-    for asked in reminders.waiting(item):
-        people.update(asked["recipients"])
-    others = sorted(people - {caller.person_id})
+    others = one_space.others_reading(box, caller, row)
     return f"{ALONE_TOO}, and {', '.join(reminders.names(others))} too" if others else ALONE
 
 
@@ -659,6 +654,8 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     records = [str(item) for item in params.get("records", [])]
     now, own = box.clock(), None
     alone: int | None = None
+    before: list[str] | None = None  # what the family read there, for `one_space`
+    told: list[str] = []
     with transaction(box.conn):
         if "id" in params:
             row = _matter_row(box, caller, params["id"])
@@ -668,6 +665,8 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             written = title not in (None, row["title"]) or notes not in (None, row["notes"])
             if row["space_id"] == "shared" and written:
                 _keeps_words(caller)
+                one_space.keep_out_of(box, caller, int(row["id"]), f"{title or ''}\n{notes or ''}")
+                before = [str(row["title"]), str(row["notes"])]
             matter, space = int(row["id"]), str(row["space_id"])
             if params.get("close"):
                 _not_by_a_mail(box, caller)
@@ -684,6 +683,8 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             space = f"personal:{caller.person_id}" if params.get("private") else "shared"
             if caller.filing is not None:
                 space = caller.filing[2]  # the record's space, whatever was passed (R2.8)
+            elif space == "shared" and (told := one_space.told_by(box, caller, f"{title}\n{notes or ''}", "")):
+                space = f"personal:{caller.person_id}"
             found = matters.same_title(box.conn, space, title)
             if found is not None:
                 return {"status": "already there", "id": f"m{found}", "seen_by": _seen_by(space),
@@ -701,6 +702,8 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             alone = _filed_alone(box, caller, space, linked, now)
             if alone is not None:
                 matter = alone
+                taken = box.conn.execute("SELECT title, notes FROM matter WHERE id = ?", (matter,)).fetchone()
+                before = [str(taken["title"]), str(taken["notes"])]
                 matters.update_matter(box.conn, matter, title=title, notes=notes, now=now)
                 matters.by_a_person(box.conn, matter)
             else:
@@ -713,15 +716,20 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             matters.link_record(box.conn, matter, record, caller.person_id, now)
         if alone not in (None, matter):
             matters.join(box.conn, alone, matter, now)
-    answer = {"status": status, "id": f"m{matter}", "seen_by": _seen_by(space)}
+    answer: dict[str, Any] = {"status": status, "id": f"m{matter}", "seen_by": _seen_by(space)}
     if alone is not None:
         answer["note"] = ONE_THING
     if status == "made" and caller.filing is None:
         answer["say"] = SAY_WHO_SEES
         if own is not None:
             answer["private_one"] = f"m{own}"
+        if told:
+            answer["say"] = one_space.THEIRS_TOO.format(words=one_space.quoted(told))
     elif space != "shared" and params.get("private") is False:
         answer["say"] = STAYS_ALONE
+    if caller.filing is None and space == "shared" and (status == "made" or before is not None):
+        there = box.conn.execute("SELECT title, notes FROM matter WHERE id = ?", (matter,)).fetchone()
+        answer[one_space.WAS] = {"made": status == "made" and before is None, "before": before, "written": list(there)}
     return answer
 
 
@@ -1666,6 +1674,18 @@ def _no_day_in_text(caller: Caller, text: str, days: Collection[date | None], cl
 
 
 def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    before = one_space.item_there(box, caller, params.get("id"))
+    answer = _planned(box, caller, params)
+    if caller.filing is not None or answer.get("status") not in ("planned", "changed") or "id" not in answer:
+        return answer
+    answer = one_space.of_a_loose_one(box, caller, answer)
+    was = {"made": False} | answer.get(one_space.WAS, {})
+    return answer | {
+        one_space.WAS: was | {"before": before, "written": one_space.item_there(box, caller, answer["id"])}
+    }
+
+
+def _planned(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if "id" in params:
         return _changed(box, caller, params)
     reminders = _reminders(box)
@@ -1691,6 +1711,9 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if caller.filing is not None:
         space = _filing_space(caller, matter)
         private = space != "shared"
+    elif matter is not None and space == "shared":
+        bound = None if fact is None else fact[0]
+        one_space.keep_out_of(box, caller, int(matter["id"]), text, day=day, fact=bound)
     entries = _entries(box, caller, list(params.get("remind", [])), rule, day, clock, todo)
     if day is None and rule.kind != "once":
         raise ToolRefused(REPEAT_UNDATED)
@@ -1816,6 +1839,8 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                                "matter": None if matter is None else f"m{matter['id']}"}  # fmt: skip
     if matter is not None or params.get("private") or (once_more is not None and private):
         planned["seen_by"] = _item_seen_by(box, caller, item)
+    if caller.filing is None:
+        planned[one_space.WAS] = {"made": True}
     if "period" in params:  # bills PR 2a: the period a document gave
         placed = planned["period"] = _period(box, caller, item, params["period"])
         if added is not None and placed.get("status") in ("adopted", "added"):
@@ -2252,6 +2277,14 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if caller.filing is not None and matter is not None:
         _filing_space(caller, matter)
     fact = _deadline_fact(box, caller, params["fact"]) if "fact" in params else None
+    there_now = _in_family(box, row)
+    into = row["matter_id"] if matter is None else matter["id"]
+    if caller.filing is None and (there_now if matter is None else matter["space_id"] == "shared"):
+        moves_in = not there_now or matter is not None
+        one_space.keep_out_of(
+            box, caller, None if into is None else int(into), text, "" if not there_now else str(row["text"]),
+            day=day if moves_in or day != old_day else None, fact=None if fact is None else fact[0],
+        )  # fmt: skip
     if new_rule is not None and day is not None and until is not None:
         today = reminders.zone_now().date()
         if occurrence_for(new_rule, day, 0, max(day, today)) > until:

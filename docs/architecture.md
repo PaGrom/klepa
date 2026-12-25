@@ -4095,6 +4095,28 @@ flowchart TD
 
 **Gifts and surprises** (#736) are private to the person who sends them, unless they say who may know: the instruction and `private` of `matter`, `plan` and `remember` say so to the model. A thing made without a word on it is the family's, so the answer to a new one names who sees it, and `matters` shows it for each (`seen_by`); an item's answer also names whoever its reminders go to, and one moved into a family thing says that the family sees it now. What is asked to be private is refused in a family thing, never written there in silence; a filing of a personal record changes no title, notes or item's text there either. A family thing with the title of the person's private one is made only when `private: false` is said. `matters` finds a thing by another form of a word too (`stems`), the exact form first, so that a second list is not made beside the first.
 
+**One thing said in one message has one space** (#1009; `host/one_space.py`). A fact may be its person's alone though nobody asked for it, by Core's caution (above, "Who sees what"), and the model often writes the same words into a matter in the same step, before it can read either answer. The fact's space decides, always, and the call that comes second sees to it:
+
+```mermaid
+flowchart TD
+    R["remember: the fact is the person's alone"] --> W{"which call came first?"}
+    W -->|remember| N{"where does matter or plan write?"}
+    N -->|"a new matter that tells it"| OWN["made in the person's own space:<br>only they see it"]
+    N -->|"a matter the family had, and the new words tell it"| REF["refused whole, with the words that tell it:<br>the model writes the rest without them"]
+    N -->|"words that tell nothing of it"| GO["written as asked"]
+    W -->|"matter or plan"| B{"what did this message write?"}
+    B -->|"a new matter, as this message left it, with nothing of another member and no paper of the family in it"| MOVE["it goes to the person with its items"]
+    B -->|"other words in a matter the family had, and nobody else wrote there since"| BACK["the old words are put back;<br>the answer quotes the new ones"]
+    B -->|"a new item there that reminds nobody else and that nobody else changed"| OUT["it is taken out: a loose one of the person's"]
+    B -->|"anything else"| NAME["it stays, and the answer names where the family reads it:<br>never 'for you alone'"]
+```
+
+- **An example.** The family has a matter "Felix's birthday". Nora was just shown something of her own and says: "remember, I am giving a ring for the birthday". She names the matter, but a present would be seen there by the one it is for. So no word of the ring stands in it; to share it takes a second message, "for everyone".
+- **What tells a fact** (`still_says.gives_away`): a word of its statement or quote, also with another ending; a word of two letters only when it stands in capitals ("TV"); its value; a number of four digits or more, however its groups are spaced, but not a day or an hour. Only what is new counts, against the matter's title, notes and items, so "birthday" in "Felix's birthday" tells nothing. Small words (`common.little` of each locale) and the members' names tell nothing. A day, a shorter number or a year of now ("Taxes 2027") is many things', and counts only beside a word of the fact, and a day only when the family has nothing on it there. A miss shows a secret, a false hit costs the model another word; a synonym passes.
+- **What the message wrote** is read from the stored answers of its calls (`host_tool_effect`), so a replay after a restart sees it too. A key of Core's own in them (`_was`) says what was there before; `ToolBox.call` takes it off every answer. Another message is not looked at (#1020).
+- **A loose item another member reads**, because it is theirs or reminds them, is the person's order and stands, but then that member knows it: the answer says so, and she does not say "for you alone".
+- **What the family has already** is no secret: Core's caution makes no second copy of a shared fact, and one asked to be private hears that the family has it. The shared fact must say every word of the new one (`still_says.says_all`): "on 4 March I am giving Felix a ring" is more than his birthday on 4 March, and is kept. Two facts of one message are not compared: the quote of the family's one may hold the other (#1028).
+
 | Tool | What it does | Removal |
 |---|---|---|
 | `matters` | open things, each with its next 5 items, and loose items (or one thing in full by id, or those whose words match `query`, or with `added: true` what the catch-ups of the last 30 days did, #680); each item with its date, todo, a reminder that waits for a button (`waits_for_button`), what waits for ✅ (`waits_done`, the latest time only) and its reminders (`days_before`, time, for whom, how it comes again, next moment). A repeat shows no `date` (#484: its anchor goes stale once passed, and a moved yearly item's anchor is the move day), only `since` when the anchor is still ahead or the item has an end, its rule as JSON (`repeat`, which `plan` takes back) and in words (`repeats`, "yearly on 3 September"), and `next`. A list cut short says how many it left out (`more`, `more_matters`, `more_loose`). Its description makes it the place of Klepa's reminders: asked what is set, the model lists every one from here, for whom and when next, and a reminder a record or note mentions is history; `week` says it is what awaits this week, never the reminders | no |

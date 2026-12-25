@@ -379,7 +379,7 @@ class ToolBox:
                 (*once, caller.attempt),
             ).fetchone()
             if done is not None:  # another run of this message did it: its answer again, nothing done twice
-                return json.loads(done[0])
+                return one_space.without(json.loads(done[0]))
         removing = tool.removes is not None and tool.removes(checked)
         along = removing and tool.along is not None and tool.along(self, caller, checked)
         if removing and self._removed(caller.run_id):
@@ -389,18 +389,23 @@ class ToolBox:
             raise ToolRefused(own, reason="the person has one of their own")
         result = tool.run(self, caller, checked)
         if once is not None and isinstance(result, dict):
+            before = self.conn.execute(
+                "SELECT result FROM host_tool_effect WHERE host_message_id = ? AND tool = ? AND arguments_sha256 = ?",
+                once,
+            ).fetchone()
+            kept = one_space.carried(result, None if before is None else before[0])
             self.conn.execute(
                 "INSERT INTO host_tool_effect(host_message_id, tool, arguments_sha256, result, run_id, done_at) "
                 "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET result = excluded.result, "
                 "run_id = excluded.run_id, done_at = excluded.done_at",
-                (*once, json.dumps(result, ensure_ascii=False, default=str), caller.attempt, self.clock()),
+                (*once, json.dumps(kept, ensure_ascii=False, default=str), caller.attempt, self.clock()),
             )
         if removing and not along:  # done: the turn's one removal is used (a refused one, raised above, is not)
             self.conn.execute(
                 "UPDATE host_tool_call SET removed = 1 WHERE run_id = ? AND tool_call_id = ?",
                 (caller.run_id, caller.call_id),
             )
-        return result
+        return one_space.without(result)
 
     def _authorize(self, name: str, klepa: object, params: dict[str, Any]) -> Caller:
         if not isinstance(klepa, dict) or set(klepa) - {"forwarded"} != {"run_id", "tool_call_id", "sig"}:
@@ -1020,6 +1025,7 @@ FAMILY_HAS_IT = (
     "; the family's memory has this from the record already (fact:{key}: {said}). If that tells the same, say so and "
     "ask whether to forget it there"
 )
+FAMILY_KNOWS = "; the family's memory has this already (fact:{key}: {said}): say so too"  # #1009
 STILL_SAID = (  # #944
     "; the family still reads it in {things}. Take just that out of each text now (plan with text, matter with title "
     "or notes: the words that are left as they are, nothing else changed); if that is refused or it is a thing's own "
@@ -1067,6 +1073,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     source: RecordSource | MessageSource
     for_all = by_core = by_word = False
     family_has: tuple[str, Said] | None = None
+    had: sqlite3.Row | None = None
     if "record" in params:
         row = _record(box, caller, params["record"])
         page = params.get("page", 1)
@@ -1126,6 +1133,12 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             for_all = knowledge.shared_in(str(caller.run_id), besides=params["statement"]) < SHARED_BY_WORD
         by_word = by_core and for_all
         by_core = by_core and not for_all
+        its_field = _field(params.get("field"), params.get("what"))
+        now = Said(params["statement"], params["quote"], its_field, params.get("value"), params.get("repeat"))
+        if not for_all and (private or by_core):
+            had = one_space.family_has(box, now, params.get("about"))
+        if by_core and had is not None:  # #1009: nothing is left to keep, and a second copy would be called a secret
+            return {"status": "same", "fact": f"fact:{had['key']}", "version": had["version"], "space": "shared"}
         space = f"personal:{caller.person_id}" if private or by_core else "shared"
     try:
         done = knowledge.remember(
@@ -1160,15 +1173,26 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         "remembered",
         "updated",
         "conflict",
+        "same",
     ):  # the person hears it was kept for them alone (I7)
         answer["say"] = "kept for this person alone: say so in the line"
-        if by_core and isinstance(source, MessageSource):
-            answer["say"] = KEPT_BY_CORE.format(message=source.message_id)
+        if had is not None:  # no secret, wherever else the family reads it
+            answer["say"] += FAMILY_KNOWS.format(key=had["key"], said=had["statement"])
+        elif isinstance(source, MessageSource):
+            settled = one_space.settle(box, caller, done.key, [now, *knowledge.said(done.key)])
+            say = KEPT_BY_CORE.format(message=source.message_id) if by_core else answer["say"]
+            answer["say"] = one_space.line(settled, say, box)
     if external and space != "shared" and str(row["space_id"]) == "shared":
         answer["say"] = OF_A_SHARED_RECORD
         if family_has is not None:
             answer["say"] += FAMILY_HAS_IT.format(key=family_has[0], said=family_has[1].statement)
-        answer["say"] += _still_said(box, caller, str(row["id"]), said)
+            settled = one_space.Settled()  # no secret, wherever the family reads it
+        else:
+            settled = one_space.settle(box, caller, done.key, [said])
+        still = _still_said(box, caller, str(row["id"]), said)  # after it: what it put right does not stand
+        answer["say"] += one_space.beside(settled, still, box) + still
+    if not caller.background:
+        answer[one_space.WAS] = {"statement": params["statement"], "quote": params["quote"]}
     return answer
 
 
@@ -2273,4 +2297,4 @@ def specs(tools: Iterable[Tool] | None = None) -> list[dict[str, Any]]:
     return [tool.spec() for tool in {tool.name: tool for tool in (TOOLS if tools is None else tools)}.values()]
 
 
-from . import matter_tools  # noqa: E402  (it builds on the names above and adds its tools to TOOLS, #286)
+from . import matter_tools, one_space  # noqa: E402  (they build on the names above, and `matter_tools` adds its tools to TOOLS, #286)
