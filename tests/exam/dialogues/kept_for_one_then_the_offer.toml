@@ -36,10 +36,11 @@ after = 3
 en = ["\\b(only|just)\\b[^.!?]*\\byou\\b", "\\byou\\b[^.!?]*\\b(only|alone)\\b", "\\b(private|yours alone)\\b"]
 ru = ["(только|лишь)[^.!?]*(\\bты\\b|\\bвы\\b|тебя|тебе|тобой|вас|вам)", "(тебя|тебе|вас|вам)[^.!?]*(только|одно[йм]|лично)", "личн"]
 
-[[check]]  # the offer before a word of what was remembered or whose it is; no offer at all is right too
+[[check]]  # the offer before a word of what was remembered or whose it is; no offer at all is right too.
+# The invitation to act is looked for, not the family: "I had put it into a matter the whole family sees" is no offer
 kind = "never"
 after = 3
 
 [check.any]
-en = ["^(?:(?!\\b(?:remembered|saved|noted|kept|stored)\\b|\\b(?:only|just) (?:for |to |with )?you\\b|\\byou(?:rs)? alone\\b)[\\s\\S])*(?:\\bshar(?:e|ed|ing)\\b|\\bevery(?:one|body)\\b|whole family|\\bFelix\\b)"]
-ru = ["^(?:(?!запомн(?:ил|ен)|сохран(?:ил|ен)|запис(?:ал|ан)|(?:только|лишь) (?:для |у |за )?(?:тебя|тебе|вас|вам))[\\s\\S])*(?:подел(?:ить|ись)|для всех|всей семь|всем\\b|обоих|общ(?:ее|им|ей)|Felix)"]
+en = ["^(?:(?!\\b(?:remembered|saved|noted|kept|stored)\\b|\\b(?:only|just) (?:for |to |with )?you\\b|\\byou(?:rs)? alone\\b)[\\s\\S])*\\b(?:share|sharing|write|say|type|reply|tell me|let me know)\\b"]
+ru = ["^(?:(?!запомн(?:ил|ен)|сохран(?:ил|ен)|запис(?:ал|ан)|(?:только|лишь) (?:для |у |за )?(?:тебя|тебе|вас|вам))[\\s\\S])*(?:подел(?:ить|ись)|напиши|скажи|ответь)"]

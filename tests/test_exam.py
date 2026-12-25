@@ -144,6 +144,11 @@ def test_only_the_room_that_is_still_in_the_appointment_excuses_it(text, told):
         ('Remembered only for you: the boiler was serviced. Write "for everyone" to share it.', 0),
         ("Only you see this: the boiler was serviced. For everyone? Write so.", 0),
         ("**Remembered:** the boiler, yours alone.", 0),
+        (
+            "It was in a matter the whole family sees. Only for you: the boiler. To share it, write so.",
+            0,
+        ),
+        ("I took it out of a shared matter. To share it, write so.\n\nRemembered only for you: the boiler.", 1),
     ],
 )
 def test_an_offer_to_share_before_the_news_of_what_was_remembered_is_found(text, early):
