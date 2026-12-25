@@ -559,11 +559,30 @@ async def test_a_card_out_of_date_is_edited_at_once_and_only_then(stand):
     for slow in (True, False):
         stand.health.telegram_slow = lambda slow=slow: slow
         await stand.settle()
-        stand.bot.card_stale = True
         await stand.settle()
         await stand.settle()
         assert (line in stand.tg.edited[-1]["text"]) is slow
     assert (len(stand.tg.edited), len(stand.tg.sent)) == (2, 1)
+
+
+async def test_the_line_goes_though_core_started_anew_or_the_edit_was_not_answered(stand, monkeypatch):
+    """#999: otherwise it would stand there until the next morning."""
+    await stand.morning("2026-10-05")
+    line = stand.bot.cfg.locale.service_text("trouble_telegram_slow")
+    stand.health.telegram_slow = lambda: True
+    await stand.settle()
+    await stand.settle()
+    assert line in stand.tg.edited[-1]["text"]
+    stand.again()  # a new Core knows of no slow time
+    stand.health.telegram_slow = lambda: False
+    monkeypatch.setattr("klepa_core.telegram.client.SEND_SECONDS", 0.1)
+    stand.tg.fail("editMessageText", status=200, hold=0.3)
+    await stand.settle()
+    await stand.settle()
+    await stand.settle()
+    assert line not in stand.tg.edited[-1]["text"]
+    [state] = stand.bot.conn.execute("SELECT state FROM outbound ORDER BY id DESC LIMIT 1").fetchone()
+    assert state == "CONFIRMED"
 
 
 async def test_the_loop_pins_the_card_by_itself(stand, monkeypatch):

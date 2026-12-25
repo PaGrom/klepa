@@ -303,7 +303,7 @@ class BotApi:
         params: dict[str, Any] = {"chat_id": chat_id, "message_id": message_id}
         if reply_markup is not None:
             params["reply_markup"] = reply_markup
-        await self.call("editMessageReplyMarkup", params, timeout=30)
+        await self.call("editMessageReplyMarkup", params, timeout=SEND_SECONDS)
 
     async def edit_message_text(
         self, chat_id: int, message_id: int, text: str, *, reply_markup: dict[str, Any] | None = None
@@ -317,7 +317,7 @@ class BotApi:
         }
         if reply_markup is not None:
             params["reply_markup"] = reply_markup
-        await self.call("editMessageText", params, timeout=30)
+        await self.call("editMessageText", params, timeout=SEND_SECONDS)
 
     async def delete_message(self, chat_id: int, message_id: int) -> None:
         """In a private chat a bot may delete the person's messages too, for two days after they were sent."""

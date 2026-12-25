@@ -7,8 +7,9 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from helpers import OWNER
+from helpers import OWNER, wait_until
 from klepa_core.events import EventLog
+from klepa_core.gatekeeper import outbox
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.recurrence import Rule
 from klepa_core.reminders import CATCH_UP_SECONDS, Reminders
@@ -23,9 +24,8 @@ class Stand:
         self.cfg, self.conn = cfg, conn
         self.now = datetime(2027, 1, 15, 9, tzinfo=ZONE).timestamp()
         self.events = EventLog(conn)
-        self.shown = []
+        self.shown = []  # each change of it
         self.slow = SlowSends(self.events, clock=self.clock)
-        self.slow.changed = lambda: self.shown.append(self.slow.shown)
         self.outbox = Outbox(conn, api, self.events, clock=self.clock)
         self.outbox.slow = self.slow
         members = {member.person_id: member for member in cfg.members}
@@ -39,6 +39,8 @@ class Stand:
     def later(self, seconds):
         self.now += seconds
         self.slow.look()
+        if self.slow.shown != (self.shown[-1] if self.shown else False):
+            self.shown.append(self.slow.shown)
 
     def told(self):
         rows = self.conn.execute("SELECT kind, data FROM event_log WHERE kind LIKE 'telegram_slow%' ORDER BY id")
@@ -125,9 +127,34 @@ def test_what_is_never_heard_of_again_is_forgotten(stand):
     stand.slow.began("a")
     stand.later(LATE_SECONDS)
     assert stand.slow.shown
-    stand.later(FORGET_SECONDS)
-    stand.later(FORGET_SECONDS)
+    stand.later(FORGET_SECONDS - LATE_SECONDS)
+    stand.later(1)
     assert not stand.slow.shown
+
+
+def test_a_later_send_that_got_through_outweighs_one_never_reported(stand):
+    """An answer OpenClaw dropped without a word: Telegram takes what came after it."""
+    stand.slow.began("lost")
+    stand.slow.began("refused")
+    stand.slow.refused("refused")
+    stand.later(LATE_SECONDS)
+    stand.slow.began("next")
+    stand.slow.ended("next", through=True)
+    stand.later(5)
+    assert stand.slow.shown  # the refused one still waits
+    stand.slow.ended("refused", through=True)
+    stand.later(5)
+    assert not stand.slow.shown
+
+
+def test_only_those_that_still_wait_are_kept(stand):
+    for key in ("one:a", "one:b", "two:a"):
+        stand.slow.began(key)
+        stand.slow.refused(key)
+    stand.later(FORGET_SECONDS - 1)
+    stand.slow.only("one:", {"one:a"})
+    stand.later(2)
+    assert set(stand.slow._sends) == {"one:a"}  # "one:b" waits no more, "two:a" was not heard of for too long
 
 
 def test_quick_sends_leave_no_trace(stand):
@@ -168,7 +195,7 @@ async def test_the_look_goes_on_by_itself(stand, monkeypatch):
     await asyncio.sleep(0.1)
     stop.set()
     await task
-    assert stand.shown == [True]
+    assert stand.slow.shown
 
 
 # ---- a reminder in such a time --------------------------------------------------------------------------------------
@@ -296,6 +323,103 @@ async def test_a_refused_reminder_keeps_the_night_rule(stand, fake_tg, exact, ni
     came = datetime.fromtimestamp(stand.now - 60, ZONE)
     assert (came.hour, came.minute) in (comes, (comes[0], comes[1] + 1))
     assert len(pills(fake_tg)) == 1
+
+
+async def test_many_refusals_and_then_a_lost_connection_do_not_end_a_reminder(stand, fake_tg, monkeypatch):
+    """Twenty tries are for a send that cannot leave: Telegram's "not now" is not one of them."""
+    refuse(fake_tg, times=30, retry_after=8)
+    stand.remind()
+    await stand.work(30)
+    sends = stand.outbox.api.send_message
+
+    async def lost(*args, **kw):
+        raise client.NotSent("sendMessage")
+
+    monkeypatch.setattr(stand.outbox.api, "send_message", lost)
+    await stand.work(1)
+    assert stand.states() == [("RETRY_WAIT", "NotSent")]
+    monkeypatch.setattr(stand.outbox.api, "send_message", sends)
+    await stand.work(1)
+    assert len(pills(fake_tg)) == 1
+
+
+async def while_held(stand, act):
+    """`act` happens while Telegram holds the send, which it then refuses."""
+    sending = asyncio.create_task(stand.outbox.send_due())
+    await wait_until(lambda: stand.states() and stand.states()[0][0] == "SENDING")
+    act()
+    await sending
+
+
+@pytest.mark.parametrize("what", ["done", "cancelled", "repeated"])
+async def test_what_happens_while_a_send_is_held_counts(stand, fake_tg, what):
+    fake_tg.fail("sendMessage", status=429, description="Too Many Requests", retry_after=8, hold=0.3)
+    stand.remind(until_done=True)
+    stand.reminders.step()
+    at = datetime.fromtimestamp(stand.now, UTC).isoformat(timespec="milliseconds")
+    stand.conn.execute("UPDATE outbound SET created_at = ?", (at,))
+    [row] = stand.conn.execute("SELECT id, item_id FROM reminder").fetchall()
+
+    def act():
+        if what == "done":
+            stand.reminders.done_item("owner", int(row["item_id"]), None, undo=False)
+        elif what == "cancelled":
+            stand.reminders.cancel("owner", int(row["id"]))
+        else:
+            stand.later(3600)
+            stand.reminders.step()
+
+    await while_held(stand, act)
+    await stand.work(3, seconds=60)
+    assert len(pills(fake_tg)) == (1 if what == "repeated" else 0)
+    assert stand.states()[0] == ("FAILED", "withdrawn")
+
+
+async def test_yesterday_marked_done_leaves_todays_refused_reminder(stand, fake_tg):
+    stand.remind(rule=Rule("daily"))
+    await stand.work(1)
+    stand.now = datetime(2027, 1, 16, 10, 0, 1, tzinfo=ZONE).timestamp()
+    refuse(fake_tg)
+    await stand.work(1)
+    [item] = stand.conn.execute("SELECT item_id FROM reminder").fetchone()
+    stand.reminders.done_item("owner", int(item), date(2027, 1, 15), undo=False)
+    await stand.work(2, seconds=60)
+    assert len(pills(fake_tg)) == 2
+
+
+async def test_a_refused_send_is_waited_for_as_long_as_it_waits(stand, fake_tg):
+    refuse(fake_tg, times=2, retry_after=3000)
+    stand.outbox.enqueue_text("a", 1, "one")
+    stand.outbox.enqueue_text("b", 1, "two")
+    await stand.work(4, seconds=600)
+    assert stand.slow.shown  # longer than what is not heard of
+    stand.outbox.withdraw("a")
+    await stand.work(3, seconds=600)
+    assert (stand.outbox.state("b"), stand.slow.shown) == ("CONFIRMED", False)
+
+
+async def test_a_withdrawn_send_is_waited_for_no_more(stand, fake_tg):
+    refuse(fake_tg, retry_after=3000)
+    stand.outbox.enqueue_text("a", 1, "one")
+    await stand.work(8)
+    assert stand.slow.shown
+    stand.outbox.withdraw("a")
+    stand.outbox.enqueue_text("b", 1, "two")
+    await stand.work(2)
+    assert not stand.slow.shown
+
+
+async def test_a_stop_waits_for_no_more_than_the_send_under_way(stand, fake_tg, monkeypatch):
+    monkeypatch.setattr(outbox, "STOP_SECONDS", 0.2)
+    fake_tg.fail("sendMessage", status=200, hold=3.0, times=3)
+    for key in "abc":
+        stand.outbox.enqueue_text(key, 1, key)
+    stop = asyncio.Event()
+    running = asyncio.create_task(stand.outbox.run(stop))
+    await wait_until(lambda: stand.outbox.state("a") == "SENDING")
+    stop.set()
+    await asyncio.wait_for(running, 1.0)
+    assert [stand.outbox.state(key) for key in "abc"] == ["SENDING", "PENDING", "PENDING"]  # resolved at the next start
 
 
 # ---- the wiring -----------------------------------------------------------------------------------------------------

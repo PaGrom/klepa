@@ -1574,7 +1574,6 @@ async def run_service(
                         cfg, service_api, conn, service_outbox, health, events, probe=probe, supervisor=supervisor
                     )
                     alerts.with_resume = service_bot.queue_with_resume
-                    slow.changed = functools.partial(setattr, service_bot, "card_stale", True)
                     service_bot.on_upgrade = _start_upgrade(cfg)
                     service_bot.family = None if cfg.service_in_family else outbox  # #228
                     # one-bot mode: OpenClaw answers each press's callback (#319); in a restore hold Core does

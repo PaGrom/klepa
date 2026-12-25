@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import blocked
-from ..aio import wake_or_stop
+from ..aio import until_stopped, wake_or_stop
 from ..blocked import member_of_chat
 from ..buttons import button_id
 from ..db import transaction
@@ -36,6 +36,7 @@ from ..telegram.client import (
 )
 
 MAX_ATTEMPTS = 20
+STOP_SECONDS = 5.0  # a send under way at Core's stop has so long: launchd kills Core after 20, and ten are the flush's
 
 
 def backoff_seconds(attempts: int) -> float:
@@ -390,8 +391,11 @@ class Outbox:
             (state, utc_now_iso(), *fields.values(), row_id),
         )
 
-    async def send_due(self) -> int:
+    async def send_due(self, stop: asyncio.Event | None = None) -> int:
         assert self.api is not None
+        if self.slow is not None:
+            waiting = self.conn.execute("SELECT id FROM outbound WHERE bot=? AND state='RETRY_WAIT'", (self.bot,))
+            self.slow.only(f"{self.bot}:", {f"{self.bot}:{row['id']}" for row in waiting})
         rows = self.conn.execute(
             """SELECT * FROM outbound WHERE origin='core' AND bot=? AND state IN ('PENDING','RETRY_WAIT')
                AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY id LIMIT 20""",
@@ -399,6 +403,8 @@ class Outbox:
         ).fetchall()
         confirmed = 0
         for row in rows:
+            if stop is not None and stop.is_set():
+                break
             if row["state"] == "RETRY_WAIT" and not self._goes_again(row):
                 if self.slow is not None:
                     self.slow.ended(f"{self.bot}:{row['id']}", through=False)
@@ -460,6 +466,7 @@ class Outbox:
                 self._set(
                     row["id"],
                     "RETRY_WAIT",
+                    attempts=row["attempts"],  # Telegram's "not now" is none of the tries of a send that cannot leave
                     next_attempt_at=self.clock() + (exc.retry_after or 1.0),
                     last_error="TooManyRequests",
                 )
@@ -579,7 +586,7 @@ class Outbox:
         # service outbox after an error) is resolved as after a crash (stage 1b's deferred minor)
         self.recover()
         while not stop.is_set():
-            await self.send_due()
+            await until_stopped(stop, self.send_due(stop), grace=STOP_SECONDS)
             self._wake.clear()
             await wake_or_stop(self._wake, stop, 1.0)
 

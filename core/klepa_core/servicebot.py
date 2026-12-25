@@ -176,7 +176,6 @@ class ServiceBot:
         self.channel = False
         self.family: Outbox | None = None  # with a bot of its own: the family bot's outbox, which tells of a dead one
         self.on_restore_done: Callable[[], None] | None = None  # set in the HOLD of restore (stage 4c part 4B)
-        self.card_stale = False  # what the card says has changed: it is edited at its next look (#999)
         # A model the account no longer has: its models as buttons, and the owner's press picks the next one
         # (2026-12-08). Klepa never picks a model itself.
         self.models: Callable[[], list[tuple[str, str]]] | None = None
@@ -303,7 +302,7 @@ class ServiceBot:
                 card = StatusCard(self.api.bot_id, chat_id, answer or fresh, old=old)
                 queued = self._queue_with_buttons(answer or fresh, chat_id, text, silent=not asked)
             if queued:
-                card.starting = self._starting()
+                card.starting, card.slow = self._starting(), self.health.telegram_slow()
                 statuscard.save(self.conn, card)
         return queued
 
@@ -340,8 +339,8 @@ class ServiceBot:
 
     async def tend_card(self) -> None:
         """What came of the card's last send or edit. A card that is gone, or was a snapshot's, comes anew, unless an
-        answer that has just gone out can be it; one made during a start is edited when it is over, and one that is
-        out of date (`card_stale`) now."""
+        answer that has just gone out can be it. It is edited when a start it was made in is over, when Telegram became
+        slow or is so no longer, and when nobody knows what became of its last edit."""
         chat_id = owner_service_chat(self.conn, self.cfg)
         if chat_id is None or not self._keeps_card():
             return
@@ -363,9 +362,10 @@ class ServiceBot:
                     if self._answer_is_card(card):
                         statuscard.save(self.conn, card)
                         return
-            elif not self.card_stale and (not card.starting or self._starting()):
+            elif self._starting() or not (
+                card.starting or card.slow != self.health.telegram_slow() or self.outbox.state(card.key) == "UNKNOWN"
+            ):
                 return
-        self.card_stale = False
         text = (await self._look()).card
         if self._card(chat_id) == card:  # nobody put another one meanwhile
             self._put_card(chat_id, text)

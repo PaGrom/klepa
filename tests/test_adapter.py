@@ -218,6 +218,20 @@ async def test_an_answer_not_reported_as_sent_is_a_slow_send(server, sent_first)
     assert not slow.shown
 
 
+async def test_a_gateway_that_starts_anew_reports_no_old_answers(server):
+    adapter_server, adapter, conn, journal = server
+    now = [1000.0]
+    adapter_server.slow = slow = SlowSends(EventLog(conn), clock=lambda: now[0])
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.turn_reply("run-1")
+    adapter.restart()
+    await adapter.heartbeat()
+    now[0] += LATE_SECONDS
+    slow.look()
+    assert not slow.shown
+
+
 async def test_a_model_gone_in_a_persons_turn_asks_the_owner_to_pick_one(server):
     adapter_server, adapter, _, journal = server
     gone: list[bool] = []
