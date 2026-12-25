@@ -1006,8 +1006,8 @@ def _own_message(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Messag
 
 
 KEPT_BY_CORE = (
-    "kept for this person alone, as they were given things of their own before: in the line tell them it is theirs "
-    "alone, and that they can write that it is for everyone (a button does not count); "
+    "kept for this person alone, as they were given things of their own before: in the line tell them first that "
+    "it is theirs alone, only then that they can write that it is for everyone (a button does not count); "
     "if they do, remember it again with message {message} and for_everyone"
 )
 
