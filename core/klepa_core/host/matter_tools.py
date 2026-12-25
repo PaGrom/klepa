@@ -1954,6 +1954,25 @@ def _several_hours(there: Sequence[sqlite3.Row]) -> bool:
     return len({str(one["at_time"]) for one in _of_the_repeat(there) if int(one["days_before"]) == 0}) > 1
 
 
+def _its_hour(reminders: Reminders, day: date, own: str | None, at: str, clock: _Clock) -> _Clock | None:
+    """The new time of a reminder on the thing's day once the thing has another (#973). One at the thing's own time goes
+    with it. Another keeps its hour, None, while it is still on the same side of it, before or after; else it comes as
+    long before or after as it did: at noon for three, and the visit is at eleven now. Where that is another day, in
+    the quiet hours or past, it comes with the thing: a move is no question about a night nobody asked for."""
+    if own is None or at == own:
+        return clock
+    was, is_at, new = (int(one[:2]) * 60 + int(one[3:5]) for one in (own, at, f"{clock.at:%H:%M}"))
+    if (is_at < was) == (is_at < new) and is_at != new:
+        return None
+    minutes = new + is_at - was
+    if not 0 <= minutes < 24 * 60:
+        return clock
+    moment = place(day, time(minutes // 60, minutes % 60), reminders.zone)
+    if moment <= reminders.zone_now() or in_quiet_hours(moment, reminders.quiet, reminders.zone):
+        return clock
+    return _Clock(moment.time(), True)
+
+
 def _of_the_repeat(there: Sequence[sqlite3.Row]) -> list[sqlite3.Row]:
     return [one for one in there if not _once_rule(one)]
 
@@ -2054,6 +2073,10 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         follows = (clock is not None and not (several and as_it_was)) and (
             (int(reminder["days_before"]) == 0 and not several) or str(reminder["at_time"]) == str(row["at_time"])
         )
+        its = clock
+        if clock is not None and follows:
+            its = _its_hour(reminders, start, row["at_time"], str(reminder["at_time"]), clock)
+            follows = its is not None
         # one for right now, of a thing that repeats already, is as such before it goes out too (#832)
         came = (reminder["state"] != "active" or not _once_rule(row)) and _once_rule(reminder)
         if came and rule.kind != "once":  # it came before the thing repeated: neither a new repeat nor a move brings it
@@ -2062,7 +2085,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         if start == date.fromisoformat(str(reminder["start_date"])) and not follows and new_rule is None:
             continue
         if for_right_now(reminder):
-            if reminder["state"] == "active" and clock is not None and clock.now and follows:
+            if reminder["state"] == "active" and its is not None and its.now and follows:
                 continue  # it is on its way, as this call asks
             nows.append(reminder)
             # at the thing's own time it is as much a reminder of the thing: "at 9:00", said at nine sharp
@@ -2078,8 +2101,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             continue
         try:
             anchored, at, exact = reminders.planned(
-                _actor(caller, reminder), int(reminder["id"]), start, clock[0] if clock and follows else None,
-                clock[1] if clock and follows else None, new_rule,
+                _actor(caller, reminder), int(reminder["id"]), start, its[0] if its and follows else None,
+                its[1] if its and follows else None, new_rule,
             )  # fmt: skip
         except ReminderRefused as exc:
             raise ToolRefused(str(exc)) from None
@@ -2095,7 +2118,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                 continue
         own = item_clock[0] if item_clock is not None and item_clock[1] else None
         try:
-            if clock is not None and clock.now and follows and start == reminders.zone_now().date():
+            if its is not None and its.now and follows and start == reminders.zone_now().date():
                 first_at: datetime | None = _right_now(reminders, anchored, start, int(reminder["days_before"]))
             else:
                 start, at, exact, first_at = _first(
