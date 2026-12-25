@@ -79,6 +79,8 @@ CLOSED_MX = {"browser": (".protection.outlook.com", ".mx.microsoft"), "no_imap":
 MICROSOFT = {"outlook", "hotmail"}  # with any ending, as hotmail.co.uk
 MICROSOFT_HOSTS = (".outlook.com", ".office365.com")
 TABLE = (*(one for service in SERVICES for one in service.domains), *(one for kind in CLOSED.values() for one in kind))
+NEIGHBOURS = {"mail.com", "ymail.com", "email.com"}  # services of their own, one letter from a large one
+MOST_DOMAIN = 64  # of a slip that is told: a message has its limit
 DISTINCT = {"gmail", "googlemail", "yandex", "icloud", "protonmail"}  # as no other service is called
 
 
@@ -133,14 +135,18 @@ def near_miss(domain: str) -> str | None:
 
 
 def slip(words: Collection[str], address: str) -> str | None:
-    """The domain a person wrote with a slip, when this address is theirs with it put right (#985). Only towards a
-    large service's domain, by Core's own look: the model may have the address from a letter, and Klepa must not say
-    that a right one was wrong."""
+    """The address a person wrote with a slip, when this one is theirs with it put right (#985). Only towards a large
+    service's domain, by Core's own look: the model may have the address from a letter, and Klepa must not say that a
+    right one was wrong. The whole of it, since Telegram makes a link of a domain alone, and that may be a trap."""
     part, _, domain = address.casefold().rpartition("@")
     for word in sorted(words):
         theirs, at, wrote = word.casefold().rpartition("@")
-        if at and theirs == part and wrote != domain and near_miss(wrote) == domain:
-            return wrote
+        if not at or theirs != part or wrote == domain or len(wrote) > MOST_DOMAIN or near_miss(wrote) != domain:
+            continue
+        name, _, ending = wrote.partition(".")
+        abroad = name == domain.partition(".")[0] and len(ending) == 2  # yandex.fr and outlook.cz are there
+        if not abroad and wrote not in NEIGHBOURS:
+            return word
     return None
 
 

@@ -508,7 +508,7 @@ async def test_klepas_question_is_the_only_message(stand_args, fake_model, tmp_p
         )
         await asyncio.sleep(40)  # what still waits for an answer goes alone after 30 seconds
         [question] = live.sent()[before:]
-        assert question.startswith("The address seems to have a slip: gmial.com. Shall I link")
+        assert question.startswith("The address seems to have a slip: someone@gmial.com. Shall I link")
         live.telegram.add_text(MEMBER, "and now something else")
         await told(live, "ANSWER to and now something else")
 

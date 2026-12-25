@@ -592,7 +592,9 @@ async def test_a_slip_the_model_put_right_is_said_in_the_question(phone):
     """#985: the question came first, and why it is asked only after it, in the model's own message."""
     told = await phone.ask_to_link("Link my mail, Ann@gmial.com.", address="ann@gmail.com")
     [question] = phone.said()
-    assert question.startswith("The address seems to have a slip: gmial.com. Shall I link the mail of ann@gmail.com?")
+    assert question.startswith(
+        "The address seems to have a slip: ann@gmial.com. Shall I link the mail of ann@gmail.com?"
+    )
     assert address_button(phone)[1] == "ann@gmail.com"
     assert "NO_REPLY" in told
 
@@ -605,6 +607,11 @@ async def test_a_slip_the_model_put_right_is_said_in_the_question(phone):
         ("link ann@gmial.com", "eve@gmail.com"),
         ("link my gmail", "ann@gmail.com"),
         ("link ann@gmial.com", "ann@yandex.com"),
+        ("link ann@mail.com", "ann@gmail.com"),  # real services beside a large one
+        ("link ann@ymail.com", "ann@gmail.com"),
+        ("link ann@yandex.fr", "ann@yandex.ru"),
+        ("link ann@mail.rs", "ann@mail.ru"),
+        ("link ann@gmail." + "a" * 3900, "ann@gmail.com"),  # Telegram would refuse so long a message
     ],
 )
 async def test_any_other_address_is_only_asked_about(phone, wrote, offered):

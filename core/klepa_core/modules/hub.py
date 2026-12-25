@@ -482,6 +482,8 @@ class ModuleHub:
         self._closed = False
         try:
             await self._guarded(self._first_look)
+            if self.linking is not None:
+                await self._guarded(self.linking.resume)
             while not stop.is_set():
                 await self._guarded(self.look)
                 await sleep_or_stop(stop, LOOK_SECONDS)

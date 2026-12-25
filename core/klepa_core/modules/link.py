@@ -46,9 +46,9 @@ OFFERS = 3  # addresses the model may propose, one after another, before the per
 # #985: the model's words after such a message said it again, or came too late. OpenClaw ends a turn without a message
 # at a whole answer of NO_REPLY, in a private chat too
 SAID_BY_KLEPA = (
-    "Klepa's own message to the person {what}, and says all there is to say. Say nothing of the linking, neither now "
-    "nor beside another answer. If they asked for something else too, answer that. If not, your whole answer is "
-    "exactly NO_REPLY, and they get no second message."
+    "Klepa's own message to the person {what}, and says all there is to say. In this turn say nothing of the "
+    "linking, not beside another answer either. If they asked for something else too, answer that. If not, your whole "
+    "answer is exactly NO_REPLY, and they get no second message."
 )
 STATE = "_ask"  # how far it is, kept beside what the person gave: no field may be called so
 TRIES = "_tries"  # and what was wrong with each message, by code: how many times
@@ -138,7 +138,7 @@ class Linking:
         self._own_chat(person_id, chat_id)
         if (there := self._asked_already(person_id, module_id, address, named, typed=True)) is not None:
             return there
-        state = _new_ask()
+        state = _new_ask() | {"named": named}
         self._open(person_id, chat_id, module_id, {"address": address, STATE: state}, module.connect.secret)
         self._search(person_id, state["ask"], address, named)
         return SAID_BY_KLEPA.format(what="asks about the mailbox's server, or says why it cannot go on")
@@ -280,6 +280,16 @@ class Linking:
         self._searching.add(ask)
         self._later(self._find(person_id, ask, address, named))
 
+    async def resume(self) -> None:
+        """At Core's start: the searches that its stop ended. The model said nothing beside the question that was to
+        come (#985), so without it the person would hear nothing at all."""
+        for wait in self.conn.execute("SELECT * FROM module_link_wait WHERE ended_at IS NULL").fetchall():
+            plain, state = json.loads(wait["plain"]), _state(wait)
+            if state is None or state["pressed"] or state.get("offered") or "server" in plain:
+                continue
+            if state["ask"] not in self._searching and not _is_over(wait, self.clock()):
+                self._search(str(wait["person_id"]), state["ask"], plain["address"], state.get("named"))
+
     async def _find(self, person_id: str, ask: str, address: str, named: str | None) -> None:
         try:
             found = Ending("later") if self.finder is None else await self.finder.find(address, named)
@@ -358,7 +368,7 @@ class Linking:
             return False
         now = self.clock()
         if choice == "address":
-            offered, state = plain[STATE], _new_ask()
+            offered, state = plain[STATE], _new_ask() | {"named": plain[STATE].get("named")}
             with transaction(self.conn):
                 self.conn.execute("UPDATE button_action SET used_at = ? WHERE id = ?", (str(now), button["id"]))
                 self.conn.execute(

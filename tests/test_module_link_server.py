@@ -67,6 +67,14 @@ class Stand(LinkStand):
             await self.linking.settle()
         return answer.text
 
+    async def stop_core(self):
+        """In the middle of a search."""
+        await asyncio.sleep(0)
+        for task in list(self.linking._tasks):
+            task.cancel()
+        await self.linking.settle()
+        self.finder.found = OTHER
+
     def buttons(self, at=-1):
         """The buttons of a question, by their choice."""
         rows = self.conn.execute(
@@ -110,6 +118,56 @@ async def test_a_service_core_knows_is_asked_about_in_other_words(stand):
     [question] = stand.said()
     assert "Mail of ann@gmail.com is at imap.gmail.com" in question
     assert "do not know" not in question
+
+
+async def test_a_search_that_a_stop_of_core_ended_is_taken_up_again(stand):
+    """#985: the model says nothing beside Core's question, so without it the person would hear nothing at all."""
+    stand.finder.found = asyncio.Event()
+    await stand.ask_to_link(f"link my mail, {ANN} at mail.example.org", server="mail.example.org", settle=False)
+    await stand.stop_core()
+    assert stand.said() == []
+    stand.finder.asked.clear()
+
+    stand.linking = stand.new_linking()
+    stop = asyncio.Event()
+    core = asyncio.create_task(stand.hub.run(stop))  # as at Core's start
+    async with asyncio.timeout(5):
+        while not stand.said():
+            await asyncio.sleep(0.01)
+    stop.set()
+    await core
+    assert stand.finder.asked == [(ANN, "mail.example.org")]
+    assert stand.conn.execute("SELECT * FROM event_log WHERE kind = 'module_look_failed'").fetchall() == []
+    assert set(stand.buttons()) == {"yes", "no"}
+
+    stand.linking = stand.new_linking()  # asked already: nothing is looked for or said again
+    await stand.linking.resume()
+    await stand.linking.settle()
+    assert len(stand.said()) == 1
+    assert len(stand.finder.asked) == 1
+
+
+@pytest.mark.parametrize("found", [Ending("near", "ann@gmail.com"), Ending("none")])
+async def test_what_was_answered_is_not_looked_for_after_a_start(stand, found):
+    stand.finder.found = found
+    await stand.ask_to_link()
+    asked = len(stand.finder.asked)
+    stand.linking = stand.new_linking()
+    await stand.linking.resume()
+    await stand.linking.settle()
+    assert len(stand.finder.asked) == asked
+    assert len(stand.said()) == 1
+
+
+async def test_a_search_of_yesterday_is_not_taken_up(stand):
+    stand.finder.found = asyncio.Event()
+    await stand.ask_to_link(settle=False)
+    await stand.stop_core()
+    stand.time += WAIT_SECONDS + 1
+    stand.linking = stand.new_linking()
+    await stand.linking.resume()
+    await stand.linking.settle()
+    assert stand.said() == []
 
 
 async def test_after_yes_the_password_is_asked_for_and_taken(stand):
