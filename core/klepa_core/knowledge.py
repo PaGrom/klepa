@@ -281,31 +281,6 @@ def _ending(parts: Sequence[re.Match[str]], at: int, text: str) -> bool:
     )
 
 
-def says_all(statement: str, known: str) -> bool:
-    """#1009: whether what is known says every word and number of a statement, a "not", a name and an hour too: whoever
-    calls news known loses it, and a wrong no costs a second copy."""
-    said, its = ({word.lstrip("0") for word in _WORD.findall(normalize(one))} for one in (statement, known))
-    return said <= its
-
-
-_PART_ENDS = re.compile(r"[.!?;:,\u2026]+(?=\s|$)|\s[-\u2013\u2014](?=\s)|\n")
-
-
-def cut_to(quote: str, says: str) -> str | None:
-    """#1028: of somebody's words the longest run of parts that a fact says itself, or nothing. A sentence may hold a
-    thing for the family and one for its speaker alone. No mark tells that something was left out."""
-    ends = [found.end() for found in _PART_ENDS.finditer(quote)]
-    runs, begun = [""], 0
-    for end in dict.fromkeys([*ends, len(quote)]):
-        part, begun = quote[begun:end], end
-        if _WORD.search(part) is None or says_all(part, says):
-            runs[-1] += part
-        else:
-            runs.append("")
-    best = max((run.strip().rstrip(",;:-\u2013\u2014 ") for run in runs), key=len)
-    return best if _WORD.search(best) else None
-
-
 def _months_of(quote: str, day: int) -> tuple[set[int], set[int]]:
     """#472: the months the quote writes beside this day (a month's word at most `_BESIDE` words from it, or a number
     right by it, "15.03"), and every month it names in words. A comma parts a day and its month only next to the
@@ -741,7 +716,7 @@ class Knowledge:
         self, spaces: Sequence[str], *, about: str | None = None, person: str | None = None, limit: int = 30,
         viewer: str | None = None,
     ) -> list[dict[str, Any]]:  # fmt: skip
-        """`viewer`: who reads it in their own chat; to anybody else a quote is cut (`_words`)."""
+        """`viewer`: who reads it in their own chat; nobody else is shown their words (`_words`)."""
         rows = self._current(spaces)
         if about is not None:
             stems = [normalize(word) for word in _WORD.findall(about)]
@@ -767,7 +742,8 @@ class Knowledge:
     def _current(self, spaces: Sequence[str]) -> list[sqlite3.Row]:
         marks = ", ".join("?" * len(spaces))
         return self.conn.execute(
-            "SELECT f.*, e.name AS entity_name, e.aliases AS entity_aliases, c.key AS conflict_key FROM fact f "
+            "SELECT f.*, e.name AS entity_name, e.aliases AS entity_aliases, c.key AS conflict_key, "
+            "r.space_id AS record_space FROM fact f LEFT JOIN evidence r ON r.id = f.source_evidence_id "
             "LEFT JOIN entity e ON e.id = f.entity_id LEFT JOIN fact c ON c.id = f.conflict_with "
             f"WHERE f.superseded_by IS NULL AND f.status != 'hidden' AND f.space_id IN ({marks}) "
             "ORDER BY f.created_at DESC, f.id DESC",
@@ -787,11 +763,10 @@ class Knowledge:
         return bool(forms) and all(each and any(form in text for form in each) for each in forms)
 
     @staticmethod
-    def _words(quote: str, says: str, theirs: bool) -> dict[str, str]:
-        """#1028: the one way a quote is shown: whole to its speaker in their own chat, to anybody else only what the
-        fact says itself; with nothing left there is no quote."""
-        shown = quote if theirs else cut_to(quote, says)
-        return {"quote": shown} if shown else {}
+    def _words(quote: str, may_read: bool) -> dict[str, str]:
+        """#1028: the one way a quote is shown: whole, or not at all. One sentence may hold a thing for the family and
+        one for its speaker, and a part of it may say what the whole does not ("Otto pays - no, Felix")."""
+        return {"quote": quote} if may_read else {}
 
     def _fact_item(self, row: sqlite3.Row, viewer: str | None) -> dict[str, Any]:
         source: dict[str, Any]
@@ -802,15 +777,19 @@ class Knowledge:
         else:
             source = {"chat": row["source_chat_id"], "message": row["source_message_id"]}
         conflict = None if row["conflict_key"] is None else f"fact:{row['conflict_key']}"
-        of_record = row["source_kind"] == "record" and row["migrated_from"] is None  # whoever sees it may open that
-        says = " ".join((row["statement"], row["field_value"] or "", row["entity_name"] or ""))
+        if row["source_kind"] == "record" and row["migrated_from"] is None:  # who may open the record may read of it
+            may_read = row["record_space"] == "shared" or (
+                viewer is not None and row["record_space"] == f"personal:{viewer}"
+            )
+        else:
+            may_read = viewer is not None and viewer == row["created_by"]
         return {
             "kind": "fact",
             "id": f"fact:{row['key']}",
             "statement": row["statement"],
             "about": row["entity_name"],
             "source": source,
-            **self._words(row["quote"], says, of_record or viewer == row["created_by"]),
+            **self._words(row["quote"], may_read),
             "status": row["status"],
             "since": row["created_at"],
             "conflict": conflict,
@@ -825,7 +804,7 @@ class Knowledge:
             "source": {"migrated": row["migrated_from"]}
             if row["migrated_from"] is not None
             else {"chat": row["source_chat_id"], "message": row["source_message_id"]},
-            **self._words(row["quote"], row["value"], viewer == row["person_id"]),
+            **self._words(row["quote"], viewer == row["person_id"]),
             "status": row["status"],
             "since": row["created_at"],
             "conflict": None,

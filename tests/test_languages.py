@@ -17,7 +17,7 @@ from klepa_core.called import (
 )
 from klepa_core.host.tools import _stems, names, same_but_for_the_time
 from klepa_core.kept import day_word, span, timeless, times
-from klepa_core.knowledge import Said, cut_to
+from klepa_core.knowledge import Said
 from klepa_core.locale import available_locales, load_locale
 from klepa_core.modules.bundle import read_bundle
 from klepa_core.modules.card import Card
@@ -1106,22 +1106,3 @@ def test_the_line_of_a_move_says_the_day_once(chat, code, line):  # noqa: F811
 def test_the_words_that_give_a_kept_fact_away(statement, quote, text, before, found):
     """#1009: in every language a family writes in."""
     assert gives_away(text, before, Said(statement, quote), ("Нора", "Феликс", "Nora")) == found
-
-
-@pytest.mark.parametrize(
-    ("quote", "says", "left"),
-    [
-        (
-            "Гости придут 5 марта, а только для меня: дарю Феликсу кольцо",
-            "Гости придут 5 марта",
-            "Гости придут 5 марта",
-        ),
-        ("Гости придут 5 марта и я дарю кольцо", "Гости придут 5 марта", None),
-        ("Гості прийдуть 5 березня; я дарую каблучку", "Гості прийдуть 5 березня", "Гості прийдуть 5 березня"),
-        ("Gosti dolaze 5. marta. Poklanjam prsten", "Gosti dolaze 5. marta", "Gosti dolaze 5. marta."),
-        ("Отто платит — а Феликс нет", "Отто платит", "Отто платит"),
-    ],
-)
-def test_the_part_of_a_quote_that_a_fact_says(quote, says, left):
-    """#1028: in every language a family writes in."""
-    assert cut_to(quote, says) == left

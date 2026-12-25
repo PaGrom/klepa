@@ -19,8 +19,8 @@ from typing import Any
 
 from .. import matters
 from ..db import transaction
-from ..knowledge import Said, says_all
-from ..still_says import gives_away, named
+from ..knowledge import Said
+from ..still_says import gives_away, named, says_all
 from .tools import Caller, ToolBox, ToolRefused
 
 WAS = "_was"
