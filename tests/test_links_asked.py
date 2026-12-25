@@ -25,7 +25,7 @@ def look(conn, address, at, *, person="member", message=None):
     row = conn.execute(
         "INSERT INTO host_message(kind, chat_id, message_id, sender_id, date, created_at) "
         "VALUES ('text', ?, ?, ?, 1, 1)",
-        (MEMBER, message or int(at), MEMBER if person == "member" else OWNER),
+        (MEMBER, message or 1, MEMBER if person == "member" else OWNER),
     ).lastrowid
     conn.execute(
         "INSERT INTO link_look(person_id, chat_id, host_message_id, link, address, created_at, ended_at, ending) "
@@ -151,9 +151,9 @@ async def test_a_plain_question_means_the_last_look_for_an_hour(family):
     assert meant(family) == [B]
     assert meant(family, now=NOW - 60 + 3599) == [B]
     assert meant(family, now=NOW - 60 + 3601) == []
-    look(family[1], D, NOW - 5, person="owner", message=77)
+    look(family[1], D, NOW - 5, person="owner", message=2)
     assert meant(family) == [B]
-    look(family[1], C, NOW - 3, message=79)
+    look(family[1], C, NOW - 3, message=3)
     assert meant(family) == [C]
 
 
@@ -179,6 +179,33 @@ async def test_a_link_sent_since_the_last_look_is_what_they_mean(family, raw, st
     await send(family, raw, "some words", message_id=9)
     await send(family, {"text": "how much is it?"}, "how much is it?")
     assert meant(family) == still
+
+
+async def test_a_photo_sent_before_the_question_whose_row_is_younger(family):
+    await send(family, {"text": "how much is it?"}, "how much is it?")
+    await photo(family, marked(C, C, key="caption"), message_id=9)
+    assert meant(family) == []
+
+
+async def test_a_photo_that_waits_for_its_turn_yet(family):
+    await photo(family, marked(C, C, key="caption"), message_id=9)
+    family[1].execute("DELETE FROM host_message_item")
+    family[1].execute("DELETE FROM host_message WHERE message_id = 9")
+    await send(family, {"text": "how much is it?"}, "how much is it?")
+    assert meant(family) == []
+
+
+async def test_a_text_sent_after_the_photo_looked_at_whose_row_is_older(family):
+    await send(family, marked(C, C), C, message_id=6)
+    await photo(family, marked(A, A, key="caption"), message_id=5)
+    row = family[1].execute("SELECT id FROM host_message WHERE message_id = 5").fetchone()[0]
+    family[1].execute(
+        "INSERT INTO link_look(person_id, chat_id, host_message_id, link, address, created_at) "
+        "VALUES ('member', ?, ?, 1, ?, ?)",
+        (MEMBER, row, A, NOW - 5),
+    )
+    await send(family, {"text": "how much is it?"}, "how much is it?")
+    assert meant(family) == []
 
 
 async def test_a_link_sent_after_the_question_does_not_change_what_was_asked(family):

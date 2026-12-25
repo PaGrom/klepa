@@ -92,12 +92,24 @@ class AskedLinks:
         ).fetchone()
         if last is None:
             return []
+        # between the two in the order sent, which is not the order of their rows. A file by its arrival: its row may
+        # come later, or not be there yet
         since = self.conn.execute(
-            "SELECT id, kind, source_update_id FROM host_message WHERE chat_id = ? AND sender_id = ? AND id > ? "
-            "AND id < ? AND COALESCE(joined_to, 0) NOT IN (?, ?)",
-            (chat_id, telegram_id, last["host_message_id"], row_id, last["host_message_id"], row_id),
-        ).fetchall()
-        for update in (update for row in since for update in self._updates(row)):
+            """WITH ends AS (
+                SELECT (SELECT message_id % :stride FROM host_message WHERE id = :looked) AS after,
+                       (SELECT message_id % :stride FROM host_message WHERE id = :now) AS before)
+            SELECT source_update_id FROM host_message, ends
+            WHERE kind = 'text' AND chat_id = :chat AND sender_id = :sender AND message_id > after
+              AND message_id < before AND COALESCE(joined_to, 0) NOT IN (:looked, :now)
+            UNION ALL
+            SELECT update_id FROM arrival, ends
+            WHERE chat_id = :chat AND message_id % :stride > after AND message_id % :stride < before
+              AND ingest_key NOT IN (SELECT arrival_key FROM host_message_item
+                                     WHERE host_message_id IN (:looked, :now) AND arrival_key IS NOT NULL)""",
+            {"stride": PART_STRIDE, "looked": last["host_message_id"], "now": row_id, "chat": chat_id,
+             "sender": telegram_id},
+        ).fetchall()  # fmt: skip
+        for update in (row[0] for row in since):
             if update is not None and is_press(self.journal.get(int(update))):
                 continue
             if self._journaled(update).get("links") != []:
