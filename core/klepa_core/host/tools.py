@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .. import payments
-from ..called import says_for_all
+from ..called import asks_for, says_for_all
 from ..db import transaction
 from ..events import EventLog
 from ..forgetting import Forgetting
@@ -216,7 +216,7 @@ class Tool:
     removes: Callable[[Mapping[str, Any]], bool] | None = None
     # what the call takes off, in words: named in the person's own message, it goes with others (the owner, 2026-12-22)
     # with its list as it stands: a word that many of it share is a kind of thing, no name
-    named: Callable[[ToolBox, Caller, dict[str, Any]], tuple[str, list[str]] | None] | None = None
+    named: Callable[[ToolBox, Caller, dict[str, Any]], tuple[str, list[str], list[str]] | None] | None = None
     # whether what the call takes off is one thing with what this turn has taken off already (#781: a course's times)
     along: Callable[[ToolBox, Caller, dict[str, Any]], bool] | None = None
 
@@ -478,7 +478,9 @@ class ToolBox:
         found = None if tool.named is None else tool.named(self, caller, params)
         if found is None or self._removed(caller.run_id) >= NAMED_REMOVALS:
             return False
-        what, listed = found
+        what, listed, whose = found
+        if whose and not asks_for(said, whose):  # "I have finished my drops" ends nobody else's (#811)
+            return False
         return any(sum(bool(names(word, text)) for text in listed) <= NAMED_REMOVALS for word in names(said, what))
 
     def _remembered(self, run_id: str) -> int:
