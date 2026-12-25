@@ -16,6 +16,7 @@ turn_failed = "Nisam uspela da odgovorim: nešto se pokvarilo kod mene, i vlasni
 turn_failed_owner = "Nisam uspela da odgovorim: nešto se pokvarilo kod mene, detalje sam poslala kao sistemsku poruku. Pitaj ponovo malo kasnije, molim te."
 spooled = "Sačuvala sam tvoju poruku i odgovoriću čim budem mogla."
 message_lost = "Nisam stigla da odgovorim na ovu poruku. Pošalji je, molim te, ponovo."
+answer_unsure = "Nisam sigurna da je moj odgovor stigao ceo. Ako nešto nedostaje, napiši „ponovi“."
 link_secret = "Primila sam. Proveravam da li radi."
 link_ok = "{title}: nalog je povezan. Ponovi šta ti je trebalo."
 link_refused = "{title}: servis to nije prihvatio, pa ništa nisam sačuvala. Pošalji ponovo, u zasebnoj poruci. Treba mi: {help}. Da odustaneš, napiši: {word}."

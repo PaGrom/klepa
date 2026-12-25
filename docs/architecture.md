@@ -2184,7 +2184,8 @@ OpenClaw reads the message, and Core learns of it only from the plugin's `before
   over, and the plugin does not send it again. A background job goes by the same rule: one out of time after an attempt failed settles as that failure, so it
   backs off and is not started at once. A blocked run leaves the row open and is ended
   (`ended_at`), so its row is recovery's. `agent_end` comes *before* the reply is sent, so a send that then fails
-  (the plugin's `message_sent` with `success: false`, as `turn_sent`) reopens the rows that run closed. The text of a
+  (the plugin's `message_sent` with `success: false`, as `turn_sent`) reopens the rows that run closed, when it is known
+  that nothing of it arrived ("When an answer does not leave", below). The text of a
   hold is sent too, and is no answer: the plugin tells of no send of a blocked run, and Core closes nothing by one. The
   run keeps the failure, so its reply or end coming in later closes nothing and never counts as a success. OpenClaw
   names no run when it answers an ordinary text: the plugin takes the reply it says the text of (as the person is sent
@@ -2330,27 +2331,49 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   nobody is told lost. An answer can come twice in one case, as after any gateway's death: it was sent, and Core heard
   neither the reply nor the run's end, for it was down itself at that moment.
 
-  **When the answer of a replay does not leave** (#797), it is made once more too, as `replay-<row>-again`. When that
-  answer does not leave either, the person is told at once. Both only when it is known that they got nothing, for a
-  second answer beside the first is worse than a wait:
-  - *It never left:* the plugin stopped it (only a record's id, or an approval that ran out), and says `refused`.
-  - *Telegram refused it.* To the plugin OpenClaw tells of a refusal and of a broken connection in the same words
-    (`unknown_after_send`). The end of the run has Telegram's own answer. So Core keeps the connection of its `agent`
-    call open until then (`gatewaycall.call_followed`), and a 4xx counts, but no 408 or 429. Nor one that OpenClaw
-    marks as not dispatched (a topic not found): it sends that again by itself, and nobody tells how the last try
-    ended. A plain refusal it does not send again (measured on the pinned version). Nor does it count for an answer
-    that may have gone in several messages (over 1,500 characters, or more than one reply of the run), as the first
-    ones may have arrived. Core acts when the plugin says that the send failed.
-  - *Anything else* (a broken connection, a 5xx, a Core that started since) is not known. The ledger's ten minutes go
-    on as before, and no second answer is made.
+  **When an answer does not leave** (#797, #922, #698), it is made once more: an ordinary text's by its replay, that of
+  a run Core made itself as `replay-<row>-again`, and when that one does not leave either, the person is told at once.
+  All this only when it is known that they got nothing, for a second answer beside the first is worse than a word
+  (`TurnRegistry.nothing_arrived`):
+  - *It never left:* the plugin stopped the run's only reply (only a record's id, or an approval that ran out), and says
+    `refused`.
+  - *Telegram refused it.* Of an answer to an ordinary text OpenClaw tells the plugin Telegram's own words, and does not
+    send it again: any 4xx but 408 counts, and the plugin says `refused`. (A 429 it first sends again by itself, eight
+    times in the measuring, and tells nobody.) Of a run Core made itself it tells of a refusal and of a broken
+    connection in the same words (`unknown_after_send`). The end of the run has Telegram's own answer. So Core keeps
+    the connection of its `agent` call open until then (`gatewaycall.call_followed`), and a 4xx counts, but no 408 or
+    429. Nor one that OpenClaw marks as not dispatched (a topic not found): it sends that again by itself, and nobody
+    tells how the last try ended. Core acts when the plugin says that the send failed.
+  - *It was no answer,* but the words of a turn that failed: whether they arrived or not, an answer is still to come. For
+    a run Core made itself the ledger's ten minutes go on.
+  - *Its gateway died under it.* The next gateway sends what the dead one had left, or tells that it could not. An
+    ordinary text's answer is then the replay's, and that of a run Core made itself waits for the ledger's ten minutes.
+
+  A refusal says nothing of an answer that may have gone in several messages (over 1,500 characters, or more than one
+  reply of the run). OpenClaw goes on after a part Telegram refused, stops at a broken connection, and tells of the whole
+  answer as failed either way, not of what arrived. So the rest alone cannot be sent.
+
+  *In all other cases* (a broken connection, a 5xx, an answer in several messages) the person may have the answer or a
+  part of it. No second one is made: the message counts as answered (`TurnRegistry.leave`, `answer_unsure` in the log),
+  and what waited behind the answer goes. The ledger then says one line under the message (`Ledger.unsure`,
+  `answer_unsure`): the answer may not have come whole, and "repeat" brings it. The model has its answer in the
+  conversation, whatever became of the send. The line makes no sound, comes once for a message, and only when it is of
+  use: not before the ledger's next look, as OpenClaw may still tell that the answer came; in the quiet hours
+  only while the person's message is less than ten minutes old, for they are awake and wait, else after them; and not at
+  all when the person wrote again since the failure, or a later answer of their chat arrived.
 
 ```mermaid
 flowchart TD
-  F["the plugin: the send of a replay's answer failed"] --> N{"known that nothing arrived?"}
-  N -->|"it never left, or one message<br/>that Telegram refused"| T{"the first run<br/>or the second?"}
-  N -->|no| M["no second answer: the ledger<br/>tells the person after ten minutes"]
-  T -->|the first| G["run once more: replay-row-again"]
-  T -->|the second| P["the person is told now"]
+  F["the plugin: the send of an answer failed"] --> N{"known that nothing arrived?"}
+  N -->|"it never left, one message that Telegram<br/>refused, or only words of failure"| T{"whose run<br/>was it?"}
+  N -->|"its gateway died under it"| D["OpenClaw's own run: the replay answers<br/>Core's: the ledger's ten minutes"]
+  N -->|"no, or a part of it arrived"| M["no second answer:<br/>the message counts as answered"]
+  T -->|OpenClaw's own| R["the replay answers: replay-row"]
+  T -->|Core's first| G["run once more: replay-row-again"]
+  T -->|Core's second| P["the person is told now"]
+  M --> L{"at the ledger's next look, or after the quiet hours<br/>when the message is ten minutes old by then:<br/>did the answer come after all, did the person write<br/>again, or did a later answer arrive?"}
+  L -->|yes| X["nothing is said"]
+  L -->|no| W["one silent line: it may not have<br/>come whole, and repeat brings it"]
 ```
 
   **In the order they were written** (#818). While an older text of the conversation still waits for a turn of Core's
@@ -2922,7 +2945,8 @@ plugin lets out only what an admitted run or Core wrote:
 - **Core's block texts.** A blocked turn's message comes back wrapped ("Your message could not be sent: …") with no
   run. It leaves, unwrapped, only if the plugin itself gave that message, for that chat, in the last minute.
 - **A reply that did not leave.** An admitted run's reply cancelled because its approval ran out is no answer: the
-  plugin tells Core `turn_sent {success: false}`, Core opens the message again, and its replay answers it. A second
+  plugin tells Core `turn_sent {success: false}`, Core opens the message again, and its replay answers it (one of
+  several replies of the run: "When an answer does not leave"). A second
   send of a reply that already left is only cancelled.
 - **Everything else** is cancelled. Core hears its kind (`notice`, `no_run`, `error`, `unapproved`, `empty`) and chat,
   never its text, and logs `send_cancelled`. `empty` is an answer that was only a record's id: nothing of it may reach
@@ -3173,7 +3197,7 @@ sequenceDiagram
         G->>T: sendMessage (reply to m)
         G->>P: message_sent {success}
         P--)C: turn_sent {r, success}
-        C->>C: reply_sent_at, or the message open again
+        C->>C: reply_sent_at, or the message open again, or left as answered with a line to come
     else
         P-->>G: cancel
         P--)C: send_cancelled {unapproved, chat}

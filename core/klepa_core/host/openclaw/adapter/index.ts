@@ -1335,6 +1335,7 @@ const PASSED = Symbol.for("klepa-adapter.passed");
 const HELD_RUNS = Symbol.for("klepa-adapter.held-runs");
 const INSTRUCTED = Symbol.for("klepa-adapter.instructed");
 const KEEP_RUNS = 1000;
+const SEND_REFUSED = /^Call to 'send\w+' failed! \(4(?!08)\d\d: /; // OpenClaw's words for it; 408 is no refusal
 const ONE_MESSAGE_CHARS = 1500; // a reply this short leaves as one message: half of Core's textChunkLimit (reference.py)
 
 function runSet(name: symbol): Set<string> {
@@ -1441,6 +1442,7 @@ interface SentReply {
   chat: string;
   text: string;
   told?: true; // Core heard how its send went
+  failed?: true; // and that it failed
 }
 
 /** The last replies of this process's runs, whichever registration of the plugin saw them (memory only). */
@@ -1482,6 +1484,13 @@ function replyByHash(chat: string | undefined, content: string): string | undefi
 function onlyReply(runId: string): SentReply | undefined {
   const replies = recentReplies().filter((reply) => reply.runId === runId);
   return replies.length === 1 ? replies[0] : undefined;
+}
+
+/** The run's reply of that text failed, or `other`: another reply of it did, and this text is none of those. */
+function failedReply(runId: string, content: string | undefined, other = false): SentReply | undefined {
+  const replies = recentReplies().filter((reply) => reply.runId === runId);
+  const same = replies.filter((reply) => content === undefined || sendHash(reply.text) === sendHash(content));
+  return other ? replies.find((reply) => reply.failed === true && !same.includes(reply)) : same[0];
 }
 
 /** The run a send was of. OpenClaw names it, or sends a reply to an ordinary text without a name: then the reply in
@@ -3370,7 +3379,8 @@ export function hookHandlers(
         if (runId !== undefined && !heldRuns().has(runId)) {
           // 1b-8 (#350): the answer's Telegram message, which Core puts the model's quick answers on
           const parts = content !== undefined && content.length > ONE_MESSAGE_CHARS ? true : undefined; // #383
-          const sent = { run_id: runId, success: true, message_id: text(event.messageId), in_parts: parts };
+          const other = failedReply(runId, content, true) !== undefined ? true : undefined; // what failed is still lost
+          const sent = { run_id: runId, success: true, message_id: text(event.messageId), in_parts: parts, other };
           retries.send(link, "turn_sent", sent).catch((e: unknown) => warn(`turn_sent: ${why(e)}`));
         }
         return undefined;
@@ -3385,7 +3395,13 @@ export function hookHandlers(
         // #797: Telegram's refusal of an answer in several messages does not say whether the first ones arrived
         const only = onlyReply(runId);
         const whole = only !== undefined && only.text.length <= ONE_MESSAGE_CHARS ? true : undefined;
-        await retries.send(link, "turn_sent", { run_id: runId, success: false, one_message: whole });
+        // #922: nor does a broken connection say whether one message arrived. Telegram's refusal does, in an answer to
+        // an ordinary text, which OpenClaw does not send again; a named run's comes with the run's end (Core)
+        const ordinary = text(event?.runId ?? ctx?.runId) === undefined && SEND_REFUSED.test(String(event?.error));
+        const failed = failedReply(runId, content);
+        if (failed !== undefined) failed.failed = true;
+        const refused = whole === true && ordinary ? true : undefined;
+        await retries.send(link, "turn_sent", { run_id: runId, success: false, one_message: whole, refused });
       } catch (error) {
         warn(`turn_sent: ${why(error)}`);
       }

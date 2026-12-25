@@ -1879,6 +1879,59 @@ test("a failed send says whether the answer was one message (#797)", async () =>
   }
 });
 
+test("a failed answer to an ordinary text says whether nothing of it arrived (#922)", async () => {
+  const { core, hooks, admit, cleanup } = sending();
+  try {
+    const chat = "333045";
+    const ctx = { conversationId: `telegram:${chat}` };
+    const refusal = "Call to 'sendMessage' failed! (400: Bad Request: message is not modified)";
+    const cases = [
+      ["refused", "One", refusal, undefined, true],
+      ["too-many", "Two", "Call to 'sendMessage' failed! (429: Too Many Requests: retry after 5)", undefined, true],
+      ["slow", "Three", "Call to 'sendMessage' failed! (408: Request Timeout)", undefined, undefined],
+      ["server", "Four", "Call to 'sendMessage' failed! (500: Internal Server Error)", undefined, undefined],
+      ["broken", "Five", "Network request for 'sendMessage' failed!", undefined, undefined],
+      ["parts", "word ".repeat(400), refusal, undefined, undefined],
+      ["replay-7", "Six", refusal, "replay-7", undefined], // Core hears of it from the run's end
+    ] as const;
+    for (const [runId, reply, error, named] of cases) {
+      await admit(runId, chat);
+      hooks.reply_payload_sending({ payload: { text: reply }, runId }, ctx);
+      await hooks.message_sent({ success: false, content: reply, to: chat, error, runId: named }, { conversationId: chat });
+    }
+    await settle();
+    await settle();
+    assert.deepEqual(
+      core.seen.filter((m) => m.type === "turn_sent").map((m) => [m.run_id, m.refused]),
+      cases.map(([runId, , , , refused]) => [runId, refused]),
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("a reply that arrives beside one that failed is told as another (#698)", async () => {
+  const { core, hooks, admit, cleanup } = sending();
+  try {
+    const chat = "333046";
+    const ctx = { conversationId: `telegram:${chat}` };
+    await admit("two", chat);
+    for (const reply of ["First.", "Second."]) hooks.reply_payload_sending({ payload: { text: reply }, runId: "two" }, ctx);
+    const sent = (success: boolean, content: string) => hooks.message_sent({ success, content, to: chat, runId: "two" }, ctx);
+    await sent(false, "First.");
+    await sent(true, "Second.");
+    await sent(true, "First."); // it came after all
+    await settle();
+    await settle();
+    assert.deepEqual(
+      core.seen.filter((m) => m.type === "turn_sent").map((m) => [m.success, m.other]),
+      [[false, undefined], [true, true], [true, undefined]],
+    );
+  } finally {
+    cleanup();
+  }
+});
+
 test("a send without a name is not taken for a named run's, one cancelled, or one that never left", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const { core, hooks, admit, cleanup } = sending();
