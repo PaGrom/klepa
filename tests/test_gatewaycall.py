@@ -397,6 +397,7 @@ async def test_core_hears_that_telegram_refused_the_answer_of_a_turn_it_started(
 
     class Adapter:
         turns = SimpleNamespace(send_refused=heard.append)
+        send_ended = staticmethod(lambda run, *, refused: heard.append((run, refused)))
 
     async def runs(ws, frame):
         await fake.say(ws, frame, payload={"status": "accepted"})
@@ -404,8 +405,30 @@ async def test_core_hears_that_telegram_refused_the_answer_of_a_turn_it_started(
 
     fake.answer = runs
     await app._turn_rpc(core_cfg, Adapter())({"message": "hi", "idempotencyKey": "replay-7"})
-    await wait_until(lambda: heard)
-    assert heard == ["replay-7"]
+    await wait_until(lambda: len(heard) == 2)
+    assert heard == ["replay-7", ("replay-7", True)]
+
+
+@pytest.mark.parametrize("fails", [True, False])
+async def test_core_hears_that_a_run_it_started_ended_with_an_error(core_cfg, fake, fails):
+    """#1018: which may be that its answer did not leave."""
+    heard = []
+
+    class Adapter:
+        turns = SimpleNamespace(send_refused=lambda run: heard.append("refused"))
+        send_ended = staticmethod(lambda run, *, refused: heard.append((run, refused)))
+
+    async def runs(ws, frame):
+        await fake.say(ws, frame, payload={"status": "accepted"})
+        if fails:
+            await fake.say(ws, frame, error=refusal("UNAVAILABLE", "the connection broke"))
+        else:
+            await fake.say(ws, frame, payload={"status": "ok"})
+
+    fake.answer = runs
+    await app._turn_rpc(core_cfg, Adapter())({"message": "hi", "idempotencyKey": "replay-7"})
+    await wait_until(lambda: not gatewaycall._following)
+    assert heard == ([("replay-7", False)] if fails else [])
 
 
 async def test_core_hears_that_the_topic_of_an_answer_it_started_is_gone(core_cfg, fake):
@@ -414,6 +437,7 @@ async def test_core_hears_that_the_topic_of_an_answer_it_started_is_gone(core_cf
     class Adapter:
         turns = SimpleNamespace(send_refused=lambda run: heard.append("refused"))
         tab_gone = staticmethod(lambda *facts: heard.append(facts))
+        send_ended = staticmethod(lambda run, *, refused: heard.append((run, refused)))
 
     async def runs(ws, frame):
         words = SENT_IN_VAIN.format("400: Bad Request: message thread not found")
@@ -423,8 +447,8 @@ async def test_core_hears_that_the_topic_of_an_answer_it_started_is_gone(core_cf
     fake.answer = runs
     call = {"message": "hi", "idempotencyKey": "replay-7", "to": "222222", "threadId": "77"}
     await app._turn_rpc(core_cfg, Adapter())(call)
-    await wait_until(lambda: heard)
-    assert heard == [("replay-7", 222222, 77)]
+    await wait_until(lambda: len(heard) == 2)
+    assert heard == [("replay-7", 222222, 77), ("replay-7", False)]
 
 
 async def test_the_notes_search_asks_for_one_agents_notes_whatever_the_score(core_cfg, fake):

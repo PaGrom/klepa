@@ -2085,9 +2085,12 @@ Core's own memory (the facts and habits below, under "Memory") stays Core's; thi
   or on an agent of no stored member, is refused quietly (`internal_run_refused`): neither has a member's memory or
   Workshop. A hold (an upgrade's drain, a pause) does not stop a flush or a review: they send nothing, and OpenClaw
   runs the flush ahead of the member's turn and takes a refused one as done, so the cycle's notes would be lost. An
-  upgrade's restart may cut one; OpenClaw retries the flush on the next turn (the drain does not wait for it, #530). OpenClaw runs the flush under the
-  session's own prompt (live, G8): Core's instruction, then the member's memory part, which says what a flush message
-  is; its task is the run's message. `before_prompt_build` names no trigger, so the internal session alone tells it.
+  upgrade's restart may cut one; OpenClaw retries the flush on the next turn (the drain does not wait for it, #530). Each has a short
+  instruction of Core's own (`internal_instruction`): whose notes or skills these are, stand-ins only, nobody reads
+  along, and for a flush "one thing a line". OpenClaw 2026.12.16 lets the session's prompt stand first and puts Core's
+  after the task, as a "System prompt update" that tells each section before it as removed (live, G8, #516); since
+  2026.12.20 Core's stands alone. So whatever a flush must know stands there, and not in the memory part. Its task is
+  the run's message. `before_prompt_build` names no trigger, so the internal session alone tells it.
 - **A flush and a review see none of the archive's text** (#618, `withoutArchive`). A person's turn reads strangers' letters with
   `get`, `search`, `view_page` and `view_draft`, and a document they send comes with the beginning of its text between Core's marks
   (`served.py`); the session keeps both, so the next question ("and what
@@ -2148,7 +2151,7 @@ Core's own memory (the facts and habits below, under "Memory") stays Core's; thi
 flowchart TB
   R[a run on agent m&lt;k&gt;] --> K{runkind.run_kind}
   K -->|member's turn| MT[Core's instruction + memory part<br/>Core's tools + memory_search, memory_get, Workshop list/view]
-  K -->|flush| FL[session's prompt, task as message<br/>read, write: memory/*.md only]
+  K -->|flush| FL[Core's instruction for an internal run,<br/>task as message<br/>read, write: memory/*.md only]
   K -->|review| RV[Workshop list, view, draft]
   MT --> G{plugin: before_tool_call}
   FL --> G
@@ -2391,7 +2394,7 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
     the connection of its `agent` call open until then (`gatewaycall.call_followed`), and a 4xx counts, but no 408 or
     429. Nor one that OpenClaw marks as not dispatched: it sends that again by itself, and nobody
     tells how the last try ended (a tab of Klepa's that is gone counts all the same, "A tab that is gone"). Core acts when
-    the plugin says that the send failed.
+    the plugin says that the send failed, or by itself when the plugin stays silent (below).
   - *It was no answer,* but the words of a turn that failed: whether they arrived or not, an answer is still to come. For
     a run Core made itself the ledger's ten minutes go on.
   - *Its gateway died under it.* The next gateway sends what the dead one had left, or tells that it could not. An
@@ -2410,9 +2413,32 @@ Code: `klepa_core/host/replay.py`, the plugin's `Retries` and `Spool`. What Open
   only while the person's message is less than ten minutes old, for they are awake and wait, else after them; and not at
   all when the person wrote again since the failure, or a later answer of their chat arrived.
 
+  **When nobody tells of it** (#1018). The plugin hears how a send of Core's own run ended from OpenClaw's delivery
+  queue, which looks at a failed one again some seconds later. Sometimes that queue falls silent, and tells of no send
+  any more. Why is not proved: it can take itself for empty while an entry waits in it, when a look and a new entry fall
+  together, and a look that hangs would do the same. But the end of the run told Core that something failed (`AdapterServer.send_ended`), so Core waits for the plugin only so long, and then acts as if it
+  had spoken (`settle_sends`, `send_unheard` in the log):
+  - *Telegram refused it:* after half a minute. OpenClaw does not send such an entry again, so no second answer can come.
+    The plugin says of each reply whether it leaves as one message (`one_message` of `turn_reply`): a single one is made
+    again, or the person is told, and of any other they get the line of an uncertain answer.
+  - *Any other error:* after half an hour, for OpenClaw's own five tries take 23 minutes. The person gets that line too,
+    and no second answer, also of a turn that failed and whose words were on their way. The failure counts from the end
+    of the run, so nobody is told who wrote again in the half hour. Nothing is done when the run let no answer out, or
+    when the answer was told to have arrived.
+
+  What the plugin says in between counts, and what it says later changes nothing. A gateway that starts anew reads the
+  queue afresh and tells of what it finds, so Core's wait ends with the old one. The wait is kept in memory only: when
+  Core alone starts anew in it, under a gateway that lives on, nobody tells of that send (#1021).
+
 ```mermaid
 flowchart TD
   F["the plugin: the send of an answer failed"] --> N{"known that nothing arrived?"}
+  E["the end of Core's own run: an error"] --> H{"does the plugin tell how the send ended,<br/>within 30 s of a refusal by Telegram,<br/>within 30 min of any other error?"}
+  H -->|"yes, it failed"| F
+  H -->|"yes, it arrived"| Y["the person has the answer"]
+  H -->|"no: one message that Telegram refused"| T
+  H -->|"no: any other answer that was let out"| M
+  H -->|"no, and there was none"| Q["the ledger's ten minutes"]
   N -->|"it never left, one message that Telegram<br/>refused, or only words of failure"| T{"whose run<br/>was it?"}
   N -->|"its gateway died under it"| D["OpenClaw's own run: the replay answers<br/>Core's: the ledger's ten minutes"]
   N -->|"no, or a part of it arrived"| M["no second answer:<br/>the message counts as answered"]
@@ -3506,9 +3532,49 @@ What this does not stop is in the [security model](#security-model).
 
 ## Links
 
-Code: `klepa_core/links/`, `at_home` in `klepa_core/host/egress.py` (#737).
+Code: `klepa_core/links/`, `_links` in `klepa_core/app.py`, `at_home` in `klepa_core/host/egress.py`, `_links` in `klepa_core/host/intake.py`, `klepa_core/modules/builtin.py` (#737).
 
-**Not in use yet: nothing in Core calls it.** It is the first part of Klepa saying what is behind a link a person sent her. This part decides whether an address may be opened, and fetches one page.
+**Not in use yet: nobody can be given it.** These are the first parts of Klepa saying what is behind a link a person sent her: whose links are known, which one is meant, and one look at its page. What the page says goes nowhere yet: no model reads it, and the person is told nothing.
+
+**Whose links Core knows.** For a person who has the entry `links` ([Modules](#modules)), the inbound journal keeps the addresses of their message with it: the first three, as Telegram marks them in the text or caption, also those behind words. They come from Telegram's own copy of the message, which OpenClaw has for a moment. That there is no link is written down too, and nothing at all when that copy could not be read, a file was too large, or OpenClaw made one message of several (forwards, a long text Telegram split): then Core says it knows none, and never takes another link for it. One case is left open: an album that OpenClaw hands over in two parts, with links in the captions of both, may count a link of the one with the other. Whether the message answers another is kept beside it. For everybody else the journal is as it was.
+
+```mermaid
+flowchart LR
+    T[a message] --> H{does its sender<br/>have the entry links?}
+    H -->|no| J1[journal: as before]
+    H -->|yes| C{Telegram's own copy read?}
+    C -->|no| J2[journal: nothing said of links]
+    C -->|yes| J3["journal: links, up to three or none,<br/>and whether it answers a message"]
+```
+
+**Asking for a look.** The model calls `links_look {link, question}` with a number, never an address, and is never given one. The turn waits for nothing.
+
+```mermaid
+flowchart TD
+    A["links_look: a number from 1 to 3,<br/>perhaps a question"] --> B{asked before for<br/>this message and link?}
+    B -->|yes, and looked at or waiting| S[the same answer, no second look]
+    B -->|yes, but there was no look| R
+    B -->|no| K{are the links of the<br/>message known?}
+    K -->|no| R[refused, with the reason:<br/>she asks for a few words]
+    K -->|yes| W["the link of that number: the message's own;<br/>else of their own message it answers;<br/>else, if it answers none, the last look's, for an hour,<br/>unless a newer link came since"]
+    W -->|none| R
+    W --> Q{may it be opened, and fewer<br/>than 30 looks since yesterday?}
+    Q -->|no| R
+    Q -->|yes| L[("link_look")]
+    L --> T["Core is looking: the turn goes on"]
+    L --> N["the lane: one look at a time, begun at once"]
+    N --> P{paused, the entry taken away,<br/>or a minute gone by?}
+    P -->|yes| E[ended without a look]
+    P -->|no| O[one look, as below] --> E2[ended: how is written down]
+```
+
+- **The numbers** follow the message as it was sent: a photo's caption and a text that came with it count together, a repeat counts again, and a bare name like `readme.md` does not count beside a full address. If the links of any part are not known, no number means anything.
+- **Whose links.** Of the person's own message, one they forwarded too. Of a message they answer, as it is now, if they changed it since. A reply to a message of Klepa's lends no link.
+- **The last look's link** is meant only while no newer message of theirs has a link, or has links Core does not know: after a link that was refused, "how much is it?" is not about the one before.
+- **After a restart** a look that was open is not begun again; the row ends as `stopped`.
+- **What is kept** (`link_look`, schema 60): who, the message, the number, when, how it ended, for 30 days. The question goes when the look has ended, the address after a day (the lane clears them every hour). A snapshot holds the addresses of its day for as long as it is kept, up to a year, those only asked about too.
+
+**One look:**
 
 ```mermaid
 sequenceDiagram
@@ -3538,7 +3604,7 @@ sequenceDiagram
 - **A link made for one person or one use** is refused: to open it may confirm, join, pay or unsubscribe. The rule looks for words (`reset`, `verify`, `invite`, `unsubscribe`), for known invitation hosts and for long random parts. It cannot know them all: the words are English but for a dozen, and a one-time link with a short plain address passes. It also refuses some ordinary pages, 34 of 1,441 public addresses it was measured on.
 - **What the site learns:** the address, the home's internet address and the time, as when somebody at home taps the link, and the name `Klepa`. It gets no cookie, no referrer and no language. The marks a share adds (`utm_source`, `igsh`, `fbclid`, the `s` and `t` of X) are taken off first.
 - **Limits:** 2 MB as sent and 4 MB unpacked, of which what came in time is read; HTML only. Posts on X, TikTok and Reddit are asked for at the site's own address for embedding, which answers in JSON. No script runs.
-- **What is kept:** nothing. The words are in memory. `event_log` gets how a look ended, how long it took, and a short hash of the host, against which a guess can be checked. Without a working sandbox nothing is opened.
+- **What is kept of a page:** nothing. Its words are in memory. `event_log` gets how a look ended, how long it took, and a short hash of the host, against which a guess can be checked, for 30 days. Without a working sandbox nothing is opened.
 
 ## Modules
 
@@ -3553,6 +3619,7 @@ flowchart LR
         DK["desk<br>checks, card, press"]
         ST[("store<br>module, module_person,<br>module_call; files")]
         HB["hub<br>who may call, limits,<br>starts and ends processes"]
+        BI["an entry of Core's own<br>(links): no process"]
         TL[tool klepa__module]
         P1["egress listener<br>its hosts only"]
     end
@@ -3561,6 +3628,7 @@ flowchart LR
     DK --> ST
     ST --> HB
     M[model] -->|signed call| TL --> HB
+    HB --> BI
     subgraph box["sandbox-exec: one process for each module and person"]
         MP["the module's MCP server<br>Core's Python"]
     end
@@ -3568,6 +3636,8 @@ flowchart LR
     MP -->|HTTPS_PROXY| P1 --> NET["the hosts of its manifest,<br>or the person's mail server"]
     MP <--> DT[("modules/&lt;id&gt;/data/&lt;person&gt;")]
 ```
+
+**An entry of Core's own.** `links` (#737) stands among the modules and has no folder, no process and no row in `module`: `modules/builtin.py` declares it, `module_builtin_person` (schema 60) says who has it, and Core answers its calls itself, so its answers are no outside text. It is offered only where the sandbox works and Core answers for it; it counts in the same 10,000 tokens, and no module may take its name. There is no command yet that gives it to anybody.
 
 **One tool for all.** Every member's agent has `klepa__module {tool, args}` always, so installing a module or turning one on restarts nothing. What a person has is said in their turn's instruction, one line a tool, after Core's. All of it, with Core's tools and web search, stays within the person's 10,000 tokens: an install or a turning on that would pass them is refused, and the card says by how much.
 
@@ -3765,7 +3835,7 @@ Everything Core remembers lives in core.db, behind one module (`knowledge.py`), 
 - **Its status:** from a person's own message `confirmed`, from a record `extracted` (and `derived_under_external`). A person's word outranks a record: a newer version of a fact about the same thing and field, in the same space, replaces an extracted one or comes from a person; a record against a confirmed fact is kept beside it as a conflict, and the model asks the person which is right. The same value again is `same`: nothing is written, and no second "remembered" is said.
 - **A page still being read:** a fact from a record needs the page's saved text, to check its quote against. A person's turn that looks at a photo while the background reader is still saving its text is told so: it answers from what it saw, never says the photo is unread, and sets a reminder without `fact`; the extraction remembers the page's facts once its text is saved (the owner's test, 2026-12-05).
 - **A habit** (`habit`) is how one person likes answers: a kind (language, length, format, naming, tone), a value of at most 120 characters and the quote that backs it, only from that person's own words: a text they typed or their own voice message, never a forwarded message, a file or anyone else's message (`OwnMessages`). The tool has no record to name at all. A new habit of a kind replaces the old one. Core puts the writing person's habits after its instruction in their own turn, under "How <name> likes answers", whole lines within 400 characters; nobody else's, and none in a background reading's turn.
-- **Who sees what:** a fact from a record lives in that record's space, unless the person asks to keep it to themselves (below); one from a person's message is shared, unless the person called it private or the session (since Core last forgot it, #93) was given the person's own personal records or what a module read in their own account, when it is theirs alone (anti-laundering, spec 4.5). The person's own words undo what the session did (#802): "remember for everyone that…" keeps the fact shared, and so does a later "for everyone", when the model remembers it again from the first message; the copy that was theirs alone is then hidden, unless an item stands on it. The model judges what the person means and says so (`for_everyone`); Core only makes sure that the words are theirs: a phrase of a locale's `names.for_all` stands in their own message, typed or spoken (`says_for_all` in `called.py`; `OwnMessages.text`, `strict`), so a letter, a forwarded text or a pressed button shares nothing. One turn shares two facts so at most, since a letter could still ask the model for one more beside the person's: this bounds how many, not which. For Core the words are enough in another sense too ("anything for us in the mail?"), so a fact shared by word is never shared in silence: the answer's line says that the whole family has it. Otherwise the fact stays theirs, with a line that says so and how to share it. What the model marks `private` stays private.
+- **Who sees what:** a fact from a record lives in that record's space, unless the person asks to keep it to themselves (below); one from a person's message is shared, unless the person called it private or the session (since Core last forgot it, #93) was given the person's own personal records or what a module read in their own account, when it is theirs alone (anti-laundering, spec 4.5). The person's own words undo what the session did (#802): "remember for everyone that…" keeps the fact shared, and so does a later "for everyone", when the model remembers it again from the first message; the copy that was theirs alone is then hidden, unless an item stands on it. The model judges what the person means and says so (`for_everyone`); Core only makes sure that the words are theirs: a phrase of a locale's `names.for_all` stands in their own message, typed or spoken (`says_for_all` in `called.py`; `OwnMessages.text`, `strict`), so a letter, a forwarded text or a pressed button shares nothing. One turn shares two facts so at most, since a letter could still ask the model for one more beside the person's: this bounds how many, not which. For Core the words are enough in another sense too ("anything for us in the mail?"), so a fact shared by word is never shared in silence: the answer's line says that the whole family has it. Otherwise the fact stays theirs, with a line that says so first and only then how to share it (#1001). What the model marks `private` stays private.
 - **Private from a shared record** (#739): a person's turn that marks a fact of a family record `private` keeps it in that person's space, with a line that says so and that the record itself is still the family's. The background extraction of the same record does not then share it: what the record's sender keeps to themselves from it (the same value, the same words, a quote around theirs or a part of it with the value in it: `Said.told_by`) is `left out`. Whatever the reading calls it, so another thing of that very day (a premium due when the policy ends) is left out with it, and if it was the paper's only date nothing is filed. What the family's memory has already is neither taken from it nor made more of: every family fact of the same value counts as read again, so a new reading does not hide it as gone from the text. Nor does the person's own next turn about the paper share it: the same fact taken again stays theirs, unless their own words now ask that everyone know it (`for_everyone`). A copy another member keeps stops nothing, and `private` counts for nothing in a background turn, for a letter may ask it. What Core reads of a record's facts for others (a filing's text and dates, the sums a receipt is matched by, a workflow's date) takes only those seen as the record is (`of_its_record`). A fact the family holds from the record already stays there, as a member may count on it: the answer names it, and the person is asked whether to forget it.
 - **Where a private fact still stands** (#944): the same letter may have made an appointment whose text names the room. When a fact of a family record is kept `private`, and when the family's fact of a record is forgotten, `still_says` looks for the family's things this person sees (one of a family matter, a household bill, or one another member sees too) that tell it, in their text or in a reminder's that keeps older words: in a thing tied to the record (its matter, a filing of it, a fact of it; not an item of its matter that is surely another paper's, `of_another_paper`: made or touched by that one's filing, or behind it a fact of that one, with no word in common with this letter and on no day it names, #983) the words of the quote, the value, or the day it stands on; in any other thing the quote's words or a value of four digits or more. A filing that gave a thing only other words leaves no trace of it, so in a thing on a day the record names a shorter number counts too, when it stands beside the same word as in the fact, or its name ("room 7", not "Take 7 drops"). A private day itself points at such a thing on it only when the fact names it by a word of its text. The answer (`say`) names each with its text, and the model takes just that out, or says where it still stands. For the person's own reminders this needs no press, though the turn read a record (`only_without_it`): the new text is the old one with a fact they keep to themselves taken out: each stretch that is gone holds its value and is made of its words, and never of the name of what it is about. A reminder another member set waits for the press as ever. A fact often joins two things ("bring the insurance card and go to room 7"): the answer to `forget` quotes what the family's fact of a record said (`rest`), and the model remembers for the family again what the person did not ask to forget. That may not bring back what they keep: `remember` for the family answers that they keep it to themselves when the statement or the quote tells it (`still_says.tells`).
 
@@ -4313,20 +4383,59 @@ flowchart TD
   - `ask_payment` (a payment the record shows whose bill or period is unclear): one per record, asked of the person the bill reminds (the owner for a household bill), never about a period paid already; a silent filing sends nothing, and its doubt about a bill Klepa reminds of is kept for that bill's reminder (below, #851);
   - `say_filed`: the turn's own line of what it did, one or two sentences, at most 300 characters; the last one counts.
   Each item added, new period of a bill already there, period closed and question asked is kept as a `filing_effect` (`added`, `period`, `closed`, `asked`). So is each call of a fresh filing that changes when a thing already there is or when it reminds whom (`changed`, #874, schema 57), with how the thing stood before and after it, its name then and who saw it (`change`, JSON).
+- **An old paper changes nothing said later** (#1010, schema 61). The catch-up files old papers, and a record may be read again; one from weeks ago gave another day for a visit, and the day the person had given since was gone, unsaid. Each thing now has three times (`item`): `person_at`, when a person last changed its day, time, repeat, reminders or their people, or whether it is done or dropped (words in the chat, a button, an undo, a deadline of their own words; the same day said again is no change); `named_at`, when a person last gave its name or its matter, apart from the first, or a receipt would no longer close a paid bill that was only renamed; and `paper_at`, when the newest of the papers that gave its day, time, words or reminders came (the same day given again counts, only another kind or place does not). The time of filing is no measure: the catch-up may make a bill's thing today from January's paper, and file January's receipt a minute later.
+  - *What stays:* a silent filing whose record came before either time leaves the thing's words, day, last day, time, repeat, kind, bound deadline, reminders and their people (`matter_tools._said_since`; the answer is `kept`). It may still put a loose thing into a matter, and takes none out of the one it is in. When a person gave only its name or its matter since, both stay (`_named_since`; `left` in the answer) and the rest of the call is done; only a day that stood in the name goes from it when the thing moves (#943). No filing, fresh or silent, takes a private thing into another matter than the person's own. A date fact found late in such a paper still moves the thing bound to it (`FactMoves.changed`), for that is told, with "Put back". The same paper, read again, corrects what it gave itself, until a person changes it.
+  - *Paid or not:* only a person's change holds back `done` and `ask_payment`: a newer bill does not make an older month's receipt wrong. A day that is done takes the receipt as its proof. A person's mark on one month of a bill is no change of the bill; their undo of one is. A silent filing opens nothing again but the mark it has just made itself.
+  - *A month's due day* (`periods.place_period`) stays when a person changed the bill since, or a paper that came later gave that month. A month that has no row is added as before; the same paper read again adds no second row beside the one it gave then (`new`).
+  - *Nobody is told*, and the event log has `old_paper_left`: the thing's id, whether a person or a paper was newer, and which fields, never a word of either. A fresh filing changes things as before, for its notice tells of it.
+  - *Things from before schema 61:* nothing says who changed them last, so what a person made, and what was changed since a paper made it, counts as a person's at its last change, its name and matter too (a reminder set later by a button too; a reminder taken off has no time and counts as of the upgrade, but for a bill's, whose own go when it becomes one).
+  - *Not held back yet:* a silent filing that makes a thing anew, with no id, when the person moved or dropped the one the same paper made (#1013); its instruction alone tells it not to.
+
+```mermaid
+flowchart TD
+    S["a silent filing: plan, done or ask_payment<br/>on a thing that is there"] --> P{"did a person change it<br/>after this paper came?"}
+    P -- yes --> K["left as it is; old_paper_left in the log,<br/>nobody is told"]
+    P -- no --> NM{"did a person give its name<br/>or its matter after it?"}
+    NM -- yes --> NS["these two stay"] --> W
+    NM -- no --> W{"what is asked?"}
+    W -- "done, ask_payment" --> D["as before"]
+    W -- "day, time, words, reminders,<br/>a month's due day" --> N{"did a paper that came later<br/>give it?"}
+    N -- yes --> K
+    N -- "no, or it is the same paper" --> D
+```
 - **Failures.** Three counted attempts, then `failed` and `filing_failed` in the log; the catch-up takes it again a week later. A restart puts a running filing back in the queue.
 - **The fresh notice** (`Notices.send_due`, every 30 s): three minutes after the sender's last fresh filing ends, with none of theirs queued or running and no document of theirs from the last day still being read (half an hour at most, #602), one message to the sender and one to each other person an effect concerns (the owner for a household bill; an item's reminder recipients; else its creator). The sender's copy holds the filings' own lines, or Core's plain ones ("Завела: …", "Завела счёт: …, <period>", "Отметила оплаченным: …"); another person's copy takes a filing's own line only when the record is the family's and all that filing did concerns them, else the plain lines of what does, so a personal record never speaks to another member. An item dropped meanwhile is left out of a copy that waited. So is a period paid meanwhile, in the copy of who paid it (another person's says «Завела, уже оплачено: …, <period>»), and a question about one; a new bill whose period was paid is told as «Завела, уже оплачено: …», for its next days still come, and the filing's own line, which asks for the money, is not taken (#784). Under it one «Не надо — <item>» per item added and still open (a plain «Не надо» or a number when a name does not fit its button, #642), at most 8, then "и ещё N"; a new period of a bill already there has no button (the bill stays). Another person's copy waits out their quiet hours; the sender's goes at once. An effect is told once per person and never after a week. **What the person dealt with in the chat is not told to them** (#867): when their own turn changes, ticks or drops the thing (`plan`, `done`, `drop`), what fresh filings added counts as told to them from then on, by a `filing_notice` row that sent nothing (`notices.dealt_with`); a period or a payment only with `drop`, or with `done` of that very day, for a change of the thing says nothing of a payment. A turn whose answer never came to the person told nothing (`matters.IN_VAIN`), and once a filing changes the thing's day, time or reminders after the chat, that it was added is told after all (`notices.not_as_told`). So does a thing `matters` or an `already there` showed, when a word of their own message (one with no document) is in its text, a word under six letters whole; in doubt the notice goes. Somebody else the thing reminds still hears of it, and of several things only the others are told. **A notice speaks of the thing as it is now**: a filing's own line goes only when it covers what is told and nothing the filing added was changed by anybody else since; else Core's plain line has the thing's day, time and reminders to come («Завела: …, 20.01 19:00. Напоминания: 19.01 10:00.»). **"Not needed" takes no reminder somebody set in the chat**: the thing stays with those and only the filing's reminders go. The answer says so as a person would (#881, `kept.py`): the thing by its short name (a text over 30 characters up to its first comma, bracket, dash or full stop outside quotes), whose wish it is (the presser's, one other person's by name, or several people's), and the days in words, the hour only for today («Оставила «Спектакль „Ромео и Джульетта“»: по твоей просьбе напомню 3 и 9 февраля. …»); of more than three times, or of a repeat, only the first and that more follow. **It goes before the first reminder of what it tells of** (#726, `Notices.before_reminder`, asked by `Reminders.fire_due` for each due reminder and by the morning's bills): when a reminder of an item a fresh filing added or moved (#874) is due and its people were not told of that filing yet, the notice of that filing (of each that added or moved it) goes first, at once, with its "Not needed"; the sender's other filings go on waiting their three minutes. While a filing that added the thing or changed more of it than its last day still works, the reminder waits for it, four minutes at most and never into the quiet hours, where it would stay until the morning; then it goes without the notice, as it does when the filing failed (which tells of nothing but what it had moved) or when the Mac slept past the wait (a sleep that begins in those minutes and ends in the quiet hours leaves it for the morning). A failure here is logged (`notice_first_failed`) and holds nothing back. A sender whose filings are told in two notices so may be asked two payment questions, one under each.
-- **A document that moves a thing** (#874). `notices.moving` keeps how the thing stands before a fresh filing's `plan` and `notices.moved` how it stands after it (`notices.stands`: its day, last day, time, repeat, and each reminder's time, repeat and people), also when the call is refused half way; a call that changed none of it leaves no row. The notice then has one line for the thing, as it is now, whoever sent the documents and however many calls or filings moved it: what it is called, its new day and time, and when it reminds the reader («Перенесла по новому документу: «…», теперь 5 февраля в 10:00. Напомню 4 февраля в 19:00.»). **The day is said once** (#943): the name in that line is the one the reader knew, unless somebody gave the thing another since, and `kept.timeless` takes the thing's own day and hour, old and new, out of it, where they surely stand as such: not one end of a longer span ("10:00-14:30"), a sum or a room in bare figures ("5.02 EUR"), nor part of a name ("the 10:00 hotline"). A filing leaves them out of an item's text to begin with, for they are its fields and may move: its instruction says so, `plan` refuses such a text and gives the one without them, and a filing that moves a thing takes the old day out of a name an older filing gave. A person calls a thing as they like.
-  - *Who hears of it:* the sender and whom the thing reminded before or after the call, or had reminded already by a reminder that is over (they know the old day, #917; a bill's one person too; of a thing that had no reminders its creator too), and only if it is another thing for them: its day, last day, time or repeat, or their own reminders. The sender reads of everybody's reminders, the others of their own; whom it reminds no more is told so. The author of a reminder taken off that reminded only others gets this notice too, once for all of it (#921): the line says whose reminder of theirs is off ("Your reminder for Member is off."), or that none is left at all. `moving` keeps which reminders were set for others (`for_others`) and `moved` which of them went (`off`). Their own change of the thing in the chat meanwhile does not hide it, though it hides the rest of the move (`_told`): the line then says only how it reminds. Of a thing dropped or done before the notice nothing is said. For a thing the same filing added, which has no line of a move, and of a silent filing they hear at once, as when a person does it. Not of one whose last message went, whoever takes it off (#916). What was moved and moved back says nothing. Who may not see the thing now hears only that it reminds them no more, by the name they knew.
+- **A document that moves a thing** (#874). `notices.moving` keeps how the thing stands before a filing's `plan` and `notices.moved` how it stands after it (`notices.stands`: its day, last day, time, repeat, and each reminder's time, repeat and people), also when the call is refused half way; a call that changed none of it leaves no row. The notice then has one line for the thing, as it is now, whoever sent the documents and however many calls or filings moved it: what it is called, its new day and time, and when it reminds the reader («Перенесла по новому документу: «…», теперь 5 февраля в 10:00. Напомню 4 февраля в 19:00.»). **The day is said once** (#943): the name in that line is the one the reader knew, unless somebody gave the thing another since, and `kept.timeless` takes the thing's own day and hour, old and new, out of it, where they surely stand as such: not one end of a longer span ("10:00-14:30"), a sum or a room in bare figures ("5.02 EUR"), nor part of a name ("the 10:00 hotline"). A filing leaves them out of an item's text to begin with, for they are its fields and may move: its instruction says so, `plan` refuses such a text and gives the one without them, and a filing that moves a thing takes the old day out of a name an older filing gave. A person calls a thing as they like.
+  - *Who hears of it:* the sender and whom the thing reminded before or after the call, or had reminded already by a reminder that is over (they know the old day, #917; a bill's one person too; of a thing that had no reminders its creator too), and only if it is another thing for them: its day, last day, time or repeat, or their own reminders. The sender reads of everybody's reminders, the others of their own; whom it reminds no more is told so. The author of a reminder taken off that reminded only others gets this notice too, once for all of it (#921): the line says whose reminder of theirs is off ("Your reminder for Member is off."), or that none is left at all. `moving` keeps which reminders were set for others (`for_others`) and `moved` which of them went (`off`). Their own change of the thing in the chat meanwhile does not hide it, though it hides the rest of the move (`_told`): the line then says only how it reminds. Of a thing dropped or done before the notice nothing is said. For a thing the same filing added, which has no line of a move, they hear at once, as when a person does it. Not of one whose last message went, whoever takes it off (#916). What was moved and moved back says nothing. Who may not see the thing now hears only that it reminds them no more, by the name they knew.
   - *Once:* no line beside one that says the thing was added (that line tells it as it is now) or gave a bill its period, nor while the line that it was added is still to come to this person. While another filing that added or moved it is at work the line waits, half an hour at most, but not when a reminder of the thing is due. All that was moved until then counts as told. What the person did or saw in the chat since is not told, as for an added thing.
   - *In whose words:* the filing's own line only when that filing alone moved the thing, nobody changed it since, their reminders of it are as before, and not when nothing reminds of it any more or a reminder they set for another is off, and the line names the new day (and a new last day) with its month and the time; of two things moved to the same day and time it may mean one. Else Core's.
-  - *A filing that failed or was cancelled* tells what it had moved, for that is moved. Things not open are not told of, and are when they are open again within the week. A silent filing keeps no `changed`: the authors of reminders it takes off hear of it at once, as before.
+  - *A filing that failed or was cancelled* tells what it had moved, for that is moved. Things not open are not told of, and are when they are open again within the week.
+- **A thing an old paper moved** (#895, `Notices.moved_by_old_ones`). A silent filing keeps the same `changed`, and whom it concerns hears of it with the day the paper came, for nobody has just sent one: "Moved, by a document of 16 January: "Dentist" is now on 5 February at 10:00. I will remind you on 4 February at 19:00." What a person or a newer paper said since is not moved at all (above, #1010).
+  - *Who hears of it* (`_Move.silently_concerns`): whom the thing reminds or reminded (of one that reminds nobody, who made it), when its day, last day, hour or repeat is another one, or when it reminds them no more; and who set a reminder for somebody else that went. The paper's sender only as any of these.
+  - *Beside a paper sent just now* (#874) that moved the thing too, its notice tells it, once, to whom it concerns, in the filing's own words when they fit: not when the old paper took a reminder off or gave another repeat or last day, which that filing does not know of; who hears of the old paper's part alone, as one it took the reminder off, gets this message. An old paper at work holds no fresh notice.
+  - *What says nothing:* a reminder at another time while the thing stands, for that reminder says it; a bill's other due day, which its own message in the morning gives; what was moved and moved back, is past, done or dropped; what the person changed or saw in the chat since; and a move of a thing the catch-up made and has not told of yet, for its line tells it as it is now.
+  - *In which message:* the first lines of the catch-up's message, or lines in the notice of a paper sent just now, when one goes to this person anyway (there when they are five at most). Otherwise one message for all of them, five by name and "and N more", when no silent filing waits and theirs have settled, outside quiet hours; all of them once the first has waited a day, for a catch-up may be long. A thing whose old or new day (of a repeat, the next one) is within 24 hours waits for no other paper: such ones go together three minutes after the last of them, but not at night. Before a reminder of the thing its move is told first (`before_reminder`), at night only to whom that reminder goes. One whose line cannot be made is set aside alone (#913).
+
+```mermaid
+flowchart TD
+    M["a silent filing moved a thing"] --> C{"does it concern this person?<br/>another day or hour, no reminder any more"}
+    C -- no --> X["nothing"]
+    C -- yes --> Q{"quiet hours?"}
+    Q -- yes --> Q2["in the morning"] --> A
+    Q -- no --> A{"does a message go to them anyway?"}
+    A -- "the catch-up's, or a fresh notice" --> L["its lines in that one"]
+    A -- no --> N{"is the old or the new day<br/>within 24 hours?"}
+    N -- yes --> S["one message, three minutes<br/>after the last near one"]
+    N -- no --> W["one message for all of them, when no<br/>silent filing waits, or after a day"]
+    RM["a reminder of the thing is due"] --> S2["its move first, then the reminder"]
+```
 - **Nothing is told of a thing its reader may not see now** (#788), in no notice and in no count of the owner's catch-up.
 - **What could not be filed** (`Notices.unfiled`, #646). The mark above promised a filing, so when a document's reading, fact finding or fresh filing used up its attempts, its sender gets one plain line, under the first document it is about: Klepa could not finish it, and the person can name the date or the bill. One line for all that failed together (three minutes after the last failure, with nothing else of theirs from the last day still being read, looked at or filed, half an hour at most), up to three files by name; after the sender's quiet hours; once per record (a `filing_notice` row `unfiled:<record>`), so a weekly retry that fails again is silent and one that succeeds brings the usual notice. Never for a message the person cancelled, a silent filing, a file that came over a day before it failed, a recording, a document filed all the same though a page of it failed, or one the person has an item for by then (from one of its facts, made by the turn that answered it, or in a thing the record is in: a thing made since with nothing but what came in the same message, or, in any other thing, on a day the record names and with a word in common with it; the plumber somebody plans in "Flat" hides no failed bill that lies there too, #983). A document read well with no date found is not told; one with a page that failed and no date in the rest is, as the date may be on that page.
 - **«Не надо».** The first press, by either person, drops the item with its reminders (`Reminders.drop_item`); every copy's button is spent, the presser's ticked, the other marked "<name> убрал(а)". A press that comes after answers "Уже убрано." and changes nothing. "Верни …" in words brings it back (`drop` undo). A bill has no reminders whose author could be told, so when one is dropped or brought back in words, Core sends a line to the person it reminds and to whoever had its «Не надо», not to the one who did it, to anybody who does not see the bill now, nor to one whose notice of it has not gone yet (#602). The item goes before the buttons are spent: a stop between the two leaves a button that still answers, and that press takes the other copies' buttons off too.
 - **A notice that cannot be made** (#913, `Notices._tell_what_can_be`) keeps no other back. When the one message to a person fails, each thing in it is tried alone, with nothing sent (its transaction is rolled back); the ones that can be told go in one message as always, the others are set aside. A thing set aside is logged once (`notice_set_aside`: the person, the effects' ids and the error's type, never the text), the owner hears that there is one (the alert `notice_set_aside`, once a day at most), and it is tried again at each pass until it is a week old, so a release that mends it lets it go. The same holds for the catch-up's message and for the line about documents that could not be filed. A database that does not answer (`sqlite3.OperationalError`) sets nothing aside: the step fails and all of it is tried again.
 - **The payment question.** With the notice, the oldest pending question among its filings goes to its person as its own message with «Да» / «Нет»; the others stay pending and are never asked. «Да» closes that period as the person's own mark, the record its evidence; «Нет» leaves it open; only the person asked may answer, once. A week unanswered, it lapses and its buttons go.
 - **A receipt that names no month** (#851, `klepa_core/payments.py`). A bank's receipt gives a supplier and a sum. One filed silently was linked to its bill, whose total the turn was not shown, so the bill stayed open and would have been reminded of after it was paid. Now the filing's message names the open periods whose own paper (the record whose filing gave the period) has a sum of this record, which sum it is, up to 15 facts of that paper, the same bill's other open periods due by then with no sum known, and the periods of that sum marked paid already, with the day (`payments.paid_alike`, within 62 days of the open one's day): copies of a receipt keep coming, and where every month has the same sum, last month's copy would look like this month's payment. `remember` has no field for money, so a sum is a number of an `other`, `number` or fieldless fact that its value or quote writes like money, with cents or beside a currency (no percentage, nor a small number that may be a day or a time), and the grouping of its digits does not matter; an account or contract number that both papers of a supplier share is none. Core only finds the periods: a sum alone closes nothing. A receipt that names its month closes that month as before. One that names none is clear when it is the supplier's only open period with that sum as its total, paid after the bill was issued (with no issue date known, within the month before its due day or later) and after the day such a period was marked paid; a payment by that day, or from before the bill was issued, is another month's, and changes and asks nothing. With several such periods, one with no sum known, another sum or a doubt of the supplier the turn closes nothing and asks. A silent filing's question stays `pending` in `payment_question` (known by `filing.fresh = 0`, no `filing_effect`, once per record and period), sends no message of its own, does not lapse while it waits, and goes with the bill's next reminder (Bill nudges, below); it lapses a week after it was asked, or once the period is open no more. In a person's own turn `klepa__get` and `klepa__search` give a document `may_be_paid`: the open bills of its sum that the person sees, and those a filing doubted (of a bill's own paper, by which receipt), and an item's period shows `maybe_paid_by`. Both say to close the period with `done` when the paper shows that very bill paid, else to ask, and never to call it paid and leave it open. A paper that gave a period is a bill, so next month's of the same sum is not taken for a receipt; a record of a space the asker does not see is never named.
-- **The catch-up's message** (`Notices.catchup_done`; short since #680, the owner, 2026-12-22): once no silent filing is queued or running, outside quiet hours, what the silent filings did that concerns the owner goes to the owner once. Two lines at most stay the filings' own (or Core's plain ones), with no header. More is told in counts, written by Core from the filings' effects, each count in the form its number takes (`[counts]` in the locales):
+- **The catch-up's message** (`Notices.catchup_done`; short since #680, the owner, 2026-12-22): once no silent filing is queued or running, outside quiet hours, what the silent filings did that concerns the owner goes to the owner once. What old papers moved comes first in it, when it goes at all (#895). Two lines at most stay the filings' own (or Core's plain ones), with no header. More is told in counts, written by Core from the filings' effects, each count in the form its number takes (`[counts]` in the locales):
   1. the documents filed since the last such message; the bills it touched that something still reminds of (the morning's message, or a reminder of their own); how many of them are paid. A bill is known by its nudge or by a period a document gave it, never by its text: a repeating `due` item is a check-up or a pill too. The month is named when the label of every period it closed names the same one; a bill with another period waiting is called paid only when what waits names another month;
   2. "Waiting to be paid": those bills' open periods whose day has come or passed, the oldest first, five by name, then "and N more". A one-off invoice carries no such mark, so it stays among the dates;
   3. "No reminder is set for": the periods it gave that nothing reminds of (of a person's own bill with no reminder; a final bill wholly after the contract's end, its due day and the rule's own, also while the contract runs), by name the same way;
@@ -4346,7 +4455,7 @@ flowchart TD
     F -- no --> T2["issued when nothing else waits,<br/>outside quiet hours"]
     T1 --> TURN["# Klepa filing on the record's reader:<br/>matters, matter, plan, done, ask_payment, say_filed"]
     T2 --> TURN
-    TURN --> EF["filing_effect: added / period / closed / asked,<br/>fresh: changed, with before and after"]
+    TURN --> EF["filing_effect: added / period / closed / asked,<br/>changed, with before and after"]
     TURN -->|"attempts used up, fresh"| U["one line to the sender:<br/>could not finish these"]
     EF -->|"fresh"| W["3 min after the sender's last fresh filing"]
     W --> H{"dealt with in the chat since?"}
@@ -4361,6 +4470,7 @@ flowchart TD
     K -->|"yes"| KP["only the filing's reminders go,<br/>the answer says what stays"]
     W --> AQ["one payment question: «Да» / «Нет»"]
     EF -->|"silent"| C["when no silent filing waits:<br/>one message to the owner"]
+    EF -->|"silent, moved"| OM["whom it concerns: with a message that goes anyway,<br/>or one for all (#895)"]
     TURN -->|"silent, a payment not clear"| KQ["question kept,<br/>asked with the bill's next nudge"]
 ```
 
@@ -4671,11 +4781,33 @@ and payload generations wait for one; each rule holds today as follows.
 | 4. Telegram's answer confirms, with the message id | CONFIRMED with `telegram_message_id`. |
 | 5. After a crash, SENDING becomes UNKNOWN; never "not sent" by silence | `recover()` at start and after a send loop's error. |
 | 6. A send that never left waits and retries | RETRY_WAIT with backoff up to 5 minutes, 20 attempts. |
+| 6a. A send refused for now (429) waits as long as Telegram says | RETRY_WAIT until it goes, never "sent"; a 429 counts as none of the 20 attempts. Before each new try a reminder is looked at (`Reminders.before_retry`). It never goes once it is done, moved or cancelled, or when its next occurrence or repeat came. At night it waits for the morning, unless the person allowed the night, or its time was exact and is less than an hour ago. After a day it is given up (`reminder_undelivered`) and stands in the owner's list of undelivered messages. |
 | 7. UNKNOWN is left only by proof | Never resent by itself; a reminder whose answer never came gets one more, marked as a possible repeat (Reminders). |
 | 8. A generation per start, so old leases can be taken | Not needed: no leases. |
 | 9. Recipients are independent | One outbox row per recipient; a blocked member fails alone. |
 
-**Honest statuses.** A send that may have left without being confirmed becomes UNKNOWN. It is never resent automatically. This happens at start and whenever a send loop starts again after an error, so no row stays SENDING. At a clean stop the last sends get ten seconds, so `core_stopped` is logged before launchd's kill and the next start is not read as a crash.
+**Honest statuses.** A send that may have left without being confirmed becomes UNKNOWN. It is never resent automatically. This happens at start and whenever a send loop starts again after an error, so no row stays SENDING. At a clean stop a send under way gets five seconds and the last sends ten, so `core_stopped` is logged before launchd's kill and the next start is not read as a crash. A send Core itself cuts off, then or when another part of it fails, counts as one whose answer never came, so a reminder comes once more, marked. One cut by a kill does not come again.
+
+**When Telegram is slow** (#999, `slowsends.py`). Telegram may have trouble taking messages. The own Bot API server then tries a send again after 1, 2 and 4 s, and answers `429 Too Many Requests: retry after 8`, so a call is held for half a minute and more before it is refused. Core waits 60 s for a message (`client.SEND_SECONDS`), as OpenClaw does: whoever hangs up earlier does not learn whether it left, and a reminder came twice or not at all.
+
+```mermaid
+flowchart LR
+  O[Core's outbox] -->|refused for now,<br/>or longer than 60 s| S[slow sends]
+  A[an answer given to OpenClaw,<br/>not reported as sent for 60 s] --> S
+  S --> E[event telegram_slow]
+  S -->|lasts longer than a minute| C[a line on the status card]
+  S -->|a send gets through<br/>and nothing waits| V[event telegram_slow_over,<br/>the line goes]
+```
+
+- The owner gets no message about it: it would wait with the others. The card is edited at both changes, once Telegram takes the edit.
+- An upload may well take minutes, so of files only a refusal counts.
+- A refused send counts for as long as it waits, and no longer once it is withdrawn. An answer OpenClaw never reports is forgotten after ten minutes, when a send begun a minute after it gets through, or when the gateway starts anew.
+- The card remembers whether it has the line (`StatusCard.slow`), so the line also goes after a restart of Core. An edit whose fate is unknown is made again after ten minutes: it can do no harm twice, but each may hold the service bot's other sends for a minute.
+- A message that Telegram took and delivers late looks sent to Core.
+- **A 429 is no proof that nothing was sent,** though it nearly always means so. Read in the pinned server (TDLib f10611ee):
+  - `td/telegram/net/NetQueryDelayer.cpp`, lines 28-30 and 105: any internal error of Telegram's (500 or a negative code) is tried again and then told as `429 … retry after 8`.
+  - `td/telegram/net/Session.cpp`, lines 674-688: a connection that fails before Telegram confirmed the request can end as such a 500, and Telegram may have the message.
+- **The choice** (2026-12-25): a 429 counts as a refusal all the same, for answers and for Core's sends. The person gets the answer by the replay, and at worst, rarely, twice. The other way they would read "not sure it arrived" in place of an answer that never left.
 
 **Batches.** A batch is the attachments of one chat that arrive less than the batch window apart, such as an album. The batch stays open while an attachment of that chat is still downloading, and a text of that chat closes it. It becomes one message for the model.
 

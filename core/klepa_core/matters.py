@@ -20,6 +20,7 @@ from .recurrence import Rule
 
 STATES = ("open", "done", "cancelled")
 SOURCES = ("person", "document", "import", "workflow")
+BY_KLEPA = "klepa:"  # item_done.done_by of a thing Klepa marked done for this person (#255)
 KINDS = ("event", "due", "task")  # what happens, what must be done by a day, a to-do with no real day (schema 46)
 
 # a firing `f` of reminder `r` whose item occurrence nobody marked done, nor its own hour of it (#964)
@@ -58,7 +59,8 @@ def new_item(
         raise ValueError(f"kind must be one of {', '.join(KINDS)}")
     cursor = conn.execute(
         "INSERT INTO item(space_id, created_by, text, on_date, rule, todo, state, fact_key, fact_version, source, "
-        "created_at, updated_at, kind) VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)",
+        "created_at, updated_at, kind, person_at, named_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             space_id,
             created_by,
@@ -72,6 +74,8 @@ def new_item(
             now,
             now,
             kind,
+            None if source == "document" else now,
+            None if source == "document" else now,
         ),
     )
     return int(cursor.lastrowid or 0)
@@ -92,6 +96,8 @@ def close(
     )
     if _once(conn, item):
         conn.execute("UPDATE item SET state = 'done', updated_at = ? WHERE id = ? AND state = 'open'", (now, item))
+        if not by.startswith(BY_KLEPA):
+            by_person(conn, item, now)
     conn.execute(  # its period, when it has one, is done with it (schema 46)
         "UPDATE due_period SET state = 'done', updated_at = ? WHERE item_id = ? AND cycle = ? "
         "AND state IN ('open', 'lapsed')",
@@ -407,16 +413,17 @@ def filed_alone(
         "AND (SELECT COUNT(*) FROM matter_record n WHERE n.evidence_id = f.evidence_id) = 1",
         (space_id, record, person),
     ).fetchone()
-    sent = None if row is None else _moment(row["received_at"])
+    sent = None if row is None else moment(row["received_at"])
     return int(row["id"]) if sent is not None and now - JUST_SENT_SECONDS <= sent <= into else None
 
 
-def _moment(received_at: object) -> float | None:
+def moment(received_at: object) -> float | None:
+    """When a record came, of its `received_at`; None when that is no time."""
     try:
-        moment = datetime.fromisoformat(str(received_at))
+        at = datetime.fromisoformat(str(received_at))
     except ValueError:
         return None
-    return (moment if moment.tzinfo else moment.replace(tzinfo=UTC)).timestamp()
+    return (at if at.tzinfo else at.replace(tzinfo=UTC)).timestamp()
 
 
 def join(conn: sqlite3.Connection, matter: int, into: int, now: float) -> None:
@@ -554,6 +561,28 @@ def update_item(conn: sqlite3.Connection, item: int, now: float, **fields: objec
             raise ValueError(f"no such item column: {column}")
         conn.execute(f"UPDATE item SET {column} = ? WHERE id = ?", (value, item))
     conn.execute("UPDATE item SET updated_at = ? WHERE id = ?", (now, item))
+
+
+def by_person(conn: sqlite3.Connection, item: int, now: float) -> None:
+    """A person changed when the thing is, when or whom it reminds, or whether it is done or dropped, by their words or
+    a press (#1010)."""
+    conn.execute("UPDATE item SET person_at = ? WHERE id = ?", (now, item))
+
+
+def named_by_person(conn: sqlite3.Connection, item: int, now: float) -> None:
+    """A person gave the thing another name or put it into another matter (#1010): this holds back no receipt."""
+    conn.execute("UPDATE item SET named_at = ? WHERE id = ?", (now, item))
+
+
+def by_paper(conn: sqlite3.Connection, item: int, record: str) -> None:
+    """This record gave the thing's day, time or reminders: of several, the one that came last counts (#1010)."""
+    conn.execute("UPDATE item SET paper_at = MAX(COALESCE(paper_at, 0), ?) WHERE id = ?", (came_at(conn, record), item))
+
+
+def came_at(conn: sqlite3.Connection, record: str) -> float:
+    """When the record came; one with no time is older than any other."""
+    row = conn.execute("SELECT received_at FROM evidence WHERE id = ?", (record,)).fetchone()
+    return (None if row is None else moment(row["received_at"])) or 0.0
 
 
 def same_items(conn: sqlite3.Connection, person: str, text: str, on_date: date | None) -> list[int]:

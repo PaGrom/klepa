@@ -339,6 +339,27 @@ def _private(request: fakemodel.Request) -> Answer:
     return fakemodel.Say("Only you know the room now." if "personal" in said else "I could not keep it.")
 
 
+def _own(statement: str, quote: str, **more: object) -> Callable[[fakemodel.Request], Answer]:
+    """#1001: a fact of the person's own words, and whose it is, in the order wanted: the offer last."""
+
+    def made(request: fakemodel.Request) -> Answer:
+        if not _steps(request):
+            return fakemodel.Call("klepa__remember", {"statement": statement, "quote": quote} | more)
+        kept = json.loads(request.tool_results[-1])
+        if kept.get("space") != "personal":
+            return fakemodel.Say(f"Remembered: {statement}.")
+        offer = " If it is for everyone, write so." if "for everyone" in kept["say"] else ""
+        return fakemodel.Say(f"Remembered only for you: {statement}.{offer}")
+
+    return made
+
+
+def _mine(request: fakemodel.Request) -> Answer:
+    if not _steps(request):
+        return fakemodel.Call("klepa__recall", {"mine": True})
+    return fakemodel.Say("The code of your locker.")
+
+
 TURNS: dict[str, Callable[[fakemodel.Request], Answer]] = {  # by words of the person's message
     "What is the card number?": lambda request: _found(request, r"FT-2208-15"),
     "to take my drops": _drops,
@@ -361,6 +382,9 @@ TURNS: dict[str, Callable[[fakemodel.Request], Answer]] = {  # by words of the p
     "And do we still have to pay": _coming,
     "When is this due?": _due,
     "Remember the room": _private,
+    "the code of my locker": _own("the code of the locker is 4471", "my locker at the gym is 4471", private=True),
+    "keep for me alone": _mine,
+    "the boiler was serviced": _own("the boiler was serviced", "the boiler was serviced"),
     "to call the bank": _remind("Call the bank", 1, "10:00"),
     "to pick up the photos": _remind("Pick up the photos", 2, "11:00"),
 }
