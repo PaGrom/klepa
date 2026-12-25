@@ -211,7 +211,7 @@ klepa web-search key --config PATH               # store Brave's Search API key:
 klepa web-search on --person ID --config PATH    # web search for a member (off: no longer); counts from the next restart
 klepa web-search status --config PATH            # who has it, their searches today, whether there is a key
 klepa module check MODULE --config PATH          # start a module once with no network and print the card you would get, with its details; MODULE is its folder, or `weather` or `mail`, which come with Klepa
-klepa module install MODULE --config PATH        # ask for it: Core sends the card to your service chat, and your press there installs it; again for an update
+klepa module install MODULE --config PATH        # ask for it: Core sends the card to your service chat, and your press there installs it; again for an update (for one that came with Klepa she sends that card herself)
 klepa module on ID --person WHO --config PATH    # turn it on for a member, with what it needs (off: no longer); nothing restarts
 klepa module remove ID --config PATH             # remove it, with all it kept
 klepa module list --config PATH                  # what is installed, and who has it

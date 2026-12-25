@@ -279,3 +279,11 @@ The sandbox opens the folder of Core's own Python, which is uv's standalone buil
 - Whoever installs it trusts you: the hosts it lists get what it sends, and one address may serve many accounts. Ask for the fewest hosts.
 - What it returns goes to the model's provider, as all that Klepa reads.
 - Look at the terms of the service you ask, and name it in the answer when they want that, as the weather module does.
+
+## A module that comes with Klepa
+
+This is for who changes one in `core/klepa_core/modules/shipped/`. The modules that are installed already are copies, so after an upgrade of Klepa Core offers the owner the new version by itself, with the update card ([how](architecture.md#modules)).
+
+1. Raise `version` in the manifest.
+2. Add the new hash of the files to `core/klepa_core/modules/released.py`. A test fails until it is there.
+3. Leave the hashes of released versions in that file: by them Core knows an installed module as Klepa's own.

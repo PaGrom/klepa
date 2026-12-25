@@ -717,14 +717,14 @@ def test_the_reader_finds_what_to_read_photos_without_text_and_scanned_pages(wor
 
 
 # ---- final review fixes ----
-def test_the_readers_alerts_are_known_to_the_owners_alerts_and_have_their_texts(core_db):
+def test_the_readers_alerts_are_known_to_the_owners_alerts_and_have_their_texts(core_db, make_config):
     """Final review I1: a stuck reading and a reset that keeps failing reach the owner through Core's real alerts, in
     every language."""
     from klepa_core.alerts import Alerts
     from klepa_core.locale import load_locale
 
     _, conn, _ = core_db
-    alerts = Alerts(conn, None, EventLog(conn), load_locale("en"))
+    alerts = Alerts(conn, None, EventLog(conn), make_config())
     assert alerts.raise_("reading_stuck") is False  # nobody to tell yet, but a known class
     assert alerts.raise_("reader_reset_failed") is False
     assert alerts.raise_("jobs_not_starting") is False

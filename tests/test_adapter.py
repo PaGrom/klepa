@@ -24,6 +24,7 @@ from klepa_core.host.adapter import (
 )
 from klepa_core.host.agents import Agents
 from klepa_core.host.instruction import TOOLS, instruction
+from klepa_core.host.matter_tools import SAID_DONE_ITEM
 from klepa_core.host.queue import HostQueue, text_digest
 from klepa_core.host.supervisor import PROBE_BLOCK, HostTiming
 from klepa_core.host.tools import ToolBox, signature
@@ -242,6 +243,19 @@ async def test_a_tool_that_breaks_tells_the_model_and_core_goes_on(server, short
         answer = (response.status, await response.json())
     assert answer == (200, {"isError": True, "content": [{"type": "text", "text": "Klepa's tool failed."}]})
     assert EventLog(conn).kinds().count("tool_failed") == 1
+
+
+async def test_a_change_done_as_asked_bears_its_mark_to_the_plugin(server, short_dir, monkeypatch):
+    """#789: the plugin sends the model's words by it. A replay is given the kept answer, and so the mark again."""
+    adapter_server, _, _, _ = server
+    dropped = {"status": "dropped", "id": "i1", "say": SAID_DONE_ITEM}
+    for answer, bears in ((dropped, True), (dropped | {"course": []}, False)):
+        monkeypatch.setattr(adapter_server.tools, "call", lambda name, arguments, answer=answer: answer)
+        call = {"name": "drop", "arguments": {"id": "i1", "_klepa": {"run_id": "run-1"}}}
+        for _ in range(2):
+            status, said = await post_tool(short_dir, call)
+            assert (status, said["isError"]) == (200, False)
+            assert json.loads(said["content"][0]["text"]) == ({"as_asked": True} | answer if bears else answer)
 
 
 async def post_tool(short_dir, call):
@@ -1707,7 +1721,7 @@ async def test_a_members_turn_on_their_agent_may_use_their_memory_and_view_skill
     adapter_server, adapter, _, _ = channel
     adapter_server.turns.agents = Agents({MEMBER: "m1"})
     built = (await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS))[1]
-    assert built["tools_allow"] == [*TOOLS, *MEMBER_EXTRA]
+    assert built["tools_allow"] == [*TOOLS, *MEMBER_EXTRA, "say"]
     assert MEMBER_EXTRA == ("memory_search", "memory_get", "skill_workshop:list", "skill_workshop:view")
 
 
@@ -1720,7 +1734,7 @@ async def test_while_a_members_notes_are_off_their_turn_cannot_search_them(chann
     asked = []
     adapter_server.notes_off = lambda agent: asked.append(agent) or True
     built = (await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS))[1]
-    assert built["tools_allow"] == [*TOOLS, "skill_workshop:list", "skill_workshop:view"]
+    assert built["tools_allow"] == [*TOOLS, "skill_workshop:list", "skill_workshop:view", "say"]
     assert asked == ["m1"]
     flush = (await adapter.send("prompt_built", run_id="run-2", **FLUSH_IDS))[1]
     assert FLUSH_TOOLS == ("read", "write")
@@ -1732,7 +1746,7 @@ async def test_a_turn_on_main_gets_no_memory_tool(channel):
 
     _, adapter, _, _ = channel
     built = (await adapter.send("prompt_built", run_id="run-1", **CHANNEL_IDS))[1]
-    assert not set(MEMBER_EXTRA) & set(built["tools_allow"])
+    assert not {*MEMBER_EXTRA, "say"} & set(built["tools_allow"])
 
 
 async def test_a_members_notes_are_not_searched_while_the_index_knows_a_forgotten_line(channel):
@@ -1929,7 +1943,7 @@ async def test_a_searchers_own_turn_may_search(channel):
     adapter_server, adapter, conn, _ = channel
     searching(adapter_server, conn, "member")
     built = (await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS))[1]
-    assert built["tools_allow"] == [*TOOLS, *MEMBER_EXTRA, "web_search"]
+    assert built["tools_allow"] == [*TOOLS, *MEMBER_EXTRA, "say", "web_search"]
     assert built["instruction"] == instruction("en") + web_search_part()
 
 
@@ -2055,11 +2069,11 @@ async def test_tools_allow_and_the_part_for_a_person_with_a_module(channel):
     adapter_server, adapter, conn, _ = channel
     having_modules(adapter_server, "member")
     built = (await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS))[1]
-    assert built["tools_allow"] == [*TOOLS, *MEMBER_EXTRA, "klepa__module"]
+    assert built["tools_allow"] == [*TOOLS, *MEMBER_EXTRA, "say", "klepa__module"]
     assert built["instruction"] == instruction("en") + "\n\n## Modules\nx"
     searching(adapter_server, conn, "member")
     built = (await adapter.send("prompt_built", run_id="run-2", **MEMBER_IDS))[1]
-    assert built["tools_allow"] == [*TOOLS, *MEMBER_EXTRA, "web_search", "klepa__module"]
+    assert built["tools_allow"] == [*TOOLS, *MEMBER_EXTRA, "say", "web_search", "klepa__module"]
     assert built["instruction"] == instruction("en") + web_search_part() + "\n\n## Modules\nx"
 
 

@@ -315,7 +315,7 @@ async def install_same(stand, bundle):
 @pytest.mark.parametrize("spoil", ["missing", "changed", "off"])
 async def test_a_module_whose_need_does_not_work_is_not_offered(stand, make, spoil):
     await install(stand, make("bb"), make("aa", {"bb": ">=0.1"}))
-    alerts = Alerts(stand.conn, stand.outbox, stand.events, stand.cfg.locale)
+    alerts = Alerts(stand.conn, stand.outbox, stand.events, stand.cfg)
     hub = ModuleHub(stand.store, stand.events, alerts, masks=lambda: [], forbidden_hosts=(), sandboxed=True)
     assert "aa_look" in hub.part("owner")
     assert "bb_look" in hub.part("owner")

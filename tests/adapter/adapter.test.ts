@@ -23,6 +23,9 @@ import {
   HOOKS,
   NOTICES,
   Retries,
+  NOT_SAID,
+  SAID_IF,
+  SAY,
   Spool,
   TOOL_DOMAIN,
   canonical,
@@ -31,6 +34,7 @@ import {
   pressHandler,
   toolSignature,
   toolAllowed,
+  toolResult,
   HELD,
   type Boot,
   type Post,
@@ -2023,6 +2027,116 @@ test("the klepa press handler is registered", () => {
   }
 });
 
+/** A step of the model's as OpenClaw stores it, and what the plugin makes of each call's result. */
+function sayStep(hooks: ReturnType<typeof hookHandlers>, calls: [string, string][], sessionKey = "agent:m1:one") {
+  const content = calls.map(([id, name]) => ({ type: "toolCall", id, name, arguments: {} }));
+  hooks.before_message_write({ message: { role: "assistant", content } }, { sessionKey });
+  const reply = { ok: true, sourceReply: { text: "Done." } };
+  return (id: string, answer: unknown, isError = false): Record<string, unknown> => {
+    const [, toolName] = calls.find(([call]) => call === id)!;
+    const text = toolName === SAY ? SAID_IF : typeof answer === "string" ? answer : JSON.stringify(answer);
+    const result = { content: [{ type: "text", text }], details: toolName === SAY ? reply : {} };
+    const out = toolResult({ toolCallId: id, toolName, isError, result }, { sessionKey }) as { result: Record<string, unknown> } | undefined;
+    return out?.result ?? result;
+  };
+}
+const ASKED = { as_asked: true, status: "planned" };
+const WITHHELD = { content: [{ type: "text", text: NOT_SAID }], details: { ok: true } };
+
+test("a change done as asked beside `say` is terminal, and `say` keeps its words (#789)", () => {
+  const { hooks, cleanup } = sending();
+  try {
+    const result = sayStep(hooks, [["say-a1", "klepa__plan"], ["say-a2", "klepa__offer_answers-2"], ["say-a3", SAY]]);
+    assert.equal(result("say-a1", ASKED).terminate, true);
+    assert.equal(result("say-a2", ASKED).terminate, true); // under a later name too (#766)
+    assert.deepEqual(result("say-a3", "").details, { ok: true, sourceReply: { text: "Done." } });
+  } finally {
+    cleanup();
+  }
+});
+
+test("what was not done as asked is never terminal (#789)", () => {
+  const { hooks, cleanup } = sending();
+  try {
+    const others: [unknown, boolean][] = [
+      ["no such item", true],
+      ["no such item", false],
+      [{ status: "planned" }, false],
+      [{ as_asked: "true" }, false],
+      [ASKED, true],
+      [{ items: [ASKED] }, false],
+    ];
+    others.forEach(([answer, isError], n) => {
+      const result = sayStep(hooks, [[`say-b${n}`, "klepa__plan"], [`say-c${n}`, "klepa__drop"], [`say-d${n}`, SAY]]);
+      assert.equal(result(`say-b${n}`, ASKED).terminate, true);
+      assert.equal(result(`say-c${n}`, answer, isError).terminate, undefined, JSON.stringify(answer));
+    });
+    // a tool of OpenClaw's own, whatever its result says
+    assert.equal(sayStep(hooks, [["say-e1", "memory_get"], ["say-e2", SAY]])("say-e1", ASKED).terminate, undefined);
+  } finally {
+    cleanup();
+  }
+});
+
+test("without one `say` in its step a change ends nothing: the run would end in silence (#789)", () => {
+  const { hooks, cleanup } = sending();
+  try {
+    const plan: [string, string] = ["call_0", "klepa__plan"];
+    assert.equal(sayStep(hooks, [plan])("call_0", ASKED).terminate, undefined);
+    // a provider that numbers its calls anew in each step
+    assert.equal(sayStep(hooks, [plan, ["call_1", SAY]])("call_0", ASKED).terminate, true);
+    assert.equal(sayStep(hooks, [plan])("call_0", ASKED).terminate, undefined);
+    // and in each conversation: another person's step at the same time says something
+    const mine = sayStep(hooks, [plan]);
+    sayStep(hooks, [plan, ["call_1", SAY]], "agent:m2:one");
+    assert.equal(mine("call_0", ASKED).terminate, undefined);
+    const two = sayStep(hooks, [["say-g1", SAY], ["say-g2", SAY], ["say-g3", "klepa__plan"]]); // two answers to one message
+    assert.deepEqual([two("say-g1", ""), two("say-g2", "")], [WITHHELD, WITHHELD]);
+    assert.equal(two("say-g3", ASKED).terminate, undefined);
+    const unseen = { toolCallId: "say-h1", toolName: SAY, result: { content: [], details: { sourceReply: { text: "x" } } } };
+    assert.deepEqual(toolResult(unseen, { sessionKey: "agent:m1:one" }), { result: WITHHELD });
+  } finally {
+    cleanup();
+  }
+});
+
+test("`say` is registered with its middleware, and a gateway without them only answers a step later (#789)", async () => {
+  const { dir, path } = keyFile();
+  const source = join(dir, "index.ts");
+  writeFileSync(source, "x");
+  try {
+    const tools: Record<string, unknown>[] = [];
+    const warned: string[] = [];
+    const api = {
+      config: {},
+      pluginConfig: { socket: "/s", keyFile: path, policy: [] },
+      logger: { warn: (line: string) => void warned.push(line) },
+      on() {},
+      registerService() {},
+      registerInteractiveHandler() {},
+    };
+    register(api, fakeCore(() => ({})).post, source);
+    assert.ok(warned.some((line) => line.includes("say was not registered")));
+    let runtimes: string[] = [];
+    register(
+      {
+        ...api,
+        registerTool: (tool: Record<string, unknown>) => void tools.push(tool),
+        registerAgentToolResultMiddleware: (_: unknown, options: { runtimes: string[] }) => void (runtimes = options.runtimes),
+      },
+      fakeCore(() => ({})).post,
+      source,
+    );
+    assert.deepEqual(runtimes, ["openclaw"]);
+    const [say] = tools as [{ name: string; canDeliverSourceReply: boolean; execute(id: string, params: unknown): Promise<{ details: unknown }> }];
+    assert.deepEqual([say.name, say.canDeliverSourceReply], [SAY, true]);
+    assert.deepEqual((await say.execute("c", { text: " Done. " })).details, { ok: true, sourceReply: { text: "Done." } });
+    for (const empty of [{ text: "  " }, {}, null]) assert.deepEqual(await say.execute("c", empty), WITHHELD);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
 test("a reply never carries buttons of its own, so the model cannot forge a press", async () => {
   const { hooks, admit, cleanup } = sending();
   try {
@@ -3308,6 +3422,41 @@ test("a refused request: Core decides whether the words of failure leave (#815)"
         assert.deepEqual(of("turn_reply").map((m) => [m.error, m.error_kind, m.error_code]), [[true, "request", "string_above_max_length"]]);
       }
     }
+  } finally {
+    cleanup();
+  }
+});
+
+test("OpenClaw's false note that no reminder was set is taken off a reply (#774)", async () => {
+  const { core, hooks, admit, cleanup } = sending();
+  const unset = "Note: I did not schedule a reminder in this turn, so this will not trigger automatically.";
+  const none = "Note: I didn\u2019t create a reminder or automation in this turn. Check whether it already exists before asking me to schedule it.";
+  try {
+    const ctx = { conversationId: "telegram:333061" };
+    const left = async (run: string, text: string) => {
+      await admit(run, "333061");
+      const result = hooks.reply_payload_sending({ payload: { text }, runId: run }, ctx) as { payload?: { text: string } } | undefined;
+      const out = result?.payload?.text ?? text;
+      assert.equal(hooks.message_sending({ content: out, to: "telegram:333061" }, {}), undefined, text); // approved as it leaves
+      return out;
+    };
+    assert.equal(await left("note-1", `I will remind you this evening.\n\n${unset}`), "I will remind you this evening.");
+    assert.equal(await left("note-2", `Your reminder is set.\n\n${none}`), "Your reminder is set.");
+    assert.equal(await left("note-3", `I'll remind you:\n\n- milk\n- bread\n\n${unset}\n`), "I'll remind you:\n\n- milk\n- bread");
+    // the model's own words stay: another note, the same one in the middle, and one that says why
+    for (const own of [
+      "Done.\n\nNote: the shop closes at 8.",
+      `${unset}\n\nShall I?`,
+      "All right.\n\nNote: I did not schedule a reminder because you said no.",
+      "Which day?\n\nNote: I did not schedule a reminder in this turn because you gave no time. Tell me when.",
+    ]) assert.equal(await left("note-own", own), own);
+    assert.equal(await left("note-4", `Your reminder is set.\n\n${none.replace("\u2019", "'")}`), "Your reminder is set.");
+    const started = performance.now();
+    const hostile = `Done.\n\n${unset}${" ".repeat(100_000)}\nx`; // it was a second and more for a looser pattern
+    await admit("note-5", "333061");
+    hooks.reply_payload_sending({ payload: { text: hostile, isError: true }, runId: "note-5" }, ctx);
+    assert.ok(performance.now() - started < 500, `${performance.now() - started} ms`);
+    assert.ok(!core.seen.some((m) => m.type === "send_cancelled"));
   } finally {
     cleanup();
   }

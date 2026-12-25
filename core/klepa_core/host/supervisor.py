@@ -65,6 +65,12 @@ PROBE_BLOCK = "Klepa start probe: this turn is blocked on purpose."
 FORBIDDEN_MODEL_PREFIXES = ("claude-cli/", "openai-codex/", "codex")
 RESTARTS_AFTER_EXIT = 3  # a gateway that exits this often within the window is stopped, not started again
 RESTART_WINDOW_SECONDS = 600.0
+CRASHES_SECONDS = 3600.0  # a second crash within this of the first is told; and that it is over, once it was up as long
+CRASHES_TOLD_SECONDS = 6 * 3600.0  # and not again for this long, unless it had stayed up in between
+CRASHES = "exited_repeatedly"
+NOT_UP = ("startupz", "no_heartbeat")  # the start's time was over before the gateway was up
+PAUSED_STEADY_SECONDS = 30.0  # about what the gate takes: a paused gateway that beats this long is well (#842)
+PAUSED_LOOK_SECONDS = 10.0
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _GATE_STEP_SECONDS = 0.05
 
@@ -350,7 +356,14 @@ class Supervisor:
         self._stopped = False  # Core stopped its gateway after a failed check; it stays down until Resume
         self._start_wanted = False
         self._process_checked = float("-inf")
-        self._exits: deque[float] = deque()
+        self._exits: deque[float] = deque()  # when it went by itself, in the last hour: an exit, or a crash
+        self._in_a_row = 0  # and how often since it last passed the gate, however long each start took
+        self._crashes_told: float | None = None
+        self._owner_knows = False  # they read of the crashes: only then they read that it is over
+        self._up_since = float("-inf")  # when it last passed the gate
+        self._paused_boot: tuple[str, float] | None = None  # the boot that beats during the pause, and since when
+        self._paused_well: str | None = None  # the boot that was found well in it
+        self._paused_looked = float("-inf")
         self._probe_turn: int | None = None  # the probe whose turn the adapter reported
         self._probe_blocked: int | None = None  # the probe whose block the host then wrote to its chat
         self._problems: dict[str, list[str]] = {}
@@ -374,6 +387,7 @@ class Supervisor:
         self._has_started = False
         self._start_over = False  # it has started, or that process is gone: nothing more to wait for
         self._slow_told = False
+        self._start_crashes = 0
 
     # ---- inputs --------------------------------------------------------------------------------------------------
     def on_heartbeat(self, boot_id: str, payload: Mapping[str, Any]) -> list[str]:
@@ -400,6 +414,8 @@ class Supervisor:
                 self._stop_reason = f"heartbeat:{problems[0]}"
             return problems
         self.last_heartbeat = self.mono()
+        if self.boot_id not in (None, boot_id):
+            self._crashed()
         if self.state is GatewayState.STARTING and self._has_started and self.boot_id not in (None, boot_id):
             self._new_start()  # it had started, and another came in its place
         self.boot_id = boot_id
@@ -415,6 +431,49 @@ class Supervisor:
         elif self.state is GatewayState.STOPPED and boot_id != self.failed_boot:
             self._set(GatewayState.STARTING, "new_boot")
         return []
+
+    def _crashed(self) -> None:
+        """Another gateway beats in place of one that Core neither stopped nor started again: that one died, and
+        launchd had the next up, maybe before Core looked (#762, #844). One such crash heals by itself, and is only
+        logged; the owner hears of the second, and too many stop the gateway, in the gate as after it."""
+        self.events.log("host_crashed", {"state": self.state.value})
+        self._start_crashes += 1
+        if self._gone_again():
+            self._stop_reason = CRASHES
+        elif len(self._exits) > 1:
+            self._tell_crashes()
+
+    def _gone_again(self) -> bool:
+        """The gateway went by itself. True when starting it again does not help: the third time in ten minutes, or in
+        a row, for on a busy Mac three starts take longer."""
+        now = self.mono()
+        self._exits.append(now)
+        self._in_a_row += 1
+        while now - self._exits[0] > CRASHES_SECONDS:
+            self._exits.popleft()
+        if len(self._exits) == 1:
+            self._in_a_row = 1  # an hour without: no gate would end the row while the owner's Pause lasts
+        lately = sum(now - at <= RESTART_WINDOW_SECONDS for at in self._exits)
+        return max(lately, self._in_a_row) >= RESTARTS_AFTER_EXIT
+
+    def _of_the_crashes(self, reason: str) -> bool:
+        """A start that failed belongs to the crashes: on a busy Mac its time is over before the third of them. The
+        owner reads of one trouble, whichever came first; what only they can cure is told as ever."""
+        if _owner_cures(reason) or self.state is not GatewayState.STARTING:
+            return False
+        if reason.startswith(("start:", "heartbeat:")):  # no crash, and the reason names what is wrong
+            return False
+        if reason in NOT_UP and self._start_crashes:
+            return True
+        return self._crashes_told is not None and (self._in_a_row > 0 or self._repairing == CRASHES)
+
+    def _tell_crashes(self) -> None:
+        now = self.mono()
+        if self._repairing is not None:
+            self._repairing = CRASHES  # whatever failed first: it is well again only once it stays up
+        if self._crashes_told is None or now - self._crashes_told > CRASHES_TOLD_SECONDS:
+            self._crashes_told = now
+            self._tell("host_crashing")
 
     def on_probe_turn(self, host_message_id: int | None) -> None:
         """The adapter reported before_prompt_build and before_agent_run for the probe, and the turn was blocked."""
@@ -462,6 +521,9 @@ class Supervisor:
         self.gated_boot = None
         self._repairs.clear()  # the owner looked: repair gets its attempts back
         self._channel_losses.clear()  # those of the pause do not count against the host now
+        self._exits.clear()
+        self._in_a_row = 0
+        self._crashes_told = None
         self._gave_up = False
         self._repairing = None
         if self._stopped:
@@ -560,11 +622,8 @@ class Supervisor:
                 self._set(GatewayState.STARTING, "login")
             return True
         if process is None:
-            self._exits.append(now)
-            while now - self._exits[0] > RESTART_WINDOW_SECONDS:
-                self._exits.popleft()
-            if len(self._exits) >= RESTARTS_AFTER_EXIT:
-                self._stop_reason = "exited_repeatedly"  # STOPPED until Resume: starting it again does not help
+            if self._gone_again():
+                self._stop_reason = CRASHES
                 return True
             self._tell("host_exited")
             self._start_wanted = True
@@ -589,8 +648,39 @@ class Supervisor:
                 self.alerts.raise_("host_silent")
         if await self._repair_if_due(now):
             return
+        crashed = self._crashes_told is not None or self._owner_knows or self._repairing == CRASHES
+        if crashed and self.state is GatewayState.RUNNING and now - self._up_since >= CRASHES_SECONDS:
+            self._crashes_told = None
+            self._repaired("host_crashes_over" if self._owner_knows else None)
+            self._owner_knows = False
+        if self.paused and self.state is GatewayState.HOLD:
+            await self._look_while_paused(now)
         if self.state in (GatewayState.HOLD, GatewayState.STOPPED) and self.on_hold is not None:
             self.on_hold()
+
+    async def _look_while_paused(self, now: float) -> None:
+        """No gate runs during the owner's Pause: it comes with Resume. What can be seen without a turn is looked at
+        once for each boot: a full heartbeat for a while, the gateway started, and no hook refused."""
+        boot = self.boot_id
+        if boot is None or boot == self._paused_well or not self.heartbeat_fresh():
+            return
+        if self._paused_boot is None or self._paused_boot[0] != boot:
+            self._paused_boot = (boot, now)
+        if now - self._paused_boot[1] < PAUSED_STEADY_SECONDS or now - self._paused_looked < PAUSED_LOOK_SECONDS:
+            return
+        self._paused_looked = now
+        try:
+            problem = await self.control.ready(0.0)
+        except Exception as exc:
+            problem = f"ready: {type(exc).__name__}"
+        self.last_failure = problem  # for an upgrade's log
+        if problem is None and boot == self.boot_id:
+            self._paused_well = boot
+
+    def well_while_paused(self) -> bool:
+        """The owner's Pause lasts, and the gateway of the present boot is well as far as can be seen in it."""
+        well = self.boot_id is not None and self.boot_id == self._paused_well
+        return self.paused and self.state is GatewayState.HOLD and well and self.heartbeat_fresh()
 
     # ---- the channel (v3 phase 1b, design §6) ----------------------------------------------------------------------
     async def _sync_channel(self) -> None:
@@ -722,7 +812,10 @@ class Supervisor:
             reason = self.reason or self._repairing or "unknown"  # the failure there now (#161)
             self._repairing = None  # a later recovery is no repair of Core's
             self.events.log("repair_gave_up", {"reason": reason, "attempts": len(self._repairs)})
-            self._tell("repair_gave_up", reason=reason, attempts=len(self._repairs))
+            if reason == CRASHES:
+                self._tell("host_crashes_go_on")
+            else:
+                self._tell("repair_gave_up", reason=reason, attempts=len(self._repairs))
             return False
         await self._repair(now)
         return True
@@ -736,6 +829,7 @@ class Supervisor:
         self.events.log("repair_attempt", {"reason": self.reason, "attempt": len(self._repairs)})
         self.failed_boot = None
         self.gated_boot = None
+        self._in_a_row = 0
         await self._stop_gateway()
         if self.paused:  # the owner pressed Pause while it stopped: Pause wins, and the gateway stays down
             self._stopped = True
@@ -993,16 +1087,26 @@ class Supervisor:
             return None
 
     async def _fail(self, reason: str, alert: str | None = "host_failed", *, waited: bool = False) -> None:
+        if self._stop_reason is not None:
+            return  # the loop stops it for that one, which came first: it crashed while the gate looked
         if await self._stopped_by_login():
             return  # host login stopped the gateway under the gate: it starts again, quietly
         if waited and (self._candidate() or self.state is not GatewayState.STARTING):
             return  # the heartbeat the gate waited for came during that look, or the owner's Pause
         self.last_failure = reason
         log.warning("the gateway did not pass its check: %s", reason)  # a rollback of an upgrade puts the events back
+        if reason != CRASHES and self._of_the_crashes(reason):
+            self.events.log("host_start_failed", {"reason": reason, "crashes": self._start_crashes})
+            reason = CRASHES
         self.failed_boot = self.boot_id
         self.gated_boot = None
         self._set(GatewayState.STOPPED, reason)
-        if alert is not None:
+        if reason == CRASHES:
+            if self.paused:  # nothing is repaired in it: the owner reads what to press
+                self._tell("host_crashes_go_on")
+            else:
+                self._tell_crashes()
+        elif alert is not None:
             self._tell(alert, reason=reason)
         self._stopped = True
         await self._stop_gateway()
@@ -1024,14 +1128,18 @@ class Supervisor:
             self._untold = (alert, fields)
             return
         self._untold = None
-        self.alerts.raise_(alert, **fields)
+        self._raise(alert, fields)
 
     def _tell_kept(self) -> None:
         """The upgrade is over and the gateway still does not run: the owner hears it now."""
         if self.upgrading() or self._untold is None or self.alerts is None:  # asked first: once over, it stays over
             return
         (alert, fields), self._untold = self._untold, None
-        self.alerts.raise_(alert, **fields)
+        self._raise(alert, fields)
+
+    def _raise(self, alert: str, fields: Mapping[str, object]) -> None:
+        if self.alerts is not None and self.alerts.raise_(alert, **fields) and alert.startswith("host_crash"):
+            self._owner_knows = True
 
     async def _stopped_by_login(self) -> bool:
         try:
@@ -1079,11 +1187,11 @@ class Supervisor:
     def _set(self, state: GatewayState, reason: str | None) -> None:
         if state is GatewayState.RUNNING and self.state is not GatewayState.RUNNING:
             self._gave_up = False  # it works again: a later failure gets repair again, the 6 h window still counts
-            if self._repairing is not None:
-                self.events.log("repair_done", {"reason": self._repairing})
-                if self.alerts is not None and self._untold is None:  # else nobody was told that it had failed
-                    self.alerts.raise_("repair_done", reason=self._repairing)
-                self._repairing = None
+            self._up_since, self._in_a_row = self.mono(), 0
+            if self._repairing not in (None, CRASHES):  # that one passed the gate before as well: it is to stay up
+                self._repaired("repair_done", reason=self._repairing)
+            if self._untold is not None:
+                self._crashes_told = None  # what an upgrade kept back is never said now
             self._untold = self.last_failure = None
         if state is GatewayState.STARTING and self.state is not GatewayState.STARTING:
             self._new_start()
@@ -1093,6 +1201,13 @@ class Supervisor:
             self.events.log("host_state", {"state": state.value, "reason": reason})
         self.state = state
         self.reason = reason
+
+    def _repaired(self, alert: str | None, **fields: object) -> None:
+        if self._repairing is not None:
+            self.events.log("repair_done", {"reason": self._repairing})
+        if alert and self.alerts is not None and self._untold is None:  # else nobody was told that it had failed
+            self.alerts.raise_(alert, **fields)
+        self._repairing = None
 
     def _save(self, key: str, value: str) -> None:
         self.conn.execute(

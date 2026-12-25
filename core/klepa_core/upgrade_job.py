@@ -8,16 +8,30 @@ login, and would run the upgrade again, a failed one too. The next upgrade repla
 
 from __future__ import annotations
 
+import asyncio
+import json
+import logging
 import os
+import sqlite3
 import sys
 import time
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
+from . import __version__
+from .aio import sleep_or_stop
 from .config import Config
+from .db import owner_service_chat
+from .events import EventLog
+from .gatekeeper.outbox import Outbox
 from .instance import label
 from .keys import ensure_private_dir
 from .macos import Runner, _load, _runner
+from .watchdog import write_private_json
+
+log = logging.getLogger(__name__)
 
 STARTING_KEY = "upgrade_starting:"  # the outbox key of Core's "upgrading" line, unsent when Core stops: withdrawn
 
@@ -30,28 +44,102 @@ class UnderWay:
     for ever, for one that hangs, or that builds for half an hour while Core restarts, says nothing of the gateway."""
 
     def __init__(self, cfg: Config, mono: Callable[[], float] = time.monotonic) -> None:
-        from .upgrade import LOCK_NAME
-
-        self.lock, self.mono = cfg.data_dir / LOCK_NAME, mono
+        self.cfg, self.mono = cfg, mono
         self.until = mono() + OVER_AFTER
-        self.on = self._held()
+        self.on = running(cfg)
 
     def __call__(self) -> bool:
-        self.on = self.on and self.mono() < self.until and self._held()
+        self.on = self.on and self.mono() < self.until and running(self.cfg)
         return self.on
 
-    def _held(self) -> bool:
-        from .app import AlreadyRunning, acquire_lock
 
-        if not self.lock.exists():
+def running(cfg: Config) -> bool:
+    """An upgrade holds its lock."""
+    from .app import AlreadyRunning, acquire_lock
+    from .upgrade import LOCK_NAME
+
+    lock = cfg.data_dir / LOCK_NAME
+    if not lock.exists():
+        return False
+    try:
+        os.close(acquire_lock(lock))
+    except AlreadyRunning:
+        return True
+    except OSError:  # nobody can tell: the alarms are said
+        return False
+    return False
+
+
+NEWS_NAME = "upgrade_news.json"  # what an upgrade could not tell the owner itself (#841)
+NEWS_SECONDS = 30.0
+NEWS_OLD_SECONDS = 7 * 86_400.0  # nobody could be told for a week: it is no news any more
+
+
+def keep_news(cfg: Config, key: str, values: dict[str, object], now: float) -> None:
+    """Telegram could not be reached when the upgrade ended: Core says it, once it runs. The newest word replaces an
+    older one."""
+    kept = {name: value if isinstance(value, int | float) else str(value) for name, value in values.items()}
+    write_private_json(cfg.data_dir / NEWS_NAME, {"key": key, "values": kept, "at": now})
+
+
+class News:
+    """Core's side of it: the text goes through the service bot's outbox, which tries until Telegram takes it."""
+
+    def __init__(
+        self, cfg: Config, conn: sqlite3.Connection, outbox: Outbox, events: EventLog,
+        clock: Callable[[], float] = time.time,
+    ) -> None:  # fmt: skip
+        self.cfg, self.conn, self.outbox, self.events, self.clock = cfg, conn, outbox, events, clock
+        self.path = cfg.data_dir / NEWS_NAME
+        self._unread = False
+
+    def tell(self) -> bool:
+        """What was kept is queued now, and its file goes. Not while an upgrade runs: a rollback would undo it."""
+        if not self.path.exists() or running(self.cfg):
+            return False
+        chat = owner_service_chat(self.conn, self.cfg)
+        if chat is None:
             return False
         try:
-            os.close(acquire_lock(self.lock))
-        except AlreadyRunning:
-            return True
-        except OSError:  # nobody can tell: the alarms are said
+            kept = self.path.read_text(encoding="utf-8")
+        except OSError as exc:  # said once, not at every look
+            if not self._unread:
+                self.events.log("upgrade_news_unread", {"error": type(exc).__name__})
+            self._unread = True
             return False
-        return False
+        try:
+            news = json.loads(kept)
+            at = float(news["at"])
+            fresh = self.clock() - at < NEWS_OLD_SECONDS
+            text = self._text(str(news["key"]), dict(news["values"])) if fresh else None
+        except (ValueError, KeyError, TypeError, OverflowError) as exc:
+            self.events.log("upgrade_news_unread", {"error": type(exc).__name__})
+            self.path.unlink(missing_ok=True)
+            return False
+        told = text is not None and self.outbox.enqueue_text(f"upgrade_news:{at}", chat, text)
+        self.path.unlink(missing_ok=True)
+        return told
+
+    def _text(self, key: str, values: dict[str, object]) -> str | None:
+        """None for a word that is true no more: another version runs by now."""
+        runs = {"upgrade_done": "version", "upgrade_done_paused": "version", "upgrade_rolled_back": "previous"}.get(key)
+        if runs is not None and values[runs] != __version__:
+            return None
+        stopped = values.get("stopped_at")
+        if isinstance(stopped, int | float):  # an hour alone would be read as today's
+            zone = ZoneInfo(self.cfg.timezone)
+            since = datetime.fromtimestamp(stopped, zone)
+            if since.date() != datetime.fromtimestamp(self.clock(), zone).date():
+                values["since"] = self.cfg.locale.moment(since)
+        return self.cfg.locale.service_text(key, **values)
+
+    async def run(self, stop: asyncio.Event) -> None:
+        while not stop.is_set():
+            try:
+                self.tell()
+            except Exception:  # no word of an upgrade may end Core's other loops
+                log.exception("the kept news of an upgrade could not be told")
+            await sleep_or_stop(stop, NEWS_SECONDS)
 
 
 class UpgradeRunning(Exception):
