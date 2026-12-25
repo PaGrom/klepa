@@ -2028,6 +2028,9 @@ class Reminders:
             with transaction(self.conn):
                 for person in people:
                     if person in self.members:
+                        before = _message_key(firing, n - 1, person)
+                        for key in (before, f"{before}:again"):  # not gone yet (#999): this one comes in its place
+                            self.outbox.withdraw(key)
                         self._mark_message(firing, n - 1, person, None)
                         self._deliver(row, firing, n, person, 0, 0, True, later=more, people=people)
                 after = self._again_at(row["again_every"], float(row["fired_due"]), now) if more else None
@@ -2426,6 +2429,15 @@ class Reminders:
             self.outbox.enqueue_text(f"{row['idempotency_key']}:again", int(row["chat_id"]), text)
         return len(rows)
 
+    def give_up_late(self) -> int:
+        """One Telegram has refused for a day has lost its sense (#999), as an occurrence that late has. The owner's
+        list of undelivered messages names it."""
+        before = datetime.fromtimestamp(self.clock() - CATCH_UP_SECONDS, UTC).isoformat(timespec="milliseconds")
+        given_up = self.outbox.give_up("reminder:", before)
+        if given_up:
+            self.events.log("reminder_undelivered", {"messages": given_up})
+        return given_up
+
     def _still_wanted(self, key: str) -> bool:
         """The send's reminder is not cancelled or moved since, and its occurrence still makes sense (the final
         review's I1)."""
@@ -2449,6 +2461,7 @@ class Reminders:
         self.fire_due()
         self.repeat_due()
         self.retry_unknown()
+        self.give_up_late()
         self.say_unsaid()
         if self.words:
             self.fall_back_due()

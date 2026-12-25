@@ -22,6 +22,7 @@ from ..blocked import member_of_chat
 from ..buttons import button_id
 from ..db import transaction
 from ..events import EventLog, utc_now_iso
+from ..slowsends import SlowSends
 from ..telegram.client import (
     Ambiguous,
     BadRequest,
@@ -82,6 +83,7 @@ class Outbox:
         self.bot = bot
         self.on_failed = on_failed  # an original that will not go out: the person who asked for it hears so
         self.on_blocked: Callable[[str], object] | None = None  # a member newly blocked the family bot
+        self.slow: SlowSends | None = None  # #999: where a slow time of Telegram's is noticed
         self._wake = asyncio.Event()
         # one-bot mode (2026-12-13): the service part's sends go into the owner's System tab, or carry `mark`
         self.topic = topic
@@ -324,6 +326,15 @@ class Outbox:
             == 1
         )
 
+    def give_up(self, prefix: str, before: str) -> int:
+        """Sends Telegram has refused for now ever since `before`: they have lost their sense. They count as
+        undelivered, so the owner reads to whom (health.UNDELIVERED)."""
+        return self.conn.execute(
+            "UPDATE outbound SET state='FAILED', last_error='late', updated_at=? WHERE state='RETRY_WAIT' "
+            "AND last_error='TooManyRequests' AND idempotency_key LIKE ? AND created_at < ?",
+            (utc_now_iso(), prefix + "%", before),
+        ).rowcount
+
     async def _send_in_tab(self, chat_id: int, payload: dict[str, Any], purpose: str) -> dict[str, Any]:
         """The service part's send (one-bot mode): into its tab, made again once when Telegram says it is gone (the
         final review's C1); with no tab, without one and with the mark."""
@@ -398,6 +409,9 @@ class Outbox:
             if self._outdated(row, payload):
                 self._set(row["id"], "FAILED", last_error="withdrawn")
                 continue
+            key, through = f"{self.bot}:{row['id']}", False
+            if self.slow is not None:
+                self.slow.began(key, late=row["method"] not in ("sendDocument", "sendPhoto"))
             try:
                 if row["method"] == "sendDocument":
                     result = await self._send_document(row["chat_id"], payload)
@@ -442,6 +456,9 @@ class Outbox:
                     next_attempt_at=self.clock() + (exc.retry_after or 1.0),
                     last_error="TooManyRequests",
                 )
+                if self.slow is not None:
+                    self.slow.refused(key)
+                continue
             except (BadRequest, Conflict) as exc:
                 if exc.code == 403 and self._blocked(int(row["chat_id"])):
                     self._set(row["id"], "FAILED", last_error="blocked")
@@ -464,6 +481,9 @@ class Outbox:
                 if self.bot == "service":  # every send of the service bot is an event of its own (spec §8)
                     self.events.log("service_sent", {"outbound_id": row["id"], "key": row["idempotency_key"]})
                 confirmed += 1
+                through = True
+            if self.slow is not None:
+                self.slow.ended(key, through=through)
         return confirmed
 
     async def _edit(self, chat_id: int, payload: dict[str, Any]) -> dict[str, Any]:

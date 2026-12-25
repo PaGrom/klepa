@@ -93,6 +93,7 @@ from .schedule import DailyJob, Scheduler
 from .selfcheck import FullPath
 from .servicebot import ServiceBot, tell_dead, tell_unbound
 from .silence import Silence
+from .slowsends import SlowSends
 from .snapshot import SnapshotError, Snapshotter
 from .telegram.client import BotApi
 from .topics import CHAT, SERVICE, Topics, tab_of, threads_of
@@ -1003,6 +1004,20 @@ def _file_turns(
     )  # fmt: skip
 
 
+def _slow_sends(
+    cfg: Config, events: EventLog, health: Health, outbox: Outbox, service_outbox: Outbox | None, host: HostParts | None
+) -> SlowSends:
+    """#999: the family bot's sends, by whoever makes them. The service bot is another one, on Telegram's own server."""
+    slow = SlowSends(events)
+    health.telegram_slow = lambda: slow.shown
+    outbox.slow = slow
+    if service_outbox is not None and cfg.service_in_family:
+        service_outbox.slow = slow
+    if host is not None:
+        host.adapter.slow = slow
+    return slow
+
+
 def _workspaces(
     cfg: Config, conn: sqlite3.Connection, turns: TurnRegistry, alerts: Alerts, events: EventLog
 ) -> Workspaces:
@@ -1551,6 +1566,7 @@ async def run_service(
                     host = None
                 supervisor = None if host is None else host.supervisor
                 health = Health(cfg, conn, journal, host_state=None if supervisor is None else supervisor.describe)
+                slow = _slow_sends(cfg, events, health, outbox, service_outbox, host)
                 service_bot: ServiceBot | None = None
                 if service_api is not None and service_outbox is not None:
                     probe = functools.partial(check_documents, documents)
@@ -1558,6 +1574,7 @@ async def run_service(
                         cfg, service_api, conn, service_outbox, health, events, probe=probe, supervisor=supervisor
                     )
                     alerts.with_resume = service_bot.queue_with_resume
+                    slow.changed = functools.partial(setattr, service_bot, "card_stale", True)
                     service_bot.on_upgrade = _start_upgrade(cfg)
                     service_bot.family = None if cfg.service_in_family else outbox  # #228
                     # one-bot mode: OpenClaw answers each press's callback (#319); in a restore hold Core does
@@ -1746,6 +1763,7 @@ async def run_service(
                     ("scheduler", scheduler.run_forever),
                     ("snapshot_copy", backups.copy_forever),
                     ("reminders", reminders.run),
+                    ("slow_sends", slow.run),
                     *([("reminder_voice", voice.run)] if voice is not None else []),
                     ("week", week.run),
                     ("filing_notices", notices.run),

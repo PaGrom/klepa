@@ -551,6 +551,21 @@ async def test_a_card_made_during_a_start_is_edited_once_klepa_is_up(stand):
     assert len(stand.tg.sent) == 1
 
 
+async def test_a_card_out_of_date_is_edited_at_once_and_only_then(stand):
+    """#999: the line about a slow Telegram comes and goes with it, not with the next morning's check."""
+    await stand.morning("2026-10-05")
+    await stand.settle()
+    line = stand.bot.cfg.locale.service_text("trouble_telegram_slow")
+    for slow in (True, False):
+        stand.health.telegram_slow = lambda slow=slow: slow
+        await stand.settle()
+        stand.bot.card_stale = True
+        await stand.settle()
+        await stand.settle()
+        assert (line in stand.tg.edited[-1]["text"]) is slow
+    assert (len(stand.tg.edited), len(stand.tg.sent)) == (2, 1)
+
+
 async def test_the_loop_pins_the_card_by_itself(stand, monkeypatch):
     monkeypatch.setattr("klepa_core.servicebot.CARD_CHECK_SECONDS", 0.01)
     await stand.bot.send_daily_line("2026-10-05")

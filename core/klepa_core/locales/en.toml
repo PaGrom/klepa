@@ -420,6 +420,7 @@ trouble_host_starting = "Klepa is starting and does not answer yet. There is not
 trouble_host_hold = "Klepa does not answer now: she waits for her link to the model. Messages are not lost. If it takes long, restart her."
 trouble_host_paused = "Klepa is paused and answers nobody. To bring her back, press Resume."
 trouble_host_stopped = "Klepa has stopped and answers nobody. Press Resume; if that does not help, restart her."
+trouble_telegram_slow = "Telegram is slow to take Klepa's messages right now. Answers and reminders may come late. There is nothing you need to do."
 trouble_watchdog = "The Watchdog, which looks after Klepa, has been silent since {at}. Bring it back:\n{klepa} service install --config {config}"
 trouble_inbox = "Messages that have waited for more than an hour: {count}. Restart Klepa."
 trouble_stuck = "Files whose reading is stuck: {count}. Restart Klepa."

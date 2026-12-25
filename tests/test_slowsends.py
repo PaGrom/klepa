@@ -1,0 +1,254 @@
+"""#999: a time when Telegram is slow to take the bot's messages is seen, and a reminder comes once in it."""
+
+import asyncio
+import json
+from datetime import UTC, date, datetime, time
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from helpers import OWNER
+from klepa_core.events import EventLog
+from klepa_core.gatekeeper.outbox import Outbox
+from klepa_core.recurrence import Rule
+from klepa_core.reminders import CATCH_UP_SECONDS, Reminders
+from klepa_core.slowsends import FORGET_SECONDS, LATE_SECONDS, SlowSends
+from klepa_core.telegram import client
+
+ZONE = ZoneInfo("Europe/Berlin")
+
+
+class Stand:
+    def __init__(self, cfg, conn, api):
+        self.cfg, self.conn = cfg, conn
+        self.now = datetime(2027, 1, 15, 9, tzinfo=ZONE).timestamp()
+        self.events = EventLog(conn)
+        self.shown = []
+        self.slow = SlowSends(self.events, clock=self.clock)
+        self.slow.changed = lambda: self.shown.append(self.slow.shown)
+        self.outbox = Outbox(conn, api, self.events, clock=self.clock)
+        self.outbox.slow = self.slow
+        members = {member.person_id: member for member in cfg.members}
+        self.reminders = Reminders(
+            conn, self.outbox, cfg.locale, members, ZONE, (time(23), time(8)), True, self.events, clock=self.clock
+        )
+
+    def clock(self):
+        return self.now
+
+    def later(self, seconds):
+        self.now += seconds
+        self.slow.look()
+
+    def told(self):
+        rows = self.conn.execute("SELECT kind, data FROM event_log WHERE kind LIKE 'telegram_slow%' ORDER BY id")
+        return [(row["kind"], json.loads(row["data"])) for row in rows]
+
+    def remind(self, **kw):
+        fields = {"rule": Rule("once"), "until_done": False} | kw
+        self.reminders.create(
+            creator="owner", recipients=["owner"], text="take the pill", start=date(2027, 1, 15), at=time(10),
+            exact=True, night_ok=False, private=False, run_id=None, **fields,
+        )  # fmt: skip
+        self.now = datetime(2027, 1, 15, 10, 0, 1, tzinfo=ZONE).timestamp()
+
+    async def work(self, times, seconds=9):
+        for _ in range(times):
+            self.reminders.step()
+            at = datetime.fromtimestamp(self.now, UTC).isoformat(timespec="milliseconds")  # the stand's time, not today
+            self.conn.execute("UPDATE outbound SET created_at = ? WHERE state = 'PENDING'", (at,))
+            await self.outbox.send_due()
+            self.later(seconds)
+
+    def states(self):
+        rows = self.conn.execute("SELECT state, last_error FROM outbound WHERE idempotency_key LIKE 'reminder:%'")
+        return [tuple(row) for row in rows]
+
+
+@pytest.fixture
+def stand(core_db, api):
+    cfg, conn, _ = core_db
+    return Stand(cfg, conn, api)
+
+
+def pills(fake_tg):
+    return [sent["params"]["text"] for sent in fake_tg.sent if "pill" in sent["params"]["text"]]
+
+
+# ---- what counts as slow --------------------------------------------------------------------------------------------
+def test_a_send_that_takes_long_is_told_once_and_its_end_too(stand):
+    stand.slow.began("a")
+    stand.later(LATE_SECONDS - 1)
+    assert (stand.told(), stand.slow.shown) == ([], False)
+    stand.later(1)
+    stand.later(5)
+    assert (stand.told(), stand.shown) == ([("telegram_slow", {"why": "late"})], [True])
+    stand.slow.ended("a", through=True)
+    stand.later(5)
+    stand.later(5)
+    assert stand.told()[1:] == [("telegram_slow_over", {"seconds": round(LATE_SECONDS) + 10})]
+    assert stand.shown == [True, False]
+
+
+def test_a_refusal_is_in_the_log_at_once_and_on_the_card_after_a_minute(stand):
+    """A refusal of a few seconds is not worth a card that is edited twice, while Telegram asks for fewer calls."""
+    stand.slow.began("a")
+    stand.slow.refused("a")
+    stand.later(1)
+    assert (stand.told(), stand.shown) == ([("telegram_slow", {"why": "refused"})], [])
+    stand.slow.ended("a", through=True)
+    stand.later(5)
+    assert ([kind for kind, _ in stand.told()], stand.shown) == (["telegram_slow", "telegram_slow_over"], [])
+
+
+def test_it_is_over_only_when_something_got_through_and_nothing_waits(stand):
+    for key in ("a", "b"):
+        stand.slow.began(key)
+        stand.slow.refused(key)
+    stand.later(LATE_SECONDS)
+    stand.slow.ended("a", through=True)
+    stand.later(5)
+    assert stand.slow.shown
+    stand.slow.ended("b", through=False)  # it broke off: that is no sign of a recovery
+    stand.later(5)
+    assert stand.slow.shown
+    stand.slow.began("c")
+    stand.slow.ended("c", through=True)
+    stand.later(5)
+    assert not stand.slow.shown
+
+
+def test_what_is_never_heard_of_again_is_forgotten(stand):
+    """An answer OpenClaw never reports, or a withdrawn send, holds the line on the card for some minutes at most."""
+    stand.slow.began("a")
+    stand.later(LATE_SECONDS)
+    assert stand.slow.shown
+    stand.later(FORGET_SECONDS)
+    stand.later(FORGET_SECONDS)
+    assert not stand.slow.shown
+
+
+def test_quick_sends_leave_no_trace(stand):
+    for n in range(5):
+        stand.slow.began(str(n))
+        stand.later(1)
+        stand.slow.ended(str(n), through=True)
+    stand.later(2 * FORGET_SECONDS)
+    assert (stand.told(), stand.shown) == ([], [])
+
+
+# ---- Core's own sends -----------------------------------------------------------------------------------------------
+async def test_the_outbox_tells_of_a_refused_send(stand, fake_tg):
+    fake_tg.fail("sendMessage", status=429, description="Too Many Requests: retry after 8", retry_after=8)
+    stand.outbox.enqueue_text("k", OWNER, "x")
+    await stand.outbox.send_due()
+    stand.later(9)
+    assert stand.told() == [("telegram_slow", {"why": "refused"})]
+    await stand.outbox.send_due()
+    stand.later(5)
+    assert [kind for kind, _ in stand.told()] == ["telegram_slow", "telegram_slow_over"]
+
+
+async def test_a_refusal_of_the_words_is_no_slowness(stand, fake_tg):
+    fake_tg.fail("sendMessage", status=400, description="Bad Request: message is too long")
+    stand.outbox.enqueue_text("k", OWNER, "x")
+    await stand.outbox.send_due()
+    stand.later(LATE_SECONDS)
+    assert (stand.told(), stand.slow.shown) == ([], False)
+
+
+async def test_the_look_goes_on_by_itself(stand, monkeypatch):
+    monkeypatch.setattr("klepa_core.slowsends.LOOK_SECONDS", 0.01)
+    stop = asyncio.Event()
+    task = asyncio.ensure_future(stand.slow.run(stop))
+    stand.slow.began("a")
+    stand.now += LATE_SECONDS
+    await asyncio.sleep(0.1)
+    stop.set()
+    await task
+    assert stand.shown == [True]
+
+
+# ---- a reminder in such a time --------------------------------------------------------------------------------------
+def test_a_held_message_is_waited_for_as_long_as_openclaw_does():
+    """The server held each call for some 28 s; Core gave up after 30, and took it for a send of unknown fate."""
+    assert client.SEND_SECONDS == 60
+
+
+async def test_a_reminder_held_and_refused_three_times_comes_once(stand, fake_tg, monkeypatch):
+    monkeypatch.setattr(client, "SEND_SECONDS", 1.0)
+    fake_tg.fail("sendMessage", status=429, description="Too Many Requests: retry after 8", retry_after=8, times=3,
+                 hold=0.2)  # fmt: skip
+    fake_tg.fail("sendMessage", status=200, hold=0.2)
+    stand.remind()
+    await stand.work(3)
+    assert (pills(fake_tg), stand.states()) == ([], [("RETRY_WAIT", "TooManyRequests")])
+    await stand.work(6)
+    assert pills(fake_tg) == ["Reminder: take the pill"]
+    assert [state for state, _ in stand.states()] == ["CONFIRMED"]
+
+
+async def test_a_refused_reminder_waits_as_long_as_telegram_says(stand, fake_tg):
+    fake_tg.fail("sendMessage", status=429, description="Too Many Requests: retry after 600", retry_after=600)
+    stand.remind()
+    await stand.work(5, seconds=100)
+    assert fake_tg.calls.count("sendMessage") == 1
+    await stand.work(2, seconds=100)
+    assert pills(fake_tg) == ["Reminder: take the pill"]
+
+
+async def test_the_repeat_of_an_unknown_reminder_is_refused_twice_and_still_comes(stand, fake_tg, monkeypatch):
+    monkeypatch.setattr(client, "SEND_SECONDS", 0.2)
+    fake_tg.fail("sendMessage", status=429, description="late", retry_after=8, hold=0.6)
+    fake_tg.fail("sendMessage", status=429, description="Too Many Requests: retry after 8", retry_after=8, times=2)
+    stand.remind()
+    await stand.work(8)
+    assert [state for state, _ in stand.states()] == ["UNKNOWN", "CONFIRMED"]
+    [text] = pills(fake_tg)
+    assert text.endswith(stand.cfg.locale.text("reminder_duplicate"))
+
+
+async def test_a_refused_reminder_gives_way_to_its_repeat(stand, fake_tg):
+    fake_tg.fail("sendMessage", status=429, description="Too Many Requests", retry_after=7200)
+    stand.remind(until_done=True)
+    await stand.work(1)
+    stand.later(3600)  # it comes again hourly until done
+    await stand.work(2)
+    stand.later(7200 - 3600)
+    await stand.outbox.send_due()
+    assert len(pills(fake_tg)) == 1
+    assert stand.states()[0] == ("FAILED", "withdrawn")
+
+
+async def test_a_reminder_refused_for_a_day_is_given_up_and_the_owner_can_see_it(stand, fake_tg):
+    from klepa_core.health import UNDELIVERED
+
+    fake_tg.fail("sendMessage", status=429, description="Too Many Requests", retry_after=60, times=1000)
+    stand.remind()
+    await stand.work(1)
+    stand.now += CATCH_UP_SECONDS - 60
+    await stand.work(1)
+    assert stand.states() == [("RETRY_WAIT", "TooManyRequests")]
+    stand.now += 120
+    await stand.work(2)
+    assert stand.states() == [("FAILED", "late")]
+    count = stand.conn.execute(f"SELECT COUNT(*) FROM outbound WHERE {UNDELIVERED}", ("2000",)).fetchone()[0]
+    assert count == 1
+    kinds = [row[0] for row in stand.conn.execute("SELECT kind FROM event_log")]
+    assert kinds.count("reminder_undelivered") == 1
+
+
+# ---- the wiring -----------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("one_bot", [True, False])
+def test_every_sender_of_the_family_bot_is_watched(one_bot):
+    from types import SimpleNamespace as Some
+
+    from klepa_core.app import _slow_sends
+
+    health, outbox, service, adapter = Some(), Some(), Some(slow=None), Some()
+    slow = _slow_sends(Some(service_in_family=one_bot), None, health, outbox, service, Some(adapter=adapter))
+    assert outbox.slow is adapter.slow is slow
+    assert service.slow is (slow if one_bot else None)
+    assert health.telegram_slow() is False
+    slow.shown = True
+    assert health.telegram_slow() is True

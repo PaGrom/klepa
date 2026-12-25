@@ -443,6 +443,7 @@ trouble_host_starting = "Klepa se pokreće i još ne odgovara. Ne treba ništa d
 trouble_host_hold = "Klepa sada ne odgovara: čeka da se vrati veza sa modelom. Poruke se neće izgubiti. Ako potraje, ponovo je pokreni."
 trouble_host_paused = "Klepa je na pauzi i nikome ne odgovara. Da je vratiš, pritisni „Nastavi“."
 trouble_host_stopped = "Klepa je stala i nikome ne odgovara. Pritisni „Nastavi“; ako ne pomogne, ponovo je pokreni."
+trouble_telegram_slow = "Telegram sada sporo prima Klepine poruke. Odgovori i podsetnici mogu da kasne. Ne treba ništa da radiš."
 trouble_watchdog = "Stražar, koji pazi na Klepu, ćuti od {at}. Vrati ga:\n{klepa} service install --config {config}"
 trouble_inbox = "Poruke koje duže od sat vremena čekaju obradu: {count}. Ponovo pokreni Klepu."
 trouble_stuck = "Fajlovi čije je čitanje zaglavljeno: {count}. Ponovo pokreni Klepu."

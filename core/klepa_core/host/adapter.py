@@ -39,6 +39,7 @@ from ..events import EventLog
 from ..keys import ensure_private_dir
 from ..knowledge import Knowledge
 from ..locale import Locale
+from ..slowsends import SlowSends
 from . import asked
 from .agents import MAIN
 from .forgetsearch import SEARCH_OFF
@@ -236,6 +237,7 @@ class AdapterServer:
         self.notes_search_off: Callable[[str], bool] | None = None  # #627: forgetting.py's, by agent id
         self.masks: Any = None  # 1b-6: members' ids, usernames and last names to mask (host/masks.py)
         self.files: Any = None  # the turns of a member's files, which Core starts itself (host/files.py)
+        self.slow: SlowSends | None = None  # #999: an answer OpenClaw has not reported as sent yet
         self.repairs: Any = None  # #815: a conversation the provider refuses is begun anew (host/repair.py)
         self.tools = tools
         self.path = path
@@ -634,6 +636,8 @@ class AdapterServer:
         kind = None if replied is None else replied[0]
         if kind not in (None, "reading"):  # OpenClaw sent it: the row is answered
             self._closed(run_id, "replied" if ok else "error")
+        if self.slow is not None and kind not in (None, "reading") and not self.turns.reply_arrived(run_id):
+            self.slow.began(run_id)
         if replied is not None and kind == "reading":  # its reader decides; nobody waits for it
             if self.reader is not None:
                 self.reader.on_reply(replied[1], ok, None if ok else reason)
@@ -778,6 +782,8 @@ class AdapterServer:
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": True}  # only the run whose reply failed: never "the chat's last answer" (1b-2b re-review)
         self._between.pop(run_id, None)
+        if self.slow is not None:
+            self.slow.ended(run_id, through=message["success"])
         if message["success"] and self.turns.failed(run_id) and not self.turns.answered(run_id):
             self.turns.arrived_after_all(run_id)
             return {"ok": True}  # the text of a hold, which a gateway sent after its restart: the answer is to come
