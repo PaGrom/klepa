@@ -278,3 +278,34 @@ async def test_a_died_run_resets_the_members_own_session(ledger):
     assert book.sweep() == 1
     await book.reset_sessions()
     assert resets == [f"agent:m1:telegram:direct:{MEMBER}"]
+
+
+async def test_the_workspaces_are_looked_after_before_anybody_is_told_lost_and_only_while_the_gateway_runs(ledger):
+    """#969: before the gateway runs a new member's workspace is not made yet."""
+    import asyncio
+
+    book, queue, journal, conn, clocks, running, _ = ledger
+    row_id = row(queue, journal)
+    book.sweep()
+    later(clocks, MISS_SECONDS)
+    looks = []
+
+    def mend():
+        looks.append(told(conn))
+        conn.execute("UPDATE host_message SET answered_at = 1 WHERE id = ?", (row_id,))
+
+    async def once():
+        stop = asyncio.Event()
+        loop = asyncio.create_task(book.run(stop))
+        await asyncio.sleep(0)
+        stop.set()
+        await loop
+
+    book.mend = mend
+    running["on"] = False
+    await once()
+    assert looks == []
+    running["on"] = True
+    book._first_seen[row_id] = clocks[1]() - MISS_SECONDS
+    await once()
+    assert (looks, told(conn)) == ([[]], [])

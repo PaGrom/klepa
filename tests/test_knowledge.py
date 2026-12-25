@@ -313,6 +313,14 @@ def test_a_habit_value_is_one_plain_line(memory, value):
         knowledge.learn_habit(person="owner", kind="length", value=value, quote=f"answer short {value}", source=own)
 
 
+def test_a_habit_too_long_is_refused_with_its_limit(memory):
+    """The tool's text does not say it (tests/test_tool_texts.py)."""
+    long = "short " * 21
+    own = MessageSource(42, 14, f"answer {long}")
+    with pytest.raises(Refused, match=r"^a habit is at most 120 characters$"):
+        memory[0].learn_habit(person="owner", kind="length", value=long, quote=f"answer {long}", source=own)
+
+
 def test_a_dates_month_written_in_numbers_must_match(memory):
     """The final review's M1: 07.12.2026 does not back 2026-11-07; a month written in words is not checked."""
     wrong = RecordSource("ev5", 1, "Valid until 07.12.2026.")

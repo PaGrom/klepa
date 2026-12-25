@@ -32,6 +32,7 @@ from ..events import EventLog
 from ..forgetting import Forgetting
 from ..knowledge import Knowledge
 from ..nudges import NUDGE_TURN_SECONDS, Nudges
+from ..processing.jobs import BEING_READ, being_read
 from ..week import WEEK_TURN_SECONDS, Week
 from . import arrange, extraction
 from .jobs import JOB_SECONDS  # a job's end is reported, so its time only catches a lost end (#427)
@@ -655,12 +656,16 @@ class Reader:
         """The next extraction, True when one was issued. `people_only`: a person's own record, ahead of the old
         Klepa's and whatever the archive's pace (review of #430)."""
         busy = self.conn.execute(  # people first: their files are read and their batches given before the archive
-            "SELECT 1 FROM job WHERE state IN ('queued', 'running') UNION ALL "
+            f"{BEING_READ} UNION ALL "
             "SELECT 1 FROM reading r JOIN evidence e ON e.id = r.evidence_id "
             "WHERE r.state IN ('queued', 'running') AND e.channel != 'vault' "
             "AND NOT (r.state = 'queued' AND r.not_before > ?) UNION ALL "  # but not for one that is parked
             f"{FILES_WAIT} LIMIT 1",
-            (self.clock() + BACKOFF_SECONDS[-1], *(self.clock() - LOOKBACK_SECONDS,) * 2),
+            (
+                being_read(self.queue.readable()),
+                self.clock() + BACKOFF_SECONDS[-1],
+                *(self.clock() - LOOKBACK_SECONDS,) * 2,
+            ),
         ).fetchone()
         if busy is not None:
             return False
@@ -705,12 +710,16 @@ class Reader:
         unit waits for this one instead (`_not_started`)."""
         waits = "state = 'running' OR (state = 'queued' AND not_before <= ?)"
         waiting = self.conn.execute(
-            "SELECT 1 FROM job WHERE state IN ('queued', 'running') UNION ALL "
+            f"{BEING_READ} UNION ALL "
             f"SELECT 1 FROM reading WHERE {waits} UNION ALL "
             f"SELECT 1 FROM extraction WHERE {waits} UNION ALL "
             f"SELECT 1 FROM import_group WHERE {waits} UNION ALL "
             f"{FILES_WAIT} LIMIT 1",
-            ((self.clock() + BACKOFF_SECONDS[-1],) * 3 + (self.clock() - LOOKBACK_SECONDS,) * 2),
+            (
+                being_read(self.queue.readable()),
+                *(self.clock() + BACKOFF_SECONDS[-1],) * 3,
+                *(self.clock() - LOOKBACK_SECONDS,) * 2,
+            ),
         ).fetchone()
         if waiting is None and not self.quiet() and self._archive_room():
             self._issue_filing(fresh_only=False)

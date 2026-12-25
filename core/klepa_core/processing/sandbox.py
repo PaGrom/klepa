@@ -2,13 +2,14 @@
 
 A reader is a program that parses a file someone sent: ffmpeg, whisper, pdftotext, pdftoppm, textutil, Core's renderer.
 It runs with no network, writes only in its job's folder, signals no other process, and runs no program but the
-readers. It reads nothing in the hidden folders (the home folder, Core's data and documents folders, other people's
-homes, the shared and temporary folders, the logs) but its job's folder and what the readers need, and of the folders
-above those, their own entries alone (stat, never a listing). Only a step on the
-GPU, whisper's, may also use Metal's shader cache, which every app of the user shares: with it whisper starts in
-under a second instead of twenty, and it reads only the WAV that ffmpeg made. What a reader prints goes to files in
-its folder, and a watchdog stops a reader that fills its folder. The sandbox matches real paths, so every path in the
-profile is resolved first: /var is /private/var on macOS.
+readers. It learns nothing of other processes and looks up no service of macOS's. It reads nothing in the hidden
+folders (the home folder, Core's data and documents folders, other people's homes, the shared and temporary folders,
+the logs, the data of the applications, of macOS and of Homebrew's services) but its job's folder and what the readers
+need, and of the folders above those, their own entries alone (stat, never a listing). Only a step on the GPU,
+whisper's, may also reach the services it needs and Metal's shader cache, which every app of the user shares: with it
+whisper starts in under a second instead of twenty, and it reads only the WAV that ffmpeg made. What a reader prints
+goes to files in its folder, and a watchdog stops a reader that fills its folder. The sandbox matches real paths, so
+every path in the profile is resolved first: /var is /private/var on macOS.
 """
 
 from __future__ import annotations
@@ -57,6 +58,42 @@ DENIED_SERVICES = (
 SHARED_FOLDERS = tuple(
     Path(folder)
     for folder in ("/Users", "/Volumes", "/private/tmp", "/private/var/tmp", "/private/var/log", "/Library/Logs")
+)
+# Where the applications, macOS itself and Homebrew's services keep data that is not a person's folder: no reader needs
+# it but for what SYSTEM_NEEDED names (fonts that a PDF does not carry, the time zones, the loader's cache).
+SYSTEM_DATA = tuple(
+    Path(folder)
+    for folder in (
+        "/Applications",
+        "/Library",
+        "/private/var/db",
+        "/cores",  # a dump of a program holds its memory
+        "/opt/homebrew/var",
+        "/opt/homebrew/etc",
+        "/usr/local/var",
+        "/usr/local/etc",
+    )
+)
+SYSTEM_NEEDED = tuple(
+    Path(folder)
+    for folder in (
+        "/Library/Fonts",
+        "/private/var/db/dyld",
+        "/private/var/db/timezone",
+        "/opt/homebrew/etc/fonts",
+        "/usr/local/etc/fonts",
+        "/usr/local/var/cache/fontconfig",
+        "/opt/homebrew/var/cache/fontconfig",  # else every step that needs a font looks through all of them anew
+    )
+)
+# What another process was started with, its environment and a key in it among that, can be read three ways, all closed
+# to a module and to a reader: by sysctl, by asking for the process, and from launchd, which tells it of the user's jobs
+# unless process-info is denied without a target.
+_OTHERS_CLOSED = (
+    '(deny sysctl-read (sysctl-name-prefix "kern.proc"))',
+    "(deny process-info*)",
+    "(allow process-info* (target self))",
+    "(deny mach-task-name)",
 )
 # The limits a reader starts with (spec 8: rlimit), set by Core's own interpreter, which then becomes sandbox-exec: no
 # core dump, since one would hold the file's content, and no file past the size. Python ignores SIGPIPE and SIGXFSZ,
@@ -221,7 +258,11 @@ class Sandbox:
             "(deny network*)",
             "(deny signal (target others))",
             "(deny job-creation)",  # launchd starts nothing for a reader, outside the sandbox (final review, I-B)
-            "(deny mach-lookup " + " ".join(f'(global-name "{name}")' for name in DENIED_SERVICES) + ")",
+            *_OTHERS_CLOSED,
+            # Metal needs services of macOS's; a reader of files needs none
+            "(deny mach-lookup " + " ".join(f'(global-name "{name}")' for name in DENIED_SERVICES) + ")"
+            if gpu
+            else "(deny mach-lookup)",
             f"(deny file-write* (require-not (require-any {writes})))",
             f"(deny file-read* {_subpaths(self.hidden)})",
         ]
@@ -342,9 +383,7 @@ def module_profile(python: Path, bundle: Path, data_dir: Path, ports: Sequence[i
         f"(allow process-exec (literal {_quote(program)}))",  # sandbox-exec becomes it; with no fork it runs no more
         "(allow signal (target self))",
         "(allow sysctl-read)",
-        # both: what another process was started with, its keys among it, can be read either way
-        '(deny sysctl-read (sysctl-name-prefix "kern.proc"))',
-        "(deny process-info* (target others))",
+        *_OTHERS_CLOSED,
         "(allow file-read-metadata)",
         '(allow file-read* (literal "/") (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random") '
         f"{_subpaths((*MODULE_SYSTEM, runtime, bundle, data))})",
@@ -401,7 +440,8 @@ def _limited(max_file_bytes: int, profile: str, argv: Sequence[str], *, open_fil
 
 
 def sandbox_for(processing: ProcessingConfig, private: Sequence[Path]) -> Sandbox:
-    """The sandbox of an installation. Hidden: the home folder, the shared folders, the user's own temporary folders
+    """The sandbox of an installation. Hidden: the home folder, the shared folders, the data of the applications, of
+    macOS and of Homebrew's services, the user's own temporary folders
     and `private` (Core's data and documents folders, wherever they are), which are hidden again after the readable
     ones. Readable there: the programs and the speech model (the files, not their folders), and the
     environment and interpreter that run Core's renderer (finding 5: the whole folder of uv's interpreters, for its
@@ -420,10 +460,16 @@ def sandbox_for(processing: ProcessingConfig, private: Sequence[Path]) -> Sandbo
     )
     interpreters = Path(os.path.realpath(sys.base_prefix)).parent
     core = Path(__file__).resolve().parents[2]  # the folder that holds klepa_core: Core's own reader of spreadsheets
-    readable = [Path(sys.prefix), interpreters, core, *programs]  # Core's interpreter runs its renderer and sheets
+    readable = [
+        Path(sys.prefix),
+        interpreters,
+        core,
+        *programs,
+        *SYSTEM_NEEDED,
+    ]  # Core's interpreter runs its renderer and sheets
     if processing.whisper_model is not None:
         readable.append(processing.whisper_model)
-    hidden = (Path.home(), *SHARED_FOLDERS, *private, user_folder())
+    hidden = (Path.home(), *SHARED_FOLDERS, *SYSTEM_DATA, *private, user_folder())
     for entry in readable:
         for folder in hidden:
             if _real(folder) == _real(entry) or _real(entry) in _real(folder).parents:

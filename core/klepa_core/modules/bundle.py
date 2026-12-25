@@ -340,6 +340,8 @@ def _server(mcp: Any) -> dict[str, Any]:
     args = server.get("args")
     if not isinstance(args, list) or not args or not all(isinstance(arg, str) and "\0" not in arg for arg in args):
         raise BundleRefused("mcp.json: args must be a list of texts and name the server's file")
+    if args[0].startswith("-"):  # for one that links an account Core runs the file itself (process.py)
+        raise BundleRefused("mcp.json: args must begin with the server's file, not with an option of Python's")
     env = server.get("env", {})
     if not isinstance(env, dict) or not all(
         MODULE_ENV.fullmatch(name) and isinstance(value, str) and "\0" not in value for name, value in env.items()
