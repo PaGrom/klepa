@@ -2595,7 +2595,7 @@ def test_a_new_time_for_an_ended_course_is_refused(box):
     at(box, 2027, 1, 22, 10, 0, 1)
     assert box[0].reminders.fire_due() == 1
     at(box, 2027, 1, 23, 9, 0)
-    with pytest.raises(ToolRefused, match=r"^that comes after its last day, 2027-01-22"):
+    with pytest.raises(ToolRefused, match=r"cannot go with it: that comes after its last day, 2027-01-22"):
         call(box, "plan", {"id": "i1", "time": "18:00"})
     assert rows(box[0].conn, "SELECT at_time FROM item") == [("10:00",)]
 

@@ -224,6 +224,10 @@ class _Move:
         self.after: dict[str, Any] = last.get("after") or now  # none: Core stopped in the middle
         self.name, self.saw = str(first["name"]), list(first["saw"])
         self.moved = _when_of(self.before) != _when_of(now)
+        changes = [json.loads(row["change"]) for row in rows]
+        stood = [now, *(one[side] for one in changes for side in ("before", "after") if side in one)]
+        self.other_day = len({each["day"] for each in stood}) > 1  # there and back too
+        self.reminded = any(each["reminds"] for each in stood)
 
     def sent(self, person: str) -> bool:
         return any(row["sender"] == person for row in self.rows)
@@ -526,14 +530,32 @@ class Notices:
         return after is None or before | {"end": None} != after | {"end": None}
 
     def _moved_for(self, effect: sqlite3.Row) -> set[str]:
-        """Whom the thing reminded before the filing's call or after it, not those a person added since, and a bill's
-        one person; of a thing that reminded nobody, who made it too."""
+        """Whom the thing reminded before the filing's call or after it, or had reminded already (#917), not those a
+        person added since, and a bill's one person; of a thing that reminded nobody, who made it too."""
         item = self.conn.execute("SELECT * FROM item WHERE id = ?", (effect["item_id"],)).fetchone()
         bill = {matters.bill_person(item, self.owner)} if item["nudge"] else set()
         change = json.loads(effect["change"])
         stood = (change["before"], change.get("after") or stands(self.conn, int(item["id"])))
         reminded = {who for each in stood for one in each["reminds"] for who in one[-1]}
+        reminded |= self._went_to(effect)
         return reminded | bill | (set() if change["before"]["reminds"] or bill else {str(item["created_by"])})
+
+    def _went_to(self, effect: sqlite3.Row) -> set[str]:
+        """Whom a reminder that is over had reminded of the thing before this filing's call: they know the old day."""
+        went = self.conn.execute(
+            "SELECT recipients FROM reminder WHERE item_id = ? AND state = 'done' AND created_at <= ?",
+            (effect["item_id"], effect["created_at"]),
+        )
+        return {who for (recipients,) in went for who in json.loads(recipients)}
+
+    def _none_left(self, move: _Move) -> bool:
+        """Nothing reminds of the thing now, and something did: it goes, or it was a "now" that went and the new hour is
+        no hour to remind at (#917). Not when its day stands: a reminder of that day may well have come."""
+        if move.now["reminds"]:
+            return False
+        return bool(move.before["reminds"]) or (
+            move.other_day and (move.reminded or bool(self._went_to(move.rows[-1])))
+        )
 
     def _moves(
         self, person: str, effects: list[sqlite3.Row], now: float, at_once: bool
@@ -637,7 +659,7 @@ class Notices:
                 who = listed.join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
                 sentence = "filed_remind_several" if len(names) > 1 else "filed_remind_who"
                 lines.append(text(sentence).format(who=who, when=said))
-        if not coming and move.before["reminds"]:
+        if not coming and (move.before["reminds"] or self._none_left(move)):
             lines.append(text("filed_remind_none"))
         return " ".join(lines)
 
@@ -674,11 +696,13 @@ class Notices:
     def _says_it(self, said: str, person: str, move: _Move) -> bool:
         """Whether the filing's own line tells this person of the move: it alone moved the thing and nobody changed it
         since, the line has the new day (and last day) with its month and the thing's hour, and their reminders of it
-        are as before, for it may promise the old ones."""
+        are as before, for it may promise the old ones; nor does it know that nothing reminds of the thing any more."""
         item, rows = move.item, move.rows
         if len({int(row["filing_id"]) for row in rows}) > 1 or not move.moved:
             return False
         if rows[-1]["ended"] is None or float(item["updated_at"]) > float(rows[-1]["ended"]):
+            return False
+        if self._none_left(move):
             return False
         if move.now != move.after or _reminds_of(move.before, person) != _reminds_of(move.now, person):
             return False
