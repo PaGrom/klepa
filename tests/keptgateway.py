@@ -49,6 +49,7 @@ STAYS = {"host", "keys"}  # of the data folder: the gateway's own, and the key t
 QUIET_SECONDS = 1.0  # nothing under way for this long: the plugin's last word to Core is through
 SETTLE_SECONDS = 15.0
 STARTS_AT_ONCE = 2
+TURNS = Path(tempfile.gettempdir()) / "klepa-test-starts"  # one place for this Mac: two live runs may go side by side
 LIVE_FILES = ("test_gateway_live.py", "test_modules_live.py", "test_websearch_live.py")  # those on this stand
 
 
@@ -223,10 +224,11 @@ class FromBothEnds(LoadScheduling):
 
 
 @contextlib.asynccontextmanager
-async def turn_to_start(folder: Path) -> AsyncIterator[Callable[[], None]]:
-    """Held while a gateway starts: at most two at once, over all workers. A start is mostly work for the CPU, and with
-    four at once each took up to 73 s, past Core's own limit for the first heartbeat (#359, 2026-12-22). Yields what
-    ends the turn early; the end of the block does it too."""
+async def turn_to_start(folder: Path = TURNS) -> AsyncIterator[Callable[[], None]]:
+    """Held while a gateway starts: at most two at once, over all workers of all runs. A start is mostly work for the
+    CPU, and with four at once each took up to 73 s, past Core's own limit for the first heartbeat (#359, 2026-12-22).
+    Yields what ends the turn early; the end of the block does it too."""
+    folder.mkdir(mode=0o700, exist_ok=True)
     held: list[int] = []
 
     def over() -> None:

@@ -224,8 +224,9 @@ def no_launchctl_or_tmutil(monkeypatch, tmp_path_factory):
 
 
 def pytest_configure(config):
-    from helpers import live_suite_refusal
+    from helpers import agents_of_run, live_suite_refusal
 
+    agents_of_run()  # named before the workers start
     refusal = live_suite_refusal(os.environ, getattr(config.option, "numprocesses", None))
     if refusal:
         raise pytest.UsageError(refusal)

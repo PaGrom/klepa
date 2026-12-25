@@ -40,6 +40,7 @@ from helpers import (
     MEMBER,
     OWNER,
     STRANGER,
+    agents_of_run,
     free_gateway_port,
     free_port,
     in_family,
@@ -197,7 +198,7 @@ async def _live_stand(
         proxy_port = free_port()
     if callable(base):  # it names the fake Telegram's port, which is a kept gateway's now
         base = base()
-    label = f"klepa.gateway.test-{secrets.token_hex(4)}" if old is None else old.label
+    label = f"{agents_of_run()}{secrets.token_hex(4)}" if old is None else old.label
     plain = instance.label  # every other agent keeps its name; this stand's gateway gets one of its own
     monkeypatch.setattr(instance, "label", lambda name, part: label if part == "gateway" else plain(name, part))
     monkeypatch.setattr(gw, "_run", rt._run)  # the real launchctl, for this agent only
@@ -231,7 +232,7 @@ async def _live_stand(
     over = None
     if old is None:
         with keptgateway.spending("turn"):
-            over = await turn.enter_async_context(keptgateway.turn_to_start(install["tmp"].parents[1]))
+            over = await turn.enter_async_context(keptgateway.turn_to_start())
     try:
         with keptgateway.spending("prepare"):
             if old is None:
