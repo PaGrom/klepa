@@ -56,7 +56,8 @@ class FactMoves:
         """The fact's new date: each open item bound to an older version moves by the gap and binds to the new one; its
         creator is told once. A date standing in conflict with a person's word moves nothing. The items moved."""
         fact = self.conn.execute(
-            "SELECT conflict_with, field_value, repeat FROM fact WHERE key = ? AND version = ?", (new_key, new_version)
+            "SELECT conflict_with, field_value, repeat, source_evidence_id FROM fact WHERE key = ? AND version = ?",
+            (new_key, new_version),
         ).fetchone()
         if fact is not None and fact["conflict_with"] is not None:
             return 0
@@ -82,7 +83,13 @@ class FactMoves:
         ).fetchall()
         for row in items:
             try:  # the fact is kept already: one item's failure is no failure of the model's call (#599)
-                moved += self._follow(row, new, day, written, same, new_key, new_version)
+                if not self._follow(row, new, day, written, same, new_key, new_version):
+                    continue
+                moved += 1
+                if fact is not None and fact["source_evidence_id"] is not None:  # whose word the day is now (#1010)
+                    matters.by_paper(self.conn, int(row["id"]), str(fact["source_evidence_id"]))
+                else:
+                    matters.by_person(self.conn, int(row["id"]), self.clock())
             except Exception as exc:
                 self.events.log("fact_move_failed", {"item": int(row["id"]), "error": type(exc).__name__})
         return moved
@@ -130,6 +137,7 @@ class FactMoves:
         there = self.reminders.on_item(int(row["id"]))
         try:
             lines = self._shift(row, now, back, int(parts[2]) if len(parts) == 3 else None)
+            matters.by_person(self.conn, int(row["id"]), self.clock())
         except Exception:
             self.conn.execute("UPDATE button_action SET used_at = NULL WHERE outbound_key = ?", (key,))
             raise

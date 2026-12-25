@@ -1,0 +1,367 @@
+"""#1010: a paper filed silently (the catch-up, a record read again) changes nothing a person said after it came, nor
+what a newer paper gave. Nobody is told; the event log keeps that it happened."""
+
+import json
+from datetime import date
+
+import pytest
+
+from helpers import OWNER
+from klepa_core import db, matters
+from klepa_core.recurrence import Rule
+from test_filing_turn import BILL, fb, fcall, filing_run  # noqa: F401  (fb is a fixture)
+from test_memory_tools import call, turn
+from test_plan_tools import ZONE, box, mem  # noqa: F401  (fixtures)
+from test_tools import NOW, store
+
+EVENING = [{"days_before": 1, "part": "evening"}]
+VISIT = {"text": "dentist", "date": "2027-02-05", "time": "10:00", "todo": False, "remind": EVENING}
+
+
+def paper(fb, record, received, *, fresh=False):  # noqa: F811
+    """A record that came then, and its filing's turn; the run's id."""
+    store(fb[0].conn, record, "owner", f"{record}.pdf", received=received)
+    return again(fb, record, fresh=fresh)
+
+
+def again(fb, record, *, fresh=False):  # noqa: F811
+    run = f"fil-{record}-{fb[0].conn.execute('SELECT COUNT(*) FROM filing').fetchone()[0]}"
+    fb[0].conn.execute("UPDATE extraction SET text_hash = 'h' || id WHERE evidence_id = ?", (record,))
+    filing_run(fb[0].conn, record, fresh=fresh, run_id=run)
+    return run
+
+
+def chat(fb, tool, params):  # noqa: F811
+    """A person's own words, now."""
+    if fb[0].conn.execute("SELECT 1 FROM host_run WHERE run_id = 'run-1'").fetchone() is None:
+        turn(fb, OWNER, "run-1", "the dentist and the heating", 10)
+    return call(fb, tool, params)
+
+
+def stood(conn):
+    """All of the things and what reminds of them."""
+    return (
+        [tuple(row) for row in conn.execute("SELECT * FROM item ORDER BY id")],
+        [tuple(row) for row in conn.execute("SELECT * FROM reminder ORDER BY id")],
+        [tuple(row) for row in conn.execute("SELECT * FROM due_period ORDER BY id")],
+        [tuple(row) for row in conn.execute("SELECT * FROM item_done ORDER BY 1, 2")],
+    )
+
+
+def left(conn):
+    return [json.loads(row[0]) for row in conn.execute("SELECT data FROM event_log WHERE kind = 'old_paper_left'")]
+
+
+def nothing_told(conn):
+    return conn.execute("SELECT COUNT(*) FROM outbound").fetchone()[0] == 0
+
+
+OTHERWISE = [
+    {"date": "2027-01-28"},
+    {"time": "12:00"},
+    {"until": "2027-02-07"},
+    {"repeat": {"kind": "monthly", "day": 5}},
+    {"remind": []},
+    {"remind": [{"days_before": 3}]},
+    {"todo": True},
+    {"text": "the dentist, first floor"},
+]
+
+
+@pytest.mark.parametrize("params", OTHERWISE)
+def test_an_old_paper_leaves_a_thing_a_person_made_later(fb, params):  # noqa: F811
+    conn = fb[0].conn
+    chat(fb, "plan", VISIT)
+    before = stood(conn)
+    run = paper(fb, "letter", "2026-12-01T10:00:00Z")
+    answer = fcall(fb, "plan", {"id": "i1", **params}, run_id=run)
+    assert (answer["status"], answer["id"]) == ("kept", "i1")
+    assert stood(conn) == before
+    assert conn.execute("SELECT COUNT(*) FROM filing_effect").fetchone()[0] == 0
+    assert nothing_told(conn)
+    assert left(conn) == [{"item": 1, "newer": "person", "what": sorted(params)}]
+
+
+def test_an_old_paper_leaves_what_a_person_corrected(fb):  # noqa: F811
+    """The paper made the thing, the person corrected it in the chat, and the paper is read again."""
+    conn = fb[0].conn
+    fcall(fb, "plan", VISIT, run_id=paper(fb, "letter", "2026-12-01T10:00:00Z", fresh=True))
+    chat(fb, "plan", {"id": "i1", "date": "2027-02-08", "remind": [{"days_before": 1, "for": "both"}]})
+    before = stood(conn)
+    assert fcall(fb, "plan", {"id": "i1", "date": "2027-02-05"}, run_id=again(fb, "letter"))["status"] == "kept"
+    assert fcall(fb, "plan", {"id": "i1", "remind": EVENING}, run_id=again(fb, "letter"))["status"] == "kept"
+    assert stood(conn) == before
+
+
+def test_a_paper_read_again_corrects_its_own_day(fb):  # noqa: F811
+    conn = fb[0].conn
+    fcall(fb, "plan", VISIT, run_id=paper(fb, "letter", "2026-12-01T10:00:00Z"))
+    for day in ("2027-02-06", "2027-02-07"):  # as often as it is read
+        assert fcall(fb, "plan", {"id": "i1", "date": day}, run_id=again(fb, "letter"))["status"] == "changed"
+        assert conn.execute("SELECT on_date FROM item").fetchone()[0] == day
+    assert left(conn) == []
+
+
+def test_the_newer_of_two_papers_gives_the_day_in_whatever_order_they_are_filed(fb):  # noqa: F811
+    conn = fb[0].conn
+    fcall(fb, "plan", VISIT, run_id=paper(fb, "second", "2026-12-10T10:00:00Z"))
+    first = paper(fb, "first", "2026-12-01T10:00:00Z")
+    assert fcall(fb, "plan", {"id": "i1", "date": "2027-01-28"}, run_id=first)["status"] == "kept"
+    assert left(conn) == [{"item": 1, "newer": "paper", "what": ["date"]}]
+    third = paper(fb, "third", "2026-12-20T10:00:00Z")
+    assert fcall(fb, "plan", {"id": "i1", "date": "2027-02-12"}, run_id=third)["status"] == "changed"
+    assert fcall(fb, "plan", {"id": "i1", "date": "2027-02-05"}, run_id=again(fb, "second"))["status"] == "kept"
+    assert conn.execute("SELECT on_date FROM item").fetchone()[0] == "2027-02-12"
+
+
+def test_a_paper_sent_just_now_changes_a_thing_as_before(fb):  # noqa: F811
+    """Its notice tells of it (#874)."""
+    chat(fb, "plan", VISIT)
+    run = paper(fb, "letter", "2027-01-15T07:00:00Z", fresh=True)
+    assert fcall(fb, "plan", {"id": "i1", "date": "2027-02-12"}, run_id=run)["status"] == "changed"
+
+
+def test_an_old_paper_still_puts_a_loose_thing_where_it_belongs(fb):  # noqa: F811
+    conn = fb[0].conn
+    chat(fb, "plan", VISIT)
+    matter = matters.new_matter(conn, space_id="shared", title="Teeth", notes="", created_by="owner", now=NOW)
+    run = paper(fb, "letter", "2026-12-01T10:00:00Z")
+    answer = fcall(fb, "plan", {"id": "i1", "matter": f"m{matter}", "date": "2027-01-28"}, run_id=run)
+    assert answer["status"] == "kept"
+    assert tuple(conn.execute("SELECT matter_id, on_date FROM item").fetchone()) == (matter, "2027-02-05")
+
+
+# ---- paid or not ----------------------------------------------------------------------------------------------------
+
+
+def bill(fb, received="2027-01-02T10:00:00Z", *, fresh=False):  # noqa: F811
+    """The heating bill, made by its paper, with January's period; the period's id."""
+    run = paper(fb, "bill", received, fresh=fresh)
+    return fcall(fb, "plan", BILL | {"period": {"due_on": "2027-01-20", "label": "January"}}, run_id=run)["period"][
+        "row"
+    ]
+
+
+def paid(conn):
+    return [row[0] for row in conn.execute("SELECT occurrence FROM item_done")]
+
+
+def test_a_receipt_filed_after_its_bill_closes_it(fb):  # noqa: F811
+    """Both wait for the catch-up: the bill's thing is made after the receipt came, by a paper from before it."""
+    row = bill(fb)
+    run = paper(fb, "receipt", "2027-01-05T10:00:00Z")
+    assert fcall(fb, "done", {"id": "i1", "row": row}, run_id=run)["status"] == "done"
+    assert paid(fb[0].conn) == ["2027-01-20"]
+
+
+def test_a_receipt_closes_the_month_it_pays_when_a_later_bill_is_filed_already(fb):  # noqa: F811
+    row = bill(fb)
+    fcall(fb, "plan", {"id": "i1", "period": {"due_on": "2027-02-20"}},
+          run_id=paper(fb, "february", "2027-01-12T10:00:00Z"))  # fmt: skip
+    run = paper(fb, "receipt", "2027-01-05T10:00:00Z")
+    assert fcall(fb, "done", {"id": "i1", "row": row}, run_id=run)["status"] == "done"
+
+
+def test_an_old_receipt_closes_nothing_a_person_opened_again(fb):  # noqa: F811
+    conn = fb[0].conn
+    row = bill(fb)
+    receipt = paper(fb, "receipt", "2027-01-05T10:00:00Z")
+    fcall(fb, "done", {"id": "i1", "row": row}, run_id=receipt)
+    chat(fb, "done", {"id": "i1", "undo": True})
+    assert paid(conn) == []
+    before = stood(conn)
+    run = again(fb, "receipt")
+    assert fcall(fb, "done", {"id": "i1", "row": row}, run_id=run)["status"] == "kept"
+    question = {"item": "i1", "row": row, "question": "Paid 3 202 RSD: is it January?"}
+    assert fcall(fb, "ask_payment", question, run_id=run)["status"].startswith("not asked")
+    assert stood(conn) == before
+    assert conn.execute("SELECT COUNT(*) FROM payment_question").fetchone()[0] == 0
+    assert nothing_told(conn)
+    assert left(conn) == [{"item": 1, "newer": "person", "what": ["done"]}]
+
+
+def test_a_person_who_paid_one_month_does_not_stop_the_receipt_of_another(fb):  # noqa: F811
+    conn = fb[0].conn
+    january = bill(fb)
+    february = fcall(fb, "plan", {"id": "i1", "period": {"due_on": "2027-02-20"}},
+                     run_id=paper(fb, "february", "2027-01-12T10:00:00Z"))["period"]["row"]  # fmt: skip
+    chat(fb, "done", {"id": "i1", "row": january})
+    run = paper(fb, "receipt", "2027-01-13T10:00:00Z")
+    assert fcall(fb, "done", {"id": "i1", "row": february}, run_id=run)["status"] == "done"
+    assert paid(conn) == ["2027-01-20", "2027-02-20"]
+
+
+def test_an_old_receipt_of_a_month_that_is_paid_is_still_its_proof(fb):  # noqa: F811
+    conn = fb[0].conn
+    row = bill(fb)
+    chat(fb, "done", {"id": "i1", "row": row})
+    chat(fb, "plan", {"id": "i1", "text": "pay the heating of the flat"})
+    run = paper(fb, "receipt", "2027-01-05T10:00:00Z")
+    assert fcall(fb, "done", {"id": "i1", "row": row}, run_id=run)["status"] == "already done"
+    assert conn.execute("SELECT evidence FROM item_done").fetchone()[0] == "receipt"
+
+
+def test_an_old_bill_moves_no_due_day_said_later_and_still_adds_its_own_month(fb):  # noqa: F811
+    conn = fb[0].conn
+    bill(fb)
+    chat(fb, "plan", {"id": "i1", "period": {"due_on": "2027-01-25"}})
+    before = stood(conn)
+    run = again(fb, "bill")
+    answer = fcall(fb, "plan", {"id": "i1", "period": {"due_on": "2027-01-20"}}, run_id=run)
+    assert answer["period"]["status"] == "kept"
+    assert stood(conn) == before
+    assert left(conn) == [{"item": 1, "newer": "person", "what": ["period"]}]
+    other = fcall(fb, "plan", {"id": "i1", "period": {"due_on": "2027-02-20"}}, run_id=run)
+    assert other["period"]["status"] in ("adopted", "added")
+
+
+def test_an_older_bill_does_not_move_the_due_day_a_newer_one_gave(fb):  # noqa: F811
+    conn = fb[0].conn
+    bill(fb, "2027-01-10T10:00:00Z")
+    run = paper(fb, "forecast", "2027-01-02T10:00:00Z")
+    answer = fcall(fb, "plan", {"id": "i1", "period": {"due_on": "2027-01-18"}}, run_id=run)
+    assert answer["period"]["status"] == "kept"
+    assert conn.execute("SELECT due_on FROM due_period ORDER BY id").fetchone()[0] == "2027-01-20"
+    newer = paper(fb, "reminder", "2027-01-12T10:00:00Z")
+    answer = fcall(fb, "plan", {"id": "i1", "period": {"due_on": "2027-01-22"}}, run_id=newer)
+    assert answer["period"]["status"] == "adopted"
+
+
+# ---- who changed it --------------------------------------------------------------------------------------------------
+
+
+def person_at(conn, item=1):
+    return conn.execute("SELECT person_at FROM item WHERE id = ?", (item,)).fetchone()[0]
+
+
+def test_a_dropped_thing_brought_back_is_a_persons_change(fb):  # noqa: F811
+    conn = fb[0].conn
+    fcall(fb, "plan", VISIT, run_id=paper(fb, "letter", "2026-12-01T10:00:00Z", fresh=True))
+    assert person_at(conn) is None
+    chat(fb, "drop", {"id": "i1"})
+    assert person_at(conn) == NOW
+    conn.execute("UPDATE item SET person_at = NULL")
+    chat(fb, "drop", {"id": "i1", "undo": True})
+    assert person_at(conn) == NOW
+
+
+def test_a_one_off_a_person_pressed_done_is_changed_by_them_and_a_month_is_not(fb):  # noqa: F811
+    conn = fb[0].conn
+    once = matters.new_item(conn, space_id="shared", created_by="owner", text="tax", on_date=date(2027, 1, 20),
+                            rule=None, todo=True, now=NOW, source="document")  # fmt: skip
+    month = matters.new_item(conn, space_id="shared", created_by="owner", text="gas", on_date=date(2027, 1, 20),
+                             rule=Rule("monthly", day=20), todo=True, now=NOW, source="document")  # fmt: skip
+    for item in (once, month):
+        matters.close(conn, item, "2027-01-20", "owner", NOW + 5)
+    assert (person_at(conn, once), person_at(conn, month)) == (NOW + 5, None)
+
+
+def test_one_reminder_more_for_a_thing_is_a_persons_change(fb):  # noqa: F811
+    """No field of the thing itself changes with it."""
+    conn = fb[0].conn
+    fcall(fb, "plan", VISIT, run_id=paper(fb, "letter", "2026-12-01T10:00:00Z", fresh=True))
+    fb[0].reminders.ask("owner", OWNER, None, {
+        "recipients": ["owner"], "text": "dentist", "rule": Rule("once").to_json(), "start": "2027-02-05",
+        "at": "08:30", "exact": True, "night_ok": False, "private": False, "item": 1, "days_before": 0,
+        "first": "2027-02-05T08:30:00+01:00",
+    })  # fmt: skip
+    button = conn.execute("SELECT * FROM button_action").fetchone()
+    assert person_at(conn) is None
+    assert fb[0].reminders.pressed(button, "owner")
+    assert conn.execute("SELECT COUNT(*) FROM reminder WHERE item_id = 1").fetchone()[0] == 2
+    assert person_at(conn) == NOW
+
+
+def test_reminders_taken_off_by_a_press_are_a_persons_change(fb):  # noqa: F811
+    conn = fb[0].conn
+    fcall(fb, "plan", VISIT, run_id=paper(fb, "letter", "2026-12-01T10:00:00Z", fresh=True))
+    fb[0].reminders.take_off("owner", 1, keep=())
+    assert person_at(conn) == NOW
+
+
+# ---- things from before ----------------------------------------------------------------------------------------------
+
+
+def test_v61_takes_whatever_may_be_a_persons_for_a_persons(tmp_path, monkeypatch, make_config):
+    conn = db.connect(tmp_path / "core.db")
+    with monkeypatch.context() as older:
+        older.setattr(db, "_v61", lambda conn: None)
+        assert db.migrate(conn) == 61
+    db.seed(conn, make_config())
+    for record, received in (("jan", "2027-01-02T10:00:00Z"), ("feb", "2027-02-02T10:00:00.500+00:00"), ("odd", "?")):
+        store(conn, record, "owner", record, received=received)
+
+    def thing(text, source, *, changed=None, state="open", rule=None):
+        return conn.execute(
+            "INSERT INTO item(space_id, created_by, text, on_date, rule, todo, state, source, created_at, updated_at) "
+            "VALUES ('shared', 'owner', ?, '2027-03-01', ?, 1, ?, ?, 1000, ?)",
+            (text, None if rule is None else rule.to_json(), state, source, changed or 1000),
+        ).lastrowid
+
+    def filed(item, record, kind="added"):
+        extraction = conn.execute(
+            "INSERT INTO extraction(evidence_id, text_hash, space_id, state, queued_at) VALUES (?, ?, 'shared', "
+            "'done', 1)",
+            (record, f"h{item}"),
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO filing(extraction_id, evidence_id, fresh, state, queued_at) VALUES (?, ?, 0, 'done', 1)",
+            (extraction, record),
+        )
+        conn.execute(
+            "INSERT INTO filing_effect(filing_id, kind, item_id, created_at) VALUES (?, ?, ?, 1)",
+            (extraction, kind, item),
+        )
+
+    def reminder(item, created, state="active"):
+        conn.execute(
+            "INSERT INTO reminder(space_id, created_by, recipients, text, rule, start_date, at_time, exact, night_ok, "
+            "state, created_at, fired_until, item_id) VALUES ('shared', 'owner', '[\"owner\"]', 't', '{}', "
+            "'2027-03-01', '09:00', 0, 0, ?, ?, 1, ?)",
+            (state, created, item),
+        )
+
+    monthly = Rule("monthly", day=1)
+    things = {
+        "a person's": thing("a", "person"),
+        "a person's, changed": thing("b", "person", changed=2000),
+        "brought over": thing("c", "import"),
+        "a paper's": thing("d", "document"),
+        "a paper's, corrected": thing("e", "document", changed=3000),
+        "a paper's, done": thing("f", "document", changed=4000, state="done"),
+        "a paper's, dropped": thing("g", "document", changed=5000, state="cancelled"),
+        "a paper's, repeated": thing("h", "document", rule=monthly),
+        "a paper's, a reminder set later": thing("i", "document"),
+        "a paper's, a reminder taken off": thing("j", "document"),
+        "of a paper with no time": thing("k", "document"),
+    }
+    for name in ("a paper's", "a paper's, corrected", "a paper's, repeated"):
+        filed(things[name], "jan")
+    filed(things["a paper's, repeated"], "feb", "period")
+    filed(things["of a paper with no time"], "odd")
+    reminder(things["a paper's"], 1000.2)  # its own, set in the same call
+    reminder(things["a paper's, a reminder set later"], 9000)
+    reminder(things["a paper's, a reminder taken off"], 1000.2, "cancelled")
+    before = [tuple(row) for row in conn.execute("SELECT * FROM item ORDER BY id")]
+    conn.execute("DELETE FROM schema_version WHERE version = 61")
+
+    assert db.migrate(conn) == 61
+    after = conn.execute("SELECT * FROM item ORDER BY id").fetchall()
+    assert [tuple(row)[: len(before[0])] for row in after] == before
+    found = {name: (after[item - 1]["person_at"], after[item - 1]["paper_at"]) for name, item in things.items()}
+    january, february = 1798884000, 1801562400
+    taken_off = found.pop("a paper's, a reminder taken off")  # when, nothing says: as if just now
+    assert taken_off[0] > 1_700_000_000
+    assert found == {
+        "a person's": (1000, None),
+        "a person's, changed": (2000, None),
+        "brought over": (1000, None),
+        "a paper's": (None, january),
+        "a paper's, corrected": (3000, january),
+        "a paper's, done": (4000, None),
+        "a paper's, dropped": (5000, None),
+        "a paper's, repeated": (None, february),
+        "a paper's, a reminder set later": (9000, None),
+        "of a paper with no time": (None, None),
+    }
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []

@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 from .db import transaction
 from .host.served import clean
 from .knowledge import of_its_record
-from .matters import close_past, done_row, item_visible
+from .matters import came_at, close_past, done_row, item_visible
 from .recurrence import Rule, next_occurrence, occurrences, place
 from .still_says import of_another_paper
 
@@ -345,11 +345,14 @@ def reanchored_in(conn: sqlite3.Connection, item: int, today: date, zone: ZoneIn
 
 
 def place_period(
-    conn: sqlite3.Connection, item: int, due_on: date, label: str | None, zone: ZoneInfo, now: float, *, new: bool
-) -> tuple[str, int]:
+    conn: sqlite3.Connection, item: int, due_on: date, label: str | None, zone: ZoneInfo, now: float, *, new: bool,
+    came: float | None = None,
+) -> tuple[str, int]:  # fmt: skip
     """A bill's period, as a document gives it (bills PR 2a): the item's row within half a gap of `due_on` takes its
     day and label ("adopted"), unless it is paid already ("paid", nothing changes) and `new` is not given; otherwise a
-    row of its own comes at the rule's cycle nearest `due_on`, or beside it when that is taken ("added")."""
+    row of its own comes at the rule's cycle nearest `due_on`, or beside it when that is taken ("added"). `came`: when
+    the document came, for one filed by itself: a due day a person or a newer document gave since stays ("kept",
+    #1010)."""
     row = conn.execute("SELECT rule, on_date FROM item WHERE id = ?", (item,)).fetchone()
     found = None if row is None else _item_rule(row)
     if found is None:
@@ -366,6 +369,9 @@ def place_period(
             if near["state"] == "done" or done_row(conn, item, str(near["cycle"])) is not None:
                 conn.execute("UPDATE due_period SET state = 'done' WHERE id = ?", (near["id"],))
                 return "paid", int(near["id"])
+            other = near["due_on"] != due_on.isoformat() or near["state"] == "dropped"
+            if came is not None and other and said_since(conn, near, came) is not None:
+                return "kept", int(near["id"])
             conn.execute(
                 "UPDATE due_period SET due_on = ?, label = COALESCE(?, label), made_by = 'filing', "
                 "state = 'open', updated_at = ? WHERE id = ?",
@@ -377,6 +383,20 @@ def place_period(
             taken |= _done_days(conn, item)
         cycle, extra = _place(rule, anchor, due_on, taken, new, zone)
         return "added", add_row(conn, item, cycle, due_on, label, "filing", now, extra=extra)
+
+
+def said_since(conn: sqlite3.Connection, period: sqlite3.Row, came: float) -> str | None:
+    """Who gave the period after a document that came then: a person, who changed its thing since, or a paper that
+    came later; None when nobody did (#1010)."""
+    person_at = conn.execute("SELECT person_at FROM item WHERE id = ?", (period["item_id"],)).fetchone()[0]
+    if person_at is not None and came < person_at:
+        return "person"
+    gave = conn.execute(
+        "SELECT DISTINCT f.evidence_id FROM filing_effect x JOIN filing f ON f.extraction_id = x.filing_id "
+        "WHERE x.row_id = ? AND x.kind IN ('added', 'period')",
+        (period["id"],),
+    ).fetchall()
+    return "paper" if any(came < came_at(conn, str(record)) for (record,) in gave) else None
 
 
 def _place(

@@ -1527,6 +1527,32 @@ def _v60(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO schema_version(version) VALUES (60)")
 
 
+# #1010: when a person last changed a thing, and when the newest paper that gave its day, time or reminders came: a
+# paper older than either changes none of it by itself. Of things from before nothing says who changed them last, so
+# whatever may have been a person counts as one, at its last change; a reminder taken off has no time: as if just now
+SCHEMA_V61: tuple[str, ...] = (
+    "ALTER TABLE item ADD COLUMN person_at REAL",
+    "ALTER TABLE item ADD COLUMN paper_at REAL",
+    "UPDATE item SET person_at = updated_at WHERE source <> 'document' OR updated_at <> created_at",
+    # a document's own reminders come in the same call as the thing; one set later was a person's press
+    "UPDATE item SET person_at = MAX(COALESCE(person_at, 0), (SELECT MAX(r.created_at) FROM reminder r "
+    "WHERE r.item_id = item.id)) WHERE EXISTS (SELECT 1 FROM reminder r WHERE r.item_id = item.id "
+    "AND r.created_at > item.updated_at + 60)",
+    "UPDATE item SET person_at = unixepoch('now') WHERE state = 'open' AND EXISTS (SELECT 1 FROM reminder r "
+    "WHERE r.item_id = item.id AND r.state = 'cancelled')",
+    "UPDATE item SET paper_at = (SELECT MAX(unixepoch(e.received_at)) FROM filing_effect x "
+    "JOIN filing f ON f.extraction_id = x.filing_id JOIN evidence e ON e.id = f.evidence_id "
+    "WHERE x.item_id = item.id AND x.kind IN ('added', 'period', 'changed'))",
+)
+
+
+def _v61(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V61:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (61)")
+
+
 def _v57(conn: sqlite3.Connection) -> None:
     with transaction(conn):
         for statement in SCHEMA_V57:
@@ -1887,6 +1913,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 60:
         _v60(conn)
         current = 60
+    if current < 61:
+        _v61(conn)
+        current = 61
     return current
 
 

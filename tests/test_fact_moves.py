@@ -14,7 +14,7 @@ from klepa_core.events import EventLog
 from klepa_core.fact_moves import FactMoves
 from klepa_core.recurrence import Rule, occurrences
 from klepa_core.reminders import Reminders
-from test_tools import NOW
+from test_tools import NOW, store
 
 ZONE = ZoneInfo("Europe/Berlin")  # NOW is 2027-01-15 09:00 there
 QUIET = (time(23), time(8))
@@ -51,6 +51,16 @@ def reminder(conn, start, rule=None, created_by="owner"):
     ).lastrowid
 
 
+def word(scene, version, day, record=None):
+    """The deadline's fact, from a record or from the person's own words."""
+    scene.conn.execute(
+        "INSERT INTO fact(key, version, space_id, statement, field_kind, field_value, source_kind, "
+        "source_evidence_id, quote, status, derived_under_external, created_by, created_at) VALUES "
+        "('fact:x', ?, 'shared', 's', 'date:expiry', ?, ?, ?, 'q', 'extracted', 0, 'owner', 1)",
+        (version, day, "message" if record is None else "record", record),
+    )
+
+
 def item(scene):
     return scene.conn.execute("SELECT * FROM item WHERE id = ?", (scene.item,)).fetchone()
 
@@ -81,6 +91,23 @@ def test_a_changed_deadline_moves_its_item_and_reminders_and_tells_the_creator(s
     text = scene.locale.text("fact_moved").format(text="pay tax", date="20.02.2027")
     assert [line for _, line in sent(scene)] == [text]
     assert actions(scene) == [f"fact_back:{scene.item}:2027-02-10"]
+
+
+def test_whose_word_a_moved_day_is(scene):
+    """#1010: of the paper the new date came from, of the person who gave it, and of the one who put it back."""
+    at = "SELECT person_at, paper_at FROM item WHERE id = ?"
+    store(scene.conn, "letter", "owner", "letter.pdf", received="2027-01-10T10:00:00Z")
+    scene.conn.execute("UPDATE item SET person_at = NULL WHERE id = ?", (scene.item,))
+    word(scene, 2, "2027-02-20", record="letter")
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")
+    assert tuple(scene.conn.execute(at, (scene.item,)).fetchone()) == (None, 1799575200)
+    button = scene.conn.execute("SELECT * FROM button_action WHERE action LIKE 'fact_back:%'").fetchone()
+    assert scene.moves.back_pressed(button, "owner")
+    assert scene.conn.execute(at, (scene.item,)).fetchone()[0] == NOW
+    scene.conn.execute("UPDATE item SET person_at = NULL WHERE id = ?", (scene.item,))
+    word(scene, 3, "2027-02-22")
+    scene.moves.changed("fact:x", 2, "fact:x", 3, "2027-02-22")
+    assert scene.conn.execute(at, (scene.item,)).fetchone()[0] == NOW
 
 
 def test_the_move_is_told_once(scene):
