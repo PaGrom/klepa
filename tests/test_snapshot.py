@@ -204,6 +204,33 @@ def test_a_held_answer_of_the_host_stays_out_of_the_snapshot(setup):
     assert conn.execute("SELECT payload FROM outbound WHERE idempotency_key='host:1'").fetchone()[0] != "{}"
 
 
+def test_a_sent_answer_of_the_host_keeps_only_the_message_it_answered(setup):
+    """#220: after a restore a reply chain goes on through an answer sent before 0.3.71, and none of its words, its
+    buttons' labels among them, come into the snapshot."""
+    _, conn, snapshotter, _ = setup
+    markup = {"inline_keyboard": [[{"text": "WORDS-ON-A-BUTTON", "callback_data": "b:1"}]]}
+    payloads = [
+        json.dumps({"reply_to": 41, "reply_markup": markup, "text": "WORDS-OF-AN-ANSWER"}),
+        json.dumps({"reply_to": "WORDS-AS-AN-ID"}),
+        json.dumps({"reply_to": None}),
+        "{}",
+        "not json, WORDS-TOO",
+    ]
+    for number, payload in enumerate(payloads):
+        conn.execute(
+            "INSERT INTO outbound(idempotency_key, origin, method, chat_id, payload, state, telegram_message_id, "
+            "created_at, updated_at) VALUES (?, 'host', 'sendMessage', 1, ?, 'CONFIRMED', ?, 't', 't')",
+            (f"host:{number}", payload, 50 + number),
+        )
+    info = snapshotter.take()
+    data = (snapshotter.root / info.name / "core.db").read_bytes()
+    assert b"WORDS" not in data
+    copy = sqlite3.connect(snapshotter.root / info.name / "core.db")
+    kept = [json.loads(row[0]) for row in copy.execute("SELECT payload FROM outbound WHERE origin='host' ORDER BY id")]
+    copy.close()
+    assert kept == [{"reply_to": 41}, {}, {}, {}, {}]
+
+
 def test_the_manifest_carries_the_head(setup):
     """Stage 4c part 4A: the privacy journal's head is in every manifest, under the snapshot's signature."""
     from klepa_core.db import transaction

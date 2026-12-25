@@ -2845,6 +2845,51 @@ async def test_channel_an_answer_said_with_the_change_goes_out_only_when_all_was
         no_notices(live)
 
 
+async def test_channel_a_night_pressed_a_later_day_and_a_thing_done_are_answered_in_one_step(stand_args, fake_model):
+    """#789, after the trial with the real model: these three still took a step more. The night is asked first, and
+    nothing said before that leaves; the press for it is then the whole answer."""
+    later = datetime.now().date() + timedelta(days=3)
+    night = {"days_before": 0, "time": "23:30"}
+    steps = {
+        "the boiler": [plan_call("Boiler", remind=[night])],
+        "At night": [plan_call("Boiler", remind=[night | {"night": True}])],
+        "the bread": [plan_call("Bread", date=f"{later:%a %Y-%m-%d}")],
+        "bread is bought": [fakemodel.Call("klepa__done", {"id": "i2"})],
+    }
+
+    def script(request):
+        asked = next((words for words in steps if request.human.endswith(words)), None)
+        if asked is None:
+            return fakemodel.Say(f"ANSWER to {request.human}")
+        if request.tool_results:
+            offer = fakemodel.Call("klepa__offer_answers", {"answers": ["At night", "At 21:00"]})
+            return fakemodel.Calls([offer, fakemodel.Call("answer_now", {"text": f"ASKED about {asked}"})])
+        return fakemodel.Calls([*steps[asked], fakemodel.Call("answer_now", {"text": f"SAID to {asked}"})])
+
+    fake_model.script = script
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        for asked in steps:
+            before, requests = len(live.sent()), len(fake_model.requests)
+            if asked == "At night":
+                await wait_until(lambda: live.telegram.unbuttoned, timeout=30)
+                [question] = [one for one in live.telegram.sent if "ASKED" in one["params"].get("text", "")]
+                button = live.telegram.unbuttoned[0]["reply_markup"]["inline_keyboard"][0][0]
+                live.telegram.press(MEMBER, question["message"], button["callback_data"])
+            else:
+                live.telegram.add_text(MEMBER, asked)
+            await wait_until(lambda: len(live.sent()) > before, timeout=90)  # noqa: B023
+            await asyncio.sleep(2)
+            asks = asked == "the boiler"
+            assert live.sent()[before:] == [f"ASKED about {asked}" if asks else f"SAID to {asked}"]
+            assert len(fake_model.requests) - requests == (2 if asks else 1), asked
+        assert [tuple(row) for row in query(live.cfg, "SELECT text, state FROM item ORDER BY id")] == [
+            ("Boiler", "open"), ("Bread", "done")]  # fmt: skip
+        kept = query(live.cfg, "SELECT at_time, night_ok FROM reminder WHERE item_id = 1")
+        assert [tuple(row) for row in kept] == [("23:30", 1)]
+        no_notices(live)
+
+
 async def test_channel_a_change_with_no_answer_beside_it_is_told_that_it_could_have_one(stand_args, fake_model):
     """#789: the real model did not use the tool. What it is shown: the tool with its words, in a turn told to call it,
     and a hint under the change that could have had it. The answer called alone after that goes out like any other."""
