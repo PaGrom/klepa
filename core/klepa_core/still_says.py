@@ -136,7 +136,7 @@ def says_all(statement: str, known: str) -> bool:
     """#1009: whether what is known says every word and number of a statement, a "not", a name and an hour too: whoever
     calls news known loses it, and a wrong no costs a second copy."""
     said, its = ({word.lstrip("0") for word in _WORD.findall(normalize(one))} for one in (statement, known))
-    return said - day_glue() <= its
+    return said <= its
 
 
 _DAY, _MONTH = r"(?:0?[1-9]|[12]\d|3[01])", r"(?:0?[1-9]|1[0-2])"

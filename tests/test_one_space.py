@@ -774,6 +774,7 @@ def test_an_item_of_theirs_shown_to_others_by_this_message(home, reads):
         ("The party on 4 March 2027 is for Felix", "The party on 4 March 2027 is not for Felix"),
         ("The visit is on 4 March 2027", "The visit is on 4 March 2027 at 10:30"),
         ("The rent is due on 4 March 2027", "I could not pay the rent on 4 March 2027"),
+        ("The parcel on 4 March 2027 is for Felix", "The parcel on 4 March 2027 is from Felix"),
     ],
 )
 def test_news_of_a_known_day_is_kept(home, known, news):
@@ -782,3 +783,13 @@ def test_news_of_a_known_day_is_kept(home, known, news):
     call(home[0], "remember", {"statement": known, "quote": known} | of_it, "theirs")
     kept = said(home, f"remember: {news}")("remember", {"statement": news, "quote": news} | of_it)
     assert (kept["status"], kept["space"]) == ("remembered", "personal")
+
+
+def test_the_familys_own_words_with_a_quote_that_says_more_are_no_known_fact(home):
+    turn(home[0], MEMBER, "theirs", "remember: Felix's birthday is on 4 March 2027", 5)
+    known = {"statement": "Felix's birthday is on 4 March 2027", "quote": "Felix's birthday is on 4 March 2027"}
+    call(home[0], "remember", known | BIRTHDAY, "theirs")
+    words = "on Felix's birthday, 4 March 2027, I am giving a ring"
+    ask = said(home, words)
+    assert ask("remember", known | BIRTHDAY | {"quote": words})["space"] == "personal"
+    assert "ring" in refused(ask, "matter", {"id": home[1], "notes": "Present: a ring"})
