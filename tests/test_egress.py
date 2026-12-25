@@ -10,7 +10,7 @@ from aiohttp import web
 from helpers import free_port
 from klepa_core.events import EventLog
 from klepa_core.host import egress as egress_module
-from klepa_core.host.egress import EgressProxy, open_tcp
+from klepa_core.host.egress import EgressProxy, Refused, Target, at_home, open_tcp
 
 ALLOW = [("model.test", 443)]
 
@@ -365,3 +365,43 @@ async def test_refusals_of_ever_new_names_stop_being_logged_after_a_budget(proxy
     for i in range(4):
         await tunnel_get(egress.port, f"leak-{i}.example:443")
     assert conn.execute("SELECT COUNT(*) FROM event_log WHERE kind='egress_denied'").fetchone()[0] == 2
+
+
+@pytest.mark.parametrize(
+    ("address", "mine", "home"),
+    [
+        ("2001:db8:1:2::9", "2001:db8:1:2::5", True),
+        ("2001:db8:1:3::9", "2001:db8:1:2::5", True),  # the guests' network of the same home
+        ("2001:db8:1:102::9", "2001:db8:1:2::5", False),  # another customer
+        ("203.0.113.9", "203.0.113.200", True),
+        ("203.0.114.9", "203.0.113.200", False),
+        ("64:ff9b::c0a8:101", None, True),  # an IPv4 address in an IPv6 one: 192.168.1.1
+        ("2001:db8:1:2::9", None, False),  # no way there, so no connection either
+    ],
+)
+def test_what_is_an_address_at_home(monkeypatch, address, mine, home):
+    monkeypatch.setattr(egress_module, "_source", lambda _: mine)
+    assert at_home(address) is home
+
+
+def test_the_macs_own_address_is_at_home():
+    assert at_home("127.0.0.1")
+
+
+async def test_a_name_at_the_homes_own_address_is_refused(core_db):
+    _, conn, _ = core_db
+    dials = []
+
+    async def resolve(host, port):
+        return ["93.184.216.34", "93.184.216.35"]
+
+    async def connect(address, port):
+        dials.append(address)
+        raise OSError
+
+    egress = EgressProxy(
+        0, ALLOW, EventLog(conn), resolve=resolve, connect=connect, own=lambda address: address == "93.184.216.35"
+    )
+    with pytest.raises(Refused, match="not_public"):
+        await egress.open(Target("model.test", 443))
+    assert dials == []

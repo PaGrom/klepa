@@ -39,6 +39,10 @@ def test_a_gateways_block_of_ports_is_free_and_apart_from_other_workers(monkeypa
     for worker in ("gw0", "gw1", "gw3"):
         monkeypatch.setenv("PYTEST_XDIST_WORKER", worker)
         blocks.append(free_gateway_port())
+    monkeypatch.setenv("KLEPA_TEST_BESIDE", "1")  # a small run beside another one
+    for worker in ("gw0", "gw2"):
+        monkeypatch.setenv("PYTEST_XDIST_WORKER", worker)
+        blocks.append(free_gateway_port())
     for low, high in itertools.pairwise(blocks):
         assert low + GATEWAY_PORTS <= high
     assert blocks[-1] + GATEWAY_PORTS < 49_152  # below what the system hands out

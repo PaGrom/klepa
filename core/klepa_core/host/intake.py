@@ -31,7 +31,7 @@ from ..buttons import button_id
 from ..gatekeeper.service import CHANNEL_FILE, OVERSIZE_FILE, UNREAD_ALBUM, Gatekeeper, taken_at_dispatch
 from ..journal import InboundJournal, is_press, message_of, thread_of
 from ..locale import pointing_words
-from ..topics import CHAT, tab_of, topic_purpose
+from ..topics import CHAT, kept_thread, tab_of, topic_purpose
 from .adapter import as_id
 from .agents import Agents
 from .answers import PRESS_SPOOLED_AGO
@@ -395,6 +395,7 @@ class ChannelIntake:
 
     def _talk(self, chat: int, thread: int | None) -> int | None:
         """The conversation of a chat and topic: Klepa's own tab and the chat itself are one (#718)."""
+        thread = kept_thread(self.journal.conn, chat, thread)
         return None if thread is not None and thread == tab_of(self.journal.conn, chat) else thread
 
     def waits_for_files(self, row: sqlite3.Row, *, started: bool = False) -> bool:
