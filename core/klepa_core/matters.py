@@ -602,10 +602,12 @@ class Given(NamedTuple):
 
     def on(self, day: str, rule: Rule) -> bool:
         """Whether a call for that day may mean this one: the paper gave the day, or the thing is on it by now, for
-        the paper may be read better this time, or it is a later day of the same kind of repeat."""
+        the paper may be read better this time, or it is a later day of the same kind of repeat, until that ends."""
         if day in (self.day, self.row["on_date"] or ""):
             return True
         if not self.day or not day or rule.kind == "once" or self.row["rule"] is None:
+            return False
+        if self.row["end_date"] is not None and day > self.row["end_date"]:  # the next term
             return False
         its, first, wanted = (
             Rule.from_json(str(self.row["rule"])),

@@ -599,6 +599,35 @@ def test_another_repeat_of_the_name_is_added(fb, other):  # noqa: F811
     assert len(ways(conn)) == 2
 
 
+@pytest.mark.parametrize(("tool", "change"), [("drop", {}), ("plan", {"remind": []})])
+def test_the_next_term_of_a_repeat_that_ended_is_added(fb, tool, change):  # noqa: F811
+    """A term, or a course of a medicine: the same days and hour, later on."""
+    conn = fb[0].conn
+    term = SWIMS | {"until": "2027-03-30", "remind": EVENING}
+    fcall(fb, "plan", term, run_id=paper(fb, "letter", "2026-12-01T10:00:00Z"))
+    chat(fb, tool, {"id": "i1", **change})
+    assert fcall(fb, "plan", term | {"date": "2027-03-30"}, run_id=again(fb, "letter"))["say"] == KEPT  # its last day
+    following = SWIMS | {"date": "2027-04-13", "until": "2027-06-29"}
+    assert fcall(fb, "plan", following, run_id=again(fb, "letter"))["status"] == "planned"
+    assert len(ways(conn)) == 2
+
+
+def test_a_part_of_the_day_is_no_hour(fb):  # noqa: F811
+    morning = {"text": "dentist", "date": "2027-02-05", "part": "morning"}
+    fcall(fb, "plan", morning, run_id=paper(fb, "letter", "2026-12-01T10:00:00Z"))
+    chat(fb, "drop", {"id": "i1"})
+    assert fcall(fb, "plan", morning, run_id=again(fb, "letter"))["say"] == KEPT
+
+
+def test_where_a_thing_is_that_is_private_by_now_is_not_told(fb):  # noqa: F811
+    conn = fb[0].conn
+    fcall(fb, "plan", VISIT | {"remind": []}, run_id=paper(fb, "letter", "2026-12-01T10:00:00Z"))
+    chat(fb, "plan", {"id": "i1", "date": "2027-02-12"})
+    conn.execute("UPDATE item SET space_id = 'personal:member', created_by = 'member'")
+    answer = fcall(fb, "plan", VISIT | {"time": "15:00"}, run_id=again(fb, "letter"))
+    assert "before: 2027-02-05 at 10:00. " in answer["say"]
+
+
 def test_another_bill_of_the_name_gets_its_own_month(fb):  # noqa: F811
     conn = fb[0].conn
     bill(fb)
