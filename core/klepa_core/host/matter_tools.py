@@ -2659,8 +2659,8 @@ SAID_DONE_HOURS = (  # #964
 SAID_HOURS_OPENED = "Open again: the times in hours. Say it in your own words, in one line; Core adds nothing"
 SAID_HOURS_EARLIER = ". earlier came again beside it and is marked too: name it"
 SAID_HOURS_NEXT_OPEN = (
-    ". That was of a day before, which nobody had marked. next_open is the day after: if what they did was for that "
-    "one, undo this and call done with next_open as its date and that time as hours"
+    ". That was of a day before, which nobody had marked: say which day. If what they did was for next_open, one of "
+    "next_hours, undo this and call done with next_open as its date and the time they took as hours"
 )
 SAID_HOURS_BEFORE = (  # #964
     "Nothing was changed: what has come of it was marked done already, marked_at and by whom it says. Say so. next is "
@@ -2829,7 +2829,7 @@ def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         what |= {"by": _by_whom(box, caller, who)} if who in _reminders(box).members else {}
         return {"status": status, "id": f"i{row['id']}", **what,
                 "say": SAID_HOURS_BEFORE if "hours" in what else SAID_DONE_BEFORE}  # fmt: skip
-    if caller.filing is not None and status == "done":
+    if caller.filing is not None and status == "done" and not {"still", "others"} & set(what):  # a part is no day
         period = box.conn.execute(
             "SELECT id FROM due_period WHERE item_id = ? AND cycle = ?", (row["id"], what.get("occurrence"))
         ).fetchone()
@@ -3033,10 +3033,10 @@ def _drop(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 
 DONE_TOOL = Tool(
     "done",
-    'Mark an item done (its id) when a file or the person\'s words show it (a receipt, "paid", "I renewed it"). A '
-    "repeat: the day its last reminder was for, else its latest; date names another, row one of its periods "
-    "(p12). Several times a day: those that have come, or hours: one (20:00) or all. evidence: the record's id. "
-    "undo opens Klepa's own mark again. A repeating thing over for good: drop.",
+    'Mark an item done (its id) when a file or the person\'s words show it (a receipt, "paid"). A repeat: the day its '
+    "last reminder was for, else its latest; date names another, row one of its periods (p12). Several times a day: "
+    "those that have come, not the later; hours only if they name a time (20:00) or mean the whole day (all). "
+    "evidence: the record's id. undo opens Klepa's own mark. A repeating thing over for good: drop.",
     {
         "id": {"type": "string"},
         "date": {"type": "string"},

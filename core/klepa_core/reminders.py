@@ -925,14 +925,16 @@ class Reminders:
         if day is None and not ahead:
             before = self._still_coming(row, occurrence, person)
         if which not in (None, "all"):
-            asked = [h for h in mine if h.at == which] or [h for h in of_day if h.at == which]
+            at_it = [h for h in mine if h.at == which] + [h for h in of_day if h.at == which and h not in mine]
+            asked = [h for h in at_it if not h.closed] or at_it
+            asked = [h for h in asked if (h in mine) == (asked[0] in mine)]  # one's own first, then the other's
             if not asked:
                 raise ReminderRefused(f"no hour of it is then; its hours: {', '.join(h.at for h in of_day)}")
             before = {}
             if day is None and not any(h.come for h in asked):  # "the evening one", said in the morning
                 last = self._came_lately({h.reminder for h in asked}, occurrence)
                 if last is not None:
-                    occurrence, more = last, {}
+                    occurrence, more = last, {"next_open": occurrence}
                     of_day = self._hours(row, occurrence)
                     mine = hours.of_person(of_day, person)
                     asked = [h for h in of_day if h.reminder in {one.reminder for one in asked}]
@@ -946,7 +948,7 @@ class Reminders:
         if not closing and not before:
             return self._hours_before(row, occurrence, asked if which else mine, mine)
         if not closing:  # only the day before's
-            occurrence, more = max(before), {}
+            occurrence, more = max(before), {"next_open": occurrence}
             closing = before.pop(occurrence)
             of_day = self._hours(row, occurrence)
             mine = hours.of_person(of_day, person)
@@ -954,8 +956,12 @@ class Reminders:
         earlier = [f"{past} {at}" for past in sorted(before) for at in self._times(before[past])]
         for past, reminders in [*before.items(), (occurrence, closing)]:
             self._close_hours(row, past, reminders, person, now, by_klepa=True, evidence=evidence)
+        if occurrence >= self._now().date().isoformat() or self._now().time() < NIGHT_UNTIL:
+            more.pop("next_open", None)  # nothing was closed in place of today's, or it is still last night
+        elif "next_open" in more:  # they may have meant one of that day's (the answer says how to mark it)
+            following = hours.of_person(self._hours(row, str(more["next_open"])), person)
+            more["next_hours"] = [h.at for h in following if not (h.closed or h.gone)]
         if occurrence >= self._now().date().isoformat():
-            more.pop("next_open", None)  # nothing of an older day was closed in place of today's
             left = [h for h in of_day if not (h.closed or h.gone) and h.reminder not in closing]
             if still := [h.at for h in left if h in mine]:
                 more["still"] = still
@@ -1909,10 +1915,14 @@ class Reminders:
         firing_day = (after if soon else latest).astimezone(self.zone).date()
         occurrence = occurrence_for(rule, start, lead, firing_day).isoformat()
         item = self.conn.execute("SELECT state FROM item WHERE id = ?", (row["item_id"],)).fetchone()
-        if (item is not None and item["state"] != "open") or self._over_for(row["id"], row["item_id"], occurrence):
+        whole = (item is not None and item["state"] != "open") or self._done(
+            int(row["item_id"]), occurrence
+        ) is not None
+        if whole or self._over_for(row["id"], row["item_id"], occurrence):
             with transaction(self.conn):  # done early or dropped: nothing of it is left to say (matters PR 2/4)
-                # its time came all the same: the older occurrences come no more (§5.9.3; the final review's I2)
-                self._end_repeats(int(row["id"]), 0, int(row["item_id"]), occurrence)
+                # its time came all the same: the older occurrences come no more (§5.9.3; the final review's I2); of
+                # one hour marked early its own alone, for the day's open ones wait for their "done" (#964)
+                self._end_repeats(int(row["id"]), 0, *((int(row["item_id"]), occurrence) if whole else ()))
                 self._advance(int(row["id"]), now, following)
             self.events.log("reminder_skipped_done", {"reminder": int(row["id"]), "occurrence": occurrence})
             return 0

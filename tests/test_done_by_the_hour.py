@@ -211,8 +211,7 @@ def test_last_evenings_after_midnight_and_then_this_mornings(box):  # noqa: F811
     done(box, 2027, 1, 15, 8, 5)
     comes(box, 15, 20)
     answer = done(box, 2027, 1, 16, 0, 30)
-    assert (answer["occurrence"], answer["next_open"]) == (FRI, SAT)
-    assert "of a day before" in answer["say"]
+    assert (answer["occurrence"], "next_open" in answer) == (FRI, False)  # in the night nothing else can be meant
     assert done(box, 2027, 1, 16, 0, 40)["status"] == "already done"
     answer = done(box, 2027, 1, 16, 7, 40)
     assert (answer["occurrence"], answer["hours"]) == (SAT, ["08:00"])
@@ -700,6 +699,7 @@ def test_only_one_of_the_day_before_still_comes(box):  # noqa: F811
     done(box, 2027, 1, 15, 20, 5, hours="20:00")
     answer = done(box, 2027, 1, 16, 7, 40)
     assert (answer["occurrence"], answer["hours"], marks(box)) == (FRI, ["08:00"], [FRI])
+    assert (answer["next_open"], answer["next_hours"]) == (SAT, ["08:00", "20:00"])
     assert comes(box, 16, 8) == ["01-16 08:00"]
 
 
@@ -839,3 +839,77 @@ def test_a_day_ahead_closes_no_older_one(box):  # noqa: F811
     answer = done(box, 2027, 1, 18, 19, 5)
     assert (answer["occurrence"], answer["older_open"], marks(box)) == ("2027-01-19", SAT, ["2027-01-19"])
     assert "earlier" not in answer
+
+
+def test_one_closed_early_leaves_the_others_coming(box):  # noqa: F811
+    """At the time of the marked hour nothing is sent, and what the other left open still comes again."""
+    pills(box, ("09:00", "member"), "10:00")
+    comes(box, 15, 9)
+    done(box, 2027, 1, 15, 9, 30)
+    assert comes(box, 15, 10) == []
+    assert again(box, 15, 10, 5) == 1
+
+
+def test_the_evening_one_closed_early_leaves_the_mornings_coming(box):  # noqa: F811
+    pills(box, "08:00", "20:00", comes_again=ALWAYS)
+    comes(box, 15, 8)
+    again(box, 15, 19, 0)
+    done(box, 2027, 1, 15, 19, 1, hours="20:00")
+    comes(box, 15, 20)
+    assert again(box, 15, 20, 5) == 1
+
+
+def test_a_day_done_early_ends_the_day_before(box):  # noqa: F811
+    """As before for a whole day: its time came all the same."""
+    pills(box, "08:00", "20:00", comes_again=ALWAYS)
+    comes(box, 15, 20)
+    done(box, 2027, 1, 16, 7, 30, date=SAT, hours="all")
+    comes(box, 16, 20)
+    assert again(box, 16, 21, 5) == 0
+
+
+def test_the_morning_one_taken_early_after_last_evenings(box):  # noqa: F811
+    """The day before is closed, and the way out names today's times: the one they took, not the one just closed."""
+    pills(box, "08:00", "20:00")
+    comes(box, 15, 8)
+    done(box, 2027, 1, 15, 8, 5)
+    comes(box, 15, 20)
+    answer = done(box, 2027, 1, 16, 7, 30)
+    assert (answer["occurrence"], answer["hours"]) == (FRI, ["20:00"])
+    assert (answer["next_open"], answer["next_hours"]) == (SAT, ["08:00", "20:00"])
+    assert "of a day before" in answer["say"]
+    assert "the time they took" in answer["say"]
+    done(box, 2027, 1, 16, 7, 31, undo=True)
+    answer = done(box, 2027, 1, 16, 7, 32, date=SAT, hours="08:00")
+    assert (answer["occurrence"], answer["still"]) == (SAT, ["20:00"])
+
+
+def test_this_evenings_taken_early_after_last_evenings(box):  # noqa: F811
+    pills(box, "08:00", "20:00")
+    comes(box, 15, 20)
+    comes(box, 16, 8)
+    done(box, 2027, 1, 16, 8, 5, date=SAT, hours="08:00")
+    answer = done(box, 2027, 1, 16, 19, 0, hours="20:00")
+    assert (answer["occurrence"], answer["next_open"], answer["next_hours"]) == (FRI, SAT, ["20:00"])
+    done(box, 2027, 1, 16, 19, 1, undo=True)
+    assert done(box, 2027, 1, 16, 19, 2, date=SAT, hours="20:00")["occurrence"] == SAT
+
+
+def test_the_others_at_the_same_hour_after_ones_own(box):  # noqa: F811
+    pills(box, "08:00", "20:00")
+    said(box, (2027, 1, 15, 7, 1), "plan", {"id": "i1", "remind": [{"time": "08:00"}, {"time": "20:00"},
+         {"time": "08:00", "for": "member"}]})  # fmt: skip
+    comes(box, 15, 8)
+    done(box, 2027, 1, 15, 8, 5)
+    assert done(box, 2027, 1, 15, 8, 6, hours="08:00")["status"] == "done"
+    assert again(box, 15, 9, 10) == 0
+    answer = done(box, 2027, 1, 15, 9, 11, hours="08:00")
+    assert (answer["status"], answer["marked_at"]) == ("already done", f"{FRI} 08:05")
+
+
+def test_of_a_past_day_nothing_is_still_to_come(box):  # noqa: F811
+    pills(box, "08:00", "20:00")
+    comes(box, 15, 8)
+    comes(box, 15, 20)
+    answer = done(box, 2027, 1, 16, 8, 5, date=FRI, hours="20:00")
+    assert (answer["hours"], "still" in answer) == (["20:00"], False)
