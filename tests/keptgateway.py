@@ -16,8 +16,9 @@ starts one.
 What stays besides:
 - gateway.log, and the last test's config until Core writes the next one's;
 - the texts of forgotten conversations, in the agents' stores: a test reads its own there (`transcript`);
-- what the plugin holds in memory: a tab's binding, the names it masks until Core's next heartbeat, and for a while,
-  under a chat and a text, a send approved but never made (10 minutes) and a message dispatched (an hour).
+- what the plugin holds in memory: a tab's binding, members' names and usernames as their messages
+  gave them, and for a while, under a chat and a text, a send approved but never made (10 minutes) and a message
+  dispatched (an hour).
 So a test that looks through a whole store, or asserts that no send was cancelled, looks for words of its own or starts
 its own gateway.
 """
