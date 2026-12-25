@@ -288,11 +288,26 @@ def test_taken_again_without_a_word_it_stays_the_persons(mem, again):
     assert call(mem, "recall", {"about": "permit"}, run_id="run-3")["items"] == []
 
 
+def test_the_familys_fact_of_the_whole_line_does_not_open_the_one_kept(mem):
+    """The review: a reading quotes whole sentences, so this is the usual case."""
+    from_record = shared_permit(mem)
+    whole = {"statement": "it is a residence permit", "quote": "Residence permit. Valid until 07.11.2026."}
+    kind = {"about": "permit", "field": "other", "value": "Residence permit"}
+    assert call(mem, "remember", {"record": "ev-doc", "page": 1} | whole | kind)["space"] == "shared"
+    call(mem, "remember", from_record | {"private": True})
+    turn(mem, OWNER, "run-2", "when does my permit end?", 11)
+    done = call(mem, "remember", from_record, run_id="run-2")
+    assert (done["status"], done["space"]) == ("same", "personal")
+
+
 def test_their_own_word_makes_it_the_familys(mem):
     from_record = shared_permit(mem)
     call(mem, "remember", from_record | {"private": True})
     turn(mem, OWNER, "run-2", "yes", 11)
-    assert call(mem, "remember", from_record | {"for_everyone": True}, run_id="run-2")["space"] == "personal"
+    done = call(mem, "remember", from_record | {"for_everyone": True}, run_id="run-2")
+    assert done["space"] == "personal"
+    assert "once more" not in done["say"]  # it would go round in a circle (the review)
+    assert "ask them to say" in done["say"]
     turn(mem, OWNER, "run-3", "remember my permit's date for everyone", 12)
     done = call(mem, "remember", from_record | {"for_everyone": True}, run_id="run-3")
     assert done["space"] == "shared"

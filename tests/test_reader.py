@@ -1191,8 +1191,47 @@ def test_what_the_family_knows_already_stays_known_when_the_record_is_read_again
     keep_private(box)
     again = extraction_run(box.conn, "doc", "shared", run_id="ext-2", text_hash="h2")
     answer = remembered(box, "doc", run="ext-2", call="r2", **DATED)
-    assert (answer["status"], answer["fact"]) == ("left out", first["fact"])
-    assert box.conn.execute("SELECT 1 FROM extraction_fact WHERE extraction_id = ?", (again,)).fetchone()
+    assert answer["status"] == "left out"
+    assert "fact" not in answer
+    assert seen_by(box, again) == {first["fact"]}
+
+
+def seen_by(box, extraction):
+    rows = box.conn.execute("SELECT fact_key, created FROM extraction_fact WHERE extraction_id = ?", (extraction,))
+    return {f"fact:{key}" for key, created in rows if not created}
+
+
+@pytest.mark.parametrize("value", [{}, DATED])
+def test_what_the_family_knows_stays_known_when_it_is_read_at_another_place(box, value):
+    """The review: the date stood twice in the paper, and the family's was hidden as gone from it. Every fact of that
+    day stays: which of them the reading means nobody can tell."""
+    text = "Policy 4512 is valid until 07.05.2027.\n\nThe premium is due on 07.05.2027.\n\nExpiry: 07.05.2027."
+    read_document(box, "doc", text=text)
+    first = extraction_run(box.conn, "doc", "shared")
+    remembered(box, "doc", statement="The premium is due on 2027-05-07", quote="premium is due on 07.05.2027",
+               about="premium", field="date", value="2027-05-07")  # fmt: skip
+    remembered(box, "doc", call="r2", statement="It is valid until 07.05.2027", quote="valid until 07.05.2027", **DATED)
+    known = {f"fact:{row[0]}" for row in box.conn.execute("SELECT key FROM fact WHERE space_id = 'shared'")}
+    assert len(known) == 2
+    box.conn.execute("UPDATE extraction SET state = 'done' WHERE id = ?", (first,))
+    keep_private(box)
+    again = extraction_run(box.conn, "doc", "shared", run_id="ext-2", text_hash="h2")
+    read = {"statement": "It expires on 07.05.2027", "quote": "Expiry: 07.05.2027"} | value
+    assert remembered(box, "doc", run="ext-2", call="r3", **read)["status"] == "left out"
+    assert seen_by(box, again) == known
+
+
+def test_a_fact_left_out_keeps_no_other_of_its_sentence(box):
+    """The number was not read this time: that a date of the same line was says nothing of it."""
+    read_document(box, "doc")
+    first = extraction_run(box.conn, "doc", "shared")
+    remembered(box, "doc", statement="The policy's number is 4512", field="number", value="4512", about="policy")
+    box.conn.execute("UPDATE extraction SET state = 'done' WHERE id = ?", (first,))
+    keep_private(box)
+    again = extraction_run(box.conn, "doc", "shared", run_id="ext-2", text_hash="h2")
+    left = remembered(box, "doc", run="ext-2", call="r2", quote="valid until 07.05.2027", **DATED)
+    assert left["status"] == "left out"
+    assert seen_by(box, again) == set()
 
 
 def test_a_letter_makes_nothing_private(box):

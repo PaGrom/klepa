@@ -969,9 +969,11 @@ FAMILY_HAS_IT = (
     "; the family's memory has this from the record already (fact:{key}: {said}). If that tells the same, say so and "
     "ask whether to forget it there"
 )
-KEPT_BEFORE = (
-    "they keep this from the record to themselves ({said}): it stays so. Only if their own words now ask that everyone "
-    "know it: once more with for_everyone"
+KEPT_BEFORE = "they keep this from the record to themselves ({said}): it stays so. "
+SHARE_BY_WORD = "Only if their own words now ask that everyone know it: once more with for_everyone"
+NOT_THEIR_WORD = (
+    "Their words do not say plainly that it is for the whole family: if they want that, ask them to say so, in just "
+    "those words"
 )
 LEFT_OUT = {"status": "left out", "say": "its sender keeps this one to themselves: go on with the others"}
 
@@ -1016,7 +1018,6 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             kind = _field(params.get("field"), params.get("what"))
             said = Said(params["statement"], params["quote"], kind, params.get("value"), params.get("repeat"))
             shared, asked = knowledge.said_of(its, "shared"), bool(params.get("private")) and not caller.background
-            known = next((key for key, one in shared if said.told_by(one, at_a_guess=False)), None)
             kept = None if asked else next(
                 ((key, one) for key, one in knowledge.said_of(its, theirs)
                  if one.told_by(said, at_a_guess=caller.background)), None
@@ -1024,14 +1025,26 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             if asked:
                 space = theirs
                 family_has = next(((key, one) for key, one in shared if said.told_by(one, at_a_guess=True)), None)
-            elif kept is not None and caller.background:  # what the family has of it already is not gone from the text
-                return LEFT_OUT if known is None else LEFT_OUT | {"fact": f"fact:{known}"}
-            elif kept is not None and known is None:
+            elif kept is not None and caller.background:
+                if caller.extraction is not None:  # what the family has of it already is not gone from the text
+                    known = [
+                        (caller.extraction[0], key) for key, one in shared
+                        if one.told_by(said, at_a_guess=True)
+                        or (one.value is None and said.told_by(one, at_a_guess=True))
+                    ]  # fmt: skip
+                    box.conn.executemany(
+                        "INSERT INTO extraction_fact(extraction_id, fact_key, created) VALUES (?, ?, 0) "
+                        "ON CONFLICT DO NOTHING",
+                        known,
+                    )
+                return LEFT_OUT
+            elif kept is not None:
                 own = caller.message_id
                 by_word = bool(params.get("for_everyone") and own is not None and _for_everyone(box, caller, own))
                 if not by_word:
                     return {"status": "same", "fact": f"fact:{kept[0]}", "space": "personal",
-                            "say": KEPT_BEFORE.format(said=kept[1].statement)}  # fmt: skip
+                            "say": KEPT_BEFORE.format(said=kept[1].statement)
+                            + (NOT_THEIR_WORD if params.get("for_everyone") else SHARE_BY_WORD)}  # fmt: skip
     else:
         source, external = _own_message(box, caller, params), False
         private = params.get("private", False)
