@@ -3,6 +3,7 @@ what the tools really answer; a change with anything to tell has no mark, and th
 
 import json
 import re
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -11,8 +12,8 @@ import klepa_core.host as host
 from helpers import MEMBER, OWNER
 from klepa_core.host.asked import CHECKS, MARK, SAID, marked
 from klepa_core.host.instruction import ANSWER_NOW
-from klepa_core.host.matter_tools import SAID_DONE_ITEM
-from klepa_core.host.tools import TOOLS
+from klepa_core.host.matter_tools import MEANT, SAID_DONE_ITEM
+from klepa_core.host.tools import TOOLS, ToolRefused
 from klepa_core.modules.budget import ANSWER_NOW_TOOL_TOKENS, tokens
 from test_memory_tools import PERMIT, call, mem, turn  # noqa: F401  (mem is a fixture)
 from test_plan_tools import box, owner, waiting  # noqa: F401  (box is a fixture)
@@ -39,6 +40,9 @@ def asked(stand, tool, params):
             "remind": [{"time": "12:00", "comes_again": {"every": "day", "times": 2}}],
         },
         DAY | {"repeat": {"kind": "weekly", "weekdays": ["sat"]}, "until": "2027-02-27", "remind": [{"time": "10:00"}]},
+        # a later day of this week, its weekday held against the date before the change (#902)
+        DAY | {"date": "Sun 2027-01-17", "time": "15:00", "remind": [AT_NOON, {}]},
+        DAY | {"date": "2027-01-21 Thursday", "remind": [{"time": "10:00"}]},
     ],
 )
 def test_a_new_thing_reminded_at_the_named_day_and_time_is_as_asked(box, params):  # noqa: F811
@@ -58,6 +62,10 @@ def test_a_new_thing_reminded_at_the_named_day_and_time_is_as_asked(box, params)
         DAY | {"private": True, "remind": [AT_NOON]},  # who sees it is to be said
         DAY | {"remind": [{"time": "23:30"}]},  # quiet hours: not set, and asked
         DAY | {"date": "2027-01-17", "remind": [AT_NOON]},  # a later day: "on Sunday" is right only if Core says so
+        DAY | {"date": "Fri 2027-01-22", "remind": [{"time": "10:00"}]},  # "on Friday" is today as well
+        DAY | {"date": "Sat 2027-01-23", "remind": [{"time": "10:00"}]},  # and "on Saturday" is tomorrow
+        # which weekday its reminder is on is the model's reckoning again
+        DAY | {"date": "Wed 2027-01-20", "remind": [{"days_before": 2, "time": "12:00"}]},
         # its first day is not the one the words may name
         DAY | {"repeat": {"kind": "weekly", "weekdays": ["mon"]}, "remind": [{"time": "10:00"}]},
     ],
@@ -66,6 +74,23 @@ def test_a_new_thing_with_anything_to_tell_is_not(box, params):  # noqa: F811
     owner(box)
     done, answer = asked(box, "plan", params)
     assert not done, answer
+
+
+def test_a_time_in_the_night_is_as_asked_once_the_person_answered_the_question_about_it(box):  # noqa: F811
+    """The press says "at night all the same", and the answer to it says no more than that."""
+    turn(box, OWNER, "run-1", "switch the boiler off tomorrow at 23:30", 10)
+    late = DAY | {"text": "Switch the boiler off", "remind": [{"time": "23:30"}]}
+    assert not asked(box, "plan", late)[0]
+    turn(box, OWNER, "run-2", "yes, at night", 11)
+    at_night = late | {"remind": [{"time": "23:30", "night": True}]}
+    answer = call(box, "plan", at_night, run_id="run-2")
+    assert MARK in marked("plan", at_night, answer), answer
+    # one that nobody asked about is refused, whatever the call says; and another hour than the one named is told
+    with pytest.raises(ToolRefused):
+        call(box, "plan", at_night | {"text": "Look at the oven", "remind": [{"time": "02:00", "night": True}]},
+             run_id="run-2")  # fmt: skip
+    moved = answer["reminders"][0] | {"when": answer["reminders"][0]["when"] | {"time": "23:35"}}
+    assert MARK not in marked("plan", at_night, answer | {"reminders": [moved]})
 
 
 def test_a_thing_there_already_or_changed_is_not(box):  # noqa: F811
@@ -80,7 +105,8 @@ def test_a_thing_there_already_or_changed_is_not(box):  # noqa: F811
 
 def test_done_is_as_asked_for_the_day_named_or_the_one_that_came(box):  # noqa: F811
     owner(box)
-    item = call(box, "plan", {"text": "Pay the rent", "date": "2027-01-20"})["id"]
+    weekly = {"text": "Pay the rent", "date": "2027-01-20", "repeat": {"kind": "weekly", "weekdays": ["wed"]}}
+    item = call(box, "plan", weekly)["id"]
     assert not asked(box, "done", {"id": item})[0]  # which day was Core's choice
     call(box, "done", {"id": item, "undo": True})
     assert asked(box, "done", {"id": item, "date": "2027-01-20"})[0]
@@ -90,6 +116,129 @@ def test_done_is_as_asked_for_the_day_named_or_the_one_that_came(box):  # noqa: 
     [came] = [one["id"] for one in call(box, "matters", {})["loose"] if one["text"] == "pay the house bill"]
     done, answer = asked(box, "done", {"id": came})
     assert done, answer
+
+
+def test_done_of_a_thing_with_one_day_needs_no_day_named(box):  # noqa: F811
+    owner(box)
+    item = call(box, "plan", {"text": "Renew the insurance", "date": "2027-01-20"})["id"]
+    done, answer = asked(box, "done", {"id": item})
+    assert done, answer
+    told = marked("done", {"id": item}, answer)
+    assert (MEANT in answer, MEANT in told, told["say"]) == (True, False, SAID)  # between Core's parts alone
+    assert not asked(box, "done", {"id": item, "undo": True})[0]
+    undated = call(box, "plan", {"text": "Call the plumber"})["id"]
+    assert asked(box, "done", {"id": undated})[0]
+
+
+@pytest.mark.parametrize(
+    ("came", "sure"), [("2027-01-15T07:00:00+00:00", True), ("2027-01-13T07:00:00+00:00", False), (None, False)]
+)
+def test_done_of_a_repeat_is_as_asked_when_the_reminder_of_that_day_has_just_come(box, came, sure):  # noqa: F811
+    """Its next day waits as well: whoever says "done" soon after a reminder means the day it was for."""
+    owner(box)
+    conn = box[0].conn
+    daily = {"text": "Water the plants", "date": "2027-01-15", "repeat": {"kind": "daily"}, "remind": [{}]}
+    item = call(box, "plan", daily)["id"]
+    if came is not None:
+        reminder = conn.execute("SELECT id FROM reminder").fetchone()[0]
+        conn.execute(
+            "INSERT INTO reminder_firing(reminder_id, version, occurrence, due_at, state, created_at, item_occurrence) "
+            "VALUES (?, 1, ?, ?, 'sent', 1, '2027-01-15')",
+            (reminder, came, datetime.fromisoformat(came).timestamp()),
+        )
+    params = {"id": item}
+    answer = call(box, "done", params)
+    assert "next_open" in answer
+    told = marked("done", params, answer)
+    assert (MARK in told) is sure, answer
+    if sure:
+        assert told["say"] == SAID
+    call(box, "done", {"id": item, "date": "2027-01-15", "undo": True})
+
+
+RENT = {"text": "Pay the rent", "nudge": True}
+
+
+@pytest.mark.parametrize(
+    ("day", "late", "sure"),
+    [
+        (15, [], True),  # due today, the next one in a month, whose period is there too
+        (17, [], True),  # in two days: asked for already
+        (18, [], False),  # Klepa has not asked for it yet: which one was paid is not sure
+        (10, ["2027-01-10"], True),  # late
+        (10, ["2026-12-10", "2027-01-10"], False),  # two are late, and the oldest was closed: the other is to be named
+        (20, ["2026-12-20"], False),  # the next is nearer than the late one
+    ],
+)
+def test_paid_is_as_asked_when_one_period_alone_is_asked_for(box, day, late, sure):  # noqa: F811
+    owner(box)
+    bill = RENT | {"date": f"2027-01-{day}", "repeat": {"kind": "monthly", "day": day}}
+    item = call(box, "plan", bill)["id"]
+    for due_on in late:
+        call(box, "plan", {"id": item, "period": {"due_on": due_on, "new": True}})
+    done, answer = asked(box, "done", {"id": item})
+    assert "closed" in answer
+    assert done is sure, answer
+    if sure:
+        assert marked("done", {"id": item}, answer)["say"] == SAID
+
+
+@pytest.mark.parametrize("second", ["2027-01-16", "2027-01-18", "2027-01-26"])
+def test_paid_is_not_sure_while_a_second_bill_of_the_month_is_open(box, second):  # noqa: F811
+    """#750: either may be the one that was paid, and the one left open is to be named."""
+    owner(box)
+    bill = RENT | {"date": "2027-01-15", "repeat": {"kind": "monthly", "day": 15}}
+    item = call(box, "plan", bill)["id"]
+    call(box, "plan", {"id": item, "period": {"due_on": second, "new": True}})
+    done, answer = asked(box, "done", {"id": item})
+    assert len(answer["open"]) == 2
+    assert not done, answer
+    assert asked(box, "done", {"id": item})[0] is False  # they may only say it again
+
+
+def test_paid_of_a_weekly_bill_is_never_sure(box):  # noqa: F811
+    owner(box)
+    bill = RENT | {"date": "2027-01-15", "repeat": {"kind": "weekly", "weekdays": ["fri"]}}
+    assert not asked(box, "done", {"id": call(box, "plan", bill)["id"]})[0]
+
+
+def test_a_bill_that_repeats_no_more_has_its_late_periods_still(box):  # noqa: F811
+    owner(box)
+    bill = RENT | {"date": "2027-01-10", "repeat": {"kind": "monthly", "day": 10}}
+    item = call(box, "plan", bill)["id"]
+    for due_on in ("2026-12-10", "2027-01-10"):
+        call(box, "plan", {"id": item, "period": {"due_on": due_on, "new": True}})
+    call(box, "plan", {"id": item, "repeat": {"kind": "once"}})
+    done, answer = asked(box, "done", {"id": item})
+    assert answer["open"]
+    assert not done, answer
+
+
+def test_a_look_that_breaks_after_the_change_only_loses_the_mark(box, monkeypatch):  # noqa: F811
+    """A tool that failed is called again, and would close the next period."""
+    owner(box)
+
+    def broken(*_):
+        raise ValueError("a bug")
+
+    monkeypatch.setattr("klepa_core.host.matter_tools._only_one_meant", broken)
+    item = call(box, "plan", {"text": "Renew the insurance", "date": "2027-01-20"})["id"]
+    done, answer = asked(box, "done", {"id": item})
+    assert (answer["status"], done) == ("done", False)
+
+
+def test_a_period_named_is_as_asked_and_a_receipt_alone_names_none(box):  # noqa: F811
+    owner(box)
+    bill = RENT | {"date": "2027-01-15", "repeat": {"kind": "monthly", "day": 15}}
+    item = call(box, "plan", bill)["id"]
+    [row] = [one["rows"][0]["row"] for one in call(box, "matters", {})["loose"]]
+    assert asked(box, "done", {"id": item, "row": row})[0]
+    assert not asked(box, "done", {"id": item, "row": row})[0]  # done already
+    paid = {"status": "done", "id": "i1", "text": "x", "occurrence": "2027-01-15", "came": "2027-01-15",
+            "say": SAID_DONE_ITEM}  # fmt: skip
+    assert CHECKS["done"]({"id": "i1", "row": "p1", "evidence": "ev1"}, paid)
+    assert not CHECKS["done"]({"id": "i1", "evidence": "ev1"}, paid)
+    assert not CHECKS["done"]({"id": "i1"}, paid | {MEANT: True, "older_open": "2027-01-08"})
 
 
 def test_a_day_of_a_repeat_is_as_asked_when_no_other_waits(box):  # noqa: F811

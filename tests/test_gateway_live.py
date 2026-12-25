@@ -216,19 +216,9 @@ async def _live_stand(
     else:
         text = with_service_bot(base or BASE_CONFIG, install["service_token_file"], service_tg.url) + section + extra
     cfg = make_config(api_root=fake_tg.url, text=text)
-    if True:  # the scripted model, reached through the egress proxy like the real one
-        cfg = dataclasses.replace(cfg, host=dataclasses.replace(cfg.host, model=fakemodel.MODEL))
-        table_change = (table_change or {}) | fakemodel.provider_table(model.url)
-
-        class ModelProxy(core_app.EgressProxy):
-            """The real proxy lets nothing through to this Mac; the scripted model is its one exception here."""
-
-            async def _open(self, target):
-                if (target.host, target.port) == ("127.0.0.1", model.port):
-                    return await self.connect(target.host, target.port)
-                return await super()._open(target)
-
-        monkeypatch.setattr(core_app, "EgressProxy", ModelProxy)
+    # the scripted model is on this Mac: OpenClaw asks it past Core's proxy
+    cfg = dataclasses.replace(cfg, host=dataclasses.replace(cfg.host, model=fakemodel.MODEL))
+    table_change = (table_change or {}) | fakemodel.provider_table(model.url)
     init_layout(cfg)
     conn = db.connect(cfg.core_db_path)
     conn.execute("INSERT INTO service_binding(person_id, chat_id, bound_at) VALUES ('owner', ?, 't')", (OWNER,))
@@ -2852,6 +2842,51 @@ async def test_channel_an_answer_said_with_the_change_goes_out_only_when_all_was
         assert query(live.cfg, "SELECT COUNT(*) AS n FROM host_message WHERE answered_at IS NULL")[0]["n"] == 0
         assert [row["text"] for row in query(live.cfg, "SELECT text FROM item ORDER BY id")] == [
             "Dentist", "Vet", "Barber", "Cinema", "Cinema tonight"]  # fmt: skip
+        no_notices(live)
+
+
+async def test_channel_a_night_pressed_a_later_day_and_a_thing_done_are_answered_in_one_step(stand_args, fake_model):
+    """#789, after the trial with the real model: these three still took a step more. The night is asked first, and
+    nothing said before that leaves; the press for it is then the whole answer."""
+    later = datetime.now().date() + timedelta(days=3)
+    night = {"days_before": 0, "time": "23:30"}
+    steps = {
+        "the boiler": [plan_call("Boiler", remind=[night])],
+        "At night": [plan_call("Boiler", remind=[night | {"night": True}])],
+        "the bread": [plan_call("Bread", date=f"{later:%a %Y-%m-%d}")],
+        "bread is bought": [fakemodel.Call("klepa__done", {"id": "i2"})],
+    }
+
+    def script(request):
+        asked = next((words for words in steps if request.human.endswith(words)), None)
+        if asked is None:
+            return fakemodel.Say(f"ANSWER to {request.human}")
+        if request.tool_results:
+            offer = fakemodel.Call("klepa__offer_answers", {"answers": ["At night", "At 21:00"]})
+            return fakemodel.Calls([offer, fakemodel.Call("answer_now", {"text": f"ASKED about {asked}"})])
+        return fakemodel.Calls([*steps[asked], fakemodel.Call("answer_now", {"text": f"SAID to {asked}"})])
+
+    fake_model.script = script
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        for asked in steps:
+            before, requests = len(live.sent()), len(fake_model.requests)
+            if asked == "At night":
+                await wait_until(lambda: live.telegram.unbuttoned, timeout=30)
+                [question] = [one for one in live.telegram.sent if "ASKED" in one["params"].get("text", "")]
+                button = live.telegram.unbuttoned[0]["reply_markup"]["inline_keyboard"][0][0]
+                live.telegram.press(MEMBER, question["message"], button["callback_data"])
+            else:
+                live.telegram.add_text(MEMBER, asked)
+            await wait_until(lambda: len(live.sent()) > before, timeout=90)  # noqa: B023
+            await asyncio.sleep(2)
+            asks = asked == "the boiler"
+            assert live.sent()[before:] == [f"ASKED about {asked}" if asks else f"SAID to {asked}"]
+            assert len(fake_model.requests) - requests == (2 if asks else 1), asked
+        assert [tuple(row) for row in query(live.cfg, "SELECT text, state FROM item ORDER BY id")] == [
+            ("Boiler", "open"), ("Bread", "done")]  # fmt: skip
+        kept = query(live.cfg, "SELECT at_time, night_ok FROM reminder WHERE item_id = 1")
+        assert [tuple(row) for row in kept] == [("23:30", 1)]
         no_notices(live)
 
 
