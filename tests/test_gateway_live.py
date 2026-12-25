@@ -2871,8 +2871,9 @@ async def test_channel_a_change_with_no_answer_beside_it_is_told_that_it_could_h
         assert "Your whole answer, in the same step as the changes" in first.body
         assert answer_now_part().strip() in first.system
         [result] = second.tool_results
-        assert '"as_asked": true' in result
-        assert "Next time call answer_now in the same step" in result
+        answer = json.loads(result)  # one JSON value, the hint in it
+        assert (answer["as_asked"], answer["status"]) == (True, "planned")
+        assert "Next time call answer_now in the same step" in answer["hint"]
         assert "Confirm it" not in result
         assert query(live.cfg, "SELECT COUNT(*) AS n FROM item")[0]["n"] == 1
         no_notices(live)

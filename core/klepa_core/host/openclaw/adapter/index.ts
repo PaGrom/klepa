@@ -1215,8 +1215,8 @@ const STEPS = Symbol.for("klepa-adapter.steps");
 export const SAID_IF =
   "The person got these words only if every other answer of this step has as_asked. If one has not, nothing was sent, " +
   "and your answer comes after the results.";
-// Under a change that went as asked with no answer beside it, once a run: the model's own next steps read it, and its
-// earlier turns, all without the tool, would else teach it to answer a step later (tried on 2026-12-25).
+// In the result of a change that went as asked with no answer beside it, once a run: the model's own next steps read it,
+// and its earlier turns, all without the tool, would else teach it to answer a step later (tried on 2026-12-25).
 export const NEXT_TIME = "It went exactly as asked. Next time call answer_now in the same step: a step less to wait.";
 export const NOT_SAID = "Nothing was sent: a step has one answer_now, with words in it. Answer them now.";
 // counted in the budget of a person's tools (ANSWER_NOW_TOOL_TOKENS in modules/budget.py)
@@ -1292,7 +1292,14 @@ export function toolResult(
   if (!core || event.isError === true || !doneAsAsked(result)) return undefined;
   if (known) return { result: { ...result, terminate: true } };
   if (!runSet(COULD).has(callKey(ctx?.sessionKey, event.toolCallId)) || !firstMissed(ctx?.runId)) return undefined;
-  return { result: { ...result, content: [...(result.content as unknown[]), { type: "text", text: NEXT_TIME }] } };
+  return { result: { ...result, content: hinted(result.content as Record<string, unknown>[]) } };
+}
+
+/** Core's answer with the hint as its last field: it stays one JSON value, and Core's own part of it stays as written.
+ *  `doneAsAsked` has read it: an object with a field in it. */
+function hinted([first, ...rest]: Record<string, unknown>[]): Record<string, unknown>[] {
+  const answer = String(first?.text).trimEnd().slice(0, -1);
+  return [{ ...first, text: `${answer}, "hint": ${JSON.stringify(NEXT_TIME)}}` }, ...rest];
 }
 
 const MISSED = Symbol.for("klepa-adapter.missed");
