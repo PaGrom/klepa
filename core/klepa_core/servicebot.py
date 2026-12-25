@@ -65,6 +65,23 @@ def tell_dead(cfg: Config, family: Outbox, events: EventLog, why: str, now: floa
     return True
 
 
+def tell_unbound(cfg: Config, conn: sqlite3.Connection, family: Outbox, events: EventLog, now: float) -> bool:
+    """The service bot has no chat with the config's owner, a new one maybe, so nothing it says reaches them: the
+    family bot tells them, once until it is bound (#903). True when it was queued."""
+    name = "service_bot_unbound"
+    if owner_service_chat(conn, cfg) is not None:
+        conn.execute("DELETE FROM alert_state WHERE class = ?", (name,))
+        return False
+    if conn.execute("SELECT 1 FROM alert_state WHERE class = ?", (name,)).fetchone() is not None:
+        return False
+    owner = next(member for member in cfg.members if member.role == "owner")
+    with transaction(conn):
+        family.enqueue_text(f"{name}:{int(now)}", owner.telegram_id, cfg.locale.service_text(name))
+        _mark(conn, name, now)
+    events.log("alert_queued", {"alert": name})
+    return True
+
+
 def _mark(conn: sqlite3.Connection, name: str, now: float) -> None:
     conn.execute(
         "INSERT INTO alert_state(class, last_sent_at) VALUES (?, ?) "
@@ -198,8 +215,12 @@ class ServiceBot:
             return ["status", "restore_done"]
         if self.supervisor is None:
             return ["status"]
-        held = self.supervisor.paused or self.supervisor.state is GatewayState.STOPPED
-        return ["status", "resume" if held else "pause"]
+        return ["status", "resume" if self._held() else "pause"]
+
+    def _held(self) -> bool:
+        """Whether Resume has something to do."""
+        host = self.supervisor
+        return host is not None and (host.paused or host.gave_up or host.state is GatewayState.STOPPED)
 
     def queued(self, key: str) -> bool:
         """A send of this key is in the outbox already, in whatever state."""
@@ -721,8 +742,8 @@ class ServiceBot:
         elif valid:
             if self.supervisor is not None and action == "pause":
                 self.supervisor.pause()
-            elif self.supervisor is not None and action == "resume":
-                self.supervisor.resume()
+            elif self.supervisor is not None and action == "resume" and self._held():
+                self.supervisor.resume()  # one that runs, or starts, goes on: an alert's button stays for a week
             try:
                 if on_card:
                     self._put_card(int(chat["id"]), (await self._look()).card)

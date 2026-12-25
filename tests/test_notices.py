@@ -1619,3 +1619,264 @@ def test_a_thing_pressed_away_from_the_early_notice_is_not_reminded(scene):
     confirm(scene)
     assert scene.notices.no_pressed(button(scene, OWNER, NO_ACTION), "owner")
     assert scene.conn.execute("SELECT state FROM item WHERE id = ?", (item,)).fetchone()[0] == "cancelled"
+
+
+# ---- #913: one notice that cannot be made ----------------------------------------------------------------------------
+class Told:
+    """The alerts raised."""
+
+    def __init__(self):
+        self.raised = []
+
+    def raise_(self, name, **fields):
+        self.raised.append((name, fields))
+        return True
+
+
+def breaks(scene, monkeypatch, *items, error=ValueError):
+    """The line of these things cannot be made."""
+    plain, scene.notices.alerts = scene.notices._plain, Told()
+
+    def line(row, item, **more):
+        if int(item["id"]) in items:
+            raise error("Dentist, 5 February")
+        return plain(row, item, **more)
+
+    monkeypatch.setattr(scene.notices, "_plain", line)
+
+
+def logged(scene, kind):
+    return [json.loads(row[0]) for row in scene.conn.execute("SELECT data FROM event_log WHERE kind = ?", (kind,))]
+
+
+def test_a_notice_that_cannot_be_made_keeps_no_other_back(scene, monkeypatch):
+    things = [dated(scene, name) for name in ("play", "dentist", "choir")]
+    for thing in things:
+        effect(scene, filed(scene, "owner"), "added", thing)
+    other = dated(scene, "football")
+    scene.conn.execute("UPDATE item SET created_by = 'member' WHERE id = ?", (other,))
+    effect(scene, filed(scene, "member"), "added", other)
+    breaks(scene, monkeypatch, things[1])
+    for _ in range(3):
+        scene.notices.tick()
+    sent = messages(scene)
+    assert [chat for chat, _, _ in sent] == [OWNER, MEMBER]
+    [own] = [text for _, text, _ in sent if "play" in text]
+    assert "choir" in own
+    assert not any("dentist" in text for _, text, _ in sent)
+    assert "Dentist" not in str(scene.conn.execute("SELECT group_concat(data) FROM event_log").fetchone()[0])
+    assert [(row["person"], row["error"]) for row in logged(scene, "notice_set_aside")] == [("owner", "ValueError")]
+    assert scene.notices.alerts.raised == [("notice_set_aside", {"error": "ValueError"})]
+    assert logged(scene, "notices_failed") == []
+
+
+def test_one_set_aside_is_told_once_it_can_be(scene, monkeypatch):
+    things = [dated(scene, name) for name in ("play", "dentist")]
+    for thing in things:
+        effect(scene, filed(scene, "owner"), "added", thing)
+    with monkeypatch.context() as broken:
+        breaks(scene, broken, things[1])
+        scene.notices.tick()
+    for _ in range(2):
+        scene.notices.tick()
+    assert ["play" in text for _, text, _ in messages(scene)] == [True, False]
+    assert "dentist" in messages(scene)[1][1]
+
+
+def test_two_things_of_one_filing_and_one_of_them_broken(scene, monkeypatch):
+    """Its own words speak of both, so Core's line tells of the one."""
+    good, bad = dated(scene, "play"), dated(scene, "dentist")
+    filing = filed(scene, "owner", said=None)
+    effect(scene, filing, "added", good)
+    effect(scene, filing, "added", bad)
+    breaks(scene, monkeypatch, bad)
+    scene.notices.tick()
+    [(_, text, buttons)] = messages(scene)
+    assert "play" in text
+    assert len(buttons) == 1
+
+
+def test_whom_a_thing_concerns_cannot_be_told(scene, monkeypatch):
+    things = [dated(scene, name) for name in ("play", "dentist", "choir")]
+    for thing in things:
+        effect(scene, filed(scene, "owner"), "added", thing)
+    breaks(scene, monkeypatch)
+    reminded = scene.notices._reminded
+    monkeypatch.setattr(scene.notices, "_reminded", lambda item: 1 / 0 if item == things[1] else reminded(item))
+    for _ in range(2):
+        scene.notices.tick()
+    [(_, text, _)] = messages(scene)
+    assert "play" in text
+    assert "choir" in text
+    assert len(logged(scene, "notice_set_aside")) == 1
+
+
+def test_a_database_that_does_not_answer_sets_nothing_aside(scene, monkeypatch):
+    """It is not the notice's fault: the whole step waits, as before."""
+    import sqlite3
+
+    thing = dated(scene, "play")
+    effect(scene, filed(scene, "owner"), "added", thing)
+    breaks(scene, monkeypatch, thing, error=sqlite3.OperationalError)
+    scene.notices.tick()
+    assert logged(scene, "notice_set_aside") == []
+    assert len(logged(scene, "notices_failed")) == 1
+    assert scene.notices.alerts.raised == []
+
+
+def test_a_question_is_asked_beside_a_broken_line(scene, monkeypatch):
+    bad = dated(scene, "dentist")
+    effect(scene, filed(scene, "owner"), "added", bad)
+    for name in ("heating", "water"):
+        item, row = bill(scene, name)
+        question(scene, filed(scene, "owner"), item, row, text=f"Paid: is it {name}?")
+    breaks(scene, monkeypatch, bad)
+    scene.notices.tick()
+    assert [text for _, text, _ in messages(scene)] == ["Paid: is it heating?"]  # one, as always
+
+
+def test_the_catch_up_goes_without_a_broken_one(scene, monkeypatch):
+    things = [dated(scene, name) for name in ("play", "dentist", "choir")]
+    for thing in things:
+        silent(scene, "added", thing)
+    with monkeypatch.context() as broken:
+        breaks(scene, broken, things[1])
+        for _ in range(3):
+            scene.notices.tick()
+        [(_, text, _)] = messages(scene)
+        assert "play" in text
+        assert "choir" in text
+        assert len(logged(scene, "notice_set_aside")) == 1
+    scene.notices.tick()
+    assert "dentist" in messages(scene)[1][1]
+    scene.notices.tick()
+    assert len(messages(scene)) == 2
+
+
+def test_documents_that_could_not_be_filed_one_senders_line_broken(scene, monkeypatch):
+    failed(scene, "owner", name="a.pdf")
+    failed(scene, "member", name="b.pdf")
+    breaks(scene, monkeypatch)
+    tell = scene.notices._tell_unfiled
+    monkeypatch.setattr(
+        scene.notices, "_tell_unfiled", lambda sender, *rest: 1 / 0 if sender == "owner" else tell(sender, *rest)
+    )
+    for _ in range(2):
+        scene.notices.tick()
+    assert [chat for chat, _, _ in messages(scene)] == [MEMBER]
+    assert len(logged(scene, "notice_set_aside")) == 1
+
+
+def test_no_reminder_waits_for_a_broken_notice_and_the_good_one_goes_first(scene, monkeypatch):
+    item, bad = item_of(scene, soon(scene)), dated(scene, "dentist")
+    filing = filed(scene, "owner", ended=NOW - 10)
+    effect(scene, filing, "added", bad)
+    effect(scene, filing, "added", item)
+    breaks(scene, monkeypatch, bad)
+    assert fire(scene, 121) == 1
+    first, second = (text for _, text, _ in messages(scene))
+    assert "vet visit" in first
+    assert "dentist" not in first
+    assert second == "Reminder: vet visit"
+
+
+def test_things_that_can_be_told_alone_and_not_together_keep_no_other_person_back(scene, monkeypatch):
+    for name in ("play", "choir"):
+        effect(scene, filed(scene, "owner"), "added", dated(scene, name))
+    other = dated(scene, "football")
+    scene.conn.execute("UPDATE item SET created_by = 'member' WHERE id = ?", (other,))
+    effect(scene, filed(scene, "member"), "added", other)
+    breaks(scene, monkeypatch)
+    lines = scene.notices._lines
+    monkeypatch.setattr(
+        scene.notices, "_lines", lambda who, by, rows, *more: 1 / 0 if len(rows) > 1 else lines(who, by, rows, *more)
+    )
+    for _ in range(2):
+        scene.notices.tick()
+    assert [chat for chat, _, _ in messages(scene)] == [MEMBER]
+    assert [row["which"] for row in logged(scene, "notice_set_aside")] == [[1, 2]]
+
+
+@pytest.mark.parametrize("where", ["_catchup_text", "_concerned"])
+def test_the_catch_up_goes_without_one_broken_elsewhere(scene, monkeypatch, where):
+    """In the counts, or in whom it concerns. One that breaks the counts alone has its own line at the next pass."""
+    things = [dated(scene, name) for name in ("play", "dentist", "choir", "football")]
+    for thing in things:
+        silent(scene, "added", thing)
+    breaks(scene, monkeypatch)
+    works = getattr(scene.notices, where)
+
+    def broken(rows, *more):
+        some = rows if isinstance(rows, list) else [rows]
+        return 1 / 0 if any(int(row["item_id"]) == things[1] for row in some) else works(rows, *more)
+
+    monkeypatch.setattr(scene.notices, where, broken)
+    for _ in range(3):
+        scene.notices.tick()
+    first, *later = (text for _, text, _ in messages(scene))
+    assert "3 dates" in first
+    assert ["dentist" in text for text in later] == ([True] if where == "_catchup_text" else [])
+    assert [row["which"] for row in logged(scene, "notice_set_aside")] == [[2]]
+
+
+def test_an_error_after_the_message_went_is_no_broken_notice(scene, monkeypatch):
+    for name in ("play", "choir"):
+        effect(scene, filed(scene, "owner"), "added", dated(scene, name))
+    breaks(scene, monkeypatch)
+    log = scene.notices.events.log
+    monkeypatch.setattr(
+        scene.notices.events, "log", lambda kind, *data: 1 / 0 if kind == "filing_told" else log(kind, *data)
+    )
+    for _ in range(2):
+        scene.notices.tick()
+    assert len(messages(scene)) == 1
+    assert logged(scene, "notice_set_aside") == []
+    assert scene.notices.alerts.raised == []
+
+
+def test_the_catch_up_that_cannot_be_made_of_things_that_can(scene, monkeypatch):
+    """Set aside like a fresh one, not tried for ever as a failing step."""
+    for name in ("play", "choir"):
+        silent(scene, "added", dated(scene, name))
+    breaks(scene, monkeypatch)
+    lines = scene.notices._lines
+    monkeypatch.setattr(
+        scene.notices, "_lines", lambda who, by, rows, *more: 1 / 0 if len(rows) > 1 else lines(who, by, rows, *more)
+    )
+    for _ in range(2):
+        scene.notices.tick()
+    assert messages(scene) == []
+    assert [row["which"] for row in logged(scene, "notice_set_aside")] == [[1, 2]]
+    assert logged(scene, "notices_failed") == []
+
+
+def test_the_catch_up_of_one_set_aside_counts_its_documents(scene, monkeypatch):
+    things = [dated(scene, f"thing {n}") for n in range(7)]
+    for thing in things:
+        silent(scene, "added", thing)
+    with monkeypatch.context() as broken:
+        breaks(scene, broken, *things[4:])
+        scene.notices.tick()
+    scene.clock.now += 60
+    scene.notices.tick()
+    _, later = (text for _, text, _ in messages(scene))
+    assert later.startswith("I went through the old documents: 3.")
+
+
+def test_a_thing_of_two_effects_and_one_of_them_broken(scene, monkeypatch):
+    """It is told whole or not at all."""
+    item, row = bill(scene)
+    filing = filed(scene, "owner")
+    effect(scene, filing, "added", item)
+    effect(scene, filing, "period", item, row)
+    effect(scene, filed(scene, "owner"), "added", dated(scene, "play"))
+    breaks(scene, monkeypatch)
+    plain = scene.notices._plain
+    monkeypatch.setattr(
+        scene.notices, "_plain", lambda row, *a, **k: 1 / 0 if row["kind"] == "period" else plain(row, *a, **k)
+    )
+    scene.notices.tick()
+    [(_, text, _)] = messages(scene)
+    assert "play" in text
+    assert "heating" not in text
+    assert [row["which"] for row in logged(scene, "notice_set_aside")] == [[1, 2]]

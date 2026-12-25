@@ -72,9 +72,11 @@ DEFAULT_LIMITS: dict[str, float] = {
     "silence": 3600,  # stage 4c: a person's message without an answer for ten minutes
     "repair_done": 0,  # stage 4c: repair step 1 (spec 9.4)
     "repair_gave_up": 0,
+    "notice_set_aside": 24 * 3600,  # #913: what a document changed could not be told to somebody
     "voice_no_transcript": 0,  # #392: once per voice note, by its marker
 }
-WITH_RESUME = ("host_crashes_go_on",)  # its text says to press Resume: the button hangs under it
+# their texts say to press Resume: the button hangs under them (#904)
+WITH_RESUME = ("host_crashes_go_on", "repair_gave_up", "channel_lost_paused", "host_model_auth")
 DOCUMENTS_GRACE_SECONDS = 300.0
 DENIED = (errno.EPERM, errno.EACCES)
 FULL = (errno.ENOSPC, errno.EDQUOT)

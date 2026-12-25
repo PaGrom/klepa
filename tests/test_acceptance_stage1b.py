@@ -5,6 +5,7 @@ import json
 import os
 import threading
 import time
+from contextlib import closing
 
 import pytest
 
@@ -25,6 +26,7 @@ from helpers import (
 from klepa_core import app, db
 from klepa_core.app import init_layout
 from klepa_core.documents import DocumentsFolder
+from klepa_core.events import EventLog
 from klepa_core.evidence import EvidenceStore
 from klepa_core.gatekeeper.service import Gatekeeper
 from klepa_core.keys import load_or_create_key
@@ -255,6 +257,36 @@ async def test_the_family_bots_token_given_to_the_service_bot_is_named(
     told = cfg.locale.service_text("service_bot_same", path=cfg.service_token_file)
     await channel_run_until(cfg, monkeypatch, fake_tg, lambda: bool(sent_texts(fake_tg)))
     assert sent_texts(fake_tg) == [told]
+
+
+async def test_an_owner_the_service_bot_does_not_know_is_told_by_the_family_bot(
+    fake_tg, service_tg, install, channel_config, monkeypatch
+):
+    """#903 through Core as it runs."""
+    cfg = channel_service_cfg(channel_config, install, service_tg)
+    with closing(db.connect(cfg.core_db_path)) as conn:
+        conn.execute("DELETE FROM service_binding")
+    told = cfg.locale.service_text("service_bot_unbound")
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: told in sent_texts(fake_tg))
+
+
+@pytest.mark.parametrize("away", [False, True])
+async def test_an_owner_the_service_bot_knows_never_reads_that_it_does_not(
+    fake_tg, service_tg, install, channel_config, monkeypatch, away
+):
+    """The binding alone decides, at each start: another version before this one, or Telegram away, changes nothing."""
+    cfg = channel_service_cfg(channel_config, install, service_tg)
+    told = cfg.locale.service_text("service_bot_unbound")
+    with closing(db.connect(cfg.core_db_path)) as conn:
+        EventLog(conn).log("core_started", {"version": "0.0.1"})  # the one before an upgrade
+    if away:
+        service_tg.fail("getUpdates", status=502, description="Bad Gateway", times=1000)
+        service_tg.fail("sendMessage", status=502, description="Bad Gateway", times=1000)
+    started = "SELECT id FROM event_log WHERE kind='core_started'"
+    for number in (2, 3):  # two starts of Core
+        await channel_run_until(cfg, monkeypatch, fake_tg, lambda n=number: len(query(cfg, started)) == n)
+    assert told not in sent_texts(fake_tg) + sent_texts(service_tg)
+    assert query(cfg, "SELECT 1 FROM outbound WHERE idempotency_key LIKE 'service_bot_unbound%'") == []
 
 
 async def test_a_failing_service_loop_never_stops_intake(fake_tg, service_tg, install, monkeypatch, channel_config):

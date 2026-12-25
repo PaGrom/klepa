@@ -36,7 +36,7 @@ from .events import utc_now_iso
 from .instance import label, program_root
 from .keys import ensure_private_dir
 from .macos import _load
-from .upgrade_job import NEWS_NAME, STARTING_KEY, keep_news
+from .upgrade_job import NEWS_NAME, NEWS_WITH_RESUME, STARTING_KEY, keep_news
 from .watchdog import BRIEF_NAME, _send, note_planned_restart, send_to
 
 GATE_SECONDS = 600.0  # the new Core passes its start gate within ten minutes, or is rolled back
@@ -361,7 +361,12 @@ class _Owner:
         self.mark = brief.get("mark") if isinstance(brief, dict) else None
 
     def tell(self, key: str, **values: object) -> None:
-        """What cannot be sent is kept for Core (#841), which says it once it runs."""
+        """What cannot be sent is kept for Core (#841), which says it once it runs. So is what names a button."""
+        if key == NEWS_WITH_RESUME:
+            withdraw_starting(self.cfg)
+            with contextlib.suppress(OSError):  # else it is said here, without the button
+                keep_news(self.cfg, key, values, self.steps.clock())
+                return
         if self._send(key, **values):
             with contextlib.suppress(OSError):  # an older upgrade's is no news any more
                 (self.cfg.data_dir / NEWS_NAME).unlink(missing_ok=True)

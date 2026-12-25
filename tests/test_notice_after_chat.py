@@ -198,12 +198,12 @@ def test_a_payment_marked_is_told_though_the_bills_text_changed(chat):
 
 
 def test_a_thing_made_private_since_shows_nothing_of_itself(chat):
-    """The sender is told what their document did, not what somebody else made of it."""
+    """Nor that it was added (#788)."""
     filing(chat, CONCERT | EVENING)
     chat.conn.execute("UPDATE item SET created_by = 'member', updated_at = ?", (NOW + 50,))
     chat.conn.execute("UPDATE reminder SET recipients = '[\"member\"]', created_by = 'member'")
     texts = {who: text for who, text, _ in told(chat)}
-    assert texts[OWNER] == "Added: Concert at the hall"
+    assert OWNER not in texts
     assert "20.01 19:00" in texts[MEMBER]
 
 
@@ -365,8 +365,9 @@ def test_what_a_later_filing_did_after_the_chat_is_told(chat):
     chat.clock.now += 5
     extraction, run, _ = running(chat, {"id": concert, "date": "2027-01-21", "time": "20:30"})
     ends(chat, extraction, run)
-    [(_, text, _)] = told(chat)
-    assert "21.01 20:30" in text
+    [(_, text, buttons)] = told(chat)
+    assert "is now on 21 January at 20:30" in text
+    assert buttons == []  # they know the thing itself
 
 
 def test_a_later_filing_that_changes_nothing_brings_no_notice(chat):
