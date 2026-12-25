@@ -2482,6 +2482,25 @@ test("the archive's text is cut out of a request, whichever provider's, and noth
     assert.equal(withoutArchive(odd), odd);
 });
 
+test("a sent document's text is cut out of a person's message, and their own words and voice stay (#618)", () => {
+  const { served, noted } = JSON.parse(readFileSync(new URL("./served_case.json", import.meta.url), "utf8"));
+  assert.ok(served.includes("PLANTED") && !noted.includes("PLANTED"));
+  for (const kept of ["what is this?", "buy milk", "record ev1", "record ev3", "end of the photo"]) assert.ok(noted.includes(kept), kept);
+  const requests: ((text: string) => unknown)[] = [
+    (text) => ({ messages: [{ role: "user", content: text }] }),
+    (text) => ({ messages: [{ role: "user", content: [{ type: "text", text }, { type: "text", text: "x" }] }] }),
+    (text) => ({ input: [{ type: "message", role: "user", content: [{ type: "input_text", text }] }] }),
+  ];
+  for (const request of requests) {
+    assert.deepEqual(withoutArchive(request(served)), request(noted));
+    assert.deepEqual(withoutArchive(request(`${served}\n\n${served}`)), request(`${noted}\n\n${noted}`));
+    const plain = request("⟦end of the earlier messages⟧ hello");
+    assert.equal(withoutArchive(plain), plain);
+  }
+  const own = { messages: [{ role: "assistant", content: served }] }; // the model's own words are never changed
+  assert.equal(withoutArchive(own), own);
+});
+
 test("a flush and a review get none of the archive's text, and a person's turn all of it (#618)", async () => {
   const core = fakeCore((message) => {
     if (message.type === "prompt_built") return { ok: true, instruction: "I", tools_allow: ["klepa__get"] };

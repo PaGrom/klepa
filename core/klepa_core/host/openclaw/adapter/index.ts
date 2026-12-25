@@ -2621,10 +2621,19 @@ export function unmaskDeep(value: unknown, masker: Masker): unknown {
 const ARCHIVE = new Set(["klepa__get", "klepa__search", "klepa__view_page", "klepa__view_draft"]);
 export const ARCHIVE_STUB = "[klepa] from the archive: not shown here, and nothing to note. The archive keeps it";
 
-/** #618: a provider's request without what the archive gave: a note or a learned skill made of a stranger's letter
- *  would come back as Klepa's own knowledge. The call before it stays, with the record's id. For a memory flush and a
- *  Workshop review alone: the session keeps the text, so a person's next question about it needs no second look. A new
- *  object, or the same one when there was nothing. */
+// The text of a document somebody sent, between Core's marks (served.py), which no text can hold itself. A recording's
+// mark says "its transcript": a person's own voice stays, as their typed words do.
+const SENT = /(\u27e6[^\u27e6\u27e7]* \u00b7 (?:its text|the beginning of its text)[^\u27e6\u27e7]*:\u27e7\n)[^\u27e6\u27e7]*(\n\u27e6end of the [^\u27e6\u27e7]*\u27e7)/gu;
+
+function withoutSent(said: string): string {
+  return said.replace(SENT, (_all, begin: string, end: string) => begin + ARCHIVE_STUB + end);
+}
+
+/** #618: a provider's request without what the archive gave, by a tool or with the message a document came in: a note
+ *  or a learned skill made of a stranger's letter would come back as Klepa's own knowledge. The call, and the mark with
+ *  the file's name, stay with the record's id. For a memory flush and a Workshop review alone: the session keeps the
+ *  text, so a person's next question about it needs no second look. A new object, or the same one when there was
+ *  nothing. */
 export function withoutArchive(payload: unknown): unknown {
   if (!isRecord(payload)) return payload;
   const where = Array.isArray(payload.messages) ? "messages" : "input"; // OpenAI's Responses have their items there
@@ -2645,8 +2654,18 @@ export function withoutArchive(payload: unknown): unknown {
     if (item.type === "function_call_output" && calls.has(item.call_id)) return { ...item, output: ARCHIVE_STUB };
     const result = (block: unknown): block is Record<string, unknown> =>
       isRecord(block) && block.type === "tool_result" && calls.has(block.tool_use_id);
-    if (!blocks.some(result)) return item;
-    return { ...item, content: blocks.map((block) => (result(block) ? { ...block, content: ARCHIVE_STUB } : block)) };
+    if (item.role !== "user") return item;
+    if (typeof item.content === "string") {
+      const kept = withoutSent(item.content);
+      return kept === item.content ? item : { ...item, content: kept };
+    }
+    const content = blocks.map((block) => {
+      if (result(block)) return { ...block, content: ARCHIVE_STUB };
+      if (!isRecord(block) || typeof block.text !== "string") return block;
+      const kept = withoutSent(block.text);
+      return kept === block.text ? block : { ...block, text: kept };
+    });
+    return content.some((block, i) => block !== blocks[i]) ? { ...item, content } : item;
   });
   return items.some((item, i) => item !== said[i]) ? { ...payload, [where]: items } : payload;
 }
