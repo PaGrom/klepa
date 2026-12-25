@@ -516,6 +516,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_member_blocked": ("person",),
     "alert_restarted": (),
     "alert_silence": ("count",),
+    "alert_notes_gone": ("people",),
     "alert_repair_done": ("reason",),
     "alert_repair_gave_up": ("reason", "attempts"),
     "alert_voice_no_transcript": ("days", "until"),  # #392

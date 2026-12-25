@@ -1987,12 +1987,37 @@ what it remembers and learns per agent, so each member has an agent of their own
 - **When.** Core stores the indexes at its start, before it builds the gateway's table, so a new member has an agent
   from their first message. An install or a hold, which run before Core, read what Core stored; a member Core has not
   numbered yet has no binding until then.
-- **A workspace is never empty.** OpenClaw refuses every turn in a workspace that it finds empty or gone within a day of
-  having seen something in it ("This agent's workspace is missing"), and the person gets no answer. So each time Core
-  prepares the gateway's files, at its own start and at an install, it makes a `memory` folder in every agent's
-  workspace that has none; an empty one is enough (#969). It touches nothing that is there and makes nothing behind a
-  link; one it cannot make is a warning in Core's log, and the gateway starts for everybody else. A folder deleted
-  while the gateway runs comes back when Core next starts it or starts itself.
+- **A workspace is never empty (#969).** OpenClaw refuses every turn in a workspace that it finds empty or gone
+  within a day of having seen something in it. Its own text about it ("This agent's workspace is missing") is kept from
+  the person by the plugin, and of a turn Core started nobody hears at all. A `memory` folder is enough, an empty one
+  too, and OpenClaw needs no restart to see it.
+  - *Before the gateway starts,* and at an install, Core makes that folder in every agent's workspace that has none. It
+    touches nothing that is there and makes nothing behind a link. One it cannot make is a warning in Core's log, and
+    the gateway starts for everybody else.
+  - *While the gateway runs* Core looks every half a minute (`host/workspaces.py`), before it tells anybody that a
+    message was lost. A workspace OpenClaw would take for empty gets its folder back (`notes_folder_made` in the log),
+    and what was refused meanwhile is run once more. The member reads the answer and nothing else. The owner reads whose
+    notes are gone, once for each loss, and nothing when there were none. The last daily snapshot may still have them. A
+    restore puts back the notes that are missing, but it sets everything else back to that day as well.
+  - *How Core knows of a loss:* a small file beside the member's workspace (`host/seen-m<k>`) says that Core has seen a
+    note there. It goes once the owner is told. When Core starts, that file and no note left are a loss too, so what
+    was deleted while Klepa was stopped is told then, also when an install made the folder again, but not when a new
+    note was written before. Notes moved behind a link are no loss. A new member has no such
+    file, and no snapshot has it, so a restore on a new Mac is not taken for a loss. When the whole `host` folder is
+    deleted, nobody is told.
+
+```mermaid
+flowchart TD
+  E[a member's workspace is empty] --> R[OpenClaw refuses the turn,<br/>the person reads nothing]
+  R --> L{Core's look,<br/>every 30 s}
+  L --> F[the memory folder is made anew]
+  F --> O[one line to the owner,<br/>if there were notes]
+  F --> T{whose turn was it?}
+  T -->|OpenClaw's own: a text| S[after 15 s with no run of it<br/>the replay runs it]
+  T -->|Core's: a file, a press| G[at the next look: no prompt yet, and no other<br/>turn before it. It is started once more]
+  S --> A[the answer]
+  G --> A
+```
 - **What each is shown** (#621, `reference.shown_tools`). OpenClaw shows an agent all its tools in every turn, whatever
   the turn may call, and each costs its description. So a member's agent has what a person's turn and a reminder's words
   call, and `main` what the background jobs call (`BACKGROUND_TOOLS`): `write_week` or `save_text` is never shown to a

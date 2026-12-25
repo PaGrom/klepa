@@ -2219,6 +2219,74 @@ async def test_channel_a_photo_in_klepas_tab_is_answered_there(stand_args, fake_
         assert not query(live.cfg, "SELECT 1 FROM host_message WHERE kind = 'text'")
 
 
+async def test_channel_a_member_whose_notes_were_deleted_by_hand_is_answered(
+    stand_args, fake_model, tmp_path, monkeypatch
+):
+    """#969: OpenClaw runs no turn in a workspace it finds empty, neither its own nor one Core starts for a file. Core
+    makes the notes folder anew and has both messages answered. The member reads nothing else, the owner reads why.
+    Core looks only once OpenClaw had its time to refuse."""
+    from klepa_core.host.workspaces import Workspaces
+
+    look, real = {"on": True}, Workspaces.mend
+    monkeypatch.setattr(Workspaces, "mend", lambda self: real(self) if look["on"] else None)
+
+    def script(request):
+        if reading_of(request):
+            return read_the_page(request)
+        if "Find the facts of record" in request.human:
+            return fakemodel.Say("done")
+        for words in ("FIRST", "SECOND"):
+            if words in request.human:
+                return fakemodel.Say(f"ANSWER {words}")
+        return fakemodel.Say("ABOUT THE FILE" if re.search(r"record ev\w+", request.human) else "done")
+
+    fake_model.script = script
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        workspace = live.cfg.host_dir / f"workspace-m{standins.stored(live.cfg.core_db_path)['member']}"
+        said = lambda text: live.sent().count(text)  # noqa: E731
+        gone = lambda: events(live.cfg).count("notes_folder_made")  # noqa: E731
+        (workspace / "memory").mkdir(mode=0o700, exist_ok=True)
+        (workspace / "memory" / "2026-12-01.md").write_text("- the plumber comes on Friday\n")
+        await wait_until(lambda: workspace.with_name(workspace.name.replace("workspace", "seen")).exists(), timeout=60)
+        look["on"] = False
+        live.telegram.add_text(MEMBER, "FIRST")
+        await wait_until(lambda: said("ANSWER FIRST"), timeout=120)
+        shutil.rmtree(workspace)
+        live.telegram.add_text(MEMBER, "SECOND")
+        await wait_until(lambda: unanswered_texts(live) == 1, timeout=60)
+        await asyncio.sleep(10)
+        assert not said("ANSWER SECOND")
+        look["on"] = True
+        await wait_until(lambda: said("ANSWER SECOND"), timeout=150)
+        assert (gone(), (workspace / "memory").is_dir()) == (1, True)
+        assert "message_replayed" in events(live.cfg)
+        look["on"] = False
+        for path in workspace.iterdir():
+            shutil.rmtree(path) if path.is_dir() else path.unlink()
+        live.telegram.add_photo(MEMBER, page_photo("a receipt", "red"))
+        await wait_until(lambda: "file_turn_started" in events(live.cfg), timeout=180)
+        await asyncio.sleep(10)
+        assert not said("ABOUT THE FILE")
+        look["on"] = True
+        await wait_until(lambda: said("ABOUT THE FILE"), timeout=150)
+        runs = [row["run_id"] for row in query(live.cfg, "SELECT run_id FROM host_run r JOIN host_message m "
+                                               "ON m.id = r.host_message_id WHERE m.kind = 'attachment'")]  # fmt: skip
+        assert len(runs) == 2, runs
+        assert any(run.endswith("-again") for run in runs)
+        await asyncio.sleep(30)  # nothing is answered twice
+        assert [said(text) for text in ("ANSWER FIRST", "ANSWER SECOND", "ABOUT THE FILE")] == [1, 1, 1]
+        assert gone() == 2
+        assert live.cfg.locale.text("message_lost") not in live.sent()
+        no_notices(live)
+        name = next(m.name for m in live.cfg.members if m.person_id == "member")
+        line = live.cfg.locale.service_text("alert_notes_gone", people=name)
+        await wait_until(lambda: line in [sent["params"]["text"] for sent in live.alerts.sent], timeout=30)
+        assert [sent["params"]["text"] for sent in live.alerts.sent].count(
+            line
+        ) == 1  # the second time no note was lost
+
+
 @pytest.mark.parametrize(
     ("words", "gap"),
     [("the new contract", 0.0), ("the new contract", 0.15), ("add this too", 1.5)],
