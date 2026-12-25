@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
 import shutil
 import sqlite3
@@ -33,6 +34,11 @@ from .sandbox import ProcessingStopped
 MAX_ATTEMPTS = 3  # starts of one job; a crash in the middle of each is the original's fault
 KINDS = frozenset({"voice", "video", "pdf", "image", "document", "sheet", "text", "archive"})
 RECORDING_KINDS = frozenset({"voice", "video"})  # read by a worker of their own: a voice note never waits for a scan
+# A file is read, or waits its turn. One of a kind Core cannot read now is not among them: its program is missing, and
+# it waits for a start that has it, however long (#715). Its parameter: `being_read` of the kinds read now
+BEING_READ = (
+    "SELECT 1 FROM job WHERE state = 'running' OR (state = 'queued' AND kind IN (SELECT value FROM json_each(?)))"
+)
 IDLE_SECONDS = 60.0  # the worker looks at the queue at least this often, even without a wake-up
 _TEXT_SUFFIXES = frozenset({".txt", ".md", ".csv"})
 _TEXT_TYPES = frozenset({"text/plain", "text/markdown", "text/csv"})
@@ -63,6 +69,10 @@ _SHEET_TYPES = frozenset(
         "application/vnd.oasis.opendocument.spreadsheet",
     }
 )
+
+
+def being_read(kinds: Collection[str]) -> str:
+    return json.dumps(sorted(kinds))
 
 
 def job_kind(kind: str, mime: str | None, name: str | None) -> str | None:

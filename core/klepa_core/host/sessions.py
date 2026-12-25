@@ -12,6 +12,7 @@ the person's next message to create it as theirs.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import sqlite3
 import threading
@@ -25,6 +26,7 @@ from zoneinfo import ZoneInfo
 
 from ..aio import sleep_or_stop
 from ..events import EventLog
+from ..processing.jobs import BEING_READ, KINDS, being_read
 from . import runtime as rt
 from .gatewaycall import GatewayCallError
 from .ledger import LOOKBACK_SECONDS
@@ -274,12 +276,17 @@ def _delete_listed(
     return True
 
 
+# a chat's key, its sessions to delete, whether the rest is due, and a last look: None when that says no
+NightlyRemake = Callable[[str, Collection[str], bool, Callable[[], bool]], Awaitable[bool | None]]
+
+
 class SessionPruner:
     """People's sessions, forgotten in the gateway once a week at night: the model forgets the last few turns, and
     everything stays findable through Core. `members`: each person's Telegram id and session key. `made`: the
     sessions a gateway call created (#766). A person's among them is due at once, and `remake` takes it, with the chat's
     others when the week is over, once nothing of theirs waits: a message Core started itself in the empty place would
-    create it as the gateway's again. `keeps`: something was forgotten for that person, so nothing of theirs is deleted:
+    create it as the gateway's again. It asks that once more when its turn has come (#778). `readable`: the kinds of
+    file Core reads now. `keeps`: something was forgotten for that person, so nothing of theirs is deleted:
     the reset after the forget would go with the session, and earlier messages could come back (#627)."""
 
     def __init__(
@@ -293,10 +300,11 @@ class SessionPruner:
         ready: Callable[[], bool] = lambda: True,
         clock: Callable[[], float] = time.time,
         made: Callable[[], Awaitable[set[str]]] | None = None,
-        remake: Callable[[str, Collection[str], bool], Awaitable[bool]] | None = None,
+        remake: NightlyRemake | None = None,
+        readable: Callable[[], Collection[str]] = lambda: KINDS,
         keeps: Callable[[str], bool] = lambda person: False,
     ) -> None:
-        self.made, self.remake, self.keeps = made, remake, keeps
+        self.made, self.remake, self.keeps, self.readable = made, remake, keeps, readable
         self.tz = ZoneInfo(timezone)
         self.events = events
         self.ready = ready
@@ -310,6 +318,7 @@ class SessionPruner:
             return  # a catch-up in the daytime: a person may be mid-conversation (the final review's I2)
         if not self.ready():
             return  # the gateway is not running: the next night
+        began = self.clock()
         made = await self.made() if self.made is not None and self.remake is not None else set()
         for person, (telegram_id, key) in self.members.items():
             name = f"session_forgotten:{person}"
@@ -319,7 +328,11 @@ class SessionPruner:
             if self._live(telegram_id):
                 continue  # the person is talking: the next night
             if theirs and self.remake is not None and self._quiet(telegram_id):
-                done = await self.remake(key, theirs, due)
+                still = functools.partial(self._unused, telegram_id, began)
+                done = await self.remake(key, theirs, due, still)
+                if done is None:  # somebody just used it: the next night, its week too
+                    self.events.log("session_remake_waits", {"person": person})
+                    continue
             elif due:
                 done = await self.forget(key)
             else:
@@ -341,10 +354,18 @@ class SessionPruner:
         found = self.conn.execute(
             "SELECT 1 FROM host_message WHERE chat_id = ? AND created_at > ? AND answered_at IS NULL "
             "AND cancelled_at IS NULL AND missed_at IS NULL AND joined_to IS NULL "
-            "UNION ALL SELECT 1 FROM job WHERE state IN ('queued', 'running') LIMIT 1",
-            (telegram_id, self.clock() - LOOKBACK_SECONDS),
+            f"UNION ALL {BEING_READ} LIMIT 1",
+            (telegram_id, self.clock() - LOOKBACK_SECONDS, being_read(self.readable())),
         ).fetchone()
         return found is None
+
+    def _unused(self, telegram_id: int, since: float) -> bool:
+        """Still quiet, and no message came since the job began, answered or not."""
+        came = self.conn.execute(
+            "SELECT 1 FROM host_message WHERE chat_id = ? AND MAX(created_at, COALESCE(spooled_at, 0)) >= ? LIMIT 1",
+            (telegram_id, since),
+        ).fetchone()
+        return came is None and self._quiet(telegram_id)
 
     def _live(self, telegram_id: int) -> bool:
         return (

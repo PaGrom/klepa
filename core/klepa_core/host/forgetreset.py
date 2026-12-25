@@ -31,7 +31,7 @@ from ..aio import sleep_or_stop
 from ..db import transaction
 from ..events import EventLog
 from .ledger import LOOKBACK_SECONDS, RESET
-from .sessions import Begun, chat_keys
+from .sessions import Begun, NightlyRemake, chat_keys
 
 if TYPE_CHECKING:
     from ..alerts import Alerts
@@ -318,13 +318,18 @@ class ForgetReset:
 
         return one
 
-    def remade(self, remake: Remake) -> Callable[[str, Collection[str], bool], Awaitable[bool]]:
+    def remade(self, remake: Remake) -> NightlyRemake:
         """The nightly job's delete of the sessions a gateway call made (#766), `made`; with `others` the week is over
         and the rest of the chat is reset. Each is written down before it is deleted, and nothing is once something was
-        forgotten."""
+        forgotten. `still`: asked under the lock, in one step with the hold; None when somebody used the chat while this
+        waited (#778)."""
 
-        async def one(key: str, made: Collection[str], others: bool) -> bool:
+        async def one(
+            key: str, made: Collection[str], others: bool, still: Callable[[], bool] = lambda: True
+        ) -> bool | None:
             async with self.lock:
+                if not still():
+                    return None
                 agent = self._agent_of(key)
                 if agent is None:
                     return (await remake(key, made, others)).how != "failed"

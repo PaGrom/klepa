@@ -23,6 +23,7 @@ from klepa_core.processing.sandbox import (
     DENIED_SERVICES,
     OUTPUT_TAIL,
     SHARED_FOLDERS,
+    SYSTEM_DATA,
     ProcessingStopped,
     ProcessingTimeout,
     Sandbox,
@@ -222,7 +223,7 @@ def test_an_installations_sandbox_hides_its_private_folders_and_reads_what_reade
     processing = processing_config(tmp_path)
     data, documents = tmp_path / "data", tmp_path / "documents"
     sandbox = sandbox_for(processing, (data, documents))
-    assert {Path.home(), data, documents, user_folder(), *SHARED_FOLDERS} == set(sandbox.hidden)
+    assert {Path.home(), data, documents, user_folder(), *SHARED_FOLDERS, *SYSTEM_DATA} == set(sandbox.hidden)
     assert sandbox.private == (data, documents)  # hidden again after the readable ones
     assert {processing.whisper, processing.whisper_model, processing.pdftoppm, Path(sys.prefix)} <= set(
         sandbox.readable
@@ -460,3 +461,92 @@ def test_a_folder_counts_what_it_takes_and_not_what_it_says(tmp_path):
             assert usage(tmp_path, 100)[1] > 100
         finally:
             closed.chmod(0o700)
+
+
+LOOK_AT_OTHERS = """
+import ctypes, sys
+libc = ctypes.CDLL(None)
+def sysctl(*name):
+    size, out = ctypes.c_size_t(1 << 20), ctypes.create_string_buffer(1 << 20)
+    failed = libc.sysctl((ctypes.c_int * len(name))(*name), len(name), out, ctypes.byref(size), None, 0)
+    return b"" if failed else out.raw[: size.value]
+pid = int(sys.argv[1])
+started = sysctl(1, 49, pid)
+print("arguments", b"ARGMARK" in started)
+print("environment", b"ENVMARK" in started)
+print("processes", bool(sysctl(1, 14, 0)))
+out = ctypes.create_string_buffer(1 << 16)
+print("info", libc.proc_pidinfo(pid, 3, ctypes.c_uint64(0), out, len(out)) > 0)
+"""
+
+
+@pytest.mark.parametrize("gpu", [False, True])
+def test_a_reader_learns_nothing_of_other_processes(sandbox, gpu):
+    """What a program was started with is there to read for every program of the same user, and a key may stand in it.
+    The other one is no program of Apple's: of those macOS itself shows nothing."""
+    boxed, job = sandbox
+    waits = "print(flush=True); import time; time.sleep(60)"
+    other = subprocess.Popen(
+        [os.path.realpath(sys._base_executable), "-I", "-c", waits, "ARGMARK"],
+        env={"KEY": "ENVMARK"},
+        stdout=subprocess.PIPE,
+    )
+    try:
+        other.stdout.readline()  # it runs
+        look = [PYTHON, "-c", LOOK_AT_OTHERS, str(other.pid)]
+        seen = subprocess.run(look, capture_output=True, text=True, check=True).stdout.split()
+        assert set(seen[1::2]) == {"True"}, "outside the sandbox all of it is there"
+        result = asyncio.run(boxed.run(look, job, timeout=30, gpu=gpu))
+    finally:
+        other.kill()
+        other.wait()
+        other.stdout.close()
+    assert result.returncode == 0, result.stderr
+    assert set(result.stdout.split()[1::2]) == {"False"}, result.stdout
+
+
+def test_an_installations_readers_see_no_other_programs_data(tmp_path):
+    sandbox = sandbox_for(processing_config(tmp_path), ())
+    job = tmp_path / "jobs" / "1"
+    job.mkdir(parents=True)
+    code = (
+        "import os, sys\n"
+        "for folder in sys.argv[1:]:\n"
+        "    try:\n        os.listdir(folder); print('open')\n"
+        "    except FileNotFoundError:\n        print('none')\n"
+        "    except PermissionError:\n        print('closed')\n"
+    )
+    closed = ["/Applications", "/Library", "/private/var/db", "/opt/homebrew/var", "/opt/homebrew/etc"]
+    needed = ["/Library/Fonts", "/private/var/db/timezone", "/opt/homebrew/etc/fonts"]
+    result = asyncio.run(sandbox.run([PYTHON, "-c", code, *closed, *needed], job, timeout=30))
+    answers = result.stdout.split()
+    assert "open" not in answers[: len(closed)], result.stdout + result.stderr
+    assert answers[:3] == ["closed"] * 3
+    assert "closed" not in answers[len(closed) :]
+
+
+def test_a_reader_reaches_no_service_of_macos_unless_it_needs_the_gpu(sandbox):
+    boxed, job = sandbox
+    code = (
+        "import ctypes\nlibc = ctypes.CDLL(None)\nport = ctypes.c_uint()\n"
+        "bootstrap = ctypes.c_uint.in_dll(libc, 'bootstrap_port')\n"
+        "print(libc.bootstrap_look_up(bootstrap, b'com.apple.system.notification_center', ctypes.byref(port)))\n"
+    )
+    argv = [PYTHON, "-c", code]
+    assert asyncio.run(boxed.run(argv, job, timeout=30)).stdout.strip() == "1100"  # not permitted
+    assert asyncio.run(boxed.run(argv, job, timeout=30, gpu=True)).stdout.strip() == "0"
+
+
+@pytest.mark.parametrize("gpu", [False, True])
+def test_launchd_tells_a_reader_nothing_of_the_users_jobs(sandbox, gpu):
+    """Its answer has every job's arguments and environment, and it goes past the rule for services (#986, review)."""
+    boxed, job = sandbox
+    ask = ["/bin/launchctl", "print", f"user/{os.getuid()}"]
+    if subprocess.run(ask, capture_output=True).returncode:
+        pytest.skip("launchd has no such domain here")
+    assert asyncio.run(boxed.run(ask, job, timeout=30, gpu=gpu)).returncode != 0
+
+
+def test_a_reader_counts_no_processes(sandbox):
+    code = "import ctypes; print(ctypes.CDLL(None).proc_listallpids(None, 0) > 0)"
+    assert run(sandbox, code).stdout.strip() == "False"
