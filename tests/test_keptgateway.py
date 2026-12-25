@@ -315,7 +315,7 @@ async def test_slow_once():
     await start("slow", "the start was SLOW", 1)
 
 async def test_never_up():
-    await start("never", "the start FAILED", 9)
+    await start("never", "the start was SLOW", 9)
 
 async def test_wrong():
     await start("wrong", "", 0)

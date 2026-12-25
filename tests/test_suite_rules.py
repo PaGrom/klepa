@@ -17,6 +17,8 @@ def test_the_live_suites_refuse_to_run_in_parallel():
     assert live_suite_refusal(live, 2) is None
     assert live_suite_refusal({"KLEPA_TEST_PROCESSORS": "/model.bin"}, 4)
     assert live_suite_refusal({**live, "KLEPA_TEST_PROCESSORS": "/model.bin"}, 2)
+    assert live_suite_refusal({**live, "KLEPA_TEST_BESIDE": "1"}, 4)
+    assert live_suite_refusal({**live, "KLEPA_TEST_BESIDE": "1"}, 2) is None
     assert live_suite_refusal(live, 0) is None
     assert live_suite_refusal(live, None) is None
     assert live_suite_refusal({}, "auto") is None
@@ -37,7 +39,9 @@ def test_agents_a_live_run_left_behind_fail_the_run():
     from helpers import agents_left_behind, agents_of_run
 
     mine, anothers = f"{agents_of_run()}ab12cd34", "klepa.gateway.test-another-ab12cd34"
-    assert agents_left_behind(f"123\t0\t{mine}\n-\t0\tklepa.core\n9\t0\t{anothers}\n") == [mine]
+    listed = f"123\t0\t{mine}\n-\t0\tklepa.core\n9\t0\t{anothers}\n"
+    assert agents_left_behind(listed) == [mine]
+    assert agents_left_behind(listed, "klepa.gateway.test-") == [mine, anothers]
     assert agents_left_behind("-\t0\tklepa.core\n-\t0\tklepa.gateway\n") == []
 
 

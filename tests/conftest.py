@@ -267,8 +267,8 @@ STARTED_AGAIN = "started again"
 
 
 def pytest_runtest_protocol(item, nextitem):
-    """A live test whose gateway did not come up has checked nothing of its own yet: it runs once more, and the run's
-    last line counts it (#834). Any other failure, and a second start that fails, stands."""
+    """A live test whose gateway was too slow to come up has checked nothing of its own yet: it runs once more, and the
+    run's last line counts it (#834). Any other failure, and a second start that is too slow, stands."""
     if not os.environ.get("KLEPA_TEST_RUNTIME"):
         return None
     where = {"nodeid": item.nodeid, "location": item.location}
@@ -280,6 +280,7 @@ def pytest_runtest_protocol(item, nextitem):
     for report in reports:
         if again and report.when == "call":
             report.outcome = STARTED_AGAIN
+            dict(report.user_properties).get("spent", {})["again"] = True
         item.ihook.pytest_runtest_logreport(report=report)
     if again:
         runtestprotocol(item, nextitem=nextitem)
@@ -321,9 +322,10 @@ def pytest_terminal_summary(terminalreporter):
     ]
     again = terminalreporter.stats.get(STARTED_AGAIN, [])
     if again:
-        terminalreporter.section("tests run again: their gateway did not come up")
+        terminalreporter.section("tests run again: their gateway was too slow to come up")
         for report in again:
             terminalreporter.line(f"{report.nodeid}: {report.not_up}")
+            terminalreporter.line(report.capstdout)  # what Core and the gateway did (keptgateway.tell)
     if spent:
         from keptgateway import table
 
@@ -340,8 +342,11 @@ def pytest_sessionfinish(session, exitstatus):
         return
     listed = subprocess.run(["launchctl", "list"], capture_output=True, text=True, check=False).stdout
     left = agents_left_behind(listed)
+    writer = session.config.get_terminal_writer()
+    others = [label for label in agents_left_behind(listed, "klepa.gateway.test-") if label not in left]
+    if others:
+        writer.line(f"gateways of another run beside this one, or of one that was killed: {', '.join(others)}")
     if left:
-        writer = session.config.get_terminal_writer()
         writer.line(
             f"live tests left these agents loaded: {', '.join(left)}. Each takes some 700 MB; unload it:", red=True
         )

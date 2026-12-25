@@ -55,7 +55,7 @@ STAYS = {"host", "keys"}  # of the data folder: the gateway's own, and the key t
 QUIET_SECONDS = 1.0  # nothing under way for this long: the plugin's last word to Core is through
 SETTLE_SECONDS = 15.0
 STARTS_AT_ONCE = 2
-TURNS = Path(tempfile.gettempdir()) / "klepa-test-starts"  # one place for this Mac: two live runs may go side by side
+TURNS = Path(f"/tmp/klepa-test-starts-{os.getuid()}")  # one for this Mac, whatever TMPDIR a live run has
 LIVE_FILES = ("test_gateway_live.py", "test_modules_live.py", "test_websearch_live.py")  # those on this stand
 
 
@@ -79,7 +79,7 @@ class KeptGateway:
 
 
 class NotUp(AssertionError):
-    """The stand's gateway did not come up, so the test proved nothing yet: it is run once more (conftest.py)."""
+    """The stand's gateway was too slow to come up, so the test proved nothing yet: it runs once more (conftest.py)."""
 
 
 # where the time of the running test went, for the table at the end of a live run (conftest.py)
@@ -120,6 +120,7 @@ def table(tests: list[tuple[str, float, dict[str, Any]]]) -> list[str]:
     for name, seconds, spent in [everything, *sorted(tests, key=lambda test: -test[1])]:
         numbers = "".join(f"{spent.get(phase, 0.0):9.0f}" for phase in PHASES)
         whose = {True: "kept", False: "own", None: ""}[spent.get("kept")]
+        name += "  (its first start)" if spent.get("again") else ""
         left = f"  (left none: {spent['left']})" if spent.get("left") else ""
         lines.append(f"{seconds:6.0f}{numbers}  {whose:4}  {name}{left}")
     waits = sorted(wait for _, _, spent in tests for wait in spent.get("to the model", ()))

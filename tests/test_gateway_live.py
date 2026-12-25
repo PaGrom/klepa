@@ -61,7 +61,7 @@ from klepa_core.host.adapter import AdapterServer
 from klepa_core.host.forgetsearch import SEARCH_OFF
 from klepa_core.host.instruction import BACKGROUND_TOOLS, MODULE, REMINDER_TOOLS, TOOLS, answer_now_part
 from klepa_core.host.served import RUNTIME_CARRIER as CARRIER
-from klepa_core.host.supervisor import HostTiming
+from klepa_core.host.supervisor import NOT_UP, HostTiming
 
 log = logging.getLogger(__name__)
 # Core's limits for a start are a family's: one gateway on a Mac that is not at work. The suite starts several beside
@@ -330,7 +330,10 @@ async def ready(live):
 @pytest.mark.smoke
 async def test_the_real_gateway_passes_the_gate_and_answers_with_cores_text(stand_args):
     async with stand(stand_args, None, timing=HostTiming()) as live:
-        await ready(live)
+        try:
+            await ready(live)
+        except keptgateway.NotUp as slow:  # what this test is to show: it does not run again
+            raise AssertionError(str(slow)) from None
         assert [state["state"] for state in live.states()] == ["RUNNING"]  # at once, within a family's limits
         assert live.agent().process is not None
         live.telegram.add_text(MEMBER, "hello")
@@ -1918,8 +1921,8 @@ async def test_channel_stays_stopped_until_the_gate_then_opens(stand_args, fake_
 
 # ---- channel mode (v3 phase 1b-2): a person's text is a ledger row; OpenClaw's run of it answers and closes it ----
 async def channel_open(live):
-    """The first start is over. One still coming up is waited for as long as Core itself does; one that Core gave up is
-    not. Either way the failure says which it was (#834)."""
+    """The first start is over. One still coming up is waited for as long as Core itself does. After that it is SLOW, as
+    one is that Core gave up only for its time: the test runs again (#834). Any other end of a start is a failure."""
     begun = asyncio.get_running_loop().time()
     over = lambda: "channel_opened" in events(live.cfg) or live.state() == "STOPPED" or live.core.done()  # noqa: E731
     with contextlib.suppress(AssertionError):
@@ -1927,9 +1930,9 @@ async def channel_open(live):
     took = asyncio.get_running_loop().time() - begun
     if "channel_opened" not in events(live.cfg):
         states = json.dumps(live.states())
-        if over():
-            raise keptgateway.NotUp(f"the start FAILED after {took:.0f} s: {states}")
-        raise keptgateway.NotUp(f"the start was SLOW: still coming up after {took:.0f} s: {states}")
+        if live.core.done() or (live.state() == "STOPPED" and live.states()[-1]["reason"] not in NOT_UP):
+            raise AssertionError(f"the start FAILED after {took:.0f} s: {states}")
+        raise keptgateway.NotUp(f"the start was SLOW: not up after {took:.0f} s: {states}")
     await wait_until(lambda: "getUpdates" in live.telegram.calls, timeout=30)
 
 
