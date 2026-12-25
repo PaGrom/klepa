@@ -57,7 +57,7 @@ from klepa_core.host import memoryassets, reference, sessions, standins
 from klepa_core.host import runtime as rt
 from klepa_core.host.adapter import AdapterServer
 from klepa_core.host.forgetsearch import SEARCH_OFF
-from klepa_core.host.instruction import BACKGROUND_TOOLS, MODULE, REMINDER_TOOLS, TOOLS
+from klepa_core.host.instruction import BACKGROUND_TOOLS, MODULE, REMINDER_TOOLS, TOOLS, answer_now_part
 from klepa_core.host.served import RUNTIME_CARRIER as CARRIER
 from klepa_core.host.supervisor import HostTiming
 
@@ -2802,7 +2802,7 @@ async def test_channel_an_answer_said_with_the_change_goes_out_only_when_all_was
         asked = next((words for words in steps if request.human.endswith(words)), None)
         if asked is None or request.tool_results:
             return fakemodel.Say(f"ANSWER to {request.human}")
-        said = fakemodel.Call("say", {"text": f"SAID to {asked}, member2 Surname2"})
+        said = fakemodel.Call("answer_now", {"text": f"SAID to {asked}, member2 Surname2"})
         if asked == "one change":  # before its change: OpenClaw waits for the whole step. The text beside is not sent
             return fakemodel.Calls([said, *steps[asked]], text="BESIDE")
         return fakemodel.Calls([*steps[asked], said])
@@ -2840,9 +2840,11 @@ async def test_channel_an_answer_said_with_the_change_goes_out_only_when_all_was
             results = {message.get("tool_call_id"): fakemodel.text_of(message["content"]) for message in earlier}
             for calls in (message["tool_calls"] for message in earlier if message.get("tool_calls")):
                 said = [
-                    json.loads(call["function"]["arguments"]) for call in calls if call["function"]["name"] == "say"
+                    json.loads(call["function"]["arguments"])
+                    for call in calls
+                    if call["function"]["name"] == "answer_now"
                 ]
-                others = [results[call["id"]] for call in calls if call["function"]["name"] != "say"]
+                others = [results[call["id"]] for call in calls if call["function"]["name"] != "answer_now"]
                 if said:
                     asked = said[0]["text"].removeprefix("SAID to ").split(",")[0]
                     known[asked] = all('"as_asked": true' in result for result in others)
@@ -2853,10 +2855,33 @@ async def test_channel_an_answer_said_with_the_change_goes_out_only_when_all_was
         no_notices(live)
 
 
+async def test_channel_a_change_with_no_answer_beside_it_is_told_that_it_could_have_one(stand_args, fake_model):
+    """#789: the real model did not use the tool. What it is shown: the tool with its words, in a turn told to call it,
+    and a hint under the change that could have had it. The answer called alone after that goes out like any other."""
+    said = fakemodel.Call("answer_now", {"text": "SAID after the change"})
+    fake_model.script = lambda request: said if request.tool_results else plan_call("Dentist")
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        live.telegram.add_text(MEMBER, "the dentist")
+        await wait_until(lambda: live.sent(), timeout=90)
+        await asyncio.sleep(3)
+        assert live.sent() == ["SAID after the change"]
+        first, second = [request for request in fake_model.requests if request.human.endswith("the dentist")]
+        assert "answer_now" in first.tools
+        assert "Your whole answer, in the same step as the changes" in first.body
+        assert answer_now_part().strip() in first.system
+        [result] = second.tool_results
+        assert '"as_asked": true' in result
+        assert "Next time call answer_now in the same step" in result
+        assert "Confirm it" not in result
+        assert query(live.cfg, "SELECT COUNT(*) AS n FROM item")[0]["n"] == 1
+        no_notices(live)
+
+
 async def test_channel_an_answer_said_with_the_change_that_telegram_refuses_is_given_once_more(stand_args, fake_model):
     """#789, as #304 for an ordinary answer: the replay makes its change no second time, and its words go out."""
     fake_model.script = lambda request: fakemodel.Calls(
-        [plan_call("Dentist"), fakemodel.Call("say", {"text": f"SAID to {request.human[-10:]}"})]
+        [plan_call("Dentist"), fakemodel.Call("answer_now", {"text": f"SAID to {request.human[-10:]}"})]
     )
     async with channel_stand(stand_args, fake_model) as live:
         await channel_open(live)

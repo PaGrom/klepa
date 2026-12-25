@@ -43,6 +43,7 @@ from . import asked
 from .agents import MAIN
 from .forgetsearch import SEARCH_OFF
 from .instruction import (
+    ANSWER_NOW,
     ARRANGE_TOOLS,
     EXTRACTOR_TOOLS,
     FILING_TOOLS,
@@ -55,9 +56,9 @@ from .instruction import (
     READER_TOOLS,
     REMINDER_TOOLS,
     REVIEW_TOOLS,
-    SAY,
     TOOLS,
     WEEK_TOOLS,
+    answer_now_part,
     arrange_instruction,
     extractor_instruction,
     filing_instruction,
@@ -559,10 +560,11 @@ class AdapterServer:
             }
         recent = self.recent.block(sender_id) if self.recent is not None else ""  # 1b-6
         replayed = REPLAYED_SENDER if run_id.startswith(REPLAY_PREFIX) else ""  # #577
-        searching = modules = ""
+        answering = searching = modules = ""
         own = self._own_turn(run_id, sender_id, message) if run is RunKind.MEMBER else None
         if own is not None:
-            extra.append(SAY)
+            answering = answer_now_part()
+            extra.append(ANSWER_NOW)
         if own is not None and self._offer_search(run_id, own):
             searching = web_search_part()
             extra.append(WEB_SEARCH)
@@ -571,6 +573,7 @@ class AdapterServer:
         return {
             "ok": True,
             "instruction": self.instruction
+            + answering
             + searching
             + modules
             + self._habits(sender_id)

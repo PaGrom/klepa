@@ -24,9 +24,10 @@ import {
   HOOKS,
   NOTICES,
   Retries,
+  NEXT_TIME,
   NOT_SAID,
   SAID_IF,
-  SAY,
+  ANSWER_NOW,
   Spool,
   TOOL_DOMAIN,
   withoutArchive,
@@ -2073,14 +2074,14 @@ test("the klepa press handler is registered", () => {
 });
 
 /** A step of the model's as OpenClaw stores it, and what the plugin makes of each call's result. */
-function sayStep(hooks: ReturnType<typeof hookHandlers>, calls: [string, string][], sessionKey = "agent:m1:one") {
+function answerStep(hooks: ReturnType<typeof hookHandlers>, calls: [string, string][], sessionKey = "agent:m1:one") {
   const content = calls.map(([id, name]) => ({ type: "toolCall", id, name, arguments: {} }));
   hooks.before_message_write({ message: { role: "assistant", content } }, { sessionKey });
   const reply = { ok: true, sourceReply: { text: "Done." } };
   return (id: string, answer: unknown, isError = false): Record<string, unknown> => {
     const [, toolName] = calls.find(([call]) => call === id)!;
-    const text = toolName === SAY ? SAID_IF : typeof answer === "string" ? answer : JSON.stringify(answer);
-    const result = { content: [{ type: "text", text }], details: toolName === SAY ? reply : {} };
+    const text = toolName === ANSWER_NOW ? SAID_IF : typeof answer === "string" ? answer : JSON.stringify(answer);
+    const result = { content: [{ type: "text", text }], details: toolName === ANSWER_NOW ? reply : {} };
     const out = toolResult({ toolCallId: id, toolName, isError, result }, { sessionKey }) as { result: Record<string, unknown> } | undefined;
     return out?.result ?? result;
   };
@@ -2088,10 +2089,10 @@ function sayStep(hooks: ReturnType<typeof hookHandlers>, calls: [string, string]
 const ASKED = { as_asked: true, status: "planned" };
 const WITHHELD = { content: [{ type: "text", text: NOT_SAID }], details: { ok: true } };
 
-test("a change done as asked beside `say` is terminal, and `say` keeps its words (#789)", () => {
+test("a change done as asked beside `answer_now` is terminal, and `answer_now` keeps its words (#789)", () => {
   const { hooks, cleanup } = sending();
   try {
-    const result = sayStep(hooks, [["say-a1", "klepa__plan"], ["say-a2", "klepa__offer_answers-2"], ["say-a3", SAY]]);
+    const result = answerStep(hooks, [["say-a1", "klepa__plan"], ["say-a2", "klepa__offer_answers-2"], ["say-a3", ANSWER_NOW]]);
     assert.equal(result("say-a1", ASKED).terminate, true);
     assert.equal(result("say-a2", ASKED).terminate, true); // under a later name too (#766)
     assert.deepEqual(result("say-a3", "").details, { ok: true, sourceReply: { text: "Done." } });
@@ -2112,40 +2113,84 @@ test("what was not done as asked is never terminal (#789)", () => {
       [{ items: [ASKED] }, false],
     ];
     others.forEach(([answer, isError], n) => {
-      const result = sayStep(hooks, [[`say-b${n}`, "klepa__plan"], [`say-c${n}`, "klepa__drop"], [`say-d${n}`, SAY]]);
+      const result = answerStep(hooks, [[`say-b${n}`, "klepa__plan"], [`say-c${n}`, "klepa__drop"], [`say-d${n}`, ANSWER_NOW]]);
       assert.equal(result(`say-b${n}`, ASKED).terminate, true);
       assert.equal(result(`say-c${n}`, answer, isError).terminate, undefined, JSON.stringify(answer));
     });
     // a tool of OpenClaw's own, whatever its result says
-    assert.equal(sayStep(hooks, [["say-e1", "memory_get"], ["say-e2", SAY]])("say-e1", ASKED).terminate, undefined);
+    assert.equal(answerStep(hooks, [["say-e1", "memory_get"], ["say-e2", ANSWER_NOW]])("say-e1", ASKED).terminate, undefined);
   } finally {
     cleanup();
   }
 });
 
-test("without one `say` in its step a change ends nothing: the run would end in silence (#789)", () => {
+test("without one `answer_now` in its step a change ends nothing: the run would end in silence (#789)", () => {
   const { hooks, cleanup } = sending();
   try {
     const plan: [string, string] = ["call_0", "klepa__plan"];
-    assert.equal(sayStep(hooks, [plan])("call_0", ASKED).terminate, undefined);
+    assert.equal(answerStep(hooks, [plan])("call_0", ASKED).terminate, undefined);
     // a provider that numbers its calls anew in each step
-    assert.equal(sayStep(hooks, [plan, ["call_1", SAY]])("call_0", ASKED).terminate, true);
-    assert.equal(sayStep(hooks, [plan])("call_0", ASKED).terminate, undefined);
+    assert.equal(answerStep(hooks, [plan, ["call_1", ANSWER_NOW]])("call_0", ASKED).terminate, true);
+    assert.equal(answerStep(hooks, [plan])("call_0", ASKED).terminate, undefined);
     // and in each conversation: another person's step at the same time says something
-    const mine = sayStep(hooks, [plan]);
-    sayStep(hooks, [plan, ["call_1", SAY]], "agent:m2:one");
+    const mine = answerStep(hooks, [plan]);
+    answerStep(hooks, [plan, ["call_1", ANSWER_NOW]], "agent:m2:one");
     assert.equal(mine("call_0", ASKED).terminate, undefined);
-    const two = sayStep(hooks, [["say-g1", SAY], ["say-g2", SAY], ["say-g3", "klepa__plan"]]); // two answers to one message
+    const two = answerStep(hooks, [["say-g1", ANSWER_NOW], ["say-g2", ANSWER_NOW], ["say-g3", "klepa__plan"]]); // two answers to one message
     assert.deepEqual([two("say-g1", ""), two("say-g2", "")], [WITHHELD, WITHHELD]);
     assert.equal(two("say-g3", ASKED).terminate, undefined);
-    const unseen = { toolCallId: "say-h1", toolName: SAY, result: { content: [], details: { sourceReply: { text: "x" } } } };
+    const unseen = { toolCallId: "say-h1", toolName: ANSWER_NOW, result: { content: [], details: { sourceReply: { text: "x" } } } };
     assert.deepEqual(toolResult(unseen, { sessionKey: "agent:m1:one" }), { result: WITHHELD });
   } finally {
     cleanup();
   }
 });
 
-test("`say` is registered with its middleware, and a gateway without them only answers a step later (#789)", async () => {
+test("a change that went as asked with no answer beside it says so once a run, where the tool is (#789)", async () => {
+  const listed: Record<string, string[]> = { "miss-1": ["klepa__plan", ANSWER_NOW], "miss-2": ["klepa__plan"], "miss-3": [ANSWER_NOW] };
+  const core = fakeCore((m) => ({ ok: true, instruction: "I", tools_allow: listed[String(m.run_id)] ?? [] }));
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, { masker: tableMasker() });
+    for (const runId of Object.keys(listed)) await hooks.before_prompt_build({}, { runId });
+    const sessionKey = "agent:m1:miss";
+    const step = (...calls: [string, string][]) => {
+      const content = calls.map(([id, name]) => ({ type: "toolCall", id, name, arguments: {} }));
+      hooks.before_message_write({ message: { role: "assistant", content } }, { sessionKey });
+    };
+    const told = (runId: string | undefined, id: string, answer: unknown = ASKED, isError = false, toolName = "klepa__plan") => {
+      const result = { content: [{ type: "text", text: JSON.stringify(answer) }], details: {} };
+      return toolResult({ toolCallId: id, toolName, isError, result }, { sessionKey, runId }) as
+        | { result: { content: { text: string }[]; terminate?: boolean } }
+        | undefined;
+    };
+    // an answer there would have stayed: a look beside the change, or two answers, which say so themselves
+    step(["miss-g", "klepa__plan"], ["miss-h", "klepa__matters"]);
+    assert.equal(told("miss-1", "miss-g"), undefined);
+    step(["miss-g", "klepa__plan"], ["miss-h", "memory_search"]);
+    assert.equal(told("miss-1", "miss-g"), undefined);
+    step(["miss-g", "klepa__plan"], ["miss-h", ANSWER_NOW], ["miss-i", ANSWER_NOW]);
+    assert.equal(told("miss-1", "miss-g"), undefined);
+    step(["miss-a", "klepa__plan"], ["miss-b", "klepa__offer_answers-2"]);
+    assert.equal(told("miss-1", "miss-a", { status: "not_set" }), undefined); // nothing to tell: it had to be answered after
+    assert.equal(told("miss-1", "miss-a", ASKED, true), undefined);
+    assert.equal(told("miss-1", "miss-a", ASKED, false, "memory_get"), undefined);
+    const first = told("miss-1", "miss-a")!.result;
+    assert.deepEqual(first.content.map((part) => part.text), [JSON.stringify(ASKED), NEXT_TIME]);
+    assert.equal(first.terminate, undefined); // the run goes on, or it would end in silence
+    assert.equal(told("miss-1", "miss-b"), undefined); // once
+    step(["miss-c", "klepa__plan"], ["miss-d", "klepa__plan"]);
+    assert.equal(told("miss-2", "miss-c"), undefined); // a filing has no such tool
+    assert.equal(told(undefined, "miss-d"), undefined);
+    step(["miss-e", "klepa__plan"], ["miss-f", ANSWER_NOW]);
+    const beside = told("miss-3", "miss-e")!.result;
+    assert.deepEqual([beside.terminate, beside.content.length], [true, 1]);
+  } finally {
+    cleanup();
+  }
+});
+
+test("`answer_now` is registered with its middleware, and a gateway without them only answers a step later (#789)", async () => {
   const { dir, path } = keyFile();
   const source = join(dir, "index.ts");
   writeFileSync(source, "x");
@@ -2161,7 +2206,7 @@ test("`say` is registered with its middleware, and a gateway without them only a
       registerInteractiveHandler() {},
     };
     register(api, fakeCore(() => ({})).post, source);
-    assert.ok(warned.some((line) => line.includes("say was not registered")));
+    assert.ok(warned.some((line) => line.includes("answer_now was not registered")));
     let runtimes: string[] = [];
     register(
       {
@@ -2174,7 +2219,7 @@ test("`say` is registered with its middleware, and a gateway without them only a
     );
     assert.deepEqual(runtimes, ["openclaw"]);
     const [say] = tools as [{ name: string; canDeliverSourceReply: boolean; execute(id: string, params: unknown): Promise<{ details: unknown }> }];
-    assert.deepEqual([say.name, say.canDeliverSourceReply], [SAY, true]);
+    assert.deepEqual([say.name, say.canDeliverSourceReply], [ANSWER_NOW, true]);
     assert.deepEqual((await say.execute("c", { text: " Done. " })).details, { ok: true, sourceReply: { text: "Done." } });
     for (const empty of [{ text: "  " }, {}, null]) assert.deepEqual(await say.execute("c", empty), WITHHELD);
   } finally {
@@ -4522,7 +4567,7 @@ function chatWaits(more: Record<string, unknown> = {}) {
   return { text: "SEND AGAIN", chats: [{ chat: 222222, since: now - 60, asked: now - 60, until: now + 1800, late: now + 88_200, pattern: LETTERS, ...more }] };
 }
 
-/** Core said these waits, in the answer to a run's end, and then went away. `say`: a message, as OpenClaw dispatches it. */
+/** Core said these waits, in the answer to a run's end, and then went away. `answer_now`: a message, as OpenClaw dispatches it. */
 async function waiting(dir: string, said: unknown, body: (stand: Awaited<ReturnType<typeof waitingStand>>) => Promise<void>) {
   const stand = await waitingStand(dir, said);
   try {
