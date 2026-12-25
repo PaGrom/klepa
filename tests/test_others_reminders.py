@@ -535,3 +535,12 @@ def test_words_said_of_something_else_are_no_new_text(said, old, new):
 )
 def test_nor_do_these_cost_a_press(said, old, new):
     assert only_says(said, old, new)
+
+
+def test_one_that_comes_every_hour_already_is_said_to_stand(box):  # noqa: F811
+    bread(box, thing=BREAD | {"todo": True, "remind": [{"for": "member", "time": "16:00", "comes_again": EVERY_HOUR}]})
+    at(box, 2027, 1, 15, 16, 0, 5)
+    box[0].reminders.step()
+    answer = change(box, {"text": "pay account 1234", "remind": [{"for": "member", "time": "18:00"}]})
+    [stands] = [one for one in answer["reminders"] if one["status"] == "stands"]
+    assert stands["when"]["time"] == "17:00"

@@ -2198,12 +2198,16 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             for reminder_id, (reminder, moment) in comes.items() if (spent or opened) and moment is not None
         ]  # fmt: skip
     answers += added
-    answers += [
-        {"status": "stands", "reminder": int(reminder["id"]), "when": reminders.moment(moment),
-         "for": reminders.names(json.loads(reminder["recipients"])), "say": AS_BEFORE}
-        for reminder in reminders.on_item(item, ("active",))
-        if int(reminder["id"]) in stands_as_was and (moment := reminders.to_come(reminder)) is not None
-    ]  # fmt: skip
+    for reminder in reminders.on_item(item):
+        if int(reminder["id"]) not in stands_as_was:
+            continue
+        going_on = reminders.goes_on(int(reminder["id"]))  # one that came, and comes every hour until it is done
+        moment = reminders.to_come(reminder) or (None if going_on is None else going_on[0])
+        if moment is not None:
+            answers.append({
+                "status": "stands", "reminder": int(reminder["id"]), "when": reminders.moment(moment),
+                "for": reminders.names(json.loads(reminder["recipients"])), "say": AS_BEFORE,
+            })  # fmt: skip
     earlier = {int(one["id"]) for one in outlived}
     answers += _taken_off(reminders, item, plan["new"], [*was_on, *old], earlier) if wanted != [] else []
     said = {answer.get("reminder") for answer in answers}
