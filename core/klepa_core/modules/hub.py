@@ -31,6 +31,7 @@ from ..host.websearch import MAX_QUERY, REASONS, problem, unhidden
 from ..processing.jobs import remove as remove_folder
 from ..processing.sandbox import MODULE_FILE_BYTES, sandbox_available, usage
 from .budget import link_line, modules_part, tool_lines, unlink_line
+from .builtin import BUILTINS, Ask, Builtin, builtin_lines
 from .bundle import OWN_TOOLS, Bundle, BundleRefused, pinned, read_bundle
 from .link import Linking
 from .mailserver import PORT, slip
@@ -131,6 +132,7 @@ class ModuleHub:
         self._untold: dict[str, set[str]] = {"module_changed": set(), "module_data_emptied": set()}  # alert -> modules
         self._closed = False
         self.linking: Linking | None = None
+        self.builtins: dict[str, Ask] = {}  # the tools of Core's own entries, each with what answers it
 
     # --- what a person has ---
 
@@ -152,7 +154,7 @@ class ModuleHub:
             unlink = [unlink_line(module)] if module.connect else []
             return [*tool_lines(module), *unlink, *now, clean(module.hint)]
 
-        return modules_part(modules, lines)
+        return modules_part(modules, lines, [line for one in self._builtins(person_id) for line in builtin_lines(one)])
 
     def _waits(self, person_id: str, modules: Sequence[Installed]) -> dict[str, list[str]]:
         """The modules that cannot work yet, each with those the person must link first."""
@@ -172,6 +174,12 @@ class ModuleHub:
             for module_id in lame:  # what it needs does not work, so it is not offered either
                 del works[module_id]
         return list(works.values())
+
+    def _builtins(self, person_id: str) -> list[Builtin]:
+        if not self.sandboxed or self._closed:
+            return []
+        entries = [BUILTINS[one] for one in self.store.builtins_of(person_id)]
+        return [one for one in entries if all(f"{one.id}_{name}" in self.builtins for name in one.tools)]
 
     def _is_changed(self, module: Installed) -> bool:
         return self._changed.get(module.id) == module.installed_at
@@ -206,15 +214,20 @@ class ModuleHub:
         chat_id: int | None = None,
         said: Callable[[], str | None] = lambda: None,
         chosen: Callable[[], str | None] = lambda: None,
+        row_id: int | None = None,
     ) -> Outside:
         """Runs one tool of this person's modules. ToolRefused, always with a reason of Core's own, when it does not.
         `chat_id`: the person's private chat, which their turn is in; `said`: what they surely wrote themselves in the
-        message it answers; `chosen`: the quick answer they pressed, when it is a press."""
+        message it answers; `chosen`: the quick answer they pressed, when it is a press; `row_id`: that message's row
+        in the ledger."""
+        own = {f"{one.id}_{name}": (one, name) for one in self._builtins(person_id) for name in one.tools}
+        if tool in own:
+            return self._answer_own(*own[tool], person_id, run_id, args, chat_id, row_id)
         modules = self._usable(person_id)
         waits = self._waits(person_id, modules)
         found = {f"{one.id}_{its}": (one, its) for one in modules for its in _names(one, waits.get(one.id, []))}
         if tool not in found:
-            raise self._no_such(tool, modules, waits, found)
+            raise self._no_such(tool, modules, waits, [*found, *own])
         module, name = found[tool]
         if name in OWN_TOOLS:
             return await self._own(module, name, person_id, run_id, args, chat_id, said, chosen)
@@ -259,6 +272,34 @@ class ModuleHub:
         items = [] if short or answer.error else [one for one in answer.items if ITEM.fullmatch(one)][:MAX_ITEMS]
         stub = f"[klepa module] {tool}" + (f": {' '.join(items)}" if items else "")
         return Outside(stub, HEAD + text + (CUT if short else ""), error=answer.error)
+
+    def _answer_own(
+        self,
+        entry: Builtin,
+        name: str,
+        person_id: str,
+        run_id: str,
+        args: str,
+        chat_id: int | None,
+        row_id: int | None,
+    ) -> Outside:
+        """A tool of an entry of Core's own: no module is asked, and its answer is no outside text."""
+        tool, given = f"{entry.id}_{name}", dict[str, Any]()
+
+        def log(outcome: str) -> None:  # as a reading tool's: a digest, never what was asked
+            self.store.log(entry.id, person_id, run_id, name, "read", given, outcome, 0)
+
+        try:
+            if chat_id is None or row_id is None:
+                raise ToolRefused("That works only in answer to a message of the person's.", reason="module message")
+            checked = self._checked(tool, entry.tools[name], args)
+            text = self.builtins[tool](person_id, chat_id, row_id, checked)
+        except ToolRefused:
+            log("refused")
+            raise
+        given = checked
+        log("ok")
+        return Outside(f"[klepa module] {tool}", clean(text))
 
     def _left(self, run_id: str) -> int:
         return TURN_BYTES - self.store.run_bytes(run_id)

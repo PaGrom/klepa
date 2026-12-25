@@ -20,6 +20,7 @@ class StatusCard:
     tab: int | None = None  # the tab it was sent into
     pin: str | None = None  # the outbox key of its pin
     starting: bool = False  # it was made while Klepa was starting: true for a minute only
+    slow: bool = False  # it says that Telegram is slow (#999)
     old: int | None = None  # the card it replaces, to be unpinned
     answer: str | None = None  # the outbox key of the answer sent with its last edit: the next card if this one is gone
 

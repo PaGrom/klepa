@@ -179,6 +179,9 @@ TEXT_KEYS = (
     "filed_remind_not_you",
     "filed_yours_off",  # #921
     "filed_not_yours",
+    "filed_moved_of",
+    "filed_reminders_of",
+    "filed_not_yours_of",
     "filed_reminds",
     "unfiled",  # #646: what Klepa could not finish filing
     "unfiled_named",
@@ -314,6 +317,9 @@ TEXT_FIELDS: dict[str, tuple[str, ...]] = {
     ),
     "filed_yours_off": ("who",),
     "filed_not_yours": ("name",),
+    "filed_moved_of": ("sent", "name", "when"),
+    "filed_reminders_of": ("sent", "name"),
+    "filed_not_yours_of": ("sent", "name"),
     "filed_reminds": ("times",),
     "unfiled_named": ("files",),
     "cancelled_named": ("what",),
@@ -482,6 +488,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "trouble_host_hold": (),
     "trouble_host_paused": (),
     "trouble_host_stopped": (),
+    "trouble_telegram_slow": (),
     "trouble_watchdog": ("at", "klepa", "config"),
     "trouble_inbox": ("count",),
     "trouble_stuck": ("count",),

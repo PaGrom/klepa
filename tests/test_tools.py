@@ -806,8 +806,9 @@ class FakeHub:
     def __init__(self):
         self.asked = []
 
-    async def call(self, *asked, chat_id, said, chosen):
+    async def call(self, *asked, chat_id, said, chosen, row_id):
         self.asked.append((*asked, chat_id))
+        self.row_id = row_id
         self.said, self.chosen = said(), chosen()
         return Outside("[klepa module] demo_look", "seen")
 
@@ -821,6 +822,8 @@ async def test_a_persons_turn_calls_a_module_each_time_it_asks(box):
         answer = await box.call("module", signed("module", params, call_id=call_id))
         assert answer == Outside("[klepa module] demo_look", "seen")
     assert hub.asked == [("member", "run-1", "demo_look", '{"place": "here"}', MEMBER)] * 2
+    answered = box.conn.execute("SELECT host_message_id FROM host_run WHERE run_id = 'run-1'").fetchone()[0]
+    assert hub.row_id == answered  # the message the turn answers
     assert box.conn.execute("SELECT COUNT(*) FROM host_tool_effect").fetchone()[0] == 0
 
 

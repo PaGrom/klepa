@@ -1006,8 +1006,8 @@ def _own_message(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Messag
 
 
 KEPT_BY_CORE = (
-    "kept for this person alone, as they were given things of their own before: in the line tell them it is theirs "
-    "alone, and that they can write that it is for everyone (a button does not count); "
+    "kept for this person alone, as they were given things of their own before: in the line tell them first that "
+    "it is theirs alone, only then that they can write that it is for everyone (a button does not count); "
     "if they do, remember it again with message {message} and for_everyone"
 )
 
@@ -1958,7 +1958,14 @@ def _module(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Awaitable[O
 
     tool, args = params["tool"], params["args"]
     return box.modules.call(
-        caller.person_id, caller.run_id, tool, args, chat_id=caller.chat_id, said=said, chosen=chosen
+        caller.person_id,
+        caller.run_id,
+        tool,
+        args,
+        chat_id=caller.chat_id,
+        said=said,
+        chosen=chosen,
+        row_id=caller.row_id,
     )
 
 
