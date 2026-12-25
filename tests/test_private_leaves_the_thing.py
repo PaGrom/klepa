@@ -305,3 +305,42 @@ def test_a_fact_of_the_persons_own_words_has_no_other_half(fb):  # noqa: F811
     turn(fb, OWNER, "run-1", "our door code is 4455", 9)
     own = call(fb, "remember", {"statement": "The door code is 4455", "quote": "our door code is 4455"})["fact"]
     assert "rest" not in call(fb, "forget", {"item": own})
+
+
+@pytest.mark.parametrize(("space", "named"), [("shared", True), ("personal:owner", False)])
+def test_a_matter_of_the_persons_own_is_not_the_familys(fb, space, named):  # noqa: F811
+    turn(fb, OWNER, "run-0", "the dentist on 20 January at 11:30", 9)
+    matter = call(fb, "matter", {"title": "Teeth"}, run_id="run-0")["id"]
+    fb[0].conn.execute("UPDATE matter SET space_id = ?", (space,))
+    plan = {"text": "Dentist", "date": "2027-01-20", "time": "11:30", "matter": matter}
+    visit = call(fb, "plan", plan | BOTH, run_id="run-0")["id"]
+    shared = renamed(fb, visit) if named else None
+    if shared is None:  # a family letter's filing changes no thing of a person's own
+        store(fb[0].conn, "ev-doc", "owner", "letter.pdf", private=False)
+        read_as(fb[0].conn, "ev-doc", MOVED)
+        fb[0].conn.execute("UPDATE item SET text = ?", (RENAMED,))
+        turn(fb, OWNER, "run-1", ONLY_ME, 11)
+    say = call(fb, "remember", MINE | {"statement": "The dentist is in room 7"})["say"]
+    assert (f"{visit} (" in say) is named
+
+
+def test_a_household_bill_is_the_familys_with_nobody_else_in_it_yet(fb):  # noqa: F811
+    visit = loose(fb)
+    shared = renamed(fb, visit)
+    fb[0].members = {OWNER: "owner"}
+    assert "say" not in call(fb, "forget", {"item": shared})
+    call(fb, "forget", {"item": shared, "undo": True})
+    fb[0].conn.execute("UPDATE item SET space_id = 'shared', nudge = 1, source = 'document'")
+    turn(fb, OWNER, "run-2", "no, forget it after all", 12)
+    assert visit in call(fb, "forget", {"item": shared}, run_id="run-2")["say"]
+
+
+def test_a_letter_that_names_the_day_in_figures(fb):  # noqa: F811
+    visit = loose(fb)
+    shared = renamed(fb, visit)
+    fb[0].conn.execute(
+        "UPDATE evidence_text SET text = 'Your appointment: 20.01., 11:30. Room 7. Bring the insurance card.'"
+    )
+    call(fb, "forget", {"item": shared})
+    mine = MINE | {"statement": "The dentist is in room 7", "quote": "Your appointment: 20.01., 11:30. Room 7."}
+    assert visit in call(fb, "remember", mine)["say"]
