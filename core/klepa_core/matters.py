@@ -358,13 +358,58 @@ def item_visible(conn: sqlite3.Connection, person: str, item: sqlite3.Row) -> bo
     )
 
 
-def new_matter(conn: sqlite3.Connection, *, space_id: str, title: str, notes: str, created_by: str, now: float) -> int:
+def new_matter(
+    conn: sqlite3.Connection,
+    *,
+    space_id: str,
+    title: str,
+    notes: str,
+    created_by: str,
+    now: float,
+    filed_in: int | None = None,
+) -> int:
     cursor = conn.execute(
-        "INSERT INTO matter(space_id, title, notes, state, created_by, created_at, updated_at) "
-        "VALUES (?, ?, ?, 'open', ?, ?, ?)",
-        (space_id, title.strip(), notes.strip(), created_by, now, now),
+        "INSERT INTO matter(space_id, title, notes, state, created_by, created_at, updated_at, filed_in) "
+        "VALUES (?, ?, ?, 'open', ?, ?, ?, ?)",
+        (space_id, title.strip(), notes.strip(), created_by, now, now, filed_in),
     )
     return int(cursor.lastrowid or 0)
+
+
+def filed_alone(conn: sqlite3.Connection, space_id: str, records: Collection[str]) -> list[int]:
+    """The open matters of the space that a filing made and no person changed, with one of these records and nothing
+    else in them: no notes, no other record, no item, a dropped one neither (its undo brings it back) (#981)."""
+    marks = ", ".join("?" * len(records))
+    return [
+        int(row[0])
+        for row in conn.execute(
+            "SELECT m.id FROM matter m JOIN matter_record r ON r.matter_id = m.id WHERE m.state = 'open' "
+            f"AND m.space_id = ? AND m.filed_in IS NOT NULL AND m.notes = '' AND r.evidence_id IN ({marks}) "
+            "AND NOT EXISTS (SELECT 1 FROM item i WHERE i.matter_id = m.id) "
+            "AND (SELECT COUNT(*) FROM matter_record n WHERE n.matter_id = m.id) = 1 ORDER BY m.id",
+            (space_id, *records),
+        )
+    ]
+
+
+def join(conn: sqlite3.Connection, matter: int, into: int, now: float) -> None:
+    """The matter goes, for what it holds lies in the other; its id leads there (#981)."""
+    conn.execute("UPDATE matter SET state = 'removed', joined_to = ?, updated_at = ? WHERE id = ?", (into, now, matter))
+
+
+def by_a_person(conn: sqlite3.Connection, matter: int) -> None:
+    """A person changed it: it is no filing's own any more (#981)."""
+    conn.execute("UPDATE matter SET filed_in = NULL WHERE id = ?", (matter,))
+
+
+def persons_with(conn: sqlite3.Connection, space_id: str, evidence_id: str) -> int | None:
+    """The open matter of the space that a person made or changed and that holds the record, the last linked (#981)."""
+    row = conn.execute(
+        "SELECT m.id FROM matter m JOIN matter_record r ON r.matter_id = m.id WHERE r.evidence_id = ? "
+        "AND m.space_id = ? AND m.state = 'open' AND m.filed_in IS NULL ORDER BY r.added_at DESC, m.id DESC LIMIT 1",
+        (evidence_id, space_id),
+    ).fetchone()
+    return None if row is None else int(row[0])
 
 
 def same_title(conn: sqlite3.Connection, space_id: str, title: str) -> int | None:

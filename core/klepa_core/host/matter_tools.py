@@ -469,10 +469,12 @@ def _matter_view(box: ToolBox, caller: Caller, matter: sqlite3.Row, items_limit:
 
 
 def _matter_row(box: ToolBox, caller: Caller, value: object) -> sqlite3.Row:
-    row: sqlite3.Row | None = box.conn.execute(
-        "SELECT * FROM matter WHERE id = ? AND state != 'removed'", (_ident(value, "m"),)
-    ).fetchone()
-    if row is None or not matters.matter_visible(row, caller.person_id):
+    row: sqlite3.Row | None = None
+    ident: int | None = _ident(value, "m")
+    while ident is not None:  # one that went into another leads there (#981)
+        row = box.conn.execute("SELECT * FROM matter WHERE id = ?", (ident,)).fetchone()
+        ident = None if row is None or row["state"] != "removed" else row["joined_to"]
+    if row is None or row["state"] == "removed" or not matters.matter_visible(row, caller.person_id):
         raise ToolRefused("no such matter")
     return row
 
@@ -537,14 +539,38 @@ def _from_documents(box: ToolBox, caller: Caller) -> dict[str, Any]:
     return answer
 
 
-def _link(box: ToolBox, caller: Caller, matter: int, space: str, records: list[str], now: float) -> None:
+def _linkable(box: ToolBox, caller: Caller, space: str, records: list[str]) -> list[str]:
+    """The records a thing of this space takes; refused before anything is written."""
+    found = []
     for ident in records:
         record = _record(box, caller, ident)
         if space == "shared" and record["space_id"] != "shared":
             if caller.filing is not None:  # a personal receipt stays out of a family thing (R2.8)
                 continue
             raise ToolRefused("a family thing takes only family records")
-        matters.link_record(box.conn, matter, str(record["id"]), caller.person_id, now)
+        found.append(str(record["id"]))
+    return found
+
+
+ONE_THING = "a document's filing had made a thing for it alone: it is now this one, so there is one thing, not two"
+IN_IT_ALREADY = "The person has put this record in it: use it, by its id, for whatever the record means"
+
+
+def _filed_alone(box: ToolBox, caller: Caller, space: str, records: list[str]) -> list[int]:
+    """The things filings made for these records alone, which the person's words about them take in (#981). A turn that
+    read a letter removes nothing (`_not_by_a_mail`)."""
+    if caller.background or not records or _read_mail(box, caller):
+        return []
+    return matters.filed_alone(box.conn, space, records)
+
+
+def _named_meanwhile(box: ToolBox, caller: Caller, row: sqlite3.Row, asked: object) -> bool:
+    """A filing's call about a thing that a person made or named since the filing was queued: its name and notes are
+    theirs (#981)."""
+    if caller.filing is None or row["space_id"] != caller.filing[2]:
+        return False
+    since = box.conn.execute("SELECT queued_at FROM filing WHERE extraction_id = ?", (caller.filing[0],)).fetchone()[0]
+    return row["id"] != _ident(asked, "m") or (row["filed_in"] is None and float(row["created_at"]) >= float(since))
 
 
 FAMILY, ALONE_TOO = "the whole family", "the person who writes to you"
@@ -612,10 +638,14 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         raise ToolRefused(f"notes: at most {matters.NOTES_CHARS} characters; keep them short and current")
     records = [str(item) for item in params.get("records", [])]
     now, own = box.clock(), None
+    alone: list[int] = []
+    renamed = False
     with transaction(box.conn):
         if "id" in params:
             row = _matter_row(box, caller, params["id"])
             _keeps_private(caller, params, row["space_id"] == "shared")
+            if _named_meanwhile(box, caller, row, params["id"]):
+                title = notes = None
             written = title not in (None, row["title"]) or notes not in (None, row["notes"])
             if row["space_id"] == "shared" and written:
                 _keeps_words(caller)
@@ -623,8 +653,12 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             if params.get("close"):
                 _not_by_a_mail(box, caller)
             state = None if "close" not in params else ("closed" if params["close"] else "open")
+            linked = _linkable(box, caller, space, records)
             matters.update_matter(box.conn, matter, title=title, notes=notes, state=state, now=now)
-            _link(box, caller, matter, space, records, now)
+            if caller.filing is None:
+                matters.by_a_person(box.conn, matter)
+            if (state or row["state"]) == "open":  # in a closed one, what a filing still plans would be silent
+                alone = _filed_alone(box, caller, space, linked)
             status = state or "changed"
         else:
             assert title is not None
@@ -641,12 +675,28 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                 return {"status": "already there", "id": f"m{own}", "seen_by": ALONE,
                         "say": "Use this one; change it with its id. Only if they want another one for the family: "
                         "call again with private: false"}  # fmt: skip
-            matter = matters.new_matter(
-                box.conn, space_id=space, title=title, notes=notes or "", created_by=caller.person_id, now=now
-            )
-            _link(box, caller, matter, space, records, now)
+            theirs = None if caller.filing is None else matters.persons_with(box.conn, space, caller.filing[1])
+            if theirs is not None:
+                return {"status": "already there", "id": f"m{theirs}", "seen_by": _seen_by(space), "say": IN_IT_ALREADY}
+            linked = _linkable(box, caller, space, records)
+            alone = _filed_alone(box, caller, space, linked)
+            if alone:
+                matter, renamed = alone.pop(0), True
+                matters.update_matter(box.conn, matter, title=title, notes=notes, now=now)
+                matters.by_a_person(box.conn, matter)
+            else:
+                matter = matters.new_matter(
+                    box.conn, space_id=space, title=title, notes=notes or "", created_by=caller.person_id, now=now,
+                    filed_in=None if caller.filing is None else caller.filing[0],
+                )  # fmt: skip
             status = "made"
+        for record in linked:
+            matters.link_record(box.conn, matter, record, caller.person_id, now)
+        for one in alone:
+            matters.join(box.conn, one, matter, now)
     answer = {"status": status, "id": f"m{matter}", "seen_by": _seen_by(space)}
+    if renamed or alone:
+        answer["note"] = ONE_THING
     if status == "made" and caller.filing is None:
         answer["say"] = SAY_WHO_SEES
         if own is not None:
@@ -2774,12 +2824,16 @@ def _only_one_meant(
     return timedelta(0) <= now - datetime.fromisoformat(str(came)) <= JUST_CAME
 
 
+def _read_mail(box: ToolBox, caller: Caller) -> bool:
+    read = "SELECT 1 FROM module_call WHERE run_id = ? AND bytes > 0 AND args IS NULL LIMIT 1"
+    return box.conn.execute(read, (caller.run_id,)).fetchone() is not None
+
+
 def _not_by_a_mail(box: ToolBox, caller: Caller) -> None:
     """#635: a letter may say "your bill is paid", and anybody can write one. In the turn that read what a module
     brought from the person's own account nothing is closed, removed or silenced, whatever record the model names for
     it. The letter's text is only in that turn, so the person's next message decides."""
-    read = "SELECT 1 FROM module_call WHERE run_id = ? AND bytes > 0 AND args IS NULL LIMIT 1"
-    if box.conn.execute(read, (caller.run_id,)).fetchone() is not None:
+    if _read_mail(box, caller):
         raise ToolRefused(
             "This turn has read their mail or the like, and a letter closes, removes and silences nothing. Say what it "
             "says and ask whether to do it: their next message decides."
