@@ -833,6 +833,7 @@ def test_a_silent_filings_reminder_taken_off_is_told_as_before(chat):  # noqa: F
     """Nothing else tells its author."""
     visit = there(chat, who=MEMBER, **other("both"))
     count = len(everything(chat))
+    chat.conn.execute("UPDATE item SET person_at = NULL")  # the paper came after they set it (#1010)
     filing(chat, {"id": visit, "remind": []}, said=None, fresh=False)
     said = everything(chat)[count:]
     assert [who for who, _ in said] == [MEMBER]

@@ -68,7 +68,7 @@ SAME_SOON_SECONDS = 60  # two that come soon for one day, worked out in one call
 SAID_OF = ("start_date", "at_time", "exact", "rule", "days_before", "recipients", "state", "until_done", "again_every",
            "again_times")  # fmt: skip
 REPEAT_SECONDS = 3600.0
-BY_KLEPA = "klepa:"  # reminder_firing.done_by of a thing Klepa marked done for this person (#255)
+BY_KLEPA = matters.BY_KLEPA
 MAX_REPEATS = 3  # the default; the person may choose another number, or none: until done (#200)
 EVERY = ("hour", "day")  # how often a reminder comes again (#200: daily for what is not urgent)
 DONE = "reminder_done:"
@@ -659,6 +659,7 @@ class Reminders:
         with transaction(self.conn):
             for row in gone:
                 self._cancelled(row, False)
+            matters.by_person(self.conn, item, self.clock())
             for row in _one_each(gone):
                 self._tell_author(row, person, "reminder_cancelled_by", "cancelled")
         self.events.log("reminders_taken_off", {"item": item, "reminders": [int(row["id"]) for row in gone]})
@@ -1244,6 +1245,7 @@ class Reminders:
                 for reminder in taken:
                     self._cancelled(reminder, True)
                 matters.set_state(self.conn, item, "cancelled", now.timestamp())
+                matters.by_person(self.conn, item, now.timestamp())
                 self._now_goes_too(item)
                 for reminder in _one_each(taken):
                     self._tell_author(reminder, person, "reminder_cancelled_by", "cancelled")
@@ -1259,6 +1261,7 @@ class Reminders:
             # a one-off done before the drop comes back done (#267 M3)
             done = _once(row["rule"]) and self._last_done(item) is not None
             matters.set_state(self.conn, item, "done" if done else "open", now.timestamp())
+            matters.by_person(self.conn, item, now.timestamp())
             for reminder in taken:
                 if not reminder["dropped"]:
                     continue
@@ -1836,6 +1839,8 @@ class Reminders:
             why = self.locale.text(over if isinstance(exc, ItemOver) else "reminder_not_set")
             self.outbox.enqueue_text(f"reminder_not_set:{action_id}", int(pending["chat_id"]), why)
             return True
+        if payload.get("item") is not None and not payload.get("beside"):
+            matters.by_person(self.conn, int(payload["item"]), self.clock())
         message_id = self.outbox.message_id(str(button["outbound_key"]))
         text = self.locale.text("reminder_set").format(
             when=self.when(created.first), who=self.who(person, payload["recipients"])
