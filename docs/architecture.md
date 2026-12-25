@@ -4627,7 +4627,7 @@ and payload generations wait for one; each rule holds today as follows.
 | 8. A generation per start, so old leases can be taken | Not needed: no leases. |
 | 9. Recipients are independent | One outbox row per recipient; a blocked member fails alone. |
 
-**Honest statuses.** A send that may have left without being confirmed becomes UNKNOWN. It is never resent automatically. This happens at start and whenever a send loop starts again after an error, so no row stays SENDING. At a clean stop a send under way gets five seconds (cut off, it counts as one whose answer never came, so a reminder comes once more, marked) and the last sends ten, so `core_stopped` is logged before launchd's kill and the next start is not read as a crash.
+**Honest statuses.** A send that may have left without being confirmed becomes UNKNOWN. It is never resent automatically. This happens at start and whenever a send loop starts again after an error, so no row stays SENDING. At a clean stop a send under way gets five seconds and the last sends ten, so `core_stopped` is logged before launchd's kill and the next start is not read as a crash. A send Core itself cuts off, then or when another part of it fails, counts as one whose answer never came, so a reminder comes once more, marked. One cut by a kill does not come again.
 
 **When Telegram is slow** (#999, `slowsends.py`). Telegram may have trouble taking messages. The own Bot API server then tries a send again after 1, 2 and 4 s, and answers `429 Too Many Requests: retry after 8`, so a call is held for half a minute and more before it is refused. Core waits 60 s for a message (`client.SEND_SECONDS`), as OpenClaw does: whoever hangs up earlier does not learn whether it left, and a reminder came twice or not at all.
 

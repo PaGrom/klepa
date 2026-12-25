@@ -245,7 +245,7 @@ class FakeTelegram:
         failure = next((f for f in queue if f["file_id"] in (None, params.get("file_id"))), None)
         if failure is not None:
             queue.remove(failure)
-            await asyncio.sleep(failure["hold"])
+            await asyncio.sleep(failure.get("hold", 0.0))
             if failure["drop"]:
                 request.transport.close()
                 return web.Response(status=500)

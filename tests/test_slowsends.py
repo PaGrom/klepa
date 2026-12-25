@@ -423,7 +423,7 @@ async def test_a_stop_waits_for_no_more_than_the_send_under_way(stand, fake_tg, 
 
 
 async def test_a_reminder_cut_by_a_stop_comes_after_the_start(stand, fake_tg, monkeypatch):
-    """It may have left or not, as one whose answer never came. (One a crash cut is never sent again by itself.)"""
+    """It may have left or not, as one whose answer never came. (One a kill cut is never sent again by itself.)"""
     monkeypatch.setattr(outbox, "STOP_SECONDS", 0.1)
     fake_tg.fail("sendMessage", status=429, description="Too Many Requests", retry_after=8, hold=0.4)
     stand.remind()
