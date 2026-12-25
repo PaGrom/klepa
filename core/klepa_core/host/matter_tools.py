@@ -691,6 +691,7 @@ NOW_ONCE = (
 )
 AT_ONCE = "goes out within seconds: say that it is on its way now, not a time for it"
 STOPS_TODAY = "it came before the thing repeated and comes no more for that day; what else is set stays: say so"
+SEES_NO_MORE = ". {who} no longer sees it, nor what changes in it: say so in a few words"
 REMINDED_NO_MORE = "it comes to them no more, today neither: say so, unless they asked for just that"
 STILL_TODAY = (
     "it came before the thing repeated: it still comes again for that day, but does not repeat with the thing. Say so "
@@ -2104,14 +2105,22 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             offer = int(reminder["id"]) in earlier and wanted is None and new_rule is not None
             as_it_was = {"say": STILL_TODAY, "was": _as_named(reminders, reminder)}
             answers.append(again | as_it_was if offer else again)
+    kept_out: list[str] = []
     if caller.filing is None:  # a filing's change is told by its own notice
         reminders.tell_authors(row, caller.person_id, [one for one in touched if int(one["id"]) not in spent_now])
+        # #740, once the authors are told: whom a set names no more (an empty one singles nobody out), and, of new
+        # words, everyone it reminded once
+        off = [*(was_on if wanted else ()), *(() if same_text else reminders.on_item(item, ("cancelled",)))]
+        with transaction(box.conn):
+            kept_out = reminders.keep_out(caller.person_id, item, off)
     changed: dict[str, Any] = {
         "status": "changed", "id": f"i{item}", "reminders": answers,
         "matter": None if row["matter_id"] is None and matter is None
         else f"m{matter['id'] if matter is not None else row['matter_id']}",
         "say": "Changed. Say it in your own words; Core adds nothing",
     }  # fmt: skip
+    if kept_out:
+        changed["say"] += SEES_NO_MORE.format(who=", ".join(reminders.names(kept_out)))
     none = new_rule is not None and not plan["new"] and not reminders.on_item(item, ("active",))
     # or only a "now" was of it, and its new hour is past or at night (#917)
     none = none or (bool(nows) and {int(one["id"]) for one in reminders.on_item(item, ("active",))} <= left_there)
@@ -2555,7 +2564,8 @@ def _reminded(box: ToolBox, item: int) -> frozenset[str]:
     if not kept:
         off = reminders.on_item(item, ("cancelled",))
         kept = [old for old in off if old["dropped"]] or [old for old in off if old["run_id"] == off[-1]["run_id"]]
-    return frozenset(who for reminder in kept for who in json.loads(reminder["recipients"]))
+    people = {who for reminder in kept for who in json.loads(reminder["recipients"])}
+    return frozenset(people & reminders.members.keys())  # not the marks of whom it is kept from (#740)
 
 
 def _one_course(box: ToolBox, one: sqlite3.Row, other: sqlite3.Row) -> bool:

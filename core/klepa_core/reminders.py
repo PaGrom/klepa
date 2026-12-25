@@ -282,6 +282,8 @@ class Reminders:
             for row in gone:
                 self._cancelled(row, False)
                 self._tell_author(row, creator, "reminder_cancelled_by", "cancelled")
+            if gone and item is not None:
+                self.keep_out(creator, item, gone)
         self.events.log("reminder_set", {"reminder": reminder, "recipients": len(people)})
         for row in gone:
             self.events.log("reminder_cancelled", {"reminder": int(row["id"])})
@@ -599,6 +601,18 @@ class Reminders:
             for row in _one_each(gone):
                 self._tell_author(row, person, "reminder_cancelled_by", "cancelled")
         self.events.log("reminders_taken_off", {"item": item, "reminders": [int(row["id"]) for row in gone]})
+
+    def keep_out(self, person: str, item: int, off: Sequence[sqlite3.Row]) -> list[str]:
+        """#740: `person` took the reminders `off` a loose item, or gave it new words: whom they were for sees it no
+        more, but for whom it reminds still or will at a press, and for `person`. Whom it is hidden from now. Runs in
+        the caller's transaction."""
+        still = {who for one in self.on_item(item) for who in json.loads(one["recipients"])} | {person}
+        still |= {who for asked in self.waiting(item) for who in asked["recipients"]}
+        people = ({who for one in off for who in json.loads(one["recipients"])} - still) & self.members.keys()
+        row = self.conn.execute("SELECT * FROM item WHERE id = ?", (item,)).fetchone()
+        saw = [who for who in sorted(people) if matters.item_visible(self.conn, who, row)]
+        matters.keep_out(self.conn, item, people)
+        return [who for who in saw if not matters.item_visible(self.conn, who, row)]
 
     def forget(self, item: int, over: Sequence[int]) -> None:
         """Of a thing opened again, those that came and were over before it: no undo brings them back (#828)."""
