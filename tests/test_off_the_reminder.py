@@ -72,6 +72,16 @@ def test_reminded_again_they_see_it_again(box):  # noqa: F811
     assert sees(box) == ["a cake"]
 
 
+def test_taken_off_with_a_move_to_a_day_the_old_reminder_cannot_follow(box):  # noqa: F811
+    """#897 lets the set go through there: it takes them off as any other."""
+    item = cake(box, remind=[{"for": "both", "days_before": 1}])
+    changed = says_it(box, {"id": item, "date": "2027-01-15", "remind": [{"for": "me", "time": "20:00"}]}, run="run-2",
+                      message=11)  # fmt: skip
+    assert changed["status"] == "changed"
+    assert "Member no longer sees it" in changed["say"]
+    assert sees(box) == []
+
+
 def test_all_reminders_off_single_nobody_out(box):  # noqa: F811
     item = cake(box)
     says_it(box, {"id": item, "remind": []}, run="run-2", message=11)

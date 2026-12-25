@@ -2228,18 +2228,30 @@ class Reminders:
     def _done(self, item: int, occurrence: object) -> sqlite3.Row | None:
         return None if occurrence is None else matters.done_row(self.conn, item, str(occurrence))
 
+    def still_to_send(self, reminder: int) -> bool:
+        """It came, and its message is not out yet: a turn still writes the words, or the send waits."""
+        words = self.conn.execute(
+            "SELECT 1 FROM reminder_words w JOIN reminder_firing f ON f.id = w.firing_id "
+            "WHERE f.reminder_id = ? AND w.state IN ('queued', 'running')",
+            (reminder,),
+        ).fetchone()
+        return words is not None or bool(self._unsent(reminder))
+
     def _withdraw(self, reminder: int) -> None:
+        for key in self._unsent(reminder):
+            self.outbox.withdraw(key)
+
+    def _unsent(self, reminder: int) -> list[str]:
         """Its sends not yet left: one pass over what waits, never a scan per firing (the final review's M4)."""
         firings = {
             str(row[0])
             for row in self.conn.execute("SELECT id FROM reminder_firing WHERE reminder_id = ?", (reminder,))
         }
-        for row in self.conn.execute(
+        waiting = self.conn.execute(
             "SELECT idempotency_key FROM outbound WHERE state IN ('PENDING', 'RETRY_WAIT') "
             "AND idempotency_key LIKE 'reminder:%'"
-        ).fetchall():
-            if str(row[0]).split(":")[1] in firings:
-                self.outbox.withdraw(str(row[0]))
+        ).fetchall()
+        return [str(row[0]) for row in waiting if str(row[0]).split(":")[1] in firings]
 
     def _name(self, person: str) -> str:
         member = self.members.get(person)
