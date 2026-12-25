@@ -8,7 +8,7 @@ import pytest
 from helpers import MEMBER, OWNER
 from klepa_core.host.agents import Agents
 from klepa_core.host.replay import ENDED_GRACE_SECONDS, SPOOL_GRACE_SECONDS, Replay
-from klepa_core.host.workspaces import REFUSED_SECONDS, Workspaces, looks_empty
+from klepa_core.host.workspaces import REFUSED_SECONDS, TOLD_SECONDS, Workspaces, looks_empty
 from test_file_turns import Stand as FileStand
 
 
@@ -82,6 +82,18 @@ def test_a_workspace_is_empty_when_openclaw_says_so(tmp_path, there, empty):
         (tmp_path / name).write_text("")
     assert looks_empty(tmp_path) is empty
     assert looks_empty(tmp_path / "gone") is True
+
+
+def test_a_link_in_the_skills_counts_as_openclaw_counts_it(tmp_path):
+    """It looks at the entry itself: a link is no folder there."""
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "SKILL.md").write_text("")
+    one, two = tmp_path / "one", tmp_path / "two"
+    (one / "skills").mkdir(parents=True)
+    (one / "skills" / "linked").symlink_to(tmp_path / "elsewhere")
+    two.mkdir()
+    (two / "skills").symlink_to(one / "skills")
+    assert (looks_empty(one), looks_empty(two)) == (True, False)
 
 
 @pytest.mark.parametrize("whole", [False, True])
@@ -190,6 +202,41 @@ async def test_another_members_messages_and_a_whole_workspace_are_let_be(stand):
     stand.workspaces.mend()
     await stand.ticks()
     assert stand.calls == []
+
+
+async def test_a_files_turn_whose_first_call_failed_too_is_started_once_more(stand):
+    """The call for it failed, the next one under the same key met the empty workspace."""
+    await stand.photo()
+    stand.fail = True
+    await stand.files.tick()
+    stand.fail = False
+    stand.lose()
+    stand.later(ENDED_GRACE_SECONDS)
+    await stand.files.tick()
+    assert len(stand.calls) == 1
+    stand.workspaces.mend()
+    stand.later(REFUSED_SECONDS)
+    stand.workspaces.mend()
+    stand.later(ENDED_GRACE_SECONDS)
+    await stand.files.tick()
+    first, second = (call["idempotencyKey"] for call in stand.calls)
+    assert second == f"{first}-again"
+
+
+def test_a_folder_that_is_removed_again_and_again_is_not_told_every_time(stand):
+    """A cleaning tool's work. Another member's loss is told all the same."""
+    for _ in range(3):
+        stand.lose("m1")
+        stand.workspaces.mend()
+        stand.later(30)
+    stand.lose("m2")
+    stand.workspaces.mend()
+    assert [fields["people"] for _, fields in stand.alerts.raised] == ["Owner", "Member"]
+    assert stand.logged() == 4
+    stand.later(TOLD_SECONDS)
+    stand.lose("m1")
+    stand.workspaces.mend()
+    assert len(stand.alerts.raised) == 3
 
 
 def test_two_at_once_are_one_line_and_the_main_agents_folder_none(stand):

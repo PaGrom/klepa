@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("klepa_core")
 
+TOLD_SECONDS = 3600.0  # one line about a member's notes in so long: a cleaning tool may take the folder every time
 REFUSED_SECONDS = 20.0  # a run started before the folder came back had its first prompt by now, or was refused
 # what OpenClaw does not count (its `hasSkipBootstrapWorkspaceContentEvidence`)
 _NOT_COUNTED = frozenset({".DS_Store", ".openclaw", "openclaw-workspace-state.json"})
@@ -43,7 +44,7 @@ def looks_empty(workspace: Path) -> bool:
     except FileNotFoundError:
         return True
     skills = workspace / "skills"
-    if "skills" in there and skills.is_dir() and not any(skills.glob("*/SKILL.md")):
+    if "skills" in there and is_folder(skills) and not any(is_folder(p.parent) for p in skills.glob("*/SKILL.md")):
         there.discard("skills")
     return not there
 
@@ -90,6 +91,7 @@ class Workspaces:
         self._mended: dict[str, float] = {}  # agent: since when its folder is back, while a refused run may be left
         self._warned: set[str] = set()
         self._marked: set[str] = set()
+        self._told: dict[str, float] = {}
 
     def at_start(self) -> None:
         """Before the gateway's files are prepared, which puts the folder back without a word."""
@@ -123,7 +125,8 @@ class Workspaces:
             self.events.log("notes_gone", {"agent": agent})
             self._take_over(agent)
             self._mended[agent] = now
-            if agent in self.people:
+            if agent in self.people and now - self._told.get(agent, float("-inf")) >= TOLD_SECONDS:
+                self._told[agent] = now
                 lost.append(self.people[agent])
         if lost:
             self.alerts.raise_("notes_gone", people=", ".join(lost))
@@ -153,7 +156,7 @@ class Workspaces:
         turn of its chat."""
         now, done = self.clock(), True
         rows = self.conn.execute(
-            "SELECT r.run_id, r.chat_id, m.id, m.kind, EXISTS (SELECT 1 FROM host_run o WHERE o.chat_id = r.chat_id "
+            "SELECT r.run_id, r.chat_id, m.id, EXISTS (SELECT 1 FROM host_run o WHERE o.chat_id = r.chat_id "
             "AND o.prompt_built_at IS NOT NULL AND o.ended_at IS NULL AND o.expires_at > ? "
             "AND o.boot_id = r.boot_id) AS behind "
             "FROM host_run r JOIN host_message m ON m.id = r.host_message_id "
@@ -170,6 +173,5 @@ class Workspaces:
                 done = False
                 continue
             self.turns.ended(row["run_id"])
-            if row["kind"] == "text":  # a batch of files has none yet
-                self.conn.execute("UPDATE host_message SET replayed_at = NULL WHERE id = ?", (row["id"],))
+            self.conn.execute("UPDATE host_message SET replayed_at = NULL WHERE id = ?", (row["id"],))
         return done
