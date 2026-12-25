@@ -1866,6 +1866,18 @@ SEVERAL_HOURS = (  # #966
 SEVERAL_HOURS_FILING = "it has several times a day, and a document does not say which is meant: leave time and part out"
 
 
+OWN_TIME_STAYS = (
+    "Nothing was changed: time is the thing's own, now {own}, and remind still has one at {own}. If another one is "
+    "meant, leave time out; if that one, give it the new time in remind too"
+)
+
+
+def _names_its_own(row: sqlite3.Row, wanted: object) -> bool:
+    """Whether the set keeps the one at the thing's own time, which a new time would draw away."""
+    entries = [one for one in wanted if isinstance(one, dict)] if isinstance(wanted, list) else []
+    return any(not one.get("days_before") and one.get("time") == row["at_time"] is not None for one in entries)
+
+
 def _several_hours(there: Sequence[sqlite3.Row]) -> bool:
     """Whether a thing repeats at more than one time of its day (#966): then a new time is not one for all of them. One
     that comes once beside the repeat is no second time (#964); those of a course that has ended count, for a later
@@ -1963,6 +1975,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     as_it_was = clock is not None and clock.exact and f"{clock.at:%H:%M}" == row["at_time"]
     if several and not as_it_was and "remind" not in params:
         raise ToolRefused(_which_hour(box, caller, row, there))
+    if several and not as_it_was and _names_its_own(row, params["remind"]):
+        raise ToolRefused(OWN_TIME_STAYS.format(own=row["at_time"]))
     for reminder in sorted(there, key=for_right_now):  # by then it is known whom the others remind
         assert day is not None
         start = day - timedelta(days=int(reminder["days_before"]))

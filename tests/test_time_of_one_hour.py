@@ -243,3 +243,41 @@ def test_one_of_the_day_before_is_not_the_things_own(box):  # noqa: F811
     pill(box, {"time": "10:00"}, {"time": "20:00"}, {"days_before": 1},
          repeat={"kind": "weekly", "weekdays": ["fri"]})  # fmt: skip
     assert "leave time out" in refusal(box, time="21:00")
+
+
+@pytest.mark.parametrize("first", [{"time": "08:00"}, {"days_before": 0, "time": "08:00", "for": "me"}])
+def test_a_time_beside_a_set_that_keeps_the_things_own_is_refused(box, first):  # noqa: F811
+    """The evening one was meant and the time left in: the morning one was moved to 21:00, and lost its mark."""
+    pill(box, {}, {"time": "20:00"})
+    comes(box, 15, 8)
+    done(box, 2027, 1, 15, 8, 5)
+    with pytest.raises(ToolRefused, match="still has one at 08:00"):
+        plan(box, 10, 8, time="21:00", remind=[first, {"time": "21:00"}])
+    assert (there(box), len(hours(box))) == ([(1, "08:00"), (2, "20:00")], 1)
+    plan(box, 11, 8, remind=[first, {"time": "21:00"}])
+    assert [at for _, at in there(box)] == ["08:00", "21:00"]
+    assert len(hours(box)) == 1
+
+
+def test_one_of_the_day_before_at_that_time_is_no_such_one(box):  # noqa: F811
+    pill(box, {}, {"time": "20:00"}, repeat={"kind": "weekly", "weekdays": ["fri"]})
+    plan(box, time="10:00", remind=[{}, {"time": "20:00"}, {"days_before": 1, "time": "08:00"}])
+    assert own(box) == "10:00"
+
+
+def test_its_own_time_beside_the_set_is_fine(box):  # noqa: F811
+    pill(box, {}, {"time": "20:00"})
+    plan(box, time="08:00", remind=[{"time": "08:00"}, {"time": "21:00"}])
+    assert ([at for _, at in there(box)], own(box)) == (["08:00", "21:00"], "08:00")
+
+
+def test_one_hour_a_day_with_a_set_is_as_before(box):  # noqa: F811
+    pill(box, {})
+    plan(box, time="10:00", remind=[{"time": "08:00"}, {"time": "10:00"}])
+    assert [at for _, at in there(box)] == ["08:00", "10:00"]
+
+
+def test_a_thing_without_a_time_of_its_own_may_be_given_one(box):  # noqa: F811
+    pills(box, "08:00", "20:00")
+    plan(box, time="10:00", remind=[{}, {"time": "20:00"}])
+    assert ([at for _, at in there(box)], own(box)) == (["10:00", "20:00"], "10:00")
