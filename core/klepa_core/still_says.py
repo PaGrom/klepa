@@ -7,10 +7,12 @@ from __future__ import annotations
 import re
 import sqlite3
 from collections.abc import Collection
+from datetime import date
 
+from .kept import names_day
 from .knowledge import TELLING_DIGITS, Said, _backs, normalize, of_its_record
-from .locale import day_glue
-from .matters import item_visible
+from .locale import common_words, day_glue, month_words, weekday_words
+from .matters import household_bill, item_visible
 from .originals import stems
 
 SHOWN = 5  # things named in one answer
@@ -21,7 +23,7 @@ _WORD = re.compile(r"\w+")
 def _says(text: str, fact: Said, *, linked: bool) -> bool:
     """Whether a text tells the fact: by its quote's words, or by its value. In a thing that nothing ties to the record,
     a short number ("12") is more likely another one."""
-    if _within(fact.quote, text):
+    if re.search(r"[^\W\d_]{3}", fact.quote) and _within(fact.quote, text):  # not a bare "7"
         return True
     value = fact.value
     if value is None:
@@ -31,6 +33,51 @@ def _says(text: str, fact: Said, *, linked: bool) -> bool:
     if any(ch.isdigit() for ch in value):
         return _backs(text, fact.kind, value)
     return _within(value, text)
+
+
+def _called_so(text: str, fact: Said) -> bool:
+    """A number of the fact stands in the text beside a word it stands beside in the fact, or by the fact's name for
+    it: "room 7", and not "7 rolls" or "row 7". For a text of which it is not known that it is of the record."""
+    numbers = set(_figures(normalize(fact.quote if fact.value is None else fact.value)).split())
+    names = _beside(fact.quote, numbers) | _beside(fact.statement, numbers)
+    names |= set(_WORD.findall(normalize((fact.kind or "").partition(":")[2])))
+    if fact.value is not None and not _backs(text, fact.kind, fact.value):
+        return False
+    return any(_same_word(one, other) for one in _beside(text, numbers) for other in names)
+
+
+def _beside(text: str, numbers: Collection[str]) -> set[str]:
+    """The word before each of these numbers, a small one skipped, and the one right after it with no mark between."""
+    text = normalize(text)
+    words, found = list(_WORD.finditer(text)), set()
+    for at, word in enumerate(words):
+        if word[0] not in numbers:
+            continue
+        telling = (one[0] for one in reversed(words[:at]) if len(one[0]) > 2 and one[0] not in day_glue())
+        found.add(next(telling, ""))
+        if at + 1 < len(words) and text[word.end() : words[at + 1].start()].isspace():
+            found.add(words[at + 1][0])
+    return {word for word in found if len(word) > 2 and not any(ch.isdigit() for ch in word)}
+
+
+def _same_word(one: str, other: str) -> bool:
+    """In another form, or cut short ("tel" of "telephone")."""
+    return bool(_forms(one) & _forms(other)) or one.startswith(other) or other.startswith(one)
+
+
+def _names(text: str) -> set[str]:
+    """The words that may name a thing, in their forms: no small or everyday one, and none of a day."""
+    small = common_words() | day_glue() | month_words().keys() | weekday_words()
+    words = {word for word in _WORD.findall(normalize(text)) if len(word) > 3 and word.isalpha()}
+    return {form for word in words - small for form in _forms(word)}
+
+
+def tells(text: str, fact: Said) -> bool:
+    """Whether words of the same record tell this fact as well. A day alone does not: the record may have two things on
+    it."""
+    if (fact.kind or "").startswith("date"):
+        return _within(fact.quote, text)
+    return _says(text, fact, linked=False) or _called_so(text, fact)
 
 
 def _figures(text: str) -> str:
@@ -44,7 +91,19 @@ def _within(part: str, text: str) -> bool:
 
 
 def _family_sees(conn: sqlite3.Connection, item: sqlite3.Row, others: Collection[str]) -> bool:
+    """Others of the family see the thing; one of a family matter is the family's with nobody else in it yet."""
+    if household_bill(item):
+        return True
+    if item["matter_id"] is not None:
+        matter = conn.execute("SELECT space_id FROM matter WHERE id = ?", (item["matter_id"],)).fetchone()
+        return bool(matter["space_id"] == "shared")
     return any(item_visible(conn, person, item) for person in others)
+
+
+def _on_a_day_of(letter: str, item: sqlite3.Row) -> bool:
+    """The record names the thing's day. A filing that gave a thing already there only other words leaves no trace of
+    it, nor does a turn that read the record."""
+    return item["on_date"] is not None and names_day(letter, date.fromisoformat(str(item["on_date"])))
 
 
 _TIED = f"""SELECT i.id FROM item i JOIN matter_record r ON r.matter_id = i.matter_id WHERE r.evidence_id = :record
@@ -59,19 +118,25 @@ def still_says(
 ) -> list[tuple[str, str]]:
     """The things this person and others of the family see that tell the fact of this record, in their text, in a
     reminder's that keeps older words, or by standing on that day: each one's id and the text that does. What only
-    another member sees is theirs: it is not told."""
+    another member sees is theirs: it is not told. A thing that shares no more than a day with the record tells a short
+    number only by its name."""
     tied = {int(row[0]) for row in conn.execute(_TIED, {"record": record})}
+    pages = conn.execute("SELECT text FROM evidence_text WHERE evidence_id = ? ORDER BY page", (record,))
+    letter = "\n".join(str(row[0]) for row in pages)
     found = []
     for item in conn.execute("SELECT * FROM item WHERE state != 'cancelled' ORDER BY id").fetchall():
         if not item_visible(conn, person, item) or not _family_sees(conn, item, others):
             continue
         linked = int(item["id"]) in tied
+        that_day = not linked and _on_a_day_of(letter, item)
         reminds = conn.execute(
             "SELECT text FROM reminder WHERE item_id = ? AND state = 'active' ORDER BY id", (item["id"],)
         )
         texts = [str(item["text"]), *(str(row[0]) for row in reminds)]
-        dated = linked and (fact.kind or "").startswith("date") and item["on_date"] == fact.value
-        told = texts[0] if dated else next((text for text in texts if _says(text, fact, linked=linked)), None)
+        dated = (fact.kind or "").startswith("date") and item["on_date"] == fact.value
+        dated = dated and (linked or bool(_names(texts[0]) & _names(fact.statement)))
+        said = (text for text in texts if _says(text, fact, linked=linked) or (that_day and _called_so(text, fact)))
+        told = texts[0] if dated else next(said, None)
         if told is not None:
             found.append((f"i{item['id']}", told))
     for matter in conn.execute(

@@ -85,16 +85,23 @@ def _sha256(path: Path) -> tuple[str, int]:
 
 
 def _drop_host_text(path: Path) -> None:
-    """The host's messages that wait in outbound stay out of snapshots: snapshots go to the documents folder, and
-    a held answer is part of a family conversation. In the copy they count as not sent, so a restore never hands
-    the worker a message without text. secure_delete overwrites the bytes the updates free."""
+    """The host's messages in outbound (from before 0.3.71; none is written now) stay out of snapshots: snapshots go to
+    the documents folder, and an answer is part of a family conversation. In the copy a held one counts as not sent, so
+    a restore never hands the worker a message without text. Only the Telegram id of the message an answer replied to
+    is kept, for the reply chain (#220): its buttons' labels are the model's words too. secure_delete overwrites the
+    bytes the updates free."""
     with contextlib.closing(sqlite3.connect(path, isolation_level=None)) as copy:
         copy.execute("PRAGMA secure_delete=ON")
         copy.execute(
             "UPDATE outbound SET state='FAILED', last_error='snapshot' "
             "WHERE origin='host' AND state IN ('PENDING','SENDING','RETRY_WAIT')"
         )
-        copy.execute("UPDATE outbound SET payload='{}' WHERE origin='host' AND payload != '{}'")
+        copy.execute(
+            "UPDATE outbound SET payload = CASE WHEN json_valid(payload) THEN "
+            "CASE json_type(payload, '$.reply_to') WHEN 'integer' "
+            "THEN json_object('reply_to', json_extract(payload, '$.reply_to')) ELSE '{}' END ELSE '{}' END "
+            "WHERE origin='host' AND payload != '{}'"
+        )
 
 
 def _copy_head(path: Path) -> dict[str, Any]:

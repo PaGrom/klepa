@@ -2861,6 +2861,51 @@ async def test_channel_an_answer_said_with_the_change_goes_out_only_when_all_was
         no_notices(live)
 
 
+async def test_channel_a_night_pressed_a_later_day_and_a_thing_done_are_answered_in_one_step(stand_args, fake_model):
+    """#789, after the trial with the real model: these three still took a step more. The night is asked first, and
+    nothing said before that leaves; the press for it is then the whole answer."""
+    later = datetime.now().date() + timedelta(days=3)
+    night = {"days_before": 0, "time": "23:30"}
+    steps = {
+        "the boiler": [plan_call("Boiler", remind=[night])],
+        "At night": [plan_call("Boiler", remind=[night | {"night": True}])],
+        "the bread": [plan_call("Bread", date=f"{later:%a %Y-%m-%d}")],
+        "bread is bought": [fakemodel.Call("klepa__done", {"id": "i2"})],
+    }
+
+    def script(request):
+        asked = next((words for words in steps if request.human.endswith(words)), None)
+        if asked is None:
+            return fakemodel.Say(f"ANSWER to {request.human}")
+        if request.tool_results:
+            offer = fakemodel.Call("klepa__offer_answers", {"answers": ["At night", "At 21:00"]})
+            return fakemodel.Calls([offer, fakemodel.Call("answer_now", {"text": f"ASKED about {asked}"})])
+        return fakemodel.Calls([*steps[asked], fakemodel.Call("answer_now", {"text": f"SAID to {asked}"})])
+
+    fake_model.script = script
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        for asked in steps:
+            before, requests = len(live.sent()), len(fake_model.requests)
+            if asked == "At night":
+                await wait_until(lambda: live.telegram.unbuttoned, timeout=30)
+                [question] = [one for one in live.telegram.sent if "ASKED" in one["params"].get("text", "")]
+                button = live.telegram.unbuttoned[0]["reply_markup"]["inline_keyboard"][0][0]
+                live.telegram.press(MEMBER, question["message"], button["callback_data"])
+            else:
+                live.telegram.add_text(MEMBER, asked)
+            await wait_until(lambda: len(live.sent()) > before, timeout=90)  # noqa: B023
+            await asyncio.sleep(2)
+            asks = asked == "the boiler"
+            assert live.sent()[before:] == [f"ASKED about {asked}" if asks else f"SAID to {asked}"]
+            assert len(fake_model.requests) - requests == (2 if asks else 1), asked
+        assert [tuple(row) for row in query(live.cfg, "SELECT text, state FROM item ORDER BY id")] == [
+            ("Boiler", "open"), ("Bread", "done")]  # fmt: skip
+        kept = query(live.cfg, "SELECT at_time, night_ok FROM reminder WHERE item_id = 1")
+        assert [tuple(row) for row in kept] == [("23:30", 1)]
+        no_notices(live)
+
+
 async def test_channel_a_change_with_no_answer_beside_it_is_told_that_it_could_have_one(stand_args, fake_model):
     """#789: the real model did not use the tool. What it is shown: the tool with its words, in a turn told to call it,
     and a hint under the change that could have had it. The answer called alone after that goes out like any other."""
@@ -4204,7 +4249,7 @@ async def test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds
         return fakemodel.Say("OK")
 
     fake_model.script = script
-    async with stand(stand_args, fake_model) as live:
+    async with stand(stand_args, fake_model, kept=True) as live:
         await ready(live)
         for n in range(3):  # the second answer's count puts the session near compaction: the third turn flushes first
             fake_model.prompt_tokens = 25000 if n == 1 else 10
@@ -4383,7 +4428,7 @@ async def test_a_forgotten_thing_leaves_the_notes(stand_args, fake_model, tmp_pa
         return fakemodel.Say("OK")
 
     fake_model.script = script
-    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+    async with channel_readers_stand(stand_args, fake_model, tmp_path, kept=True) as live:
         await channel_open(live)
         index = {row["person_id"]: row["k"] for row in query(live.cfg, "SELECT person_id, k FROM member_mask")}
         filler = [f"- shelf {n} holds jars of plums and a box of nails\n" for n in range(500)]  # most of a part
@@ -4464,7 +4509,7 @@ async def test_a_line_that_left_after_a_restart_is_not_found(stand_args, fake_mo
         return fakemodel.Say("OK")
 
     fake_model.script = script
-    async with stand(stand_args, fake_model) as live:
+    async with stand(stand_args, fake_model, kept=True) as live:
         await ready(live)
         agent = f"m{standins.stored(live.cfg.core_db_path)['member']}"
         note = live.cfg.host_dir / f"workspace-{agent}" / "memory" / "2026-12-01.md"
@@ -4513,7 +4558,7 @@ async def test_what_is_only_in_the_notes_is_forgotten_by_words_and_a_press(
         return fakemodel.Say("OK")
 
     fake_model.script = script
-    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+    async with channel_readers_stand(stand_args, fake_model, tmp_path, kept=True) as live:
         await channel_open(live)
         index = {row["person_id"]: row["k"] for row in query(live.cfg, "SELECT person_id, k FROM member_mask")}
         text = "".join(f"- ZEBRA42 at {n}\n" for n in range(forgetting.CAP + 1)) + "- the plumber comes on Friday\n"
@@ -4577,7 +4622,7 @@ async def test_a_forgotten_thing_is_in_no_request_after_the_quiet_hour(
 
     fake_model.script = script
     stand_args[2].has_topics_enabled = "tab" in first
-    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+    async with channel_readers_stand(stand_args, fake_model, tmp_path, kept=True) as live:
         await channel_open(live)
         place = {}
         if "tab" in first:
@@ -4678,7 +4723,7 @@ async def test_a_message_from_the_moment_the_talk_begins_anew_carries_nothing_fo
 
     fake_model.script = script
     stand_args[2].has_topics_enabled = "tab" in place
-    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+    async with channel_readers_stand(stand_args, fake_model, tmp_path, kept=True) as live:
         await channel_open(live)
         where = {}
         if "tab" in place:
@@ -4846,7 +4891,7 @@ async def test_after_a_restore_a_forgotten_thing_is_neither_found_nor_said_again
         return fakemodel.Say("OK")
 
     fake_model.script = script
-    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+    async with channel_readers_stand(stand_args, fake_model, tmp_path, kept=True) as live:
         await channel_open(live)
         cfg, key = live.cfg, member_session(live.cfg, MEMBER)
         agent = key.split(":")[1]
@@ -4909,7 +4954,7 @@ async def test_g7_every_request_of_a_turn_a_flush_a_compaction_and_a_search_pass
         return fakemodel.Say("OK")
 
     fake_model.script = script
-    async with stand(stand_args, fake_model) as live:
+    async with stand(stand_args, fake_model, kept=True) as live:
         await ready(live)
         for n, tokens in enumerate((10, 25000, 31500, 10, 10)):  # near compaction: a flush; then over it: a compaction
             fake_model.prompt_tokens = tokens
@@ -4940,7 +4985,7 @@ async def test_g1_a_members_turn_and_flush_are_cores_instruction_then_stand_ins_
         return fakemodel.Say("OK")
 
     fake_model.script = script
-    async with stand(stand_args, fake_model) as live:
+    async with stand(stand_args, fake_model, kept=True) as live:
         await ready(live)
         for n, tokens in enumerate((10, 25000, 10)):
             fake_model.prompt_tokens = tokens

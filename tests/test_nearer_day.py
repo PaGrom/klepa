@@ -192,9 +192,12 @@ def test_one_whose_message_is_not_out_yet_is(chat, waits, by):  # noqa: F811
         filing(chat, {"id": made["id"]} | NEW_SET, said=None, sender="member")
     else:
         says(chat, "remind me the evening before", ("plan", {"id": made["id"]} | NEW_SET), who=MEMBER)
+    if by == "document":  # by its notice, a few minutes later (#921)
+        assert [text for who, text in everything(chat)[count:] if who == OWNER] == []
+        texts(chat)
     told = [text for who, text in everything(chat)[count:] if who == OWNER]
     assert len(told) == 1
-    assert "cancelled your reminder" in told[0] or "changed" in told[0]
+    assert ("Your reminder for Member is off." if by == "document" else "cancelled your reminder") in told[0]
 
 
 @pytest.mark.parametrize("by", ["document", "person"])
@@ -206,8 +209,9 @@ def test_one_still_to_come_is(chat, by):  # noqa: F811
         filing(chat, new, said=None, sender="member")
     else:
         says(chat, "remind me two days before", ("plan", new), who=MEMBER)
+    texts(chat)
     [text] = [text for who, text in everything(chat)[count:] if who == OWNER]
-    assert "cancelled your reminder" in text
+    assert ("Your reminder for Member is off." if by == "document" else "cancelled your reminder") in text
 
 
 # ---- #917 ------------------------------------------------------------------------------------------------------------

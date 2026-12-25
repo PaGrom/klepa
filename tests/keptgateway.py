@@ -25,7 +25,6 @@ import contextlib
 import fcntl
 import inspect
 import json
-import logging
 import os
 import shutil
 import sqlite3
@@ -42,11 +41,10 @@ from xdist.scheduler import LoadScheduling
 
 from helpers import free_gateway_port, query, wait_until
 from klepa_core import app as core_app
-from klepa_core.host import reference, sessions
+from klepa_core.host import forgetsearch, reference, sessions
 from klepa_core.host import runtime as rt
 from klepa_core.host.gateway import NOT_LOADED
 
-log = logging.getLogger(__name__)
 STAYS = {"host", "keys"}  # of the data folder: the gateway's own, and the key the plugin signs with
 QUIET_SECONDS = 1.0  # nothing under way for this long: the plugin's last word to Core is through
 SETTLE_SECONDS = 15.0
@@ -78,7 +76,7 @@ class NotUp(AssertionError):
 
 
 # where the time of the running test went, for the table at the end of a live run (conftest.py)
-SPENT: dict[str, float] = {}
+SPENT: dict[str, Any] = {}  # `kept`: it took a kept gateway; `left`: why it left none
 PHASES = ("turn", "prepare", "start", "test", "end")
 
 
@@ -94,19 +92,31 @@ def spending(phase: str) -> Iterator[None]:
 def split_start(cfg: Any, begun: float) -> None:
     """Core's first start is a part of the test's own time: `begun` is when it began, by the clock on the wall."""
     rows = query(cfg, "SELECT at FROM event_log WHERE kind = 'channel_opened' ORDER BY id LIMIT 1")
+    turns = (
+        "SELECT r.reached_model_at - m.created_at AS s FROM host_run r JOIN host_message m ON m.id = r.host_message_id "
+        "WHERE m.kind = 'text' AND r.reached_model_at IS NOT NULL AND r.run_id NOT LIKE 'replay-%'"
+    )
+    SPENT["to the model"] = [float(row["s"]) for row in query(cfg, turns)]
     if rows:
         start = datetime.fromisoformat(rows[0]["at"]).timestamp() - begun
         SPENT["start"], SPENT["test"] = start, SPENT.get("test", 0.0) - start
 
 
-def table(tests: list[tuple[str, float, dict[str, float]]]) -> list[str]:
+def table(tests: list[tuple[str, float, dict[str, Any]]]) -> list[str]:
     """Each live test's seconds, the longest first, and what they add up to over all workers."""
     lines = [f"{'all':>6}" + "".join(f"{phase:>9}" for phase in PHASES)]
     totals = {phase: sum(spent.get(phase, 0.0) for _, _, spent in tests) for phase in PHASES}
     everything = ("of all workers", sum(seconds for _, seconds, _ in tests), totals)
     for name, seconds, spent in [everything, *sorted(tests, key=lambda test: -test[1])]:
         numbers = "".join(f"{spent.get(phase, 0.0):9.0f}" for phase in PHASES)
-        lines.append(f"{seconds:6.0f}{numbers}  {'kept' if spent.get('kept') else 'own '}  {name}")
+        left = f"  (left none: {spent['left']})" if spent.get("left") else ""
+        lines.append(f"{seconds:6.0f}{numbers}  {'kept' if spent.get('kept') else 'own '}  {name}{left}")
+    waits = sorted(wait for _, _, spent in tests for wait in spent.get("to the model", ()))
+    if waits:  # how a busy Mac shows in Klepa itself: from a person's text to the model's request
+        half, tenth = waits[len(waits) // 2], waits[len(waits) * 9 // 10]
+        lines.append(
+            f"a text reached the model after {half:.1f} s, one in ten after {tenth:.1f} s ({len(waits)} texts)"
+        )
     return lines
 
 
@@ -167,6 +177,7 @@ async def move_in(kept: KeptGateway, install: dict[str, Path], fake_tg: Any, ser
         install[name] = kept.install[name]
     inbound = install["data_dir"] / "host" / "state" / "media" / "inbound"  # what OpenClaw saved of the last test's
     left = [*inbound.iterdir()] if inbound.is_dir() else []
+    left += [path for path in (install["data_dir"] / "keys").iterdir() if path.is_dir()]  # the modules' passwords
     for path in [*install["data_dir"].iterdir(), *install["documents_dir"].iterdir(), *left]:
         if path.parent == install["data_dir"] and path.name in STAYS:
             continue
@@ -274,7 +285,7 @@ async def quiet(live: Any, model: Any) -> bool:
         ) if is_so]  # fmt: skip
         if model.failed or live.core.done() or loop.time() > end:
             why = "the model failed" if model.failed else ", ".join(under_way) or "Core ended"
-            log.info("the gateway is not kept: %s", why)
+            SPENT["left"] = why
             return False
         if under_way:
             quiet_since = loop.time()
@@ -288,7 +299,8 @@ async def emptied(cfg: Any, model: Any) -> bool:
     why = await asyncio.to_thread(_emptied, core_app._session_call(cfg), layout)
     if why is None and (model.busy or await asyncio.to_thread(_under_way, layout)):
         why = "something is under way"
-    log.info("the gateway is kept" if why is None else f"the gateway is not kept: {why}")
+    if why is not None:
+        SPENT["left"] = why
     return why is None
 
 
@@ -307,9 +319,31 @@ def _emptied(call: sessions.Call, layout: reference.HostLayout) -> str | None:
             if not sessions.delete_one(call, layout, key, again=sessions.DELETE_AGAIN_SECONDS):
                 return "a session was not deleted"
         left = set(sessions.listed_keys(call)) - {str(row["key"]) for row in chats}
-        return None if all(key.endswith(":main") for key in left) else "a session came back"
+        if not all(key.endswith(":main") for key in left):
+            return "a session came back"
+        return None if _notes_gone(call, layout) else "a note is still found"
     except (rt.HostRuntimeError, OSError) as exc:
         return f"the gateway did not answer: {type(exc).__name__}"
+
+
+def _notes_gone(call: sessions.Call, layout: reference.HostLayout) -> bool:
+    """The members' notes are deleted and out of OpenClaw's index: only a search gets it refreshed, and that one still
+    answers from the old one (host/forgetsearch.py)."""
+    for workspace in layout.host_dir.glob("workspace-m*"):
+        notes = [path for path in (workspace / "MEMORY.md", *(workspace / "memory").rglob("*")) if path.is_file()]
+        lines = {path.read_text().strip().split("\n")[-1] for path in notes} - {
+            ""
+        }  # one of each: a file goes as a whole
+        for path in notes:
+            path.unlink()
+        until = time.monotonic() + SETTLE_SECONDS
+        for line in lines:
+            params = {"agentId": workspace.name.removeprefix("workspace-"), "query": line[:200], "minScore": 0}
+            while not (forgetsearch._fresh(found := call("memory.search", params, 10.0)) and not found["results"]):
+                if time.monotonic() > until:
+                    return False
+                time.sleep(0.5)
+    return True
 
 
 def _open(cfg: Any) -> bool:
