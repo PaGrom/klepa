@@ -204,12 +204,17 @@ FIXED: dict[str, Any] = {
     "messages.visibleReplies": "automatic",
     "messages.ackReactionScope": "off",
     "messages.statusReactions.enabled": False,
+    # a failed reply without the provider's own words (on by default since 2026.12.18): the plugin names the failure's
+    # kind by OpenClaw's fixed sentence, and a provider's text in it could name another one
+    "messages.providerErrorDetails.direct": False,
+    "messages.providerErrorDetails.history": False,
     "session.dmScope": "per-channel-peer",
     "session.reset.mode": "daily",
     "session.reset.atHour": 4,
-    # #517: OpenClaw 2026.12.16's cold-storage worker builds its env without OPENCLAW_SUPERVISOR_MODE, so under Core's
-    # ownership every pass fails; off until OpenClaw passes it on (#534; transcripts stay in the agents' stores). Do not
-    # set session.maintenance.resetArchiveRetention: it re-arms the same job.
+    # #517: OpenClaw 2026.12.16's cold-storage worker built its env without OPENCLAW_SUPERVISOR_MODE, so under Core's
+    # ownership every pass failed. 2026.12.20 mended the worker but not the archive's own env
+    # (session-accessor.sqlite-archive-session.ts), so it stays off, and transcripts in the agents' stores (#534). Do
+    # not set session.maintenance.resetArchiveRetention: it re-arms the same job.
     "session.maintenance.coldStorage.enabled": False,
     # Off: sandbox, skills, scheduled jobs, statistics and updates. Since OpenClaw 2026.12 (#485) heartbeat turns are no
     # setting but a disabled automation job (automations are off with cron.enabled), and background learning is the
@@ -221,7 +226,8 @@ FIXED: dict[str, Any] = {
     "agents.defaults.skipBootstrap": True,
     # no utility route: OpenClaw would derive the provider's small model and send it rolling Activity recaps (transcript
     # excerpts), progress narration (the request, unmasked by its own docs) and notification summaries, all as isolated
-    # completions that before_model_request never sees. Seen live on 2026.10.33 and 2026.12.16 (spike round 3, V4).
+    # completions. before_model_request never saw them (live on 2026.10.33 and 2026.12.16; spike round 3, V4) and has
+    # masked them since 2026.12.20, but nobody asked for these requests.
     "agents.defaults.utilityModel": "",
     "agents.defaults.contextInjection": "never",
     # Internal hooks (session-memory among them) and ACP: off, whatever OpenClaw's defaults become.

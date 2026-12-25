@@ -526,6 +526,10 @@ async def test_a_persons_text_reaches_the_model_with_cores_instruction(stand_arg
         for index in carriers:
             assert fakemodel.text_of(messages[index].get("content")).rstrip().endswith(CARRIER[1])
             assert abs(index - fake_model.requests[-1].human_index) == 1
+        # since 2026.12.20 OpenClaw puts its own turn instructions there, past Core's; the plugin takes them out
+        body = fake_model.requests[-1].body
+        assert body
+        assert not [words for words in ("## Turn Environment", "MEDIA:", "[[") if words in body]
 
 
 async def test_the_models_answer_is_a_reply_to_the_persons_message(stand_args, fake_model):
@@ -1813,13 +1817,21 @@ def test_the_adapter_knows_openclaws_restart_notices_word_for_word(stand_args):
     block = adapter[adapter.index("export const NOTICES") : adapter.index("];", adapter.index("export const NOTICES"))]
     # the typographic twin of a notice is a guard of ours: OpenClaw writes the plain apostrophe
     notices = [text for text in _re.findall(r"^  /\^(.*)/,$", block, _re.M) if "\\u2019" not in text]
-    assert len(notices) == 4
+    assert len(notices) == 5
     dist = Path(os.environ["KLEPA_TEST_RUNTIME"]).glob(
         f"openclaw-{rt.OPENCLAW_VERSION}-*/node_modules/openclaw/dist/*.mjs"
     )
     shipped = "".join(path.read_text(encoding="utf-8", errors="replace") for path in dist)
     for notice in notices:
         assert notice in shipped
+    # the two notes it puts under a promise of a reminder (#774): the adapter takes off the words of this very release
+    note = _re.search(r"const REMINDER_NOTE =\n  /(.*)/;", adapter)
+    assert note is not None
+    guard = shipped[shipped.index("agent-runner-reminder-guard.ts") :].split("//!", 1)[0]  # its module alone
+    notes = _re.findall(r"_NOTE=[`\"'](Note: [^`\"]+?)[`\"'][,;]", guard)
+    assert len(notes) == 2, notes
+    for text in notes:
+        assert _re.search(note[1].replace("\\u2019", "\u2019"), f"Done.\n\n{text}"), text
     # and a resumed turn by the source its provenance names: 2026.12 changed the name, and no run was known as one
     source = _re.search(r'export const RESTART_SOURCE = "(\w+)"', adapter)
     assert source is not None
@@ -2338,6 +2350,36 @@ async def test_channel_a_gateway_kill_with_a_second_message_waiting_answers_each
         assert (len(second), len(answers)) == (1, 2), (answers, events(live.cfg))
         assert not [text for text in live.sent() if text == live.cfg.locale.text("turn_failed")], live.sent()
         no_notices(live)
+
+
+async def test_channel_a_message_edited_while_it_waits_is_answered_as_it_was_sent(stand_args, fake_model):
+    """#959: OpenClaw 2026.12.18 answers a waiting message with its text as edited meanwhile, which Core never saw.
+    The plugin keeps the edit from it: one answer to each message, to the text Core took, and no word of a failure."""
+    slow = {"on": True}
+
+    def script(request):
+        return fakemodel.Say(f"ANSWER to {request.human}", delay=15 if slow["on"] else 0)
+
+    fake_model.script = script
+    async with channel_stand(stand_args, fake_model) as live:
+        await channel_open(live)
+        for person in (MEMBER, OWNER):
+            live.telegram.add_text(person, f"slow question {person}")
+        await wait_until(lambda: sum("slow question" in r.human for r in fake_model.requests) == 2, timeout=60)
+        shorter = live.telegram.add_text(MEMBER, "the second question")
+        longer = live.telegram.add_text(OWNER, "third")
+        await wait_until(lambda: unanswered_texts(live) == 4, timeout=30)
+        slow["on"] = False
+        live.telegram.edit_text(shorter, "SHORT")
+        live.telegram.edit_text(longer, "third, and much longer than any other of them all")
+        await wait_until(lambda: unanswered_texts(live) == 0, timeout=120)
+        await asyncio.sleep(5)
+        answers = [text for text in live.sent() if text.startswith("ANSWER to")]
+        assert len(answers) == 4, live.sent()
+        assert [text for text in answers if "the second question" in text], answers
+        assert [text for text in answers if text.endswith("third")], answers
+        assert not [r for r in fake_model.requests if "SHORT" in r.human or "much longer" in r.human]
+        assert not [text for text in live.sent() if text == live.cfg.locale.text("turn_failed")], live.sent()
 
 
 async def test_channel_a_provider_busy_for_a_moment_costs_the_person_nothing(stand_args, fake_model):
@@ -4240,10 +4282,10 @@ async def test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds
             live.telegram.add_text(MEMBER, f"turn {n}: the bike lock code is ZEBRA42, ask {OWNER} for the bike")
             await wait_until(lambda n=n: sum(text == "OK" for text in live.sent()) > n, timeout=90)
         await wait_until(lambda: flushes, timeout=90)
-        # G1, the flush's part: OpenClaw gives it the session's prompt, Core's instruction first and the member's memory
-        # part after it, which says what a flush is; the plugin's gate leaves it read and write only
-        assert flushes[0].system.startswith("# Klepa\n\nYou are Klepa")
-        assert "# This member's memory" in flushes[0].system
+        # G1, the flush's part: since OpenClaw 2026.12.20 it has the prompt Core gives an internal run and no other:
+        # whose notes these are, by stand-in; the plugin's gate leaves it read and write only
+        assert flushes[0].system.startswith("# Klepa: an internal run\n\nYou maintain the notes of member")
+        assert "You are Klepa, a family's" not in flushes[0].system
         assert FLUSH_TASK in flushes[0].human
         assert not [text for text in live.sent() if "NO_REPLY" in text]  # an internal run sends nothing
         assert "internal_run" in events(live.cfg)
@@ -4260,9 +4302,15 @@ async def test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds
         assert any(standins[0] in content and "toolCall" in content for content in stored)  # the call, as the model
         assert not [content for content in stored if str(MEMBER) in content or str(OWNER) in content]
         # #518: the whole stored message, not its content alone, but for the routing fields OpenClaw keeps by design
-        # (ruled on #518; #524 for the runtime-context custom messages, which no plugin hook reaches)
+        # (ruled on #518)
         whole = [json.dumps(unrouted(row["message"])) for row in rows if row.get("type") == "message"]
         assert not [text for text in whole if str(MEMBER) in text or str(OWNER) in text]
+        # #524: every other event too, OpenClaw's runtime-context block among them, which names the chat and the person:
+        # since 2026.12.18 it goes by the plugin's hook. Each turn has one of its own: the message's id is in it
+        rest = [json.dumps(row) for row in rows if row.get("type") != "message"]
+        assert not [text for text in rest if str(MEMBER) in text or str(OWNER) in text]
+        blocks = [row for row in rows if row.get("customType") == "openclaw.runtime-context"]
+        assert len(blocks) >= 3, len(blocks)  # the three turns' blocks were among what was looked through
         # #644: OpenClaw's debug recorder would keep the calls and results as they came, past every hook: it is off
         for each in (reference.layout_of(live.cfg).state_dir / "agents").glob("*/agent/openclaw-agent.sqlite"):
             with contextlib.closing(sqlite3.connect(f"file:{each}?mode=ro", uri=True)) as db:

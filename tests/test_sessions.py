@@ -13,7 +13,7 @@ from klepa_core.host.sessions import begin_anew, delete_one, gateway_made, gatew
 
 KEY = "agent:main:telegram:direct:42"
 TOPIC = f"{KEY}:thread:42:777"
-# as sessions.list gives them (OpenClaw 2026.12.16)
+# as sessions.list gives them (OpenClaw 2026.12.20)
 A_PERSONS = {"createdVia": "channel", "createdActor": {"type": "human", "id": "42", "identity": {"type": "legacy"}}}
 THE_GATEWAYS = {
     "createdVia": "operator",

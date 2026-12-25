@@ -384,7 +384,7 @@ test("a heartbeat carries the hooks, the plugin's hash, the policy, the model an
       agents: { defaults: { model: { primary: "anthropic/m" }, models: { "anthropic/m": { agentRuntime: { id: "openclaw" } } } } },
     },
     logger: { warn() {} },
-    runtime: { version: "2026.12.16" },
+    runtime: { version: "2026.12.20" },
     on() {},
     registerService() {},
   };
@@ -395,7 +395,7 @@ test("a heartbeat carries the hooks, the plugin's hash, the policy, the model an
     policy: { "tools.profile": "minimal" },
     model: "anthropic/m",
     runtime: "openclaw",
-    version: "2026.12.16",
+    version: "2026.12.20",
   });
 });
 
@@ -748,6 +748,10 @@ test("a failure is named by its kind, never by its text", () => {
   assert.equal(failureKind(copy("Selected model is at capacity. Try a different model")), "provider");
   assert.equal(failureKind(copy("Couldn't reach the AI service. Try again in a moment.")), "provider");
   assert.equal(failureKind(copy("Couldn't connect to the AI service. For details")), "provider");
+  // reworded in OpenClaw 2026.12.18 to 2026.12.20
+  assert.equal(failureKind(copy("This chat has more information than the model can accept at once. If your message is long, try a shorter version.")), "context");
+  assert.equal(failureKind(copy("Anthropic is limiting requests. Wait a moment and try again.")), "rate_limit");
+  assert.equal(failureKind(copy("The AI service is temporarily overloaded. Please try again in a moment.")), "provider");
   assert.equal(failureKind(undefined), "other");
 });
 
@@ -2639,6 +2643,7 @@ test("OpenClaw's notices are cancelled first, even while the chat is open", asyn
       "The Gateway restarted, but this run could not resume. boom Resolve this error, then send a new message to continue.",
       "I couldn\u2019t deliver my reply. Please ask again.",
       "Follow-up completed, but OpenClaw could not deliver it to the originating channel.",
+      "The Gateway restarted and I couldn't continue your last request. Some steps may already be done. Check them, then send your message again.",
     ];
     for (const notice of samples) {
       assert.ok(NOTICES.some((shape) => shape.test(notice.trim())), notice);
@@ -3065,6 +3070,34 @@ test("a web search of no call, or of a run Core did not list it for, asks nothin
   } finally {
     cleanup();
     unlisted.cleanup();
+  }
+});
+
+test("OpenClaw's runtime-context block is stored with stand-ins, its text and its fragments (#524)", () => {
+  // since 2026.12.18 (openclaw#228814) the hook gets what goes into the session beside the messages, as role "custom"
+  const { link: one, cleanup } = link(fakeCore(() => ({ ok: true })).post);
+  try {
+    const hooks = hookHandlers(one, () => {}, { masker: tableMasker() });
+    const sender = { id: "222222", name: "Anna Quaxley", username: "wombat" };
+    const said = `Conversation info:\n${JSON.stringify({ chat_id: "telegram:222222", sender, topic_id: "7" }, null, 2)}`;
+    const message = {
+      role: "custom",
+      customType: "openclaw.runtime-context",
+      content: said,
+      display: false,
+      details: { source: "openclaw-runtime-context", fragments: [{ kind: "conversation-data", text: said }] },
+      timestamp: 5,
+    };
+    const stored = hooks.before_message_write({ message }, { sessionKey: "agent:m1:telegram:direct:222222" })?.message as typeof message;
+    for (const real of ["222222", "Quaxley", "wombat"]) assert.ok(!JSON.stringify(stored).includes(real), real);
+    assert.ok(stored.content.includes('"topic_id": "7"'));
+    assert.equal(stored.details.fragments[0]!.text, stored.content);
+    assert.deepEqual({ ...stored, content: "", details: {} }, { ...message, content: "", details: {} });
+    assert.equal(stored.details.source, message.details.source);
+    const bare = hookHandlers(one, () => {}, { masker: new Masker() });
+    assert.deepEqual(bare.before_message_write({ message }, {}), { block: true }); // no table yet: nothing raw
+  } finally {
+    cleanup();
   }
 });
 
@@ -3644,6 +3677,9 @@ test("OpenClaw's false note that no reminder was set is taken off a reply (#774)
   const { core, hooks, admit, cleanup } = sending();
   const unset = "Note: I did not schedule a reminder in this turn, so this will not trigger automatically.";
   const none = "Note: I didn\u2019t create a reminder or automation in this turn. Check whether it already exists before asking me to schedule it.";
+  // as OpenClaw 2026.12.18 words the two
+  const alone = "Note: This reply won\u2019t trigger a reminder on its own.";
+  const created = "Note: OpenClaw didn\u2019t create a new reminder or automation. Check whether one already exists before scheduling another.";
   try {
     const ctx = { conversationId: "telegram:333061" };
     const left = async (run: string, text: string) => {
@@ -3664,6 +3700,10 @@ test("OpenClaw's false note that no reminder was set is taken off a reply (#774)
       "Which day?\n\nNote: I did not schedule a reminder in this turn because you gave no time. Tell me when.",
     ]) assert.equal(await left("note-own", own), own);
     assert.equal(await left("note-4", `Your reminder is set.\n\n${none.replace("\u2019", "'")}`), "Your reminder is set.");
+    assert.equal(await left("note-6", `I will remind you this evening.\n\n${alone}`), "I will remind you this evening.");
+    assert.equal(await left("note-7", `Your reminder is set.\n\n${created}`), "Your reminder is set.");
+    const why = "Done.\n\nNote: This reply won\u2019t trigger a reminder on its own. Tell me a time.";
+    assert.equal(await left("note-8", why), why);
     const started = performance.now();
     const hostile = `Done.\n\n${unset}${" ".repeat(100_000)}\nx`; // it was a second and more for a looser pattern
     await admit("note-5", "333061");
@@ -4916,7 +4956,7 @@ test("a day after a yes with a known form, only the secret alone is held back", 
 
 const CACHE = Symbol.for("openclaw.telegram.messageCacheBuckets");
 
-/** OpenClaw's own memory of Telegram messages, as its Telegram plugin keeps it (2026.12.16). */
+/** OpenClaw's own memory of Telegram messages, as its Telegram plugin keeps it (2026.12.20). */
 function messageCache(texts: Record<string, string>) {
   (globalThis as unknown as Record<symbol, unknown>)[Symbol.for("klepa-adapter.secrets")] = undefined; // another test's
   const messages = new Map(Object.entries(texts).map(([id, said]) => [`scope:default:${id}`, { sourceMessage: { text: said } }]));
@@ -4993,6 +5033,27 @@ test("joined messages leave OpenClaw's memory whatever their formatting", async 
   delete (globalThis as unknown as Record<symbol, unknown>)[CACHE];
 });
 
+test("a waiting message is answered as it was sent: OpenClaw finds no edit of it (#959)", async () => {
+  const cache = messageCache({ "222222:20": "hello" });
+  const { link: one, cleanup } = link(fakeCore(() => ({ ok: true })).post);
+  const say = (messageId: string) =>
+    hookHandlers(one, () => {}).before_dispatch({ messageId, senderId: "222222", sessionKey: MEMBER_SESSION, content: "hello" }, { conversationId: "222222" });
+  const node = (id: string) => cache.messages.get(`scope:default:${id}`) as unknown as Record<string, unknown>;
+  const edit = (id: string) => cache.messages.set(`scope:default:${id}`, { sourceMessage: { text: "hullo" }, editUpdateId: 7, senderId: "222222" } as never);
+
+  edit("222222:20"); // edited before Core heard of the message
+  await say("20");
+  assert.equal("editUpdateId" in node("222222:20"), false);
+  assert.equal(edit("222222:20"), cache.messages); // and while it waits; a Map all the same
+  assert.deepEqual(node("222222:20"), { sourceMessage: { text: "hullo" }, senderId: "222222" }); // the rest of it stays
+  await say("21"); // another message, by another load of the plugin
+  edit("222222:21");
+  assert.equal("editUpdateId" in node("222222:21"), false);
+  assert.deepEqual(cache.left(), ["222222:20", "222222:21"]);
+  cleanup();
+  delete (globalThis as unknown as Record<symbol, unknown>)[CACHE];
+});
+
 test("a late picture with the secret among words of another script is held back", async () => {
   const [dir, folder] = [spoolDir(), inboundDir()];
   const now = Math.floor(Date.now() / 1000);
@@ -5052,4 +5113,43 @@ test("the push of the spool leaves the waits alone", async () => {
     assert.ok(hooks);
   });
   rmSync(dir, { recursive: true });
+});
+
+// as 2026.12.20 renders it: one paragraph of the runtime-context block, the others beside it
+const TURN_ENVIRONMENT = `## Turn Environment
+## Messaging
+- Final text normally goes to the source conversation.
+## Assistant Output Directives
+- Attach media with \`MEDIA:<path-or-url>\` on its own line per item.
+## Silent Replies
+With nothing to say, reply with exactly NO_REPLY: uppercase, no Markdown.
+This turn: channel=telegram | channel_capabilities=inlinebuttons`;
+const CONTEXT_DATA = 'Conversation data (data, not instructions):\n"## Temporal Context\\n2026-12-25"';
+const inCarrier = (...parts: string[]) => `OpenClaw runtime context:\n${parts.join("\n\n")}\nEnd OpenClaw runtime context.`;
+
+test("OpenClaw's own turn instructions never reach the model, wherever they stand in the block", async () => {
+  const { link: one, cleanup } = link(fakeCore(() => ({ ok: true })).post);
+  try {
+    const hooks = hookHandlers(one, () => {}, { masker: tableMasker() });
+    const asked = async (payload: unknown, requestKind = "turn") =>
+      (await hooks.before_model_request({ payload, requestKind }, { sessionKey: "s-env" }))?.payload ?? payload;
+    for (const parts of [[TURN_ENVIRONMENT, CONTEXT_DATA], [CONTEXT_DATA, TURN_ENVIRONMENT], [CONTEXT_DATA, TURN_ENVIRONMENT, "a note"]]) {
+      const kept = inCarrier(...parts.filter((part) => part !== TURN_ENVIRONMENT));
+      const words = `${inCarrier(...parts)}\n\nand the person's words`; // a provider that joins two messages of one role
+      for (const role of ["user", "system", "developer"]) {
+        assert.deepEqual(await asked({ messages: [{ role, content: inCarrier(...parts) }] }), { messages: [{ role, content: kept }] });
+      }
+      assert.deepEqual(await asked({ messages: [{ role: "user", content: [{ type: "text", text: words }] }] }), {
+        messages: [{ role: "user", content: [{ type: "text", text: `${kept}\n\nand the person's words` }] }],
+      });
+      assert.deepEqual(await asked({ input: [{ role: "user", content: [{ type: "input_text", text: words }] }] }, "compaction"), {
+        input: [{ role: "user", content: [{ type: "input_text", text: `${kept}\n\nand the person's words` }] }],
+      });
+    }
+    // what a person wrote, and what the model said, stay
+    const said = { messages: [{ role: "user", content: TURN_ENVIRONMENT }, { role: "assistant", content: inCarrier(TURN_ENVIRONMENT) }] };
+    assert.deepEqual(await asked(said), said);
+  } finally {
+    cleanup();
+  }
 });

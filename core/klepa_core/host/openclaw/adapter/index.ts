@@ -1,5 +1,5 @@
 /**
- * Klepa's adapter plugin for OpenClaw 2026.12.16 (spec 4.4–4.6): the gateway's link to Klepa Core.
+ * Klepa's adapter plugin for OpenClaw 2026.12.20 (spec 4.4–4.6): the gateway's link to Klepa Core.
  *
  * Every message to Core is one JSON object POSTed to /v1/message on Core's Unix socket, signed with HMAC-SHA256
  * over its exact bytes. Core's answer is signed the same way and echoes (boot_id, seq). A boot is one gateway
@@ -58,9 +58,10 @@ export const CHANNEL_HOOKS = [
 ] as const;
 // 1b-6: every notice of OpenClaw's own about a restart or a lost delivery, by its shape. They are
 // cancelled before any approval is looked at, so one that lands while a chat is open never reaches the person
-// (OpenClaw 2026.12.16: session-restart-resume-failure-*.mjs, bot-message-*.mjs, agent-runner-run-*.mjs).
+// (OpenClaw 2026.12.20: session-restart-resume-failure-*.mjs, bot-message-*.mjs, agent-runner-run-*.mjs).
 export const NOTICES: readonly RegExp[] = [
   /^The Gateway restarted, but this run could not resume/,
+  /^The Gateway restarted and I couldn't continue your last request/,
   /^I couldn't deliver my reply/,
   /^I couldn\u2019t deliver my reply/,
   /^Follow-up completed, but OpenClaw could not deliver it/,
@@ -69,9 +70,10 @@ export const NOTICES: readonly RegExp[] = [
 // #774: under an English promise of a reminder that OpenClaw's own scheduling did not make, OpenClaw puts one of two
 // notes as a last paragraph (agent-runner-reminder-guard, with no setting). Klepa's reminders are Core's, so it is
 // false. Only its own whole sentences count: other words after "Note:" are the model's. A line of OpenClaw's under the
-// note (a usage line, which no setting of Klepa's turns on) would leave it standing.
+// note (a usage line, which no setting of Klepa's turns on) would leave it standing. The last two are 2026.12.18's words;
+// OpenClaw adds none under a reply that has the first two, which a model may still copy from an older answer.
 const REMINDER_NOTE =
-  /\n\nNote: I (?:did not schedule a reminder in this turn, so this will not trigger automatically\.|didn[\u2019']t create a reminder or automation in this turn\. Check whether it already exists before asking me to schedule it\.)\s*$/;
+  /\n\nNote: (?:I did not schedule a reminder in this turn, so this will not trigger automatically\.|I didn[\u2019']t create a reminder or automation in this turn\. Check whether it already exists before asking me to schedule it\.|This reply won[\u2019']t trigger a reminder on its own\.|OpenClaw didn[\u2019']t create a new reminder or automation\. Check whether one already exists before scheduling another\.)\s*$/;
 export const TOOL_PREFIX = "klepa__"; // OpenClaw names an MCP tool <server>__<tool>
 export const TOOL_DOMAIN = "klepa-tool-call-v1";
 export const HEARTBEAT_MS = 5_000;
@@ -93,7 +95,7 @@ export const REPLIES_FOR_MS = 600_000;
 const SEND_TAKES_MS = 60_000; // a reply is sent at once; with Telegram slow or away, within this
 const REPLAY_PREFIX = "replay-"; // Core's name of a replay (turns.py), whose sends OpenClaw names
 // OpenClaw's own run after a gateway restart, which resumes an interrupted turn: the source its provenance names
-// (2026.12.16: session-restart-resume-*.mjs; a live test holds the shipped code to it)
+// (2026.12.20: session-restart-resume-*.mjs; a live test holds the shipped code to it)
 export const RESTART_SOURCE = "restart";
 // OpenClaw shows a blocked turn as "Your message could not be sent: <message> (blocked by klepa-adapter)".
 export const UNREACHABLE = "Klepa Core did not answer. Please try again in a few minutes.";
@@ -925,7 +927,8 @@ const MISTYPED_CHARS = 100; // modules/link.py's
 // Core's LETTERS (modules/mailserver.py): a phone makes the first letter a capital, and any spaces may stand between
 const ANY_LETTERS = "[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}[ -]{0,3}[A-Za-z]{4}";
 
-const MESSAGE_CACHE = Symbol.for("openclaw.telegram.messageCacheBuckets"); // OpenClaw 2026.12.16's own name
+const MESSAGE_CACHE = Symbol.for("openclaw.telegram.messageCacheBuckets"); // OpenClaw 2026.12.20's own name
+const AS_SENT = Symbol.for("klepa-adapter.as-sent");
 const SECRETS = Symbol.for("klepa-adapter.secrets");
 const CACHED = /:(-?\d+):(\d+)$/; // the end of a cached message's key: its chat and its id
 
@@ -982,6 +985,32 @@ class ChatMemory {
     await this.sweep();
   }
 
+  /** A waiting message is answered as it was sent (#959). OpenClaw 2026.12.18 puts its text as edited meanwhile into the
+   * prompt, which Core never saw: not its check for a secret, nor the match of turn and message. It finds the edit by a
+   * mark on the message's entry, so no entry keeps one: those there lose it now, and those to come as they are written.
+   * Never throws. */
+  asSent(): void {
+    const unmark = (node: unknown) => {
+      if (isRecord(node)) delete node.editUpdateId;
+    };
+    try {
+      for (const bucket of this.buckets()) {
+        const messages = bucket.messages as Map<unknown, unknown> & { [AS_SENT]?: true };
+        if (messages[AS_SENT] === true) continue;
+        const set = messages.set.bind(messages);
+        messages.set = (key, node) => {
+          unmark(node);
+          set(key, node);
+          return messages;
+        };
+        messages[AS_SENT] = true;
+        for (const node of messages.values()) unmark(node);
+      }
+    } catch (error) {
+      this.failed(error);
+    }
+  }
+
   /** Never throws: a timer calls it too. */
   async sweep(): Promise<void> {
     const secrets = runSet(SECRETS);
@@ -1004,15 +1033,19 @@ class ChatMemory {
     this.warn(`OpenClaw's message cache: ${why(error)}`);
   }
 
-  private cached(): Cached[] {
+  private buckets(): { messages: Map<unknown, unknown>; persistentStore?: unknown }[] {
     const buckets = (globalThis as unknown as Record<symbol, unknown>)[MESSAGE_CACHE];
+    const all: unknown[] = buckets instanceof Map ? [...buckets.values()] : [];
+    return all.filter((each): each is { messages: Map<unknown, unknown> } => isRecord(each) && each.messages instanceof Map);
+  }
+
+  private cached(): Cached[] {
     const found: Cached[] = [];
-    for (const bucket of buckets instanceof Map ? buckets.values() : []) {
-      if (!isRecord(bucket) || !(bucket.messages instanceof Map)) continue;
+    for (const bucket of this.buckets()) {
       const store = bucket.persistentStore as { delete(key: string): Promise<unknown> } | undefined;
       for (const [key, node] of bucket.messages) {
         const at = typeof key === "string" ? CACHED.exec(key) : null;
-        if (at === null || !isRecord(node) || !isRecord(node.sourceMessage)) continue;
+        if (typeof key !== "string" || at === null || !isRecord(node) || !isRecord(node.sourceMessage)) continue;
         found.push({ chat: at[1] as string, id: Number(at[2]), key, message: node.sourceMessage, messages: bucket.messages, store });
       }
     }
@@ -1650,13 +1683,13 @@ export function failureKind(error: unknown, failure?: unknown): string {
   if (auth.test(text) || access.test(text)) return "auth";
   // kinds that tell the owner what to do (the final review of 2a): the account, the conversation, the disk, the model
   if (/reported a billing problem|HTTP 402/i.test(text)) return "billing";
-  if (/couldn't accept this conversation/i.test(text)) return "context";
+  if (/couldn't accept this conversation|more information than the model can accept/i.test(text)) return "context";
   if (/couldn't accept this request|^LLM request rejected/i.test(text)) return TOO_LONG.test(text) ? "context" : "request";
   if (/couldn't save your conversation|permission to save your conversation/i.test(text)) return "storage";
   if (/This model was not found/i.test(text)) return "model";
-  if (/HTTP 429|rate limit|needs a short break/i.test(text)) return "rate_limit";
+  if (/HTTP 429|rate limit|needs a short break|is limiting requests/i.test(text)) return "rate_limit";
   if (/timed? ?out|took too long/i.test(text)) return "timeout";
-  const provider = /HTTP 5\d\d|The AI service is (?:busy|having trouble)|is at capacity|Couldn't (?:reach|connect to) the AI/;
+  const provider = /HTTP 5\d\d|The AI service is (?:busy|having trouble|temporarily overloaded)|is at capacity|Couldn't (?:reach|connect to) the AI/;
   if (provider.test(text)) return "provider";
   return "other";
 }
@@ -2548,6 +2581,41 @@ export function guardPayload(payload: unknown, masker: Masker): unknown {
   return guardValue(payload, masker, "top");
 }
 
+// OpenClaw's runtime-context block in a request, and the one of its parts that instructs the model
+const CARRIER = /(OpenClaw runtime context:\n)([\s\S]*?)(\nEnd OpenClaw runtime context\.)/g;
+const TURN_ENVIRONMENT = "## Turn Environment\n";
+
+/** Since 2026.12.20 OpenClaw takes its own instructions for a turn (reply NO_REPLY when there is nothing to say, attach
+ *  with `MEDIA:`, its tags and commands) out of the system prompt, which Core's instruction replaces whole, and sends
+ *  them in the runtime-context block, past that. Core's instruction is the model's only one, so they go here: one
+ *  paragraph of the block; the rest of it stays. Never a person's own words nor the model's. The same object when
+ *  nothing changed. */
+export function withoutTurnEnvironment(payload: unknown): unknown {
+  if (!isRecord(payload)) return payload;
+  const where = Array.isArray(payload.messages) ? "messages" : "input"; // OpenAI's Responses have their items there
+  const said = payload[where];
+  if (!Array.isArray(said)) return payload;
+  const cut = (text: string): string =>
+    text.replace(CARRIER, (_all, begin: string, inside: string, end: string) =>
+      begin + inside.split("\n\n").filter((part) => !part.startsWith(TURN_ENVIRONMENT)).join("\n\n") + end);
+  const items = said.map((item: unknown) => {
+    if (!isRecord(item) || item.role === "assistant") return item;
+    if (typeof item.content === "string") {
+      const kept = cut(item.content);
+      return kept === item.content ? item : { ...item, content: kept };
+    }
+    if (!Array.isArray(item.content)) return item;
+    const blocks: unknown[] = item.content;
+    const content = blocks.map((block) => {
+      if (!isRecord(block) || typeof block.text !== "string") return block;
+      const kept = cut(block.text);
+      return kept === block.text ? block : { ...block, text: kept };
+    });
+    return content.some((block, i) => block !== blocks[i]) ? { ...item, content } : item;
+  });
+  return items.some((item, i) => item !== said[i]) ? { ...payload, [where]: items } : payload;
+}
+
 export const HELD = "[held: Klepa had no mask table yet]";
 
 type Stored = Record<string, unknown> & { role: string };
@@ -2926,6 +2994,7 @@ export function hookHandlers(
           callback: { data: pressed[1] },
         });
       }
+      memory.asSent();
       try {
         const messageId = text(event?.messageId ?? ctx?.messageId);
         // OpenClaw read this message itself: Core learns it here, over the signed socket, and never from a log
@@ -3275,7 +3344,7 @@ export function hookHandlers(
         }
       }
       const own = run !== undefined && internalRuns().has(run) ? withoutArchive(payload) : payload;
-      const next = guardPayload(sayLaterNames(own), masker);
+      const next = guardPayload(withoutTurnEnvironment(sayLaterNames(own)), masker);
       return next === payload ? undefined : { payload: next };
     },
     model_call_ended(event: HookFacts | undefined, ctx: HookFacts | undefined) {
