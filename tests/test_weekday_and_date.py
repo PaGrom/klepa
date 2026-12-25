@@ -19,7 +19,17 @@ def plan(box, day, **more):  # noqa: F811
 
 @pytest.mark.parametrize(
     "day",
-    ["Fri 2027-01-22", "2027-01-22 Fri", "fri 2027-01-22", "Friday, 2027-01-22", "2027-01-22 (Friday)", "2027-01-22"],
+    [
+        "Fri 2027-01-22",
+        "2027-01-22 Fri",
+        "fri 2027-01-22",
+        "Friday, 2027-01-22",
+        "2027-01-22 (Friday)",
+        "2027-01-22",
+        "Fri. 2027-01-22",
+        "FRID,2027-01-22 ",
+        "2027-01-22, Fri.",
+    ],
 )
 def test_a_date_with_its_weekday_is_that_day(box, day):  # noqa: F811
     assert plan(box, day)["status"] == "planned"
@@ -31,8 +41,9 @@ def test_a_date_of_another_weekday_changes_nothing(box, day):  # noqa: F811
     with pytest.raises(ToolRefused) as refused:
         plan(box, day)
     assert str(refused.value) == (
-        "date: 2027-01-21 is a Thursday, not a Friday. The Fridays next to it: 2027-01-15, 2027-01-22. Take the one "
-        "they mean; if they named the date itself, leave the weekday out and tell them which it is"
+        "date: 2027-01-21 is a Thursday, not a Friday. If the date itself was given, by them or in a document, keep it "
+        "without the weekday, and say which day it is; if only the weekday was, take the Friday meant: 2027-01-15 or "
+        "2027-01-22"
     )
     assert rows(box[0].conn, DAYS) == []
 
@@ -52,7 +63,16 @@ def test_nor_a_last_day(box):  # noqa: F811
 
 
 @pytest.mark.parametrize(
-    "day", ["Fr 2027-01-22", "someday 2027-01-22", "Fri", "Fri 2027-01-22 Fri", "2027-01-32", "Fri 2027-01-32"]
+    "day",
+    [
+        "Fr 2027-01-22",
+        "Frisday 2027-01-22",
+        "someday 2027-01-22",
+        "Fri",
+        "Fri 2027-01-22 Fri",
+        "2027-01-32",
+        "Fri 2027-01-32",
+    ],
 )
 def test_what_is_no_date_is_refused_as_before(box, day):  # noqa: F811
     with pytest.raises(ToolRefused, match=r"^date must be YYYY-MM-DD"):
