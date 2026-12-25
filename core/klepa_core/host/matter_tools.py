@@ -2644,31 +2644,41 @@ def _not_by_a_mail(box: ToolBox, caller: Caller) -> None:
 
 
 def _paid_before(box: ToolBox, caller: Caller, item: sqlite3.Row, oldest: sqlite3.Row | None) -> dict[str, Any] | None:
-    """#953: "paid" with no period named, of a bill whose last one is marked, when Klepa does not ask for the next yet,
-    or the mark is of the last day: it may be the same payment, said again or after another member's press. The answer
-    that says so, and closes nothing; none when the oldest open one is surely meant."""
+    """#953: "paid" with no period named, of a bill one of whose periods is marked: it may be the same payment, said
+    again or after another member's press. So it is taken within a day of the last mark, and later while that period's
+    day or its mark is nearer than the next one's day and Klepa does not ask for that yet; but not once a morning's
+    message has asked for the open one since. The answer that says so, and closes nothing; none when the open one is
+    meant."""
     reminders = _reminders(box)
-    marks = box.conn.execute(
-        "SELECT p.id, p.cycle, d.done_by, d.done_at FROM due_period p "
+    last = box.conn.execute(
+        "SELECT p.id, p.cycle, p.due_on, d.done_by, d.done_at FROM due_period p "
         "JOIN item_done d ON d.item_id = p.item_id AND d.occurrence = p.cycle "
-        "WHERE p.item_id = ? AND p.state = 'done' ORDER BY p.due_on DESC, p.cycle DESC",
+        "WHERE p.item_id = ? AND p.state = 'done' ORDER BY d.done_at DESC, p.due_on DESC LIMIT 1",
         (item["id"],),
-    ).fetchall()
-    if not marks:
+    ).fetchone()
+    if last is None:
         return None
-    newest = max(marks, key=lambda one: float(one["done_at"]))
-    just_now = float(newest["done_at"]) > reminders.clock() - A_MOMENT_AGO
-    asked_from = (reminders.zone_now().date() + timedelta(days=LEAD_DAYS)).isoformat()
-    if oldest is not None and str(oldest["due_on"]) <= asked_from and not just_now:
-        return None
-    last = newest if just_now else marks[0]
+    if oldest is not None:
+        asked_since = box.conn.execute(
+            "SELECT 1 FROM bill_nudge_line l JOIN bill_nudge n ON n.id = l.nudge_id, json_each(l.row_ids) r "
+            "WHERE l.item_id = ? AND r.value = ? AND n.sent_at > ? LIMIT 1",
+            (item["id"], oldest["id"], last["done_at"]),
+        ).fetchone()
+        today, ahead = reminders.zone_now().date(), date.fromisoformat(str(oldest["due_on"]))
+        marked = datetime.fromtimestamp(float(last["done_at"]), reminders.zone).date()
+        behind = max(date.fromisoformat(str(last["due_on"])), marked)
+        meant = ahead - today <= timedelta(days=LEAD_DAYS) or ahead - today < today - behind
+        if asked_since is not None or (meant and float(last["done_at"]) <= reminders.clock() - A_MOMENT_AGO):
+            return None
     who = str(last["done_by"]).removeprefix(BY_KLEPA)
     answer = {
         "status": "already done", "id": f"i{item['id']}", "text": str(item["text"]), "row": f"p{last['id']}",
         "occurrence": str(last["cycle"]),
         "paid_on": f"{datetime.fromtimestamp(float(last['done_at']), reminders.zone):%Y-%m-%d %H:%M}",
-        "by": "this person" if who == caller.person_id else reminders.names([who])[0], "say": SAID_PAID_BEFORE,
+        "say": SAID_PAID_BEFORE,
     }  # fmt: skip
+    if who in reminders.members:
+        answer["by"] = "this person" if who == caller.person_id else reminders.names([who])[0]
     return answer | ({} if oldest is None else {"next": {"row": f"p{oldest['id']}", "due_on": str(oldest["due_on"])}})
 
 
