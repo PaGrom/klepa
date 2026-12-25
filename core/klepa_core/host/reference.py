@@ -208,8 +208,9 @@ FIXED: dict[str, Any] = {
     "session.reset.mode": "daily",
     "session.reset.atHour": 4,
     # #517: OpenClaw 2026.12.16's cold-storage worker built its env without OPENCLAW_SUPERVISOR_MODE, so under Core's
-    # ownership every pass failed. 2026.12.20 passes it on; off all the same until it is tried (#534). Do not
-    # set session.maintenance.resetArchiveRetention: it re-arms the same job.
+    # ownership every pass failed. 2026.12.20 mended the worker but not the archive's own env
+    # (session-accessor.sqlite-archive-session.ts), so it stays off, and transcripts in the agents' stores (#534). Do
+    # not set session.maintenance.resetArchiveRetention: it re-arms the same job.
     "session.maintenance.coldStorage.enabled": False,
     # Off: sandbox, skills, scheduled jobs, statistics and updates. Since OpenClaw 2026.12 (#485) heartbeat turns are no
     # setting but a disabled automation job (automations are off with cron.enabled), and background learning is the
