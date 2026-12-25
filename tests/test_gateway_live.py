@@ -2177,6 +2177,11 @@ async def test_channel_a_message_in_a_tab_not_bound_yet_opens_no_second_conversa
                 begun = await asyncio.to_thread(sessions.begin_anew, call, layout, bases[person])
                 assert begun.how == "reset"
             else:
+                # the turn before is over for Core and for OpenClaw: else its answer may come again, and rightly so
+                layout, running = reference.layout_of(live.cfg), "SELECT 1 FROM host_run WHERE ended_at IS NULL"
+                over = lambda: not (keptgateway._open(live.cfg) or keptgateway._under_way(layout))  # noqa: E731
+                await wait_until(lambda: over() and not query(live.cfg, running), timeout=60)  # noqa: B023
+                await asyncio.sleep(2)
                 opened = events(live.cfg).count("channel_opened")
                 os.kill(live.agent().process.pid, signal.SIGKILL)
                 await wait_until(lambda: events(live.cfg).count("channel_opened") > opened, timeout=300)  # noqa: B023
