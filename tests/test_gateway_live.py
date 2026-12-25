@@ -1570,7 +1570,9 @@ async def test_a_forgotten_reading_leaves_the_gateways_sessions(stand_args, fake
 
 async def test_an_album_shows_its_reading_and_ends_with_what_was_read(stand_args, fake_model, tmp_path):
     """The owner's live run of 2026-12-01: a file read in the background showed nothing. An album of three photos
-    gets Core's mark at the hand-off, counting its photos, and the mark ends saying all three were read."""
+    gets Core's mark, and the mark ends saying all three were read. It counts the photos from the hand-off, or says
+    only that Klepa reads when the files took over two seconds before it. No reading ends before the mark is out: with
+    two photos left at the hand-off there would be none."""
 
     def script(request):
         if reading_of(request):
@@ -1581,13 +1583,21 @@ async def test_an_album_shows_its_reading_and_ends_with_what_was_read(stand_args
     readers = processing_section(processing_config(tmp_path / "readers"))
     async with stand(stand_args, fake_model, extra=readers, kept=True) as live:
         await ready(live)
+
+        def marks():
+            return [text for text in live.sent() if text.startswith("📄 reading")]
+
+        fake_model.held = lambda request: reading_of(request) is not None and not marks()
         for colour in ("red", "green", "blue"):
             live.telegram.add_photo(MEMBER, page_photo(f"page {colour}", colour), media_group_id="album")
-        await wait_until(lambda: "📄 reading: 0 of 3 photos…" in live.sent(), timeout=120)
+        await wait_until(marks, timeout=120)
         await wait_until(lambda: any(e["text"] == "📄 read 3 photos" for e in live.telegram.edited), timeout=240)
         saved = query(live.cfg, "SELECT 1 FROM evidence_text WHERE saved_by_reading IS NOT NULL")
         assert len(saved) == 3
-        assert [text for text in live.sent() if text.startswith("📄 reading")] == ["📄 reading: 0 of 3 photos…"]
+        assert marks() in (["📄 reading: 0 of 3 photos…"], ["📄 reading…"])
+        counted = [re.fullmatch(r"📄 reading: (\d) of 3 photos…", edit["text"]) for edit in live.telegram.edited]
+        counts = [int(found[1]) for found in counted if found is not None]
+        assert counts == sorted(counts)
 
 
 async def test_a_day_of_pictures_never_makes_a_request_carry_them_all(stand_args, fake_model, tmp_path):

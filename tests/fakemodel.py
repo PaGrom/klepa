@@ -169,6 +169,7 @@ def provider_table(url: str) -> dict[str, Any]:
 class FakeModel:
     def __init__(self) -> None:
         self.script: Callable[[Request], Say | Call | Calls | Fail] = echo
+        self.held: Callable[[Request], bool] | None = None  # a request waits while this is true of it
         self.answer_probes = True  # the gate's model probe gets "OK" whatever the script says for people
         # what each answer says its prompt took: a high count puts the session near compaction, so OpenClaw runs the
         # memory flush before the next turn (#494 part C; the spike's way, as a flush by transcript size aborts)
@@ -245,6 +246,8 @@ class FakeModel:
             )
         # The gate's model probe gets its answer whatever the test scripts for people.
         probe = self.answer_probes and "Klepa start check" in request.human
+        while not probe and self.held is not None and self.held(request):
+            await asyncio.sleep(0.05)
         try:
             decision = Say("OK") if probe else self.script(request)
         except Exception as exc:  # the script did not expect this: the provider's 500 alone would not say what
