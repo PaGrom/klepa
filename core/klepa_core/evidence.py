@@ -564,9 +564,10 @@ class EvidenceStore:
         return copied
 
     async def copy_one(self, row: sqlite3.Row) -> bool:
-        """Copy one original and its signed card into the documents folder, verified by re-reading. Where the
-        copy goes is noted before it is written: a private word may come meanwhile, and the folder may hang or Core stop
-        before the copy is heard of (#700). A copy noted in another space's folder is taken back before anything else."""
+        """Copy one original and its signed card into the documents folder, verified by re-reading.
+
+        Where the copy goes is noted before it is written: a private word may come meanwhile, and the folder may hang
+        or Core stop before the copy is heard of (#700). A copy noted in another space's folder is taken back first."""
         folder = self.conn.execute("SELECT folder FROM space WHERE space_id=?", (row["space_id"],)).fetchone()["folder"]
         month = row["incoming_path"].rsplit("/", 1)[0]
         relative = Path(folder) / month / row["disk_name"]
