@@ -39,6 +39,7 @@ from ..events import EventLog
 from ..keys import ensure_private_dir
 from ..knowledge import Knowledge
 from ..locale import Locale
+from ..slowsends import SlowSends
 from . import asked
 from .agents import MAIN
 from .forgetsearch import SEARCH_OFF
@@ -91,6 +92,7 @@ HABITS_MAX = 400  # the writing person's habits after Core's instruction (stage 
 _BOOT_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 _RUN_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 INTERNAL_SECONDS = 3600.0  # after this an internal run without an end counts as over (#627)
+ANSWER = "answer:"  # an answer among the slow sends (#999)
 INTERNAL_KEEP = 200  # internal runs Core remembers until their end (#494 part C)
 _CORE_TOOL = re.compile(r"klepa__([a-z_]{1,40})")
 SEARCH_KEEP = 200  # and the runs that may search the web (#63)
@@ -236,6 +238,7 @@ class AdapterServer:
         self.notes_search_off: Callable[[str], bool] | None = None  # #627: forgetting.py's, by agent id
         self.masks: Any = None  # 1b-6: members' ids, usernames and last names to mask (host/masks.py)
         self.files: Any = None  # the turns of a member's files, which Core starts itself (host/files.py)
+        self.slow: SlowSends | None = None  # #999: an answer OpenClaw has not reported as sent yet
         self.repairs: Any = None  # #815: a conversation the provider refuses is begun anew (host/repair.py)
         self.tools = tools
         self.path = path
@@ -338,7 +341,10 @@ class AdapterServer:
         ):
             self._rejected("malformed")
             return self._reply(400, {"ok": False, "error": "malformed"})
+        before = self.boots.boot_id
         refusal = self.boots.refusal(boot_id, seq)
+        if self.slow is not None and self.boots.boot_id != before:
+            self.slow.only(ANSWER, ())  # another gateway runs now: it reports nothing of the last one's answers
         if refusal is not None:  # only a "repeat" tells the plugin's resend that Core has it (1b-2b review M1)
             self._rejected("sequence")
             return self._reply(409, {"ok": False, "error": refusal, "boot_id": boot_id, "seq": seq})
@@ -634,6 +640,8 @@ class AdapterServer:
         kind = None if replied is None else replied[0]
         if kind not in (None, "reading"):  # OpenClaw sent it: the row is answered
             self._closed(run_id, "replied" if ok else "error")
+        if self.slow is not None and kind not in (None, "reading") and not self.turns.reply_arrived(run_id):
+            self.slow.began(ANSWER + run_id)
         if replied is not None and kind == "reading":  # its reader decides; nobody waits for it
             if self.reader is not None:
                 self.reader.on_reply(replied[1], ok, None if ok else reason)
@@ -778,6 +786,8 @@ class AdapterServer:
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": True}  # only the run whose reply failed: never "the chat's last answer" (1b-2b re-review)
         self._between.pop(run_id, None)
+        if self.slow is not None:
+            self.slow.ended(ANSWER + run_id, through=message["success"])
         if message["success"] and self.turns.failed(run_id) and not self.turns.answered(run_id):
             self.turns.arrived_after_all(run_id)
             return {"ok": True}  # the text of a hold, which a gateway sent after its restart: the answer is to come

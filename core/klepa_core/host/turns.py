@@ -370,6 +370,11 @@ class TurnRegistry:
             (self.clock(), run_id),
         )
 
+    def reply_arrived(self, run_id: str) -> bool:
+        """Whether OpenClaw said so already: its two reports of an answer may come in either order."""
+        row = self.conn.execute("SELECT reply_sent_at FROM host_run WHERE run_id = ?", (run_id,)).fetchone()
+        return row is not None and row["reply_sent_at"] is not None
+
     def asked(self, run_id: str) -> tuple[int, int] | None:
         """The chat and Telegram id of the person's message a run answers (1b-8: its quick answers are offered for
         it)."""

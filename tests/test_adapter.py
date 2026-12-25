@@ -30,6 +30,7 @@ from klepa_core.host.queue import HostQueue, text_digest
 from klepa_core.host.supervisor import PROBE_BLOCK, HostTiming
 from klepa_core.host.tools import ToolBox, signature
 from klepa_core.host.turns import TurnRegistry
+from klepa_core.slowsends import LATE_SECONDS, SlowSends
 
 KEY = b"k" * 32
 
@@ -196,6 +197,39 @@ async def test_a_failed_turn_of_a_person_alerts_the_owner_and_a_blocked_one_does
         ("host_model_auth", {"reason": "auth"}),
     ]
     assert conn.execute("SELECT succeeded FROM host_run WHERE run_id='run-1'").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("sent_first", [False, True])
+async def test_an_answer_not_reported_as_sent_is_a_slow_send(server, sent_first):
+    """#999. OpenClaw's two reports of an answer may come in either order."""
+    adapter_server, adapter, conn, journal = server
+    now = [1000.0]
+    adapter_server.slow = slow = SlowSends(EventLog(conn), clock=lambda: now[0])
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    if sent_first:
+        await adapter.send("turn_sent", run_id="run-1", success=True)
+    await adapter.turn_reply("run-1")
+    now[0] += LATE_SECONDS
+    slow.look()
+    assert slow.shown is not sent_first
+    await adapter.send("turn_sent", run_id="run-1", success=True)
+    slow.look()
+    assert not slow.shown
+
+
+async def test_a_gateway_that_starts_anew_reports_no_old_answers(server):
+    adapter_server, adapter, conn, journal = server
+    now = [1000.0]
+    adapter_server.slow = slow = SlowSends(EventLog(conn), clock=lambda: now[0])
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.turn_reply("run-1")
+    adapter.restart()
+    await adapter.heartbeat()
+    now[0] += LATE_SECONDS
+    slow.look()
+    assert not slow.shown
 
 
 async def test_a_model_gone_in_a_persons_turn_asks_the_owner_to_pick_one(server):

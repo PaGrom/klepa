@@ -212,8 +212,10 @@ class FakeTelegram:
         stall: bool = False,
         times: int = 1,
         file_id: str | None = None,
+        hold: float = 0.0,
     ) -> None:
-        """The next calls of the method fail; with `file_id`, only the calls for that file."""
+        """The next calls of the method fail; with `file_id`, only the calls for that file. `hold`: each is answered
+        after so many seconds, as the own Bot API server does while Telegram has trouble (#999); status 200: well."""
         for _ in range(times):
             self.failures.setdefault(method, []).append(
                 {
@@ -223,6 +225,7 @@ class FakeTelegram:
                     "drop": drop,
                     "stall": stall,
                     "file_id": file_id,
+                    "hold": hold,
                 }
             )
 
@@ -242,9 +245,11 @@ class FakeTelegram:
         failure = next((f for f in queue if f["file_id"] in (None, params.get("file_id"))), None)
         if failure is not None:
             queue.remove(failure)
+            await asyncio.sleep(failure.get("hold", 0.0))
             if failure["drop"]:
                 request.transport.close()
                 return web.Response(status=500)
+        if failure is not None and failure["status"] != 200:  # 200: held, and taken all the same (#999)
             body: dict[str, Any] = {"ok": False, "error_code": failure["status"], "description": failure["description"]}
             if failure["retry_after"] is not None:
                 body["parameters"] = {"retry_after": failure["retry_after"]}

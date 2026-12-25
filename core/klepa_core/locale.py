@@ -482,6 +482,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "trouble_host_hold": (),
     "trouble_host_paused": (),
     "trouble_host_stopped": (),
+    "trouble_telegram_slow": (),
     "trouble_watchdog": ("at", "klepa", "config"),
     "trouble_inbox": ("count",),
     "trouble_stuck": ("count",),

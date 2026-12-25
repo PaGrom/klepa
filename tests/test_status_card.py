@@ -15,7 +15,7 @@ from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.health import Health, Probe
 from klepa_core.host.supervisor import GatewayState
 from klepa_core.journal import InboundJournal
-from klepa_core.servicebot import BUTTON_TTL_SECONDS, ServiceBot
+from klepa_core.servicebot import BUTTON_TTL_SECONDS, CARD_AGAIN_SECONDS, ServiceBot
 
 
 class Stand:
@@ -549,6 +549,55 @@ async def test_a_card_made_during_a_start_is_edited_once_klepa_is_up(stand):
     (edit,) = stand.tg.edited
     assert edit["text"].startswith("✅ All good")
     assert len(stand.tg.sent) == 1
+
+
+async def test_a_card_out_of_date_is_edited_at_once_and_only_then(stand):
+    """#999: the line about a slow Telegram comes and goes with it, not with the next morning's check."""
+    await stand.morning("2026-10-05")
+    await stand.settle()
+    line = stand.bot.cfg.locale.service_text("trouble_telegram_slow")
+    for slow in (True, False):
+        stand.health.telegram_slow = lambda slow=slow: slow
+        await stand.settle()
+        await stand.settle()
+        await stand.settle()
+        assert (line in stand.tg.edited[-1]["text"]) is slow
+    assert (len(stand.tg.edited), len(stand.tg.sent)) == (2, 1)
+
+
+async def test_the_line_goes_though_core_started_anew_or_the_edit_was_not_answered(stand, monkeypatch):
+    """#999: otherwise it would stand there until the next morning."""
+    await stand.morning("2026-10-05")
+    line = stand.bot.cfg.locale.service_text("trouble_telegram_slow")
+    stand.health.telegram_slow = lambda: True
+    await stand.settle()
+    await stand.settle()
+    assert line in stand.tg.edited[-1]["text"]
+    stand.again()  # a new Core knows of no slow time
+    stand.health.telegram_slow = lambda: False
+    monkeypatch.setattr("klepa_core.telegram.client.SEND_SECONDS", 0.1)
+    stand.tg.fail("editMessageText", status=200, hold=0.3)
+    await stand.settle()
+    stand.now += CARD_AGAIN_SECONDS
+    await stand.settle()
+    await stand.settle()
+    assert line not in stand.tg.edited[-1]["text"]
+    [state] = stand.bot.conn.execute("SELECT state FROM outbound ORDER BY id DESC LIMIT 1").fetchone()
+    assert state == "CONFIRMED"
+
+
+async def test_edits_nobody_answers_are_few(stand, monkeypatch):
+    """#999: each holds the service bot's other sends for a minute."""
+    await stand.morning("2026-10-05")
+    monkeypatch.setattr("klepa_core.telegram.client.SEND_SECONDS", 0.02)
+    stand.tg.fail("editMessageText", status=200, hold=0.1, times=100)
+    stand.health.telegram_slow = lambda: True
+    before = stand.tg.calls.count("editMessageText")
+    for _ in range(20):  # twenty minutes
+        stand.now += 60
+        await stand.outbox.send_due()
+        await stand.bot.tend_card()
+    assert stand.tg.calls.count("editMessageText") - before in (2, 3)
 
 
 async def test_the_loop_pins_the_card_by_itself(stand, monkeypatch):

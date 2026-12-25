@@ -58,6 +58,7 @@ WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", 
 SAY_WAIT_SECONDS = 120.0  # Core's line waits this long for the model's answer to join, then goes alone
 ENDED_WAIT_SECONDS = 30.0  # and this long once the run has ended (#548), as a draft's PDF does
 CATCH_UP_SECONDS = 24 * 3600.0  # later than this, an occurrence has lost its sense
+NIGHT_LATE_SECONDS = 3600.0  # an exact time shortly before the night that could not be sent still comes for so long
 LATE_MARK_SECONDS = 5 * 60.0  # later than this, the reminder says how late it is
 TICK_SECONDS = 1.0
 # stage 4b, part 1 (the owner, 2026-12-04): a reminder comes again until someone marks it done
@@ -150,6 +151,7 @@ class Reminders:
         self.events = events
         self.clock = clock
         self.wake = asyncio.Event()
+        outbox.before_retry = self.before_retry
         # 2026-12-18: each message of a firing is written by a turn as it fires (host/voice.py); off, the template goes
         self.words = False
         self.words_wake: Callable[[], None] = lambda: None
@@ -518,7 +520,7 @@ class Reminders:
             for recipient in json.loads(row["recipients"]):
                 if recipient in self.members:
                     self._mark_message(firing, int(row["repeats"]), recipient, ("done", person))
-            self._withdraw(int(row["reminder"]))
+            self._withdraw(int(row["reminder"]), firing)
 
     def on_item(self, item: int, states: tuple[str, ...] = ("active", "done")) -> list[sqlite3.Row]:
         """The item's reminders in those states."""
@@ -2028,6 +2030,9 @@ class Reminders:
             with transaction(self.conn):
                 for person in people:
                     if person in self.members:
+                        before = _message_key(firing, n - 1, person)
+                        for key in (before, f"{before}:again"):  # not gone yet (#999): this one comes in its place
+                            self.outbox.withdraw(key)
                         self._mark_message(firing, n - 1, person, None)
                         self._deliver(row, firing, n, person, 0, 0, True, later=more, people=people)
                 after = self._again_at(row["again_every"], float(row["fired_due"]), now) if more else None
@@ -2426,22 +2431,45 @@ class Reminders:
             self.outbox.enqueue_text(f"{row['idempotency_key']}:again", int(row["chat_id"]), text)
         return len(rows)
 
-    def _still_wanted(self, key: str) -> bool:
-        """The send's reminder is not cancelled or moved since, and its occurrence still makes sense (the final
-        review's I1)."""
-        part = key.split(":")[1]
-        row = self.conn.execute(
-            f"SELECT f.version AS fired, f.due_at, {FIRING_OPEN} AS waits, r.version, r.state FROM reminder_firing f "
-            "JOIN reminder r ON r.id = f.reminder_id WHERE f.id = ?",
-            (int(part) if part.isdigit() else -1,),
-        ).fetchone()
+    def before_retry(self, key: str, since: float) -> float | str | None:
+        """Whether a reminder that could not be sent `since` then goes now (#999, `Outbox.before_retry`): never when
+        nobody waits for it any more (`_wanted`); nor after a day, as an occurrence that late (the owner's list of
+        undelivered messages names it). At night it waits for the morning, unless the person allowed the night, or its
+        time was exact and is not an hour ago."""
+        if not key.startswith("reminder:"):
+            return None
+        row = self._wanted(key)
+        if row is None:
+            return "withdrawn"
+        late, now = self.clock() - since, self._now()
+        if late > CATCH_UP_SECONDS:
+            self.events.log("reminder_undelivered", None)
+            return "late"
+        if not in_quiet_hours(now, self.quiet, self.zone) or row["night_ok"]:
+            return None
         return (
-            row is not None
-            and row["waits"]
-            and row["state"] in ("active", "done")
-            and row["fired"] == row["version"]
-            and self.clock() - float(row["due_at"]) <= CATCH_UP_SECONDS
+            None if row["exact"] and late <= NIGHT_LATE_SECONDS else quiet_end(now, self.quiet, self.zone).timestamp()
         )
+
+    def _wanted(self, key: str) -> sqlite3.Row | None:
+        """The firing and the reminder of a message that is still to come: nobody marked it done, moved or cancelled
+        the reminder, and neither the message's next repeat nor the next occurrence came or is due this moment."""
+        parts = key.split(":")
+        n = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
+        row: sqlite3.Row | None = self.conn.execute(
+            "SELECT f.due_at, r.exact, r.night_ok FROM reminder_firing f JOIN reminder r ON r.id = f.reminder_id "
+            "WHERE f.id = ? AND f.repeats <= ? AND (f.next_repeat_at IS NULL OR f.next_repeat_at > ?) "
+            f"AND f.version = r.version AND r.state IN ('active', 'done') "
+            f"AND {FIRING_OPEN} AND NOT EXISTS (SELECT 1 FROM reminder_firing n "
+            "WHERE n.reminder_id = f.reminder_id AND n.id > f.id AND n.state = 'sent')",
+            (int(parts[1]) if parts[1].isdigit() else -1, n, self.clock()),
+        ).fetchone()
+        return row
+
+    def _still_wanted(self, key: str) -> bool:
+        """Its occurrence still makes sense too (the final review's I1)."""
+        row = self._wanted(key)
+        return row is not None and self.clock() - float(row["due_at"]) <= CATCH_UP_SECONDS
 
     def step(self) -> None:
         """One pass: what is due, what comes again, what went unknown, what waits to be said, and the template for a
@@ -2588,9 +2616,11 @@ class Reminders:
         ).fetchone()
         return words is not None or bool(self._unsent(reminder))
 
-    def _withdraw(self, reminder: int) -> None:
+    def _withdraw(self, reminder: int, firing: int | None = None) -> None:
+        """The reminder's messages, or those of one occurrence."""
         for key in self._unsent(reminder):
-            self.outbox.withdraw(key)
+            if firing is None or key.split(":")[1] == str(firing):
+                self.outbox.withdraw(key)
 
     def _unsent(self, reminder: int) -> list[str]:
         """Its sends not yet left: one pass over what waits, never a scan per firing (the final review's M4)."""

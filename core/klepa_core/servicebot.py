@@ -138,6 +138,7 @@ async def bind_owner_chat(
 
 BUTTON_TTL_SECONDS = 7 * 24 * 3600
 CARD_CHECK_SECONDS = 15.0  # how soon the status card is pinned after its send, or sent again when it is gone
+CARD_AGAIN_SECONDS = 600.0  # an edit of the card nobody answered is made again after so long
 ATTENTION = "attention"  # alert_state class: when the list was last told (#398)
 ATTENTION_ITEM = "attention_item"  # alert_state class prefix: each item last told, by its digest (#401)
 ATTENTION_EVERY = 24 * 3600  # the list again a day later, like the old Klepa's; at once only for a new item
@@ -187,6 +188,7 @@ class ServiceBot:
         self.version = __version__
         self.owner = next(member for member in cfg.members if member.role == "owner")
         self._rejected_at: dict[int | None, float] = {}
+        self._edited_at = 0.0  # when `tend_card` last wrote the card
 
     def _is_owner(self, chat: dict[str, Any], sender: dict[str, Any]) -> bool:
         bound = owner_service_chat(self.conn, self.cfg)
@@ -302,7 +304,7 @@ class ServiceBot:
                 card = StatusCard(self.api.bot_id, chat_id, answer or fresh, old=old)
                 queued = self._queue_with_buttons(answer or fresh, chat_id, text, silent=not asked)
             if queued:
-                card.starting = self._starting()
+                card.starting, card.slow = self._starting(), self.health.telegram_slow()
                 statuscard.save(self.conn, card)
         return queued
 
@@ -339,7 +341,8 @@ class ServiceBot:
 
     async def tend_card(self) -> None:
         """What came of the card's last send or edit. A card that is gone, or was a snapshot's, comes anew, unless an
-        answer that has just gone out can be it; one made during a start is edited when it is over."""
+        answer that has just gone out can be it. It is edited when a start it was made in is over, when Telegram became
+        slow or is so no longer, and when nobody knows what became of its last edit."""
         chat_id = owner_service_chat(self.conn, self.cfg)
         if chat_id is None or not self._keeps_card():
             return
@@ -361,8 +364,13 @@ class ServiceBot:
                     if self._answer_is_card(card):
                         statuscard.save(self.conn, card)
                         return
-            elif not card.starting or self._starting():
+            elif self._starting() or not (
+                card.starting
+                or card.slow != self.health.telegram_slow()
+                or (self.outbox.state(card.key) == "UNKNOWN" and self.clock() - self._edited_at >= CARD_AGAIN_SECONDS)
+            ):
                 return
+        self._edited_at = self.clock()
         text = (await self._look()).card
         if self._card(chat_id) == card:  # nobody put another one meanwhile
             self._put_card(chat_id, text)

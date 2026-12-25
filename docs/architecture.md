@@ -4671,11 +4671,33 @@ and payload generations wait for one; each rule holds today as follows.
 | 4. Telegram's answer confirms, with the message id | CONFIRMED with `telegram_message_id`. |
 | 5. After a crash, SENDING becomes UNKNOWN; never "not sent" by silence | `recover()` at start and after a send loop's error. |
 | 6. A send that never left waits and retries | RETRY_WAIT with backoff up to 5 minutes, 20 attempts. |
+| 6a. A send refused for now (429) waits as long as Telegram says | RETRY_WAIT until it goes, never "sent"; a 429 counts as none of the 20 attempts. Before each new try a reminder is looked at (`Reminders.before_retry`). It never goes once it is done, moved or cancelled, or when its next occurrence or repeat came. At night it waits for the morning, unless the person allowed the night, or its time was exact and is less than an hour ago. After a day it is given up (`reminder_undelivered`) and stands in the owner's list of undelivered messages. |
 | 7. UNKNOWN is left only by proof | Never resent by itself; a reminder whose answer never came gets one more, marked as a possible repeat (Reminders). |
 | 8. A generation per start, so old leases can be taken | Not needed: no leases. |
 | 9. Recipients are independent | One outbox row per recipient; a blocked member fails alone. |
 
-**Honest statuses.** A send that may have left without being confirmed becomes UNKNOWN. It is never resent automatically. This happens at start and whenever a send loop starts again after an error, so no row stays SENDING. At a clean stop the last sends get ten seconds, so `core_stopped` is logged before launchd's kill and the next start is not read as a crash.
+**Honest statuses.** A send that may have left without being confirmed becomes UNKNOWN. It is never resent automatically. This happens at start and whenever a send loop starts again after an error, so no row stays SENDING. At a clean stop a send under way gets five seconds and the last sends ten, so `core_stopped` is logged before launchd's kill and the next start is not read as a crash. A send Core itself cuts off, then or when another part of it fails, counts as one whose answer never came, so a reminder comes once more, marked. One cut by a kill does not come again.
+
+**When Telegram is slow** (#999, `slowsends.py`). Telegram may have trouble taking messages. The own Bot API server then tries a send again after 1, 2 and 4 s, and answers `429 Too Many Requests: retry after 8`, so a call is held for half a minute and more before it is refused. Core waits 60 s for a message (`client.SEND_SECONDS`), as OpenClaw does: whoever hangs up earlier does not learn whether it left, and a reminder came twice or not at all.
+
+```mermaid
+flowchart LR
+  O[Core's outbox] -->|refused for now,<br/>or longer than 60 s| S[slow sends]
+  A[an answer given to OpenClaw,<br/>not reported as sent for 60 s] --> S
+  S --> E[event telegram_slow]
+  S -->|lasts longer than a minute| C[a line on the status card]
+  S -->|a send gets through<br/>and nothing waits| V[event telegram_slow_over,<br/>the line goes]
+```
+
+- The owner gets no message about it: it would wait with the others. The card is edited at both changes, once Telegram takes the edit.
+- An upload may well take minutes, so of files only a refusal counts.
+- A refused send counts for as long as it waits, and no longer once it is withdrawn. An answer OpenClaw never reports is forgotten after ten minutes, when a send begun a minute after it gets through, or when the gateway starts anew.
+- The card remembers whether it has the line (`StatusCard.slow`), so the line also goes after a restart of Core. An edit whose fate is unknown is made again after ten minutes: it can do no harm twice, but each may hold the service bot's other sends for a minute.
+- A message that Telegram took and delivers late looks sent to Core.
+- **A 429 is no proof that nothing was sent,** though it nearly always means so. Read in the pinned server (TDLib f10611ee):
+  - `td/telegram/net/NetQueryDelayer.cpp`, lines 28-30 and 105: any internal error of Telegram's (500 or a negative code) is tried again and then told as `429 … retry after 8`.
+  - `td/telegram/net/Session.cpp`, lines 674-688: a connection that fails before Telegram confirmed the request can end as such a 500, and Telegram may have the message.
+- **The choice** (2026-12-25): a 429 counts as a refusal all the same, for answers and for Core's sends. The person gets the answer by the replay, and at worst, rarely, twice. The other way they would read "not sure it arrived" in place of an answer that never left.
 
 **Batches.** A batch is the attachments of one chat that arrive less than the batch window apart, such as an album. The batch stays open while an attachment of that chat is still downloading, and a text of that chat closes it. It becomes one message for the model.
 
