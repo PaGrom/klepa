@@ -7,6 +7,7 @@ import pytest
 
 from helpers import MEMBER, OWNER
 from klepa_core import matters
+from klepa_core.host.matter_tools import MEANT
 from klepa_core.host.tools import ToolRefused
 from klepa_core.recurrence import Rule
 from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture)
@@ -122,6 +123,7 @@ def test_the_next_day_by_its_date_is_marked(box):  # noqa: F811
 def test_the_new_day_is_marked_as_before(box, moment):  # noqa: F811
     """Before its hour too, once that is nearer than the last mark."""
     pill(box, "09:00")
+    fired_at(box, 2027, 1, 15, 9, 0, 1)
     done(box, 2027, 1, 15, 9, 5)
     if moment[3] >= 9:
         fired_at(box, 2027, 1, 16, 9, 0, 1)
@@ -151,6 +153,83 @@ def test_late_in_the_night_the_evening_just_asked_for_is_marked(box):  # noqa: F
     answer = done(box, 2027, 1, 16, 0, 30)
     assert (answer["occurrence"], answer["next_open"]) == ("2027-01-15", "2027-01-16")
     assert marks(box) == ["2027-01-15"]
+
+
+@pytest.mark.parametrize("hour", [19, 21])
+def test_in_the_morning_the_evening_nobody_marked_is_meant(box, hour):  # noqa: F811
+    """Its repeats are over; it marked today's, and tonight's did not come."""
+    pill(box, f"{hour}:00")
+    fired_at(box, 2027, 1, 15, hour, 0, 1)
+    box[0].conn.execute("UPDATE reminder_firing SET next_repeat_at = NULL")
+    answer = done(box, 2027, 1, 16, 10, 15)
+    assert (answer["occurrence"], answer["next_open"]) == ("2027-01-15", "2027-01-16")
+    assert fired_at(box, 2027, 1, 16, hour, 0, 1)[-1][1] == "2027-01-16"
+
+
+def test_an_evening_pill_taken_early_the_next_day_is_todays(box):  # noqa: F811
+    pill(box, "21:00")
+    fired_at(box, 2027, 1, 15, 21, 0, 1)
+    done(box, 2027, 1, 15, 21, 5)
+    assert done(box, 2027, 1, 16, 14, 0)["occurrence"] == "2027-01-16"
+
+
+@pytest.mark.parametrize(("again", "meant"), [(None, "2027-03-10"), (NOW, "2027-02-10")])
+def test_a_day_asked_for_long_ago_is_meant_only_while_it_comes_again(box, again, meant):  # noqa: F811
+    older(box, MONTHLY, "2026-12-10")
+    said(box, (2027, 1, 15, 9, 0), "plan", {"id": "i1", "remind": [{"time": "09:00"}]})
+    fired_at(box, 2027, 2, 10, 9, 0, 1)
+    box[0].conn.execute("UPDATE reminder_firing SET next_repeat_at = ?", (again,))
+    assert done(box, 2027, 3, 10, 8, 0)["occurrence"] == meant
+
+
+@pytest.mark.parametrize("who", [OWNER, MEMBER])
+def test_a_morning_pill_said_again_in_the_night_is_yesterdays(box, who):  # noqa: F811
+    pill(box, "09:00")
+    box[0].conn.execute("""UPDATE reminder SET recipients = '["owner", "member"]'""")
+    fired_at(box, 2027, 1, 15, 9, 0, 1)
+    done(box, 2027, 1, 15, 9, 5)
+    assert done(box, 2027, 1, 16, 0, 10, who=who)["status"] == "already done"
+    assert marks(box) == ["2027-01-15"]
+    assert fired_at(box, 2027, 1, 16, 9, 0, 1)[-1][1] == "2027-01-16"
+
+
+def test_plants_watered_in_the_night_of_their_day(box):  # noqa: F811
+    """Last week's mark is no reason to ask."""
+    older(box, FRIDAYS, "2026-12-18")
+    done(box, 2027, 1, 8, 10, 0)
+    assert done(box, 2027, 1, 15, 0, 30)["occurrence"] == "2027-01-15"
+
+
+def test_the_day_before_closed_leaves_the_model_its_say(box):  # noqa: F811
+    """Today's may have been meant, so the answer is not taken as done just as asked."""
+    pill(box, "09:00")
+    fired_at(box, 2027, 1, 15, 9, 0, 1)
+    answer = done(box, 2027, 1, 16, 8, 55)
+    assert (answer["occurrence"], answer["next_open"], MEANT in answer) == ("2027-01-15", "2027-01-16", False)
+
+
+def test_a_thing_of_the_night_is_marked_a_little_early(box):  # noqa: F811
+    pill(box, "09:00")
+    box[0].conn.execute("UPDATE reminder SET at_time = '23:30'")
+    done(box, 2027, 1, 15, 23, 35)
+    assert done(box, 2027, 1, 16, 23, 10)["occurrence"] == "2027-01-16"
+
+
+def test_the_later_of_two_marked_days_is_named(box):  # noqa: F811
+    pill(box, "09:00")
+    done(box, 2027, 1, 16, 9, 5)
+    done(box, 2027, 1, 16, 9, 10, date="2027-01-15")
+    answer = done(box, 2027, 1, 16, 9, 15)
+    assert (answer["occurrence"], answer["marked_at"]) == ("2027-01-16", "2027-01-16 09:05")
+
+
+def test_a_course_has_no_day_after_its_end(box):  # noqa: F811
+    said(box, (2027, 1, 15, 7, 0), "plan", {"text": "pill", "date": "2027-01-15", "until": "2027-01-17", "todo": True,
+         "repeat": DAILY, "remind": [{"time": "09:00"}]})  # fmt: skip
+    done(box, 2027, 1, 17, 9, 5)
+    assert "next" not in done(box, 2027, 1, 17, 9, 10)
+    assert done(box, 2027, 1, 18, 9, 10)["status"] == "already done"
+    assert marks(box) == ["2027-01-17"]
 
 
 def test_plants_watered_twice_in_a_week(box):  # noqa: F811

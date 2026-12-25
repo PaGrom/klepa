@@ -51,6 +51,7 @@ from .recurrence import (
 
 NO_ACTION = "filing_no:"  # "Not needed" under what a filing added (bills PR 2a)
 ACTION = "remind:"  # a button that sets a reminder another person's turn could not set alone
+DAY_SECONDS = 24 * 3600.0
 BUTTON_TTL_SECONDS = 24 * 3600.0
 ASK_KEY = "reminder_ask:"
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
@@ -844,6 +845,8 @@ class Reminders:
                 place(first - timedelta(days=1), noon, self.zone), place(today + timedelta(days=31), noon, self.zone),
             )
         ]  # fmt: skip
+        if row["end_date"] is not None:  # a course has no day after its last
+            days = [d for d in days if d <= date.fromisoformat(str(row["end_date"]))]
         open_days = [d for d in days if self._done(int(row["id"]), d.isoformat()) is None]
         if day is not None:
             if day < first:
@@ -867,6 +870,8 @@ class Reminders:
             return ahead.isoformat(), older
         future = [d for d in open_days if not past or d > past[-1]]
         last = self._last_done(int(row["id"]))
+        if last is not None and past:  # of two marked days the later one
+            last = max(last, past[-1].isoformat())
         if older and (last is None or last <= today.isoformat() or self._came_since(int(row["id"]), past[-1], last)):
             return past[-1].isoformat(), {"next_open": future[0].isoformat()} if future else {}
         if last is not None:
@@ -877,25 +882,37 @@ class Reminders:
         return future[0].isoformat(), {}
 
     def _still_the_day_before(self, item: int, today: date) -> bool:
-        """#958: whether a "done" now, before today's hour, is about an earlier day: nothing has asked for today's yet,
-        and the earlier one still comes again, or was asked for or marked nearer to now than today's hour is. Said after
-        midnight of the evening's pill, it took the next evening's away."""
+        """#958: whether a "done" now is about the day before, for nothing has asked for today's yet: that one still
+        comes again, or was asked for within a day and nobody marked it; or it was marked, and it is the first half of
+        the night, or that mark is nearer to now than today's hour is. Else a word said after midnight, or in the
+        morning of last evening's pill, took the next one away."""
         now, day = self.clock(), today.isoformat()
         hours = [str(one["at_time"]) for one in self.on_item(item, ("active",))]
         hour = time_of_day.fromisoformat(min(hours)) if hours else DEFAULT_TIME
-        ahead = place(today, hour, self.zone).timestamp() - now
+        coming = place(today, hour, self.zone)
+        ahead = coming.timestamp() - now
         asked = self.conn.execute(
             "SELECT f.item_occurrence AS day, f.due_at, f.next_repeat_at FROM reminder_firing f "
             "JOIN reminder r ON r.id = f.reminder_id "
-            "WHERE r.item_id = ? AND f.state = 'sent' AND f.item_occurrence <= ?",
+            "WHERE r.item_id = ? AND f.state = 'sent' AND f.item_occurrence <= ? ORDER BY f.item_occurrence DESC",
             (item, day),
         ).fetchall()
         if any(one["day"] == day for one in asked):
             return False
-        lately = [now if one["next_repeat_at"] is not None else float(one["due_at"]) for one in asked]
-        marks = self.conn.execute("SELECT done_at FROM item_done WHERE item_id = ?", (item,))
-        lately += [float(mark[0]) for mark in marks]
-        return bool(lately) and now - max(lately) < ahead
+        if asked and self._done(item, asked[0]["day"]) is None:
+            lately = now - max(float(one["due_at"]) for one in asked) < DAY_SECONDS
+            if lately or any(one["next_repeat_at"] is not None for one in asked):
+                return True
+        marked = self.conn.execute("SELECT MAX(done_at) FROM item_done WHERE item_id = ?", (item,)).fetchone()[0]
+        if marked is None or now - marked >= DAY_SECONDS:
+            return False
+        if now - marked < ahead:
+            return True
+        moment = self._now()
+        left = quiet_end(moment, self.quiet, self.zone) - moment
+        half = moment - left  # as long ago as the night still lasts
+        by_night, night_thing, late = (in_quiet_hours(at, self.quiet, self.zone) for at in (moment, coming, half))
+        return by_night and not late and not night_thing
 
     def _came_since(self, item: int, day: date, marked: str) -> bool:
         """Whether this day came, or was asked for, after that one ahead of it was marked."""

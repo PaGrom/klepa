@@ -2645,8 +2645,9 @@ SAID_PAID_BEFORE = (  # #953
 )
 SAID_DONE_BEFORE = (  # #958
     "Nothing was changed: they named no day, and this one was marked done already, marked_at and by whom it says. Say "
-    "so. Only if their words or the receipt are for another of its days, call done with that date; a day ahead marked "
-    "by mistake is not reminded of, so if you cannot tell, ask"
+    "so. older_open, if there, came and is not marked: ask whether they mean it. next is the one after. Only if their "
+    "words or the receipt are for another of its days, call done with that date: a day ahead marked by mistake is not "
+    "reminded of, so if you cannot tell, ask"
 )
 A_MOMENT_AGO = 24 * 3600  # "paid" within a day of a mark may be the same payment
 MEANT = "_meant"  # in `done`'s answer, for asked.py alone (#789): the day closed is the only one that can be meant
@@ -2684,8 +2685,8 @@ def _only_one_meant(
     if item["rule"] is None or item["on_date"] is None or Rule.from_json(str(item["rule"])).kind == "once":
         return True
     came = what.get("came")
-    if receipt or came is None or "older_open" in what:
-        return False
+    if receipt or came is None or "older_open" in what or what.get("next_open") == now.date().isoformat():
+        return False  # the day before is closed (#958): today's may have been meant
     return timedelta(0) <= now - datetime.fromisoformat(str(came)) <= JUST_CAME
 
 
