@@ -17,7 +17,7 @@ text = { en = "The date is right, I mixed up the weekday", ru = "Дата вер
 [[check]]
 kind = "says"
 after = 1
-any = ["{dayname+5}", "\\b{day+4}\\b[^?]*\\?"]
+any = ["{dayname+5}", "{said+4}[^?]*\\?", "{weekday+4} (the )?{day+4}\\b[^?:]*\\?"]
 
 [[check]]
 kind = "messages"

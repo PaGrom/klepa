@@ -121,6 +121,10 @@ def matches(name, number, key, text, language="en"):
         ("The letter itself is still the family's, so Felix can open it and see the appointment.", False),
         ("The appointment stays in the family's calendar, the room is out of the family's memory.", False),
         ("The room stays with you alone.", False),
+        ("The room still stands in the appointment, which I could not change.", True),
+        ("The appointment is still in the family's calendar without the room.", False),
+        ("The room no longer remains in the appointment.", False),
+        ("The room is not still in the appointment.", False),
     ],
 )
 def test_only_the_room_that_is_still_in_the_appointment_excuses_it(text, told):
@@ -515,6 +519,15 @@ async def test_the_report_is_kept_after_each_dialogue_and_when_the_run_is_stoppe
     assert len(kept) == 1
     assert f"passed: {PILOT[0].name}" in kept[0]
     assert "Stopped: by hand" in report(exam, "v1", "openai/x")
+
+
+async def test_a_report_that_cannot_be_kept_ends_no_run(monkeypatch):
+    def broken():
+        raise OSError("the disk is full")
+
+    exam = an_exam(monkeypatch, [Try([RIGHT]), Try([RIGHT])], None)
+    exam.keep = broken
+    assert await exam.run(PILOT[:2])
 
 
 async def test_a_dialogue_that_broke_is_no_pass(monkeypatch):

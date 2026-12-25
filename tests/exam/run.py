@@ -108,7 +108,10 @@ class Exam:
                     for _ in range(self.again):
                         await self._try(result)
                 self.say(result.line)
-                self.keep()
+                try:
+                    self.keep()
+                except Exception as exc:  # it is written once more at the end
+                    self.say(f"the report could not be kept: {type(exc).__name__}: {exc}")
         except Stopped as exc:
             self.stopped = str(exc)
         except Exception as exc:  # what was played before it is still worth a report
