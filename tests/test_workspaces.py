@@ -2,13 +2,14 @@
 meanwhile is run again."""
 
 import dataclasses
+import shutil
 
 import pytest
 
 from helpers import MEMBER, OWNER
 from klepa_core.host.agents import Agents
 from klepa_core.host.replay import ENDED_GRACE_SECONDS, SPOOL_GRACE_SECONDS, Replay
-from klepa_core.host.workspaces import REFUSED_SECONDS, TOLD_SECONDS, Workspaces, looks_empty
+from klepa_core.host.workspaces import REFUSED_SECONDS, Workspaces, looks_empty
 from test_file_turns import Stand as FileStand
 
 
@@ -27,8 +28,9 @@ class Stand(FileStand):
         self.host = tmp_path / "host"
         self.agents = self.turns.agents = Agents({OWNER: "m1", MEMBER: "m2"})
         self.folders = {name: self.host / f"workspace-{name}" for name in ("main", "m1", "m2")}
-        for folder in self.folders.values():
+        for agent, folder in self.folders.items():
             (folder / "memory").mkdir(parents=True)
+            self.note(agent)
         self.alerts = Alerts()
         self.runs = Replay(
             self.conn, self.intake, self.turns, self.journal, self.rpc, self.events, lambda: self.ready,
@@ -39,13 +41,23 @@ class Stand(FileStand):
             clock=self.clock,
         )  # fmt: skip
         self.ledger.owes = self.runs.owes
+        self.workspaces.mend()  # it saw their notes
+
+    def note(self, agent):
+        (self.folders[agent] / "memory" / "2026-12-24.md").write_text("- a note\n")
+
+    def bare(self, agent):
+        """An agent Core never saw a note of."""
+        (self.folders[agent] / "memory" / "2026-12-24.md").unlink()
+        (self.host / f"seen-{agent}").unlink()
+        self.workspaces._marked.clear()
 
     def lose(self, agent="m2", *, whole=False):
-        (self.folders[agent] / "memory").rmdir()
+        shutil.rmtree(self.folders[agent] / "memory")
         if whole:
             self.folders[agent].rmdir()
 
-    def logged(self, kind="notes_gone"):
+    def logged(self, kind="notes_folder_made"):
         return self.conn.execute("SELECT COUNT(*) FROM event_log WHERE kind = ?", (kind,)).fetchone()[0]
 
     async def ticks(self):
@@ -223,20 +235,22 @@ async def test_a_files_turn_whose_first_call_failed_too_is_started_once_more(sta
     assert second == f"{first}-again"
 
 
-def test_a_folder_that_is_removed_again_and_again_is_not_told_every_time(stand):
-    """A cleaning tool's work. Another member's loss is told all the same."""
+def test_an_empty_folder_that_goes_is_no_loss(stand):
+    """A member who never had a note, or whose loss was told: a cleaning tool may take the folder every time."""
+    stand.bare("m1")
     for _ in range(3):
         stand.lose("m1")
         stand.workspaces.mend()
         stand.later(30)
-    stand.lose("m2")
+        stand.lose("m2")
+        stand.workspaces.mend()
+    assert (stand.folders["m1"] / "memory").is_dir()
+    assert stand.alerts.raised == [("notes_gone", {"people": "Member"})]
+    stand.note("m1")
     stand.workspaces.mend()
-    assert [fields["people"] for _, fields in stand.alerts.raised] == ["Owner", "Member"]
-    assert stand.logged() == 4
-    stand.later(TOLD_SECONDS)
     stand.lose("m1")
     stand.workspaces.mend()
-    assert len(stand.alerts.raised) == 3
+    assert [fields["people"] for _, fields in stand.alerts.raised] == ["Member", "Owner"]
 
 
 def test_two_at_once_are_one_line_and_the_main_agents_folder_none(stand):
@@ -264,10 +278,12 @@ def test_a_workspace_that_cannot_be_mended_is_warned_of_once(stand, caplog):
     assert stand.alerts.raised == [("notes_gone", {"people": "Member"})]
 
 
-def test_notes_deleted_while_klepa_was_stopped_are_told_at_the_start(stand):
-    """The gateway's files are prepared a moment later, and would put the folder back without a word."""
-    stand.workspaces.mend()  # it saw them all, and Klepa stops
-    stand.lose(whole=True)
+@pytest.mark.parametrize("left", ["nothing", "the workspace", "the memory folder", "a folder an install made"])
+def test_notes_deleted_while_klepa_was_stopped_are_told_at_the_start(stand, left):
+    """Whoever put the folder back meanwhile."""
+    stand.lose(whole=left != "the workspace")
+    if left in ("the memory folder", "a folder an install made"):
+        (stand.folders["m2"] / "memory").mkdir(parents=True)
     stand.workspaces.at_start()
     assert stand.alerts.raised == [("notes_gone", {"people": "Member"})]
     assert (stand.folders["m2"] / "memory").is_dir()
@@ -275,11 +291,41 @@ def test_notes_deleted_while_klepa_was_stopped_are_told_at_the_start(stand):
     assert len(stand.alerts.raised) == 1
 
 
-def test_a_member_whose_notes_folder_was_never_seen_is_no_loss_at_the_start(stand):
+def test_notes_core_never_saw_are_no_loss_at_the_start(stand):
     """A new member, a new Mac after a restore, or the first start of a Klepa that looks."""
+    stand.bare("m2")
     stand.lose(whole=True)
     stand.workspaces.at_start()
     assert (stand.alerts.raised, stand.logged(), stand.folders["m2"].exists()) == ([], 0, False)
+
+
+def test_a_forgotten_note_and_one_that_cannot_be_read_are_no_loss(stand):
+    """A forget leaves the file, also when its last line went."""
+    (stand.folders["m1"] / "memory" / "2026-12-24.md").write_text("")
+    closed = stand.folders["m2"] / "memory"
+    closed.chmod(0o000)
+    try:
+        stand.workspaces.at_start()
+        stand.workspaces.mend()
+    finally:
+        closed.chmod(0o700)
+    assert stand.alerts.raised == []
+
+
+def test_a_loss_that_could_not_be_told_is_told_at_the_next_start(stand):
+    """Core's database failed, or nobody was there to tell; Core starts all the same."""
+    stand.lose()
+    real, stand.alerts.raise_ = stand.alerts.raise_, lambda name, **fields: False
+    stand.workspaces.mend()
+
+    def broken(name, **fields):
+        raise RuntimeError("the database is locked")
+
+    stand.alerts.raise_ = broken
+    stand.workspaces.at_start()
+    stand.alerts.raise_ = real
+    stand.workspaces.at_start()
+    assert stand.alerts.raised == [("notes_gone", {"people": "Member"})]
 
 
 def test_every_agent_of_the_installation_is_looked_after(core_db, tmp_path):

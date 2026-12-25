@@ -1990,20 +1990,22 @@ what it remembers and learns per agent, so each member has an agent of their own
     touches nothing that is there and makes nothing behind a link. One it cannot make is a warning in Core's log, and
     the gateway starts for everybody else.
   - *While the gateway runs* Core looks every half a minute (`host/workspaces.py`), before it tells anybody that a
-    message was lost. A workspace OpenClaw would take for empty gets its folder back (`notes_gone` in the log), and what
-    was refused meanwhile is run once more. The member reads the answer and nothing else. The owner reads whose notes
-    are gone, once an hour for each member at the most. The last daily snapshot may still have them. A restore
-    puts back the notes that are missing, but it sets everything else back to that day as well.
-  - *Deleted while Klepa was stopped:* the owner reads the same at Core's next start. A small file beside the member's
-    workspace (`host/seen-m<k>`) says that Core has seen something in it. A new member has none, and it is in no
-    snapshot, so a restore on a new Mac is not taken for a loss.
+    message was lost. A workspace OpenClaw would take for empty gets its folder back (`notes_folder_made` in the log),
+    and what was refused meanwhile is run once more. The member reads the answer and nothing else. The owner reads whose
+    notes are gone, once for each loss, and nothing when there were none. The last daily snapshot may still have them. A
+    restore puts back the notes that are missing, but it sets everything else back to that day as well.
+  - *How Core knows of a loss:* a small file beside the member's workspace (`host/seen-m<k>`) says that Core has seen a
+    note there. It goes once the owner is told. When Core starts, that file and no note left are a loss too, so what
+    was deleted while Klepa was stopped is told then, whoever made the folder again meanwhile. A new member has no such
+    file, and no snapshot has it, so a restore on a new Mac is not taken for a loss. When the whole `host` folder is
+    deleted, nobody is told.
 
 ```mermaid
 flowchart TD
   E[a member's workspace is empty] --> R[OpenClaw refuses the turn,<br/>the person reads nothing]
   R --> L{Core's look,<br/>every 30 s}
   L --> F[the memory folder is made anew]
-  F --> O[one line to the owner]
+  F --> O[one line to the owner,<br/>if there were notes]
   F --> T{whose turn was it?}
   T -->|OpenClaw's own: a text| S[after 15 s with no run of it<br/>the replay runs it]
   T -->|Core's: a file, a press| G[at the next look: no prompt yet, and no other<br/>turn before it. It is started once more]

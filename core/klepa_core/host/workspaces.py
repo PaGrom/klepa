@@ -7,7 +7,8 @@ without a word to Core. A notes folder in it is enough, an empty one too, and Op
 So Core makes that folder each time it prepares the gateway's files, and looks after it while the gateway runs, before
 the ledger tells anybody that a message was lost. What OpenClaw refused meanwhile is run again, and the owner reads
 whose notes are gone. So they do of notes deleted while Klepa was stopped: a small file beside a member's workspace,
-`seen-m<k>`, says that Core has seen something in it. It is in no snapshot, so a restore on a new Mac is no loss.
+`seen-m<k>`, says that Core has seen a note in it, until the owner is told of the loss. It is in no snapshot, so a
+restore on a new Mac is no loss.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..events import EventLog
-from ..notes import is_folder
+from ..notes import is_folder, names
 from .ledger import LOOKBACK_SECONDS
 from .turns import AGAIN, REPLAY_PREFIX, TurnRegistry
 
@@ -31,7 +32,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("klepa_core")
 
-TOLD_SECONDS = 3600.0  # one line about a member's notes in so long: a cleaning tool may take the folder every time
 REFUSED_SECONDS = 20.0  # a run started before the folder came back had its first prompt by now, or was refused
 # what OpenClaw does not count (its `hasSkipBootstrapWorkspaceContentEvidence`)
 _NOT_COUNTED = frozenset({".DS_Store", ".openclaw", "openclaw-workspace-state.json"})
@@ -60,6 +60,16 @@ def make_notes_folder(workspace: Path) -> str | None:
     except OSError as exc:
         return type(exc).__name__
     return None
+
+
+def _has_notes(workspace: Path) -> bool:
+    """A file is a note, though a forget took its last line. An OSError when it cannot be read."""
+    if not os.path.lexists(workspace):
+        return False
+    os.listdir(workspace)  # `names` takes what is closed for empty
+    if is_folder(workspace / "memory"):
+        os.listdir(workspace / "memory")
+    return bool(names(workspace))
 
 
 def _seen(workspace: Path) -> Path:
@@ -91,22 +101,34 @@ class Workspaces:
         self._mended: dict[str, float] = {}  # agent: since when its folder is back, while a refused run may be left
         self._warned: set[str] = set()
         self._marked: set[str] = set()
-        self._told: dict[str, float] = {}
 
     def at_start(self) -> None:
-        """Before the gateway's files are prepared, which puts the folder back without a word."""
-        self._mend({agent: folder for agent, folder in self.folders.items() if os.path.lexists(_seen(folder))})
+        """Notes that went while Klepa was stopped, or whose loss could not be told: before the gateway's files are
+        prepared, though an install may have put the folder back already. Core starts whatever happens here."""
+        try:
+            lost = {}
+            for agent in self.people:
+                folder = self.folders[agent]
+                with contextlib.suppress(OSError):  # what cannot be read is not gone
+                    if os.path.lexists(_seen(folder)) and not _has_notes(folder):
+                        lost[agent] = folder
+            self._mend(lost)
+            self._tell(list(lost))
+        except Exception as exc:
+            log.warning("the members' notes folders were not looked at: %s", type(exc).__name__)
 
     def mend(self) -> None:
         """Only while the gateway runs: before, a new member's workspace is not made yet."""
-        self._mend(self.folders)
-
-    def _mend(self, folders: Mapping[str, Path]) -> None:
         now = self.clock()
         for agent, since in list(self._mended.items()):
             if now - since >= REFUSED_SECONDS and self._start_again(agent, since):
                 del self._mended[agent]
-        lost = []
+        mended = self._mend(self.folders)
+        self._tell([agent for agent in mended if agent in self.people and os.path.lexists(_seen(self.folders[agent]))])
+
+    def _mend(self, folders: Mapping[str, Path]) -> list[str]:
+        """The agents whose workspace was empty and has its folder again."""
+        mended = []
         for agent, folder in folders.items():
             try:
                 if not looks_empty(folder):
@@ -122,20 +144,24 @@ class Workspaces:
                     log.warning("the workspace of the agent %s cannot be mended: %s", agent, problem)
                 continue
             self._warned.discard(agent)
-            self.events.log("notes_gone", {"agent": agent})
+            self.events.log("notes_folder_made", {"agent": agent})
             self._take_over(agent)
-            self._mended[agent] = now
-            if agent in self.people and now - self._told.get(agent, float("-inf")) >= TOLD_SECONDS:
-                self._told[agent] = now
-                lost.append(self.people[agent])
-        if lost:
-            self.alerts.raise_("notes_gone", people=", ".join(lost))
+            self._mended[agent] = self.clock()
+            mended.append(agent)
+        return mended
+
+    def _tell(self, agents: list[str]) -> None:
+        """The mark goes only once the owner is told: until then the next start tells it."""
+        if agents and self.alerts.raise_("notes_gone", people=", ".join(self.people[agent] for agent in agents)):
+            for agent in agents:
+                self._marked.discard(agent)
+                with contextlib.suppress(OSError):
+                    _seen(self.folders[agent]).unlink()
 
     def _mark(self, agent: str, folder: Path) -> None:
-        if agent in self.people and agent not in self._marked:
+        if agent in self.people and agent not in self._marked and _has_notes(folder):
+            _seen(folder).touch(mode=0o600)
             self._marked.add(agent)
-            with contextlib.suppress(OSError):  # without it a loss while Klepa is stopped goes untold
-                _seen(folder).touch(mode=0o600)
 
     def _take_over(self, agent: str) -> None:
         """The open texts no run was heard of: OpenClaw refused them, or has them still. As one from the plugin's spool,

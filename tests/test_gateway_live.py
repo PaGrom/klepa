@@ -2227,7 +2227,7 @@ async def test_channel_a_member_whose_notes_were_deleted_by_hand_is_answered(
     Core looks only once OpenClaw had its time to refuse."""
     from klepa_core.host.workspaces import Workspaces
 
-    look, real = {"on": False}, Workspaces.mend
+    look, real = {"on": True}, Workspaces.mend
     monkeypatch.setattr(Workspaces, "mend", lambda self: real(self) if look["on"] else None)
 
     def script(request):
@@ -2245,7 +2245,11 @@ async def test_channel_a_member_whose_notes_were_deleted_by_hand_is_answered(
         await channel_open(live)
         workspace = live.cfg.host_dir / f"workspace-m{standins.stored(live.cfg.core_db_path)['member']}"
         said = lambda text: live.sent().count(text)  # noqa: E731
-        gone = lambda: events(live.cfg).count("notes_gone")  # noqa: E731
+        gone = lambda: events(live.cfg).count("notes_folder_made")  # noqa: E731
+        (workspace / "memory").mkdir(mode=0o700, exist_ok=True)
+        (workspace / "memory" / "2026-12-01.md").write_text("- the plumber comes on Friday\n")
+        await wait_until(lambda: workspace.with_name(workspace.name.replace("workspace", "seen")).exists(), timeout=60)
+        look["on"] = False
         live.telegram.add_text(MEMBER, "FIRST")
         await wait_until(lambda: said("ANSWER FIRST"), timeout=120)
         shutil.rmtree(workspace)
@@ -2278,7 +2282,9 @@ async def test_channel_a_member_whose_notes_were_deleted_by_hand_is_answered(
         name = next(m.name for m in live.cfg.members if m.person_id == "member")
         line = live.cfg.locale.service_text("alert_notes_gone", people=name)
         await wait_until(lambda: line in [sent["params"]["text"] for sent in live.alerts.sent], timeout=30)
-        assert [sent["params"]["text"] for sent in live.alerts.sent].count(line) == 1  # twice within the hour
+        assert [sent["params"]["text"] for sent in live.alerts.sent].count(
+            line
+        ) == 1  # the second time no note was lost
 
 
 @pytest.mark.parametrize(
