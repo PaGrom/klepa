@@ -4,7 +4,7 @@ from datetime import date, datetime
 
 import pytest
 
-from klepa_core.called import asks, asks_for, called, called_all, is_name_of, only_says, says_for_all
+from klepa_core.called import asks, asks_for, called, called_all, is_name_of, is_of_noting, only_says, says_for_all
 from klepa_core.host.tools import _stems, names, same_but_for_the_time
 from klepa_core.kept import day_word, span, times
 from klepa_core.locale import available_locales, load_locale
@@ -953,3 +953,24 @@ def test_a_new_text_of_the_persons_own_words_is_theirs(said, old, new):
 )
 def test_one_with_other_words_is_not(said, old, new):
     assert not only_says(said, old, new)
+
+
+@pytest.mark.parametrize(
+    ("word", "noting"),
+    [
+        ("запиши", True),
+        ("забыть", True),
+        ("добавь", True),
+        ("самолет", False),
+        ("додай", True),
+        ("забудь", True),
+        ("літак", False),
+        ("zapiši", True),
+        ("avion", False),
+        ("write", True),
+        ("plane", False),
+    ],
+)
+def test_a_word_of_writing_down_names_no_thing(word, noting):
+    """#743: "do not forget to write down my plane" names the plane alone."""
+    assert is_of_noting(word) is noting

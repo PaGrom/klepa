@@ -365,6 +365,7 @@ tell = ["reci", "javi", "kaži", "реци", "јави", "кажи"]
 also = ["i", "takođe", "baš", "opet", "и", "такође", "баш", "опет"]
 about = ["šta", "što", "kada", "kad", "gde", "kako", "ko", "шта", "што", "када", "кад", "где", "како", "ко"]
 without = ["bez", "без"]
+noting = ["zapiš", "zapis", "zapamt", "zabelež", "dodaj", "zaborav", "napiš", "sačuva", "spisak", "stavi", "запиш", "запис", "запамт", "забележ", "додај", "заборав", "напиш", "сачува", "списак", "стави"]
 
 [progress]
 reading = "📄 čitam: {done} od {total} {of_units}…"

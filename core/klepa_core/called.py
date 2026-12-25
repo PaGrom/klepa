@@ -297,6 +297,11 @@ def _is_said(bit: str, said: Sequence[str]) -> bool:
     return bit in said
 
 
+def is_of_noting(word: str) -> bool:
+    """#743: whether a word only asks to write something down ("write", "do not forget"), so that it names no thing."""
+    return any(plain(word).startswith(plain(one[0])) for one in _table("noting"))
+
+
 def _beside(bits: Sequence[str], at: int) -> list[str]:
     return [bits[near] for near in (at - 1, at + 1) if 0 <= near < len(bits)]
 
