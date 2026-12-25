@@ -498,14 +498,79 @@ def test_a_bill_read_again_is_no_second_bill_and_its_month_stays(fb):  # noqa: F
     assert stood(conn) == before
 
 
-def test_the_same_day_twice_is_added_when_the_filing_says_so(fb):  # noqa: F811
-    """Two visits of one name on one day: `again`."""
+@pytest.mark.parametrize(
+    ("tool", "change"),
+    [
+        ("drop", {}),
+        ("done", {}),
+        ("plan", {"time": "12:00"}),
+        ("plan", {"date": "2027-02-12"}),
+        ("plan", {"remind": []}),
+    ],
+)
+def test_a_second_visit_of_one_day_is_added_as_the_answer_says(fb, tool, change):  # noqa: F811
+    """The answer names the hour the paper gave, not a person's, and how to add another one."""
+    conn = fb[0].conn
+    fcall(fb, "plan", VISIT | {"todo": True}, run_id=paper(fb, "letter", "2026-12-01T10:00:00Z"))
+    chat(fb, tool, {"id": "i1", **change})
+    second, run = VISIT | {"time": "15:00"}, again(fb, "letter")
+    answer = fcall(fb, "plan", second, run_id=run)
+    assert answer["status"] == "kept"
+    assert "for 2027-02-05 at 10:00," in answer["say"]
+    assert "again: true" in answer["say"]
+    assert "make no second one" not in answer["say"]
+    assert fcall(fb, "plan", second | {"again": True}, run_id=run)["status"] == "planned"
+    assert len(ways(conn)) == 2
+
+
+@pytest.mark.parametrize("tool", ["done", "drop"])
+def test_a_better_reading_of_the_day_a_person_corrected_makes_nothing(fb, tool):  # noqa: F811
+    conn = fb[0].conn
+    fcall(fb, "plan", VISIT | {"todo": True}, run_id=paper(fb, "letter", "2026-12-01T10:00:00Z"))
+    chat(fb, "plan", {"id": "i1", "date": "2027-02-12", "time": "12:00"})
+    chat(fb, tool, {"id": "i1"})
+    answer = fcall(fb, "plan", VISIT | {"date": "2027-02-12"}, run_id=again(fb, "letter"))
+    assert answer["status"] == "kept"
+    assert "for 2027-02-12, " in answer["say"]  # the hour is a person's
+    assert len(ways(conn)) == 1
+
+
+@pytest.mark.parametrize(("tool", "change"), [("drop", {}), ("plan", {"date": "2027-01-25"})])
+def test_a_repeat_is_known_by_any_of_its_days(fb, tool, change):  # noqa: F811
+    conn = fb[0].conn
+    bill(fb)
+    chat(fb, tool, {"id": "i1", **change})
+    answer = fcall(fb, "plan", BILL | {"date": "2027-02-20"}, run_id=again(fb, "bill"))
+    assert answer["status"] == "kept"
+    assert len(ways(conn)) == 1
+
+
+def test_a_thing_that_is_private_by_now_is_not_named_and_gets_no_month(fb):  # noqa: F811
+    conn = fb[0].conn
+    bill(fb)
+    conn.execute("UPDATE item SET space_id = 'personal:member', created_by = 'member', person_at = ?", (NOW,))
+    before = stood(conn)
+    given = BILL | {"period": {"due_on": "2027-03-20", "label": "March"}}
+    answer = fcall(fb, "plan", given, run_id=again(fb, "bill"))
+    assert answer["status"] == "kept"
+    assert "id" not in answer
+    assert stood(conn) == before
+
+
+def test_a_thing_nobody_changed_is_there_already(fb):  # noqa: F811
+    fcall(fb, "plan", VISIT, run_id=paper(fb, "letter", "2026-12-01T10:00:00Z"))
+    assert fcall(fb, "plan", VISIT, run_id=again(fb, "letter"))["status"] == "already there"
+
+
+def test_the_day_is_kept_however_it_moves(fb):  # noqa: F811
+    """`follow_move`: its reminder itself was moved."""
     conn = fb[0].conn
     fcall(fb, "plan", VISIT, run_id=paper(fb, "letter", "2026-12-01T10:00:00Z"))
-    chat(fb, "drop", {"id": "i1"})
-    second = VISIT | {"time": "15:00", "again": True}
-    assert fcall(fb, "plan", second, run_id=again(fb, "letter"))["status"] == "planned"
-    assert [state for *_, state in ways(conn)] == ["cancelled", "open"]
+    conn.execute("UPDATE reminder SET start_date = '2027-02-11'")
+    matters.follow_move(conn, 1)
+    matters.by_person(conn, 1, NOW)
+    assert ways(conn) == [("dentist", "2027-02-12", "open")]
+    assert fcall(fb, "plan", VISIT, run_id=again(fb, "letter"))["status"] == "kept"
 
 
 def test_another_papers_thing_or_another_name_is_added(fb):  # noqa: F811

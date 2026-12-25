@@ -1390,6 +1390,10 @@ KEPT = (
     "Left as it is: a person, or a paper that came later, has changed this since the record came. That is no fault: go "
     "on with the rest, make no second one, and say nothing of it"
 )
+GIVEN_BEFORE = (
+    "Nothing added: this record gave this thing before, for {when}, and it is done, dropped or changed since. If the "
+    "record names another one beside it, call again with again: true; else go on with the rest, and say nothing of it"
+)
 # what `plan` says of a thing itself, the fact its day follows too: not where it belongs, nor a bill's month
 SAYS = frozenset({"text", "date", "until", "time", "part", "repeat", "todo", "kind", "remind", "nudge", "in_summary",
                   "fact"})  # fmt: skip
@@ -1432,20 +1436,23 @@ def _left_as_it_is(box: ToolBox, caller: Caller, row: sqlite3.Row, params: dict[
 
 
 def _made_before(
-    box: ToolBox, caller: Caller, params: dict[str, Any], text: str, day: date | None
+    box: ToolBox, caller: Caller, params: dict[str, Any], text: str, day: date | None, rule: Rule
 ) -> dict[str, Any] | None:  # fmt: skip
     """#1013: a silent filing makes a thing anew that the same paper gave once, for this very day, and that is done or
-    dropped, or that somebody changed since. `again` says that it is another one."""
+    dropped, or that somebody changed since. `again` says that it is another one, and the answer says so."""
     if caller.filing is None or caller.filing[3] or params.get("again"):
         return None
-    for row in matters.given_by(box.conn, caller.filing[1], text, day):
+    for row, hour in matters.given_by(box.conn, caller.filing[1], text, day, rule.kind != "once"):
         newer = _said_since(box, caller, row)
-        if row["state"] != "open":
+        if row["state"] == "open" and newer is None:
+            continue
+        when = ("no day" if day is None else day.isoformat()) + (f" at {hour}" if hour else "")
+        answer: dict[str, Any] = {"status": "kept"}
+        if row["state"] == "open" and matters.item_visible(box.conn, caller.person_id, row):
+            answer = _left_as_it_is(box, caller, row, params, newer or "")
+        else:
             _left(box, int(row["id"]), newer, SAYS & params.keys())
-            return {"status": "kept", "say": KEPT}
-        if newer is not None:
-            kept: dict[str, Any] = _left_as_it_is(box, caller, row, params, newer)
-            return kept
+        return answer | {"say": GIVEN_BEFORE.format(when=when)}
     return None
 
 
@@ -1664,7 +1671,7 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     entries = _entries(box, caller, list(params.get("remind", [])), rule, day, clock, todo)
     if day is None and rule.kind != "once":
         raise ToolRefused(REPEAT_UNDATED)
-    made = _made_before(box, caller, params, text, day)
+    made = _made_before(box, caller, params, text, day, rule)
     if made is not None:
         return made
     now_only = caller.filing is None and rule.kind == "once" and bool(entries) and all(entry.now for entry in entries)
@@ -2426,8 +2433,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         # a paper's month of a bill is no word of the bill itself, nor is its kind or its place
         if caller.filing is not None and (GIVES & params.keys() or not same_text):
             _said_by(box, caller, item)
-        if caller.filing is not None and fields.get("on_date", row["on_date"]) != row["on_date"]:
-            matters.day_by_filing(box.conn, caller.filing[0], item)
+        if caller.filing is not None and any(fields.get(at, row[at]) != row[at] for at in ("on_date", "at_time")):
+            matters.moved_by_filing(box.conn, caller.filing[0], item)
         if not_theirs:  # so another time of it is not theirs to set either
             box.conn.execute(
                 "UPDATE reminder SET run_id = NULL WHERE item_id = ? AND run_id NOT LIKE 'move:%'", (item,)
