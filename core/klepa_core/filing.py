@@ -309,6 +309,9 @@ def filing_text(conn: sqlite3.Connection, extraction_id: int, names: Mapping[str
     ):
         shown += 1
         lines.append(f"- m{matter['id']} {matter['title']}" + (" (family)" if matter["space_id"] == "shared" else ""))
+        linked_already = "SELECT 1 FROM matter_record WHERE matter_id = ? AND evidence_id = ?"
+        if conn.execute(linked_already, (matter["id"], row["id"])).fetchone() is not None:
+            lines.append("  this record is in it already")
         for item in conn.execute(
             f"SELECT * FROM item WHERE matter_id = ? AND {_SHOWN} ORDER BY on_date, id",
             (matter["id"], since),

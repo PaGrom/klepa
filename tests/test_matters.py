@@ -154,7 +154,7 @@ def old_firing(conn, reminder, occurrence="2027-02-03T09:00:00+01:00", *, done_b
 def migrated(conn):
     from klepa_core import db
 
-    assert db.migrate(conn) == 58
+    assert db.migrate(conn) == 59
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
@@ -695,7 +695,7 @@ def test_v46_leaves_reminders_and_states_untouched(v45_seeded):
     conn = v45_seeded
     before = [tuple(row) for row in conn.execute("SELECT * FROM reminder ORDER BY id")]
     states = [tuple(row) for row in conn.execute("SELECT id, state FROM item ORDER BY id")]
-    assert db.migrate(conn) == 58
+    assert db.migrate(conn) == 59
     assert [tuple(row) for row in conn.execute("SELECT * FROM reminder ORDER BY id")] == before
     last = states[-1][0]
     assert [tuple(row) for row in conn.execute("SELECT id, state FROM item WHERE id <= ? ORDER BY id", (last,))] == (
