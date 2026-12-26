@@ -1260,7 +1260,7 @@ def _settled_of(
     this."""
     own, knowledge, telegram_id = caller.message_id, _memory(box), _telegram_id(box, caller)
     record, message = spoken or (None, params.get("message", own))
-    if caller.background or message is None or box.messages is None or telegram_id is None:
+    if message is None or box.messages is None or telegram_id is None:
         return None
     if params.get("private") or (
         params.get("for_everyone") and own is not None and _for_everyone(box, caller, own)

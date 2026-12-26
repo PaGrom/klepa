@@ -165,9 +165,7 @@ def another_part(new: Said, kept: Said, names: Collection[str]) -> bool:
     each says decides. That can be compared only where each speaks as its quote does; in doubt it is the kept one."""
     if not all(gives_away(fact.quote, "", Said(fact.statement, ""), names) for fact in (new, kept)):
         return False
-    secret = Said(kept.statement, "", kept.kind, kept.value)
-    whole = normalize(kept.quote) in normalize(new.quote)  # it holds the secret, whichever half is meant
-    return not any(gives_away(text, "", secret, names) for text in (new.statement, *(() if whole else (new.quote,))))
+    return not gives_away(new.statement, "", Said(kept.statement, "", kept.kind, kept.value), names)
 
 
 def says_all(statement: str, known: str) -> bool:

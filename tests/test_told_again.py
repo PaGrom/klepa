@@ -61,6 +61,7 @@ def test_the_familys_half_of_the_sentence_is_not_held_back(mem, how, kept, their
     [
         {"statement": "Something awaits her in March", "quote": OPERATION["quote"]},  # says nothing of its own quote
         {"statement": "Something awaits her in March", "quote": BOTH},
+        {"statement": "Something awaits her", "quote": "an operation on 14 March"},
         {"statement": "The guests come though an operation is near", "quote": BOTH},  # tells both
         {"statement": "Nora tiene algo el 14 de marzo", "quote": OPERATION["quote"]},  # another language
     ],
@@ -75,7 +76,7 @@ def test_in_doubt_it_stays_theirs(mem, how, again):  # noqa: F811
 @WAYS
 def test_kept_in_another_language_it_is_known_by_its_quote(mem, how):  # noqa: F811
     named = told(mem, how)
-    call(mem, "remember", OPERATION | {"statement": "Nora será operada el 14 de marzo", "private": True})
+    call(mem, "remember", OPERATION | {"statement": "Nora irá al quirófano", "private": True})
     later(mem)
     assert call(mem, "remember", OPERATION | named, run_id="run-2")["space"] == "personal"
 
@@ -94,6 +95,15 @@ def test_kept_and_then_forgotten_it_does_not_come_back_for_the_family(mem, how):
     call(mem, "forget", {"item": key, "undo": True}, run_id="run-2")  # the way back it names works, for them alone
     assert mem[0].knowledge.kept_of("owner", [], OWNER, 12)[0].hidden is False
     assert familys(mem) == []
+
+
+def test_what_no_person_had_forgotten_is_not_called_forgotten(mem):  # noqa: F811
+    """Their own copy also goes when they open the fact to everyone; nobody asked to forget it."""
+    told(mem, "typed")
+    key = call(mem, "remember", OPERATION | {"private": True})["fact"][5:]
+    mem[0].conn.execute("UPDATE fact SET status = 'hidden' WHERE key = ?", (key,))
+    later(mem)
+    assert call(mem, "remember", OPERATION | {"message": 12}, run_id="run-2")["status"] == "remembered"
 
 
 CODE = {"about": "safe", "field": "id", "what": "code"}
