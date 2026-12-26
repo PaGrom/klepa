@@ -278,7 +278,7 @@ def test_a_forwarded_voice_message_kept_private_still_is_one(mem):  # noqa: F811
     record(mem[0].conn, "theirs", chat_id=OWNER, message_id=50, kind="voice", tags=("forwarded",))
     mem[0].conn.execute("UPDATE evidence SET space_id = 'personal:owner' WHERE id = 'theirs'")
     mem[0].knowledge.disclose(
-        person="owner", run_id="r", tool="get", kind="record", item="theirs", space="personal:owner"
+        person="owner", run_id="r", tool="served", kind="record", item="theirs", space="personal:owner"
     )
     assert mem[0].knowledge.saw_own_personal("owner", 0)
 
@@ -423,7 +423,7 @@ def test_what_this_very_call_takes_from_the_family_is_not_called_known(mem):  # 
     answer = call(mem, "remember", size | asked)["say"]
     assert familys(mem) == []
     assert "the family's memory has this already" not in answer
-    assert f"{thing} (" in answer
+    assert answer.count(f"{thing} (") == 1  # once, whoever names it
 
 
 def test_what_left_with_the_recording_is_named_but_for_the_secret(mem):  # noqa: F811
@@ -474,3 +474,164 @@ def test_opening_the_record_of_their_own_recording_is_reason_for_caution(mem):  
         person="owner", run_id="run-1", tool="get", kind="record", item="voice12", space="personal:owner"
     )
     assert mem[0].knowledge.saw_own_personal("owner", since)
+
+
+# ---- what must not move, come back or change ------------------------------------------------------------------------
+def moved(stand, name):
+    from klepa_core import own_voice
+
+    knowledge = stand[0].knowledge
+    return own_voice.make_theirs(stand[0].conn, name, "owner", knowledge.events, knowledge.journal)
+
+
+def test_only_an_open_voice_message_of_their_own_can_move(mem):  # noqa: F811
+    conn = mem[0].conn
+    record(conn, "letter", chat_id=OWNER, message_id=60)
+    record(conn, "felixs", chat_id=MEMBER, message_id=61, kind="voice")
+    record(conn, "own", chat_id=OWNER, message_id=62, kind="voice")
+    assert (moved(mem, "letter"), moved(mem, "felixs")) == (None, None)
+    assert (whose(mem, "letter"), whose(mem, "felixs")) == ("shared", "shared")
+    assert moved(mem, "own") is not None
+    assert moved(mem, "own") is None  # it is theirs already
+
+
+@pytest.mark.parametrize("state", ["queued", "running"])
+def test_every_reading_and_filing_of_it_is_called_off(mem, state):  # noqa: F811
+    voice(mem, SAID)
+    conn = mem[0].conn
+    conn.execute(
+        "INSERT INTO reading(evidence_id, page, space_id, state, queued_at) VALUES ('voice12', 1, 'shared', ?, 0)",
+        (state,),
+    )
+    extraction = conn.execute(
+        "INSERT INTO extraction(evidence_id, text_hash, space_id, state, queued_at) "
+        "VALUES ('voice12', 'h', 'shared', 'done', 0)"
+    ).lastrowid
+    conn.execute(
+        "INSERT INTO filing(extraction_id, evidence_id, fresh, state, queued_at) VALUES (?, 'voice12', 1, ?, 0)",
+        (extraction, state),
+    )
+    call(mem, "remember", RING)
+    states = [conn.execute(f"SELECT state FROM {table}").fetchone()[0] for table in ("reading", "extraction", "filing")]
+    assert states == ["cancelled", "done", "cancelled"]
+
+
+SIZE = {"entity": "Felix", "field_kind": "number:ring size"}
+ASKED = {"about": "Felix", "field": "number", "what": "ring size"}
+
+
+def of_size(number):
+    said = f"Felix's ring size is {number}"
+    return {"statement": said, "quote": said}
+
+
+def papers(stand, *numbers):
+    """Letters the family's memory has these sizes from, in this order."""
+    for number in numbers:
+        record(stand[0].conn, f"note{number}", chat_id=OWNER, message_id=number)
+        read_as(stand[0].conn, f"note{number}", of_size(number)["statement"])
+        read_before(stand, SIZE | of_size(number) | {"field_value": str(number)}, name=f"note{number}")
+
+
+def told_by_voice(stand):
+    voice(stand, "Felix's ring size is 62, only for me")
+    read_before(stand, SIZE | of_size(62) | {"field_value": "62"})
+
+
+def test_the_last_value_before_it_comes_back(mem):  # noqa: F811
+    papers(mem, 58, 60)
+    told_by_voice(mem)
+    call(mem, "remember", ASKED | of_size(62) | {"value": "62", "private": True})
+    assert [row[0] for row in familys(mem)] == [of_size(60)["statement"]]
+
+
+def test_a_value_somebody_had_hidden_does_not_come_back(mem):  # noqa: F811
+    papers(mem, 58)
+    told_by_voice(mem)
+    mem[0].conn.execute("UPDATE fact SET status = 'hidden' WHERE statement = ?", (of_size(58)["statement"],))
+    call(mem, "remember", ASKED | of_size(62) | {"value": "62", "private": True})
+    assert familys(mem) == []
+
+
+def test_a_value_that_stood_against_it_stays_as_it_is(mem):  # noqa: F811
+    """What a person had said was never replaced by the reading: there is nothing to bring back."""
+    from test_memory_tools import turn
+
+    turn(mem, OWNER, "run-0", of_size(58)["statement"], 9)
+    call(mem, "remember", ASKED | of_size(58) | {"value": "58"}, run_id="run-0")
+    told_by_voice(mem)
+    assert len(familys(mem)) == 2
+    call(mem, "remember", ASKED | of_size(62) | {"value": "62", "private": True})
+    assert familys(mem) == [(of_size(58)["statement"], 1)]
+
+
+def test_what_is_somebodys_own_already_stays_theirs(mem):  # noqa: F811
+    from klepa_core.knowledge import RecordSource
+
+    voice(mem, SAID)
+    mem[0].knowledge.remember(
+        person="member", space="personal:member", source=RecordSource("voice12", 1, SAID), external=True, **GUESTS
+    )
+    call(mem, "remember", RING)
+    kept = mem[0].conn.execute("SELECT status FROM fact WHERE space_id = 'personal:member'").fetchall()
+    assert [row[0] for row in kept] == ["extracted"]
+
+
+def test_a_voice_message_sent_with_typed_words_is_the_message_that_carries_it(mem):  # noqa: F811
+    from test_memory_tools import turn
+
+    turn(mem, OWNER, "run-t", "and this:", 40)
+    voice(mem, SAID, 41)
+    mem[0].conn.execute(
+        "UPDATE host_message SET joined_to = (SELECT id FROM host_message WHERE message_id = 40) WHERE message_id = 41"
+    )
+    assert call(mem, "remember", GUESTS | {"record": "voice41"}, run_id="run-t")["space"] == "shared"
+    assert mem[0].conn.execute("SELECT source_message_id FROM fact").fetchone()[0] == 40
+
+
+def test_only_a_persons_word_on_a_recording_makes_a_new_version(mem):  # noqa: F811
+    from test_memory_tools import turn
+
+    voice(mem, "The guests come on 5 March")
+    read_before(mem, GUESTS)
+    record(mem[0].conn, "note", chat_id=OWNER, message_id=5)
+    read_as(mem[0].conn, "note", GUESTS["quote"])
+    read_before(mem, GUESTS, name="note")  # a paper says the same
+    assert familys(mem) == [(GUESTS["statement"], 1)]
+    turn(mem, MEMBER, "run-f", GUESTS["quote"], 21)
+    call(mem, "remember", GUESTS, run_id="run-f")
+    assert familys(mem) == [(GUESTS["statement"], 2)]
+
+
+def test_a_persons_word_on_what_a_paper_said_leaves_the_fact_with_the_paper(mem):  # noqa: F811
+    from test_memory_tools import turn
+
+    record(mem[0].conn, "note", chat_id=OWNER, message_id=5)
+    read_as(mem[0].conn, "note", GUESTS["quote"])
+    read_before(mem, GUESTS, name="note")
+    turn(mem, MEMBER, "run-f", GUESTS["quote"], 21)
+    assert call(mem, "remember", GUESTS, run_id="run-f")["status"] == "same"
+    assert familys(mem) == [(GUESTS["statement"], 1)]
+
+
+def test_they_bring_back_what_is_their_own(mem):  # noqa: F811
+    from klepa_core.knowledge import RecordSource
+
+    voice(mem, SAID)
+    call(mem, "remember", RING)
+    own = mem[0].knowledge.remember(
+        person="owner", space="personal:owner", source=RecordSource("voice12", 1, SAID), external=True, **GUESTS
+    )
+    item = {"item": f"fact:{own.key}"}
+    call(mem, "forget", item)
+    call(mem, "forget", item | {"undo": True})
+    assert mem[0].conn.execute("SELECT status FROM fact WHERE key = ?", (own.key,)).fetchone()[0] == "extracted"
+
+
+def test_somebody_elses_recording_they_were_given_is_reason_for_caution(mem):  # noqa: F811
+    record(mem[0].conn, "felixs", chat_id=MEMBER, message_id=50, kind="voice")
+    mem[0].conn.execute("UPDATE evidence SET space_id = 'personal:owner' WHERE id = 'felixs'")
+    mem[0].knowledge.disclose(
+        person="owner", run_id="r", tool="served", kind="record", item="felixs", space="personal:owner"
+    )
+    assert mem[0].knowledge.saw_own_personal("owner", 0)

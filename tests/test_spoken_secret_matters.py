@@ -135,3 +135,53 @@ def test_a_day_goes_back_when_a_matter_moves_it(fb, monkeypatch):  # noqa: F811
     monkeypatch.setattr(fb[0].knowledge, "came_back", lambda facts: back.append(list(facts)))
     call(fb, "matter", {"title": "The ring for Felix", "private": True})
     assert back == [[]]
+
+
+def test_a_thing_of_the_familys_moves_nothing(fb):  # noqa: F811
+    voice(fb, "make a thing for all of us: the summer party, and buy the lamps for it")
+    thing = call(fb, "matter", {"title": "The summer party"})["id"]
+    item = call(fb, "plan", {"text": "Buy the lamps", "matter": thing})["id"]
+    call(fb, "plan", {"id": item, "text": "Buy the lamps for the summer party"})
+    assert whose(fb) == "shared"
+
+
+def test_a_private_title_in_other_words_moves_the_only_part_of_the_message(fb):  # noqa: F811
+    voice(fb, "make a thing for me alone, about what I told you")
+    call(fb, "matter", {"title": "Necklace", "private": True})
+    assert whose(fb) == "personal:owner"
+
+
+def test_a_reminder_to_oneself_said_anew_moves_nothing(fb):  # noqa: F811
+    voice(fb, "remind me to call the bank", 11, run="run-0")
+    item = call(fb, "plan", {"text": "Call the bank"}, run_id="run-0")["id"]
+    voice(fb, "no, the post office")
+    call(fb, "plan", {"id": item, "text": "Call the post office"})
+    assert whose(fb) == "shared"
+
+
+def test_a_private_thing_said_anew_moves_it_when_they_ask_again(fb):  # noqa: F811
+    voice(fb, "for me alone: fetch the ring", 11, run="run-0")
+    item = call(fb, "plan", {"text": "Fetch the ring", "private": True}, run_id="run-0")["id"]
+    voice(fb, "for me alone: fetch the necklace")
+    call(fb, "plan", {"id": item, "text": "Fetch the necklace", "private": True})
+    assert whose(fb) == "personal:owner"
+
+
+def test_put_into_a_private_matter_moves_it_and_a_new_day_does_not(fb):  # noqa: F811
+    voice(fb, "for me alone: a surprise, and fetch the ring", 11, run="run-0")
+    thing = call(fb, "matter", {"title": "A surprise", "private": True}, run_id="run-0")["id"]
+    item = call(fb, "plan", {"text": "Fetch the ring", "private": True}, run_id="run-0")["id"]
+    voice(fb, "the ring belongs to the surprise")
+    call(fb, "plan", {"id": item, "matter": thing})
+    assert whose(fb) == "personal:owner"
+    voice(fb, "that is on Friday", 13, run="run-3")
+    call(fb, "plan", {"id": item, "date": "2027-01-22"}, run_id="run-3")
+    assert whose(fb, "voice13") == "shared"
+
+
+def test_an_item_of_the_familys_that_tells_it_in_other_words_is_named(fb):  # noqa: F811
+    voice(fb, "a thing for all: Things. And for me alone: I am giving Felix a gold ring")
+    thing = call(fb, "matter", {"title": "Things", "records": ["voice12"]})["id"]
+    item = call(fb, "plan", {"text": "Ring for Felix: fetch it", "matter": thing})["id"]
+    said = {"statement": "Nora gives Felix a gold ring", "quote": "I am giving Felix a gold ring", "private": True}
+    assert f"{item} (" in call(fb, "remember", said)["say"]
