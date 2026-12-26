@@ -13,7 +13,7 @@ import json
 import re
 import sqlite3
 from collections.abc import Collection
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import NamedTuple
 
 from .originals import stems
@@ -427,6 +427,12 @@ def moment(received_at: object) -> float | None:
     except ValueError:
         return None
     return (at if at.tzinfo else at.replace(tzinfo=UTC)).timestamp()
+
+
+def day_of(received_at: object, zone: tzinfo) -> str:
+    """The day a record came, by the family's clock: `received_at` is in UTC (#1040)."""
+    at = moment(received_at)
+    return str(received_at)[:10] if at is None else datetime.fromtimestamp(at, zone).date().isoformat()
 
 
 def join(conn: sqlite3.Connection, matter: int, into: int, now: float) -> None:
