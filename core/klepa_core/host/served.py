@@ -330,13 +330,13 @@ def _draft(draft: Draft) -> str:
         f"strips to read their tops and bottoms), then pass {MAKE_PDF} with the draft, revision {draft.revision}, a "
         "short title naming the document by what it is, and order: the numbers of the pages in the order their content "
         "shows (how a text runs on, headings, signatures, page numbers), each page once, leaving a photo out only when "
-        "it shows the same page as another (a second photo of one page) or, unless they want it in, another paper; "
-        "when unsure, keep both, and keep the order they came in. Core sends the person the PDF after your answer. In"
-        " your answer say which photos you left out, if any, and if what the pages show says a page is missing (a gap"
-        " in the page numbers, a text that breaks off), say which, so the person can send it. If no two are pages of "
-        f"one paper and the person does not ask for a PDF, pass not_a_document with revision {draft.revision} instead,"
-        " and none is made: then say nothing about a document or a PDF. When unsure whether they are one paper, make "
-        "the PDF"
+        "it shows the same page as another (a second photo of one page) or, unless the person wants it in, another "
+        "paper; when unsure, keep both, and keep the order they came in. Core sends the person the PDF after your "
+        "answer. In your answer say which photos you left out, if any, and if what the pages show says a page is "
+        "missing (a gap in the page numbers, a text that breaks off), say which, so the person can send it. If no two"
+        " are pages of one paper and the person does not ask for a PDF, pass not_a_document with revision "
+        f"{draft.revision} instead, and none is made: then say nothing about a document or a PDF. When unsure whether "
+        "they are one paper, make the PDF"
     )
     if draft.previous is not None:
         previous = draft.previous
