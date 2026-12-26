@@ -1086,8 +1086,8 @@ def _still_said(box: ToolBox, caller: Caller, record: str, fact: Said) -> str:
 
 def _only_their_words(box: ToolBox, caller: Caller, source: MessageSource, fact: Said, about: str | None) -> bool:
     """#1034: the fact says no more than what the person typed or spoke in the message this turn answers
-    (`OwnMessages.text`, strict), and gives away nothing they keep to themselves: so none of it came from what they were
-    given before."""
+    (`OwnMessages.text`, strict), and gives away nothing they asked to keep to themselves: so none of it came from what
+    they were given before."""
     telegram_id = next((tid for tid, person in box.members.items() if person == caller.person_id), None)
     if caller.background or box.messages is None or telegram_id is None or source.message_id != caller.message_id:
         return False
@@ -1098,7 +1098,7 @@ def _only_their_words(box: ToolBox, caller: Caller, source: MessageSource, fact:
     if says_more(fact, about, box.names.get(caller.person_id, ""), names):
         return False
     new = f"{fact.statement}\n{fact.quote}"
-    return not any(gives_away(new, "", own, names) for own in _memory(box).own_facts(caller.person_id))
+    return not any(gives_away(new, "", own, names) for own in _memory(box).secrets(caller.person_id))
 
 
 def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -1181,6 +1181,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             same = {"status": "same", "fact": f"fact:{had['key']}", "version": had["version"], "space": "shared"}
             return same if caller.background else same | {one_space.WAS: was}
         space = f"personal:{caller.person_id}" if private or by_core else "shared"
+    asked_for = bool(params.get("private")) and not (caller.background and external)  # a letter may ask for it
     try:
         done = knowledge.remember(
             person=caller.person_id,
@@ -1195,15 +1196,18 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             external=external,
             run_id=caller.run_id,
             repeat=params.get("repeat"),
+            by_core=space != "shared" and not asked_for,
         )
     except Refused as exc:
         raise ToolRefused(str(exc)) from None
-    if done.status == "forgotten" and space != "shared" and params.get("private") and not caller.background:
+    if done.status == "forgotten" and space != "shared" and asked_for:
         try:  # #1039: they put it back, or forgot it, and now keep it to themselves again
             knowledge.restore([space], caller.person_id, f"fact:{done.key}")
         except Refused as exc:
             raise ToolRefused(str(exc)) from None
         done = Remembered("remembered", done.key, done.version)
+    if space != "shared" and asked_for:
+        knowledge.asked_to_keep(caller.person_id, done.key)
     if done.status == "older" and (found.told or found.again):  # nothing new is kept, so nothing goes for it
         family_has, found = found.told + found.again + found.left, out_of_sight.Found()
     if found.told:  # once theirs is kept, and before what the message wrote is looked at: now it is a secret

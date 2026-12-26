@@ -12,6 +12,7 @@ from klepa_core.host.tools import ToolRefused
 from klepa_core.knowledge import Said
 from klepa_core.still_says import says_more
 from test_memory_tools import MEMBER, OWNER, call, mem, module_said, spaces, turn  # noqa: F401  (mem is a fixture)
+from test_tools import read_as, store
 
 NAMES = ("Nora", "Felix")
 TYRES = {
@@ -189,6 +190,99 @@ def test_what_tells_a_secret_of_theirs_stays_theirs(shown):
     again = {"statement": "The ring for Felix is in the drawer", "quote": "the ring for Felix is in the drawer"}
     assert remember(shown, again, run="run-2", message=11)["space"] == "personal"
     assert remember(shown, TYRES, run="run-3", message=12)["space"] == "shared"
+
+
+def own(stand, number, statement, quote, words, **more):
+    return remember(stand, {"statement": statement, "quote": quote} | more, words, run=f"run-{number}", message=number)
+
+
+def test_what_the_caution_kept_is_no_secret(shown):
+    """Else each fact it keeps would hold back the next one with a word of it, and that one the next."""
+    assert (
+        own(shown, 20, "The boiler in the flat was serviced", "it was serviced", "it was serviced")["space"]
+        == "personal"
+    )
+    assert own(shown, 21, "The boiler is in the cellar", "the boiler is in the cellar", "the boiler is in the cellar")[
+        "space"] == "shared"  # fmt: skip
+
+
+def test_what_the_caution_kept_becomes_a_secret_once_they_ask(shown):
+    own(shown, 20, "The boiler in the flat was serviced", "it was serviced", "it was serviced")
+    asked = own(
+        shown,
+        21,
+        "The boiler in the flat was serviced",
+        "it was serviced",
+        "only for me: it was serviced",
+        private=True,
+    )
+    assert (asked["status"], asked["space"]) == ("same", "personal")
+    assert own(shown, 22, "The boiler is loud", "the boiler is loud", "the boiler is loud")["space"] == "personal"
+
+
+def test_what_a_paper_of_theirs_says_is_no_secret_until_they_ask(shown):
+    """Else one private folder would hold back nearly every sentence."""
+    conn = shown[0].conn
+    store(conn, "ev-own", "owner", "own.pdf", private=True)
+    read_as(conn, "ev-own", "The boiler was serviced. The car was sold.")
+
+    def from_it(number, said, **more):
+        turn(shown, OWNER, f"run-{number}", "keep that", number)
+        fact = {"statement": said, "quote": said, "record": "ev-own", "page": 1} | more
+        assert call(shown, "remember", fact, run_id=f"run-{number}")["space"] == "personal"
+
+    from_it(20, "The boiler was serviced")
+    from_it(21, "The car was sold")
+    assert own(shown, 22, "The boiler is loud", "the boiler is loud", "the boiler is loud")["space"] == "shared"
+    from_it(23, "The boiler was serviced", private=True)
+    assert own(shown, 24, "The boiler is old", "the boiler is old", "the boiler is old")["space"] == "personal"
+    assert own(shown, 25, "The car is red", "the car is red", "the car is red")["space"] == "shared"
+
+
+def test_a_secret_stays_one_when_the_caution_keeps_its_new_value(shown):
+    code = {"about": "Locker", "field": "id", "what": "code"}
+    own(shown, 20, "The locker code is 4471", "the locker code is 4471", "only for me: the locker code is 4471",
+        private=True, value="4471", **code)  # fmt: skip
+    new = own(shown, 21, "The locker code is 5582", "it is 5582 now", "it is 5582 now", value="5582", **code)
+    assert (new["status"], new["space"]) == ("updated", "personal")
+    assert own(shown, 22, "The locker is green", "the locker is green", "the locker is green")["space"] == "personal"
+
+
+@pytest.mark.parametrize(
+    ("statement", "quote"),
+    [("The box is in the drawer", "the box with the ring is in the drawer"),
+     ("The drawer sticks, the ring is stuck", "the drawer sticks, the ring is stuck")],
+)  # fmt: skip
+def test_a_secret_is_looked_for_in_the_quote_too(shown, statement, quote):
+    own(shown, 20, "A ring for Felix", "a ring for Felix", "only for me: a ring for Felix", private=True)
+    assert own(shown, 21, statement, quote, quote)["space"] == "personal"
+
+
+def test_a_secret_they_forgot_or_changed_holds_nothing_back(shown):
+    drink = {"about": "Nora", "field": "other", "what": "drink"}
+    own(shown, 20, "Nora drinks tea", "I drink tea", "only for me: I drink tea", private=True, value="tea", **drink)
+    own(
+        shown,
+        21,
+        "Nora drinks cocoa",
+        "I drink cocoa",
+        "only for me: I drink cocoa",
+        private=True,
+        value="cocoa",
+        **drink,
+    )
+    assert own(shown, 22, "The tea is on the shelf", "the tea is on the shelf", "the tea is on the shelf")[
+        "space"] == "shared"  # fmt: skip
+    done = own(shown, 23, "The ring is gold", "the ring is gold", "only for me: the ring is gold", private=True)
+    turn(shown, OWNER, "run-24", "forget it", 24)
+    call(shown, "forget", {"item": done["fact"]}, run_id="run-24")
+    assert own(shown, 25, "The gold paint is empty", "the gold paint is empty", "the gold paint is empty")[
+        "space"] == "shared"  # fmt: skip
+
+
+def test_what_it_is_about_must_be_said_too(shown):
+    about = {"statement": "It is on the 14th", "quote": "it is on the 14th", "about": "Operation"}
+    assert remember(shown, about)["space"] == "personal"
 
 
 def test_an_older_message_is_no_word_of_now(shown):
