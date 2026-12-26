@@ -37,14 +37,14 @@ ASK = (
     "what it is."
 )
 ONE_TIME = "This link looks as if it was made for one person or one use, so Klepa does not open it."
-_ENDED = {
-    "nothing": "Nothing can be seen on {site} without a sign-in, or nothing that says what it is.",
-    "unreachable": "{site} did not open.",
-    "refused": "{site} did not open.",
-    "file": "There is a file at {site}, not a page: Klepa does not open these.",
+_ENDED = {  # no site's name: of a forwarded link it is a stranger's words, and these count as none
+    "nothing": "Nothing can be seen there without a sign-in, or nothing that says what it is.",
+    "unreachable": "The page did not open.",
+    "refused": "The page did not open.",
+    "file": "There is a file at this address, not a page: Klepa does not open these.",
     "one_time": ONE_TIME,
-    "busy": "There was no time to look at {site}.",
-    "failed": "Klepa could not look at {site}.",
+    "busy": "There was no time to look at the page.",
+    "failed": "Klepa could not look at the page.",
     "paused": "Klepa does not look at links now.",
     "off": "Klepa does not look at links now.",
 }
@@ -114,11 +114,8 @@ class LinkDesk:
         run.links.add(link)
         ending, said = "stopped", Said("")
         try:
-            ending, text, site = await self._looked(look_id, person_id, address, question, run.until)
-            if ending == "ok":
-                said = Said(SAVING, f"{site} says: {text}")
-            else:
-                said = Said(f"{_ENDED[ending].format(site=site)} {ASK}")
+            ending, outside = await self._looked(look_id, person_id, address, question, run.until)
+            said = Said(SAVING, outside) if ending == "ok" else Said(f"{_ENDED[ending]} {ASK}")
         finally:  # also when the turn was cut
             self._end(look_id, ending)
         return said
@@ -158,27 +155,26 @@ class LinkDesk:
 
     async def _looked(
         self, look_id: int, person_id: str, address: Address, question: str | None, until: float
-    ) -> tuple[str, str, str]:
-        """How it ended, what the page says when that is "ok", and whose it is."""
-        site = address.host.removeprefix("www.")
+    ) -> tuple[str, str]:
+        """How it ended, and what the page says, with whose it is, when that is "ok"."""
         try:
             async with asyncio.timeout(max(0.0, until - self.clock())), self._opening:
                 if self.paused():
-                    return "paused", "", site
+                    return "paused", ""
                 if not self.has(person_id):
-                    return "off", "", site
+                    return "off", ""
                 seen = await self.look(
                     address.url, question=question is not None, events=self.events, forbidden=self.forbidden
                 )
             if seen.ending != "ok":
-                return seen.ending, "", site
+                return seen.ending, ""
             ending, text = await self.read(look_id, person_id, seen, question, until)
-            return ending, text, seen.site if ending == "ok" else site
+            return ending, f"{seen.site} says: {text}" if ending == "ok" else ""
         except TimeoutError:
-            return "busy", "", site
+            return "busy", ""
         except Exception as exc:  # the turn goes on; and never its words, which may hold the address
             log.warning("a look at a link failed: %s", type(exc).__name__)
-            return "failed", "", site
+            return "failed", ""
 
     def _end(self, look_id: int, ending: str) -> None:
         try:

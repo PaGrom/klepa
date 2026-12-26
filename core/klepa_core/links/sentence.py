@@ -24,6 +24,10 @@ _NOT_KEPT = re.compile(
     | (?<![\w/])/\w+                                  # a bot's command
     | (?<![\w.])\d+(?:\.\d+){3}(?![\w.])(?:[/:]\S*)?  # an address in numbers
     | [^\s.]+(?:\.[^\s.]+)*\.(?=[^\W\d_])[^\s.]{2,}\S*  # a bare name of a site: Telegram makes a link of many
+    # the same written around: "evil[.]com", "evil (dot) com", "evil . com", or with another script's full stop
+    | [^\s.\[({]+\s?[\[({]\s?(?:\.|dot)\s?[\])}]\s?\w\S*
+    | (?-i:\b[a-z0-9-]+[ ]\.[ ]?[a-z]{2,}\b)\S*  # small letters: no new sentence begins there
+    | [^\s.]+[\u3002\uff0e\uff61]\w\S*
     | \#\w*[^\W\d_]\w*|\$[^\W\d_]\w*                  # a tag
     # a number of 7 or more digits, with up to three signs between them; hours, shares, sizes and a row of numbers
     # are none
