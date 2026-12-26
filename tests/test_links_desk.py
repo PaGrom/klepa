@@ -240,12 +240,16 @@ async def test_the_time_is_one_for_all_looks_of_a_turn(stand):
 
 
 async def test_the_time_ends_an_opening_and_the_waiting_for_anothers(stand, monkeypatch):
-    monkeypatch.setattr(module, "LOOK_SECONDS", 0.05)
+    monkeypatch.setattr(module, "LOOK_SECONDS", 2)
     stand.gate = asyncio.Event()
-    asks = [asyncio.create_task(stand.ask(link, run=f"run-{link}", message=link)) for link in (1, 2)]
-    said = await asyncio.wait_for(asyncio.gather(*asks), 1)
-    assert [one.text.split(".")[0] for one in said] == ["There was no time to look at example"] * 2
+    first = asyncio.create_task(stand.ask(1, run="run-1", message=1))
+    await wait_until(lambda: stand.looked)
+    monkeypatch.setattr(module, "LOOK_SECONDS", 0.05)  # over long before the first one's: on a busy Mac too
+    said = [await stand.ask(2, run="run-2", message=2)]
+    assert not first.done()
     assert len(stand.looked) == 1
+    said.append(await asyncio.wait_for(first, 10))
+    assert [one.text.split(".")[0] for one in said] == ["There was no time to look at example"] * 2
     assert stand.rows("ending") == ["busy", "busy"]
     stand.gate = None
     assert await stand.ask(run="run-3") == FOUND  # the door is free again
