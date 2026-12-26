@@ -109,6 +109,9 @@ week_empty = "🗓 Ove nedelje ništa nije zakazano."
 week_left_head = "Još nije urađeno:"
 week_weekdays = "Ponedeljak, Utorak, Sreda, Četvrtak, Petak, Subota, Nedelja"
 week_deadline = "📄 Rok: {text}"
+week_expected = "📄 Rok za plaćanje je obično ovih dana: {text}"
+week_expected_other = "📄 Rok je obično ovih dana: {text}"
+about_day = "oko {day}"
 summary_every_day = "Svaki dan: {text}"
 summary_every_day_until = "Svaki dan do {end}: {text}"
 summary_often = "Redovno: {text}"
@@ -610,6 +613,11 @@ service_mark = "🔧 Sistem · "
 # Words that name no thing: glue, days, and what every request or item is about. A person who says only these named
 # none of their items, so a removal of several does not follow (#653).
 [common]
+# how a paper says that its day comes back (#1046)
+repeats = [
+    "svaki mesec", "svakog meseca", "svake godine", "svakog kvartala", "сваки месец", "сваког месеца",
+    "сваке године", "сваког квартала",
+]
 words = [
     "ali", "bez", "bila", "bili", "bilo", "bio", "biti", "cele", "celi", "ceo", "daj", "dan", "dana", "danas", "dani",
     "datum", "dodaj", "doći", "drugi", "dva", "gde", "godina", "godine", "hoću", "hvala", "ili", "ima", "imam",
@@ -735,6 +743,37 @@ whom = [
     "zeni", "cerki", "мужу", "жени", "сину", "ћерки", "мами", "тати", "брату", "сестри", "деци", "му", "јој", "њему",
     "њој",
 ]
+his = [
+    "njegov", "njen", "njezin", "njihov", "njegove", "njene", "njihove", "његов", "њен", "њезин", "њихов", "његове",
+    "њене", "њихове",
+]
+hides = [
+    "sakrio", "sakrila", "sakrili", "kupio", "kupila", "kupili", "naručio", "naručila", "narucio", "narucila",
+    "spakovala", "spakovao", "сакрио", "сакрила", "сакрили", "купио", "купила", "купили", "наручио", "наручила",
+    "спаковала", "спаковао", "sakriven", "sakrivena", "sakriveno", "sakriveni", "kupljen", "kupljena", "kupljeno",
+    "kupljeni", "naručen", "naručena", "naručeno", "сакривен", "сакривена", "сакривено", "сакривени", "купљен",
+    "купљена", "купљено", "купљени", "наручен", "наручена", "наручено", "stavio", "stavila", "stavili", "ostavio",
+    "ostavila", "ставио", "ставила", "ставили", "оставио", "оставила",
+]
+around = [
+    "već", "vec", "još", "sada", "uskoro", "sutra", "danas", "juče", "juce", "će", "ce", "biće", "sam", "smo", "je",
+    "su", "se", "da", "zapamti", "taj", "ta", "to", "ovaj", "nov", "nova", "novi", "mi", "nam", "nije", "већ", "још",
+    "сада", "ускоро", "сутра", "данас", "јуче", "ће", "биће", "сам", "смо", "је", "су", "се", "да", "запамти", "тај",
+    "та", "то", "овај", "нов", "нова", "нови", "ми", "нам", "није",
+]
+places = [
+    "u", "na", "pod", "iza", "kod", "blizu", "ispod", "iznad", "у", "на", "под", "иза", "код", "близу", "испод",
+    "изнад",
+]
+comes = [
+    "leži", "lezi", "leže", "stoji", "stoje", "stiže", "stize", "stigao", "stigla", "stiglo", "stigli", "dolazi",
+    "dolaze", "došao", "dosao", "došla", "dosla", "došlo", "doslo", "donose", "doneli", "isporučuju", "isporučen",
+    "isporučena", "лежи", "леже", "стоји", "стоје", "стиже", "стигао", "стигла", "стигло", "стигли", "долази",
+    "долазе", "дошао", "дошла", "дошло", "доносе", "донели",
+]
+stands = ["stoji", "stoje", "стоји", "стоје"]
+may_be_gift = []
+after_gift = []
 was = []
 were = []
 

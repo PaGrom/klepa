@@ -453,3 +453,11 @@ def test_the_log_says_whether_the_caution_kept_it(shown):
     rows = shown[0].conn.execute("SELECT data FROM event_log WHERE kind = 'memory_caution' ORDER BY id").fetchall()
     assert [json.loads(row[0])["kept"] for row in rows] == [False, True]
     assert "tyres" not in str([row[0] for row in rows])
+
+
+def test_what_the_caution_keeps_twice_is_no_wish_of_theirs(shown):
+    """#1090: only who asks has the second message written down with the fact."""
+    for message in (20, 21):
+        own(shown, message, "The boiler in the flat was serviced", "it was serviced", "it was serviced")
+    rows = shown[0].conn.execute("SELECT version, by_core FROM fact").fetchall()
+    assert [tuple(row) for row in rows] == [(1, 1)]

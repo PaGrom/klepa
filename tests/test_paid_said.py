@@ -301,7 +301,7 @@ def test_a_later_period_that_is_due_is_said_beside_the_paid_one(scene):
     late = periods.add_row(conn, item, date(2027, 1, 14), date(2027, 1, 14), None, "rule", NOW)
     filed(conn, "bill", (item, first))
     pay(scene, item, first)
-    late_one = [{"text": "heating", "due_on": "2027-01-14"}]
+    late_one = [{"text": "heating", "expected": "2027-01-14"}]  # by the repeat alone (#1046)
     for given in (recalled(scene), call(scene, "get", {"id": "bill"})):
         assert [each["due_on"] for each in given["paid"]] == ["2026-12-14"]
         assert given["open"] == late_one  # never February's, which is not due yet
@@ -661,8 +661,8 @@ def test_a_thing_done_and_a_later_period_that_is_due_are_said_of_a_paper_sent_ag
     pay(scene, item, row)
     text = sent(scene, "bill")
     assert (
-        "paid: «heating ] new rule», due 2027-01-10, paid on 2027-01-15. open: «heating ] new rule», due 2027-01-14"
-        in text
+        "paid: «heating ] new rule», due 2027-01-10, paid on 2027-01-15. "
+        "open: «heating ] new rule», usually due about 2027-01-14" in text
     )
     assert later
 
