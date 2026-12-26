@@ -7,7 +7,22 @@ import pytest
 from helpers import record
 from test_filing_turn import box, fb, mem  # noqa: F401  (fixtures)
 from test_memory_tools import OWNER, SEQ, call
-from test_spoken_secret import RING, SAID, voice, whose
+from test_spoken_secret import GUESTS, OF_RING, RING, SAID, read_before, tied_matter, voice, whose
+
+
+def typed_beside(stand, text, message=14, voice=12):
+    """Words typed with a voice message, in one turn."""
+    conn, queue, journal = stand[0].conn, *stand[1:]
+    update = next(SEQ)
+    journal.append_batch(
+        [{"update_id": update, "message": {"message_id": message, "chat": {"id": OWNER}, "text": text}}],
+        "t",
+    )
+    queue.enqueue(update, OWNER, message, OWNER, 1)
+    conn.execute(
+        "UPDATE host_message SET joined_to = (SELECT id FROM host_message WHERE message_id = ?) WHERE message_id = ?",
+        (voice, message),
+    )
 
 
 def test_a_private_matter_made_of_it_moves_it(fb):  # noqa: F811
@@ -75,17 +90,9 @@ def test_another_private_record_is_still_refused_in_a_family_matter(fb):  # noqa
 def test_words_typed_beside_it_leave_it_open(fb):  # noqa: F811
     """The private thing is of the typed words; the voice message told of the guests."""
     name = voice(fb, "The guests come on 5 March")
-    conn, queue, journal = fb[0].conn, *fb[1:]
-    update = next(SEQ)
-    journal.append_batch(
-        [{"update_id": update, "message": {"message_id": 14, "chat": {"id": OWNER}, "text": "for me alone: a ring"}}],
-        "t",
-    )
-    queue.enqueue(update, OWNER, 14, OWNER, 1)
-    conn.execute(
-        "UPDATE host_message SET joined_to = (SELECT id FROM host_message WHERE message_id = 12) WHERE message_id = 14"
-    )
-    call(fb, "matter", {"title": "A ring", "private": True})
+    typed_beside(fb, "for me alone: a ring")
+    made = call(fb, "matter", {"title": "A ring", "private": True})
+    assert "the voice message itself is still open to the family" in made["say"]
     assert whose(fb, name) == "shared"
     call(fb, "remember", {"statement": "a ring for Felix", "quote": "a ring", "private": True})
     assert whose(fb, name) == "shared"
@@ -100,3 +107,31 @@ def test_nothing_of_a_matter_is_written_when_the_move_fails(fb, monkeypatch):  #
         call(fb, "matter", {"title": "The ring for Felix", "private": True})
     assert fb[0].conn.execute("SELECT COUNT(*) FROM matter").fetchone()[0] == 0
     assert whose(fb) == "shared"
+
+
+def test_a_private_matter_that_is_there_already_moves_it_too(fb):  # noqa: F811
+    voice(fb, "make a thing for me alone: a surprise", 11, run="run-0")
+    call(fb, "matter", {"title": "A surprise", "private": True}, run_id="run-0")
+    voice(fb, "for me alone, a surprise: the ring is in the cellar")
+    there = call(fb, "matter", {"title": "A surprise", "private": True})
+    assert there["status"] == "already there"
+    assert whose(fb) == "personal:owner"
+    assert "the voice message itself is theirs alone now" in there["say"]
+
+
+def test_a_matter_that_moves_it_mends_and_names_as_a_fact_does(fb):  # noqa: F811
+    voice(fb, SAID)
+    read_before(fb, OF_RING, GUESTS)
+    thing = tied_matter(fb, "Things", "Nora is giving Felix a ring")
+    voice_said = call(fb, "matter", {"title": "The ring for Felix", "private": True})["say"]
+    assert f"the family still reads it in {thing}" in voice_said
+    assert GUESTS["statement"] in voice_said
+    assert OF_RING["statement"] not in voice_said
+
+
+def test_a_day_goes_back_when_a_matter_moves_it(fb, monkeypatch):  # noqa: F811
+    voice(fb, "make a thing for me alone: the ring for Felix")
+    back = []
+    monkeypatch.setattr(fb[0].knowledge, "came_back", lambda facts: back.append(list(facts)))
+    call(fb, "matter", {"title": "The ring for Felix", "private": True})
+    assert back == [[]]

@@ -102,6 +102,11 @@ class OwnMessages:
                 return record
         return None
 
+    def voices(self, chat_id: int, message_id: int, telegram_id: int) -> list[str]:
+        """#1032: the records of all their own voice messages in it."""
+        found = (self._own_voice(row, strict=False) for row in self._parts(chat_id, message_id, telegram_id))
+        return [record for record in found if record is not None]
+
     def voice_about(self, chat_id: int, message_id: int, telegram_id: int, text: str) -> str | None:
         """#1032: the record of their own voice message a text comes from that names no quote: the message itself, or,
         where they typed something beside it, the one that has a word in common with it."""

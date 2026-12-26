@@ -267,7 +267,7 @@ def test_a_recording_of_their_own_is_no_reason_for_caution(mem):  # noqa: F811
     voice(mem, SAID)
     call(mem, "remember", RING)
     mem[0].knowledge.disclose(
-        person="owner", run_id="run-2", tool="get", kind="record", item="voice12", space="personal:owner"
+        person="owner", run_id="run-2", tool="served", kind="record", item="voice12", space="personal:owner"
     )
     assert not mem[0].knowledge.saw_own_personal("owner", 0)
     by_caution(mem)
@@ -397,3 +397,79 @@ def test_felixs_own_matter_names_the_recording_no_more(mem):  # noqa: F811
     call(mem, "remember", RING)
     left = conn.execute("SELECT m.space_id FROM matter_record r JOIN matter m ON m.id = r.matter_id").fetchall()
     assert [row[0] for row in left] == ["personal:owner"]
+
+
+def tied_matter(stand, title, notes=""):
+    conn = stand[0].conn
+    thing = conn.execute(
+        "INSERT INTO matter(space_id, state, title, notes, created_by, created_at, updated_at) "
+        "VALUES ('shared', 'open', ?, ?, 'klepa', 0, 0)",
+        (title, notes),
+    ).lastrowid
+    conn.execute(
+        "INSERT INTO matter_record(matter_id, evidence_id, added_by, added_at) VALUES (?, 'voice12', 'klepa', 0)",
+        (thing,),
+    )
+    return f"m{thing}"
+
+
+def test_what_this_very_call_takes_from_the_family_is_not_called_known(mem):  # noqa: F811
+    said = "Felix's ring size is 62"
+    voice(mem, said + ", only for me")
+    size = {"statement": said, "quote": said}
+    read_before(mem, size | {"entity": "Felix", "field_kind": "number:ring size", "field_value": "62"})
+    thing = tied_matter(mem, "Birthday", "Ring size of Felix is 62")
+    asked = {"about": "Felix", "field": "number", "what": "ring size", "value": "62", "private": True}
+    answer = call(mem, "remember", size | asked)["say"]
+    assert familys(mem) == []
+    assert "the family's memory has this already" not in answer
+    assert f"{thing} (" in answer
+
+
+def test_what_left_with_the_recording_is_named_but_for_the_secret(mem):  # noqa: F811
+    voice(mem, SAID)
+    read_before(mem, OF_RING, GUESTS)
+    voice(mem, "keep the ring for me", 13, run="run-2")
+    answer = call(mem, "remember", RING | {"message": 12}, run_id="run-2")["say"]
+    assert f"with it left the family's memory: “{GUESTS['statement']}”" in answer
+    assert OF_RING["statement"] not in answer
+    call(mem, "remember", GUESTS | {"message": 12}, run_id="run-2")
+    assert [row[0] for row in familys(mem)] == [GUESTS["statement"]]
+
+
+@pytest.mark.parametrize("notes", ["Ring for Felix", "Felix gets a ring from Nora", "Gift: ring, for Felix"])
+def test_the_familys_thing_that_tells_it_in_other_words_is_named(mem, notes):  # noqa: F811
+    mem[0].names.update({"owner": "Nora", "member": "Felix"})
+    voice(mem, "Only for me: I am giving Felix a gold ring for his birthday")
+    thing, party = tied_matter(mem, "Things", notes), tied_matter(mem, "Felix's birthday")
+    quote = "I am giving Felix a gold ring for his birthday"
+    answer = call(mem, "remember", {"statement": "Nora gives Felix a gold ring", "quote": quote, "private": True})[
+        "say"
+    ]
+    assert f"{thing} (" in answer
+    assert f"{party} (" not in answer  # that he has a birthday is no secret
+
+
+def test_a_quote_across_the_recording_and_typed_words_says_it_is_open(mem):  # noqa: F811
+    from test_spoken_secret_matters import typed_beside
+
+    voice(mem, "The guests come on 5 March")
+    typed_beside(mem, "and for me alone: a ring")
+    answer = call(mem, "remember", {"statement": "A ring", "quote": "a ring", "private": True})["say"]
+    assert whose(mem) == "shared"
+    assert "the voice message itself is still open to the family" in answer
+
+
+def test_opening_the_record_of_their_own_recording_is_reason_for_caution(mem):  # noqa: F811
+    voice(mem, SAID)
+    call(mem, "remember", RING)
+    since = NOW - 100
+    assert not mem[0].knowledge.saw_own_personal("owner", since)
+    mem[0].knowledge.disclose(
+        person="owner", run_id="run-1", tool="served", kind="record", item="voice12", space="personal:owner"
+    )
+    assert not mem[0].knowledge.saw_own_personal("owner", since)
+    mem[0].knowledge.disclose(
+        person="owner", run_id="run-1", tool="get", kind="record", item="voice12", space="personal:owner"
+    )
+    assert mem[0].knowledge.saw_own_personal("owner", since)

@@ -647,6 +647,18 @@ def _keeps_words(caller: Caller) -> None:
 
 
 def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    recordings: list[tools.Recording | None] = []  # #1032: said once the matter is written
+    answer = _matter_written(box, caller, params, recordings)
+    for one in recordings:
+        words = tools.of_recording(box, one, caller.message_id, str(answer.get("say", "")))
+        if words:
+            answer["say"] = str(answer.get("say", "")) + words
+    return answer
+
+
+def _matter_written(
+    box: ToolBox, caller: Caller, params: dict[str, Any], recordings: list[tools.Recording | None]
+) -> dict[str, Any]:
     title = None if params.get("title") is None and "id" in params else str(params.get("title") or "").strip()
     notes = None if params.get("notes") is None else str(params["notes"]).strip()
     if title is not None and not 0 < len(title) <= matters.TITLE_CHARS:
@@ -693,6 +705,8 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                 space = f"personal:{caller.person_id}"
             found = matters.same_title(box.conn, space, title)
             if found is not None:
+                if space != "shared":
+                    recordings.append(tools.recording_too(box, caller, f"{title}\n{notes or ''}"))
                 return {"status": "already there", "id": f"m{found}", "seen_by": _seen_by(space),
                         "say": "Use this one; change it with its id"}  # fmt: skip
             if space == "shared" and caller.filing is None:  # nor a family twin of their private one (#736)
@@ -722,7 +736,8 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             matters.link_record(box.conn, matter, record, caller.person_id, now)
         if alone not in (None, matter):
             matters.join(box.conn, alone, matter, now)
-        moved = space != "shared" and writes and tools.recording_too(box, caller, f"{title or ''}\n{notes or ''}")
+        if space != "shared" and writes:
+            recordings.append(tools.recording_too(box, caller, f"{title or ''}\n{notes or ''}"))
     answer: dict[str, Any] = {"status": status, "id": f"m{matter}", "seen_by": _seen_by(space)}
     if alone is not None:
         answer["note"] = ONE_THING
@@ -734,8 +749,6 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             answer["say"] = one_space.THEIRS_TOO.format(words=one_space.quoted(told))
     elif space != "shared" and params.get("private") is False:
         answer["say"] = STAYS_ALONE
-    if moved:
-        answer["say"] = str(answer.get("say", "")) + tools.RECORDING_TOO
     if caller.filing is None and space == "shared" and (status == "made" or before is not None):
         there = box.conn.execute("SELECT title, notes FROM matter WHERE id = ?", (matter,)).fetchone()
         answer[one_space.WAS] = {"made": status == "made" and before is None, "before": before, "written": list(there)}
@@ -1842,11 +1855,11 @@ def _planned(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         )  # fmt: skip
         _said_by(box, caller, item)
         own = matter is not None and matter["space_id"] != "shared"
-        moved = (own or bool(params.get("private"))) and tools.recording_too(box, caller, text)
+        recording = tools.recording_too(box, caller, text) if own or params.get("private") else None
         added = None if caller.filing is None else _filed(box, caller, "added", item, None)  # with the item (#602)
     periods.ensure_rows(box.conn, reminders.zone_now().date(), reminders.zone, box.clock())  # schema 46
     answers = [_add(box, caller, item, text, rule, entry, private) for entry in entries] + skipped
-    say = SAID_SET + (tools.RECORDING_TOO if moved else "")
+    say = SAID_SET + tools.of_recording(box, recording, caller.message_id)
     planned: dict[str, Any] = {"status": "planned", "reminders": answers, "say": say, "id": f"i{item}",
                                "matter": None if matter is None else f"m{matter['id']}"}  # fmt: skip
     if matter is not None or params.get("private") or (once_more is not None and private):
@@ -2501,7 +2514,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     hidden = hidden and (bool(params.get("private")) or into is not None)  # one of a private thing, or asked to be
     with transaction(box.conn):
         matters.update_item(box.conn, item, now, **fields)
-        recording = hidden and (not same_text or matter is not None) and tools.recording_too(box, caller, text)
+        told = hidden and (not same_text or matter is not None)
+        recording = tools.recording_too(box, caller, text) if told else None
         # a paper's month of a bill is no word of the bill itself, nor is its kind or its place
         if caller.filing is not None and (GIVES & params.keys() or not same_text):
             _said_by(box, caller, item)
@@ -2695,7 +2709,8 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         "status": "changed", "id": f"i{item}", "reminders": answers,
         "matter": None if row["matter_id"] is None and matter is None
         else f"m{matter['id'] if matter is not None else row['matter_id']}",
-        "say": "Changed. Say it in your own words; Core adds nothing" + (tools.RECORDING_TOO if recording else ""),
+        "say": "Changed. Say it in your own words; Core adds nothing"
+        + tools.of_recording(box, recording, caller.message_id),
     }  # fmt: skip
     if kept_out:
         changed["say"] += SEES_NO_MORE.format(who=", ".join(reminders.names(kept_out)))

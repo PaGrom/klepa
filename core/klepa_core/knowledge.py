@@ -1100,7 +1100,7 @@ class Knowledge:
                 "SELECT 1 FROM disclosure_log l WHERE person_id = ? AND space_id = ? AND at >= ? AND kind != 'habit' "
                 # nor is their own voice message (#1032): they said it, they were not given it
                 "AND NOT EXISTS (SELECT 1 FROM evidence e WHERE l.kind = 'record' AND e.id = l.item "
-                "AND e.kind = 'voice' AND e.authenticated_subject = l.person_id "
+                "AND e.kind = 'voice' AND e.authenticated_subject = l.person_id AND l.tool = 'served' "
                 "AND COALESCE(e.tags, '') NOT LIKE '%forwarded%') "
                 # and what a module read in the person's own account, a mailbox: only a query keeps its arguments
                 "UNION ALL SELECT 1 FROM module_call WHERE person_id = ? AND bytes > 0 AND args IS NULL AND at >= ? "
