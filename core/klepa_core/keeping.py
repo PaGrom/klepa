@@ -1,0 +1,115 @@
+"""#1104: the one record of what a person keeps from the others. `keeping` says who keeps which fact of theirs, since
+when, whether they had it forgotten and when it was opened to the family; `keeping_said` each way it was said and where.
+A source is written because the person asked, whatever else the memory made of it, and is never taken away. Every door
+that gives something to the family asks here (`host/holds.py` has the rules for "the same")."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Collection
+
+# The versions of a fact that say where it was said: a message, or a record. Of a fact a reading took from their own
+# paper only the messages, for nobody asked to keep what a reading took.
+_SAID = """
+INSERT INTO keeping_said(id, keeping_id, statement, quote, field_kind, field_value, repeat, evidence_id, page, chat_id,
+    message_id, at)
+SELECT lower(hex(randomblob(8))), k.id, f.statement, f.quote, f.field_kind, f.field_value, f.repeat,
+    f.source_evidence_id, f.source_page, f.source_chat_id, f.source_message_id, f.created_at
+FROM keeping k JOIN fact f ON f.key = k.fact_key AND f.space_id = 'personal:' || k.person_id
+WHERE f.migrated_from IS NULL AND (:key IS NULL OR f.key = :key) AND (f.source_kind = 'message'
+    OR NOT EXISTS (SELECT 1 FROM extraction_fact n WHERE n.fact_key = f.key AND n.created = 1))
+ORDER BY f.id"""
+
+
+def keep(conn: sqlite3.Connection, person: str, key: str, now: float) -> int:
+    """This person keeps this fact of theirs from the others, once more too: then it is open no longer."""
+    conn.execute(
+        "INSERT INTO keeping(person_id, fact_key, since) VALUES (?, ?, ?) "
+        "ON CONFLICT(person_id, fact_key) DO UPDATE SET until = NULL",
+        (person, key, now),
+    )
+    row = conn.execute("SELECT id FROM keeping WHERE person_id = ? AND fact_key = ?", (person, key)).fetchone()
+    return int(row[0])
+
+
+def said(
+    conn: sqlite3.Connection, keeping: int, words: tuple[str, str, str | None, str | None, str | None], now: float, *,
+    record: str | None = None, page: int | None = None, chat: int | None = None, message: int | None = None,
+) -> None:  # fmt: skip
+    """One more way it was said (statement, quote, field, value, repeat), and where; the same twice is one."""
+    values = (keeping, *words, record, page, chat, message)
+    same = " AND ".join(
+        f"{name} IS ?" for name in ("keeping_id", "statement", "quote", "field_kind", "field_value", "repeat",
+                                    "evidence_id", "page", "chat_id", "message_id")
+    )  # fmt: skip
+    if conn.execute(f"SELECT 1 FROM keeping_said WHERE {same}", values).fetchone() is None:
+        conn.execute(
+            "INSERT INTO keeping_said(id, keeping_id, statement, quote, field_kind, field_value, repeat, evidence_id, "
+            "page, chat_id, message_id, at) VALUES (lower(hex(randomblob(8))), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (*values, now),
+        )
+
+
+def forgotten(conn: sqlite3.Connection, key: str, now: float) -> None:
+    """Their own copy is forgotten: it stays kept from the others. One that Core kept by itself (#1034) is from now on
+    kept as if they had asked."""
+    row = conn.execute(
+        "SELECT substr(space_id, 10) AS person, by_core FROM fact WHERE key = ? AND superseded_by IS NULL "
+        "AND space_id LIKE 'personal:%'",
+        (key,),
+    ).fetchone()
+    if row is None:
+        return
+    if row["by_core"]:
+        added = conn.execute(
+            "INSERT OR IGNORE INTO keeping(person_id, fact_key, since) VALUES (?, ?, ?)", (row["person"], key, now)
+        ).rowcount
+        if added:
+            conn.execute(_SAID, {"key": key})
+    conn.execute("UPDATE keeping SET forgotten_at = ? WHERE fact_key = ?", (now, key))
+
+
+def back(conn: sqlite3.Connection, key: str) -> None:
+    """The "forget" is taken back; what Core kept by itself is again only that."""
+    by_core = "SELECT 1 FROM fact WHERE key = ? AND superseded_by IS NULL AND by_core = 1"
+    if conn.execute(by_core, (key,)).fetchone() is not None:
+        conn.execute("DELETE FROM keeping_said WHERE keeping_id IN (SELECT id FROM keeping WHERE fact_key = ?)", (key,))
+        conn.execute("DELETE FROM keeping WHERE fact_key = ?", (key,))
+    conn.execute("UPDATE keeping SET forgotten_at = NULL WHERE fact_key = ?", (key,))
+
+
+def opened(conn: sqlite3.Connection, person: str, keys: Collection[str], now: float) -> None:
+    """The family has it now, by their word: it holds nothing back any more."""
+    conn.execute(
+        "UPDATE keeping SET until = ? WHERE person_id = ? AND until IS NULL "
+        "AND fact_key IN (SELECT value FROM json_each(?))",
+        (now, person, json.dumps(list(keys))),
+    )
+
+
+FROM = "FROM keeping_said s JOIN keeping k ON k.id = s.keeping_id AND k.until IS NULL"  # what is still kept
+WORDS = "s.statement, s.quote, s.field_kind, s.field_value, s.repeat"
+
+
+def of(
+    conn: sqlite3.Connection, person: str, records: Collection[str], message: tuple[int, int] | None = None
+) -> list[sqlite3.Row]:
+    """What this person keeps, forgotten too, out of these records and this message (its chat and its id): each way it
+    was said there, in the order they said it."""
+    chat, number = message or (None, None)
+    return conn.execute(
+        f"SELECT k.fact_key AS key, k.forgotten_at IS NOT NULL AS hidden, {WORDS} {FROM} WHERE k.person_id = ? "
+        "AND (s.evidence_id IN (SELECT value FROM json_each(?)) OR (s.chat_id = ? AND s.message_id = ?)) "
+        "ORDER BY k.id, s.rowid",
+        (person, json.dumps(list(records)), chat, number),
+    ).fetchall()
+
+
+def by_others(conn: sqlite3.Connection, viewer: str | None, record: str) -> list[sqlite3.Row]:
+    """What others than this reader keep to themselves out of this record."""
+    return conn.execute(
+        f"SELECT {WORDS} {FROM} WHERE s.evidence_id = ? AND k.person_id IS NOT ? AND k.forgotten_at IS NULL "
+        "ORDER BY k.id, s.rowid",
+        (record, viewer),
+    ).fetchall()

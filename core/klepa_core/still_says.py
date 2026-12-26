@@ -10,6 +10,7 @@ import unicodedata
 from collections.abc import Collection, Sequence
 from datetime import date
 
+from . import keeping
 from .called import called, is_name_of
 from .kept import names_day
 from .knowledge import (
@@ -721,10 +722,11 @@ def only_without_it(conn: sqlite3.Connection, person: str, before: str, after: s
     """Whether a new text is the old one with nothing but a fact taken out that this person keeps to themselves from a
     family record."""
     kept = conn.execute(
-        f"{_FACT} JOIN evidence v ON v.id = f.source_evidence_id AND v.space_id = 'shared' "
-        "JOIN fact now ON now.key = f.key AND now.space_id = f.space_id AND now.superseded_by IS NULL "
-        "AND now.status != 'hidden' WHERE f.space_id = ? AND f.source_kind = 'record'",
-        (f"personal:{person}",),
+        f"SELECT {keeping.WORDS}, COALESCE(n.name, '') AS about {keeping.FROM} AND k.forgotten_at IS NULL "
+        "JOIN evidence v ON v.id = s.evidence_id AND v.space_id = 'shared' "
+        "JOIN fact now ON now.key = k.fact_key AND now.superseded_by IS NULL AND now.status != 'hidden' "
+        "LEFT JOIN entity n ON n.id = now.entity_id WHERE k.person_id = ?",
+        (person,),
     )
     return _only_one_gone(kept.fetchall(), before, after)
 

@@ -110,5 +110,6 @@ def test_every_door(mem, state, door, again, field):  # noqa: F811
         told = the_family_knows(mem) != set()
         assert told is (door.partition(" ")[2] not in held_by)
     nora.tells_again(door, GUESTS)
-    if not (door.startswith("reading") and door.partition(" ")[2] in held_by):  # a reading holds back all of that day
+    of_that_day = door.startswith("reading") and door.partition(" ")[2] in held_by  # a reading holds all of it back
+    if not of_that_day and "caution" not in steps[0]:  # Core's caution keeps the guests too (#1034)
         assert GUESTS["statement"] in the_family_knows(mem)

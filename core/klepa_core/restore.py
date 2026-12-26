@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from . import cards, notes, statuscard
+from . import cards, keeping, notes, statuscard
 from .config import Config
 from .db import VOICE_SUFFIXES, connect, migrate, owner_service_chat, seed, transaction
 from .durable import fsync_dir, sha256_of
@@ -256,6 +256,7 @@ def _apply(conn: sqlite3.Connection, entry: dict[str, Any]) -> str:
             return "unmatched"
         if hide:
             conn.execute("UPDATE fact SET status = 'hidden' WHERE id = ?", (row["id"],))
+            keeping.forgotten(conn, ident, time.time())
             return "applied"
         if row["field_kind"] is not None and row["conflict_with"] is None:
             newer = conn.execute(
@@ -267,6 +268,7 @@ def _apply(conn: sqlite3.Connection, entry: dict[str, Any]) -> str:
                 return "kept"
         shown = "confirmed" if row["source_kind"] == "message" else "extracted"
         conn.execute("UPDATE fact SET status = ? WHERE id = ?", (shown, row["id"]))
+        keeping.back(conn, ident)
         return "applied"
     if kind == "habit" and ident.isdigit():
         changed = conn.execute(

@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, tzinfo
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
-from . import held
+from . import held, keeping
 from .db import transaction
 from .events import EventLog
 from .locale import birth_words, month_words
@@ -467,6 +467,13 @@ class Knowledge:
                 "the statement holds a number the quote does not: quote the words with it, or leave it out"
             )
         status = "extracted" if isinstance(source, RecordSource) else "confirmed"  # moved: as the person said it
+
+        def told(result: Status, key: str, version: int) -> Remembered:
+            """#1104: who asks to keep it is written down with this source, whatever was known of it before."""
+            if space != "shared" and not by_core and not isinstance(source, MigratedSource):
+                self._keep(person, key, Said(statement, quote, field_kind, field_value, repeat), source)
+            return Remembered(result, key, version)
+
         with transaction(self.conn):
             if first is not None:
                 first()
@@ -474,7 +481,7 @@ class Knowledge:
             if isinstance(source, RecordSource):
                 hidden = self._forgotten(source.evidence_id, entity_id, field_kind, field_value, space, statement)
                 if hidden is not None:  # the person said forget: reading the record again brings nothing back
-                    return Remembered("forgotten", str(hidden["key"]), int(hidden["version"]))
+                    return told("forgotten", str(hidden["key"]), int(hidden["version"]))
             same = self._same_statement(entity_id, field_kind, space, statement)
             if same is not None:  # the final review's I4: a fact without a field, known already
                 if status == "confirmed" and same["of_a_voice"]:  # #1032: said by themselves, it outlives the recording
@@ -484,9 +491,9 @@ class Knowledge:
                         None, external, person, run_id, call_id, repeat, by_core,
                     )  # fmt: skip
                     self.conn.execute("UPDATE fact SET superseded_by = ? WHERE id = ?", (row, same["id"]))
-                    return Remembered("same", str(same["key"]), version)
+                    return told("same", str(same["key"]), version)
                 version = self._kept_again(str(same["key"]), space, source, quote, person, run_id, call_id, asked)
-                return Remembered("same", str(same["key"]), version)
+                return told("same", str(same["key"]), version)
             current = None
             if entity_id is not None and field_kind is not None:
                 current = self.conn.execute(
@@ -522,7 +529,7 @@ class Knowledge:
                     version = self._kept_again(
                         str(current["key"]), space, source, quote, person, run_id, call_id, asked
                     )
-                    return Remembered("same", str(current["key"]), version)
+                    return told("same", str(current["key"]), version)
             if current is not None and status == "extracted" and current["status"] == "confirmed":
                 known = self.conn.execute(  # the final review's I6: the same conflict once
                     "SELECT key, version, field_value FROM fact WHERE conflict_with = ? AND superseded_by IS NULL "
@@ -531,12 +538,12 @@ class Knowledge:
                 ).fetchall()
                 for row in known:
                     if _value_key(row["field_value"], field_kind) == _value_key(field_value, field_kind):
-                        return Remembered("same", str(row["key"]), int(row["version"]))
+                        return told("same", str(row["key"]), int(row["version"]))
             if isinstance(source, RecordSource) and not asked:  # who asks for just this has it, whatever was forgotten
                 read = Said(statement, quote, field_kind, field_value, repeat)
                 for gone in self._put_out(source.evidence_id, space):
                     if _comes_back(Said(*gone[2:]), read, reading=reading):
-                        return Remembered("forgotten", str(gone["key"]), int(gone["version"]))
+                        return told("forgotten", str(gone["key"]), int(gone["version"]))
             # rule 13: an older document never replaces a newer one's value (the final review's C2)
             if (
                 current is not None
@@ -544,7 +551,7 @@ class Knowledge:
                 and not equal  # the same day with its year: never older
                 and self._older(source, current)
             ):
-                return Remembered("older", str(current["key"]), int(current["version"]))
+                return told("older", str(current["key"]), int(current["version"]))
             result: Status = "remembered"
             key, version, conflict = uuid.uuid4().hex[:16], 1, None
             if current is not None:
@@ -581,6 +588,7 @@ class Knowledge:
                     (row, current["id"]),
                 )
             self.events.log("memory_fact", {"key": key, "version": version, "status": result})
+            done = told(result, key, version)
         if (  # stage 4b part 2: a reminder bound to this deadline asks its creator, once this is committed
             self.date_changed is not None
             and current is not None
@@ -592,7 +600,7 @@ class Knowledge:
             and (moved := self._shown_date(str(field_value or ""), repeat)) is not None
         ):
             self.date_changed(str(current["key"]), int(current["version"]), key, version, moved)
-        return Remembered(result, key, version)
+        return done
 
     def _kept_again(
         self,
@@ -605,18 +613,12 @@ class Knowledge:
         call_id: str | None,
         asked: bool,
     ) -> int:
-        """#1090: who asks in another message to keep what they keep already has that message written down, as a
-        version that says the same: `kept_of` finds the fact from either. So has who asks for what a paper of theirs
-        says. The version that holds now."""
+        """Who says themselves what they have from a paper makes it their own word: a version that says the same, which
+        no new reading of the paper takes away. Where else they say it, `keeping_said` knows (#1104). The version that
+        holds now."""
         now = self.conn.execute("SELECT * FROM fact WHERE key = ? AND superseded_by IS NULL", (key,)).fetchone()
         version = int(now["version"])
-        if not asked or space == "shared" or not isinstance(source, MessageSource):
-            return version
-        if self.conn.execute(
-            "SELECT 1 FROM fact WHERE key = ? AND source_kind = 'message' AND source_chat_id = ? "
-            "AND source_message_id = ?",
-            (key, source.chat_id, source.message_id),
-        ).fetchone():
+        if not asked or space == "shared" or not isinstance(source, MessageSource) or now["source_kind"] != "record":
             return version
         row = self._insert_fact(
             key, version + 1, space, now["entity_id"], now["statement"], now["field_kind"], now["field_value"], source,
@@ -628,6 +630,14 @@ class Knowledge:
             "UPDATE fact SET conflict_with = ? WHERE conflict_with = ? AND superseded_by IS NULL", (row, now["id"])
         )
         return version + 1
+
+    def _keep(self, person: str, key: str, said: Said, source: RecordSource | MessageSource) -> None:
+        words, now = (said.statement, said.quote, said.kind, said.value, said.repeat), self.clock()
+        kept = keeping.keep(self.conn, person, key, now)
+        if isinstance(source, RecordSource):
+            keeping.said(self.conn, kept, words, now, record=source.evidence_id, page=source.page)
+        else:
+            keeping.said(self.conn, kept, words, now, chat=source.chat_id, message=source.message_id)
 
     def came_back(self, facts: Collection[tuple[str, int]]) -> None:
         """#1032: these facts have the value of before again: what hangs on their day goes back with them."""
@@ -670,11 +680,12 @@ class Knowledge:
         that only a later reading had no more of is not among them."""
         for row in self.conn.execute(
             "SELECT key, version, entity_id, field_kind, field_value, statement FROM fact WHERE key IN (SELECT key "
-            "FROM fact WHERE source_kind = 'record' AND source_evidence_id = ?) AND space_id = ? "
+            "FROM fact WHERE source_kind = 'record' AND source_evidence_id = ? UNION SELECT k.fact_key "
+            "FROM keeping_said s JOIN keeping k ON k.id = s.keeping_id WHERE s.evidence_id = ?) AND space_id = ? "
             "AND (source_kind = 'record' OR space_id != 'shared') AND status = 'hidden' AND superseded_by IS NULL "
             f"AND ({_BY_A_PERSON} OR NOT EXISTS (SELECT 1 FROM extraction_fact n WHERE n.fact_key = fact.key "
             "AND n.created = 1))",
-            (record, space),
+            (record, record, space),
         ):
             same_field = (
                 field_kind is not None
@@ -706,11 +717,12 @@ class Knowledge:
         """What this person asked to keep of their own messages since then, a present too (#1073); by each message that
         says what holds now, for the last may name less of it (#1090)."""
         return self.conn.execute(
-            "SELECT fact.statement, fact.quote, fact.source_chat_id, fact.source_message_id, fact.created_at FROM fact "
-            "JOIN fact now ON now.key = fact.key AND now.superseded_by IS NULL AND now.statement = fact.statement "
-            "AND now.space_id = fact.space_id AND now.status != 'hidden' WHERE fact.space_id = ? "
-            "AND fact.source_kind = 'message' AND fact.by_core = 0 AND fact.created_at >= ? ORDER BY fact.id",
-            (f"personal:{person}", since),
+            "SELECT s.statement, s.quote, s.chat_id AS source_chat_id, s.message_id AS source_message_id, "
+            f"s.at AS created_at {keeping.FROM} AND k.forgotten_at IS NULL "
+            "JOIN fact now ON now.key = k.fact_key AND now.superseded_by IS NULL AND now.statement = s.statement "
+            "AND now.status != 'hidden' WHERE k.person_id = ? AND s.message_id IS NOT NULL AND s.at >= ? "
+            "ORDER BY s.at, s.rowid",
+            (person, since),
         ).fetchall()
 
     def birthdays(self) -> list[sqlite3.Row]:
@@ -729,13 +741,22 @@ class Knowledge:
 
     def _put_out(self, record: str, space: str) -> list[sqlite3.Row]:
         """What a person forgot of this record, or keeps from the others."""
-        return self.conn.execute(
+        found = self.conn.execute(
             "SELECT fact.key, now.version, fact.statement, fact.quote, fact.field_kind, fact.field_value, fact.repeat "
             "FROM fact JOIN fact now ON now.key = fact.key AND now.superseded_by IS NULL AND now.status = 'hidden' "
             "WHERE fact.source_kind = 'record' AND fact.source_evidence_id = ? AND fact.space_id = ? "
             f"AND (fact.superseded_by IS NULL OR fact.space_id != 'shared') AND {_BY_A_PERSON} ORDER BY fact.id",
             (record, space),
         ).fetchall()
+        return (
+            found
+            + self.conn.execute(  # of theirs also what they first kept from another place (#1104)
+                f"SELECT k.fact_key AS key, now.version, {keeping.WORDS} {keeping.FROM} AND k.forgotten_at IS NOT NULL "
+                "JOIN fact now ON now.key = k.fact_key AND now.superseded_by IS NULL AND now.status = 'hidden' "
+                "WHERE s.evidence_id = ? AND 'personal:' || k.person_id = ? ORDER BY k.id, s.rowid",
+                (record, space),
+            ).fetchall()
+        )
 
     def put_out_of(self, record: str, space: str) -> list[tuple[str, Said]]:
         """The same, each by its key, as `said_of` gives what is still held (#1101)."""
@@ -762,31 +783,45 @@ class Knowledge:
                 return str(row["key"])
         return None
 
-    def kept_of(self, person: str, records: Collection[str], chat: int, message: int) -> list[KeptOf]:
+    def kept_of(
+        self, person: str, records: Collection[str], chat: int | None = None, message: int | None = None
+    ) -> list[KeptOf]:
         """What this person asked to keep to themselves of their own message, taken from it or from its recording, and
         what of theirs they had forgotten since; also as it was before they corrected it (#1032, #1089)."""
+        rows = keeping.of(self.conn, person, records, None if chat is None or message is None else (chat, message))
+        now = {str(row["key"]): self.said(str(row["key"])) for row in rows}
+        return [
+            KeptOf(str(row["key"]), Said(*row[2:]), now[row["key"]][0].statement, bool(row["hidden"]))
+            for row in rows if now[row["key"]]
+        ]  # fmt: skip
+
+    def kept_by(self, person: str) -> list[KeptOf]:
+        """All that this person keeps from the others, forgotten too, each as it stands."""
         rows = self.conn.execute(
-            "SELECT fact.key, now.statement AS now, now.status = 'hidden' AS hidden, fact.statement, fact.quote, "
-            "fact.field_kind, fact.field_value, fact.repeat FROM fact JOIN fact now ON now.key = fact.key "
-            "AND now.space_id = fact.space_id AND now.superseded_by IS NULL WHERE fact.space_id = ? "
-            "AND ((fact.source_kind = 'record' AND fact.source_evidence_id IN (SELECT value FROM json_each(?))) "
-            "OR (fact.source_kind = 'message' AND fact.source_chat_id = ? AND fact.source_message_id = ?)) "
-            f"AND CASE now.status WHEN 'hidden' THEN {_BY_A_PERSON} ELSE fact.by_core = 0 END ORDER BY fact.id",
-            (f"personal:{person}", json.dumps(list(records)), chat, message),
+            "SELECT f.key, k.forgotten_at IS NOT NULL, f.statement, f.quote, f.field_kind, f.field_value, f.repeat "
+            "FROM keeping k JOIN fact f ON f.key = k.fact_key AND f.superseded_by IS NULL "
+            "WHERE k.person_id = ? AND k.until IS NULL ORDER BY k.id",
+            (person,),
         ).fetchall()
-        return [KeptOf(str(row["key"]), Said(*row[3:]), str(row["now"]), bool(row["hidden"])) for row in rows]
+        return [KeptOf(str(row[0]), Said(*row[2:]), str(row["statement"]), bool(row[1])) for row in rows]
+
+    def open_kept(self, person: str, keys: Collection[str]) -> None:
+        with transaction(self.conn):
+            keeping.opened(self.conn, person, keys, self.clock())
 
     def said_of(self, record: str, space: str) -> list[tuple[str, Said]]:
         """What this space holds from the record now, each by its key (#739); of one person's also as the record had it
         before they said it themselves (#1090)."""
         rows = self.conn.execute(
-            "SELECT fact.key, fact.statement, fact.quote, fact.field_kind, fact.field_value, fact.repeat FROM fact "
-            "JOIN fact now ON now.key = fact.key AND now.space_id = fact.space_id AND now.superseded_by IS NULL "
-            "WHERE fact.source_kind = 'record' AND fact.source_evidence_id = ? AND fact.space_id = ? "
-            "AND now.status != 'hidden' AND (fact.superseded_by IS NULL OR fact.space_id != 'shared') ORDER BY fact.id",
+            "SELECT key, statement, quote, field_kind, field_value, repeat FROM fact WHERE source_kind = 'record' "
+            "AND source_evidence_id = ? AND space_id = ? AND superseded_by IS NULL AND status != 'hidden' ORDER BY id",
             (record, space),
         ).fetchall()
-        return [(str(row[0]), Said(*row[1:])) for row in rows]
+        found = [(str(row[0]), Said(*row[1:])) for row in rows]
+        if space != "shared":
+            kept = keeping.of(self.conn, space.partition(":")[2], [record])
+            found += [(str(row["key"]), Said(*row[2:])) for row in kept if not row["hidden"]]
+        return list(dict.fromkeys(found))
 
     def may_come_back(self, key: str) -> bool:
         """Whether an undo brings this fact of the family's back: not when its recording is one person's (`_hide`)."""
@@ -991,13 +1026,7 @@ class Knowledge:
         if row["space_id"] != "shared":
             return False
         its = Said("", row["quote"])
-        own = self.conn.execute(
-            "SELECT fact.statement, fact.quote, fact.field_kind, fact.field_value, fact.repeat FROM fact "
-            "JOIN fact now ON now.key = fact.key AND now.space_id = fact.space_id AND now.superseded_by IS NULL "
-            "AND now.status != 'hidden' WHERE fact.source_kind = 'record' AND fact.source_evidence_id = ? "
-            "AND fact.space_id NOT IN ('shared', ?)",
-            (row["source_evidence_id"], f"personal:{viewer}"),
-        ).fetchall()
+        own = keeping.by_others(self.conn, viewer, str(row["source_evidence_id"]))
         return any(Said(*one).told_by(its, at_a_guess=False) for one in own)
 
     def _fact_item(self, row: sqlite3.Row, viewer: str | None) -> dict[str, Any]:
@@ -1057,6 +1086,7 @@ class Knowledge:
             self._drop_own(person, own)
 
     def _drop_own(self, person: str, own: Collection[str]) -> None:
+        keeping.opened(self.conn, person, own, self.clock())
         for key in own:
             self.conn.execute(
                 "UPDATE fact SET status = 'hidden' WHERE key = ? AND space_id = ? AND superseded_by IS NULL",
@@ -1114,8 +1144,8 @@ class Knowledge:
                 same_field = (
                     row["field_kind"] is not None
                     and self.conn.execute(  # any of the messages they said it in (#1090)
-                        "SELECT 1 FROM fact WHERE key = ? AND source_kind = 'message' AND source_chat_id = ? "
-                        "AND source_message_id = ?",
+                        "SELECT 1 FROM keeping k JOIN keeping_said s ON s.keeping_id = k.id WHERE k.fact_key = ? "
+                        "AND s.chat_id = ? AND s.message_id = ?",
                         (row["key"], shared["source_chat_id"], shared["source_message_id"]),
                     ).fetchone()
                     and row["field_kind"] == shared["field_kind"]
@@ -1127,6 +1157,7 @@ class Knowledge:
                 )
                 if same_field or normalize(row["statement"]) == normalize(shared["statement"]):
                     self.conn.execute("UPDATE fact SET status = 'hidden' WHERE id = ?", (row["id"],))
+                    keeping.opened(self.conn, person, [str(row["key"])], self.clock())
                     self.events.log("memory_hidden", {"item": f"fact:{row['key']}", "reason": "shared"})
 
     def retire_extracted(self, record: str, keep: Collection[str], extraction_id: int) -> int:
@@ -1198,12 +1229,17 @@ class Knowledge:
             restored = "confirmed" if row["source_kind"] == "message" else "extracted"
             self.conn.execute("UPDATE fact SET status = ? WHERE id = ?", ("hidden" if hidden else restored, row["id"]))
             space = str(row["space_id"])
+            if hidden:
+                keeping.forgotten(self.conn, ident, self.clock())
+            else:
+                keeping.back(self.conn, ident)
             source = row["source_evidence_id"] if row["source_kind"] == "record" else None
             if source is None and space != "shared":  # the paper it was read from, before they said it too (#1090)
                 paper = self.conn.execute(
-                    "SELECT source_evidence_id FROM fact WHERE key = ? AND source_kind = 'record' "
-                    "ORDER BY version DESC LIMIT 1",
-                    (ident,),
+                    "SELECT source_evidence_id, created_at FROM fact WHERE key = ? AND source_kind = 'record' "
+                    "UNION ALL SELECT s.evidence_id, s.at FROM keeping_said s JOIN keeping k ON k.id = s.keeping_id "
+                    "WHERE k.fact_key = ? AND s.evidence_id IS NOT NULL ORDER BY 2 DESC LIMIT 1",
+                    (ident, ident),
                 ).fetchone()
                 source = None if paper is None else paper[0]
         elif kind == "habit" and ident.isdigit():

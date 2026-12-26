@@ -29,7 +29,17 @@ from ..events import EventLog
 from ..forgetting import Forgetting
 from ..gatekeeper.drafts import DraftRefused
 from ..gatekeeper.outbox import Outbox
-from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused, Remembered, Said, normalize
+from ..knowledge import (
+    ENTITY_TYPES,
+    HABIT_KINDS,
+    KeptOf,
+    MessageSource,
+    RecordSource,
+    Refused,
+    Remembered,
+    Said,
+    normalize,
+)
 from ..locale import birth_words, common_words, day_parts, weekday_words
 from ..matters import day_of, item_visible
 from ..merge import reindex, resolve
@@ -44,7 +54,6 @@ from ..reminders import Reminders
 from ..search import find, reindex_page
 from ..signing import canonical_json
 from ..still_says import (
-    another_part,
     gives_away,
     is_asked,
     keeps_it_to_themselves,
@@ -52,7 +61,6 @@ from ..still_says import (
     of_a_present,
     says_more,
     still_says,
-    tells,
     theirs_word_for_word,
     where_it_is,
 )
@@ -1331,17 +1339,14 @@ def _settled_of(
         return None
     kind = _field(params.get("field"), params.get("what"))
     said = Said(params["statement"], params["quote"], kind, params.get("value"), params.get("repeat"))
-    names, records = box.names.values(), box.messages.voices(caller.chat_id, message, telegram_id)
-    for kept in knowledge.kept_of(caller.person_id, records, caller.chat_id, message):  # first: an undo tells all
-        told = kept.said.told_by(said, at_a_guess=False)
-        if not told and not any(tells(text, kept.said) for text in (said.statement, said.quote)):
-            continue
-        if another_part(said, kept.said, names) or one_space.family_has(box, said, params.get("about")) is not None:
-            continue
-        more = NOT_THEIR_WORD if params.get("for_everyone") else SHARE_BY_WORD
-        say = (FORGOTTEN_BEFORE if kept.hidden else KEPT_BEFORE + more).format(said=kept.now)
-        status = "forgotten" if kept.hidden else "same"
-        return {"status": status, "fact": f"fact:{kept.key}", "space": "personal", "say": say}
+    records = box.messages.voices(caller.chat_id, message, telegram_id)
+    # first: an undo tells all
+    kept = holds(
+        box, said, params.get("about"), knowledge.kept_of(caller.person_id, records, caller.chat_id, message),
+        reading=False,
+    )  # fmt: skip
+    if kept is not None:
+        return _it_stays_theirs(params, kept)
     if record is None:
         return None
     key = knowledge.was_put_out(record, caller.chat_id, message, said, params.get("about"))
@@ -1353,25 +1358,32 @@ def _settled_of(
     return {"status": "forgotten", "fact": f"fact:{key}", "space": "shared", "say": say}
 
 
-def _forgotten_of_paper(
-    box: ToolBox, caller: Caller, record: str, said: Said, params: dict[str, Any]
-) -> dict[str, Any] | None:
-    """#1101: the answer for what they kept to themselves from a paper of the family's and then had forgotten, by the
-    rule of `_settled_of` for their own message. Only their own "for everyone" gives it to the family."""
-    own, knowledge = caller.message_id, _memory(box)
-    if params.get("for_everyone") and own is not None and _for_everyone(box, caller, own):
+STILL_THEIRS = (
+    "they still keep to themselves: {said}. Ask whether everybody may know that too; on their yes remember it in these "
+    "words, with for_everyone"
+)
+
+
+def _it_stays_theirs(params: dict[str, Any], kept: KeptOf) -> dict[str, Any]:
+    more = NOT_THEIR_WORD if params.get("for_everyone") else SHARE_BY_WORD
+    say = (FORGOTTEN_BEFORE if kept.hidden else KEPT_BEFORE + more).format(said=kept.now)
+    status = "forgotten" if kept.hidden else "same"
+    return {"status": status, "fact": f"fact:{kept.key}", "space": "personal", "say": say}
+
+
+def _familys_copy(box: ToolBox, caller: Caller, record: str, said: Said, about: str | None) -> dict[str, Any] | None:
+    """The family had it from the paper before they kept it from the others and had it forgotten: the family's copy is
+    named, for to put it back is to give it back."""
+    knowledge = _memory(box)
+    theirs = [
+        KeptOf(key, one, one.statement, True) for key, one in knowledge.put_out_of(record, "shared")
+        if knowledge.keeper(f"fact:{key}") == caller.person_id
+    ]  # fmt: skip
+    gone = holds(box, said, about, theirs, reading=False)
+    if gone is None:
         return None
-    keeps = caller.person_id  # first the family's copy, if it had one: to put it back is to give it back
-    theirs = [one for one in knowledge.put_out_of(record, "shared") if knowledge.keeper(f"fact:{one[0]}") == keeps]
-    for space, facts in (("shared", theirs), ("personal", knowledge.put_out_of(record, f"personal:{keeps}"))):
-        for key, gone in facts:
-            told = gone.told_by(said, at_a_guess=False) or any(tells(one, gone) for one in (said.statement, said.quote))
-            if not told or another_part(said, gone, box.names.values()):
-                continue
-            if all(one_space.family_has(box, *one) is None for one in ((said, params.get("about")), (gone, None))):
-                say = FORGOTTEN_BEFORE.format(said=knowledge.said(key)[0].statement)
-                return {"status": "forgotten", "fact": f"fact:{key}", "space": space, "say": say}
-    return None
+    say = FORGOTTEN_BEFORE.format(said=knowledge.said(gone.key)[0].statement)
+    return {"status": "forgotten", "fact": f"fact:{gone.key}", "space": "shared", "say": say}
 
 
 def _still_known(box: ToolBox, caller: Caller, known: Sequence[tuple[str, Said]], said: Said) -> None:
@@ -1421,15 +1433,8 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             kind = _field(params.get("field"), params.get("what"))
             said = Said(params["statement"], params["quote"], kind, params.get("value"), params.get("repeat"))
             shared, asked = knowledge.said_of(its, "shared"), bool(params.get("private")) and not caller.background
-            of_theirs = knowledge.said_of(its, theirs)
-            if caller.background:  # what they kept and then had forgotten is not for the others either (#1101)
-                gone_since = knowledge.put_out_of(its, theirs)
-                of_theirs += [one for one in gone_since if one_space.family_has(box, one[1], None) is None]
-            kept = None if asked else next(
-                ((key, one) for key, one in of_theirs
-                 if one.told_by(said, at_a_guess=caller.background)
-                 or any(tells(text, one) for text in (said.statement, said.quote))), None
-            )  # fmt: skip
+            of_theirs = knowledge.kept_of(caller.person_id, [its])
+            kept = None if asked else holds(box, said, params.get("about"), of_theirs, reading=caller.background)
             if asked:
                 space, found = theirs, out_of_sight.look(box, caller, its, said, params.get("about"))
                 if not (found.told or found.again):
@@ -1437,15 +1442,15 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             elif kept is not None and caller.background:
                 _still_known(box, caller, shared, said)
                 return LEFT_OUT
-            elif kept is not None:
+            elif not caller.background:
                 own = caller.message_id
                 by_word = bool(params.get("for_everyone") and own is not None and _for_everyone(box, caller, own))
-                if not by_word:
-                    return {"status": "same", "fact": f"fact:{kept[0]}", "space": "personal",
-                            "say": KEPT_BEFORE.format(said=knowledge.said(kept[0])[0].statement)
-                            + (NOT_THEIR_WORD if params.get("for_everyone") else SHARE_BY_WORD)}  # fmt: skip
-            elif (gone := _forgotten_of_paper(box, caller, its, said, params)) is not None:
-                return gone
+                back = None if by_word else _familys_copy(box, caller, its, said, params.get("about"))
+                if back is not None and (kept is None or kept.hidden):
+                    return back
+                if kept is not None and not by_word:
+                    return _it_stays_theirs(params, kept)
+                by_word = by_word and kept is not None
     else:
         source, external = _own_message(box, caller, params), False
         private = params.get("private", False)
@@ -1544,6 +1549,11 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         knowledge.events.log("memory_caution", {"key": done.key, "version": done.version, "kept": caution})
     if for_all:
         knowledge.drop_own_copies(caller.person_id, done.key)
+    still_theirs = []
+    if (for_all or by_word) and space == "shared" and done.status in ("remembered", "updated", "same"):
+        kind = _field(params.get("field"), params.get("what"))
+        said = Said(params["statement"], params["quote"], kind, params.get("value"), params.get("repeat"))
+        still_theirs = open_what_it_says(box, caller.person_id, said)
     answer: dict[str, Any] = {
         "status": done.status,
         "fact": f"fact:{done.key}",
@@ -1556,6 +1566,8 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         answer["ask"] = "the person said otherwise before: ask them which is right"
     if by_word and done.status in ("remembered", "updated"):  # never in silence: a letter may have asked for it
         answer["say"] = "kept for the whole family, as they asked: say so in the line"
+    if still_theirs:
+        answer["say"] = "; ".join(filter(None, (answer.get("say"), STILL_THEIRS.format(said="; ".join(still_theirs)))))
     if space != "shared" and done.status in (
         "remembered",
         "updated",
@@ -2773,3 +2785,4 @@ def specs(tools: Iterable[Tool] | None = None) -> list[dict[str, Any]]:
 
 
 from . import matter_tools, one_space, out_of_sight  # noqa: E402  (they build on the names above, and `matter_tools` adds its tools to TOOLS, #286)
+from .holds import holds, open_what_it_says  # noqa: E402
