@@ -171,9 +171,11 @@ def says_more(fact: Said, about: str | None, speaker: str, names: Collection[str
     told = _exact(all_of_it)
     in_quote = {name for name in names if any(called(word, name) for word in said.values())}
     known = said.keys() | own_words("links") | _months_in_words(fact.quote)
+    speaks = bool(own_words("me") & said.keys())
+    if speaks and own_words("you") & told.keys():
+        told = {_as_one_says(low, said.keys()): word for low, word in told.items()}
     new = {low: word for low, word in told.items()
            if low not in known and not any(called(word, name) for name in in_quote)}  # fmt: skip
-    speaks = bool(own_words("me") & said.keys())
     of_them = {low for low, word in told.items() if low in own_words("you") or called(word, speaker)}
     if new.keys() - (of_them if speaks else set()):
         return True
@@ -185,6 +187,16 @@ def says_more(fact: Said, about: str | None, speaker: str, names: Collection[str
     if fact.repeat is not None and _repeat_of(fact.kind, fact.value, None) != fact.repeat:
         return True
     return date_said and not _month_said(fact.value or "", fact.quote)
+
+
+def _as_one_says(word: str, said: Collection[str]) -> str:
+    """A verb of the past as the person said it of themselves, for the one that tells them so with a "you" as of many
+    (`own_words`, `was` and `were`); any other word as it is."""
+    for many in own_words("were"):
+        stem = word.removesuffix(many)
+        if stem != word and len(stem) > 2:
+            return next((stem + one for one in own_words("was") if stem + one in said), word)
+    return word
 
 
 def _left_out(said: dict[str, str], told: dict[str, str], names: Collection[str]) -> bool:
@@ -274,6 +286,19 @@ def keeps_it_to_themselves(said: str) -> bool:
     return is_private_caption(plain, private_words()) or (
         _nots(plain) > 0 and is_private_caption(plain, tuple(own_words("knows")))
     )
+
+
+def is_a_present(said: str, speaker: str, names: Collection[str]) -> bool:
+    """#1034: whether what was said tells of a present: by a word for one, or by giving, buying or ordering something
+    beside another person. What the family has been told of it cannot be taken back, so in doubt it is one."""
+    if is_private_caption(said, tuple(own_words("gift"))):
+        return True
+    words = {low for low, _ in _words(said)}
+    gives, others = (
+        {normalize(word) for key in keys for word in own_words(key)} for keys in (["gives"], ["others", "kin"])
+    )
+    another = [name for name in names if not called(name, speaker)]
+    return bool(words & gives) and (bool(words & others) or any(called(said, name) for name in another))
 
 
 _DAY, _MONTH = r"(?:0?[1-9]|[12]\d|3[01])", r"(?:0?[1-9]|1[0-2])"

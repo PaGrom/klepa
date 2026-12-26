@@ -24,7 +24,7 @@ from klepa_core.modules.card import Card
 from klepa_core.modules.desk import SHIPPED, ships
 from klepa_core.search import find, index_names, index_pages
 from klepa_core.spaces import is_private_caption
-from klepa_core.still_says import gives_away, keeps_it_to_themselves, says_more
+from klepa_core.still_says import gives_away, is_a_present, keeps_it_to_themselves, says_more
 from test_moved_by_a_filing import filing, texts, there
 from test_notice_after_chat import chat  # noqa: F401  (fixture)
 from test_plan_tools import box, mem  # noqa: F401  (fixtures)
@@ -1128,6 +1128,11 @@ FAMILY = ("Нора", "Феликс")
         ("Твій велосипед стоїть у підвалі", "мій велосипед стоїть у підвалі", "Твій велосипед"),
         ("Tvoj bicikl je u podrumu", "moj bicikl je u podrumu", "Tvoj bicikl"),
         ("Твој бицикл је у подруму", "мој бицикл је у подруму", None),
+        # who is told of themselves with "you" as of many has the verb so too
+        ("Вы оставили ключи у соседей", "я оставила ключи у соседей", None),
+        ("Вы оставили ключи у соседей", "я оставил ключи у соседей", None),
+        ("Вы вернулись в пять", "я вернулась в пять", None),
+        ("Ви залишили ключі в сусідів", "я залишив ключі в сусідів", None),
     ],
 )
 def test_a_fact_in_their_own_words_says_no_more_in_any_language(statement, quote, about):
@@ -1138,6 +1143,9 @@ def test_a_fact_in_their_own_words_says_no_more_in_any_language(statement, quote
     ("statement", "quote", "about"),
     [
         ("Операция 14-го", "она 14-го", None),
+        ("Вы оставили ключи", "она оставила ключи", None),  # not "I"
+        ("Соседи оставили ключи", "я оставила ключи", None),
+        ("Вы продали ключи", "я оставила ключи", None),
         ("Она 14-го", "она 14-го", "Клиника"),
         ("Феликс болен, клиника 7 марта", "Феликс не болен, клиника 7 марта", None),
         ("Денег на счёте", "денег на счёте нет", None),
@@ -1170,6 +1178,27 @@ def test_a_word_more_or_a_lost_no_is_more_in_any_language(statement, quote, abou
 )  # fmt: skip
 def test_a_word_that_it_is_for_them_alone_in_any_language(said):
     assert keeps_it_to_themselves(said)
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["я дарю Феликсу кольцо", "Подарок уже в шкафу", "я купила Феликсу кольцо", "Заказала мужу часы", "Купила ему часы",
+     "Подарую Феліксу каблучку", "Я купила чоловікові годинник", "Подарунок у шафі", "Poklanjam Feliksu prsten",
+     "Kupila sam mu prsten", "Поклон је у орману", "Купила сам Феликсу прстен", "I am giving Felix a ring",
+     "I bought my husband a watch", "The present is in the wardrobe", "a gift voucher", "I ordered him a watch"],
+)  # fmt: skip
+def test_a_present_in_any_language(said):
+    assert is_a_present(said, "Нора", FAMILY)
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["Купила молоко", "Я заказала пиццу", "Зимняя резина на балконе", "У Феликса 43 размер обуви", "Нора купила хлеб",
+     "Я отдала ключи соседям", "Купила хліб", "Kupila sam hleb", "Купила сам хлеб", "I bought milk",
+     "At present the car is in the garage", "I gave the keys to the neighbours", "Felix gets home at five"],
+)  # fmt: skip
+def test_no_present(said):
+    assert not is_a_present(said, "Нора", FAMILY)
 
 
 @pytest.mark.parametrize(

@@ -686,6 +686,11 @@ OWN_WORDS = (
     "secret",
     "knows",
     "others",
+    "gift",
+    "gives",
+    "kin",
+    "was",
+    "were",
 )  # #1034: the lists of a locale's own_words
 PLURAL_RULES: dict[str, tuple[tuple[str, ...], Callable[[int], str]]] = {
     "one-other": (("one", "other"), _one_other),
