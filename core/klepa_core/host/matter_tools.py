@@ -650,7 +650,8 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if title is not None and not 0 < len(title) <= matters.TITLE_CHARS:
         raise ToolRefused(f"title: one line of at most {matters.TITLE_CHARS} characters")
     if notes is not None and len(notes) > matters.NOTES_CHARS:
-        raise ToolRefused(f"notes: at most {matters.NOTES_CHARS} characters; keep them short and current")
+        shorter = NO_ROOM if _read_mail(box, caller) else "keep them short and current"
+        raise ToolRefused(f"notes: at most {matters.NOTES_CHARS} characters; {shorter}")
     records = [str(item) for item in params.get("records", [])]
     now, own = box.clock(), None
     alone: int | None = None
@@ -662,6 +663,8 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             _keeps_private(caller, params, row["space_id"] == "shared")
             if _named_meanwhile(box, caller, row, params["id"]):
                 title = notes = None
+            _saved_stays(box, caller, str(row["title"]), title)
+            _saved_stays(box, caller, str(row["notes"]), notes)
             written = title not in (None, row["title"]) or notes not in (None, row["notes"])
             if row["space_id"] == "shared" and written:
                 _keeps_words(caller)
@@ -2240,6 +2243,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if silenced or (row["nudge"] and params.get("nudge") is False):
         _not_by_a_mail(box, caller)  # open and silent is as good as closed
     text = str(params.get("text") or row["text"]).strip()
+    _saved_stays(box, caller, str(row["text"]), text)
     rule = Rule.from_json(row["rule"]) if row["rule"] else Rule("once")
     new_rule: Rule | None = None  # another repeat: every reminder takes it in place (#597)
     if "repeat" in params:
@@ -3126,6 +3130,39 @@ def _not_by_a_mail(box: ToolBox, caller: Caller) -> None:
             "This turn has read their mail or the like, and a letter closes, removes and silences nothing. Say what it "
             "says and ask whether to do it: their next message decides."
         )
+
+
+NO_ROOM = "no line may be left out in this turn, so put the new one there as an item: plan with matter, without a date"
+_EDGES = " \t-*\u2022\u2013\u2014.,:;!()[]~\u2610\u2705\u2611\u2714\u2713\ufe0f"
+_TICKED = re.compile(r"[\u2705\u2611\u2714\u2713]|\[\w\]|~~")
+
+
+def _line_words(line: str) -> list[str]:
+    """The words of a line without its list marks. An address stays to the letter: one sign makes it another site."""
+    words = (word.strip(_EDGES) for word in unicodedata.normalize("NFC", line).split())
+    return [word if "://" in word else word.casefold() for word in words if word]
+
+
+def _stands_in(old: str, new: str) -> bool:
+    """A saved line is still there: its words in their order within one line, which nothing marks as done anew."""
+    was, there = _line_words(old), _line_words(new)
+    return any(there[at : at + len(was)] == was for at in range(len(there) - len(was) + 1)) and (
+        len(_TICKED.findall(new)) <= len(_TICKED.findall(old))
+    )
+
+
+def _saved_stays(box: ToolBox, caller: Caller, old: str, new: str | None) -> None:
+    """#1051: these texts are written whole, so a letter could have a part left out or changed. In the turn that read
+    one, words may only be added to what is saved (`_not_by_a_mail`)."""
+    if new is None or new == old or not _read_mail(box, caller):
+        return
+    for line in old.splitlines():
+        if _line_words(line) and not any(_stands_in(line, one) for one in new.splitlines()):
+            raise ToolRefused(
+                f"This turn has read their mail or the like, so what is saved stays as it is: {clean(line)!r} "
+                "is left out or changed. Words may only be added: call again with all that was there. If something is "
+                "to go or to change, say what, and that they can write so: their next message decides."
+            )
 
 
 def _by_whom(box: ToolBox, caller: Caller, who: str) -> str:

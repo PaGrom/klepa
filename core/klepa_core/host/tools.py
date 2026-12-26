@@ -1409,6 +1409,8 @@ def _week(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 
 
 def _week_summary(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    if params["mode"] == "off":
+        matter_tools._not_by_a_mail(box, caller)  # #1051
     if box.week is None:
         raise ToolRefused("no week here")
     box.week.set_mode(caller.person_id, str(params["mode"]))
@@ -1692,6 +1694,8 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     undo = params.get("undo", False)
     if ("item" in params) == ("words" in params) or (undo and "words" in params):
         raise ToolRefused("give item or words, not both; undo takes the item")
+    if not undo:
+        matter_tools._not_by_a_mail(box, caller)  # #1051
     kind, _, key = str(params.get("item", "")).partition(":")
     fact = knowledge.fact(["shared"], key) if kind == "fact" and not undo else None
     try:
