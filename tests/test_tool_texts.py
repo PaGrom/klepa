@@ -29,8 +29,9 @@ def mark(**more):
         "when unsure, keep both, and keep the order they came in",
         "say which photos you left out",
         "a page is missing",
-        "pass not_a_document with revision 3 instead, and no PDF is made",
-        "when unsure, make the PDF",
+        "pass not_a_document with revision 3 instead, and none is made",
+        "If no two are pages of one paper and the person does not ask for a PDF",  # #1043: a poster and a card
+        "a PDF. When unsure whether they are one paper, make the PDF",
     ],
 )
 def test_the_mark_of_a_draft_says_what_to_do_with_it(rule):
@@ -41,7 +42,8 @@ def test_the_mark_of_a_draft_says_what_to_do_with_it(rule):
 def test_make_pdf_still_says_how_to_change_one():
     """Asked for later, with no mark beside the message."""
     for rule in ("call this with the draft", "numbered after the draft's pages", "Never show the draft's id",
-                 "split the pages into two drafts", "when unsure, make the PDF"):  # fmt: skip
+                 "split the pages into two drafts", "No two are pages of one paper",
+                 "when unsure, make the PDF"):  # fmt: skip
         assert rule in TEXTS["make_pdf"].replace("\\'", "'")
 
 

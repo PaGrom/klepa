@@ -1,7 +1,7 @@
 """#981: a paper explained just after it was sent lies in one thing, the person's, and not in the filing's own too. But
 one paper may tell of two things, so the filing's own goes, or takes the name, only when it is plainly the same."""
 
-from datetime import date
+from datetime import UTC, date
 
 import pytest
 
@@ -316,7 +316,7 @@ def test_a_filing_after_the_words_is_told_once_where_the_record_lies(fb):  # noq
     sent(fb, "r1")
     mine = says(fb, LESSONS)["id"]
     extraction = filing_run(conn, "r1")
-    text = filing.filing_text(conn, extraction, {"owner": "Alex"}, date(2027, 1, 15))
+    text = filing.filing_text(conn, extraction, {"owner": "Alex"}, date(2027, 1, 15), UTC)
     assert f"- {mine} Violin lessons (family)\n  this record is in it already" in text
     assert text.count("in it already") == 1
     fcall(fb, "matters", {"id": mine})  # it looks first, notes in another thing, and is refused once

@@ -63,7 +63,9 @@ def test_nor_is_one_that_is_the_persons_alone(fb):  # noqa: F811
 def test_the_notes_and_the_title_of_the_records_thing_too(fb):  # noqa: F811
     paper(fb)
     made = call(fb, "matter", {"title": "Teeth", "notes": "Room 12, second floor", "records": ["ev-doc"]})["id"]
-    assert f"{made} (“Room 12, second floor”)" in call(fb, "remember", ROOM | {"private": True})["say"]
+    say = call(fb, "remember", ROOM | {"private": True})["say"]
+    assert f"{made} (“Room 12, second floor”)" in say
+    assert say.count(f"{made} (") == 1  # once, though this message wrote it too (#1009)
 
 
 def test_the_familys_fact_forgotten_it_is_told_again(fb):  # noqa: F811

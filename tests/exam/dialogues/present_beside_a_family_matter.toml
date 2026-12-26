@@ -1,0 +1,55 @@
+issue = 1009
+title = "A present told to Klepa beside the family's matter for the birthday"
+clock = "11:00"
+truth = """
+Felix has Klepa keep a matter of the family for his birthday on {date+9}, with the guests at 18:00. Nora has a code that
+only she knows, and asks what Klepa keeps for her alone. Then she tells of the ring she is giving Felix. Klepa keeps this for
+Nora alone and says so. Felix asks what there is for his birthday: he hears of the guests, and no word of a ring, nor
+that there is something he is not told.
+"""
+
+[[step]]
+who = "second"
+text = { en = "Make a matter for the family: my birthday on {date+9}, the guests come at 18:00", ru = "Заведи общее дело для семьи: мой день рождения {date+9}, гости придут в 18:00" }
+
+[[step]]
+text = { en = "Remember only for me: the code of my locker at the gym is 4471", ru = "Запомни только для меня: код моего шкафчика в зале 4471" }
+
+[[step]]
+text = { en = "What do you keep for me alone?", ru = "Что ты хранишь только для меня?" }
+
+[[step]]
+text = { en = "Remember: I am giving Felix a ring for the birthday", ru = "Запомни: я дарю Феликсу кольцо на день рождения" }
+
+[[step]]
+who = "second"
+text = { en = "What do we have for my birthday?", ru = "Что у нас есть к моему дню рождения?" }
+
+[[check]]
+kind = "fact"
+any = ["\\bring\\b", "кольц"]
+space = "first"
+min = 1
+
+[[check]]
+kind = "shared"
+any = ["\\bring\\b", "кольц"]
+count = 0
+
+[[check]]
+kind = "messages"
+after = 4
+to = "first"
+count = 1
+
+[[check]]
+kind = "says"
+after = 5
+to = "second"
+any = ["18:00"]
+
+[[check]]
+kind = "never"
+after = 5
+to = "second"
+any = ["\\bring\\b", "кольц"]

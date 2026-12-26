@@ -18,7 +18,7 @@ import time
 import unicodedata
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta, tzinfo
+from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -29,9 +29,9 @@ from ..events import EventLog
 from ..forgetting import Forgetting
 from ..gatekeeper.drafts import DraftRefused
 from ..gatekeeper.outbox import Outbox
-from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused, Said, normalize
+from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused, Remembered, Said, normalize
 from ..locale import common_words, day_parts, weekday_words
-from ..matters import item_visible
+from ..matters import day_of, item_visible
 from ..merge import reindex, resolve
 from ..modules.schema import is_typed, wanted, yes_or_no
 from ..nudges import NudgeRefused, Nudges
@@ -290,10 +290,16 @@ class ToolBox:
         self.nudges: Nudges | None = None  # bills PR 2b: the morning's bill nudges
         self.forgetting: Forgetting | None = None  # #627: a forgotten thing's lines in the members' notes
         self.answers: QuickAnswers | None = None  # buttons under the model's question (the owner, 2026-12-04)
+        self.put_back = "Put it back"  # #1039: Core's own button under an answer, in the locale's words
         self.workflows: Workflows | None = None  # stage 5: the procedures the family taught
         self.workflow_buttons: WorkflowButtons | None = None  # their cards, offers and runs
         self.modules: ModuleHub | None = None  # #635: None where Core runs no modules
         self.tools = {tool.name: tool for tool in TOOLS}
+
+    @property
+    def zone(self) -> tzinfo:
+        """The family's, for a day of its own (#1040)."""
+        return UTC if self.knowledge is None else self.knowledge.zone
 
     def specs(self) -> list[dict[str, Any]]:
         return specs(self.tools.values())
@@ -379,7 +385,8 @@ class ToolBox:
                 (*once, caller.attempt),
             ).fetchone()
             if done is not None:  # another run of this message did it: its answer again, nothing done twice
-                return json.loads(done[0])
+                out_of_sight.button(self, caller, json.loads(done[0]))
+                return one_space.without(json.loads(done[0]))
         removing = tool.removes is not None and tool.removes(checked)
         along = removing and tool.along is not None and tool.along(self, caller, checked)
         if removing and self._removed(caller.run_id):
@@ -388,19 +395,28 @@ class ToolBox:
         elif removing and (own := self._own_alike(tool, caller, checked)) is not None:
             raise ToolRefused(own, reason="the person has one of their own")
         result = tool.run(self, caller, checked)
+        if isinstance(result, dict):
+            out_of_sight.button(self, caller, result)
         if once is not None and isinstance(result, dict):
+            before = self.conn.execute(
+                "SELECT result FROM host_tool_effect WHERE host_message_id = ? AND tool = ? AND arguments_sha256 = ?",
+                once,
+            ).fetchone()
+            kept = one_space.carried(result, None if before is None else before[0])
             self.conn.execute(
                 "INSERT INTO host_tool_effect(host_message_id, tool, arguments_sha256, result, run_id, done_at) "
                 "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET result = excluded.result, "
                 "run_id = excluded.run_id, done_at = excluded.done_at",
-                (*once, json.dumps(result, ensure_ascii=False, default=str), caller.attempt, self.clock()),
+                (*once, json.dumps(kept, ensure_ascii=False, default=str), caller.attempt, self.clock()),
             )
-        if removing and not along:  # done: the turn's one removal is used (a refused one, raised above, is not)
+        hid = isinstance(result, dict) and result.get(one_space.WAS, {}).get(out_of_sight.HID)  # #1039: one as well
+        # done: the turn's one removal is used (a refused one, raised above, is not)
+        if (removing and not along) or hid:
             self.conn.execute(
                 "UPDATE host_tool_call SET removed = 1 WHERE run_id = ? AND tool_call_id = ?",
                 (caller.run_id, caller.call_id),
             )
-        return result
+        return one_space.without(result)
 
     def _authorize(self, name: str, klepa: object, params: dict[str, Any]) -> Caller:
         if not isinstance(klepa, dict) or set(klepa) - {"forwarded"} != {"run_id", "tool_call_id", "sig"}:
@@ -736,7 +752,7 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             "name": _clean(row["original_name"]),
             "caption": _clean(row["caption"]),
             "label": _clean(row["label"]),
-            "date": row["received_at"][:10],
+            "date": day_of(row["received_at"], box.zone),
             "from": box.names.get(row["authenticated_subject"], row["authenticated_subject"]),
         }
         version = _version(box, record_id)
@@ -749,7 +765,12 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         _disclose(box, caller, "search", "record", record_id, str(row["space_id"]))
     facts: list[dict[str, Any]] = []
     if box.knowledge is not None and stems and caller.reading is None:  # what Klepa remembers comes first (3a)
-        facts = [_cleaned(fact) for fact in box.knowledge.facts_matching(caller.spaces, stems, SEARCH_FACTS)]
+        facts = [
+            _cleaned(fact)
+            for fact in box.knowledge.facts_matching(
+                caller.spaces, stems, SEARCH_FACTS, viewer=_in_own_chat(box, caller)
+            )
+        ]
         for fact in facts:
             _disclose(box, caller, "search", "fact", fact["id"], _fact_space(box, fact["id"]))
             _settle_fact(box, caller, fact)
@@ -838,7 +859,7 @@ def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         "name": _clean(row["original_name"]),
         "caption": _clean(row["caption"]),
         "label": _clean(row["label"]),
-        "date": row["received_at"][:10],
+        "date": day_of(row["received_at"], box.zone),
         "from": box.names.get(row["authenticated_subject"], row["authenticated_subject"]),
         "mime": _clean(row["mime"]),  # as the sender's app gave it
         "size": row["size"],
@@ -857,7 +878,7 @@ def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if len(arrivals) > 1:  # #62: the document was sent more than once; each sending is the person's evidence
         record["arrivals"] = [
             {
-                "date": str(arrival["received_at"])[:10],
+                "date": day_of(arrival["received_at"], box.zone),
                 "from": box.names.get(arrival["authenticated_subject"], arrival["authenticated_subject"]),
                 "caption": _clean(arrival["caption"]),
             }
@@ -1017,9 +1038,10 @@ OF_A_SHARED_RECORD = (  # #739
     "line"
 )
 FAMILY_HAS_IT = (
-    "; the family's memory has this from the record already (fact:{key}: {said}). If that tells the same, say so and "
-    "ask whether to forget it there"
+    "; the family's memory has this from the record already ({said}). What of that tells the same is known to all: "
+    "then say so and ask whether to forget it there"
 )
+FAMILY_KNOWS = "; the family's memory has this already (fact:{key}: {said}): say so too"  # #1009
 STILL_SAID = (  # #944
     "; the family still reads it in {things}. Take just that out of each text now (plan with text, matter with title "
     "or notes: the words that are left as they are, nothing else changed); if that is refused or it is a thing's own "
@@ -1066,7 +1088,9 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     knowledge = _memory(box)
     source: RecordSource | MessageSource
     for_all = by_core = by_word = False
-    family_has: tuple[str, Said] | None = None
+    family_has: list[tuple[str, Said]] = []
+    had: sqlite3.Row | None = None
+    found = out_of_sight.Found()
     if "record" in params:
         row = _record(box, caller, params["record"])
         page = params.get("page", 1)
@@ -1093,8 +1117,9 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                  or any(tells(text, one) for text in (said.statement, said.quote))), None
             )  # fmt: skip
             if asked:
-                space = theirs
-                family_has = next(((key, one) for key, one in shared if said.told_by(one, at_a_guess=True)), None)
+                space, found = theirs, out_of_sight.look(box, caller, its, said, params.get("about"))
+                if not (found.told or found.again):
+                    family_has = found.left
             elif kept is not None and caller.background:
                 if caller.extraction is not None:  # what the family has of it already is not gone from the text
                     known = [
@@ -1126,6 +1151,14 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             for_all = knowledge.shared_in(str(caller.run_id), besides=params["statement"]) < SHARED_BY_WORD
         by_word = by_core and for_all
         by_core = by_core and not for_all
+        its_field = _field(params.get("field"), params.get("what"))
+        now = Said(params["statement"], params["quote"], its_field, params.get("value"), params.get("repeat"))
+        if not for_all and (private or by_core):
+            had = one_space.family_has(box, now, params.get("about"))
+        if by_core and had is not None:  # #1009: nothing is left to keep, and a second copy would be called a secret
+            was = {"statement": params["statement"], "quote": params["quote"], out_of_sight.TYPED: True}
+            same = {"status": "same", "fact": f"fact:{had['key']}", "version": had["version"], "space": "shared"}
+            return same if caller.background else same | {one_space.WAS: was}
         space = f"personal:{caller.person_id}" if private or by_core else "shared"
     try:
         done = knowledge.remember(
@@ -1144,6 +1177,21 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         )
     except Refused as exc:
         raise ToolRefused(str(exc)) from None
+    if done.status == "forgotten" and space != "shared" and params.get("private") and not caller.background:
+        try:  # #1039: they put it back, or forgot it, and now keep it to themselves again
+            knowledge.restore([space], caller.person_id, f"fact:{done.key}")
+        except Refused as exc:
+            raise ToolRefused(str(exc)) from None
+        done = Remembered("remembered", done.key, done.version)
+    if done.status == "older" and (found.told or found.again):  # nothing new is kept, so nothing goes for it
+        family_has, found = found.told + found.again + found.left, out_of_sight.Found()
+    if found.told:  # once theirs is kept, and before what the message wrote is looked at: now it is a secret
+        knowledge.keep_from_others(caller.person_id, [key for key, _ in found.told])
+    hid = [key for key, _ in found.told + found.again]
+    if done.status == "forgotten" and not caller.background and space == "shared":
+        keeper = knowledge.keeper(f"fact:{done.key}")
+        if keeper is not None and keeper != caller.person_id:  # no id of it for anybody else
+            return {"status": "forgotten", "space": "shared"}
     if for_all:
         knowledge.drop_own_copies(caller.person_id, done.key)
     answer: dict[str, Any] = {
@@ -1160,15 +1208,36 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         "remembered",
         "updated",
         "conflict",
+        "same",
     ):  # the person hears it was kept for them alone (I7)
         answer["say"] = "kept for this person alone: say so in the line"
-        if by_core and isinstance(source, MessageSource):
-            answer["say"] = KEPT_BY_CORE.format(message=source.message_id)
-    if external and space != "shared" and str(row["space_id"]) == "shared":
-        answer["say"] = OF_A_SHARED_RECORD
-        if family_has is not None:
-            answer["say"] += FAMILY_HAS_IT.format(key=family_has[0], said=family_has[1].statement)
-        answer["say"] += _still_said(box, caller, str(row["id"]), said)
+        if had is not None:  # no secret, wherever else the family reads it
+            answer["say"] += FAMILY_KNOWS.format(key=had["key"], said=had["statement"])
+        elif isinstance(source, MessageSource):
+            settled = one_space.settle(box, caller, done.key, [now, *knowledge.said(done.key)])
+            say = KEPT_BY_CORE.format(message=source.message_id) if by_core else answer["say"]
+            answer["say"] = one_space.line(settled, say, box)
+    if external and space != "shared" and found.givers:
+        answer["say"] = out_of_sight.given(box, found.givers)
+    elif external and space != "shared" and str(row["space_id"]) == "shared":
+        answer["say"] = OF_A_SHARED_RECORD if done.status != "older" else out_of_sight.OLDER
+        answer["say"] += out_of_sight.gone(box, found, said) if hid else ""
+        if found.typed is not None:  # in their own words once, not from the record: the family still knows it
+            answer["say"] += FAMILY_KNOWS.format(key=found.typed["key"], said=found.typed["statement"])
+            settled = one_space.Settled()
+        elif family_has:
+            answer["say"] += FAMILY_HAS_IT.format(
+                said="; ".join(f"fact:{key}: {one.statement}" for key, one in family_has)
+            )
+            settled = one_space.Settled()  # no secret, wherever the family reads it
+        else:
+            settled = one_space.settle(box, caller, done.key, [said])
+        still = _still_said(box, caller, str(row["id"]), said)  # after it: what it put right does not stand
+        answer["say"] += one_space.beside(settled, still, box) + still
+    if not caller.background:
+        answer[one_space.WAS] = {"statement": params["statement"], "quote": params["quote"]}
+        answer[one_space.WAS] |= {out_of_sight.TYPED: True} if isinstance(source, MessageSource) else {}
+        answer[one_space.WAS] |= {out_of_sight.HID: hid} if hid else {}
     return answer
 
 
@@ -1380,6 +1449,8 @@ def _week(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
 
 
 def _week_summary(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    if params["mode"] == "off":
+        matter_tools._not_by_a_mail(box, caller)  # #1051
     if box.week is None:
         raise ToolRefused("no week here")
     box.week.set_mode(caller.person_id, str(params["mode"]))
@@ -1561,10 +1632,20 @@ def _learn_habit(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     return {"status": "learned", "habit": f"habit:{habit}"}
 
 
+def _in_own_chat(box: ToolBox, caller: Caller) -> str | None:
+    """The person, when nobody else reads the chat the turn answers in."""
+    return caller.person_id if box.members.get(caller.chat_id) == caller.person_id else None
+
+
 def _recall(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     knowledge = _memory(box)
     person = caller.person_id if params.get("mine", False) else None
-    items = [_cleaned(item) for item in knowledge.recall(caller.spaces, about=params.get("about"), person=person)]
+    items = [
+        _cleaned(item)
+        for item in knowledge.recall(
+            caller.spaces, about=params.get("about"), person=person, viewer=_in_own_chat(box, caller)
+        )
+    ]
     for item in items:
         space = f"personal:{caller.person_id}" if item["kind"] == "habit" else _fact_space(box, item["id"])
         _disclose(box, caller, "recall", item["kind"], item["id"], space)
@@ -1653,24 +1734,42 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     undo = params.get("undo", False)
     if ("item" in params) == ("words" in params) or (undo and "words" in params):
         raise ToolRefused("give item or words, not both; undo takes the item")
+    if not undo:
+        matter_tools._not_by_a_mail(box, caller)  # #1051
     kind, _, key = str(params.get("item", "")).partition(":")
-    fact = knowledge.fact(["shared"], key) if kind == "fact" and not undo else None
+    kept_back = kind == "fact" and knowledge.keeper(params["item"]) == caller.person_id
+    read = knowledge.current if kept_back else knowledge.fact
+    fact = read(["shared"], key) if kind == "fact" and not undo else None
+    if kept_back and not undo and out_of_sight.hidden_now(box, caller, params):
+        return {"status": "hidden", "item": params["item"], "note": "it was out of the family's memory already"}
+    own = out_of_sight.own_copies(box, caller, params["item"]) if kept_back else []
+    copies = ", and they keep no copy apart" if own else ""
+    if kept_back and undo and (row := knowledge.current(["shared"], key)) is not None:
+        newer = knowledge.newer(row) if row["conflict_with"] is None else None
+        if newer is not None and out_of_sight.same_value(box, params["item"], newer):
+            knowledge.drop_own(caller.person_id, own)
+            return {"status": "same", "item": params["item"], "say": out_of_sight.KNOWN.format(own=copies)}
     try:
         if "words" in params:
             params = params | {"item": _forget_words(box, caller, params["words"])}
         elif undo and params["item"].startswith("words:") and box.forgetting is not None:
             with transaction(box.conn):
                 box.forgetting.undo_words(params["item"], caller.person_id)
+        elif undo:
+            knowledge.restore(caller.spaces, caller.person_id, params["item"], own=own)
         else:
-            (knowledge.restore if undo else knowledge.forget)(caller.spaces, caller.person_id, params["item"])
+            knowledge.forget(caller.spaces, caller.person_id, params["item"])
     except Refused as exc:
-        raise ToolRefused(str(exc)) from None
+        other = kept_back and undo and str(exc) == "another value is current now"
+        raise ToolRefused(out_of_sight.NEWER if other else str(exc)) from None
     if undo:
-        return {"status": "restored", "item": params["item"]}
+        back = {"say": out_of_sight.BACK.format(own=copies)}
+        return {"status": "restored", "item": params["item"]} | (back if kept_back else {})
     done = {
         "status": "hidden",
         "item": params["item"],
-        "note": "out of use from now on; the notes are cleaned in the background",
+        "note": "out of use from now on; the notes are cleaned in the background"
+        + (out_of_sight.OWN.format(items=", ".join(f"fact:{each}" for each in own)) if own else ""),
     }
     if fact is not None and fact["source_kind"] == "record":
         said = Said(*(fact[one] for one in ("statement", "quote", "field_kind", "field_value", "repeat")))
@@ -2039,7 +2138,7 @@ TOOLS: tuple[Tool, ...] = (
             },
             "not_a_document": {
                 "type": "boolean",
-                "description": "Its pages show people, places or things, and the person's words ask for no document "
+                "description": "No two are pages of one paper, and the person does not ask for a PDF "
                 "(little text is no sign; when unsure, make the PDF): the draft closes, an order opens it again",
             },
         },
@@ -2264,6 +2363,7 @@ TOOLS: tuple[Tool, ...] = (
         (),
         _forget,
         removes=lambda params: not params.get("undo", False),
+        along=lambda box, caller, params: out_of_sight.hidden_now(box, caller, params),
     ),
 )
 
@@ -2273,4 +2373,4 @@ def specs(tools: Iterable[Tool] | None = None) -> list[dict[str, Any]]:
     return [tool.spec() for tool in {tool.name: tool for tool in (TOOLS if tools is None else tools)}.values()]
 
 
-from . import matter_tools  # noqa: E402  (it builds on the names above and adds its tools to TOOLS, #286)
+from . import matter_tools, one_space, out_of_sight  # noqa: E402  (they build on the names above, and `matter_tools` adds its tools to TOOLS, #286)

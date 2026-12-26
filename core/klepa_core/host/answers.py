@@ -67,6 +67,7 @@ class QuickAnswers:
         self.queue = queue  # a press reaches the model as the person's message
         self.clock = clock
         self._offered: dict[tuple[int, int], tuple[float, list[str], str]] = {}
+        self._cores: dict[tuple[int, int], tuple[float, list[str], str]] = {}  # and what Core itself offers there
         # the last message OpenClaw sent into a chat after this one (ingress.read_last_sent); None: it is the last
         self.sent_after: Callable[[int, int], int | None] = lambda chat, message: None
 
@@ -75,6 +76,20 @@ class QuickAnswers:
         self._offered[(chat_id, reply_to)] = (self.clock(), checked(labels), run)
         self._forget_stale()
 
+    def offer_own(self, chat_id: int, reply_to: int, label: str, run: str) -> None:
+        """Core's own button under this run's answer (#1039), after those of the model, which cannot take it back."""
+        self._cores[(chat_id, reply_to)] = (self.clock(), checked([label]), run)
+        self._forget_stale()
+
+    def _due(self, key: tuple[int, int]) -> tuple[float, list[str], str] | None:
+        """What goes under the answer to this message, the last run's when two made an offer."""
+        offer, own = self._offered.get(key), self._cores.get(key)
+        if offer is None or own is None:
+            return offer or own
+        if offer[2] != own[2]:
+            return max(offer, own, key=lambda one: one[0])
+        return min(offer[0], own[0]), list(dict.fromkeys(offer[1] + own[1])), own[2]
+
     def take_back(self, chat_id: int, reply_to: int, run: str) -> None:
         """What this run offered under its answer to this message no longer fits it (#789)."""
         offer = self._offered.get((chat_id, reply_to))
@@ -82,9 +97,9 @@ class QuickAnswers:
             del self._offered[(chat_id, reply_to)]
 
     def _forget_stale(self) -> None:
-        stale = [key for key, (at, _, _) in self._offered.items() if self.clock() - at > OFFER_SECONDS]
-        for key in stale:
-            del self._offered[key]
+        for offers in (self._offered, self._cores):
+            for key in [key for key, (at, _, _) in offers.items() if self.clock() - at > OFFER_SECONDS]:
+                del offers[key]
 
     def answered_by(
         self, chat_id: int, reply_to: int, run: str, sent_message_id: int | None, in_parts: bool = False
@@ -93,7 +108,7 @@ class QuickAnswers:
         stays for that one's own answer (#383): an answer of a dead gateway may be told of after the second run's
         offer. `in_parts`: it may have gone as several messages, and OpenClaw names the first."""
         self._forget_stale()
-        offer = self._offered.get((chat_id, reply_to))
+        offer = self._due((chat_id, reply_to))
         if offer is None or offer[2] != run:
             return False
         if in_parts and sent_message_id is not None and not self._others_answer(chat_id, run, offer[0]):
@@ -116,9 +131,11 @@ class QuickAnswers:
         by the edit's key. Without its id there is nothing to put them on: a later part may bring one."""
         if sent_message_id is None:
             return False
-        offer = self._offered.pop((chat_id, reply_to), None)
+        offer = self._due((chat_id, reply_to))
         if offer is None:
             return False
+        for offers in (self._offered, self._cores):
+            offers.pop((chat_id, reply_to), None)
         buttons, markup = self._keyboard(offer[1])
         key = f"{ATTACHED}{chat_id}:{sent_message_id}"
         self.outbox.enqueue_unbutton(key, chat_id, sent_message_id, markup)

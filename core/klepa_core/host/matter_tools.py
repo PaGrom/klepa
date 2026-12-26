@@ -53,7 +53,7 @@ from ..reminders import (
 )
 from ..still_says import only_without_it
 from ..week import taken_off
-from . import tools
+from . import one_space, tools
 from .messages import session_start
 from .served import clean
 from .tools import REPEAT_SCHEMA, Caller, Tool, ToolBox, ToolRefused, _record
@@ -618,12 +618,7 @@ def _item_seen_by(box: ToolBox, caller: Caller, item: int) -> str:
     if _in_family(box, row):
         return FAMILY
     reminders = _reminders(box)
-    people = {person for person in reminders.members if matters.item_visible(box.conn, person, row)}
-    for reminder in reminders.on_item(item, ("active", "done")):  # one that came may come again until ✅
-        people.update(json.loads(reminder["recipients"]))
-    for asked in reminders.waiting(item):
-        people.update(asked["recipients"])
-    others = sorted(people - {caller.person_id})
+    others = one_space.others_reading(box, caller, row)
     return f"{ALONE_TOO}, and {', '.join(reminders.names(others))} too" if others else ALONE
 
 
@@ -655,19 +650,26 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if title is not None and not 0 < len(title) <= matters.TITLE_CHARS:
         raise ToolRefused(f"title: one line of at most {matters.TITLE_CHARS} characters")
     if notes is not None and len(notes) > matters.NOTES_CHARS:
-        raise ToolRefused(f"notes: at most {matters.NOTES_CHARS} characters; keep them short and current")
+        shorter = NO_ROOM if "id" in params and _read_mail(box, caller) else "keep them short and current"
+        raise ToolRefused(f"notes: at most {matters.NOTES_CHARS} characters; {shorter}")
     records = [str(item) for item in params.get("records", [])]
     now, own = box.clock(), None
     alone: int | None = None
+    before: list[str] | None = None  # what the family read there, for `one_space`
+    told: list[str] = []
     with transaction(box.conn):
         if "id" in params:
             row = _matter_row(box, caller, params["id"])
             _keeps_private(caller, params, row["space_id"] == "shared")
             if _named_meanwhile(box, caller, row, params["id"]):
                 title = notes = None
+            _saved_stays(box, caller, str(row["title"]), title)
+            _saved_stays(box, caller, str(row["notes"]), notes)
             written = title not in (None, row["title"]) or notes not in (None, row["notes"])
             if row["space_id"] == "shared" and written:
                 _keeps_words(caller)
+                one_space.keep_out_of(box, caller, int(row["id"]), f"{title or ''}\n{notes or ''}")
+                before = [str(row["title"]), str(row["notes"])]
             matter, space = int(row["id"]), str(row["space_id"])
             if params.get("close"):
                 _not_by_a_mail(box, caller)
@@ -684,6 +686,8 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             space = f"personal:{caller.person_id}" if params.get("private") else "shared"
             if caller.filing is not None:
                 space = caller.filing[2]  # the record's space, whatever was passed (R2.8)
+            elif space == "shared" and (told := one_space.told_by(box, caller, f"{title}\n{notes or ''}", "")):
+                space = f"personal:{caller.person_id}"
             found = matters.same_title(box.conn, space, title)
             if found is not None:
                 return {"status": "already there", "id": f"m{found}", "seen_by": _seen_by(space),
@@ -701,6 +705,8 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             alone = _filed_alone(box, caller, space, linked, now)
             if alone is not None:
                 matter = alone
+                taken = box.conn.execute("SELECT title, notes FROM matter WHERE id = ?", (matter,)).fetchone()
+                before = [str(taken["title"]), str(taken["notes"])]
                 matters.update_matter(box.conn, matter, title=title, notes=notes, now=now)
                 matters.by_a_person(box.conn, matter)
             else:
@@ -713,15 +719,20 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             matters.link_record(box.conn, matter, record, caller.person_id, now)
         if alone not in (None, matter):
             matters.join(box.conn, alone, matter, now)
-    answer = {"status": status, "id": f"m{matter}", "seen_by": _seen_by(space)}
+    answer: dict[str, Any] = {"status": status, "id": f"m{matter}", "seen_by": _seen_by(space)}
     if alone is not None:
         answer["note"] = ONE_THING
     if status == "made" and caller.filing is None:
         answer["say"] = SAY_WHO_SEES
         if own is not None:
             answer["private_one"] = f"m{own}"
+        if told:
+            answer["say"] = one_space.THEIRS_TOO.format(words=one_space.quoted(told))
     elif space != "shared" and params.get("private") is False:
         answer["say"] = STAYS_ALONE
+    if caller.filing is None and space == "shared" and (status == "made" or before is not None):
+        there = box.conn.execute("SELECT title, notes FROM matter WHERE id = ?", (matter,)).fetchone()
+        answer[one_space.WAS] = {"made": status == "made" and before is None, "before": before, "written": list(there)}
     return answer
 
 
@@ -1390,6 +1401,11 @@ KEPT = (
     "Left as it is: a person, or a paper that came later, has changed this since the record came. That is no fault: go "
     "on with the rest, make no second one, and say nothing of it"
 )
+GIVEN_BEFORE = (
+    "Nothing added: this record gave things of this name before: {given}. Whatever is done, dropped or changed of them "
+    "stays so. If the record names one more, which is none of these, call again with again: true; else go on with the "
+    "rest, and say nothing of it"
+)
 # what `plan` says of a thing itself, the fact its day follows too: not where it belongs, nor a bill's month
 SAYS = frozenset({"text", "date", "until", "time", "part", "repeat", "todo", "kind", "remind", "nudge", "in_summary",
                   "fact"})  # fmt: skip
@@ -1429,6 +1445,49 @@ def _left_as_it_is(box: ToolBox, caller: Caller, row: sqlite3.Row, params: dict[
             matters.update_item(box.conn, item, box.clock(), matter_id=int(matter["id"]))
     answer: dict[str, Any] = {"status": "kept", "id": f"i{item}", "say": KEPT}
     return answer | _period_filed(box, caller, item, params)
+
+
+def _made_before(
+    box: ToolBox, caller: Caller, params: dict[str, Any], text: str, day: date | None, rule: Rule, clock: _Clock | None
+) -> dict[str, Any] | None:  # fmt: skip
+    """#1013: a silent filing makes a thing anew that the same paper gave once, for this very day and hour, and that is
+    done or dropped, or that somebody changed since. For another hour of that day it may be one the paper was not read
+    to give: the answer names what it gave, and `again` adds it."""
+    if caller.filing is None or caller.filing[3]:
+        return None
+    on, at = "" if day is None else day.isoformat(), f"{clock.at:%H:%M}" if clock is not None and clock.exact else ""
+    here = [one for one in matters.given_by(box.conn, caller.filing[1], text) if one.on(on, rule)]
+    newer = {int(one.row["id"]): _said_since(box, caller, one.row) for one in here}
+    touched = [one for one in here if one.row["state"] != "open" or newer[int(one.row["id"])] is not None]
+    same = [one for one in here if one.at(on, at)]
+    if not touched or any(one not in touched for one in same) or (params.get("again") and not same):
+        return None  # new, or there already
+    seen = [
+        one for one in same if one.row["state"] == "open" and matters.item_visible(box.conn, caller.person_id, one.row)
+    ]
+    if seen:
+        item = int(seen[0].row["id"])
+        kept: dict[str, Any] = _left_as_it_is(box, caller, seen[0].row, params, newer[item] or "")
+        return kept
+    item = int((same or touched)[0].row["id"])
+    _left(box, item, newer[item], SAYS & params.keys())
+    if same:
+        return {"status": "kept", "say": KEPT}
+    return {
+        "status": "kept",
+        "say": GIVEN_BEFORE.format(given="; ".join(dict.fromkeys(_gave(box, caller, one) for one in here))),
+    }
+
+
+def _gave(box: ToolBox, caller: Caller, one: matters.Given) -> str:
+    """The day and hour the paper gave, and where the thing is by now, for who may see it."""
+
+    def when(day: str, hour: str) -> str:
+        return (day or "no day") + (f" at {hour}" if hour else "")
+
+    gave, now = when(one.day, one.hour), when(one.row["on_date"] or "", one.row["at_time"] or "")
+    seen = now != gave and matters.item_visible(box.conn, caller.person_id, one.row)
+    return f"{gave} (now on {now})" if seen else gave
 
 
 def _period_filed(box: ToolBox, caller: Caller, item: int, params: dict[str, Any]) -> dict[str, Any]:
@@ -1618,6 +1677,18 @@ def _no_day_in_text(caller: Caller, text: str, days: Collection[date | None], cl
 
 
 def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    before = one_space.item_there(box, caller, params.get("id"))
+    answer = _planned(box, caller, params)
+    if caller.filing is not None or answer.get("status") not in ("planned", "changed") or "id" not in answer:
+        return answer
+    answer = one_space.of_a_loose_one(box, caller, answer)
+    was = {"made": False} | answer.get(one_space.WAS, {})
+    return answer | {
+        one_space.WAS: was | {"before": before, "written": one_space.item_there(box, caller, answer["id"])}
+    }
+
+
+def _planned(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if "id" in params:
         return _changed(box, caller, params)
     reminders = _reminders(box)
@@ -1643,9 +1714,15 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if caller.filing is not None:
         space = _filing_space(caller, matter)
         private = space != "shared"
+    elif matter is not None and space == "shared":
+        bound = None if fact is None else fact[0]
+        one_space.keep_out_of(box, caller, int(matter["id"]), text, day=day, fact=bound)
     entries = _entries(box, caller, list(params.get("remind", [])), rule, day, clock, todo)
     if day is None and rule.kind != "once":
         raise ToolRefused(REPEAT_UNDATED)
+    made = _made_before(box, caller, params, text, day, rule, clock)
+    if made is not None:
+        return made
     now_only = caller.filing is None and rule.kind == "once" and bool(entries) and all(entry.now for entry in entries)
     if now_only:  # #800: one message sends each person one
         already, served = _sent_now(box, caller, text)
@@ -1765,6 +1842,8 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                                "matter": None if matter is None else f"m{matter['id']}"}  # fmt: skip
     if matter is not None or params.get("private") or (once_more is not None and private):
         planned["seen_by"] = _item_seen_by(box, caller, item)
+    if caller.filing is None:
+        planned[one_space.WAS] = {"made": True}
     if "period" in params:  # bills PR 2a: the period a document gave
         placed = planned["period"] = _period(box, caller, item, params["period"])
         if added is not None and placed.get("status") in ("adopted", "added"):
@@ -2164,6 +2243,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if silenced or (row["nudge"] and params.get("nudge") is False):
         _not_by_a_mail(box, caller)  # open and silent is as good as closed
     text = str(params.get("text") or row["text"]).strip()
+    _saved_stays(box, caller, str(row["text"]), text)
     rule = Rule.from_json(row["rule"]) if row["rule"] else Rule("once")
     new_rule: Rule | None = None  # another repeat: every reminder takes it in place (#597)
     if "repeat" in params:
@@ -2201,6 +2281,14 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if caller.filing is not None and matter is not None:
         _filing_space(caller, matter)
     fact = _deadline_fact(box, caller, params["fact"]) if "fact" in params else None
+    there_now = _in_family(box, row)
+    into = row["matter_id"] if matter is None else matter["id"]
+    if caller.filing is None and (there_now if matter is None else matter["space_id"] == "shared"):
+        moves_in = not there_now or matter is not None
+        one_space.keep_out_of(
+            box, caller, None if into is None else int(into), text, "" if not there_now else str(row["text"]),
+            day=day if moves_in or day != old_day else None, fact=None if fact is None else fact[0],
+        )  # fmt: skip
     if new_rule is not None and day is not None and until is not None:
         today = reminders.zone_now().date()
         if occurrence_for(new_rule, day, 0, max(day, today)) > until:
@@ -2405,6 +2493,9 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         # a paper's month of a bill is no word of the bill itself, nor is its kind or its place
         if caller.filing is not None and (GIVES & params.keys() or not same_text):
             _said_by(box, caller, item)
+        if caller.filing is not None:
+            given = [at for at in ("on_date", "at_time") if fields.get(at, row[at]) != row[at]]
+            matters.moved_by_filing(box.conn, caller.filing[0], item, given)
         if not_theirs:  # so another time of it is not theirs to set either
             box.conn.execute(
                 "UPDATE reminder SET run_id = NULL WHERE item_id = ? AND run_id NOT LIKE 'move:%'", (item,)
@@ -3038,6 +3129,60 @@ def _not_by_a_mail(box: ToolBox, caller: Caller) -> None:
         raise ToolRefused(
             "This turn has read their mail or the like, and a letter closes, removes and silences nothing. Say what it "
             "says and ask whether to do it: their next message decides."
+        )
+
+
+NO_ROOM = "no line may be left out in this turn, so put the new one there as an item: plan with matter, without a date"
+_EDGES = " \t-*\u2022\u2013\u2014.,:;!()[]~\u2610\u2611\u2612\u2705\u2714\u2713\u274c\ufe0f"
+_TICKED = re.compile(r"[\u2611\u2612\u2705\u2714\u2713\u274c]|\[\w\]|~~")
+_ADDRESS = re.compile(r"://|\.\w.*[/?#]")
+
+
+def _saved_word(word: str) -> str:
+    """A word without what stands around it. An address stays to the letter: one sign makes it another site."""
+    if _ADDRESS.search(word) is None:
+        return word.strip(_EDGES).casefold()
+    word = word.lstrip("(<[\"'\u00ab\u201c").rstrip(".,;:>\"'\u00bb\u201d")
+    return word[:-1] if word.endswith(")") and "(" not in word else word
+
+
+def _line_words(line: str) -> list[str]:
+    return [found for word in unicodedata.normalize("NFC", line).split() if (found := _saved_word(word))]
+
+
+def _stands_in(old: str, new: str) -> bool:
+    """A saved line is still there: its words in their order within one line, which nothing marks as done anew."""
+    was, there = _line_words(old), _line_words(new)
+    return any(there[at : at + len(was)] == was for at in range(len(there) - len(was) + 1)) and (
+        len(_TICKED.findall(new)) <= len(_TICKED.findall(old))
+    )
+
+
+def _left_out(old: str, new: str) -> str | None:
+    """A saved line the new text lacks. Each needs a line of its own ("bread" is not kept by "rye bread"): the longest
+    is looked for first, and takes the shortest that holds it."""
+    free = sorted(new.splitlines(), key=lambda line: len(_line_words(line)))
+    for line in sorted(old.splitlines(), key=lambda line: len(_line_words(line)), reverse=True):
+        if not _line_words(line):
+            continue
+        its = next((one for one in free if _stands_in(line, one)), None)
+        if its is None:
+            return line
+        free.remove(its)
+    return None
+
+
+def _saved_stays(box: ToolBox, caller: Caller, old: str, new: str | None) -> None:
+    """#1051: these texts are written whole, so a letter could have a part left out or changed. In the turn that read
+    one, words may only be added to what is saved (`_not_by_a_mail`)."""
+    if new is None or new == old or not _read_mail(box, caller):
+        return
+    if (line := _left_out(old, new)) is not None:
+        raise ToolRefused(
+            f"This turn has read their mail or the like, so what is saved stays as it is: {clean(line)!r} is left out "
+            "or changed. Words may only be added: call again with all that was there, or without this text if only "
+            "something else changes. If words are to go or to change, say which, and that they can write so: their "
+            "next message decides."
         )
 
 

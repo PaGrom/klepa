@@ -17,12 +17,14 @@ from klepa_core.called import (
 )
 from klepa_core.host.tools import _stems, names, same_but_for_the_time
 from klepa_core.kept import day_word, span, timeless, times
+from klepa_core.knowledge import Said
 from klepa_core.locale import available_locales, load_locale
 from klepa_core.modules.bundle import read_bundle
 from klepa_core.modules.card import Card
 from klepa_core.modules.desk import SHIPPED, ships
 from klepa_core.search import find, index_names, index_pages
 from klepa_core.spaces import is_private_caption
+from klepa_core.still_says import gives_away
 from test_moved_by_a_filing import filing, texts, there
 from test_notice_after_chat import chat  # noqa: F401  (fixture)
 from test_plan_tools import box, mem  # noqa: F401  (fixtures)
@@ -1078,3 +1080,29 @@ def test_the_line_of_a_move_says_the_day_once(chat, code, line):  # noqa: F811
     chat.notices.locale = load_locale(code)
     filing(chat, {"id": visit, "date": "2027-02-05", "text": "Приём у стоматолога, кабинет 12. Взять карту"}, said=None)
     assert [text for _, text in texts(chat)] == [line]
+
+
+@pytest.mark.parametrize(
+    ("statement", "quote", "text", "before", "found"),
+    [
+        ("Нора дарит кольцо на день рождения", "дарю кольцо на день рождения", "Подарок: с кольцом", "", ["кольцом"]),
+        ("Нора дарит мяч на день рождения", "дарю мяч на день рождения", "Подарок: мяч", "", ["мяч"]),
+        ("Нора дарит мяч Феликсу", "дарю Феликсу мяч", "Купить Феликсу торт, и ещё свечи", "", []),
+        ("Котёл обслуживали 22 декабря", "котёл обслуживали 22 декабря", "Последнее ТО: 22 декабря", "Котёл", ["22"]),
+        ("Котёл обслуживали 22 декабря", "котёл обслуживали 22 декабря", "Вынести мусор 22 декабря", "Дом", []),
+        ("Я держу ключ дома", "держу ключ дома", "Домофон сломан", "", []),
+        ("Нора дарит кольцо", "дарю кольцо", "Выбрать из трёх колец", "", ["колец"]),
+        ("Нора дарит шапку", "подарю шапку", "Магазин шапок", "", ["шапок"]),
+        ("Нора дарит чашки", "подарю чашки", "Набор чашек", "", ["чашек"]),
+        ("Нора дарит лодку", "подарю лодку", "Прокат лодок", "", ["лодок"]),
+        ("Нора дарит мяч", "подарю мяч", "Игра с мячом", "", ["мячом"]),
+        ("Нора дарит ТВ", "подарю ТВ", "Место для тв", "", ["тв"]),
+        ("Надо добавить соль, скоро", "добавь мою соль скоро", "Добавь хлеб, скоро", "", []),
+        ("Нора дарує каблучку", "дарую каблучку на день народження", "Подарунок: каблучка", "", ["каблучка"]),
+        ("Nora poklanja prsten", "poklanjam prsten za rođendan", "Poklon: prsten", "", ["prsten"]),
+        ("Нора поклања прстен", "поклањам прстен за рођендан", "Поклон: прстен", "", ["прстен"]),
+    ],
+)
+def test_the_words_that_give_a_kept_fact_away(statement, quote, text, before, found):
+    """#1009: in every language a family writes in."""
+    assert gives_away(text, before, Said(statement, quote), ("Нора", "Феликс", "Nora")) == found

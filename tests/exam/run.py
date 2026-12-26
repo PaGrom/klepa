@@ -96,6 +96,7 @@ class Exam:
     used: list[dict[str, float]] = field(default_factory=list)  # the plan's windows, before and after each try
     stopped: str | None = None
     costs: list[dict[str, float]] = field(default_factory=list)  # of the plan's windows, in points, by each try
+    began: dict[str, float] = field(default_factory=dict)  # what was used when the try before began
 
     async def run(self, dialogues: list[Dialogue]) -> bool:
         self.results = [Result(dialogue) for dialogue in dialogues]
@@ -131,9 +132,8 @@ class Exam:
                 self.home, language=self.language, clock=dialogue.clock, model=self.model, turn=self.turn
             ) as made:
                 real = isinstance(self.model, str)
-                before = await made.usage() if real else {}
                 if real:
-                    self._usage(before)
+                    self._usage(await made.usage())
                 player = Player(dialogue, made, self.budget)
                 try:
                     played = await player.play()
@@ -150,10 +150,7 @@ class Exam:
                 finally:
                     one.chat = player.chat(PEOPLE.get(self.language, PEOPLE["en"]))
                     if real:
-                        self.used.append(left := await made.usage())
-                        self.costs.append(
-                            {name: max(0.0, left[name] - before[name]) for name in left if name in before}
-                        )
+                        self.used.append(await made.usage())
         except Exception as exc:
             one.broke = f"stopped: {exc}" if isinstance(exc, Stopped) else f"{type(exc).__name__}: {exc}"
             raise
@@ -171,6 +168,11 @@ class Exam:
                 one.judged = judge(truth, one.chat, self.ask)
 
     def _usage(self, used: dict[str, float]) -> None:
+        """The gateway's number has not moved yet right after a dialogue: what one took is counted from its start to the
+        next one's. The last one's is not known. A window that began anew meanwhile (its number fell) tells nothing."""
+        if cost := {name: used[name] - was for name, was in self.began.items() if used.get(name, -1.0) >= was}:
+            self.costs.append(cost)
+        self.began = used
         self.used.append(used)
         most = {name: max(cost.get(name, 0.0) for cost in self.costs) for name in used} if self.costs else {}
         may_go_on(used, self.most_used, most)
@@ -193,7 +195,7 @@ def report(exam: Exam, build: str, model: str) -> str:
             costs = [cost[name] for cost in exam.costs if name in cost]
             if costs:
                 each = f"{sum(costs) / len(costs):.1f} points of it on average, {max(costs):.0f} at most"
-                lines.append(f"- {name}: a dialogue took {each} ({len(costs)} played).")
+                lines.append(f"- {name}: a dialogue took {each} ({len(costs)} counted).")
     elif exam.used:
         lines += ["", "The gateway could not say how much of the account's limits is used."]
     everything = [pace for result in exam.results for one in result.tries for pace in one.paces]

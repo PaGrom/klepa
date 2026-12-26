@@ -142,6 +142,8 @@ class Said:
         )
 
 
+KEPT_AND_FORGOTTEN = "kept, forgotten"  # by who kept it, later: out of their own notes too
+KEPT = "kept"  # a hide's detail in the privacy journal: kept from the others, not forgotten (#1039)
 TELLING_DIGITS = 4  # a number this long is seldom another one by chance
 Status = Literal["remembered", "updated", "same", "conflict", "older", "forgotten"]
 
@@ -600,6 +602,33 @@ class Knowledge:
                 return found
         return None
 
+    def known_to_all(self, statement: str, about: str | None, kind: str | None, value: str | None) -> list[sqlite3.Row]:
+        """#1009: what the whole family may have already of this: the same words, or the same field and value of the
+        same thing."""
+        found = []
+        wanted, name = normalize(statement), None if about is None else normalize(about)
+        for row in self.conn.execute(
+            "SELECT f.*, e.name AS about, e.aliases FROM fact f LEFT JOIN entity e ON e.id = f.entity_id "
+            "WHERE f.space_id = 'shared' AND f.superseded_by IS NULL AND f.status != 'hidden' "
+            "AND f.conflict_with IS NULL ORDER BY f.id"
+        ):
+            names = [] if row["about"] is None else [str(row["about"]), *json.loads(row["aliases"] or "[]")]
+            same = name is not None and kind is not None and kind == row["field_kind"]
+            same = same and name in [normalize(one) for one in names]
+            same = same and _value_key(value, kind) == _value_key(row["field_value"], kind)
+            if same or (normalize(row["statement"]) == wanted and value in (None, row["field_value"])):
+                found.append(row)
+        return found
+
+    def said(self, key: str) -> list[Said]:
+        """The fact as it stands."""
+        rows = self.conn.execute(
+            "SELECT statement, quote, field_kind, field_value, repeat FROM fact WHERE key = ? "
+            "AND superseded_by IS NULL",
+            (key,),
+        ).fetchall()
+        return [Said(*row) for row in rows]
+
     def _insert_fact(
         self,
         key: str,
@@ -686,31 +715,37 @@ class Knowledge:
 
     # ---- reading ----------------------------------------------------------------------------------------------------
     def recall(
-        self, spaces: Sequence[str], *, about: str | None = None, person: str | None = None, limit: int = 30
-    ) -> list[dict[str, Any]]:
+        self, spaces: Sequence[str], *, about: str | None = None, person: str | None = None, limit: int = 30,
+        viewer: str | None = None,
+    ) -> list[dict[str, Any]]:  # fmt: skip
+        """`viewer`: who reads it in their own chat; nobody else is shown their words (`_words`)."""
         rows = self._current(spaces)
         if about is not None:
             stems = [normalize(word) for word in _WORD.findall(about)]
             rows = [row for row in rows if self._matches(row, stems)]
-        items = [self._fact_item(row) for row in rows[:limit]]
+        items = [self._fact_item(row, viewer) for row in rows[:limit]]
         if person is not None:
-            items += [self._habit_item(row) for row in self.habits(person)]
+            items += [self._habit_item(row, viewer) for row in self.habits(person)]
         return [item | {"since": self._date(item["since"])} for item in items]
 
     def _date(self, at: float) -> str:
         return datetime.fromtimestamp(at, self.zone).date().isoformat()
 
-    def facts_matching(self, spaces: Sequence[str], stems: Sequence[str], limit: int) -> list[dict[str, Any]]:
+    def facts_matching(
+        self, spaces: Sequence[str], stems: Sequence[str], limit: int, *, viewer: str | None = None
+    ) -> list[dict[str, Any]]:
         wanted = [normalize(stem) for stem in stems if stem.strip()]
         if not wanted:
             return []
-        found = [self._fact_item(row) for row in self._current(spaces) if self._matches(row, wanted, prefix=True)]
+        rows = [row for row in self._current(spaces) if self._matches(row, wanted, prefix=True)]
+        found = [self._fact_item(row, viewer) for row in rows]
         return [item | {"since": self._date(item["since"])} for item in found[:limit]]
 
     def _current(self, spaces: Sequence[str]) -> list[sqlite3.Row]:
         marks = ", ".join("?" * len(spaces))
         return self.conn.execute(
-            "SELECT f.*, e.name AS entity_name, e.aliases AS entity_aliases, c.key AS conflict_key FROM fact f "
+            "SELECT f.*, e.name AS entity_name, e.aliases AS entity_aliases, c.key AS conflict_key, "
+            "r.space_id AS record_space FROM fact f LEFT JOIN evidence r ON r.id = f.source_evidence_id "
             "LEFT JOIN entity e ON e.id = f.entity_id LEFT JOIN fact c ON c.id = f.conflict_with "
             f"WHERE f.superseded_by IS NULL AND f.status != 'hidden' AND f.space_id IN ({marks}) "
             "ORDER BY f.created_at DESC, f.id DESC",
@@ -730,7 +765,26 @@ class Knowledge:
         return bool(forms) and all(each and any(form in text for form in each) for each in forms)
 
     @staticmethod
-    def _fact_item(row: sqlite3.Row) -> dict[str, Any]:
+    def _words(quote: str, may_read: bool) -> dict[str, str]:
+        """#1028: the one way a quote is shown: whole, or not at all. One sentence may hold a thing for the family and
+        one for its speaker, and a part of it may say what the whole does not ("Otto pays - no, Felix")."""
+        return {"quote": quote} if may_read else {}
+
+    def _told_by_quote(self, row: sqlite3.Row, viewer: str | None) -> bool:
+        """#1039: whether the words this fact of a family record stands on hold what somebody else keeps to themselves
+        from that record. The record itself is the family's to open; the memory does not say it."""
+        if row["space_id"] != "shared":
+            return False
+        its = Said("", row["quote"])
+        own = self.conn.execute(
+            "SELECT statement, quote, field_kind, field_value, repeat FROM fact WHERE source_kind = 'record' "
+            "AND source_evidence_id = ? AND space_id NOT IN ('shared', ?) AND superseded_by IS NULL "
+            "AND status != 'hidden'",
+            (row["source_evidence_id"], f"personal:{viewer}"),
+        ).fetchall()
+        return any(Said(*one).told_by(its, at_a_guess=False) for one in own)
+
+    def _fact_item(self, row: sqlite3.Row, viewer: str | None) -> dict[str, Any]:
         source: dict[str, Any]
         if row["migrated_from"] is not None:
             source = {"migrated": row["migrated_from"]}
@@ -739,20 +793,25 @@ class Knowledge:
         else:
             source = {"chat": row["source_chat_id"], "message": row["source_message_id"]}
         conflict = None if row["conflict_key"] is None else f"fact:{row['conflict_key']}"
+        if row["source_kind"] == "record":  # who may open the record may read of it
+            may_read = (row["record_space"] == "shared" and not self._told_by_quote(row, viewer)) or (
+                viewer is not None and row["record_space"] == f"personal:{viewer}"
+            )
+        else:
+            may_read = viewer is not None and viewer == row["created_by"]
         return {
             "kind": "fact",
             "id": f"fact:{row['key']}",
             "statement": row["statement"],
             "about": row["entity_name"],
             "source": source,
-            "quote": row["quote"],
+            **self._words(row["quote"], may_read),
             "status": row["status"],
             "since": row["created_at"],
             "conflict": conflict,
         }
 
-    @staticmethod
-    def _habit_item(row: sqlite3.Row) -> dict[str, Any]:
+    def _habit_item(self, row: sqlite3.Row, viewer: str | None) -> dict[str, Any]:
         return {
             "kind": "habit",
             "id": f"habit:{row['id']}",
@@ -761,7 +820,7 @@ class Knowledge:
             "source": {"migrated": row["migrated_from"]}
             if row["migrated_from"] is not None
             else {"chat": row["source_chat_id"], "message": row["source_message_id"]},
-            "quote": row["quote"],
+            **self._words(row["quote"], viewer == row["person_id"]),
             "status": row["status"],
             "since": row["created_at"],
             "conflict": None,
@@ -771,8 +830,38 @@ class Knowledge:
     def forget(self, spaces: Sequence[str], person: str, item: str) -> None:
         self._set_hidden(spaces, person, item, hidden=True)
 
-    def restore(self, spaces: Sequence[str], person: str, item: str) -> None:
-        self._set_hidden(spaces, person, item, hidden=False)
+    def restore(self, spaces: Sequence[str], person: str, item: str, *, own: Collection[str] = ()) -> None:
+        """`own`: the person's own copies of it, by their keys, which go when the family has it again (#1039)."""
+        with transaction(self.conn):
+            self._hide(spaces, person, item, hidden=False)
+            self._drop_own(person, own)
+
+    def drop_own(self, person: str, own: Collection[str]) -> None:
+        with transaction(self.conn):
+            self._drop_own(person, own)
+
+    def _drop_own(self, person: str, own: Collection[str]) -> None:
+        for key in own:
+            self.conn.execute(
+                "UPDATE fact SET status = 'hidden' WHERE key = ? AND space_id = ? AND superseded_by IS NULL",
+                (key, f"personal:{person}"),
+            )
+            self.events.log("memory_hidden", {"item": f"fact:{key}", "reason": "shared"})
+
+    def keep_from_others(self, person: str, keys: Collection[str]) -> None:
+        """#1039: these facts of the family's leave its memory, for this person keeps what they tell to themselves. The
+        notes and the talk of that person alone keep it."""
+        with transaction(self.conn):
+            for key in keys:
+                self._hide(["shared"], person, f"fact:{key}", hidden=True, detail=KEPT)
+
+    def keeper(self, item: str) -> str | None:
+        """Who keeps from the others what this fact tells, when that is why it is hidden."""
+        row = self.conn.execute(
+            "SELECT action, detail, person_id FROM privacy_journal WHERE item = ? ORDER BY seq DESC LIMIT 1", (item,)
+        ).fetchone()
+        kept = row is not None and row["action"] == "hide" and row["detail"] in (KEPT, KEPT_AND_FORGOTTEN)
+        return str(row["person_id"]) if kept else None
 
     def shared_in(self, run_id: str, *, besides: str) -> int:
         """How many facts of people's messages a turn has shared, but for one that says the same as this."""
@@ -786,7 +875,7 @@ class Knowledge:
         would drift apart. The same is one of the same words, or one from the same message with the same field and value
         of the same thing: another message may have said more. One an item stands on stays."""
         with transaction(self.conn):
-            shared = self._fact_row(["shared"], key)
+            shared = self.current(["shared"], key)
             if shared is None:
                 return
             own = self.conn.execute(
@@ -842,31 +931,38 @@ class Knowledge:
 
     def fact(self, spaces: Sequence[str], key: str) -> sqlite3.Row | None:
         """The fact's current version in these spaces, unless hidden (stage 4b: a reminder for a deadline)."""
-        row = self._fact_row(spaces, key)
+        row = self.current(spaces, key)
         return None if row is None or row["status"] == "hidden" else row
 
-    def _fact_row(self, spaces: Sequence[str], key: str) -> sqlite3.Row | None:
+    def current(self, spaces: Sequence[str], key: str) -> sqlite3.Row | None:
         marks = ", ".join("?" * len(spaces))
         row: sqlite3.Row | None = self.conn.execute(
             f"SELECT * FROM fact WHERE key = ? AND superseded_by IS NULL AND space_id IN ({marks})", (key, *spaces)
         ).fetchone()
         return row
 
-    def _hide(self, spaces: Sequence[str], person: str, item: str, *, hidden: bool) -> None:
+    def newer(self, row: sqlite3.Row) -> sqlite3.Row | None:
+        """The current value of the field of a hidden fact, when there is another one by now."""
+        found: sqlite3.Row | None = self.conn.execute(
+            "SELECT * FROM fact WHERE entity_id = ? AND field_kind = ? AND space_id = ? AND key != ? "
+            "AND superseded_by IS NULL AND status != 'hidden' AND conflict_with IS NULL",
+            (row["entity_id"], row["field_kind"], row["space_id"], row["key"]),
+        ).fetchone()
+        return found
+
+    def _hide(self, spaces: Sequence[str], person: str, item: str, *, hidden: bool, detail: str | None = None) -> None:
         kind, _, ident = item.partition(":")
-        detail: str | None = None
+        if (keeper := self.keeper(item)) is not None and keeper != person:  # not theirs to know of, nor to bring back
+            raise Refused("no such fact")
+        if hidden and keeper is not None and detail is None:
+            detail = KEPT_AND_FORGOTTEN  # it stays theirs alone to bring back
         if kind == "fact":
-            row = self._fact_row(spaces, ident)
+            row = self.current(spaces, ident)
             if row is None:
                 raise Refused("no such fact")
-            if not hidden and row["field_kind"] is not None and row["conflict_with"] is None:
-                newer = self.conn.execute(  # the final review's M6: never two current values of one field
-                    "SELECT 1 FROM fact WHERE entity_id = ? AND field_kind = ? AND space_id = ? AND key != ? "
-                    "AND superseded_by IS NULL AND status != 'hidden' AND conflict_with IS NULL",
-                    (row["entity_id"], row["field_kind"], row["space_id"], ident),
-                ).fetchone()
-                if newer is not None:
-                    raise Refused("another value is current now")
+            field = row["field_kind"] is not None and row["conflict_with"] is None
+            if not hidden and field and self.newer(row) is not None:  # the final review's M6: never two current values
+                raise Refused("another value is current now")
             restored = "confirmed" if row["source_kind"] == "message" else "extracted"
             self.conn.execute("UPDATE fact SET status = ? WHERE id = ?", ("hidden" if hidden else restored, row["id"]))
             space = str(row["space_id"])
@@ -887,7 +983,7 @@ class Knowledge:
             self.journal.record("hide" if hidden else "unhide", item, space, person, source, detail=detail)
         if self.forgetting is not None:  # #627: out of the notes too, or back into them
             if hidden:
-                self.forgetting.open(item, person, space)
+                self.forgetting.open(item, person, space, but=person if detail == KEPT else None)
             else:
                 self.forgetting.undo(item)
         self.events.log("memory_hidden" if hidden else "memory_restored", {"item": item})
