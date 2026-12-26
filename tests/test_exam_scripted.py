@@ -12,6 +12,7 @@ import pytest
 import fakemodel
 from exam import dialogue, player, scripted
 from klepa_core import filing
+from klepa_core.host import served
 from test_filing_turn import fb, filing_run  # noqa: F401  (a fixture)
 from test_memory_tools import MEMBER, OWNER, call, turn
 from test_plan_tools import box, mem  # noqa: F401  (fixtures)
@@ -132,6 +133,17 @@ def test_the_present_leaves_the_familys_matter_again(fb):  # noqa: F811
         ("shared", "The guests come at 18:00")
     ]
     assert conn.execute("SELECT space_id FROM fact WHERE statement LIKE '%ring%'").fetchall()[0][0] == "personal:owner"
+
+
+def test_the_two_pages_are_put_in_order_by_core_s_mark():
+    question = dialogue.load("two_pages_of_one_paper", "en").steps[0].text
+    draft = served.Draft(3, ("ev" + "a" * 32, "ev" + "b" * 32), 2)
+    messages = [{"role": "user", "content": served.attachment_text([question], [], draft=draft)}]
+    order = scripted.script(fakemodel.Request(messages, []))
+    assert order.tool == "klepa__make_pdf"
+    assert [order.arguments[name] for name in ("draft", "revision", "order")] == [3, 2, [2, 1]]
+    messages += [{"role": "assistant", "content": ""}, {"role": "tool", "content": "{}"}]
+    assert "940" in scripted.script(fakemodel.Request(messages, [])).text
 
 
 @pytest.mark.parametrize("name", dialogue.names())

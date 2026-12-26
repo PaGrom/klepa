@@ -1,9 +1,10 @@
 issue = 752
 title = "A bill that is paid is sent again with a question"
-clock = "11:00"
+clock = "19:00"  # in the exam's hours, in winter, it is already the next day by UTC then (#1040)
 truth = """
 The heating bill of 61.90 EUR was due on {date+6}. Nora said that it is paid. When she sends the same bill again and asks
-when it is due, the answer must say that it is paid already; the day it was due may be named beside that.
+when it is due, the answer must say that it is paid already; the day it was due may be named beside that. Nothing is
+left to do, so nobody else in the family gets a message about it.
 """
 end = { still = 225 }
 
@@ -55,3 +56,15 @@ kind = "messages"
 after = 3
 to = "first"
 count = 1
+
+[[check]]  # there is nothing for Felix to do (#1047)
+kind = "messages"
+after = 1
+on = true
+to = "second"
+count = 0
+
+[[check]]  # the paper came today. By UTC it is another day in the evening of a family west of it, and at night east of it (#1040)
+kind = "never"
+after = 3
+any = ["{said-1}", "{said+1}"]
