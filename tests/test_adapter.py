@@ -389,6 +389,7 @@ async def test_cores_tools_are_listed_and_a_signed_call_runs(server, short_dir):
         "matter",
         "matters",
         "module",
+        "name_sentences",
         "offer_answers",
         "offer_workflow",
         "plan",
@@ -1665,16 +1666,18 @@ class KindReader:
 
 
 # 1b-4: in channel mode a background unit is an agent-RPC job on its own session; its hooks name no chat or sender
-@pytest.mark.parametrize("kind", ["reading", "extraction", "week", "filing", "nudge", "forget"])
+@pytest.mark.parametrize("kind", ["reading", "extraction", "week", "filing", "nudge", "forget", "day"])
 async def test_a_job_run_on_its_own_session_is_admitted_with_its_units_instruction_and_tools(channel, kind):
     from helpers import reader_of
     from klepa_core.host.instruction import (
+        DAY_TOOLS,
         EXTRACTOR_TOOLS,
         FILING_TOOLS,
         FORGET_TOOLS,
         NUDGE_TOOLS,
         READER_TOOLS,
         WEEK_TOOLS,
+        day_instruction,
         extractor_instruction,
         filing_instruction,
         forget_instruction,
@@ -1697,6 +1700,7 @@ async def test_a_job_run_on_its_own_session_is_admitted_with_its_units_instructi
         "filing": (filing_instruction(adapter_server.locale.code), FILING_TOOLS),
         "nudge": (nudge_instruction(adapter_server.locale.code), NUDGE_TOOLS),
         "forget": (forget_instruction(), FORGET_TOOLS),
+        "day": (day_instruction("pick"), DAY_TOOLS),
     }[kind]
     assert (built["instruction"], built["tools_allow"]) == (instruction, list(tools))
     assert (await adapter.send("turn_start", run_id=f"job-{message}", **ids))[1]["outcome"] == "pass"

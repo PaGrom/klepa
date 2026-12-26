@@ -569,7 +569,23 @@ module_full = "Nothing changed: with {title} Klepa's instruction would pass its 
 module_on = "The module {title} is on for {person}."
 module_off = "The module {title} is off for {person}."
 module_links_title = "Links"
-module_links_on = "Klepa now looks at a link they send her: when it comes alone, when they save it without words about it, or when they ask what is there. The site sees your home's internet address, as when you open the link at home. What the page says goes to the model's provider too. A payment, an invitation or a password reset is not opened, as far as Klepa can tell. To turn it off, use the same command with off."
+module_links_button = "Links"
+module_links_card = """\
+🔗 Links: whose may Klepa open?
+
+{people}
+
+When someone sends her a link, she looks at what is there and says so, or saves the link with a description.
+She does not sign in, press anything or buy. A payment, an invitation or a password reset is not opened, as far as Klepa can tell.
+
+The site sees your home's internet address, as when you open the link at home."""
+module_links_provider = "What the page says goes to {provider} too: Klepa works on their model. So it is with all she reads."
+module_own_has = "• {person}: on"
+module_own_has_not = "• {person}: off"
+module_own_on_button = "Turn on: {person}"
+module_own_off_button = "Turn off: {person}"
+module_links_on = "Done. {person}: links are on. They can now simply send Klepa a link in the chat."
+module_links_off = "Done. {person}: links are off. Klepa no longer opens them."
 module_removed = "The module {title} is removed, with all it kept."
 module_unknown = "There is no such module or person; nothing changed."
 module_failed = "This did not work, and Core's log says why. Try again."
@@ -591,6 +607,17 @@ service_mark = "🔧 System · "
 # Words that name no thing: glue, days, and what every request or item is about. A person who says only these named
 # none of their items, so a removal of several does not follow (#653).
 [common]
+# words of a message about a password or a code: it goes into nobody's notes (#1031)
+secrets = [
+    "password", "passwords", "passcode", "passphrase", "code", "codes", "pin", "cvc", "cvv", "login",
+    "logins",
+    "access code",
+]
+# what a sum or a measure is counted in (#1031)
+units = [
+    "eur", "euro", "euros", "€", "usd", "dollar", "dollars", "$", "gbp", "pound", "pounds", "£", "chf",
+    "km", "kg", "m", "miles", "kcal", "steps",
+]
 # how a paper says that its day comes back (#1046)
 repeats = [
     "every month", "each month", "every calendar month", "each calendar month", "every year", "each year",

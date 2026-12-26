@@ -252,16 +252,27 @@ def _named(given: dict[str, bytes], key: str) -> str:
     whole = b"".join(pieces)
     if encoded and whole.count(b"'") >= 2:
         charset, _, value = whole.split(b"'", 2)
-        return one_line(decoded(unquote_to_bytes(value), charset.decode("ascii", "replace")), 60)
-    return one_line(words(decoded(whole, None)), 60)
+        return file_name(decoded(unquote_to_bytes(value), charset.decode("ascii", "replace")))
+    return file_name(words(decoded(whole, None)))
+
+
+def file_name(text: str, most: int = 60) -> str:
+    """A long one is cut before its ending, by which people and Klepa tell what the file is."""
+    line = one_line(text, len(text) + 1)
+    stem, dot, ending = line.rpartition(".")
+    if len(line) > most and stem and len(ending) <= 10:
+        return f"{stem[: most - len(ending) - 2]}\u2026{dot}{ending}"
+    return one_line(line, most)
+
+
+def unencoded(part: Part, data: bytes) -> bytes:
+    if part.encoding == "base64":
+        return unbase64(data)
+    return quopri.decodestring(data) if part.encoding == "quoted-printable" else data
 
 
 def body(part: Part, data: bytes) -> str:
-    if part.encoding == "base64":
-        data = unbase64(data)
-    elif part.encoding == "quoted-printable":
-        data = quopri.decodestring(data)
-    text = decoded(data, part.charset)
+    text = decoded(unencoded(part, data), part.charset)
     return tidy(from_html(text) if part.kind == "text/html" else text)
 
 

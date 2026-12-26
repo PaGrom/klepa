@@ -592,7 +592,23 @@ module_full = "Ništa nije promenjeno: sa modulom {title} Klepino uputstvo bi pr
 module_on = "Modul {title} je uključen. Za koga: {person}."
 module_off = "Modul {title} je isključen. Za koga: {person}."
 module_links_title = "„Linkovi“"
-module_links_on = "Klepa sada otvara linkove koje joj ta osoba pošalje: kad link stigne sam, kad treba da ga sačuva bez opisa ili kad je pitaju šta je tamo. Sajt vidi adresu kućnog interneta, kao kad se link otvori kod kuće. Tekst stranice dobija i firma čiji model Klepa koristi. Linkove za plaćanje, pozivnice i promenu lozinke Klepa ne otvara, koliko može da ih prepozna. Isključivanje: ista komanda, samo off."
+module_links_button = "Linkovi"
+module_links_card = """\
+🔗 Linkovi: kome Klepa sme da ih otvara?
+
+{people}
+
+Kad neko pošalje link, ona pogleda šta je tamo i ispriča. Ili sačuva link sa opisom.
+Neće se prijavljivati na sajtove, pritiskati dugmad ni kupovati. Linkove za plaćanje, pozivnice i promenu lozinke neće otvoriti, ako može da ih prepozna.
+
+Sajt vidi adresu kućnog interneta, kao kad link otvoriš kod kuće."""
+module_links_provider = "Tekst stranice dobija i {provider}: Klepa radi na njihovom modelu. Tako je sa svim što čita."
+module_own_has = "• {person}: uključeno"
+module_own_has_not = "• {person}: isključeno"
+module_own_on_button = "Uključi: {person}"
+module_own_off_button = "Isključi: {person}"
+module_links_on = "Gotovo. {person}: linkovi su uključeni. Sada je dovoljno poslati Klepi link u čet."
+module_links_off = "Gotovo. {person}: linkovi su isključeni. Klepa ih više ne otvara."
 module_removed = "Modul {title} je uklonjen, sa svime što je čuvao."
 module_unknown = "Nema takvog modula ili osobe; ništa nije promenjeno."
 module_failed = "Nije uspelo, razlog je u Klepinom dnevniku. Pokušajte ponovo."
@@ -614,6 +630,19 @@ service_mark = "🔧 Sistem · "
 # Words that name no thing: glue, days, and what every request or item is about. A person who says only these named
 # none of their items, so a removal of several does not follow (#653).
 [common]
+# words of a message about a password or a code: it goes into nobody's notes (#1031)
+secrets = [
+    "lozinka", "lozinke", "lozinku", "lozinkom", "šifra", "šifre", "šifru", "šifrom", "koda", "kodom",
+    "kodovi", "pin", "лозинка", "лозинке", "лозинку", "лозинком", "шифра", "шифре", "шифру", "шифром",
+    "кода", "пин",
+    "lozinki", "lozinkama", "sifra", "sifre", "sifru", "sifrom", "sifri", "šifri", "kod za", "kod od", "kod je",
+    "лозинки", "шифри",
+]
+# what a sum or a measure is counted in (#1031)
+units = [
+    "evra", "evro", "din", "dinar", "dinara", "rsd", "евра", "евро", "дин", "динар", "динара",
+    "km", "kg", "m", "metara", "koraka", "км", "кг", "метара",
+]
 # how a paper says that its day comes back (#1046)
 repeats = [
     "svaki mesec", "svakog meseca", "svake godine", "svakog kvartala", "сваки месец", "сваког месеца",
