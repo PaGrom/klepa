@@ -441,7 +441,7 @@ async def test_an_entry_of_cores_own_is_turned_on_and_off_for_one_person(stand, 
     stand.do(action="off", module="links", person="member")
     await stand.desk.look()
     assert stand.store.builtins_of("member") == []
-    assert "off for Member" in stand.last()
+    assert "Member: links are off" in stand.last()
 
     for worse in ({"action": "on", "person": "stranger"}, {"action": "remove"}):
         stand.do(module="links", **worse)

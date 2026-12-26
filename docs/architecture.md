@@ -982,7 +982,7 @@ flowchart TD
 - **No old text over a new one.** A newer text takes back the edits of the card that still wait. One that was on its way
   just then and comes back to be tried again is dropped by the outbox, which sends no edit of a message once a newer one
   is queued.
-- **Its buttons.** Status, and Pause, or Resume while the host is paused or Core stopped it. Each id is one-time,
+- **Its buttons.** Status, and Pause, or Resume while the host is paused or Core stopped it. Below them Links, whose card says who has them (#1112). Each id is one-time,
   128-bit, and bound to the chat, the message and a lifetime of a week. Every text brings fresh ones. A press edits the
   card in place. An expired, spent or voided button on the card only refreshes it, so a card that stood for more than a
   week still works. Under any other message a press answers with a message below, and the card is edited too, as with
@@ -3599,7 +3599,23 @@ Code: `klepa_core/links/`, `_links` in `klepa_core/app.py`, `at_home` in `klepa_
 
 **Links.** Klepa can say what is behind a link a person sent her, in the same answer in which she does what they ask.
 
-**Who has it.** Nobody until the owner turns it on for a member: `klepa module on links --person WHO`, like a module (`modules/desk.py`, `_own_changed`). Core does it without a restart and says in the service chat what it means: the site sees the home's internet address, and what the page says goes to the model's provider. After `off` no look begins, also none that waits for its turn. A page that is being opened just then is fetched to its end, ten seconds at most, and not read; a reader's text that comes later is refused.
+**Who has it.** Nobody until the owner turns it on for a member, with a card in the service chat (#1112; `modules/desk.py`, `own_pressed`). It says who has the links now and what it means: the site sees the home's internet address, and what the page says goes to the model's provider. Each member has a button, on or off, and the answer to a press has the one that changes it back. Core does it without a restart.
+
+```mermaid
+flowchart LR
+    B["button «Links»,<br>beside Status, at any time"] --> C
+    W["the owner's words to Klepa:<br>«turn on links for Felix»"] -->|"tool links_card,<br>in the owner's turn alone"| C
+    C["the card: who has it,<br>a button for each member"] --> P{"the owner's press"}
+    T["klepa module on links<br>--person WHO"] --> D
+    P --> D["Core counts the prompt's budget<br>and turns it on or off"]
+    D --> A["the answer, with the button back"]
+```
+
+- **The model decides nothing.** `links_card` only sends the card, once for a message of the owner's. No other member has the tool, and a letter that made the model call it would bring a card and no change.
+- **The button «Links» is not spent by its own press.** On an ordinary status message it goes with the others when Status or Pause is pressed there, and the answer brings a new one. It stands only where Core reads links at all: with a host, and not in the HOLD of a restore. A pinned card without it gets it by itself. A press that Core was stopped at before it was done changes nothing and is not answered: the card shows how it stands. A button of an old card does what it says, on or off, whatever has changed since.
+- **The command** `klepa module on links --person WHO` does the same, and its answer carries the card.
+
+After `off` no look begins, also none that waits for its turn. A page that is being opened just then is fetched to its end, ten seconds at most, and not read; a reader's text that comes later is refused.
 
 **Whose links Core knows.** For a person who has the entry `links` ([Modules](#modules)), the inbound journal keeps the addresses of their message with it: the first three, as Telegram marks them in the text or caption, also those behind words. They come from Telegram's own copy of the message, which OpenClaw has for a moment. That there is no link is written down too, and nothing at all when that copy could not be read, a file was too large, or OpenClaw made one message of several (forwards, a long text Telegram split): then Core says it knows none, and never takes another link for it. One case is left open: an album that OpenClaw hands over in two parts, with links in the captions of both, may count a link of the one with the other. Whether the message answers another is kept beside it. For everybody else the journal is as it was.
 

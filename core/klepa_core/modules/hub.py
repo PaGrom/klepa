@@ -143,6 +143,7 @@ class ModuleHub:
         self.linking: Linking | None = None
         self.opener: Opener | None = None  # none: Core reads no files on this Mac
         self.builtins: dict[str, Ask] = {}  # the tools of Core's own entries, each with what answers it
+        self.of_owner: tuple[str, Builtin] | None = None  # what the owner has besides, and nobody else (#1112)
 
     # --- what a person has ---
 
@@ -189,6 +190,8 @@ class ModuleHub:
         if not self.sandboxed or self._closed:
             return []
         entries = [BUILTINS[one] for one in self.store.builtins_of(person_id)]
+        if self.of_owner is not None and self.of_owner[0] == person_id:
+            entries.append(self.of_owner[1])
         return [one for one in entries if all(f"{one.id}_{name}" in self.builtins for name in one.tools)]
 
     def _is_changed(self, module: Installed) -> bool:
