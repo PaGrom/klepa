@@ -1055,6 +1055,10 @@ KEPT_BEFORE = (
     "they keep this from the record to themselves ({said}): it stays so. If you meant another fact, quote only its own "
     "words. "
 )
+FORGOTTEN_BEFORE = (
+    "not remembered: the memory was to forget this ({said}). Only if their own words now ask for just that: forget "
+    "with undo, by its item. Else leave it"
+)
 SHARE_BY_WORD = "Only if their own words now ask that everyone know it: once more with for_everyone"
 NOT_THEIR_WORD = (
     "Their words do not say plainly that it is for the whole family: if they want that, ask them to say so, in just "
@@ -1082,6 +1086,19 @@ def _still_said(box: ToolBox, caller: Caller, record: str, fact: Said) -> str:
     """#944: which things the family sees tell a fact of a family record that is no longer to be theirs."""
     found = still_says(box.conn, record, fact, caller.person_id, set(box.members.values()) - {caller.person_id})
     return STILL_SAID.format(things=named(found)) if found else ""
+
+
+def _still_known(box: ToolBox, caller: Caller, known: Sequence[tuple[str, Said]], said: Said) -> None:
+    """A reading left this out: what the memory has of it already is not gone from the text."""
+    if caller.extraction is None:
+        return
+    box.conn.executemany(
+        "INSERT INTO extraction_fact(extraction_id, fact_key, created) VALUES (?, ?, 0) ON CONFLICT DO NOTHING",
+        [
+            (caller.extraction[0], key) for key, one in known
+            if one.told_by(said, at_a_guess=True) or (one.value is None and said.told_by(one, at_a_guess=True))
+        ],
+    )  # fmt: skip
 
 
 def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -1121,17 +1138,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                 if not (found.told or found.again):
                     family_has = found.left
             elif kept is not None and caller.background:
-                if caller.extraction is not None:  # what the family has of it already is not gone from the text
-                    known = [
-                        (caller.extraction[0], key) for key, one in shared
-                        if one.told_by(said, at_a_guess=True)
-                        or (one.value is None and said.told_by(one, at_a_guess=True))
-                    ]  # fmt: skip
-                    box.conn.executemany(
-                        "INSERT INTO extraction_fact(extraction_id, fact_key, created) VALUES (?, ?, 0) "
-                        "ON CONFLICT DO NOTHING",
-                        known,
-                    )
+                _still_known(box, caller, shared, said)
                 return LEFT_OUT
             elif kept is not None:
                 own = caller.message_id
@@ -1174,9 +1181,15 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             external=external,
             run_id=caller.run_id,
             repeat=params.get("repeat"),
+            reading=caller.extraction is not None,
+            asked=not caller.background and (by_word or bool(params.get("private"))),
         )
     except Refused as exc:
         raise ToolRefused(str(exc)) from None
+    if done.status == "forgotten" and isinstance(source, RecordSource) and caller.extraction is not None:
+        kind = _field(params.get("field"), params.get("what"))
+        said = Said(params["statement"], params["quote"], kind, params.get("value"), params.get("repeat"))
+        _still_known(box, caller, knowledge.said_of(source.evidence_id, space), said)
     if done.status == "forgotten" and space != "shared" and params.get("private") and not caller.background:
         try:  # #1039: they put it back, or forgot it, and now keep it to themselves again
             knowledge.restore([space], caller.person_id, f"fact:{done.key}")
@@ -1200,6 +1213,8 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         "version": done.version,
         "space": "shared" if space == "shared" else "personal",
     }
+    if done.status == "forgotten" and not caller.background:
+        answer["say"] = FORGOTTEN_BEFORE.format(said=knowledge.said(done.key)[0].statement)
     if done.status == "conflict":
         answer["ask"] = "the person said otherwise before: ask them which is right"
     if by_word and done.status in ("remembered", "updated"):  # never in silence: a letter may have asked for it
