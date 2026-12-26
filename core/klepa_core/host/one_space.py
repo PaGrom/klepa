@@ -17,13 +17,13 @@ from datetime import date
 from itertools import pairwise
 from typing import Any
 
-from .. import matters
+from .. import held, matters
 from ..db import transaction
 from ..knowledge import Said
 from ..still_says import gives_away, named, says_all
 from .tools import Caller, ToolBox, ToolRefused
 
-WAS = "_was"
+WAS = held.WAS
 ALONE = "only the person who writes to you"  # as `matter_tools` says it
 REFUSED = (
     "not written: {thing} is the whole family's to read, and {words} would tell there what is kept for this person "
