@@ -22,7 +22,7 @@ from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from .. import payments
+from .. import held, payments
 from ..called import bent, says_for_all, speaks_for
 from ..db import transaction
 from ..events import EventLog
@@ -1184,7 +1184,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             raise ToolRefused(str(exc)) from None
         done = Remembered("remembered", done.key, done.version)
     if done.status == "older" and (found.told or found.again):  # nothing new is kept, so nothing goes for it
-        family_has, found = found.told + found.again + found.left, out_of_sight.Found()
+        family_has, found = found.told + found.again + found.left, out_of_sight.Found()  # nor is anything held
     if found.told:  # once theirs is kept, and before what the message wrote is looked at: now it is a secret
         knowledge.keep_from_others(caller.person_id, [key for key, _ in found.told])
     hid = [key for key, _ in found.told + found.again]
@@ -1226,9 +1226,9 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             answer["say"] += FAMILY_KNOWS.format(key=found.typed["key"], said=found.typed["statement"])
             settled = one_space.Settled()
         elif family_has:
-            answer["say"] += FAMILY_HAS_IT.format(
-                said="; ".join(f"fact:{key}: {one.statement}" for key, one in family_has)
-            )
+            open_to_all = "; ".join(f"fact:{key}: {one.statement}" for key, one in family_has if key not in found.held)
+            answer["say"] += FAMILY_HAS_IT.format(said=open_to_all) if open_to_all else ""
+            answer["say"] += out_of_sight.held_back(found, ".")
             settled = one_space.Settled()  # no secret, wherever the family reads it
         else:
             settled = one_space.settle(box, caller, done.key, [said])
@@ -1238,6 +1238,9 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         answer[one_space.WAS] = {"statement": params["statement"], "quote": params["quote"]}
         answer[one_space.WAS] |= {out_of_sight.TYPED: True} if isinstance(source, MessageSource) else {}
         answer[one_space.WAS] |= {out_of_sight.HID: hid} if hid else {}
+        answer[one_space.WAS] |= held.hold(caller.person_id, box.clock(), found.held)
+        if space == "shared":  # somebody tells the family just that: no more is held back
+            answer[one_space.WAS] |= held.free(box.clock(), {done.key} & set(held.back(box.conn, box.clock())))
     return answer
 
 
@@ -1742,6 +1745,11 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     fact = read(["shared"], key) if kind == "fact" and not undo else None
     if kept_back and not undo and out_of_sight.hidden_now(box, caller, params):
         return {"status": "hidden", "item": params["item"], "note": "it was out of the family's memory already"}
+    freed = {}
+    if undo and kind == "fact" and key in held.back(box.conn, box.clock(), keeper=caller.person_id):
+        freed = {one_space.WAS: held.free(box.clock(), [key])}
+        if knowledge.current(["shared"], key) is not None and knowledge.fact(["shared"], key) is not None:
+            return {"status": "restored", "item": params["item"], "say": out_of_sight.FREE} | freed
     own = out_of_sight.own_copies(box, caller, params["item"]) if kept_back else []
     copies = ", and they keep no copy apart" if own else ""
     if kept_back and undo and (row := knowledge.current(["shared"], key)) is not None:
@@ -1764,7 +1772,7 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         raise ToolRefused(out_of_sight.NEWER if other else str(exc)) from None
     if undo:
         back = {"say": out_of_sight.BACK.format(own=copies)}
-        return {"status": "restored", "item": params["item"]} | (back if kept_back else {})
+        return {"status": "restored", "item": params["item"]} | (back if kept_back else {}) | freed
     done = {
         "status": "hidden",
         "item": params["item"],
