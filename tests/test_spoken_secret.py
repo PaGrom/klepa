@@ -635,3 +635,27 @@ def test_somebody_elses_recording_they_were_given_is_reason_for_caution(mem):  #
         person="owner", run_id="r", tool="served", kind="record", item="felixs", space="personal:owner"
     )
     assert mem[0].knowledge.saw_own_personal("owner", 0)
+
+
+# ---- beside what was forgotten (#1058) ------------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    "words", [GUESTS, GUESTS | {"statement": "Visitors arrive on 5 March", "about": "visit", "field": "date",
+                                "what": "visit", "value": "2027-03-05"}]
+)  # fmt: skip
+def test_what_was_forgotten_of_a_recording_does_not_come_back_by_its_record(mem, words):  # noqa: F811
+    """Named by its record it is their own words, but a look into an old recording asks for nothing anew."""
+    from test_memory_tools import turn
+
+    said = GUESTS | {"quote": "The guests come on 5 March 2027"}
+    voice(mem, "The guests come on 5 March 2027")
+    day = {"entity": "guests", "field_kind": "date:visit", "field_value": "2027-03-05"}
+    [key] = read_before(mem, said | (day if "field" in words else {}))
+    call(mem, "forget", {"item": f"fact:{key}"})
+    turn(mem, OWNER, "run-2", "what did I say in that voice message?", 30)
+    again = words | {"quote": said["quote"], "record": "voice12"}
+    assert call(mem, "remember", again, run_id="run-2")["status"] == "forgotten"
+    # the model's word that it is for everyone is not the person's
+    assert call(mem, "remember", again | {"for_everyone": True}, run_id="run-2")["status"] == "forgotten"
+    assert familys(mem) == []
+    told = call(mem, "remember", again | {"private": True}, run_id="run-2")  # asked for, they have it
+    assert (told["space"], whose(mem)) == ("personal", "personal:owner")
