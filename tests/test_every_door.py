@@ -425,3 +425,28 @@ def test_the_same_day_at_another_place_is_enough_for_a_reading_alone(mem, door, 
     nora.do("keep letter")
     nora.tells_again(door, GUESTS | DAY | {"about": "guests"})
     assert (GUESTS["statement"] in the_family_knows(mem)) is told
+
+
+def test_told_to_everyone_with_a_word_more_it_is_open(mem):  # noqa: F811
+    """A fact without a field: there is no value to go by, only that the new one says all of it."""
+    nora = Person(mem, KEPT)
+    nora.do("keep letter")
+    more = {"statement": f"{KEPT['statement']}, as all may know", "for_everyone": True}
+    nora.says(f"tell everyone: {KEPT['quote']}", "remember", KEPT | more)
+    assert [row[0] is None for row in mem[0].conn.execute("SELECT until FROM keeping")] == [False]
+
+
+def test_what_the_family_had_first_is_kept_and_not_called_forgotten(mem):  # noqa: F811
+    nora = Person(mem, KEPT)
+    assert nora.tells_again("turn letter", KEPT)["space"] == "shared"
+    nora.do("keep letter")
+    done = nora.tells_again("turn letter", KEPT)
+    assert (done["status"], done["space"], done["fact"]) == ("same", "personal", nora.key)
+    assert the_family_knows(mem) == set()
+
+
+def test_a_letters_fact_nobody_keeps_needs_no_word_about_it(mem):  # noqa: F811
+    nora = Person(mem, KEPT)
+    fact = GUESTS | {"record": "letter", "for_everyone": True}
+    done = nora.says(f"tell everyone: {GUESTS['quote']}", "remember", fact)
+    assert (done["space"], "say" in done) == ("shared", False)
