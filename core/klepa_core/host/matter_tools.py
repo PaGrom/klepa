@@ -449,8 +449,8 @@ def item_view(box: ToolBox, caller: Caller, item: sqlite3.Row) -> dict[str, Any]
                 if shown_row["row"] == f"p{doubt['row_id']}":
                     shown_row["maybe_paid_by"] = {
                         "record": doubt["record"], "question": clean(doubt["question"]), "say": MAYBE_PAID}  # fmt: skip
-    if ahead and following is not None and not any("expected" in one for one in view.get("rows", ())):
-        view["expected"] = following.isoformat()
+    if ahead and following is not None and following.isoformat() not in {str(r["cycle"]) for r in rows}:
+        view["expected"] = following.isoformat()  # else its period says it, by its paper's day or as paid
     if item["nudge"]:
         view["nudged"] = NUDGED
     if not item["in_summary"]:  # bills PR 3 (#598)

@@ -1,6 +1,7 @@
 """#1046: "The next payment is scheduled for 30 January", a day no paper gave: Core had worked it out from the repeat,
 and told it like a day from a bill. Now what only follows from the repeat is told as expected."""
 
+from dataclasses import replace
 from datetime import date
 from types import SimpleNamespace
 
@@ -138,6 +139,27 @@ def test_a_day_with_no_period_yet_is_a_guess_too(scene):  # noqa: F811
     week = Week(conn, scene[0].outbox, scene[0].reminders.locale, scene[0].reminders.members, ZONE,
                 scene[0].reminders.quiet, True, scene[0].reminders.events, clock=lambda: NOW)  # fmt: skip
     assert [one.expected for one in week.items("owner", date(2027, 3, 8), date(2027, 3, 14), left=False)] == [True]
+    [late] = week.items("owner", date(2027, 3, 15), date(2027, 3, 21), left=True)
+    assert (late.kind, late.expected) == ("left", True)
+
+
+@pytest.mark.parametrize("paid", [True, False])
+def test_a_period_that_is_there_speaks_for_its_day(scene, paid):  # noqa: F811
+    """On 5 February: February's bill is paid early, or its paper gave the 18th; March has no period yet. "Do we still
+    have to pay?" must not get "usually due about 16 February"."""
+    item, january, _ = paid_bill(scene)
+    conn = scene[0].conn
+    if paid:
+        matters.close(conn, item, "2027-02-16", "owner", NOW)
+    else:
+        conn.execute("UPDATE due_period SET due_on = '2027-02-18', made_by = 'filing' WHERE id = ?", (january + 1,))
+    turn(scene, OWNER, "run-8", "do we still have to pay?", 98)
+    scene[0].reminders.clock = lambda: NOW + 21 * 86400
+    view = shown_at(scene, item)
+    assert "expected" not in str(view["rows"])
+    assert "expected" not in view
+    assert (view["next"], view["say"]) == (None, None)
+    assert view["rows"][-1]["state"] == ("done" if paid else "open")
 
 
 @pytest.fixture
@@ -169,7 +191,7 @@ def test_the_mornings_message_is_as_firm_but_for_the_day(ahead, day, when):
 def test_core_names_a_guess_as_about_that_day(ahead):
     ahead.conn.execute("UPDATE due_period SET state = 'open'")
     assert ahead.nudges.line("heating", ahead.nudges.due_rows("owner", ahead.today)[ahead.item]) == (
-        ahead.locale.text("nudge_periods").format(text="heating", periods="16.01 and ~16.02")
+        ahead.locale.text("nudge_periods").format(text="heating", periods="16.01 and about 16.02")
     )
 
 
@@ -180,6 +202,13 @@ def test_the_week_says_it_too(ahead):
     text = ahead.week.template("owner", [item], ahead.today)
     assert ahead.locale.text("week_expected").format(text="heating") in text
     assert ahead.locale.text("week_deadline").format(text="heating") not in text
+
+
+def test_what_is_no_bill_is_not_called_a_payment(ahead):
+    texts = ahead.locale.texts | {"week_expected_other": "Usually, no payment: {text}"}
+    ahead.week.locale = replace(ahead.locale, texts=texts)
+    renewal = WeekItem("d7@2027-02-16", "due", date(2027, 2, 16), None, "insurance", expected=True)
+    assert "Usually, no payment: insurance" in ahead.week.template("owner", [renewal], ahead.today)
 
 
 def test_a_given_day_of_the_week_is_as_it_was(ahead):

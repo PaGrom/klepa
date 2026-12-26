@@ -248,7 +248,9 @@ class Week:
             return []
         before = self._days(rule, first, start - timedelta(days=LEFT_DAYS), start - timedelta(days=1), last)
         if before and not self._done(ident, before[-1]):  # the latest time only: a newer one lapses an older
-            return [WeekItem(f"l{ident}@{before[-1].isoformat()}", "left", before[-1], None, text)]
+            item = self.conn.execute("SELECT * FROM item WHERE id = ?", (ident,)).fetchone()
+            late = guessed(self.conn, item, before[-1])
+            return [WeekItem(f"l{ident}@{before[-1].isoformat()}", "left", before[-1], None, text, expected=late)]
         return []
 
     def _bill(self, ident: int, text: str, start: date, end: date, *, left: bool) -> list[WeekItem]:
@@ -369,7 +371,10 @@ class Week:
             return f"{line} — {when}" if when else line
         text = f"{item.text} — {item.until.strftime('%d.%m')}" if item.until is not None else item.text  # a span
         if item.kind == "due":
-            return self.locale.text("week_expected" if item.expected else "week_deadline").format(text=text)
+            guess = (
+                "week_expected" if item.id.startswith("p") else "week_expected_other"
+            )  # a bill's period is paid (#1046)
+            return self.locale.text(guess if item.expected else "week_deadline").format(text=text)
         return f"{item.time} · {text}" if item.time else text
 
     # ---- the person's choice -----------------------------------------------------------------------------------------

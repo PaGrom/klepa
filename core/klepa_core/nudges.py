@@ -144,7 +144,10 @@ class Nudges:
 
     def _period(self, row: sqlite3.Row) -> str:
         day = date.fromisoformat(str(row["due_on"]))
-        return str(row["label"] or f"{'~' if expected(self.conn, row) else ''}{day:%d.%m}")  # about that day (#1046)
+        if row["label"]:
+            return str(row["label"])
+        said = f"{day:%d.%m}"
+        return self.locale.text("about_day").format(day=said) if expected(self.conn, row) else said  # #1046
 
     def _fitted(self, bills: list[str]) -> str:
         """Core's own text: the header and a line per bill, as many as one message holds."""
