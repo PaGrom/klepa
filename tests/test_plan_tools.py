@@ -927,6 +927,18 @@ def test_a_reminder_that_comes_again_less_after_a_mail_is_named(box, tmp_path):
     }
 
 
+def test_one_of_two_alike_that_comes_again_less_is_named_too(box, tmp_path):
+    turn(box, OWNER, "run-1", "remind me of gas twice, until I pay", 10)
+    again = {"every": "hour", "until_done": True}
+    first, second = {"time": "10:00", "comes_again": again}, {"time": "18:00", "comes_again": again}
+    call(box, "plan", {"text": "pay for gas", "date": "2027-01-20", "remind": [first, second]})
+    turn(box, OWNER, "run-2", "what is new in my mail?", 20)
+    module_said(box, tmp_path, "read", run="run-2")
+    less = second | {"comes_again": {"every": "hour", "times": 1}}
+    moved = call(box, "plan", {"id": "i1", "remind": [first, less]}, run_id="run-2")["days_moved"]
+    assert list(moved) == ["how it comes again for Owner"]
+
+
 def test_one_more_reminder_after_a_mail_moves_nothing(box, tmp_path):
     turn(box, OWNER, "run-1", "remind me of gas", 10)
     call(box, "plan", {"text": "pay for gas", "date": "2027-01-20", "remind": [{"time": "18:00"}]})

@@ -2257,7 +2257,7 @@ def _days_moved(was: Mapping[str, Any], now: Mapping[str, Any], answer: Mapping[
     moved: dict[str, Any] = {}
     for name in was:
         old, new = was[name], now.get(name, [] if isinstance(was[name], list) else None)
-        if any(one not in new for one in old) if isinstance(old, list) else old != new:
+        if any(old.count(one) > new.count(one) for one in old) if isinstance(old, list) else old != new:
             moved[name] = {"was": old, "now": new}
     return {"days_moved": moved, "say": f"{answer.get('say', '')}{SAY_BOTH_DAYS}"} if moved else {}
 
