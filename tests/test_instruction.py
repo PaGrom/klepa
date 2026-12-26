@@ -287,7 +287,7 @@ def test_each_background_turn_stays_within_the_token_budget_too():
 
     turns = [
         (ins.reader_instruction(), ins.BACKGROUND_TOOLS),
-        (ins.extractor_instruction(), ins.BACKGROUND_TOOLS),
+        (ins.extractor_instruction("en"), ins.BACKGROUND_TOOLS),
         (ins.week_instruction("en"), ins.BACKGROUND_TOOLS),
         (ins.nudge_instruction("en"), ins.BACKGROUND_TOOLS),
         (ins.arrange_instruction(), ins.BACKGROUND_TOOLS),
@@ -332,10 +332,26 @@ def test_the_extractor_keeps_both_ends_of_a_leg():
     """#727: a filing has the facts alone, so an arrival no fact holds cannot be filed."""
     from klepa_core.host.instruction import extractor_instruction
 
-    text = extractor_instruction()
+    text = extractor_instruction("en")
     assert "about is the ticket by its booking or ticket number" in text
     assert "each traveller as a fact of their own with no field" in text
     assert "every leg's departure and its arrival as facts of their own, the place in what" in text
+    assert len(text) <= MAX_CHARS
+
+
+def test_the_extractor_words_its_facts_in_the_familys_language():
+    """#1058: the facts of a letter were in the letter's language, or in English, so nothing asked in the family's own
+    words found them. What tells one fact from another stays as it was: a new passport takes the old one's place."""
+    from klepa_core.host.instruction import extractor_instruction
+
+    text = extractor_instruction("ru")
+    assert "Write each statement in Russian, whatever language the record is in" in text
+    assert "the quote stays as the page has it, about and what stay in English" in text
+    assert "names, addresses, numbers and codes stand in it as the page writes them" in text
+    assert "the page's own word in brackets" in text
+    assert "statement in Ukrainian" in extractor_instruction("uk")
+    assert "statement in Serbian" in extractor_instruction("sr")
+    assert "statement in English" in extractor_instruction("xx")
     assert len(text) <= MAX_CHARS
 
 
