@@ -35,51 +35,32 @@ def make_theirs(
             f"UPDATE {table} SET state = 'cancelled', ended_at = ? WHERE evidence_id = ? AND {_WAITING}",
             (time.time(), record),
         )
-    conn.execute(  # a family matter names no record the others cannot open
-        "DELETE FROM matter_record WHERE evidence_id = ? "
-        "AND matter_id IN (SELECT id FROM matter WHERE space_id = 'shared')",
-        (record,),
+    conn.execute(  # no matter of others names a record they cannot open
+        "DELETE FROM matter_record WHERE evidence_id = ? AND matter_id IN (SELECT id FROM matter WHERE space_id != ?)",
+        (record, space),
     )
-    back = _leave_the_familys_memory(conn, record, person, events)
+    back = _leave_the_familys_memory(conn, record, events)
     if journal is not None:  # a restore does the same again
         journal.record("hide", f"record:{record}", space, person)
     events.log("record_made_private", {"evidence_id": record})
     return back
 
 
-def _leave_the_familys_memory(
-    conn: sqlite3.Connection, record: str, person: str, events: EventLog
-) -> list[tuple[str, int]]:
-    """What the background reading took from it for the family goes. What their own turn told the family stays, as
-    said in their message: it names no record the others cannot open. A value the family had before comes back as a new
+def _leave_the_familys_memory(conn: sqlite3.Connection, record: str, events: EventLog) -> list[tuple[str, int]]:
+    """What the background reading took from it for the family goes. What a person told the family themselves
+    stays: it is a fact of their message (`Knowledge.remember`). A value the family had before comes back as a new
     version, for the next change counts on from the last one."""
     back: list[tuple[str, int]] = []
-    told = {
-        str(row[0]).removeprefix("fact:")
-        for row in conn.execute(
-            "SELECT json_extract(e.result, '$.fact') FROM host_tool_effect e JOIN host_message m "
-            "ON m.id = e.host_message_id JOIN member p ON p.telegram_id = m.sender_id "
-            "WHERE e.tool = 'remember' AND p.person_id = ? AND json_extract(e.result, '$.space') = 'shared'",
-            (person,),
-        )
-    }
     for fact in conn.execute(
-        "SELECT f.*, r.chat_id, r.message_id FROM fact f JOIN evidence r ON r.id = f.source_evidence_id "
-        "WHERE f.source_kind = 'record' AND f.source_evidence_id = ? AND f.space_id = 'shared' "
-        "AND f.superseded_by IS NULL AND f.status != 'hidden'",
+        "SELECT * FROM fact WHERE source_kind = 'record' AND source_evidence_id = ? AND space_id = 'shared' "
+        "AND superseded_by IS NULL AND status != 'hidden'",
         (record,),
     ).fetchall():
-        if fact["key"] in told:
-            conn.execute(
-                "UPDATE fact SET source_kind = 'message', source_evidence_id = NULL, source_page = NULL, "
-                "source_chat_id = ?, source_message_id = ?, status = 'confirmed', created_by = ? WHERE id = ?",
-                (fact["chat_id"], fact["message_id"], person, fact["id"]),
-            )
-            continue
         before = conn.execute(
-            "SELECT * FROM fact WHERE key = ? AND version < ? AND source_evidence_id IS NOT ? "
-            "ORDER BY version DESC LIMIT 1",
-            (fact["key"], fact["version"], record),
+            # not one that another recording told, which is somebody's alone by now
+            "SELECT f.* FROM fact f LEFT JOIN evidence r ON r.id = f.source_evidence_id WHERE f.key = ? "
+            "AND f.version < ? AND (r.id IS NULL OR r.space_id = 'shared') ORDER BY f.version DESC LIMIT 1",
+            (fact["key"], fact["version"]),
         ).fetchone()
         if before is None or before["status"] == "hidden" or fact["conflict_with"] is not None:
             conn.execute("UPDATE fact SET status = 'hidden' WHERE id = ?", (fact["id"],))

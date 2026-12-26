@@ -441,6 +441,14 @@ class Knowledge:
                     return Remembered("forgotten", str(hidden["key"]), int(hidden["version"]))
             same = self._same_statement(entity_id, field_kind, space, statement)
             if same is not None:  # the final review's I4: a fact without a field, known already
+                if status == "confirmed" and same["of_a_voice"]:  # #1032: said by themselves, it outlives the recording
+                    version = int(same["version"]) + 1
+                    row = self._insert_fact(
+                        same["key"], version, space, entity_id, statement, None, field_value, source, quote, status,
+                        None, external, person, run_id, call_id, repeat, by_core,
+                    )  # fmt: skip
+                    self.conn.execute("UPDATE fact SET superseded_by = ? WHERE id = ?", (row, same["id"]))
+                    return Remembered("same", str(same["key"]), version)
                 return Remembered("same", str(same["key"]), int(same["version"]))
             current = None
             if entity_id is not None and field_kind is not None:
@@ -619,6 +627,10 @@ class Knowledge:
         ).fetchall()
         return [(str(row[0]), Said(*row[1:])) for row in rows]
 
+    def _of_a_private_record(self, fact: sqlite3.Row) -> bool:
+        row = self.conn.execute("SELECT space_id FROM evidence WHERE id = ?", (fact["source_evidence_id"],)).fetchone()
+        return row is not None and row["space_id"] != "shared"
+
     def _same_statement(
         self, entity_id: str | None, field_kind: str | None, space: str, statement: str
     ) -> sqlite3.Row | None:
@@ -626,8 +638,9 @@ class Knowledge:
             return None
         wanted = normalize(statement)
         for row in self.conn.execute(
-            "SELECT key, version, statement FROM fact WHERE field_kind IS NULL AND entity_id IS ? AND space_id = ? "
-            "AND superseded_by IS NULL AND status != 'hidden'",
+            "SELECT id, key, version, statement, status = 'extracted' AND EXISTS (SELECT 1 FROM evidence e "
+            "WHERE e.id = source_evidence_id AND e.kind = 'voice') AS of_a_voice FROM fact WHERE field_kind IS NULL "
+            "AND entity_id IS ? AND space_id = ? AND superseded_by IS NULL AND status != 'hidden'",
             (entity_id, space),
         ):
             if normalize(row["statement"]) == wanted:
@@ -998,6 +1011,10 @@ class Knowledge:
             field = row["field_kind"] is not None and row["conflict_with"] is None
             if not hidden and field and self.newer(row) is not None:  # the final review's M6: never two current values
                 raise Refused("another value is current now")
+            if (
+                not hidden and row["space_id"] == "shared" and self._of_a_private_record(row)
+            ):  # #1032: its recording is one person's
+                raise Refused("no such fact")
             restored = "confirmed" if row["source_kind"] == "message" else "extracted"
             self.conn.execute("UPDATE fact SET status = ? WHERE id = ?", ("hidden" if hidden else restored, row["id"]))
             space = str(row["space_id"])
