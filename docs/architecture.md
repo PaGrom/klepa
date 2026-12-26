@@ -3864,7 +3864,7 @@ Everything Core remembers lives in core.db, behind one module (`knowledge.py`), 
   flowchart TD
     V[Something of a person's own<br>voice message is kept for them alone] --> Q{Who wanted that?}
     Q -- "they asked: private,<br>or a private matter or item" --> M
-    Q -- "Core, by its caution" --> O[The recording stays the family's,<br>and Klepa says so]
+    Q -- "Core: its caution,<br>or a present" --> O[The recording stays the family's,<br>and Klepa says so]
     subgraph M [In the transaction that keeps it: all or nothing]
       direction TB
       S[The record goes to their space] --> F[What the background reading told the family<br>from it goes; an older value comes back]
@@ -3877,11 +3877,12 @@ Everything Core remembers lives in core.db, behind one module (`knowledge.py`), 
 
   - *Which one:* the voice message the words come from, also an earlier one ("what I told you this morning, keep it for me"). It is one the person spoke themselves: a forwarded one, somebody else's and a file stay where they are. With typed words beside it, it moves only when the quote stands in its transcript, or when the private thing has a word in common with it.
   - *What counts as asking:* `private` in `remember`; a private matter or item made of the message or given new words by it. A plain reminder to oneself hides nothing. Asked for again, after Core kept the fact by itself, the answer is `same`, and the recording moves.
-  - *In any order:* the person's own voice message named as `record` counts as their own words, and a family matter that is given it leaves it out without a word. So it makes no difference whether the guests or the ring come first. What the turn told the family stays, also when a background reading had been quicker and the answer was `same`.
-  - *What the family still reads:* when they ask for it later, a filing may have written it into a matter. The answer names these things, as for a letter (`still_says`), and the model takes the words out.
+  - *In any order:* the person's own voice message named as `record` counts as their own words, and a family matter that is given it leaves it out without a word. So it makes no difference whether the guests or the ring come first. What a person told the family themselves stays, whoever of them it was: a sentence that a background reading had taken from the recording already becomes a fact of their message, though the answer is `same`. A value that comes back is never one of another recording that is somebody's alone, and nobody brings back by `undo` what left with it.
+  - *What the family still reads:* when they ask for it later, a filing may have written it into a matter. The answer names these things, as for a letter (`still_says`), and the model takes the words out; one telling word is enough there, for a miss shows a secret. It also names the facts that left the family's memory with the recording and do not tell the secret, so that the model tells the family again what is theirs.
   - *The file:* the copy is marked `pending` again, and `copy_one` takes the old one back first. Of an `expired` one the card is all there is, transcript and all: there the new card is written first. A copy somebody changed is never deleted; it counts as a conflict. Until the pass has run, or while the folder is away, the audio lies where it was, though Klepa gives it to nobody.
   - *Sent again,* the same recording joins the one that is theirs and makes no open copy.
-  - It does not count as something of their own that they were given (`saw_own_personal`): they said it themselves.
+  - *Still open:* when they asked, but nothing shows that the thing came from the recording (they typed beside it), it stays the family's and the answer says so.
+  - The turn it is spoken in does not count as something of their own that they were given (`saw_own_personal`): they said it themselves. Opening its record later does.
   - It does not move back. "For the whole family" shares the fact.
   - *What it does not do:* what another member's chat was given before stays there; between the transcript and the end of the turn, seconds as a rule, the record is open.
 - **Their own words need no caution** (#1034; `_only_their_words` in `host/tools.py`, `still_says.says_more`). The caution above lasts until the weekly forgetting, so whoever reads their mail in Klepa every day would share nothing: "the winter tyres are on the balcony" would be theirs alone. But a fact that says no more than what the person typed or spoke just now came from nowhere else. Then it is shared, as on a day without caution, and nothing is said about it.
