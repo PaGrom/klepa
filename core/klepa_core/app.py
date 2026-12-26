@@ -235,6 +235,11 @@ class Backups:
         self._takes = 0  # of today's snapshot, while it fails
         self._failed = False
 
+    async def at_start(self) -> None:
+        """#1131: one more than the daily one, when a restore would lose what somebody had forgotten."""
+        if await asyncio.to_thread(self.snapshots.owed):
+            await self._take()
+
     async def daily(self, day: str) -> None:
         self._takes = 0
         await self._take()
@@ -288,6 +293,7 @@ class Backups:
 
     async def copy_forever(self, stop: asyncio.Event) -> None:
         """A copy that failed while the folder was unavailable is retried every few minutes."""
+        await until_stopped(stop, self.at_start())
         while not stop.is_set():
             await until_stopped(stop, self.retry())
             await until_stopped(stop, self.copy())

@@ -332,7 +332,7 @@ flowchart LR
   - The entry with its hash is signed with the snapshot key.
 - **Where it lives:**
   - the table `privacy_journal`, whose rows are only ever inserted;
-  - every entry is signed with `keys/snapshot-signing.key`, by whoever writes it: the mirror and `klepa restore` know no other. Until 0.3.102 the running Klepa signed with `keys/adapter.key` (#1131), and a restore takes no such entry; it checks only entries newer than its snapshot, so a snapshot made after the update needs none of them;
+  - every entry is signed with `keys/snapshot-signing.key`, by whoever writes it: the mirror and `klepa restore` know no other. Until 0.3.102 the running Klepa signed with `keys/adapter.key` (#1131), and a restore takes no such entry; it checks only entries newer than its snapshot. So at each start Core looks whether the journal has an entry a restore would refuse and the newest snapshot has not (`Snapshotter.owed`), and then takes one at once, the usual way (`snapshot_owed` in the log). A restore that still meets such entries says how many of which kind it does not take over, and that they may be back;
   - a mirror in the documents folder, `_klepa/privacy/<seq>.json`, one file per entry. Each copy pass of the snapshots
     writes the missing files, and a file already there with other bytes raises its own alert (`privacy_mirror_failed`). The mirror runs on its own, so a snapshot copy that keeps failing never stops it. The manifest's head is read from the snapshot's own copy, never from the live database.
 
