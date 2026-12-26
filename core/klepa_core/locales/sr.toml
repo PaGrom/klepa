@@ -637,10 +637,31 @@ secrets = [
     "lozinki", "lozinkama", "sifra", "sifre", "sifru", "sifrom", "sifri", "šifri", "kod za", "kod od", "kod je",
     "лозинки", "шифри",
 ]
+# the words before an hour (#1031)
+at = [
+    "u", "od", "do", "oko", "posle", "pre", "у", "од", "до", "око", "после", "пре", "danas", "sutra", "juče",
+    "данас", "сутра", "јуче",
+]
+# what a code opens; a figure or one of the number words beside it is a code (#1031)
+locks = [
+    "interfon", "interfona", "katanac", "otvara se", "интерфон", "отвара се",
+]
+figures = [
+    "nula", "jedan", "dva", "tri", "četiri", "pet", "šest", "sedam", "osam", "devet",
+]
+# words of a wish to forget that say nothing of what it is about (#1031)
+saying = [
+    "rekla", "rekao", "kazala", "kazao", "pričala", "pričao", "ispričala", "ispričao", "pisala", "pisao",
+    "napisala", "napisao", "pomenula", "pomenuo", "zaboravi", "zaboraviti", "obriši", "izbriši", "beleška",
+    "beleške", "zapamti", "stvar", "stvari", "molim", "juče", "danas", "ranije", "samo", "poruka", "poruku",
+    "reči", "рекла", "рекао", "причала", "причао", "заборави", "обриши", "молим", "јуче", "данас",
+    "koji", "koje", "koju", "šta", "više", "nigde", "nikome", "prosto", "ovo", "toga", "tome",
+]
 # what a sum or a measure is counted in (#1031)
 units = [
     "evra", "evro", "din", "dinar", "dinara", "rsd", "евра", "евро", "дин", "динар", "динара",
     "km", "kg", "m", "metara", "koraka", "км", "кг", "метара",
+    "godina", "godine", "година",
 ]
 # how a paper says that its day comes back (#1046)
 repeats = [
