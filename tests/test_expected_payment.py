@@ -141,6 +141,7 @@ def test_a_day_with_no_period_yet_is_a_guess_too(scene):  # noqa: F811
     assert [one.expected for one in week.items("owner", date(2027, 3, 8), date(2027, 3, 14), left=False)] == [True]
     [late] = week.items("owner", date(2027, 3, 15), date(2027, 3, 21), left=True)
     assert (late.kind, late.expected) == ("left", True)
+    assert "about 10.03 · insurance" in week.template("owner", [late], date(2027, 3, 15))
 
 
 @pytest.mark.parametrize("paid", [True, False])

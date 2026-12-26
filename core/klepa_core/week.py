@@ -335,11 +335,15 @@ class Week:
         left = [item for item in items if item.kind == "left"]
         if left:
             lines += [("", 0), (self.locale.text("week_left_head"), 0)]
-            lines += [(f"{item.day.strftime('%d.%m')} · {item.text}", 1) for item in left]
+            lines += [(f"{self._said_day(item)} · {item.text}", 1) for item in left]
         opened = [item.text for item in items if item.kind == "open"]
         if opened:
             lines += [("", 0), (self.locale.text("summary_open").format(items=", ".join(opened)), len(opened))]
         return self._fitted(lines)
+
+    def _said_day(self, item: WeekItem) -> str:
+        day = item.day.strftime("%d.%m")
+        return self.locale.text("about_day").format(day=day) if item.expected else day  # #1046
 
     def _fitted(self, lines: list[tuple[str, int]]) -> str:
         """The lines one message holds, never ending on a blank or a heading, then how many things are left out."""
