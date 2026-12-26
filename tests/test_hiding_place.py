@@ -227,3 +227,26 @@ def test_a_secret_that_is_no_present_holds_nothing_back(home):
     turn(home, OWNER, "run-1", "Only for me: my ring cost 300", 10)
     call(home, "remember", {"statement": "Nora's ring cost 300", "quote": "my ring cost 300", "private": True})
     assert then(home)["space"] == "shared"
+
+
+@pytest.mark.parametrize(("since", "space"), [(1, "personal"), (61, "shared")])
+def test_told_of_the_present_twice_the_first_words_still_name_it(home, since, space):
+    """#1090: the second message is written down with the fact, and says less than the first."""
+    key = given(home, 5)
+    turn(home, OWNER, "run-1b", "what I give Felix is a secret, only for me", 12)
+    again = {"statement": RING["statement"], "quote": "what I give Felix is a secret", "private": True}
+    assert call(home, "remember", RING | again, run_id="run-1b")["fact"] == f"fact:{key}"
+    home[0].conn.execute("UPDATE fact SET created_at = ? WHERE key = ?", (NOW - since * DAY, key))
+    assert then(home)["space"] == space
+
+
+def test_a_corrected_present_holds_the_new_thing_only(home):
+    key = given(home)
+    home[0].conn.execute("UPDATE fact SET statement = 'Nora is giving Felix a watch', "
+                         "quote = 'I am giving Felix a watch' WHERE key = ?", (key,))  # fmt: skip
+    row = dict(home[0].conn.execute("SELECT * FROM fact WHERE key = ?", (key,)).fetchone())
+    row |= {"version": 0, "superseded_by": row.pop("id"), "statement": RING["statement"], "quote": RING["quote"]}
+    home[0].conn.execute(
+        f"INSERT INTO fact({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values())
+    )
+    assert then(home)["space"] == "shared"

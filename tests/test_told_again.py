@@ -5,7 +5,8 @@ and a value they corrected. The rest of the same sentence still goes to the fami
 import pytest
 
 from helpers import OWNER
-from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture)
+from klepa_core.knowledge import MessageSource
+from test_memory_tools import call, mem, read_as, store, turn  # noqa: F401  (mem is a fixture)
 from test_spoken_secret import familys, voice
 
 OPERATION = {"statement": "Nora has an operation on 14 March", "quote": "I have an operation on 14 March"}
@@ -178,3 +179,129 @@ def test_said_anew_in_another_message_it_is_what_they_say_now(mem):  # noqa: F81
     call(mem, "remember", OPERATION | {"private": True})
     turn(mem, OWNER, "run-2", "I have an operation on 14 March", 30)
     assert call(mem, "remember", OPERATION, run_id="run-2")["space"] == "shared"
+
+
+def twice(
+    stand, how, fact=OPERATION, first=BOTH, second="Only for me, I say it again: I have an operation on 14 March"
+):
+    """Kept from one message and once more from another, 15. The model names the second in a later turn."""
+    told(stand, how, first)
+    key = call(stand, "remember", fact | {"private": True})["fact"]
+    if how == "typed":
+        turn(stand, OWNER, "run-t", second, 15)
+    else:
+        voice(stand, second, 15, run="run-t")
+    again = call(stand, "remember", fact | {"private": True}, run_id="run-t")
+    assert (again["status"], again["space"], again["fact"]) == ("same", "personal", key)
+    later(stand)
+    return key, {"record": "voice15"} if how == "record" else {"message": 15}
+
+
+@WAYS
+@pytest.mark.parametrize("day", [{}, HER_DAY])
+@pytest.mark.parametrize("message", ["first", "second"])
+def test_kept_twice_it_stays_theirs_from_either_message(mem, how, day, message):  # noqa: F811
+    """#1090"""
+    key, named = twice(mem, how, OPERATION | day)
+    if message == "first":
+        named = {"record": "voice12"} if how == "record" else {"message": 12}
+    for fact in (OPERATION | day, OPERATION):
+        again = call(mem, "remember", fact | named, run_id="run-2")
+        assert (again["status"], again["space"], again["fact"]) == ("same", "personal", key)
+    assert familys(mem) == []
+
+
+@WAYS
+def test_kept_twice_and_forgotten_it_does_not_come_back(mem, how):  # noqa: F811
+    key, named = twice(mem, how)
+    call(mem, "forget", {"item": key}, run_id="run-2")
+    assert call(mem, "remember", OPERATION | named, run_id="run-2")["status"] == "forgotten"
+    assert familys(mem) == []
+
+
+@WAYS
+def test_kept_twice_the_rest_of_the_second_message_is_the_familys(mem, how):  # noqa: F811
+    _, named = twice(mem, how, second=BOTH)
+    assert call(mem, "remember", GUESTS | named, run_id="run-2")["space"] == "shared"
+
+
+def versions(stand, key):
+    return (
+        stand[0]
+        .conn.execute(
+            "SELECT version, statement, field_value, source_message_id FROM fact WHERE key = ? ORDER BY version",
+            (key[5:],),
+        )
+        .fetchall()
+    )
+
+
+def test_only_another_message_is_written_down(mem):  # noqa: F811
+    """Not the same one again, and what the fact says stays."""
+    words = "I have an operation on 14 March 2027"
+    fact = OPERATION | HER_DAY | {"value": "2027-03-14", "quote": words}
+    key, _ = twice(mem, "typed", fact, words, f"again: {words}")
+    turn(mem, OWNER, "run-3", "only for me, my operation is on 14 March", 31)
+    other = {"statement": "Nora's operation is on 14 March", "quote": "my operation is on 14 March"} | HER_DAY
+    for _ in range(2):
+        assert call(mem, "remember", other | {"private": True}, run_id="run-3")["status"] == "same"
+    said = (OPERATION["statement"], "2027-03-14")
+    assert [tuple(row) for row in versions(mem, key)] == [(1, *said, 12), (2, *said, 15), (3, *said, 31)]
+
+
+def test_what_the_family_says_twice_is_written_once(mem):  # noqa: F811
+    turn(mem, OWNER, "run-1", GUESTS["quote"], 12)
+    key = call(mem, "remember", GUESTS)["fact"]
+    turn(mem, OWNER, "run-2", GUESTS["quote"], 15)
+    assert call(mem, "remember", GUESTS, run_id="run-2")["status"] == "same"
+    assert len(versions(mem, key)) == 1
+
+
+def test_a_paper_that_says_otherwise_still_does_when_they_say_it_again(mem):  # noqa: F811
+    """What a paper says against the fact stands beside its row, and so beside the new one."""
+    told(mem, "typed")
+    key = call(mem, "remember", OPERATION | HER_DAY | {"private": True})["fact"][5:]
+    conn = mem[0].conn
+    row = dict(conn.execute("SELECT * FROM fact WHERE key = ?", (key,)).fetchone())
+    row |= {"key": "paper", "conflict_with": row.pop("id"), "status": "extracted", "field_value": "--03-15"}
+    conn.execute(f"INSERT INTO fact({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values()))
+    turn(mem, OWNER, "run-2", "only for me: I have an operation on 14 March", 15)
+    call(mem, "remember", OPERATION | HER_DAY | {"private": True}, run_id="run-2")
+    beside = conn.execute(
+        "SELECT now.version FROM fact JOIN fact now ON now.id = fact.conflict_with WHERE fact.key = 'paper'"
+    ).fetchone()
+    assert beside[0] == 2
+
+
+def test_a_yearly_day_kept_twice_stays_yearly(mem):  # noqa: F811
+    words = "I have an operation on 14 March every year"
+    fact = OPERATION | HER_DAY | {"quote": words, "repeat": "yearly"}
+    key, _ = twice(mem, "typed", fact, words, f"again: {words}")
+    repeats = mem[0].conn.execute("SELECT repeat FROM fact WHERE key = ?", (key[5:],)).fetchall()
+    assert [row[0] for row in repeats] == ["yearly", "yearly"]
+
+
+def test_opened_to_everyone_twice_it_is_written_once(mem):  # noqa: F811
+    """`asked` is also their word that it is for everyone, and that needs no second row."""
+    for message in (12, 15):
+        source = MessageSource(OWNER, message, OPERATION["quote"])
+        done = mem[0].knowledge.remember(person="owner", space="shared", source=source, external=False, asked=True,
+                                         **OPERATION)  # fmt: skip
+    assert (done.status, done.version) == ("same", 1)
+
+
+@pytest.mark.parametrize("day", [{}, HER_DAY])
+def test_kept_after_their_own_paper_said_it(mem, day):  # noqa: F811
+    """Their word takes the place of the paper's, with a field or without, and holds from the message."""
+    box = mem[0]
+    store(box.conn, "letter", "owner", "letter.pdf")
+    box.conn.execute("UPDATE evidence SET space_id = 'personal:owner' WHERE id = 'letter'")
+    read_as(box.conn, "letter", OPERATION["quote"])
+    told(mem, "typed")
+    key = call(mem, "remember", OPERATION | day | {"record": "letter"})["fact"]
+    assert call(mem, "remember", OPERATION | day | {"private": True})["fact"] == key
+    later(mem)
+    again = call(mem, "remember", OPERATION | day | {"message": 12}, run_id="run-2")
+    assert (again["status"], again["space"], again["fact"]) == ("same", "personal", key)
+    assert familys(mem) == []
+    assert box.conn.execute("SELECT status FROM fact WHERE superseded_by IS NULL").fetchone()[0] == "confirmed"

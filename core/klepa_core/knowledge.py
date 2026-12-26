@@ -485,7 +485,8 @@ class Knowledge:
                     )  # fmt: skip
                     self.conn.execute("UPDATE fact SET superseded_by = ? WHERE id = ?", (row, same["id"]))
                     return Remembered("same", str(same["key"]), version)
-                return Remembered("same", str(same["key"]), int(same["version"]))
+                version = self._kept_again(str(same["key"]), space, source, quote, person, run_id, call_id, asked)
+                return Remembered("same", str(same["key"]), version)
             current = None
             if entity_id is not None and field_kind is not None:
                 current = self.conn.execute(
@@ -518,7 +519,10 @@ class Knowledge:
                 if not gains_year and not (status == "confirmed" and current["status"] == "extracted"):
                     if repeat is not None and current["repeat"] is None:
                         self.conn.execute("UPDATE fact SET repeat = ? WHERE id = ?", (repeat, current["id"]))
-                    return Remembered("same", str(current["key"]), int(current["version"]))
+                    version = self._kept_again(
+                        str(current["key"]), space, source, quote, person, run_id, call_id, asked
+                    )
+                    return Remembered("same", str(current["key"]), version)
             if current is not None and status == "extracted" and current["status"] == "confirmed":
                 known = self.conn.execute(  # the final review's I6: the same conflict once
                     "SELECT key, version, field_value FROM fact WHERE conflict_with = ? AND superseded_by IS NULL "
@@ -589,6 +593,41 @@ class Knowledge:
         ):
             self.date_changed(str(current["key"]), int(current["version"]), key, version, moved)
         return Remembered(result, key, version)
+
+    def _kept_again(
+        self,
+        key: str,
+        space: str,
+        source: Source,
+        quote: str,
+        person: str,
+        run_id: str | None,
+        call_id: str | None,
+        asked: bool,
+    ) -> int:
+        """#1090: who asks in another message to keep what they keep already has that message written down, as a
+        version that says the same: `kept_of` finds the fact from either. So has who asks for what a paper of theirs
+        says. The version that holds now."""
+        now = self.conn.execute("SELECT * FROM fact WHERE key = ? AND superseded_by IS NULL", (key,)).fetchone()
+        version = int(now["version"])
+        if not asked or space == "shared" or not isinstance(source, MessageSource):
+            return version
+        if self.conn.execute(
+            "SELECT 1 FROM fact WHERE key = ? AND source_kind = 'message' AND source_chat_id = ? "
+            "AND source_message_id = ?",
+            (key, source.chat_id, source.message_id),
+        ).fetchone():
+            return version
+        row = self._insert_fact(
+            key, version + 1, space, now["entity_id"], now["statement"], now["field_kind"], now["field_value"], source,
+            quote, "confirmed", now["conflict_with"], False, person, run_id, call_id,
+            now["repeat"],
+        )  # fmt: skip
+        self.conn.execute("UPDATE fact SET superseded_by = ? WHERE id = ?", (row, now["id"]))
+        self.conn.execute(  # what a paper says against it stands beside the row that holds
+            "UPDATE fact SET conflict_with = ? WHERE conflict_with = ? AND superseded_by IS NULL", (row, now["id"])
+        )
+        return version + 1
 
     def came_back(self, facts: Collection[tuple[str, int]]) -> None:
         """#1032: these facts have the value of before again: what hangs on their day goes back with them."""
@@ -663,11 +702,13 @@ class Knowledge:
         return [Said(*row) for row in rows]
 
     def kept_since(self, person: str, since: float) -> list[sqlite3.Row]:
-        """What this person asked to keep of their own messages since then, a present too (#1073)."""
+        """What this person asked to keep of their own messages since then, a present too (#1073); by each message that
+        says what holds now, for the last may name less of it (#1090)."""
         return self.conn.execute(
-            "SELECT statement, quote, source_chat_id, source_message_id, created_at FROM fact WHERE space_id = ? "
-            "AND source_kind = 'message' AND by_core = 0 AND superseded_by IS NULL AND status != 'hidden' "
-            "AND created_at >= ? ORDER BY id",
+            "SELECT fact.statement, fact.quote, fact.source_chat_id, fact.source_message_id, fact.created_at FROM fact "
+            "JOIN fact now ON now.key = fact.key AND now.superseded_by IS NULL AND now.statement = fact.statement "
+            "AND now.space_id = fact.space_id AND now.status != 'hidden' WHERE fact.space_id = ? "
+            "AND fact.source_kind = 'message' AND fact.by_core = 0 AND fact.created_at >= ? ORDER BY fact.id",
             (f"personal:{person}", since),
         ).fetchall()
 

@@ -1539,3 +1539,24 @@ def test_the_givers_own_ring_is_not_the_one_they_give():
     given = "Я, Нора, дарю Феликсу кольцо"
     assert where_it_is("Кольцо Феликса лежит в шкафу", "", given, "Нора", FAMILY)
     assert not where_it_is("Кольцо Норы лежит в шкафу", "", given, "Нора", FAMILY)
+
+
+@pytest.mark.parametrize(
+    ("thing", "said", "held"),
+    [
+        ("phone", "The phone arrives 5 pm on Friday", True), ("phone", "The phone arrived 2 days ago", True),
+        ("phone", "The phone comes 5th of May", True), ("телефон", "Телефон привезут 15 числа", True),
+        ("телефон", "Телефон привезут 15 вечером", True), ("велосипед", "Велосипед стоит в гараже", True),
+        ("велосипед", "В гараже стоит велосипед", True), ("велосипед", "Стоит велосипед в гараже", True),
+        ("telefon", "Telefon stoji u ormanu", True), ("телефон-uk", "Телефон стоїть у шафі", True),
+        ("велосипед", "Велосипед стоит 300", False), ("велосипед", "Велосипед стоит дорого", False),
+        ("велосипед", "Велосипед стоит около 300 евро", False),
+        ("велосипед", "Велосипед стоит 300 евро в магазине", False),
+        ("велосипед", "Дорого стоит велосипед", False), ("telefon", "Telefon stoji mnogo", False),
+    ],
+)  # fmt: skip
+def test_when_it_arrives_is_no_price(thing, said, held):
+    """#1073: where "costs" and "stands" are one word, only a place after it tells where the thing is."""
+    from klepa_core.still_says import where_it_is
+
+    assert where_it_is(said, said, GIVEN[thing], "Nora" if thing == "phone" else "Нора", FAMILY) is held
