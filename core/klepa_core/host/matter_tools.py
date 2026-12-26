@@ -2258,13 +2258,68 @@ def _changed(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     item = _ident(params["id"], "i")
     names = "SELECT text, matter_id FROM item WHERE id = ?"
     before, named = stands(box.conn, item), box.conn.execute(names, (item,)).fetchone()
+    days = _days_of(box, item) if _read_mail(box, caller) else None
     try:
-        return _change(box, caller, params)
+        answer = _change(box, caller, params)
+        return answer if days is None else answer | _days_moved(days, _days_of(box, item), answer)
+    except ToolRefused as exc:  # its own days are saved before its reminders are moved
+        half = {} if days is None else _days_moved(days, _days_of(box, item), {})
+        if not half:
+            raise
+        moved = json.dumps(half["days_moved"], ensure_ascii=False)
+        raise ToolRefused(f"{exc}. But this is changed already, days_moved: {moved}{half['say']}") from None
     finally:
         if stands(box.conn, item) != before:
             matters.by_person(box.conn, item, box.clock())
         if box.conn.execute(names, (item,)).fetchone() != named:
             matters.named_by_person(box.conn, item, box.clock())
+
+
+_HOW_AGAIN = "how it comes again for "
+
+
+def _days_of(box: ToolBox, item: int) -> dict[str, Any]:
+    """The days an item stands on, its repeat, the days its open bills are due, and when each person hears of it next
+    and how that comes again."""
+    reminders = _reminders(box)
+    row = box.conn.execute("SELECT on_date, end_date, rule FROM item WHERE id = ?", (item,)).fetchone()
+    if row is None:  # `_change` says so
+        return {}
+    rule = Rule.from_json(row["rule"]) if row["rule"] else Rule("once")
+    due = "SELECT due_on FROM due_period WHERE item_id = ? AND state = 'open' ORDER BY due_on"
+    days: dict[str, Any] = {
+        "date": row["on_date"], "until": row["end_date"], "repeat": None if rule.kind == "once" else _as_given(rule),
+        "to be paid by": [str(one["due_on"]) for one in box.conn.execute(due, (item,))],
+    }  # fmt: skip
+    for reminder in reminders.on_item(item):
+        again = reminders.goes_on(int(reminder["id"]))
+        moment = reminders.to_come(reminder) or (None if again is None else again[0])
+        if moment is None:
+            continue
+        for who in reminders.names(json.loads(reminder["recipients"])):
+            days.setdefault(f"reminders of {who}", []).append(str(reminders.moment(moment)["date"]))
+            if reminder["until_done"]:
+                comes = _again_as_given(reminder["again_every"], reminder["again_times"])
+                days.setdefault(f"{_HOW_AGAIN}{who}", []).append(comes)
+    return days
+
+
+def _days_moved(was: Mapping[str, Any], now: Mapping[str, Any], answer: Mapping[str, Any]) -> dict[str, Any]:
+    """#1054: a letter could move an item so far that it is as good as silenced, and an honest move looks the same. So
+    in the turn that read one the person is to hear the old day and the new one, and can object. What only came in
+    addition moved nothing."""
+    moved: dict[str, Any] = {}
+    for name, old in was.items():
+        new = now.get(name, [] if isinstance(old, list) else None)
+        if isinstance(old, list):
+            changed = any(old.count(one) > new.count(one) for one in old)
+            if name.startswith(_HOW_AGAIN):  # one that is gone is among the days already
+                changed = changed and any(new.count(one) > old.count(one) for one in new)
+        else:
+            changed = old != new
+        if changed:
+            moved[name] = {"was": old, "now": new}
+    return {"days_moved": moved, "say": f"{answer.get('say', '')}{SAY_BOTH_DAYS}"} if moved else {}
 
 
 def _by_an_old_paper(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -2292,7 +2347,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     row = _item_row(box, caller, params["id"])
     item = int(row["id"])
     silenced = params.get("remind") == [] and reminders.on_item(item)
-    if silenced or (row["nudge"] and params.get("nudge") is False):
+    if silenced or any(row[name] and params.get(name) is False for name in ("nudge", "todo", "in_summary")):
         _not_by_a_mail(box, caller)  # open and silent is as good as closed
     text = str(params.get("text") or row["text"]).strip()
     _saved_stays(box, caller, str(row["text"]), text)
@@ -3192,6 +3247,10 @@ def _not_by_a_mail(box: ToolBox, caller: Caller) -> None:
         )
 
 
+SAY_BOTH_DAYS = (
+    ". This turn has read their mail, a page or the like, and days were changed (days_moved): name the old day and the "
+    "new one of each, so that they can object"
+)
 NO_ROOM = "no line may be left out in this turn, so put the new one there as an item: plan with matter, without a date"
 _EDGES = " \t-*\u2022\u2013\u2014.,:;!()[]~\u2610\u2611\u2612\u2705\u2714\u2713\u274c\ufe0f"
 _TICKED = re.compile(r"[\u2611\u2612\u2705\u2714\u2713\u274c]|\[\w\]|~~")
