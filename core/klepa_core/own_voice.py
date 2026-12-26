@@ -6,6 +6,7 @@ family's memory. Nothing is deleted, and it does not move back."""
 from __future__ import annotations
 
 import sqlite3
+import time
 
 from .events import EventLog
 from .privacy import PrivacyJournal
@@ -30,7 +31,10 @@ def make_theirs(
         return None
     conn.execute("INSERT OR IGNORE INTO no_extract(evidence_id) VALUES (?)", (record,))
     for table in ("reading", "extraction", "filing"):
-        conn.execute(f"UPDATE {table} SET state = 'cancelled' WHERE evidence_id = ? AND {_WAITING}", (record,))
+        conn.execute(  # one that runs is refused its next call
+            f"UPDATE {table} SET state = 'cancelled', ended_at = ? WHERE evidence_id = ? AND {_WAITING}",
+            (time.time(), record),
+        )
     conn.execute(  # a family matter names no record the others cannot open
         "DELETE FROM matter_record WHERE evidence_id = ? "
         "AND matter_id IN (SELECT id FROM matter WHERE space_id = 'shared')",

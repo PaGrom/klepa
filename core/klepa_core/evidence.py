@@ -131,14 +131,16 @@ class EvidenceStore:
 
     def _known(self, f: IncomingFile, digest: str, settled: Callable[[sqlite3.Row], bool]) -> sqlite3.Row | None:
         """A settled document of the space with these bytes (#62): an open album's record may still turn personal,
-        so it takes no arrival from another sending, and nothing is ever looked for in another space. An album's item
+        so it takes no arrival from another sending, and nothing is ever looked for in another space, but for a voice
+        message the sender keeps to themselves (#1032): sent again, it makes no open copy. An album's item
         joins nothing for the same reason: its space is final only once its album is quiet, and the sweep merges it."""
         if f.media_group_id is not None:
             return None
         rows: list[sqlite3.Row] = self.conn.execute(
-            f"SELECT * FROM evidence WHERE channel IN ('telegram', 'vault') AND space_id = ? AND sha256 = ? "
-            f"AND state IN ({','.join('?' * len(merge.LIVE))}) ORDER BY received_at",
-            (f.space_id, digest, *merge.LIVE),
+            f"SELECT * FROM evidence WHERE channel IN ('telegram', 'vault') "
+            f"AND (space_id = ? OR (space_id = ? AND kind = 'voice' AND ? = 'voice')) AND sha256 = ? "
+            f"AND state IN ({','.join('?' * len(merge.LIVE))}) ORDER BY space_id = 'shared', received_at",
+            (f.space_id, f"personal:{f.person_id}", f.kind, digest, *merge.LIVE),
         ).fetchall()
         for row in rows:
             if settled(row):

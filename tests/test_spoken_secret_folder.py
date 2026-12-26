@@ -123,3 +123,37 @@ def test_a_record_that_was_copied_once_is_let_through(place):  # noqa: F811
     assert Gatekeeper._ready_to_copy(pass_, row(place, "v1"))
     voice(place, "v2", copied=False)
     assert not Gatekeeper._ready_to_copy(pass_, row(place, "v2"))
+
+
+def sent(message, *, person="owner", kind="voice", data=b"OggS ring"):
+    from klepa_core.evidence import IncomingFile
+
+    return IncomingFile(
+        update_id=message, chat_id=1, message_id=message, message_date=1_800_000_000, person_id=person,
+        space_id="shared", kind=kind, original_name=None, mime="audio/ogg", data=data, file_id="f",
+        file_unique_id="u", media_group_id=None, caption=None,
+    )  # fmt: skip
+
+
+async def test_the_same_recording_sent_again_makes_no_open_copy(place):  # noqa: F811
+    first = await store(place).ingest(sent(1), lambda _: True)
+    move(place, first["id"])
+    again = await store(place).ingest(sent(2), lambda _: True)
+    assert (again["id"], again["space_id"]) == (first["id"], "personal:owner")
+
+
+async def test_what_another_sends_and_what_is_no_recording_is_stored_as_ever(place):  # noqa: F811
+    first = await store(place).ingest(sent(1), lambda _: True)
+    move(place, first["id"])
+    assert (await store(place).ingest(sent(2, person="member"), lambda _: True))["space_id"] == "shared"
+    letter = await store(place).ingest(sent(3, kind="file", data=b"%PDF"), lambda _: True)
+    place[0].execute("UPDATE evidence SET space_id = 'personal:owner' WHERE id = ?", (letter["id"],))
+    assert (await store(place).ingest(sent(4, kind="file", data=b"%PDF"), lambda _: True))["space_id"] == "shared"
+
+
+async def test_its_own_one_is_taken_before_the_familys(place):  # noqa: F811
+    """Two sendings from before they asked: the next one goes to the one that is theirs."""
+    held = await store(place).ingest(sent(1), lambda _: False)
+    open_one = await store(place).ingest(sent(2), lambda _: False)
+    move(place, open_one["id"])
+    assert (await store(place).ingest(sent(3), lambda _: True))["id"] == open_one["id"] != held["id"]
