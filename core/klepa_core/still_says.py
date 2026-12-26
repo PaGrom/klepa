@@ -44,9 +44,14 @@ LONGEST = 160  # and characters of each
 _WORD = re.compile(r"\w+")
 
 
-def _says(text: str, fact: Said, *, linked: bool) -> bool:
+def _says(text: str, fact: Said, *, linked: bool, names: Collection[str] | None = None) -> bool:
     """Whether a text tells the fact: by its quote's words, or by its value. In a thing that nothing ties to the record,
-    a short number ("12") is more likely another one."""
+    a short number ("12") is more likely another one. With `names`, what is tied to it tells the fact by one word of it,
+    as in `gives_away`; that somebody has a birthday is no secret (#1032)."""
+    if linked and names is not None:
+        births = tuple(birth_words())
+        if any(not normalize(word).startswith(births) for word in gives_away(text, "", fact, names)):
+            return True
     if re.search(r"[^\W\d_]{3}", fact.quote) and _within(fact.quote, text):  # not a bare "7"
         return True
     value = fact.value
@@ -520,7 +525,12 @@ def of_another_paper(conn: sqlite3.Connection, record: str, said: Collection[str
 
 
 def still_says(
-    conn: sqlite3.Connection, record: str, fact: Said, person: str, others: Collection[str]
+    conn: sqlite3.Connection,
+    record: str,
+    fact: Said,
+    person: str,
+    others: Collection[str],
+    names: Collection[str] | None = None,
 ) -> list[tuple[str, str]]:
     """The things this person and others of the family see that tell the fact of this record, in their text, in a
     reminder's that keeps older words, or by standing on that day: each one's id and the text that does. What only
@@ -543,7 +553,11 @@ def still_says(
         texts = [str(item["text"]), *(str(row[0]) for row in reminds)]
         dated = (fact.kind or "").startswith("date") and item["on_date"] == fact.value
         dated = dated and (linked or bool(naming_words(texts[0]) & naming_words(fact.statement)))
-        said = (text for text in texts if _says(text, fact, linked=linked) or (that_day and _called_so(text, fact)))
+        said = (
+            text
+            for text in texts
+            if _says(text, fact, linked=linked, names=names) or (that_day and _called_so(text, fact))
+        )
         told = texts[0] if dated else next(said, None)
         if told is not None:
             found.append((f"i{item['id']}", told))
@@ -553,7 +567,7 @@ def still_says(
         (record,),
     ).fetchall():
         for text in (str(matter["title"]), str(matter["notes"])):
-            if text and _says(text, fact, linked=bool(matter["tied"])):
+            if text and _says(text, fact, linked=bool(matter["tied"]), names=names):
                 found.append((f"m{matter['id']}", text))
     return found
 
