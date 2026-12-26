@@ -683,6 +683,18 @@ class Knowledge:
                 return str(row["key"])
         return None
 
+    def kept_of(self, person: str, record: str, chat: int, message: int) -> list[tuple[str, Said]]:
+        """What this person asked to keep to themselves of their own voice message, taken from its record or from the
+        message it is, each by its key (#1032)."""
+        rows = self.conn.execute(
+            "SELECT key, statement, quote, field_kind, field_value, repeat FROM fact WHERE space_id = ? "
+            "AND by_core = 0 AND superseded_by IS NULL AND status != 'hidden' "
+            "AND ((source_kind = 'record' AND source_evidence_id = ?) "
+            "OR (source_kind = 'message' AND source_chat_id = ? AND source_message_id = ?)) ORDER BY id",
+            (f"personal:{person}", record, chat, message),
+        ).fetchall()
+        return [(str(row[0]), Said(*row[1:])) for row in rows]
+
     def said_of(self, record: str, space: str) -> list[tuple[str, Said]]:
         """What this space holds from the record now, each by its key (#739)."""
         rows = self.conn.execute(

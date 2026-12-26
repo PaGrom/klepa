@@ -725,3 +725,55 @@ def test_another_thing_of_the_same_day_is_not_the_forgotten_one(mem):  # noqa: F
     plumber = {"statement": "The plumber comes on 5 March 2027", "quote": "the plumber on 5 March 2027"}
     answer = call(mem, "remember", plumber | DAY | {"about": "plumber", "record": "voice12"}, run_id="run-2")
     assert (answer["status"], answer["space"]) == ("remembered", "shared")
+
+
+KEPT = {"statement": "Nora has an operation on the 14th", "quote": "I have an operation on the 14th"}
+KEPT_WORDS = "The guests come on 5 March, and only for me: I have an operation on the 14th"
+
+
+@pytest.mark.parametrize("named", [{"record": "voice12"}, {}])
+@pytest.mark.parametrize("later", [True, False])
+def test_what_they_keep_of_a_recording_is_not_told_the_family_by_its_record(mem, named, later):  # noqa: F811
+    voice(mem, KEPT_WORDS)
+    key = call(mem, "remember", KEPT | named | {"private": True})["fact"]
+    run = "run-1"
+    if later:
+        asks_what_it_said(mem)
+        run = "run-2"
+    answer = call(mem, "remember", KEPT | {"record": "voice12"}, run_id=run)
+    assert (answer["status"], answer["space"], answer["fact"]) == ("same", "personal", key)
+    assert "to themselves" in answer["say"]
+    assert familys(mem) == []
+    call(mem, "remember", GUESTS | {"record": "voice12"}, run_id=run)  # the family's half is theirs as before
+    assert [row[0] for row in familys(mem)] == [GUESTS["statement"]]
+
+
+def test_in_other_words_or_at_the_models_wish_it_stays_kept_too(mem):  # noqa: F811
+    voice(mem, KEPT_WORDS)
+    call(mem, "remember", KEPT | {"private": True})
+    asks_what_it_said(mem)
+    other = KEPT | {"statement": "An operation awaits Nora on the 14th", "record": "voice12"}
+    assert call(mem, "remember", other, run_id="run-2")["space"] == "personal"
+    answer = call(mem, "remember", other | {"for_everyone": True}, run_id="run-2")
+    assert "do not say plainly" in answer["say"]
+    assert familys(mem) == []
+
+
+def test_for_everyone_in_their_own_words_opens_what_they_kept(mem):  # noqa: F811
+    from test_memory_tools import turn
+
+    voice(mem, KEPT_WORDS)
+    call(mem, "remember", KEPT | {"private": True})
+    turn(mem, OWNER, "run-2", "Tell everyone about my operation", 30)
+    call(mem, "remember", KEPT | {"record": "voice12", "for_everyone": True}, run_id="run-2")
+    assert [row[0] for row in familys(mem)] == [KEPT["statement"]]
+
+
+def test_what_they_keep_comes_before_what_was_forgotten(mem):  # noqa: F811
+    """Else the answer names an undo that would give it to the family."""
+    forgotten(mem, KEPT, "record", KEPT_WORDS)
+    call(mem, "remember", KEPT | {"message": 12, "private": True})
+    asks_what_it_said(mem)
+    said = call(mem, "remember", KEPT | {"record": "voice12"}, run_id="run-2")
+    assert (said["status"], said["space"]) == ("same", "personal")
+    assert "undo" not in said["say"]
