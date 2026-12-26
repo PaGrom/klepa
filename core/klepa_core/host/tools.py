@@ -1033,8 +1033,8 @@ OF_A_SHARED_RECORD = (  # #739
     "line"
 )
 FAMILY_HAS_IT = (
-    "; the family's memory has this from the record already (fact:{key}: {said}). If that tells the same, say so and "
-    "ask whether to forget it there"
+    "; the family's memory has this from the record already ({said}). What of that tells the same is known to all: "
+    "then say so and ask whether to forget it there"
 )
 FAMILY_KNOWS = "; the family's memory has this already (fact:{key}: {said}): say so too"  # #1009
 STILL_SAID = (  # #944
@@ -1083,7 +1083,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     knowledge = _memory(box)
     source: RecordSource | MessageSource
     for_all = by_core = by_word = False
-    family_has: tuple[str, Said] | None = None
+    family_has: list[tuple[str, Said]] = []
     had: sqlite3.Row | None = None
     found = out_of_sight.Found()
     if "record" in params:
@@ -1114,7 +1114,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             if asked:
                 space, found = theirs, out_of_sight.look(box, caller, its, said, params.get("about"))
                 if not (found.told or found.again):
-                    family_has = found.left[0] if found.left else None
+                    family_has = found.left
             elif kept is not None and caller.background:
                 if caller.extraction is not None:  # what the family has of it already is not gone from the text
                     known = [
@@ -1179,7 +1179,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             raise ToolRefused(str(exc)) from None
         done = Remembered("remembered", done.key, done.version)
     if done.status == "older" and (found.told or found.again):  # nothing new is kept, so nothing goes for it
-        family_has, found = (found.told + found.again)[0], out_of_sight.Found()
+        family_has, found = found.told + found.again + found.left, out_of_sight.Found()
     if found.told:  # once theirs is kept, and before what the message wrote is looked at: now it is a secret
         knowledge.keep_from_others(caller.person_id, [key for key, _ in found.told])
     hid = [key for key, _ in found.told + found.again]
@@ -1220,8 +1220,10 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         if found.typed is not None:  # in their own words once, not from the record: the family still knows it
             answer["say"] += FAMILY_KNOWS.format(key=found.typed["key"], said=found.typed["statement"])
             settled = one_space.Settled()
-        elif family_has is not None:
-            answer["say"] += FAMILY_HAS_IT.format(key=family_has[0], said=family_has[1].statement)
+        elif family_has:
+            answer["say"] += FAMILY_HAS_IT.format(
+                said="; ".join(f"fact:{key}: {one.statement}" for key, one in family_has)
+            )
             settled = one_space.Settled()  # no secret, wherever the family reads it
         else:
             settled = one_space.settle(box, caller, done.key, [said])

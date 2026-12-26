@@ -126,7 +126,9 @@ def test_the_same_number_of_something_else_is_asked_about_as_before(fb):  # noqa
     photos = CARD | {"statement": "12 photos are needed", "quote": "12 photos", "about": "dentist", "field": "number",
                      "what": "photos", "value": "12"}  # fmt: skip
     letter(fb, photos)
-    call(fb, "remember", MINE)
+    say = call(fb, "remember", MINE)["say"]
+    assert "ask whether" in say
+    assert "12 photos are needed" in say
     assert "12 photos" in heard(fb, "member")
 
 
@@ -261,8 +263,12 @@ def test_the_same_long_number_at_another_place_is_another_one(fb, theirs, mine):
          {"statement": "The dentist is in room 12", "what": "room", "value": "12"}, False),
         ("Owner is seen at 14:30, Member is seen at 14:30", {"statement": "Member is seen at 14:30", "value": "14:30"},
          {"statement": "Owner is seen at 14:30", "value": "14:30"}, False),
-        ("Pay the rent, 1500 euros", {"statement": "1500 euros go to the landlord", "value": "1500"},
+        ("Pay the rent, 1500 euros", {"statement": "The landlord gets 1500 euros of rent", "value": "1500"},
          {"statement": "The rent is 1500 euros", "value": "1500"}, True),
+        ("Surgery of the knee is required", {"statement": "Member is to have an operation", "field": None},
+         {"statement": "The knee must be operated", "field": None}, False),
+        ("Take 2 pills in the morning and 2 drops at night", {"statement": "2 drops at night", "value": "2"},
+         {"statement": "2 pills in the morning", "value": "2"}, False),
     ],
 )  # fmt: skip
 def test_two_facts_of_one_sentence(fb, quote, theirs, mine, gone):  # noqa: F811
@@ -276,6 +282,123 @@ def test_two_facts_of_one_sentence(fb, quote, theirs, mine, gone):  # noqa: F811
     say = call(fb, "remember", mine | {"private": True})["say"]
     assert (familys(fb) == []) is gone
     assert ("out of the family's memory now" in say) is gone
+    assert theirs["statement"] in say  # that it may tell the same as well is never passed over
+
+
+TWO = "On 20.01.2027 the gas inspection comes at 9 and the dentist sees Nora at 14"
+
+
+@pytest.mark.parametrize("about", [("gas inspection", "dentist"), (None, None), (None, "dentist")])
+def test_two_things_of_one_day_in_one_sentence(fb, about):  # noqa: F811
+    dates = {"field": "date", "value": "2027-01-20"}
+    gas = of("ev-doc", "The gas inspection is on 2027-01-20", TWO, about[0]) | dates
+    mine = of("ev-doc", "The dentist is on 2027-01-20", TWO, about[1]) | dates
+    letter(fb, gas, text=f"{TWO}.", words="only for me")
+    say = call(fb, "remember", mine | {"private": True})["say"]
+    assert familys(fb) == [gas["statement"]]
+    assert gas["statement"] in say
+
+
+SAME = {"what": None, "field": "number", "value": "1500"}
+
+
+@pytest.mark.parametrize(
+    ("theirs", "mine", "quotes"),
+    [
+        ("The rent of the flat is 1500 euros", "The deposit for the flat is 1500 euros", None),
+        ("Rent: EUR 1500", "Deposit: EUR 1500", None),
+        ("The rent is 1500 euros", "It is 1500 euros", ("The rent is 1500 euros", "The deposit is 1500 euros")),
+        (
+            "The rent of the flat is 1500 euros",
+            "The flat's deposit is 1500 euros",
+            ("Rent and deposit: 1500 euros",) * 2,
+        ),
+        ("Rent: EUR 1500", "EUR 1500", ("Rent and deposit: EUR 1500",) * 2),
+    ],
+)
+def test_what_two_sums_of_one_thing_share_is_no_sign(fb, theirs, mine, quotes):  # noqa: F811
+    """The thing's own name, a unit, or nothing at all."""
+    first, second = quotes or (theirs, mine)
+    text = f"{first}. {second}." if first != second else f"{first}."
+    letter(fb, of("ev-doc", theirs, first, "flat", "number", None, "1500"), text=text, words="only for me")
+    kept = of("ev-doc", mine, second, "flat", "number", None, "1500")
+    say = call(fb, "remember", kept | {"private": True})["say"]
+    assert familys(fb) == [theirs]
+    assert theirs in say
+
+
+@pytest.mark.parametrize(
+    ("quote", "theirs", "mine", "gone"),
+    [
+        ("Owner and Member go to room 12", ("Member goes to room 12", "12"), ("Owner goes to room 12", "12"), False),
+        ("The talk is in room 12, the visit in room 12", ("The talk is in room 12", "12"),
+         ("The visit is in room 12", "12"), False),
+        ("Flat, rent and deposit: 1500", ("The rent of the flat is 1500", "1500"), ("For the flat: 1500", "1500"),
+         False),
+        ("Monthly rent and deposit: 1500", ("The monthly rent is 1500", "1500"),
+         ("The monthly deposit is 1500", "1500"), False),
+        ("Rent and deposit, 1500 each", ("The rent costs 1500", "1500"), ("The deposit costs 1500", "1500"), False),
+        ("Stanarina 1500 evra", ("Stanarina je 1500 evra", "1500"), ("Placam 1500 evra stanarine", "1500"),
+         True),
+        ("Surgery of the knee is required", ("Surgery of the knee is required", None),
+         ("The knee must be operated", None), True),
+    ],
+)  # fmt: skip
+def test_one_place_two_facts(fb, quote, theirs, mine, gone):  # noqa: F811
+    first, second = (of("ev-doc", one, quote, "flat", "number" if value else None, None, value)
+                     for one, value in (theirs, mine))  # fmt: skip
+    letter(fb, first, text=f"{quote}.", words="only for me")
+    say = call(fb, "remember", second | {"private": True})["say"]
+    assert (familys(fb) == []) is gone
+    assert theirs[0] in say
+
+
+def test_one_sentence_about_two_things(fb):  # noqa: F811
+    quote = f"Phone and washing machine: {WARRANTY}"
+    letter(fb, of("ev-doc", WARRANTY, quote, "washing machine"), text=f"{quote}.", words="only for me")
+    call(fb, "remember", of("ev-doc", WARRANTY, quote, "phone") | {"private": True})
+    assert familys(fb) == [WARRANTY]
+
+
+def test_what_they_typed_of_another_thing_is_asked_about(fb):  # noqa: F811
+    letter(fb, text=f"Phone. {WARRANTY}.")
+    turn(fb, OWNER, "run-0", f"the washing machine: {WARRANTY}", 21)
+    typed = {"statement": WARRANTY, "quote": WARRANTY, "about": "washing machine"}
+    call(fb, "remember", typed, run_id="run-0")
+    say = call(fb, "remember", of("ev-doc", WARRANTY, about="phone") | {"private": True})["say"]
+    assert "ask whether" in say
+    assert "the family's memory has this already" not in say
+
+
+def test_a_room_by_its_name_whatever_each_calls_the_visit(fb):  # noqa: F811
+    """The reading and the person's turn seldom name a thing alike; there is one "room 12" in the letter."""
+    letter(fb, FACT | {"statement": "The check-up is in room 12", "about": "check-up"}, words="only for me")
+    call(fb, "remember", MINE)
+    assert familys(fb) == []
+
+
+def test_a_name_that_begins_another_is_not_the_same(fb):  # noqa: F811
+    until = {"field": "date", "what": "expiry", "value": "2027-03-01"}
+    card, car = (of("ev-doc", "Valid until 2027-03-01", f"{one.capitalize()} valid until 01.03.2027", one) | until
+                 for one in ("card", "car"))  # fmt: skip
+    letter(fb, card, text="Car valid until 01.03.2027. Card valid until 01.03.2027.", words="only for me")
+    call(fb, "remember", car | {"private": True})
+    assert familys(fb) == ["Valid until 2027-03-01"]
+
+
+def test_a_day_said_without_its_year_is_named(fb):  # noqa: F811
+    letter(fb, of("ev-doc", "The dentist is on 20 January", DAY["quote"]), words="only for me")
+    mine = DAY | {"private": True, "quote": "is on 20.01.2027"}
+    assert "The dentist is on 20 January" in call(fb, "remember", mine)["say"]
+
+
+def test_all_that_may_tell_it_are_named(fb):  # noqa: F811
+    codes = [of("ev-doc", f"The {one} code is 4471", f"{one.capitalize()} code 4471") for one in ("alarm", "garage")]
+    letter(fb, *codes, text="Door code 4471. Alarm code 4471. Garage code 4471.", words="only for me")
+    door = of("ev-doc", "The door code is 4471", "Door code 4471", "door", "number", "code", "4471")
+    say = call(fb, "remember", door | {"private": True})["say"]
+    assert familys(fb) == [one["statement"] for one in codes]
+    assert all(one["statement"] in say for one in codes)
 
 
 WARRANTY = "The warranty lasts 2 years"
@@ -292,10 +415,23 @@ def test_the_same_words_of_another_thing_are_asked_about(fb):  # noqa: F811
     assert "ask whether" in say
 
 
-def test_also_in_one_letter(fb):  # noqa: F811
+@pytest.mark.parametrize("about", [("phone", None), (None, "washing machine"), (None, None)])
+def test_and_when_one_does_not_say_of_what(fb, about):  # noqa: F811
+    letter(fb, text=f"Phone. {WARRANTY}.")
+    store(fb[0].conn, "ev-2", "owner", "washer.pdf")
+    read_as(fb[0].conn, "ev-2", f"Washing machine. {WARRANTY}.")
+    turn(fb, OWNER, "run-0", "what is in the other letter?", 31)
+    call(fb, "remember", of("ev-2", WARRANTY, about=about[1]), run_id="run-0")
+    say = call(fb, "remember", of("ev-doc", WARRANTY, about=about[0]) | {"private": True})["say"]
+    assert familys(fb) == [WARRANTY]
+    assert "ask whether" in say
+
+
+@pytest.mark.parametrize("about", ["phone", None])
+def test_also_in_one_letter(fb, about):  # noqa: F811
     text = f"Phone. {WARRANTY}. Washing machine. {WARRANTY}."
     letter(fb, of("ev-doc", WARRANTY, about="washing machine"), text=text)
-    say = call(fb, "remember", of("ev-doc", WARRANTY, about="phone") | {"private": True})["say"]
+    say = call(fb, "remember", of("ev-doc", WARRANTY, about=about) | {"private": True})["say"]
     assert familys(fb) == [WARRANTY]
     assert "ask whether" in say
 
@@ -344,7 +480,8 @@ def test_what_may_tell_it_still_is_named(fb):  # noqa: F811
 
 
 def test_a_yearly_date_by_its_day(fb):  # noqa: F811
-    born = of("ev-doc", "Her birthday is on 2015-03-14", "born on 14.03.2015", "Nora", "date", None, "2015-03-14")
+    born = of("ev-doc", "Her birthday is on 2015-03-14", "born on 14.03.2015", "Nora", "date", "birthday",
+              "2015-03-14")  # fmt: skip
     letter(fb, born | {"repeat": "yearly"}, text="Nora, born on 14.03.2015. We keep 14 March free for her.")
     mine = {"statement": "Nora has her birthday on 14 March", "quote": "14 March", "value": "--03-14", "private": True,
             "repeat": "yearly"}  # fmt: skip
@@ -548,6 +685,24 @@ def test_a_turn_run_again_in_other_words_says_it_too(fb):  # noqa: F811
     assert fb[0].answers.answered_by(OWNER, 10, "run-1b", 900)
 
 
+def test_what_is_kept_besides_does_not_repeat_it(fb):  # noqa: F811
+    letter(fb, FACT, CARD)
+    call(fb, "remember", MINE)
+    say = call(fb, "remember", of("ev-doc", "Bring the insurance", "Bring the insurance") | {"private": True})["say"]
+    assert "The dentist is in room 12" not in say
+
+
+def test_who_keeps_it_still_hears_its_id(fb):  # noqa: F811
+    """They may ask to bring back what they kept, and told the family since."""
+    [shared] = letter(fb, FACT)
+    mine = call(fb, "remember", MINE)["fact"]
+    turn(fb, OWNER, "run-2", "forget the room altogether", 11)
+    call(fb, "forget", {"item": mine}, run_id="run-2")
+    turn(fb, OWNER, "run-3", "what does the letter say?", 12)
+    answer = call(fb, "remember", FACT, run_id="run-3")
+    assert (answer["status"], answer["fact"]) == ("forgotten", shared)
+
+
 def test_the_last_run_of_two_has_its_own_offer(fb):  # noqa: F811
     """One asked something and was cut off; the next hid it."""
     letter(fb, FACT)
@@ -633,7 +788,7 @@ def test_another_letter_that_says_it_too(fb, sender):  # noqa: F811
     store(fb[0].conn, "ev-2", sender, "second.pdf")
     read_as(fb[0].conn, "ev-2", "We remind you: the dentist is in room 12.")
     turn(fb, OWNER, "run-0", "what is in the other letter?", 31)
-    other = {"record": "ev-2", "page": 1, "statement": ROOM["statement"], "quote": "the dentist is in room 12"}
+    other = of("ev-2", ROOM["statement"], "the dentist is in room 12", "the dentist")
     assert call(fb, "remember", other, run_id="run-0")["status"] == "remembered"
     say = call(fb, "remember", MINE)["say"]
     assert ("Member gave the family this" in say) is (sender == "member")

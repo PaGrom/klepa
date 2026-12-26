@@ -12,9 +12,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..called import called
-from ..knowledge import TELLING_DIGITS, Said, _backs, _same_day, _value_key, normalize
-from ..locale import common_words, little_words
-from ..still_says import _same_word, says_all, tells
+from ..knowledge import Said, _backs, _same_day, _value_key, normalize
+from ..locale import day_glue
+from ..still_says import _forms, says_all, tells
 from . import one_space
 from .tools import NAMED_BY_A_WORD, Caller, ToolBox, ToolRefused, _own_message, names
 
@@ -52,6 +52,7 @@ NEWER = (
     "that theirs stays theirs alone"
 )
 
+_CURRENCY = re.compile(r"\b[A-Z]{3}\s*(?=\d)")  # "EUR 1500"
 Known = tuple[str, Said]  # a fact of the family's, by its key
 
 
@@ -77,10 +78,8 @@ def look(box: ToolBox, caller: Caller, record: str, said: Said, about: str | Non
     for row in _rows(box, known | there):
         one = _said(row)
         same = _is_it(box, one, _called(row), said, about, text if row["source_evidence_id"] == record else "")
-        if same is None and row["source_kind"] != "record" and (about is None or row["about"] is None):
-            same = (
-                True  # said once in the same words, and not of what: the family may know it, so nobody says it does not
-            )
+        if same is None and row["source_kind"] != "record" and _same_thing(about, _called(row)) is not False:
+            same = True  # they were told it once, so nobody says that the family does not know it
         if same and row["source_kind"] != "record":
             gave |= _said_it(box, [str(row["key"])])
             found.typed = row
@@ -94,10 +93,9 @@ def look(box: ToolBox, caller: Caller, record: str, said: Said, about: str | Non
     if found.givers or found.typed is not None:
         return Found(givers=found.givers, typed=found.typed)  # the family goes on knowing it: nothing is hidden
     _one_a_message(box, caller, found)
-    before = [key for key in _hidden(box, caller) if box.knowledge.keeper(f"fact:{key}") == caller.person_id]
     found.again = [
-        (str(row["key"]), _said(row)) for row in _rows(box, before)
-        if row["status"] == "hidden" and _is_it(box, _said(row), _called(row), said, about, text)
+        (str(row["key"]), _said(row)) for row in _rows(box, _hidden(box, caller))
+        if row["status"] == "hidden" and _is_it(box, _said(row), _called(row), said, about, text) is not False
     ]  # fmt: skip
     return found
 
@@ -125,45 +123,40 @@ def _text(box: ToolBox, record: str) -> str:
 
 
 def _is_it(box: ToolBox, one: Said, thing: Sequence[str], said: Said, about: str | None, text: str) -> bool | None:
-    """Whether a fact of the family's tells what is kept; None: it may, and they are asked. A wrong yes takes from the
-    family what nobody asked to hide, so it must be of the same place in the record, or of the same thing in the same
-    words or with the same value. `text`: the record's, when both are from it."""
+    """Whether a fact of the family's tells what is kept; None: it may, so it stays, is named, and they are asked. A
+    question costs a line, a wrong yes takes from the family what nobody asked to hide: so yes needs a sign that it is
+    the same, and nothing that speaks against it. `text`: the record's, when both are from it."""
     same_words = normalize(one.statement) == normalize(said.statement)
     dated = (said.kind or "").startswith("date")
     told = f"{one.statement}\n{one.value or ''}"
-    same_value = one.value is not None and said.value is not None and (
+    same_field = one.value is not None and said.value is not None and one.kind == said.kind and (
         _value_key(one.value, one.kind) == _value_key(said.value, said.kind)
         or _same_day(one.value, said.value, one.repeat or said.repeat)
     )  # fmt: skip
-    if not (
-        same_words or tells(told, said) or (same_value and one.kind == said.kind)
-        or (dated and said.value is not None and _backs(told, said.kind, said.value))
-    ):  # fmt: skip
-        return None if same_value and said.told_by(one, at_a_guess=True) else False
+    says_it = tells(told, said) or (dated and said.value is not None and _backs(told, said.kind, said.value))
+    if not (same_words or same_field or says_it):  # it may say so in other words, or in another language
+        return None if said.told_by(one, at_a_guess=True) else False
     if _apart(one, said) or _of_others(box, one, said):
         return None
-    named = ":" in (said.kind or "")  # "number" alone may be the rent and the deposit
-    same_field = same_value and one.kind == said.kind and (named or _alike(one, said))
-    if _same_thing(about, thing) and (same_words or same_field):
-        return True
-    another = about is not None and bool(thing) and not _same_thing(about, thing)
-    if same_words and not another:
-        return True
+    same_field = same_field and ":" in (said.kind or "")  # "number" alone may be the rent and the deposit
+    same_thing = _same_thing(about, thing)
     mine, its = normalize(said.quote), normalize(one.quote)
-    place = min((mine, its), key=len)
-    if not text or not place or not (mine in its or its in mine):
+    short, long = sorted((mine, its), key=len)
+    if not short or short not in long or text.count(short) != 1:  # another place, or nobody knows which
+        return True if same_thing and (same_words or same_field) else None
+    if _labelled(one, said):
+        return True
+    if same_thing is False:
         return None
-    if text.count(place) != 1 and not _same_thing(about, thing):
-        return None  # the words stand there twice: which of the two is meant is not known
-    value = normalize(said.value or "")
-    long = sum(ch.isdigit() for ch in value) >= TELLING_DIGITS  # such a number tells it wherever it stands
-    return True if dated or not long or text.count(value) == 1 or _alike(one, said) else None
+    if same_words or same_field or (dated and same_thing) or (said.value is None and says_it):
+        return True
+    return True if _alike(one, said, [*thing, about or ""]) else None
 
 
 def _apart(one: Said, said: Said) -> bool:
     """Each names its field, and the names have no word in common: "number:rent" and "number:deposit"."""
     first, second = (_words((fact.kind or "").partition(":")[2]) for fact in (one, said))
-    return bool(first and second) and not any(_same_word(a, b) for a in first for b in second)
+    return bool(first and second) and not _share(first, second)
 
 
 def _of_others(box: ToolBox, one: Said, said: Said) -> bool:
@@ -172,29 +165,62 @@ def _of_others(box: ToolBox, one: Said, said: Said) -> bool:
     return bool(first and second) and not first & second
 
 
-def _alike(one: Said, said: Said) -> bool:
-    """One number may stand in two facts of a thing or a sentence: the two must share a word that is not only its unit
-    ("1500 euros")."""
-    first, second = (_words(re.sub(r"\d[\d.,: ]*\w*", " ", normalize(fact.statement))) for fact in (one, said))
-    return not second or any(_same_word(a, b) for a in first for b in second)
+def _labelled(one: Said, said: Said) -> bool:
+    """The number stands once in that place, and the place and both facts call it by the same word: "room 12"."""
+    value = normalize(said.value or "")
+    if (said.kind or "").startswith("date") or not any(ch.isdigit() for ch in value):
+        return False
+    here = rf"(?<![\w.,:]){re.escape(value)}(?![.,:]?\w)"
+    before = re.compile(rf"([^\W\d_]+)[\s№#:]*{here}")
+
+    def label(text: str) -> list[str]:
+        return [word for found in before.findall(normalize(_CURRENCY.sub("", text))) for word in _words(found)]
+
+    place = max(one.quote, said.quote, key=len)
+    both = [word for word in label(one.statement) if _share([word], label(said.statement))]
+    return len(re.findall(here, normalize(place))) == 1 and _share(both, label(place))
+
+
+def _alike(one: Said, said: Said, things: Sequence[str]) -> bool:
+    """One place of the record may tell two facts of the same number or day: "rent and deposit, 1500 euros each". They
+    are one when either says no word that the other has not, besides the number with its unit and what it is about."""
+    of = [word for thing in things for word in _words(thing)]
+    first, second = (
+        [
+            word for word in _words(re.sub(r"\d[\d.,:\s-]*\w*", " ", _CURRENCY.sub("", fact.statement)))
+            if not _share([word], of)
+        ]
+        for fact in (one, said)
+    )  # fmt: skip
+    short, long = sorted((first, second), key=len)
+    return bool(short) and all(_share([word], long) for word in short)
+
+
+def _share(first: Sequence[str], second: Sequence[str]) -> bool:
+    """A word in common, a longer one in any of its forms ("car" is no form of "card")."""
+    return any(
+        a == b or (min(len(a), len(b)) >= 5 and _forms(a) & _forms(b)) for a in first for b in second
+    )  # fmt: skip
 
 
 def _words(text: str) -> list[str]:
-    small = common_words() | little_words()
+    """All but articles and prepositions: "visit" and "monthly" tell two facts apart, though they name no thing."""
+    small = {word for glue in day_glue() for word in glue.split()}
     return [word for word in re.findall(r"[^\W\d_]+", normalize(text)) if len(word) > 2 and word not in small]
 
 
-def _same_thing(about: str | None, thing: Sequence[str]) -> bool:
-    """Both say what they are about, and it is one: the same name, or one that says more ("the clinic", "Clinic am
-    Markt")."""
-    if about is None:
-        return False
+def _same_thing(about: str | None, thing: Sequence[str]) -> bool | None:
+    """Whether both are about one thing; None: one does not say, or says more ("the car", "the car's insurance")."""
+    if about is None or not thing:
+        return None
     mine = _words(about)
-    for name in thing:
-        short, long = sorted((mine, _words(name)), key=len)
-        if normalize(name) == normalize(about) or (short and all(any(_same_word(a, b) for b in long) for a in short)):
-            return True
-    return False
+    if any(normalize(name) == normalize(about) for name in thing):
+        return True
+    known = [_words(name) for name in thing]
+    if any(mine and all(_share([a], its) for a in mine) and all(_share([b], mine) for b in its) and its
+           for its in known):  # fmt: skip
+        return True
+    return None if any(_share(mine, its) for its in known) else False
 
 
 def _read_from(box: ToolBox, keys: Sequence[str]) -> set[str]:
