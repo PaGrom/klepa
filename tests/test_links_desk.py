@@ -188,7 +188,7 @@ async def test_a_link_is_looked_at_once_in_a_turn_and_again_when_the_turn_runs_a
     await stand.ask()
     assert await stand.refused(question="and how much?") == "link again"
     assert len(stand.looked) == 1
-    stand.now += 5
+    stand.now += 5  # OpenClaw tries a turn again under the same run id: the run here is the attempt's
     stand.ending = "unreachable"
     await stand.ask(run="run-2")
     assert len(stand.looked) == 2

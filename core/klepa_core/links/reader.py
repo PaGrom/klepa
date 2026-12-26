@@ -54,6 +54,8 @@ class _Page:
 @dataclass
 class _Job:
     page: _Page | None  # None: it ended, with a text or without, or nobody waits for it
+    until: float  # by then the gateway ends its run, heard of or not
+    launching: bool = True  # the gateway has not answered: it may make the session yet
     over: bool = False  # its end was heard, or can be no more
     delete_at: float = 0.0
     delete_wait: float = DELETE_WAIT_SECONDS
@@ -66,7 +68,7 @@ class LinkReader:
         queue: HostQueue,
         launch: Callable[[int, int], Awaitable[bool | None]],  # the job's message, and its seconds
         delete_one: Callable[[str], Awaitable[bool]],
-        delete_left: Callable[[Collection[str]], Awaitable[tuple[list[int], bool]]],  # but for these keys
+        delete_left: Callable[[Callable[[str], bool]], Awaitable[tuple[list[int], bool]]],  # but for its own
         running: Callable[[], bool],
         events: EventLog,
         *,
@@ -125,8 +127,7 @@ class LinkReader:
         for message, job in self._jobs.items():
             if job.page is page:
                 job.page = None
-                job.delete_at = max(job.delete_at, self.clock() + DELETE_WAIT_SECONDS)
-                self._over(message, job)
+                self._unheard(message, job)
 
     # --- what the job's turn asks ---
 
@@ -171,11 +172,14 @@ class LinkReader:
             while not stop.is_set():
                 self._wake.clear()
                 await self.step()
-                await wake_or_stop(self._wake, stop, TICK_SECONDS if self._pages else IDLE_SECONDS)
+                busy = self._pages or self.current is not None
+                await wake_or_stop(self._wake, stop, TICK_SECONDS if busy else IDLE_SECONDS)
         finally:
             self.drop_launches()
 
     async def step(self) -> None:
+        if self.current is not None and self.clock() > (job := self._jobs[self.current]).until:
+            self._unheard(self.current, job)  # it gave its text, and the gateway died before its end
         for page in list(self._pages):
             if (ending := self._stopped(page.person_id)) is not None:
                 self._pages.remove(page)
@@ -197,7 +201,7 @@ class LinkReader:
 
     def _start(self, page: _Page, peer: int) -> None:
         message = self.queue.add_link(peer)
-        job = self._jobs[message] = _Job(page)  # before the launch: the job's hooks may come first
+        job = self._jobs[message] = _Job(page, page.until)  # before the launch: the job's hooks may come first
         self._pages.remove(page)
         self.current = message
         launch = asyncio.create_task(self._launched(message, job, max(1, int(page.until - self.clock()))))
@@ -210,10 +214,14 @@ class LinkReader:
             launched = await self.launch(message, seconds)
         except Exception as exc:  # its words may hold the page
             log.warning("a page's reader did not start: %s", type(exc).__name__)
-        if not launched:  # the gateway may take it yet, when only its answer was late
-            job.delete_at = self.clock() + LAUNCH_SECONDS
-            self._without_text(job, ok=False)
-            self._over(message, job)
+        finally:
+            job.launching = False
+            if launched and job.over:  # let go meanwhile, and only now it runs
+                self._unheard(message, job)
+            elif not launched:  # the gateway may take it yet, when only its answer was late
+                job.delete_at = self.clock() + LAUNCH_SECONDS
+                self._without_text(job, ok=False)
+                self._over(message, job)
 
     def drop_launches(self) -> None:
         for launch in self._launches:
@@ -229,6 +237,11 @@ class LinkReader:
         if job.page is not None:
             page, job.page = job.page, None
             page.end(self._stopped(page.person_id) or ("nothing" if ok else "busy"))
+
+    def _unheard(self, message: int, job: _Job) -> None:
+        """Its end was not heard: the gateway ends the run by itself about now."""
+        job.delete_at = max(job.delete_at, self.clock() + DELETE_WAIT_SECONDS)
+        self._over(message, job)
 
     def _over(self, message: int, job: _Job) -> None:
         job.over = True
@@ -258,7 +271,7 @@ class LinkReader:
     async def _tidy_up(self) -> None:
         if self._tidy or not self.running() or self.clock() < self._tidy_at or not self._used():
             return
-        left, self._tidy = await self.delete_left({link_key(message) for message in self._jobs})
+        left, self._tidy = await self.delete_left(self._is_own)
         self._tried = True
         self._wake.set()
         for message in left:
@@ -266,9 +279,13 @@ class LinkReader:
         self._tidy_at = self.clock() + self._tidy_wait
         self._tidy_wait = min(self._tidy_wait * 2, DELETE_WAIT_MAX_SECONDS)
 
+    def _is_own(self, key: str) -> bool:
+        """Asked for each session at its delete: a job may have begun since the sessions were listed."""
+        return any(key == link_key(message) for message in list(self._jobs))
+
     async def _delete_sessions(self) -> None:
         for message, job in list(self._jobs.items()):
-            if not job.over or self.clock() < job.delete_at:
+            if not job.over or job.launching or self.clock() < job.delete_at:
                 continue
             if await self.delete_one(link_key(message)):
                 del self._jobs[message]

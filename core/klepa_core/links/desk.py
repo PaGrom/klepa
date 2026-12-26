@@ -27,7 +27,7 @@ DAY = 86_400.0
 DAY_LIMIT = 30  # looks for one person
 QUESTION_CHARS = 200
 LOOK_SECONDS = 15.0  # for all looks of a turn, from its first; the plugin gives a tool up after 30 (mcp.ts)
-RUNS_KEPT = 100  # turns whose looks are remembered: far more than can be on at a time
+RUNS_KEPT = 100  # attempts of turns whose looks are remembered: far more than can be on at a time
 FORGET_EVERY = 3600.0
 KEEP_DAYS = 30
 
@@ -93,22 +93,22 @@ class LinkDesk:
         self._opening = asyncio.Lock()  # one page at a time
         self._started = False
 
-    async def ask(self, person_id: str, chat_id: int, row_id: int, run_id: str, args: dict[str, Any]) -> Said:
+    async def ask(self, person_id: str, chat_id: int, row_id: int, attempt: str, args: dict[str, Any]) -> Said:
         """What the link is, or why that is not known; ToolRefused when there is no look at all."""
         link, question = int(args["link"]), str(args.get("question") or "").strip() or None
         if len(question or "") > QUESTION_CHARS:
             raise ToolRefused(f"question: at most {QUESTION_CHARS} characters.", reason="link question")
         if not 1 <= link <= MAX_LINKS:
             raise ToolRefused(f"link: a number from 1 to {MAX_LINKS}.", reason="link number")
-        run = self._runs.get(run_id)
-        if run is not None and link in run.links:  # a turn that runs anew is another run, and may look again
+        run = self._runs.get(attempt)
+        if run is not None and link in run.links:  # a turn tried again is another attempt: it was told nothing
             raise ToolRefused(
                 "You have looked at this link in this turn. Answer from what you were told.", reason="link again"
             )
         address = self._address(person_id, chat_id, row_id, link)
         look_id = self._open(person_id, chat_id, row_id, link, address)
         if run is None:
-            run = self._runs[run_id] = _Run(self.clock() + LOOK_SECONDS)
+            run = self._runs[attempt] = _Run(self.clock() + LOOK_SECONDS)
             for old in list(self._runs)[:-RUNS_KEPT]:
                 del self._runs[old]
         run.links.add(link)

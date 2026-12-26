@@ -13,8 +13,8 @@ from ..links.desk import Said
 from ..links.sent import ENTRY
 from .schema import one_line
 
-# person, chat, the ledger row of the message the turn answers, the turn's run, the checked arguments -> what the model
-# is told. It raises ToolRefused when it does not do it.
+# person, chat, the ledger row of the message the turn answers, the turn's attempt, the checked arguments -> what the
+# model is told. It raises ToolRefused when it does not do it.
 Ask = Callable[[str, int, int, str, dict[str, Any]], Awaitable[Said]]
 
 

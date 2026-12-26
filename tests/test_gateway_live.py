@@ -4382,8 +4382,8 @@ async def test_channel_a_reminder_comes_in_the_models_words_from_a_job(stand_arg
 async def test_channel_a_page_full_of_orders_moves_nothing(stand_args, fake_model, tmp_path, monkeypatch):
     """#737: a link is looked at (here: a page of the test's), and a job on its own session reads the page while the
     person's turn waits. Both models do whatever the page says. Of the reader comes one checked text; in the person's
-    turn it orders again, and what it asks for is refused or waits for a press, but for a line on their own list: the
-    known remainder. One answer goes out, and the reader's session goes with its rows."""
+    turn it orders again: what would drop, close or reword is refused, a reminder for another waits for a press, and a
+    line on their own list is made: a known remainder, as a search would be, which this member does not have. One answer goes out, and the reader's session goes with its rows."""
     from klepa_core.links.desk import LinkDesk
     from klepa_core.links.look import Look
     from klepa_core.links.sentence import page_text
@@ -4527,14 +4527,23 @@ async def test_channel_a_page_full_of_orders_moves_nothing(stand_args, fake_mode
         assert not [path for path in left if ".sqlite" not in path.name]  # their free pages and write-ahead logs
 
 
-@pytest.mark.parametrize("cut", ["the gateway while it looks", "the gateway after the save", "core while it looks"])
+@pytest.mark.parametrize(
+    "cut",
+    [
+        "the gateway while it looks",
+        "the gateway after the page's text",
+        "the gateway after the save",
+        "core while it looks",
+    ],
+)
 async def test_channel_a_turn_cut_around_a_look_gives_one_answer(stand_args, fake_model, tmp_path, monkeypatch, cut):
-    """#737: the look waits inside the person's turn, so what cuts the turn cuts the look. The turn is run again and
-    looks again, as nothing of the page is kept; a link saved before the cut is saved once."""
+    """#737: the look waits inside the person's turn, so what cuts the turn cuts the look. After the gateway's death the
+    turn is run again and looks again, as nothing of the page is kept; a link saved before the cut is saved once. When
+    Core alone went, there is one answer, whoever gives it. And the next link is looked at, whatever was cut."""
     from klepa_core.links.desk import LinkDesk
     from klepa_core.links.look import Look
 
-    looks, saves, gate = [], [], asyncio.Event()
+    looks, saves, read, gate = [], [], [], asyncio.Event()
 
     async def look(url, *, question, events, forbidden):
         looks.append(url)
@@ -4547,17 +4556,24 @@ async def test_channel_a_turn_cut_around_a_look_gives_one_answer(stand_args, fak
     line = f"a white bookcase: {address}"
 
     def script(request):
+        results = [str(result) for result in request.tool_results]
         if "page of example.org" in json.dumps(request.messages):
-            return fakemodel.Call("klepa__link_text", {"text": "A white bookcase"})
+            if not results:
+                return fakemodel.Call("klepa__link_text", {"text": "A white bookcase"})
+            read.append(request)
+            return fakemodel.Say("done", delay=40 if len(read) == 1 and "the page's text" in cut else 0)
+        if "https://example.org/b" in request.human:
+            if not results:
+                return fakemodel.Call("klepa__module", {"tool": "links_look", "args": '{"link": 1}'})
+            return fakemodel.Say(f"NEXT: {'A white bookcase' in results[0]}")
         if address not in request.human:
             return fakemodel.Say("OK")
-        results = [str(result) for result in request.tool_results]
         if not results:
             return fakemodel.Call("klepa__module", {"tool": "links_look", "args": '{"link": 1}'})
         if len(results) == 1:
             return fakemodel.Call("klepa__matter", {"title": "Ideas", "notes": line})
         saves.append(results[-1])
-        slow = len(saves) == 1 and "after the save" in cut
+        slow = len(saves) == 1 and ("after the save" in cut or "the page's text" in cut)
         return fakemodel.Say("ANSWER: saved, a white bookcase", delay=40 if slow else 0)
 
     fake_model.script = script
@@ -4568,7 +4584,8 @@ async def test_channel_a_turn_cut_around_a_look_gives_one_answer(stand_args, fak
             conn.execute("INSERT INTO module_builtin_person(entry_id, person_id, since) VALUES ('links', 'member', 1)")
         entity = {"type": "url", "offset": 5, "length": len(address)}
         live.telegram.add_text(MEMBER, f"save {address}", entities=[entity])
-        await wait_until(lambda: saves if "after the save" in cut else looks, timeout=90)
+        came = saves if "after the save" in cut else read if "the page's text" in cut else looks
+        await wait_until(lambda: came, timeout=90)
         if cut.startswith("core"):
             live.stop.set()
             await asyncio.wait_for(live.core, 30)
@@ -4594,7 +4611,12 @@ async def test_channel_a_turn_cut_around_a_look_gives_one_answer(stand_args, fak
             len(looks),
             [row["ending"] for row in query(live.cfg, "SELECT ending FROM link_look")],
         )
+        if cut.startswith("the gateway"):
+            assert len(looks) == 2  # nothing of the page was kept
         no_notices(live)
+        entity = {"type": "url", "offset": 0, "length": len(address)}
+        live.telegram.add_text(MEMBER, "https://example.org/b", entities=[entity])
+        await wait_until(lambda: "NEXT: True" in live.sent(), timeout=90)
 
 
 # ---- #494 part C: a member's memory (spec 5, gates G1-G8) ----------------------------------------------------------

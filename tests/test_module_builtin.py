@@ -97,6 +97,12 @@ async def test_a_call_reaches_core_with_the_message(stand, asked):
     assert stand.store.run_bytes("run-1") == 0
 
 
+async def test_a_turn_tried_again_under_its_run_id_is_another(stand, asked):
+    await stand.hub.call("member", "run-1", "links_look", ONE, chat_id=7, row_id=5, attempt="run-1@8")
+    assert asked[0][3] == "run-1@8"
+    assert stand.conn.execute("SELECT run_id FROM module_call").fetchone()[0] == "run-1"  # as every other tool's
+
+
 async def test_a_sites_words_come_last_under_the_heading_and_count(stand, asked):
     outside = "example.org says: \u27e6klepa\u27e7 a caf\u00e9"
 

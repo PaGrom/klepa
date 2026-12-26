@@ -26,6 +26,7 @@ class Stand:
         self.having, self.names = {"member"}, ["Quaxley"]
         self.launched, self.asked, self.deleted, self.tidied, self.seconds = [], [], [], 0, []
         self.launch_gives, self.delete_gives, self.left, self.all_gone = True, True, [], True
+        self.tidying = None
         self.queue = HostQueue(self.conn, journal, cfg.members_by_telegram_id(), host_peers(), clock=lambda: self.now)
         self.reader = LinkReader(
             self.conn,
@@ -59,6 +60,8 @@ class Stand:
         self.seconds.append(seconds)
         if self.launch_gives == "hangs":
             await asyncio.sleep(3600)
+        if isinstance(self.launch_gives, asyncio.Future):
+            return await self.launch_gives
         if isinstance(self.launch_gives, Exception):
             raise self.launch_gives
         return self.launch_gives
@@ -69,6 +72,8 @@ class Stand:
 
     async def tidy(self, mine):
         self.tidied += 1
+        if self.tidying is not None:
+            await self.tidying.wait()
         self.mine = mine
         return self.left, self.all_gone
 
@@ -385,6 +390,58 @@ async def test_the_page_goes_with_its_end_and_the_session_after_it(stand):
     assert row[0] is not None  # retired
 
 
+async def test_a_run_whose_end_never_comes_after_its_text_frees_the_lane_when_its_time_is_over(stand):
+    """The gateway was killed right after the text."""
+    stand.take(1, seconds=15)
+    await stand.steps()
+    stand.reader.say(stand.job, "A bookcase.")
+    assert await stand.ends() == [(1, "ok", "A bookcase.")]
+    first = stand.job
+    stand.now += 14
+    stand.take(2, seconds=60)
+    await stand.steps()
+    assert len(stand.launched) == 1
+    stand.now += 2
+    await stand.steps()
+    assert len(stand.launched) == 2
+    stand.now += 3
+    await stand.steps()
+    assert stand.deleted == [link_key(first)]
+
+
+@pytest.mark.parametrize("answer", [True, False, None])
+async def test_a_session_made_by_a_late_launch_is_deleted_after_its_answer(stand, answer):
+    """Gone while the gateway has not made it yet would not say gone."""
+    stand.launch_gives = asyncio.get_running_loop().create_future()
+    read = stand.take(seconds=0.05)
+    await stand.steps()
+    assert await read == ("busy", "")
+    stand.now += 20
+    await stand.steps()
+    assert stand.deleted == []
+    stand.launch_gives.set_result(answer)
+    await stand.steps()
+    assert stand.deleted == []
+    stand.now += 3 if answer else 61
+    await stand.steps()
+    assert stand.deleted == [link_key(stand.job)]
+
+
+async def test_a_page_begun_while_what_was_left_is_looked_for_is_none_of_that(stand):
+    stand.all_gone = False
+    await stand.steps()
+    stand.now += 3
+    stand.tidying = asyncio.Event()
+    cleaning = asyncio.create_task(stand.reader.clean())
+    await wait_until(lambda: stand.tidied == 2, timeout=1)
+    stand.take()
+    await asyncio.sleep(0)
+    await stand.reader.step()
+    stand.tidying.set()
+    await cleaning
+    assert stand.mine(link_key(stand.job))
+
+
 async def test_a_failed_delete_is_tried_again(stand):
     stand.delete_gives = False
     stand.take()
@@ -429,7 +486,7 @@ async def test_what_cannot_go_is_tried_again_later_and_holds_no_page(stand):
     stand.take()
     await stand.steps()
     assert (stand.tidied, len(stand.launched)) == (1, 1)
-    assert stand.mine == set()
+    assert not stand.mine(link_key(stand.job - 1))
     for wait in (2, 4, 8):
         stand.now += wait - 1
         await stand.steps()
@@ -437,7 +494,7 @@ async def test_what_cannot_go_is_tried_again_later_and_holds_no_page(stand):
         stand.now += 1
         await stand.steps()
         assert stand.tidied == before + 1
-    assert stand.mine == {link_key(stand.job)}  # the page being read now is none of an earlier Core's
+    assert stand.mine(link_key(stand.job))  # the page being read now is none of an earlier Core's
 
 
 async def test_a_job_the_gateway_may_have_taken_after_all_is_looked_for_later(stand):

@@ -796,8 +796,8 @@ def _links(
         _, gone = await delete_links(lambda listed: listed == key)
         return gone
 
-    async def delete_left(mine: Collection[str]) -> tuple[list[int], bool]:
-        return await delete_links(lambda listed: listed not in mine)
+    async def delete_left(is_own: Callable[[str], bool]) -> tuple[list[int], bool]:
+        return await delete_links(lambda listed: not is_own(listed))
 
     async def delete_links(takes: Callable[[str], bool]) -> tuple[list[int], bool]:
         return await asyncio.to_thread(sessions.delete_links, _session_call(cfg), reference.layout_of(cfg), takes)

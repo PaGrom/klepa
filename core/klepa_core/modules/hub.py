@@ -215,14 +215,15 @@ class ModuleHub:
         said: Callable[[], str | None] = lambda: None,
         chosen: Callable[[], str | None] = lambda: None,
         row_id: int | None = None,
+        attempt: str = "",
     ) -> Outside:
         """Runs one tool of this person's modules. ToolRefused, always with a reason of Core's own, when it does not.
         `chat_id`: the person's private chat, which their turn is in; `said`: what they surely wrote themselves in the
         message it answers; `chosen`: the quick answer they pressed, when it is a press; `row_id`: that message's row
-        in the ledger."""
+        in the ledger; `attempt`: the run and when it began, as OpenClaw tries a turn again under the same run id."""
         own = {f"{one.id}_{name}": (one, name) for one in self._builtins(person_id) for name in one.tools}
         if tool in own:
-            return await self._answer_own(*own[tool], person_id, run_id, args, chat_id, row_id)
+            return await self._answer_own(*own[tool], person_id, run_id, args, chat_id, row_id, attempt or run_id)
         modules = self._usable(person_id)
         waits = self._waits(person_id, modules)
         found = {f"{one.id}_{its}": (one, its) for one in modules for its in _names(one, waits.get(one.id, []))}
@@ -282,6 +283,7 @@ class ModuleHub:
         args: str,
         chat_id: int | None,
         row_id: int | None,
+        attempt: str,
     ) -> Outside:
         """A tool of an entry of Core's own: no module is asked. A stranger's words in its answer come last, under the
         heading of outside text, and count as a `query`'s: they are not of an account of the person's."""
@@ -296,7 +298,7 @@ class ModuleHub:
             checked = self._checked(tool, entry.tools[name], args)
             if self._left(run_id) <= 0:
                 raise ToolRefused(ENOUGH, reason="module share")
-            said = await self.builtins[tool](person_id, chat_id, row_id, run_id, checked)
+            said = await self.builtins[tool](person_id, chat_id, row_id, attempt, checked)
         except ToolRefused:
             log("refused")
             raise
