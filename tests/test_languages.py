@@ -1121,6 +1121,7 @@ FAMILY = ("Нора", "Феликс")
         ("Нора оставила запасные ключи у соседей.", "я оставила запасные ключи у соседей", "Нора"),
         ("У Феликса 43-й размер обуви.", "У Феликса 43 размер обуви", "Феликс"),
         ("У Феликса 43 размер обуви", "У Феликса 43 размер обуви, имей в виду", "Феликс"),
+        ("Феликс: 43 размер обуви", "у Феликса 43 размер обуви", None),  # his name in another case is not missing
         ("У Фелікса ключ", "у Фелікса ключ, май на увазі", None),
         ("Felix ima ključ", "Felix ima ključ, imaj na umu", None),
         ("Котёл обслуживали 4 января 2027 года.", "котёл обслуживали 04.01.2027", "Котёл"),
@@ -1164,14 +1165,15 @@ def test_a_word_more_or_a_lost_no_is_more_in_any_language(statement, quote, abou
     ["Только для меня: код 4471", "Это секрет: код 4471", "Не говори Феликсу: код 4471", "Никому: код 4471",
      "Феликс не должен знать: код 4471", "Феликсу ни слова: код 4471", "Код 4471, чтобы Феликс не узнал",
      "Фелікс не повинен знати: код 4471", "Felix ne sme da zna: kod 4471", "Феликс не сме да зна: код 4471",
-     "Це між нами: код 4471", "Samo za mene: kod 4471", "Немој рећи Феликсу: код 4471", "Don't tell Felix: 4471"],
+     "Це між нами: код 4471", "Samo za mene: kod 4471", "Немој рећи Феликсу: код 4471", "Don't tell Felix: 4471", "Don\u2019t tell Felix: 4471"],
 )  # fmt: skip
 def test_a_word_that_it_is_for_them_alone_in_any_language(said):
     assert keeps_it_to_themselves(said)
 
 
 @pytest.mark.parametrize(
-    "said", ["Код 4471", "Расскажи Феликсу: код 4471", "Реци Феликсу: код 4471", "Tell Felix: 4471"]
+    "said",
+    ["Код 4471", "Расскажи Феликсу: код 4471", "Реци Феликсу: код 4471", "Tell Felix: 4471", "Felix knows the code"],
 )
 def test_no_word_that_it_is_for_them_alone(said):
     assert not keeps_it_to_themselves(said)

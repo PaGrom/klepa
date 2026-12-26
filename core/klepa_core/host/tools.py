@@ -1111,8 +1111,8 @@ def _only_their_words(box: ToolBox, caller: Caller, source: MessageSource, fact:
     names = box.names.values()
     if says_more(fact, about, box.names.get(caller.person_id, ""), names):
         return False
-    new = f"{fact.statement}\n{fact.quote}"
-    return not any(gives_away(new, "", own, names) for own in _memory(box).secrets(caller.person_id))
+    # its quote: the statement says no more than that
+    return not any(gives_away(fact.quote, "", own, names) for own in _memory(box).secrets(caller.person_id))
 
 
 def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:

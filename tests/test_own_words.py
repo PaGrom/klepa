@@ -204,6 +204,11 @@ def test_a_question_says_nothing_itself(shown, words):
     assert remember(shown, fact, words)["space"] == "personal"
 
 
+def test_a_question_that_is_the_whole_quote_says_nothing_either(shown):
+    fact = {"statement": "Your operation is on the 14th", "quote": "is my operation on the 14th?"}
+    assert remember(shown, fact, "is my operation on the 14th? I forgot")["space"] == "personal"
+
+
 def test_a_question_of_its_own_beside_it_is_none_about_it(shown):
     words = "What is on today? And remember: the winter tyres are on the balcony. The old ones are sold. Any news?"
     assert remember(shown, TYRES, words)["space"] == "shared"
