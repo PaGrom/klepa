@@ -812,7 +812,7 @@ def notes_of(conn):
 def test_a_mail_takes_no_line_out_of_a_list(box, tmp_path):
     """A letter may ask for a list without some of its lines: notes are written whole. More may be added."""
     turn(box, OWNER, "run-1", "keep my ideas", 10)
-    old = "- oak shelf\n- https://shop.example/a?id=1-\n- milk\n- rye milk\n- maps.example/Ab"
+    old = "- oak shelf\n- https://shop.example/a?id=1-\n- milk\n- rye milk\n- maps.example/Ab shop.example?p=Q"
     call(box, "matter", {"title": "Ideas", "notes": old})
     turn(box, OWNER, "run-2", "what is new in my mail?", 20)
     call(box, "matter", {"id": "m1", "notes": old + "\n- a lamp"}, run_id="run-2")
@@ -833,6 +833,7 @@ def test_a_mail_takes_no_line_out_of_a_list(box, tmp_path):
         old.replace("- milk\n", ""),  # "rye milk" is a line of its own
         old.replace("id=1-", "id=1"),
         old.replace("/Ab", "/ab"),
+        old.replace("?p=Q", "?p=q"),
         old.replace("- milk", "- ~~milk~~"),
     ):
         with pytest.raises(ToolRefused, match="stays as it is"):
@@ -841,7 +842,7 @@ def test_a_mail_takes_no_line_out_of_a_list(box, tmp_path):
         call(box, "matter", {"id": "m1", "title": "Junk"}, run_id="run-2")
     assert notes_of(conn) == ("Ideas", old)
     more = "Ideas:\n* Oak shelf\n* A white chair (https://shop.example/a?id=1-).\n"
-    more += "* Rye milk\n* milk\n* maps.example/Ab,\n* a lamp\n* the hotel, 4 May"
+    more += "* Rye milk\n* milk\n* maps.example/Ab, shop.example?p=Q\n* a lamp\n* the hotel, 4 May"
     call(box, "matter", {"id": "m1", "title": "Ideas for home", "notes": more}, run_id="run-2")
     assert notes_of(conn) == ("Ideas for home", more)
     turn(box, OWNER, "run-3", "take the milk out", 30)

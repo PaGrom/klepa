@@ -3135,7 +3135,7 @@ def _not_by_a_mail(box: ToolBox, caller: Caller) -> None:
 NO_ROOM = "no line may be left out in this turn, so put the new one there as an item: plan with matter, without a date"
 _EDGES = " \t-*\u2022\u2013\u2014.,:;!()[]~\u2610\u2611\u2612\u2705\u2714\u2713\u274c\ufe0f"
 _TICKED = re.compile(r"[\u2611\u2612\u2705\u2714\u2713\u274c]|\[\w\]|~~")
-_ADDRESS = re.compile(r"://|\.\w.*/")
+_ADDRESS = re.compile(r"://|\.\w.*[/?#]")
 
 
 def _saved_word(word: str) -> str:
