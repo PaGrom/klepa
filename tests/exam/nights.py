@@ -112,8 +112,8 @@ def _spoken(conn: sqlite3.Connection, person: str, chat: int, number: int, updat
     ident = f"exam-{number}"
     conn.execute(
         "INSERT INTO evidence(id, space_id, kind, received_at, channel, chat_id, message_id, update_id, "
-        "authenticated_subject, ingest_key, state) "
-        "VALUES (?, ?, 'voice', '2026', 'telegram', ?, ?, ?, ?, ?, 'expired')",
+        "authenticated_subject, ingest_key, state, copy_state) "
+        "VALUES (?, ?, 'voice', '2026', 'telegram', ?, ?, ?, ?, ?, 'expired', 'none')",
         (ident, f"personal:{person}", chat, number, update, person, ident),
     )
     conn.execute(
