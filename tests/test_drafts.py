@@ -35,10 +35,9 @@ def asks(revision):
         " the same page as another (a second photo of one page) or another paper; when unsure, keep both, and keep "
         "the order they came in. Core sends the person the PDF after your answer. In your answer say which photos you"
         " left out, if any, and if what the pages show says a page is missing (a gap in the page numbers, a text that"
-        " breaks off), say which, so the person can send it. Unless the person asks for a PDF: if no two are pages of"
-        " one paper, or their words ask something else (a question, say), pass not_a_document with revision "
-        f"{revision} instead, and no PDF is made: then say nothing about a document or a PDF. When unsure whether they"
-        f" are one paper, make the PDF; {NEVER}⟧"
+        " breaks off), say which, so the person can send it. If no two are pages of one paper and the person does not"
+        f" ask for a PDF, pass not_a_document with revision {revision} instead, and none is made: then say nothing "
+        f"about a document or a PDF. When unsure whether they are one paper, make the PDF; {NEVER}⟧"
     )
 
 

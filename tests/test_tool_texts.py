@@ -29,9 +29,8 @@ def mark(**more):
         "when unsure, keep both, and keep the order they came in",
         "say which photos you left out",
         "a page is missing",
-        "pass not_a_document with revision 3 instead, and no PDF is made",
-        "Unless the person asks for a PDF: if no two are pages of one paper",  # #1043: a poster and a card
-        "or their words ask something else",
+        "pass not_a_document with revision 3 instead, and none is made",
+        "If no two are pages of one paper and the person does not ask for a PDF",  # #1043: a poster and a card
         "a PDF. When unsure whether they are one paper, make the PDF",
     ],
 )

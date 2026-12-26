@@ -2078,7 +2078,7 @@ TOOLS: tuple[Tool, ...] = (
             },
             "not_a_document": {
                 "type": "boolean",
-                "description": "No two are pages of one paper, or the person's words ask something else, and no PDF "
+                "description": "No two are pages of one paper, and the person does not ask for a PDF "
                 "(little text is no sign; when unsure, make the PDF): the draft closes, an order opens it again",
             },
         },
