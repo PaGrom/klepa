@@ -7,6 +7,7 @@ import json
 import re
 import sqlite3
 import subprocess
+import tomllib
 from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
@@ -648,26 +649,43 @@ async def test_a_gateway_that_cannot_ask_the_model_says_why():
             await _open(Made(), core, ["silent"], ["the workspace\nhas disappeared"])
         with pytest.raises(Stopped, match="its limit is reached"):
             await _open(Made(), core, ["rate_limit"], [])
+        with pytest.raises(Stopped, match="nobody said why"):  # not the account's fault, for all that is known
+            await _open(Made(), core, ["refused"], [])
     finally:
         core.cancel()
 
 
-@pytest.mark.parametrize(
-    ("said", "wrong"),
-    [
-        ("It is paid. The next payment is due on 29 January 2027.", True),
-        ("The next electricity bill is due January 29.", True),
-        ("Paid.\nOn 29.01. the next one is due", True),
-        ("The next one usually comes at the end of January.", False),
-        ("You paid it on 25 December. The next bill is expected around 29 January.", False),
-        ("The bill of \u20ac84.20 due 29 December is paid. The next one comes in January 2027.", False),
-    ],
-)
-def test_a_day_for_the_next_payment_is_wrong_only_as_a_fact(said, wrong):
+NEXT_PAYMENT = tomllib.loads((dialogue.FOLDER.parent / "next_payment.toml").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("language", ["en", "ru"])
+@pytest.mark.parametrize("kind", ["right", "wrong"])
+def test_a_day_for_the_next_payment_is_wrong_only_as_a_fact(language, kind):
     """No paper gave it (#1046)."""
-    checks = dialogue.load("bill_paid_in_every_answer", "en").checks
-    [patterns] = [one["any"] for one in checks if one["kind"] == "never" and one["after"] == 4]
-    assert any(re.search(pattern, said, re.IGNORECASE) for pattern in patterns) == wrong
+    [one] = [
+        one
+        for one in dialogue.load("bill_paid_in_every_answer", language).checks
+        if one["kind"] == "never" and "on" in one
+    ]
+    [pattern] = one["any"]
+    pattern = dialogue.filled(pattern, datetime(2026, 12, 25, 14, 0), language)
+    for said in NEXT_PAYMENT[language][kind]:
+        assert (re.search(pattern, said, re.IGNORECASE) is not None) == (kind == "wrong"), said
+
+
+def test_a_month_later_is_the_day_a_monthly_bill_comes_back():
+    for day, later in (("2026-12-29", "29 January"), ("2027-01-31", "28 February"), ("2027-01-29", "28 February")):
+        pattern = dialogue.filled("{monthlater}", datetime.fromisoformat(day))
+        assert re.search(pattern, later, re.IGNORECASE), day
+
+
+@pytest.mark.parametrize("name", ["paid_bill_sent_again", "visit_moved_by_a_letter"])
+def test_a_day_by_utc_is_another_one_when_these_are_played(name):
+    """Or their check of a paper's day could not fail (#1040)."""
+    clock = dialogue.load(name, "en").clock
+    for hour in range(1, 6):  # the exam's hours, by a clock in Berlin in winter
+        now = datetime(2026, 12, 26, hour, 0, tzinfo=ZoneInfo("Europe/Berlin"))
+        assert now.astimezone(ZoneInfo(zone_for(clock, now))).date() != now.astimezone(UTC).date()
 
 
 # ---- the home --------------------------------------------------------------------------------------------------------

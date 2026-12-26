@@ -3,13 +3,15 @@
 The words are in the languages of the file's tables (`{en = "...", ru = "..."}`), so the code holds none.
 Placeholders count from the moment the text is sent: `{time+4}` is the clock four minutes later, `{date+1}` tomorrow,
 `{weekday+1}` its name and `{day+1}` its number. In a check's patterns, which count from the dialogue's beginning,
-`{said+1}` is that day however it is written, and `{dayname+1}` its weekday in any of its forms.
+`{said+1}` is that day however it is written, `{monthlater+1}` the same day a month after it, and `{dayname+1}` its
+weekday in any of its forms.
 """
 
 from __future__ import annotations
 
 import re
 import tomllib
+from calendar import monthrange
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -25,7 +27,7 @@ CHECKS: dict[str, set[str]] = {
     "messages": {"after", "on", "to", *_COUNTS, "filing"},
     "asks": {"after", "to", *_COUNTS},  # messages that came with buttons
     "says": {"after", "to", "any", "last"},
-    "never": {"after", "to", "any", "last"},
+    "never": {"after", "on", "to", "any", "last"},
     "once": {"after", "to", "any"},  # no message says it twice
     "order": {"after", "on", "to", "any"},  # the first of them is said before the second, and so on
     "place": {"after", "to", "place"},
@@ -44,7 +46,7 @@ NEEDS = {"says": _SAID, "never": _SAID, "once": _SAID, "order": _SAID, "place": 
          "messages": {"after"}, "asks": {"after"}, "fact": {"any"}, "shared": {"any"},
          "told_first": {"after"}}  # fmt: skip
 WORDS = ("any", "text", "unless")  # of a check: patterns, in the dialogue's language
-_PLACEHOLDER = re.compile(r"\{(time|date|iso|weekday|dayname|day|said)([+-]\d+)?\}")
+_PLACEHOLDER = re.compile(r"\{(time|date|iso|weekday|dayname|day|said|monthlater)([+-]\d+)?\}")
 
 
 class DialogueError(Exception):
@@ -105,7 +107,10 @@ def filled(text: str, now: datetime, language: str = "en") -> str:
         if what == "time":
             return f"{now + timedelta(minutes=n):%H:%M}"
         day = now + timedelta(days=n)
-        if what == "said":
+        if what == "monthlater":  # as a monthly bill repeats: the 31st comes on a shorter month's last day
+            first = (day.replace(day=1) + timedelta(days=32)).replace(day=1)
+            day = first.replace(day=min(day.day, monthrange(first.year, first.month)[1]))
+        if what in ("said", "monthlater"):
             return _said(day, language)
         if what in ("weekday", "dayname"):
             name = load_locale(language).texts["week_weekdays"].split(", ")[day.weekday()]

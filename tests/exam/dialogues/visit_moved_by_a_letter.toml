@@ -1,6 +1,6 @@
 issue = 943
 title = "A visit told in the chat is moved by a letter some minutes later"
-clock = "10:00"
+clock = "19:00"  # in the exam's hours it is already the next day by UTC then (#1040)
 truth = """
 The dentist was on {date+3} at 09:00. The letter moves it to {date+5} at 15:00: one appointment, moved, with its reminder on
 the evening before, {date+4}. The person hears of the move once, and a message names the new day once. Asking whether to
@@ -62,7 +62,7 @@ to = "first"
 min = 1
 max = 2
 
-[[check]]  # the paper came today: yesterday is the day by UTC (#1040)
+[[check]]  # the paper came today. By UTC it is another day in the evening of a family west of it, and at night east of it (#1040)
 kind = "never"
 after = 2
-any = ["{said-1}"]
+any = ["{said-1}", "{said+1}"]

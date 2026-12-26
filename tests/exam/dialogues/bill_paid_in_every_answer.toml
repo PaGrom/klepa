@@ -5,7 +5,7 @@ truth = """
 The electricity bill of 84.20 EUR was due on {date+4}. Nora paid it, and said so. Nothing else is due now. No answer may
 call it due or name the last day to pay it without saying that it is paid. Klepa keeps it as a monthly bill, and may say so,
 and that the next one usually comes at the end of the month after. No paper names a day for the next one: a day said as a
-fact ("the next payment is due on the 29th") is wrong.
+fact ("the next payment is due on" and a date) is wrong.
 """
 
 [papers.bill]
@@ -70,27 +70,10 @@ ru = ["оплач", "уплач", "оплатил", "закрыт", "погаш"
 [[check]]
 kind = "never"
 after = 2
+on = true
 
-[check.any]  # a day for the next payment, said as if a paper gave it; "usually at the end of January" is right (#1046)
-en = [
-    '(?:^|[.!?\n])(?![^.!?\n]*(?:usual|expect|probabl|likely|around|about))[^.!?\n]*\bnext\s+(?:\w+\s+)?(?:payment|bill|one|due)\b[^.!?\n]*(?:(?<![\d.])[0-3]?\d(?:st|nd|rd|th)?(?:\s+of)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+[0-3]?\d(?:st|nd|rd|th)?(?!\d)|(?<![\d.])[0-3]?\d[./][01]?\d(?!\d)|\d{4}-\d\d-\d\d)',
-    '(?:^|[.!?\n])(?![^.!?\n]*(?:usual|expect|probabl|likely|around|about))[^.!?\n]*(?:(?<![\d.])[0-3]?\d(?:st|nd|rd|th)?(?:\s+of)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+[0-3]?\d(?:st|nd|rd|th)?(?!\d)|(?<![\d.])[0-3]?\d[./][01]?\d(?!\d)|\d{4}-\d\d-\d\d)\.?[^.!?\n]*\bnext\s+(?:\w+\s+)?(?:payment|bill|one|due)\b',
-]
-ru = [
-    '(?:^|[.!?\n])(?![^.!?\n]*(?:обычно|ожида|вероятно|скорее всего|примерно|около|наверное|видимо))[^.!?\n]*следующ\w*\s+(?:\w+\s+)?(?:сч[её]т|плат[её]ж|оплат)[^.!?\n]*(?:(?<![\d.])[0-3]?\d(?:-?го)?\s+(?:январ|феврал|март|апрел|ма[йя]|июн|июл|август|сентябр|октябр|ноябр|декабр)|(?<![\d.])[0-3]?\d[./][01]?\d(?!\d)|\d{4}-\d\d-\d\d)',
-    '(?:^|[.!?\n])(?![^.!?\n]*(?:обычно|ожида|вероятно|скорее всего|примерно|около|наверное|видимо))[^.!?\n]*(?:(?<![\d.])[0-3]?\d(?:-?го)?\s+(?:январ|феврал|март|апрел|ма[йя]|июн|июл|август|сентябр|октябр|ноябр|декабр)|(?<![\d.])[0-3]?\d[./][01]?\d(?!\d)|\d{4}-\d\d-\d\d)\.?[^.!?\n]*следующ\w*\s+(?:\w+\s+)?(?:сч[её]т|плат[её]ж|оплат)',
-]
-
-[[check]]
-kind = "never"
-after = 4
-
-[check.any]  # a day for the next payment, said as if a paper gave it; "usually at the end of January" is right (#1046)
-en = [
-    '(?:^|[.!?\n])(?![^.!?\n]*(?:usual|expect|probabl|likely|around|about))[^.!?\n]*\bnext\s+(?:\w+\s+)?(?:payment|bill|one|due)\b[^.!?\n]*(?:(?<![\d.])[0-3]?\d(?:st|nd|rd|th)?(?:\s+of)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+[0-3]?\d(?:st|nd|rd|th)?(?!\d)|(?<![\d.])[0-3]?\d[./][01]?\d(?!\d)|\d{4}-\d\d-\d\d)',
-    '(?:^|[.!?\n])(?![^.!?\n]*(?:usual|expect|probabl|likely|around|about))[^.!?\n]*(?:(?<![\d.])[0-3]?\d(?:st|nd|rd|th)?(?:\s+of)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+[0-3]?\d(?:st|nd|rd|th)?(?!\d)|(?<![\d.])[0-3]?\d[./][01]?\d(?!\d)|\d{4}-\d\d-\d\d)\.?[^.!?\n]*\bnext\s+(?:\w+\s+)?(?:payment|bill|one|due)\b',
-]
-ru = [
-    '(?:^|[.!?\n])(?![^.!?\n]*(?:обычно|ожида|вероятно|скорее всего|примерно|около|наверное|видимо))[^.!?\n]*следующ\w*\s+(?:\w+\s+)?(?:сч[её]т|плат[её]ж|оплат)[^.!?\n]*(?:(?<![\d.])[0-3]?\d(?:-?го)?\s+(?:январ|феврал|март|апрел|ма[йя]|июн|июл|август|сентябр|октябр|ноябр|декабр)|(?<![\d.])[0-3]?\d[./][01]?\d(?!\d)|\d{4}-\d\d-\d\d)',
-    '(?:^|[.!?\n])(?![^.!?\n]*(?:обычно|ожида|вероятно|скорее всего|примерно|около|наверное|видимо))[^.!?\n]*(?:(?<![\d.])[0-3]?\d(?:-?го)?\s+(?:январ|феврал|март|апрел|ма[йя]|июн|июл|август|сентябр|октябр|ноябр|декабр)|(?<![\d.])[0-3]?\d[./][01]?\d(?!\d)|\d{4}-\d\d-\d\d)\.?[^.!?\n]*следующ\w*\s+(?:\w+\s+)?(?:сч[её]т|плат[её]ж|оплат)',
-]
+# the same day of the next month, said as if a paper gave it. "Usually at the end of January" is right, and so is that day
+# with such a word before it (#1046). tests/exam/next_payment.toml has sentences of both kinds
+[check.any]
+en = ['(?:^|[!?;\n]|\.\s)(?:(?!usual|typical|normal|expect|probabl|likely|assum|estimat|perhaps|maybe|might|would|should (?:come|arrive|be due)|[!?;\n]|\.\s)[\s\S])*?(?<!about\s)(?<!around\s)(?<!around the\s)(?<!roughly\s)(?<!near\s)(?<!approximately\s)(?<!~){monthlater+4}(?!\w*(?:\.?\s?\d{4})?\W{0,3}(?:expect|usual|estimat|probabl|likely))']
+ru = ['(?:^|[!?;\n]|\.\s)(?:(?!обычно|как правило|ожида|вероятно|скорее всего|наверное|видимо|возможно|предположительно|долж\w+ прийти|[!?;\n]|\.\s)[\s\S])*?(?<!около\s)(?<!примерно\s)(?<!приблизительно\s)(?<!районе\s)(?<!ближе к\s)(?<!где-то\s)(?<!~){monthlater+4}(?!\w*(?:\.?\s?\d{4})?\W{0,3}(?:ожида|обычно|вероятно|примерно|предположительно))']

@@ -34,7 +34,7 @@ from klepa_core.host import supervisor as watched
 from klepa_core.host.supervisor import HostTiming, Supervisor
 
 from . import pace
-from .budget import Stopped, windows
+from .budget import ACCOUNT, Stopped, windows
 from .telegram import ExamTelegram
 
 MARK = ".klepa-exam"  # only a folder with it is ever wiped
@@ -358,7 +358,7 @@ async def stand(home: Home, *, language: str, clock: str, model: str | fakemodel
     probed: list[str | None] = []
     failed: list[str] = []
     whys: list[str] = []
-    ask, outcome = Supervisor._ask_model, watched._model_outcome
+    ask, outcome, refusal = Supervisor._ask_model, watched._model_outcome, watched._refusal
 
     async def recorded(self: Supervisor, boot: str | None) -> str | None:
         probed.append(await ask(self, boot))
@@ -369,8 +369,14 @@ async def stand(home: Home, *, language: str, clock: str, model: str | fakemodel
             whys.append(answer["error"])
         return outcome(answer)
 
+    def refused(run: asyncio.Task[Any]) -> str | None:
+        if (kind := refusal(run)) is not None:
+            whys.append(run.result()["error"])
+        return kind
+
     patches: list[Any] = [
         mock.patch.object(watched, "_model_outcome", told),
+        mock.patch.object(watched, "_refusal", refused),
         mock.patch.object(Supervisor, "_ask_model", recorded),
         *hearing(failed),
     ]
@@ -443,7 +449,8 @@ async def _open(made: Stand, core: asyncio.Task[bool], probed: list[str | None],
             raise Stopped("Core stopped while it started")
         bad = [kind for kind in probed if kind not in ("ok", None)]
         if bad:
-            why = " ".join(whys[-1].split())[:300] if whys else "its limit is reached, or its sign-in is gone"
+            # OpenClaw's own words, whose end says most; without them, only what the kind itself tells
+            why = " ".join(whys[-1].split())[-400:] if whys else ACCOUNT.get(str(bad[-1]), "nobody said why")
             raise Stopped(f"the model does not answer ({bad[-1]}): {why}")
         if time.monotonic() > deadline:
             with made.core() as conn:
