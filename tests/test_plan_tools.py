@@ -13,7 +13,7 @@ from klepa_core.events import EventLog
 from klepa_core.host.tools import TOOLS, ToolRefused
 from klepa_core.periods import Keeper
 from klepa_core.recurrence import Rule
-from klepa_core.reminders import Reminders, skip_through
+from klepa_core.reminders import ReminderRefused, Reminders, skip_through
 from test_memory_tools import call, mem, module_said, turn  # noqa: F401  (mem is a fixture)
 from test_tools import NOW, read_as, store
 
@@ -875,6 +875,79 @@ def test_a_date_given_after_a_mail_is_no_new_repeat(box, tmp_path):
     module_said(box, tmp_path, "read", run="run-2")
     answer = call(box, "plan", {"id": "i1", "date": "2027-01-22"}, run_id="run-2")
     assert answer["days_moved"] == {"date": {"was": None, "now": "2027-01-22"}}
+
+
+def test_a_wrong_id_after_a_mail_is_refused_as_ever(box, tmp_path):
+    turn(box, OWNER, "run-1", "what is new in my mail?", 10)
+    module_said(box, tmp_path, "read")
+    with pytest.raises(ToolRefused):
+        call(box, "plan", {"id": "i99", "date": "2027-01-22"})
+
+
+def test_a_bills_own_day_moved_after_a_mail_is_named(box, tmp_path):
+    turn(box, OWNER, "run-1", "the rent", 10)
+    rent = {"text": "pay the rent", "date": "2027-01-25", "repeat": {"kind": "monthly", "day": 25}, "nudge": True}
+    call(box, "plan", rent)
+    turn(box, OWNER, "run-2", "what is new in my mail?", 20)
+    module_said(box, tmp_path, "read", run="run-2")
+    month = {"cycle": "2027-01-25", "due_on": "2027-02-05"}
+    answer = call(box, "plan", {"id": "i1", "period": month}, run_id="run-2")
+    days = answer["days_moved"]["to be paid by"]
+    assert "2027-01-25" in days["was"] and "2027-02-05" not in days["was"]  # noqa: PT018
+    assert "2027-02-05" in days["now"] and "2027-01-25" not in days["now"]  # noqa: PT018
+    assert MOVED in answer["say"]
+
+
+@pytest.mark.parametrize("quiet", [{"in_summary": False}, {"todo": False}])
+def test_a_mail_makes_an_item_no_quieter(box, tmp_path, quiet):
+    turn(box, OWNER, "run-1", "remind me of gas", 10)
+    first = {"text": "pay for gas", "date": "2027-01-20", "todo": True, "in_summary": True}
+    call(box, "plan", first | {"remind": [{"time": "18:00"}]})
+    turn(box, OWNER, "run-2", "what is new in my mail?", 20)
+    module_said(box, tmp_path, "read", run="run-2")
+    with pytest.raises(ToolRefused, match="read their mail, a page or the like"):
+        call(box, "plan", {"id": "i1"} | quiet, run_id="run-2")
+    turn(box, OWNER, "run-3", "yes", 30)
+    call(box, "plan", {"id": "i1"} | quiet, run_id="run-3")
+    turn(box, OWNER, "run-4", "and my mail?", 40)
+    module_said(box, tmp_path, "read", run="run-4")
+    call(box, "plan", {"id": "i1"} | quiet, run_id="run-4")  # it is so already
+
+
+def test_a_reminder_that_comes_again_less_after_a_mail_is_named(box, tmp_path):
+    turn(box, OWNER, "run-1", "remind me of gas until I pay", 10)
+    until_done = {"every": "hour", "until_done": True}
+    gas = {"text": "pay for gas", "date": "2027-01-20", "remind": [{"time": "18:00", "comes_again": until_done}]}
+    call(box, "plan", gas)
+    turn(box, OWNER, "run-2", "what is new in my mail?", 20)
+    module_said(box, tmp_path, "read", run="run-2")
+    once = {"id": "i1", "remind": [{"time": "18:00", "comes_again": {"every": "hour", "times": 1}}]}
+    assert call(box, "plan", once, run_id="run-2")["days_moved"] == {
+        "how it comes again for Owner": {"was": [until_done], "now": [{"every": "hour", "times": 1}]}
+    }
+
+
+def test_one_more_reminder_after_a_mail_moves_nothing(box, tmp_path):
+    turn(box, OWNER, "run-1", "remind me of gas", 10)
+    call(box, "plan", {"text": "pay for gas", "date": "2027-01-20", "remind": [{"time": "18:00"}]})
+    turn(box, OWNER, "run-2", "my mail? and remind me of gas a day before too", 20)
+    module_said(box, tmp_path, "read", run="run-2")
+    both = [{"time": "18:00"}, {"time": "18:00", "days_before": 1}]
+    assert "days_moved" not in call(box, "plan", {"id": "i1", "remind": both}, run_id="run-2")
+
+
+def test_days_moved_before_a_refusal_are_named_with_it(box, tmp_path, monkeypatch):
+    turn(box, OWNER, "run-1", "remind me of gas", 10)
+    remind(box, {"text": "pay for gas", "date": "2027-01-20", "time": "18:00"})
+    turn(box, OWNER, "run-2", "what is new in my mail?", 20)
+    module_said(box, tmp_path, "read", run="run-2")
+
+    def refused(*_, **__):
+        raise ReminderRefused("not now")
+
+    monkeypatch.setattr(box[0].reminders, "move", refused)
+    with pytest.raises(ToolRefused, match=r"not now.*2027-01-20.*2029-01-22"):
+        call(box, "plan", {"id": "i1", "date": "2029-01-22"}, run_id="run-2")
 
 
 def notes_of(conn):
