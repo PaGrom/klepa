@@ -42,6 +42,7 @@ from .spaces import is_private_caption
 SHOWN = 5  # things named in one answer
 LONGEST = 160  # and characters of each
 _WORD = re.compile(r"\w+")
+_CLAUSES = re.compile(r"(?<!\d)[^\w\s]\s")  # where one ends and another follows; not "14. marta"
 
 
 def _says(text: str, fact: Said, *, linked: bool, names: Collection[str] | None = None) -> bool:
@@ -157,6 +158,16 @@ def gives_away(
     if not found and re.search(r"[^\W\d_]{3}", fact.quote) and _within(fact.quote, text):
         found += [] if _within(fact.quote, before) else [fact.quote]
     return list(dict.fromkeys(found))
+
+
+def another_part(new: Said, kept: Said, names: Collection[str]) -> bool:
+    """#1089: whether a new fact plainly tells another part of the words a kept one is from: "the guests come on 14
+    March, and only for me: I have an operation on 14 March". The quote of either may be the whole sentence, so what
+    each says decides. That can be compared only where each speaks as its quote does; in doubt it is the kept one."""
+    if not all(gives_away(fact.quote, "", Said(fact.statement, ""), names) for fact in (new, kept)):
+        return False
+    its = "" if _CLAUSES.search(kept.quote) else kept.quote  # a quote of one clause is all of the kept fact
+    return not gives_away(new.statement, "", Said(kept.statement, its, kept.kind, kept.value), names)
 
 
 def says_all(statement: str, known: str) -> bool:

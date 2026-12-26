@@ -1277,3 +1277,31 @@ def test_a_kept_fact_goes_out_of_a_text_and_nothing_else(core_db, fact, line, le
     from test_put_back_words import kept
 
     assert lost_just_it(kept(core_db, *fact, about="стоматолог"), ["k"], line, less) is just_it
+
+
+@pytest.mark.parametrize(
+    ("said", "kept", "theirs"),
+    [
+        ("Гости приходят 14 марта, и только для меня: у меня операция 14 марта",
+         ("У Норы операция 14 марта", "у меня операция 14 марта"),
+         ("Гости придут 14 марта", "Гости приходят 14 марта")),
+        ("Гості приходять 14 березня, і тільки для мене: у мене операція 14 березня",
+         ("У Нори операція 14 березня", "у мене операція 14 березня"),
+         ("Гості прийдуть 14 березня", "Гості приходять 14 березня")),
+        ("Gosti dolaze 14. marta, i samo za mene: imam operaciju 14. marta",
+         ("Nora ima operaciju 14. marta", "imam operaciju 14. marta"),
+         ("Gosti dolaze 14. marta", "Gosti dolaze 14. marta")),
+        ("The guests come on 14 March, and only for me: I have an operation on 14 March",
+         ("Nora has an operation on 14 March", "I have an operation on 14 March"),
+         ("The guests come on 14 March", "The guests come on 14 March")),
+    ],
+)  # fmt: skip
+def test_the_familys_half_is_told_from_the_kept_one(said, kept, theirs):
+    """#1089: each quoted by its own words or by the whole sentence, in whatever form the model says it."""
+    from klepa_core.still_says import another_part
+
+    names = ("Нора", "Феликс", "Nora")
+    for quote in (kept[1], said):
+        for its in (theirs[1], said):
+            assert another_part(Said(theirs[0], its), Said(kept[0], quote), names)
+            assert not another_part(Said(kept[0], its), Said(kept[0], quote), names)

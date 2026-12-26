@@ -1,0 +1,180 @@
+"""#1089: what a person keeps to themselves of a message does not go to the family when the model remembers it once more
+from there without `private`: named by the message, typed or spoken, or by the recording; also what they forgot since,
+and a value they corrected. The rest of the same sentence still goes to the family."""
+
+import pytest
+
+from helpers import OWNER
+from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture)
+from test_spoken_secret import familys, voice
+
+OPERATION = {"statement": "Nora has an operation on 14 March", "quote": "I have an operation on 14 March"}
+GUESTS = {"statement": "The guests come on 14 March", "quote": "The guests come on 14 March"}
+BOTH = "The guests come on 14 March, and only for me: I have an operation on 14 March"
+WHOLE = {"quote": BOTH}
+HER_DAY = {"about": "operation", "field": "date", "what": "day", "value": "--03-14"}
+THEIR_DAY = {"about": "guests", "field": "date", "what": "visit", "value": "--03-14"}
+
+
+def told(stand, how, words=BOTH):
+    """The message, typed or spoken, and how the model names it in a later turn. The members' names tell nothing."""
+    stand[0].names.update({"owner": "Nora", "member": "Felix"})
+    if how == "typed":
+        turn(stand, OWNER, "run-1", words, 12)
+    else:
+        voice(stand, words)
+    return {"record": "voice12"} if how == "record" else {"message": 12}
+
+
+def later(stand, words="what did I tell you this morning?"):
+    turn(stand, OWNER, "run-2", words, 30)
+
+
+WAYS = pytest.mark.parametrize("how", ["typed", "message", "record"])
+
+
+@WAYS
+@pytest.mark.parametrize("in_the_same_turn", [True, False])
+def test_what_they_keep_stays_theirs(mem, how, in_the_same_turn):  # noqa: F811
+    named = told(mem, how)
+    key = call(mem, "remember", OPERATION | {"private": True})["fact"]
+    if not in_the_same_turn:
+        later(mem)
+    again = call(mem, "remember", OPERATION | named, run_id="run-1" if in_the_same_turn else "run-2")
+    assert (again["status"], again["space"], again["fact"]) == ("same", "personal", key)
+    assert familys(mem) == []
+
+
+@WAYS
+@pytest.mark.parametrize("kept", [{}, WHOLE, HER_DAY, WHOLE | HER_DAY])
+@pytest.mark.parametrize("theirs", [{}, WHOLE, THEIR_DAY, WHOLE | THEIR_DAY])
+def test_the_familys_half_of_the_sentence_is_not_held_back(mem, how, kept, theirs):  # noqa: F811
+    named = told(mem, how)
+    call(mem, "remember", OPERATION | kept | {"private": True})
+    later(mem)
+    assert call(mem, "remember", GUESTS | theirs | named, run_id="run-2")["space"] == "shared"
+    assert [row[0] for row in familys(mem)] == [GUESTS["statement"]]
+
+
+@WAYS
+@pytest.mark.parametrize(
+    "again",
+    [
+        {"statement": "Something awaits her in March", "quote": OPERATION["quote"]},  # says nothing of its own quote
+        {"statement": "Something awaits her in March", "quote": BOTH},
+        {"statement": "Something awaits her", "quote": "an operation on 14 March"},
+        {"statement": "The guests come though an operation is near", "quote": BOTH},  # tells both
+        {"statement": "Nora tiene algo el 14 de marzo", "quote": OPERATION["quote"]},  # another language
+    ],
+)
+def test_in_doubt_it_stays_theirs(mem, how, again):  # noqa: F811
+    named = told(mem, how)
+    call(mem, "remember", OPERATION | {"private": True})
+    later(mem)
+    assert call(mem, "remember", again | named, run_id="run-2")["space"] == "personal"
+
+
+@WAYS
+@pytest.mark.parametrize(
+    ("words", "kept", "again"),
+    [
+        ("I have an operation at the clinic on 14 March", "Nora has an operation on 14 March",
+         "Nora will be at the clinic on 14 March"),
+        ("imam operaciju u bolnici 14. marta", "Nora ima operaciju 14. marta", "Nora je u bolnici 14. marta"),
+    ],
+)  # fmt: skip
+def test_the_same_words_told_by_another_of_their_words(mem, how, words, kept, again):  # noqa: F811
+    named = told(mem, how, f"Only for me: {words}")
+    call(mem, "remember", {"statement": kept, "quote": words, "private": True})
+    later(mem)
+    assert call(mem, "remember", {"statement": again, "quote": words} | named, run_id="run-2")["space"] == "personal"
+    assert familys(mem) == []
+
+
+@WAYS
+def test_kept_in_another_language_it_is_known_by_its_quote(mem, how):  # noqa: F811
+    named = told(mem, how)
+    call(mem, "remember", OPERATION | {"statement": "Irá al quirófano", "private": True})
+    later(mem)
+    assert call(mem, "remember", OPERATION | named, run_id="run-2")["space"] == "personal"
+
+
+@WAYS
+def test_kept_and_then_forgotten_it_does_not_come_back_for_the_family(mem, how):  # noqa: F811
+    named = told(mem, how)
+    key = call(mem, "remember", OPERATION | {"private": True})["fact"]
+    turn(mem, OWNER, "run-f", "forget the operation", 29)
+    call(mem, "forget", {"item": key}, run_id="run-f")
+    later(mem)
+    again = call(mem, "remember", OPERATION | named, run_id="run-2")
+    assert (again["status"], again["space"], again["fact"]) == ("forgotten", "personal", key)
+    assert familys(mem) == []
+    assert "with undo" in again["say"]
+    call(mem, "forget", {"item": key, "undo": True}, run_id="run-2")  # the way back it names works, for them alone
+    assert mem[0].knowledge.kept_of("owner", [], OWNER, 12)[0].hidden is False
+    assert familys(mem) == []
+
+
+def test_what_no_person_had_forgotten_is_not_called_forgotten(mem):  # noqa: F811
+    """Their own copy also goes when they open the fact to everyone; nobody asked to forget it."""
+    told(mem, "typed")
+    key = call(mem, "remember", OPERATION | {"private": True})["fact"][5:]
+    mem[0].conn.execute("UPDATE fact SET status = 'hidden' WHERE key = ?", (key,))
+    later(mem)
+    assert call(mem, "remember", OPERATION | {"message": 12}, run_id="run-2")["status"] == "remembered"
+
+
+CODE = {"about": "safe", "field": "id", "what": "code"}
+
+
+@WAYS
+def test_a_value_they_corrected_does_not_go_to_the_family(mem, how):  # noqa: F811
+    named = told(mem, how, "Only for me: the code of the safe is 1234")
+    old = CODE | {"statement": "The code of the safe is 1234", "quote": "the code of the safe is 1234", "value": "1234"}
+    new = CODE | {"statement": "The code of the safe is 5678", "quote": "the code of the safe is 5678", "value": "5678"}
+    call(mem, "remember", old | {"private": True})
+    turn(mem, OWNER, "run-c", "Only for me: the code of the safe is 5678", 20)
+    call(mem, "remember", new | {"private": True}, run_id="run-c")
+    later(mem)
+    again = call(mem, "remember", old | named, run_id="run-2")
+    assert again["space"] == "personal"
+    assert "5678" in again["say"]
+    assert "1234" not in again["say"]  # what holds now, not what they corrected
+    assert familys(mem) == []
+
+
+@WAYS
+def test_their_own_for_everyone_opens_it(mem, how):  # noqa: F811
+    named = told(mem, how)
+    call(mem, "remember", OPERATION | {"private": True})
+    later(mem, "Tell everyone about my operation")
+    for _ in range(2):  # told once more it is the family's, and no secret again
+        again = call(mem, "remember", OPERATION | named | {"for_everyone": True}, run_id="run-2")
+        assert again["space"] == "shared"
+    assert call(mem, "remember", OPERATION | named, run_id="run-2")["space"] == "shared"
+
+
+@WAYS
+def test_what_the_family_was_told_in_other_words_is_no_secret_again(mem, how):  # noqa: F811
+    named = told(mem, how)
+    call(mem, "remember", OPERATION | {"private": True})
+    later(mem, "Tell everyone about my operation")
+    known = OPERATION | {"statement": "On 14 March Nora has an operation"}
+    call(mem, "remember", known | named | {"for_everyone": True}, run_id="run-2")
+    assert call(mem, "remember", known | named, run_id="run-2")["space"] == "shared"
+
+
+def test_the_models_wish_is_not_their_word(mem):  # noqa: F811
+    told(mem, "typed")
+    call(mem, "remember", OPERATION | {"private": True})
+    later(mem)
+    again = call(mem, "remember", OPERATION | {"message": 12, "for_everyone": True}, run_id="run-2")
+    assert "do not say plainly" in again["say"]
+    assert familys(mem) == []
+
+
+def test_said_anew_in_another_message_it_is_what_they_say_now(mem):  # noqa: F811
+    told(mem, "typed")
+    call(mem, "remember", OPERATION | {"private": True})
+    turn(mem, OWNER, "run-2", "I have an operation on 14 March", 30)
+    assert call(mem, "remember", OPERATION, run_id="run-2")["space"] == "shared"
