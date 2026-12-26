@@ -1195,6 +1195,13 @@ class Knowledge:
             self.conn.execute("UPDATE fact SET status = ? WHERE id = ?", ("hidden" if hidden else restored, row["id"]))
             space = str(row["space_id"])
             source = row["source_evidence_id"] if row["source_kind"] == "record" else None
+            if source is None and space != "shared":  # the paper it was read from, before they said it too (#1090)
+                paper = self.conn.execute(
+                    "SELECT source_evidence_id FROM fact WHERE key = ? AND source_kind = 'record' "
+                    "ORDER BY version DESC LIMIT 1",
+                    (ident,),
+                ).fetchone()
+                source = None if paper is None else paper[0]
         elif kind == "habit" and ident.isdigit():
             found = self.conn.execute("SELECT kind FROM habit WHERE id = ?", (int(ident),)).fetchone()
             changed = self.conn.execute(

@@ -387,3 +387,28 @@ def test_what_their_word_took_from_a_family_paper_is_still_of_that_paper(mem):  
     box.conn.execute("UPDATE fact SET status = 'hidden' WHERE key = ? AND superseded_by IS NULL", (key,))
     assert not box.knowledge._told_by_quote(row, "member")
     assert not only_without_it(box.conn, "owner", before, after)
+
+
+@pytest.mark.parametrize("day", [{}, HER_DAY])
+@pytest.mark.parametrize("said_too", [False, True])
+def test_forgotten_after_they_said_it_the_journal_still_names_their_paper(mem, day, said_too):  # noqa: F811
+    """A restore from an older backup sets that paper aside, or reading it again would bring the fact back."""
+    store(mem[0].conn, "letter", "owner", "letter.pdf", private=True)
+    read_as(mem[0].conn, "letter", OPERATION["quote"])
+    turn(mem, OWNER, "run-1", "Only for me: I have an operation on 14 March", 12)
+    key = call(mem, "remember", OPERATION | day | {"record": "letter"})["fact"]
+    if said_too:
+        call(mem, "remember", OPERATION | day | {"private": True})
+    call(mem, "forget", {"item": key})
+    named = mem[0].conn.execute("SELECT source FROM privacy_journal WHERE item = ?", (key,)).fetchone()
+    assert named[0] == "letter"
+
+
+def test_what_the_family_corrected_and_forgot_sets_no_paper_aside(mem):  # noqa: F811
+    store(mem[0].conn, "letter", "owner", "letter.pdf")
+    read_as(mem[0].conn, "letter", GUESTS["quote"])
+    turn(mem, OWNER, "run-1", GUESTS["quote"], 12)
+    key = call(mem, "remember", GUESTS | THEIR_DAY | {"record": "letter"})["fact"]
+    assert call(mem, "remember", GUESTS | THEIR_DAY)["fact"] == key
+    call(mem, "forget", {"item": key})
+    assert mem[0].conn.execute("SELECT source FROM privacy_journal WHERE item = ?", (key,)).fetchone()[0] is None
