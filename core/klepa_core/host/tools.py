@@ -1183,8 +1183,9 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         except Refused as exc:
             raise ToolRefused(str(exc)) from None
         done = Remembered("remembered", done.key, done.version)
-    if done.status == "older" and (found.told or found.again):  # nothing new is kept, so nothing goes for it
-        family_has, found = found.told + found.again + found.left, out_of_sight.Found()  # nor is anything held
+    if done.status == "older":  # nothing new is kept, so nothing goes for it
+        family_has = found.told + found.again + found.left
+        found = out_of_sight.Found(left=family_has, aside=found.aside)  # nor is anything held
     if found.told:  # once theirs is kept, and before what the message wrote is looked at: now it is a secret
         knowledge.keep_from_others(caller.person_id, [key for key, _ in found.told])
     hid = [key for key, _ in found.told + found.again]
@@ -1226,7 +1227,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             answer["say"] += FAMILY_KNOWS.format(key=found.typed["key"], said=found.typed["statement"])
             settled = one_space.Settled()
         elif family_has:
-            open_to_all = "; ".join(f"fact:{key}: {one.statement}" for key, one in family_has if key not in found.held)
+            open_to_all = out_of_sight.listed(found, held=False)
             answer["say"] += FAMILY_HAS_IT.format(said=open_to_all) if open_to_all else ""
             answer["say"] += out_of_sight.held_back(found, ".")
             settled = one_space.Settled()  # no secret, wherever the family reads it
@@ -1239,8 +1240,9 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         answer[one_space.WAS] |= {out_of_sight.TYPED: True} if isinstance(source, MessageSource) else {}
         answer[one_space.WAS] |= {out_of_sight.HID: hid} if hid else {}
         answer[one_space.WAS] |= held.hold(caller.person_id, box.clock(), found.held)
-        if space == "shared":  # somebody tells the family just that: no more is held back
-            answer[one_space.WAS] |= held.free(box.clock(), {done.key} & set(held.back(box.conn, box.clock())))
+        if space == "shared":  # who was asked tells the family; another one's own words make it a newer fact
+            free = {done.key} & set(held.back(box.conn, box.clock(), keeper=caller.person_id))
+            answer[one_space.WAS] |= held.free(box.clock(), free)
     return answer
 
 
@@ -1747,6 +1749,7 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         return {"status": "hidden", "item": params["item"], "note": "it was out of the family's memory already"}
     freed = {}
     if undo and kind == "fact" and key in held.back(box.conn, box.clock(), keeper=caller.person_id):
+        matter_tools._not_by_a_mail(box, caller)
         freed = {one_space.WAS: held.free(box.clock(), [key])}
         if knowledge.current(["shared"], key) is not None and knowledge.fact(["shared"], key) is not None:
             return {"status": "restored", "item": params["item"], "say": out_of_sight.FREE} | freed

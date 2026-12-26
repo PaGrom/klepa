@@ -1,13 +1,16 @@
 """#1039: what may tell a kept thing is held back from the others while the person is asked, a day at most."""
 
 import json
+from datetime import UTC, date
 
 import pytest
 
 from helpers import MEMBER, OWNER
-from klepa_core import held
+from klepa_core import filing, held
+from klepa_core.host import matter_tools
+from klepa_core.host.tools import ToolRefused
 from test_filing_turn import fb  # noqa: F401  (fb is a fixture)
-from test_kept_out_of_sight import CARD, FACT, LETTER, MINE, familys, heard, letter, of, run_again
+from test_kept_out_of_sight import CARD, DAY, FACT, LETTER, MINE, familys, heard, letter, of, run_again
 from test_memory_tools import call, mem, read_as, turn  # noqa: F401  (mem is a fixture box needs)
 from test_plan_tools import NOW, box, rows  # noqa: F401  (a fixture)
 from test_reader import extraction_run
@@ -111,10 +114,75 @@ def test_nobody_else_can_end_it(fb):  # noqa: F811
 def test_said_for_the_family_again_it_is_not_held(fb, who):  # noqa: F811
     letter(fb, PHOTOS)
     call(fb, "remember", MINE)
-    turn(fb, who, "run-2", "remember for us all: 12 photos are needed", 30)
+    turn(fb, who, "run-2", "remember for us all: 12 photos", 30)
+    later(fb, 60)
+    said = {key: one for key, one in PHOTOS.items() if key not in ("record", "page")}
+    assert call(fb, "remember", said, run_id="run-2")["space"] == "shared"
+    assert "12 photos" in heard(fb, "member")
+
+
+@pytest.mark.parametrize("who", [OWNER, MEMBER])
+def test_taken_from_the_letter_again_only_who_was_asked_ends_it(fb, who):  # noqa: F811
+    """Felix asks what the letter says, and the model remembers: he may read it there, a third one is told nothing."""
+    letter(fb, PHOTOS)
+    call(fb, "remember", MINE)
+    turn(fb, who, "run-2", "what does the letter say?", 30)
     later(fb, 60)
     assert call(fb, "remember", PHOTOS, run_id="run-2")["space"] == "shared"
-    assert "12 photos" in heard(fb, "member")
+    assert ("12 photos" in heard(fb, "member")) is (who == OWNER)
+
+
+def test_a_newer_value_of_it_is_not_held(fb):  # noqa: F811
+    letter(fb, PHOTOS)
+    call(fb, "remember", MINE)
+    later(fb, 60)
+    store(fb[0].conn, "ev-2", "member", "new.pdf", received="2027-02-01T00:00:00Z")
+    read_as(fb[0].conn, "ev-2", "Bring 14 photos")
+    turn(fb, MEMBER, "run-2", "read it", 30)
+    later(fb, 60)
+    new = of("ev-2", "14 photos are needed", "14 photos", "dentist", "number", "photos", "14")
+    assert call(fb, "remember", new, run_id="run-2")["status"] == "updated"
+    assert "14 photos" in heard(fb, "member")
+
+
+def test_a_letter_read_in_the_mail_ends_none(fb, monkeypatch):  # noqa: F811
+    [photos] = letter(fb, PHOTOS)
+    call(fb, "remember", MINE)
+    monkeypatch.setattr(matter_tools, "_read_mail", lambda *_: True)
+    with pytest.raises(ToolRefused, match="read their mail"):
+        call(fb, "forget", {"item": photos, "undo": True})
+    assert "12 photos" not in heard(fb, "member")
+
+
+def test_the_filing_is_not_told_it(fb):  # noqa: F811
+    """It writes the family's things: "only for me" may come before the letter is filed."""
+    letter(fb, PHOTOS)
+    call(fb, "remember", MINE)
+    conn = fb[0].conn
+    [(extraction,)] = rows(conn, "SELECT extraction_id FROM filing WHERE evidence_id = 'ev-doc'")
+    for seconds, told in ((60, False), (held.SECONDS, True)):
+        text = filing.filing_text(conn, extraction, fb[0].names, date(2027, 1, 15), UTC, NOW + seconds)
+        assert ("12 photos are needed" in text) is told
+
+
+@pytest.mark.parametrize(
+    ("sentence", "mine", "value", "theirs"),
+    [
+        ("Take sertraline 50 mg every morning", "I take sertraline 50 mg", "50 mg", "The owner takes sertraline"),
+        ("Diagnosis: F32.1 depressive episode", "My diagnosis is F32.1", "F32.1", "A depressive episode"),
+        ("You are in week 12 of the pregnancy", "I am in week 12", "12", "The owner is pregnant"),
+        ("The surgery costs 5000 euros", "It costs 5000 euros", "5000", "The owner is having a surgery"),
+        ("Go to room 12", "I go to room 12", "12", "The visit is in room twelve"),
+    ],
+)
+def test_the_number_may_be_the_lesser_part_of_it(fb, sentence, mine, value, theirs):  # noqa: F811
+    """The review of PR 1063: said without the number, it tells the kept thing all the same."""
+    letter(fb, of("ev-doc", theirs, sentence), text=sentence)
+    own = of("ev-doc", mine, sentence, None, "number", None, value)
+    say = call(fb, "remember", own | {"private": True})["say"]
+    assert theirs in say
+    assert "until this time tomorrow" in say  # they hear that it ends
+    assert theirs not in heard(fb, "member", theirs.split()[-1])
 
 
 def test_a_reading_ends_no_hold(fb):  # noqa: F811
@@ -159,24 +227,35 @@ def test_another_run_of_the_message_holds_it_still(fb):  # noqa: F811
     assert "12 photos" not in heard(fb, "member")
 
 
-def test_a_fact_that_stands_on_the_same_sentence_is_not_asked_about(fb):  # noqa: F811
-    """#1061: the family keeps the insurance card, without the sentence that tells the room."""
+def test_a_fact_that_stands_on_the_same_sentence_is_named_as_such(fb):  # noqa: F811
+    """#1061: Klepa said that Felix still reads the room there. He is told the insurance card without the sentence, and
+    the model frees it at once: only it can tell that the card gives no room away."""
     text = "Please go to room 12 and bring your insurance card."
-    card = CARD | {"quote": text}
-    letter(fb, FACT | {"quote": text}, card, text=text)
+    [_, card] = letter(fb, FACT | {"quote": text}, CARD | {"quote": text}, text=text)
     say = call(fb, "remember", MINE | {"quote": text})["say"]
-    assert CARD["statement"] not in say
-    assert "ask whether" not in say
+    assert f"{card} (“{CARD['statement']}”, which the others are told without the sentence" in say
+    assert "never say that they read it there" in say
+    call(fb, "forget", {"item": card, "undo": True})
     told = heard(fb, "member", "card")
     assert CARD["statement"] in told
     assert "room 12" not in told
+
+
+def test_the_day_of_the_visit_is_named_but_not_held(fb):  # noqa: F811
+    [_, day] = letter(fb, FACT, DAY)
+    say = call(fb, "remember", MINE)["say"]
+    assert day in say
+    assert "Core holds" not in say
+    assert "2027-01-20" in heard(fb, "member")
 
 
 def test_a_day_said_in_part_is_asked_about(fb):  # noqa: F811
     text = "The dentist sees you on 20.01.2027"
     letter(fb, of("ev-doc", "The dentist is in January", text), text=text)
     day = of("ev-doc", "I am seen on 2027-01-20", text, "visit", "date", None, "2027-01-20")
-    assert "The dentist is in January" in call(fb, "remember", day | {"private": True})["say"]
+    say = call(fb, "remember", day | {"private": True})["say"]
+    assert "The dentist is in January" in say
+    assert "without the sentence" not in say
 
 
 def test_the_same_call_once_more_holds_it_no_longer(fb):  # noqa: F811
@@ -257,8 +336,10 @@ def test_what_may_be_said_in_another_script_or_with_its_quote_is_asked_about(fb)
     letter(fb, veber, gate, text=text)
     name = of("ev-doc", "Weber operates on me", "Dr. Weber operates", "operation", "name", None, "Weber")
     code = of("ev-doc", "My code is 4471", "The code is 4471", "my code", "number", None, "4471")
-    assert veber["statement"] in call(fb, "remember", name | {"private": True})["say"]
-    assert gate["statement"] in call(fb, "remember", code | {"private": True})["say"]
+    for fact, own in ((veber, name), (gate, code)):
+        say = call(fb, "remember", own | {"private": True})["say"]
+        assert fact["statement"] in say
+        assert "without the sentence" not in say  # they are told it with its quote
 
 
 def test_two_facts_of_one_message_hold_five_together(fb):  # noqa: F811
@@ -268,3 +349,17 @@ def test_two_facts_of_one_message_hold_five_together(fb):  # noqa: F811
     call(fb, "remember", MINE)
     call(fb, "remember", MINE | {"statement": "Then to room 14", "quote": "room 14", "value": "14", "about": "x-ray"})
     assert sum(one in heard(fb, "member", "thing") for one in things) == 3
+
+
+def test_an_older_paper_holds_nothing(fb):  # noqa: F811
+    """What they keep is from a newer one, so nothing new is kept, and there is nothing to hold the others off for."""
+    letter(fb, PHOTOS)
+    store(fb[0].conn, "ev-2", "owner", "new.pdf", received="2027-01-01T00:00:00Z")
+    read_as(fb[0].conn, "ev-2", "The dentist is in room 14 now.")
+    turn(fb, OWNER, "run-0", "only for me", 31)
+    newer = {"record": "ev-2", "statement": "The dentist is in room 14", "quote": "room 14", "value": "14"}
+    call(fb, "remember", MINE | newer, run_id="run-0")
+    answer = call(fb, "remember", MINE)
+    assert answer["status"] == "older"
+    assert "12 photos are needed" in answer["say"]
+    assert "12 photos" in heard(fb, "member")

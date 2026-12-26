@@ -22,6 +22,8 @@ def back(conn: sqlite3.Connection, now: float, *, keeper: str | None = None) -> 
         f"""WITH answer AS (SELECT json_extract(result, '$.{WAS}') AS was FROM host_tool_effect
                             WHERE done_at > :since AND result LIKE '%"{WAS}"%')
         SELECT k.value, json_extract(a.was, '$.{HELD}.for') FROM answer a, json_each(a.was, '$.{HELD}.keys') k
+        JOIN fact ON fact.key = k.value AND fact.superseded_by IS NULL
+            AND fact.created_at <= json_extract(a.was, '$.{HELD}.at')  -- what came later was not asked about
         WHERE json_extract(a.was, '$.{HELD}.at') > :since AND NOT EXISTS (
             SELECT 1 FROM answer b, json_each(b.was, '$.{FREED}.keys') f
             WHERE f.value = k.value AND json_extract(b.was, '$.{FREED}.at') >= json_extract(a.was, '$.{HELD}.at'))""",

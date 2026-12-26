@@ -45,9 +45,14 @@ BACK = (
 )
 HELD_BACK = (
     "{first} The family's memory may tell the same in {said}. Core holds that back from the others till they answer, a "
-    "day at most. What of it does tell the same: say that you hold it back and ask whether to forget it for good (yes: "
+    "day at most. What of it does tell the same: say that you hold it back until this time tomorrow, and that the "
+    "family can have it from you again after that unless they answer, and ask whether to forget it for good (yes: "
     "forget; no: forget with undo, by its item). What is about something else: forget with undo now, so that the "
     "others have it again, and leave it unsaid"
+)
+WITHOUT_ITS_SENTENCE = (  # #1061
+    ", which the others are told without the sentence it stands on: so never say that they read it there, and it tells "
+    "the same only if these words themselves give it away"
 )
 FREE = "the others have it again: nothing more to do"
 HOLD_MOST = 5  # facts a message may hold back: a letter that asks for more empties no memory, not even for a day
@@ -73,6 +78,7 @@ class Found:
     again: list[Known] = field(default_factory=list)  # what this message has hidden before: said once more
     left: list[Known] = field(default_factory=list)  # what may be the same, and stays till they say so
     held: list[str] = field(default_factory=list)  # of these, by their keys: what the others are not told till then
+    aside: list[str] = field(default_factory=list)  # of these: what only stands on a sentence that tells it
     givers: list[str] = field(default_factory=list)  # the other members who gave it: then all of it stays
     typed: sqlite3.Row | None = None  # its fact in the person's own words: that one stays, and is named
 
@@ -96,8 +102,9 @@ def look(box: ToolBox, caller: Caller, record: str, said: Said, about: str | Non
         elif same:
             gave |= _senders(box, str(row["source_evidence_id"]))
             found.told.append((str(row["key"]), one))
-        elif same is None and not _by_its_quote_alone(one, said):
+        elif same is None:
             found.left.append((str(row["key"]), one))
+            found.aside += [str(row["key"])] if _by_its_quote_alone(one, said) else []
     keys = [key for key, _ in found.told]
     found.givers = sorted(others & (gave | _said_it(box, keys) | _read_from(box, keys)))
     if found.givers or found.typed is not None:
@@ -107,18 +114,25 @@ def look(box: ToolBox, caller: Caller, record: str, said: Said, about: str | Non
         (str(row["key"]), _said(row)) for row in _rows(box, _hidden(box, caller))
         if row["status"] == "hidden" and _is_it(box, _said(row), _called(row), said, about, text) is not False
     ]  # fmt: skip
-    found.held = _to_hold(box, caller, found.left, others)
+    plain = [(key, one) for key, one in found.left if key not in found.aside or not _has_a_number(one)]
+    found.held = _to_hold(box, caller, plain, others)
     return found
 
 
 def _by_its_quote_alone(one: Said, said: Said) -> bool:
-    """#1061: "bring the insurance card" stands on the sentence with the room, and says nothing of it. The others are
-    told that fact without its quote (`Knowledge._told_by_quote`), so there is nothing to say or to ask."""
+    """#1061: "bring the insurance card" stands on the sentence with the room. The others are told that fact without its
+    quote (`Knowledge._told_by_quote`). It may give the kept thing away without the number ("sertraline 50 mg", and the
+    family's "the owner takes sertraline"): no list of words tells that apart, so the model does."""
     value, dated = said.value or "", (said.kind or "").startswith("date")
     if dated or not any(ch.isdigit() for ch in value):
         return False  # a day may be said in part ("in January"), and a name in another script
     told = f"{one.statement}\n{one.value or ''}"
     return said.told_by(Said("", one.quote), at_a_guess=False) and not _backs(told, said.kind, value)
+
+
+def _has_a_number(one: Said) -> bool:
+    """The day of the visit whose room is kept: named, but not held, for the family needs it."""
+    return any(ch.isdigit() for ch in one.value or "")
 
 
 def _to_hold(box: ToolBox, caller: Caller, left: Sequence[Known], others: Collection[str]) -> list[str]:
@@ -138,8 +152,16 @@ def _to_hold(box: ToolBox, caller: Caller, left: Sequence[Known], others: Collec
 
 def held_back(found: Found, first: str) -> str:
     """What the answer says of the facts the others are not told till the person answers."""
-    its = "; ".join(f"fact:{key} (“{one.statement}”)" for key, one in found.left if key in found.held)
+    its = listed(found, held=True)
     return HELD_BACK.format(first=first, said=its) if its else ""
+
+
+def listed(found: Found, *, held: bool) -> str:
+    """The facts that may tell it, by their items: those held back, or those the family is still told."""
+    return "; ".join(
+        f"fact:{key} (“{one.statement}”{WITHOUT_ITS_SENTENCE if key in found.aside else ''})"
+        for key, one in found.left if (key in found.held) is held
+    )  # fmt: skip
 
 
 def _rows(box: ToolBox, keys: Collection[str]) -> list[sqlite3.Row]:
@@ -339,10 +361,10 @@ def _one_a_message(box: ToolBox, caller: Caller, found: Found) -> None:
         words = ""
     own = ["shared", f"personal:{caller.person_id}"]  # what they hold back themselves is on their list
     known = [] if box.knowledge is None else box.knowledge._current(own)
-    listed = [str(row["statement"]) for row in known if row["space_id"] == "shared"]
+    theirs = [str(row["statement"]) for row in known if row["space_id"] == "shared"]
     named = {
         key for key, one in found.told
-        if any(sum(bool(names(word, each)) for each in listed) <= NAMED_BY_A_WORD
+        if any(sum(bool(names(word, each)) for each in theirs) <= NAMED_BY_A_WORD
                for word in names(words, one.statement))
     }  # fmt: skip
     free = 0 if box._removed(caller.run_id) or _hidden(box, caller) else 1
@@ -364,7 +386,7 @@ def gone(box: ToolBox, found: Found, said: Said) -> str:
     )
     its = " ".join((said.statement, said.quote, said.value or ""))
     line += "" if all(says_all(one.statement, its) for _, one in facts) else REST
-    left = ", ".join(f"fact:{key} (“{one.statement}”)" for key, one in found.left if key not in found.held)
+    left = listed(found, held=False)
     return line + (LEFT.format(said=left) if left else "") + held_back(found, ".")
 
 

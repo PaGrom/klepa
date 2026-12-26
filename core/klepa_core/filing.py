@@ -11,7 +11,7 @@ import sqlite3
 from collections.abc import Mapping
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 
-from . import payments
+from . import held, payments
 from .db import transaction
 from .knowledge import of_its_record
 from .recurrence import next_date
@@ -269,8 +269,9 @@ def _words_sent(conn: sqlite3.Connection, record: sqlite3.Row, names: Mapping[st
 
 
 def filing_text(
-    conn: sqlite3.Connection, extraction_id: int, names: Mapping[str, str], today: date, zone: tzinfo
-) -> str:
+    conn: sqlite3.Connection, extraction_id: int, names: Mapping[str, str], today: date, zone: tzinfo,
+    now: float | None = None,
+) -> str:  # fmt: skip
     """The message of a record's filing turn: the record, the words sent with it (#727) and all its current facts with
     their quotes; the open things its sender sees in the record's space (and the family's, whose bills a personal
     receipt may close), each with its items, their periods and reminders and its cancelled items; the loose items the
@@ -287,6 +288,8 @@ def filing_text(
 
     sender, space = str(row["authenticated_subject"]), str(row["space_id"])
     since = (today - timedelta(days=_LINKED_DAYS)).isoformat()
+    now = datetime.now(UTC).timestamp() if now is None else now
+    away = held.hidden_from(conn, now, ())  # #1039: a filing writes for everybody
     name = one_line(row["name"], _NAME_CHARS) or row["kind"]
     lines = [
         f"Filing record {row['id']} ({name}), sent by {names.get(sender, sender)}, in the "
@@ -298,8 +301,9 @@ def filing_text(
     ]
     for fact in conn.execute(
         "SELECT key, field_kind, field_value, repeat, statement, quote FROM fact WHERE source_evidence_id = ? "
-        f"AND superseded_by IS NULL AND status != 'hidden' AND {of_its_record()} ORDER BY id",
-        (row["id"],),
+        f"AND superseded_by IS NULL AND status != 'hidden' AND {of_its_record()} "
+        "AND key NOT IN (SELECT value FROM json_each(?)) ORDER BY id",
+        (row["id"], away),
     ):
         repeat = f" every {fact['repeat']}" if fact["repeat"] else ""
         value = "" if fact["field_value"] is None else f" [{fact['field_kind']} {fact['field_value']}{repeat}]"
@@ -330,8 +334,9 @@ def filing_text(
                 str(fact[0])
                 for fact in conn.execute(
                     "SELECT statement FROM fact WHERE source_evidence_id = ? AND superseded_by IS NULL "
-                    f"AND status != 'hidden' AND {of_its_record()} ORDER BY id LIMIT 5",
-                    (linked[0],),
+                    f"AND status != 'hidden' AND {of_its_record()} "
+                    "AND key NOT IN (SELECT value FROM json_each(?)) ORDER BY id LIMIT 5",
+                    (linked[0], away),
                 )
             ]
             if facts:
@@ -352,14 +357,15 @@ def filing_text(
         lines += _item_lines(conn, item, names, "", zone)
     if not loose:
         lines.append("- none")
-    lines += _same_sum_lines(conn, str(row["id"]), sender, spaces, today, zone)
+    lines += _same_sum_lines(conn, str(row["id"]), sender, spaces, today, zone, away)
     lines += ["", "The family: " + ", ".join(names.values()) + "."]
     return "\n".join(lines)
 
 
 def _same_sum_lines(
-    conn: sqlite3.Connection, record: str, sender: str, spaces: tuple[str, ...], today: date, zone: tzinfo
-) -> list[str]:
+    conn: sqlite3.Connection, record: str, sender: str, spaces: tuple[str, ...], today: date, zone: tzinfo,
+    away: str,
+) -> list[str]:  # fmt: skip
     """The open periods whose bill has a sum of this record (#851), with what is known of that bill: the things above
     show five facts of a linked record, and its total may not be among them. Beside them, those of the same bills
     whose sum is not known, for the receipt may be theirs."""
@@ -391,8 +397,9 @@ def _same_sum_lines(
     for paper in dict.fromkeys(one.record for one in found):
         facts = conn.execute(
             "SELECT statement FROM fact WHERE source_evidence_id = ? AND superseded_by IS NULL AND status != 'hidden' "
-            f"AND space_id IN (SELECT value FROM json_each(?)) AND {of_its_record()} ORDER BY id LIMIT ?",
-            (paper, json.dumps(spaces), _BILL_FACTS),
+            f"AND space_id IN (SELECT value FROM json_each(?)) AND {of_its_record()} "
+            "AND key NOT IN (SELECT value FROM json_each(?)) ORDER BY id LIMIT ?",
+            (paper, json.dumps(spaces), away, _BILL_FACTS),
         ).fetchall()
         if facts:
             lines.append(f"  record {paper}: " + "; ".join(str(fact[0]) for fact in facts))
