@@ -139,6 +139,7 @@ def test_a_page_with_nothing_to_leave_out_stays_as_it_is_written():
 @pytest.mark.parametrize(("quote", "text", "left"), [
     ("4.3.", "The guests come on 14.3. at noon. You come in on 4.3. at nine.",
      f"The guests come on 14.3. at noon. {NOT_TOLD}"),
+    ("4.3", "The table is 4.35 wide. Be here on 4.3 at nine.", f"The table is 4.35 wide. {NOT_TOLD}"),
     ("9:00", "Open from 19:00 daily. Be here 9:00 sharp.", f"Open from 19:00 daily. {NOT_TOLD}"),
     ("on 4.3.", "The bill came on 4.3. by post. Lunch is at noon. Please be here on 4.3. at nine.",
      f"{NOT_TOLD} Lunch is at noon. {NOT_TOLD}"),

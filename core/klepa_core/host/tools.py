@@ -869,7 +869,7 @@ def _snippet_told(box: ToolBox, told: Letter, record: str, hit: Hit) -> bool:
     left = told.page(record, hit.page, text)
     if left is None:
         return False
-    return left == text or normalize((hit.snippet or "").strip("\u2026 ")) in normalize(left)
+    return normalize((hit.snippet or "").strip("\u2026 ")) in normalize(left)
 
 
 def _page_text(box: ToolBox, record: str, page: int) -> str:
