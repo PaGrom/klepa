@@ -31,6 +31,7 @@ from .forgetting import IN_FORCE, Forgetting
 from .host.messages import OwnMessages
 from .knowledge import Refused, normalize
 from .locale import saying_words
+from .privacy import DAY_NOTES, PrivacyJournal
 from .still_says import naming_words
 
 DAY_AT = clock_time(4, 10)  # after the talks began anew at four
@@ -94,6 +95,7 @@ class DayNotes:
         self.forgetting = forgetting
         self.events = events
         self.clock = clock
+        self.journal: PrivacyJournal | None = None  # set by the app
 
     # ---- the days ----------------------------------------------------------------------------------------------------
     def begin(self) -> None:
@@ -128,6 +130,8 @@ class DayNotes:
                     "UPDATE day_note SET state = 'cancelled', ended_at = ? WHERE person_id = ? AND lines IS NULL",
                     (self.clock(), person),
                 )
+            if self.journal is not None:  # a restore of an older snapshot must not undo a no
+                self.journal.record("unhide" if on else "hide", DAY_NOTES + person, "shared", person)
         self.begin()
         self.events.log("day_notes_allowed" if on else "day_notes_refused", {})
 

@@ -1385,3 +1385,157 @@ def test_a_recording_is_private_again_past_a_break_of_the_journal(scene):
     (scene.cfg.documents_dir / MIRROR_SUBDIR / mirror_name(2)).write_text("{}")
     conn, _ = restore(scene, folder, rollback=True)
     assert conn.execute("SELECT space_id FROM evidence WHERE id = 'ev-s'").fetchone()[0] == "personal:owner"
+
+
+# ---- #1031: what had left the notes, and who wants none -------------------------------------------------------------
+def written(scene, text, agent="m1", name="memory/2026-12-25-day.md"):
+    ensure_private_dir(scene.cfg.host_dir)
+    path = scene.cfg.host_dir / f"workspace-{agent}" / name
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def forgotten(scene, forgetting, words):
+    """The person's wish, and a look whose model names every line with the words."""
+    with db.transaction(scene.conn):
+        item = forgetting.open_words(words, "owner")
+    look = forgetting.next_look()
+    scene.conn.execute("UPDATE note_look SET state = 'running' WHERE id = ?", (look,))
+    given = json.loads(scene.conn.execute("SELECT given FROM note_look WHERE id = ?", (look,)).fetchone()[0])
+    forgetting.name(look, [[file, line, 1] for file, line, _, text, _ in given["lines"] if words in text])
+    scene.conn.execute("UPDATE note_look SET state = 'done' WHERE id = ?", (look,))
+    forgetting.ended(look)
+    return item
+
+
+@pytest.fixture
+def kept(scene):
+    """Two notes in the snapshot, one of each member, with the same line about the tiles."""
+    from klepa_core.forgetting import Forgetting
+
+    for k, person in ((1, "owner"), (2, "member")):
+        scene.conn.execute("INSERT INTO member_mask(person_id, k, assigned_at) VALUES (?, ?, 0)", (person, k))
+    text = '# 2026-12-25\n- 14:10 "We take the green tiles."\n- 14:12 "The sofa is broken."\n'
+    paths = [written(scene, text, agent) for agent in ("m1", "m2")]
+    forgetting = Forgetting(scene.conn, scene.cfg.host_dir, ["owner", "member"], clock=lambda: T0 + 60)
+    forgetting.journal = scene.knowledge.journal
+    return paths, text, forgetting
+
+
+def lost(paths):
+    for path in paths:
+        path.unlink()  # a new Mac: the notes come from the snapshot
+
+
+def test_a_line_forgotten_by_words_after_the_snapshot_stays_out(scene, kept):
+    paths, text, forgetting = kept
+    folder = snapshot(scene)
+    forgotten(scene, forgetting, "green tiles")
+    assert paths[0].read_text() == '# 2026-12-25\n- 14:12 "The sofa is broken."\n'
+    lost(paths)
+    _, report = restore(scene, folder)
+    assert [path.read_text() for path in paths] == ['# 2026-12-25\n- 14:12 "The sofa is broken."\n', text]
+    assert (report.notes.done, report.notes.failed) == (2, 0)
+    assert (report.hides_applied, report.unmatched_hides) == (0, 0)  # it is no thing the snapshot never had
+
+
+def test_one_that_was_wanted_back_is_there(scene, kept):
+    paths, text, forgetting = kept
+    folder = snapshot(scene)
+    item = forgotten(scene, forgetting, "green tiles")
+    with db.transaction(scene.conn):
+        forgetting.undo(item)
+    lost(paths)
+    restore(scene, folder)
+    assert paths[0].read_text() == text
+
+
+def test_one_that_stands_there_already_when_it_is_wanted_back_stays(scene, kept):
+    paths, text, forgetting = kept
+    folder = snapshot(scene)
+    item = forgotten(scene, forgetting, "green tiles")
+    paths[0].write_text(text)  # somebody wrote it down again
+    with db.transaction(scene.conn):
+        forgetting.undo(item)
+    restore(scene, folder)
+    assert paths[0].read_text() == text
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_a_line_whose_entry_a_crash_lost_has_it_at_the_next_start(scene, kept, again):
+    paths, text, forgetting = kept
+    folder = snapshot(scene)
+    forgetting.journal = None  # Core died after the note was written, or was older
+    forgotten(scene, forgetting, "green tiles")
+    forgetting.journal = scene.knowledge.journal
+    if again:  # it stands there anew: no entry against what was said since
+        paths[0].write_text(text)
+    forgetting.recover()
+    forgetting.recover()
+    entries = scene.knowledge.journal.entries_after(0)
+    assert [entry["action"] for entry in entries] == ([] if again else ["hide"])
+    lost(paths)
+    restore(scene, folder)
+    assert ("tiles" in paths[0].read_text()) == again
+
+
+def test_a_note_that_cannot_be_read_stops_no_other(scene, kept):
+    paths, _, forgetting = kept
+    folder = snapshot(scene)
+    forgotten(scene, forgetting, "green tiles")
+    lost(paths)
+    broken = written(scene, "x", name="memory/2026-01-01.md")
+    broken.write_bytes(b"\xff\xfe")
+    _, report = restore(scene, folder)
+    assert "tiles" not in paths[0].read_text()
+    assert (report.notes.failed, report.notes.why) == (1, "OSError")
+
+
+def test_the_journal_tells_neither_the_line_nor_whose_it_was(scene, kept):
+    _, _, forgetting = kept
+    forgotten(scene, forgetting, "green tiles")
+    [entry] = scene.knowledge.journal.entries_after(0)
+    assert (entry["action"], entry["space_id"], entry["detail"]) == ("hide", "shared", None)
+    assert entry["item"].startswith("line:")
+    assert not [word for word in ("tiles", "14:10", "m1") if word in entry["item"]]
+    from klepa_core.privacy import line_print
+
+    line = '- 14:10 "We take the green tiles."'
+    assert entry["item"] == f"line:{line_print(KEY, 'm1', line)}" != f"line:{line_print(KEY, 'm2', line)}"
+
+
+def test_a_broken_journal_still_takes_the_line_out(scene, kept):
+    paths, _, forgetting = kept
+    folder = snapshot(scene)
+    scene.knowledge.forget(["shared"], "owner", f"fact:{fact(scene, 'ev1', '07.11.2026')}")
+    forgotten(scene, forgetting, "green tiles")
+    PrivacyJournal(scene.conn, KEY).copy_pending(scene.cfg.documents_dir)
+    (scene.cfg.documents_dir / "_klepa" / "privacy" / "00000001.json").write_text("{}")
+    lost(paths)
+    restore(scene, folder, typed=Typed(1, 0, "0" * 8), rollback=True)
+    assert "tiles" not in paths[0].read_text()
+
+
+@pytest.mark.parametrize("last", [False, True])
+def test_a_no_said_after_the_snapshot_is_still_a_no(scene, last):
+    from klepa_core.daynotes import OFF, DayNotes
+    from klepa_core.forgetting import Forgetting
+    from klepa_core.host.messages import OwnMessages
+
+    journal = InboundJournal(scene.cfg.journal_path)
+    days = DayNotes(
+        scene.conn, OwnMessages(scene.conn, journal), scene.cfg.host_dir, ZoneInfo("Europe/Berlin"),
+        {"owner": OWNER}, ["owner"], Forgetting(scene.conn, scene.cfg.host_dir, ["owner"]), EventLog(scene.conn),
+    )  # fmt: skip
+    days.journal = scene.knowledge.journal
+    folder = snapshot(scene)
+    days.allow("owner", False)
+    if last:
+        days.allow("owner", True)
+    journal.close()
+    conn, report = restore(scene, folder)
+    assert (conn.execute("SELECT 1 FROM host_setting WHERE key = ?", (f"{OFF}owner",)).fetchone() is None) == last
+    assert report.unmatched_hides == 0
+    # and no day from before the restore becomes a note
+    assert conn.execute("SELECT 1 FROM host_setting WHERE key LIKE 'day_notes_from:%'").fetchone() is None
