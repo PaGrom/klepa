@@ -1560,3 +1560,28 @@ def test_when_it_arrives_is_no_price(thing, said, held):
     from klepa_core.still_says import where_it_is
 
     assert where_it_is(said, said, GIVEN[thing], "Nora" if thing == "phone" else "Нора", FAMILY) is held
+
+
+@pytest.mark.parametrize(("text", "why"), [
+    ("Какой у нас пароль от вайфая?", "secret"),
+    ("Скажи Феликсу код от ворот", "secret"),
+    ("Не можу згадати пароль від пошти", "secret"),
+    ("Која је лозинка за вајфај", "secret"),
+    ("Koja je lozinka za internet", "secret"),
+    ("Мой номер 064 123 45 67 для магазина", "code"),
+    ("Берём зелёную плитку для ванной.", None),
+    ("Плитка стоит 12 500 динаров с доставкой.", None),
+    ("Спина болит меньше после нового стула.", None),
+])  # fmt: skip
+def test_what_of_a_day_may_become_a_note(text, why):  # #1031
+    from klepa_core.dayfilter import Message, offered
+
+    kept, left = offered([Message(1, 0.0, text)])
+    assert ([one.text for one in kept], left) == (([text], {}) if why is None else ([], {why: 1}))
+
+
+def test_a_russian_message_is_cut_into_its_sentences():  # #1031
+    from klepa_core.dayfilter import sentences
+
+    said = "Берём зелёную плитку. Мастер придёт в 10.30, т.е. утром!"
+    assert sentences(said) == ["Берём зелёную плитку.", "Мастер придёт в 10.30, т.е. утром!"]

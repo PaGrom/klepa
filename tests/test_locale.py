@@ -711,3 +711,9 @@ def test_a_locales_months_must_be_twelve_lists_of_plain_words(tmp_path, months, 
     (tmp_path / "xx.toml").write_text(COMPLETE + "\n" + months, encoding="utf-8")
     with pytest.raises(LocaleError, match=message):
         load_locale("xx", directory=tmp_path)
+
+
+@pytest.mark.parametrize("code", available_locales())
+def test_every_locale_has_words_of_secrets_and_of_money(code):  # #1031
+    assert len(load_locale(code).secrets) >= 4
+    assert len(load_locale(code).money) >= 4

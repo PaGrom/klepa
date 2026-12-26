@@ -48,6 +48,17 @@ class OwnMessages:
             said += [part for part in words if part is not None]
         return "\n\n".join(said) if said else None
 
+    def own_parts(self, chat_id: int, message_id: int, telegram_id: int) -> list[tuple[int, str, bool]]:
+        """#1031: each part of the message that is surely theirs, as its ledger row, its words and whether it was
+        spoken. No captions: a file's words are the file's matter."""
+        found = []
+        for row in self._parts(chat_id, message_id, telegram_id):
+            typed = row["kind"] == "text"
+            words = self._typed(row, True) if typed else self._spoken(row, True)
+            if words is not None and words.strip():
+                found.append((int(row["id"]), words, not typed))
+        return found
+
     def _parts(self, chat_id: int, message_id: int, telegram_id: int) -> list[sqlite3.Row]:
         """What was served as this message of the person's, but for what they forwarded, in its order."""
         carrier = self.conn.execute(

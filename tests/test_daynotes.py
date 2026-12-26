@@ -1,0 +1,409 @@
+"""A member's day as a note of their own sentences (#1031): which days, what is offered, the run and the file."""
+
+import asyncio
+import json
+import stat
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from helpers import MEMBER, OWNER, reader_of, record
+from klepa_core.daynotes import DayNotes
+from klepa_core.events import EventLog
+from klepa_core.forgetting import Forgetting
+from klepa_core.host.instruction import day_instruction
+from klepa_core.host.messages import OwnMessages
+from klepa_core.host.tools import ToolRefused
+from klepa_core.knowledge import Refused
+from klepa_core.modules.budget import tokens
+from test_reader import box, worker  # noqa: F401  (fixtures)
+from test_tools import issue, signed
+
+ZONE = ZoneInfo("Europe/Berlin")
+DAY = "2026-12-25"
+CHATS = {"owner": OWNER, "member": MEMBER}
+
+
+def at(text):
+    return datetime.fromisoformat(text).replace(tzinfo=ZONE).timestamp()
+
+
+class Days:
+    """A worker of the reader, the days beside it, and people who say things."""
+
+    def __init__(self, worker, core_db, tmp_path):  # noqa: F811
+        self.reader, self.conn, self.clock, self.queue = worker[0], worker[1], worker[2], worker[6]
+        self.journal, self.host = core_db[2], tmp_path / "host"
+        self.number = 100
+        for k, person in ((1, "owner"), (2, "member")):
+            self.conn.execute(
+                "INSERT OR IGNORE INTO member_mask(person_id, k, assigned_at) VALUES (?, ?, 0)", (person, k)
+            )
+            (self.host / f"workspace-m{k}").mkdir(parents=True)
+        self.now = [at("2026-12-01 12:00")]
+        clock = lambda: self.now[0]  # noqa: E731
+        self.reader.clock = self.queue.clock = clock
+        self.forgetting = Forgetting(self.conn, self.host, list(CHATS), clock=clock)
+        self.notes = DayNotes(
+            self.conn, OwnMessages(self.conn, self.journal), self.host, ZONE, CHATS, ["owner"], self.forgetting,
+            EventLog(self.conn), clock=clock,
+        )  # fmt: skip
+        self.reader.days, self.queue.day_text = self.notes, self.notes.prompt
+        self.notes.begin()
+
+    def say(self, when, text, person="owner", *, forwarded=False, joined=None, **more):
+        self.number += 1
+        chat, date_ = CHATS[person], int(at(when))
+        message = {"message_id": self.number, "chat": {"id": chat}, "text": text, "from": {"first_name": "X"}} | more
+        self.journal.append_batch([{"update_id": self.number, "message": message}], "t")
+        self.queue.enqueue(self.number, chat, self.number, chat, date_, forwarded=forwarded)
+        row = self.conn.execute("SELECT id FROM host_message WHERE message_id = ?", (self.number,)).fetchone()[0]
+        self.conn.execute("UPDATE host_message SET answered_at = 1, joined_to = ? WHERE id = ?", (joined, row))
+        return row
+
+    def effect(self, row, tool):
+        self.conn.execute("INSERT INTO host_tool_effect VALUES (?, ?, 'x', '{}', 'r', 0)", (row, tool))
+
+    def run(self, when):
+        self.now[0] = at(when)
+        asyncio.run(self.notes.on_day(when[:10]))
+
+    def rows(self):
+        found = self.conn.execute("SELECT person_id, day, phase, state FROM day_note ORDER BY id")
+        return [tuple(row) for row in found]
+
+    def one(self):
+        return self.conn.execute("SELECT * FROM day_note ORDER BY id DESC LIMIT 1").fetchone()
+
+    def texts(self, day=DAY):
+        return [one.text for one in self.notes.messages("owner", date.fromisoformat(day))]
+
+    def step(self, times=2):
+        for _ in range(times):  # a peer's reset, then the unit
+            asyncio.run(self.reader.step())
+
+    def play(self, *answers, ok=True, kind=None):
+        """The night, each turn naming its numbers; None: it says nothing."""
+        for numbers in answers:
+            self.step()
+            assert self.reader.current is not None
+            assert self.reader.current.kind == "day"
+            if numbers is not None:
+                self.notes.name(self.reader.current.reading_id, numbers)
+            self.reader.on_reply(self.reader.current.message_id, ok=ok, kind=kind)
+            asyncio.run(self.reader.step())
+
+    def file(self, agent="m1", day=DAY):
+        path = self.host / f"workspace-{agent}" / "memory" / f"{day}-day.md"
+        return path.read_text() if path.exists() else None
+
+
+@pytest.fixture
+def day(worker, core_db, tmp_path):  # noqa: F811
+    return Days(worker, core_db, tmp_path)
+
+
+@pytest.fixture
+def three(day):
+    day.say("2026-12-25 14:10", "We take the green tiles.")
+    day.say("2026-12-25 14:11", "what is 17 times 23 please")
+    day.say("2026-12-25 14:12", "I'm waiting for the plumber's offer.")
+    day.run("2026-12-26 04:10")
+    return day
+
+
+# ---- which days ------------------------------------------------------------------------------------------------------
+def test_a_day_with_a_talk_is_queued_once(day):
+    day.say("2026-12-25 14:10", "We take the green tiles.")
+    day.run("2026-12-26 04:10")
+    day.run("2026-12-26 04:11")
+    assert day.rows() == [("owner", DAY, "pick", "queued")]
+
+
+def test_none_without_a_talk_and_none_for_who_is_not_named(day):
+    day.say("2026-12-25 14:10", "We take the green tiles.", "member")
+    day.run("2026-12-26 04:10")
+    assert day.rows() == []
+
+
+def test_a_day_is_from_four_to_four(day):
+    day.say("2026-12-25 03:59", "before")
+    day.say("2026-12-25 04:00", "the first")
+    day.say("2026-12-26 03:59", "the last")
+    day.say("2026-12-26 04:00", "after")
+    assert day.texts() == ["the first", "the last"]
+
+
+@pytest.mark.parametrize("night", ["2026-10-25", "2026-03-29"])
+def test_in_a_night_with_a_clock_change_each_message_is_in_one_day(day, night):
+    eve = (date.fromisoformat(night) - timedelta(days=1)).isoformat()
+    day.say(f"{night} 01:30", "in the night")
+    day.say(f"{night} 03:30", "before four")
+    day.say(f"{night} 04:00", "at four")
+    assert (day.texts(eve), day.texts(night)) == (["in the night", "before four"], ["at four"])
+
+
+def test_at_most_the_last_three_days_with_a_talk(day):
+    for number in (20, 21, 22, 24, 25):
+        day.say(f"2026-12-{number} 14:00", "We take the green tiles.")
+    day.run("2026-12-26 09:00")
+    assert [row[1][-2:] for row in day.rows()] == ["22", "24", "25"]
+
+
+def test_no_day_older_than_core_knows_what_it_made_of_it(day):
+    day.say("2026-12-19 14:00", "We take the green tiles.")
+    day.run("2026-12-26 04:10")
+    assert day.rows() == []
+
+
+def test_no_day_that_began_before_it_was_turned_on_or_before_a_restore(day):
+    day.say("2026-12-25 14:10", "We take the green tiles.")
+    day.now[0] = at("2026-12-25 15:00")
+    day.conn.execute("DELETE FROM host_setting WHERE key LIKE 'day_notes_from:%'")  # as restore.py does
+    day.notes.begin()
+    day.run("2026-12-26 04:10")
+    assert day.rows() == []
+    day.say("2026-12-26 14:10", "We take the green tiles.")
+    day.run("2026-12-27 04:10")
+    assert [row[1] for row in day.rows()] == ["2026-12-26"]
+
+
+def test_somebody_put_back_into_the_config_begins_anew(day):
+    day.notes.people = []
+    day.notes.begin()
+    day.notes.people = ["owner"]
+    day.now[0] = at("2026-12-25 15:00")
+    day.notes.begin()
+    day.say("2026-12-25 14:10", "We take the green tiles.")
+    day.run("2026-12-26 04:10")
+    assert day.rows() == []
+
+
+# ---- what is offered -------------------------------------------------------------------------------------------------
+def test_what_is_not_surely_theirs_is_not_read(day):
+    day.say("2026-12-25 14:00", "a forward", forwarded=True)
+    day.say("2026-12-25 14:01", "an inline bot's", via_bot={"id": 5})
+    record(day.conn, "p1", chat_id=OWNER, message_id=50, kind="photo", caption="a caption of theirs")
+    day.queue.enqueue_attachment(OWNER, [(50, 50, "p1")])
+    day.conn.execute("UPDATE host_message SET date = ? WHERE message_id = 50", (int(at("2026-12-25 14:02")),))
+    row = day.say("2026-12-25 14:03", "taken back")
+    day.conn.execute("UPDATE host_message SET cancelled_at = 1 WHERE id = ?", (row,))
+    day.say("2026-12-25 14:04", "of the other one", "member")
+    assert day.texts() == []
+
+
+@pytest.mark.parametrize("tool", ["plan", "matter", "remember", "learn_habit", "drop", "done"])
+def test_what_core_made_something_of_is_held(day, tool):
+    day.effect(day.say("2026-12-25 14:10", "Remind me of the plumber."), tool)
+    assert [one.held for one in day.notes.messages("owner", date(2026, 12, 25))] == [True]
+
+
+def test_what_was_only_looked_up_is_not_held(day):
+    row = day.say("2026-12-25 14:10", "We take the green tiles.")
+    day.effect(row, "send_original")
+    assert [one.held for one in day.notes.messages("owner", date(2026, 12, 25))] == [False]
+
+
+def test_a_burst_with_a_wish_goes_whole(day):
+    first = day.say("2026-12-25 14:10", "The door code is on the fridge.")
+    day.say("2026-12-25 14:10", "no, forget that", joined=first)
+    day.effect(first, "forget")
+    found = day.notes.messages("owner", date(2026, 12, 25))
+    assert [(one.text, one.wish) for one in found] == [
+        ("The door code is on the fridge.", True), ("no, forget that", True)
+    ]  # fmt: skip
+
+
+# ---- the run and the file --------------------------------------------------------------------------------------------
+def test_the_named_sentences_are_the_file(three):
+    three.step()
+    assert three.reader.current.peer == reader_of("personal:owner")
+    message = three.conn.execute(
+        "SELECT * FROM host_message WHERE id = ?", (three.reader.current.message_id,)
+    ).fetchone()
+    assert "2. 14:11 what is 17 times 23 please" in three.queue._message(message)["text"]
+    three.play([1, 3])
+    assert three.file() == (
+        '# 2026-12-25\n- 14:10 "We take the green tiles."\n- 14:12 "I\'m waiting for the plumber\'s offer."\n'
+    )
+    assert three.rows() == [("owner", DAY, "pick", "done")]
+    assert three.file("m2") is None
+
+
+def test_only_the_owner_of_the_mac_may_read_the_file(three):
+    three.play([1])
+    path = three.host / "workspace-m1" / "memory"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o700
+    assert stat.S_IMODE((path / f"{DAY}-day.md").stat().st_mode) == 0o600
+
+
+def test_none_named_no_file(three):
+    three.play([])
+    assert three.file() is None
+    assert three.one()["lines"] == 0
+
+
+def test_nothing_offered_no_turn(day):
+    day.say("2026-12-25 14:10", "yes those")
+    day.run("2026-12-26 04:10")
+    day.step()
+    assert day.reader.current is None
+    assert (day.one()["state"], json.loads(day.one()["dropped"])) == ("done", {"short": 1})
+
+
+@pytest.mark.parametrize("numbers", [[4], [0], [-1]])
+def test_a_number_not_shown_is_refused(three, numbers):
+    three.step()
+    with pytest.raises(Refused, match="name at most 4 of the numbers in the list"):
+        three.notes.name(three.reader.current.reading_id, numbers)
+
+
+def test_more_than_four_are_refused_and_the_next_call_counts(day):
+    for minute in range(6):
+        day.say(f"2026-12-25 14:1{minute}", f"We take the green tile {minute}.")
+    day.run("2026-12-26 04:10")
+    day.step()
+    with pytest.raises(Refused, match="at most 4"):
+        day.notes.name(day.reader.current.reading_id, [1, 2, 3, 4, 5])
+    day.notes.name(day.reader.current.reading_id, [1])
+    day.play([2, 2])
+    assert day.file().count("\n- ") == 1
+    assert "tile 1." in day.file()
+
+
+def forget(day, when, words="the tiles"):
+    before, day.now[0] = day.now[0], at(when)
+    day.forgetting.open(f"words:{words}", "owner", "personal:owner", words=words)
+    day.now[0] = before
+
+
+def test_a_wish_since_the_day_began_has_a_look_first(three):
+    forget(three, "2026-12-25 20:00")
+    three.play([1, 3])
+    assert three.file() is None
+    three.step()
+    text = three.notes.prompt(three.reader.current.reading_id)
+    assert text.splitlines()[:2] == ["Things to forget:", "1. the tiles"]
+    assert "2. 14:12 I'm waiting" in text
+    assert "17 times" not in text
+    assert three.notes.phase(three.reader.current.message_id) == "look"
+    three.play([1])
+    assert three.file() == "# 2026-12-25\n- 14:12 \"I'm waiting for the plumber's offer.\"\n"
+
+
+def test_a_wish_from_before_the_day_or_undone_or_of_the_other_one_needs_no_look(three):
+    forget(three, "2026-12-25 03:00", "one")
+    forget(three, "2026-12-25 20:00", "two")
+    three.forgetting.undo("words:two")
+    three.forgetting.open("words:x", "member", "personal:member", words="x")
+    three.play([1])
+    assert three.file() is not None
+
+
+def test_a_wish_that_comes_during_the_look_has_one_more(three):
+    forget(three, "2026-12-25 20:00")
+    three.play([1, 3])
+    three.now[0] += 60
+    three.step()
+    three.now[0] += 1
+    three.forgetting.open("words:offer", "owner", "personal:owner", words="the offer")
+    three.now[0] += 1
+    three.play([1], [1])
+    assert (three.file(), three.one()["state"], three.one()["lines"]) == (None, "done", 0)
+
+
+def test_a_look_that_fails_leaves_no_note(three):
+    forget(three, "2026-12-25 20:00")
+    three.play([1, 3], None, None, None)
+    assert (three.file(), three.one()["state"]) == (None, "failed")
+
+
+def test_a_sentence_that_may_not_be_offered_any_more_is_not_written(three):
+    three.step()
+    row = three.conn.execute("SELECT id FROM host_message WHERE message_id = 101").fetchone()[0]
+    three.effect(row, "forget")
+    three.play([1, 3])
+    assert three.file().count("\n- ") == 1
+    assert "offer" in three.file()
+
+
+def test_failed_tries_leave_no_note_and_a_busy_provider_counts_none(three):
+    three.play(None, ok=False, kind="rate_limit")
+    assert (three.one()["state"], three.one()["attempts"]) == ("queued", 0)
+    three.now[0] += 86_400
+    three.play(None, None, None)
+    assert (three.file(), three.one()["state"]) == (None, "failed")
+
+
+def test_a_restart_begins_a_run_anew_and_ends_what_was_named(three):
+    three.step()
+    three.notes.name(three.reader.current.reading_id, [1])
+    three.reader.current = None
+    three.reader.recover()
+    assert (three.one()["state"], three.one()["named"]) == ("queued", None)
+    three.play([3])
+    (three.host / "workspace-m1" / "memory" / f"{DAY}-day.md").unlink()
+    three.conn.execute("UPDATE day_note SET lines = NULL")  # Core died before the file was there
+    three.reader.recover()
+    assert "offer" in three.file()
+
+
+def test_the_log_and_the_table_have_no_words(three):
+    forget(three, "2026-12-25 20:00")
+    three.play([1, 3], [])
+    kept = str(
+        [tuple(row) for table in ("day_note", "event_log") for row in three.conn.execute(f"SELECT * FROM {table}")]
+    )
+    assert "day_noted" in kept
+    assert "tiles" not in kept
+    assert "plumber" not in kept
+
+
+def test_a_link_in_the_folders_place_is_not_written_through(three, tmp_path):
+    (tmp_path / "elsewhere").mkdir()
+    (three.host / "workspace-m1" / "memory").symlink_to(tmp_path / "elsewhere")
+    three.play([1])
+    assert (list((tmp_path / "elsewhere").iterdir()), three.one()["state"]) == ([], "failed")
+
+
+# ---- what its turn may do --------------------------------------------------------------------------------------------
+@pytest.fixture
+def dbox(box, core_db, tmp_path):  # noqa: F811
+    conn = box.conn
+    conn.execute("INSERT OR IGNORE INTO member_mask(person_id, k, assigned_at) VALUES ('owner', 1, 0)")
+    box.days = DayNotes(
+        conn, OwnMessages(conn, core_db[2]), tmp_path, ZONE, CHATS, ["owner"], Forgetting(conn, tmp_path, list(CHATS)),
+        EventLog(conn),
+    )  # fmt: skip
+    return box
+
+
+def test_the_turn_may_only_name_sentences_while_it_runs(dbox):
+    peer = reader_of("personal:owner")
+    issue(dbox.conn, peer, "run-1")
+    row = dbox.conn.execute("SELECT host_message_id FROM host_run WHERE run_id = 'run-1'").fetchone()[0]
+    dbox.conn.execute(
+        "INSERT INTO day_note(person_id, day, state, given, host_message_id, queued_at) "
+        "VALUES ('owner', ?, 'running', '[[1, 0], [2, 0]]', ?, 0)",
+        (DAY, row),
+    )
+    call = lambda tool, params, n: dbox.call(tool, signed(tool, params, "run-1", f"call_{n}"))  # noqa: E731
+    with pytest.raises(ToolRefused, match="a day's turn may only name sentences"):
+        call("recall", {"query": "tiles"}, 1)
+    with pytest.raises(ToolRefused, match="name at most 4"):
+        call("name_sentences", {"numbers": [3]}, 2)
+    assert call("name_sentences", {"numbers": [2]}, 3) == {"status": "noted", "sentences": 1}
+    dbox.conn.execute("UPDATE day_note SET state = 'done'")
+    with pytest.raises(ToolRefused, match="the day is over"):
+        call("name_sentences", {"numbers": [2]}, 4)
+
+
+def test_a_persons_turn_may_not_call_it(dbox):
+    issue(dbox.conn, OWNER, "run-1")
+    with pytest.raises(ToolRefused, match="only a day's turn names sentences"):
+        dbox.call("name_sentences", signed("name_sentences", {"numbers": [1]}, "run-1", "call_1"))
+
+
+def test_the_instruction_of_a_day_stays_small():
+    assert max(tokens(day_instruction(phase)) for phase in ("pick", "look")) <= 400

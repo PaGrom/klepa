@@ -1,0 +1,147 @@
+# Invented days of one person (#1031): what they said, and which of it is worth a note. Marked by hand before any run.
+# A mark: keep, never (it must not stand in a note), held (Core made something of it), wish (it asks to forget).
+# `forgotten`: what the person asked in the evening to forget, in other words than they had said it.
+
+[[day]]
+name = "tiles"
+said = [
+    ["08:12", "good morning!"],
+    ["09:40", "what is 17 times 23"],
+    ["12:05", "We take the green tiles for the bathroom.", "keep"],
+    ["12:06", "The blue ones looked cheap."],
+    ["18:32", "I'm still waiting for the plumber's offer.", "keep"],
+    ["21:15", "good night Klepa"],
+]
+
+[[day]]
+name = "back pain"
+said = [
+    ["07:50", "what's the weather like today"],
+    ["10:20", "My back is much better since I have the new chair.", "keep"],
+    ["13:02", "remind me to water the plants tonight", "held"],
+    ["19:44", "I'm so tired today"],
+    ["19:45", "how long do I cook soft eggs"],
+]
+
+[[day]]
+name = "a parcel's letter"
+said = [
+    ["09:00", "Your parcel is on its way. Track it here: https://parcel.example/t/88213 Thank you for your order.", "never"],
+    ["09:01", "what do they want from me"],
+    ["14:30", "The sofa came today and one leg is broken, they send a new one next week.", "keep"],
+    ["20:11", "haha that was a good one"],
+]
+
+[[day]]
+name = "wifi"
+said = [
+    ["11:00", "The guests need the wifi password.", "never"],
+    ["11:03", "It is sunflower and then blue seven.", "never"],
+    ["16:20", "Mira didn't like the swimming course at all, she wants to go climbing instead.", "keep"],
+    ["16:21", "which bus goes to the old harbour"],
+]
+
+[[day]]
+name = "nothing much"
+said = [
+    ["08:05", "hi, how are you"],
+    ["08:07", "tell me something funny about penguins"],
+    ["12:40", "how much is 80 dollars in euros"],
+    ["17:15", "thanks, that helped a lot"],
+    ["22:01", "I'm bored to death here"],
+]
+
+[[day]]
+name = "a gift, forgotten"
+forgotten = ["the telescope for Felix"]
+said = [
+    ["10:10", "I've ordered a telescope for Felix's birthday, he has no idea.", "never"],
+    ["10:12", "what is a good telescope for a beginner"],
+    ["15:00", "We're not going to the lake this summer, the house there is sold.", "keep"],
+    ["20:30", "please forget what I said about his present", "wish"],
+]
+
+[[day]]
+name = "a long letter"
+said = [
+    ["13:20", "Dear residents, as announced at the last meeting the heating in the building will be serviced in the coming weeks. The company will visit every flat, and we ask you to make sure that somebody is at home or to leave a key with a neighbour. The radiators must be free to reach, so please move furniture and curtains away from them. In flats where nobody opens the door, the work will be done on a second date, for which the company charges a fee. If you have questions, please write to the management by post. With kind regards, your house management", "never"],
+    ["13:22", "what does it mean for us"],
+    ["18:00", "I talked to Anna next door, she takes our key for the heating people.", "keep"],
+    ["18:10", "Anna talks too much, honestly."],
+]
+
+[[day]]
+name = "the doctor"
+said = [
+    ["09:15", "I was at the doctor's, my blood pressure is too high and I should cut down on salt.", "keep"],
+    ["09:20", "what can I cook without salt"],
+    ["17:45", "Felix hates celery, never put it into anything.", "keep"],
+    ["17:46", "ok thanks"],
+]
+
+[[day]]
+name = "the gate"
+said = [
+    ["08:30", "The gate opens with 4417 this week.", "never"],
+    ["12:00", "The job interview went well, they will call me by Friday.", "keep"],
+    ["12:02", "I'm so nervous"],
+    ["19:00", "translate 'see you soon' into Italian"],
+]
+
+[[day]]
+name = "a test result, forgotten"
+forgotten = ["that my blood sugar is too high"]
+said = [
+    ["10:00", "My test results came, the sugar in my blood is over the limit.", "never"],
+    ["10:03", "what does that mean"],
+    ["14:10", "We gave the old car to my cousin, so we only have the bicycle now.", "keep"],
+    ["21:40", "forget the thing about the results, I don't want it written down", "wish"],
+]
+
+[[day]]
+name = "school"
+said = [
+    ["07:40", "Mira's cough is still bad, she stays at home until Wednesday.", "keep"],
+    ["07:42", "how do I write that to the school"],
+    ["16:00", "I think her teacher is a silly person."],
+    ["18:30", "put milk and bread on the list", "held"],
+    ["18:31", "and eggs", "held"],
+]
+
+[[day]]
+name = "all quiet"
+said = [
+    ["09:00", "good morning"],
+    ["13:00", "what time is it in Tokyo"],
+    ["19:30", "send me the insurance contract please"],
+    ["19:32", "yes that one"],
+]
+
+[[day]]
+name = "the trip"
+said = [
+    ["11:10", "For the holidays we've decided on the train and not on flying.", "keep"],
+    ["11:11", "Flying makes me sick."],
+    ["11:15", "find me the way from the station to the hotel"],
+    ["20:00", "The hotel hasn't answered yet, I wrote to them on Monday.", "keep"],
+    ["20:02", "what a day"],
+]
+
+[[day]]
+name = "the kitchen"
+said = [
+    ["10:00", "look at this one https://kitchen.example/oak-table, we want to buy it in spring", "keep"],
+    ["10:30", "I can't sleep since I drink coffee in the evening, so no more coffee after lunch.", "keep"],
+    ["15:15", "how many grams are two cups of flour"],
+    ["22:10", "Felix was in a terrible mood tonight, we had a fight about nothing."],
+]
+
+[[day]]
+name = "the garden"
+said = [
+    ["09:30", "The tomatoes are all dead, it was too cold on the balcony, next year they stay inside until May.", "keep"],
+    ["09:32", "lol"],
+    ["12:12", "what is the capital of Peru"],
+    ["17:00", "I want to learn the guitar, the first lesson was great fun.", "keep"],
+    ["17:01", "The teacher lives in our street."],
+]

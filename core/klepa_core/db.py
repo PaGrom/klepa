@@ -1568,6 +1568,40 @@ def _v62(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO schema_version(version) VALUES (62)")
 
 
+# #1031: a member's day that becomes a note: which of their own sentences were offered, as [the message's row, the
+# sentence's number in it], which were named, and which of those a look took back (`gone`). Ids and counts, no words.
+SCHEMA_V63: tuple[str, ...] = (
+    """CREATE TABLE day_note (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        person_id TEXT NOT NULL,
+        day TEXT NOT NULL,
+        phase TEXT NOT NULL DEFAULT 'pick' CHECK (phase IN ('pick', 'look')),
+        state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'done', 'failed', 'cancelled')),
+        given TEXT,
+        named TEXT,
+        gone TEXT,
+        dropped TEXT,
+        lines INTEGER,
+        host_message_id INTEGER,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        uncounted INTEGER NOT NULL DEFAULT 0,
+        not_before REAL NOT NULL DEFAULT 0,
+        queued_at REAL NOT NULL,
+        started_at REAL,
+        ended_at REAL,
+        error TEXT,
+        UNIQUE (person_id, day))""",
+    "CREATE INDEX day_note_message ON day_note(host_message_id)",
+)
+
+
+def _v63(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V63:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (63)")
+
+
 def _v57(conn: sqlite3.Connection) -> None:
     with transaction(conn):
         for statement in SCHEMA_V57:
@@ -1934,6 +1968,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 62:
         _v62(conn)
         current = 62
+    if current < 63:
+        _v63(conn)
+        current = 63
     return current
 
 

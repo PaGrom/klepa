@@ -1,0 +1,115 @@
+"""Which of a person's sentences of a day may be offered for their note (#1031; docs/architecture.md: Each member's own
+memory). Pure: what must not be kept anywhere (a password, a code, a text of somebody else's) never reaches the run that
+picks, and what Core holds already or was told to forget is no note's matter."""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import NamedTuple
+
+from .knowledge import normalize
+from .locale import money_words, secret_words
+from .still_says import long_numbers
+
+WORDS_MIN = 3  # fewer say nothing without the answer before them
+SENTENCE_CHARS = 200
+TYPED_CHARS = 500  # a longer typed text is most likely a pasted one
+NEAR_SECONDS = 600.0  # around a message about a secret: the secret itself often comes alone
+_LINK = re.compile(r"https?://|\bwww\.|\bt\.me/", re.IGNORECASE)
+_QUOTED = re.compile(r"^\s*>\s", re.MULTILINE)
+_WORD = re.compile(r"\w+")
+_END = re.compile(r"[.!?\u2026]+[\"'\u00bb\u201c\u201d)]*\s+")
+_SHORT = re.compile(r"(?<!\w)\w{1,3}\.\s+$")  # "Dr. ", "ca. "
+_NUMBER = r"\d+(?:[ \u00a0\u202f.,]\d+)*"
+
+
+@dataclass(frozen=True)
+class Message:
+    """A part of a message: `held`: Core made something of the message, `wish`: it asked to forget something."""
+
+    row: int
+    at: float
+    text: str
+    spoken: bool = False
+    held: bool = False
+    wish: bool = False
+
+
+class Sentence(NamedTuple):
+    row: int
+    nth: int  # among all sentences of its part, those left out too
+    at: float
+    text: str
+
+
+def sentences(text: str) -> list[str]:
+    """The text at its line ends, and after a stop before a space, but for one that shortens a word."""
+    found = []
+    for line in text.splitlines():
+        start = 0
+        for end in _END.finditer(line):
+            before, after = line[start : end.end()], line[end.end() :]
+            short = _SHORT.search(before) if end[0].strip() == "." else None
+            if short is not None and (short[0][0].isupper() or not after[:1].isupper()):
+                continue
+            found.append(before)
+            start = end.end()
+        found.append(line[start:])
+    return [one.strip() for one in found if one.strip()]
+
+
+def _pasted(message: Message) -> bool:
+    if message.spoken:  # nobody pastes one, and a minute of talk is long
+        return False
+    return len(message.text) > TYPED_CHARS or bool(_LINK.search(message.text) or _QUOTED.search(message.text))
+
+
+def _secret(message: Message) -> bool:
+    """It has a word for one, or is one: a single word of letters with figures, or a long one with signs in it."""
+    if any(word in secret_words() for word in _WORD.findall(normalize(message.text))):
+        return True
+    alone = message.text.strip().strip(".,!?;:()\u2026")
+    if len(alone.split()) != 1 or not any(ch.isalpha() for ch in alone):
+        return False
+    signs = any(not ch.isalnum() for ch in alone)
+    return (len(alone) >= 5 and any(ch.isdigit() for ch in alone)) or (len(alone) >= 8 and signs)
+
+
+def _code(sentence: str) -> bool:
+    """A number of four figures or more that is no day, no hour, no year of now and no sum."""
+    words = "|".join(sorted(map(re.escape, money_words()), key=len, reverse=True))
+    sum_ = rf"{_NUMBER}\s*(?:{words})(?!\w)|(?<!\w)(?:{words})\s*{_NUMBER}"
+    long, _ = long_numbers(re.sub(sum_, "|", sentence, flags=re.IGNORECASE))
+    return bool(long)
+
+
+def offered(messages: Sequence[Message]) -> tuple[list[Sentence], dict[str, int]]:
+    """The sentences the run may see, and how many messages or sentences were left out for which reason."""
+    secret = [not _pasted(message) and _secret(message) for message in messages]
+    times = [message.at for message, one in zip(messages, secret, strict=True) if one]
+    kept, left = list[Sentence](), Counter[str]()
+    for message, one in zip(messages, secret, strict=True):
+        why = (
+            "wish" if message.wish
+            else "held" if message.held
+            else "pasted" if _pasted(message)
+            else "secret" if one
+            else "near_secret" if any(abs(message.at - at) <= NEAR_SECONDS for at in times)
+            else None
+        )  # fmt: skip
+        if why is not None:
+            left[why] += 1
+            continue
+        for nth, text in enumerate(sentences(message.text)):
+            if _code(text):
+                left["code"] += 1
+            elif len(_WORD.findall(text)) < WORDS_MIN:
+                left["short"] += 1
+            elif len(text) > SENTENCE_CHARS:
+                left["long"] += 1
+            else:
+                kept.append(Sentence(message.row, nth, message.at, text))
+    return kept, dict(left)
