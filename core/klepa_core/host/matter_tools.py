@@ -3183,8 +3183,8 @@ def _saved_stays(box: ToolBox, caller: Caller, old: str, new: str | None) -> Non
     if (line := _left_out(old, new)) is not None:
         raise ToolRefused(
             f"This turn has read their mail, a page or the like, so what is saved stays as it is: {clean(line)!r} is "
-            "left out or changed. Words may only be added: call again with all that was there, or without this text if only "
-            "something else changes. If words are to go or to change, say which, and that they can write so: their "
+            "left out or changed. Words may only be added: call again with all that was there, or without this text if "
+            "only something else changes. If words are to go or to change, say which, and that they can write so: their "
             "next message decides."
         )
 
