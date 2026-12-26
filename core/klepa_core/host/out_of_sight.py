@@ -13,8 +13,9 @@ from typing import Any
 
 from ..called import called
 from ..knowledge import Said, _backs, _same_day, _value_key, normalize
-from ..locale import day_glue
-from ..still_says import _forms, _within, says_all, tells
+from ..locale import available_locales, day_glue, load_locale
+from ..spaces import is_private_caption
+from ..still_says import _forms, _within, only_without_one_of, says_all, tells
 from . import one_space
 from .tools import NAMED_BY_A_WORD, Caller, ToolBox, ToolRefused, _own_message, names
 
@@ -286,6 +287,51 @@ def _hidden(box: ToolBox, caller: Caller) -> list[str]:
     """What this message has hidden, by the stored answers of its calls."""
     answers = [answer for _, answer in one_space._effects(box, caller, "remember")]
     return list(dict.fromkeys(key for answer in answers for key in answer.get(one_space.WAS, {}).get(HID, ())))
+
+
+def hidden_by_word(box: ToolBox, caller: Caller) -> list[str]:
+    """The family's facts this message has hidden, when the person's own words ask to keep something to themselves
+    (#1071): what a letter asks for is not their word."""
+    keywords = tuple(word for code in available_locales() for word in load_locale(code).private_keywords)
+    try:
+        words = _own_message(box, caller, {}).text
+    except ToolRefused:
+        return []
+    return _hidden(box, caller) if is_private_caption(words, keywords) else []
+
+
+TOOK = "took"  # in `one_space.WAS`: what an item and its reminders for others said before a kept fact was taken out
+
+
+def took_out(before: Mapping[str, tuple[str, list[str]]]) -> dict[str, Any]:
+    return {one_space.WAS: {TOOK: {key: list(one) for key, one in before.items()}}} if before else {}
+
+
+def puts_back(box: ToolBox, caller: Caller, item: int, one: str, was: str, text: str, people: Sequence[str]) -> bool:
+    """#1062: whether this text only gives back what the person had taken out: the family has the fact again by their
+    word, and the item, or this reminder of it (`one`), said just that before, to the same people. What went without a
+    question comes back without one. For as long as the answers of the calls are kept."""
+    sender = next((tid for tid, person in box.members.items() if person == caller.person_id), None)
+    answers = "SELECT e.result, e.done_at FROM host_tool_effect e JOIN host_message m ON m.id = e.host_message_id "
+    path = f"$.{one_space.WAS}.{TOOK}.{one}"
+    took = box.conn.execute(
+        f"{answers} WHERE e.tool = 'plan' AND m.sender_id = ? AND json_extract(e.result, '$.id') = ? "
+        "AND json_extract(e.result, ?) IS NOT NULL",
+        (sender, f"i{item}", path),
+    ).fetchall()
+    for result, at in took:
+        before, whom = json.loads(result)[one_space.WAS][TOOK][one]
+        if sorted(whom) != sorted(people) or normalize(before) != normalize(text):
+            continue
+        back = box.conn.execute(
+            f"{answers} WHERE e.tool = 'forget' AND m.sender_id = ? AND e.done_at >= ? "
+            "AND json_extract(e.result, '$.status') IN ('restored', 'same')",
+            (sender, at),
+        ).fetchall()
+        keys = {str(json.loads(row[0]).get("item", "")).removeprefix("fact:") for row in back}
+        if only_without_one_of(box.conn, keys, before, was):
+            return True
+    return False
 
 
 def _one_a_message(box: ToolBox, caller: Caller, found: Found) -> None:

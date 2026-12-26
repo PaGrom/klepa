@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 import sqlite3
 import unicodedata
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from datetime import date
 
 from .called import called
@@ -319,10 +319,33 @@ def named(found: list[tuple[str, str]]) -> str:
     return line + (f" and {len(found) - SHOWN} more" if len(found) > SHOWN else "")
 
 
+_FACT = (
+    "SELECT f.statement, f.quote, f.field_kind, f.field_value, f.repeat, COALESCE(n.name, '') AS about FROM fact f "
+    "LEFT JOIN entity n ON n.id = f.entity_id "
+)
+
+
 def only_without_it(conn: sqlite3.Connection, person: str, before: str, after: str) -> bool:
     """Whether a new text is the old one with nothing but a fact taken out that this person keeps to themselves from a
-    family record: no word is new or moved, and each stretch that is gone holds the value, or the quote when there is
-    none, and is the fact's words, but for the name of what it is about."""
+    family record."""
+    kept = conn.execute(
+        f"{_FACT} JOIN evidence v ON v.id = f.source_evidence_id AND v.space_id = 'shared' "
+        "WHERE f.space_id = ? AND f.source_kind = 'record' AND f.superseded_by IS NULL AND f.status != 'hidden'",
+        (f"personal:{person}",),
+    )
+    return _only_one_gone(kept.fetchall(), before, after)
+
+
+def only_without_one_of(conn: sqlite3.Connection, keys: Collection[str], before: str, after: str) -> bool:
+    """The same of these facts of the family's, hidden now or not; and nothing may be left when all of it was one."""
+    marks = ", ".join("?" * len(keys))
+    theirs = conn.execute(f"{_FACT} WHERE f.key IN ({marks}) AND f.superseded_by IS NULL", tuple(keys))
+    return _only_one_gone(theirs.fetchall(), before, after, whole=True)
+
+
+def _only_one_gone(facts: Sequence[sqlite3.Row], before: str, after: str, *, whole: bool = False) -> bool:
+    """No word is new or moved, and each stretch that is gone holds the value of one of the facts, or its quote when
+    there is none, and is that fact's words, but for the name of what it is about."""
     old, new = (_WORD.findall(normalize(text)) for text in (before, after))
     gone: list[list[str]] = []
     rest, stood = iter(new), True
@@ -335,15 +358,9 @@ def only_without_it(conn: sqlite3.Connection, person: str, before: str, after: s
             gone.append([])
         gone[-1].append(word)
         stood = False
-    if ahead is not None or not gone or not new:
+    if ahead is not None or not gone or not (new or whole):
         return False
-    for row in conn.execute(
-        "SELECT f.statement, f.quote, f.field_kind, f.field_value, f.repeat, COALESCE(e.name, '') AS about FROM fact f "
-        "JOIN evidence v ON v.id = f.source_evidence_id AND v.space_id = 'shared' "
-        "LEFT JOIN entity e ON e.id = f.entity_id WHERE f.space_id = ? AND f.source_kind = 'record' "
-        "AND f.superseded_by IS NULL AND f.status != 'hidden'",
-        (f"personal:{person}",),
-    ).fetchall():
+    for row in facts:
         fact = Said(*row[:5])
         if not _says(before, fact, linked=True) or _says(after, fact, linked=True):
             continue
