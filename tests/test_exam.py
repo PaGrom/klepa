@@ -647,8 +647,8 @@ async def test_a_gateway_that_cannot_ask_the_model_says_why():
     try:
         with pytest.raises(Stopped, match=r"\(silent\): the workspace has disappeared"):
             await _open(Made(), core, ["silent"], ["the workspace\nhas disappeared"])
-        with pytest.raises(Stopped, match="its limit is reached"):
-            await _open(Made(), core, ["rate_limit"], [])
+        with pytest.raises(Stopped, match="its limit is reached; not admitted"):  # an earlier probe's words come after
+            await _open(Made(), core, ["rate_limit"], ["not admitted"])
         with pytest.raises(Stopped, match="nobody said why"):  # not the account's fault, for all that is known
             await _open(Made(), core, ["refused"], [])
     finally:

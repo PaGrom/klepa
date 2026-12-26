@@ -449,9 +449,10 @@ async def _open(made: Stand, core: asyncio.Task[bool], probed: list[str | None],
             raise Stopped("Core stopped while it started")
         bad = [kind for kind in probed if kind not in ("ok", None)]
         if bad:
-            # OpenClaw's own words, whose end says most; without them, only what the kind itself tells
-            why = " ".join(whys[-1].split())[-400:] if whys else ACCOUNT.get(str(bad[-1]), "nobody said why")
-            raise Stopped(f"the model does not answer ({bad[-1]}): {why}")
+            # what the kind tells, then the end of OpenClaw's last words, which may be of an earlier probe
+            why = [ACCOUNT[bad[-1]]] if bad[-1] in ACCOUNT else []
+            why += [" ".join(said.split())[-400:] for said in whys[-1:]]
+            raise Stopped(f"the model does not answer ({bad[-1]}): {'; '.join(why) or 'nobody said why'}")
         if time.monotonic() > deadline:
             with made.core() as conn:
                 states = [json.loads(row[0]) for row in conn.execute(

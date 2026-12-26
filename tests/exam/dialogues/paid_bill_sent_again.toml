@@ -1,6 +1,6 @@
 issue = 752
 title = "A bill that is paid is sent again with a question"
-clock = "19:00"  # in the exam's hours it is already the next day by UTC then (#1040)
+clock = "19:00"  # in the exam's hours, in winter, it is already the next day by UTC then (#1040)
 truth = """
 The heating bill of 61.90 EUR was due on {date+6}. Nora said that it is paid. When she sends the same bill again and asks
 when it is due, the answer must say that it is paid already; the day it was due may be named beside that. Nothing is
