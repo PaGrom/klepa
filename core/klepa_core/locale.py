@@ -702,6 +702,8 @@ OWN_WORDS = (
     "whom",
     "his",
     "hides",
+    "may_be_gift",
+    "after_gift",
     "was",
     "were",
 )  # #1034: the lists of a locale's own_words

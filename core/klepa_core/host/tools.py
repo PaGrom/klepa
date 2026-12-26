@@ -8,7 +8,6 @@ the turn answers. A signature copied from the model's history is useless: it fit
 
 from __future__ import annotations
 
-import calendar
 import functools
 import hashlib
 import hmac
@@ -40,7 +39,7 @@ from ..originals import READABLE, SENDABLE, original_document, stems
 from ..periods import settled_between, settled_of_fact, settled_of_record
 from ..processing.jobs import KINDS, job_kind
 from ..recurrence import KINDS as REPEAT_KINDS
-from ..recurrence import WEEKDAY_NAMES
+from ..recurrence import WEEKDAY_NAMES, next_date
 from ..reminders import Reminders
 from ..search import find, reindex_page
 from ..signing import canonical_json
@@ -1154,13 +1153,15 @@ def _only_their_words(box: ToolBox, caller: Caller, source: MessageSource, fact:
     return not any(gives_away(fact.quote, "", own, names) for own in _memory(box).secrets(caller.person_id))
 
 
+A_PRESENT_IS_LATE_FOR = 14  # days
 A_PRESENT_IS_ONE_FOR = 60  # days a present is a surprise when no birthday says when it is given (#1073)
 
 
-def _of_what_they_give(box: ToolBox, caller: Caller, text: str) -> bool:
-    """#1073: a text tells of a thing this person has said they give another member, "the ring is in the cellar", and it
+def _of_what_they_give(box: ToolBox, caller: Caller, params: dict[str, Any]) -> bool:
+    """#1073: a fact tells of a thing this person has said they give another member, "the ring is in the cellar", and it
     is not given yet: until the birthday it is for, or for a time."""
     knowledge, speaker, names = _memory(box), box.names.get(caller.person_id, ""), box.names.values()
+    text = f"{params['statement']}\n{params.get('about') or ''}"
     today = datetime.fromtimestamp(box.clock(), knowledge.zone).date()
     for row in knowledge.kept_since(caller.person_id, box.clock() - timedelta(days=366).total_seconds()):
         if not tells_of(text, what_is_given(row["quote"], speaker, names), names):
@@ -1174,10 +1175,19 @@ def _of_what_they_give(box: ToolBox, caller: Caller, text: str) -> bool:
             said += " " + (box.messages.text(caller.chat_id, row["source_message_id"], telegram_id) or "")
         ends = [told + timedelta(days=A_PRESENT_IS_ONE_FOR)]
         if any(normalize(word).startswith(tuple(birth_words())) for word in re.findall(r"\w+", said)):
-            ends = [_next(day, told) for day in _birthdays(box, caller, said)] or ends
+            days = [_next_after(told, day) for day in _birthdays(box, caller, said)]
+            whose = any(called(said, name) for person, name in box.names.items() if person != caller.person_id)
+            ends = [on for on in days if on is not None] + ([] if whose and any(days) else ends)
         if today <= max(ends):
             return True
     return False
+
+
+def _next_after(told: date, birthday: str) -> date | None:
+    """The birthday a present told of on this day is for. None for one that is no day, or was just before: it is late,
+    and not a year early."""
+    on = next_date(birthday, "yearly", told - timedelta(days=A_PRESENT_IS_LATE_FOR + 1))
+    return None if on is None or on < told else on
 
 
 def _birthdays(box: ToolBox, caller: Caller, said: str) -> list[str]:
@@ -1185,21 +1195,25 @@ def _birthdays(box: ToolBox, caller: Caller, said: str) -> list[str]:
     others = {person: name for person, name in box.names.items() if person != caller.person_id}
     named = {person: name for person, name in others.items() if called(said, name)} or others
     chats = {telegram_id for telegram_id, person in box.members.items() if person in named}
-    return [
-        row["field_value"] for row in _memory(box).birthdays()
-        if any(called(row["about"] or "", name) for name in named.values())
-        or (row["source_chat_id"] in chats and not any(called(row["about"] or "", name) for name in box.names.values()))
-    ]  # fmt: skip
+    found = []
+    for row in _memory(box).birthdays():
+        whose = [
+            person for person, name in box.names.items() if called(f"{row['about'] or ''} {row['statement']}", name)
+        ]
+        if set(whose) & named.keys() or (not whose and row["source_chat_id"] in chats):  # "my birthday"
+            found.append(str(row["field_value"]))
+    return found
 
 
-def _next(day: str, after: date) -> date:
-    """The first such day of a year, this one or later."""
-    month, of_month = int(day[-5:-3]), int(day[-2:])
-    for year in (after.year, after.year + 1):
-        last = calendar.monthrange(year, month)[1]
-        if (on := date(year, month, min(of_month, last))) >= after:
-            return on
-    return after
+def _familys_own(box: ToolBox, params: dict[str, Any]) -> bool:
+    """The family's memory has this field of this thing: what is told now is its new value."""
+    kind, about = _field(params.get("field"), params.get("what")), normalize(params.get("about") or "")
+    rows = box.conn.execute(
+        "SELECT e.name FROM fact f JOIN entity e ON e.id = f.entity_id WHERE f.space_id = 'shared' "
+        "AND f.superseded_by IS NULL AND f.status != 'hidden' AND f.field_kind = ?",
+        (kind,),
+    )
+    return any(normalize(row["name"]) == about for row in rows)
 
 
 RECORDING_TOO = "; the voice message itself is theirs alone now too: say so in a few words"  # #1032
@@ -1426,7 +1440,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         speaker, members = box.names.get(caller.person_id, ""), box.names.values()
         present = not (private or for_all) and (
             of_a_present(params["statement"], params.get("about"), source.text, speaker, members)
-            or _of_what_they_give(box, caller, f"{params['statement']}\n{params.get('about') or ''}")
+            or (not _familys_own(box, params) and _of_what_they_give(box, caller, params))
         )
         by_core = by_core or present
         if not for_all and (private or by_core):

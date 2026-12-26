@@ -353,12 +353,14 @@ def what_is_given(said: str, speaker: str, names: Collection[str]) -> set[str]:
         part, *after = re.split(r"[,:]", sentence[gives.end() if gives else found[1] :])
         if gives is None:
             part = after[0] if after and len(_words(after[0])) <= 3 else ""
-        its = {low for _, low in _telling(part, names)} - own_words("kin") - own_words("whom") - own_words("gift")
+        thing, whom = "", own_words("kin") | own_words("whom") | own_words("gift")
+        its = {low for _, low in _telling(part, names)} - whom
         for _, low in ((word[0], normalize(word[0])) for word in _WORD.finditer(part)):
             if low in its and not low.startswith(tuple(birth_words())):
-                things.add(low)
-            elif things:
+                thing = low  # "a red bike": the last word of it
+            elif thing:
                 break
+        things |= {thing} - {""}
     return things
 
 
@@ -422,9 +424,15 @@ def _a_present(sentence: str, another: Collection[str]) -> tuple[int, int] | Non
             his := [one for one in range(max(0, at - 2), at) if low[one] in own_words("his")]
         ):
             continue
-        before, to_me = set(low[: his[0]]), set(low[at + 1 : at + 3]) & own_words("me")
+        then = low[at + 1 : at + 3]
+        if word in own_words("may_be_gift") and then and then[0] not in own_words("after_gift"):
+            continue  # "his present dose"
+        if set(then) & own_words("me") and then[0] not in own_words("from"):
+            continue  # "his present to me"
+        before = set(low[: his[0]])
+        by_another = before & own_words("others") or any(one < his[0] for one in named)
         opens = all(one in common_words() | little_words() for one in before)
-        if (opens or before & own_words("hides")) and (not to_me or low[at + 1] in own_words("from")):
+        if (opens or before & own_words("hides")) and not by_another:
             return words[his[0]].start(), words[at].end()
     feast = any(word in own_words("feast") or word.startswith(tuple(birth_words())) for word in low)
     for phrase in own_words("gives") if persons else ():
