@@ -351,11 +351,11 @@ def _a_present(sentence: str, another: Collection[str]) -> tuple[int, int] | Non
         to = [at for at in range(max(gift + 1, person - 3), person) if low[at] in own_words("to")]
         if to:
             return to[0] - gift <= 4
-        return (
-            person in whom
-            and not own_words("from") & set(low[max(0, person - 1) : person])
-            and -1 <= person - gift <= 2
-        )
+        if person not in whom or own_words("from") & set(low[max(0, person - 1) : person]):
+            return False
+        between = low[min(gift, person) + 1 : max(gift, person)]  # "a present for the birthday to Felix"
+        birthday = len(between) < 5 and any(word.startswith(tuple(birth_words())) for word in between)
+        return birthday or -1 <= person - gift <= 2
 
     for at, word in enumerate(low):
         for person in sorted(persons):
