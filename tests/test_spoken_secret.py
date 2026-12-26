@@ -759,6 +759,39 @@ def test_in_other_words_or_at_the_models_wish_it_stays_kept_too(mem):  # noqa: F
     assert familys(mem) == []
 
 
+def test_what_only_the_caution_kept_goes_to_the_family_from_there(mem):  # noqa: F811
+    voice(mem, KEPT_WORDS)
+    kept = call(mem, "remember", KEPT | {"private": True})["fact"][5:]
+    mem[0].conn.execute("UPDATE fact SET by_core = 1 WHERE key = ?", (kept,))
+    asks_what_it_said(mem)
+    call(mem, "remember", KEPT | {"record": "voice12"}, run_id="run-2")
+    assert [row[0] for row in familys(mem)] == [KEPT["statement"]]
+
+
+@pytest.mark.parametrize(
+    "again",
+    [
+        {"statement": "Something awaits her soon", "quote": "I have an operation on the 14th"},  # the words alone
+        {"statement": "Nora has an operation on the 14th in the clinic", "quote": "only for me"},  # what it says alone
+    ],
+)
+def test_it_is_known_by_its_words_and_by_what_it_says(mem, again):  # noqa: F811
+    voice(mem, KEPT_WORDS)
+    call(mem, "remember", KEPT | {"private": True})
+    asks_what_it_said(mem)
+    assert call(mem, "remember", again | {"record": "voice12"}, run_id="run-2")["space"] == "personal"
+
+
+def test_a_day_they_keep_is_known_by_a_part_of_its_words(mem):  # noqa: F811
+    voice(mem, "Only for me: I have an operation on 14 March 2027")
+    day = {"about": "operation", "field": "date", "what": "day", "value": "2027-03-14"}
+    kept = {"statement": "Nora is operated on 14 March 2027", "quote": "I have an operation on 14 March 2027"}
+    call(mem, "remember", kept | day | {"private": True})
+    asks_what_it_said(mem)
+    again = {"statement": "Something is on that day", "quote": "operation on 14 March 2027", "record": "voice12"}
+    assert call(mem, "remember", again, run_id="run-2")["space"] == "personal"
+
+
 def test_for_everyone_in_their_own_words_opens_what_they_kept(mem):  # noqa: F811
     from test_memory_tools import turn
 
