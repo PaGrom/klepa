@@ -160,6 +160,9 @@ def test_a_present_is_kept_though_the_model_does_not_call_it_private(any_day):
     assert [row[0] for row in kept] == [0]  # a secret, as if they had asked
     logged = any_day[0].conn.execute("SELECT COUNT(*) FROM event_log WHERE kind = 'memory_present'").fetchone()[0]
     assert logged == 1
+    remember(any_day, RING, "Remember: I am giving Felix a ring for his birthday", run="run-2", message=11)
+    logged = any_day[0].conn.execute("SELECT COUNT(*) FROM event_log WHERE kind = 'memory_present'").fetchone()[0]
+    assert logged == 1  # the same once more is nothing new
 
 
 @pytest.mark.parametrize(
@@ -192,7 +195,8 @@ PARTY = "Felix's birthday party is on 5 March in the garden"
      ("My husband has a doctor's visit on Tuesday",
       "My husband has a doctor's visit on Tuesday. The present for my husband is in the wardrobe"),
      ("My son wears size 34", "My son wears size 34. I want to give my son a bike"),
-     ("The plumber comes on Tuesday", "The plumber comes on Tuesday. I hid a present for Felix")],
+     ("The plumber comes on Tuesday", "The plumber comes on Tuesday. I hid a present for Felix"),
+     ("The plumber comes on Tuesday", "I have a present for Felix, the plumber comes on Tuesday")],
 )  # fmt: skip
 def test_what_is_no_part_of_the_present_is_the_familys(any_day, statement, words):
     assert remember(any_day, {"statement": statement, "quote": statement}, words)["space"] == "shared"
