@@ -1,8 +1,6 @@
 """#1058: what a person forgot of a paper, or keeps from the others, does not come back when the model takes it from the
 paper again in a person's turn, in other words or in another language."""
 
-import pytest
-
 from helpers import MEMBER, OWNER
 from test_filing_turn import fb  # noqa: F401  (a fixture)
 from test_kept_out_of_sight import FACT, MINE, familys, heard, letter
@@ -13,22 +11,27 @@ from test_private_leaves_the_thing import ONLY_ME
 ITS_ROOM = "your appointment with the dentist is on 20.01.2027 in room 12"
 
 
-@pytest.mark.parametrize("who", ["owner", "member"])
-def test_nor_by_a_persons_turn_with_the_same_number_at_the_same_place(fb, who):  # noqa: F811
-    """The model takes facts from a paper in anybody's turn; who kept it is no news for the other one."""
+SALA = FACT | {"statement": "El dentista es en la sala 12", "about": "la visita", "what": "sala", "quote": ITS_ROOM}
+
+
+def test_forgotten_it_is_not_remembered_in_other_words(fb):  # noqa: F811
+    """The model takes facts from a paper in anybody's turn. The answer says how they get it back if they ask for it."""
     [room] = letter(fb, FACT)
+    call(fb, "forget", {"item": room})
+    turn(fb, OWNER, "run-2", "what does the letter say?", 30)
+    answer = call(fb, "remember", SALA, run_id="run-2")
+    assert (answer["status"], answer["fact"]) == ("forgotten", room)
+    assert f"was to forget this ({FACT['statement']})" in answer["say"]
+    assert "undo" in answer["say"]
+    assert familys(fb) == []
+
+
+def test_kept_by_another_it_is_no_news_for_who_reads_the_letter(fb):  # noqa: F811
+    letter(fb, FACT)
     call(fb, "remember", MINE)
-    turn(fb, OWNER if who == "owner" else MEMBER, "run-2", "what does the letter say?", 30)
-    later = {"statement": "El dentista es en la sala 12", "about": "la visita", "what": "sala", "quote": ITS_ROOM}
-    answer = call(fb, "remember", FACT | later, run_id="run-2")
-    if who == "owner":
-        assert answer["fact"] == room
-        assert f"was to forget this ({FACT['statement']})" in answer["say"]
-        assert "undo" in answer["say"]
-    else:
-        assert answer == {"status": "forgotten", "space": "shared"}
+    turn(fb, MEMBER, "run-2", "what does the letter say?", 30)
+    assert call(fb, "remember", SALA, run_id="run-2") == {"status": "forgotten", "space": "shared"}
     assert "12" not in heard(fb, "member", "sala")
-    assert len(familys(fb)) == 0
 
 
 def test_a_person_may_still_keep_the_rest_of_the_sentence(fb):  # noqa: F811

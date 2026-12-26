@@ -1056,8 +1056,8 @@ KEPT_BEFORE = (
     "words. "
 )
 FORGOTTEN_BEFORE = (
-    "not remembered: the memory was to forget this ({said}). Only if their own words now ask for just that: forget with "
-    "undo, by its item. Else leave it"
+    "not remembered: the memory was to forget this ({said}). Only if their own words now ask for just that: forget "
+    "with undo, by its item. Else leave it"
 )
 SHARE_BY_WORD = "Only if their own words now ask that everyone know it: once more with for_everyone"
 NOT_THEIR_WORD = (
