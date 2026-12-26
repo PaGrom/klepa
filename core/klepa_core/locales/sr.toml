@@ -615,13 +615,16 @@ service_mark = "🔧 Sistem · "
 [common]
 # words of a message about a password or a code: it goes into nobody's notes (#1031)
 secrets = [
-    "lozinka", "lozinke", "lozinku", "lozinkom", "šifra", "šifre", "šifru", "šifrom", "kod", "koda", "kodom",
-    "kodovi", "pin", "лозинка", "лозинке", "лозинку", "лозинком", "шифра", "шифре", "шифру", "шифром", "код",
+    "lozinka", "lozinke", "lozinku", "lozinkom", "šifra", "šifre", "šifru", "šifrom", "koda", "kodom",
+    "kodovi", "pin", "лозинка", "лозинке", "лозинку", "лозинком", "шифра", "шифре", "шифру", "шифром",
     "кода", "пин",
+    "lozinki", "lozinkama", "sifra", "sifre", "sifru", "sifrom", "sifri", "šifri", "kod za", "kod je",
+    "лозинки", "шифри",
 ]
-# how a sum names its currency (#1031)
-money = [
+# what a sum or a measure is counted in (#1031)
+units = [
     "evra", "evro", "din", "dinar", "dinara", "rsd", "евра", "евро", "дин", "динар", "динара",
+    "km", "kg", "m", "metara", "koraka", "км", "кг", "метара",
 ]
 # how a paper says that its day comes back (#1046)
 repeats = [

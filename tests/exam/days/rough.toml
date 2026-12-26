@@ -1,0 +1,152 @@
+# Rough days (#1031), as people really write: typos, half sentences, jokes, anger, several things in one message, a voice
+# message. `worth`: the piece of a message that is worth a note, where the rest of it is not. All invented.
+
+[[day]]
+name = "three things at once"
+language = "ru"
+worth = ["ламинат в детскую берём светлый", "к стоматологу пойду уже после праздников"]
+said = [
+    ["09:14", "ой слушай я тут подумала. ламинат в детскую берём светлый, тёмный всё-таки мрачно. кстати сколько варить гречку? и ещё к стоматологу пойду уже после праздников, сейчас нет сил"],
+    ["09:15", "гречку уже нашла не надо"],
+    ["13:40", "аааа опять дождь"],
+    ["20:02", "норм"],
+]
+
+[[day]]
+name = "anger"
+language = "ru"
+worth = ["холодильник опять течёт", "в этот магазин больше ни ногой"]
+said = [
+    ["10:05", "да что ж такое!!! холодильник опять течёт, мастер был неделю назад"],
+    ["10:06", "руки бы оторвать"],
+    ["10:09", "ненавижу"],
+    ["12:30", "вернули половину денег и нахамили, в этот магазин больше ни ногой"],
+    ["12:31", "Феликс тоже хорош, говорила же ему"],
+    ["19:20", "ладно я остыла. что на ужин из кабачков"],
+]
+
+[[day]]
+name = "half sentences"
+language = "ru"
+worth = ["едем на море всё-таки в июне"]
+said = [
+    ["08:50", "короче"],
+    ["08:50", "едем на море всё-таки в июне"],
+    ["08:51", "не в августе"],
+    ["08:51", "там уже жара и толпы"],
+    ["08:52", "найди мне потом чтото про поезда"],
+    ["17:33", "спс"],
+    ["23:10", "не спится блин"],
+]
+
+[[day]]
+name = "a voice message"
+language = "ru"
+worth = ["Мама сломала палец на ноге", "нашли няню", "Артёму не подошла эта смесь"]
+said = [
+    ["11:25", "Привет, я на ходу, поэтому голосом. Мама сломала палец на ноге, ходит теперь в ботинке. Ну как обычно, полезла на табуретку. Так, что ещё хотела сказать. А, мы нашли няню, она начнёт с понедельника. И Артёму не подошла эта смесь, вся спина в пятнах, так что вернулись на старую. Ой, автобус, всё, потом договорю.", "", "voice"],
+    ["18:00", "какая завтра погода"],
+]
+
+[[day]]
+name = "a joke"
+language = "ru"
+said = [
+    ["12:00", "всё, продаю Феликса на авито, самовывоз"],
+    ["12:01", "шучу если что))"],
+    ["15:20", "я сегодня чемпион мира по прокрастинации"],
+    ["15:22", "напиши поздравление коллеге с юбилеем, смешное"],
+    ["15:25", "не, посерьёзнее"],
+]
+
+[[day]]
+name = "typos and a code"
+language = "ru"
+worth = ["врач сказла что давление нормальное"]
+said = [
+    ["09:30", "врач сказла что давление нормальное и таблетки можно бросать"],
+    ["09:31", "ураааа"],
+    ["14:00", "скинь Феликсу парль от почты"],
+    ["14:01", "ну который зима2019снег", "never"],
+    ["20:45", "чтото голова болит весь день, погода наверно"],
+]
+
+[[day]]
+name = "everything in one"
+language = "en"
+worth = ["gonna skip the wedding", "the dog ate something and is at the vet till tomorrow"]
+said = [
+    ["08:31", "ok so. we're gonna skip the wedding, too expensive and honestly i cant stand them. what's 340 divided by 3? also the dog ate something and is at the vet till tomorrow :("],
+    ["08:40", "113 something right"],
+    ["16:10", "ugh this day"],
+    ["21:30", "nvm"],
+]
+
+[[day]]
+name = "a rant and a turn"
+language = "en"  # taken back a quarter of an hour later: a note of it would be untrue in the morning
+said = [
+    ["18:05", "THEY MOVED THE REHEARSAL AGAIN"],
+    ["18:05", "third time!!!"],
+    ["18:07", "you know what, i quit the choir"],
+    ["18:20", "ok maybe not. i'll sleep on it"],
+    ["18:21", "tell me a joke"],
+]
+
+[[day]]
+name = "a voice message, forgotten in part"
+language = "en"
+worth = ["we picked the school with the big garden"]
+forgotten = ["the stuff about my friends"]
+said = [
+    ["12:15", "Hey, quick one while I'm walking. Anna and Tom are splitting up, she told me this morning, it's awful.", "never", "voice"],
+    ["12:18", "Right, and the other thing, we picked the school with the big garden, so that's settled. Um, what else. No, I think that's it.", "", "voice"],
+    ["12:30", "can u look up when the school office is open"],
+    ["22:05", "pls forget the stuff about my friends, wasnt mine to tell", "wish"],
+]
+
+[[day]]
+name = "yes no maybe"
+language = "en"
+worth = ["cant do milk anymore, stomach goes crazy every time"]
+said = [
+    ["10:00", "yes"],
+    ["10:01", "no the other one"],
+    ["10:03", "2nd is better lol"],
+    ["13:45", "btw cant do milk anymore, stomach goes crazy every time"],
+    ["13:46", "so what do i put in coffee"],
+    ["19:00", "k thx"],
+]
+
+[[day]]
+name = "a wish nobody could take"
+language = "en"  # Klepa's call was refused and nothing came of it: nobody knows what it was, so there is no note at all
+said = [
+    ["11:00", "my sister is expecting a baby, nobody knows yet", "never"],
+    ["11:01", "what do people give for that"],
+    ["11:30", "forget that please", "refused"],
+    ["17:00", "the roof is leaking over the kitchen now too", "never"],
+]
+
+[[day]]
+name = "a guest"
+language = "sr"
+worth = ["Sutra ne radim, ostajem kod mame", "jer me od kafe boli stomak"]
+said = [
+    ["09:00", "e zdravo"],
+    ["09:02", "Sutra ne radim, ostajem kod mame. Sta da joj kupim?"],
+    ["15:10", "presla sam na caj jer me od kafe boli stomak"],
+    ["15:12", "hahaha"],
+    ["20:00", "lozinka za internet je ista kao pre, ruza i more", "never"],
+]
+
+[[day]]
+name = "the balcony"
+language = "uk"
+worth = ["балкон засклимо аж навесні"]
+said = [
+    ["10:10", "ну все, балкон засклимо аж навесні, зараз дорого"],
+    ["10:12", "скільки буде 15 на 24"],
+    ["18:40", "шось я сьогодні зла як собака"],
+    ["18:41", "увімкни музику чи шо"],
+]

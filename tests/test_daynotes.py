@@ -77,7 +77,7 @@ class Days:
         return self.conn.execute("SELECT * FROM day_note ORDER BY id DESC LIMIT 1").fetchone()
 
     def texts(self, day=DAY):
-        return [one.text for one in self.notes.messages("owner", date.fromisoformat(day))]
+        return [one.text for one in self.notes.messages("owner", date.fromisoformat(day)) if not one.outside]
 
     def step(self, times=2):
         for _ in range(times):  # a peer's reset, then the unit
@@ -295,6 +295,7 @@ def test_a_wish_since_the_day_began_has_a_look_first(three):
 def test_a_wish_from_before_the_day_or_undone_or_of_the_other_one_needs_no_look(three):
     forget(three, "2026-12-25 03:00", "one")
     forget(three, "2026-12-25 20:00", "two")
+    three.conn.execute("UPDATE note_forget SET state = 'done' WHERE item = 'words:one'")
     three.forgetting.undo("words:two")
     three.forgetting.open("words:x", "member", "personal:member", words="x")
     three.play([1])
@@ -365,6 +366,83 @@ def test_a_link_in_the_folders_place_is_not_written_through(three, tmp_path):
     (three.host / "workspace-m1" / "memory").symlink_to(tmp_path / "elsewhere")
     three.play([1])
     assert (list((tmp_path / "elsewhere").iterdir()), three.one()["state"]) == ([], "failed")
+
+
+@pytest.mark.parametrize("state", ["waiting", "asked"])
+def test_a_wish_asked_for_again_while_the_first_is_open_has_its_look(three, state):
+    """The second one leaves the row as it is, with the first one's time."""
+    forget(three, "2026-12-24 20:00")
+    three.conn.execute("UPDATE note_forget SET state = ?", (state,))
+    forget(three, "2026-12-25 20:00")
+    three.play([1, 3], [1])
+    assert "tiles" not in three.file()
+    assert "offer" in three.file()  # and there is one look, not one after another
+
+
+def test_a_wish_whose_call_was_refused_leaves_the_day_without_a_note(day):
+    day.say("2026-12-25 11:00", "My sister is expecting a baby.")
+    row = day.say("2026-12-25 11:30", "forget that please")
+    day.conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, prompt_built_at, host_message_id, registered_at) "
+        "VALUES ('r', 'b', 1, ?, 1)",
+        (row,),
+    )
+    day.conn.execute("INSERT INTO host_tool_call(run_id, tool_call_id, tool, used_at) VALUES ('r', 'c', 'forget', 1)")
+    day.run("2026-12-26 04:10")
+    day.step()
+    assert (day.reader.current, json.loads(day.one()["dropped"])) == (None, {"refused": 1})
+    day.effect(row, "forget")  # one that was taken after all, in the same turn
+    day.conn.execute("UPDATE day_note SET state = 'queued', lines = NULL")
+    day.step()
+    assert day.reader.current is not None
+
+
+def test_a_text_that_may_be_a_forward_is_not_theirs(day):
+    """Core could not read Telegram's copy, and no turn reached the model, before which the plugin tells of one."""
+    row = day.say("2026-12-25 14:10", "We take the green tiles.", **{"from": {}})
+    assert day.texts() == []
+    day.conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, prompt_built_at, host_message_id, reached_model_at) "
+        "VALUES ('r', 'b', 1, ?, 1)",
+        (row,),
+    )
+    assert day.texts() == ["We take the green tiles."]
+
+
+def test_a_secret_on_the_other_side_of_four_keeps_its_neighbour_off(day):
+    day.say("2026-12-25 03:58", "what is the wifi password")
+    day.say("2026-12-25 04:01", "it is sunflower and blue")
+    day.say("2026-12-25 14:00", "We take the green tiles.")
+    day.run("2026-12-26 04:10")
+    day.step()
+    assert "sunflower" not in day.notes.prompt(day.one()["id"])
+    assert json.loads(day.one()["dropped"]) == {"near_secret": 1}
+
+
+def test_a_day_that_waited_too_long_is_given_up(three):
+    three.now[0] = at("2027-01-02 09:00")
+    three.step()
+    assert (three.reader.current, three.one()["state"]) == (None, "cancelled")
+
+
+def test_a_restart_ends_a_long_pause_and_the_day_of_somebody_who_left(three):
+    three.conn.execute("UPDATE day_note SET not_before = ?", (three.now[0] + 86_400,))
+    three.reader.recover()
+    assert three.one()["not_before"] == three.now[0] + 1800
+    three.conn.execute("UPDATE day_note SET state = 'done', named = '[1]', given = '[[1, 0]]'")
+    three.notes.members = {}
+    three.reader.recover()
+    assert (three.one()["state"], three.file()) == ("cancelled", None)
+
+
+def test_with_nobody_named_nothing_happens(day):
+    day.notes.people = []
+    day.notes.begin()
+    day.say("2026-12-25 14:10", "We take the green tiles.")
+    day.run("2026-12-26 04:10")
+    day.step(3)
+    assert (day.rows(), day.reader.current) == ([], None)
+    assert not day.conn.execute("SELECT 1 FROM host_setting WHERE key LIKE 'day_notes%'").fetchall()
 
 
 # ---- what its turn may do --------------------------------------------------------------------------------------------

@@ -27,6 +27,10 @@ def test_sentences(text, parts):
     ("sunflower-blue", "secret"),
     ("my number is 064 123 45 67 for the shop", "code"),
     ("the gate opens with 4417 today", "code"),
+    ("The wifi is Sunflower-Blue7 since today", "code"),
+    ("The gate opens with 44 17 now", "code"),
+    ("The safe opens with 2045 now", "code"),
+    ("Koja je sifra za internet", "secret"),
     ("yes those", "short"),
     ("and " * 60, "long"),
 ])  # fmt: skip
@@ -37,6 +41,8 @@ def test_left_out(text, why):
 @pytest.mark.parametrize("text", [
     "The offer is 12 500 EUR for all of it", "It costs €1,250 with the fitting", "We meet on 20.01.2027 at the shop",
     "The fitting is at 10:30 on Thursday", "Bring 12 photos to the school", "We want to move in 2028",
+    "We meet at 14 30 near the school", "Mira has covid-19 since Monday", "We bought the 12-year old one",
+    "The way is 1200 km long", "Sutra smo kod mame na rucku",
 ])  # fmt: skip
 def test_a_sum_a_day_an_hour_and_a_short_number_may_stay(text):
     assert [one.text for one in offered([Message(1, 0.0, text)])[0]] == [text]

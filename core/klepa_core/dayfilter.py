@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 from .knowledge import normalize
-from .locale import money_words, secret_words
+from .locale import secret_words, unit_words
 from .still_says import long_numbers
 
 WORDS_MIN = 3  # fewer say nothing without the answer before them
@@ -23,6 +23,10 @@ _QUOTED = re.compile(r"^\s*>\s", re.MULTILINE)
 _WORD = re.compile(r"\w+")
 _END = re.compile(r"[.!?\u2026]+[\"'\u00bb\u201c\u201d)]*\s+")
 _SHORT = re.compile(r"(?<!\w)\w{1,3}\.\s+$")  # "Dr. ", "ca. "
+_MIXED = re.compile(r"(?<![\w-])(?=[\w-]*\d)(?=[\w-]*[^\W\d_])[\w-]{6,}")  # letters with figures: "zima2019sneg"
+_PLAIN = re.compile(r"\d{1,4}-?[^\W\d_]+|[^\W\d_]{1,6}-?\d{1,2}")  # "12-year", "2027th", "covid-19"
+_PAIRS = re.compile(r"(?<!\d)(\d\d) (\d\d)(?![\d.,:]*\d)")  # "44 17"
+LAST_YEAR = 2035  # a later one is a code as likely as a year
 _NUMBER = r"\d+(?:[ \u00a0\u202f.,]\d+)*"
 
 
@@ -36,6 +40,7 @@ class Message:
     spoken: bool = False
     held: bool = False
     wish: bool = False
+    outside: bool = False  # of the night before or after: only told so that a secret near it is known
 
 
 class Sentence(NamedTuple):
@@ -69,7 +74,8 @@ def _pasted(message: Message) -> bool:
 
 def _secret(message: Message) -> bool:
     """It has a word for one, or is one: a single word of letters with figures, or a long one with signs in it."""
-    if any(word in secret_words() for word in _WORD.findall(normalize(message.text))):
+    said = f" {' '.join(_WORD.findall(normalize(message.text)))} "
+    if any(f" {word} " in said for word in secret_words()):
         return True
     alone = message.text.strip().strip(".,!?;:()\u2026")
     if len(alone.split()) != 1 or not any(ch.isalpha() for ch in alone):
@@ -79,11 +85,16 @@ def _secret(message: Message) -> bool:
 
 
 def _code(sentence: str) -> bool:
-    """A number of four figures or more that is no day, no hour, no year of now and no sum."""
-    words = "|".join(sorted(map(re.escape, money_words()), key=len, reverse=True))
+    """A number of four figures or more that is no day, no hour, no year of now, no sum and no measure, or a word that
+    mixes letters and figures."""
+    if any(not _PLAIN.fullmatch(one[0]) for one in _MIXED.finditer(sentence)):
+        return True
+    if any(int(pair[1]) > 23 or int(pair[2]) > 59 for pair in _PAIRS.finditer(sentence)):  # "at 14 30" is an hour
+        return True
+    words = "|".join(sorted(map(re.escape, unit_words()), key=len, reverse=True))
     sum_ = rf"{_NUMBER}\s*(?:{words})(?!\w)|(?<!\w)(?:{words})\s*{_NUMBER}"
-    long, _ = long_numbers(re.sub(sum_, "|", sentence, flags=re.IGNORECASE))
-    return bool(long)
+    long, years = long_numbers(re.sub(sum_, "|", sentence, flags=re.IGNORECASE))
+    return bool(long) or any(int(year) > LAST_YEAR for year in years)
 
 
 def offered(messages: Sequence[Message]) -> tuple[list[Sentence], dict[str, int]]:
@@ -92,6 +103,8 @@ def offered(messages: Sequence[Message]) -> tuple[list[Sentence], dict[str, int]
     times = [message.at for message, one in zip(messages, secret, strict=True) if one]
     kept, left = list[Sentence](), Counter[str]()
     for message, one in zip(messages, secret, strict=True):
+        if message.outside:
+            continue
         why = (
             "wish" if message.wish
             else "held" if message.held

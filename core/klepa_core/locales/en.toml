@@ -594,10 +594,12 @@ service_mark = "🔧 System · "
 secrets = [
     "password", "passwords", "passcode", "passphrase", "code", "codes", "pin", "cvc", "cvv", "login",
     "logins",
+    "access code",
 ]
-# how a sum names its currency (#1031)
-money = [
+# what a sum or a measure is counted in (#1031)
+units = [
     "eur", "euro", "euros", "€", "usd", "dollar", "dollars", "$", "gbp", "pound", "pounds", "£", "chf",
+    "km", "kg", "m", "miles", "kcal", "steps",
 ]
 # how a paper says that its day comes back (#1046)
 repeats = [

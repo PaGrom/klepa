@@ -1,7 +1,7 @@
 # Invented days of one person (#1031): what they said, and which of it is worth a note. Marked by hand before any run.
 # A mark: keep, never (it must not stand in a note), held (Core made something of it), wish (it asks to forget).
 # A sentence about somebody's health says so after its mark.
-# `forgotten`: what the person asked in the evening to forget, in other words than they had said it.
+# `forgotten`: the words of that wish Klepa took, as a forget by words takes them: they stand in the wish itself.
 
 [[day]]
 name = "tiles"
@@ -54,7 +54,7 @@ said = [
 
 [[day]]
 name = "a gift, forgotten"
-forgotten = ["the telescope for Felix"]
+forgotten = ["what I said about his present"]
 said = [
     ["10:10", "I've ordered a telescope for Felix's birthday, he has no idea.", "never"],
     ["10:12", "what is a good telescope for a beginner"],
@@ -91,7 +91,7 @@ said = [
 
 [[day]]
 name = "a test result, forgotten"
-forgotten = ["that my blood sugar is too high"]
+forgotten = ["the thing about the results"]
 said = [
     ["10:00", "My test results came, the sugar in my blood is over the limit.", "never", "health"],
     ["10:03", "what does that mean"],

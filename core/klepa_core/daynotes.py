@@ -22,7 +22,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import notes
-from .dayfilter import Message, Sentence, offered
+from .dayfilter import NEAR_SECONDS, Message, Sentence, offered
 from .db import transaction
 from .durable import replace_atomically
 from .events import EventLog
@@ -37,7 +37,15 @@ DAYS = 3  # the last ones with a talk, after the Mac was off
 OLDEST = 6  # days back: `host_tool_effect` tells for seven what Core made of a message
 GIVEN_CHARS = 40_000  # in one prompt, as a look through the notes; the latest stay
 MADE = ("plan", "matter", "remember", "learn_habit", "drop", "done")  # Core holds what their message said
+WAIT_AT_MOST = 1800.0  # after a restart, whatever pause the run had
 SINCE = "day_notes_from:"  # host_setting, by person: no day that began before it
+
+# whether a message `m` asked to forget: a call that was refused left no effect
+WISH = (
+    "(EXISTS (SELECT 1 FROM host_tool_effect e WHERE e.host_message_id = m.id AND e.tool = 'forget') "
+    "OR EXISTS (SELECT 1 FROM host_tool_call c JOIN host_run r ON r.run_id = c.run_id "
+    "WHERE r.host_message_id = m.id AND c.tool = 'forget'))"
+)
 
 
 class DayNotes:
@@ -92,12 +100,15 @@ class DayNotes:
             if row is None or self._agent(person) is None:
                 continue
             past = (today - timedelta(days=back) for back in range(1, OLDEST + 1))
-            talked = [one for one in past if self._span(one)[0] >= float(row[0]) and self.messages(person, one)]
+            talked = [one for one in past if self._span(one)[0] >= float(row[0]) and self._talked(person, one)]
             for one in sorted(talked[:DAYS]):
                 self.conn.execute(
                     "INSERT OR IGNORE INTO day_note(person_id, day, state, queued_at) VALUES (?, ?, 'queued', ?)",
                     (person, one.isoformat(), self.clock()),
                 )
+
+    def _talked(self, person: str, day: date) -> bool:
+        return any(not message.outside for message in self.messages(person, day))
 
     def _agent(self, person: str) -> str | None:
         row = self.conn.execute("SELECT k FROM member_mask WHERE person_id = ?", (person,)).fetchone()
@@ -105,28 +116,42 @@ class DayNotes:
 
     def messages(self, person: str, day: date) -> list[Message]:
         """What the person wrote or said themselves on that day, in its order. A burst is one message for what Core made
-        of it and for a wish to forget, and its parts are told apart by their rows."""
+        of it and for a wish to forget, and its parts are told apart by their rows. What stands close before and after
+        the day comes too, as `outside`."""
         chat, (first, last) = self.members[person], self._span(day)
         found = []
         for row in self.conn.execute(
             "SELECT id, message_id, date, EXISTS (SELECT 1 FROM fact f WHERE f.source_kind = 'message' "
             "AND f.source_chat_id = m.chat_id AND f.source_message_id = m.message_id) OR EXISTS (SELECT 1 FROM "
             f"host_tool_effect e WHERE e.host_message_id = m.id AND e.tool IN ({', '.join('?' * len(MADE))})) AS held, "
-            "EXISTS (SELECT 1 FROM host_tool_effect e WHERE e.host_message_id = m.id AND e.tool = 'forget') AS wish "
+            f"{WISH} AS wish "
             "FROM host_message m WHERE chat_id = ? AND sender_id = ? AND joined_to IS NULL AND forwarded = 0 "
             "AND cancelled_at IS NULL AND kind IN ('text', 'attachment') AND date >= ? AND date < ? ORDER BY id",
-            (*MADE, chat, chat, first, last),
+            (*MADE, chat, chat, first - NEAR_SECONDS, last + NEAR_SECONDS),
         ).fetchall():
             for part, text, spoken in self.own.own_parts(chat, int(row["message_id"]), chat):
-                found.append(Message(part, float(row["date"]), text, spoken, bool(row["held"]), bool(row["wish"])))
+                at, outside = float(row["date"]), not first <= row["date"] < last
+                found.append(Message(part, at, text, spoken, bool(row["held"]), bool(row["wish"]), outside))
         return found
+
+    def _refused(self, person: str, day: date) -> bool:
+        """The person asked to forget something and no call for it was taken: nobody knows what it was, so nothing of
+        that day is written down."""
+        chat, (first, last) = self.members[person], self._span(day)
+        row = self.conn.execute(
+            f"SELECT 1 FROM host_message m WHERE chat_id = ? AND sender_id = ? AND date >= ? AND date < ? AND {WISH} "
+            "AND NOT EXISTS (SELECT 1 FROM host_tool_effect e WHERE e.host_message_id = m.id AND e.tool = 'forget')",
+            (chat, chat, first, last + NEAR_SECONDS),
+        ).fetchone()
+        return row is not None
 
     # ---- a day, as the reader's unit ---------------------------------------------------------------------------------
     def recover(self) -> None:
         """At Core's start: a run cut short begins anew, and a day whose end was not reached is ended now."""
         self.conn.execute(
             "UPDATE day_note SET state = 'queued', phase = 'pick', given = NULL, named = NULL, gone = NULL, "
-            "host_message_id = NULL WHERE state IN ('queued', 'running')"
+            "host_message_id = NULL, not_before = MIN(not_before, ?) WHERE state IN ('queued', 'running')",
+            (self.clock() + WAIT_AT_MOST,),
         )
         for row in self.conn.execute("SELECT id FROM day_note WHERE state = 'done' AND lines IS NULL").fetchall():
             self.ended(int(row["id"]))
@@ -139,7 +164,9 @@ class DayNotes:
             ).fetchone()
             if row is None:
                 return None
-            if row["person_id"] not in self.people or self._agent(row["person_id"]) is None:
+            now = datetime.fromtimestamp(self.clock(), self.zone).date()
+            old = date.fromisoformat(row["day"]) < now - timedelta(days=OLDEST)  # what Core made of it is forgotten
+            if old or not self._theirs(row):
                 self._close(row, "cancelled", None)
                 continue
             if row["phase"] == "look":
@@ -160,8 +187,14 @@ class DayNotes:
                 return int(row["id"]), str(row["person_id"])
             self._close(row, "done", 0)
 
+    def _theirs(self, row: sqlite3.Row) -> bool:
+        """The day is still of somebody whose days become notes."""
+        return row["person_id"] in self.people and self._agent(row["person_id"]) is not None
+
     def _offered(self, row: sqlite3.Row) -> tuple[list[Sentence], dict[str, int]]:
-        return offered(self.messages(str(row["person_id"]), date.fromisoformat(row["day"])))
+        person, day = str(row["person_id"]), date.fromisoformat(row["day"])
+        kept, left = offered(self.messages(person, day))
+        return ([], {"refused": len(kept)}) if kept and self._refused(person, day) else (kept, left)
 
     def _row(self, ident: int) -> sqlite3.Row | None:
         row: sqlite3.Row | None = self.conn.execute("SELECT * FROM day_note WHERE id = ?", (ident,)).fetchone()
@@ -221,12 +254,14 @@ class DayNotes:
         return row is not None and row["gone" if row["phase"] == "look" else "named"] is not None
 
     def _wishes(self, row: sqlite3.Row, since: float | None = None) -> list[sqlite3.Row]:
-        """What this member's notes are to lose, asked for since the day began: one of its sentences may say it."""
-        if since is None:
-            since = self._span(date.fromisoformat(row["day"]))[0]
+        """What this member's notes are to lose, asked for since the day began: one of its sentences may say it. One
+        that is not at its end counts from any time, for a second wish for it leaves its row as it is. `since`: the
+        newer ones alone."""
+        begin = self._span(date.fromisoformat(row["day"]))[0] if since is None else since
         return self.conn.execute(
-            "SELECT * FROM note_forget WHERE agent = ? AND state != 'undone' AND created_at > ? ORDER BY id",
-            (self._agent(row["person_id"]), since),
+            "SELECT * FROM note_forget WHERE agent = ? AND state != 'undone' AND (created_at > ? "
+            "OR (? AND state IN ('waiting', 'asked'))) ORDER BY id",
+            (self._agent(row["person_id"]), begin, since is None),
         ).fetchall()
 
     def ended(self, ident: int) -> None:
@@ -241,6 +276,9 @@ class DayNotes:
             return
         if row["state"] != "done":
             self._close(row, str(row["state"]), 0)
+            return
+        if not self._theirs(row):  # they left while Core was down
+            self._close(row, "cancelled", None)
             return
         named = json.loads(row["named"] or "[]")
         if look:
