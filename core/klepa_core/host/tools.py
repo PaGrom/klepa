@@ -36,7 +36,7 @@ from ..merge import reindex, resolve
 from ..modules.schema import is_typed, wanted, yes_or_no
 from ..nudges import NudgeRefused, Nudges
 from ..originals import READABLE, SENDABLE, original_document, stems
-from ..periods import settled_between, settled_of_fact, settled_of_record
+from ..periods import expected, settled_between, settled_of_fact, settled_of_record
 from ..processing.jobs import KINDS, job_kind
 from ..recurrence import KINDS as REPEAT_KINDS
 from ..recurrence import WEEKDAY_NAMES, next_date
@@ -60,7 +60,7 @@ from ..week import Week, WeekRefused
 from ..workflows import STEP_KINDS
 from .answers import QuickAnswers
 from .messages import OwnMessages, session_start
-from .served import SAID_SETTLED, clean
+from .served import EXPECTED, SAID_SETTLED, clean
 
 if TYPE_CHECKING:
     from ..gatekeeper.drafts import Drafts
@@ -1789,7 +1789,8 @@ def _week(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         "summary": box.week.mode(caller.person_id),
         "say": "Answer from these in your own words, by day; never show ids. This is what awaits this week, never "
         "the reminders: asked which reminders are set, do not answer from this, call klepa__matters and list every one"
-        + (f". {SAID_SETTLED}" if settled else ""),
+        + (f". {SAID_SETTLED}" if settled else "")
+        + (f". {EXPECTED}" if any("expected" in item for item in items) else ""),
     }
 
 
@@ -2013,6 +2014,11 @@ def _also_paid(box: ToolBox, caller: Caller, match: payments.Match, zone: tzinfo
     ]
 
 
+def _day_key(box: ToolBox, period: int) -> str:
+    row = box.conn.execute("SELECT * FROM due_period WHERE id = ?", (period,)).fetchone()
+    return "expected" if row is not None and expected(box.conn, row) else "due_on"
+
+
 def _settle_record(box: ToolBox, caller: Caller, item: dict[str, Any]) -> None:
     """For a person's own turn only: a background reading takes the document as it is."""
     if box.knowledge is not None and caller.reading is None and caller.extraction is None:
@@ -2021,7 +2027,7 @@ def _settle_record(box: ToolBox, caller: Caller, item: dict[str, Any]) -> None:
         item |= settled_of_record(box.conn, caller.person_id, item["id"], today, zone)
         may = [
             {"id": f"i{one.row['id']}", "row": f"p{one.row['period']}", "text": clean(str(one.row["text"])),
-             "due_on": str(one.row["due_on"]), "record": one.record}
+             _day_key(box, one.row["period"]): str(one.row["due_on"]), "record": one.record}
             | ({"sum": " and ".join(one.sums)} if one.sums else {})
             | ({"also_paid": also} if (also := _also_paid(box, caller, one, zone)) else {})
             for one in payments.may_pay(box.conn, item["id"], caller.spaces)
@@ -2043,6 +2049,8 @@ SAID_MAY_BE_PAID = (
 def _say_settled(items: Sequence[dict[str, Any]]) -> dict[str, str]:
     said = [SAID_SETTLED] if any("paid" in item or "done" in item for item in items) else []
     said += [SAID_MAY_BE_PAID] if any("may_be_paid" in item for item in items) else []
+    guesses = (one for item in items for one in (*item.get("may_be_paid", ()), *item.get("open", ())))
+    said += [EXPECTED] if any("expected" in one for one in guesses) else []
     return {"say": ". ".join(said)} if said else {}
 
 

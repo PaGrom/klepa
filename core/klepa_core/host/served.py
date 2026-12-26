@@ -43,6 +43,11 @@ SAID_SETTLED = (
     "or a document says; they tell nothing of another day or thing, and what is under open or items is still to pay or "
     "do"
 )
+# #1046: Core's own guess was said as if a bill had named the day
+EXPECTED = (
+    'expected is a day worked out from the repeat: no paper or person gave it. Say it as usual or likely ("usually '
+    'due at the end of January"), never as due or scheduled for that day'
+)
 _DONE = "done"
 # A mark's brackets and the ones that look like them: no text may hold any of them.
 _BRACKETS = str.maketrans({OPEN: "[", CLOSE: "]", "\u301a": "[", "\u301b": "]"})
@@ -271,7 +276,8 @@ def _settled(item: Item) -> str:
         named = []
         for thing in things:
             on = thing.get(f"{word}_on")
-            named.append(f"«{_quotable(thing['text'])}», due {thing['due_on']}" + (f", {word} on {on}" if on else ""))
+            due = f"due {thing['due_on']}" if "due_on" in thing else f"usually due about {thing['expected']}"
+            named.append(f"«{_quotable(thing['text'])}», {due}" + (f", {word} on {on}" if on else ""))
         told.append(f"{word}: {'; '.join(named)}")
     return ". ".join(told)
 

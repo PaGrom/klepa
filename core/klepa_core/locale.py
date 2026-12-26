@@ -120,6 +120,9 @@ TEXT_KEYS = (
     "week_left_head",
     "week_weekdays",
     "week_deadline",
+    "week_expected",
+    "week_expected_other",
+    "about_day",
     "summary_every_day",  # bills PR 3: the month and week summaries over items
     "summary_every_day_until",
     "summary_often",
@@ -749,6 +752,7 @@ class Locale:
     little: tuple[str, ...] = ()  # #1009: and small ones two texts may share and tell nothing of the same
     own_words: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #1034: see OWN_WORDS
     day_parts: tuple[str, ...] = ()  # #781: how a text names a time of the day
+    repeats: tuple[str, ...] = ()  # #1046: how a paper says that a day comes back
     day_glue: tuple[str, ...] = ()  # #943: small words that stand before a day or an hour
     weekdays: tuple[str, ...] = ()  # and more forms of the weekdays, the short ones too
     pointing: tuple[str, ...] = ()  # #728: words that point at something
@@ -853,6 +857,12 @@ def private_words() -> tuple[str, ...]:
 
 
 @functools.cache
+def repeat_words() -> frozenset[str]:
+    """#1046: every locale's words for a day that comes back, a phrase as one."""
+    return frozenset(words for code in available_locales() for words in load_locale(code).repeats)
+
+
+@functools.cache
 def day_parts() -> frozenset[str]:
     """#781: every locale's words for a time of the day, a phrase as one."""
     return frozenset(words for code in available_locales() for words in load_locale(code).day_parts)
@@ -952,6 +962,9 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     for key, words_of in own.items():
         if not isinstance(words_of, list) or not all(is_text(word) and word == word.lower() for word in words_of):
             raise fail(f"own_words.{key} must be a list of lower-case words")
+    repeats = (raw.get("common") or {}).get("repeats") or []
+    if not isinstance(repeats, list) or not all(is_text(word) and word == word.lower() for word in repeats):
+        raise fail("common.repeats must be a list of lower-case words")
     day_parts = (raw.get("day_parts") or {}).get("words") or []  # as common
     if not isinstance(day_parts, list) or not all(is_text(word) and word == word.lower() for word in day_parts):
         raise fail("day_parts.words must be a list of lower-case words")
@@ -1036,6 +1049,7 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         months={int(number): tuple(names) for number, names in months.items()},
         common=tuple(common),
         little=tuple(little),
+        repeats=tuple(repeats),
         own_words={key: tuple(words_of) for key, words_of in own.items()},
         day_parts=tuple(day_parts),
         day_glue=tuple(day_glue),
