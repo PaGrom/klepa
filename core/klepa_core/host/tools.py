@@ -2134,7 +2134,7 @@ TOOLS: tuple[Tool, ...] = (
             },
             "not_a_document": {
                 "type": "boolean",
-                "description": "Its pages show people, places or things, and the person's words ask for no document "
+                "description": "No two are pages of one paper, and the person does not ask for a PDF "
                 "(little text is no sign; when unsure, make the PDF): the draft closes, an order opens it again",
             },
         },
