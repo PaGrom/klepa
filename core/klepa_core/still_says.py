@@ -722,7 +722,8 @@ def only_without_it(conn: sqlite3.Connection, person: str, before: str, after: s
     family record."""
     kept = conn.execute(
         f"{_FACT} JOIN evidence v ON v.id = f.source_evidence_id AND v.space_id = 'shared' "
-        "WHERE f.space_id = ? AND f.source_kind = 'record' AND f.superseded_by IS NULL AND f.status != 'hidden'",
+        "JOIN fact now ON now.key = f.key AND now.space_id = f.space_id AND now.superseded_by IS NULL "
+        "AND now.status != 'hidden' WHERE f.space_id = ? AND f.source_kind = 'record'",
         (f"personal:{person}",),
     )
     return _only_one_gone(kept.fetchall(), before, after)
