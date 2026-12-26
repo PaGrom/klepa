@@ -6,6 +6,7 @@ import re
 from collections.abc import Iterator, Mapping
 from typing import Any
 
+ENTRY = "links"  # the entry's id among the modules (modules/builtin.py), here for who may not import that
 MAX_LINKS = 3
 _SCHEME = re.compile(r"[a-z][a-z0-9+.-]*://", re.IGNORECASE)
 

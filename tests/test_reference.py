@@ -75,6 +75,7 @@ def test_the_adapter_reports_every_value_but_the_unreported():
                 "klepa__get",
                 "klepa__label_record",
                 "klepa__learn_habit",
+                "klepa__link_text",
                 "klepa__make_pdf",
                 "klepa__matter",
                 "klepa__matters",
@@ -110,6 +111,7 @@ def test_the_adapter_reports_every_value_but_the_unreported():
                 "klepa__get",
                 "klepa__label_record",
                 "klepa__learn_habit",
+                "klepa__link_text",
                 "klepa__make_pdf",
                 "klepa__matter",
                 "klepa__matters",
@@ -258,6 +260,7 @@ def test_cores_tools_come_through_the_adapters_mcp_server():
         EXTRACTOR_TOOLS,
         FILING_TOOLS,
         FORGET_TOOLS,
+        LINK_TOOLS,
         MODULE,
         NUDGE_TOOLS,
         READER_TOOLS,
@@ -268,7 +271,7 @@ def test_cores_tools_come_through_the_adapters_mcp_server():
     assert sorted(table["tools.alsoAllow"]) == sorted(
         {
             *(*TOOLS, *READER_TOOLS, *WEEK_TOOLS, *EXTRACTOR_TOOLS, *REMINDER_TOOLS),
-            *(*FILING_TOOLS, *NUDGE_TOOLS, *FORGET_TOOLS, MODULE),
+            *(*FILING_TOOLS, *NUDGE_TOOLS, *FORGET_TOOLS, *LINK_TOOLS, MODULE),
         }
     )  # exact names (spec 4.3)
     # never through /tools/invoke, web search too: such a call has no turn (#63)

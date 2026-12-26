@@ -1497,7 +1497,7 @@ def _v59(conn: sqlite3.Connection) -> None:
 
 
 # #737: who has an entry of Core's own among the modules, which has no folder, so no row in `module`; and the looks at
-# the links people sent. An address stays a day and a question until its look has ended (links/desk.py).
+# the links people sent. An address stays a day; the question is never kept (links/desk.py).
 SCHEMA_V60: tuple[str, ...] = (
     """CREATE TABLE module_builtin_person (
         entry_id TEXT NOT NULL,
@@ -1554,6 +1554,18 @@ def _v61(conn: sqlite3.Connection) -> None:
         for statement in SCHEMA_V61:
             conn.execute(statement)
         conn.execute("INSERT INTO schema_version(version) VALUES (61)")
+
+
+# #1034: which facts Core put into one person's space by itself; the others there they asked to keep. Of one from before
+# nothing says it, so it counts as asked for.
+SCHEMA_V62: tuple[str, ...] = ("ALTER TABLE fact ADD COLUMN by_core INTEGER NOT NULL DEFAULT 0",)
+
+
+def _v62(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V62:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (62)")
 
 
 def _v57(conn: sqlite3.Connection) -> None:
@@ -1919,6 +1931,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 61:
         _v61(conn)
         current = 61
+    if current < 62:
+        _v62(conn)
+        current = 62
     return current
 
 

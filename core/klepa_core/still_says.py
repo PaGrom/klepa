@@ -7,24 +7,51 @@ from __future__ import annotations
 import re
 import sqlite3
 import unicodedata
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from datetime import date
 
-from .called import called
+from .called import called, is_name_of
 from .kept import names_day
-from .knowledge import TELLING_DIGITS, Said, _backs, normalize, of_its_record
-from .locale import common_words, day_glue, little_words, month_words, weekday_words
+from .knowledge import (
+    TELLING_DIGITS,
+    Said,
+    _backs,
+    _months_of,
+    _numbers,
+    _repeat_of,
+    normalize,
+    numbers_held,
+    of_its_record,
+)
+from .locale import (
+    birth_words,
+    common_words,
+    day_glue,
+    little_words,
+    month_words,
+    own_words,
+    private_words,
+    weekday_words,
+)
 from .matters import household_bill, item_visible
 from .originals import stems
+from .recurrence import date_parts
+from .search import has_cyrillic
+from .spaces import is_private_caption
 
 SHOWN = 5  # things named in one answer
 LONGEST = 160  # and characters of each
 _WORD = re.compile(r"\w+")
 
 
-def _says(text: str, fact: Said, *, linked: bool) -> bool:
+def _says(text: str, fact: Said, *, linked: bool, names: Collection[str] | None = None) -> bool:
     """Whether a text tells the fact: by its quote's words, or by its value. In a thing that nothing ties to the record,
-    a short number ("12") is more likely another one."""
+    a short number ("12") is more likely another one. With `names`, what is tied to it tells the fact by one word of it,
+    as in `gives_away`; that somebody has a birthday is no secret (#1032)."""
+    if linked and names is not None:
+        births = tuple(birth_words())
+        if any(not normalize(word).startswith(births) for word in gives_away(text, "", fact, names)):
+            return True
     if re.search(r"[^\W\d_]{3}", fact.quote) and _within(fact.quote, text):  # not a bare "7"
         return True
     value = fact.value
@@ -137,6 +164,231 @@ def says_all(statement: str, known: str) -> bool:
     calls news known loses it, and a wrong no costs a second copy."""
     said, its = ({word.lstrip("0") for word in _WORD.findall(normalize(one))} for one in (statement, known))
     return said <= its
+
+
+def says_more(fact: Said, about: str | None, speaker: str, names: Collection[str]) -> bool:
+    """#1034: whether a fact says anything its quote, the person's own words, does not: then it may come from what they
+    were given before. Word by word, for a like word is another one ("cancel", "cancer"). A few that tell nothing may
+    differ (`own_words`): "my" becomes "your" or the speaker's name, and a member's name stands in any case. A "not"
+    that is lost turns the fact round, so it counts as more; so do a month and a repeat nobody said. The name of the
+    field is not looked at, for nobody is shown it; its value is, for a search finds the fact by it."""
+    said = _exact(fact.quote)
+    date_said = (fact.kind or "").startswith("date") and date_parts((fact.value or "").strip()) is not None
+    all_of_it = "\n".join((fact.statement, about or "", "" if date_said else fact.value or ""))
+    told = _exact(all_of_it)
+    in_quote = {name for name in names if any(called(word, name) for word in said.values())}
+    known = said.keys() | own_words("links") | _months_in_words(fact.quote)
+    speaks = bool(own_words("me") & said.keys())
+    if own_words("i") & said.keys() and own_words("you") & told.keys():  # not "she left me the keys"
+        told = {_as_one_says(low, said.keys()): word for low, word in told.items()}
+    new = {low: word for low, word in told.items()
+           if low not in known and not any(called(word, name) for name in in_quote)}  # fmt: skip
+    of_them = {low for low, word in told.items() if low in own_words("you") or called(word, speaker)}
+    if new.keys() - (of_them if speaks else set()):
+        return True
+    of_somebody = (speaks and of_them) or any(called(word, name) for word in told.values() for name in names)
+    if of_somebody and _left_out(_exact(_without_asks(fact.quote)), told, names):
+        return True
+    if _signs(all_of_it) - _signs(fact.quote) or _nots(fact.statement) < _nots(fact.quote):
+        return True
+    if fact.repeat is not None and _repeat_of(fact.kind, fact.value, None) != fact.repeat:
+        return True
+    return date_said and not _month_said(fact.value or "", fact.quote)
+
+
+def _as_one_says(word: str, said: Collection[str]) -> str:
+    """A verb of the past as the person said it of themselves, for the one that tells them so with a "you" as of many
+    (`own_words`, `was` and `were`); any other word as it is."""
+    for many in own_words("were"):
+        stem = word.removesuffix(many)
+        if stem != word:
+            return next((stem + one for one in own_words("was") if stem + one in said), word)
+    return word
+
+
+def _left_out(said: dict[str, str], told: dict[str, str], names: Collection[str]) -> bool:
+    """Whether a word of the quote that may tell something is missing: "my mother has an operation" is not theirs, and
+    who "she" is nobody said."""
+    small = little_words() | day_glue() | own_words("links") | own_words("me")
+    small -= own_words("others")
+    return any(
+        low not in told
+        and low not in small
+        and not any(called(word, name) and called(other, name) for name in names for other in told.values())
+        for low, word in said.items()
+    )
+
+
+def _exact(text: str) -> dict[str, str]:
+    """The words of a text in small letters, each with how it was written; a number without its zeros and its ending
+    ("07", "14th"), and what follows an apostrophe as a word of its own ("isn", "'t")."""
+    return dict(_words(text))
+
+
+def _words(text: str) -> list[tuple[str, str]]:
+    text = text.replace("\u2019", "'")
+    ends = "|".join(re.escape(end) for end in sorted(own_words("ends"), key=len, reverse=True))
+    text = re.sub(rf"(?<=\d)(?:{ends})(?!\w)", "", text, flags=re.IGNORECASE)
+    return [(normalize(word).lstrip("0") or "0", word) for word in re.findall(r"(?<=\w)'\w+|\w+", text)]
+
+
+def _nots(text: str) -> int:
+    """How often a text says no; "don't forget" does not."""
+    return sum(low in own_words("not") for low, _ in _words(_without_asks(text)))
+
+
+def _without_asks(text: str) -> str:
+    """A text without what only asks to remember it ("keep that in mind")."""
+    text = text.replace("\u2019", "'")
+    for asks in sorted(own_words("asks"), key=len, reverse=True):
+        text = re.sub(rf"(?<!\w){re.escape(asks)}(?!\w)", " ", text, flags=re.IGNORECASE)
+    return text
+
+
+_PLAIN_SIGNS = frozenset(
+    ".,;:!?()[]'`\"\u00ab\u00bb\u2018\u2019\u201a\u201c\u201d\u201e\u2026-\u2010\u2011\u2013\u2014/"
+)
+
+
+def _signs(text: str) -> set[str]:
+    """The signs of a text that are neither letters nor numbers nor plain marks: one may tell something as well."""
+    text = unicodedata.normalize("NFC", text)
+    return {sign for sign in text if not (sign.isalnum() or sign.isspace() or sign in _PLAIN_SIGNS)}
+
+
+def _months_in_words(quote: str) -> set[str]:
+    """The names of the months a quote writes in numbers beside their day: "04.01.2027" is "4 January 2027"."""
+    days = {int(number) for number in _numbers(quote) if len(number) < 3}
+    said = {month for day in days for month in _months_of(quote, day)[0]}
+    return {word for word, month in month_words().items() if month in said}
+
+
+def _month_said(value: str, quote: str) -> bool:
+    """The month of a date stands in the quote beside the day, by its name or as a number. `_backs` lets one pass that
+    does not; and "Jan called, the 14th" names nobody's month."""
+    parts = date_parts(value.strip())
+    if parts is None or parts[1] is None:  # a day of every month
+        return True
+    return parts[1] in _months_of(quote, parts[2])[0]
+
+
+def theirs_word_for_word(quote: str, said: str) -> bool:
+    """#1034: whether a quote stands in what was said as whole words ("ill" is not in "still"), and nothing around it
+    says no to it ("It is not true that Felix is ill")."""
+    whole = re.search(rf"(?<!\w){re.escape(normalize(quote))}(?!\w)", normalize(said)) is not None
+    return whole and _nots(said) <= _nots(quote)
+
+
+def is_asked(quote: str, said: str) -> bool:
+    """#1034: whether the sentence with the quote is a question, or the next one is ("Right?"): what the person asks
+    they do not say, and the answer may come from what they keep."""
+    after = normalize(said).partition(normalize(quote))[2]
+    return "?" in quote or any("?" in part for part in re.split(r"(?<=[.!?\u2026])\s+", after)[:2])
+
+
+def keeps_it_to_themselves(said: str) -> bool:
+    """Whether what was said holds a word that it is for its speaker alone, or a secret; or that somebody is not to
+    know, wherever in it the two words stand."""
+    plain = said.replace("\u2019", "'")
+    return is_private_caption(plain, private_words()) or (
+        _nots(plain) > 0 and is_private_caption(plain, tuple(own_words("knows")))
+    )
+
+
+def of_a_present(statement: str, about: str | None, said: str, speaker: str, names: Collection[str]) -> bool:
+    """#1034: whether a fact out of what somebody said tells of a present or a surprise they have for another member:
+    what the family has been told of one cannot be taken back. It does when it says so itself, or shares a telling word
+    with the words that do ("I am giving Felix a ring", "the ring is in the cellar"), or when these only point at it
+    ("The ring is in the cellar. It is a present for Felix"). What else was said is no part of it. Its quote is not
+    asked: it may be the whole of "Felix's party is on 5 March, we need a present for him"."""
+    another = [name for name in names if not called(name, speaker)]
+    if any(_a_present(sentence, another) for sentence in _sentences(statement)):
+        return True
+    phrases = own_words("gives") | own_words("it")
+    small = {low for one in phrases for low, _ in _words(one)}.union(
+        *map(own_words, ("gift", "surprise", "links", "me", "you", "others", "not", "kin", "whom"))
+    )
+
+    def telling(text: str) -> set[str]:
+        return {low for _, low in _telling(text, names) if not low.startswith(tuple(birth_words()))} - small
+
+    of_fact = telling(f"{statement}\n{about or ''}")
+    before = ""
+    for sentence in _sentences(said):
+        if (found := _a_present(sentence, another)) is not None:
+            start = max(sentence.rfind(",", 0, found[0]), sentence.rfind(":", 0, found[0])) + 1
+            part, *after = re.split(r"[,:]", sentence[found[1] :])
+            its = sentence[start : found[1]] + part
+            of_it = telling(its)
+            if not of_it and is_private_caption(its, tuple(own_words("it"))):
+                of_it = telling(sentence[:start] or before)
+            if after and len(_words(after[0])) <= 3:  # "a present for Felix, a ring"
+                of_it |= telling(after[0])
+            if any(_one_word(one, other) for one in of_it for other in of_fact):
+                return True
+        before = sentence
+    return False
+
+
+def _sentences(text: str) -> list[str]:
+    return [part for part in re.split(r"[.!?;\u2026\n]+", text.replace("\u2019", "'")) if part.strip()]
+
+
+def _a_present(sentence: str, another: Collection[str]) -> tuple[int, int] | None:
+    """Where a sentence says that its speaker has a present or a surprise for one of these, or for a husband, a child:
+    a word for it and beside it whom it is for ("for Felix", "Felix's", a dative), or "I give" and whom."""
+    for phrase in own_words("no_gift"):  # "a gift card", "I will give him a lift"
+        sentence = re.sub(rf"(?<!\w){re.escape(phrase)}(?!\w)", lambda found: " " * len(found[0]), sentence, flags=re.I)
+    words = list(re.finditer(r"(?<=\w)'\w+|\w+", sentence))
+    low = [normalize(word[0]) for word in words]
+    named = {at for at, word in enumerate(words) if any(called(word[0], name) for name in another)}
+    whom = {at for at, word in enumerate(low) if word in own_words("whom")}
+    persons = named | whom | {at for at, word in enumerate(low) if word in own_words("kin")}
+    whom |= {at for at in named if not any(is_name_of(words[at][0], name) for name in another)}  # "Feliksu"
+
+    def apart(one: int, other: int, signs: str) -> bool:
+        first, last = sorted((one, other))
+        return any(sign in sentence[words[first].end() : words[last].start()] for sign in signs)
+
+    def is_for(gift: int, person: int) -> bool:
+        if apart(gift, person, ",:"):
+            return False
+        if low[person + 1 : person + 2] == ["'s"] and 2 <= gift - person <= 3:
+            return True
+        to = [at for at in range(max(gift + 1, person - 3), person) if low[at] in own_words("to")]
+        if to:
+            return to[0] - gift <= 4
+        if low[person + 1 : person + 2] and low[person + 1] in own_words("a") and 2 <= gift - person <= 4:
+            return True  # "I bought Felix a present"
+        beside = (
+            person in named and abs(person - gift) == 1 and has_cyrillic(words[person][0])
+        )  # a name that never bends
+        if not (person in whom or beside) or own_words("from") & set(low[max(0, person - 1) : person]):
+            return False
+        between = low[min(gift, person) + 1 : max(gift, person)]  # "a present for the birthday to Felix"
+        birthday = len(between) < 5 and any(word.startswith(tuple(birth_words())) for word in between)
+        return birthday or abs(person - gift) <= 3
+
+    for at, word in enumerate(low):
+        for person in sorted(persons):
+            surprise = word in own_words("surprise") and (person in named and not apart(at, person, ":"))
+            if surprise or (word in own_words("gift") | own_words("surprise") and is_for(at, person)):
+                return words[min(at, person)].start(), words[max(at, person)].end()
+    feast = any(word in own_words("feast") or word.startswith(tuple(birth_words())) for word in low)
+    for phrase in own_words("gives") if persons else ():
+        start = re.escape(phrase.removesuffix("\u2026").strip())
+        if (found := re.search(rf"(?<!\w){start}(?!\w)", sentence, flags=re.I)) is None:
+            continue
+        after = [at for at in range(len(words)) if words[at].start() >= found.end()]
+        thing = {at - 1 for at in after if low[at] in own_words("a")}  # where "a" thing follows
+        if (
+            not phrase.endswith("\u2026")
+            or (feast and persons & set(after))
+            or persons & set(after[:3]) & thing  # "I'll give my son a bike", but not "his pills", nor "the key"
+            or (after and after[0] - 1 in thing and persons & set(after[1:7]))  # "a bike to my son"
+        ):
+            return found.start(), found.end()
+    return None
 
 
 _DAY, _MONTH = r"(?:0?[1-9]|[12]\d|3[01])", r"(?:0?[1-9]|1[0-2])"
@@ -273,7 +525,12 @@ def of_another_paper(conn: sqlite3.Connection, record: str, said: Collection[str
 
 
 def still_says(
-    conn: sqlite3.Connection, record: str, fact: Said, person: str, others: Collection[str]
+    conn: sqlite3.Connection,
+    record: str,
+    fact: Said,
+    person: str,
+    others: Collection[str],
+    names: Collection[str] | None = None,
 ) -> list[tuple[str, str]]:
     """The things this person and others of the family see that tell the fact of this record, in their text, in a
     reminder's that keeps older words, or by standing on that day: each one's id and the text that does. What only
@@ -296,7 +553,11 @@ def still_says(
         texts = [str(item["text"]), *(str(row[0]) for row in reminds)]
         dated = (fact.kind or "").startswith("date") and item["on_date"] == fact.value
         dated = dated and (linked or bool(naming_words(texts[0]) & naming_words(fact.statement)))
-        said = (text for text in texts if _says(text, fact, linked=linked) or (that_day and _called_so(text, fact)))
+        said = (
+            text
+            for text in texts
+            if _says(text, fact, linked=linked, names=names) or (that_day and _called_so(text, fact))
+        )
         told = texts[0] if dated else next(said, None)
         if told is not None:
             found.append((f"i{item['id']}", told))
@@ -306,7 +567,7 @@ def still_says(
         (record,),
     ).fetchall():
         for text in (str(matter["title"]), str(matter["notes"])):
-            if text and _says(text, fact, linked=bool(matter["tied"])):
+            if text and _says(text, fact, linked=bool(matter["tied"]), names=names):
                 found.append((f"m{matter['id']}", text))
     return found
 
@@ -319,44 +580,111 @@ def named(found: list[tuple[str, str]]) -> str:
     return line + (f" and {len(found) - SHOWN} more" if len(found) > SHOWN else "")
 
 
+_FACT = (
+    "SELECT f.statement, f.quote, f.field_kind, f.field_value, f.repeat, COALESCE(n.name, '') AS about FROM fact f "
+    "LEFT JOIN entity n ON n.id = f.entity_id "
+)
+
+
 def only_without_it(conn: sqlite3.Connection, person: str, before: str, after: str) -> bool:
     """Whether a new text is the old one with nothing but a fact taken out that this person keeps to themselves from a
-    family record: no word is new or moved, and each stretch that is gone holds the value, or the quote when there is
-    none, and is the fact's words, but for the name of what it is about."""
-    old, new = (_WORD.findall(normalize(text)) for text in (before, after))
-    gone: list[list[str]] = []
-    rest, stood = iter(new), True
+    family record."""
+    kept = conn.execute(
+        f"{_FACT} JOIN evidence v ON v.id = f.source_evidence_id AND v.space_id = 'shared' "
+        "WHERE f.space_id = ? AND f.source_kind = 'record' AND f.superseded_by IS NULL AND f.status != 'hidden'",
+        (f"personal:{person}",),
+    )
+    return _only_one_gone(kept.fetchall(), before, after)
+
+
+def only_without_one_of(conn: sqlite3.Connection, keys: Collection[str], before: str, after: str) -> bool:
+    """The same of these facts of the family's, hidden now or not."""
+    return _only_one_gone(_of(conn, keys), before, after)
+
+
+def _of(conn: sqlite3.Connection, keys: Collection[str]) -> list[sqlite3.Row]:
+    marks = ", ".join("?" * len(keys))
+    return conn.execute(f"{_FACT} WHERE f.key IN ({marks}) AND f.superseded_by IS NULL", tuple(keys)).fetchall()
+
+
+def lost_just_it(conn: sqlite3.Connection, keys: Collection[str], before: str, after: str) -> bool:
+    """Whether a line has lost one of these facts and nothing else, for a text a letter may want changed (#1071). All
+    of the line may have been it."""
+    text = normalize(before)
+    gone = _gone(text, normalize(after))
+    return bool(gone) and any(
+        all(_is_the_fact(text, first, end, row) for first, end in gone or ()) for row in _of(conn, keys)
+    )
+
+
+def _only_one_gone(facts: Sequence[sqlite3.Row], before: str, after: str) -> bool:
+    """No word is new or moved, something is left, and all that is gone is one of the facts, which the new text does
+    not say any more."""
+    text = normalize(before)
+    gone = _gone(text, normalize(after))
+    return bool(gone and _WORD.search(after)) and any(
+        not _says(after, Said(*row[:5]), linked=True)
+        and all(_is_the_fact(text, first, end, row) for first, end in gone or ())
+        for row in facts
+    )
+
+
+def _gone(old: str, new: str) -> list[tuple[int, int]] | None:
+    """The stretches of the old text whose words the new one lacks, from and to; None when a word is new or moved."""
+    found: list[tuple[int, int]] = []
+    rest, stood = iter(_WORD.findall(new)), True
     ahead = next(rest, None)
-    for word in old:
-        if word == ahead:
+    for word in _WORD.finditer(old):
+        if word[0] == ahead:
             ahead, stood = next(rest, None), True
             continue
-        if stood:
-            gone.append([])
-        gone[-1].append(word)
+        found.append((word.start(), word.end()) if stood else (found.pop()[0], word.end()))
         stood = False
-    if ahead is not None or not gone or not new:
+    return found if ahead is None else None
+
+
+# a number goes on over one mark or space ("12 500", "10:30"), and not over a comma and a space ("room 12, 2nd floor")
+_ON_BEFORE, _ON_AFTER = re.compile(r"\d[\s.,:/-]?$"), re.compile(r"[\s.,:/-]?\d")
+
+
+def _is_the_fact(text: str, first: int, end: int, row: sqlite3.Row) -> bool:
+    """What stands from `first` to `end` is the fact: its whole value, however a sum or a day is written, made of the
+    fact's own words and numbers, but for the name of what it is about. A short number may be anything's, so it goes
+    only beside a word that names it, which its unit does not: "room 12", and not "12 drops", a bare "12" or the 12 of
+    "12 500 euro". A word of its own ("caries") names itself."""
+    fact, gone = Said(*row[:5]), text[first:end]
+    value, dated = fact.quote if fact.value is None else fact.value, (fact.kind or "").startswith("date")
+    digits = sum(ch.isdigit() for ch in value)
+    if digits and fact.value is not None:
+        held = _backs(gone, fact.kind, value)
+    else:  # its words, also in another form of theirs
+        there = _forms(gone)
+        held = _within(value, gone) or (not digits and all(_forms(word) & there for word in _WORD.findall(value)))
+    if not held:
         return False
-    for row in conn.execute(
-        "SELECT f.statement, f.quote, f.field_kind, f.field_value, f.repeat, COALESCE(e.name, '') AS about FROM fact f "
-        "JOIN evidence v ON v.id = f.source_evidence_id AND v.space_id = 'shared' "
-        "LEFT JOIN entity e ON e.id = f.entity_id WHERE f.space_id = ? AND f.source_kind = 'record' "
-        "AND f.superseded_by IS NULL AND f.status != 'hidden'",
-        (f"personal:{person}",),
-    ).fetchall():
-        fact = Said(*row[:5])
-        if not _says(before, fact, linked=True) or _says(after, fact, linked=True):
-            continue
-        its = {one for text in (fact.statement, fact.quote, fact.value or "") for one in _forms(text)}
-        its -= _forms(row["about"])
-        core = _forms(fact.value or fact.quote)
-        if all(
-            any(_forms(word) <= core for word in stretch)
-            and all(word in day_glue() or _forms(word) <= its for word in stretch)
-            for stretch in gone
-        ):
-            return True
-    return False
+    goes_on = (gone[0].isdigit() and _ON_BEFORE.search(text[:first])) or (
+        gone[-1].isdigit() and _ON_AFTER.match(text[end:])
+    )
+    day = _iso(value) if dated else None
+    own = normalize(f"{value} {fact.statement}") + ("" if day is None else f" {day.day} {day.month} {day.year}")
+    mixed = {word for word in _WORD.findall(gone) if any(ch.isdigit() for ch in word) and not word.isdigit()}
+    if goes_on or not numbers_held(gone, own) or not mixed <= set(_WORD.findall(own)):  # "room 12a" is another one
+        return False
+    figures = set(_figures(normalize(value)).split())
+    units = {word[1] for one in (fact.quote, fact.statement, value) for word in _UNIT.finditer(normalize(one))}
+    what = " ".join(_beside(fact.quote, figures) | _beside(fact.statement, figures))
+    what += f" {normalize((fact.kind or '').partition(':')[2])}"
+    rest = [word for word in _WORD.findall(gone) if not any(ch.isdigit() for ch in word)]
+    names = {word for word in _WORD.findall(what) if word not in units and word not in common_words()}
+    told = digits >= TELLING_DIGITS or (not digits and bool(naming_words(value)))
+    if not told and not any(_same_word(word, name) for word in rest for name in names):
+        return False
+    its = {form for each in (fact.statement, value, what) for form in _forms(each)} - _forms(row["about"])
+    months = month_words().keys() if dated else set()
+    return all(word in day_glue() or word in months or _forms(word) <= its for word in rest)
+
+
+_UNIT = re.compile(r"\d\s?([^\W\d_]+)")
 
 
 def _forms(text: str) -> set[str]:

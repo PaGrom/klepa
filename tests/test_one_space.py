@@ -20,8 +20,8 @@ from test_plan_tools import box  # noqa: F401  (a fixture)
 
 RING = {"statement": "Nora is giving a ring for the birthday", "quote": "I am giving a ring for the birthday"}
 SAID = "remember, I am giving a ring for the birthday"
-BOILER = {
-    "statement": "the boiler was serviced on 2026-05-12",
+BOILER = {  # "at home": a word they did not say, so Core's caution holds (#1034)
+    "statement": "the boiler at home was serviced on 2026-05-12",
     "quote": "the boiler was serviced on 12.05.2026",
     "about": "boiler",
     "field": "date",
@@ -548,7 +548,8 @@ def test_what_is_private_of_a_family_paper_is_taken_back(home):
 @pytest.mark.parametrize("order", [("remember", "plan"), ("plan", "remember")])
 def test_an_item_bound_to_the_kept_fact_tells_it(home, order):
     words = "remember, my passport ends on 20 February 2027"
-    fact = {"statement": "the passport ends on 20 February 2027", "quote": "my passport ends on 20 February 2027",
+    fact = {"statement": "the passport at home ends on 20 February 2027",
+            "quote": "my passport ends on 20 February 2027",
             "about": "passport", "field": "date", "value": "2027-02-20"}  # fmt: skip
     key = said(home, words, "early", 5)("remember", fact)["fact"]
     ask = said(home, words)
@@ -670,7 +671,8 @@ def test_an_item_told_to_both_right_now_is_not_taken_out(home):
 
 def test_a_loose_item_bound_to_the_fact_tells_whom_it_reminds(home):
     ask = said(home, "remember, my passport ends on 20 February 2027, and remind Felix")
-    fact = {"statement": "the passport ends on 20 February 2027", "quote": "my passport ends on 20 February 2027",
+    fact = {"statement": "the passport at home ends on 20 February 2027",
+            "quote": "my passport ends on 20 February 2027",
             "field": "date", "value": "2027-02-20"}  # fmt: skip
     key = ask("remember", fact)["fact"]
     remind = [{"time": "12:00", "for": "member"}]
@@ -687,10 +689,10 @@ def test_a_thing_on_the_day_nobody_knew_is_taken_out(home):
 def test_a_fact_known_already_is_looked_for_by_its_old_words_and_the_new(home, word):
     date_of = {"about": "passport", "field": "date", "value": "2027-02-20"}
     old, new = "my passport ends on 20 February 2027, embassy", "my passport ends on 20 February 2027, consul"
-    said(home, old, "early", 5)("remember", {"statement": old, "quote": old} | date_of)
+    said(home, old, "early", 5)("remember", {"statement": old, "quote": old, "private": True} | date_of)
     ask = said(home, new)
     ask("matter", {"id": home[1], "notes": f"{word}: at ten"})
-    kept = ask("remember", {"statement": new, "quote": new} | date_of)
+    kept = ask("remember", {"statement": new, "quote": new, "private": True} | date_of)
     assert kept["status"] == "same"
     assert f"It said “{word}: at ten”" in kept["say"]
 
@@ -791,7 +793,7 @@ def test_the_familys_own_words_with_a_quote_that_says_more_are_no_known_fact(hom
     call(home[0], "remember", known | BIRTHDAY, "theirs")
     words = "on Felix's birthday, 4 March 2027, I am giving a ring"
     ask = said(home, words)
-    assert ask("remember", known | BIRTHDAY | {"quote": words})["space"] == "personal"
+    assert ask("remember", known | BIRTHDAY | {"quote": words, "private": True})["space"] == "personal"
     assert "ring" in refused(ask, "matter", {"id": home[1], "notes": "Present: a ring"})
 
 

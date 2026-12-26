@@ -1304,3 +1304,84 @@ def test_a_db_error_while_a_line_goes_back_does_not_fail_the_restore(scene, monk
     monkeypatch.setattr(Forgetting, "undo", broken)
     _, report = restore(scene, folder)
     assert (report.notes.failed, report.notes.why) == (1, "OperationalError")
+
+
+# ---- #1032: a voice message that became its speaker's alone ----------------------------------------------------------
+def spoken(scene, record_id="ev-s"):
+    from helpers import record
+    from klepa_core.search import index_pages
+
+    record(scene.conn, record_id, chat_id=OWNER, message_id=79, kind="voice")
+    scene.conn.execute(
+        "INSERT INTO evidence_text(evidence_id, page, text, extractor, created_at) VALUES (?, 1, 'a ring', 'w', 1)",
+        (record_id,),
+    )
+    index_pages(scene.conn, record_id, ["a ring"])
+
+
+def theirs(scene, record_id="ev-s"):
+    from klepa_core.own_voice import make_theirs
+
+    with transaction(scene.conn):
+        make_theirs(scene.conn, record_id, "owner", EventLog(scene.conn), PrivacyJournal(scene.conn, KEY))
+
+
+def test_a_recording_made_private_after_the_snapshot_is_private_again(scene):
+    """And what the snapshot had from it for the family, read before the turn, is not the family's again."""
+    spoken(scene)
+    key = scene.knowledge.remember(
+        person="owner", space="shared", statement="there is a ring", source=RecordSource("ev-s", 1, "a ring"),
+        quote="a ring", external=True,
+    ).key  # fmt: skip
+    folder = snapshot(scene)
+    theirs(scene)
+    conn, report = restore(scene, folder)
+    row = conn.execute("SELECT space_id, copy_state FROM evidence WHERE id = 'ev-s'").fetchone()
+    assert tuple(row) == ("personal:owner", "pending")
+    assert status(conn, key) == "hidden"
+    assert conn.execute("SELECT evidence_id FROM no_extract").fetchone()[0] == "ev-s"
+    assert (report.hides_applied, report.unmatched_hides) == (1, 0)
+    assert conn.execute("SELECT COUNT(*) FROM privacy_journal").fetchone()[0] == 1  # not written again
+
+
+def test_a_recording_newer_than_the_snapshot_comes_back_private_from_its_old_card(scene):
+    """The folder still had the family's card when the Mac was lost."""
+    folder = snapshot(scene)
+    spoken(scene, "ev-n")
+    theirs(scene, "ev-n")
+    voice_card(scene.cfg, "ev-n", texts=("a ring",))
+    conn, report = restore(scene, folder)
+    assert conn.execute("SELECT space_id FROM evidence WHERE id = 'ev-n'").fetchone()[0] == "personal:owner"
+    assert (report.records_recreated, report.hides_applied, report.unmatched_hides) == (1, 1, 0)
+
+
+def test_a_recording_that_came_back_private_already_is_not_read_for_the_family(scene):
+    folder = snapshot(scene)
+    spoken(scene, "ev-p")
+    theirs(scene, "ev-p")
+    voice_card(scene.cfg, "ev-p", texts=("a ring",), space_id="personal:owner")
+    conn, report = restore(scene, folder)
+    assert conn.execute("SELECT evidence_id FROM no_extract").fetchone()[0] == "ev-p"
+    assert (report.hides_applied, report.unmatched_hides) == (1, 0)
+
+
+def test_a_recording_that_is_nowhere_is_counted(scene):
+    folder = snapshot(scene)
+    spoken(scene, "ev-x")
+    theirs(scene, "ev-x")
+    _, report = restore(scene, folder)
+    assert (report.hides_applied, report.unmatched_hides) == (0, 1)
+
+
+def test_a_recording_is_private_again_past_a_break_of_the_journal(scene):
+    spoken(scene)
+    folder = snapshot(scene)
+    for record_id, day in (("ev1", "07.11.2026"), ("ev2", "08.11.2026")):
+        scene.knowledge.forget(["shared"], "owner", f"fact:{fact(scene, record_id, day)}")
+    theirs(scene)
+    PrivacyJournal(scene.conn, KEY).copy_pending(scene.cfg.documents_dir)
+    from klepa_core.privacy import MIRROR_SUBDIR, mirror_name
+
+    (scene.cfg.documents_dir / MIRROR_SUBDIR / mirror_name(2)).write_text("{}")
+    conn, _ = restore(scene, folder, rollback=True)
+    assert conn.execute("SELECT space_id FROM evidence WHERE id = 'ev-s'").fetchone()[0] == "personal:owner"

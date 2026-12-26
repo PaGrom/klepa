@@ -384,6 +384,7 @@ async def test_cores_tools_are_listed_and_a_signed_call_runs(server, short_dir):
         "get",
         "label_record",
         "learn_habit",
+        "link_text",
         "make_pdf",
         "matter",
         "matters",
@@ -2264,6 +2265,7 @@ async def test_a_reminders_words_job_gets_its_instruction_and_one_tool_while_the
             self.ended.append((host_message_id, ok))
 
     adapter_server.voice = voice = Voice()
+    adapter_server.turns.job_person = lambda run_id, key: (peer, peer)  # its row in reminder_words, which is not here
     adapter_server.turns.preregister(f"job-{message}", adapter.boot_id, message)
     ids = {"session_key": f"agent:main:klepa-say:{message}"}
     built = (await adapter.send("prompt_built", run_id=f"job-{message}", **ids))[1]
@@ -2517,6 +2519,43 @@ async def test_a_searchers_own_turn_may_search(channel):
 def either(built):
     tools = {"web_search", "klepa__module"} & set(built["tools_allow"])
     return bool(tools), any(part in built["instruction"] for part in ("## Web search", "## Modules"))
+
+
+async def test_a_links_reader_gets_its_instruction_and_one_tool_while_the_reader_reads(channel):
+    """#737: on a session of its own on main, with no memory; its end is its lane's, whatever the peer's unit."""
+    from helpers import reader_of
+    from klepa_core.host.instruction import link_instruction
+
+    adapter_server, adapter, conn, _ = channel
+    peer = reader_of("personal:member", KEY)
+    adapter_server.reader = KindReader(peer, "extraction")
+    message, ended = job_message(conn, peer), []
+    links = SimpleNamespace(is_turn=lambda job: job == message, on_end=lambda job, ok: ended.append((job, ok)))
+    adapter_server.links = links
+    adapter_server.turns.is_link = links.is_turn
+    adapter_server.turns.preregister(f"job-{message}", adapter.boot_id, message)
+    ids = {"session_key": f"agent:main:klepa-link:{message}"}
+    built = (await adapter.send("prompt_built", run_id=f"job-{message}", **ids))[1]
+    assert built["instruction"] == link_instruction(adapter_server.locale.code)
+    assert built["tools_allow"] == ["klepa__link_text"]
+    assert (await adapter.send("turn_start", run_id=f"job-{message}", **ids))[1]["outcome"] == "pass"
+    await adapter.send("turn_end", run_id=f"job-{message}", **ids, success=False)  # no other attempt is waited for
+    assert ended == [(message, False)]
+
+
+@pytest.mark.parametrize("why", ["another session", "a page that is gone"])
+async def test_a_job_nobody_is_behind_gets_no_tool(channel, why):
+    """#737: a page's reader after Core's restart; its prompt was a person's, with all the tools."""
+    from helpers import reader_of
+
+    adapter_server, adapter, conn, _ = channel
+    message = job_message(conn, reader_of("personal:member", KEY))
+    adapter_server.turns.is_link = lambda job: why == "another session"
+    adapter_server.turns.preregister(f"job-{message}", adapter.boot_id, message)
+    ids = {"session_key": f"agent:main:klepa-{'job' if why == 'another session' else 'link'}:{message}"}
+    built = (await adapter.send("prompt_built", run_id=f"job-{message}", **ids))[1]
+    assert built["tools_allow"] == []
+    assert (await adapter.send("turn_start", run_id=f"job-{message}", **ids))[1]["outcome"] == "block"
 
 
 async def test_nobody_else_is_offered_search_or_modules(channel):

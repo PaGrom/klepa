@@ -17,13 +17,13 @@ from datetime import date
 from itertools import pairwise
 from typing import Any
 
-from .. import matters
+from .. import held, matters
 from ..db import transaction
 from ..knowledge import Said
 from ..still_says import gives_away, named, says_all
 from .tools import Caller, ToolBox, ToolRefused
 
-WAS = "_was"
+WAS = held.WAS
 ALONE = "only the person who writes to you"  # as `matter_tools` says it
 REFUSED = (
     "not written: {thing} is the whole family's to read, and {words} would tell there what is kept for this person "
@@ -345,6 +345,21 @@ def _family_reads(box: ToolBox, item: sqlite3.Row) -> bool:
         return matters.household_bill(item)
     where = box.conn.execute("SELECT space_id FROM matter WHERE id = ?", (item["matter_id"],)).fetchone()
     return bool(where["space_id"] == "shared")
+
+
+def texts(box: ToolBox, thing: str) -> list[str]:
+    """What an item ("i7") or a matter ("m3") says now."""
+    if thing[0] == "m":
+        rows = box.conn.execute("SELECT title, notes FROM matter WHERE id = ? AND state != 'removed'", (thing[1:],))
+        return [str(text) for row in rows for text in row]
+    return [
+        str(row[0])
+        for row in box.conn.execute(
+            "SELECT text FROM item WHERE id = :item AND state != 'cancelled' UNION ALL "
+            "SELECT text FROM reminder WHERE item_id = :item AND state = 'active'",
+            {"item": thing[1:]},
+        )
+    ]
 
 
 def _day(item: sqlite3.Row) -> date | None:
