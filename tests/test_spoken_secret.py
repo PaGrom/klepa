@@ -107,6 +107,22 @@ def test_the_folders_copy_moves_and_nothing_reads_it_in_the_background(mem):  # 
     assert conn.execute("SELECT evidence_id FROM no_extract").fetchone()[0] == "voice12"
 
 
+@pytest.mark.parametrize("read", [True, False])
+def test_no_later_pass_reads_it_again(mem, read):  # noqa: F811
+    """What left the family's memory with it is in no journal as forgotten (#1058): nothing may take it once more."""
+    from klepa_core.host import extraction
+
+    voice(mem, SAID)
+    conn = mem[0].conn
+    if read:
+        read_before(mem, OF_RING, GUESTS)
+    call(mem, "remember", RING)
+    conn.execute("UPDATE evidence_text SET text = text || '.', created_at = 9e9")  # the transcript was made anew
+    assert extraction.backfill(conn, lambda: NOW) == 0
+    assert extraction.next_ready(conn, NOW + 10**6) is None
+    assert familys(mem) == []
+
+
 def test_the_journal_says_so_for_a_restore(mem):  # noqa: F811
     voice(mem, SAID)
     call(mem, "remember", RING)
