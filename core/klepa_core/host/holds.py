@@ -39,6 +39,8 @@ def open_what_it_says(box: ToolBox, person: str, said: Said) -> list[str]:
     known, open_now, left = " ".join((said.statement, said.quote, said.value or "")), [], []
     for one in box.knowledge.kept_by(person):
         its = one.said
+        if another_part(said, its, box.names.values()):
+            continue  # "tell everyone: the guests come on 14 March", and the operation of that day stays theirs
         same = its.value is not None and said.value is not None and (
             _value_key(its.value, its.kind) == _value_key(said.value, said.kind)
             or _same_day(its.value, said.value, its.repeat or said.repeat)

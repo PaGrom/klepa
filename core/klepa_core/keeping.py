@@ -9,27 +9,31 @@ import json
 import sqlite3
 from collections.abc import Collection
 
-# The versions of a fact that say where it was said: a message, or a record. Of a fact a reading took from their own
-# paper only the messages, for nobody asked to keep what a reading took.
+# The versions of a fact that say where it was said: a message, or a record. Of a fact a reading took from a paper only
+# the messages, for nobody asked to keep what a reading took; `:all` once they had it forgotten.
 _SAID = """
 INSERT INTO keeping_said(id, keeping_id, statement, quote, field_kind, field_value, repeat, evidence_id, page, chat_id,
     message_id, at)
 SELECT lower(hex(randomblob(8))), k.id, f.statement, f.quote, f.field_kind, f.field_value, f.repeat,
     f.source_evidence_id, f.source_page, f.source_chat_id, f.source_message_id, f.created_at
 FROM keeping k JOIN fact f ON f.key = k.fact_key AND f.space_id = 'personal:' || k.person_id
-WHERE f.migrated_from IS NULL AND (:key IS NULL OR f.key = :key) AND (f.source_kind = 'message'
+WHERE f.migrated_from IS NULL AND (:key IS NULL OR f.key = :key) AND (:all OR f.source_kind = 'message'
     OR NOT EXISTS (SELECT 1 FROM extraction_fact n WHERE n.fact_key = f.key AND n.created = 1))
 ORDER BY f.id"""
 
 
 def keep(conn: sqlite3.Connection, person: str, key: str, now: float) -> int:
-    """This person keeps this fact of theirs from the others, once more too: then it is open no longer."""
+    """This person keeps this fact of theirs from the others, once more too: then it is open no longer. Where Core kept
+    it by itself before they asked (#1034), it is kept too."""
+    known = conn.execute("SELECT 1 FROM keeping WHERE person_id = ? AND fact_key = ?", (person, key)).fetchone()
     conn.execute(
         "INSERT INTO keeping(person_id, fact_key, since) VALUES (?, ?, ?) "
         "ON CONFLICT(person_id, fact_key) DO UPDATE SET until = NULL",
         (person, key, now),
     )
     row = conn.execute("SELECT id FROM keeping WHERE person_id = ? AND fact_key = ?", (person, key)).fetchone()
+    if known is None:
+        conn.execute(_SAID, {"key": key, "all": False})
     return int(row[0])
 
 
@@ -52,21 +56,20 @@ def said(
 
 
 def forgotten(conn: sqlite3.Connection, key: str, now: float) -> None:
-    """Their own copy is forgotten: it stays kept from the others. One that Core kept by itself (#1034) is from now on
-    kept as if they had asked."""
+    """Their own copy is forgotten: it stays kept from the others, wherever it was said, though they never asked to keep
+    it: Core's caution did (#1034), or a reading took it."""
     row = conn.execute(
-        "SELECT substr(space_id, 10) AS person, by_core FROM fact WHERE key = ? AND superseded_by IS NULL "
+        "SELECT substr(space_id, 10) AS person FROM fact WHERE key = ? AND superseded_by IS NULL "
         "AND space_id LIKE 'personal:%'",
         (key,),
     ).fetchone()
     if row is None:
         return
-    if row["by_core"]:
-        added = conn.execute(
-            "INSERT OR IGNORE INTO keeping(person_id, fact_key, since) VALUES (?, ?, ?)", (row["person"], key, now)
-        ).rowcount
-        if added:
-            conn.execute(_SAID, {"key": key})
+    added = conn.execute(
+        "INSERT OR IGNORE INTO keeping(person_id, fact_key, since) VALUES (?, ?, ?)", (row["person"], key, now)
+    ).rowcount
+    if added:
+        conn.execute(_SAID, {"key": key, "all": True})
     conn.execute("UPDATE keeping SET forgotten_at = ? WHERE fact_key = ?", (now, key))
 
 

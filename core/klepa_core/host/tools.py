@@ -1517,6 +1517,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         _still_known(box, caller, knowledge.said_of(source.evidence_id, space), said)
     if done.status == "forgotten" and space != "shared" and asked_for and not caller.background:
         try:  # #1039: they put it back, or forgot it, and now keep it to themselves again
+            knowledge.asked_to_keep(caller.person_id, done.key)  # first: it is not only Core's caution any more
             knowledge.restore([space], caller.person_id, f"fact:{done.key}")
         except Refused as exc:
             raise ToolRefused(str(exc)) from None

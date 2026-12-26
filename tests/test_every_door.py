@@ -85,6 +85,7 @@ STATES = {  # the steps, and the sources that hold it back after them
     "forgotten and kept again": (["keep letter", "forget", "keep letter"], {"letter"}),
     "forgotten, then kept of another": (["keep letter", "forget", "keep message"], {"message", "letter"}),
     "kept by caution, forgotten": (["caution message", "forget"], {"message"}),
+    "kept by caution, then asked for": (["caution message", "keep letter"], {"message", "letter"}),
     "opened to everyone": (["keep message", "keep letter", "open"], set()),
     "forgotten, then opened": (["keep letter", "forget", "open"], set()),
 }
@@ -233,3 +234,83 @@ def test_a_restore_sets_both_records(mem):  # noqa: F811
     for action, gone in (("hide", 1), ("unhide", 0)):
         assert restore._apply(mem[0].conn, entry | {"action": action}) == "applied"
         assert mem[0].conn.execute("SELECT forgotten_at IS NOT NULL FROM keeping").fetchone()[0] == gone
+
+
+@pytest.mark.parametrize("day", [False, True])
+def test_another_fact_of_that_day_told_to_everyone_opens_nothing(mem, day):  # noqa: F811
+    """Both are in the quote, and only one of them is for everybody: the other is neither opened nor asked about."""
+    nora = Person(mem, KEPT | (DAY if day else {}))
+    nora.do("keep letter")
+    words = f"Tell everyone: {GUESTS['quote']}. But {KEPT['quote']} stays between us"
+    guests = GUESTS | {"quote": words, "for_everyone": True} | (DAY | {"about": "guests"} if day else {})
+    done = nora.says(words, "remember", guests)
+    assert done["space"] == "shared"
+    assert "operation" not in done.get("say", "")
+    nora.tells_again("turn letter", nora.fact)
+    assert the_family_knows(mem) == {GUESTS["statement"]}
+
+
+def read_by_a_reading(stand, by_core):
+    """Their own voice message, private since; the background reading took the fact from it."""
+    conn = stand[0].conn
+    conn.execute("UPDATE evidence SET space_id = 'personal:owner' WHERE id = 'voice13'")
+    extraction_run(conn, "voice13", "personal:owner", run_id="ext-v", text_hash="v")
+    key = call(stand, "remember", KEPT | {"record": "voice13"}, run_id="ext-v")["fact"]
+    conn.execute("UPDATE fact SET by_core = ? WHERE key = ?", (by_core, key.removeprefix("fact:")))
+    return key
+
+
+@pytest.mark.parametrize("migrated", [None, "before", "after"])
+@pytest.mark.parametrize("by_core", [0, 1])
+def test_what_a_reading_took_and_they_forgot_is_held(mem, by_core, migrated):  # noqa: F811
+    """`by_core` is 0 for all that is from before schema 62. The migration comes before the "forget", or after it."""
+    nora = Person(mem, KEPT)
+    nora.key = read_by_a_reading(mem, by_core)
+    for step in ("before", "forget", "after"):
+        if step == "forget":
+            nora.do(step)
+        elif step == migrated:
+            before_the_table(mem[0].conn)
+            db.migrate(mem[0].conn)
+    assert nora.says("what did I say?", "remember", KEPT | {"message": 13})["status"] == "forgotten"
+    assert the_family_knows(mem) == set()
+
+
+def test_what_a_reading_took_of_their_own_recording_before_schema_62_is_held(mem):  # noqa: F811
+    nora = Person(mem, KEPT)
+    read_by_a_reading(mem, 0)
+    before_the_table(mem[0].conn)
+    db.migrate(mem[0].conn)
+    nora.says("what did I say?", "remember", KEPT | {"message": 13})
+    assert the_family_knows(mem) == set()
+
+
+def test_what_core_kept_is_asked_for_once_it_was_forgotten(mem):  # noqa: F811
+    """To keep it again takes the "forget" back, and it is no longer only Core's caution."""
+    nora = Person(mem, KEPT)
+    store(mem[0].conn, "own", "owner", "own.pdf", private=True, path="own.pdf")
+    read_as(mem[0].conn, "own", TEXT)
+    nora.key = nora.says("what does it say?", "remember", KEPT | {"record": "own"})["fact"]
+    nora.do("forget")
+    again = nora.says("that is only for me", "remember", KEPT | {"record": "own", "private": True})
+    assert (again["status"], again["fact"]) == ("remembered", nora.key)
+    kept = mem[0].conn.execute("SELECT forgotten_at, until FROM keeping").fetchall()
+    assert [tuple(row) for row in kept] == [(None, None)]
+
+
+def test_each_message_about_a_present_is_known_by_its_words(mem):  # noqa: F811
+    """The second says where it lies (#1073)."""
+    ring = {"about": "Felix", "field": "other", "what": "present", "value": "ring", "private": True}
+    nora = Person(mem, KEPT)
+    for words in ("I am giving Felix a ring", "the ring for Felix is ready, it lies in the blue cupboard"):
+        nora.says(f"Only for me: {words}", "remember", ring | {"statement": words, "quote": words})
+    found = [row["quote"] for row in mem[0].knowledge.kept_since("owner", 0)]
+    assert len(found) == 2
+
+
+def test_asked_for_later_it_is_kept_where_the_caution_kept_it_too(mem):  # noqa: F811
+    nora = Person(mem, KEPT | DAY)
+    for step in ("caution message", "keep letter"):
+        nora.do(step)
+    said = {tuple(row) for row in mem[0].conn.execute("SELECT message_id, evidence_id FROM keeping_said")}
+    assert said == {(12, None), (None, "letter")}

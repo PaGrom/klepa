@@ -720,8 +720,9 @@ class Knowledge:
         return self.conn.execute(
             "SELECT s.statement, s.quote, s.chat_id AS source_chat_id, s.message_id AS source_message_id, "
             f"s.at AS created_at {keeping.FROM} AND k.forgotten_at IS NULL "
-            "JOIN fact now ON now.key = k.fact_key AND now.superseded_by IS NULL AND now.statement = s.statement "
-            "AND now.status != 'hidden' WHERE k.person_id = ? AND s.message_id IS NOT NULL AND s.at >= ? "
+            "JOIN fact now ON now.key = k.fact_key AND now.superseded_by IS NULL "
+            "AND (now.statement = s.statement OR now.field_value = s.field_value) AND now.status != 'hidden' "
+            "WHERE k.person_id = ? AND s.message_id IS NOT NULL AND s.at >= ? "
             "ORDER BY s.at, s.rowid",
             (person, since),
         ).fetchall()

@@ -779,6 +779,7 @@ def test_v61_takes_whatever_may_be_a_persons_for_a_persons(tmp_path, monkeypatch
     with monkeypatch.context() as older:
         older.setattr(db, "_v61", lambda conn: None)
         older.setattr(db, "_v62", lambda conn: None)
+        older.setattr(db, "_v63", lambda conn: None)
         assert db.migrate(conn) == 63
     db.seed(conn, make_config())
     for record, received in (("jan", "2027-01-02T10:00:00Z"), ("feb", "2027-02-02T10:00:00.500+00:00"), ("odd", "?")):
