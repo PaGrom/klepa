@@ -65,7 +65,7 @@ class FakeProcess:
         self.alive = True
         return self.stand.listed
 
-    async def call(self, tool, args):
+    async def call(self, tool, args, *, seconds=20.0):
         self.calls.append((tool, args))
         try:
             if tool == "check":

@@ -366,7 +366,7 @@ class Forgetting:
         given = {"files": [], "lines": []} if row is None or row["given"] is None else json.loads(row["given"])
         text, values = ["Things to forget:"], []
         for thing in [] if row is None else self._things(int(row["look_no"])):
-            said, held = self._said(thing)
+            said, held = self.said(thing)
             text.append(f"{thing['look_n']}. {said}")
             values += held
         likely = [re.compile(rf"(?<!\w){re.escape(value)}(?!\w)", re.IGNORECASE) for value in values]
@@ -379,7 +379,7 @@ class Forgetting:
             text.append(f"{'*' if any(each.search(words) for each in likely) else ''}{line}: {words}")
         return "\n".join(text)
 
-    def _said(self, thing: sqlite3.Row) -> tuple[str, list[str]]:
+    def said(self, thing: sqlite3.Row) -> tuple[str, list[str]]:
         """A thing in words for the model, a fact's earlier versions with it, and its values alone."""
         kind, _, ident = str(thing["item"]).partition(":")
         if thing["words"] is not None:

@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .. import held, own_voice, payments
 from ..called import bent, called, says_for_all, speaks_for
+from ..daynotes import DayNotes
 from ..db import transaction
 from ..events import EventLog
 from ..forgetting import Forgetting
@@ -102,6 +103,7 @@ FILING_TOOLS = ("matters", "matter", "plan", "done", "ask_payment", "say_filed")
 WEEK_TOOLS = ("write_week",)  # what a Monday summary's turn may call (stage 4b part 3)
 NUDGE_TOOLS = ("write_nudge",)  # what a morning's bill nudge's turn may call (bills PR 2b)
 FORGET_TOOLS = ("drop_note_lines",)  # what a look through a member's notes may call (#627)
+DAY_TOOLS = ("name_sentences",)  # what a member's day may call (#1031)
 REMINDER_TOOLS = ("say_reminder",)  # what a reminder message's turn may call (2026-12-18)
 LINK_TOOLS = ("link_text",)  # what a run that reads a page may call (#737)
 SAY_CHARS = 1000
@@ -212,6 +214,7 @@ class Caller:
     week: int | None = None  # a Monday summary's turn (stage 4b part 3): its id
     nudge: int | None = None  # a morning's bill nudge's turn (bills PR 2b): its id
     look: int | None = None  # a look through a member's notes for forgotten things (#627): its id
+    day: int | None = None  # a member's own sentences of a day (#1031): its id
     reminder: int | None = None  # a reminder message's turn (2026-12-18): its reminder_words row
     arrange: tuple[int, tuple[str, ...]] | None = None  # an imported group's turn (#412): its id and its photos
     filing: tuple[int, str, str, bool] | None = (
@@ -226,7 +229,7 @@ class Caller:
     def background(self) -> bool:
         """The turn answers no words of a person's: Core started it."""
         jobs = (self.reading, self.extraction, self.week, self.nudge, self.look, self.reminder, self.arrange)
-        return any(job is not None for job in (*jobs, self.filing, self.link))
+        return any(job is not None for job in (*jobs, self.filing, self.link, self.day))
 
 
 class Named(NamedTuple):
@@ -312,6 +315,7 @@ class ToolBox:
         self.week: Week | None = None  # stage 4b part 3: what's on this week
         self.nudges: Nudges | None = None  # bills PR 2b: the morning's bill nudges
         self.forgetting: Forgetting | None = None  # #627: a forgotten thing's lines in the members' notes
+        self.days: DayNotes | None = None  # #1031: a member's own sentences of a day
         self.answers: QuickAnswers | None = None  # buttons under the model's question (the owner, 2026-12-04)
         self.put_back = "Put it back"  # #1039: Core's own button under an answer, in the locale's words
         self.workflows: Workflows | None = None  # stage 5: the procedures the family taught
@@ -363,6 +367,12 @@ class ToolBox:
                 raise ToolRefused("a look through the notes may only name lines")
             raise ToolRefused("only a look through the notes names lines")
         if caller.look is not None:
+            return tool.run(self, caller, tool.check(params))
+        if (caller.day is not None) != (name in DAY_TOOLS):  # before the parameters say anything (#1031)
+            if caller.day is not None:
+                raise ToolRefused("a day's turn may only name sentences")
+            raise ToolRefused("only a day's turn names sentences")
+        if caller.day is not None:
             return tool.run(self, caller, tool.check(params))
         if (caller.week is not None) != (name in WEEK_TOOLS):  # before the parameters say anything
             if caller.week is not None:
@@ -722,12 +732,26 @@ class ToolBox:
             "WHERE h.run_id = ?",
             (run_id,),
         ).fetchone()
-        if row is None:  # 2026-12-18: the background turn may be a reminder message's
-            return self._reminder(run_id, chat_id, message_id)
+        if row is None:  # #1031: the background turn may be a member's day
+            return self._day(run_id, chat_id, message_id)
         if row["state"] != "running" or row["asker"] is None:
             raise ToolRefused("the look is over")
         mid = None if message_id is None else int(str(message_id))
         return Caller(run_id, str(row["asker"]), chat_id, (), mid, look=int(row["id"]))
+
+    def _day(self, run_id: str, chat_id: int, message_id: object) -> Caller:
+        """A member's day (#1031) acts for them and sees no space: it may only name sentences, while it runs."""
+        row = self.conn.execute(
+            "SELECT d.id, d.person_id, d.state FROM host_run h "
+            "JOIN day_note d ON d.host_message_id = h.host_message_id WHERE h.run_id = ?",
+            (run_id,),
+        ).fetchone()
+        if row is None:  # 2026-12-18: the background turn may be a reminder message's
+            return self._reminder(run_id, chat_id, message_id)
+        if row["state"] != "running":
+            raise ToolRefused("the day is over")
+        mid = None if message_id is None else int(str(message_id))
+        return Caller(run_id, str(row["person_id"]), chat_id, (), mid, day=int(row["id"]))
 
     def _reminder(self, run_id: str, chat_id: int, message_id: object) -> Caller:
         """A reminder message's turn (2026-12-18) acts for its recipient and may only say it, once; a turn no message is
@@ -1804,6 +1828,15 @@ def _drop_note_lines(box: ToolBox, caller: Caller, params: dict[str, Any]) -> An
         raise ToolRefused(str(exc)) from None
 
 
+def _name_sentences(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    if box.days is None or caller.day is None:
+        raise ToolRefused("no day here")
+    try:
+        return {"status": "noted", "sentences": box.days.name(caller.day, params["numbers"])}
+    except Refused as exc:
+        raise ToolRefused(str(exc)) from None
+
+
 def _week(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     """The person's week from today to Sunday, for «what's on this week» on any day."""
     if box.week is None:
@@ -2710,6 +2743,19 @@ TOOLS: tuple[Tool, ...] = (
         },
         ("lines",),
         _drop_note_lines,
+    ),
+    Tool(
+        "name_sentences",
+        "Name the sentences by their numbers.",
+        {
+            "numbers": {
+                "type": "array",
+                "items": {"type": "integer"},
+                "description": "their numbers in the list; empty if there is none",
+            }
+        },
+        ("numbers",),
+        _name_sentences,
     ),
     Tool(
         "week",

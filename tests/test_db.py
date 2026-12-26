@@ -884,3 +884,10 @@ def test_v62_counts_a_fact_from_before_as_asked_for(tmp_path, make_config):
     )
     assert db.migrate(conn) == 63
     assert conn.execute("SELECT by_core FROM fact").fetchone()[0] == 0
+
+
+def test_v63_brings_the_days_that_become_notes(tmp_path):
+    conn = db.connect(tmp_path / "core.db")
+    db.migrate(conn)
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(day_note)")}
+    assert columns >= {"person_id", "day", "phase", "state", "given", "named", "gone", "dropped", "lines"}

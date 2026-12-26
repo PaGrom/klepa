@@ -47,6 +47,7 @@ from .forgetsearch import SEARCH_OFF
 from .instruction import (
     ANSWER_NOW,
     ARRANGE_TOOLS,
+    DAY_TOOLS,
     EXTRACTOR_TOOLS,
     FILING_TOOLS,
     FLUSH_TOOLS,
@@ -63,6 +64,7 @@ from .instruction import (
     WEEK_TOOLS,
     answer_now_part,
     arrange_instruction,
+    day_instruction,
     extractor_instruction,
     filing_instruction,
     forget_instruction,
@@ -266,6 +268,7 @@ class AdapterServer:
         self.memory_part: Callable[[str], str] | None = None
         # #627: after a restore, a member's notes that may still hold what was to be forgotten
         self.notes_off: Callable[[str], bool] = lambda agent: False
+        self.day_phase: Callable[[int | None], str] | None = None  # #1031: daynotes.py's, by the turn's message
         self.notes_search_off: Callable[[str], bool] | None = None  # #627: forgetting.py's, by agent id
         self.masks: Any = None  # 1b-6: members' ids, usernames and last names to mask (host/masks.py)
         self.files: Any = None  # the turns of a member's files, which Core starts itself (host/files.py)
@@ -598,6 +601,10 @@ class AdapterServer:
                         "tools_allow": list(NUDGE_TOOLS), "failure": ""}  # fmt: skip
             if kind == "forget":  # #627: the lines of a forgotten thing in one member's notes
                 return {"ok": True, "instruction": forget_instruction(), "tools_allow": list(FORGET_TOOLS),
+                        "failure": ""}  # fmt: skip
+            if kind == "day":  # #1031: a member's own sentences of a day
+                phase = "pick" if self.day_phase is None else self.day_phase(self.turns.message_of(run_id))
+                return {"ok": True, "instruction": day_instruction(phase), "tools_allow": list(DAY_TOOLS),
                         "failure": ""}  # fmt: skip
             if kind == "arrange":  # #412: the old Klepa's photos of one document
                 return {"ok": True, "instruction": arrange_instruction(), "tools_allow": list(ARRANGE_TOOLS),
