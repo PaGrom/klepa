@@ -194,7 +194,7 @@ def _as_one_says(word: str, said: Collection[str]) -> str:
     (`own_words`, `was` and `were`); any other word as it is."""
     for many in own_words("were"):
         stem = word.removesuffix(many)
-        if stem != word and len(stem) > 2:
+        if stem != word:
             return next((stem + one for one in own_words("was") if stem + one in said), word)
     return word
 

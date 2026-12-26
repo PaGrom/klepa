@@ -227,6 +227,10 @@ def test_a_word_more_is_theirs_alone_as_before(shown):
     fact = {"statement": "Nora has an operation on the 14th", "quote": "it is on the 14th"}
     done = remember(shown, fact, "Remember that for me, it is on the 14th")
     assert done["space"] == "personal"
+    assert "as they were given things of their own before" in done["say"]
+    kinds = {row[0] for row in shown[0].conn.execute("SELECT kind FROM event_log")}
+    assert "memory_caution" in kinds
+    assert "memory_present" not in kinds
     assert "theirs alone" in done["say"]
 
 
