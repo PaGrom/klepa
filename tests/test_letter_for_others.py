@@ -4,6 +4,8 @@ words go into a turn, without what she keeps, and with all the rest."""
 import asyncio
 import json
 import re
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -248,9 +250,8 @@ def test_whoever_reads_a_letters_text_is_known():
     reads = re.compile(r"\b(?:FROM|JOIN|INTO|UPDATE) evidence_(?:text|fts)\b")
     found = {str(path.relative_to(root)) for path in root.rglob("*.py") if reads.search(path.read_text())}
     assert found - set(READERS) == set()
-    assert (root / "host/tools.py").read_text().count(
-        "_letter_for("
-    ) == 6  # its own line, the four ways out, `remember`
+    ways = (root / "host/tools.py").read_text().count("_letter_for(")
+    assert ways == 8  # its own line, the six ways out, and `remember`
 
 
 def takes(stand, fact, record="letter", who=MEMBER, run="takes", message=80):
@@ -304,3 +305,35 @@ def test_a_fact_of_that_sentence_is_shown_without_it(mem, nora, steps):  # noqa:
     box.knowledge.clock = lambda: now + held.SECONDS + 1  # till then they are asked whether the others may know it
     [fact] = asked(mem, MEMBER, params={"about": "heating"}, run="recalls", message=83)["items"]
     assert (fact["statement"], "quote" in fact) == (heating["statement"], False)
+
+
+@pytest.mark.parametrize("quote", ["14 March", "I have an operation"])
+def test_a_note_of_their_own_with_a_part_of_it_opens_nothing(mem, nora, quote):  # noqa: F811
+    nora.do("keep letter")
+    turn(mem, MEMBER, "his", quote, 60)
+    note = {"statement": f"Felix notes: {quote}", "quote": quote, "private": True, "message": 60}
+    assert call(mem, "remember", note, "his")["space"] == "personal"
+    assert reads(mem)["text"] == LEFT
+
+
+def test_the_module_can_be_the_first_that_is_loaded():
+    done = subprocess.run([sys.executable, "-c", "import klepa_core.host.letter"], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+
+
+def test_a_record_with_a_broken_list_of_sources_closes_no_other(mem, nora):  # noqa: F811
+    nora.do("keep letter")
+    mem[0].conn.execute("UPDATE evidence SET derived_from = 'x' WHERE id = 'card'")
+    assert reads(mem)["text"] == LEFT
+
+
+@pytest.mark.parametrize(("who", "name"), [(MEMBER, NOT_TOLD), (OWNER, "operation.pdf")])
+def test_the_file_is_sent_and_its_name_is_not_said(mem, nora, tmp_path, who, name):  # noqa: F811
+    nora.do("keep letter")
+    box, sent = mem[0], []
+    box.incoming_dir = tmp_path
+    (tmp_path / "letter.pdf").write_bytes(b"%PDF")
+    box.conn.execute("UPDATE evidence SET original_name = 'operation.pdf' WHERE id = 'letter'")
+    box.outbox = SimpleNamespace(enqueue_document=lambda key, chat, document, **_: sent.append(document["name"]))
+    assert asked(mem, who, "send_original", {"id": "letter"}, run="sends", message=84) == {"sent": True, "name": name}
+    assert sent == ["operation.pdf"]

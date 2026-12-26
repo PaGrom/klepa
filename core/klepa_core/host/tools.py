@@ -1028,7 +1028,8 @@ def _send_original(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         document,
         reply_to=int(row["message_id"]) if here else None,
     )
-    return {"sent": True, "name": clean(document["name"])}  # the file keeps its name; the model reads it clean
+    name = _letter_for(box, caller, str(row["id"])).line(clean(document["name"]))  # the file keeps its own
+    return {"sent": True, "name": name}
 
 
 async def _cut_pdf(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -1062,7 +1063,8 @@ async def _cut_pdf(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if document is None:
         raise ToolRefused("the cut has no file to send")
     box.outbox.enqueue_document(f"cut:{caller.run_id}:{result.evidence_id}", caller.chat_id, document)
-    answer = {"sent": True, "record": result.evidence_id, "pages": result.pages, "name": clean(document["name"])}
+    name = _letter_for(box, caller, str(result.evidence_id)).line(clean(document["name"]))
+    answer = {"sent": True, "record": result.evidence_id, "pages": result.pages, "name": name}
     if result.existing and params.get("title"):
         answer["note"] = "these pages were cut before: that PDF was sent, under the name it has, not the new title"
     return answer

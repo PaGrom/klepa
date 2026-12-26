@@ -11,9 +11,9 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from .. import keeping
-from ..knowledge import Said
+from ..knowledge import Said, normalize
 from ..not_told import NOT_TOLD, without
-from . import one_space
+from ..still_says import gives_away, says_all
 
 if TYPE_CHECKING:
     from .tools import ToolBox
@@ -60,7 +60,9 @@ def letter(box: ToolBox, reader: str | None, record: str) -> Letter:
     """What this reader (None: everybody, as in a group) is not told of the record. What the family has by now is no
     secret, nor what another member gave the family before it was kept; and nobody is kept from what they sent
     themselves, or keep too."""
-    family = relatives(box.conn, record)
+    from . import one_space  # it builds on `tools`, which builds on this
+
+    family, names = relatives(box.conn, record), tuple(box.names.values())
     rows = [row for row in _kept(box.conn, reader, family) if not _given(box.conn, reader, row)]
     kept: list[tuple[Said, str | None, int | None]] = []
     own = _their_own(box, reader, family) if rows else []
@@ -68,11 +70,9 @@ def letter(box: ToolBox, reader: str | None, record: str) -> Letter:
         if row["statement"] is None or row["quote"] is None:
             return Letter([], "", (), wordless=True)
         fact = Said(row["statement"], row["quote"], row["field_kind"], row["field_value"], row["repeat"])
-        if one_space.family_has(box, fact, None) is None and not any(
-            one.told_by(fact, at_a_guess=False) for one in own
-        ):
+        if one_space.family_has(box, fact, None) is None and not any(_has_all(one, fact, names) for one in own):
             kept.append((fact, row["evidence_id"], row["page"]))
-    return Letter(kept, _known(box.conn, family) if kept else "", tuple(box.names.values()))
+    return Letter(kept, _known(box.conn, family) if kept else "", names)
 
 
 def relatives(conn: sqlite3.Connection, record: str) -> list[str]:
@@ -80,7 +80,7 @@ def relatives(conn: sqlite3.Connection, record: str) -> list[str]:
     family = {record}
     while True:
         rows = conn.execute(
-            "SELECT e.id, s.value FROM evidence e, json_each(e.derived_from) s WHERE e.derived_from IS NOT NULL "
+            "SELECT e.id, s.value FROM evidence e, json_each(e.derived_from) s WHERE json_valid(e.derived_from) "
             "AND (e.id IN (SELECT value FROM json_each(:family)) OR s.value IN (SELECT value FROM json_each(:family)))",
             {"family": json.dumps(sorted(family))},
         ).fetchall()
@@ -114,6 +114,16 @@ def _given(conn: sqlite3.Connection, reader: str | None, row: sqlite3.Row) -> bo
             who != row["person_id"] and datetime.fromisoformat(at).timestamp() < row["since"]))
         for who, at in sent
     )  # fmt: skip
+
+
+def _has_all(own: Said, fact: Said, names: Collection[str]) -> bool:
+    """Whether a reader's own fact holds all of a kept one: a part of it, or its day, does not open the rest."""
+    if normalize(fact.quote) in normalize(own.quote):
+        return True
+    its = " ".join((own.statement, own.quote, own.value or ""))
+    return says_all(fact.statement, its) and not gives_away(
+        fact.quote, its, Said(fact.quote, "", fact.kind, fact.value), names
+    )
 
 
 def _their_own(box: ToolBox, reader: str | None, family: list[str]) -> list[Said]:

@@ -78,3 +78,52 @@ def test_of_two_facts_each_is_left_out():
     text = "Your operation is on 14 March.\nThe dentist sees you in room 12.\nBye"
     assert told(text, OPERATION, ROOM) == f"{NOT_TOLD}\nBye"
     assert told(text) == text
+
+
+YEARLY = Said("Nora has surgery on 14 March", "Come to surgery on 14 March", "date:surgery", "--03-14")
+
+
+@pytest.mark.parametrize(
+    "line", ["on 14 March at 9:00", "14 March, 9:00.", "14.03.2027, 9:00", "14.03.27", "2027-03-14"]
+)
+def test_a_day_without_a_year_is_a_day_too(line):
+    assert told(f"Hello.\nCome to surgery\n{line}\nBye.", YEARLY) == f"Hello.\n{NOT_TOLD}\nBye."
+    assert told("On 21 March, 9:00", YEARLY) == "On 21 March, 9:00"
+
+
+@pytest.mark.parametrize("text", [
+    "Your opera-\ntion is on 14 March", "Your opera\u00adtion is on 14 March", "Your operation\nis on 14 March",
+    "YOUR OPERATION, is on 14 March",
+])  # fmt: skip
+def test_the_quote_is_found_however_the_page_writes_it(text):
+    """As `remember` takes it."""
+    fact = Said("Nora will be operated", "Your operation is on 14 March")
+    assert told(f"Hello.\n{text}\nBye.", fact, its_page=True) == f"Hello.\n{NOT_TOLD}\nBye."
+
+
+def test_a_ligature_is_its_letters():
+    fact = Said("Nora leaves her work", "You leave the office")
+    page = "Hello.\nYou leave the o\ufb03ce\nBye. \u00c4\u00df"
+    assert told(page, fact, its_page=True) == f"Hello.\n{NOT_TOLD}\nBye. \u00c4\u00df"
+
+
+def test_what_is_left_of_the_quote_goes_with_it():
+    fact = Said("Nora has an operation", "Your operation is on 14 March")
+    assert told("Hello.\nYour operation is on\n14 March\nBye.", fact, its_page=True) == f"Hello.\n{NOT_TOLD}\nBye."
+
+
+def test_another_sentence_of_the_quote_stays():
+    fact = Said("Nora has an operation", "The guests come on 14 March. Your operation is\non 14 March")
+    page = "The guests come on 14 March. Your operation is\non 14 March\nBye."
+    assert told(page, fact, its_page=True) == f"The guests come on 14 March. {NOT_TOLD}\nBye."
+
+
+def test_a_statement_in_another_language_leaves_none_of_the_quote():
+    fact = Said("Nora wird operiert", "Your operation is near. Bring the blue form")
+    page = "Your operation is near. Bring the blue form. Lunch is at noon."
+    assert told(page, fact, its_page=True) == f"{NOT_TOLD} Lunch is at noon."
+    assert told("Forms are blue.\nLunch is at noon.", fact) == f"{NOT_TOLD}\nLunch is at noon."
+
+
+def test_a_page_with_nothing_to_leave_out_stays_as_it_is_written():
+    assert told("The hea-\nting is ser\u00adviced", OPERATION) == "The hea-\nting is ser\u00adviced"
