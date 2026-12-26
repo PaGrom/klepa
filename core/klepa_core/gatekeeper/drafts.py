@@ -3,7 +3,8 @@
 Two or more images in one batch are a draft of a document. When the batch's reading ends, the batch's message tells
 the model of the draft and numbers its pages; the model puts them in the order their content shows through make_pdf,
 each page once, leaving out a photo that repeats another, and says in its answer which page seems missing; or it says
-they are no document. Once the model has answered, Core sends the person the PDF of the pages in that order: no sheet
+that no two are pages of one paper (#1043). Once the model has answered, Core sends the person the PDF of the
+pages in that order: no sheet
 to check, no buttons (the owner's choice of 2026-10-27: "as simple as can be"). The person says in words what to
 change, or sends the missing photo, which the model adds; each change is a revision, and its PDF a new version of the
 document, a record Core derived, whose text is its pages' texts and whose space is the most private of theirs. The
@@ -309,7 +310,7 @@ class Drafts:
         """A new revision of the person's own draft, or a new draft from images they may see, and its PDF after the
         model's answer. `add`: records of images to add; `order`: the pages to keep by number, the draft's pages as
         they are and then the added ones after them, in their new order (none: all, the added ones last); `revision`:
-        the revision the numbers belong to. `not_a_document`: the model read that the images are no document (the
+        the revision the numbers belong to. `not_a_document`: no two images are pages of one paper (#1043; the
         owner's choice of 2026-10-26): the draft is closed, and no PDF is made. `imported`: a new draft of photos the
         importer brought over (#412), made by a background turn: its PDF is kept, never sent."""
         if not_a_document and (order is not None or add):

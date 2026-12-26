@@ -19,7 +19,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -36,6 +36,7 @@ from .host import arrange
 from .host.agents import Agents
 from .host.sessions import RESTORE_MARK
 from .locale import Locale
+from .matters import moment
 from .privacy import MIRROR_SUBDIR, ZERO, PrivacyJournal, entry_hash, mirror_name, read_mirror, verify_entry
 from .reminders import restart_repeats, skip_through
 from .search import index_names, index_pages
@@ -789,9 +790,9 @@ def describe(report: Report) -> str:
     return "\n".join(lines)
 
 
-def report_text(locale: Locale, report: Report, names: Mapping[str, str]) -> str:
+def report_text(locale: Locale, report: Report, names: Mapping[str, str], zone: tzinfo) -> str:
     """The report as the service bot sends it, in the family's language; people by their names, never their text."""
-    none = locale.service_text("restore_none")
+    none, at = locale.service_text("restore_none"), moment(report.snapshot_at)
     messages = ", ".join(
         f"{names.get(person, person)}: {count}" for person, count in sorted(report.window_messages.items())
     )
@@ -799,7 +800,7 @@ def report_text(locale: Locale, report: Report, names: Mapping[str, str]) -> str
     return locale.service_text(
         "restore_report",
         generation=report.generation,
-        snapshot_at=report.snapshot_at[:16].replace("T", " "),
+        snapshot_at=report.snapshot_at if at is None else f"{datetime.fromtimestamp(at, zone):%Y-%m-%d %H:%M}",
         hours=report.window_hours,
         hidden=report.hides_applied,
         shown=report.unhides_applied,

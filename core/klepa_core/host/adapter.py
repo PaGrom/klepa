@@ -28,6 +28,7 @@ import stat
 import time
 from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -39,6 +40,7 @@ from ..events import EventLog
 from ..keys import ensure_private_dir
 from ..knowledge import Knowledge
 from ..locale import Locale
+from ..slowsends import SlowSends
 from . import asked
 from .agents import MAIN
 from .forgetsearch import SEARCH_OFF
@@ -79,7 +81,7 @@ from .runkind import INTERNAL_KINDS, RunKind, agent_of, run_kind
 from .served import clean
 from .supervisor import PROBE_BLOCK, Supervisor
 from .tools import ANSWER_MAX, Outside, Picture, ToolBox, ToolRefused, parse_call
-from .turns import JOB_PREFIX, REPLAY_PREFIX, Prompt, Turn, TurnRegistry
+from .turns import JOB_PREFIX, REPLAY_PREFIX, REPORT_SECONDS, Prompt, Turn, TurnRegistry
 from .websearch import REASONS, WEB_SEARCH, WebSearches
 
 if TYPE_CHECKING:
@@ -93,6 +95,7 @@ HABITS_MAX = 400  # the writing person's habits after Core's instruction (stage 
 _BOOT_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 _RUN_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 INTERNAL_SECONDS = 3600.0  # after this an internal run without an end counts as over (#627)
+ANSWER = "answer:"  # an answer among the slow sends (#999)
 INTERNAL_KEEP = 200  # internal runs Core remembers until their end (#494 part C)
 _CORE_TOOL = re.compile(r"klepa__([a-z_]{1,40})")
 SEARCH_KEEP = 200  # and the runs that may search the web (#63)
@@ -101,6 +104,12 @@ SEARCH_KEEP = 200  # and the runs that may search the web (#63)
 # the run is taken as over
 ATTEMPT_SECONDS = 120.0
 ATTEMPT_CHECK_SECONDS = 5.0
+# The answer of a run Core made itself did not leave, or nobody says how its send ended (#1018, #1021).
+# OpenClaw tells the plugin of a refusal within some ten seconds, and of another failure when its own tries are over:
+# five in 23 minutes
+UNHEARD_REFUSED_SECONDS = 30.0
+UNHEARD_SECONDS = 1800.0
+UNHEARD_KEY = "sends_unheard"  # host_setting: these waits, for a Core that starts anew under the same gateway
 TABS_GRACE_SECONDS = 120.0  # a tab not bound for this long, with the gateway running, is a fault and not a start
 FINAL_KINDS = frozenset({"billing", "model"})  # and never after one of these; a refused sign-in may be renewed
 CALL_ID_MAX = 256
@@ -194,6 +203,27 @@ class BootSequence:
 SPOOL_MENDS = frozenset({"no_issued_message", "prompt_unmatched", "no_prompt_build"})
 
 
+@dataclass
+class _Out:
+    """What the plugin let out of a run's answer (#1018)."""
+
+    replies: int = 0
+    whole: bool = False  # the last reply was short enough for one message
+    answer: bool = False  # one of them was no words of failure
+    arrived: bool = False  # Telegram has one of them
+    over: bool = False  # the run ended well
+
+
+@dataclass(frozen=True)
+class _Unheard:
+    """An answer of a run Core made itself was let out, or its end said that something failed (#1018)."""
+
+    since: float  # by `mono`, for the wait
+    at: float  # by the clock, for the ledger
+    refused: bool | None  # by Telegram; None: the run's end is not known (#1021)
+    out: _Out
+
+
 class AdapterServer:
     def __init__(
         self,
@@ -239,6 +269,7 @@ class AdapterServer:
         self.notes_search_off: Callable[[str], bool] | None = None  # #627: forgetting.py's, by agent id
         self.masks: Any = None  # 1b-6: members' ids, usernames and last names to mask (host/masks.py)
         self.files: Any = None  # the turns of a member's files, which Core starts itself (host/files.py)
+        self.slow: SlowSends | None = None  # #999: an answer OpenClaw has not reported as sent yet
         self.repairs: Any = None  # #815: a conversation the provider refuses is begun anew (host/repair.py)
         self.tools = tools
         self.path = path
@@ -258,6 +289,8 @@ class AdapterServer:
         self._between: dict[str, tuple[float, dict[str, Any]]] = {}  # a failed attempt's end: when, and the message
         self._job_failures: dict[str, str] = {}  # how a job's last attempt that ended failed, until the job is over
         self._attempts: dict[str, int] = {}  # the latest attempt of each run, as the plugin counts them
+        self._out: dict[str, _Out] = {}  # what left of the newest INTERNAL_KEEP runs (#1018)
+        self._unheard: dict[str, _Unheard] = self._kept_waits()  # sends the plugin has not told of yet
 
     async def serve_forever(self, stop: asyncio.Event) -> None:
         ensure_private_dir(self.path.parent)
@@ -276,6 +309,7 @@ class AdapterServer:
             os.chmod(self.path, 0o600)
             while not stop.is_set():
                 self.settle_attempts()
+                self.settle_sends()
                 await sleep_or_stop(stop, ATTEMPT_CHECK_SECONDS)
         finally:
             # A start cut half-way leaves a socket nobody closes, which goes on answering with Core's databases closed
@@ -341,7 +375,14 @@ class AdapterServer:
         ):
             self._rejected("malformed")
             return self._reply(400, {"ok": False, "error": "malformed"})
+        before = self.boots.boot_id
         refusal = self.boots.refusal(boot_id, seq)
+        if self.boots.boot_id != before:
+            # another gateway, if it is one, tells of what the last one left to send
+            for run_id in [run_id for run_id in self._unheard if self.turns.boot_of(run_id) != boot_id]:
+                self._heard(run_id)
+            if self.slow is not None:
+                self.slow.only(ANSWER, ())  # it reports nothing of the last one's answers
         if refusal is not None:  # only a "repeat" tells the plugin's resend that Core has it (1b-2b review M1)
             self._rejected("sequence")
             return self._reply(409, {"ok": False, "error": refusal, "boot_id": boot_id, "seq": seq})
@@ -645,10 +686,16 @@ class AdapterServer:
         if probe is not None:  # the gate's model probe, which no chat of a person carries
             self.supervisor.on_model_probe_reply(probe, ok, None if ok else reason)
             return {"ok": True}
-        replied = self.turns.replied(run_id, ok)
+        out = self._out_of(run_id)
+        out.replies, out.whole = out.replies + 1, message.get("one_message") is True
+        out.answer |= ok
+        replied = self.turns.replied(run_id, out.answer)  # words of failure behind an answer do not undo it (#1021)
+        self._wait_for(run_id, out)
         kind = None if replied is None else replied[0]
         if kind not in (None, "reading"):  # OpenClaw sent it: the row is answered
             self._closed(run_id, "replied" if ok else "error")
+        if self.slow is not None and kind not in (None, "reading") and not self.turns.reply_arrived(run_id):
+            self.slow.began(ANSWER + run_id)
         if replied is not None and kind == "reading":  # its reader decides; nobody waits for it
             if self.reader is not None:
                 self.reader.on_reply(replied[1], ok, None if ok else reason)
@@ -796,6 +843,12 @@ class AdapterServer:
         if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
             return {"ok": True}  # only the run whose reply failed: never "the chat's last answer" (1b-2b re-review)
         self._between.pop(run_id, None)
+        unheard = self._unheard.get(run_id)
+        if unheard is not None and not (unheard.refused and message["success"]):  # else another part arrived
+            self._heard(run_id)
+        self._out_of(run_id).arrived |= message["success"]
+        if self.slow is not None:
+            self.slow.ended(ANSWER + run_id, through=message["success"])
         if message["success"] and self.turns.failed(run_id) and not self.turns.answered(run_id):
             self.turns.arrived_after_all(run_id)
             return {"ok": True}  # the text of a hold, which a gateway sent after its restart: the answer is to come
@@ -815,15 +868,127 @@ class AdapterServer:
         gone = message.get("topic_gone") is True and self.replay is not None and self.replay.tab_gone_under(run_id)
         if gone:
             self.turns.tab_cost(run_id)
+        self._send_failed(run_id, boot_id, refused=refused, one_message=one_message, gone=gone)
+        return {"ok": True}
+
+    def _send_failed(self, run_id: str, boot_id: str, *, refused: bool, one_message: bool, gone: bool = False) -> None:
         if gone or self.turns.nothing_arrived(run_id, boot_id, refused=refused, one_message=one_message):
             if self.turns.reopen(run_id, refused=refused, one_message=one_message) is not None:
                 self.events.log("turn_reopened", None)
-        elif self.turns.leave(run_id):
+        else:
+            self._left(run_id)
+
+    def _left(self, run_id: str, at: float | None = None) -> None:
+        if self.turns.leave(run_id, at):
             self.events.log("answer_unsure", None)
             asked = self.turns.asked(run_id)
             if asked is not None and self.run_ended is not None:  # no other answer comes that Core's lines could follow
                 self.run_ended(*asked)
-        return {"ok": True}
+
+    def _out_of(self, run_id: str) -> _Out:
+        if run_id in self._unheard:
+            return self._unheard[run_id].out
+        out = self._out.setdefault(run_id, _Out())
+        while len(self._out) > INTERNAL_KEEP:
+            self._out.pop(next(iter(self._out)))
+        return out
+
+    def _wait_for(self, run_id: str, out: _Out) -> None:
+        """#1021: an answer of a run Core made itself was let out. Its end tells how the send went, but not to a Core
+        that started since, nor when the call timed out; and the plugin may not tell either (#1018)."""
+        if not run_id.startswith(REPLAY_PREFIX) or out.over:
+            return
+        if self.turns.reply_arrived(run_id) or self.turns.send_failed(run_id):
+            return  # this report came late
+        known = self._unheard.get(run_id)
+        if known is None or known.refused is None:
+            self._unheard[run_id] = _Unheard(self.mono(), self.turns.clock(), None, out)
+        self._keep_waits()
+
+    def _heard(self, run_id: str) -> None:
+        if self._unheard.pop(run_id, None) is not None:
+            self._keep_waits()
+
+    def _keep_waits(self) -> None:
+        kept = {
+            run_id: [wait.at, wait.refused, wait.out.replies, wait.out.whole, wait.out.answer, wait.out.arrived]
+            for run_id, wait in self._unheard.items()
+        }
+        with contextlib.suppress(sqlite3.Error):  # this Core has them, and the plugin's message is not to come again
+            if kept:
+                self.turns.conn.execute(
+                    "INSERT INTO host_setting(key, value) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (UNHEARD_KEY, json.dumps(kept)),
+                )
+            else:
+                self.turns.conn.execute("DELETE FROM host_setting WHERE key = ?", (UNHEARD_KEY,))
+
+    def _kept_waits(self) -> dict[str, _Unheard]:
+        """What the Core before this one waited for. Not an answer let out so long ago that the plugin may have given up
+        saying it arrived."""
+        row = self.turns.conn.execute("SELECT value FROM host_setting WHERE key = ?", (UNHEARD_KEY,)).fetchone()
+        now, clock = self.mono(), self.turns.clock()
+        try:
+            kept = {} if row is None else json.loads(row[0])
+            return {
+                str(run_id): _Unheard(
+                    now - max(0.0, clock - at),
+                    at,
+                    refused,
+                    _Out(int(replies), bool(whole), bool(answer), bool(arrived)),
+                )
+                for run_id, (at, refused, replies, whole, answer, arrived) in kept.items()
+                if refused is not None or clock - at <= REPORT_SECONDS
+            }
+        except (ValueError, TypeError, AttributeError):
+            log.warning("the waits for unheard sends could not be read")
+            return {}
+
+    def answer_left(self, run_id: str) -> None:
+        """A run Core made itself ended well: its answer was sent, or there was none."""
+        self._out_of(run_id).over = True
+        self._heard(run_id)
+
+    def send_ended(self, run_id: str, *, refused: bool) -> None:
+        """#1018: a run Core made itself ended with an error, which may be that its answer did not leave; `refused`:
+        Telegram did not take it. What the plugin says of the send counts. But OpenClaw's delivery queue may fall
+        silent, and then it tells of no send any more: Core waits for so long only (`settle_sends`)."""
+        if self.turns.send_failed(run_id):
+            self._heard(run_id)  # known, and acted on
+            return
+        self._unheard[run_id] = _Unheard(self.mono(), self.turns.clock(), refused, self._out_of(run_id))
+        self._keep_waits()
+
+    def settle_sends(self) -> None:
+        """A failed send the plugin did not tell of in time is taken as if it had: refused in one message, the answer is
+        made again; else the person may have it, or a part, and is told so. So is one of which nobody told how it ended.
+        An error of a run whose answer arrived was of no send. One that let no answer out has nothing on its way: when
+        its end closed the message all the same, that is open again (#1021)."""
+        if self.boots.boot_id is None:
+            return  # started anew: another gateway may run by now
+        now = self.mono()
+        for run_id, failed in list(self._unheard.items()):
+            out = failed.out
+            nothing = failed.refused is False and out.replies == 0
+            if now - failed.since < (UNHEARD_REFUSED_SECONDS if failed.refused or nothing else UNHEARD_SECONDS):
+                continue
+            self._heard(run_id)
+            if not failed.refused and out.arrived:
+                continue
+            try:
+                if nothing:
+                    if self.turns.closed_for_nothing(run_id):
+                        self.turns.reopen(run_id, refused=True)
+                        self.events.log("turn_reopened", None)
+                    continue
+                self.events.log("send_unheard", {"refused": failed.refused is True})
+                if failed.refused and out.replies == 1 and out.whole:  # of several messages the first may have arrived
+                    self._send_failed(run_id, self.boots.boot_id or "", refused=True, one_message=True)
+                else:
+                    self._left(run_id, failed.at)
+            except Exception:  # one run's trouble must not end the link
+                log.exception("settling a run's send failed")
 
     def tab_gone(self, run_id: str, chat: int, thread: int | None) -> None:
         """#719: the answer of a run Core made itself went to a tab of Klepa's that is gone. OpenClaw tries again there,

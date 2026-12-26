@@ -21,7 +21,7 @@ import tarfile
 import zipfile
 from collections import Counter
 from collections.abc import Iterator
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from typing import IO, cast
 
 MAX_ENTRIES = 10_000  # listed
@@ -142,8 +142,8 @@ def _tar(path: str) -> tuple[str, Iterator[_Entry], bool]:
                 archive.members.clear()  # type: ignore[attr-defined]  # tarfile keeps every member it saw
                 if not info.isfile():
                     continue
-                try:
-                    when: date | None = datetime.fromtimestamp(info.mtime, UTC).date() if info.mtime > 0 else None
+                try:  # by the Mac's clock, as a zip keeps it (#1040)
+                    when: date | None = datetime.fromtimestamp(info.mtime).date() if info.mtime > 0 else None
                 except (OverflowError, ValueError, OSError):
                     when = None
                 yield _Entry(info.name, info.size, when)

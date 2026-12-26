@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Mapping
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 
 from . import payments
 from .db import transaction
@@ -165,7 +165,7 @@ def paid_since(conn: sqlite3.Connection, effect: sqlite3.Row) -> str | None:
     item, row = effect["item_id"], effect["row_id"]
     if row is None:
         first = conn.execute(
-            "SELECT id FROM due_period WHERE item_id = ? AND state != 'dropped' ORDER BY cycle LIMIT 1", (item,)
+            "SELECT id FROM due_period WHERE item_id = ? AND state != 'dropped' ORDER BY id LIMIT 1", (item,)
         ).fetchone()
         row = None if first is None else first["id"]
     if conn.execute(
@@ -195,7 +195,9 @@ def _visible(conn: sqlite3.Connection, person: str, item: sqlite3.Row) -> bool:
     return item_visible(conn, person, item)
 
 
-def _item_lines(conn: sqlite3.Connection, item: sqlite3.Row, names: Mapping[str, str], indent: str) -> list[str]:
+def _item_lines(
+    conn: sqlite3.Connection, item: sqlite3.Row, names: Mapping[str, str], indent: str, zone: tzinfo
+) -> list[str]:
     """An item, its periods (open ones and the last three paid, with who and when) and its reminders."""
     when = item["on_date"] or "no date"
     rule = f", repeats {item['rule']}" if item["rule"] and '"once"' not in str(item["rule"]) else ""
@@ -218,7 +220,7 @@ def _item_lines(conn: sqlite3.Connection, item: sqlite3.Row, names: Mapping[str,
                 (item["id"], row["cycle"]),
             ).fetchone()
             who = "" if done is None else f" by {names.get(str(done['done_by']), done['done_by'])}"
-            day = "" if done is None else f" on {datetime.fromtimestamp(float(done['done_at']), UTC).date()}"
+            day = "" if done is None else f" on {datetime.fromtimestamp(float(done['done_at']), zone).date()}"
             line += f" paid{who}{day}"
         else:
             line += " open"
@@ -266,7 +268,9 @@ def _words_sent(conn: sqlite3.Connection, record: sqlite3.Row, names: Mapping[st
     return list(words)[-_WORDS_SHOWN:]
 
 
-def filing_text(conn: sqlite3.Connection, extraction_id: int, names: Mapping[str, str], today: date) -> str:
+def filing_text(
+    conn: sqlite3.Connection, extraction_id: int, names: Mapping[str, str], today: date, zone: tzinfo
+) -> str:
     """The message of a record's filing turn: the record, the words sent with it (#727) and all its current facts with
     their quotes; the open things its sender sees in the record's space (and the family's, whose bills a personal
     receipt may close), each with its items, their periods and reminders and its cancelled items; the loose items the
@@ -316,7 +320,7 @@ def filing_text(conn: sqlite3.Connection, extraction_id: int, names: Mapping[str
             f"SELECT * FROM item WHERE matter_id = ? AND {_SHOWN} ORDER BY on_date, id",
             (matter["id"], since),
         ):
-            lines += _item_lines(conn, item, names, "  ")
+            lines += _item_lines(conn, item, names, "  ", zone)
         for linked in conn.execute(
             "SELECT evidence_id FROM matter_record WHERE matter_id = ? AND evidence_id != ? AND added_at >= ? "
             "ORDER BY added_at DESC LIMIT ?",
@@ -345,16 +349,16 @@ def filing_text(conn: sqlite3.Connection, extraction_id: int, names: Mapping[str
         if _visible(conn, sender, item)
     ]
     for item in loose:
-        lines += _item_lines(conn, item, names, "")
+        lines += _item_lines(conn, item, names, "", zone)
     if not loose:
         lines.append("- none")
-    lines += _same_sum_lines(conn, str(row["id"]), sender, spaces, today)
+    lines += _same_sum_lines(conn, str(row["id"]), sender, spaces, today, zone)
     lines += ["", "The family: " + ", ".join(names.values()) + "."]
     return "\n".join(lines)
 
 
 def _same_sum_lines(
-    conn: sqlite3.Connection, record: str, sender: str, spaces: tuple[str, ...], today: date
+    conn: sqlite3.Connection, record: str, sender: str, spaces: tuple[str, ...], today: date, zone: tzinfo
 ) -> list[str]:
     """The open periods whose bill has a sum of this record (#851), with what is known of that bill: the things above
     show five facts of a linked record, and its total may not be among them. Beside them, those of the same bills
@@ -377,7 +381,7 @@ def _same_sum_lines(
     paid = {
         int(
             row["period"]
-        ): f"p{row['period']} ({known or 'no sum known'}) on {datetime.fromtimestamp(marked, UTC).date()}"
+        ): f"p{row['period']} ({known or 'no sum known'}) on {datetime.fromtimestamp(marked, zone).date()}"
         for one in found
         for row, known, marked in payments.paid_alike(conn, one)
         if row["space_id"] in spaces and _visible(conn, sender, row)

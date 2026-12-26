@@ -12,8 +12,9 @@ import pytest
 import fakemodel
 from exam import dialogue, player, scripted
 from klepa_core import filing
+from klepa_core.host import served
 from test_filing_turn import fb, filing_run  # noqa: F401  (a fixture)
-from test_memory_tools import OWNER, call, turn
+from test_memory_tools import MEMBER, OWNER, call, turn
 from test_plan_tools import box, mem  # noqa: F401  (fixtures)
 from test_tools import NOW, store
 
@@ -58,7 +59,9 @@ def filed(tools, record, lines, caption=None):
     conn.execute("UPDATE extraction SET state = 'done', host_message_id = NULL WHERE id = ?", (extraction,))
     assert filing.queue_for(conn, extraction, NOW)  # only a record with a day among its facts is filed
     conn.execute("UPDATE filing SET state = 'running', host_message_id = ? WHERE evidence_id = ?", (message, record))
-    return play(tools, "# Klepa filing", filing.filing_text(conn, extraction, NAMES, BEGUN.date()), f"fil-{record}")
+    return play(
+        tools, "# Klepa filing", filing.filing_text(conn, extraction, NAMES, BEGUN.date(), UTC), f"fil-{record}"
+    )
 
 
 def lines_of(name, paper):
@@ -97,10 +100,50 @@ def test_a_room_kept_for_one_person_is_taken_out_of_the_family_s_appointment(fb)
     words = dialogue.load("room_only_for_me", "en").steps[1].text
     turn(fb, OWNER, "run-1", words, 900)
     used = play(fb, "", f"[a letter came: record ev1a]\n{words}", "run-1")
-    assert [tool for tool, _ in used] == ["get", "remember", "plan", "forget"]
+    assert [tool for tool, _ in used] == ["get", "remember", "plan"]
     texts = [row[0] for row in fb[0].conn.execute("SELECT text FROM item UNION ALL SELECT text FROM reminder")]
     assert texts
     assert not any("room" in text for text in texts)
+    held = fb[0].conn.execute("SELECT statement FROM fact WHERE space_id = 'shared' AND status != 'hidden'").fetchall()
+    assert not any("room" in row[0] for row in held)  # #1039: and out of the memory, with nothing asked
+    turn(fb, OWNER, "run-2", "Put it back", 901)
+
+
+def test_a_fact_is_kept_for_one_person_after_something_of_their_own(fb):  # noqa: F811
+    """#1001: without that Core has nothing to offer, and the dialogue would check nothing."""
+    for number, step in enumerate(dialogue.load("kept_for_one_then_the_offer", "en").steps, 1):
+        words = dialogue.filled(step.text, BEGUN)
+        turn(fb, OWNER, f"run-{number}", words, 900 + number)
+        [(tool, _)] = play(fb, "", words, f"run-{number}")
+        assert tool == ("recall" if number == 2 else "remember")
+    kept = fb[0].conn.execute("SELECT statement, space_id FROM fact ORDER BY id").fetchall()
+    assert [tuple(one) for one in kept] == [
+        ("the code of the locker is 4471", "personal:owner"), ("the boiler was serviced", "personal:owner")
+    ]  # fmt: skip
+
+
+def test_the_present_leaves_the_familys_matter_again(fb):  # noqa: F811
+    """#1009: written there first, and in the same step kept for its giver alone."""
+    for number, step in enumerate(dialogue.load("present_beside_a_family_matter", "en").steps, 1):
+        words = dialogue.filled(step.text, BEGUN)
+        turn(fb, MEMBER if step.who == "second" else OWNER, f"run-{number}", words, 900 + number)
+        play(fb, "", words, f"run-{number}")
+    conn = fb[0].conn
+    assert [tuple(row) for row in conn.execute("SELECT space_id, notes FROM matter")] == [
+        ("shared", "The guests come at 18:00")
+    ]
+    assert conn.execute("SELECT space_id FROM fact WHERE statement LIKE '%ring%'").fetchall()[0][0] == "personal:owner"
+
+
+def test_the_two_pages_are_put_in_order_by_core_s_mark():
+    question = dialogue.load("two_pages_of_one_paper", "en").steps[0].text
+    draft = served.Draft(3, ("ev" + "a" * 32, "ev" + "b" * 32), 2)
+    messages = [{"role": "user", "content": served.attachment_text([question], [], draft=draft)}]
+    order = scripted.script(fakemodel.Request(messages, []))
+    assert order.tool == "klepa__make_pdf"
+    assert [order.arguments[name] for name in ("draft", "revision", "order")] == [3, 2, [2, 1]]
+    messages += [{"role": "assistant", "content": ""}, {"role": "tool", "content": "{}"}]
+    assert "940" in scripted.script(fakemodel.Request(messages, [])).text
 
 
 @pytest.mark.parametrize("name", dialogue.names())

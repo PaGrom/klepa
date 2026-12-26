@@ -32,8 +32,8 @@ from . import gatewaycall
 from .intake import JOIN_SECONDS
 from .ledger import LOOKBACK_SECONDS
 from .queue import PART_STRIDE, HostQueue, late
-from .replay import ENDED_GRACE_SECONDS, REPORT_SECONDS, RESUME_WINDOW_SECONDS, turn_params
-from .turns import REPLAY_PREFIX, TurnRegistry
+from .replay import ENDED_GRACE_SECONDS, RESUME_WINDOW_SECONDS, turn_params
+from .turns import REPLAY_PREFIX, REPORT_SECONDS, TurnRegistry
 
 log = logging.getLogger(__name__)
 

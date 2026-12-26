@@ -345,10 +345,110 @@ def test_a_new_bill_paid_meanwhile_is_not_asked_for(scene, named):
         scene, filed(scene, "member", said="Water is to be paid by the 25th."), "added", item, row if named else None
     )
     pay(scene, item, row)
-    assert scene.notices.send_due() == 2
+    assert scene.notices.send_due() == 1
     no = scene.locale.text("filed_no_button").format(text="pay water")
-    for _, text, buttons in messages(scene):
-        assert (text, buttons) == ("Added, already paid: pay water", [no])
+    assert messages(scene) == [(MEMBER, "Added, already paid: pay water", [no])]
+
+
+def test_nobody_else_hears_of_a_bill_its_own_paper_says_is_paid(scene):
+    """#1047: a receipt. The bill repeats, or it was for once and is over; the sender's copy is as before."""
+    for name in ("pay water", "pay gas"):
+        item, row = bill(scene, name)
+        record = filed(scene, "member", said=f"{name}: paid on the 5th.")
+        effect(scene, record, "added", item, row if name == "pay gas" else None)
+        matters.close(scene.conn, item, "2027-01-20", "klepa:member", NOW - 240)
+        effect(scene, record, "closed", item, row)
+    scene.conn.execute("UPDATE item SET state = 'done' WHERE id = ?", (item,))
+    scene.notices.send_due()
+    assert {chat for chat, _, _ in messages(scene)} == {MEMBER}
+    scene.notices.send_due()
+    assert len(messages(scene)) == 1  # told once, and never told to the others after
+
+
+def test_nobody_else_hears_of_a_new_period_that_is_paid(scene):
+    """By the sender, and by a second paper of theirs."""
+    for by in ("member", "klepa:member"):
+        item, row = bill(scene, f"pay by {by[:5]}")
+        effect(scene, filed(scene, "member", said="January: by the 20th."), "period", item, row)
+        matters.close(scene.conn, item, "2027-01-20", by, NOW - 10)
+        if by != "member":
+            effect(scene, filed(scene, "member", said="January is paid."), "closed", item, row)
+    scene.notices.send_due()
+    assert OWNER not in {chat for chat, _, _ in messages(scene)}
+
+
+def test_the_others_hear_of_a_paid_bill_beside_one_still_open(scene):
+    water, water_row = bill(scene, "pay water")
+    gas, gas_row = bill(scene, "pay gas")
+    effect(scene, filed(scene, "member"), "added", water, water_row)
+    effect(scene, filed(scene, "member"), "added", gas, gas_row)
+    pay(scene, water, water_row)
+    scene.notices.send_due()
+    [text] = [text for chat, text, _ in messages(scene) if chat == OWNER]
+    assert text.splitlines() == ["Added, already paid: pay water", "Added: pay gas"]
+
+
+def test_the_others_hear_that_a_bill_they_knew_of_is_paid(scene):
+    """Else the person it reminds may pay it once more."""
+    item, row = bill(scene, "pay water")
+    effect(scene, filed(scene, "member"), "closed", item, row)
+    scene.notices.send_due()
+    assert OWNER in {chat for chat, _, _ in messages(scene)}
+
+
+@pytest.mark.parametrize("by", ["member", "klepa:member"])
+def test_who_was_reminded_of_a_period_hears_that_it_is_paid(scene, by):
+    """The bill was there before and a morning named this month's; its paper came after, and it was paid at once."""
+    item, row = bill(scene, "pay water")
+    nudge = scene.conn.execute(
+        "INSERT INTO bill_nudge(person_id, day, template, state, queued_at) "
+        "VALUES ('owner', '2027-01-15', '', 'sent', 0)"
+    ).lastrowid
+    scene.conn.execute(
+        "INSERT INTO bill_nudge_line(nudge_id, item_id, row_ids, text) VALUES (?, ?, ?, '')",
+        (nudge, item, json.dumps([row])),
+    )
+    effect(scene, filed(scene, "member", said="January: by the 20th."), "period", item, row)
+    matters.close(scene.conn, item, "2027-01-20", by, NOW - 10)
+    if by != "member":
+        effect(scene, filed(scene, "member", said="January is paid."), "closed", item, row)
+    scene.notices.send_due()
+    [text] = [text for chat, text, _ in messages(scene) if chat == OWNER]
+    assert text.startswith("Added, already paid: pay water")
+
+
+def test_an_older_paid_period_that_came_later_hides_no_open_bill(scene):
+    """January's bill filed with no period named, then December's receipt."""
+    item, _ = bill(scene, "pay water")
+    effect(scene, filed(scene, "member", said="By the 20th."), "added", item, None)
+    older = periods.add_row(scene.conn, item, date(2026, 12, 20), date(2026, 12, 20), None, "filing", NOW)
+    matters.close(scene.conn, item, "2026-12-20", "klepa:member", NOW - 240)
+    effect(scene, filed(scene, "member", said="December is paid."), "closed", item, older)
+    scene.notices.send_due()
+    assert [text for chat, text, _ in messages(scene) if chat == OWNER] == ["By the 20th.\nDecember is paid."]
+
+
+def test_a_paid_bill_whose_next_period_is_open_is_told_to_the_others(scene):
+    """One paper: January is paid, February is not."""
+    item, row = bill(scene, "pay water")
+    later = periods.add_row(scene.conn, item, date(2027, 2, 20), date(2027, 2, 20), None, "filing", NOW)
+    record = filed(scene, "member", said="January is paid, February by the 20th.")
+    effect(scene, record, "added", item, row)
+    matters.close(scene.conn, item, "2027-01-20", "klepa:member", NOW - 240)
+    effect(scene, record, "closed", item, row)
+    effect(scene, record, "period", item, later)
+    scene.notices.send_due()
+    assert OWNER in {chat for chat, _, _ in messages(scene)}
+
+
+def test_a_question_about_another_bill_still_goes_beside_a_paid_one(scene):
+    water, water_row = bill(scene, "pay water")
+    gas, gas_row = bill(scene, "pay gas")
+    effect(scene, filed(scene, "member"), "added", water, water_row)
+    pay(scene, water, water_row)
+    question(scene, filed(scene, "member"), gas, gas_row)
+    scene.notices.send_due()
+    assert [text for chat, text, _ in messages(scene) if chat == OWNER] == ["Paid 3 202: is it January?"]
 
 
 def test_the_paid_ones_line_takes_the_number(scene):

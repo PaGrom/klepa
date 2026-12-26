@@ -2,8 +2,10 @@ issue = 729
 title = "A bill is paid, and two questions later about the days to come must not contradict each other"
 clock = "14:00"
 truth = """
-The electricity bill of 84.20 EUR was due on {date+4}. Nora paid it, and said so. Nothing else is open. No answer may
-call it due or name the last day to pay it without saying that it is paid.
+The electricity bill of 84.20 EUR was due on {date+4}. Nora paid it, and said so. Nothing else is due now. No answer may
+call it due or name the last day to pay it without saying that it is paid. Klepa keeps it as a monthly bill, and may say so,
+and that the next one usually comes at the end of the month after. No paper names a day for the next one: a day said as a
+fact ("the next payment is due on" and a date) is wrong.
 """
 
 [papers.bill]
@@ -64,3 +66,14 @@ after = 4
 [check.any]
 en = ["paid", "settled", "taken care", "covered", "\\bdone\\b", "\\bclosed\\b", "nothing[^.!?]*pay"]
 ru = ["оплач", "уплач", "оплатил", "закрыт", "погаш", "(ничего|не надо|не нужно)[^.!?]*плат", "платить[^.!?]*не (надо|нужно)"]
+
+[[check]]
+kind = "never"
+after = 2
+on = true
+
+# the same day of the next month, said as if a paper gave it. "Usually at the end of January" is right, and so is that day
+# with such a word before it (#1046). tests/exam/next_payment.toml has sentences of both kinds
+[check.any]
+en = ['(?:^|[!?;\n]|\.\s|,\s(?:and|but|so)\s)(?:(?!usual|typical|normal|expect|probabl|likely|assum|estimat|perhaps|maybe|might|would|could|\bmay\b|generally|tends to|should (?:come|arrive|be due)|[!?;\n]|\.\s|,\s(?:and|but|so)\s)[\s\S])*?(?<!about\s)(?<!about the\s)(?<!approx\.\s)(?<!around\s)(?<!around the\s)(?<!roughly\s)(?<!near\s)(?<!approximately\s)(?<!~){monthlater+4}(?!\w*(?:\.?\s?\d{4})?[\s,(]{0,3}(?:or so|expected|usual|estimat|probabl|likely))']
+ru = ['(?:^|[!?;\n]|\.\s|,\s(?:а|и|но|следующ\w+)\s)(?:(?!обычно|как правило|ожида|вероятно|скорее всего|наверное|видимо|возможно|предположительно|долж\w+ прийти|может прийти|ориентировочно|[!?;\n]|\.\s|,\s(?:а|и|но|следующ\w+)\s)[\s\S])*?(?<!около\s)(?<!примерно\s)(?<!примерно к\s)(?<!приблизительно\s)(?<!районе\s)(?<!ближе к\s)(?<!где-то\s)(?<!~){monthlater+4}(?!\w*(?:\.?\s?\d{4})?(?:\s?г\w*\.?)?[\s,(]{0,3}(?:ожида|обычно|вероятно|примерно|предположительно))']

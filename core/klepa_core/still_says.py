@@ -6,12 +6,14 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import unicodedata
 from collections.abc import Collection
 from datetime import date
 
+from .called import called
 from .kept import names_day
 from .knowledge import TELLING_DIGITS, Said, _backs, normalize, of_its_record
-from .locale import common_words, day_glue, month_words, weekday_words
+from .locale import common_words, day_glue, little_words, month_words, weekday_words
 from .matters import household_bill, item_visible
 from .originals import stems
 
@@ -78,6 +80,140 @@ def tells(text: str, fact: Said) -> bool:
     if (fact.kind or "").startswith("date"):
         return _within(fact.quote, text)
     return _says(text, fact, linked=False) or _called_so(text, fact)
+
+
+def gives_away(
+    text: str, before: str, fact: Said, names: Collection[str], *, day: date | None = None, known: Collection[date] = ()
+) -> list[str]:
+    """#1009: what in a new text tells a fact that is kept for one person alone, as it stands there; nothing when it
+    tells none of it. What the readers have in `before` gives nothing away, nor a day `known` to them, nor the
+    members' names. A miss shows a secret and a false hit costs another word, so one telling word is enough; but a day
+    (also the thing's own, `day`) or a number of few digits is many things', and counts only beside a word of the
+    fact."""
+    dated = (fact.kind or "").startswith("date")
+    own = "\n".join((fact.statement, fact.quote, "" if dated else fact.value or ""))
+    its = [
+        low
+        for part in own.split("\n")
+        for word, low in _telling(part, names)
+        if len(low) > 2 or (word.isupper() and not (part.isupper() and " " in part.strip()))  # "a TV", but not "of"
+    ]
+    old, now = ([low for _, low in _telling(one, names)] for one in (before, text))
+    found = [
+        word for word in now
+        if any(_one_word(word, one) for one in its) and not any(_one_word(word, one) for one in old)
+    ]  # fmt: skip
+    (kept, years), (had, years_had), (long, years_now) = (_long_numbers(one) for one in (own, before, text))
+    kept, years = ([one for one in some if not (dated and len(one) == 4)] for some in (kept, years))
+    numbers = [
+        one for one in long
+        if any(_one_number(one, its_own) for its_own in kept) and not any(_one_number(one, other) for other in had)
+    ]  # fmt: skip
+    found += [one for one in numbers if not any(one != other and one in other for other in numbers)]
+
+    def new(value: str, kind: str | None = None) -> bool:
+        return _backs(text, kind, value) and not _backs(before, kind, value)
+
+    if any(_one_word(word, one) for word in (*old, *now) for one in its):
+        on = _iso(fact.value) if dated else None
+        few = " ".join(one for one in _figures(fact.quote).split() if sum(ch.isdigit() for ch in one) < TELLING_DIGITS)
+        if day is not None and day not in known and not names_day(before, day):
+            found += [day.isoformat()] if day == on or names_day(f"{fact.statement}\n{fact.quote}", day) else []
+        if on is not None:
+            told = names_day(text, on) and not names_day(before, on) and on not in known
+            found += [on.isoformat()] if told else []
+        elif fact.value is not None and 0 < sum(ch.isdigit() for ch in fact.value) < TELLING_DIGITS:
+            found += [fact.value] if new(fact.value, fact.kind) else []
+        elif few and new(few):
+            found.append(few)
+        found += [one for one in years_now if one in years and one not in years_had]
+    if not found and re.search(r"[^\W\d_]{3}", fact.quote) and _within(fact.quote, text):
+        found += [] if _within(fact.quote, before) else [fact.quote]
+    return list(dict.fromkeys(found))
+
+
+def says_all(statement: str, known: str) -> bool:
+    """#1009: whether what is known says every word and number of a statement, a "not", a name and an hour too: whoever
+    calls news known loses it, and a wrong no costs a second copy."""
+    said, its = ({word.lstrip("0") for word in _WORD.findall(normalize(one))} for one in (statement, known))
+    return said <= its
+
+
+_DAY, _MONTH = r"(?:0?[1-9]|[12]\d|3[01])", r"(?:0?[1-9]|1[0-2])"
+_A_DATE = re.compile(
+    rf"(?<![\d.:])(?:\d{{4}}-\d\d-\d\d|{_DAY}([./-]){_MONTH}\1(?:\d{{4}}|\d\d)|{_MONTH}([./-]){_DAY}\2(?:\d{{4}}|\d\d)"
+    r"|(?:[01]?\d|2[0-3])[:.][0-5]\d)(?![\d.:]*\d)"
+)
+_A_RUN = re.compile(
+    r"\d+(?:(?:[ \u00a0\u202f/()-]{1,3}|\.(?=\d\d)|,(?=\d{3}(?!\d)))\d+)*"
+)  # "064 123 45 67", "120.000"
+_A_YEAR = re.compile(r"20[2-4]\d")  # "Taxes 2027"; one long gone may as well be a code, or tell when somebody was born
+
+
+def _long_numbers(text: str) -> tuple[list[str], list[str]]:
+    """The numbers of four digits or more, each group of them and all that stand together, without the days and the
+    hours; and those that may be a year of now, which are many things'."""
+    months, long, years = month_words().keys(), list[str](), list[str]()
+    text = _A_DATE.sub("|", text)
+    text = re.sub(r"(?<!\d)(?<!\d )(\d{1,2}) (?=(?:19|20)\d\d\b)", r"\1|", text)  # "February 20 2027"
+    for run in _A_RUN.finditer(text):
+        groups = re.findall(r"\d+", run[0])
+        whole = [] if len(groups) == 2 and max(map(len, groups)) < 3 else ["".join(groups)]  # "10-12"
+        before = _WORD.findall(normalize(text[: run.start()]))[-1:]
+        for one in dict.fromkeys(whole + groups):
+            if len(one) == 4 and one == groups[0] and before and before[0] in months:  # "May 2015"
+                continue
+            if len(one) >= TELLING_DIGITS:
+                (years if _A_YEAR.fullmatch(one) else long).append(one)
+    return long, years
+
+
+def _one_number(one: str, other: str) -> bool:
+    """The same number, perhaps with more before or after it: a country's code, the next number of a list."""
+    short, long = sorted((one, other), key=len)
+    return one == other or (len(short) >= 6 and (short in long or (len(short) >= 9 and short[-7:] == long[-7:])))
+
+
+def _iso(value: str | None) -> date | None:
+    try:
+        return None if value is None else date.fromisoformat(value.strip())
+    except ValueError:  # one without its year, or a day of each month
+        return None
+
+
+def _telling(text: str, names: Collection[str]) -> list[tuple[str, str]]:
+    """The words of a text that may tell something, as written and in small letters: no small one, none of a day, no
+    member's name. One of two letters is for the caller to judge; "PS5" is a word."""
+    small = common_words() | little_words() | day_glue() | month_words().keys() | weekday_words()
+    words = [(word, normalize(word)) for word in _WORD.findall(text)]
+    return [(word, low) for word, low in words if len(low) > 1 and low[0].isalpha() and low.isalnum()
+            and low not in small and not any(called(word, name) for name in names)]  # fmt: skip
+
+
+def _one_word(one: str, other: str) -> bool:
+    """One word in two forms: they begin alike and differ in an ending ("ring" and "rings", but not "car" and
+    "carpet"), or only one has the vowel before its last letter. Not by `stems`, for which "ring" and "rink" are one."""
+    if one == other:
+        return True
+    short, long = sorted((one, other), key=len)
+    if len(short) < 3 or not (one + other).isalpha():
+        return False
+    alike = next((at for at, (a, b) in enumerate(zip(one, other, strict=False)) if a != b), len(short))
+    if alike >= 3 and alike >= 0.7 * len(short) and len(long) - alike <= (2 if len(short) < 5 else 3):
+        return True
+    return _with_a_vowel(one, other) or _with_a_vowel(other, one)
+
+
+_LET_IN = ("A", "E", "I", "IE", "IO", "O")  # as Unicode calls them, in either script
+
+
+def _with_a_vowel(whole: str, bare: str) -> bool:
+    """Whether the second is the first without its ending and with a vowel let in, as many of a thing are in Slavic
+    languages; a soft sign goes then."""
+    if len(bare) < 4 or unicodedata.name(bare[-2], "").rsplit(" ", 1)[-1] not in _LET_IN:
+        return False
+    stem, let_in = whole[:-1], bare[:-2] + bare[-1]
+    return let_in in (stem, stem[:-2] + stem[-1:])
 
 
 def _figures(text: str) -> str:

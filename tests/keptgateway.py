@@ -266,10 +266,38 @@ async def turn_to_start(folder: Path = TURNS) -> AsyncIterator[Callable[[], None
 
 def tell(live: Any, model: Any) -> None:
     """What the model, Core and its gateway did, into the failed test's output, never in its failure's place."""
-    try:
+    with _telling():
         _tell(live, model)
+
+
+@contextlib.contextmanager
+def _telling() -> Iterator[None]:
+    try:
+        yield
     except Exception as exc:
         print("what the gateway did cannot be told:", repr(exc))
+
+
+@contextlib.contextmanager
+def telling_the_stop(cfg: Any, failed: bool) -> Iterator[None]:
+    """Around the end of a stand: what the gateway says from there on, when the test failed or its end does. OpenClaw
+    tells at its stop of a delivery recovery that hangs (#1018)."""
+    log_path, began = None, 0
+    with contextlib.suppress(Exception):  # no log yet: from its first line
+        log_path = reference.layout_of(cfg).gateway_log
+        began = log_path.stat().st_size
+    try:
+        yield
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        if failed:
+            with _telling():
+                assert log_path is not None
+                said = log_path.read_bytes()[began:].decode("utf-8", "replace")
+                print("the gateway's stop:")
+                _print_log(said.splitlines()[-30:])
 
 
 def _tell(live: Any, model: Any, lines: int = 60) -> None:
@@ -277,10 +305,19 @@ def _tell(live: Any, model: Any, lines: int = 60) -> None:
         print("the test's script for the model broke:", crash)
     for row in query(live.cfg, "SELECT at, kind, data FROM event_log ORDER BY id DESC LIMIT ?", lines)[::-1]:
         print(row["at"], row["kind"], row["data"][:200])
-    log_path = reference.layout_of(live.cfg).gateway_log
-    for line in (
-        log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:] if log_path.exists() else []
-    ):
+    layout = reference.layout_of(live.cfg)
+    if layout.gateway_log.exists():
+        _print_log(layout.gateway_log.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:])
+    with closing(sqlite3.connect(f"file:{layout.state_dir / 'state' / 'openclaw.sqlite'}?mode=ro", uri=True)) as conn:
+        for row in conn.execute(  # its times are milliseconds since 1970; never the text itself
+            "SELECT id, status, recovery_state, retry_count, enqueued_at, last_attempt_at, updated_at "
+            "FROM delivery_queue_entries ORDER BY enqueued_at DESC LIMIT 10"
+        ):
+            print("in OpenClaw's delivery queue:", *row)
+
+
+def _print_log(lines: list[str]) -> None:
+    for line in lines:
         with contextlib.suppress(ValueError):
             record = json.loads(line)
             said = " ".join(str(value) for name, value in record.items() if name.isdigit())

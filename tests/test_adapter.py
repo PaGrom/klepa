@@ -17,7 +17,10 @@ from klepa_core.events import EventLog
 from klepa_core.host.adapter import (
     ATTEMPT_SECONDS,
     REPLAYED_SENDER,
+    SIGNATURE_HEADER,
     TABS_GRACE_SECONDS,
+    UNHEARD_REFUSED_SECONDS,
+    UNHEARD_SECONDS,
     AdapterServer,
     BootSequence,
     sign_body,
@@ -29,7 +32,8 @@ from klepa_core.host.matter_tools import SAID_DONE_ITEM
 from klepa_core.host.queue import HostQueue, text_digest
 from klepa_core.host.supervisor import PROBE_BLOCK, HostTiming
 from klepa_core.host.tools import ToolBox, signature
-from klepa_core.host.turns import TurnRegistry
+from klepa_core.host.turns import REPORT_SECONDS, TurnRegistry
+from klepa_core.slowsends import LATE_SECONDS, SlowSends
 
 KEY = b"k" * 32
 
@@ -196,6 +200,39 @@ async def test_a_failed_turn_of_a_person_alerts_the_owner_and_a_blocked_one_does
         ("host_model_auth", {"reason": "auth"}),
     ]
     assert conn.execute("SELECT succeeded FROM host_run WHERE run_id='run-1'").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("sent_first", [False, True])
+async def test_an_answer_not_reported_as_sent_is_a_slow_send(server, sent_first):
+    """#999. OpenClaw's two reports of an answer may come in either order."""
+    adapter_server, adapter, conn, journal = server
+    now = [1000.0]
+    adapter_server.slow = slow = SlowSends(EventLog(conn), clock=lambda: now[0])
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    if sent_first:
+        await adapter.send("turn_sent", run_id="run-1", success=True)
+    await adapter.turn_reply("run-1")
+    now[0] += LATE_SECONDS
+    slow.look()
+    assert slow.shown is not sent_first
+    await adapter.send("turn_sent", run_id="run-1", success=True)
+    slow.look()
+    assert not slow.shown
+
+
+async def test_a_gateway_that_starts_anew_reports_no_old_answers(server):
+    adapter_server, adapter, conn, journal = server
+    now = [1000.0]
+    adapter_server.slow = slow = SlowSends(EventLog(conn), clock=lambda: now[0])
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.turn_reply("run-1")
+    adapter.restart()
+    await adapter.heartbeat()
+    now[0] += LATE_SECONDS
+    slow.look()
+    assert not slow.shown
 
 
 async def test_a_model_gone_in_a_persons_turn_asks_the_owner_to_pick_one(server):
@@ -834,6 +871,400 @@ async def test_core_knows_of_a_refusal_from_the_end_of_its_own_run(channel):
     adapter_server.turns.send_refused("run-1")
     await adapter.send("turn_sent", run_id="run-1", success=False, one_message=True)
     assert not answered(conn, row)
+
+
+async def core_run_ends(channel, *replies, refused):
+    """The answer of a run Core made itself was let out, and the run's end says that its send failed. None: not yet."""
+    adapter_server, adapter, conn, journal = channel
+    now = [1000.0]
+    adapter_server.mono = lambda: now[0]
+    row = channel_row(adapter_server, journal, 1, 10, "hi")
+    run = f"replay-{row}"
+    await adapter.heartbeat()  # its gateway lives
+    adapter_server.turns.preregister(run, adapter.boot_id, row)
+    conn.execute("UPDATE host_message SET replayed_at = 5")
+    for one_message in replies:
+        await adapter.send("turn_reply", run_id=run, error=False, one_message=one_message)
+    if refused is not None:
+        adapter_server.send_ended(run, refused=refused)
+    return row, run, now
+
+
+def replay_due(conn, row):
+    """Neither answered, nor made again already."""
+    return tuple(conn.execute("SELECT answered_at, replayed_at FROM host_message WHERE id = ?", (row,)).fetchone())
+
+
+async def test_a_refusal_the_plugin_never_tells_of_is_acted_on(channel):
+    """#1018: OpenClaw's delivery queue may go blind, and then tells of no send."""
+    adapter_server, adapter, conn, _ = channel
+    row, run, now = await core_run_ends(channel, True, refused=True)
+    now[0] += UNHEARD_REFUSED_SECONDS - 1
+    adapter_server.settle_sends()
+    assert answered(conn, row)
+    now[0] += 1
+    adapter_server.settle_sends()
+    assert replay_due(conn, row) == (None, None)
+    conn.execute("UPDATE host_message SET answered_at = 9, replayed_at = 9")  # its second run answered
+    adapter_server.settle_sends()
+    await adapter.send("turn_sent", run_id=run, success=False, one_message=True)  # OpenClaw's word comes after all
+    assert replay_due(conn, row) == (9, 9)
+    assert EventLog(conn).kinds().count("turn_reopened") == 1
+
+
+async def test_so_is_the_second_and_the_person_is_told_now(channel):
+    adapter_server, adapter, conn, _ = channel
+    row, run, now = await core_run_ends(channel, True, refused=True)
+    now[0] += UNHEARD_REFUSED_SECONDS
+    adapter_server.settle_sends()
+    adapter_server.turns.preregister(f"{run}-again", adapter.boot_id, row)
+    conn.execute("UPDATE host_message SET replayed_at = 9")
+    await adapter.send("turn_reply", run_id=f"{run}-again", error=False, one_message=True)
+    adapter_server.send_ended(f"{run}-again", refused=True)
+    now[0] += UNHEARD_REFUSED_SECONDS
+    adapter_server.settle_sends()
+    assert replay_due(conn, row) == (None, 0)  # 0: `Replay.gone`
+
+
+@pytest.mark.parametrize("replies", [(False,), (True, True)])
+async def test_an_unheard_refusal_of_an_answer_in_parts_is_no_second_answer(channel, replies):
+    """A part of it may have arrived: the person gets the one line of #922."""
+    adapter_server, _, conn, _ = channel
+    row, _, now = await core_run_ends(channel, *replies, refused=True)
+    now[0] += UNHEARD_REFUSED_SECONDS
+    adapter_server.settle_sends()
+    assert answered(conn, row)
+    kinds = EventLog(conn).kinds()
+    assert "answer_unsure" in kinds
+    assert "turn_reopened" not in kinds
+
+
+async def test_nor_is_a_send_that_broke_and_openclaw_has_time_for_its_own_tries(channel):
+    adapter_server, _, conn, _ = channel
+    row, _, now = await core_run_ends(channel, True, refused=False)
+    now[0] += UNHEARD_SECONDS - 1
+    adapter_server.settle_sends()
+    assert "answer_unsure" not in EventLog(conn).kinds()
+    now[0] += 1
+    adapter_server.settle_sends()
+    assert answered(conn, row)
+    kinds = EventLog(conn).kinds()
+    assert kinds.count("answer_unsure") == 1
+    assert "turn_reopened" not in kinds
+
+
+@pytest.mark.parametrize("success", [True, False])
+@pytest.mark.parametrize("before", [True, False])
+async def test_what_the_plugin_tells_counts(channel, success, before):
+    adapter_server, adapter, conn, _ = channel
+    row, run, now = await core_run_ends(channel, True, refused=None if before else not success)
+    await adapter.send("turn_sent", run_id=run, success=success, one_message=True)
+    if before:
+        adapter_server.send_ended(run, refused=not success)
+    seen = EventLog(conn).kinds()
+    conn.execute("UPDATE host_message SET answered_at = 9, replayed_at = 9")
+    now[0] += UNHEARD_SECONDS
+    adapter_server.settle_sends()
+    assert EventLog(conn).kinds() == seen
+    assert replay_due(conn, row) == (9, 9)
+
+
+async def test_core_looks_for_unheard_sends_as_long_as_it_runs(server, monkeypatch):
+    adapter_server, _, _, _ = server
+    looked = asyncio.Event()
+    monkeypatch.setattr("klepa_core.host.adapter.ATTEMPT_CHECK_SECONDS", 0.01)
+    monkeypatch.setattr(adapter_server, "settle_sends", looked.set)
+    adapter_server.path = adapter_server.path.with_name("other.sock")
+    stop = asyncio.Event()
+    task = asyncio.create_task(adapter_server.serve_forever(stop))
+    await asyncio.wait_for(looked.wait(), 5)
+    stop.set()
+    await asyncio.wait_for(task, 5)
+
+
+async def test_a_part_refused_behind_one_that_arrived_is_told_of(channel):
+    adapter_server, adapter, conn, _ = channel
+    row, run, now = await core_run_ends(channel, False, refused=None)
+    await adapter.send("turn_sent", run_id=run, success=True, message_id="7")
+    adapter_server.send_ended(run, refused=True)
+    now[0] += UNHEARD_REFUSED_SECONDS
+    adapter_server.settle_sends()
+    assert answered(conn, row)
+    kinds = EventLog(conn).kinds()
+    assert "answer_unsure" in kinds
+    assert "turn_reopened" not in kinds
+
+
+async def test_so_is_one_whose_other_part_is_told_to_have_arrived_later(channel):
+    """`turn_sent` of the first part, behind the end of the run that says the second was refused."""
+    adapter_server, adapter, conn, _ = channel
+    _, run, now = await core_run_ends(channel, True, True, refused=True)
+    await adapter.send("turn_sent", run_id=run, success=True, message_id="7")
+    now[0] += UNHEARD_REFUSED_SECONDS
+    adapter_server.settle_sends()
+    kinds = EventLog(conn).kinds()
+    assert "answer_unsure" in kinds
+    assert "turn_reopened" not in kinds
+    late = conn.execute("SELECT send_failed_at >= reply_sent_at FROM host_run WHERE run_id = ?", (run,)).fetchone()[0]
+    assert late  # else the ledger takes the answer for arrived
+
+
+@pytest.mark.parametrize("errors", [(False, True), (True,)])
+async def test_an_error_beside_an_answer_makes_no_second_one(channel, errors):
+    """Words of failure count as no answer, but the reply before them was one. And of a broken connection nobody knows
+    whether the words arrived: the one line, for both."""
+    adapter_server, adapter, conn, _ = channel
+    row, run, now = await core_run_ends(channel, refused=None)
+    for error in errors:
+        await adapter.send("turn_reply", run_id=run, error=error, one_message=True)
+    adapter_server.send_ended(run, refused=False)
+    now[0] += UNHEARD_SECONDS
+    adapter_server.settle_sends()
+    assert answered(conn, row)
+    assert "answer_unsure" in EventLog(conn).kinds()
+
+
+async def test_the_send_failed_when_its_run_ended_not_when_core_gave_up_waiting(channel):
+    """So the ledger says nothing to a person who wrote again in between (`Ledger.unsure`)."""
+    adapter_server, _, conn, _ = channel
+    clock = [2000.0]
+    adapter_server.turns.clock = lambda: clock[0]
+    _, run, now = await core_run_ends(channel, True, refused=False)
+    now[0] += UNHEARD_SECONDS
+    clock[0] += UNHEARD_SECONDS
+    adapter_server.settle_sends()
+    assert conn.execute("SELECT send_failed_at FROM host_run WHERE run_id = ?", (run,)).fetchone()[0] == 2000.0
+
+
+async def test_a_run_that_let_no_answer_out_is_no_unheard_send(channel):
+    """Its end was an error of the model's, say: the ledger has its ten minutes."""
+    adapter_server, _, conn, _ = channel
+    row, _, now = await core_run_ends(channel, refused=False)
+    now[0] += UNHEARD_SECONDS
+    adapter_server.settle_sends()
+    assert replay_due(conn, row) == (None, 5)
+    assert "answer_unsure" not in EventLog(conn).kinds()
+
+
+async def test_the_next_gateway_tells_of_what_the_dead_one_left(channel):
+    adapter_server, adapter, conn, _ = channel
+    row, _run, now = await core_run_ends(channel, True, refused=False)
+    adapter.restart()
+    await adapter.heartbeat()
+    now[0] += UNHEARD_SECONDS
+    adapter_server.settle_sends()
+    assert answered(conn, row)
+    assert "answer_unsure" not in EventLog(conn).kinds()
+
+
+def started_anew(adapter_server, now):
+    """Core alone: its gateway lives on, and a run's end reaches the old connection only."""
+    now[0] = 7.0  # another process, another count
+    return AdapterServer(
+        adapter_server.path, KEY, adapter_server.supervisor, adapter_server.turns, adapter_server.queue,
+        adapter_server.events, adapter_server.locale, adapter_server.instruction, adapter_server.tools,
+        mono=lambda: now[0],
+    )  # fmt: skip
+
+
+async def beats(core, adapter):
+    """The gateway's heartbeat reaches this Core, which then looks for unheard sends."""
+    adapter.seq += 1
+    body = json.dumps({"type": "heartbeat", "boot_id": adapter.boot_id, "seq": adapter.seq}).encode()
+    request = SimpleNamespace(headers={SIGNATURE_HEADER: sign_body(KEY, body)}, read=lambda: asyncio.sleep(0, body))
+    assert (await core._handle(request)).status == 200
+    core.settle_sends()
+
+
+@pytest.mark.parametrize("refused", [True, False, None])
+async def test_a_core_that_starts_anew_waits_on(channel, refused):
+    """#1021. None: it stopped before the run ended, so nobody told it of the end."""
+    adapter_server, adapter, conn, _ = channel
+    clock = [2000.0]
+    adapter_server.turns.clock = lambda: clock[0]
+    row, run, now = await core_run_ends(channel, True, refused=refused)
+    core = started_anew(adapter_server, now)
+    wait = UNHEARD_REFUSED_SECONDS if refused else UNHEARD_SECONDS
+    clock[0] += 10  # the start took so long
+    core = started_anew(core, now)  # and once more
+    now[0] += wait - 11
+    await beats(core, adapter)
+    kinds = EventLog(conn).kinds()
+    assert "send_unheard" not in kinds
+    now[0] += 1
+    core.settle_sends()
+    kinds = EventLog(conn).kinds()
+    assert ("turn_reopened" in kinds, "answer_unsure" in kinds) == (bool(refused), not refused)
+    assert answered(conn, row) is not bool(refused)
+    failed = conn.execute("SELECT send_failed_at FROM host_run WHERE run_id = ?", (run,)).fetchone()[0]
+    assert refused or failed == 2000.0
+    assert conn.execute("SELECT COUNT(*) FROM host_setting WHERE key = 'sends_unheard'").fetchone()[0] == 0
+
+
+async def test_a_core_that_starts_anew_waits_for_a_gateway_to_speak(channel):
+    """Another one may run by now, and tells of what it finds."""
+    adapter_server, adapter, conn, _ = channel
+    _, _, now = await core_run_ends(channel, True, refused=False)
+    core = started_anew(adapter_server, now)
+    now[0] += UNHEARD_SECONDS
+    core.settle_sends()
+    assert "send_unheard" not in EventLog(conn).kinds()
+    adapter.restart()
+    await beats(core, adapter)
+    assert "send_unheard" not in EventLog(conn).kinds()
+
+
+@pytest.mark.parametrize("refused", [False, None])
+async def test_a_core_long_away_does_not_doubt_an_answer_whose_word_it_may_have_missed(channel, refused):
+    """The plugin says it again for ten minutes only. Of a send that failed the person hears all the same."""
+    adapter_server, adapter, conn, _ = channel
+    clock = [2000.0]
+    adapter_server.turns.clock = lambda: clock[0]
+    _, _, now = await core_run_ends(channel, True, refused=refused)
+    clock[0] += REPORT_SECONDS + 1
+    core = started_anew(adapter_server, now)
+    now[0] += UNHEARD_SECONDS
+    await beats(core, adapter)
+    assert ("answer_unsure" in EventLog(conn).kinds()) is (refused is False)
+
+
+def waits(conn):
+    return conn.execute("SELECT COUNT(*) FROM host_setting WHERE key = 'sends_unheard'").fetchone()[0]
+
+
+@pytest.mark.parametrize("known", ["sent", "failed", "end"])
+async def test_a_reply_reported_late_starts_no_wait(channel, known):
+    """Core failed on the report, and the plugin sends it again behind the others."""
+    adapter_server, adapter, conn, _ = channel
+    _, run, _ = await core_run_ends(channel, refused=None)
+    if known == "end":
+        adapter_server.answer_left(run)
+    else:
+        await adapter.send("turn_sent", run_id=run, success=known == "sent", message_id="7")
+    await adapter.send("turn_reply", run_id=run, error=False, one_message=True)
+    assert waits(conn) == 0
+
+
+async def test_a_reply_reported_behind_a_refusal_leaves_it_known(channel):
+    adapter_server, adapter, conn, _ = channel
+    row, run, now = await core_run_ends(channel, refused=None)
+    adapter_server.send_ended(run, refused=True)
+    await adapter.send("turn_reply", run_id=run, error=False, one_message=True)
+    now[0] += UNHEARD_REFUSED_SECONDS
+    adapter_server.settle_sends()
+    assert replay_due(conn, row) == (None, None)
+
+
+async def test_a_run_whose_failure_is_told_is_waited_for_no_more(channel):
+    """A deleted tab opens its message at once (#719); its end comes right behind."""
+    adapter_server, _, conn, _ = channel
+    _, run, _ = await core_run_ends(channel, True, refused=None)
+    adapter_server.turns.reopen(run, refused=True)
+    adapter_server.send_ended(run, refused=False)
+    assert waits(conn) == 0
+
+
+@pytest.mark.parametrize("word", ["sent", "end"])
+async def test_an_answer_told_to_have_left_is_waited_for_no_more(channel, word):
+    adapter_server, adapter, conn, _ = channel
+    _, run, now = await core_run_ends(channel, True, refused=None)
+    assert conn.execute("SELECT COUNT(*) FROM host_setting WHERE key = 'sends_unheard'").fetchone()[0] == 1
+    if word == "sent":
+        await adapter.send("turn_sent", run_id=run, success=True, message_id="7")
+    else:
+        adapter_server.answer_left(run)
+    assert conn.execute("SELECT COUNT(*) FROM host_setting WHERE key = 'sends_unheard'").fetchone()[0] == 0
+    now[0] += UNHEARD_SECONDS
+    adapter_server.settle_sends()
+    assert "send_unheard" not in EventLog(conn).kinds()
+
+
+async def test_only_the_runs_core_made_itself_are_waited_for(channel):
+    """OpenClaw's own dispatch tells how its send ended."""
+    adapter_server, adapter, conn, journal = channel
+    channel_row(adapter_server, journal, 1, 10, "hi")
+    await channel_turn(adapter, "run-1", "hi")
+    await adapter.send("turn_reply", run_id="run-1", error=False, one_message=True)
+    assert conn.execute("SELECT COUNT(*) FROM host_setting WHERE key = 'sends_unheard'").fetchone()[0] == 0
+
+
+async def test_what_is_kept_of_the_waits_may_be_spoilt(channel):
+    adapter_server, adapter, conn, _ = channel
+    _, _, now = await core_run_ends(channel, True, refused=False)
+    conn.execute("UPDATE host_setting SET value = '[' WHERE key = 'sends_unheard'")
+    core = started_anew(adapter_server, now)
+    now[0] += UNHEARD_SECONDS
+    await beats(core, adapter)
+    assert "send_unheard" not in EventLog(conn).kinds()
+
+
+async def own_run_ends_well_with_nothing_said(channel):
+    _, adapter, conn, _ = channel
+    row, run, now = await core_run_ends(channel, refused=None)
+    await adapter.send("turn_end", run_id=run, session_key=CHANNEL_IDS["session_key"], success=True)
+    assert answered(conn, row)
+    return row, run, now
+
+
+async def test_an_error_after_an_end_with_nothing_said_opens_the_message_again(channel):
+    """#1021: its answer never got as far as the plugin, so nobody has anything of it."""
+    adapter_server, _, conn, _ = channel
+    row, run, now = await own_run_ends_well_with_nothing_said(channel)
+    adapter_server.send_ended(run, refused=False)
+    now[0] += UNHEARD_REFUSED_SECONDS - 1
+    adapter_server.settle_sends()
+    assert answered(conn, row)
+    now[0] += 1
+    adapter_server.settle_sends()
+    assert replay_due(conn, row) == (None, None)
+    assert EventLog(conn).kinds().count("turn_reopened") == 1
+
+
+@pytest.mark.parametrize("which", ["later", "earlier", "itself"])
+async def test_not_when_a_run_answers_it_by_then(channel, which):
+    """Earlier: OpenClaw's own, whose answer the next gateway sent after all."""
+    adapter_server, adapter, conn, _ = channel
+    row, run, now = await own_run_ends_well_with_nothing_said(channel)
+    adapter_server.send_ended(run, refused=False)
+    if which == "itself":
+        conn.execute("UPDATE host_run SET reply_sent_at = 9")
+    else:
+        adapter_server.turns.clock = lambda: 9e9 if which == "later" else 1.0
+        adapter_server.turns.preregister("another", adapter.boot_id, row)
+        if which == "earlier":
+            conn.execute("UPDATE host_run SET reply_sent_at = 9 WHERE run_id = 'another'")
+    now[0] += UNHEARD_REFUSED_SECONDS
+    adapter_server.settle_sends()
+    assert answered(conn, row)
+
+
+async def test_an_answer_reported_behind_the_runs_end_is_one(channel):
+    adapter_server, adapter, conn, _ = channel
+    row, run, now = await own_run_ends_well_with_nothing_said(channel)
+    adapter_server.send_ended(run, refused=False)
+    await adapter.send("turn_reply", run_id=run, error=False, one_message=True)
+    now[0] += UNHEARD_REFUSED_SECONDS
+    adapter_server.settle_sends()
+    assert answered(conn, row)
+    assert "send_unheard" not in EventLog(conn).kinds()
+
+
+@pytest.mark.parametrize("own", [True, False])
+async def test_words_of_failure_behind_an_answer_do_not_undo_it(channel, own):
+    """#922: the send failed of an answer and of the words behind it. The person may have the answer."""
+    adapter_server, adapter, conn, journal = channel
+    if own:
+        row, run, _ = await core_run_ends(channel, refused=None)
+    else:
+        row, run = channel_row(adapter_server, journal, 1, 10, "hi"), "run-1"
+        await channel_turn(adapter, run, "hi")
+    await adapter.send("turn_reply", run_id=run, error=False, one_message=True)
+    await adapter.send("turn_reply", run_id=run, error=True, error_kind="provider")
+    await adapter.send("turn_sent", run_id=run, success=False)
+    assert answered(conn, row)
+    kinds = EventLog(conn).kinds()
+    assert "answer_unsure" in kinds
+    assert "turn_reopened" not in kinds
 
 
 async def test_a_deleted_tab_is_known_before_the_replay_answers(channel):
@@ -1985,6 +2416,7 @@ def test_the_internal_instruction_names_the_member_by_stand_in_and_is_short():
         assert "member3" in text
         assert len(text) < 600
         assert "no person" in text.lower()
+        assert ("one thing a line" in text) is (kind == "flush")  # a flush reads it nowhere else (#977)
 
 
 async def test_a_members_turn_ends_with_their_memory_part_after_cores_instruction(channel):
