@@ -444,3 +444,78 @@ def test_for_the_family_a_paper_counts_while_the_fact_stands_on_it(mem):  # noqa
     assert knowledge._put_out("letter", "shared") == []
     entity = mem[0].conn.execute("SELECT entity_id FROM fact WHERE key = ?", (key[5:],)).fetchone()[0]
     assert knowledge._forgotten("letter", entity, "date:visit", "--03-15", "shared", new["statement"]) is None
+
+
+LETTER = "The guests come on 14 March. I have an operation on 14 March. The heating is serviced in May."
+
+
+def kept_and_forgotten(stand, fact=OPERATION, said_too=False):
+    """Kept from the family's letter, then forgotten; the letter itself stays the family's."""
+    store(stand[0].conn, "letter", "owner", "letter.pdf")
+    read_as(stand[0].conn, "letter", LETTER)
+    told(stand, "typed", "What the letter says of me is only for me: I have an operation on 14 March")
+    key = call(stand, "remember", fact | {"record": "letter", "private": True})["fact"]
+    if said_too:
+        call(stand, "remember", fact | {"private": True})
+    turn(stand, OWNER, "run-f", "forget my operation", 20)
+    call(stand, "forget", {"item": key}, run_id="run-f")
+    later(stand)
+    return key
+
+
+@pytest.mark.parametrize("day", [{}, HER_DAY])
+@pytest.mark.parametrize("said_too", [False, True])
+@pytest.mark.parametrize("again", [{}, {"statement": "Something awaits her in March"}, {"quote": LETTER}])
+def test_kept_from_a_family_paper_and_forgotten_it_does_not_go_to_the_family(mem, day, said_too, again):  # noqa: F811
+    """#1101"""
+    key = kept_and_forgotten(mem, OPERATION | day, said_too)
+    done = call(mem, "remember", OPERATION | day | again | {"record": "letter"}, run_id="run-2")
+    assert (done["status"], done["space"], done["fact"]) == ("forgotten", "personal", key)
+    assert familys(mem) == []
+    call(mem, "forget", {"item": key, "undo": True}, run_id="run-2")  # the way back it names, for them alone
+    assert call(mem, "remember", OPERATION | day | {"record": "letter"}, run_id="run-2")["space"] == "personal"
+    assert familys(mem) == []
+
+
+@pytest.mark.parametrize(
+    "fact",
+    [
+        GUESTS,
+        GUESTS | {"quote": LETTER},
+        {
+            "statement": "La calefacción se revisa pronto",
+            "quote": "The heating is serviced in May",
+        },  # says nothing of it
+    ],
+)
+def test_the_rest_of_that_paper_is_the_familys(mem, fact):  # noqa: F811
+    kept_and_forgotten(mem)
+    assert call(mem, "remember", fact | {"record": "letter"}, run_id="run-2")["space"] == "shared"
+
+
+def test_forgotten_and_then_kept_again_from_that_paper(mem):  # noqa: F811
+    kept_and_forgotten(mem)
+    done = call(mem, "remember", OPERATION | {"record": "letter", "private": True}, run_id="run-2")
+    assert (done["status"], done["space"]) == ("remembered", "personal")
+
+
+def test_forgotten_and_then_opened_to_everyone_from_that_paper(mem):  # noqa: F811
+    kept_and_forgotten(mem)
+    turn(mem, OWNER, "run-3", "Tell everyone about my operation", 40)
+    done = call(mem, "remember", OPERATION | {"record": "letter", "for_everyone": True}, run_id="run-3")
+    assert done["space"] == "shared"
+
+
+def test_the_model_may_not_open_what_they_forgot(mem):  # noqa: F811
+    kept_and_forgotten(mem)
+    done = call(mem, "remember", OPERATION | {"record": "letter", "for_everyone": True}, run_id="run-2")
+    assert done["status"] == "forgotten"
+    assert familys(mem) == []
+
+
+def test_what_the_family_knows_is_not_called_forgotten(mem):  # noqa: F811
+    kept_and_forgotten(mem)
+    turn(mem, OWNER, "run-3", "Tell everyone: I have an operation on 14 March", 40)
+    call(mem, "remember", OPERATION | {"for_everyone": True}, run_id="run-3")
+    done = call(mem, "remember", OPERATION | {"record": "letter"}, run_id="run-3")
+    assert (done["status"], done["space"]) == ("same", "shared")

@@ -1353,6 +1353,24 @@ def _settled_of(
     return {"status": "forgotten", "fact": f"fact:{key}", "space": "shared", "say": say}
 
 
+def _forgotten_of_paper(
+    box: ToolBox, caller: Caller, record: str, said: Said, params: dict[str, Any]
+) -> dict[str, Any] | None:
+    """#1101: the answer for what they kept to themselves from a paper of the family's and then had forgotten, by the
+    rule of `_settled_of` for their own message. Only their own "for everyone" gives it to the family."""
+    own, knowledge = caller.message_id, _memory(box)
+    if params.get("for_everyone") and own is not None and _for_everyone(box, caller, own):
+        return None
+    for key, gone in knowledge.put_out_of(record, f"personal:{caller.person_id}"):
+        told = gone.told_by(said, at_a_guess=False) or any(tells(text, gone) for text in (said.statement, said.quote))
+        if not told or another_part(said, gone, box.names.values()):
+            continue
+        if one_space.family_has(box, said, params.get("about")) is None:
+            say = FORGOTTEN_BEFORE.format(said=knowledge.said(key)[0].statement)
+            return {"status": "forgotten", "fact": f"fact:{key}", "space": "personal", "say": say}
+    return None
+
+
 def _still_known(box: ToolBox, caller: Caller, known: Sequence[tuple[str, Said]], said: Said) -> None:
     """A reading left this out: what the memory has of it already is not gone from the text."""
     if caller.extraction is None:
@@ -1419,6 +1437,8 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                     return {"status": "same", "fact": f"fact:{kept[0]}", "space": "personal",
                             "say": KEPT_BEFORE.format(said=knowledge.said(kept[0])[0].statement)
                             + (NOT_THEIR_WORD if params.get("for_everyone") else SHARE_BY_WORD)}  # fmt: skip
+            elif not caller.background and (gone := _forgotten_of_paper(box, caller, its, said, params)) is not None:
+                return gone
     else:
         source, external = _own_message(box, caller, params), False
         private = params.get("private", False)
