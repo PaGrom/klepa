@@ -16,7 +16,7 @@ from xml.etree import ElementTree
 import aiohttp
 
 from ..events import EventLog
-from ..host.egress import Connect, EgressProxy, Refused, Resolve, Target, open_tcp, system_resolve
+from ..host.egress import Connect, EgressProxy, Refused, Resolve, Target, open_tcp, stranger_resolve
 from .bundle import HOST, spaced
 
 PORT = 993
@@ -325,7 +325,7 @@ async def look(
     events: EventLog,
     *,
     tls: ssl.SSLContext | None = None,
-    resolve: Resolve = system_resolve,
+    resolve: Resolve = stranger_resolve,
     connect: Connect = open_tcp,
 ) -> str:
     """Whether a mail server that takes a password answers there, by the way a module would go: every address of the
