@@ -4527,6 +4527,76 @@ async def test_channel_a_page_full_of_orders_moves_nothing(stand_args, fake_mode
         assert not [path for path in left if ".sqlite" not in path.name]  # their free pages and write-ahead logs
 
 
+@pytest.mark.parametrize("cut", ["the gateway while it looks", "the gateway after the save", "core while it looks"])
+async def test_channel_a_turn_cut_around_a_look_gives_one_answer(stand_args, fake_model, tmp_path, monkeypatch, cut):
+    """#737: the look waits inside the person's turn, so what cuts the turn cuts the look. The turn is run again and
+    looks again, as nothing of the page is kept; a link saved before the cut is saved once."""
+    from klepa_core.links.desk import LinkDesk
+    from klepa_core.links.look import Look
+
+    looks, saves, gate = [], [], asyncio.Event()
+
+    async def look(url, *, question, events, forbidden):
+        looks.append(url)
+        if len(looks) == 1 and "while it looks" in cut:
+            await gate.wait()
+        return Look("ok", "example.org", "A bookcase", "A white bookcase of oak.")
+
+    monkeypatch.setitem(LinkDesk.__init__.__kwdefaults__, "look", look)
+    address = "https://example.org/a"
+    line = f"a white bookcase: {address}"
+
+    def script(request):
+        if "page of example.org" in json.dumps(request.messages):
+            return fakemodel.Call("klepa__link_text", {"text": "A white bookcase"})
+        if address not in request.human:
+            return fakemodel.Say("OK")
+        results = [str(result) for result in request.tool_results]
+        if not results:
+            return fakemodel.Call("klepa__module", {"tool": "links_look", "args": '{"link": 1}'})
+        if len(results) == 1:
+            return fakemodel.Call("klepa__matter", {"title": "Ideas", "notes": line})
+        saves.append(results[-1])
+        slow = len(saves) == 1 and "after the save" in cut
+        return fakemodel.Say("ANSWER: saved, a white bookcase", delay=40 if slow else 0)
+
+    fake_model.script = script
+    waits_less(stand_args)
+    async with channel_readers_stand(stand_args, fake_model, tmp_path) as live:
+        await channel_open(live)
+        with contextlib.closing(sqlite3.connect(live.cfg.core_db_path)) as conn, conn:
+            conn.execute("INSERT INTO module_builtin_person(entry_id, person_id, since) VALUES ('links', 'member', 1)")
+        entity = {"type": "url", "offset": 5, "length": len(address)}
+        live.telegram.add_text(MEMBER, f"save {address}", entities=[entity])
+        await wait_until(lambda: saves if "after the save" in cut else looks, timeout=90)
+        if cut.startswith("core"):
+            live.stop.set()
+            await asyncio.wait_for(live.core, 30)
+            live.stop = asyncio.Event()
+            live.core = asyncio.create_task(
+                run_service(
+                    live.cfg, live.stop, copy_interval=0.2, retry_seconds=1.0, documents_grace=0.0, host_timing=PATIENT
+                )
+            )
+        else:
+            os.kill(live.agent().process.pid, signal.SIGKILL)
+        gate.set()
+        await wait_until(lambda: [text for text in live.sent() if text.startswith("ANSWER")], timeout=420)
+        await asyncio.sleep(30)  # nothing answers it again
+        assert len([text for text in live.sent() if text.startswith("ANSWER")]) == 1, live.sent()
+        [matter] = query(live.cfg, "SELECT title, notes FROM matter")
+        assert (matter["title"], matter["notes"]) == ("Ideas", line)
+        if "after the save" in cut:
+            assert "already there" in saves[-1]  # the turn that ran again is shown what is saved
+        log.info(
+            "cut %r: %d looks, endings %s",
+            cut,
+            len(looks),
+            [row["ending"] for row in query(live.cfg, "SELECT ending FROM link_look")],
+        )
+        no_notices(live)
+
+
 # ---- #494 part C: a member's memory (spec 5, gates G1-G8) ----------------------------------------------------------
 
 FLUSH_TASK = "Pre-compaction memory flush"  # OpenClaw's task, in the flush's message (V7)
