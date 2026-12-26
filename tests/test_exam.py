@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import tomllib
 from contextlib import ExitStack
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -28,8 +29,8 @@ from klepa_core import db
 NOW = datetime(2026, 5, 4, 18, 30, tzinfo=ZoneInfo("Europe/Berlin"))
 
 
-def shown(at, text="hello", *, thread=None, gone=False):
-    return Shown(at, 1, thread, "text", text, gone=gone)
+def shown(at, text="hello", *, thread=None, gone=False, kind="text"):
+    return Shown(at, 1, thread, kind, text, gone=gone)
 
 
 def played(*messages, sent=(100.0, 200.0), tab=777):
@@ -230,7 +231,23 @@ def test_the_pages_of_the_pdf_klepa_made(made, wanted, good):
     conn.execute("CREATE TABLE evidence(id, channel, message_id, derived_from)")
     conn.execute("INSERT INTO evidence VALUES ('one', 'telegram', 11, NULL), ('two', 'telegram', 10, NULL)")
     conn.executemany("INSERT INTO evidence VALUES ('pdf', 'core', 12, ?)", [(pages,) for pages in made])
-    assert check({"kind": "pdf", "pages": wanted}, played(), conn).ok == good
+    came = [shown(150.0 + number, "Done", kind="file") for number in range(len(made))]
+    assert check({"kind": "pdf", "pages": wanted}, played(*came), conn).ok == good
+    if made:  # its row is written before it is sent
+        assert not check({"kind": "pdf", "pages": wanted}, played(), conn).ok
+
+
+def test_a_perfect_play_of_the_two_pages_passes_every_check():
+    """As the exam's Telegram keeps the messages: a file's text is its caption alone (the review)."""
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE evidence(id, channel, message_id, derived_from)")
+    conn.execute("INSERT INTO evidence VALUES ('second', 'telegram', 10, NULL), ('first', 'telegram', 11, NULL)")
+    conn.execute("""INSERT INTO evidence VALUES ('pdf', 'core', 11, '["first", "second"]')""")
+    chat = played(shown(120.0, "940 EUR a month."), shown(121.0, "Done, pages: 2.", kind="file"), sent=(100.0,))
+    chat = replace(chat, people=(1, 2))
+    for language in ("en", "ru"):
+        checks = dialogue.load("two_pages_of_one_paper", language).checks
+        assert [one for one in checks if not check(one, chat, conn).ok] == []
 
 
 def test_a_note_that_a_file_is_being_read_is_no_second_answer():

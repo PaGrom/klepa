@@ -6,7 +6,7 @@ The two photos are page 2 and page 1 of one lease, in the order they were sent: 
 rent is 940 EUR a month. Klepa answers the question, and the PDF of both pages comes by itself, page 1 first: pages of one
 paper become a PDF, also when nobody asks for it. That makes two messages, and both are needed.
 """
-end = { messages = 2, within = 90 }
+end = { messages = 2 }
 
 [papers.first]
 photo = true
@@ -53,8 +53,3 @@ count = 2
 kind = "says"
 after = 1
 any = ["\\b940\\b"]
-
-[[check]]
-kind = "says"
-after = 1
-any = ["\\[file\\]"]

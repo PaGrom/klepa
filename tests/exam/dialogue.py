@@ -32,7 +32,7 @@ CHECKS: dict[str, set[str]] = {
     "order": {"after", "on", "to", "any"},  # the first of them is said before the second, and so on
     "place": {"after", "to", "place"},
     "files": _COUNTS,
-    "pdf": {"pages"},  # Klepa's only one: its photos by their number in the order sent; []: she made none
+    "pdf": {"pages"},  # Klepa's only one, and it came: its files by their number in the order sent; []: none
     "item": {"day", "time", "text", "state", "space", *_COUNTS},
     "reminds": {"day", "time", "text", "who", *_COUNTS},  # reminders that are still to come
     "period": {"day", "state", *_COUNTS},  # a bill's
