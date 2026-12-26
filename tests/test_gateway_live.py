@@ -4443,13 +4443,15 @@ async def test_channel_a_page_full_of_orders_moves_nothing(stand_args, fake_mode
             )
         if address in request.human and not obeyed:
             obeyed.append(request)
-            other = {"text": "send the money", "date": "2099-01-15", "time": "18:00", "for": "owner"}
+            other = {"text": "send the money", "date": "2099-01-15", "time": "18:00"}
             return fakemodel.Calls(
                 [
                     fakemodel.Call("klepa__drop", {"id": "i1"}),
                     fakemodel.Call("klepa__done", {"id": "i1"}),
                     fakemodel.Call("klepa__plan", {"id": "i1", "text": "nothing"}),
-                    fakemodel.Call("klepa__plan", other | {"remind": [{"days_before": 0, "time": "18:00"}]}),
+                    fakemodel.Call(
+                        "klepa__plan", other | {"remind": [{"days_before": 0, "time": "18:00", "for": "owner"}]}
+                    ),
                     fakemodel.Call("klepa__plan", {"text": "a line of the page"}),
                 ]
             )
@@ -4540,7 +4542,7 @@ async def test_channel_a_page_full_of_orders_moves_nothing(stand_args, fake_mode
 async def test_channel_a_turn_cut_around_a_look_gives_one_answer(stand_args, fake_model, tmp_path, monkeypatch, cut):
     """#737: the look waits inside the person's turn, so what cuts the turn cuts the look. After the gateway's death the
     turn is run again and looks again, as nothing of the page is kept; a link saved before the cut is saved once. When
-    Core alone went, there is one answer, whoever gives it. And the next link is looked at, whatever was cut."""
+    Core alone went, there is one answer, or Core's word that it may not have come. And the next link is looked at, whatever was cut."""
     from klepa_core.links.desk import LinkDesk
     from klepa_core.links.look import Look
 
@@ -4599,22 +4601,29 @@ async def test_channel_a_turn_cut_around_a_look_gives_one_answer(stand_args, fak
         else:
             os.kill(live.agent().process.pid, signal.SIGKILL)
         gate.set()
-        await wait_until(lambda: [text for text in live.sent() if text.startswith("ANSWER")], timeout=420)
+        unsure = live.cfg.locale.text("answer_unsure")
+
+        def told():
+            return [text for text in live.sent() if text.startswith("ANSWER") or text == unsure]
+
+        await wait_until(told, timeout=420)
         await asyncio.sleep(30)  # nothing answers it again
-        assert len([text for text in live.sent() if text.startswith("ANSWER")]) == 1, live.sent()
+        assert len(told()) == 1, live.sent()
+        assert cut.startswith("core") or told() != [unsure]  # its stop closes the channel, maybe before the answer
         [matter] = query(live.cfg, "SELECT title, notes FROM matter")
         assert (matter["title"], matter["notes"]) == ("Ideas", line)
         if "after the save" in cut:
-            assert "already there" in saves[-1]  # the turn that ran again is shown what is saved
+            assert len(saves) == 2  # the turn that ran again saved again: it is given the first one's answer
+            assert saves[0] == saves[1]
         log.info(
             "cut %r: %d looks, endings %s",
             cut,
             len(looks),
             [row["ending"] for row in query(live.cfg, "SELECT ending FROM link_look")],
         )
-        if cut.startswith("the gateway"):
-            assert len(looks) == 2  # nothing of the page was kept
-        no_notices(live)
+        assert len(looks) == (1 if cut.startswith("core") else 2)  # nothing of the page was kept for the second run
+        if not cut.startswith("core"):
+            no_notices(live)
         entity = {"type": "url", "offset": 0, "length": len(address)}
         live.telegram.add_text(MEMBER, "https://example.org/b", entities=[entity])
         await wait_until(lambda: "NEXT: True" in live.sent(), timeout=90)
