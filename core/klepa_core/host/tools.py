@@ -1140,6 +1140,27 @@ def _voice_of(box: ToolBox, caller: Caller, source: RecordSource | MessageSource
     return record if open_ else None
 
 
+def recording_too(box: ToolBox, caller: Caller, text: str) -> bool:
+    """#1032: a private thing was made of what they said by voice, or changed by it: the recording becomes theirs alone,
+    in the caller's transaction. Whether it did now."""
+    telegram_id = _telegram_id(box, caller)
+    if caller.background or box.messages is None or telegram_id is None or caller.message_id is None:
+        return False
+    record = box.messages.voice_about(caller.chat_id, caller.message_id, telegram_id, text)
+    if record is None:
+        return False
+    knowledge = _memory(box)
+    return own_voice.make_theirs(box.conn, record, caller.person_id, knowledge.events, knowledge.journal) is not None
+
+
+def own_recording(box: ToolBox, caller: Caller, record: str) -> bool:
+    """A voice message the person spoke themselves in this chat."""
+    telegram_id = _telegram_id(box, caller)
+    if box.messages is None or telegram_id is None:
+        return False
+    return box.messages.spoken_in(caller.chat_id, telegram_id, record) is not None
+
+
 def _in_their_words(box: ToolBox, caller: Caller, params: dict[str, Any]) -> dict[str, Any]:
     """#1032: their own voice message, named by its record, is their message: else what they tell the family out of one
     that is theirs alone by now would go where the record is."""

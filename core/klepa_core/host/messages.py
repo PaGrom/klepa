@@ -13,6 +13,7 @@ from typing import Any
 
 from ..journal import InboundJournal
 from ..knowledge import quoted_in
+from ..still_says import share_a_word
 
 
 def _read_there(message: dict[str, Any]) -> bool:
@@ -98,6 +99,17 @@ class OwnMessages:
         for row in self._parts(chat_id, message_id, telegram_id):
             record = self._own_voice(row, strict=False)
             if record is not None and quoted_in(quote, self._transcript(record) or ""):
+                return record
+        return None
+
+    def voice_about(self, chat_id: int, message_id: int, telegram_id: int, text: str) -> str | None:
+        """#1032: the record of their own voice message a text comes from that names no quote: the message itself, or,
+        where they typed something beside it, the one that has a word in common with it."""
+        parts = self._parts(chat_id, message_id, telegram_id)
+        for row in parts:
+            record = self._own_voice(row, strict=False)
+            said = "" if record is None else self._transcript(record) or ""
+            if record is not None and (len(parts) == 1 or share_a_word(text, [said])):
                 return record
         return None
 
