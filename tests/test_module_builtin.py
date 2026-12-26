@@ -209,5 +209,5 @@ def test_its_lines_count_when_a_module_is_turned_on(core_db, tmp_path, monkeypat
     stand.store.give_builtin("links", "member")
     monkeypatch.setattr(desk, "TOKEN_BUDGET", person_cost(search=False, modules=modules_part(stand.store.all())))
     one = desk.ModuleDesk.__new__(desk.ModuleDesk)  # its budget alone: the rest needs a bot
-    one.store, one.searchers = stand.store, ()
+    one.store, one.searchers, one._by_word = stand.store, (), None
     assert list(one._over(stand.store.all(), ["member", "owner"])) == ["member"]
