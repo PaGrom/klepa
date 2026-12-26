@@ -401,14 +401,14 @@ def _is_the_fact(text: str, first: int, end: int, row: sqlite3.Row) -> bool:
         held = _within(value, gone) or (not digits and all(_forms(word) & there for word in _WORD.findall(value)))
     if not held:
         return False
-    if digits:
-        goes_on = (gone[0].isdigit() and _ON_BEFORE.search(text[:first])) or (
-            gone[-1].isdigit() and _ON_AFTER.match(text[end:])
-        )
-        day = _iso(value) if dated else None
-        own = f"{value} {fact.statement}" + ("" if day is None else f" {day.day} {day.month} {day.year}")
-        if goes_on or not numbers_held(gone, own):
-            return False
+    goes_on = (gone[0].isdigit() and _ON_BEFORE.search(text[:first])) or (
+        gone[-1].isdigit() and _ON_AFTER.match(text[end:])
+    )
+    day = _iso(value) if dated else None
+    own = normalize(f"{value} {fact.statement}") + ("" if day is None else f" {day.day} {day.month} {day.year}")
+    mixed = {word for word in _WORD.findall(gone) if any(ch.isdigit() for ch in word) and not word.isdigit()}
+    if goes_on or not numbers_held(gone, own) or not mixed <= set(_WORD.findall(own)):  # "room 12a" is another one
+        return False
     figures = set(_figures(normalize(value)).split())
     units = {word[1] for one in (fact.quote, fact.statement, value) for word in _UNIT.finditer(normalize(one))}
     what = " ".join(_beside(fact.quote, figures) | _beside(fact.statement, figures))

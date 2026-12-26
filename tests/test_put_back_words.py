@@ -319,6 +319,8 @@ def kept(core_db, statement, quote, field, value, about="garage"):
 
 PRICE = ("The repair costs 1980 EUR", "Total 1.980,00 EUR", "amount:price", "1980 EUR")
 DAY = ("The appointment is on 2027-01-20", "on 20.01.2027", "date", "2027-01-20")
+CARIES = ("Tooth: caries", "caries", "diagnosis", "caries")
+ROOM_12 = ("The visit is in room 12", "Room 12", "number:room", "12")
 VISIT_COSTS = ("The visit costs 50 EUR", "50 EUR", "amount", "50 EUR")
 
 
@@ -335,7 +337,12 @@ VISIT_COSTS = ("The visit costs 50 EUR", "50 EUR", "amount", "50 EUR")
         (DAY, "Dentist on 20 March", "Dentist on March", False),
         (DAY, "Pay 20 euro", "Pay euro", False),
         (VISIT_COSTS, "Give Nora 50 EUR for school", "Give Nora for school", False),
-        (("Tooth: caries", "caries", "diagnosis", "caries"), "Tooth: caries, call", "Tooth, call", True),
+        (CARIES, "Tooth: caries, call", "Tooth, call", True),
+        (CARIES, "Tooth: caries, 12 500 euro, call", "Tooth: euro, call", False),
+        (CARIES, "Call 064 123 45 67 caries", "Call", False),
+        (CARIES, "Tooth: caries, 20:30, card", "Tooth, card", False),
+        (ROOM_12, "Dentist, room 12, card", "Dentist, card", True),
+        (ROOM_12, "Dentist, room 12a, card", "Dentist, card", False),
     ],
 )
 def test_however_a_sum_or_a_day_is_written(core_db, fact, line, less, just_it):
