@@ -197,3 +197,87 @@ def test_an_older_value_of_the_familys_comes_back_as_a_new_version(mem):  # noqa
     now = asked | {"statement": "Felix's ring size is 61", "quote": "Felix's ring size is 61", "value": "61"}
     assert call(mem, "remember", now, run_id="run-3")["status"] == "updated"
     assert familys(mem) == [("Felix's ring size is 61", 4)]
+
+
+# ---- one turn, in any order, and what the answer says ---------------------------------------------------------------
+@pytest.mark.parametrize("facts", [(RING, GUESTS), (GUESTS, RING)])
+def test_a_voice_message_named_as_a_record_is_their_own_words_too(mem, facts):  # noqa: F811
+    """Else the guests, told after the move, would go where the record is: to its speaker alone."""
+    voice(mem, SAID)
+    spaces = {fact["quote"]: call(mem, "remember", fact | {"record": "voice12"})["space"] for fact in facts}
+    assert spaces == {RING["quote"]: "personal", GUESTS["quote"]: "shared"}
+    assert whose(mem) == "personal:owner"
+    kinds = mem[0].conn.execute("SELECT DISTINCT source_kind, source_message_id FROM fact").fetchall()
+    assert [tuple(row) for row in kinds] == [("message", 12)]
+
+
+def test_a_forwarded_voice_message_named_as_a_record_stays_a_record(mem):  # noqa: F811
+    voice(mem, SAID, tags=("forwarded",))
+    assert call(mem, "remember", GUESTS | {"record": "voice12"})["space"] == "shared"
+    assert mem[0].conn.execute("SELECT source_kind FROM fact").fetchone()[0] == "record"
+    assert call(mem, "remember", RING | {"record": "voice12"})["space"] == "personal"
+    assert whose(mem) == "shared"
+
+
+def test_somebody_elses_voice_message_stays_a_record(mem):  # noqa: F811
+    voice(mem, SAID, 30, run="run-felix", chat=MEMBER)
+    voice(mem, "keep what Felix said about the ring for me", 13)
+    call(mem, "remember", RING | {"record": "voice30"})
+    assert whose(mem, "voice30") == "shared"
+
+
+def test_the_answer_says_that_the_recording_is_theirs_too(mem):  # noqa: F811
+    voice(mem, SAID)
+    assert "the voice message itself is theirs alone now" in call(mem, "remember", RING)["say"]
+    again = call(mem, "remember", RING | {"statement": "Nora has a ring for Felix"})
+    assert "voice message" not in again["say"]  # said once
+
+
+def by_caution(stand, run="run-0"):
+    stand[0].knowledge.disclose(
+        person="owner", run_id=run, tool="get", kind="record", item="ev-own", space="personal:owner"
+    )
+
+
+MORE = {"statement": "Nora is giving Felix a gold ring", "quote": "I am giving Felix a ring"}
+
+
+def test_by_caution_the_answer_says_the_recording_is_open(mem):  # noqa: F811
+    voice(mem, "I am giving Felix a ring")
+    by_caution(mem)
+    said = call(mem, "remember", MORE)["say"]
+    assert "the voice message itself is still open to the family" in said
+    assert "with message 12 and private" in said
+    assert whose(mem) == "shared"
+
+
+def test_by_caution_nothing_is_said_of_a_recording_that_is_none_or_is_theirs(mem):  # noqa: F811
+    from test_memory_tools import turn
+
+    turn(mem, OWNER, "run-t", "I am giving Felix a ring", 40)
+    by_caution(mem)
+    assert "voice message" not in call(mem, "remember", MORE, run_id="run-t")["say"]
+    voice(mem, SAID)
+    call(mem, "remember", RING | {"statement": "Nora gives a ring"})
+    assert "voice message" not in call(mem, "remember", MORE | {"statement": "Nora has a silver ring for him"})["say"]
+
+
+def test_a_recording_of_their_own_is_no_reason_for_caution(mem):  # noqa: F811
+    """What they said themselves is nothing they were given: the next ordinary sentence is the family's."""
+    voice(mem, SAID)
+    call(mem, "remember", RING)
+    mem[0].knowledge.disclose(
+        person="owner", run_id="run-2", tool="get", kind="record", item="voice12", space="personal:owner"
+    )
+    assert not mem[0].knowledge.saw_own_personal("owner", 0)
+    by_caution(mem)
+    assert mem[0].knowledge.saw_own_personal("owner", 0)
+
+
+def test_a_forwarded_voice_message_kept_private_still_is_one(mem):  # noqa: F811
+    record(mem[0].conn, "theirs", chat_id=OWNER, message_id=50, kind="voice", tags=("forwarded",))
+    mem[0].conn.execute("UPDATE evidence SET space_id = 'personal:owner' WHERE id = 'theirs'")
+    mem[0].knowledge.disclose(
+        person="owner", run_id="r", tool="get", kind="record", item="theirs", space="personal:owner"
+    )
+    assert mem[0].knowledge.saw_own_personal("owner", 0)

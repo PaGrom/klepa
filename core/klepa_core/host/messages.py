@@ -101,6 +101,18 @@ class OwnMessages:
                 return record
         return None
 
+    def spoken_in(self, chat_id: int, telegram_id: int, record: str) -> int | None:
+        """#1032: the message of the chat this record is the person's own voice message of."""
+        for row in self.conn.execute(
+            "SELECT m.id, m.kind, m.message_id, c.message_id AS carrier FROM host_message_item i "
+            "JOIN host_message m ON m.id = i.host_message_id LEFT JOIN host_message c ON c.id = m.joined_to "
+            "WHERE i.evidence_id = ? AND m.chat_id = ? AND m.sender_id = ? AND m.forwarded = 0 ORDER BY m.id DESC",
+            (record, chat_id, telegram_id),
+        ).fetchall():
+            if self._own_voice(row, strict=False) is not None:
+                return int(row["message_id"] if row["carrier"] is None else row["carrier"])
+        return None
+
     def _spoken(self, row: sqlite3.Row, strict: bool) -> str | None:
         record = self._own_voice(row, strict)
         return None if record is None else self._transcript(record)

@@ -1023,10 +1023,14 @@ def _memory(box: ToolBox) -> Knowledge:
     return box.knowledge
 
 
+def _telegram_id(box: ToolBox, caller: Caller) -> int | None:
+    return next((tid for tid, person in box.members.items() if person == caller.person_id), None)
+
+
 def _own_message(box: ToolBox, caller: Caller, params: dict[str, Any]) -> MessageSource:
     """The person's own words: the message the tool names, of this chat, or the one the turn answers."""
     message: int | None = params.get("message", caller.message_id)
-    telegram_id = next((tid for tid, person in box.members.items() if person == caller.person_id), None)
+    telegram_id = _telegram_id(box, caller)
     text = None
     if message is not None and telegram_id is not None and box.messages is not None:
         text = box.messages.text(caller.chat_id, message, telegram_id)
@@ -1115,22 +1119,38 @@ def _only_their_words(box: ToolBox, caller: Caller, source: MessageSource, fact:
     return not any(gives_away(fact.quote, "", own, names) for own in _memory(box).secrets(caller.person_id))
 
 
-def _with_its_recording(
-    box: ToolBox, caller: Caller, source: RecordSource | MessageSource, quote: str
-) -> Callable[[], object] | None:
-    """#1032: what makes the voice message these words come from its speaker's alone, when they are from one."""
-    telegram_id = next((tid for tid, person in box.members.items() if person == caller.person_id), None)
+RECORDING_TOO = "; the voice message itself is theirs alone now too: say so in a few words"  # #1032
+RECORDING_OPEN = (
+    "; the voice message itself is still open to the family: say that too, in a few words. If they want it kept too, "
+    "remember the same again with message {message} and private"
+)
+
+
+def _voice_of(box: ToolBox, caller: Caller, source: RecordSource | MessageSource, quote: str) -> str | None:
+    """#1032: the record of their own voice message these words come from, while the family may open it."""
+    telegram_id = _telegram_id(box, caller)
     if not isinstance(source, MessageSource) or box.messages is None or telegram_id is None:
         return None
     record = box.messages.voice(source.chat_id, source.message_id, telegram_id, quote)
-    if record is None:
-        return None
-    knowledge = _memory(box)
-    return lambda: own_voice.make_theirs(box.conn, record, caller.person_id, knowledge.events, knowledge.journal)
+    open_ = box.conn.execute("SELECT 1 FROM evidence WHERE id = ? AND space_id = 'shared'", (record,)).fetchone()
+    return record if open_ else None
+
+
+def _in_their_words(box: ToolBox, caller: Caller, params: dict[str, Any]) -> dict[str, Any]:
+    """#1032: their own voice message, named by its record, is their message: else what they tell the family out of one
+    that is theirs alone by now would go where the record is."""
+    telegram_id = _telegram_id(box, caller)
+    if "record" not in params or caller.background or box.messages is None or telegram_id is None:
+        return params
+    message = box.messages.spoken_in(caller.chat_id, telegram_id, resolve(box.conn, params["record"]))
+    if message is None or box.messages.text(caller.chat_id, message, telegram_id) is None:
+        return params
+    return {name: one for name, one in params.items() if name not in ("record", "page")} | {"message": message}
 
 
 def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     knowledge = _memory(box)
+    params = _in_their_words(box, caller, params)
     source: RecordSource | MessageSource
     for_all = by_core = by_word = False
     caution: bool | None = None  # whether Core's caution kept the fact, where there was reason for it
@@ -1210,6 +1230,8 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             return same if caller.background else same | {one_space.WAS: was}
         space = f"personal:{caller.person_id}" if private or by_core else "shared"
     asked_for = bool(params.get("private")) and not (caller.background and external)  # a letter may ask for it
+    voice = _voice_of(box, caller, source, params["quote"]) if asked_for or by_core else None
+    moved = voice if asked_for else None
     try:
         done = knowledge.remember(
             person=caller.person_id,
@@ -1225,7 +1247,9 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             run_id=caller.run_id,
             repeat=params.get("repeat"),
             by_core=space != "shared" and not asked_for,
-            first=_with_its_recording(box, caller, source, params["quote"]) if asked_for else None,
+            first=None
+            if moved is None
+            else lambda: own_voice.make_theirs(box.conn, moved, caller.person_id, knowledge.events, knowledge.journal),
         )
     except Refused as exc:
         raise ToolRefused(str(exc)) from None
@@ -1273,6 +1297,8 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             settled = one_space.settle(box, caller, done.key, [now, *knowledge.said(done.key)])
             say = KEPT_BY_CORE.format(message=source.message_id) if by_core else answer["say"]
             answer["say"] = one_space.line(settled, say, box)
+    if isinstance(source, MessageSource) and voice is not None and "say" in answer:
+        answer["say"] += RECORDING_OPEN.format(message=source.message_id) if moved is None else RECORDING_TOO
     if external and space != "shared" and found.givers:
         answer["say"] = out_of_sight.given(box, found.givers)
     elif external and space != "shared" and str(row["space_id"]) == "shared":
