@@ -302,8 +302,9 @@ def test_each_message_about_a_present_is_known_by_its_words(mem):  # noqa: F811
     """The second says where it lies (#1073)."""
     ring = {"about": "Felix", "field": "other", "what": "present", "value": "ring", "private": True}
     nora = Person(mem, KEPT)
-    for words in ("I am giving Felix a ring", "the ring for Felix is ready, it lies in the blue cupboard"):
-        nora.says(f"Only for me: {words}", "remember", ring | {"statement": words, "quote": words})
+    second = "the ring for Felix is ready, it lies in the blue cupboard"
+    for words, value in (("I am giving Felix a ring", "ring"), (second, "Ring")):
+        nora.says(f"Only for me: {words}", "remember", ring | {"statement": words, "quote": words, "value": value})
     found = [row["quote"] for row in mem[0].knowledge.kept_since("owner", 0)]
     assert len(found) == 2
 
@@ -314,3 +315,30 @@ def test_asked_for_later_it_is_kept_where_the_caution_kept_it_too(mem):  # noqa:
         nora.do(step)
     said = {tuple(row) for row in mem[0].conn.execute("SELECT message_id, evidence_id FROM keeping_said")}
     assert said == {(12, None), (None, "letter")}
+
+
+@pytest.mark.parametrize("forget", [False, True])
+def test_read_from_their_own_recording_and_then_asked_for_it_is_held_there_too(mem, forget):  # noqa: F811
+    nora = Person(mem, KEPT)
+    read_by_a_reading(mem, 1)
+    nora.key = nora.says("only for me: I have an operation on 14 March", "remember", KEPT | {"private": True})["fact"]
+    if forget:
+        nora.do("forget")
+    done = nora.says("what did I say?", "remember", KEPT | {"message": 13})
+    assert done["status"] == ("forgotten" if forget else "same")
+    assert the_family_knows(mem) == set()
+
+
+@pytest.mark.parametrize("door", ["turn letter", "reading letter"])
+@pytest.mark.parametrize("day", [{}, DAY])
+def test_told_to_everyone_and_then_forgotten_altogether_it_is_held_again(mem, day, door):  # noqa: F811
+    """The family's fact and their own copy: "forget it" never means "tell the others"."""
+    nora = Person(mem, KEPT | day)
+    nora.do("keep letter")
+    everyone = nora.says(
+        "Tell everyone: I have an operation on 14 March", "remember", nora.fact | {"for_everyone": True}
+    )
+    for key in (everyone["fact"], nora.key):
+        nora.says("forget my operation altogether", "forget", {"item": key})
+    nora.tells_again(door, nora.fact | IN_OTHER_WORDS)
+    assert the_family_knows(mem) == set()
