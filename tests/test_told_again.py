@@ -17,7 +17,8 @@ THEIR_DAY = {"about": "guests", "field": "date", "what": "visit", "value": "--03
 
 
 def told(stand, how, words=BOTH):
-    """The message, typed or spoken, and how the model names it in a later turn."""
+    """The message, typed or spoken, and how the model names it in a later turn. The members' names tell nothing."""
+    stand[0].names.update({"owner": "Nora", "member": "Felix"})
     if how == "typed":
         turn(stand, OWNER, "run-1", words, 12)
     else:
@@ -71,6 +72,23 @@ def test_in_doubt_it_stays_theirs(mem, how, again):  # noqa: F811
     call(mem, "remember", OPERATION | {"private": True})
     later(mem)
     assert call(mem, "remember", again | named, run_id="run-2")["space"] == "personal"
+
+
+@WAYS
+@pytest.mark.parametrize(
+    ("words", "kept", "again"),
+    [
+        ("I have an operation at the clinic on 14 March", "Nora has an operation on 14 March",
+         "Nora will be at the clinic on 14 March"),
+        ("imam operaciju u bolnici 14. marta", "Nora ima operaciju 14. marta", "Nora je u bolnici 14. marta"),
+    ],
+)  # fmt: skip
+def test_the_same_words_told_by_another_of_their_words(mem, how, words, kept, again):  # noqa: F811
+    named = told(mem, how, f"Only for me: {words}")
+    call(mem, "remember", {"statement": kept, "quote": words, "private": True})
+    later(mem)
+    assert call(mem, "remember", {"statement": again, "quote": words} | named, run_id="run-2")["space"] == "personal"
+    assert familys(mem) == []
 
 
 @WAYS

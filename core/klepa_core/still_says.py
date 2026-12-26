@@ -42,6 +42,7 @@ from .spaces import is_private_caption
 SHOWN = 5  # things named in one answer
 LONGEST = 160  # and characters of each
 _WORD = re.compile(r"\w+")
+_CLAUSES = re.compile(r"(?<!\d)[^\w\s]\s")  # where one ends and another follows; not "14. marta"
 
 
 def _says(text: str, fact: Said, *, linked: bool, names: Collection[str] | None = None) -> bool:
@@ -165,7 +166,8 @@ def another_part(new: Said, kept: Said, names: Collection[str]) -> bool:
     each says decides. That can be compared only where each speaks as its quote does; in doubt it is the kept one."""
     if not all(gives_away(fact.quote, "", Said(fact.statement, ""), names) for fact in (new, kept)):
         return False
-    return not gives_away(new.statement, "", Said(kept.statement, "", kept.kind, kept.value), names)
+    its = "" if _CLAUSES.search(kept.quote) else kept.quote  # a quote of one clause is all of the kept fact
+    return not gives_away(new.statement, "", Said(kept.statement, its, kept.kind, kept.value), names)
 
 
 def says_all(statement: str, known: str) -> bool:
