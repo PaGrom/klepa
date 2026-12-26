@@ -168,7 +168,8 @@ def says_more(fact: Said, about: str | None, speaker: str, names: Collection[str
     of_them = {low for low, word in told.items() if low in own_words("you") or called(word, speaker)}
     if new.keys() - (of_them if speaks else set()):
         return True
-    if speaks and of_them and _left_out(said, told, names):
+    of_somebody = (speaks and of_them) or any(called(word, name) for word in told.values() for name in names)
+    if of_somebody and _left_out(said, told, names):
         return True
     if _signs(all_of_it) - _signs(fact.quote) or _nots(fact.statement) < _nots(fact.quote):
         return True
@@ -178,8 +179,9 @@ def says_more(fact: Said, about: str | None, speaker: str, names: Collection[str
 
 
 def _left_out(said: dict[str, str], told: dict[str, str], names: Collection[str]) -> bool:
-    """Whether a word of the quote that may tell something is missing: "my mother has an operation" is not theirs."""
-    small = little_words() | own_words("links") | own_words("me") | own_words("asks")
+    """Whether a word of the quote that may tell something is missing: "my mother has an operation" is not theirs, and
+    who "she" is nobody said."""
+    small = (little_words() | own_words("links") | own_words("me") | own_words("asks")) - own_words("others")
     return any(
         low not in told
         and low not in small
@@ -241,6 +243,13 @@ def theirs_word_for_word(quote: str, said: str) -> bool:
     says no to it ("It is not true that Felix is ill")."""
     whole = re.search(rf"(?<!\w){re.escape(normalize(quote))}(?!\w)", normalize(said)) is not None
     return whole and _nots(said) <= _nots(quote)
+
+
+def is_asked(quote: str, said: str) -> bool:
+    """#1034: whether the sentence with the quote is a question, or the next one is ("Right?"): what the person asks
+    they do not say, and the answer may come from what they keep."""
+    after = normalize(said).partition(normalize(quote))[2]
+    return "?" in quote or any("?" in part for part in re.split(r"(?<=[.!?\u2026])\s+", after)[:2])
 
 
 def keeps_it_to_themselves(said: str) -> bool:

@@ -1143,6 +1143,12 @@ def test_a_fact_in_their_own_words_says_no_more_in_any_language(statement, quote
         ("Bicikl je u podrumu", "bicikl nije u podrumu", None),
         ("Бицикл је у подруму", "бицикл није у подруму", None),
         ("У Норы операция 14-го", "у моей мамы операция 14-го", None),  # somebody else's
+        ("У Норы операция 14-го", "я знаю, у неё операция 14-го", None),
+        ("У Феликса операция 14-го", "у мамы Феликса операция 14-го", None),
+        ("У Феликса ключей", "у Феликса ключей нету", None),
+        ("Фелікс хворий", "мама Фелікса хворий", None),
+        ("Feliks ima ključ", "Feliksova majka ima ključ", None),
+        ("Имамо кључ", "немамо кључ, имамо", None),
         ("Нора има кључ", "Феликс и кључ има", None),  # the Serbian "and" is the English "I"
     ],
 )

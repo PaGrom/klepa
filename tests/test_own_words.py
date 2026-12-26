@@ -38,6 +38,7 @@ def more(statement, quote, about=None, kind=None, value=None, repeat=None, speak
         ("The boiler was serviced on 4 January 2027", "the boiler was serviced on 04.01.2027", "Boiler"),
         ("Tyres: the balcony", "the tyres are on the balcony", None),  # less than was said
         ("Your bike is in the cellar", "please remember, my bike is in the cellar", None),
+        ("Felix's bike is in the cellar", "remember, Felix's bike is in the cellar", "Felix"),
         ("Felix: \u201cthe balcony\u201d \u2014 tyres", "Felix, the tyres are on the balcony", None),
     ],
 )
@@ -68,6 +69,11 @@ def test_words_of_their_own_say_no_more(statement, quote, about):
         ("You are ill", "my sister is ill, are you there", None),
         ("You are ill", "my Felix is ill", None),
         ("Your operation is on the 14th", "my family has the operation on the 14th", None),
+        ("Nora has an operation on the 14th", "I know she has an operation on the 14th", None),  # who "she" is
+        ("Felix has an operation on the 14th", "Felix's mother has an operation on the 14th", None),
+        ("Is ill", "Felix's teacher is ill", "Felix"),
+        ("Felix is ill", "I know Felix's teacher is ill", None),
+        ("The results are bad", "the results arent bad", None),
         ("You \U0001f930 on the 14th", "I am there on the 14th", None),  # a sign may tell it as well
         ("Felix is HIV+", "Felix is HIV", None),
     ],
@@ -178,6 +184,26 @@ def test_a_word_that_it_is_a_secret_keeps_the_caution(shown, words):
 )
 def test_a_quote_out_of_its_place_is_not_what_they_said(shown, words, quote, statement):
     assert remember(shown, {"statement": statement, "quote": quote}, words)["space"] == "personal"
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Is my operation on the 14th?",
+        "my operation on the 14th, right?",
+        "my operation on the 14th. Right?",
+        "Remember: my operation on the 14th is at 9.30, isn't it?",
+    ],
+)
+def test_a_question_says_nothing_itself(shown, words):
+    """That it is so, Klepa told them, and may have it from a letter."""
+    fact = {"statement": "Your operation on the 14th", "quote": "my operation on the 14th"}
+    assert remember(shown, fact, words)["space"] == "personal"
+
+
+def test_a_question_of_its_own_beside_it_is_none_about_it(shown):
+    words = "What is on today? And remember: the winter tyres are on the balcony. The old ones are sold. Any news?"
+    assert remember(shown, TYRES, words)["space"] == "shared"
 
 
 def test_do_not_forget_is_no_no(shown):

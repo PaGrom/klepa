@@ -675,9 +675,11 @@ you = [
 ]
 links = ["je", "su", "godine", "godini", "је", "су", "године", "години"]
 not = [
-    "ne", "ni", "nije", "nisu", "nisam", "nisi", "nema", "nemam", "nemaš", "bez", "nikad", "nikada", "niko", "nikog",
+    "ne", "ni", "nije", "nisu", "nisam", "nisi", "nema", "nemam", "nemaš", "bez", "nikad", "nikada", "niko", "nikog", "nemaju", "nemamo", "nemate",
+    "nismo", "niste", "neću", "neće", "nećemo", "nemoj", "nigde",
     "nikome", "ništa", "не", "ни", "није", "нису", "нисам", "ниси", "нема", "немам", "немаш", "без", "никад",
-    "никада", "нико", "никог", "никоме", "ништа",
+    "никада", "нико", "никог", "никоме", "ништа", "немају", "немамо", "немате", "нисмо", "нисте", "нећу", "неће", "нећемо",
+    "немој", "нигде",
 ]
 ends = ["-og", "-ti", "-i", "-oj", "-om", "-ог", "-ти", "-и", "-ој", "-ом"]
 asks = [
@@ -694,6 +696,13 @@ knows = [
     "zna", "znaju", "znao", "znala", "znati", "sazna", "saznaju", "saznao", "saznala", "saznati", "vidi", "vide",
     "video", "videla", "čuje", "čuo", "čula", "зна", "знају", "знао", "знала", "знати", "сазна", "сазнају", "сазнао",
     "сазнала", "сазнати", "види", "виде", "видео", "видела", "чује", "чуо", "чула",
+]
+# without "on" (he) and "one" (they), which are other words in English
+others = [
+    "ona", "oni", "njega", "ga", "njemu", "mu", "njim", "nju", "nje", "njoj", "joj", "njom", "njih",
+    "ih", "njima", "im", "njegov", "njegova", "njegovo", "njen", "njena", "njeno", "njihov", "njihova", "он", "она",
+    "они", "оне", "њега", "га", "њему", "му", "њим", "њу", "ње", "њој", "јој", "њом", "њих", "их", "њима", "им",
+    "његов", "његова", "његово", "њен", "њена", "њено", "њихов", "њихова",
 ]
 
 # #781: how a text names a time of the day; a phrase is one entry
