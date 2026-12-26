@@ -1132,6 +1132,7 @@ FAMILY = ("Нора", "Феликс")
         ("Вы оставили ключи у соседей", "я оставила ключи у соседей", None),
         ("Вы оставили ключи у соседей", "я оставил ключи у соседей", None),
         ("Вы вернулись в пять", "я вернулась в пять", None),
+        ("Вы были у врача", "я была у врача", None),
         ("Ви залишили ключі в сусідів", "я залишив ключі в сусідів", None),
     ],
 )
@@ -1185,28 +1186,53 @@ def test_a_word_that_it_is_for_them_alone_in_any_language(said):
 @pytest.mark.parametrize(
     "said",
     ["Я дарю Феликсу кольцо", "Подарок для Феликса уже в шкафу", "Хочу подарить мужу часы", "Это сюрприз Феликсу",
-     "Я подарю ему часы", "Дарую Феліксу каблучку", "Подарунок для Фелікса в шафі", "Poklanjam Feliksu prsten",
-     "Poklon za Feliksa je u ormanu", "Поклањам Феликсу прстен", "Поклон за мужа је у орману",
-     "I am giving Felix a ring",
-     "I\u2019m giving Felix a ring", "A present for Felix is in the wardrobe", "Felix's present is in the wardrobe",
-     "We are planning a surprise party for my husband"],
+     "Я подарю ему часы", "Будем дарить Феликсу велосипед", "Подарочек Феликсу в шкафу", "Подарок мужу в шкафу",
+     "Дарую Феліксу каблучку", "Хочу дарувати Феліксу каблучку", "Подарунок для Фелікса в шафі",
+     "Poklanjam Feliksu prsten", "Poklon za Feliksa je u ormanu", "Poklonicu muzu sat", "Iznenadjenje za Feliksa",
+     "Поклањам Феликсу прстен", "Поклон за мужа је у орману",
+     "I am giving Felix a ring", "I\u2019m giving Felix a ring", "I'll give Felix a ring for his birthday",
+     "I am going to give Felix a ring", "I want to give my husband an old watch", "We will give a ring to Felix",
+     "A present for Felix is in the wardrobe", "Felix's present is in the wardrobe",
+     "a small present in the cellar for Felix", "The watch is a surprise, Felix is not to see it",
+     "My husband's present is in the wardrobe", "Felix's birthday present is a ring", "Поклон за њих је у орману",
+     "I'm giving Felix earrings for his birthday", "We are giving the kids bikes for Christmas",
+     "I'd like to give Felix a ring", "I plan to give Felix a ring", "Феликсу подарок в шкафу",
+     "Феликсу подарок в шкафу, он от"],
 )  # fmt: skip
 def test_a_present_in_any_language(said):
-    assert of_a_present(Said(said, said), None, said, "Нора", [*FAMILY, "Фелікс", "Feliks"])
+    assert of_a_present(said, None, said, "Нора", [*FAMILY, "Фелікс", "Feliks"])
 
 
 @pytest.mark.parametrize(
     "said",
     ["Я купила Феликсу ботинки, размер 43", "Подарочный сертификат из магазина лежит в ящике",
      "В прошлом году мы подарили Феликсу кольцо", "Тётя подарила Феликсу велосипед", "Подарок лежит в ящике",
-     "Торік ми подарували Феліксу каблучку", "Prošle godine smo poklonili Feliksu prsten",
-     "Прошле године смо поклонили Феликсу прстен", "I bought Felix shoes, size 43",
-     "A gift voucher from the shop lies in the drawer", "We gave Felix a ring last year",
+     "Муж сделал мне подарок, часы", "Феликс сделал мне подарок", "Дети несут подарок учительнице",
+     "Банк дарит ему скидку", "Торік ми подарували Феліксу каблучку", "Діти несуть подарунок вчительці",
+     "Prošle godine smo poklonili Feliksu prsten", "Banka mu poklanja karticu", "Deca nose poklon učiteljici",
+     "Прошле године смо поклонили Феликсу прстен",
+     "I bought Felix shoes, size 43", "A gift voucher from the shop lies in the drawer",
+     "We gave Felix a ring last year",
      "Felix's aunt gave him a bicycle", "At present Felix is at home", "I gave Felix the keys",
-     "I have a present for Nora"],
+     "I have a present for Nora", "I am giving Felix his pills at eight", "I am giving my son his medicine at noon",
+     "The doctor is giving him antibiotics", "I'm giving Otto the spare key", "We are giving Felix a lift to school",
+     "The school is giving them the day off", "He presents his work on Monday",
+     "The present address of Felix is Main 4",
+     "The present doctor of my son is Dr Smith", "Felix works in the gift shop", "Otto is gifted, his gift is music",
+     "Felix's gift card has 50 euros on it", "My husband gave me a present, a watch",
+     "The kids bring a present for the teacher on Friday", "I am giving my son his medicine twice a day",
+     "I'll give Felix his pills in a minute", "I'm giving Otto the spare key for a week",
+     "The doctor is going to give Felix a vaccine", "They want to give Felix a test on Monday",
+     "I'll give Felix an aspirin", "I'll give Otto's teacher a note", "I'll give her a list",
+     "Felix's teacher wants both parents present at the meeting on Monday",
+     "Felix's train leaves at five and all must be present", "The meeting is for Felix, both parents must be present",
+     "Otto's school presents the play on Friday", "Felix's present job is in Berlin", "Подарок от Феликса в шкафу",
+     "Подарунок від Фелікса в шафі", "Poklon od Feliksa je u ormanu", "Dobila sam poklon od Feliksa",
+     "Мужу на работе вручили подарок", "Маме в аптеке дали подарок", "Сыну пять лет, бабушка привезла подарок",
+     "Mužu su na poslu dali poklon", "Сюрприз: Феликс сдал экзамен"],
 )  # fmt: skip
 def test_no_present(said):
-    assert not of_a_present(Said(said, said), None, said, "Нора", [*FAMILY, "Фелікс", "Feliks"])
+    assert not of_a_present(said, None, said, "Нора", [*FAMILY, "Фелікс", "Feliks"])
 
 
 @pytest.mark.parametrize(

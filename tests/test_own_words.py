@@ -139,7 +139,6 @@ def test_what_they_said_themselves_is_the_familys_after_something_of_their_own(s
 
 
 RING = {"statement": "Nora is giving Felix a ring", "quote": "I am giving Felix a ring"}
-IN_CELLAR = {"statement": "The ring is in the cellar", "quote": "the ring is in the cellar"}
 
 
 @pytest.fixture(params=["an ordinary day", "after something of their own"])
@@ -159,26 +158,50 @@ def test_a_present_is_kept_though_the_model_does_not_call_it_private(any_day):
     assert "for_everyone" in done["say"]
     kept = any_day[0].conn.execute("SELECT by_core FROM fact").fetchall()
     assert [row[0] for row in kept] == [0]  # a secret, as if they had asked
+    logged = any_day[0].conn.execute("SELECT COUNT(*) FROM event_log WHERE kind = 'memory_present'").fetchone()[0]
+    assert logged == 1
 
 
 @pytest.mark.parametrize(
     "words",
-    ["I have a present for Felix. Remember: the ring is in the cellar",
-     "Remember: the ring is in the cellar. I am giving it to Felix",
-     "I am giving Felix a ring. Remember: the ring is in the cellar"],
+    ["Remember: the ring is in the cellar. It is a present for Felix",
+     "The ring is in the cellar, it's a present for Felix",
+     "I am giving Felix a ring. Remember: the ring is in the cellar",
+     "The ring is in the cellar. It is a present for my husband",
+     "I have a present for Felix, a ring. The ring is in the cellar",
+     "I have a present for Felix: a ring. The ring is in the cellar"],
 )  # fmt: skip
 def test_what_else_is_said_of_a_present_is_kept_too(any_day, words):
-    assert remember(any_day, IN_CELLAR, words)["space"] == "personal"
+    fact = {"statement": "The ring is in the cellar", "quote": "ring is in the cellar"}
+    assert remember(any_day, fact, words)["space"] == "personal"
+
+
+PARTY = "Felix's birthday party is on 5 March in the garden"
 
 
 @pytest.mark.parametrize(
     ("statement", "words"),
-    [("The guests come on 5 March", "The guests come on 5 March; I am giving Felix a ring"),
+    [("The guests come on 5 March", "The guests come on 5 March: I am giving a ring to Felix"),
+     ("The guests come on 5 March", "The guests come on 5 March, I am giving Felix a ring this year"),
      ("Felix has his birthday on 5 March", "Felix has his birthday on 5 March. I am giving Felix a birthday ring"),
-     ("Felix wears size 43", "Felix wears size 43. I am giving Felix a ring")],
+     ("Felix wears size 43", "Felix wears size 43. I am giving Felix a ring"),
+     (PARTY, PARTY + ". Remind me to buy him a present"), (PARTY, PARTY + ", we need a present for him"),
+     (PARTY, PARTY + ". It is a present for Otto that I need"),
+     ("The plumber is here on Tuesday", "The plumber is here on Tuesday. The present for Felix is in the wardrobe"),
+     ("My car is at the garage", "My car is at the garage. My present for Felix is in the wardrobe"),
+     ("My husband has a doctor's visit on Tuesday",
+      "My husband has a doctor's visit on Tuesday. The present for my husband is in the wardrobe"),
+     ("My son wears size 34", "My son wears size 34. I want to give my son a bike"),
+     ("The plumber comes on Tuesday", "The plumber comes on Tuesday. I hid a present for Felix")],
 )  # fmt: skip
 def test_what_is_no_part_of_the_present_is_the_familys(any_day, statement, words):
     assert remember(any_day, {"statement": statement, "quote": statement}, words)["space"] == "shared"
+
+
+def test_a_birthday_is_no_secret_though_the_model_quotes_the_whole_sentence(mem):  # noqa: F811
+    mem[0].names.update({"owner": "Nora", "member": "Felix"})
+    words = PARTY + ", we need a present for him"
+    assert remember(mem, {"statement": PARTY, "quote": words}, words)["space"] == "shared"
 
 
 @pytest.mark.parametrize(
@@ -204,6 +227,10 @@ def test_a_word_more_is_theirs_alone_as_before(shown):
     fact = {"statement": "Nora has an operation on the 14th", "quote": "it is on the 14th"}
     done = remember(shown, fact, "Remember that for me, it is on the 14th")
     assert done["space"] == "personal"
+    assert "as they were given things of their own before" in done["say"]
+    kinds = {row[0] for row in shown[0].conn.execute("SELECT kind FROM event_log")}
+    assert "memory_caution" in kinds
+    assert "memory_present" not in kinds
     assert "theirs alone" in done["say"]
 
 

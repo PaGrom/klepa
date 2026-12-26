@@ -639,16 +639,31 @@ secret = [
 knows = ["know", "knows", "see", "sees", "hear", "hears", "learn", "learns", "find out", "finds out", "told"]
 others = ["he", "him", "his", "she", "her", "hers", "they", "them", "their", "theirs"]
 i = ["i"]
-it = ["it", "this", "that", "one"]
-gift = [
-    "gift", "gifts", "a present", "the present", "present for", "presents", "my present", "our present", "his present",
-    "her present", "their present", "birthday present", "christmas present", "s present", "surprise for",
-    "surprise party", "as a surprise", "to surprise",
-]
+it = ["it is", "it's", "its", "this is", "that is", "that's"]
+gift = ["present", "presents", "gift", "gifts"]
+surprise = ["surprise", "surprises"]
 gives = [
-    "am giving", "i'm giving", "im giving", "are giving", "we're giving", "giving him", "giving her", "giving them",
+    "i am giving …", "i'm giving …", "im giving …", "we are giving …", "we're giving …", "i will give …", "i'll give …",
+    "we will give …", "we'll give …", "i am going to give …", "i'm going to give …", "we are going to give …",
+    "we're going to give …", "i want to give …", "we want to give …", "i would like to give …", "i'd like to give …",
+    "we'd like to give …", "i plan to give …", "we plan to give …",
 ]
-kin = ["husband", "wife", "son", "daughter", "mum", "mom", "dad", "brother", "sister", "kids", "children"]
+a = ["a", "an"]
+feast = ["christmas", "xmas", "anniversary"]
+no_gift = [
+    "gift card", "gift cards", "gift voucher", "gift vouchers", "gift shop", "gift shops", "at present", "present job",
+    "present address", "a lift", "a ride", "a call", "a ring back", "a hand", "a hug", "a kiss", "a bath", "a shower",
+    "a pill", "a tablet", "a dose", "a spoon", "a bottle", "a snack", "a haircut", "an aspirin", "an injection",
+    "an antibiotic", "a vaccine", "a massage", "a break", "a chance", "a key", "a note", "a list", "a loan", "a test",
+    "a minute", "a while", "a day",
+]
+to = ["for"]
+from = ["from"]
+kin = [
+    "husband", "wife", "son", "daughter", "mum", "mom", "dad", "brother", "sister", "kids", "children", "him", "her",
+    "them",
+]
+whom = []
 was = []
 were = []
 

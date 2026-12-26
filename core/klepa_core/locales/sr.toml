@@ -706,23 +706,32 @@ others = [
     "његов", "његова", "његово", "њен", "њена", "њено", "њихов", "њихова",
 ]
 i = ["ja", "ја"]
-it = ["to", "ovo", "ga", "je", "ju", "ih", "taj", "tu", "то", "ово", "га", "је", "ју", "их", "тај", "ту"]
+it = ["to je", "ovo je", "то је", "ово је", "ga", "ih", "га", "их"]
 gift = [
-    "poklon", "poklona", "poklonu", "poklonom", "pokloni", "poklone", "poklonima", "iznenađenje", "iznenađenja",
-    "iznenađenju", "поклон", "поклона", "поклону", "поклоном", "поклони", "поклоне", "поклонима", "изненађење",
-    "изненађења", "изненађењу",
+    "poklon", "poklona", "poklonu", "poklonom", "pokloni", "poklone", "поклон", "поклона", "поклону", "поклоном",
+    "поклони", "поклоне",
+]
+surprise = [
+    "iznenađenje", "iznenađenja", "iznenadenje", "iznenadjenje", "iznenadenja", "iznenadjenja", "изненађење",
+    "изненађења",
 ]
 gives = [
-    "poklanjam", "poklanjamo", "poklanja", "poklanjaju", "pokloniti", "poklonim", "poklonimo", "pokloniću",
-    "poklonićemo", "поклањам", "поклањамо", "поклања", "поклањају", "поклонити", "поклоним", "поклонимо", "поклонићу",
-    "поклонићемо",
+    "poklanjam", "poklanjamo", "pokloniti", "poklonim", "poklonimo", "pokloniću", "poklonićemo", "poklonicu",
+    "poklonicemo", "поклањам", "поклањамо", "поклонити", "поклоним", "поклонимо", "поклонићу", "поклонићемо",
 ]
+a = []
+feast = []
+no_gift = []
+to = ["za", "за"]
+from = ["od", "од"]
 kin = [
-    "muž", "muža", "mužu", "žena", "žene", "ženi", "ženu", "sin", "sina", "sinu", "ćerka", "ćerke", "ćerki", "ćerku",
-    "mama", "mame", "mami", "mamu", "tata", "tate", "tati", "tatu", "brat", "brata", "bratu", "sestra", "sestre",
-    "sestri", "sestru", "deca", "dece", "deci", "муж", "мужа", "мужу", "жена", "жене", "жени", "жену", "син", "сина",
-    "сину", "ћерка", "ћерке", "ћерки", "ћерку", "мама", "маме", "мами", "маму", "тата", "тате", "тати", "тату", "брат",
-    "брата", "брату", "сестра", "сестре", "сестри", "сестру", "деца", "деце", "деци",
+    "muža", "ženu", "sina", "ćerku", "mamu", "tatu", "brata", "sestru", "decu", "njega", "nju", "njih", "muza", "zenu",
+    "cerku", "мужа", "жену", "сина", "ћерку", "маму", "тату", "брата", "сестру", "децу", "њега", "њу", "њих",
+]
+whom = [
+    "mužu", "ženi", "sinu", "ćerki", "mami", "tati", "bratu", "sestri", "deci", "mu", "joj", "njemu", "njoj", "muzu",
+    "zeni", "cerki", "мужу", "жени", "сину", "ћерки", "мами", "тати", "брату", "сестри", "деци", "му", "јој", "њему",
+    "њој",
 ]
 was = []
 were = []

@@ -1297,9 +1297,13 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         if by_core:  # #1034: words of their own came from nowhere else
             by_core = not _only_their_words(box, caller, source, now, params.get("about"))
             caution = by_core
-        present = not private and not for_all and of_a_present(
-            now, params.get("about"), source.text, box.names.get(caller.person_id, ""), box.names.values()
-        )  # fmt: skip
+        present = not (private or for_all) and of_a_present(
+            params["statement"],
+            params.get("about"),
+            source.text,
+            box.names.get(caller.person_id, ""),
+            box.names.values(),
+        )
         by_core = by_core or present
         if not for_all and (private or by_core):
             had = one_space.family_has(box, now, params.get("about"))
@@ -1360,6 +1364,8 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         keeper = knowledge.keeper(f"fact:{done.key}")
         if keeper is not None and keeper != caller.person_id:  # no id of it for anybody else
             return {"status": "forgotten", "space": "shared"}
+    if present and done.status != "same":  # #1034: how often it is one; no words
+        knowledge.events.log("memory_present", {"key": done.key, "version": done.version})
     if caution is not None:  # #1034: how often it keeps one, and how often their own words let one through
         knowledge.events.log("memory_caution", {"key": done.key, "version": done.version, "kept": caution})
     if for_all:
