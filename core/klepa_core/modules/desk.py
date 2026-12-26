@@ -28,7 +28,7 @@ from ..aio import sleep_or_stop
 from ..config import BRAVE_API, OPENAI_HOSTS, Config
 from ..db import owner_service_chat
 from ..events import EventLog
-from ..processing.jobs import remove as remove_folder
+from ..processing.removal import remove as remove_folder
 from ..recurrence import in_quiet_hours
 from ..servicebot import MODULE_ACTION, MODULE_DETAILS, ServiceBot
 from ..signing import canonical_json
