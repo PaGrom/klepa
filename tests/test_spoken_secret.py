@@ -654,24 +654,74 @@ def test_somebody_elses_recording_they_were_given_is_reason_for_caution(mem):  #
 
 
 # ---- beside what was forgotten (#1058) ------------------------------------------------------------------------------
-@pytest.mark.parametrize(
-    "words", [GUESTS, GUESTS | {"statement": "Visitors arrive on 5 March", "about": "visit", "field": "date",
-                                "what": "visit", "value": "2027-03-05"}]
-)  # fmt: skip
-def test_what_was_forgotten_of_a_recording_does_not_come_back_by_its_record(mem, words):  # noqa: F811
-    """Named by its record it is their own words, but a look into an old recording asks for nothing anew."""
+SPOKEN = "The guests come on 5 March 2027"
+VISIT = {"statement": SPOKEN, "quote": SPOKEN}
+DAY = {"about": "guests", "field": "date", "what": "visit", "value": "2027-03-05"}
+OTHER_WORDS = VISIT | DAY | {"statement": "Visitors arrive on 5 March 2027", "about": "visitors"}
+
+
+def forgotten(stand, first, told, words=SPOKEN):
+    """The family's fact of the recording, by who took it from there, and that they had it forgotten."""
     from test_memory_tools import turn
 
-    said = GUESTS | {"quote": "The guests come on 5 March 2027"}
-    voice(mem, "The guests come on 5 March 2027")
-    day = {"entity": "guests", "field_kind": "date:visit", "field_value": "2027-03-05"}
-    [key] = read_before(mem, said | (day if "field" in words else {}))
-    call(mem, "forget", {"item": f"fact:{key}"})
-    turn(mem, OWNER, "run-2", "what did I say in that voice message?", 30)
-    again = words | {"quote": said["quote"], "record": "voice12"}
-    assert call(mem, "remember", again, run_id="run-2")["status"] == "forgotten"
+    voice(stand, words)
+    if told == "reading":
+        field = {"entity": "guests", "field_kind": "date:visit", "field_value": "2027-03-05"}
+        [key] = read_before(stand, VISIT | (field if "field" in first else {}))
+    else:
+        key = call(stand, "remember", first | ({"record": "voice12"} if told == "record" else {}))["fact"][5:]
+    turn(stand, OWNER, "run-f", "forget when the guests come", 29)
+    call(stand, "forget", {"item": f"fact:{key}"}, run_id="run-f")
+    return key
+
+
+def asks_what_it_said(stand):
+    from test_memory_tools import turn
+
+    turn(stand, OWNER, "run-2", "what did I say in that voice message?", 30)
+
+
+@pytest.mark.parametrize("told", ["reading", "record", "message"])
+@pytest.mark.parametrize(("first", "again"), [(VISIT, VISIT), (VISIT | DAY, VISIT | DAY), (VISIT | DAY, OTHER_WORDS)])
+@pytest.mark.parametrize("theirs", [False, True])
+def test_what_was_forgotten_of_a_recording_does_not_come_back_by_its_record(mem, told, first, again, theirs):  # noqa: F811
+    """Named by its record it is their own words, but a look into an old recording asks for nothing anew."""
+    key = forgotten(mem, first, told, SPOKEN + ", and only for me: I am giving Felix a ring")
+    if theirs:
+        call(mem, "remember", RING)
+    asks_what_it_said(mem)
+    again = again | {"record": "voice12"}
+    answer = call(mem, "remember", again, run_id="run-2")
+    assert (answer["status"], answer["fact"]) == ("forgotten", f"fact:{key}")
+    assert f"was to forget this ({SPOKEN})" in answer["say"]
     # the model's word that it is for everyone is not the person's
     assert call(mem, "remember", again | {"for_everyone": True}, run_id="run-2")["status"] == "forgotten"
-    assert familys(mem) == []
-    told = call(mem, "remember", again | {"private": True}, run_id="run-2")  # asked for, they have it
-    assert (told["space"], whose(mem)) == ("personal", "personal:owner")
+    assert SPOKEN not in json.dumps(call(mem, "recall", {}, run_id="run-2"))
+    told_now = call(mem, "remember", again | {"private": True}, run_id="run-2")  # asked for, they have it
+    assert (told_now["status"], told_now["space"], whose(mem)) == ("remembered", "personal", "personal:owner")
+
+
+@pytest.mark.parametrize("told", ["reading", "record"])
+@pytest.mark.parametrize("theirs", [False, True])
+def test_the_answer_says_a_way_back_that_works(mem, told, theirs):  # noqa: F811
+    key = forgotten(mem, VISIT, told, SPOKEN + ", and only for me: I am giving Felix a ring")
+    if theirs:
+        call(mem, "remember", RING)
+    asks_what_it_said(mem)
+    said = call(mem, "remember", VISIT | {"record": "voice12"}, run_id="run-2")["say"]
+    if "with undo" in said:
+        call(mem, "forget", {"item": f"fact:{key}", "undo": True}, run_id="run-2")
+    else:
+        assert "remember it again with message 12" in said
+        call(mem, "remember", VISIT | {"message": 12}, run_id="run-2")
+    assert SPOKEN in [row[0] for row in familys(mem)]
+
+
+def test_another_thing_of_the_same_day_is_not_the_forgotten_one(mem):  # noqa: F811
+    words = SPOKEN + " and the plumber on 5 March 2027, and only for me: I am giving Felix a ring"
+    forgotten(mem, VISIT | DAY, "reading", words)
+    call(mem, "remember", RING)
+    asks_what_it_said(mem)
+    plumber = {"statement": "The plumber comes on 5 March 2027", "quote": "the plumber on 5 March 2027"}
+    answer = call(mem, "remember", plumber | DAY | {"about": "plumber", "record": "voice12"}, run_id="run-2")
+    assert (answer["status"], answer["space"]) == ("remembered", "shared")

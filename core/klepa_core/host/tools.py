@@ -1071,9 +1071,10 @@ KEPT_BEFORE = (
     "they keep this from the record to themselves ({said}): it stays so. If you meant another fact, quote only its own "
     "words. "
 )
+UNDO_IT = "forget with undo, by its item"
 FORGOTTEN_BEFORE = (
-    "not remembered: the memory was to forget this ({said}). Only if their own words now ask for just that: forget "
-    "with undo, by its item. Else leave it"
+    "not remembered: the memory was to forget this ({said}). Only if their own words now ask for just that: "
+    f"{UNDO_IT}. Else leave it"
 )
 SHARE_BY_WORD = "Only if their own words now ask that everyone know it: once more with for_everyone"
 NOT_THEIR_WORD = (
@@ -1215,26 +1216,41 @@ def own_recording(box: ToolBox, caller: Caller, record: str) -> bool:
     return box.messages.spoken_in(caller.chat_id, telegram_id, record) is not None
 
 
-def _in_their_words(box: ToolBox, caller: Caller, params: dict[str, Any]) -> dict[str, Any]:
-    """#1032: their own voice message, named by its record, is their message: else what they tell the family out of one
-    that is theirs alone by now would go where the record is. But a fact of it they had forgotten stays the record's,
-    which knows that (#1058), unless they ask for just this now."""
+def _named_as_record(box: ToolBox, caller: Caller, params: dict[str, Any]) -> tuple[str, int] | None:
+    """#1032: their own voice message named by its record: that, and the message it is. It is their own words: else what
+    they tell the family out of one that is theirs alone by now would go where the record is."""
     telegram_id = _telegram_id(box, caller)
     if "record" not in params or caller.background or box.messages is None or telegram_id is None:
-        return params
+        return None
     record = resolve(box.conn, params["record"])
     message = box.messages.spoken_in(caller.chat_id, telegram_id, record)
     if message is None or box.messages.text(caller.chat_id, message, telegram_id) is None:
-        return params
+        return None
+    return record, message
+
+
+SAY_AGAIN = "remember it again with message {message}, and without the record"
+
+
+def _forgotten_of(
+    box: ToolBox, caller: Caller, params: dict[str, Any], record: str, message: int
+) -> dict[str, Any] | None:
+    """#1058: the answer for what the memory was to forget of such a recording. Who looks into it again asks for nothing
+    anew, unless it is for just this."""
+    own, knowledge = caller.message_id, _memory(box)
+    if params.get("private") or (
+        params.get("for_everyone") and own is not None and _for_everyone(box, caller, own)
+    ):  # fmt: skip
+        return None
     kind = _field(params.get("field"), params.get("what"))
     said = Said(params["statement"], params["quote"], kind, params.get("value"), params.get("repeat"))
-    own = caller.message_id
-    asked = params.get("private") or (
-        params.get("for_everyone") and own is not None and _for_everyone(box, caller, own)
-    )
-    if not asked and _memory(box).was_put_out(record, said):
-        return params
-    return {name: one for name, one in params.items() if name not in ("record", "page")} | {"message": message}
+    key = knowledge.was_put_out(record, caller.chat_id, message, said, params.get("about"))
+    if key is None:
+        return None
+    say = FORGOTTEN_BEFORE.format(said=knowledge.said(key)[0].statement)
+    if not knowledge.may_come_back(key):
+        say = say.replace(UNDO_IT, SAY_AGAIN.format(message=message))
+    return {"status": "forgotten", "fact": f"fact:{key}", "space": "shared", "say": say}
 
 
 def _still_known(box: ToolBox, caller: Caller, known: Sequence[tuple[str, Said]], said: Said) -> None:
@@ -1252,7 +1268,10 @@ def _still_known(box: ToolBox, caller: Caller, known: Sequence[tuple[str, Said]]
 
 def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     knowledge = _memory(box)
-    params = _in_their_words(box, caller, params)
+    if (spoken := _named_as_record(box, caller, params)) is not None:
+        if (forgotten := _forgotten_of(box, caller, params, *spoken)) is not None:
+            return forgotten
+        params = {name: one for name, one in params.items() if name not in ("record", "page")} | {"message": spoken[1]}
     source: RecordSource | MessageSource
     for_all = by_core = by_word = present = False
     caution: bool | None = None  # whether Core's caution kept the fact, where there was reason for it

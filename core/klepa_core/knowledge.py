@@ -660,19 +660,26 @@ class Knowledge:
             (record, space),
         ).fetchall()
 
-    def was_put_out(self, record: str, said: Said) -> bool:
-        """Whether this is a fact the family's memory was to forget of a record (#1058), for one that is not asked of
-        it: a person's own voice message (#1032)."""
-        for row in self._put_out(record, "shared"):
-            gone = Said(*row[2:])
-            same_value = gone.kind is not None and gone.kind == said.kind and (
+    def was_put_out(self, record: str, chat: int, message: int, said: Said, about: str | None) -> str | None:
+        """The fact the family's memory was to forget of a person's own voice message, when this is the same: the
+        reading took it from the record, their turns from the message it is (#1032, #1058)."""
+        for row in self.conn.execute(
+            "SELECT f.statement, f.quote, f.field_kind, f.field_value, f.repeat, f.key, e.name, e.aliases "
+            "FROM (SELECT * FROM fact WHERE space_id = 'shared' AND status = 'hidden' AND superseded_by IS NULL "
+            "AND ((source_kind = 'record' AND source_evidence_id = ?) "
+            f"OR (source_kind = 'message' AND source_chat_id = ? AND source_message_id = ?)) AND {_BY_A_PERSON}) f "
+            "LEFT JOIN entity e ON e.id = f.entity_id ORDER BY f.id",
+            (record, chat, message),
+        ).fetchall():
+            gone = Said(*row[:5])
+            names = [normalize(name) for name in (row["name"] or "", *json.loads(row["aliases"] or "[]"))]
+            same_value = gone.kind is not None and gone.kind == said.kind and normalize(about or "") in names and (
                 _value_key(gone.value, gone.kind) == _value_key(said.value, said.kind)
             )  # fmt: skip
-            if same_value or normalize(gone.statement) == normalize(said.statement):
-                return True
-            if _comes_back(gone, said, reading=False):
-                return True
-        return False
+            same = same_value or normalize(gone.statement) == normalize(said.statement)
+            if same or _comes_back(gone, said, reading=False):
+                return str(row["key"])
+        return None
 
     def said_of(self, record: str, space: str) -> list[tuple[str, Said]]:
         """What this space holds from the record now, each by its key (#739)."""
@@ -682,6 +689,11 @@ class Knowledge:
             (record, space),
         ).fetchall()
         return [(str(row[0]), Said(*row[1:])) for row in rows]
+
+    def may_come_back(self, key: str) -> bool:
+        """Whether an undo brings this fact of the family's back: not when its recording is one person's (`_hide`)."""
+        row = self.conn.execute("SELECT * FROM fact WHERE key = ? AND superseded_by IS NULL", (key,)).fetchone()
+        return not self._of_a_private_record(row)
 
     def _of_a_private_record(self, fact: sqlite3.Row) -> bool:
         row = self.conn.execute("SELECT space_id FROM evidence WHERE id = ?", (fact["source_evidence_id"],)).fetchone()
