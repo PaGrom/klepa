@@ -982,7 +982,7 @@ flowchart TD
 - **No old text over a new one.** A newer text takes back the edits of the card that still wait. One that was on its way
   just then and comes back to be tried again is dropped by the outbox, which sends no edit of a message once a newer one
   is queued.
-- **Its buttons.** Status, and Pause, or Resume while the host is paused or Core stopped it. Each id is one-time,
+- **Its buttons.** Status, and Pause, or Resume while the host is paused or Core stopped it. Below them Links, whose card says who has them (#1112). Each id is one-time,
   128-bit, and bound to the chat, the message and a lifetime of a week. Every text brings fresh ones. A press edits the
   card in place. An expired, spent or voided button on the card only refreshes it, so a card that stood for more than a
   week still works. Under any other message a press answers with a message below, and the card is edited too, as with
@@ -2118,6 +2118,45 @@ Core's own memory (the facts and habits below, under "Memory") stays Core's; thi
   was remembered; Core's instruction has no room left for it), that earlier notes are found with `memory_search`, the
   agent's `MEMORY.md` if any (a link is not followed), and their learned skills newest first; at most 2,000
   characters, whole lines.
+- **A member's day** (#1031). Code: `klepa_core/daynotes.py`, `klepa_core/dayfilter.py`, the unit "day" in
+  `klepa_core/host/reader.py`. The flush never ran in real use, and a talk begins anew every night, so nothing told Klepa
+  of yesterday. Now Core writes a note of its own for the members in `[reader] day_notes` (nobody, unless the config
+  names them): up to four of the person's own sentences of the day, word for word. The model names their numbers and
+  writes no word of a note.
+
+  ```mermaid
+  flowchart TD
+      A["04:10, or when the Mac wakes: the last 3 days with a talk, from four to four"] --> B["what the person typed or spoke, from the journal"]
+      B --> C{"Core's filter"}
+      C -->|"secrets, codes, pasted texts, what Core holds already, wishes to forget"| X["left out and counted"]
+      C -->|"nothing is left"| Z["no turn, no note"]
+      C --> D["a background turn of their own reader names up to 4 numbers"]
+      D -->|none| Z
+      D --> E{"was anything forgotten, or kept from them, since the day began?"}
+      E -->|yes| F["a second turn names which of these must not stay"]
+      F -->|"a new wish came meanwhile"| F
+      F -->|"it fails three times"| Z
+      F --> G
+      E -->|no| G["Core reads the sentences again and writes memory/YYYY-MM-DD-day.md"]
+      G --> H["memory_search finds it"]
+  ```
+
+  - **Left out before any model** (`dayfilter.offered`): forwards, buttons, inline bots and captions; a typed text with a
+    link, with a quote or over 500 characters; a message with a word for a password or a code (`common.secrets` of every
+    locale), a single word that looks like one, and what the person said within ten minutes of either, also across four
+    o'clock; a sentence with a number of four figures or more that is no day, hour, year, sum or measure, or with a word
+    that mixes letters and figures; one under three words or over 200 characters; the whole message, when a fact came of
+    it or its turn planned, noted or marked a thing done, or forgot one. A text that may be a forward, for Core could not
+    read Telegram's copy and no turn of it reached the model, is not theirs.
+  - **A wish to forget that Klepa could not carry out** (its call was refused) keeps the whole day without a note, for
+    nobody knows what it was about.
+  - **`day_note`** has a row a member and day: which sentences were offered and named, as ids, and how many were left out
+    for which reason. Nobody's words are in it, nor in the event log. The sentences are read from the journal each time,
+    and one that may not be offered any more is not written.
+  - **The file** has the rights of core.db (0600, its folder 0700) and holds the words as said. What the model is shown of
+    it is masked like every request.
+  - **A restart** begins a cut run anew. **After a restore** no day from before it becomes a note, for what was forgotten
+    after the snapshot is not known. The same goes for a day that began before its person was named in the config.
 - **What OpenClaw stores is masked.** `before_message_write` masks a person's message and every other message before
   OpenClaw stores it, but the model's own (it wrote that from masked input, and a changed word in its signed thinking
   would break the replay), and `tool_result_persist` masks Core's tool results; their `content`, `details` and
@@ -2759,7 +2798,7 @@ sequenceDiagram
 Code: `klepa_core/host/jobs.py` (`JobLauncher`), `turns.py` (`job_person`), `sessions.py` (`delete_jobs`). A page's
 reading, a record's extraction, its filing (bills PR 2a, Filing documents below), a week or month summary and a morning's
 bill nudge (bills PR 2b, Bill nudges below) are the reader's units, and so is a look through a member's notes for
-forgotten things (#627, Forgetting a thing below). They are queued, issued one at a time, and given an
+forgotten things (#627, Forgetting a thing below), and a member's day (#1031, Each member's own memory above). They are queued, issued one at a time, and given an
 instruction and tools of their own:
 
 - **The launch.** The reader issues the unit's message (kind `reading`) to the reader peer of its space. Core then
@@ -3482,6 +3521,7 @@ sequenceDiagram
 - `klepa__write_nudge` (bills PR 2b): a morning's bill nudge's turn alone, and its only tool: the message, with every listed bill's id once. Below under Bill nudges.
 - `klepa__link_text` (#737): the only tool of a run that reads a page behind a link, and of nobody else. Below under Links.
 - `klepa__drop_note_lines` (#627): a look's turn alone, and its only tool: the lines of a member's notes that state a forgotten thing. Below under Forgetting a thing.
+- `klepa__name_sentences` (#1031): the only tool of a member's day, and of nobody else: the numbers of the sentences to keep, or of those that must not stay. Above under Each member's own memory.
 - `klepa__workflows` (stage 5) proposes, lists, offers, runs and rolls back the procedures the family teaches; `klepa__offer_workflow` is an extraction's alone, to offer one for its record. Below under Workflows.
 - `klepa__remember`, `klepa__learn_habit`, `klepa__recall`, `klepa__forget` (stage 3a) are Klepa's memory, below under Memory; `klepa__search` also returns the remembered facts that match its words, before the records.
 - `klepa__cut_pdf` sends the person some pages of a long PDF as a PDF of their own (below, under Delivery).
@@ -3559,7 +3599,23 @@ Code: `klepa_core/links/`, `_links` in `klepa_core/app.py`, `at_home` in `klepa_
 
 **Links.** Klepa can say what is behind a link a person sent her, in the same answer in which she does what they ask.
 
-**Who has it.** Nobody until the owner turns it on for a member: `klepa module on links --person WHO`, like a module (`modules/desk.py`, `_own_changed`). Core does it without a restart and says in the service chat what it means: the site sees the home's internet address, and what the page says goes to the model's provider. After `off` no look begins, also none that waits for its turn. A page that is being opened just then is fetched to its end, ten seconds at most, and not read; a reader's text that comes later is refused.
+**Who has it.** Nobody until the owner turns it on for a member, with a card in the service chat (#1112; `modules/desk.py`, `own_pressed`). It says who has the links now and what it means: the site sees the home's internet address, and what the page says goes to the model's provider. Each member has a button, on or off, and the answer to a press has the one that changes it back. Core does it without a restart.
+
+```mermaid
+flowchart LR
+    B["button «Links»,<br>beside Status, at any time"] --> C
+    W["the owner's words to Klepa:<br>«turn on links for Felix»"] -->|"tool links_card,<br>in the owner's turn alone"| C
+    C["the card: who has it,<br>a button for each member"] --> P{"the owner's press"}
+    T["klepa module on links<br>--person WHO"] --> D
+    P --> D["Core counts the prompt's budget<br>and turns it on or off"]
+    D --> A["the answer, with the button back"]
+```
+
+- **The model decides nothing.** `links_card` only sends the card, once for a message of the owner's. No other member has the tool, and a letter that made the model call it would bring a card and no change.
+- **The button «Links» is not spent by its own press.** On an ordinary status message it goes with the others when Status or Pause is pressed there, and the answer brings a new one. It stands only where Core reads links at all: with a host, and not in the HOLD of a restore. A pinned card without it gets it by itself. A press that Core was stopped at before it was done changes nothing and is not answered: the card shows how it stands. A button of an old card does what it says, on or off, whatever has changed since.
+- **The command** `klepa module on links --person WHO` does the same, and its answer carries the card.
+
+After `off` no look begins, also none that waits for its turn. A page that is being opened just then is fetched to its end, ten seconds at most, and not read; a reader's text that comes later is refused.
 
 **Whose links Core knows.** For a person who has the entry `links` ([Modules](#modules)), the inbound journal keeps the addresses of their message with it: the first three, as Telegram marks them in the text or caption, also those behind words. They come from Telegram's own copy of the message, which OpenClaw has for a moment. That there is no link is written down too, and nothing at all when that copy could not be read, a file was too large, or OpenClaw made one message of several (forwards, a long text Telegram split): then Core says it knows none, and never takes another link for it. One case is left open: an album that OpenClaw hands over in two parts, with links in the captions of both, may count a link of the one with the other. Whether the message answers another is kept beside it. For everybody else the journal is as it was.
 
@@ -3865,7 +3921,7 @@ flowchart TD
 
 ### Mail
 
-`mail_search` finds mails by words, sender, day and unread; `mail_read` reads one, in parts of 10,000 characters. Nothing in the mailbox changes: the folder is opened with `EXAMINE`, so a mail Klepa read stays unread. Attachments are named, not opened.
+`mail_search` finds mails by words, sender, day and unread; `mail_read` reads one, in parts of 10,000 characters. Nothing in the mailbox changes: the folder is opened with `EXAMINE`, so a mail Klepa read stays unread. `mail_file` gives the text of one attachment ([below](#files-in-a-mail)).
 
 IMAP is no HTTP, so the module reaches its server by a port of Core's on this Mac (`klepa_core/modules/forward.py`), which leads to the server the person confirmed and nowhere else. At Gmail it reads all mail, elsewhere the inbox. The connection is encrypted from the module to the mail service: the forwarder sees no word of it.
 
@@ -3881,6 +3937,52 @@ IMAP is no HTTP, so the module reaches its server by a port of Core's on this Ma
 (From their help pages on 2026-12-22 and 24.) Outlook and Microsoft 365 let nobody in with a password, and Proton has no IMAP: both are said at once.
 
 A mail is text by strangers. It reaches the model in the turn that asked and no later one: the session keeps `[klepa module] mail_search: 77.9 77.8`, the numbers of the mails, so that "read me the second one" works after it.
+
+### Files in a mail
+
+Code: `klepa_core/modules/files.py`, `klepa_core/modules/opener.py`, `klepa_core/processing/checked.py` (#986). `mail_read` numbers a mail's attachments, and `mail_file` gives the text of the one asked for. A stranger sent the file, so three parties each do one thing: the module fetches it and cannot read it, Core looks at what it is and parses nothing, and the [readers](#processing) read it in a sandbox without a network.
+
+```mermaid
+sequenceDiagram
+    participant M as Model
+    participant H as Core: hub and opener
+    participant S as Mail module (sandbox)
+    participant I as Mail server
+    participant R as Reader (sandbox, no network)
+    M->>H: mail_file {id, number, part?}
+    alt this turn has its text already
+        H-->>M: "Text from outside…" and the part asked for
+    else
+        H->>S: file, with an empty folder out/
+        S->>I: the attachment, in pieces of 1 MB, 10 MB at most
+        S-->>H: "Fetched.": out/file, and the name the sender gave it
+        H->>H: takes a plain file only, into a job folder of its own<br/>empties out/
+        H->>H: what is it, by its first bytes and its name?
+        alt not one that is opened
+            H-->>M: why, and that it is still in the mail
+        else
+            H->>R: read it
+            R-->>H: its text
+            H->>H: deletes the job folder
+            H-->>M: "Text from outside…" and part 1
+        end
+    end
+```
+
+| What comes | What happens |
+|---|---|
+| PDF with text; `.docx`, `.odt`, `.doc`, `.rtf`; `.xlsx`, `.ods`; `.txt`, `.csv` | read |
+| A PDF of which some pages are pictures | read, and the answer says which pages are not |
+| A picture, a scan | not read yet; the answer says so |
+| A password, or an old Office file under a new name | said, not opened |
+| A name that says one thing and bytes that say another; a program | not opened, and the person is told that it may be harmful |
+| An archive, a recording, a web page, a document with macros, anything else | not opened |
+
+- **This is no search for viruses,** and Klepa does not say that a file is safe. It keeps a file from doing harm here: nothing in it is run, and what reads it has no network and sees no other file.
+- **Who may hand Core a file:** the module `mail`, tool `file`, with files that `modules/released.py` lists. It is no right in the manifest, so no other module can ask for it, whatever it calls itself. The name of what it wrote is fixed too: Core follows no link and takes no path from it.
+- **It is somebody else's word,** as the mail is: marked so, counted in the turn's 45,000 bytes, logged as a `read` call, and a turn that read a file closes, removes and silences nothing ([the rules](#the-rules)). The session keeps only the stub.
+- **What is kept:** nothing on disk; what a crash of Core left is deleted at its next start. The text stays in Core's memory for 15 minutes, for that turn only, so that a long file comes in parts of 10,000 characters without a second fetch.
+- **Limits.** 5 files for one answer, 10 MB each. While one is fetched, another call to that person's mailbox waits its 20 seconds and is then told to ask again. All of it has 50 seconds, of which the module has at most 42 with its start and the readers at least 8; OpenClaw itself gives a tool up after 60, and the plugin after 55. At 1 MB a second 10 MB take about 19.
 
 ### The rules
 
@@ -5113,6 +5215,7 @@ flowchart LR
   - a `query` can say something private in plain words, as a web search can;
   - a linked account's app password opens more than Klepa uses: it can also send and delete, and where a service has no app passwords it is the ordinary one. It is in a file of mode 0600 that only Core and that module's process get, and the person can delete it at the service at any time;
   - its text may try to instruct the model, which is told that it is data and whose tools act for that person alone;
+  - a file from a mail ([Files in a mail](#files-in-a-mail)) is a stranger's, and a flaw in a reader could let it run code there: in the readers' sandbox, without a network, with that one file, for some seconds. Core itself reads its first bytes only. What the text says may still be a lie, and Klepa does not say that a file is safe;
   - it can learn that a path exists, with its size and times, and the numbers of the processes that run;
   - until Core ends its process it can fill up to about 25 GB with files it has deleted and keeps open, which no look at its folder sees.
 - **Pictures the model saw.** The gateway keeps every picture it was shown, and every text a reading saved, in its session database under `host/` (out of Time Machine and snapshots): a reset or the daily new session marks a boundary but keeps the rows, and OpenClaw prunes them only at its 10 GB session budget. They are the family's photos at the size the model saw them; Core-side pruning is a later task. A background reading never sees another (its session is reset in between, and each space has its own reader peer), and its text goes only into its own record and the PDFs made of it.
@@ -5343,6 +5446,7 @@ flowchart LR
   - stage 3c-1: `tests/test_vault.py` (an original with its sidecar, a transcript when the audio is gone, only the listed parts, no link followed, a broken sidecar reported, frontmatter), `tests/test_importer.py` (an original a stored record with its arrival and claimed sender, a note a read text record never copied, a second run adding only what changed, the same original twice one record, a dry run writing nothing, refused while Core runs, the vault never written, the command's output), `tests/test_evidence.py` (a migrated original sent again is an arrival), `tests/test_extraction.py` (imported records are extracted);
   - stage 3b: `tests/test_extraction.py` (once per text version, waiting while a record is read, Core's records, cancelled batches and records without text left out, a stale version, newest first and a quiet album), `tests/test_reader.py` (an extraction only when no reading waits, never while a person's turn is live, its end, back-off, attempts and overruns, a restart; its turn on its own record only, a personal record's facts personal, at most 30 facts, an ended one doing nothing; a done one retiring older facts), `tests/test_knowledge.py` (a new version hides what it did not find again, never a person's word or a person's turn's fact), `tests/test_adapter.py` (the extractor instruction and tools), and the live test: a stored document gets its facts in the background after the person's turn;
   - stage 3a: `tests/test_knowledge.py` (quotes, values, a date's day, month in numbers and year, same, updated, conflict, forget and restore, habits, spaces, disclosure), `tests/test_messages.py` (own text and voice; forwarded, another member's or a file never), `tests/test_memory_tools.py` (the four tools, private and anti-laundering spaces, search's facts, forget with a button), and the live tests: remember then recall, a habit in the next turn's system prompt, a document asking for a habit gets none (scenario 17).
+  - a member's day: `tests/test_dayfilter.py` (what is left out, and the sums, days and hours that may stay), `tests/test_daynotes.py` (which days, a clock change, a restore, the look for what was forgotten, tries, a restart, the file's rights, no words in the table or the log, the tool's gate), `tests/test_exam_nights.py`, and through the real gateway `test_a_members_day_becomes_a_note_the_search_finds`. `python -m exam nights` plays 43 invented days with the real model, 13 of them rough, and counts what it names against marks made by hand
   - forgetting a thing: `tests/test_forgetting.py` (whose notes, what a look shows and takes, parts, equal lines, undo, crashes), `tests/test_forget_turn.py` (the unit's place, tries, the tool's gate, the word to the asker)
   - `tests/test_tools.py`: make_pdf for the person and the message the turn answers, lists of their own type only, what it cannot do; the version in search and get.
   - S48 and the forum's example #77177 (3) (the album's PDF, the order fixed in words into version 2, a trip's album with no PDF, two people's drafts, S37): `tests/test_drafts.py` and, through the real gateway, `tests/test_gateway_live.py`.

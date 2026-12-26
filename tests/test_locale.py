@@ -490,7 +490,15 @@ module_full = "full {title}"
 module_on = "on {title} {person}"
 module_off = "off {title} {person}"
 module_links_title = "links title"
-module_links_on = "links on"
+module_links_button = "links"
+module_links_card = "links card {people}"
+module_links_provider = "links to {provider}"
+module_own_has = "has {person}"
+module_own_has_not = "has not {person}"
+module_own_on_button = "on {person}"
+module_own_off_button = "off {person}"
+module_links_on = "links on {person}"
+module_links_off = "links off {person}"
 module_removed = "removed {title}"
 module_unknown = "unknown"
 module_failed = "failed"
@@ -711,3 +719,9 @@ def test_a_locales_months_must_be_twelve_lists_of_plain_words(tmp_path, months, 
     (tmp_path / "xx.toml").write_text(COMPLETE + "\n" + months, encoding="utf-8")
     with pytest.raises(LocaleError, match=message):
         load_locale("xx", directory=tmp_path)
+
+
+@pytest.mark.parametrize("code", available_locales())
+def test_every_locale_has_words_of_secrets_and_of_units(code):  # #1031
+    assert len(load_locale(code).secrets) >= 4
+    assert len(load_locale(code).units) >= 4

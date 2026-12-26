@@ -211,7 +211,7 @@ def test_what_is_sent(url, sent):
         "https://www.google.com/maps/place/reset-password/",
     ],
 )
-def test_a_name_like_that_of_a_site_with_long_numbers_is_not_that_site(url):
+def test_a_name_like_that_of_a_site_withlong_numbers_is_not_that_site(url):
     address = read(url)
     assert address is not None
     assert one_time(address)
