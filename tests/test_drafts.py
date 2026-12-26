@@ -32,13 +32,13 @@ def asks(revision):
         f"their tops and bottoms), then pass klepa__make_pdf with the draft, revision {revision}, a short title naming "
         "the document by what it is, and order: the numbers of the pages in the order their content shows (how a text "
         "runs on, headings, signatures, page numbers), each page once, leaving a photo out only when it shows the same "
-        "page as another (a second photo of one page); when unsure, keep both, and keep the order they came in. Core "
-        "sends the person the PDF after your answer. In your answer say which photos you left out, if any, and if what "
-        "the pages show says a page is missing (a gap in the page numbers, a text that breaks off), say which, so the "
-        "person can send it. If the pages show people, places or things, and the person's words do not ask for a "
-        f"document, pass not_a_document with revision {revision} instead, and no PDF is made: then say nothing about a "
-        "document or a PDF in your answer, as the person asks for one when they want it (the owner, 2026-12-02); when "
-        f"unsure, make the PDF; {NEVER}⟧"
+        "page as another (a second photo of one page) or another paper; when unsure, keep both, and keep the order "
+        "they came in. Core sends the person the PDF after your answer. In your answer say which photos you left out, "
+        "if any, and if what the pages show says a page is missing (a gap in the page numbers, a text that breaks off), "
+        "say which, so the person can send it. Unless the person asks for a PDF: if no two are pages of one paper, "
+        f"or their words ask something else (a question, say), pass not_a_document with revision {revision} instead, and no "
+        "PDF is made: then say nothing about a document or a PDF. When unsure whether they are one paper, make the PDF; "
+        f"{NEVER}⟧"
     )
 
 
