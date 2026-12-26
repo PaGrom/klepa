@@ -73,3 +73,38 @@ def test_another_fact_kept_private_brings_no_forgotten_one_back(fb):  # noqa: F8
     assert answer["status"] == "remembered"
     assert answer["fact"] != old
     assert FACT["statement"] not in heard(fb, "owner")
+
+
+def given_something(stand):
+    """They were shown something of their own before in this session: reason for caution (#1034)."""
+    stand[0].knowledge.disclose(
+        person="owner", run_id="run-0", tool="get", kind="record", item="x", space="personal:owner"
+    )
+
+
+def test_a_forgotten_fact_stays_so_with_caution_too_and_their_own_words_are_the_familys(fb):  # noqa: F811
+    """#1034 and #1058 side by side: the paper's fact is not taken from it again, but what they say themselves is no
+    fact of the paper."""
+    [room] = letter(fb, FACT)
+    call(fb, "forget", {"item": room})
+    given_something(fb)
+    words = "The dentist is in room 12"
+    turn(fb, OWNER, "run-2", words, 30)
+    again = call(fb, "remember", SALA, run_id="run-2")
+    assert (again["status"], again["fact"]) == ("forgotten", room)
+    assert "alone" not in again["say"]  # nothing was kept
+    told = call(fb, "remember", {"statement": words, "quote": words}, run_id="run-2")
+    assert (told["status"], told["space"]) == ("remembered", "shared")
+    kinds = {row[0] for row in fb[0].conn.execute("SELECT kind FROM event_log")}
+    assert "memory_present" not in kinds
+
+
+def test_what_they_forgot_and_keep_to_themselves_again_counts_as_asked_for(fb):  # noqa: F811
+    letter(fb)
+    old = call(fb, "remember", MINE)["fact"]
+    call(fb, "forget", {"item": old})
+    given_something(fb)
+    turn(fb, OWNER, "run-2", ONLY_ME, 30)
+    answer = call(fb, "remember", MINE, run_id="run-2")
+    assert (answer["status"], answer["fact"]) == ("remembered", old)
+    assert FACT["statement"] in [one.statement for one in fb[0].knowledge.secrets("owner")]

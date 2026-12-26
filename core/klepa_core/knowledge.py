@@ -439,9 +439,11 @@ class Knowledge:
         run_id: str | None = None,
         call_id: str | None = None,
         repeat: str | None = None,
+        by_core: bool = False,
         reading: bool = False,
         asked: bool = False,
     ) -> Remembered:
+        """`by_core`: it goes to one person's space though they did not ask for that (#1034)."""
         self._check_quote(quote, source)
         repeat = _repeat_of(field_kind, field_value, repeat)
         if field_kind is not None and not (field_value or "").strip():
@@ -525,6 +527,7 @@ class Knowledge:
                     conflict, result = int(current["id"]), "conflict"
                 else:  # a person's word, also on the same value read before (I2), or a newer record
                     key, version, result = str(current["key"]), int(current["version"]) + 1, "updated"
+                    by_core = by_core and bool(current["by_core"])  # what they asked to keep stays asked for
             row = self._insert_fact(
                 key,
                 version,
@@ -542,6 +545,7 @@ class Knowledge:
                 run_id,
                 call_id,
                 repeat,
+                by_core,
             )
             if result == "updated":
                 assert current is not None
@@ -611,6 +615,21 @@ class Knowledge:
                 found: sqlite3.Row = row
                 return found
         return None
+
+    def asked_to_keep(self, person: str, key: str) -> None:
+        """#1034: this person asks for what Core may have kept for them by itself before."""
+        with transaction(self.conn):
+            self.conn.execute("UPDATE fact SET by_core = 0 WHERE key = ? AND space_id = ?", (key, f"personal:{person}"))
+
+    def secrets(self, person: str) -> list[Said]:
+        """What this person asked to keep to themselves, as it stands now. Not what Core kept by itself, nor what a
+        paper of theirs says: there are many of those, and one word of them is in nearly every sentence (#1034)."""
+        rows = self.conn.execute(
+            "SELECT statement, quote, field_kind, field_value, repeat FROM fact WHERE space_id = ? "
+            "AND superseded_by IS NULL AND status != 'hidden' AND by_core = 0",
+            (f"personal:{person}",),
+        ).fetchall()
+        return [Said(*row) for row in rows]
 
     def _put_out(self, record: str, space: str) -> list[sqlite3.Row]:
         """What a person forgot of this record, or keeps from the others."""
@@ -691,6 +710,7 @@ class Knowledge:
         run_id: str | None,
         call_id: str | None,
         repeat: str | None = None,
+        by_core: bool = False,
     ) -> int:
         record = source if isinstance(source, RecordSource) else None
         message = source if isinstance(source, MessageSource) else None
@@ -698,8 +718,8 @@ class Knowledge:
         cursor = self.conn.execute(
             "INSERT INTO fact(key, version, space_id, entity_id, statement, field_kind, field_value, source_kind, "
             "source_evidence_id, source_page, source_chat_id, source_message_id, quote, status, conflict_with, "
-            "derived_under_external, created_by, run_id, call_id, created_at, migrated_from, repeat) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "derived_under_external, created_by, run_id, call_id, created_at, migrated_from, repeat, by_core) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 key,
                 version,
@@ -723,6 +743,7 @@ class Knowledge:
                 self.clock(),
                 moved,
                 repeat,
+                int(by_core),
             ),
         )
         return int(cursor.lastrowid or 0)

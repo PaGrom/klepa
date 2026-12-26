@@ -59,6 +59,16 @@ def test_apply_creates_reminders_habits_and_facts(core_db):
     assert applied.skipped == [("job old", "disabled", "error"), ("job gone", "no longer in the old Klepa", None)]
 
 
+def test_a_fact_moved_to_ones_own_space_was_not_asked_to_be_a_secret(core_db):
+    """#1034: a family that moves in would start with many, and each would hold back ordinary sentences."""
+    cfg, conn, _ = core_db
+    move = move_file()
+    move["facts"].append(move["facts"][0] | {"space": "personal:owner"})
+    run(cfg, conn, move=move)
+    rows = conn.execute("SELECT space_id, by_core FROM fact ORDER BY id").fetchall()
+    assert [tuple(row) for row in rows] == [("shared", 0), ("personal:owner", 1)]
+
+
 def test_apply_twice_creates_once(core_db):
     cfg, conn, _ = core_db
     first = run(cfg, conn)
