@@ -757,8 +757,12 @@ def test_after_outside_text_a_reminder_for_another_waits_for_the_button(box, tmp
     assert [chat for chat, _ in texts(conn, "")] == [OWNER]  # nothing goes to the other person
 
 
+STRANGERS = ["read", "page"]  # what a mail says, and what a page says
+
+
+@pytest.mark.parametrize("brings", STRANGERS)
 @pytest.mark.parametrize("tool", ["done", "drop"])
-def test_a_mail_closes_and_removes_nothing(box, tmp_path, tool):
+def test_a_mail_or_a_page_closes_and_removes_nothing(box, tmp_path, brings, tool):
     """#635: a letter may say "your bill is paid". What it says is told; a message of the person's own closes it."""
     turn(box, OWNER, "run-1", "remind me to pay for gas", 10)
     remind(box, {"text": "pay for gas", "date": "2027-01-20", "time": "18:00"})
@@ -766,22 +770,23 @@ def test_a_mail_closes_and_removes_nothing(box, tmp_path, tool):
     [(item,)] = rows(conn, "SELECT id FROM item")
     store(conn, "ev-1", "owner", "receipt.pdf")
     turn(box, OWNER, "run-2", "what is new in my mail?", 20)
-    module_said(box, tmp_path, "read", run="run-2")
+    module_said(box, tmp_path, brings, run="run-2")
     more = [{}, {"evidence": "ev-1"}] if tool == "done" else [{}]
     for params in more:
-        with pytest.raises(ToolRefused, match="read their mail or the like"):
+        with pytest.raises(ToolRefused, match="read their mail, a page or the like"):
             call(box, tool, {"id": f"i{item}"} | params, run_id="run-2")
     assert rows(conn, "SELECT state FROM item") == [("open",)]
     turn(box, OWNER, "run-3", "yes, it is", 30)
     call(box, tool, {"id": f"i{item}"}, run_id="run-3")
     assert rows(conn, "SELECT state FROM item") != [("open",)]
     turn(box, OWNER, "run-4", "take that back, and what is new in my mail?", 40)
-    module_said(box, tmp_path, "read", run="run-4")
+    module_said(box, tmp_path, brings, run="run-4")
     call(box, tool, {"id": f"i{item}", "undo": True}, run_id="run-4")  # an undo opens what the person had
     assert rows(conn, "SELECT state FROM item") == [("open",)]
 
 
-def test_a_mail_silences_nothing(box, tmp_path):
+@pytest.mark.parametrize("brings", STRANGERS)
+def test_a_mail_or_a_page_silences_nothing(box, tmp_path, brings):
     """The review of #635: a bill whose reminders a letter had taken off would stay open and say nothing."""
     turn(box, OWNER, "run-1", "remind me of gas and of the rent", 10)
     remind(box, {"text": "pay for gas", "date": "2027-01-20", "time": "18:00"})
@@ -789,10 +794,10 @@ def test_a_mail_silences_nothing(box, tmp_path):
     rent = {"text": "pay the rent", "date": "2027-01-25", "repeat": {"kind": "monthly", "day": 25}, "nudge": True}
     call(box, "plan", rent)
     turn(box, OWNER, "run-2", "what is new in my mail?", 20)
-    module_said(box, tmp_path, "read", run="run-2")
+    module_said(box, tmp_path, brings, run="run-2")
     taken_off = [("plan", {"id": "i1", "remind": []}), ("plan", {"id": "i2", "nudge": False})]
     for tool, params in (*taken_off, ("matter", {"id": "m1", "close": True})):
-        with pytest.raises(ToolRefused, match="read their mail or the like"):
+        with pytest.raises(ToolRefused, match="read their mail, a page or the like"):
             call(box, tool, params, run_id="run-2")
     call(box, "plan", {"id": "i1", "date": "2027-01-22", "nudge": False}, run_id="run-2")  # it moves, and still reminds
     call(box, "plan", {"text": "look at the letter", "date": "2027-01-23"}, run_id="run-2")
@@ -809,7 +814,8 @@ def notes_of(conn):
     return rows(conn, "SELECT title, notes FROM matter")[0]
 
 
-def test_a_mail_takes_no_line_out_of_a_list(box, tmp_path):
+@pytest.mark.parametrize("brings", STRANGERS)
+def test_a_mail_or_a_page_takes_no_line_out_of_a_list(box, tmp_path, brings):
     """A letter may ask for a list without some of its lines: notes are written whole. More may be added."""
     turn(box, OWNER, "run-1", "keep my ideas", 10)
     old = "- oak shelf\n- https://shop.example/a?id=1-\n- milk\n- rye milk\n- maps.example/Ab shop.example?p=Q"
@@ -817,7 +823,7 @@ def test_a_mail_takes_no_line_out_of_a_list(box, tmp_path):
     turn(box, OWNER, "run-2", "what is new in my mail?", 20)
     call(box, "matter", {"id": "m1", "notes": old + "\n- a lamp"}, run_id="run-2")
     old += "\n- a lamp"
-    module_said(box, tmp_path, "read", run="run-2")
+    module_said(box, tmp_path, brings, run="run-2")
     conn = box[0].conn
     for worse in (
         "",
@@ -850,11 +856,12 @@ def test_a_mail_takes_no_line_out_of_a_list(box, tmp_path):
     assert notes_of(conn) == ("Ideas for home", "* Oak shelf")
 
 
-def test_a_full_list_after_a_mail_takes_an_item(box, tmp_path):
+@pytest.mark.parametrize("brings", STRANGERS)
+def test_a_full_list_after_a_mail_or_a_page_takes_an_item(box, tmp_path, brings):
     turn(box, OWNER, "run-1", "keep my ideas", 10)
     call(box, "matter", {"title": "Ideas", "notes": "a " * 498 + "b"})
     turn(box, OWNER, "run-2", "put the hotel of that mail there", 20)
-    module_said(box, tmp_path, "read", run="run-2")
+    module_said(box, tmp_path, brings, run="run-2")
     with pytest.raises(ToolRefused, match="plan with matter"):
         call(box, "matter", {"id": "m1", "notes": "a " * 498 + "b\nthe hotel"}, run_id="run-2")
     call(box, "plan", {"text": "the hotel", "matter": "m1"}, run_id="run-2")
@@ -863,11 +870,12 @@ def test_a_full_list_after_a_mail_takes_an_item(box, tmp_path):
     assert rows(box[0].conn, "SELECT text, matter_id FROM item") == [("the hotel", 1)]
 
 
-def test_a_mail_leaves_the_words_of_an_item(box, tmp_path):
+@pytest.mark.parametrize("brings", STRANGERS)
+def test_a_mail_or_a_page_leaves_the_words_of_an_item(box, tmp_path, brings):
     turn(box, OWNER, "run-1", "remind me to pay for gas", 10)
     remind(box, {"text": "pay for gas", "date": "2027-01-20", "time": "18:00"})
     turn(box, OWNER, "run-2", "what is new in my mail?", 20)
-    module_said(box, tmp_path, "read", run="run-2")
+    module_said(box, tmp_path, brings, run="run-2")
     conn = box[0].conn
     with pytest.raises(ToolRefused, match="stays as it is"):
         call(box, "plan", {"id": "i1", "text": "pay for water"}, run_id="run-2")
@@ -878,19 +886,34 @@ def test_a_mail_leaves_the_words_of_an_item(box, tmp_path):
     assert rows(conn, "SELECT text FROM item") == [("pay for water",)]
 
 
-def test_a_mail_forgets_nothing_and_turns_no_summary_off(box, tmp_path):
+@pytest.mark.parametrize("brings", STRANGERS)
+def test_a_mail_or_a_page_forgets_nothing_and_turns_no_summary_off(box, tmp_path, brings):
     turn(box, OWNER, "run-1", "the gas contract is 17", 10)
     fact = call(box, "remember", {"statement": "The gas contract is 17", "quote": "the gas contract is 17"})["fact"]
     turn(box, OWNER, "run-2", "what is new in my mail?", 20)
-    module_said(box, tmp_path, "read", run="run-2")
+    module_said(box, tmp_path, brings, run="run-2")
     for tool, params in (("forget", {"item": fact}), ("week_summary", {"mode": "off"})):
-        with pytest.raises(ToolRefused, match="read their mail or the like"):
+        with pytest.raises(ToolRefused, match="read their mail, a page or the like"):
             call(box, tool, params, run_id="run-2")
     turn(box, OWNER, "run-3", "forget it", 30)
     call(box, "forget", {"item": fact}, run_id="run-3")
     turn(box, OWNER, "run-4", "bring it back, and what is new in my mail?", 40)
-    module_said(box, tmp_path, "read", run="run-4")
+    module_said(box, tmp_path, brings, run="run-4")
     assert call(box, "forget", {"item": fact, "undo": True}, run_id="run-4")["status"] == "restored"
+
+
+def test_what_ran_before_a_page_was_read_is_taken_and_a_look_without_words_bars_nothing(box, tmp_path):
+    """ "Bought the milk, and here is a link": the order of the calls decides, not the turn."""
+    turn(box, OWNER, "run-1", "milk and bread", 10)
+    for text in ("milk", "bread"):
+        call(box, "plan", {"text": text})
+    turn(box, OWNER, "run-2", "bought the milk, and here is a link", 20)
+    module_said(box, tmp_path, "page", run="run-2", size=0)  # it did not open
+    call(box, "done", {"id": "i1"}, run_id="run-2")
+    module_said(box, tmp_path, "page", run="run-2")
+    with pytest.raises(ToolRefused, match="a page or the like"):
+        call(box, "done", {"id": "i2"}, run_id="run-2")
+    assert rows(box[0].conn, "SELECT state FROM item") == [("done",), ("open",)]
 
 
 def test_the_weather_and_an_unread_mailbox_close_what_the_person_says(box, tmp_path):

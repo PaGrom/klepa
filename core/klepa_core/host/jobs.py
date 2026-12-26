@@ -46,7 +46,7 @@ class JobLauncher:
         self.events = events
         self.key = key
 
-    async def __call__(self, host_message_id: int) -> bool | None:
+    async def __call__(self, host_message_id: int, seconds: int = RUN_SECONDS) -> bool | None:
         boot = self.boot()
         text = self.queue.background_text(host_message_id)
         if boot is None or not text:  # no gateway boot to register it on, or no unit: never started
@@ -57,7 +57,7 @@ class JobLauncher:
             "message": text,
             "sessionKey": self.key(host_message_id),
             "deliver": False,
-            "timeout": RUN_SECONDS,
+            "timeout": seconds,
             "idempotencyKey": run_id,
         }
         try:

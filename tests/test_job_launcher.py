@@ -60,6 +60,16 @@ def test_a_launch_registers_the_job_and_calls_the_agent_rpc_on_its_own_session(u
     assert kinds(conn) == ["job_launched"]
 
 
+def test_a_launch_with_its_own_seconds(unit):
+    calls = []
+
+    async def rpc(params):
+        calls.append(params["timeout"])
+
+    assert asyncio.run(launcher(unit, rpc)(unit[3], 11)) is True
+    assert calls == [11]
+
+
 def test_a_launch_the_gateway_refused_ends_its_run_and_is_told_by_the_errors_kind_only(unit):
     conn, _, _, message, _ = unit
 
