@@ -351,6 +351,8 @@ def test_the_extractor_words_its_facts_in_the_familys_language():
     assert "the quote stays as the page has it, about and what stay in English" in text
     assert "names, addresses, numbers and codes stand in it as the page writes them" in text
     assert "a floor stands in it only in the page's own words" in text
+    assert "never takes the place of the one that holds until then" in text
+    assert "the day is a date fact of its own with that very what (next monthly rent)" in text
     assert "the page's own word in brackets" in text
     assert "statement in Ukrainian" in extractor_instruction("uk")
     assert "statement in Serbian" in extractor_instruction("sr")

@@ -3,6 +3,7 @@ what the reader is shown of the first, and one name for a member of the family w
 
 import json
 import re
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -102,7 +103,27 @@ def test_the_members_are_named(memory):
     assert "The members of the family are Nora, Felix" in known.for_the_reader(
         memory, "ev2", "shared", "", ["Nora", "Felix"]
     )
-    assert known.for_the_reader(memory, "ev2", "shared", "", []) == ""
+    assert "members" not in known.for_the_reader(memory, "ev2", "shared", "", [])
+
+
+def test_the_reader_knows_the_day_by_the_familys_clock(memory):
+    """What begins after today stands beside today's value, so the reader has to know which day it is."""
+    memory.clock, memory.zone = lambda: 1_798_325_400.0, ZoneInfo("Europe/Belgrade")  # 22:50 UTC, 23:50 there
+    assert known.for_the_reader(memory, "ev2", "shared", "", []) == " Today is 2026-12-26."
+    memory.clock = lambda: 1_798_326_600.0  # 23:10 UTC, after midnight there
+    assert known.for_the_reader(memory, "ev2", "shared", "", []) == " Today is 2026-12-27."
+
+
+def test_a_value_that_begins_later_stands_beside_todays_and_the_day_is_a_date(memory):
+    page = LEASE + " From 01.09.2027 the monthly rent is 600 euros."
+    first = paper(memory, "ev1", page)
+    told(memory, first, "lease", "number:monthly rent", "550", "The monthly rent is 550")
+    told(memory, first, "lease", "number:next monthly rent", "600", "monthly rent is 600")
+    told(memory, first, "lease", "date:next monthly rent", "2027-09-01", "From 01.09.2027")
+    now = {(row["field_kind"], row["field_value"]) for row in memory._current(["shared"])}
+    assert now == {
+        ("number:monthly rent", "550"), ("number:next monthly rent", "600"), ("date:next monthly rent", "2027-09-01"),
+    }  # fmt: skip
 
 
 @pytest.mark.parametrize(
