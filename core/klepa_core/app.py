@@ -89,8 +89,8 @@ from .notices import Notices
 from .nudges import NUDGE_AT, Nudges
 from .privacy import PrivacyJournal, PrivacyJournalError, mirror_pending
 from .processing.jobs import KINDS, RECORDING_KINDS, Jobs, Worker
-from .processing.jobs import remove as remove_folder
 from .processing.readers import PAGES, Readers
+from .processing.removal import remove as remove_folder
 from .processing.sandbox import sandbox_available, sandbox_for
 from .recurrence import in_quiet_hours
 from .reminders import Reminders
