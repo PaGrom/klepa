@@ -649,6 +649,28 @@ little = [
     "хочу", "хоче", "знає", "знаю", "хто", "що", "де", "коли", "який", "яка", "вдома", "додому",
 ]
 
+# #1034: whether a fact says no more than the person's own words. A closed list: a word that is in none of these and not
+# in their words came from elsewhere. me, you: "my" becomes "your" in what Klepa keeps; links: words that tell nothing;
+# not: one that is lost turns the fact round; ends: what is written after a number; secret: it is no family fact then
+[own_words]
+me = [
+    "я", "мене", "мені", "мною", "мій", "моя", "моє", "мої", "мого", "моєї", "моєму", "моїй", "моїм", "моїх", "моїми",
+    "мою",
+]
+you = [
+    "ти", "тебе", "тобі", "тобою", "твій", "твоя", "твоє", "твої", "твого", "твоєї", "твоєму", "твоїй", "твоїм",
+    "твоїх", "твоїми", "твою", "ви", "вас", "вам", "вами", "ваш", "ваша", "ваше", "ваші", "вашого", "вашої", "вашому",
+    "вашій", "вашим", "ваших", "вашими", "вашу",
+]
+links = ["це", "рік", "року", "році", "р"]
+not = ["не", "ні", "нема", "немає", "без", "ніколи", "ніхто", "нікого", "нікому", "нічого", "ніщо"]
+ends = ["-й", "-я", "-е", "-є", "-ю", "-го", "-му", "-м", "-х", "-ма", "-ий", "-ої"]
+secret = [
+    "тільки я", "лише я", "для мене одної", "для мене одного", "секрет", "секретом", "по секрету", "сюрприз",
+    "таємниця", "таємно", "між нами", "нікому", "не кажи", "не кажіть", "не показуй", "не показуйте", "не розповідай",
+    "не розповідайте",
+]
+
 # #781: how a text names a time of the day; a phrase is one entry
 [day_parts]
 # what stands before a day or an hour, and more forms of the weekdays (#943)

@@ -434,9 +434,7 @@ TURNS: dict[str, Callable[[fakemodel.Request], Answer]] = {  # by words of the p
     ),  # before the next one
     "keep for me alone": _mine,
     "the winter tyres": _own("the winter tyres are on the balcony", "the winter tyres are on the balcony"),
-    "my passport is in": _own(
-        "Nora's passport is in the top drawer of the desk", "my passport is in the top drawer of the desk"
-    ),
+    "my bike is in": _own("Nora's bike is in the cellar", "my bike is in the cellar"),
     "the spare keys": _own("Nora left the spare keys with the neighbours", "I left the spare keys with the neighbours"),
     "shoe size": _own("Felix's shoe size is 43", "Felix's shoe size is 43"),
     "the plumber only": _own("the plumber only comes on Tuesdays", "the plumber only comes on Tuesdays"),
@@ -447,7 +445,8 @@ TURNS: dict[str, Callable[[fakemodel.Request], Answer]] = {  # by words of the p
     "Make a matter for the family": _birthday,
     "I am giving Felix a ring": _ring,
     "What do we have for my birthday": _for_the_birthday,
-    "the boiler was serviced": _own("the boiler was serviced", "the boiler was serviced"),
+    "should a boiler be serviced": lambda _: fakemodel.Say("Once a year."),
+    "it was serviced": _own("the boiler was serviced", "it was serviced"),
     "How much is the rent?": lambda request: _lease(request),
     "to call the bank": _remind("Call the bank", 1, "10:00"),
     "to pick up the photos": _remind("Pick up the photos", 2, "11:00"),

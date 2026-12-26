@@ -1,0 +1,191 @@
+"""#1034: after somebody was given things of their own, Core keeps for them alone what the model remembers, for it may
+come from there. Not when the fact says no more than the words they typed or spoke just now: nothing in it came from
+elsewhere."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from klepa_core.host.tools import ToolRefused
+from klepa_core.knowledge import Said
+from klepa_core.still_says import says_more
+from test_memory_tools import MEMBER, OWNER, call, mem, module_said, spaces, turn  # noqa: F401  (mem is a fixture)
+
+NAMES = ("Nora", "Felix")
+TYRES = {
+    "statement": "The winter tyres are on the balcony.", "quote": "the winter tyres are on the balcony",
+    "about": "Winter tyres", "field": "other", "what": "storage location", "value": "on the balcony",
+}  # fmt: skip
+
+
+def more(statement, quote, about=None, kind=None, value=None, repeat=None, speaker="Nora"):
+    return says_more(Said(statement, quote, kind, value, repeat), about, speaker, NAMES)
+
+
+@pytest.mark.parametrize(
+    ("statement", "quote", "about"),
+    [
+        ("The winter tyres are on the balcony.", "the winter tyres are on the balcony", "Winter tyres"),
+        ("Your bike is in the cellar.", "my bike is in the cellar", "Your bike"),
+        ("Nora's bike is in the cellar", "my bike is in the cellar", "Nora's bike"),
+        ("You left the spare keys with the neighbours.", "I left the spare keys with the neighbours", "Spare keys"),
+        ("You\u2019re the one with the keys", "I'm the one with the keys", None),
+        ("The plumber only comes on Tuesdays", "the plumber only comes on Tuesdays", "The plumber"),
+        ("Room 7 is on the 14th", "room 07 is on the 14", None),
+        ("The boiler was serviced on 4 January 2027", "the boiler was serviced on 04.01.2027", "Boiler"),
+        ("Tyres: the balcony", "the tyres are on the balcony", None),  # less than was said
+    ],
+)
+def test_words_of_their_own_say_no_more(statement, quote, about):
+    assert not more(statement, quote, about)
+
+
+@pytest.mark.parametrize(
+    ("statement", "quote", "about"),
+    [
+        ("The operation is on the 14th", "it is on the 14th", None),
+        ("It is on the 14th", "it is on the 14th", "The clinic"),  # what it is about tells it too
+        ("Cancer: the clinic", "cancel the clinic", None),  # a like word is another word
+        ("The clinic is on the 14th of May", "the clinic is on the 14th", None),
+        ("The boiler was serviced on 4 March 2027", "the boiler was serviced on 04.01.2027", None),
+        ("The visit is in January, room 4", "the visit is in room 4", None),
+        ("The visit is at 15", "the visit is at 5", None),
+        ("The bike is in the cellar, not the garage", "the bike is in the cellar", None),
+        ("Felix has the keys", "he has the keys", None),
+        ("Your keys are at home", "the keys are at home", None),  # whose they are, nobody said
+        ("Nora's keys are at home", "the keys are at home", None),
+        ("Felix left the keys", "I left the keys", None),  # not the speaker
+        ("You have the keys", "the keys", None),
+        ("Felix is ill, the clinic on 7 March", "Felix is not ill, the clinic called on 7 March", None),
+        ("Felix is ill", "Felix isn't ill", None),
+    ],
+)
+def test_any_word_more_is_more(statement, quote, about):
+    assert more(statement, quote, about)
+
+
+@pytest.mark.parametrize(
+    ("value", "quote", "found"),
+    [
+        ("2027-05-14", "the clinic, the 14th, 2027", True),  # the month came from elsewhere
+        ("2027-05-14", "the clinic, 14 May 2027", False),
+        ("2027-05-14", "the clinic, 14.05.2027", False),
+        ("2027-05-05", "the clinic, the 5th, 2027", True),  # one 5 is not a day and a month
+        ("2027-05-05", "the clinic, 05.05.2027", False),
+        ("--05-14", "the clinic, 14 May", False),
+        ("---14", "the clinic, the 14th", False),
+    ],
+)
+def test_a_month_must_have_been_said(value, quote, found):
+    assert more("The clinic", quote, kind="date", value=value) is found
+
+
+def test_a_repeat_must_have_been_said():
+    assert more("300 on 5 March 2027", "300 on 5 March 2027", kind="date", value="2027-03-05", repeat="monthly")
+    assert not more("300 on 5 March 2027", "300 on 5 March 2027", kind="date", value="2027-03-05")
+    assert not more("300 on 5 March", "300 on 5 March", kind="date", value="--03-05", repeat="yearly")  # every one has
+
+
+# ---- through the tool ------------------------------------------------------------------------------------------------
+@pytest.fixture
+def shown(mem, tmp_path):  # noqa: F811
+    """Nora's own mailbox was read in this session."""
+    mem[0].names.update({"owner": "Nora", "member": "Felix"})
+    module_said(mem, tmp_path, "read")
+    return mem
+
+
+def remember(stand, fact, words=None, *, run="run-1", message=10, **more):
+    turn(stand, OWNER, run, words or fact["quote"], message, **more)
+    return call(stand, "remember", fact, run_id=run)
+
+
+def test_what_they_said_themselves_is_the_familys_after_something_of_their_own(shown):
+    done = remember(shown, TYRES, "Remember: the winter tyres are on the balcony")
+    assert done["space"] == "shared"
+    assert "say" not in done  # as on every other day
+
+
+def test_a_word_more_is_theirs_alone_as_before(shown):
+    fact = {"statement": "Nora has an operation on the 14th", "quote": "it is on the 14th"}
+    done = remember(shown, fact, "Remember that for me, it is on the 14th")
+    assert done["space"] == "personal"
+    assert "theirs alone" in done["say"]
+
+
+def test_the_name_of_the_field_is_shown_to_nobody(shown):
+    """So it is not compared: the model gives nearly every fact one of its own ("storage location")."""
+    remember(shown, TYRES | {"what": "alimony"})
+    turn(shown, MEMBER, "run-2", "where are the tyres?", 20)
+    for tool, params in (("recall", {"about": "tyres"}), ("recall", {}), ("search", {"query": "tyres"})):
+        found = json.dumps(call(shown, tool, params, run_id="run-2"))
+        assert "balcony" in found
+        assert "alimony" not in found
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "the winter tyres are on the balcony, only for me",
+        "for everyone - no, just me: the winter tyres are on the balcony",
+        "it is a secret: the winter tyres are on the balcony",
+        "Don't tell Felix: the winter tyres are on the balcony",
+        "Don\u2019t tell Felix: the winter tyres are on the balcony",
+    ],
+)
+def test_a_word_that_it_is_a_secret_keeps_the_caution(shown, words):
+    """The model should have said `private`; where it forgets that, the caution still holds."""
+    assert remember(shown, TYRES, words)["space"] == "personal"
+
+
+def test_what_tells_a_secret_of_theirs_stays_theirs(shown):
+    ring = {"statement": "Nora ordered a ring for Felix", "quote": "I ordered a ring for Felix", "private": True}
+    assert remember(shown, ring, "Only for me: I ordered a ring for Felix")["space"] == "personal"
+    again = {"statement": "The ring for Felix is in the drawer", "quote": "the ring for Felix is in the drawer"}
+    assert remember(shown, again, run="run-2", message=11)["space"] == "personal"
+    assert remember(shown, TYRES, run="run-3", message=12)["space"] == "shared"
+
+
+def test_an_older_message_is_no_word_of_now(shown):
+    remember(shown, TYRES | {"private": True}, "Only for me: the winter tyres are on the balcony")
+    turn(shown, OWNER, "run-2", "where are my skis?", 11)
+    skis = {"statement": "The skis are in the attic", "quote": "the skis are in the attic"}
+    turn(shown, OWNER, "run-3", "the skis are in the attic", 12)
+    turn(shown, OWNER, "run-4", "thanks", 13)
+    assert call(shown, "remember", skis | {"message": 12}, run_id="run-4")["space"] == "personal"
+    assert call(shown, "remember", TYRES | {"message": 10}, run_id="run-4")["space"] == "personal"
+
+
+def test_a_forward_is_no_word_of_theirs(shown):
+    turn(shown, OWNER, "run-1", "the winter tyres are on the balcony", 10, forwarded=True)
+    with pytest.raises(ToolRefused):
+        call(shown, "remember", TYRES)
+
+
+def test_a_press_is_no_word_of_theirs(shown, monkeypatch):
+    """The model wrote what stands on a button, and may have it from a letter."""
+    plain = type(shown[0].messages).text
+    monkeypatch.setattr(type(shown[0].messages), "text",
+                        lambda self, *ids, strict=False: None if strict else plain(self, *ids))  # fmt: skip
+    assert remember(shown, TYRES)["space"] == "personal"
+
+
+def test_for_everyone_is_said_as_before(shown):
+    done = remember(shown, TYRES | {"for_everyone": True}, "For everyone: the winter tyres are on the balcony")
+    assert done["say"] == "kept for the whole family, as they asked: say so in the line"
+
+
+def test_private_stays_private(shown):
+    assert remember(shown, TYRES | {"private": True})["space"] == "personal"
+    assert spaces(shown) == ["personal:owner"]
+
+
+def test_the_log_says_whether_the_caution_kept_it(shown):
+    remember(shown, TYRES)
+    remember(shown, {"statement": "The skis are waxed", "quote": "the skis"}, run="run-2", message=11)
+    remember(shown, TYRES | {"private": True}, run="run-3", message=12)  # not the caution's
+    rows = shown[0].conn.execute("SELECT data FROM event_log WHERE kind = 'memory_caution' ORDER BY id").fetchall()
+    assert [json.loads(row[0])["kept"] for row in rows] == [False, True]
+    assert "tyres" not in str([row[0] for row in rows])

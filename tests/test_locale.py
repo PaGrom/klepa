@@ -1,6 +1,13 @@
 import pytest
 
-from klepa_core.locale import LocaleError, available_locales, load_locale, plural_category, pointing_words
+from klepa_core.locale import (
+    OWN_WORDS,
+    LocaleError,
+    available_locales,
+    load_locale,
+    plural_category,
+    pointing_words,
+)
 
 COMPLETE = """
 plural = "one-other"
@@ -554,6 +561,18 @@ def test_each_language_names_words_that_point_at_something(code):
     assert words
     assert all(word == word.casefold() and word.isalpha() for word in words)
     assert set(words) <= pointing_words()
+
+
+def test_the_words_a_fact_may_differ_by_are_checked(tmp_path):
+    """#1034: a list that is misspelt would be one that is empty, and Core more cautious than it says."""
+    for lists in ('mine = ["my"]', 'me = "my"', 'me = ["My"]', "me = [1]"):
+        (tmp_path / "xx.toml").write_text(f"{COMPLETE}\n[own_words]\n{lists}\n", encoding="utf-8")
+        with pytest.raises(LocaleError, match="own_words"):
+            load_locale("xx", directory=tmp_path)
+    (tmp_path / "xx.toml").write_text(f'{COMPLETE}\n[own_words]\nme = ["my"]\n', encoding="utf-8")
+    assert load_locale("xx", directory=tmp_path).own_words == {"me": ("my",)}
+    for code in available_locales():
+        assert set(load_locale(code).own_words) == set(OWN_WORDS)
 
 
 def test_a_locale_without_cancel_words_is_refused(tmp_path):

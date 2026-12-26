@@ -43,7 +43,7 @@ from ..recurrence import WEEKDAY_NAMES
 from ..reminders import Reminders
 from ..search import find, reindex_page
 from ..signing import canonical_json
-from ..still_says import named, still_says, tells
+from ..still_says import gives_away, keeps_it_to_themselves, named, says_more, still_says, tells
 from ..week import Week, WeekRefused
 from ..workflows import STEP_KINDS
 from .answers import QuickAnswers
@@ -1084,10 +1084,28 @@ def _still_said(box: ToolBox, caller: Caller, record: str, fact: Said) -> str:
     return STILL_SAID.format(things=named(found)) if found else ""
 
 
+def _only_their_words(box: ToolBox, caller: Caller, source: MessageSource, fact: Said, about: str | None) -> bool:
+    """#1034: the fact says no more than what the person typed or spoke in the message this turn answers
+    (`OwnMessages.text`, strict), and gives away nothing they keep to themselves: so none of it came from what they were
+    given before."""
+    telegram_id = next((tid for tid, person in box.members.items() if person == caller.person_id), None)
+    if caller.background or box.messages is None or telegram_id is None or source.message_id != caller.message_id:
+        return False
+    text = box.messages.text(caller.chat_id, source.message_id, telegram_id, strict=True)
+    if text is None or normalize(fact.quote) not in normalize(text) or keeps_it_to_themselves(text):
+        return False
+    names = box.names.values()
+    if says_more(fact, about, box.names.get(caller.person_id, ""), names):
+        return False
+    new = f"{fact.statement}\n{fact.quote}"
+    return not any(gives_away(new, "", own, names) for own in _memory(box).own_facts(caller.person_id))
+
+
 def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     knowledge = _memory(box)
     source: RecordSource | MessageSource
     for_all = by_core = by_word = False
+    caution: bool | None = None  # whether Core's caution kept the fact, where there was reason for it
     family_has: list[tuple[str, Said]] = []
     had: sqlite3.Row | None = None
     found = out_of_sight.Found()
@@ -1153,6 +1171,9 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         by_core = by_core and not for_all
         its_field = _field(params.get("field"), params.get("what"))
         now = Said(params["statement"], params["quote"], its_field, params.get("value"), params.get("repeat"))
+        if by_core:  # #1034: words of their own came from nowhere else
+            by_core = not _only_their_words(box, caller, source, now, params.get("about"))
+            caution = by_core
         if not for_all and (private or by_core):
             had = one_space.family_has(box, now, params.get("about"))
         if by_core and had is not None:  # #1009: nothing is left to keep, and a second copy would be called a secret
@@ -1192,6 +1213,8 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         keeper = knowledge.keeper(f"fact:{done.key}")
         if keeper is not None and keeper != caller.person_id:  # no id of it for anybody else
             return {"status": "forgotten", "space": "shared"}
+    if caution is not None:  # #1034: how often it keeps one, and how often their own words let one through
+        knowledge.events.log("memory_caution", {"key": done.key, "version": done.version, "kept": caution})
     if for_all:
         knowledge.drop_own_copies(caller.person_id, done.key)
     answer: dict[str, Any] = {

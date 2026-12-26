@@ -577,6 +577,15 @@ class Knowledge:
                 return found
         return None
 
+    def own_facts(self, person: str) -> list[Said]:
+        """What this person's memory keeps for them alone now, whatever it is from."""
+        rows = self.conn.execute(
+            "SELECT statement, quote, field_kind, field_value, repeat FROM fact WHERE space_id = ? "
+            "AND superseded_by IS NULL AND status != 'hidden'",
+            (f"personal:{person}",),
+        ).fetchall()
+        return [Said(*row) for row in rows]
+
     def said_of(self, record: str, space: str) -> list[tuple[str, Said]]:
         """What this space holds from the record now, each by its key (#739)."""
         rows = self.conn.execute(

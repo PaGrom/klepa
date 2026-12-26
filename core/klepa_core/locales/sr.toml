@@ -657,6 +657,35 @@ little = [
     "хоће", "зна", "знам", "ко", "шта", "где", "када", "који", "која", "кући",
 ]
 
+# #1034: whether a fact says no more than the person's own words. A closed list: a word that is in none of these and not
+# in their words came from elsewhere. me, you: "my" becomes "your" in what Klepa keeps; links: words that tell nothing;
+# not: one that is lost turns the fact round; ends: what is written after a number; secret: it is no family fact then
+[own_words]
+me = [
+    "ja", "mene", "me", "meni", "mi", "mnom", "moj", "moja", "moje", "moji", "mog", "moga", "mojoj", "mom", "mome",
+    "mojim", "mojih", "moju", "ја", "мене", "ме", "мени", "ми", "мном", "мој", "моја", "моје", "моји", "мог", "мога",
+    "мојој", "мом", "моме", "мојим", "мојих", "моју",
+]
+you = [
+    "ti", "tebe", "te", "tebi", "tobom", "tvoj", "tvoja", "tvoje", "tvoji", "tvog", "tvoga", "tvojoj", "tvom",
+    "tvome", "tvojim", "tvojih", "tvoju", "vi", "vas", "vam", "vama", "vaš", "vaša", "vaše", "vaši", "vašeg", "vašoj",
+    "vašem", "vašim", "vaših", "vašu", "ти", "тебе", "те", "теби", "тобом", "твој", "твоја", "твоје", "твоји", "твог",
+    "твога", "твојој", "твом", "твоме", "твојим", "твојих", "твоју", "ви", "вас", "вам", "вама", "ваш", "ваша",
+    "ваше", "ваши", "вашег", "вашој", "вашем", "вашим", "ваших", "вашу",
+]
+links = ["je", "su", "godine", "godini", "је", "су", "године", "години"]
+not = [
+    "ne", "ni", "nije", "nisu", "nisam", "nisi", "nema", "nemam", "nemaš", "bez", "nikad", "nikada", "niko", "nikog",
+    "nikome", "ništa", "не", "ни", "није", "нису", "нисам", "ниси", "нема", "немам", "немаш", "без", "никад",
+    "никада", "нико", "никог", "никоме", "ништа",
+]
+ends = ["-og", "-ti", "-i", "-oj", "-om", "-ог", "-ти", "-и", "-ој", "-ом"]
+secret = [
+    "samo ja", "tajna", "tajno", "iznenađenje", "među nama", "između nas", "nikome", "nemoj reći", "ne govori",
+    "nemoj da kažeš", "ne pokazuj", "само ја", "тајна", "тајно", "изненађење", "међу нама", "између нас", "никоме",
+    "немој рећи", "не говори", "не показуј",
+]
+
 # #781: how a text names a time of the day; a phrase is one entry
 [day_parts]
 # what stands before a day or an hour, and more forms of the weekdays (#943)

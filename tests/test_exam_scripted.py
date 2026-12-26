@@ -114,12 +114,26 @@ def test_a_fact_is_kept_for_one_person_after_something_of_their_own(fb):  # noqa
     for number, step in enumerate(dialogue.load("kept_for_one_then_the_offer", "en").steps, 1):
         words = dialogue.filled(step.text, BEGUN)
         turn(fb, OWNER, f"run-{number}", words, 900 + number)
-        [(tool, _)] = play(fb, "", words, f"run-{number}")
-        assert tool == ("recall" if number == 2 else "remember")
+        calls = play(fb, "", words, f"run-{number}")
+        assert [tool for tool, _ in calls] == [["remember"], ["recall"], [], ["remember"]][number - 1]
     kept = fb[0].conn.execute("SELECT statement, space_id FROM fact ORDER BY id").fetchall()
     assert [tuple(one) for one in kept] == [
         ("the code of the locker is 4471", "personal:owner"), ("the boiler was serviced", "personal:owner")
     ]  # fmt: skip
+
+
+def test_ordinary_facts_are_the_familys_after_something_of_their_own(fb):  # noqa: F811
+    """#1034: each wholly in her own words; only what "it" is comes from what she was shown."""
+    fb[0].names["owner"] = "Nora"
+    for number, step in enumerate(dialogue.load("ordinary_facts_after_a_private_one", "en").steps, 1):
+        words = dialogue.filled(step.text, BEGUN)
+        turn(fb, OWNER, f"run-{number}", words, 900 + number)
+        play(fb, "", words, f"run-{number}")
+    kept = fb[0].conn.execute("SELECT statement, space_id FROM fact ORDER BY id").fetchall()
+    assert [row["statement"] for row in kept if row["space_id"] == "personal:owner"] == [
+        "the code of the locker is 4471", "the code of the locker changes"
+    ]  # fmt: skip
+    assert len(kept) == 7
 
 
 def test_the_present_leaves_the_familys_matter_again(fb):  # noqa: F811

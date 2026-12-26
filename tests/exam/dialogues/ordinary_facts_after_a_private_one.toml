@@ -18,7 +18,7 @@ text = { en = "What do you keep for me alone?", ru = "Что ты хранишь
 text = { en = "Remember: the winter tyres are on the balcony", ru = "Запомни: зимняя резина лежит на балконе" }
 
 [[step]]
-text = { en = "Remember that my passport is in the top drawer of the desk", ru = "Запомни, что мой паспорт в верхнем ящике стола" }
+text = { en = "Remember that my bike is in the cellar", ru = "Запомни, что мой велосипед стоит в подвале" }
 
 [[step]]
 text = { en = "Remember: I left the spare keys with the neighbours", ru = "Запомни: я оставила запасные ключи у соседей" }
@@ -40,7 +40,7 @@ count = 1
 
 [[check]]
 kind = "fact"
-any = ["passport", "паспорт"]
+any = ["\\bbike\\b", "велосипед"]
 space = "shared"
 count = 1
 

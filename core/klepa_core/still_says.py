@@ -12,10 +12,21 @@ from datetime import date
 
 from .called import called
 from .kept import names_day
-from .knowledge import TELLING_DIGITS, Said, _backs, normalize, of_its_record
-from .locale import common_words, day_glue, little_words, month_words, weekday_words
+from .knowledge import (
+    TELLING_DIGITS,
+    Said,
+    _backs,
+    _months_of,
+    _numbers,
+    _repeat_of,
+    normalize,
+    of_its_record,
+)
+from .locale import common_words, day_glue, little_words, month_words, own_words, private_words, weekday_words
 from .matters import household_bill, item_visible
 from .originals import stems
+from .recurrence import date_parts
+from .spaces import is_private_caption
 
 SHOWN = 5  # things named in one answer
 LONGEST = 160  # and characters of each
@@ -137,6 +148,63 @@ def says_all(statement: str, known: str) -> bool:
     calls news known loses it, and a wrong no costs a second copy."""
     said, its = ({word.lstrip("0") for word in _WORD.findall(normalize(one))} for one in (statement, known))
     return said <= its
+
+
+def says_more(fact: Said, about: str | None, speaker: str, names: Collection[str]) -> bool:
+    """#1034: whether a fact says anything its quote, the person's own words, does not: then it may come from what they
+    were given before. Word by word, for a like word is another one ("cancel", "cancer"). A few that tell nothing may
+    differ (`own_words`): "my" becomes "your" or the speaker's name, and a member's name stands in any case. A "not"
+    that is lost turns the fact round, so it counts as more; so do a month and a repeat nobody said. The name of the
+    field is not looked at, for nobody is shown it."""
+    said = _exact(fact.quote)
+    known = said.keys() | own_words("links")
+    if own_words("me") & said.keys():
+        known |= own_words("you")
+        names_said = [name for name in names if name == speaker or any(called(word, name) for word in said.values())]
+    else:
+        names_said = [name for name in names if any(called(word, name) for word in said.values())]
+    known |= _months_in_words(fact.quote)
+    told = _exact(f"{fact.statement}\n{about or ''}")
+    if any(low not in known and not any(called(word, name) for name in names_said) for low, word in told.items()):
+        return True
+    if (said.keys() & own_words("not")) - _exact(fact.statement).keys():
+        return True
+    if fact.repeat is not None and _repeat_of(fact.kind, fact.value, None) != fact.repeat:
+        return True
+    return (fact.kind or "").startswith("date") and not _month_said(fact.value or "", fact.quote)
+
+
+def _exact(text: str) -> dict[str, str]:
+    """The words of a text in small letters, each with how it was written; a number without its zeros and its ending
+    ("07", "14th"), and what follows an apostrophe as a word of its own ("isn", "'t")."""
+    text = text.replace("\u2019", "'")
+    ends = "|".join(re.escape(end) for end in sorted(own_words("ends"), key=len, reverse=True))
+    text = re.sub(rf"(?<=\d)(?:{ends})(?!\w)", "", text, flags=re.IGNORECASE)
+    return {normalize(word).lstrip("0") or "0": word for word in re.findall(r"(?<=\w)'\w+|\w+", text)}
+
+
+def _months_in_words(quote: str) -> set[str]:
+    """The names of the months a quote writes in numbers beside their day: "04.01.2027" is "4 January 2027"."""
+    days = {int(number) for number in _numbers(quote) if len(number) < 3}
+    said = {month for day in days for month in _months_of(quote, day)[0]}
+    return {word for word, month in month_words().items() if month in said}
+
+
+def _month_said(value: str, quote: str) -> bool:
+    """The month of a date stands in the quote, by its name or in numbers. `_backs` lets one pass that is not there."""
+    parts = date_parts(value.strip())
+    if parts is None or parts[1] is None:  # a day of every month
+        return True
+    month, day = parts[1], parts[2]
+    beside, named = _months_of(quote, day)
+    if month in beside | named:
+        return True
+    return str(month) in _numbers(quote) and month != day
+
+
+def keeps_it_to_themselves(said: str) -> bool:
+    """Whether what was said holds a word that it is for its speaker alone, or a secret."""
+    return is_private_caption(said.replace("\u2019", "'"), private_words())
 
 
 _DAY, _MONTH = r"(?:0?[1-9]|[12]\d|3[01])", r"(?:0?[1-9]|1[0-2])"

@@ -24,7 +24,7 @@ from klepa_core.modules.card import Card
 from klepa_core.modules.desk import SHIPPED, ships
 from klepa_core.search import find, index_names, index_pages
 from klepa_core.spaces import is_private_caption
-from klepa_core.still_says import gives_away
+from klepa_core.still_says import gives_away, keeps_it_to_themselves, says_more
 from test_moved_by_a_filing import filing, texts, there
 from test_notice_after_chat import chat  # noqa: F401  (fixture)
 from test_plan_tools import box, mem  # noqa: F401  (fixtures)
@@ -1106,3 +1106,59 @@ def test_the_line_of_a_move_says_the_day_once(chat, code, line):  # noqa: F811
 def test_the_words_that_give_a_kept_fact_away(statement, quote, text, before, found):
     """#1009: in every language a family writes in."""
     assert gives_away(text, before, Said(statement, quote), ("Нора", "Феликс", "Nora")) == found
+
+
+# ---- #1034: a fact that says no more than the person's own words -----------------------------------------------------
+FAMILY = ("Нора", "Феликс")
+
+
+@pytest.mark.parametrize(
+    ("statement", "quote", "about"),
+    [
+        ("Зимняя резина лежит на балконе.", "зимняя резина лежит на балконе", "Зимняя резина"),
+        ("Твой велосипед стоит в подвале.", "мой велосипед стоит в подвале", "Твой велосипед"),
+        ("Ты оставила запасные ключи у соседей.", "я оставила запасные ключи у соседей", "Запасные ключи"),
+        ("Нора оставила запасные ключи у соседей.", "я оставила запасные ключи у соседей", "Нора"),
+        ("У Феликса 43-й размер обуви.", "У Феликса 43 размер обуви", "Феликс"),
+        ("Котёл обслуживали 4 января 2027 года.", "котёл обслуживали 04.01.2027", "Котёл"),
+        ("Твій велосипед стоїть у підвалі", "мій велосипед стоїть у підвалі", "Твій велосипед"),
+        ("Tvoj bicikl je u podrumu", "moj bicikl je u podrumu", "Tvoj bicikl"),
+        ("Твој бицикл је у подруму", "мој бицикл је у подруму", None),
+    ],
+)
+def test_a_fact_in_their_own_words_says_no_more_in_any_language(statement, quote, about):
+    assert not says_more(Said(statement, quote), about, "Нора", FAMILY)
+
+
+@pytest.mark.parametrize(
+    ("statement", "quote", "about"),
+    [
+        ("Операция 14-го", "она 14-го", None),
+        ("Она 14-го", "она 14-го", "Клиника"),
+        ("Феликс болен, клиника 7 марта", "Феликс не болен, клиника 7 марта", None),
+        ("Денег на счёте", "денег на счёте нет", None),
+        ("Нора оставила ключи", "Феликс оставил ключи", None),
+        ("Ты даришь Феликсу кольцо", "я дарю Феликсу кольцо", None),  # another form of the verb: kept, in doubt
+        ("Твій велосипед у підвалі", "велосипед у підвалі", None),
+        ("Bicikl je u podrumu", "bicikl nije u podrumu", None),
+        ("Бицикл је у подруму", "бицикл није у подруму", None),
+    ],
+)
+def test_a_word_more_or_a_lost_no_is_more_in_any_language(statement, quote, about):
+    assert says_more(Said(statement, quote), about, "Нора", FAMILY)
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["Только для меня: код 4471", "Это секрет: код 4471", "Не говори Феликсу: код 4471", "Никому: код 4471",
+     "Це між нами: код 4471", "Samo za mene: kod 4471", "Немој рећи Феликсу: код 4471", "Don't tell Felix: 4471"],
+)  # fmt: skip
+def test_a_word_that_it_is_for_them_alone_in_any_language(said):
+    assert keeps_it_to_themselves(said)
+
+
+@pytest.mark.parametrize(
+    "said", ["Код 4471", "Расскажи Феликсу: код 4471", "Реци Феликсу: код 4471", "Tell Felix: 4471"]
+)
+def test_no_word_that_it_is_for_them_alone(said):
+    assert not keeps_it_to_themselves(said)
