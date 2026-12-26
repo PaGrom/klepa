@@ -1,0 +1,249 @@
+"""#1108: Nora keeps something of the family's letter to herself. Felix reads the letter through Klepa: by every way its
+words go into a turn, without what she keeps, and with all the rest."""
+
+import asyncio
+import json
+import re
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+import klepa_core
+from helpers import MEMBER, OWNER
+from klepa_core.merge import reindex
+from klepa_core.not_told import NOT_TOLD
+from test_every_door import DAY, KEPT, TEXT, Person
+from test_memory_tools import call, mem, read_as, store, turn  # noqa: F401  (mem is a fixture)
+from test_whose_words import GROUP, asked
+
+LEFT = f"The guests come on 14 March. {NOT_TOLD} The heating is serviced in May."
+
+
+@pytest.fixture
+def nora(mem):  # noqa: F811
+    return Person(mem, KEPT | DAY)
+
+
+def reads(stand, record="letter", who=MEMBER, chat=None, run="asks", **params):
+    return asked(stand, who, "get", {"id": record} | params, chat=chat, run=run, message=70)
+
+
+@pytest.mark.parametrize("steps", [
+    ["keep letter"], ["keep letter", "forget"], ["keep message", "keep letter"], ["keep letter", "forget", "undo"],
+])  # fmt: skip
+def test_another_member_is_given_the_letter_without_it(mem, nora, steps):  # noqa: F811
+    for step in steps:
+        nora.do(step)
+    page = reads(mem)
+    assert page["text"] == LEFT
+    assert "a member keeps something" in page["held"]
+    assert not any(name in json.dumps(page["held"]) for name in ("Nora", "operation"))
+
+
+@pytest.mark.parametrize("steps", [[], ["keep card"], ["keep message"], ["keep letter", "open"], ["caution message"]])
+def test_a_letter_of_which_nothing_is_kept_is_told_as_it_is(mem, nora, steps):  # noqa: F811
+    for step in steps:
+        nora.do(step)
+    page = reads(mem)
+    assert (page["text"], "held" in page) == (TEXT, False)
+
+
+def test_who_keeps_it_reads_all_of_it(mem, nora):  # noqa: F811
+    nora.do("keep letter")
+    assert reads(mem, who=OWNER)["text"] == TEXT
+
+
+def test_in_a_group_everybody_reads(mem, nora):  # noqa: F811
+    nora.do("keep letter")
+    assert reads(mem, who=OWNER, chat=GROUP)["text"] == LEFT
+
+
+def test_what_the_family_knows_is_told(mem, nora):  # noqa: F811
+    nora.do("keep letter")
+    turn(mem, MEMBER, "told", KEPT["quote"], 60)
+    done = call(mem, "remember", nora.fact | {"message": 60}, "told")
+    assert done["space"] == "shared"
+    assert reads(mem)["text"] == TEXT
+
+
+def test_who_keeps_the_same_reads_it(mem, nora):  # noqa: F811
+    nora.do("keep letter")
+    turn(mem, MEMBER, "his", KEPT["quote"], 60)
+    call(mem, "remember", nora.fact | {"message": 60, "private": True}, "his")
+    assert reads(mem)["text"] == TEXT
+
+
+@pytest.mark.parametrize(("sent", "text"), [("2020-01-01T10:00:00Z", TEXT), ("2099-01-01T10:00:00Z", TEXT)])
+def test_who_sent_the_letter_in_reads_it(mem, nora, sent, text):  # noqa: F811
+    """At any time: they have it."""
+    nora.do("keep letter")
+    arrives(mem, "member", sent)
+    assert reads(mem)["text"] == text
+
+
+@pytest.mark.parametrize(("sent", "text"), [("2020-01-01T10:00:00Z", TEXT), ("2099-01-01T10:00:00Z", LEFT)])
+def test_given_to_the_family_by_another_it_is_told_only_if_that_was_before(mem, nora, sent, text):  # noqa: F811
+    nora.do("keep letter")
+    arrives(mem, "olga", sent)
+    assert reads(mem)["text"] == text
+
+
+def arrives(stand, who, at):
+    stand[0].conn.execute(
+        "INSERT INTO arrival(ingest_key, evidence_id, received_at, authenticated_subject) VALUES (?, 'letter', ?, ?)",
+        (f"again-{who}", at, who),
+    )
+
+
+@pytest.mark.parametrize("made_of", [("copy", "letter"), ("letter", "copy")])
+def test_what_was_cut_out_of_it_tells_it_neither(mem, nora, made_of):  # noqa: F811
+    conn = mem[0].conn
+    store(conn, "copy", "owner", "copy.pdf", path="copy.pdf")
+    read_as(conn, "copy", "Page 3 of the letter. Your operation is on 14 March at nine. Bring your card.")
+    conn.execute("UPDATE evidence SET derived_from = ? WHERE id = ?", (json.dumps([made_of[1]]), made_of[0]))
+    nora.do("keep letter")
+    assert reads(mem, "copy")["text"] == f"Page 3 of the letter. {NOT_TOLD} Bring your card."
+
+
+def test_read_anew_in_other_words_the_page_is_not_given(mem, nora):  # noqa: F811
+    nora.do("keep letter")
+    mem[0].conn.execute("UPDATE evidence_text SET text = 'Something else' WHERE evidence_id = 'letter'")
+    page = reads(mem)
+    assert (page["text"], "held" in page) == ("", True)
+
+
+def test_a_long_page_is_cut_before_it_is_shortened(mem, nora):  # noqa: F811
+    from klepa_core.host.tools import GET_CHARS
+
+    before = "x" * (GET_CHARS - 20)
+    mem[0].conn.execute("UPDATE evidence_text SET text = ? WHERE evidence_id = 'letter'", (f"{before}\n{TEXT}",))
+    nora.do("keep letter")
+    mem[0].conn.execute(
+        "UPDATE evidence_text SET text = ? WHERE evidence_id = 'letter'", (f"{before}\n{KEPT['quote']}. Bye",)
+    )
+    assert "operation" not in reads(mem)["text"]
+    assert "I have" not in reads(mem, run="again")["text"]
+
+
+def test_its_name_caption_and_label_say_it_neither(mem, nora):  # noqa: F811
+    conn = mem[0].conn
+    conn.execute("UPDATE evidence SET original_name = 'operation.pdf', caption = 'My operation', label = 'The clinic' "
+                 "WHERE id = 'letter'")  # fmt: skip
+    arrives(mem, "owner", "2026-10-05T10:00:00Z")
+    conn.execute("UPDATE arrival SET caption = 'about the operation'")
+    conn.execute("INSERT INTO arrival(ingest_key, evidence_id, received_at, authenticated_subject) "
+                 "VALUES ('one-more', 'letter', '2026-10-06T10:00:00Z', 'owner')")  # fmt: skip
+    reindex(conn, "letter")
+    nora.do("keep letter")
+    page = reads(mem)
+    assert (page["name"], page["caption"], page["label"]) == (NOT_TOLD, NOT_TOLD, "The clinic")
+    assert [one["caption"] for one in page["arrivals"]] == [NOT_TOLD, None]
+    [hit] = asked(mem, MEMBER, "search", {"query": "clinic"}, run="s", message=71)["results"]
+    assert (hit["name"], hit["caption"], hit["label"]) == (NOT_TOLD, NOT_TOLD, "The clinic")
+
+
+@pytest.mark.parametrize(("who", "query", "told"), [
+    (MEMBER, "operation", False), (OWNER, "operation", True), (MEMBER, "heating", True),
+])  # fmt: skip
+def test_a_search_finds_the_letter_and_shows_only_what_is_told(mem, nora, who, query, told):  # noqa: F811
+    reindex(mem[0].conn, "letter")
+    nora.do("keep letter")
+    hits = asked(mem, who, "search", {"query": query}, run="s", message=71)["results"]
+    [hit] = [one for one in hits if one["id"] == "letter"]
+    if told:
+        assert query in hit["snippet"]
+        assert "held" not in hit
+    if who == MEMBER:
+        assert "operation" not in hit["snippet"]
+    if not told:
+        assert "a member keeps something" in hit["held"]
+
+
+class Pictures:
+    def withheld(self, row, person):
+        return False
+
+    def check(self, run):
+        pass
+
+    async def page(self, *_):
+        return b"picture"
+
+    def record(self, *_):
+        pass
+
+
+def looks(stand, who=MEMBER, run="looks", message=72):
+    stand[0].pictures = Pictures()
+    turn(stand, who, run, "show me", message)
+    done = call(stand, "view_page", {"id": "letter"}, run)
+    return asyncio.run(done) if asyncio.iscoroutine(done) else done
+
+
+def test_the_picture_of_the_page_is_not_looked_at_for_the_others(mem, nora):  # noqa: F811
+    conn = mem[0].conn
+    assert looks(mem, run="before").data == b"picture"
+    nora.do("keep letter")
+    with pytest.raises(Exception, match="not looked at here"):
+        looks(mem)
+    assert looks(mem, OWNER, "hers", 73).data == b"picture"
+    conn.execute("DELETE FROM evidence_text WHERE evidence_id = 'letter'")  # not read yet: nobody knows what it says
+    with pytest.raises(Exception, match="not looked at here"):
+        looks(mem, run="unread", message=74)
+
+
+def test_a_keeping_without_words_closes_the_letter(mem, nora):  # noqa: F811
+    """As a restore leaves it, where the words are lost."""
+    nora.do("keep letter")
+    mem[0].conn.execute("UPDATE keeping_said SET statement = NULL, quote = NULL")
+    page = reads(mem)
+    assert (page["text"], page["name"], "held" in page) == ("", NOT_TOLD, True)
+
+
+def test_its_own_reading_and_its_extraction_see_all_of_it(mem, nora):  # noqa: F811
+    from klepa_core.host.tools import _page_shown
+
+    nora.do("keep letter")
+    box = mem[0]
+    box.members = {}
+    reader = SimpleNamespace(person_id="member", chat_id=MEMBER, reading=("letter", 1), arrange=None)
+    _page_shown(box, reader, "letter", 1)
+
+
+READERS = {
+    "host/tools.py": "`_page_text` for klepa__get, a search's words and the picture; send_original's transcript: all "
+    "through `_letter_for`. `remember` and the reading's own writes compare",
+    "host/queue.py": "the beginning of a file for the person who has just sent it: they have it",
+    "host/reader.py": "whether a page was read",
+    "host/extraction.py": "Core's own reading of the letter: what it remembers goes through `holds`",
+    "host/arrange.py": "which photos make one document: it answers with their order",
+    "host/cut.py": "copies pages into the cut PDF, a relative of the letter",
+    "host/messages.py": "the person's own voice message, compared",
+    "host/out_of_sight.py": "compares",
+    "still_says.py": "compares",
+    "notices.py": "compares",
+    "periods.py": "compares",
+    "workflows.py": "whether there is a text",
+    "search.py": "the index; `host/tools.py` looks at the words before they are shown",
+    "evidence.py": "the page of a photo, for the PDF made of it",
+    "merge.py": "the index, and two records made one",
+    "retention.py": "whether there is a text",
+    "restore.py": "the text put back",
+    "cards.py": "the record's card in the archive, for the restore",
+    "selfcheck.py": "a record of its own",
+    "gatekeeper/attachments.py": "whether a page was read",
+    "gatekeeper/drafts.py": "whether a page was read",
+    "importer.py": "writes it",
+    "processing/jobs.py": "writes it",
+    "db.py": "the schema",
+}
+
+
+def test_whoever_reads_a_letters_text_is_known():
+    """A new reader has to say here who is told of it."""
+    root = Path(klepa_core.__file__).parent
+    reads = re.compile(r"\b(?:FROM|JOIN|INTO|UPDATE) evidence_(?:text|fts)\b")
+    found = {str(path.relative_to(root)) for path in root.rglob("*.py") if reads.search(path.read_text())}
+    assert found - set(READERS) == set()
+    assert (root / "host/tools.py").read_text().count("_letter_for(") == 5  # its own line, and the four ways out

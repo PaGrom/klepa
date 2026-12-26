@@ -9,7 +9,8 @@ from collections.abc import Collection, Sequence
 from datetime import date
 
 from .kept import names_day
-from .knowledge import Said
+from .knowledge import Said, normalize
+from .locale import own_words
 from .still_says import _iso, _telling, gives_away
 
 NOT_TOLD = "[not told here]"
@@ -26,10 +27,10 @@ def without(text: str, kept: Sequence[Said], known: str, names: Collection[str],
     for fact in kept:
         day = _iso(fact.value) if (fact.kind or "").startswith("date") else None
         found = {at for at, (start, end) in enumerate(pieces) if _tells(text[start:end], fact, day, known, names)}
-        if its_page:
-            place = _place(fact.quote, text)
-            if place is None:
-                return None
+        place = _place(fact.quote, text)
+        if place is None and its_page:
+            return None
+        if place is not None:
             its = {at for at, (start, end) in enumerate(pieces) if start < place[1] and end > place[0]}
             found |= set() if found & its else its
         out |= found
@@ -45,7 +46,8 @@ def without(text: str, kept: Sequence[Said], known: str, names: Collection[str],
 
 
 def _tells(piece: str, fact: Said, day: date | None, known: str, names: Collection[str]) -> bool:
-    if gives_away(piece, known, fact, names):
+    told = {normalize(word) for word in gives_away(piece, known, fact, names)}
+    if told - own_words("you"):  # a letter says "your" of everything
         return True
     return day is not None and names_day(piece, day) and not _telling(piece, names)  # a line with its day alone
 
