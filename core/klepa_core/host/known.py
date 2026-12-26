@@ -30,7 +30,7 @@ KNOWN = (
     "that holds now for one of them, and it is the very same thing (the same person's passport, the same contract, "
     "policy or meeting, though its number or day is new), remember it with exactly that about, field and what, letter "
     "for letter, whatever language they are in. Another bill, trip, contract, policy or person is a thing of its own, "
-    "with a name of its own."
+    "with a name of its own, also when the sender is the same; when you are not sure, it is a thing of its own."
 )
 MEMBERS = (
     " The members of the family are {names}: one of them is called by that name alone in about, whatever the record "
