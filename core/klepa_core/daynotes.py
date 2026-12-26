@@ -65,6 +65,10 @@ def _names(text: str) -> set[str]:
     return naming_words(" ".join(word for word in re.findall(r"\w+", normalize(text)) if word not in filler))
 
 
+def _within(some: set[str], others: set[str]) -> bool:
+    return all(any(one.startswith(other) or other.startswith(one) for other in others) for one in some)
+
+
 class DayNotes:
     """`members`: each member's Telegram id; `people`: whose days become notes, from the config."""
 
@@ -198,7 +202,8 @@ class DayNotes:
         return False
 
     def _same(self, wish: Mapping[str, str], item: str) -> bool:
-        """Whether what was taken is what was refused: the same item, or something its words name. Words of telling and
+        """Whether what was taken is what was refused: the same item, or one of the two names nothing the other does
+        not. A word in common is too little: "Mira's illness" is not "Mira's new school". Words of telling and
         forgetting stand in every wish, and name nothing."""
         if wish.get("item") == item:
             return True
@@ -206,7 +211,7 @@ class DayNotes:
         if "words" not in wish or row is None:
             return False
         named, said = (_names(text) for text in (wish["words"], self.forgetting.said(row)[0]))
-        return any(one.startswith(other) or other.startswith(one) for one in named for other in said)
+        return bool(named and said) and (_within(named, said) or _within(said, named))
 
     # ---- a day, as the reader's unit ---------------------------------------------------------------------------------
     def recover(self) -> None:

@@ -106,7 +106,12 @@ def _code(sentence: str) -> bool:
     if any(not _PLAIN.fullmatch(one[0]) for one in _MIXED.finditer(sentence)):
         return True
     said = _WORD.findall(normalize(sentence))
-    figure = any(word.isdigit() or word in figure_words() for word in said)
+    figure = any(
+        (word.isdigit() or word in figure_words())
+        and not (at and said[at - 1] in at_words())  # "it opens at 9"
+        and not (said[at + 1 : at + 2] and said[at + 1] in unit_words())
+        for at, word in enumerate(said)
+    )
     if figure and any(f" {word} " in f" {' '.join(said)} " for word in lock_words()):  # "it opens with four and one"
         return True
     if any(_short_code(sentence, pair) for pair in _PAIRS.finditer(sentence)):

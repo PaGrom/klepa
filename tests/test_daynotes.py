@@ -392,7 +392,9 @@ def wish(day, row, tool, at_, **result):
     ((1, "the lamp"), False),  # two wishes: the first taken, the second refused
     ((3, "the lamp"), False),  # or the other way round
     ((3, "what I said about the lamp"), False),  # they have the words of any wish in common
-    ((3, "my sister's baby"), True),  # refused, and put right
+    ((3, "my sister's new flat"), False),  # another thing about the same one
+    ((3, "my sister's pregnancy"), True),  # refused, and put right
+    ((3, "my sister"), True),  # all there is about her
 ])  # fmt: skip
 def test_a_wish_that_was_refused_leaves_the_day_without_a_note(day, taken, note, when):
     day.say("2026-12-25 11:00", "My sister is expecting a baby.")

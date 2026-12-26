@@ -603,7 +603,7 @@ at = [
 ]
 # what a code opens; a figure or one of the number words beside it is a code (#1031)
 locks = [
-    "opens with", "unlocks", "keypad", "intercom", "safe", "padlock",
+    "opens with", "unlocks", "keypad", "intercom", "padlock",
 ]
 figures = [
     "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
