@@ -412,3 +412,35 @@ def test_what_the_family_corrected_and_forgot_sets_no_paper_aside(mem):  # noqa:
     assert call(mem, "remember", GUESTS | THEIR_DAY)["fact"] == key
     call(mem, "forget", {"item": key})
     assert mem[0].conn.execute("SELECT source FROM privacy_journal WHERE item = ?", (key,)).fetchone()[0] is None
+
+
+def test_forgotten_after_they_said_it_their_paper_brings_it_back_in_no_other_words(mem):  # noqa: F811
+    store(mem[0].conn, "letter", "owner", "letter.pdf", private=True)
+    read_as(mem[0].conn, "letter", OPERATION["quote"])
+    turn(mem, OWNER, "run-1", "Only for me, my operation: it is on 14 March", 12)
+    key = call(mem, "remember", OPERATION | HER_DAY | {"record": "letter"})["fact"]
+    said = {"statement": OPERATION["statement"], "quote": "my operation: it is on 14 March", "private": True}
+    assert call(mem, "remember", said | HER_DAY)["fact"] == key
+    knowledge = mem[0].knowledge
+    assert [one[0] for one in knowledge.said_of("letter", "personal:owner")] == [key[5:]]
+    call(mem, "forget", {"item": key})
+    assert knowledge.said_of("letter", "personal:owner") == []  # not what they keep any more
+    later(mem)
+    again = OPERATION | HER_DAY | {"statement": "An operation awaits Nora on 14 March", "about": "clinic"}
+    assert call(mem, "remember", again | {"record": "letter"}, run_id="run-2")["status"] == "forgotten"
+
+
+def test_for_the_family_a_paper_counts_while_the_fact_stands_on_it(mem):  # noqa: F811
+    """The family's facts get no version for being said again, so what they corrected is no longer the paper's."""
+    store(mem[0].conn, "letter", "owner", "letter.pdf")
+    read_as(mem[0].conn, "letter", GUESTS["quote"])
+    turn(mem, OWNER, "run-1", "The guests come on 15 March", 12)
+    key = call(mem, "remember", GUESTS | THEIR_DAY | {"record": "letter"})["fact"]
+    new = {"statement": "The guests come on 15 March", "quote": "The guests come on 15 March", "value": "--03-15"}
+    assert call(mem, "remember", GUESTS | THEIR_DAY | new)["fact"] == key
+    knowledge = mem[0].knowledge
+    assert knowledge.said_of("letter", "shared") == []
+    call(mem, "forget", {"item": key})
+    assert knowledge._put_out("letter", "shared") == []
+    entity = mem[0].conn.execute("SELECT entity_id FROM fact WHERE key = ?", (key[5:],)).fetchone()[0]
+    assert knowledge._forgotten("letter", entity, "date:visit", "--03-15", "shared", new["statement"]) is None
