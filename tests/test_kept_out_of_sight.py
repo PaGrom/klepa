@@ -337,6 +337,7 @@ def test_what_two_sums_of_one_thing_share_is_no_sign(fb, theirs, mine, quotes): 
          False),
         ("Monthly rent and deposit: 1500", ("The monthly rent is 1500", "1500"),
          ("The monthly deposit is 1500", "1500"), False),
+        ("Account and accountant: 1500", ("The accountant takes 1500", "1500"), ("The account: 1500", "1500"), False),
         ("Rent and deposit, 1500 each", ("The rent costs 1500", "1500"), ("The deposit costs 1500", "1500"), False),
         ("Stanarina 1500 evra", ("Stanarina je 1500 evra", "1500"), ("Placam 1500 evra stanarine", "1500"),
          True),
@@ -351,6 +352,70 @@ def test_one_place_two_facts(fb, quote, theirs, mine, gone):  # noqa: F811
     say = call(fb, "remember", second | {"private": True})["say"]
     assert (familys(fb) == []) is gone
     assert theirs[0] in say
+
+
+@pytest.mark.parametrize(
+    ("quote", "theirs", "mine", "about"),
+    [
+        ("Rent and deposit: 1500 euros each", "The rent is 1500 euros", "The deposit is 1500 euros", None),
+        ("Rent and deposit: 1500 euros each", "The rent is 1500 euros", "The deposit is 1500 euros", "flat"),
+        ("Take 2 pills in the morning and 2 drops at night", "2 drops at night", "2 pills in the morning", None),
+    ],
+)
+def test_nor_without_a_field(fb, quote, theirs, mine, about):  # noqa: F811
+    """The number and its unit stand in both; the model often names no field."""
+    letter(fb, of("ev-doc", theirs, quote, about), text=f"{quote}.", words="only for me")
+    say = call(fb, "remember", of("ev-doc", mine, quote, about) | {"private": True})["say"]
+    assert familys(fb) == [theirs]
+    assert theirs in say
+
+
+@pytest.mark.parametrize(
+    ("quote", "value", "theirs", "mine"),
+    [
+        ("Phone and case, price 1500 each", "1500", ("The phone's price 1500", "phone"),
+         ("The case has the price 1500", "case")),
+        ("The lecture and the check-up each starts 14:30", "14:30", ("The lecture starts 14:30", "lecture"),
+         ("The check-up starts 14:30", "check-up")),
+    ],
+)  # fmt: skip
+def test_a_word_before_the_number_is_not_yet_its_name(fb, quote, value, theirs, mine):  # noqa: F811
+    first, second = (of("ev-doc", said, quote, about, "number", None, value) for said, about in (theirs, mine))
+    letter(fb, first, text=f"{quote}.", words="only for me")
+    say = call(fb, "remember", second | {"private": True})["say"]
+    assert familys(fb) == [theirs[0]]
+    assert theirs[0] in say
+
+
+@pytest.mark.parametrize("fields", [("kabinet", "kabinet"), ("room", "kabinet"), ("kabinet", None)])
+def test_a_room_of_a_letter_in_another_language(fb, fields):  # noqa: F811
+    """The family's own word for it stands in both facts, and not in the letter."""
+    first, second = (
+        of("ev-doc", said, "room 7", about, "number", field, "7")
+        for said, about, field in (
+            ("Pregled je u kabinetu 7", "pregled", fields[0]),
+            ("Kabinet 7", "klinika", fields[1]),
+        )
+    )
+    letter(fb, first, text="Your appointment is in room 7. Bring your card.", words="only for me")
+    call(fb, "remember", second | {"private": True})
+    assert familys(fb) == []
+
+
+@pytest.mark.parametrize(
+    ("quotes", "theirs", "mine"),
+    [
+        (("Owner and Member go to room 12",) * 2, "Member goes to room 12", "Owner goes to room 12"),
+        (("The lecture is in room 12", "The check-up is in room 12"), "The lecture: room 12", "The check-up: room 12"),
+    ],
+)
+def test_a_room_of_two_people_or_of_two_things(fb, quotes, theirs, mine):  # noqa: F811
+    each = zip((theirs, mine), quotes, ("lecture", "check-up"), strict=True)
+    first, second = (of("ev-doc", said, quote, about, "number", "room", "12") for said, quote, about in each)
+    letter(fb, first, text=". ".join(dict.fromkeys(quotes)) + ".", words="only for me")
+    say = call(fb, "remember", second | {"private": True})["say"]
+    assert familys(fb) == [theirs]
+    assert theirs in say
 
 
 def test_one_sentence_about_two_things(fb):  # noqa: F811

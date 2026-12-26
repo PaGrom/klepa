@@ -14,7 +14,7 @@ from typing import Any
 from ..called import called
 from ..knowledge import Said, _backs, _same_day, _value_key, normalize
 from ..locale import day_glue
-from ..still_says import _forms, says_all, tells
+from ..still_says import _forms, _within, says_all, tells
 from . import one_space
 from .tools import NAMED_BY_A_WORD, Caller, ToolBox, ToolRefused, _own_message, names
 
@@ -136,19 +136,23 @@ def _is_it(box: ToolBox, one: Said, thing: Sequence[str], said: Said, about: str
     says_it = tells(told, said) or (dated and said.value is not None and _backs(told, said.kind, said.value))
     if not (same_words or same_field or says_it):  # it may say so in other words, or in another language
         return None if said.told_by(one, at_a_guess=True) else False
-    if _apart(one, said) or _of_others(box, one, said):
+    if _of_others(box, one, said):
         return None
     same_field = same_field and ":" in (said.kind or "")  # "number" alone may be the rent and the deposit
     same_thing = _same_thing(about, thing)
     mine, its = normalize(said.quote), normalize(one.quote)
     short, long = sorted((mine, its), key=len)
-    if not short or short not in long or text.count(short) != 1:  # another place, or nobody knows which
-        return True if same_thing and (same_words or same_field) else None
-    if _labelled(one, said):
+    here = bool(short) and short in long and text.count(short) == 1  # one place, and it is known which
+    if here and _labelled(one, said):  # before the names: a reading and a person's turn seldom call a thing alike
         return True
+    if _apart(one, said):
+        return None
+    if not here:
+        return True if same_thing and (same_words or same_field) else None
     if same_thing is False:
         return None
-    if same_words or same_field or (dated and same_thing) or (said.value is None and says_it):
+    whole = said.value is None and _within(said.quote, told)  # not by a number and its unit: "1500 euros each"
+    if same_words or same_field or (dated and same_thing) or whole:
         return True
     return True if _alike(one, said, [*thing, about or ""]) else None
 
@@ -166,7 +170,8 @@ def _of_others(box: ToolBox, one: Said, said: Said) -> bool:
 
 
 def _labelled(one: Said, said: Said) -> bool:
-    """The number stands once in that place, and the place and both facts call it by the same word: "room 12"."""
+    """The number stands once in that place, and both facts call it by the same word, which is the name of the field in
+    one of them: "room 12". Any other word may stand before two numbers: "costs 1500"."""
     value = normalize(said.value or "")
     if (said.kind or "").startswith("date") or not any(ch.isdigit() for ch in value):
         return False
@@ -174,11 +179,12 @@ def _labelled(one: Said, said: Said) -> bool:
     before = re.compile(rf"([^\W\d_]+)[\s№#:]*{here}")
 
     def label(text: str) -> list[str]:
-        return [word for found in before.findall(normalize(_CURRENCY.sub("", text))) for word in _words(found)]
+        return [word for found in before.findall(normalize(text)) for word in _words(found)]
 
     place = max(one.quote, said.quote, key=len)
     both = [word for word in label(one.statement) if _share([word], label(said.statement))]
-    return len(re.findall(here, normalize(place))) == 1 and _share(both, label(place))
+    fields = [word for fact in (one, said) for word in _words((fact.kind or "").partition(":")[2])]
+    return len(re.findall(here, normalize(place))) == 1 and _share(both, fields)
 
 
 def _alike(one: Said, said: Said, things: Sequence[str]) -> bool:
@@ -198,9 +204,15 @@ def _alike(one: Said, said: Said, things: Sequence[str]) -> bool:
 
 def _share(first: Sequence[str], second: Sequence[str]) -> bool:
     """A word in common, a longer one in any of its forms ("car" is no form of "card")."""
-    return any(
-        a == b or (min(len(a), len(b)) >= 5 and _forms(a) & _forms(b)) for a in first for b in second
-    )  # fmt: skip
+    return any(_one_word(a, b) for a in first for b in second)
+
+
+def _one_word(one: str, other: str) -> bool:
+    short, long = sorted((one, other), key=len)
+    if one == other or len(short) < 5:
+        return one == other
+    ending = long.startswith(short) and len(long) - len(short) <= 2  # "deposits": the stems of the two may differ
+    return ending or bool(_forms(one) & _forms(other))
 
 
 def _words(text: str) -> list[str]:
