@@ -438,6 +438,7 @@ class Knowledge:
         call_id: str | None = None,
         repeat: str | None = None,
         reading: bool = False,
+        asked: bool = False,
     ) -> Remembered:
         self._check_quote(quote, source)
         repeat = _repeat_of(field_kind, field_value, repeat)
@@ -502,7 +503,7 @@ class Knowledge:
                 for row in known:
                     if _value_key(row["field_value"], field_kind) == _value_key(field_value, field_kind):
                         return Remembered("same", str(row["key"]), int(row["version"]))
-            if isinstance(source, RecordSource):
+            if isinstance(source, RecordSource) and not asked:  # who asks for just this has it, whatever was forgotten
                 read = Said(statement, quote, field_kind, field_value, repeat)
                 for gone in self._put_out(source.evidence_id, space):
                     if _comes_back(Said(*gone[2:]), read, reading=reading):

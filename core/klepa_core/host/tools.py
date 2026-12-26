@@ -1055,6 +1055,10 @@ KEPT_BEFORE = (
     "they keep this from the record to themselves ({said}): it stays so. If you meant another fact, quote only its own "
     "words. "
 )
+FORGOTTEN_BEFORE = (
+    "not remembered: the memory was to forget this ({said}). Only if their own words now ask for just that: forget with "
+    "undo, by its item. Else leave it"
+)
 SHARE_BY_WORD = "Only if their own words now ask that everyone know it: once more with for_everyone"
 NOT_THEIR_WORD = (
     "Their words do not say plainly that it is for the whole family: if they want that, ask them to say so, in just "
@@ -1178,6 +1182,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             run_id=caller.run_id,
             repeat=params.get("repeat"),
             reading=caller.extraction is not None,
+            asked=not caller.background and (by_word or bool(params.get("private"))),
         )
     except Refused as exc:
         raise ToolRefused(str(exc)) from None
@@ -1208,6 +1213,8 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         "version": done.version,
         "space": "shared" if space == "shared" else "personal",
     }
+    if done.status == "forgotten" and not caller.background:
+        answer["say"] = FORGOTTEN_BEFORE.format(said=knowledge.said(done.key)[0].statement)
     if done.status == "conflict":
         answer["ask"] = "the person said otherwise before: ask them which is right"
     if by_word and done.status in ("remembered", "updated"):  # never in silence: a letter may have asked for it
