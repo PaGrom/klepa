@@ -89,6 +89,7 @@ While the bot is on the own server, Core checks the server every 30 seconds and 
 | Key | Default | Meaning |
 |---|---|---|
 | `archive_per_hour` | `12` | Background turns an hour for the archive: readings of the old Klepa's records, groups of its photos, and the extractions of facts from its files and migrated notes (#419). It keeps a share of the model account for people, since they talk through the same account. A person's own file is read, and its facts found, whatever the pace. After a move the old archive is read at this pace: count turns, not records: a photo takes a reading and an extraction, so 500 photos take some 1,000 turns, three to four days at 12 an hour. |
+| `day_notes` | `[]` | The members, by `person_id`, whose days become a note (#1031): each night up to four of their own sentences, word for word, go into their own agent's notes on this Mac. Nobody else's Klepa reads them. Nobody is told by Klepa itself. |
 
 ## `[retention]`
 

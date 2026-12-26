@@ -48,6 +48,28 @@ class OwnMessages:
             said += [part for part in words if part is not None]
         return "\n\n".join(said) if said else None
 
+    def own_parts(self, chat_id: int, message_id: int, telegram_id: int) -> list[tuple[int, str, bool]]:
+        """#1031: each part of the message that is surely theirs, as its ledger row, its words and whether it was
+        spoken. No captions: a file's words are the file's matter."""
+        found = []
+        for row in self._parts(chat_id, message_id, telegram_id):
+            typed = row["kind"] == "text"
+            if typed and not self._no_forward(row):
+                continue
+            words = self._typed(row, True) if typed else self._spoken(row, True)
+            if words is not None and words.strip():
+                found.append((int(row["id"]), words, not typed))
+        return found
+
+    def _no_forward(self, row: sqlite3.Row) -> bool:
+        """A forward would be known: Core read Telegram's own copy, or the text's turn reached the model, before which
+        the plugin tells of one."""
+        update = None if row["source_update_id"] is None else self.journal.get(int(row["source_update_id"]))
+        reached = self.conn.execute(
+            "SELECT 1 FROM host_run WHERE host_message_id = ? AND reached_model_at IS NOT NULL", (row["id"],)
+        ).fetchone()
+        return reached is not None or _read_there((update or {}).get("message") or {})
+
     def _parts(self, chat_id: int, message_id: int, telegram_id: int) -> list[sqlite3.Row]:
         """What was served as this message of the person's, but for what they forwarded, in its order."""
         carrier = self.conn.execute(

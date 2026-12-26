@@ -133,6 +133,7 @@ class Config:
     processing: ProcessingConfig | None = None  # absent: attachments are kept, not read
     quiet_hours: tuple[time_of_day, time_of_day] = (time_of_day(23), time_of_day(8))  # stage 4a, the owner's
     archive_per_hour: int = 12  # #419: the archive's background turns an hour (its readings, groups and extractions)
+    day_notes: tuple[str, ...] = ()  # #1031: whose days become a note of their own sentences, by person id
     reminders_for_others: bool = True  # stage 4a: members may set reminders for each other (spec 6.3)
     # stage 4b part 3: an empty week's summary is not sent (the owner, 2026-12-14; on 2026-12-06 it was, "but I may
     # change my mind"); a person's own choice, by a message to Klepa, wins over it
@@ -581,6 +582,12 @@ def load_config(path: Path) -> Config:
             "host.mode = 'channel' needs the family bot on the own Bot API server (telegram.bot_api = 'local')"
         )
     members = _members(raw.get("members"))
+    day_notes = reader.get("day_notes", [])
+    if not isinstance(day_notes, list) or not all(isinstance(person, str) for person in day_notes):
+        raise ConfigError("reader.day_notes must be a list of the members' ids")
+    for person in day_notes:
+        if person not in {member.person_id for member in members}:
+            raise ConfigError(f"reader.day_notes: nobody is called {person}")
     web_search = _web_search(raw.get("web_search"), members)
     return Config(
         bot_api=bot_api,
@@ -601,6 +608,7 @@ def load_config(path: Path) -> Config:
         batch_window_seconds=float(intake.get("batch_window_seconds", 2.0)),
         album_quiet_seconds=album_quiet_seconds,
         archive_per_hour=archive_per_hour,
+        day_notes=tuple(day_notes),
         retention=RetentionConfig(voice_days=voice_days),
         snapshot_at=snapshot_at,
         full_path_at=full_path_at,

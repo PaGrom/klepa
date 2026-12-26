@@ -613,6 +613,19 @@ service_mark = "🔧 Sistem · "
 # Words that name no thing: glue, days, and what every request or item is about. A person who says only these named
 # none of their items, so a removal of several does not follow (#653).
 [common]
+# words of a message about a password or a code: it goes into nobody's notes (#1031)
+secrets = [
+    "lozinka", "lozinke", "lozinku", "lozinkom", "šifra", "šifre", "šifru", "šifrom", "koda", "kodom",
+    "kodovi", "pin", "лозинка", "лозинке", "лозинку", "лозинком", "шифра", "шифре", "шифру", "шифром",
+    "кода", "пин",
+    "lozinki", "lozinkama", "sifra", "sifre", "sifru", "sifrom", "sifri", "šifri", "kod za", "kod od", "kod je",
+    "лозинки", "шифри",
+]
+# what a sum or a measure is counted in (#1031)
+units = [
+    "evra", "evro", "din", "dinar", "dinara", "rsd", "евра", "евро", "дин", "динар", "динара",
+    "km", "kg", "m", "metara", "koraka", "км", "кг", "метара",
+]
 # how a paper says that its day comes back (#1046)
 repeats = [
     "svaki mesec", "svakog meseca", "svake godine", "svakog kvartala", "сваки месец", "сваког месеца",

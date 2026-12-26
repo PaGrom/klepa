@@ -25,6 +25,7 @@ from .aio import keep_running, sleep_or_stop, until_stopped
 from .alerts import DOCUMENTS_GRACE_SECONDS, Alerts
 from .beacon import Beacon
 from .config import NO_HOST, Config, ConfigError, SameBot, read_service_token, read_token, set_model
+from .daynotes import DAY_AT, DayNotes
 from .documents import DocumentsFolder
 from .events import EventLog, utc_now_iso
 from .evidence import EvidenceStore
@@ -671,6 +672,10 @@ def _host(
         ),
     )
     knowledge.forgetting = tools.forgetting = forgetting
+    days = DayNotes(  # #1031: a member's own sentences of a day become their note
+        conn, tools.messages, layout.host_dir, ZoneInfo(cfg.timezone), chats, cfg.day_notes, forgetting, events
+    )
+    tools.days, queue.day_text = days, days.prompt
     queue.forget_text = forgetting.prompt
     queue.replies = ReplyChain(conn, journal, cfg.members_by_telegram_id())  # a reply's chain (the owner, 2026-12-02)
     # send_original answers once Core has queued the file: a send that then fails is told to the person.
@@ -688,6 +693,7 @@ def _host(
         alerts=alerts,
     )
     forgetting.busy = adapter.notes_busy
+    adapter.day_phase = days.phase
     adapter.notes_search_off = forgetting.search_off
     running = lambda: supervisor.state is GatewayState.RUNNING  # noqa: E731
     notes_search = ForgetSearch(forgetting, _notes_search(cfg), running, alerts.raise_, events)
@@ -1380,7 +1386,7 @@ def _drafts(
         archive_per_hour=cfg.archive_per_hour,  # #419
     )
     host.reader.failing = adapter.failing
-    host.reader.forgetting = host.tools.forgetting
+    host.reader.forgetting, host.reader.days = host.tools.forgetting, host.tools.days
     host.reader.knowledge = host.tools.knowledge  # stage 3b: a new text version retires older extracted facts
     drafts = Drafts(
         conn,
@@ -1810,6 +1816,9 @@ async def run_service(
                 scheduler.jobs.append(DailyJob("periods", periods.ENSURE_AT, keeper.daily))
                 scheduler.jobs.append(DailyJob("bill_nudges", NUDGE_AT, nudges.on_day))  # after the week's, at 09:00
                 if host is not None:
+                    if host.reader is not None and host.tools.days is not None:  # #1031: a reader names the sentences
+                        host.tools.days.begin()
+                        scheduler.jobs.append(DailyJob("day_notes", DAY_AT, host.tools.days.on_day))
                     host.queue.week_text, host.tools.week = week.turn_text, week
                     host.queue.nudge_text, host.tools.nudges = nudges.turn_text, nudges
                     if host.reader is not None:  # a reader writes it; without one Core's template goes at once

@@ -590,6 +590,17 @@ service_mark = "🔧 System · "
 # Words that name no thing: glue, days, and what every request or item is about. A person who says only these named
 # none of their items, so a removal of several does not follow (#653).
 [common]
+# words of a message about a password or a code: it goes into nobody's notes (#1031)
+secrets = [
+    "password", "passwords", "passcode", "passphrase", "code", "codes", "pin", "cvc", "cvv", "login",
+    "logins",
+    "access code",
+]
+# what a sum or a measure is counted in (#1031)
+units = [
+    "eur", "euro", "euros", "€", "usd", "dollar", "dollars", "$", "gbp", "pound", "pounds", "£", "chf",
+    "km", "kg", "m", "miles", "kcal", "steps",
+]
 # how a paper says that its day comes back (#1046)
 repeats = [
     "every month", "each month", "every calendar month", "each calendar month", "every year", "each year",
