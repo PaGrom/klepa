@@ -247,7 +247,7 @@ def test_by_caution_the_answer_says_the_recording_is_open(mem):  # noqa: F811
     by_caution(mem)
     said = call(mem, "remember", MORE)["say"]
     assert "the voice message itself is still open to the family" in said
-    assert "with message 12 and private" in said
+    assert "again with message 12, private" in said
     assert whose(mem) == "shared"
 
 
@@ -458,6 +458,7 @@ def test_a_quote_across_the_recording_and_typed_words_says_it_is_open(mem):  # n
     answer = call(mem, "remember", {"statement": "A ring", "quote": "a ring", "private": True})["say"]
     assert whose(mem) == "shared"
     assert "the voice message itself is still open to the family" in answer
+    assert "with a quote from the voice message alone" in answer  # the same again would leave it open again
 
 
 def test_opening_the_record_of_their_own_recording_is_reason_for_caution(mem):  # noqa: F811

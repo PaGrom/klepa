@@ -1129,7 +1129,7 @@ def _only_their_words(box: ToolBox, caller: Caller, source: MessageSource, fact:
 RECORDING_TOO = "; the voice message itself is theirs alone now too: say so in a few words"  # #1032
 RECORDING_OPEN = (
     "; the voice message itself is still open to the family: say that too, in a few words. If they want it kept too, "
-    "remember the same again with message {message} and private"
+    "remember it again with message {message}, private, and with a quote from the voice message alone"
 )
 
 
