@@ -10,6 +10,7 @@ each person's own and come only from their own words.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import sqlite3
@@ -898,6 +899,15 @@ class Knowledge:
         with transaction(self.conn):
             for key in keys:
                 self._hide(["shared"], person, f"fact:{key}", hidden=True, detail=KEPT)
+
+    def keep_instead(self, person: str, keys: Collection[str]) -> None:
+        """These facts were forgotten just now by who keeps them to themselves: their own notes and talk have them
+        again, and they alone may put them back."""
+        with transaction(self.conn):
+            for key in keys:
+                with contextlib.suppress(Refused):  # another value is current by now: it stays forgotten
+                    self._hide(["shared"], person, f"fact:{key}", hidden=False)
+                    self._hide(["shared"], person, f"fact:{key}", hidden=True, detail=KEPT)
 
     def keeper(self, item: str) -> str | None:
         """Who keeps from the others what this fact tells, when that is why it is hidden."""

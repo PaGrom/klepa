@@ -13,7 +13,7 @@ from typing import Any
 
 from .. import held
 from ..called import called
-from ..knowledge import Said, _backs, _same_day, _value_key, normalize
+from ..knowledge import Said, _backs, _comes_back, _same_day, _value_key, normalize
 from ..locale import available_locales, day_glue, load_locale
 from ..spaces import is_private_caption
 from ..still_says import _forms, _within, only_without_one_of, says_all, tells
@@ -78,6 +78,7 @@ class Found:
 
     told: list[Known] = field(default_factory=list)  # what goes now
     again: list[Known] = field(default_factory=list)  # what this message has hidden before: said once more
+    dropped: list[str] = field(default_factory=list)  # of these, by their keys: what this message only forgot
     left: list[Known] = field(default_factory=list)  # what may be the same, and stays till they say so
     held: list[str] = field(default_factory=list)  # of these, by their keys: what the others are not told till then
     aside: list[str] = field(default_factory=list)  # of these: what only stands on a sentence that tells it
@@ -116,7 +117,27 @@ def look(box: ToolBox, caller: Caller, record: str, said: Said, about: str | Non
         (str(row["key"]), _said(row)) for row in _rows(box, _hidden(box, caller))
         if row["status"] == "hidden" and _is_it(box, _said(row), _called(row), said, about, text) is not False
     ]  # fmt: skip
+    dropped = _forgotten_first(box, caller, said, about, text)
+    found.again += dropped
+    found.dropped = [key for key, _ in dropped]
     return found
+
+
+def _forgotten_first(box: ToolBox, caller: Caller, said: Said, about: str | None, text: str) -> list[Known]:
+    """The model forgets the family's fact itself, and then keeps the same for the person: kept from the others is what
+    they asked for, not forgotten. What another member gave has no keeper: that one is forgotten and no more."""
+    known, others = [], set(box.members.values()) - {caller.person_id}
+    answers = [answer for _, answer in one_space._effects(box, caller, "forget")]
+    keys = [str(answer.get("item", "")).removeprefix("fact:") for answer in answers if answer["status"] == "hidden"]
+    for row in _rows(box, set(keys) - set(_hidden(box, caller))):
+        key, one = str(row["key"]), _said(row)
+        if row["space_id"] != "shared" or row["status"] != "hidden" or row["source_kind"] != "record":
+            continue
+        same = _is_it(box, one, _called(row), said, about, text) or _comes_back(one, said, reading=False)
+        gave = _said_it(box, [key]) | _read_from(box, [key]) | _senders(box, str(row["source_evidence_id"]))
+        if same and not gave & others:
+            known.append((key, one))
+    return known
 
 
 def _by_its_quote_alone(one: Said, said: Said) -> bool:

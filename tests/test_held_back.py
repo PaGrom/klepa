@@ -10,7 +10,20 @@ from klepa_core import filing, held
 from klepa_core.host import matter_tools
 from klepa_core.host.tools import ToolRefused
 from test_filing_turn import fb  # noqa: F401  (fb is a fixture)
-from test_kept_out_of_sight import CARD, DAY, FACT, LETTER, MINE, familys, heard, letter, of, run_again
+from test_kept_out_of_sight import (
+    CARD,
+    DAY,
+    FACT,
+    LETTER,
+    MINE,
+    familys,
+    heard,
+    letter,
+    looked_through,
+    of,
+    offered,
+    run_again,
+)
 from test_memory_tools import call, mem, read_as, turn  # noqa: F401  (mem is a fixture box needs)
 from test_plan_tools import NOW, box, rows  # noqa: F401  (a fixture)
 from test_private_leaves_the_thing import ONLY_ME
@@ -350,6 +363,60 @@ def test_two_facts_of_one_message_hold_five_together(fb):  # noqa: F811
     call(fb, "remember", MINE)
     call(fb, "remember", MINE | {"statement": "Then to room 14", "quote": "room 14", "value": "14", "about": "x-ray"})
     assert sum(one in heard(fb, "member", "thing") for one in things) == 3
+
+
+SALA = MINE | {"statement": "El dentista es en la sala 12", "about": "visita", "what": "sala"}
+
+
+@pytest.mark.parametrize("own", [MINE, SALA])
+def test_forgotten_first_and_then_kept_it_is_kept(fb, tmp_path, own):  # noqa: F811
+    """The talks of 26 December: in three of eight the model forgot the family's fact itself and then kept it for Nora.
+    There was no button, and it was nobody's: anyone could have it back, and her own notes were to lose it."""
+    [room] = letter(fb, FACT)
+    concerned = looked_through(fb, tmp_path)
+    call(fb, "forget", {"item": room})
+    say = call(fb, "remember", own)["say"]
+    assert "is out of the family's memory now" in say
+    assert offered(fb) == ["answer:Put it back"]
+    assert fb[0].knowledge.keeper(room) == "owner"
+    assert concerned() == [("m2", "owner")]
+    turn(fb, OWNER, "run-2", "Put it back", 30)
+    assert call(fb, "forget", {"item": room, "undo": True}, run_id="run-2")["status"] == "restored"
+    assert "room 12" in heard(fb, "member")
+
+
+def test_forgotten_first_with_another_value_there_by_now(fb):  # noqa: F811
+    [room] = letter(fb, FACT)
+    call(fb, "forget", {"item": room})
+    store(fb[0].conn, "ev-2", "owner", "new.pdf", received="2027-02-01T00:00:00Z")
+    read_as(fb[0].conn, "ev-2", "The dentist is in room 14 now.")
+    turn(fb, OWNER, "run-2", "read it", 30)
+    newer = FACT | {"record": "ev-2", "statement": "The dentist is in room 14", "quote": "room 14", "value": "14"}
+    call(fb, "remember", newer, run_id="run-2")
+    assert call(fb, "remember", MINE)["status"] == "remembered"
+    assert fb[0].knowledge.keeper(room) is None
+    assert "room 14" in heard(fb, "member")
+
+
+def test_another_thing_forgotten_in_the_same_message_stays_forgotten(fb):  # noqa: F811
+    [_, card] = letter(fb, FACT, CARD | {"quote": LETTER})
+    call(fb, "forget", {"item": card})
+    say = call(fb, "remember", MINE)["say"]
+    assert card not in say
+    assert fb[0].knowledge.keeper(card) is None
+
+
+@pytest.mark.parametrize("theirs", ["ev-doc", "ev-2"])  # this letter is theirs, or another one that says it too
+def test_what_another_member_gave_is_forgotten_and_nobodys_secret(fb, theirs):  # noqa: F811
+    letter(fb, sender="member" if theirs == "ev-doc" else "owner")
+    if theirs == "ev-2":
+        store(fb[0].conn, "ev-2", "member", "second.pdf")
+        read_as(fb[0].conn, "ev-2", LETTER)
+    turn(fb, MEMBER, "run-m", "what is in it?", 501)
+    room = call(fb, "remember", FACT | {"record": theirs}, run_id="run-m")["fact"]
+    call(fb, "forget", {"item": room})
+    call(fb, "remember", MINE)
+    assert fb[0].knowledge.keeper(room) is None
 
 
 def test_an_older_paper_holds_nothing(fb):  # noqa: F811

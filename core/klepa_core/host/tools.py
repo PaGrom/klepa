@@ -1223,6 +1223,8 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         out_of_sight.to_hold(box, caller, found)
     if found.told:  # once theirs is kept, and before what the message wrote is looked at: now it is a secret
         knowledge.keep_from_others(caller.person_id, [key for key, _ in found.told])
+    if found.dropped:
+        knowledge.keep_instead(caller.person_id, found.dropped)
     hid = [key for key, _ in found.told + found.again]
     if done.status == "forgotten" and not caller.background and space == "shared":
         keeper = knowledge.keeper(f"fact:{done.key}")
