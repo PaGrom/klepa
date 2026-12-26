@@ -133,6 +133,7 @@ TEXT_KEYS = (
     "month_head_late",
     "month_empty",
     "fact_moved",  # bills PR 2a: a deadline moved with its document
+    "kept_lost",  # #1120
     "fact_back_button",
     "fact_moved_back",
     "fact_reminder_dropped",
@@ -360,6 +361,7 @@ TEXT_FIELDS: dict[str, tuple[str, ...]] = {
     "draft_name_titled": ("title", "date"),
     "draft_name_titled_version": ("title", "date", "version"),
     "fact_moved": ("text", "date"),
+    "kept_lost": ("papers",),
     "fact_moved_back": ("date",),
     "catchup_header": ("n",),
     "catchup_paid_one": ("month",),

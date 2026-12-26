@@ -2,15 +2,18 @@
 it, and never what; after a restore nothing of that letter is told to the others or read into the family's memory."""
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
-from helpers import OWNER
+from helpers import MEMBER, OWNER
 from klepa_core import keeping, restore
+from klepa_core.host.tools import ToolRefused
+from klepa_core.locale import available_locales, load_locale
 from klepa_core.privacy import PrivacyJournal
 from test_every_door import GUESTS, IN_OTHER_WORDS, KEPT, TEXT, Person, the_family_knows
-from test_letter_for_others import reads, takes
-from test_memory_tools import call, mem  # noqa: F401  (mem is a fixture)
+from test_letter_for_others import asked, reads, takes
+from test_memory_tools import mem  # noqa: F401  (mem is a fixture)
 
 KEY = b"k" * 32
 
@@ -101,3 +104,59 @@ def test_a_keeping_the_snapshot_has_stands_as_the_journal_says(mem, nora):  # no
         assert restore._apply(conn, entry) == "applied"
         assert (conn.execute("SELECT until FROM keeping").fetchone()[0] is not None) is open_now
     assert conn.execute("SELECT COUNT(*) FROM keeping_said WHERE statement IS NULL").fetchone()[0] == 0
+
+
+# ---- its keeper is told, and can open it ----
+def undo(stand, who=OWNER, record="letter", message=95):
+    return asked(stand, who, "forget", {"item": f"keep:{record}", "undo": True}, run=f"u{message}", message=message)
+
+
+def test_the_keeper_sees_that_it_is_closed_and_opens_it(mem, nora):  # noqa: F811
+    nora.do("keep letter")
+    restored(mem)
+    assert reads(mem, who=OWNER, run="hers")["closed_to_others"]["item"] == "keep:letter"
+    assert "closed_to_others" not in reads(mem, run="his")
+    assert undo(mem)["status"] == "restored"
+    assert reads(mem, run="after")["text"] == TEXT
+    assert "closed_to_others" not in reads(mem, who=OWNER, run="hers2")
+    assert told_by_the_journal(mem)[-1] == ("unhide", "letter")  # a next restore does not close it again
+
+
+def test_nobody_else_opens_it_or_learns_whose_it_is(mem, nora):  # noqa: F811
+    nora.do("keep letter")
+    restored(mem)
+    with pytest.raises(ToolRefused) as refused:
+        undo(mem, who=MEMBER)
+    with pytest.raises(ToolRefused) as nothing:
+        undo(mem, who=MEMBER, record="card", message=96)
+    assert str(refused.value) == str(nothing.value)
+    assert reads(mem, run="still")["text"] == ""
+
+
+def test_with_its_words_it_is_opened_by_its_fact_and_not_so(mem, nora):  # noqa: F811
+    nora.do("keep letter")
+    assert "closed_to_others" not in reads(mem, who=OWNER, run="hers")
+    with pytest.raises(ToolRefused):
+        undo(mem)
+
+
+@pytest.mark.parametrize("code", sorted(available_locales()))
+def test_the_keeper_is_told_once_by_which_papers(mem, nora, code):  # noqa: F811
+    for step in ("keep letter", "keep card"):
+        nora.do(step)
+    restored(mem)
+    conn = mem[0].conn
+    conn.execute("UPDATE evidence SET original_name = 'clinic.pdf' WHERE id = 'letter'")
+    sent = {}
+    outbox = SimpleNamespace(enqueue_text=lambda key, chat, text, **_: sent.setdefault((key, chat), text))
+    for _ in range(2):  # at each start: the outbox knows its key
+        keeping.tell_lost(conn, outbox, {"owner": 11, "member": 12}, load_locale(code))
+    [((_, chat), text)] = sent.items()
+    assert chat == 11
+    assert "clinic.pdf" in text
+    assert "{" not in text
+
+
+def test_nothing_is_lost_and_nobody_is_told(mem, nora):  # noqa: F811
+    nora.do("keep letter")
+    keeping.tell_lost(mem[0].conn, SimpleNamespace(), {"owner": 11}, load_locale("en"))

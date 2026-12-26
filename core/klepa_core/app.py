@@ -1655,6 +1655,9 @@ async def run_service(
                         cfg, conn, journal, store, api, outbox, service_api, service_outbox, documents, alerts, events,
                         held, stop, copy_interval=copy_interval, retry_seconds=retry_seconds,
                     )  # fmt: skip
+                keeping.tell_lost(  # #1120: once by the outbox's key; not in the hold
+                    conn, outbox, {member.person_id: member.telegram_id for member in cfg.members}, cfg.locale
+                )
                 processing = _processing(cfg, conn, alerts, events)  # first: the host's tools learn what is read
                 readable = frozenset if processing is None else processing.readable
                 try:

@@ -988,6 +988,9 @@ def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     record["pages"] = pages
     if job["note"]:
         record["partial"] = clean(job["note"])  # what a limit left out of the text (finding I6)
+    reader, its = _in_own_chat(box, caller), str(row["id"])
+    if reader is not None and keeping.lost_of(box.conn, reader, relatives(box.conn, its)):  # #1120
+        record["closed_to_others"] = {"item": f"keep:{its}", "note": LOST}
     page = params.get("page", 1)
     if pages == 0 and "page" not in params:
         return record  # read, and nothing was found in it: a silent recording, a blank scan
@@ -2176,6 +2179,17 @@ def _forget_words(box: ToolBox, caller: Caller, words: str) -> str:
         return box.forgetting.open_words(words.strip(), caller.person_id)
 
 
+def _open_lost(box: ToolBox, caller: Caller, record: str, *, undo: bool) -> dict[str, Any]:
+    """What a restore lost the words of: its keeper lets the others hear the paper again, and nobody else does."""
+    matter_tools._not_by_a_mail(box, caller)
+    person = _in_own_chat(box, caller)
+    with transaction(box.conn):
+        if not undo or person is None or not keeping.open_lost(box.conn, person, relatives(box.conn, record)):
+            raise ToolRefused("this person keeps nothing of that record without its words")
+        keeping.journalled(box.conn, _memory(box).journal)
+    return {"status": "restored", "item": f"keep:{record}", "say": "the others may hear all of that record again"}
+
+
 def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     knowledge = _memory(box)
     undo = params.get("undo", False)
@@ -2184,6 +2198,8 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if not undo:
         matter_tools._not_by_a_mail(box, caller)  # #1051
     kind, _, key = str(params.get("item", "")).partition(":")
+    if kind == "keep":  # #1120
+        return _open_lost(box, caller, key, undo=undo)
     kept_back = kind == "fact" and knowledge.keeper(params["item"]) == caller.person_id
     read = knowledge.current if kept_back else knowledge.fact
     fact = read(["shared"], key) if kind == "fact" and not undo else None
@@ -2855,4 +2871,4 @@ def specs(tools: Iterable[Tool] | None = None) -> list[dict[str, Any]]:
 
 from . import matter_tools, one_space, out_of_sight  # noqa: E402  (they build on the names above, and `matter_tools` adds its tools to TOOLS, #286)
 from .holds import holds, open_what_it_says  # noqa: E402
-from .letter import HELD, HELD_SAID, Letter, letter, relatives  # noqa: E402
+from .letter import HELD, HELD_SAID, LOST, Letter, letter, relatives  # noqa: E402

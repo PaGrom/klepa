@@ -3959,6 +3959,21 @@ flowchart TD
   - *Who reads all of it:* Core's own reading, extraction and arranging, whose facts go through `holds`; and whoever has just sent the file in. `tests/test_letter_for_others.py` has the list of every file that reads a record's text, with its reason.
   - *Another member's own turn* takes such a fact from the letter no more: `withheld`, with no word of it. Said in their own message it is their word.
   - *Not yet:* a keeping newer than a snapshot is lost with a restore (#1120); notes made before it was kept are not looked through (#1121).
+- **What a restore cannot know** (#1120; `keeping.journalled`, `keeping.after_restore`). A snapshot from before somebody kept something of a family letter would tell the letter to all again. So the signed privacy journal gets an entry for every paper something is kept of: `hide` of `keep:<id>` with the paper as its source, `unhide` once it is open. It says who and of which paper, and never what. It is written in the transaction of the keeping, and what is missing at each start (a migration has no key to sign with). Something kept of a message without a paper gets none: a restore loses the message too.
+
+  ```mermaid
+  flowchart LR
+    K["Nora keeps something of the letter"] --> J["Signed entry: hide keep:id, source = the letter"]
+    J --> R{"Restore: does the snapshot have this keeping?"}
+    R -- yes --> A["It stands as the last entry says"]
+    R -- no --> W["A keeping without words"]
+    W --> C["The others are told nothing of the letter; reading takes nothing from it for the family; the file stays open"]
+    W --> T["Nora is told once, by which papers"]
+    T --> O["She says all may hear it: forget with undo, keep:letter"]
+    O --> U["Signed entry: unhide"]
+  ```
+
+  Only its keeper is told and can open it, in their own chat; to anybody else the refusal is the same as for a paper nobody keeps anything of. `get` shows it to the keeper as `closed_to_others`.
 - **Told once more, it stays theirs** (#1089; `_settled_of`, `Knowledge.kept_of`). The model may remember the same words of a message again, in that turn or a later one, and leave `private` out. What the person asked to keep of that message, typed or spoken, is then answered `same`, and nothing goes to the family; what they had forgotten since is answered `forgotten`, and a value they corrected counts as the one that holds now. The message counts, not only the words: said anew in another message, it is what they say now. Who asks once more, in another message, to keep the same is answered `same`, and that message is one more source of the keeping (#1090), so it holds from either; their word also takes the place of what a paper says, as a new version of the fact (`_kept_again`). Their own "for everyone" opens it, and what the family knows already is no secret.
   - *The family's half of the same sentence* goes to the family (`another_part`): "the guests come on 14 March, and only for me: I have an operation on 14 March". Either fact may be quoted by the whole sentence, so what each says decides: the guests' one tells nothing of the operation. A kept fact quoted by one clause alone counts with all of its words: "I have an operation at the clinic" keeps the clinic too. Where a fact says nothing of its own quote (another language, "something awaits her"), that cannot be told, and it stays theirs.
 - **A voice message is no different from a text** (#1032; `klepa_core/own_voice.py`). It is a record of the family, so its transcript would tell everybody what was said in it "only for me". When a person asks to keep something out of their own voice message to themselves, the record becomes theirs alone: every search, `get`, notice and reading goes by the record's space, and so does the file in the documents folder. What the family should know of the same message stays the family's, as a fact and in its matter, without the recording behind it.

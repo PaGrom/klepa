@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from typing import Any
 
+from .gatekeeper.outbox import Outbox
+from .locale import Locale
 from .privacy import PrivacyJournal
 
 # The versions of a fact that say where it was said: a message, or a record. A recording is a message. Of a fact a
@@ -178,3 +180,36 @@ def wordless(conn: sqlite3.Connection, records: Collection[str]) -> bool:
         ).fetchone()
         is not None
     )
+
+
+def _lost(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT s.id, s.keeping_id, s.evidence_id, k.person_id, COALESCE(e.label, e.original_name) AS name "
+        f"{FROM} JOIN evidence e ON e.id = s.evidence_id WHERE s.statement IS NULL ORDER BY s.at, s.id"
+    ).fetchall()
+
+
+def lost_of(conn: sqlite3.Connection, person: str, records: Collection[str]) -> list[sqlite3.Row]:
+    return [row for row in _lost(conn) if row["person_id"] == person and row["evidence_id"] in records]
+
+
+def open_lost(conn: sqlite3.Connection, person: str, records: Collection[str]) -> bool:
+    """Its keeper lets the others hear these papers again."""
+    its = lost_of(conn, person, records)
+    for row in its:
+        conn.execute("DELETE FROM keeping_said WHERE id = ?", (row["id"],))
+        conn.execute("DELETE FROM keeping WHERE id = ?", (row["keeping_id"],))
+    return bool(its)
+
+
+def tell_lost(conn: sqlite3.Connection, outbox: Outbox, chats: Mapping[str, int], locale: Locale) -> None:
+    """At each start; the outbox sends one key once."""
+    lost: dict[str, list[sqlite3.Row]] = {}
+    for row in _lost(conn):
+        lost.setdefault(str(row["person_id"]), []).append(row)
+    for person, rows in lost.items():
+        if person in chats:
+            papers = ", ".join(dict.fromkeys(" ".join(str(row["name"] or row["evidence_id"]).split()) for row in rows))
+            outbox.enqueue_text(
+                f"kept_lost:{rows[-1]['id']}", chats[person], locale.text("kept_lost").format(papers=papers)
+            )
