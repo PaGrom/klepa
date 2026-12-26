@@ -1254,3 +1254,26 @@ def test_no_present(said):
 )
 def test_no_word_that_it_is_for_them_alone(said):
     assert not keeps_it_to_themselves(said)
+
+
+@pytest.mark.parametrize(
+    ("fact", "line", "less", "just_it"),
+    [
+        (("Приём в кабинете 12", "кабинет 12", "number:кабинет", "12"),
+         "Зубной, кабинет 12, 10:00", "Зубной, 10:00", True),
+        (("Приём в кабинете 12", "кабинет 12", "number:кабинет", "12"), "Зубной в кабинете 12", "Зубной", True),
+        (("Приём в кабинете 12", "кабинет 12", "number:кабинет", "12"), "Принять 12 капель", "Принять капель", False),
+        (("Приём 2027-01-20", "20.01.2027", "date", "2027-01-20"),
+         "Зубной 20 января 2027, полис", "Зубной, полис", True),
+        (("Взять страховую карточку", "страховая карточка", "other", "страховая карточка"),
+         "Зубной, взять страховую карточку", "Зубной", True),
+        (("Garancija traje 24 meseca", "garancija 24 meseca", "number", "24"),
+         "Mašina, garancija 24 meseca", "Mašina", True),
+    ],
+)  # fmt: skip
+def test_a_kept_fact_goes_out_of_a_text_and_nothing_else(core_db, fact, line, less, just_it):
+    """#1071: in the languages of the family, however the words are bent."""
+    from klepa_core.still_says import lost_just_it
+    from test_put_back_words import kept
+
+    assert lost_just_it(kept(core_db, *fact, about="стоматолог"), ["k"], line, less) is just_it

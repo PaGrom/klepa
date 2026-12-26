@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 import sqlite3
 import unicodedata
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from datetime import date
 
 from .called import called, is_name_of
@@ -20,6 +20,7 @@ from .knowledge import (
     _numbers,
     _repeat_of,
     normalize,
+    numbers_held,
     of_its_record,
 )
 from .locale import (
@@ -565,44 +566,111 @@ def named(found: list[tuple[str, str]]) -> str:
     return line + (f" and {len(found) - SHOWN} more" if len(found) > SHOWN else "")
 
 
+_FACT = (
+    "SELECT f.statement, f.quote, f.field_kind, f.field_value, f.repeat, COALESCE(n.name, '') AS about FROM fact f "
+    "LEFT JOIN entity n ON n.id = f.entity_id "
+)
+
+
 def only_without_it(conn: sqlite3.Connection, person: str, before: str, after: str) -> bool:
     """Whether a new text is the old one with nothing but a fact taken out that this person keeps to themselves from a
-    family record: no word is new or moved, and each stretch that is gone holds the value, or the quote when there is
-    none, and is the fact's words, but for the name of what it is about."""
-    old, new = (_WORD.findall(normalize(text)) for text in (before, after))
-    gone: list[list[str]] = []
-    rest, stood = iter(new), True
+    family record."""
+    kept = conn.execute(
+        f"{_FACT} JOIN evidence v ON v.id = f.source_evidence_id AND v.space_id = 'shared' "
+        "WHERE f.space_id = ? AND f.source_kind = 'record' AND f.superseded_by IS NULL AND f.status != 'hidden'",
+        (f"personal:{person}",),
+    )
+    return _only_one_gone(kept.fetchall(), before, after)
+
+
+def only_without_one_of(conn: sqlite3.Connection, keys: Collection[str], before: str, after: str) -> bool:
+    """The same of these facts of the family's, hidden now or not."""
+    return _only_one_gone(_of(conn, keys), before, after)
+
+
+def _of(conn: sqlite3.Connection, keys: Collection[str]) -> list[sqlite3.Row]:
+    marks = ", ".join("?" * len(keys))
+    return conn.execute(f"{_FACT} WHERE f.key IN ({marks}) AND f.superseded_by IS NULL", tuple(keys)).fetchall()
+
+
+def lost_just_it(conn: sqlite3.Connection, keys: Collection[str], before: str, after: str) -> bool:
+    """Whether a line has lost one of these facts and nothing else, for a text a letter may want changed (#1071). All
+    of the line may have been it."""
+    text = normalize(before)
+    gone = _gone(text, normalize(after))
+    return bool(gone) and any(
+        all(_is_the_fact(text, first, end, row) for first, end in gone or ()) for row in _of(conn, keys)
+    )
+
+
+def _only_one_gone(facts: Sequence[sqlite3.Row], before: str, after: str) -> bool:
+    """No word is new or moved, something is left, and all that is gone is one of the facts, which the new text does
+    not say any more."""
+    text = normalize(before)
+    gone = _gone(text, normalize(after))
+    return bool(gone and _WORD.search(after)) and any(
+        not _says(after, Said(*row[:5]), linked=True)
+        and all(_is_the_fact(text, first, end, row) for first, end in gone or ())
+        for row in facts
+    )
+
+
+def _gone(old: str, new: str) -> list[tuple[int, int]] | None:
+    """The stretches of the old text whose words the new one lacks, from and to; None when a word is new or moved."""
+    found: list[tuple[int, int]] = []
+    rest, stood = iter(_WORD.findall(new)), True
     ahead = next(rest, None)
-    for word in old:
-        if word == ahead:
+    for word in _WORD.finditer(old):
+        if word[0] == ahead:
             ahead, stood = next(rest, None), True
             continue
-        if stood:
-            gone.append([])
-        gone[-1].append(word)
+        found.append((word.start(), word.end()) if stood else (found.pop()[0], word.end()))
         stood = False
-    if ahead is not None or not gone or not new:
+    return found if ahead is None else None
+
+
+# a number goes on over one mark or space ("12 500", "10:30"), and not over a comma and a space ("room 12, 2nd floor")
+_ON_BEFORE, _ON_AFTER = re.compile(r"\d[\s.,:/-]?$"), re.compile(r"[\s.,:/-]?\d")
+
+
+def _is_the_fact(text: str, first: int, end: int, row: sqlite3.Row) -> bool:
+    """What stands from `first` to `end` is the fact: its whole value, however a sum or a day is written, made of the
+    fact's own words and numbers, but for the name of what it is about. A short number may be anything's, so it goes
+    only beside a word that names it, which its unit does not: "room 12", and not "12 drops", a bare "12" or the 12 of
+    "12 500 euro". A word of its own ("caries") names itself."""
+    fact, gone = Said(*row[:5]), text[first:end]
+    value, dated = fact.quote if fact.value is None else fact.value, (fact.kind or "").startswith("date")
+    digits = sum(ch.isdigit() for ch in value)
+    if digits and fact.value is not None:
+        held = _backs(gone, fact.kind, value)
+    else:  # its words, also in another form of theirs
+        there = _forms(gone)
+        held = _within(value, gone) or (not digits and all(_forms(word) & there for word in _WORD.findall(value)))
+    if not held:
         return False
-    for row in conn.execute(
-        "SELECT f.statement, f.quote, f.field_kind, f.field_value, f.repeat, COALESCE(e.name, '') AS about FROM fact f "
-        "JOIN evidence v ON v.id = f.source_evidence_id AND v.space_id = 'shared' "
-        "LEFT JOIN entity e ON e.id = f.entity_id WHERE f.space_id = ? AND f.source_kind = 'record' "
-        "AND f.superseded_by IS NULL AND f.status != 'hidden'",
-        (f"personal:{person}",),
-    ).fetchall():
-        fact = Said(*row[:5])
-        if not _says(before, fact, linked=True) or _says(after, fact, linked=True):
-            continue
-        its = {one for text in (fact.statement, fact.quote, fact.value or "") for one in _forms(text)}
-        its -= _forms(row["about"])
-        core = _forms(fact.value or fact.quote)
-        if all(
-            any(_forms(word) <= core for word in stretch)
-            and all(word in day_glue() or _forms(word) <= its for word in stretch)
-            for stretch in gone
-        ):
-            return True
-    return False
+    goes_on = (gone[0].isdigit() and _ON_BEFORE.search(text[:first])) or (
+        gone[-1].isdigit() and _ON_AFTER.match(text[end:])
+    )
+    day = _iso(value) if dated else None
+    own = normalize(f"{value} {fact.statement}") + ("" if day is None else f" {day.day} {day.month} {day.year}")
+    mixed = {word for word in _WORD.findall(gone) if any(ch.isdigit() for ch in word) and not word.isdigit()}
+    if goes_on or not numbers_held(gone, own) or not mixed <= set(_WORD.findall(own)):  # "room 12a" is another one
+        return False
+    figures = set(_figures(normalize(value)).split())
+    units = {word[1] for one in (fact.quote, fact.statement, value) for word in _UNIT.finditer(normalize(one))}
+    what = " ".join(_beside(fact.quote, figures) | _beside(fact.statement, figures))
+    what += f" {normalize((fact.kind or '').partition(':')[2])}"
+    rest = [word for word in _WORD.findall(gone) if not any(ch.isdigit() for ch in word)]
+    names = {word for word in _WORD.findall(what) if word not in units and word not in common_words()}
+    told = digits >= TELLING_DIGITS or (not digits and bool(naming_words(value)))
+    if not told and not any(_same_word(word, name) for word in rest for name in names):
+        return False
+    its = {form for each in (fact.statement, value, what) for form in _forms(each)} - _forms(row["about"])
+    months = month_words().keys() if dated else set()
+    return all(word in day_glue() or word in months or _forms(word) <= its for word in rest)
+
+
+_UNIT = re.compile(r"\d\s?([^\W\d_]+)")
 
 
 def _forms(text: str) -> set[str]:
