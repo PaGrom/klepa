@@ -3583,7 +3583,7 @@ sequenceDiagram
     D->>R: the page and the question, in memory
     R->>R: a run of its own reads it, as below
     R-->>D: one checked text
-    D-->>H: Core's words; apart from them the site's
+    D-->>H: Core's words, and apart from them the site's
     H-->>T: Core's words, then the heading of outside text, then the site's
     T->>T: saves the link with a few words on what it is
     T->>P: one answer
