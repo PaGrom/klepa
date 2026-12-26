@@ -76,7 +76,7 @@ def test_in_doubt_it_stays_theirs(mem, how, again):  # noqa: F811
 @WAYS
 def test_kept_in_another_language_it_is_known_by_its_quote(mem, how):  # noqa: F811
     named = told(mem, how)
-    call(mem, "remember", OPERATION | {"statement": "Nora irá al quirófano", "private": True})
+    call(mem, "remember", OPERATION | {"statement": "Irá al quirófano", "private": True})
     later(mem)
     assert call(mem, "remember", OPERATION | named, run_id="run-2")["space"] == "personal"
 
