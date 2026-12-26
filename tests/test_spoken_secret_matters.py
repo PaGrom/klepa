@@ -182,6 +182,6 @@ def test_put_into_a_private_matter_moves_it_and_a_new_day_does_not(fb):  # noqa:
 def test_an_item_of_the_familys_that_tells_it_in_other_words_is_named(fb):  # noqa: F811
     voice(fb, "a thing for all: Things. And for me alone: I am giving Felix a gold ring")
     thing = call(fb, "matter", {"title": "Things", "records": ["voice12"]})["id"]
-    item = call(fb, "plan", {"text": "Ring for Felix: fetch it", "matter": thing})["id"]
+    item = call(fb, "plan", {"text": "Fetch the ring from the shop", "matter": thing})["id"]
     said = {"statement": "Nora gives Felix a gold ring", "quote": "I am giving Felix a gold ring", "private": True}
-    assert f"{item} (" in call(fb, "remember", said)["say"]
+    assert call(fb, "remember", said)["say"].count(f"{item} (") == 1

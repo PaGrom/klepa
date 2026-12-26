@@ -565,7 +565,7 @@ def test_a_value_somebody_had_hidden_does_not_come_back(mem):  # noqa: F811
     papers(mem, 58)
     told_by_voice(mem)
     mem[0].conn.execute("UPDATE fact SET status = 'hidden' WHERE statement = ?", (of_size(58)["statement"],))
-    call(mem, "remember", ASKED | of_size(62) | {"value": "62", "private": True})
+    assert moved(mem, "voice12") == ([], [of_size(62)["statement"]])  # nothing is back, and that one is gone
     assert familys(mem) == []
 
 
