@@ -27,7 +27,7 @@ from .pictures import Pictures
 
 MAX_PAGES = 50
 CUTTERS = 2  # cuts made at once: each is up to 51 runs of the sandbox, and another waits within its own time
-CUT_SECONDS = 25.0  # the whole copy, while the model waits: under the MCP shim's 30 s, as pictures.VIEW_SECONDS
+CUT_SECONDS = 25.0  # the whole copy, while the model waits: under the MCP shim's 55 s, as pictures.VIEW_SECONDS
 SEND_MAX_BYTES = UPLOAD_MAX_BYTES  # what the outbox sends at all
 _RANGE = re.compile(r"\s*(\d+)\s*(?:-\s*(\d+)\s*)?")
 
