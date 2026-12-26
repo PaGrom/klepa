@@ -12,6 +12,7 @@ from pathlib import Path
 
 from ..config import Config, ConfigError
 from . import desk
+from .builtin import BUILTINS
 from .bundle import ID, Bundle, BundleRefused, pinned
 from .card import Card
 from .needs import NeedsRefused
@@ -20,6 +21,10 @@ from .store import ModuleStore
 
 
 def run(cfg: Config, args: argparse.Namespace) -> int:
+    if args.action in ("check", "install", "remove") and args.module in BUILTINS:
+        raise ConfigError(
+            f"{args.module} is a part of Klepa: `module on {args.module}` and `module off {args.module}`, with --person"
+        )
     try:
         if args.action == "check":
             return _check(cfg, args.module)
@@ -30,7 +35,7 @@ def run(cfg: Config, args: argparse.Namespace) -> int:
     with _store(cfg) as store:
         if args.action == "list":
             return _list(store)
-        if store is None or store.get(args.module) is None:
+        if store is None or (args.module not in BUILTINS and store.get(args.module) is None):
             raise ConfigError(f"no module {args.module!r} is installed: see `module list`")
     what = {"action": args.action, "module": args.module}
     if args.action != "remove":
@@ -76,9 +81,12 @@ def _install(cfg: Config, word: str) -> int:
 
 def _list(store: ModuleStore | None) -> int:
     modules = [] if store is None else store.all()
-    if store is None or not modules:
+    if not modules:
         print("klepa: no modules are installed")
+    if store is None:
         return 0
+    for entry in BUILTINS.values():
+        print(f"{entry.id} ({entry.title}, part of Klepa): {', '.join(store.builtin_people(entry.id)) or 'nobody'}")
     for module in modules:
         print(f"{module.id} {module.version} ({module.title}): {', '.join(store.people(module.id)) or 'nobody'}")
     return 0
@@ -119,7 +127,8 @@ def _store(cfg: Config) -> Iterator[ModuleStore | None]:
         store = ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir)
         try:
             store.all()
-        except sqlite3.OperationalError:  # a database from before modules
+            store.builtins_of("")
+        except sqlite3.OperationalError:  # a database from before modules, or before entries of Core's own
             yield None
             return
         yield store

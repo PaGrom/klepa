@@ -121,6 +121,20 @@ def test_module_on_off_remove_list(run, cfg, installed, capsys):
     ]
 
 
+def test_an_entry_of_cores_own_is_turned_on_and_off_and_listed(run, cfg, installed, capsys):
+    """#737: it is there with nothing installed, and there is nothing of it to install or to remove."""
+    assert run("on", "links", "--person", "member") == 0
+    assert run("off", "links", "--person", "owner") == 0
+    assert [what["module"] for _, what in requests(cfg)] == ["links", "links"]
+    assert run("list") == 0
+    assert "links (Links, part of Klepa): nobody" in capsys.readouterr().out
+    assert run("remove", "links") == 2
+    assert "module off links" in capsys.readouterr().err
+    assert run("install", "links") == 2
+    assert "module on links" in capsys.readouterr().err
+    assert len(requests(cfg)) == 2
+
+
 def test_an_unknown_person_or_module_is_an_error(run, cfg, installed, capsys):
     assert run("on", "demo", "--person", "stranger") == 2
     assert "stranger" in capsys.readouterr().err

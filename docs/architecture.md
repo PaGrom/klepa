@@ -3556,6 +3556,8 @@ Code: `klepa_core/links/`, `_links` in `klepa_core/app.py`, `at_home` in `klepa_
 
 **Not in use yet: nobody can be given it.** Klepa can say what is behind a link a person sent her, in the same answer in which she does what they ask. What is still missing is the owner's way to give it to somebody.
 
+**Who has it.** Nobody until the owner turns it on for a member: `klepa module on links --person WHO`, like a module (`modules/desk.py`, `_own_changed`). Core does it without a restart and says in the service chat what it means: the site sees the home's internet address, and what the page says goes to the model's provider. `off` ends it at once: a look that still waits for its turn is not begun.
+
 **Whose links Core knows.** For a person who has the entry `links` ([Modules](#modules)), the inbound journal keeps the addresses of their message with it: the first three, as Telegram marks them in the text or caption, also those behind words. They come from Telegram's own copy of the message, which OpenClaw has for a moment. That there is no link is written down too, and nothing at all when that copy could not be read, a file was too large, or OpenClaw made one message of several (forwards, a long text Telegram split): then Core says it knows none, and never takes another link for it. One case is left open: an album that OpenClaw hands over in two parts, with links in the captions of both, may count a link of the one with the other. Whether the message answers another is kept beside it. For everybody else the journal is as it was.
 
 ```mermaid
