@@ -143,6 +143,7 @@ def test_the_parts_of_modules_know_each_other(core_db, monkeypatch):
     desk = loops["module_desk"].__self__
     assert hub.builtins == {"links_look": looks.ask, "links_card": desk._asked}
     assert bot.on_own == desk.own_pressed  # the button beside the status (#1112)
+    hub.sandboxed = True  # Linux has no sandbox, and so no modules
     assert "links_card" in hub.part("owner")
     assert "links_card" not in hub.part("member")
     assert [looks.has(person) for person in ("member", "owner")] == [True, False]
