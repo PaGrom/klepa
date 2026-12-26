@@ -495,13 +495,14 @@ class Forgetting:
         for path, named in files.items():
             note = self.host_dir / f"workspace-{agent}" / path
             whole = self._rewrite(note, functools.partial(self._without, named, sure)) and whole
-            self._journal("hide", agent, named)
+            with transaction(self.conn):
+                self._journal("hide", agent, named)
             self._renumber(agent, path, named)
         return whole
 
     def _journal(self, action: str, agent: str, rows: Sequence[sqlite3.Row]) -> None:
         """#1031: what left a note now, or came back, for a restore of an older snapshot. Once the note is written: one
-        that was changed anew several times is told once."""
+        that was changed anew several times is told once. In the caller's transaction."""
         if self.journal is None:
             return
         each: dict[str, list[str]] = defaultdict(list)
@@ -512,9 +513,8 @@ class Forgetting:
             ).fetchone()
             if now is not None and (action == "unhide" or now["removed_at"] is not None):
                 each[str(now["asker"])].append(str(row["line"]))
-        with transaction(self.conn):
-            for asker, lines in each.items():
-                self.journal.lines(action, agent, lines, asker)
+        for asker, lines in each.items():
+            self.journal.lines(action, agent, lines, asker)
 
     def _renumber(self, agent: str, path: str, named: Sequence[sqlite3.Row]) -> None:
         """A line that waits for a press is known by its text and by which of its equals it is. Those that went just

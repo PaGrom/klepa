@@ -26,11 +26,11 @@ from zoneinfo import ZoneInfo
 
 from . import cards, notes, statuscard
 from .config import Config
+from .daynotes import OFF
 from .db import VOICE_SUFFIXES, connect, migrate, owner_service_chat, seed, transaction
 from .durable import fsync_dir, sha256_of
 from .events import EventLog, utc_now_iso
 from .evidence import ingest_key
-from .daynotes import OFF
 from .forgetting import Forgetting, after_restore, take_out_again
 from .gatekeeper.outbox import Outbox
 from .host import arrange
@@ -566,9 +566,7 @@ def _take_out(cfg: Config, key: bytes, entries: Sequence[dict[str, Any]], report
         with contextlib.closing(connect(cfg.core_db_path)) as conn:
             take_out_again(conn, cfg.host_dir, key, entries)
     except (OSError, sqlite3.Error) as exc:
-        report.notes = replace(
-            report.notes, failed=report.notes.failed + 1, why=report.notes.why or type(exc).__name__
-        )
+        report.notes = replace(report.notes, failed=report.notes.failed + 1, why=report.notes.why or type(exc).__name__)
 
 
 def _put_back(cfg: Config, shown: Sequence[str], report: Report) -> None:

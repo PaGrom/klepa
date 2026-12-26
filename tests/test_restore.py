@@ -1388,7 +1388,8 @@ def test_a_recording_is_private_again_past_a_break_of_the_journal(scene):
 
 
 # ---- #1031: what had left the notes, and who wants none -------------------------------------------------------------
-def noted(scene, text, agent="m1", name="memory/2026-12-25-day.md"):
+def written(scene, text, agent="m1", name="memory/2026-12-25-day.md"):
+    ensure_private_dir(scene.cfg.host_dir)
     path = scene.cfg.host_dir / f"workspace-{agent}" / name
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     path.write_text(text)
@@ -1416,7 +1417,7 @@ def kept(scene):
     for k, person in ((1, "owner"), (2, "member")):
         scene.conn.execute("INSERT INTO member_mask(person_id, k, assigned_at) VALUES (?, ?, 0)", (person, k))
     text = '# 2026-12-25\n- 14:10 "We take the green tiles."\n- 14:12 "The sofa is broken."\n'
-    paths = [noted(scene, text, agent) for agent in ("m1", "m2")]
+    paths = [written(scene, text, agent) for agent in ("m1", "m2")]
     forgetting = Forgetting(scene.conn, scene.cfg.host_dir, ["owner", "member"], clock=lambda: T0 + 60)
     forgetting.journal = scene.knowledge.journal
     return paths, text, forgetting

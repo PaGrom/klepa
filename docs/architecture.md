@@ -314,6 +314,7 @@ flowchart LR
 ```
 
 **The privacy journal (D24; stage 4c part 4A).** Code: `klepa_core/privacy.py`.
+- **Lines that left the notes** (#1031): a forget by words is known to core.db alone, so an older snapshot would bring its lines back, and no look would come for them. When a look has taken a line out, an entry `hide` of `line:<print>` is made, and an `unhide` when an undo puts it back. The print is an HMAC-SHA256 of the agent and the line together under the snapshot key: it tells neither the words nor whose they were. A restore puts the notes back and then takes out every line with such a print (`forgetting.take_out_again`), before anything is served.
 - **What goes in:** a person's hide of a fact or a habit (`forget`), and its undo. Each is one entry, written in the
   same transaction as the change, so a refused or rolled-back change leaves none.
   - Facts a newer extraction no longer finds are hidden too, but that is not a person's choice and is not journalled.
@@ -2166,6 +2167,7 @@ Core's own memory (the facts and habits below, under "Memory") stays Core's; thi
     and shows none in the morning; a yes begins with the next day.
   - **A restart** begins a cut run anew. **After a restore** no day from before it becomes a note, for what was forgotten
     after the snapshot is not known. The same goes for a day that began before its person was named in the config.
+    A no said after the snapshot stays a no: it is in the privacy journal (`day_notes:<person>`).
 - **What OpenClaw stores is masked.** `before_message_write` masks a person's message and every other message before
   OpenClaw stores it, but the model's own (it wrote that from masked input, and a changed word in its signed thinking
   would break the replay), and `tool_result_persist` masks Core's tool results; their `content`, `details` and
