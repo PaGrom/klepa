@@ -717,15 +717,23 @@ class Knowledge:
     def kept_since(self, person: str, since: float) -> list[sqlite3.Row]:
         """What this person asked to keep of their own messages since then, a present too (#1073); by each message that
         says what holds now, for the last may name less of it (#1090)."""
-        return self.conn.execute(
+        rows = self.conn.execute(
             "SELECT s.statement, s.quote, s.chat_id AS source_chat_id, s.message_id AS source_message_id, "
-            f"s.at AS created_at {keeping.FROM} AND k.forgotten_at IS NULL "
-            "JOIN fact now ON now.key = k.fact_key AND now.superseded_by IS NULL "
-            "AND (now.statement = s.statement OR now.field_value = s.field_value) AND now.status != 'hidden' "
+            "s.at AS created_at, s.field_value, s.field_kind, now.statement AS says_now, now.field_value AS value_now "
+            f"{keeping.FROM} AND k.forgotten_at IS NULL "
+            "JOIN fact now ON now.key = k.fact_key AND now.superseded_by IS NULL AND now.status != 'hidden' "
             "WHERE k.person_id = ? AND s.message_id IS NOT NULL AND s.at >= ? "
             "ORDER BY s.at, s.rowid",
             (person, since),
         ).fetchall()
+
+        def holds_now(row: sqlite3.Row) -> bool:
+            if row["statement"] == row["says_now"]:
+                return True
+            said, now = (_value_key(row[name], row["field_kind"]) for name in ("field_value", "value_now"))
+            return said == now != ""
+
+        return [row for row in rows if holds_now(row)]
 
     def birthdays(self) -> list[sqlite3.Row]:
         """The birthdays the family's memory has, and of whom (#1073)."""

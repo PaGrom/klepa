@@ -9,8 +9,8 @@ import json
 import sqlite3
 from collections.abc import Collection
 
-# The versions of a fact that say where it was said: a message, or a record. Of a fact a reading took from a paper only
-# the messages, for nobody asked to keep what a reading took; `:all` once they had it forgotten.
+# The versions of a fact that say where it was said: a message, or a record. A recording is a message. Of a fact a
+# reading took from a paper only the messages, for nobody asked to keep that; `:all` once they had it forgotten.
 _SAID = """
 INSERT INTO keeping_said(id, keeping_id, statement, quote, field_kind, field_value, repeat, evidence_id, page, chat_id,
     message_id, at)
@@ -18,6 +18,7 @@ SELECT lower(hex(randomblob(8))), k.id, f.statement, f.quote, f.field_kind, f.fi
     f.source_evidence_id, f.source_page, f.source_chat_id, f.source_message_id, f.created_at
 FROM keeping k JOIN fact f ON f.key = k.fact_key AND f.space_id = 'personal:' || k.person_id
 WHERE f.migrated_from IS NULL AND (:key IS NULL OR f.key = :key) AND (:all OR f.source_kind = 'message'
+    OR EXISTS (SELECT 1 FROM evidence e WHERE e.id = f.source_evidence_id AND e.kind = 'voice')
     OR NOT EXISTS (SELECT 1 FROM extraction_fact n WHERE n.fact_key = f.key AND n.created = 1))
 ORDER BY f.id"""
 
@@ -57,7 +58,8 @@ def said(
 
 def forgotten(conn: sqlite3.Connection, key: str, now: float) -> None:
     """Their own copy is forgotten: it stays kept from the others, wherever it was said, though they never asked to keep
-    it: Core's caution did (#1034), or a reading took it."""
+    it: Core's caution did (#1034), or a reading took it. If it was opened, that is over: what the family still has is
+    held by nobody, and what they had forgotten there too is not to come back."""
     row = conn.execute(
         "SELECT substr(space_id, 10) AS person FROM fact WHERE key = ? AND superseded_by IS NULL "
         "AND space_id LIKE 'personal:%'",
@@ -70,7 +72,7 @@ def forgotten(conn: sqlite3.Connection, key: str, now: float) -> None:
     ).rowcount
     if added:
         conn.execute(_SAID, {"key": key, "all": True})
-    conn.execute("UPDATE keeping SET forgotten_at = ? WHERE fact_key = ?", (now, key))
+    conn.execute("UPDATE keeping SET forgotten_at = ?, until = NULL WHERE fact_key = ?", (now, key))
 
 
 def back(conn: sqlite3.Connection, key: str) -> None:
