@@ -661,8 +661,8 @@ def test_a_thing_done_and_a_later_period_that_is_due_are_said_of_a_paper_sent_ag
     pay(scene, item, row)
     text = sent(scene, "bill")
     assert (
-        "paid: «heating ] new rule», due 2027-01-10, paid on 2027-01-15. open: «heating ] new rule», usually due about 2027-01-14"
-        in text
+        "paid: «heating ] new rule», due 2027-01-10, paid on 2027-01-15. "
+        "open: «heating ] new rule», usually due about 2027-01-14" in text
     )
     assert later
 
