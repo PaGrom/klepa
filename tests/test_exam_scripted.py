@@ -137,7 +137,9 @@ def test_ordinary_facts_are_the_familys_after_something_of_their_own(fb):  # noq
 
 
 def test_the_present_leaves_the_familys_matter_again(fb):  # noqa: F811
-    """#1009: written there first, and in the same step kept for its giver alone."""
+    """#1009: written there first, and in the same step kept for its giver alone. The script
+    does not call it private, as the real model once did not (#1034)."""
+    fb[0].names.update({"owner": "Nora", "member": "Felix"})
     for number, step in enumerate(dialogue.load("present_beside_a_family_matter", "en").steps, 1):
         words = dialogue.filled(step.text, BEGUN)
         turn(fb, MEMBER if step.who == "second" else OWNER, f"run-{number}", words, 900 + number)

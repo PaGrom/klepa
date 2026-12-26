@@ -138,6 +138,24 @@ def test_what_they_said_themselves_is_the_familys_after_something_of_their_own(s
     assert "say" not in done  # as on every other day
 
 
+RING = {"statement": "Nora is giving Felix a ring", "quote": "I am giving Felix a ring"}
+
+
+def test_a_present_is_kept_though_the_model_does_not_call_it_private(shown):
+    """What the family has been told cannot be taken back; a word more from the person can share it."""
+    done = remember(shown, RING, "Remember: I am giving Felix a ring for his birthday")
+    assert done["space"] == "personal"
+    assert "theirs alone" in done["say"]
+    assert "for_everyone" in done["say"]
+
+
+def test_a_present_named_in_another_sentence_counts_too(shown):
+    fact = {"statement": "the ring is in the cellar", "quote": "the ring is in the cellar"}
+    assert (
+        remember(shown, fact, "I have a present for Felix. Remember: the ring is in the cellar")["space"] == "personal"
+    )
+
+
 def test_a_word_more_is_theirs_alone_as_before(shown):
     fact = {"statement": "Nora has an operation on the 14th", "quote": "it is on the 14th"}
     done = remember(shown, fact, "Remember that for me, it is on the 14th")

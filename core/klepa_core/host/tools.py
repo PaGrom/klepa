@@ -45,6 +45,7 @@ from ..search import find, reindex_page
 from ..signing import canonical_json
 from ..still_says import (
     gives_away,
+    is_a_present,
     is_asked,
     keeps_it_to_themselves,
     named,
@@ -1108,8 +1109,8 @@ def _only_their_words(box: ToolBox, caller: Caller, source: MessageSource, fact:
         or keeps_it_to_themselves(text)
     ):
         return False
-    names = box.names.values()
-    if says_more(fact, about, box.names.get(caller.person_id, ""), names):
+    names, speaker = box.names.values(), box.names.get(caller.person_id, "")
+    if is_a_present(text, speaker, names) or says_more(fact, about, speaker, names):
         return False
     # its quote: the statement says no more than that
     return not any(gives_away(fact.quote, "", own, names) for own in _memory(box).secrets(caller.person_id))
