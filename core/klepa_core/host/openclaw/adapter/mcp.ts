@@ -13,7 +13,7 @@ import { parseReply } from "./index.ts";
 
 const SOCKET = process.env.KLEPA_SOCKET ?? "";
 const PROTOCOL = "2025-06-18";
-const TIMEOUT_MS = 30_000;
+const TIMEOUT_MS = 55_000; // a file of a mail takes Core up to 50 s (hub.py); OpenClaw waits 60
 const MAX_ANSWER_BYTES = 1024 * 1024;
 const UNREACHABLE = "Klepa Core did not answer.";
 

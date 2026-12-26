@@ -84,6 +84,7 @@ from .modules.builtin import LINKS
 from .modules.desk import ModuleDesk, forbidden_hosts
 from .modules.hub import ModuleHub
 from .modules.link import Linking
+from .modules.opener import Opener
 from .modules.process import end_leftovers
 from .modules.store import RUNNING, ModuleStore
 from .notices import Notices
@@ -728,6 +729,7 @@ def _modules(
     *,
     attachments: Attachments | None = None,
     session: aiohttp.ClientSession | None = None,
+    readers: Readers | None = None,
 ) -> list[tuple[str, Loop]]:
     """#635: the modules the owner installed, for the people who have them; and the desk where the owner allows one."""
     store = ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir)
@@ -739,6 +741,7 @@ def _modules(
         masks=lambda: None if masks is None else masks.table(),
         forbidden_hosts=forbidden_hosts(cfg),
     )
+    hub.opener = None if readers is None else Opener(readers, cfg.jobs_dir)  # #986
     host.tools.modules = host.adapter.modules = hub
     if outbox.api is not None and host.adapter.intake is not None:
         hub.linking = Linking(
@@ -767,6 +770,9 @@ def _modules(
     if bot is not None:
         desk = ModuleDesk(cfg, store, bot, events)
         desk.on_drop, bot.on_module = hub.drop, desk.pressed
+        if f"{LINKS.id}_look" in hub.builtins:  # Core reads links here: there is something to give (#1112)
+            bot.on_own = desk.own_pressed
+            desk.offer_by_word(hub)
         loops.append(("module_desk", desk.run))
     return loops
 
@@ -1903,7 +1909,16 @@ async def run_service(
                 if host is not None:
                     side_loops += host.loops + loops_of_workflows
                     side_loops += _modules(
-                        cfg, conn, host, outbox, service_bot, alerts, events, attachments=attachments, session=session
+                        cfg,
+                        conn,
+                        host,
+                        outbox,
+                        service_bot,
+                        alerts,
+                        events,
+                        attachments=attachments,
+                        session=session,
+                        readers=None if processing is None else processing.readers,
                     )
                     assert forget_reset is not None
                     restore_forget = _restore_forget(cfg, host, conn, events, forget_reset)

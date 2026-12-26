@@ -905,11 +905,11 @@ def card_of(module, language, provider="openai"):
 
 
 def test_the_mail_card_is_the_one_the_owner_agreed_to():
-    """#879, 2026-12-24; the provider's name is the install's own."""
+    """#879, 2026-12-24; the files in a mail, 2026-12-26 (#986); the provider's name is the install's own."""
     assert card_of("mail", "ru").text().split("\n") == [
         "📬 Почта: разрешить Клепе её читать?",
         "",
-        "Она сможет найти письмо и прочитать его, когда её об этом попросят.",
+        "Она сможет найти письмо, прочитать его и открыть файлы из него, когда её об этом попросят.",
         "Отправлять, удалять и помечать прочитанным она не будет.",
         "",
         "Подойдёт почти любой ящик. Каждый подключает свой сам: Клепа спросит, прежде чем войти на его сервер, "
@@ -917,6 +917,33 @@ def test_the_mail_card_is_the_one_the_owner_agreed_to():
         "То, что она так узнает, получит и OpenAI: Клепа работает на их модели. Так со всем, что она читает.",
     ]
     assert "Anthropic" in card_of("mail", "ru", "anthropic").text()
+
+
+def test_the_links_card_is_the_one_the_owner_agreed_to():
+    """#1112, 2026-12-26; the names and the provider's are the install's own."""
+    ru = load_locale("ru").service_text
+    people = "\n".join([ru("module_own_has_not", person="Анна"), ru("module_own_has", person="Пётр")])
+    card = ru("module_links_card", people=people) + "\n" + ru("module_links_provider", provider="OpenAI")
+    assert card.split("\n") == [
+        "🔗 Ссылки: кому Клепе их открывать?",
+        "",
+        "• Анна: выключено",
+        "• Пётр: включено",
+        "",
+        "Когда человек пришлёт ссылку, она посмотрит, что там, и расскажет. Или сохранит ссылку с описанием.",
+        "Входить на сайты, нажимать и покупать она не будет. Ссылки на оплату, приглашения и сброс пароля не откроет, "
+        "если сможет их распознать.",
+        "",
+        "Сайт увидит адрес домашнего интернета, как если открыть ссылку дома.",
+        "Текст страницы получит и OpenAI: Клепа работает на их модели. Так со всем, что она читает.",
+    ]
+    assert ru("module_links_button") == "Ссылки"
+    assert ru("module_own_on_button", person="Анна") == "Включить: Анна"
+    assert ru("module_own_off_button", person="Анна") == "Выключить: Анна"
+    assert ru("module_links_on", person="Анна") == (
+        "Готово. Анна: ссылки включены. Теперь ссылку можно просто прислать Клепе в чат."
+    )
+    assert ru("module_links_off", person="Анна") == "Готово. Анна: ссылки выключены. Клепа их больше не открывает."
 
 
 @pytest.mark.parametrize("module", sorted(path.name for path in SHIPPED.iterdir() if (path / "plugin.json").is_file()))
