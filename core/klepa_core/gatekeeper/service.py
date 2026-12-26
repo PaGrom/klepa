@@ -435,6 +435,8 @@ class Gatekeeper:
             return bool(self.store.derived_ready(row, self.cfg.album_quiet_seconds))
         if row["channel"] == "vault":  # the old Klepa's original (stage 3c): no batch, no album, no update
             return True
+        if row["documents_path"] is not None:  # it was let through once and goes to another folder now (#1032)
+            return True
         if self.journal.state(row["update_id"]) != "done":
             return False
         if row["media_group_id"] is None:

@@ -22,7 +22,7 @@ from ..db import transaction
 from ..host.messages import session_start
 from ..host.runtime import write_private
 from ..keys import ensure_private_dir
-from ..processing.jobs import remove as remove_folder
+from ..processing.removal import remove as remove_folder
 from ..signing import canonical_json
 from .builtin import BUILTINS
 from .bundle import Bundle, Connect, Field, copy_bundle

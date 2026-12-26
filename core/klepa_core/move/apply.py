@@ -117,6 +117,7 @@ def apply(
             field_kind=fact.get("field_kind"),
             field_value=fact.get("field_value"),
             external=False,
+            by_core=str(fact["space"]) != "shared",  # #1034: nobody asked for it, it came with the move
         )
         _record(conn, "fact", str(index), remembered.key, now)
         applied.facts[person] = applied.facts.get(person, 0) + 1

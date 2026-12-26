@@ -11,8 +11,9 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from .. import held
 from ..called import called
-from ..knowledge import Said, _backs, _same_day, _value_key, normalize
+from ..knowledge import Said, _backs, _comes_back, _same_day, _value_key, normalize
 from ..locale import available_locales, day_glue, load_locale
 from ..spaces import is_private_caption
 from ..still_says import _forms, _within, only_without_one_of, says_all, tells
@@ -39,10 +40,29 @@ GIVEN = (
     "kept in this person's own memory too, but {who} gave the family this, so it stays the family's: say in the line "
     "who gave it and that it stays the family's, never that they alone know it, and ask nothing about it"
 )
+GIVEN_AND_GONE = (
+    "kept in this person's own memory too, but {who} gave the family this, and you have just forgotten it for "
+    "everybody. Unless they asked for that: forget with undo now ({items}), and say in the line who gave it and that "
+    "it stays the family's, never that they alone know it"
+)
 BACK = (
     "the family's memory has it again{own}. Write it again wherever you took it out when they kept it to themselves "
     "(plan with text, matter with title or notes), and say in the line that the family knows it again"
 )
+HELD_BACK = (
+    "{first} The family's memory may tell the same in {said}. Core holds that back from the others till they answer, a "
+    "day at most. What of it does tell the same: say that you hold it back until this time tomorrow, and that the "
+    "family can have it from you again after that unless they answer, and ask whether to forget it for good (yes: "
+    "forget; no: forget with undo, by its item). What is about something else: forget with undo now, so that the "
+    "others have it again, and leave it unsaid"
+)
+WITHOUT = ", told without its sentence"  # #1061
+WITHOUT_ITS_SENTENCE = (
+    ". “Told without its sentence”: the others do not get the sentence it stands on, so never say that they read it "
+    "there; it tells the same only if these words themselves give it away"
+)
+FREE = "the others have it again: nothing more to do"
+HOLD_MOST = 5  # facts a message may hold back: a letter that asks for more empties no memory, not even for a day
 KNOWN = (
     "nothing had to be put back: the family has been told the same since{own}. Say in the line that the family knows "
     "it, and write it again wherever you took it out (plan with text, matter with title or notes)"
@@ -63,7 +83,11 @@ class Found:
 
     told: list[Known] = field(default_factory=list)  # what goes now
     again: list[Known] = field(default_factory=list)  # what this message has hidden before: said once more
+    dropped: list[str] = field(default_factory=list)  # of these, by their keys: what this message only forgot
+    lost: list[str] = field(default_factory=list)  # by their keys: another member gave it, and this message forgot it
     left: list[Known] = field(default_factory=list)  # what may be the same, and stays till they say so
+    held: list[str] = field(default_factory=list)  # of these, by their keys: what the others are not told till then
+    aside: list[str] = field(default_factory=list)  # of these: what only stands on a sentence that tells it
     givers: list[str] = field(default_factory=list)  # the other members who gave it: then all of it stays
     typed: sqlite3.Row | None = None  # its fact in the person's own words: that one stays, and is named
 
@@ -89,16 +113,103 @@ def look(box: ToolBox, caller: Caller, record: str, said: Said, about: str | Non
             found.told.append((str(row["key"]), one))
         elif same is None:
             found.left.append((str(row["key"]), one))
+            found.aside += [str(row["key"])] if _by_its_quote_alone(one, said) else []
     keys = [key for key, _ in found.told]
     found.givers = sorted(others & (gave | _said_it(box, keys) | _read_from(box, keys)))
-    if found.givers or found.typed is not None:
-        return Found(givers=found.givers, typed=found.typed)  # the family goes on knowing it: nothing is hidden
+    lost = [key for key, _ in _forgotten_first(box, caller, said, about, text, given=True)]
+    found.givers = sorted({*found.givers, *(others & _gave(box, lost))})
+    if found.givers or found.typed is not None:  # the family goes on knowing it: nothing is hidden
+        return Found(givers=found.givers, typed=found.typed, lost=lost)
     _one_a_message(box, caller, found)
     found.again = [
         (str(row["key"]), _said(row)) for row in _rows(box, _hidden(box, caller))
         if row["status"] == "hidden" and _is_it(box, _said(row), _called(row), said, about, text) is not False
     ]  # fmt: skip
+    dropped = _forgotten_first(box, caller, said, about, text)
+    found.again += dropped
+    found.dropped = [key for key, _ in dropped]
     return found
+
+
+def _gave(box: ToolBox, keys: Sequence[str]) -> set[str]:
+    """Who gave these facts of records to the family: said them, had them read, or sent the record."""
+    records = {str(row["source_evidence_id"]) for row in _rows(box, keys) if row["source_evidence_id"]}
+    return _said_it(box, keys) | _read_from(box, keys) | {one for record in records for one in _senders(box, record)}
+
+
+def _forgotten_first(
+    box: ToolBox, caller: Caller, said: Said, about: str | None, text: str, *, given: bool = False
+) -> list[Known]:
+    """The model forgets the family's fact itself, and then keeps the same for the person: kept from the others is what
+    they asked for, not forgotten. What another member gave (`given`) has no keeper: that one is only forgotten."""
+    known, others = [], set(box.members.values()) - {caller.person_id}
+    answers = [answer for _, answer in one_space._effects(box, caller, "forget")]
+    keys = [str(answer.get("item", "")).removeprefix("fact:") for answer in answers if answer["status"] == "hidden"]
+    for row in _rows(box, set(keys) - set(_hidden(box, caller))):
+        key, one = str(row["key"]), _said(row)
+        if row["space_id"] != "shared" or row["status"] != "hidden" or row["source_kind"] != "record":
+            continue
+        same = _is_it(box, one, _called(row), said, about, text) or _comes_back(one, said, reading=False)
+        if same and bool(_gave(box, [key]) & others) is given:
+            known.append((key, one))
+    return known
+
+
+def _by_its_quote_alone(one: Said, said: Said) -> bool:
+    """#1061: "bring the insurance card" stands on the sentence with the room. The others are told that fact without its
+    quote (`Knowledge._told_by_quote`). It may give the kept thing away without the number ("sertraline 50 mg", and the
+    family's "the owner takes sertraline"): no list of words tells that apart, so the model does."""
+    value, dated = said.value or "", (said.kind or "").startswith("date")
+    if dated or not any(ch.isdigit() for ch in value):
+        return False  # a day may be said in part ("in January"), and a name in another script
+    told = f"{one.statement}\n{one.value or ''}"
+    return said.told_by(Said("", one.quote), at_a_guess=False) and not _backs(told, said.kind, value)
+
+
+def _has_a_number(one: Said) -> bool:
+    """The day of the visit whose room is kept: named, but not held, for the family needs it."""
+    return any(ch.isdigit() for ch in one.value or "")
+
+
+def to_hold(box: ToolBox, caller: Caller, found: Found) -> None:
+    """Once theirs is kept: only then is it known which facts the others are told without their sentence. A fact kept
+    from another letter before hides no sentence of this one."""
+    if box.knowledge is None:
+        return
+    found.aside = [
+        str(row["key"]) for row in _rows(box, found.aside) if box.knowledge._told_by_quote(row, None)
+    ]  # fmt: skip
+    plain = [(key, one) for key, one in found.left if key not in found.aside or not _has_a_number(one)]
+    found.held = _to_hold(box, caller, plain, set(box.members.values()) - {caller.person_id})
+
+
+def _to_hold(box: ToolBox, caller: Caller, left: Sequence[Known], others: Collection[str]) -> list[str]:
+    """What may tell it and came from nobody else: who gave a thing to the family knows it, and counts on Klepa. What
+    they have freed in this message is of something else, and stays free."""
+    was = [answer.get(one_space.WAS, {}) for _, answer in one_space._effects(box, caller, "remember", "forget")]
+    before = {key for each in was for key in each.get(held.HELD, {}).get("keys", ())}
+    freed = {key for each in was for key in each.get(held.FREED, {}).get("keys", ())}
+    keys: list[str] = []
+    for row in _rows(box, [key for key, _ in left if key not in freed]):
+        key, record = str(row["key"]), row["source_evidence_id"]
+        gave = _said_it(box, [key]) | _read_from(box, [key]) | (_senders(box, str(record)) if record else set())
+        if not gave & set(others) and (key in before or len(before | set(keys)) < HOLD_MOST):
+            keys.append(key)
+    return keys
+
+
+def held_back(found: Found, first: str) -> str:
+    """What the answer says of the facts the others are not told till the person answers."""
+    its = listed(found, held=True)
+    return HELD_BACK.format(first=first, said=its) if its else ""
+
+
+def listed(found: Found, *, held: bool) -> str:
+    """The facts that may tell it, by their items: those held back, or those the family is still told."""
+    return "; ".join(
+        f"fact:{key} (“{one.statement}”{WITHOUT if key in found.aside else ''})"
+        for key, one in found.left if (key in found.held) is held
+    )  # fmt: skip
 
 
 def _rows(box: ToolBox, keys: Collection[str]) -> list[sqlite3.Row]:
@@ -381,10 +492,12 @@ def _one_a_message(box: ToolBox, caller: Caller, found: Found) -> None:
         words = _own_message(box, caller, {}).text
     except ToolRefused:
         words = ""
-    listed = [] if box.knowledge is None else [str(row["statement"]) for row in box.knowledge._current(["shared"])]
+    own = ["shared", f"personal:{caller.person_id}"]  # what they hold back themselves is on their list
+    known = [] if box.knowledge is None else box.knowledge._current(own)
+    theirs = [str(row["statement"]) for row in known if row["space_id"] == "shared"]
     named = {
         key for key, one in found.told
-        if any(sum(bool(names(word, each)) for each in listed) <= NAMED_BY_A_WORD
+        if any(sum(bool(names(word, each)) for each in theirs) <= NAMED_BY_A_WORD
                for word in names(words, one.statement))
     }  # fmt: skip
     free = 0 if box._removed(caller.run_id) or _hidden(box, caller) else 1
@@ -406,12 +519,15 @@ def gone(box: ToolBox, found: Found, said: Said) -> str:
     )
     its = " ".join((said.statement, said.quote, said.value or ""))
     line += "" if all(says_all(one.statement, its) for _, one in facts) else REST
-    left = ", ".join(f"fact:{key} (“{one.statement}”)" for key, one in found.left)
-    return line + (LEFT.format(said=left) if left else "")
+    left = listed(found, held=False)
+    return line + (LEFT.format(said=left) if left else "") + held_back(found, ".")
 
 
-def given(box: ToolBox, givers: Sequence[str]) -> str:
-    return GIVEN.format(who=" and ".join(box.names.get(one, one) for one in givers))
+def given(box: ToolBox, found: Found) -> str:
+    who = " and ".join(box.names.get(one, one) for one in found.givers)
+    if found.lost:
+        return GIVEN_AND_GONE.format(who=who, items=", ".join(f"fact:{key}" for key in found.lost))
+    return GIVEN.format(who=who)
 
 
 def button(box: ToolBox, caller: Caller, answer: Mapping[str, Any]) -> None:
