@@ -549,3 +549,23 @@ def test_what_another_member_keeps_and_forgot_is_not_named_to_them(mem):  # noqa
     kept_and_forgotten(mem)
     turn(mem, MEMBER, "run-m", "what does the letter say?", 50)
     assert call(mem, "remember", OPERATION | {"record": "letter"}, run_id="run-m")["space"] == "shared"
+
+
+def test_opened_to_everyone_since_it_is_not_called_forgotten_in_other_words(mem):  # noqa: F811
+    kept_and_forgotten(mem)
+    turn(mem, OWNER, "run-3", "Tell everyone: I have an operation on 14 March", 40)
+    call(mem, "remember", OPERATION | {"for_everyone": True}, run_id="run-3")
+    turn(mem, OWNER, "run-4", "what does the letter say?", 50)
+    other = OPERATION | {"statement": "On 14 March Nora will have an operation", "record": "letter"}
+    done = call(mem, "remember", other, run_id="run-4")
+    assert (done["status"], done["space"]) == ("remembered", "shared")
+
+
+def test_the_part_the_family_knows_is_not_called_forgotten(mem):  # noqa: F811
+    """They forgot more than they opened since."""
+    kept_and_forgotten(mem, OPERATION | {"statement": "Nora has an operation on 14 March and is afraid of it"})
+    turn(mem, OWNER, "run-3", "Tell everyone: I have an operation on 14 March", 40)
+    call(mem, "remember", OPERATION | {"for_everyone": True}, run_id="run-3")
+    turn(mem, OWNER, "run-4", "what does the letter say?", 50)
+    done = call(mem, "remember", OPERATION | {"record": "letter"}, run_id="run-4")
+    assert (done["status"], done["space"]) == ("same", "shared")

@@ -1368,7 +1368,7 @@ def _forgotten_of_paper(
             told = gone.told_by(said, at_a_guess=False) or any(tells(one, gone) for one in (said.statement, said.quote))
             if not told or another_part(said, gone, box.names.values()):
                 continue
-            if one_space.family_has(box, said, params.get("about")) is None:
+            if all(one_space.family_has(box, *one) is None for one in ((said, params.get("about")), (gone, None))):
                 say = FORGOTTEN_BEFORE.format(said=knowledge.said(key)[0].statement)
                 return {"status": "forgotten", "fact": f"fact:{key}", "space": space, "say": say}
     return None
@@ -1423,7 +1423,8 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             shared, asked = knowledge.said_of(its, "shared"), bool(params.get("private")) and not caller.background
             of_theirs = knowledge.said_of(its, theirs)
             if caller.background:  # what they kept and then had forgotten is not for the others either (#1101)
-                of_theirs += knowledge.put_out_of(its, theirs)
+                gone_since = knowledge.put_out_of(its, theirs)
+                of_theirs += [one for one in gone_since if one_space.family_has(box, one[1], None) is None]
             kept = None if asked else next(
                 ((key, one) for key, one in of_theirs
                  if one.told_by(said, at_a_guess=caller.background)

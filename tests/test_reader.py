@@ -1196,6 +1196,25 @@ def test_a_private_fact_forgotten_since_is_left_out_as_before(box, read):
     assert remembered(box, "doc", call="r2", about="policy", **number)["status"] == "remembered"
 
 
+def test_opened_to_everyone_since_it_leaves_nothing_out(box):
+    """Forgotten and then told to the family after all: it holds back no other fact of that day."""
+    from klepa_core.knowledge import MessageSource
+
+    read_document(box, "doc")
+    box.knowledge.journal = PrivacyJournal(box.conn, KEY)
+    key = keep_private(box).key
+    box.knowledge.forget(["personal:owner"], "owner", f"fact:{key}")
+    text = "for everyone: my policy is valid until 07.05.2027"
+    box.knowledge.remember(
+        person="owner", space="shared", source=MessageSource(OWNER, 12, text), external=False, quote=text,
+        statement="the policy ends on 2027-05-07", entity="my policy", field_kind="date:expiry",
+        field_value="2027-05-07",
+    )  # fmt: skip
+    extraction_run(box.conn, "doc", "shared")
+    premium = {"statement": "The premium is due on 7 May 2027", "quote": "until 07.05.2027", "about": "premium"}
+    assert remembered(box, "doc", **premium, field="date", what="due", value="2027-05-07")["status"] == "remembered"
+
+
 def test_what_the_family_knows_counts_as_read_again_beside_a_forgotten_one(box):
     """Else a new reading would hide it as gone from the text."""
     read_document(box, "doc")
