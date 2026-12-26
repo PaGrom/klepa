@@ -39,6 +39,7 @@ def more(statement, quote, about=None, kind=None, value=None, repeat=None, speak
         ("Tyres: the balcony", "the tyres are on the balcony", None),  # less than was said
         ("Your bike is in the cellar", "please remember, my bike is in the cellar", None),
         ("Felix's bike is in the cellar", "remember, Felix's bike is in the cellar", "Felix"),
+        ("Felix's shoe size is 43", "Felix's shoe size is 43, keep that in mind", "Felix"),
         ("Felix's birthday: 5 May", "Felix's birthday is on 5 May", "Felix"),
         ("Felix: \u201cthe balcony\u201d \u2014 tyres", "Felix, the tyres are on the balcony", None),
     ],
@@ -163,6 +164,7 @@ def test_the_name_of_the_field_is_shown_to_nobody(shown):
         "Don't tell Felix: the winter tyres are on the balcony",
         "Don\u2019t tell Felix: the winter tyres are on the balcony",
         "the winter tyres are on the balcony, keep it to yourself",
+        "the winter tyres are on the balcony, dont show Felix",
         "between you and me, the winter tyres are on the balcony",
     ],
 )

@@ -627,10 +627,13 @@ not = ["not", "no", "never", "none", "nobody", "nothing", "neither", "nor", "wit
     "nowhere", "isnt", "arent", "wasnt", "werent", "dont", "doesnt", "didnt", "cant", "wont", "havent", "hasnt",
 ]
 ends = ["st", "nd", "rd", "th"]
-asks = ["remember", "please", "note", "don't forget", "do not forget", "dont forget"]
+asks = [
+    "remember", "please", "note", "don't forget", "do not forget", "dont forget", "keep that in mind", "keep it in mind",
+    "keep in mind",
+]
 secret = [
     "just me", "only me", "for me alone", "for myself", "to myself", "secret", "secretly", "surprise", "between us",
-    "don't tell", "do not tell", "dont tell", "don't show", "do not show", "not for the others", "nobody else", "no one else",
+    "don't tell", "do not tell", "dont tell", "dont show", "don't show", "do not show", "not for the others", "nobody else", "no one else",
     "to yourself", "between you and me",
 ]
 knows = ["know", "knows", "see", "sees", "hear", "hears", "learn", "learns", "find out", "finds out", "told"]

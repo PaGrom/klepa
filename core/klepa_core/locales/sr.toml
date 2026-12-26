@@ -685,6 +685,7 @@ ends = ["-og", "-ti", "-i", "-oj", "-om", "-ог", "-ти", "-и", "-ој", "-о
 asks = [
     "zapamti", "zapamtite", "zapiši", "molim te", "ne zaboravi", "nemoj da zaboraviš", "nemoj zaboraviti", "запамти",
     "запамтите", "запиши", "молим те", "не заборави", "немој да заборавиш", "немој заборавити",
+    "imaj na umu", "imajte na umu", "имај на уму", "имајте на уму",
 ]
 secret = [
     "samo ja", "tajna", "tajno", "iznenađenje", "među nama", "između nas", "nikome", "nemoj reći", "ne govori",

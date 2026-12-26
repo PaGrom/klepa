@@ -169,7 +169,7 @@ def says_more(fact: Said, about: str | None, speaker: str, names: Collection[str
     if new.keys() - (of_them if speaks else set()):
         return True
     of_somebody = (speaks and of_them) or any(called(word, name) for word in told.values() for name in names)
-    if of_somebody and _left_out(said, told, names):
+    if of_somebody and _left_out(_exact(_without_asks(fact.quote)), told, names):
         return True
     if _signs(all_of_it) - _signs(fact.quote) or _nots(fact.statement) < _nots(fact.quote):
         return True
@@ -181,7 +181,7 @@ def says_more(fact: Said, about: str | None, speaker: str, names: Collection[str
 def _left_out(said: dict[str, str], told: dict[str, str], names: Collection[str]) -> bool:
     """Whether a word of the quote that may tell something is missing: "my mother has an operation" is not theirs, and
     who "she" is nobody said."""
-    small = little_words() | day_glue() | own_words("links") | own_words("me") | own_words("asks")
+    small = little_words() | day_glue() | own_words("links") | own_words("me")
     small -= own_words("others")
     return any(
         low not in told
@@ -206,10 +206,15 @@ def _words(text: str) -> list[tuple[str, str]]:
 
 def _nots(text: str) -> int:
     """How often a text says no; "don't forget" does not."""
-    text = normalize(text.replace("\u2019", "'"))
+    return sum(low in own_words("not") for low, _ in _words(_without_asks(text)))
+
+
+def _without_asks(text: str) -> str:
+    """A text without what only asks to remember it ("keep that in mind")."""
+    text = text.replace("\u2019", "'")
     for asks in sorted(own_words("asks"), key=len, reverse=True):
-        text = re.sub(rf"(?<!\w){re.escape(asks)}(?!\w)", " ", text)
-    return sum(low in own_words("not") for low, _ in _words(text))
+        text = re.sub(rf"(?<!\w){re.escape(asks)}(?!\w)", " ", text, flags=re.IGNORECASE)
+    return text
 
 
 _PLAIN_SIGNS = frozenset(
