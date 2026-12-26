@@ -343,9 +343,9 @@ Turn = Callable[[], contextlib.AbstractAsyncContextManager[object]]
 
 @contextlib.asynccontextmanager
 async def stand(home: Home, *, language: str, clock: str, model: str | fakemodel.FakeModel,
-                turn: Turn = contextlib.nullcontext) -> AsyncIterator[Stand]:  # fmt: skip
+                turn: Turn = contextlib.nullcontext, extra: str = "") -> AsyncIterator[Stand]:  # fmt: skip
     """`model`: the account's (`openai/<id>`), with the home's sign-in, or a scripted one. `turn`: held while the
-    gateway starts, for a run beside the live suite's."""
+    gateway starts, for a run beside the live suite's. `extra`: what the config has besides."""
     scripted = isinstance(model, fakemodel.FakeModel)
     await _down(home)  # one that a killed run left
     home.wipe()
@@ -387,7 +387,7 @@ async def stand(home: Home, *, language: str, clock: str, model: str | fakemodel
             home, language=language, zone=zone, model="anthropic/claude-test" if scripted else str(model),
             telegram=int(telegram.url.rsplit(":", 1)[1]), service=service.url, ids=ids, scripted=scripted,
         )  # fmt: skip
-        cfg = configure(home, text)
+        cfg = configure(home, text + extra)
         if isinstance(model, fakemodel.FakeModel):
             cfg, more = _scripted(cfg, model)
             patches += more

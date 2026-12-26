@@ -203,11 +203,11 @@ class FakeImap:
             flags = "\\Seen" if mail.seen else ""
             place = sorted(self.mails).index(uid) + 1
             out = f'* {place} FETCH (UID {uid} FLAGS ({flags}) INTERNALDATE "{mail.at}"'.encode()
-            for what, count in re.findall(r"BODY\.PEEK\[([^\]]*)\](?:<0\.(\d+)>)?", items):
+            for what, start, count in re.findall(r"BODY\.PEEK\[([^\]]*)\](?:<(\d+)\.(\d+)>)?", items):
                 self.fetched.append(what)
                 data = self._section(mail.raw, what)
-                data = data[: int(count)] if count else data
-                out += f" BODY[{what}]{'<0>' if count else ''} {{{len(data)}}}\r\n".encode() + data
+                data = data[int(start) :][: int(count)] if count else data
+                out += f" BODY[{what}]{f'<{start}>' if count else ''} {{{len(data)}}}\r\n".encode() + data
             if "BODYSTRUCTURE" in items:
                 out += b" BODYSTRUCTURE " + (mail.structure or _structure(message_from_bytes(mail.raw))).encode()
             found.append(out + b")")

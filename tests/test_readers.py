@@ -6,6 +6,7 @@ import dataclasses
 import io
 import json
 import os
+import shutil
 import sys
 import threading
 import zipfile
@@ -535,3 +536,38 @@ def test_a_scan_needs_the_program_that_draws_its_pages(setup):
     processing, runner, _ = setup
     missing_ppm = dataclasses.replace(processing, pdftoppm=processing.pdftoppm.with_name("gone"))
     assert Readers(missing_ppm, runner).unavailable()["pdf"] == ["gone"]
+
+
+def _made_pdf(*more, trailer=""):
+    """A PDF of one empty page, with its table of objects."""
+    objects = ["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+               "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>", *more]  # fmt: skip
+    out, places = "%PDF-1.4\n", []
+    for number, one in enumerate(objects, 1):
+        places.append(len(out))
+        out += f"{number} 0 obj\n{one}\nendobj\n"
+    table = "".join(f"{place:010} 00000 n \n" for place in places)
+    size = len(objects) + 1
+    table = f"xref\n0 {size}\n0000000000 65535 f \n{table}trailer\n<</Size {size}/Root 1 0 R{trailer}>>\n"
+    return (out + table + f"startxref\n{len(out)}\n%%EOF\n").encode()
+
+
+@pytest.mark.skipif(shutil.which("pdftotext") is None, reason="needs poppler")
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        (
+            _made_pdf(
+                f"<</Filter/Standard/V 1/R 2/P -4/O<{'41' * 32}>/U<{'42' * 32}>>>",
+                trailer=f"/Encrypt 4 0 R/ID[<{'43' * 16}><{'43' * 16}>]",
+            ),
+            "password",
+        ),
+        (b"%PDF-1.4\nand nothing that is one", None),
+    ],
+)
+def test_a_pdf_with_a_password_is_told_from_a_damaged_one(tmp_path, content, reason):
+    processing = dataclasses.replace(processing_config(tmp_path), pdftotext=Path(shutil.which("pdftotext")))
+    with pytest.raises(ReaderFailed) as failed:
+        read((processing, PlainRunner(), tmp_path), "pdf", content, "policy.pdf")
+    assert (failed.value.code, failed.value.reason) == (1, reason)

@@ -4977,6 +4977,59 @@ async def test_a_forgotten_thing_leaves_the_notes(stand_args, fake_model, tmp_pa
         assert set(states()) == {"undone"}
 
 
+async def test_a_members_day_becomes_a_note_the_search_finds(stand_args, fake_model, tmp_path):
+    """#1031: what a member said the day before is named by a job of the agent RPC and is in their notes in their own
+    words: their search finds it, the other member's does not. The file has the words as said, and no request holds the
+    member's last name or id."""
+
+    def script(request):
+        if "# Klepa's day" in request.system:
+            if request.tool_results:
+                return fakemodel.Say("done")
+            named = [int(line.split(".")[0]) for line in request.human.splitlines() if "ZEBRA42" in line]
+            return fakemodel.Call("klepa__name_sentences", {"numbers": named})
+        if "WHERE-IS-IT" in request.human and not request.tool_results:
+            return fakemodel.Call("memory_search", {"query": "tiles for the bathroom"})
+        if request.tool_results:
+            return fakemodel.Say("FOUND: " + request.tool_results[-1])
+        return fakemodel.Say("OK")
+
+    fake_model.script = script
+    who = {"id": MEMBER, "is_bot": False, "first_name": "Zorka", "last_name": "Quaxley", "username": "wombatuser"}
+    stand_args[2].chats[MEMBER] = {"id": MEMBER, "type": "private", **{k: v for k, v in who.items() if k != "id"}}
+    more = '\n[reader]\nday_notes = ["member"]\n'
+    async with channel_readers_stand(stand_args, fake_model, tmp_path, more=more, kept=True) as live:
+        await channel_open(live)
+        asked = len(fake_model.raw)
+        said = "Quaxley and I take the tiles ZEBRA42 for the bathroom."
+        live.telegram.add_text(MEMBER, f"{said} What a day!", **{"from": who})
+        await wait_until(lambda: "OK" in live.sent(), timeout=60)
+        zone = ZoneInfo(live.cfg.timezone)
+        before = datetime.now(zone) - timedelta(days=1)
+        with contextlib.closing(db.connect(live.cfg.core_db_path)) as conn:  # the night, without waiting for it
+            conn.execute("UPDATE host_message SET date = ? WHERE kind = 'text'", (int(before.timestamp()),))
+            conn.execute(
+                "INSERT INTO day_note(person_id, day, state, queued_at) VALUES ('member', ?, 'queued', 0)",
+                ((before - timedelta(hours=4)).date().isoformat(),),
+            )
+        state = lambda: [tuple(row) for row in query(live.cfg, "SELECT state, lines FROM day_note")]  # noqa: E731
+        await wait_until(lambda: state() == [("done", 1)], timeout=120)
+        [note] = live.cfg.host_dir.glob("workspace-m*/memory/*-day.md")
+        assert note.read_text().splitlines()[1:] == [f'- {before:%H:%M} "{said}"']
+        assert note.stat().st_mode & 0o777 == 0o600
+        found = lambda: [text for text in live.sent() if "FOUND:" in text]  # noqa: E731
+        live.telegram.add_text(MEMBER, "WHERE-IS-IT?", **{"from": who})
+        await wait_until(lambda: len(found()) == 1, timeout=90)
+        assert "ZEBRA42" in found()[0]
+        live.telegram.add_text(OWNER, "WHERE-IS-IT?")
+        await wait_until(lambda: len(found()) == 2, timeout=90)
+        assert "ZEBRA42" not in found()[1]
+        bodies = [raw.decode("utf-8", "replace") for raw in fake_model.raw[asked:]]
+        assert any("# Klepa's day" in body and "ZEBRA42" in body for body in bodies)
+        for secret in (str(MEMBER), str(OWNER), "Quaxley", "wombatuser"):
+            assert not [body for body in bodies if secret in body], secret
+
+
 def took_out(cfg, agent, note, line):
     """What a look that named the line leaves behind, written past the running Core: the record first, then the note."""
     conn = db.connect(cfg.core_db_path)

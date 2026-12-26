@@ -623,6 +623,9 @@ def _restore_db(
                 "WHERE state IN ('PENDING', 'SENDING', 'RETRY_WAIT', 'UNKNOWN')",
                 (utc_now_iso(),),
             ).rowcount
+            # #1031: what was forgotten after the snapshot is not known here, so no day of before becomes a note
+            conn.execute("DELETE FROM host_setting WHERE key LIKE 'day_notes_from:%'")
+            conn.execute("UPDATE day_note SET state = 'cancelled', ended_at = ? WHERE lines IS NULL", (now,))
             # the gateway's sessions hold turns from after the snapshot: forgotten before anything is served
             conn.execute(
                 "INSERT INTO host_setting(key, value) VALUES (?, ?) "

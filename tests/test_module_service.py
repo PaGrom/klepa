@@ -130,7 +130,7 @@ def test_the_parts_of_modules_know_each_other(core_db, monkeypatch):
         queue=SimpleNamespace(held=lambda chat: False),
     )
     family = SimpleNamespace(api=SimpleNamespace(delete_message=None), enqueue_text=None)
-    bot = SimpleNamespace(on_module=None, conn=conn)
+    bot = SimpleNamespace(on_module=None, conn=conn, owner=SimpleNamespace(person_id="owner"))
     loops = dict(app._modules(cfg, conn, host, family, bot, None, EventLog(conn)))
     hub = host.tools.modules
     assert host.adapter.modules is hub
@@ -140,7 +140,12 @@ def test_the_parts_of_modules_know_each_other(core_db, monkeypatch):
     assert [one for one in (MEMBER, OWNER, STRANGER) if intake.keeps_links(one)] == [MEMBER]
     looks = loops["links"].__self__
     assert loops["links"] == looks.run
-    assert hub.builtins == {"links_look": looks.ask}
+    desk = loops["module_desk"].__self__
+    assert hub.builtins == {"links_look": looks.ask, "links_card": desk._asked}
+    assert bot.on_own == desk.own_pressed  # the button beside the status (#1112)
+    hub.sandboxed = True  # Linux has no sandbox, and so no modules
+    assert "links_card" in hub.part("owner")
+    assert "links_card" not in hub.part("member")
     assert [looks.has(person) for person in ("member", "owner")] == [True, False]
     assert looks.paused() is False
     host.supervisor.paused = True
