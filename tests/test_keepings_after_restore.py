@@ -91,6 +91,30 @@ def test_nor_read_into_the_familys_memory(mem, nora, fact):  # noqa: F811
     assert nora.tells_again("reading card", fact)["space"] == "shared"
 
 
+def test_an_opening_alone_closes_nothing(mem, nora):  # noqa: F811
+    """The snapshot is from between the two, and the keeping went with its fact."""
+    for step in ("keep letter", "open"):
+        nora.do(step)
+    [_, opening] = entries(mem)
+    restored(mem, upto=0)
+    assert restore._apply(mem[0].conn, opening) == "unmatched"
+    assert reads(mem)["text"] == TEXT
+
+
+def test_kept_of_a_paper_that_the_snapshot_has_merged_it_is_of_that_one(mem, nora):  # noqa: F811
+    nora.do("keep letter")
+    [entry] = entries(mem)
+    restored(mem, upto=0)
+    conn = mem[0].conn
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(merged_record)")}
+    values = {"old_id": "twin", "into_id": "letter"} | dict.fromkeys(columns - {"old_id", "into_id"}, "x")
+    conn.execute(
+        f"INSERT INTO merged_record({', '.join(values)}) VALUES ({', '.join('?' * len(values))})", (*values.values(),)
+    )
+    assert restore._apply(conn, entry | {"source": "twin"}) == "applied"
+    assert reads(mem)["text"] == ""
+
+
 def test_opened_since_it_is_open(mem, nora):  # noqa: F811
     for step in ("keep letter", "open"):
         nora.do(step)
@@ -133,6 +157,14 @@ def test_nobody_else_opens_it_or_learns_whose_it_is(mem, nora):  # noqa: F811
         undo(mem, who=MEMBER, record="card", message=96)
     assert str(refused.value) == str(nothing.value)
     assert reads(mem, run="still")["text"] == ""
+
+
+def test_only_an_undo_opens_it(mem, nora):  # noqa: F811
+    nora.do("keep letter")
+    restored(mem)
+    with pytest.raises(ToolRefused):
+        asked(mem, OWNER, "forget", {"item": "keep:letter"}, run="no-undo", message=97)
+    assert reads(mem)["text"] == ""
 
 
 def test_with_its_words_it_is_opened_by_its_fact_and_not_so(mem, nora):  # noqa: F811
@@ -227,6 +259,7 @@ def test_a_photo_without_a_name_is_told_by_its_day_and_opening_one_tells_nothing
     assert "photo 09.01.2027" in text
     assert "letter" not in text
     undo(mem, record="card")
+    assert (reads(mem, "card")["text"], reads(mem, run="still")["text"]) == (TEXT, "")  # that one alone
     keeping.tell_lost(conn, outbox, {"owner": 11}, load_locale("en"), UTC)
     assert len(sent) == 1
 
@@ -267,3 +300,13 @@ def test_a_paper_whose_day_is_no_time_does_not_stop_the_start(mem, nora):  # noq
     outbox = SimpleNamespace(enqueue_text=lambda key, chat, text, **_: sent.append(text))
     keeping.tell_lost(mem[0].conn, outbox, {"owner": 11}, load_locale("en"), UTC)
     assert ": file." in sent[0]
+
+
+@pytest.mark.parametrize(("channel", "source"), [("telegram", "card"), ("core", "letter")])
+def test_of_two_records_of_a_message_it_is_the_first_that_somebody_sent(mem, nora, channel, source):  # noqa: F811
+    """Core's own record, a PDF it made of the photos, comes last."""
+    conn = mem[0].conn
+    conn.execute("UPDATE evidence SET chat_id = ?, message_id = 12 WHERE id IN ('letter', 'card')", (OWNER,))
+    conn.execute("UPDATE evidence SET channel = ? WHERE id = 'card'", (channel,))
+    nora.do("keep message")
+    assert told_by_the_journal(mem) == [("hide", source)]
