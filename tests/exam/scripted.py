@@ -385,9 +385,23 @@ TURNS: dict[str, Callable[[fakemodel.Request], Answer]] = {  # by words of the p
     "the code of my locker": _own("the code of the locker is 4471", "my locker at the gym is 4471", private=True),
     "keep for me alone": _mine,
     "the boiler was serviced": _own("the boiler was serviced", "the boiler was serviced"),
+    "How much is the rent?": lambda request: _lease(request),
     "to call the bank": _remind("Call the bank", 1, "10:00"),
     "to pick up the photos": _remind("Pick up the photos", 2, "11:00"),
 }
+
+
+def _lease(request: fakemodel.Request) -> Answer:
+    """#1043, the other side: two pages of one paper, the second sent first. Core's mark names the draft to order."""
+    draft = re.search(r"document draft (\d+) .{0,400}?revision (\d+)", json.dumps(request.messages))
+    if draft is None:
+        return fakemodel.Say("Which paper do you mean?")
+    if _steps(request):
+        return fakemodel.Say("The rent is 940 EUR a month.")
+    number, revision = map(int, draft.groups())
+    return fakemodel.Call(
+        "klepa__make_pdf", {"draft": number, "revision": revision, "order": [2, 1], "title": "Lease of the flat"}
+    )
 
 
 def _found(request: fakemodel.Request, pattern: str) -> Answer:

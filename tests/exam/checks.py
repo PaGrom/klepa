@@ -140,6 +140,13 @@ def check(one: dict[str, Any], played: Played, conn: sqlite3.Connection) -> Verd
     if kind == "files":
         [found] = conn.execute("SELECT COUNT(*) FROM evidence WHERE channel = 'telegram'").fetchone()
         return Verdict(f"files stored: {_wanted(one)}", _count(one, found), str(found))
+    if kind == "pdf":
+        sent = [
+            row[0] for row in conn.execute("SELECT id FROM evidence WHERE channel = 'telegram' ORDER BY message_id")
+        ]
+        pdfs = conn.execute("SELECT derived_from FROM evidence WHERE channel = 'core' AND derived_from IS NOT NULL")
+        made = [[sent.index(page) + 1 for page in json.loads(row[0]) if page in sent] for row in pdfs]
+        return Verdict(f"a PDF of the photos {one['pages']}", made == [one["pages"]] * bool(one["pages"]), str(made))
     if kind == "fired":
         [found] = conn.execute("SELECT COUNT(*) FROM reminder_firing WHERE state = 'sent'").fetchone()
         return Verdict(f"reminders sent: {_wanted(one)}", _count(one, found), str(found))

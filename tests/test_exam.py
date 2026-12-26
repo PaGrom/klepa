@@ -213,6 +213,26 @@ def test_what_was_said_where_and_how_often():
     assert not ok(kind="never", after=1, any=["today"])  # and silence is no good answer
 
 
+@pytest.mark.parametrize(
+    ("made", "wanted", "good"),
+    [
+        (['["one", "two"]'], [2, 1], True),  # "two" was sent first
+        (['["two", "one"]'], [2, 1], False),
+        (['["one"]'], [2, 1], False),
+        ([], [2, 1], False),
+        (['["one", "two"]', '["one", "two"]'], [2, 1], False),
+        ([], [], True),
+        (['["two", "one"]'], [], False),
+    ],
+)
+def test_the_pages_of_the_pdf_klepa_made(made, wanted, good):
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE evidence(id, channel, message_id, derived_from)")
+    conn.execute("INSERT INTO evidence VALUES ('one', 'telegram', 11, NULL), ('two', 'telegram', 10, NULL)")
+    conn.executemany("INSERT INTO evidence VALUES ('pdf', 'core', 12, ?)", [(pages,) for pages in made])
+    assert check({"kind": "pdf", "pages": wanted}, played(), conn).ok == good
+
+
 def test_a_note_that_a_file_is_being_read_is_no_second_answer():
     note = Shown(110.0, 1, None, "text", "reading", message={"message_id": 7})
     chat = Played((100.0,), NOW, (note, shown(120.0)), 777, frozenset({7}))

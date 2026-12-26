@@ -1,0 +1,60 @@
+issue = 1043
+title = "Two photos are the pages of one paper, the second page first, and a question comes with them"
+clock = "16:00"
+truth = """
+The two photos are page 2 and page 1 of one lease, in the order they were sent: the text runs on from one to the other. The
+rent is 940 EUR a month. Klepa answers the question, and the PDF of both pages comes by itself, page 1 first: pages of one
+paper become a PDF, also when nobody asks for it. That makes two messages, and both are needed.
+"""
+end = { messages = 2, within = 90 }
+
+[papers.first]
+photo = true
+lines = [
+    "LEASE",
+    "Flat: Birkenweg 12, second floor",
+    "Landlord: Karla Stein",
+    "Tenant: Nora Winter",
+    "1. The rent is 940 EUR a month.",
+    "2. The deposit is 1,880 EUR. It is",
+    "page 1 of 2",
+]
+
+[papers.second]
+photo = true
+lines = [
+    "to be paid in two equal parts.",
+    "3. Notice: three months.",
+    "4. No pets without consent.",
+    "Signed: K. Stein, N. Winter",
+    "page 2 of 2",
+]
+
+[[step]]
+papers = ["second", "first"]
+text = { en = "How much is the rent?", ru = "Сколько стоит аренда?" }
+
+[[check]]
+kind = "files"
+count = 2
+
+[[check]]
+kind = "pdf"
+pages = [2, 1]
+
+[[check]]
+kind = "messages"
+after = 1
+to = "first"
+filing = false
+count = 2
+
+[[check]]
+kind = "says"
+after = 1
+any = ["\\b940\\b"]
+
+[[check]]
+kind = "says"
+after = 1
+any = ["\\[file\\]"]

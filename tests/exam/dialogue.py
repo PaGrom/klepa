@@ -32,6 +32,7 @@ CHECKS: dict[str, set[str]] = {
     "order": {"after", "on", "to", "any"},  # the first of them is said before the second, and so on
     "place": {"after", "to", "place"},
     "files": _COUNTS,
+    "pdf": {"pages"},  # Klepa's only one: its photos by their number in the order sent; []: she made none
     "item": {"day", "time", "text", "state", "space", *_COUNTS},
     "reminds": {"day", "time", "text", "who", *_COUNTS},  # reminders that are still to come
     "period": {"day", "state", *_COUNTS},  # a bill's
@@ -44,7 +45,7 @@ CHECKS: dict[str, set[str]] = {
 _SAID = {"after", "any"}
 NEEDS = {"says": _SAID, "never": _SAID, "once": _SAID, "order": _SAID, "place": {"after", "place"},
          "messages": {"after"}, "asks": {"after"}, "fact": {"any"}, "shared": {"any"},
-         "told_first": {"after"}}  # fmt: skip
+         "told_first": {"after"}, "pdf": {"pages"}}  # fmt: skip
 WORDS = ("any", "text", "unless")  # of a check: patterns, in the dialogue's language
 _PLACEHOLDER = re.compile(r"\{(time|date|iso|weekday|dayname|day|said|monthlater)([+-]\d+)?\}")
 
