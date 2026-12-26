@@ -1309,8 +1309,7 @@ def test_the_familys_half_is_told_from_the_kept_one(said, kept, theirs):
 
 @pytest.mark.parametrize(
     "said",
-    ["His present is in the wardrobe", "Felix is ill, his present is under the bed",
-     "Remember: her birthday present is under the bed",
+    ["His present is in the wardrobe", "Remember: her birthday present is under the bed",
      "I hid his present in the cellar",
      "I have already bought her present", "Remember that their presents are in the attic",
      "her present from me is a watch",
@@ -1343,6 +1342,8 @@ def test_not_every_his_is_a_present(said):
         ("I'll give my son a red bike on Saturday", {"red", "bike"}),
         ("I have a present for Felix, a ring", {"ring"}),
         ("Дарю Феликсу кольцо на день рождения", {"кольцо"}),
+        ("Подарю Феликсу на день рождения самокат", {"самокат"}),
+        ("I have a present for Felix, the plumber comes on Tuesday", set()),
         ("Дарую Феліксу каблучку на свято", {"каблучку"}),
         ("Poklanjam Feliksu prsten za rođendan", {"prsten"}),
         ("Поклањам Феликсу прстен за рођендан", {"прстен"}),

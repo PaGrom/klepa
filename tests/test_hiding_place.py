@@ -1,11 +1,12 @@
 """#1073: a present is a surprise until it is given, so what its giver tells later of the same thing, where it is hidden
 or when it comes, stays theirs too: until the birthday it is for, or for a time."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
 from helpers import MEMBER, OWNER
+from klepa_core.host.tools import _next
 from test_memory_tools import NOW, call, mem, turn  # noqa: F401  (mem is a fixture)
 from test_own_words import RING, remember
 
@@ -62,7 +63,14 @@ FOR_IT = "I am giving Felix a ring for his birthday"
 
 @pytest.mark.parametrize(
     ("told", "ahead", "space"),
-    [(100, 5, "personal"), (100, 0, "personal"), (100, -1, "shared"), (10, -1, "shared"), (200, 100, "personal")],
+    [
+        (100, 5, "personal"),
+        (100, 0, "personal"),
+        (100, -1, "shared"),
+        (10, -1, "shared"),
+        (1, -1, "shared"),
+        (200, 100, "personal"),
+    ],
 )
 @pytest.mark.parametrize("year", ["-", "1990"])
 def test_for_a_birthday_it_ends_when_that_is_over(home, told, ahead, space, year):
@@ -81,6 +89,26 @@ def test_a_birthday_they_told_of_themselves(home):
     birthday(home, 5, about="me", chat=MEMBER)
     given(home, 61, FOR_IT)
     assert then(home)["space"] == "personal"
+
+
+def test_not_the_birthday_another_member_told_of_themselves(home):
+    home[0].names["olga"] = "Olga"
+    birthday(home, 5, about="me", chat=MEMBER)
+    olgas = {"statement": "Nora is giving Olga a ring", "quote": "I am giving Olga a ring"}
+    given(home, 61, "I am giving Olga a ring for her birthday", olgas)
+    assert then(home)["space"] == "shared"
+
+
+def test_for_somebody_not_named_any_birthday_may_be_theirs(home):
+    birthday(home, 5)
+    his = {"statement": "Nora is giving her husband a ring", "quote": "I am giving my husband a ring"}
+    given(home, 61, "I am giving my husband a ring for his birthday", his)
+    assert then(home)["space"] == "personal"
+
+
+@pytest.mark.parametrize(("year", "on"), [(2027, date(2027, 2, 28)), (2028, date(2028, 2, 29))])
+def test_a_birthday_on_the_29th_of_february(year, on):
+    assert _next("--02-29", date(year, 1, 5)) == on
 
 
 def test_a_birthday_nobody_told_the_family_of(home):

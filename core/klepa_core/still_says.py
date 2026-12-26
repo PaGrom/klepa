@@ -384,7 +384,6 @@ def _a_present(sentence: str, another: Collection[str]) -> tuple[int, int] | Non
     sentence = _no_gifts_out(sentence)
     words = list(re.finditer(r"(?<=\w)'\w+|\w+", sentence))
     low = [normalize(word[0]) for word in words]
-    asking = {low for one in own_words("asks") for low, _ in _words(one)}
     named = {at for at, word in enumerate(words) if any(called(word[0], name) for name in another)}
     whom = {at for at, word in enumerate(low) if word in own_words("whom")}
     persons = named | whom | {at for at, word in enumerate(low) if word in own_words("kin")}
@@ -423,9 +422,8 @@ def _a_present(sentence: str, another: Collection[str]) -> tuple[int, int] | Non
             his := [one for one in range(max(0, at - 2), at) if low[one] in own_words("his")]
         ):
             continue
-        clause = max((one + 1 for one in range(his[0]) if apart(one, one + 1, ",:")), default=0)
-        before, to_me = set(low[clause : his[0]]), set(low[at + 1 : at + 3]) & own_words("me")
-        opens = all(one in common_words() | little_words() or one in asking for one in before)
+        before, to_me = set(low[: his[0]]), set(low[at + 1 : at + 3]) & own_words("me")
+        opens = all(one in common_words() | little_words() for one in before)
         if (opens or before & own_words("hides")) and (not to_me or low[at + 1] in own_words("from")):
             return words[his[0]].start(), words[at].end()
     feast = any(word in own_words("feast") or word.startswith(tuple(birth_words())) for word in low)
