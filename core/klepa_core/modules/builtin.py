@@ -1,6 +1,6 @@
-"""An entry of Core's own among the modules (#737): it has no folder and no process. Core answers for it, in its own words
-or with a stranger's, which are outside text as a module's are. A person has it only when it was given to them, and it is
-there only where Core answers for it."""
+"""An entry of Core's own among the modules (#737): it has no folder and no process. Core answers for it, in its own
+words or with a stranger's, which are outside text as a module's are. A person has it only when it was given to them,
+and it is there only where Core answers for it."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from typing import Any
 
 from ..host.served import clean
 from ..links.desk import Said
+from ..links.sent import ENTRY
 from .schema import one_line
 
 # person, chat, the ledger row of the message the turn answers, the turn's run, the checked arguments -> what the model
@@ -26,11 +27,11 @@ class Builtin:
 
 
 LINKS = Builtin(
-    "links",
+    ENTRY,
     "Links",
-    "links_look: when the message is only a link, when a link is saved with no words about it, or when they ask about "
-    "it. Not for a link inside another request. Look before you save the link, but do all else they ask first, or in "
-    "the same step. A bare name without https:// does not count beside a full address.",
+    "links_look: when the message is only a link, when a link is saved without words about it, or when they ask about "
+    "it. Not for a link inside another request. Look before you save it, but do all else they ask first, or in "
+    "the same step. A bare name without https:// does not count beside a full one.",
     {
         "look": {
             "class": "builtin",

@@ -93,9 +93,11 @@ def test_remember_after_seeing_own_personal_records_is_personal(mem):
 
 
 def module_said(mem, tmp_path, cls, *, person="owner", at=NOW, outcome="ok", size=100, run="run-1"):
-    """A module's answer, as the hub logs it: "read" is the person's own account, "query" a service of anyone's."""
+    """A module's answer, as the hub logs it: "read" is the person's own account, "query" a service of anyone's, and
+    "page" what a look at a link brought."""
+    module, cls = ("links", "query") if cls == "page" else ("demo", cls)
     log = ModuleStore(mem[0].conn, tmp_path / "modules", tmp_path / "keys", clock=lambda: at).log
-    log("demo", person, run, "look", cls, {"words": "permit"}, outcome, size)
+    log(module, person, run, "look", cls, {"words": "permit"}, outcome, size)
 
 
 @pytest.mark.parametrize(
@@ -103,6 +105,7 @@ def module_said(mem, tmp_path, cls, *, person="owner", at=NOW, outcome="ok", siz
     [
         ("read", {}, "personal"),
         ("query", {}, "shared"),  # the weather is nobody's secret
+        ("page", {}, "shared"),
         ("read", {"person": "member"}, "shared"),
         ("read", {"outcome": "refused", "size": 0}, "shared"),  # nothing was read
     ],
