@@ -14,8 +14,9 @@ from typing import Any
 from .. import held
 from ..called import called
 from ..knowledge import Said, _backs, _same_day, _value_key, normalize
-from ..locale import day_glue
-from ..still_says import _forms, _within, says_all, tells
+from ..locale import available_locales, day_glue, load_locale
+from ..spaces import is_private_caption
+from ..still_says import _forms, _within, only_without_one_of, says_all, tells
 from . import one_space
 from .tools import NAMED_BY_A_WORD, Caller, ToolBox, ToolRefused, _own_message, names
 
@@ -361,6 +362,91 @@ def _hidden(box: ToolBox, caller: Caller) -> list[str]:
     """What this message has hidden, by the stored answers of its calls."""
     answers = [answer for _, answer in one_space._effects(box, caller, "remember")]
     return list(dict.fromkeys(key for answer in answers for key in answer.get(one_space.WAS, {}).get(HID, ())))
+
+
+def _own_words(box: ToolBox, chat: int, message: int | None, sender: int | None) -> str:
+    """Surely their own: no button's text, which the model wrote, and nothing that may be a forward."""
+    if box.messages is None or message is None or sender is None:
+        return ""
+    return box.messages.text(chat, message, sender, strict=True) or ""
+
+
+def _telegram_id(box: ToolBox, person: str) -> int | None:
+    return next((tid for tid, one in box.members.items() if one == person), None)
+
+
+def hidden_by_word(box: ToolBox, caller: Caller) -> list[str]:
+    """The family's facts this message has hidden and that still are, when the person's own words say "only for me"
+    (#1071): what a letter asks for is not their word. One word, as "private", may be about something else."""
+    phrases = tuple(
+        phrase for code in available_locales() for phrase in load_locale(code).private_keywords if " " in phrase
+    )
+    words = _own_words(box, caller.chat_id, caller.message_id, _telegram_id(box, caller.person_id))
+    if not is_private_caption(words, phrases):
+        return []
+    return [str(row["key"]) for row in _rows(box, _hidden(box, caller)) if row["status"] == "hidden"]
+
+
+TOOK = "took"  # in `one_space.WAS`: what an item and its reminders for others said before a kept fact was taken out
+
+
+def took_out(before: Mapping[str, tuple[str, list[str]]]) -> dict[str, Any]:
+    return {one_space.WAS: {TOOK: {key: list(one) for key, one in before.items()}}} if before else {}
+
+
+def puts_back(box: ToolBox, caller: Caller, item: int, one: str, was: str, text: str, people: Sequence[str]) -> bool:
+    """#1062: whether this text only gives back what the person had taken out: they said "Put it back" since, the
+    family has the fact now, and the item, or this reminder of it (`one`), said just that before, to the same people.
+    What went without a question comes back without one. For as long as the answers of the calls are kept."""
+    sender = _telegram_id(box, caller.person_id)
+    answers = (
+        "SELECT e.result, e.done_at, m.chat_id, m.message_id FROM host_tool_effect e "
+        "JOIN host_message m ON m.id = e.host_message_id WHERE m.sender_id = ? "
+    )
+    took = box.conn.execute(
+        f"{answers} AND e.tool = 'plan' AND json_extract(e.result, '$.id') = ? "
+        "AND json_extract(e.result, ?) IS NOT NULL ORDER BY e.done_at DESC, e.rowid DESC",
+        (sender, f"i{item}", f"$.{one_space.WAS}.{TOOK}.{one}"),
+    ).fetchall()
+    for each in took:
+        before, whom = json.loads(each["result"])[one_space.WAS][TOOK][one]
+        if normalize(before) != normalize(text):
+            continue
+        if sorted(whom) != sorted(people):
+            return False
+        back = box.conn.execute(
+            f"{answers} AND e.tool = 'forget' AND e.done_at >= ? "
+            "AND json_extract(e.result, '$.status') IN ('restored', 'same')",
+            (sender, each["done_at"]),
+        ).fetchall()
+        keys = [
+            str(json.loads(row["result"]).get("item", "")).removeprefix("fact:") for row in back
+            if _asked_back(box, int(row["chat_id"]), int(row["message_id"]), sender)
+        ]  # fmt: skip
+        known = [str(row["key"]) for row in _rows(box, keys) if _family_has_now(box, row)]
+        return only_without_one_of(box.conn, known, before, was)  # what was asked for before it last went is over
+    return False
+
+
+def _asked_back(box: ToolBox, chat: int, message: int, sender: int | None) -> bool:
+    """They pressed Core's own button, or wrote just what stands on it: else a letter could have it put back."""
+    if box.messages is None or sender is None:
+        return False
+    said = (box.messages.chosen(chat, message, sender), _own_words(box, chat, message, sender))
+    labels = {normalize(load_locale(code).text("fact_back_button")) for code in available_locales()}
+    return any(normalize(one).strip(" .!") in labels for one in said if one)
+
+
+def _family_has_now(box: ToolBox, row: sqlite3.Row) -> bool:
+    """The fact itself, or the same told since by somebody."""
+    if row["space_id"] != "shared" or box.knowledge is None:
+        return False
+    if row["status"] != "hidden":
+        return True
+    newer = box.knowledge.newer(row)
+    return newer is not None and _value_key(row["field_value"], row["field_kind"]) == _value_key(
+        newer["field_value"], newer["field_kind"]
+    )
 
 
 def _one_a_message(box: ToolBox, caller: Caller, found: Found) -> None:

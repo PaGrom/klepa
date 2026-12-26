@@ -33,7 +33,10 @@ DENIED_LOG_SECONDS = 600.0
 MAX_DENIED_LOGS_PER_HOUR = 60  # refusals of names that never repeat must not flood the log either
 # Lookups get threads of their own: a resolver that hangs must not take the threads that write Core's files.
 _DNS = ThreadPoolExecutor(max_workers=2, thread_name_prefix="klepa-dns")
+_STRANGERS_DNS = ThreadPoolExecutor(max_workers=2, thread_name_prefix="klepa-dns-strangers")
 _TRANSLATED = ipaddress.ip_network("64:ff9b::/96")  # an IPv4 address in an IPv6 one, a private one too
+# Python counts these as global; none is an ordinary address of the internet's
+_NOT_ORDINARY = tuple(ipaddress.ip_network(one) for one in ("::/96", "fec0::/10", "5f00::/16"))
 _HOP_BY_HOP = ("proxy-", "connection:", "keep-alive:")
 log = logging.getLogger("klepa_core")
 
@@ -56,8 +59,17 @@ class Target:
 
 
 async def system_resolve(host: str, port: int) -> list[str]:
+    return await _looked_up(_DNS, host, port)
+
+
+async def stranger_resolve(host: str, port: int) -> list[str]:
+    """For a name somebody outside chose: whose name server never answers must not hold up Klepa's own lookups."""
+    return await _looked_up(_STRANGERS_DNS, host, port)
+
+
+async def _looked_up(threads: ThreadPoolExecutor, host: str, port: int) -> list[str]:
     infos = await asyncio.get_running_loop().run_in_executor(
-        _DNS, lambda: socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        threads, lambda: socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     )
     return [str(info[4][0]) for info in infos]
 
@@ -68,9 +80,10 @@ async def open_tcp(host: str, port: int) -> Streams:
 
 def _public(address: str) -> bool:
     try:
-        return ipaddress.ip_address(address).is_global
+        ip = ipaddress.ip_address(address)
     except ValueError:
         return False
+    return ip.is_global and not ip.is_multicast and not any(ip in network for network in _NOT_ORDINARY)
 
 
 def _source(address: str) -> str | None:

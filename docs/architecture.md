@@ -2045,6 +2045,7 @@ flowchart TD
 | A member's chat with Klepa's tab, or another topic of it | `agent:m<k>:telegram:direct:<chat>`, `…:thread:<chat>:<topic>` |
 | A reminder's words | `agent:m<k>:klepa-say:<host message>`: the recipient's agent |
 | A reader's background job | `agent:main:klepa-job:<host message>` |
+| A run that reads a page behind a link | `agent:main:klepa-link:<host message>` |
 | The gate's probes | `agent:main:klepa-probe:<hex>`; the model probe `agent:m<k>:klepa-modelprobe:<hex>` |
 | A chat with no member's agent | `agent:main:telegram:direct:<chat>`, as before |
 
@@ -3476,6 +3477,7 @@ sequenceDiagram
   - The written summaries and the bill messages read open items alone and need none of it. Code: `settled_*` in `klepa_core/periods.py`.
 - `klepa__ask_payment` and `klepa__say_filed` (bills PR 2a): a record's filing turn alone, with `matters`, `matter`, `plan` and `done`: one question about a payment the record shows, and the turn's own line of what it filed. Below under Filing documents.
 - `klepa__write_nudge` (bills PR 2b): a morning's bill nudge's turn alone, and its only tool: the message, with every listed bill's id once. Below under Bill nudges.
+- `klepa__link_text` (#737): the only tool of a run that reads a page behind a link, and of nobody else. Below under Links.
 - `klepa__drop_note_lines` (#627): a look's turn alone, and its only tool: the lines of a member's notes that state a forgotten thing. Below under Forgetting a thing.
 - `klepa__workflows` (stage 5) proposes, lists, offers, runs and rolls back the procedures the family teaches; `klepa__offer_workflow` is an extraction's alone, to offer one for its record. Below under Workflows.
 - `klepa__remember`, `klepa__learn_habit`, `klepa__recall`, `klepa__forget` (stage 3a) are Klepa's memory, below under Memory; `klepa__search` also returns the remembered facts that match its words, before the records.
@@ -3497,7 +3499,7 @@ A tool acts for the person whose message the turn answers, over the shared space
 - the exact host name and port are checked against `host.egress_allow` before any DNS lookup, so a refused name never reaches DNS;
 - an allowed name must resolve to public addresses only;
 - everything else is refused, an address of this Mac too: the proxy fails closed;
-- a tunnel idle for ten minutes is closed, and one whose connection died is closed at once (a socket's own ETIMEDOUT is a `TimeoutError` too, and is never taken for a quiet direction, #491); lookups run on threads of their own, with a timeout;
+- a tunnel idle for ten minutes is closed, and one whose connection died is closed at once (a socket's own ETIMEDOUT is a `TimeoutError` too, and is never taken for a quiet direction, #491); lookups run on threads of their own, with a timeout, and those of names a stranger chose (a link's, a mail server's) on others again, so that a name server which never answers holds up no way to Telegram or to the model;
 - a refusal is logged with a hash of the name, because a name may itself carry data;
 - while someone has [web search](#web-search), the search provider's host is allowed besides the config's.
 
@@ -3552,7 +3554,9 @@ What this does not stop is in the [security model](#security-model).
 
 Code: `klepa_core/links/`, `_links` in `klepa_core/app.py`, `at_home` in `klepa_core/host/egress.py`, `_links` in `klepa_core/host/intake.py`, `klepa_core/modules/builtin.py` (#737).
 
-**Not in use yet: nobody can be given it.** These are the first parts of Klepa saying what is behind a link a person sent her: whose links are known, which one is meant, and one look at its page. What the page says goes nowhere yet: no model reads it, and the person is told nothing.
+**Links.** Klepa can say what is behind a link a person sent her, in the same answer in which she does what they ask.
+
+**Who has it.** Nobody until the owner turns it on for a member: `klepa module on links --person WHO`, like a module (`modules/desk.py`, `_own_changed`). Core does it without a restart and says in the service chat what it means: the site sees the home's internet address, and what the page says goes to the model's provider. After `off` no look begins, also none that waits for its turn. A page that is being opened just then is fetched to its end, ten seconds at most, and not read; a reader's text that comes later is refused.
 
 **Whose links Core knows.** For a person who has the entry `links` ([Modules](#modules)), the inbound journal keeps the addresses of their message with it: the first three, as Telegram marks them in the text or caption, also those behind words. They come from Telegram's own copy of the message, which OpenClaw has for a moment. That there is no link is written down too, and nothing at all when that copy could not be read, a file was too large, or OpenClaw made one message of several (forwards, a long text Telegram split): then Core says it knows none, and never takes another link for it. One case is left open: an album that OpenClaw hands over in two parts, with links in the captions of both, may count a link of the one with the other. Whether the message answers another is kept beside it. For everybody else the journal is as it was.
 
@@ -3565,32 +3569,58 @@ flowchart LR
     C -->|yes| J3["journal: links, up to three or none,<br/>and whether it answers a message"]
 ```
 
-**Asking for a look.** The model calls `links_look {link, question}` with a number, never an address, and is never given one. The turn waits for nothing.
+**One answer.** The model calls `links_look {link, question}` with a number, never an address, and is never given one. Its turn waits until the page was looked at and read, 15 seconds at most for all looks of the turn, and then gives one answer: what was done, and what the page is, or that it could not be seen. Core sends nothing of its own.
+
+```mermaid
+sequenceDiagram
+    actor P as Person
+    participant T as Their turn (the model)
+    participant H as Hub (modules/hub.py)
+    participant D as Desk (links/desk.py)
+    participant R as Reader (links/reader.py)
+    P->>T: "bought the milk, and here is a link"
+    T->>T: done: milk (first, or in the same step)
+    T->>H: links_look, link 1
+    H->>D: is there room for outside text? then ask
+    D->>D: which link, may it be opened
+    D->>D: one look at a time, as below
+    D->>R: the page and the question, in memory
+    R->>R: a run of its own reads it, as below
+    R-->>D: one checked text
+    D-->>H: Core's words, and apart from them the site's
+    H-->>T: Core's words, then the heading of outside text, then the site's
+    T->>T: saves the link with a few words on what it is
+    T->>P: one answer
+```
 
 ```mermaid
 flowchart TD
-    A["links_look: a number from 1 to 3,<br/>perhaps a question"] --> B{asked before for<br/>this message and link?}
-    B -->|yes, and looked at or waiting| S[the same answer, no second look]
-    B -->|yes, but there was no look| R
+    A["links_look: a number from 1 to 3,<br/>perhaps a question"] --> B{looked at in this<br/>run of the turn?}
+    B -->|yes| R
     B -->|no| K{are the links of the<br/>message known?}
     K -->|no| R[refused, with the reason:<br/>she asks for a few words]
     K -->|yes| W["the link of that number: the message's own;<br/>else of their own message it answers;<br/>else, if it answers none, the last look's, for an hour,<br/>unless a newer link came since"]
     W -->|none| R
     W --> Q{may it be opened, and fewer<br/>than 30 looks since yesterday?}
     Q -->|no| R
-    Q -->|yes| L[("link_look")]
-    L --> T["Core is looking: the turn goes on"]
-    L --> N["the lane: one look at a time, begun at once"]
-    N --> P{paused, the entry taken away,<br/>or a minute gone by?}
-    P -->|yes| E[ended without a look]
-    P -->|no| O[one look, as below] --> E2[ended: how is written down]
+    Q -->|yes| L[("link_look: a row, open")]
+    L --> P{paused, or the<br/>entry taken away?}
+    P -->|yes| N["Core says why there is no text:<br/>she says so, and asks for a few words"]
+    P -->|no| O[one look, as below]
+    O -->|it did not open| N
+    O -->|a page| RD[read, as below]
+    RD -->|no text| N
+    RD -->|a text| E[she says what it is]
+    L -. "15 seconds are over" .-> N
 ```
 
+- **A page's words are somebody else's.** They come last, under the same heading as a module's answer, and count into the turn's share of outside text. What they may not do is what a letter may not ([Modules](#modules)): in the rest of that turn nothing is closed, removed, silenced or forgotten, and what is saved stays; a reminder for another member waits for a press. The order of the calls decides, not the turn: what ran before the text came was asked for by the person alone, so the model is told to do the rest first, or in the same step. A look that brought no text bars nothing. `module_call` keeps the look with its bytes and the link's number.
+- **What a page may still bring about,** as a letter may, if the model does what it says: an entry on the person's own list; an item of theirs moved to a far day (#1054); and a web search or a module's `query` in the rest of that turn. The rules of a search stop names, addresses and long numbers, not the meaning of plain words, so words of the family's or of the page may leave in one. The question about a page goes to its reader alone, never to the site.
+- **When the turn is cut.** If the gateway is started anew, the turn runs again and looks again: nothing of the page was kept. If Core alone is, the call fails, and the answer comes without the look.
 - **The numbers** follow the message as it was sent: a photo's caption and a text that came with it count together, a repeat counts again, and a bare name like `readme.md` does not count beside a full address. If the links of any part are not known, no number means anything.
 - **Whose links.** Of the person's own message, one they forwarded too. Of a message they answer, as it is now, if they changed it since. A reply to a message of Klepa's lends no link.
 - **The last look's link** is meant only while no newer message of theirs has a link, or has links Core does not know: after a link that was refused, "how much is it?" is not about the one before.
-- **After a restart** a look that was open is not begun again; the row ends as `stopped`.
-- **What is kept** (`link_look`, schema 60): who, the message, the number, when, how it ended, for 30 days. The question goes when the look has ended, the address after a day (the lane clears them every hour). A snapshot holds the addresses of its day for as long as it is kept, up to a year, those only asked about too.
+- **What is kept** (`link_look`, schema 60): who, the message, the number, when, how it ended, for 30 days. The question is never written down; the address goes after a day (cleared every hour), and until then "how much is it?" can mean it. A snapshot holds the addresses of its day for as long as it is kept, up to a year, those only asked about too.
 
 **One look:**
 
@@ -3618,11 +3648,48 @@ sequenceDiagram
 ```
 
 - **Never opened:** anything but `http` on port 80 and `https` on port 443; an address with a name or password in it; an IP address; a name with no dot, or of a home network; Klepa's own hosts; from `https` never on to `http`.
-- **Nothing at home.** A name must lead to public addresses alone. With IPv6 a device at home may have a public one, so the proxy also refuses what shares the Mac's own first 56 bits (24 for IPv4), and `64:ff9b::/96`, where a private IPv4 address may stand. A name for the home's own public IPv4 address is not known for what it is: one `GET` without a password may reach the router's public side.
+- **Nothing at home.** A name must lead to public addresses alone. With IPv6 a device at home may have a public one, so the proxy also refuses what shares the Mac's own first 56 bits (24 for IPv4), and `64:ff9b::/96`, where a private IPv4 address may stand; multicast, `::/96`, `fec0::/10` and `5f00::/16` are no public addresses either. A name for the home's own public IPv4 address is not known for what it is: one `GET` without a password may reach the router's public side.
 - **A link made for one person or one use** is refused: to open it may confirm, join, pay or unsubscribe. The rule looks for words (`reset`, `verify`, `invite`, `unsubscribe`), for known invitation hosts and for long random parts. It cannot know them all: the words are English but for a dozen, and a one-time link with a short plain address passes. It also refuses some ordinary pages, 34 of 1,441 public addresses it was measured on.
 - **What the site learns:** the address, the home's internet address and the time, as when somebody at home taps the link, and the name `Klepa`. It gets no cookie, no referrer and no language. The marks a share adds (`utm_source`, `igsh`, `fbclid`, the `s` and `t` of X) are taken off first.
 - **Limits:** 2 MB as sent and 4 MB unpacked, of which what came in time is read; HTML only. Posts on X, TikTok and Reddit are asked for at the site's own address for embedding, which answers in JSON. No script runs.
-- **What is kept of a page:** nothing. Its words are in memory. `event_log` gets how a look ended, how long it took, and a short hash of the host, against which a guess can be checked, for 30 days. Without a working sandbox nothing is opened.
+- **What is kept of a page:** nothing in Core. Its words are in memory until its reader is done. `event_log` gets how a look ended, how long it took, and a short hash of the host, against which a guess can be checked, for 30 days. Without a working sandbox nothing is opened.
+
+**The page is read** by a run of its own (`links/reader.py`, `links/sentence.py`), one page at a time, beside the turn that waits for it and the background readings.
+
+```mermaid
+sequenceDiagram
+    participant D as Desk (links/desk.py)
+    participant R as Reader's lane (links/reader.py)
+    participant G as Gateway, agent main
+    participant M as Model
+    D->>R: the page, the question, and until when
+    Note over R: only the site's name on it: "nothing", no run
+    R->>R: is the gateway open, are the members' names known, does another page wait first?
+    R->>G: a job on a session of its own, for the seconds that are left
+    G->>M: # Klepa link, and the page between Core's marks
+    M->>G: link_text(text)
+    G->>R: signed, and any other tool is refused
+    R->>R: checks the text, or refuses it as too long
+    R-->>D: how it ended, and the text
+    G-->>R: the run is over
+    R->>G: purge the session, no copy kept
+    Note over D,R: no text in time: "busy", and the lane is free for the next page
+```
+
+A page is written by a stranger, and the model may do whatever it says. So nothing rests on the model saying no:
+
+| What a page may try | What stops it |
+|---|---|
+| Have a tool called | The plugin lets the run call `klepa__link_text` alone, not OpenClaw's own tools either, and Core refuses every other tool to such a run before it looks at the parameters |
+| Learn something of the family | The run is on `main`: no notes, no history, no names. It sees the site's name, the title, the description, the first words, and the person's question, which may hold a name |
+| Pass for Klepa's words | It stands between marks in `⟦ ⟧`, which are taken out of the page and the question |
+| Put a link, a number to call, a @name or a command before the person | Core takes them out: every address, bare name of a site, tag, command and number of 7 or more digits becomes `…`, a number also with up to three signs between its digits, a name also written around (`evil[.]com`, `evil (dot) com`, `evil . com`); one spelled in words ("evil dot com") passes. Core's own words about a look that failed name no site: a forwarded link's name is a stranger's words too. Hours with a colon, sizes (`120×80×35`) and a row of numbers stay; a price with cents may be taken for such a number, so the run is told to leave the cents out |
+| Speak to the person by their name | The plugin puts real names in the place of stand-ins, so Core takes out every last name and username of the family that is neither in the page nor in the question |
+
+- **The text** is one paragraph of at most 200 characters, 600 with a question. A longer one is refused, and the run may say it shorter. An empty one means that the page says nothing of itself (a sign-in form, a check for robots).
+- **What is left of it.** The page is in nobody's table. The gateway has it in the run's session, which is purged once the run is over, or two seconds after its time is, when its end was not heard: no compressed copy stays, as one does of every other deleted session (#702). Bytes may stay in the free pages and the write-ahead log of its database until they are written over, and the page's single words in the index of its transcript search until OpenClaw merges that. After a restart of Core the sessions left over are purged, tried before the first new run; one that does not go is tried again, at last once an hour, and holds nothing up. While `link_look` has no row, the lane asks the gateway nothing.
+- **Without a text** in time, or when the gateway does not take the job, the look ends as `busy`; caught by a pause as `paused`. What the run says later goes nowhere. A run that gave its text holds the lane until its end is heard, or until its time is over.
+- **What stays open:** a page can still get one wrong sentence through.
 
 ## Modules
 
@@ -3837,7 +3904,7 @@ flowchart TD
 - **When it may be called.** Only in a person's own turn on their own agent: not in a reminder's words, a background reading, a memory flush or a skill review.
 - **What a `query` tool may send** is held to the rules of a [web search](#web-search), and members' names are looked for too, since the stand-ins are real names by then.
 - **What is kept.** The model reads a result once. The session stores a stub, so no outside text stays in it, in its memory or in its files. `core.db` keeps each call for 30 days (`module_call`, schema 52): which tool, how it ended and how much it returned, and a `query` tool's arguments; the text never. A stub may hold numbers the module gave its results, and nothing else. The last answer of each class a person was given stays longer, without its arguments, while the session that was given it lives (#802), for the checks of the next point.
-- **It is somebody else's word (#794).** Anybody can write a letter or a web page, so in a session that was given a module's answer or a web search, a reminder for another member is treated as after a record: what the outside text alone asked for is not set, and the person gets a button. What a `read` tool gave comes from the person's own account, so a fact they then ask to remember is theirs alone, as after a personal record; a `query` tool, like the weather, does not do that. Core knows both from the two logs, since the session began. In the turn that read their mail, nothing is closed, removed or silenced either (`klepa__done` whatever record the model names, `klepa__drop`, `klepa__matter` with `close`, `klepa__plan` that takes an item's reminders off, `klepa__forget`, `klepa__week_summary` with `off`; an undo works): a letter that says a bill is paid is told, and the person's next message closes it. The letter is gone from the conversation by then, but the model's own answer about it is there. **What is saved stays too (#1051).** The notes and the title of a thing and the text of an item are written whole, so in that turn each line there was must still stand, its words in their order and its addresses to the letter, and with no new mark of being done; more may be added. When the notes are full, the new line goes there as an item. The price: a line that a letter makes out of date ("the flight moved") is changed by the person's next message, not at once. A new habit or name of a record is made of the person's own words only, and so is a fact's value from a message of theirs, so these need no such bar; a fact from a record replaces what an older record said, never what the person said. What stays open: a mark of being done in words ("milk: bought"), and an item moved to a far day, since honest moves need that. A mail is no record, so it is never offered as what may have paid a bill (`may_be_paid`).
+- **It is somebody else's word (#794).** Anybody can write a letter or a web page, so in a session that was given a module's answer or a web search, a reminder for another member is treated as after a record: what the outside text alone asked for is not set, and the person gets a button. What a `read` tool gave comes from the person's own account, so a fact they then ask to remember is theirs alone, as after a personal record; a `query` tool, like the weather, does not do that. Core knows both from the two logs, since the session began. In the turn that read their mail or a page behind a link, nothing is closed, removed or silenced either (`klepa__done` whatever record the model names, `klepa__drop`, `klepa__matter` with `close`, `klepa__plan` that takes an item's reminders off, `klepa__forget`, `klepa__week_summary` with `off`; an undo works): a letter that says a bill is paid is told, and the person's next message closes it. The letter is gone from the conversation by then, but the model's own answer about it is there. **What is saved stays too (#1051).** The notes and the title of a thing and the text of an item are written whole, so in that turn each line there was must still stand, its words in their order and its addresses to the letter, and with no new mark of being done; more may be added. When the notes are full, the new line goes there as an item. The price: a line that a letter makes out of date ("the flight moved") is changed by the person's next message, not at once. A new habit or name of a record is made of the person's own words only, and so is a fact's value from a message of theirs, so these need no such bar; a fact from a record replaces what an older record said, never what the person said. What stays open: a mark of being done in words ("milk: bought"), and an item moved to a far day, since honest moves need that. A mail is no record, so it is never offered as what may have paid a bill (`may_be_paid`). One thing may leave a saved text in such a turn (#1071): a fact of the family's that this very message has hidden (#1039), when the person's own words say "only for me" (one of the phrases that make a caption private; a single word, as "private", may be about something else). A line may lose that fact's words and nothing else, or go when it was nothing but them; Core knows the fact and checks it (`_saved_stays`, `lost_just_it`).
 - **Limits.** A call has 20 seconds with its start, a turn 45,000 bytes of outside text, searches included. A process is ended after 5 idle minutes or over 512 MB. Its folder is emptied over 100 MB or 10,000 files, and the owner told (`module_data_emptied`). Core ends all of them when it stops, and at its start those that a killed Core left.
 - **After a restore** the snapshot has the rows and not the files: such modules are named to the owner (`module_missing`), who installs them again. What people linked is in no snapshot either: each links their account again.
 
@@ -3856,6 +3923,7 @@ Everything Core remembers lives in core.db, behind one module (`knowledge.py`), 
 - **A habit** (`habit`) is how one person likes answers: a kind (language, length, format, naming, tone), a value of at most 120 characters and the quote that backs it, only from that person's own words: a text they typed or their own voice message, never a forwarded message, a file or anyone else's message (`OwnMessages`). The tool has no record to name at all. A new habit of a kind replaces the old one. Core puts the writing person's habits after its instruction in their own turn, under "How <name> likes answers", whole lines within 400 characters; nobody else's, and none in a background reading's turn.
 - **Who sees what:** a fact from a record lives in that record's space, unless the person asks to keep it to themselves (below); one from a person's message is shared, unless the person called it private or the session (since Core last forgot it, #93) was given the person's own personal records or what a module read in their own account, when it is theirs alone (anti-laundering, spec 4.5). The person's own words undo what the session did (#802): "remember for everyone that…" keeps the fact shared, and so does a later "for everyone", when the model remembers it again from the first message; the copy that was theirs alone is then hidden, unless an item stands on it. The model judges what the person means and says so (`for_everyone`); Core only makes sure that the words are theirs: a phrase of a locale's `names.for_all` stands in their own message, typed or spoken (`says_for_all` in `called.py`; `OwnMessages.text`, `strict`), so a letter, a forwarded text or a pressed button shares nothing. One turn shares two facts so at most, since a letter could still ask the model for one more beside the person's: this bounds how many, not which. For Core the words are enough in another sense too ("anything for us in the mail?"), so a fact shared by word is never shared in silence: the answer's line says that the whole family has it. Otherwise the fact stays theirs, with a line that says so first and only then how to share it (#1001). What the model marks `private` stays private.
 - **Private from a shared record** (#739): a person's turn that marks a fact of a family record `private` keeps it in that person's space, with a line that says so and that the record itself is still the family's. The background extraction of the same record does not then share it: what the record's sender keeps to themselves from it (the same value, the same words, a quote around theirs or a part of it with the value in it: `Said.told_by`) is `left out`. Whatever the reading calls it, so another thing of that very day (a premium due when the policy ends) is left out with it, and if it was the paper's only date nothing is filed. What the family's memory has already is neither taken from it nor made more of: every family fact of the same value counts as read again, so a new reading does not hide it as gone from the text. Nor does the person's own next turn about the paper share it: the same fact taken again stays theirs, unless their own words now ask that everyone know it (`for_everyone`). A copy another member keeps stops nothing, and `private` counts for nothing in a background turn, for a letter may ask it. What Core reads of a record's facts for others (a filing's text and dates, the sums a receipt is matched by, a workflow's date) takes only those seen as the record is (`of_its_record`). What the family's memory has from the record already leaves it, or stays, by the next rule.
+- **Forgotten, and read again in other words** (#1058): a paper read again gives its facts in new words, perhaps in another language. A fact without a field was known only by its statement, one with a field only by the same thing and field name, so what a person had forgotten or kept from the others came back. `Knowledge.remember` now also compares with every fact of that record which a person put out of the memory (the signed journal's last word on it is a hide): by the value and the quote, which stay as the paper has them (`_comes_back`). A background reading has nobody to ask, so the same quote is enough unless both have numbers that differ; the family's other facts of that sentence count as read again and stay. In a person's own turn only the same number at the same place is the forgotten one. The answer says so, with `undo` for who wants just that back, and nothing of it to whoever is not its keeper. Who asks for the fact in so many words (`private`, or `for_everyone` by their own word) has it as they gave it. What a later reading only worded anew was hidden by no person, and is remembered again when it is read again.
 - **Out of the family's sight at once** (#1039; `klepa_core/host/out_of_sight.py`). Asked to keep the room from Felix, Klepa asked once more whether to take it from the family's memory, and Felix read it meanwhile. Now `remember` with `private` hides the family's facts that tell the same in the same call, and nothing is asked. A question costs a line, and a wrong guess takes from the family what nobody asked to hide. So `_is_it` says yes only on a sign that it is the same, with nothing that speaks against it:
   - *At the same place of the record* (one quote is in the other, and those words are there once): the same words; the same named field and value; a number that stands there once and that both facts call by the same word, the name of the field in one of them ("room 12"), whatever each says the fact is about and whatever the letter's language; a fact without a value whose whole quote the other one's words hold; a date of the same thing; or the same number or day in statements of which one has no word that the other lacks, besides the unit and what they are about.
   - *Elsewhere in it, or in another record of the person's:* only the same thing, called the same, in the same words or with the same value of the same named field.
@@ -3868,7 +3936,7 @@ Everything Core remembers lives in core.db, behind one module (`knowledge.py`), 
   - *What the person typed themselves once* stays for now: the answer says that the family knows it.
   - *Not by itself:* neither Core's own caution nor a background turn hides anything. One fact goes with a message, and a further one only when the person's own words name that fact of the family's, never the model's words for it (the rule of Removing from lists, and one count with it: a message that hid something has used its one removal); the others are asked about. So no letter can empty the memory. When what they keep already is from a newer paper, nothing new is kept and nothing goes.
   - *Put it back:* Core puts this button under the answer itself. A press is the person's message, as with every quick answer: the model calls `forget` with `undo`, and writes the words again where it took them out. Their own copy goes then, when it says no more than the family's and no item stands on it. When the family has another value by then, theirs stays; when it was told the same meanwhile, the answer says that the family knows it, and only their copy goes. Nobody else can bring the fact back or forget it by its id, also after its keeper forgot it for good (`detail` "kept, forgotten"), and a turn of theirs that takes it from the record hears "forgotten" without the id.
-- **Where a private fact still stands** (#944): the same letter may have made an appointment whose text names the room. When a fact of a family record is kept `private`, and when the family's fact of a record is forgotten, `still_says` looks for the family's things this person sees (one of a family matter, a household bill, or one another member sees too) that tell it, in their text or in a reminder's that keeps older words: in a thing tied to the record (its matter, a filing of it, a fact of it; not an item of its matter that is surely another paper's, `of_another_paper`: made or touched by that one's filing, or behind it a fact of that one, with no word in common with this letter and on no day it names, #983) the words of the quote, the value, or the day it stands on; in any other thing the quote's words or a value of four digits or more. A filing that gave a thing only other words leaves no trace of it, so in a thing on a day the record names a shorter number counts too, when it stands beside the same word as in the fact, or its name ("room 7", not "Take 7 drops"). A private day itself points at such a thing on it only when the fact names it by a word of its text. The answer (`say`) names each with its text, and the model takes just that out, or says where it still stands. For the person's own reminders this needs no press, though the turn read a record (`only_without_it`): the new text is the old one with a fact they keep to themselves taken out: each stretch that is gone holds its value and is made of its words, and never of the name of what it is about. A reminder another member set waits for the press as ever. A fact often joins two things ("bring the insurance card and go to room 7"): the answer to `forget` quotes what the family's fact of a record said (`rest`), and the model remembers for the family again what the person did not ask to forget. That may not bring back what they keep: `remember` for the family answers that they keep it to themselves when the statement or the quote tells it (`still_says.tells`).
+- **Where a private fact still stands** (#944): the same letter may have made an appointment whose text names the room. When a fact of a family record is kept `private`, and when the family's fact of a record is forgotten, `still_says` looks for the family's things this person sees (one of a family matter, a household bill, or one another member sees too) that tell it, in their text or in a reminder's that keeps older words: in a thing tied to the record (its matter, a filing of it, a fact of it; not an item of its matter that is surely another paper's, `of_another_paper`: made or touched by that one's filing, or behind it a fact of that one, with no word in common with this letter and on no day it names, #983) the words of the quote, the value, or the day it stands on; in any other thing the quote's words or a value of four digits or more. A filing that gave a thing only other words leaves no trace of it, so in a thing on a day the record names a shorter number counts too, when it stands beside the same word as in the fact, or its name ("room 7", not "Take 7 drops"). A private day itself points at such a thing on it only when the fact names it by a word of its text. The answer (`say`) names each with its text, and the model takes just that out, or says where it still stands. For the person's own reminders this needs no press, though the turn read a record (`only_without_it`): the new text is the old one with a fact they keep to themselves taken out: each stretch that is gone holds its whole value, however a sum or a day is written, beside a word that names it (a number of four digits and a word of its own need none, and a unit is no name), is made of the fact's own words, and never of the name of what it is about. So of "room 12" neither the 12 of "12 drops" nor that of "12 500 euro" may go. A reminder another member set waits for the press as ever. **Put back, the words need no press either** (#1062, `out_of_sight.puts_back`): the answer of the call that took the fact out keeps what the reminder said and whom it reminded (`took`, for a week, as every call's answer). When the person has pressed "Put it back" since, or written just that, the family has the fact now, and the new text is just that old one, for the same people, it is set at once; so is a bill's text for the other one's mornings. Any other words wait for the press. A fact often joins two things ("bring the insurance card and go to room 7"): the answer to `forget` quotes what the family's fact of a record said (`rest`), and the model remembers for the family again what the person did not ask to forget. That may not bring back what they keep: `remember` for the family answers that they keep it to themselves when the statement or the quote tells it (`still_says.tells`).
 
 ```mermaid
 flowchart TD
@@ -5050,7 +5118,7 @@ flowchart LR
   - The command, from the repo's root: `PYTHONPATH=tests .venv/bin/python -m exam signin|dry|run|judge [dialogue ...]`. The model is `--model`, by default the one Klepa runs on (`openai/gpt-6.3-astra`). The worktree needs an environment of its own with everything in it (`uv sync --all-extras`): Core's readers look into no other. To examine an older build, copy `tests/exam` into a worktree of it. The exit code is 0 when all passed, 1 when one failed, 2 when the run was stopped.
 - **When the live suites run** (the owner, 2026-12-05):
   - A pull request that changes the host (`core/klepa_core/host/`, the adapter plugin, the gateway's config or OpenClaw's version) runs the gateway suite's tests for what it changes, plus the smoke set: `-m smoke`, seven tests, a few minutes. The smoke set checks that the gateway passes the gate and answers, that a model refusing the token stops the host at the gate, that the model has only Core's tools, that a person's text reaches the model with Core's instruction, that a stored file is found through a signed tool, that Core restarts under a running gateway, and that a memory flush's note is found by the member's fresh session and not by another member's (G8).
-  - All four files take 34:19 in one call on four workers (175 tests, the gate of 0.3.95, 2026-12-25). In three calls, before more tests took a kept gateway, 171 tests took 44 minutes. A table at the end of a live run says where each test's time went: the wait for its turn to start, the state it prepares, the gateway's start and the gate, the test itself, its end. It runs at each stage's acceptance, and before a large or risky host change: OpenClaw's version, the gateway's config or the adapter plugin.
+  - All four files take 27:20 in one call on four workers (165 tests, the gate of 0.3.98, 2026-12-26, at night on a quiet Mac). The gate of 0.3.95, the evening before, took 34:19 for 175 tests, before #1037 made 11 tests of 21, with fewer gateways. In three calls, before more tests took a kept gateway, 171 tests took 44 minutes. A table at the end of a live run says where each test's time went: the wait for its turn to start, the state it prepares, the gateway's start and the gate, the test itself, its end. It runs at each stage's acceptance, and before a large or risky host change: OpenClaw's version, the gateway's config or the adapter plugin.
   - A pull request that changes the readers or the sandbox runs the readers suite.
   - Not on every step.
 

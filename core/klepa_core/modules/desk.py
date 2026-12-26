@@ -478,6 +478,8 @@ class ModuleDesk:
 
     async def _changed(self, request: Request) -> str:
         (module_id,) = request.modules
+        if module_id in BUILTINS:
+            return self._own_changed(module_id, request)
         module = self.store.get(module_id)
         if module is None or (request.action != "remove" and request.person not in self.names):
             return self._say("module_unknown")
@@ -507,6 +509,21 @@ class ModuleDesk:
         text = self._say(f"module_{request.action}", title=module.title, person=self.names[request.person])
         return text + (self._too([there[one] for one in needs]) if request.action == "on" else "")
 
+    def _own_changed(self, entry_id: str, request: Request) -> str:
+        """An entry of Core's own (builtin.py): there is nothing of it to stop or to remove."""
+        if request.action not in ("on", "off") or request.person not in self.names:
+            return self._say("module_unknown")
+        title = self._say(f"module_{entry_id}_title")
+        if request.action == "on":
+            if over := self._over([], [request.person], entry_id):
+                return self._say("module_full", title=title) + "\n" + self._over_lines(over)
+            self.store.give_builtin(entry_id, request.person)
+        else:
+            self.store.take_builtin(entry_id, request.person)
+        self.events.log(f"module_turned_{request.action}", {"module": entry_id, "person": request.person})
+        text = self._say(f"module_{request.action}", title=title, person=self.names[request.person])
+        return text + ("\n" + self._say(f"module_{entry_id}_on") if request.action == "on" else "")
+
     # --- its parts ---
 
     def _installed(self, bundle: Bundle, choice: str, people: Sequence[str], own: bool) -> str:
@@ -535,12 +552,13 @@ class ModuleDesk:
             raise BundleRefused("the folder is of another module")
         return found
 
-    def _over(self, new: Sequence[Installed], people: Iterable[str]) -> dict[str, int]:
-        """Who would pass the budget with `new`, and by how many tokens."""
+    def _over(self, new: Sequence[Installed], people: Iterable[str], entry_id: str | None = None) -> dict[str, int]:
+        """Who would pass the budget with `new`, or with an entry of Core's own, and by how many tokens."""
         over = {}
         for person_id in people:
             modules = {module.id: module for module in (*self.store.of(person_id), *new)}
-            own = [line for one in self.store.builtins_of(person_id) for line in builtin_lines(BUILTINS[one])]
+            entries = {*self.store.builtins_of(person_id), *([] if entry_id is None else [entry_id])}
+            own = [line for one in sorted(entries) for line in builtin_lines(BUILTINS[one])]
             part = modules_part([modules[one] for one in sorted(modules)], own=own)
             more = person_cost(search=person_id in self.searchers, modules=part) - TOKEN_BUDGET
             if more > 0:

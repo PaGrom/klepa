@@ -310,6 +310,12 @@ class ModuleStore:
             "DELETE FROM module_builtin_person WHERE entry_id = ? AND person_id = ?", (entry_id, person_id)
         )
 
+    def builtin_people(self, entry_id: str) -> list[str]:
+        rows = self.conn.execute(
+            "SELECT person_id FROM module_builtin_person WHERE entry_id = ? ORDER BY person_id", (entry_id,)
+        )
+        return [str(row["person_id"]) for row in rows]
+
     def builtins_of(self, person_id: str) -> list[str]:
         rows = self.conn.execute(
             "SELECT entry_id FROM module_builtin_person WHERE person_id = ? ORDER BY entry_id", (person_id,)

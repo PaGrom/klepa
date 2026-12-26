@@ -144,13 +144,21 @@ def _reset(call: Call, row: Mapping[str, Any], timeout: float) -> bool:
 _ONE_AT_A_TIME = threading.Lock()
 
 
-def _delete(call: Call, layout: HostLayout, key: str, *, session: object = None, again: Sequence[float] = ()) -> bool:
+def _delete(
+    call: Call,
+    layout: HostLayout,
+    key: str,
+    *,
+    session: object = None,
+    again: Sequence[float] = (),
+    purge: bool = False,
+) -> bool:
     """Delete one session with its transcript and unlink the archive the gateway names, inside its state folder.
     `session`: its id, so that one made anew meanwhile stays. Core asks as soon as a turn has ended, and the gateway,
     which still puts its run away, answers "still active; try again in a moment" (#803): `again`, the pauses before it
-    is asked again. Other deletes may go in a pause."""
+    is asked again. Other deletes may go in a pause. `purge`: OpenClaw keeps no copy of it either."""
     expected = {"expectedSessionId": session} if isinstance(session, str) else {}
-    params = {"key": key, "deleteTranscript": True} | expected
+    params: dict[str, object] = {"key": key, "purge" if purge else "deleteTranscript": True, **expected}
     begun = time.monotonic()
     for pause in (*again, None):
         try:
@@ -211,6 +219,37 @@ def delete_jobs(call: Call, layout: HostLayout) -> bool:
     """Channel mode (1b-4): delete every background job's session with its transcript, so no job carries an earlier
     one's pages. No reset after it, which would make the session again (proven live). True once none is left."""
     return _delete_listed(call, layout, lambda key: key.startswith(JOB_SESSIONS), again=DELETE_AGAIN_SECONDS)
+
+
+LINK_SESSIONS = "agent:main:klepa-link:"  # turns.link_key: the runs that read a page (#737)
+
+
+def delete_links(
+    call: Call, layout: HostLayout, takes: Callable[[str], bool] = lambda key: True
+) -> tuple[list[int], bool]:
+    """Delete the sessions of runs that read a page: the messages they were for, and whether all of them are gone. For
+    good: of every other deleted session OpenClaw keeps a compressed copy (#702), which is wanted of what the family
+    said, and not of a stranger's page."""
+    gone: list[int] = []
+    try:
+        rows = listed(call)
+    except (rt.HostRuntimeError, OSError):
+        return gone, False
+    complete = True
+    for row in rows:
+        key, session = str(row.get("key", "")), row.get("sessionId")
+        if not key.startswith(LINK_SESSIONS) or not takes(key):
+            continue
+        try:  # the gateway purges none without its id
+            deleted = isinstance(session, str) and _delete(
+                call, layout, key, session=session, again=DELETE_AGAIN_SECONDS, purge=True
+            )
+        except (rt.HostRuntimeError, OSError):
+            deleted = False
+        complete = complete and deleted
+        if deleted and (message := key.removeprefix(LINK_SESSIONS)).isdecimal():
+            gone.append(int(message))
+    return gone, complete
 
 
 PROBE_SESSIONS = (":klepa-probe:", ":klepa-modelprobe:")  # supervisor.Supervisor._issue_probe: the start gate's
