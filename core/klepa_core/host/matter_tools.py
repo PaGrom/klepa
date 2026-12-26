@@ -56,7 +56,7 @@ from ..still_says import lost_just_it, only_without_it
 from ..week import taken_off
 from . import one_space, out_of_sight, tools
 from .messages import session_start
-from .served import clean
+from .served import EXPECTED, clean
 from .tools import REPEAT_SCHEMA, Caller, Tool, ToolBox, ToolRefused, _record
 from .turns import JOB_PREFIX
 
@@ -434,8 +434,13 @@ def item_view(box: ToolBox, caller: Caller, item: sqlite3.Row) -> dict[str, Any]
         (item["id"], item["id"]),
     ).fetchall()
     if rows:
-        view["rows"] = [{"row": f"p{r['id']}", "due_on": r["due_on"], "label": r["label"], "state": r["state"]}
-                        for r in rows]  # fmt: skip
+        guessed = {int(r["id"]) for r in rows if r["state"] == "open" and periods.expected(box.conn, r)}
+        view["rows"] = [
+            {"row": f"p{r['id']}", "expected" if int(r["id"]) in guessed else "due_on": r["due_on"],
+             "label": r["label"], "state": r["state"]} for r in rows
+        ]  # fmt: skip
+        if following is not None and following.isoformat() in {r["cycle"] for r in rows if int(r["id"]) in guessed}:
+            view["next"] = None  # it stands in rows, as what it is
         for doubt in payments.doubts(box.conn, [int(r["id"]) for r in rows]):  # #851
             if doubt["record_space"] not in caller.spaces:
                 continue
@@ -483,6 +488,15 @@ def _matter_row(box: ToolBox, caller: Caller, value: object) -> sqlite3.Row:
 
 
 def _matters(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
+    answer = _looked_up(box, caller, params)
+    shown = [answer["matter"]] if "matter" in answer else answer.get("matters", answer.get("from_documents", []))
+    items = [item for each in shown for item in each["items"]] + answer.get("loose", [])
+    if any("expected" in row for item in items for row in item.get("rows", ())):
+        answer["say"] = EXPECTED  # once, however many bills (#1046)
+    return answer
+
+
+def _looked_up(box: ToolBox, caller: Caller, params: dict[str, Any]) -> dict[str, Any]:
     _reminders(box)
     if "id" in params:
         return {"matter": _matter_view(box, caller, _matter_row(box, caller, params["id"]), None)}
@@ -3364,7 +3378,13 @@ def _paid_before(box: ToolBox, caller: Caller, item: sqlite3.Row, oldest: sqlite
     }  # fmt: skip
     if who in reminders.members:
         answer["by"] = _by_whom(box, caller, who)
-    return answer | ({} if oldest is None else {"next": {"row": f"p{oldest['id']}", "due_on": str(oldest["due_on"])}})
+    if oldest is None:
+        return answer
+    ahead = box.conn.execute("SELECT * FROM due_period WHERE id = ?", (oldest["id"],)).fetchone()
+    if not periods.expected(box.conn, ahead):
+        return answer | {"next": {"row": f"p{oldest['id']}", "due_on": str(oldest["due_on"])}}
+    return answer | {"next": {"row": f"p{oldest['id']}", "expected": str(oldest["due_on"])},
+                     "say": f"{SAID_PAID_BEFORE}. {EXPECTED}"}  # fmt: skip
 
 
 def _which_hours(params: Mapping[str, Any], undo: bool) -> str | None:
@@ -3474,11 +3494,13 @@ def _done(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         answer["say"] = SAID_DONE_ITEM + SAID_NEXT_OPEN
     if oldest is not None:
         answer["closed"] = f"p{oldest['id']}"
+        soon = (_reminders(box).zone_now().date() + timedelta(days=LEAD_DAYS)).isoformat()
         answer["open"] = [
-            f"p{period[0]}"
+            f"p{period['id']}"
             for period in box.conn.execute(
-                "SELECT id FROM due_period WHERE item_id = ? AND state = 'open' ORDER BY due_on, cycle", (row["id"],)
-            )
+                "SELECT * FROM due_period WHERE item_id = ? AND state = 'open' ORDER BY due_on, cycle", (row["id"],)
+            ).fetchall()
+            if period["due_on"] <= soon or not periods.expected(box.conn, period)  # a guess ahead is not still open
         ]
         answer["say"] = SAID_PAID_OLDEST
     if status == "done" and not named:

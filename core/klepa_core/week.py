@@ -30,6 +30,7 @@ from .gatekeeper.outbox import Outbox
 from .host.served import clean
 from .locale import Locale
 from .nudges import KEPT
+from .periods import expected
 from .recurrence import OFTEN_DAYS, Rule, in_quiet_hours, occurrences, often, place
 
 MODES = ("on", "off", "skip_empty")
@@ -60,6 +61,7 @@ class WeekItem:
     times: tuple[str, ...] = ()  # an often item's times of day (a course's, R3.2)
     daily: bool = False  # an often item that comes every day
     weekdays: tuple[int, ...] = ()  # a weekly item listed once: its days, 0 (Monday) to 6 (#608)
+    expected: bool = False  # a bill's day that only the repeat gives (#1046)
 
     def as_data(self) -> dict[str, object]:
         return {
@@ -72,6 +74,7 @@ class WeekItem:
             "times": list(self.times),
             "daily": self.daily,
             "weekdays": [_WEEKDAYS[day] for day in self.weekdays],  # by name: the week tool shows them as they are
+            **({"expected": True} if self.expected else {}),
         }
 
     @staticmethod
@@ -87,6 +90,7 @@ class WeekItem:
             tuple(str(each) for each in _listed(data.get("times"))),
             bool(data.get("daily", False)),
             tuple(_WEEKDAYS.index(str(each)) for each in _listed(data.get("weekdays")) if str(each) in _WEEKDAYS),
+            bool(data.get("expected", False)),
         )
 
 
@@ -250,10 +254,11 @@ class Week:
         ).fetchall():
             day = date.fromisoformat(str(row["due_on"]))
             named = f"{text} ({clean(str(row['label']))})" if row["label"] else text
+            guessed = expected(self.conn, row)
             if day >= start:
-                found.append(WeekItem(f"p{row['id']}", "due", day, None, named))
+                found.append(WeekItem(f"p{row['id']}", "due", day, None, named, expected=guessed))
             elif left:
-                found.append(WeekItem(f"lp{row['id']}", "left", day, None, named))
+                found.append(WeekItem(f"lp{row['id']}", "left", day, None, named, expected=guessed))
         return found
 
     def _days(self, rule: Rule | None, first: date, start: date, end: date, last: date | None) -> list[date]:
@@ -357,7 +362,7 @@ class Week:
             return f"{line} — {when}" if when else line
         text = f"{item.text} — {item.until.strftime('%d.%m')}" if item.until is not None else item.text  # a span
         if item.kind == "due":
-            return self.locale.text("week_deadline").format(text=text)
+            return self.locale.text("week_expected" if item.expected else "week_deadline").format(text=text)
         return f"{item.time} · {text}" if item.time else text
 
     # ---- the person's choice -----------------------------------------------------------------------------------------
@@ -472,6 +477,10 @@ class Week:
                     parts.append(item.time)
                 if item.until is not None:
                     parts.append(f"until {item.until.isoformat()}")
+                if item.expected:
+                    parts.append(
+                        "usually comes about that day, and no paper for it has come yet: say it so, not as due"
+                    )
             parts.append(item.text)
             lines.append("- " + " | ".join(" ".join(clean(part).split()) for part in parts))
         head = (

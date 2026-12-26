@@ -43,6 +43,11 @@ SAID_SETTLED = (
     "or a document says; they tell nothing of another day or thing, and what is under open or items is still to pay or "
     "do"
 )
+# #1046: Core's own guess was said as if a bill had named the day
+EXPECTED = (
+    'expected is a day worked out from the repeat: no paper or person gave it. Say it as usual or likely ("it usually '
+    'comes at the end of January"), never as due or scheduled'
+)
 _DONE = "done"
 # A mark's brackets and the ones that look like them: no text may hold any of them.
 _BRACKETS = str.maketrans({OPEN: "[", CLOSE: "]", "\u301a": "[", "\u301b": "]"})

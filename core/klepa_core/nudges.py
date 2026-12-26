@@ -24,7 +24,7 @@ from .events import EventLog
 from .gatekeeper.outbox import Outbox
 from .host.served import clean
 from .locale import Locale
-from .periods import end_day
+from .periods import end_day, expected
 from .recurrence import in_quiet_hours
 from .reminders import Reminders
 
@@ -143,7 +143,10 @@ class Nudges:
         return line if doubt is None else f"{line}\n{doubt['question']}"
 
     def _period(self, row: sqlite3.Row) -> str:
-        return str(row["label"] or f"{date.fromisoformat(str(row['due_on'])):%d.%m}")
+        day = date.fromisoformat(str(row["due_on"]))
+        if not row["label"] and expected(self.conn, row):  # #1046: its month, not a day nobody gave
+            return self.locale.text("month_names").split(",")[day.month - 1].strip()
+        return str(row["label"] or f"{day:%d.%m}")
 
     def _fitted(self, bills: list[str]) -> str:
         """Core's own text: the header and a line per bill, as many as one message holds."""
@@ -179,8 +182,11 @@ class Nudges:
                 when = "due today" if due == today else (
                     f"due in {(due - today).days} days" if due > today else f"{(today - due).days} days late"
                 )  # fmt: skip
-                parts = [f"n{line['id']}", str(line["text"]), str(period["label"] or due.isoformat()),
-                         f"due {due.isoformat()}", when]  # fmt: skip
+                named, days = due.isoformat(), [f"due {due.isoformat()}", when]
+                if expected(self.conn, period):  # #1046
+                    named = f"{due:%B}"
+                    days = [f"usually comes about {due.isoformat()}, and no paper for it has come yet"]
+                parts = [f"n{line['id']}", str(line["text"]), str(period["label"] or named), *days]
                 if doubt is not None and int(doubt["row_id"]) == int(ident):
                     parts.append(f"maybe paid: {doubt['question']}")
                 lines.append("- " + " | ".join(" ".join(clean(part).split()) for part in parts))

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 import time
 from collections import Counter
@@ -18,6 +19,7 @@ from zoneinfo import ZoneInfo
 from .db import transaction
 from .host.served import clean
 from .knowledge import of_its_record
+from .locale import repeat_words
 from .matters import came_at, close_past, done_row, item_visible
 from .recurrence import Rule, next_occurrence, occurrences, place
 from .still_says import of_another_paper
@@ -412,6 +414,25 @@ def said_since(conn: sqlite3.Connection, period: sqlite3.Row, came: float) -> st
         (period["id"],),
     ).fetchall()
     return "paper" if any(came < came_at(conn, str(record)) for (record,) in gave) else None
+
+
+def expected(conn: sqlite3.Connection, period: sqlite3.Row) -> bool:
+    """#1046: whether the day of a bill's period is Core's own guess from the repeat: no paper gave the period, no
+    person set or changed the bill, and no paper of it says that its day comes back. The quote has to say it: a fact of
+    a bill's day may be marked as repeating without it. In doubt it is a guess, which is never untrue."""
+    if period["made_by"] != "rule":
+        return False
+    item = conn.execute("SELECT source, person_at FROM item WHERE id = ?", (period["item_id"],)).fetchone()
+    if item is None or item["source"] != "document" or item["person_at"] is not None:
+        return False
+    quotes = conn.execute(
+        "SELECT quote FROM fact WHERE source_evidence_id IN (SELECT f.evidence_id FROM filing_effect e "
+        "JOIN filing f ON f.extraction_id = e.filing_id WHERE e.item_id = ?) AND field_kind LIKE 'date%' "
+        "AND superseded_by IS NULL",
+        (period["item_id"],),
+    ).fetchall()
+    said = [" ".join(str(row["quote"]).casefold().split()) for row in quotes]
+    return not any(re.search(rf"(?<!\w){re.escape(words)}(?!\w)", one) for one in said for words in repeat_words())
 
 
 def _place(

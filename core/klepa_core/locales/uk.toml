@@ -109,6 +109,7 @@ week_empty = "🗓 На цьому тижні нічого не запланов
 week_left_head = "Ще не зроблено:"
 week_weekdays = "Понеділок, Вівторок, Середа, Четвер, Пʼятниця, Субота, Неділя"
 week_deadline = "📄 Термін: {text}"
+week_expected = "📄 Зазвичай приходить близько цього дня: {text}"
 summary_every_day = "Щодня: {text}"
 summary_every_day_until = "Щодня до {end}: {text}"
 summary_often = "Регулярно: {text}"
@@ -620,6 +621,11 @@ service_mark = "🔧 Система · "
 # Words that name no thing: glue, days, and what every request or item is about. A person who says only these named
 # none of their items, so a removal of several does not follow (#653).
 [common]
+# how a paper says that its day comes back (#1046)
+repeats = [
+    "кожен місяць", "кожного місяця", "щомісяця", "щомісячно", "кожен рік", "кожного року", "щороку", "щорічно",
+    "кожен квартал", "кожного кварталу", "щокварталу", "щоквартально",
+]
 words = [
     "або", "але", "багато", "без", "був", "будь", "була", "були", "було", "бути", "вам", "вас", "ввечері", "весь",
     "вечором", "вечір", "вже", "видали", "видалити", "вихідні", "вона", "вони", "вранці", "все", "всього", "всю",
