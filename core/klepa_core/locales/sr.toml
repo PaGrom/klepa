@@ -742,7 +742,25 @@ his = [
 hides = [
     "sakrio", "sakrila", "sakrili", "kupio", "kupila", "kupili", "naručio", "naručila", "narucio", "narucila",
     "spakovala", "spakovao", "сакрио", "сакрила", "сакрили", "купио", "купила", "купили", "наручио", "наручила",
-    "спаковала", "спаковао",
+    "спаковала", "спаковао", "sakriven", "sakrivena", "sakriveno", "sakriveni", "kupljen", "kupljena", "kupljeno",
+    "kupljeni", "naručen", "naručena", "naručeno", "сакривен", "сакривена", "сакривено", "сакривени", "купљен",
+    "купљена", "купљено", "купљени", "наручен", "наручена", "наручено",
+]
+around = [
+    "već", "vec", "još", "sada", "uskoro", "sutra", "danas", "juče", "juce", "će", "ce", "biće", "sam", "smo", "je",
+    "su", "se", "da", "zapamti", "taj", "ta", "to", "ovaj", "nov", "nova", "novi", "mi", "nam", "nije", "већ", "још",
+    "сада", "ускоро", "сутра", "данас", "јуче", "ће", "биће", "сам", "смо", "је", "су", "се", "да", "запамти", "тај",
+    "та", "то", "овај", "нов", "нова", "нови", "ми", "нам", "није",
+]
+places = [
+    "u", "na", "pod", "iza", "kod", "blizu", "ispod", "iznad", "у", "на", "под", "иза", "код", "близу", "испод",
+    "изнад",
+]
+comes = [
+    "leži", "lezi", "leže", "stoji", "stoje", "stiže", "stize", "stigao", "stigla", "stiglo", "stigli", "dolazi",
+    "dolaze", "došao", "dosao", "došla", "dosla", "došlo", "doslo", "donose", "doneli", "isporučuju", "isporučen",
+    "isporučena", "лежи", "леже", "стоји", "стоје", "стиже", "стигао", "стигла", "стигло", "стигли", "долази",
+    "долазе", "дошао", "дошла", "дошло", "доносе", "донели",
 ]
 may_be_gift = []
 after_gift = []

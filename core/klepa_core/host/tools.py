@@ -53,9 +53,8 @@ from ..still_says import (
     says_more,
     still_says,
     tells,
-    tells_of,
     theirs_word_for_word,
-    what_is_given,
+    where_it_is,
 )
 from ..week import Week, WeekRefused
 from ..workflows import STEP_KINDS
@@ -1161,10 +1160,9 @@ def _of_what_they_give(box: ToolBox, caller: Caller, params: dict[str, Any]) -> 
     """#1073: a fact tells of a thing this person has said they give another member, "the ring is in the cellar", and it
     is not given yet: until the birthday it is for, or for a time."""
     knowledge, speaker, names = _memory(box), box.names.get(caller.person_id, ""), box.names.values()
-    text = f"{params['statement']}\n{params.get('about') or ''}"
     today = datetime.fromtimestamp(box.clock(), knowledge.zone).date()
     for row in knowledge.kept_since(caller.person_id, box.clock() - timedelta(days=366).total_seconds()):
-        if not tells_of(text, what_is_given(row["quote"], speaker, names), names):
+        if not where_it_is(params["statement"], params["quote"], row["quote"], speaker, names):
             continue
         told, said = (
             datetime.fromtimestamp(row["created_at"], knowledge.zone).date(),

@@ -160,20 +160,32 @@ def test_a_birthday_filed_under_another_name(home):
     assert then(home)["space"] == "personal"
 
 
-@pytest.mark.parametrize(("what", "space"), [("service", "shared"), ("repair", "personal"), ("car", "personal")])
-def test_a_familys_day_is_corrected_for_the_family(home, what, space):
-    """Another field of it is news, and so is the same one of another thing."""
-
-    def service(day):
-        words = f"he bike service is on {day} May"
-        return {"statement": "T" + words, "quote": "t" + words, "about": "bike", "field": "date", "what": "service",
-                "value": f"--05-0{day}"}  # fmt: skip
-
-    turn(home, OWNER, "run-0", service(5)["quote"], 9)
-    call(home, "remember", service(5) | ({"about": "car"} if what == "car" else {}), run_id="run-0")
+@pytest.mark.parametrize(("known", "space"), [("bike", "shared"), ("car", "personal"), ("bike's colour", "personal")])
+def test_a_place_the_family_has_is_corrected_for_the_family(home, known, space):
+    """And that they know where the car is, or something else of the bike, says nothing of its place."""
+    place = {"about": "bike", "field": "other", "what": "storage location"}
+    old = {"statement": f"The {known} is in the garage", "quote": f"the {known} is in the garage", "value": "garage"}
+    turn(home, OWNER, "run-0", old["quote"], 9)
+    call(home, "remember", place | old | {"about": known}, run_id="run-0")
+    if known == "bike's colour":
+        home[0].conn.execute("UPDATE entity SET name = 'bike'")
+        home[0].conn.execute("UPDATE fact SET field_kind = 'other:colour'")
     bike = {"statement": "Nora is giving Felix a bike", "quote": "I am giving Felix a bike"}
     given(home, 1, "I am giving Felix a bike", bike)
-    assert then(home, service(6) | {"what": "service" if what == "car" else what})["space"] == space
+    new = {"statement": "The bike is in the cellar", "quote": "the bike is in the cellar", "value": "cellar"}
+    assert then(home, place | new)["space"] == space
+
+
+def test_a_ring_of_their_own_is_no_present(home):
+    given(home)
+    own = {"statement": "Nora's ring is in the cellar", "quote": "my ring is in the cellar"}
+    assert then(home, own)["space"] == "shared"
+
+
+def test_what_else_is_told_of_the_thing_is_the_familys(home):
+    given(home)
+    price = {"statement": "The ring is made of gold", "quote": "the ring is made of gold"}
+    assert then(home, price)["space"] == "shared"
 
 
 def test_a_birthday_nobody_told_the_family_of(home):

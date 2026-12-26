@@ -668,6 +668,15 @@ kin = [
 whom = []
 his = ["his", "her", "their"]
 hides = ["hid", "hidden", "bought", "ordered", "wrapped", "packed"]
+around = [
+    "the", "this", "that", "has", "have", "had", "will", "been", "being", "be", "should", "already", "now", "soon",
+    "finally", "still", "just", "also", "only", "today", "tomorrow", "yesterday", "new", "remember", "please", "not",
+]
+places = ["in", "on", "under", "behind", "at", "inside", "beneath", "near", "beside", "above"]
+comes = [
+    "comes", "come", "coming", "came", "arrives", "arrive", "arriving", "arrived", "delivered", "lies", "lying",
+    "kept", "stored",
+]
 may_be_gift = ["present", "presents"]
 after_gift = [
     "is", "are", "was", "were", "'s", "from", "in", "on", "under", "behind", "at", "inside", "for", "with", "to",

@@ -364,9 +364,66 @@ def what_is_given(said: str, speaker: str, names: Collection[str]) -> set[str]:
     return things
 
 
-def tells_of(text: str, things: Collection[str], names: Collection[str]) -> bool:
-    """Whether a text names one of these things."""
-    return any(_one_word(low, thing) for _, low in _telling(text, names) for thing in things)
+def where_it_is(text: str, quote: str, given: str, speaker: str, names: Collection[str]) -> bool:
+    """#1073: whether a text tells of a thing its speaker gives ("I am giving Felix a red bike") where it is, that it
+    comes or has come, or that it was bought or hidden: "the red bike is in the cellar", "I hid the bike". Not where the
+    thing is a part of another's name ("the phone bill", "Olga's bike"), nor what else is told of it: in doubt the
+    text is the family's."""
+    things = what_is_given(given, speaker, names)
+    if not things:
+        return False
+    its = {normalize(word) for word in _WORD.findall(given)}
+    mine = own_words("me") - own_words("i") - own_words("around")
+    said = [low for low, _ in _words(quote)]  # "my bike": the speaker's own
+    theirs = any(one in mine and any(_one_word(low, thing) for low in said[at + 1 : at + 3] for thing in things)
+                 for at, one in enumerate(said))  # fmt: skip
+    return any(_told_where(sentence, things, its, theirs, speaker, names) for sentence in _sentences(text))
+
+
+def _told_where(
+    sentence: str, things: set[str], its: set[str], theirs: bool, speaker: str, names: Collection[str]
+) -> bool:
+    words = [word for _, word in _words(sentence)]
+    low = [normalize(word) for word in words]
+    named = {at: called(word, speaker) for at, word in enumerate(words) if any(called(word, name) for name in names)}
+    places, verbs = own_words("places"), own_words("comes") | own_words("hides")
+    small = own_words("around") | own_words("links") | own_words("i")
+    when = weekday_words() | month_words().keys()
+    whose = (own_words("me") | own_words("you")) - small  # "your ring", "Nora's ring": any thing is called so
+
+    def follows(at: int) -> bool:
+        """What stands after the thing says where it is, or that it comes, is bought or hidden."""
+        while at < len(low):
+            if low[at] in verbs:
+                return True
+            if low[at] in places:
+                rest = next((one for one in range(at + 1, len(low)) if low[one] not in small), None)
+                if rest is None or not (low[rest] in when or low[rest][0].isdigit()):
+                    return rest is not None
+                at = rest  # "on Friday"
+            elif low[at] not in small:
+                return False
+            at += 1
+        return False
+
+    for at, word in enumerate(low):
+        if not any(_one_word(word, thing) for thing in things):
+            continue
+        start = at
+        while start and start - 1 not in named and low[start - 1] in its | small:  # "the red bike"
+            start -= 1
+        if start and not theirs and (low[start - 1] in whose or (named.get(start - 1) and low[start] == "'s")):
+            start -= 1
+        if own_words("others") & set(low[:start]) or not all(named[one] for one in named if one < at):
+            continue  # "he hid the ring", "Olga's ring"
+        end = at + 1
+        if low[end : end + 1] and low[end] in own_words("to") and low[end + 1 : end + 2] and low[end + 1] in its:
+            end += 2  # "the ring for Felix"
+        if start == 0 and follows(end):
+            return True
+        if start and low[start - 1] in verbs and (end == len(low) or low[end] in small | places | when):
+            return True
+    return False
 
 
 def _sentences(text: str) -> list[str]:

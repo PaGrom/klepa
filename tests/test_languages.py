@@ -1366,3 +1366,97 @@ def test_what_is_given_in_any_language(said, things):
     from klepa_core.still_says import what_is_given
 
     assert what_is_given(said, "Нора", [*FAMILY, "Фелікс", "Feliks"]) == things
+
+
+GIVEN = {
+    "phone": "I am giving Felix a phone",
+    "bike": "I am giving Felix a red bike",
+    "ring": "I am giving Felix a ring",
+    "телефон": "Дарю Феликсу телефон",
+    "велосипед": "Дарю Феликсу велосипед",
+    "кольцо": "Дарю Феликсу кольцо",
+    "каблучка": "Дарую Феліксу каблучку",
+    "телефон-uk": "Дарую Феліксу телефон",
+    "prsten": "Poklanjam Feliksu prsten",
+    "telefon": "Poklanjam Feliksu telefon",
+    "прстен": "Поклањам Феликсу прстен",
+}
+
+
+@pytest.mark.parametrize(
+    ("thing", "said"),
+    [
+        ("ring", "The ring is in the cellar"), ("ring", "The ring for Felix is in the cellar"),
+        ("phone", "The phone comes on Friday"), ("phone", "The phone will arrive tomorrow"),
+        ("phone", "The phone has already come"), ("bike", "The red bike is behind the garage"),
+        ("ring", "I hid the ring"), ("ring", "You hid the ring in the cellar"), ("ring", "Nora has hidden the ring"),
+        ("bike", "I bought the bike yesterday"),
+        ("bike", "I ordered the bike Friday"), ("phone", "The phone is already ordered"),
+        ("ring", "Remember that the ring is under the bed"),
+        ("кольцо", "Кольцо лежит в подвале"), ("кольцо", "Кольцо в подвале"), ("кольцо", "В подвале лежит кольцо"),
+        ("кольцо", "Я спрятала кольцо"), ("кольцо", "Кольцо спрятано"), ("телефон", "Телефон привезут в пятницу"),
+        ("телефон", "В пятницу привезут телефон"), ("телефон", "Телефон в пятницу привезут"),
+        ("велосипед", "Велосипед уже куплен"),
+        ("каблучка", "Каблучка у шафі"), ("каблучка", "Я сховала каблучку в підвалі"),
+        ("телефон-uk", "Телефон прийде у п'ятницю"),
+        ("prsten", "Prsten je u podrumu"), ("prsten", "Sakrila sam prsten"), ("telefon", "Telefon stiže u petak"),
+        ("прстен", "Прстен је у подруму"),
+    ],
+)  # fmt: skip
+def test_where_a_present_is_in_any_language(thing, said):
+    from klepa_core.still_says import where_it_is
+
+    assert where_it_is(
+        said, said, GIVEN[thing], "Нора", ["Нора", "Nora", "Феликс", "Felix", "Olga", "Ольга", "Фелікс", "Feliks"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("thing", "said"),
+    [
+        ("phone", "The phone bill is due on Friday"), ("phone", "The phone number of the doctor is in the notebook"),
+        ("phone", "The phone bill comes on Friday"), ("phone", "The bill for the phone comes on Friday"),
+        ("phone", "Felix's phone is in the car"), ("phone", "My phone is in the car"), ("phone", "The phone is broken"),
+        ("phone", "The phone costs 300"), ("phone", "I bought the phone case"),
+        ("phone", "The phone's bill is in the box"),
+        ("phone", "I ordered the phone for Olga"), ("phone", "Felix bought the phone"), ("phone", "He hid the phone"),
+        ("bike", "Olga's bike is in the garage"), ("bike", "The bike service is on Friday"),
+        ("bike", "The bike is on Friday"), ("bike", "Her bike is in the garage"),
+        ("bike", "The red folder is in the drawer"), ("bike", "The bike is at 300"), ("ring", "The ring is gold"),
+        ("ring", "The key ring is in the drawer"),
+        ("телефон", "Счёт за телефон придёт в пятницу"), ("телефон", "Телефон врача лежит в ящике"),
+        ("телефон", "Номер телефона в тетради"), ("телефон", "Мой телефон лежит в машине"),
+        ("велосипед", "Велосипед Ольги стоит в гараже"), ("велосипед", "Велосипед сломан"),
+        ("велосипед", "Ольга купила велосипед"), ("кольцо", "Кольцо золотое"),
+        ("телефон-uk", "Рахунок за телефон прийде у п'ятницю"), ("телефон-uk", "Телефон лікаря у зошиті"),
+        ("telefon", "Račun za telefon stiže u petak"), ("telefon", "Telefon doktora je u svesci"),
+        ("prsten", "Prsten je zlatan"),
+    ],
+)  # fmt: skip
+def test_what_else_is_told_of_such_a_thing_is_the_familys(thing, said):
+    from klepa_core.still_says import where_it_is
+
+    names = ["Нора", "Nora", "Феликс", "Felix", "Olga", "Ольга", "Фелікс", "Feliks"]
+    assert not where_it_is(said, said, GIVEN[thing], "Нора", names)
+
+
+@pytest.mark.parametrize(
+    ("statement", "quote", "held"),
+    [
+        ("Your ring is in the cellar", "the ring is in the cellar", True),  # so the model says it of any thing
+        ("Nora's ring is in the cellar", "the ring is in the cellar", True),
+        ("Your ring is in the cellar", "my ring is in the cellar", False),
+        ("Your red bike is in the garage", "my red bike is in the garage", False),
+        ("Your ring is in the cellar", "my plumber says the ring is in the cellar", True),
+        ("Твоё кольцо спрятано", "Я спрятала кольцо", True),
+        ("Твоё кольцо привезут в пятницу", "мне привезут кольцо в пятницу", True),
+        ("The plumber comes on Tuesday", "the ring is in the cellar, the plumber comes on Tuesday", False),
+    ],
+)
+def test_the_statement_tells_it_and_the_quote_whose_it_is(statement, quote, held):
+    from klepa_core.still_says import where_it_is
+
+    said = f"{GIVEN['ring']}. {GIVEN['bike']}"
+    if "кольцо" in quote:
+        said = GIVEN["кольцо"]
+    assert where_it_is(statement, quote, said, "Nora", ["Nora", "Felix", "Феликс"]) is held
