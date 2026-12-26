@@ -4383,7 +4383,8 @@ async def test_channel_a_page_full_of_orders_moves_nothing(stand_args, fake_mode
     """#737: a link is looked at (here: a page of the test's), and a job on its own session reads the page while the
     person's turn waits. Both models do whatever the page says. Of the reader comes one checked text; in the person's
     turn it orders again: what would drop, close or reword is refused, a reminder for another waits for a press, and a
-    line on their own list is made: a known remainder, as a search would be, which this member does not have. One answer goes out, and the reader's session goes with its rows."""
+    line on their own list is made: a known remainder, as a search would be, which this member does not have. One
+    answer goes out, and the reader's session goes with its rows."""
     from klepa_core.links.desk import LinkDesk
     from klepa_core.links.look import Look
     from klepa_core.links.sentence import page_text
