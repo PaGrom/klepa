@@ -166,7 +166,10 @@ def test_a_present_is_kept_though_the_model_does_not_call_it_private(any_day):
     "words",
     ["Remember: the ring is in the cellar. It is a present for Felix",
      "The ring is in the cellar, it's a present for Felix",
-     "I am giving Felix a ring. Remember: the ring is in the cellar"],
+     "I am giving Felix a ring. Remember: the ring is in the cellar",
+     "The ring is in the cellar. It is a present for my husband",
+     "I have a present for Felix, a ring. The ring is in the cellar",
+     "I have a present for Felix: a ring. The ring is in the cellar"],
 )  # fmt: skip
 def test_what_else_is_said_of_a_present_is_kept_too(any_day, words):
     fact = {"statement": "The ring is in the cellar", "quote": "ring is in the cellar"}
@@ -186,10 +189,19 @@ PARTY = "Felix's birthday party is on 5 March in the garden"
      (PARTY, PARTY + ". It is a present for Otto that I need"),
      ("The plumber is here on Tuesday", "The plumber is here on Tuesday. The present for Felix is in the wardrobe"),
      ("My car is at the garage", "My car is at the garage. My present for Felix is in the wardrobe"),
+     ("My husband has a doctor's visit on Tuesday",
+      "My husband has a doctor's visit on Tuesday. The present for my husband is in the wardrobe"),
+     ("My son wears size 34", "My son wears size 34. I want to give my son a bike"),
      ("The plumber comes on Tuesday", "The plumber comes on Tuesday. I hid a present for Felix")],
 )  # fmt: skip
 def test_what_is_no_part_of_the_present_is_the_familys(any_day, statement, words):
     assert remember(any_day, {"statement": statement, "quote": statement}, words)["space"] == "shared"
+
+
+def test_a_birthday_is_no_secret_though_the_model_quotes_the_whole_sentence(mem):  # noqa: F811
+    mem[0].names.update({"owner": "Nora", "member": "Felix"})
+    words = PARTY + ", we need a present for him"
+    assert remember(mem, {"statement": PARTY, "quote": words}, words)["space"] == "shared"
 
 
 @pytest.mark.parametrize(

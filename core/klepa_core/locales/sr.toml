@@ -706,7 +706,7 @@ others = [
     "његов", "његова", "његово", "њен", "њена", "њено", "њихов", "њихова",
 ]
 i = ["ja", "ја"]
-it = ["to je", "ovo je", "то је", "ово је"]
+it = ["to je", "ovo je", "то је", "ово је", "ga", "ih", "га", "их"]
 gift = [
     "poklon", "poklona", "poklonu", "poklonom", "pokloni", "poklone", "поклон", "поклона", "поклону", "поклоном",
     "поклони", "поклоне",
@@ -719,11 +719,14 @@ gives = [
     "poklanjam", "poklanjamo", "pokloniti", "poklonim", "poklonimo", "pokloniću", "poklonićemo", "poklonicu",
     "poklonicemo", "поклањам", "поклањамо", "поклонити", "поклоним", "поклонимо", "поклонићу", "поклонићемо",
 ]
+a = []
+feast = []
 no_gift = []
 to = ["za", "за"]
+from = ["od", "од"]
 kin = [
     "muža", "ženu", "sina", "ćerku", "mamu", "tatu", "brata", "sestru", "decu", "njega", "nju", "njih", "muza", "zenu",
-    "cerku", "мужа", "жену", "сина", "ћерку", "маму", "тату", "брата", "сестру", "децу", "њега", "њу", "њиh",
+    "cerku", "мужа", "жену", "сина", "ћерку", "маму", "тату", "брата", "сестру", "децу", "њега", "њу", "њих",
 ]
 whom = [
     "mužu", "ženi", "sinu", "ćerki", "mami", "tati", "bratu", "sestri", "deci", "mu", "joj", "njemu", "njoj", "muzu",

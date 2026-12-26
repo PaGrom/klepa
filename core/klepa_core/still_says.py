@@ -288,32 +288,35 @@ def keeps_it_to_themselves(said: str) -> bool:
     )
 
 
-def of_a_present(fact: Said, about: str | None, said: str, speaker: str, names: Collection[str]) -> bool:
+def of_a_present(statement: str, about: str | None, said: str, speaker: str, names: Collection[str]) -> bool:
     """#1034: whether a fact out of what somebody said tells of a present or a surprise they have for another member:
     what the family has been told of one cannot be taken back. It does when it says so itself, or shares a telling word
     with the words that do ("I am giving Felix a ring", "the ring is in the cellar"), or when these only point at it
-    ("The ring is in the cellar. It is a present for Felix"). What else was said is no part of it."""
+    ("The ring is in the cellar. It is a present for Felix"). What else was said is no part of it. Its quote is not
+    asked: it may be the whole of "Felix's party is on 5 March, we need a present for him"."""
     another = [name for name in names if not called(name, speaker)]
-    if any(_a_present(one, another) for text in (fact.statement, fact.quote) for one in _sentences(text)):
+    if any(_a_present(sentence, another) for sentence in _sentences(statement)):
         return True
     phrases = own_words("gives") | own_words("it")
     small = {low for one in phrases for low, _ in _words(one)}.union(
-        *map(own_words, ("gift", "surprise", "links", "me", "you", "others", "not"))
+        *map(own_words, ("gift", "surprise", "links", "me", "you", "others", "not", "kin", "whom"))
     )
 
     def telling(text: str) -> set[str]:
         return {low for _, low in _telling(text, names) if not low.startswith(tuple(birth_words()))} - small
 
-    of_fact = telling(f"{fact.statement}\n{about or ''}\n{fact.quote}")
+    of_fact = telling(f"{statement}\n{about or ''}")
     before = ""
     for sentence in _sentences(said):
         if (found := _a_present(sentence, another)) is not None:
-            start, end = found
-            start = sentence.rfind(",", 0, start) + 1
-            end = len(sentence) if (comma := sentence.find(",", end)) < 0 else comma
-            of_it = telling(sentence[start:end])
-            if not of_it and is_private_caption(sentence[start:end], tuple(own_words("it"))):
+            start = max(sentence.rfind(",", 0, found[0]), sentence.rfind(":", 0, found[0])) + 1
+            part, *after = re.split(r"[,:]", sentence[found[1] :])
+            its = sentence[start : found[1]] + part
+            of_it = telling(its)
+            if not of_it and is_private_caption(its, tuple(own_words("it"))):
                 of_it = telling(sentence[:start] or before)
+            if after and len(_words(after[0])) <= 3:  # "a present for Felix, a ring"
+                of_it |= telling(after[0])
             if any(_one_word(one, other) for one in of_it for other in of_fact):
                 return True
         before = sentence
@@ -321,32 +324,54 @@ def of_a_present(fact: Said, about: str | None, said: str, speaker: str, names: 
 
 
 def _sentences(text: str) -> list[str]:
-    parts = re.split(r"[.!?:;\u2026\n]+", text.replace("\u2019", "'"))
-    return [part for part in parts if part.strip()]
+    return [part for part in re.split(r"[.!?;\u2026\n]+", text.replace("\u2019", "'")) if part.strip()]
 
 
 def _a_present(sentence: str, another: Collection[str]) -> tuple[int, int] | None:
-    """Where a sentence says that its speaker has a present or a surprise for one of these, or for their own husband:
-    a word for it and whom it is for ("for Felix", "Felix's", a dative), or "I give" and whom."""
+    """Where a sentence says that its speaker has a present or a surprise for one of these, or for a husband, a child:
+    a word for it and beside it whom it is for ("for Felix", "Felix's", a dative), or "I give" and whom."""
     for phrase in own_words("no_gift"):  # "a gift card", "I will give him a lift"
         sentence = re.sub(rf"(?<!\w){re.escape(phrase)}(?!\w)", lambda found: " " * len(found[0]), sentence, flags=re.I)
     words = list(re.finditer(r"(?<=\w)'\w+|\w+", sentence))
     low = [normalize(word[0]) for word in words]
     named = {at for at, word in enumerate(words) if any(called(word[0], name) for name in another)}
-    for_whom = {at for at in named | {at for at, word in enumerate(low) if word in own_words("kin")}
-                if own_words("to") & set(low[max(0, at - 3) : at])}  # fmt: skip
-    for_whom |= {at for at, word in enumerate(low) if word in own_words("whom")}
-    for_whom |= {at for at in named if low[at + 1 : at + 2] == ["'s"]
-                 or not any(is_name_of(words[at][0], name) for name in another)}  # fmt: skip
-    anybody = named | for_whom | {at for at, word in enumerate(low) if word in own_words("kin")}
-    for kind, whom in (("gift", for_whom), ("surprise", for_whom | named)):
-        for at, word in enumerate(low):
-            if word in own_words(kind) and whom:
-                near = min(whom, key=lambda one: abs(one - at))
-                return words[min(at, near)].start(), words[max(at, near)].end()
-    for phrase in own_words("gives") if anybody else ():
-        ends = r"(?!\w).*?(?<!\w)".join(re.escape(part.strip()) for part in phrase.split("\u2026"))
-        if (found := re.search(rf"(?<!\w){ends}(?!\w)", sentence, flags=re.I)) is not None:
+    whom = {at for at, word in enumerate(low) if word in own_words("whom")}
+    persons = named | whom | {at for at, word in enumerate(low) if word in own_words("kin")}
+    whom |= {at for at in named if not any(is_name_of(words[at][0], name) for name in another)}  # "Feliksu"
+
+    def apart(one: int, other: int, signs: str) -> bool:
+        first, last = sorted((one, other))
+        return any(sign in sentence[words[first].end() : words[last].start()] for sign in signs)
+
+    def is_for(gift: int, person: int) -> bool:
+        if apart(gift, person, ",:"):
+            return False
+        if low[person + 1 : person + 2] == ["'s"] and 2 <= gift - person <= 3:
+            return True
+        to = [at for at in range(max(gift + 1, person - 3), person) if low[at] in own_words("to")]
+        if to:
+            return to[0] - gift <= 4
+        return person in whom and low[person - 1] not in own_words("from") and -1 <= person - gift <= 2
+
+    for at, word in enumerate(low):
+        for person in sorted(persons):
+            surprise = word in own_words("surprise") and (person in named and not apart(at, person, ":"))
+            if surprise or (word in own_words("gift") | own_words("surprise") and is_for(at, person)):
+                return words[min(at, person)].start(), words[max(at, person)].end()
+    feast = any(word in own_words("feast") or word.startswith(tuple(birth_words())) for word in low)
+    for phrase in own_words("gives") if persons else ():
+        start = re.escape(phrase.removesuffix("\u2026").strip())
+        if (found := re.search(rf"(?<!\w){start}(?!\w)", sentence, flags=re.I)) is None:
+            continue
+        after = [at for at in range(len(words)) if words[at].start() >= found.end()]
+        after = [at for at in range(len(words)) if words[at].start() >= found.end()]
+        thing = {at - 1 for at in after if low[at] in own_words("a")}  # where "a" thing follows
+        if (
+            not phrase.endswith("\u2026")
+            or (feast and persons & set(after))
+            or persons & set(after[:3]) & thing  # "I'll give my son a bike", but not "his pills", nor "the key"
+            or (after and after[0] - 1 in thing and persons & set(after[1:7]))  # "a bike to my son"
+        ):
             return found.start(), found.end()
     return None
 

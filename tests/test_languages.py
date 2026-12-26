@@ -1192,10 +1192,13 @@ def test_a_word_that_it_is_for_them_alone_in_any_language(said):
      "I am giving Felix a ring", "I\u2019m giving Felix a ring", "I'll give Felix a ring for his birthday",
      "I am going to give Felix a ring", "I want to give my husband an old watch", "We will give a ring to Felix",
      "A present for Felix is in the wardrobe", "Felix's present is in the wardrobe",
-     "a small present in the cellar for Felix", "The watch is a surprise, Felix is not to see it"],
+     "a small present in the cellar for Felix", "The watch is a surprise, Felix is not to see it",
+     "My husband's present is in the wardrobe", "Felix's birthday present is a ring", "Поклон за њих је у орману",
+     "I'm giving Felix earrings for his birthday", "We are giving the kids bikes for Christmas",
+     "I'd like to give Felix a ring", "I plan to give Felix a ring", "Феликсу подарок в шкафу"],
 )  # fmt: skip
 def test_a_present_in_any_language(said):
-    assert of_a_present(Said(said, said), None, said, "Нора", [*FAMILY, "Фелікс", "Feliks"])
+    assert of_a_present(said, None, said, "Нора", [*FAMILY, "Фелікс", "Feliks"])
 
 
 @pytest.mark.parametrize(
@@ -1215,10 +1218,19 @@ def test_a_present_in_any_language(said):
      "The present address of Felix is Main 4",
      "The present doctor of my son is Dr Smith", "Felix works in the gift shop", "Otto is gifted, his gift is music",
      "Felix's gift card has 50 euros on it", "My husband gave me a present, a watch",
-     "The kids bring a present for the teacher on Friday"],
+     "The kids bring a present for the teacher on Friday", "I am giving my son his medicine twice a day",
+     "I'll give Felix his pills in a minute", "I'm giving Otto the spare key for a week",
+     "The doctor is going to give Felix a vaccine", "They want to give Felix a test on Monday",
+     "I'll give Felix an aspirin", "I'll give Otto's teacher a note", "I'll give her a list",
+     "Felix's teacher wants both parents present at the meeting on Monday",
+     "Felix's train leaves at five and all must be present", "The meeting is for Felix, both parents must be present",
+     "Otto's school presents the play on Friday", "Felix's present job is in Berlin", "Подарок от Феликса в шкафу",
+     "Подарунок від Фелікса в шафі", "Poklon od Feliksa je u ormanu", "Dobila sam poklon od Feliksa",
+     "Мужу на работе вручили подарок", "Маме в аптеке дали подарок", "Сыну пять лет, бабушка привезла подарок",
+     "Mužu su na poslu dali poklon", "Сюрприз: Феликс сдал экзамен"],
 )  # fmt: skip
 def test_no_present(said):
-    assert not of_a_present(Said(said, said), None, said, "Нора", [*FAMILY, "Фелікс", "Feliks"])
+    assert not of_a_present(said, None, said, "Нора", [*FAMILY, "Фелікс", "Feliks"])
 
 
 @pytest.mark.parametrize(
