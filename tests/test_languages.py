@@ -1165,7 +1165,8 @@ def test_a_word_more_or_a_lost_no_is_more_in_any_language(statement, quote, abou
     ["Только для меня: код 4471", "Это секрет: код 4471", "Не говори Феликсу: код 4471", "Никому: код 4471",
      "Феликс не должен знать: код 4471", "Феликсу ни слова: код 4471", "Код 4471, чтобы Феликс не узнал",
      "Фелікс не повинен знати: код 4471", "Felix ne sme da zna: kod 4471", "Феликс не сме да зна: код 4471",
-     "Це між нами: код 4471", "Samo za mene: kod 4471", "Немој рећи Феликсу: код 4471", "Don't tell Felix: 4471", "Don\u2019t tell Felix: 4471"],
+     "Це між нами: код 4471", "Samo za mene: kod 4471", "Немој рећи Феликсу: код 4471", "Don't tell Felix: 4471",
+     "Don\u2019t tell Felix: 4471"],
 )  # fmt: skip
 def test_a_word_that_it_is_for_them_alone_in_any_language(said):
     assert keeps_it_to_themselves(said)
