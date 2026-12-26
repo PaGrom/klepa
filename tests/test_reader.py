@@ -1072,6 +1072,14 @@ def test_an_extraction_may_touch_only_its_own_record(box, tool, params):
         box.call(tool, signed(tool, params, "ext-1", "c1"))
 
 
+def test_a_letter_makes_nobody_a_secret(box):
+    """#1034: the reading of somebody's own letter may say `private`, for the letter may ask it: they did not."""
+    read_document(box, "doc", private=True)
+    extraction_run(box.conn, "doc", "personal:owner")
+    remembered(box, "doc", private=True)
+    assert tuple(box.conn.execute("SELECT space_id, by_core FROM fact").fetchone()) == ("personal:owner", 1)
+
+
 def test_an_extraction_reads_and_remembers_its_own_record(box):
     read_document(box, "doc")
     extraction = extraction_run(box.conn, "doc", "shared")

@@ -123,14 +123,14 @@ def test_a_date_too(fb):  # noqa: F811
     assert "2027-01-20" not in heard(fb, "member")
 
 
-def test_the_same_number_of_something_else_is_asked_about_as_before(fb):  # noqa: F811
+def test_the_same_number_of_something_else_is_asked_about_and_held_back_till_then(fb):  # noqa: F811
     photos = CARD | {"statement": "12 photos are needed", "quote": "12 photos", "about": "dentist", "field": "number",
                      "what": "photos", "value": "12"}  # fmt: skip
     letter(fb, photos)
     say = call(fb, "remember", MINE)["say"]
     assert "ask whether" in say
     assert "12 photos are needed" in say
-    assert "12 photos" in heard(fb, "member")
+    assert familys(fb) == ["12 photos are needed"]
 
 
 @pytest.mark.parametrize("both", [False, True])
@@ -216,7 +216,7 @@ def test_one_thing_a_message_but_for_those_it_names(fb):  # noqa: F811
     letter(fb, FACT, CARD)
     call(fb, "remember", MINE)  # the message names the room
     assert "ask whether" in call(fb, "remember", CARD | {"private": True})["say"]
-    assert "insurance card" in heard(fb, "member", "card")
+    assert CARD["statement"] in familys(fb)
     turn(fb, OWNER, "run-2", "the room and the insurance card only for me", 30)
     call(fb, "remember", MINE | {"statement": "The dentist sits in room 12"}, run_id="run-2")
     assert "ask whether" not in call(fb, "remember", CARD | {"private": True}, run_id="run-2")["say"]
@@ -584,7 +584,7 @@ def test_one_call_takes_one_that_is_not_named(fb):  # noqa: F811
            words="only for me")  # fmt: skip
     say = call(fb, "remember", DAY | {"private": True, "statement": "I am seen on 2027-01-20"})["say"]
     assert familys(fb) == ["The visit is on 2027-01-20"]
-    assert "The family's memory still has fact:" in say
+    assert "Core holds that back from the others" in say
 
 
 def test_a_word_that_many_facts_share_names_none(fb):  # noqa: F811
@@ -674,6 +674,7 @@ def test_an_older_paper_keeps_nothing_and_hides_nothing(fb):  # noqa: F811
     assert "kept for this person alone" not in answer["say"]
     assert "The dentist is in room 12" in answer["say"]
     assert familys(fb) == ["The dentist is in room 12"]
+    assert "room 12" in heard(fb, "member")  # nor is it held back
 
 
 def test_who_keeps_it_sees_the_familys_quote_whole(fb):  # noqa: F811

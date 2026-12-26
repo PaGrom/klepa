@@ -550,3 +550,16 @@ def test_launchd_tells_a_reader_nothing_of_the_users_jobs(sandbox, gpu):
 def test_a_reader_counts_no_processes(sandbox):
     code = "import ctypes; print(ctypes.CDLL(None).proc_listallpids(None, 0) > 0)"
     assert run(sandbox, code).stdout.strip() == "False"
+
+
+def test_what_a_reader_started_ends_with_it(sandbox):
+    _, job = sandbox
+    code = (
+        "import os, time\n"
+        "if os.fork() == 0:\n    time.sleep(1)\n    open('late', 'w').close()\n    os._exit(0)\n"
+        "print('done', flush=True)\nos._exit(0)\n"
+    )
+    result = run(sandbox, code)
+    assert (result.returncode, result.stdout.strip()) == (0, "done")
+    time.sleep(1.5)
+    assert not (job / "late").exists()

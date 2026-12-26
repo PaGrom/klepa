@@ -314,7 +314,7 @@ class Sandbox:
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=out,
                 stderr=err,
-                start_new_session=True,  # its own process group: a timeout kills every process it started
+                start_new_session=True,  # its own process group: with it ends every process it started
             )
             try:
                 await asyncio.wait_for(self._watch(process, job, name), timeout)
@@ -324,6 +324,8 @@ class Sandbox:
             except BaseException:  # stopped by the watchdog, or Core is stopping
                 await asyncio.shield(_kill(process))
                 raise
+            # what it started goes with it
+            end_group(process.pid)
             assert process.returncode is not None
             return Result(process.returncode, _tail(out), _tail(err))
 

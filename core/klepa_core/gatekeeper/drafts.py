@@ -34,8 +34,9 @@ from ..host.queue import HostQueue
 from ..locale import Locale
 from ..merge import resolve
 from ..names import clean_title
-from ..processing.jobs import job_kind, remove
+from ..processing.jobs import job_kind
 from ..processing.readers import OutputTooLarge, ReaderFailed, ReaderMissing, Readers
+from ..processing.removal import remove
 from ..processing.sandbox import ProcessingStopped
 from .outbox import Outbox
 
