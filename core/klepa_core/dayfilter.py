@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 from .knowledge import normalize
-from .locale import secret_words, unit_words
+from .locale import at_words, secret_words, unit_words
 from .still_says import long_numbers
 
 WORDS_MIN = 3  # fewer say nothing without the answer before them
@@ -23,11 +23,13 @@ _QUOTED = re.compile(r"^\s*>\s", re.MULTILINE)
 _WORD = re.compile(r"\w+")
 _END = re.compile(r"[.!?\u2026]+[\"'\u00bb\u201c\u201d)]*\s+")
 _SHORT = re.compile(r"(?<!\w)\w{1,3}\.\s+$")  # "Dr. ", "ca. "
-_MIXED = re.compile(r"(?<![\w-])(?=[\w-]*\d)(?=[\w-]*[^\W\d_])[\w-]{6,}")  # letters with figures: "zima2019sneg"
-# "3-year-old", "10-14-year", "2027th", "4K-screen"; "covid-19", "Windows11"; "vitamin-d3"
-_PLAIN = re.compile(r"\d{1,4}(?:-\d{1,2})?(?:-?[^\W\d_]+)+|[^\W\d_]{1,8}-?\d{1,2}|[^\W\d_]+-[^\W\d_]\d{1,2}")
+_MIXED = re.compile(r"(?<![\w-])(?=[\w-]*\d)(?=[\w-]*[^\W\d_])[\w-]{5,}")  # letters with figures: "zima2019sneg"
+# "3-year-old", "10-14-year", "2027th", "4K-screen"; "covid-19", "kv-12"; "vitamin-d3"
+_PLAIN = re.compile(r"\d{1,4}(?:-\d{1,2})?(?:-?[^\W\d_]+)+|[^\W\d_]{1,8}-\d{1,2}|[^\W\d_]+-[^\W\d_]\d{1,2}")
 _PAIRS = re.compile(r"(?<![\d.,:-])(\d\d)[ -](\d\d)(?![\d.,:-]*\d)")  # "44 17"
-FROM_TO = 20  # "30 40 people", "size 38-40"
+_COUNTED = re.compile(r"\s*[^\W\d_]")  # a range has what it counts after it: "30 40 people"
+_ALONE = re.compile(r"(?<![\w.,:/-])\d{3}(?=[\s.!?)]*$)")  # "it opens with 417"
+STEP = 5  # "30 40", "38-40"
 LAST_YEAR = 2035  # a later one is a code as likely as a year
 _NUMBER = r"\d+(?:[ \u00a0\u202f.,]\d+)*"
 
@@ -86,19 +88,31 @@ def _secret(message: Message) -> bool:
     return (len(alone) >= 5 and any(ch.isdigit() for ch in alone)) or (len(alone) >= 8 and signs)
 
 
+def _short_code(sentence: str, pair: re.Match[str]) -> bool:
+    """Two times two figures are a code, unless a word before them makes an hour of them ("at 14 30") or they are a
+    range of something ("30 40 people")."""
+    first, second = int(pair[1]), int(pair[2])
+    before = _WORD.findall(normalize(sentence[: pair.start()]))[-1:]
+    if first < 24 and second < 60 and before and before[0] in at_words():
+        return False
+    near = first < second and (second - first <= STEP or first % STEP == second % STEP == 0)
+    return not (near and _COUNTED.match(sentence, pair.end()))
+
+
 def _code(sentence: str) -> bool:
     """A number of four figures or more that is no day, no hour, no year of now, no sum and no measure, or a word that
     mixes letters and figures."""
     if any(not _PLAIN.fullmatch(one[0]) for one in _MIXED.finditer(sentence)):
         return True
-    for pair in _PAIRS.finditer(sentence):
-        first, second = int(pair[1]), int(pair[2])
-        if not (first < 24 and second < 60) and not first < second <= first + FROM_TO:  # no "14 30", no "30 40 people"
-            return True
+    if any(_short_code(sentence, pair) for pair in _PAIRS.finditer(sentence)):
+        return True
     words = "|".join(sorted(map(re.escape, unit_words()), key=len, reverse=True))
     signs = "|".join(re.escape(word) for word in unit_words() if len(word) > 2 or not word.isalnum())  # not "I'm 4417"
     sum_ = rf"{_NUMBER}\s*(?:{words})(?!\w)|(?<!\w)(?:{signs})\s*{_NUMBER}"
-    long, years = long_numbers(re.sub(sum_, "|", sentence, flags=re.IGNORECASE))
+    bare = re.sub(sum_, "|", sentence, flags=re.IGNORECASE)
+    if _ALONE.search(bare):
+        return True
+    long, years = long_numbers(bare)
     return bool(long) or any(int(year) > LAST_YEAR for year in years)
 
 

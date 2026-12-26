@@ -2145,16 +2145,24 @@ Core's own memory (the facts and habits below, under "Memory") stays Core's; thi
     link, with a quote or over 500 characters; a message with a word for a password or a code (`common.secrets` of every
     locale), a single word that looks like one, and what the person said within ten minutes of either, also across four
     o'clock; a sentence with a number of four figures or more that is no day, hour, year, sum or measure, or with a word
-    that mixes letters and figures; one under three words or over 200 characters; the whole message, when a fact came of
+    that mixes letters and figures, or two times two figures that are neither an hour nor a range (`common.at`); one under three words or over 200 characters; the whole message, when a fact came of
     it or its turn planned, noted or marked a thing done, or forgot one. A text that may be a forward, for Core could not
     read Telegram's copy and no turn of it reached the model, is not theirs.
-  - **A wish to forget that Klepa could not carry out** (its call was refused) keeps the whole day without a note, for
-    nobody knows what it was about.
+  - **A wish to forget that Klepa could not carry out** keeps the whole day without a note, for nobody knows for sure
+    what it was about. A refused `klepa__forget` leaves its item or words in `host_tool_effect` (`forget:refused`, a week);
+    it is settled by the same item, or by words that have one in common, taken after it.
   - **`day_note`** has a row a member and day: which sentences were offered and named, as ids, and how many were left out
     for which reason. Nobody's words are in it, nor in the event log. The sentences are read from the journal each time,
     and one that may not be offered any more is not written.
   - **The file** has the rights of core.db (0600, its folder 0700) and holds the words as said. What the model is shown of
     it is masked like every request.
+  - **The morning** (`DayNotes.morning`): the sentences of the last day with a note, at most two days old and 1,200
+    characters, stand at the very end of the member's own turns, on their own agent alone and not in a reminder's words:
+    to know and not to bring up. The text is the same all day, so the provider's cache holds. Nothing is shown while a wish
+    to forget made since that day began is not at its end, and none while the member's notes are off.
+  - **"No notes of me"** is the member's own word, by `klepa__learn_habit` with the kind `notes` and `off` or `on`, quoted
+    from their message (`host_setting`, `day_notes_off:<person>`). A no ends what waits or runs, leaves the notes there are
+    and shows none in the morning; a yes begins with the next day.
   - **A restart** begins a cut run anew. **After a restore** no day from before it becomes a note, for what was forgotten
     after the snapshot is not known. The same goes for a day that began before its person was named in the config.
 - **What OpenClaw stores is masked.** `before_message_write` masks a person's message and every other message before

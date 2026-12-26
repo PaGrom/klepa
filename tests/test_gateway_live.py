@@ -5025,6 +5025,10 @@ async def test_a_members_day_becomes_a_note_the_search_finds(stand_args, fake_mo
         await wait_until(lambda: len(found()) == 2, timeout=90)
         assert "ZEBRA42" not in found()[1]
         bodies = [raw.decode("utf-8", "replace") for raw in fake_model.raw[asked:]]
+        mornings = [body for body in bodies if "What this member said on" in body]  # their own turns alone
+        assert mornings
+        assert all("ZEBRA42" in body and "WHERE-IS-IT" in body for body in mornings)
+        assert len([body for body in bodies if "WHERE-IS-IT" in body]) > len(mornings)  # the other one's have none
         assert any("# Klepa's day" in body and "ZEBRA42" in body for body in bodies)
         for secret in (str(MEMBER), str(OWNER), "Quaxley", "wombatuser"):
             assert not [body for body in bodies if secret in body], secret

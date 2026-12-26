@@ -595,7 +595,10 @@ secrets = [
     "password", "passwords", "passcode", "passphrase", "code", "codes", "pin", "cvc", "cvv", "login",
     "logins",
     "access code",
+    "opens with", "unlocks", "keypad", "intercom",
 ]
+# the words before an hour (#1031)
+at = ["at", "from", "until", "till", "by", "about", "around", "before", "after", "since", "to"]
 # what a sum or a measure is counted in (#1031)
 units = [
     "eur", "euro", "euros", "€", "usd", "dollar", "dollars", "$", "gbp", "pound", "pounds", "£", "chf",

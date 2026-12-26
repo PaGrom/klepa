@@ -754,6 +754,7 @@ class Locale:
     day_parts: tuple[str, ...] = ()  # #781: how a text names a time of the day
     repeats: tuple[str, ...] = ()  # #1046: how a paper says that a day comes back
     secrets: tuple[str, ...] = ()  # #1031: words a message about a secret has: password, code
+    at: tuple[str, ...] = ()  # #1031: the words before an hour
     units: tuple[str, ...] = ()  # #1031: what a sum or a measure is counted in
     day_glue: tuple[str, ...] = ()  # #943: small words that stand before a day or an hour
     weekdays: tuple[str, ...] = ()  # and more forms of the weekdays, the short ones too
@@ -871,6 +872,12 @@ def secret_words() -> frozenset[str]:
 
 
 @functools.cache
+def at_words() -> frozenset[str]:
+    """#1031: every locale's words that stand before an hour."""
+    return frozenset(word for code in available_locales() for word in load_locale(code).at)
+
+
+@functools.cache
 def unit_words() -> frozenset[str]:
     """#1031: every locale's names and signs of what a number counts."""
     return frozenset(word for code in available_locales() for word in load_locale(code).units)
@@ -979,8 +986,8 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     repeats = (raw.get("common") or {}).get("repeats") or []
     if not isinstance(repeats, list) or not all(is_text(word) and word == word.lower() for word in repeats):
         raise fail("common.repeats must be a list of lower-case words")
-    secrets, units = ((raw.get("common") or {}).get(key) or [] for key in ("secrets", "units"))
-    for key, some in (("secrets", secrets), ("units", units)):
+    secrets, units, at = ((raw.get("common") or {}).get(key) or [] for key in ("secrets", "units", "at"))
+    for key, some in (("secrets", secrets), ("units", units), ("at", at)):
         if not isinstance(some, list) or not all(is_text(word) and word == word.lower() for word in some):
             raise fail(f"common.{key} must be a list of lower-case words")
     day_parts = (raw.get("day_parts") or {}).get("words") or []  # as common
@@ -1070,6 +1077,7 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         repeats=tuple(repeats),
         secrets=tuple(secrets),
         units=tuple(units),
+        at=tuple(at),
         own_words={key: tuple(words_of) for key, words_of in own.items()},
         day_parts=tuple(day_parts),
         day_glue=tuple(day_glue),

@@ -26,9 +26,10 @@ from .dayfilter import NEAR_SECONDS, Message, Sentence, offered
 from .db import transaction
 from .durable import replace_atomically
 from .events import EventLog
-from .forgetting import Forgetting
+from .forgetting import IN_FORCE, Forgetting
 from .host.messages import OwnMessages
 from .knowledge import Refused
+from .still_says import share_a_word
 
 DAY_AT = clock_time(4, 10)  # after the talks began anew at four
 BEGINS = clock_time(4)
@@ -38,13 +39,21 @@ OLDEST = 6  # days back: `host_tool_effect` tells for seven what Core made of a 
 GIVEN_CHARS = 40_000  # in one prompt, as a look through the notes; the latest stay
 MADE = ("plan", "matter", "remember", "learn_habit", "drop", "done")  # Core holds what their message said
 WAIT_AT_MOST = 1800.0  # after a restart, whatever pause the run had
+MORNING_DAYS = 2  # so old a day may be and still stand in the prompt
+MORNING_CHARS = 1200
+REFUSED_WISH = "forget:refused"  # host/tools.py's mark in `host_tool_effect`
+OFF = "day_notes_off:"  # host_setting, by person: they want none
 SINCE = "day_notes_from:"  # host_setting, by person: no day that began before it
+MORNING = (
+    "Their own words, for you to know and not to bring up: use one only when their message is about it. They are "
+    "theirs alone: write them nowhere the family reads unless they ask for it now. If Klepa's memory says otherwise, "
+    "it is right."
+)
 
-# whether a message `m` asked to forget: a call that was refused left no effect
+# whether a message `m` asked to forget: what was refused has its mark, and an undo of before counts too
 WISH = (
-    "(EXISTS (SELECT 1 FROM host_tool_effect e WHERE e.host_message_id = m.id AND e.tool = 'forget') "
-    "OR EXISTS (SELECT 1 FROM host_tool_call c JOIN host_run r ON r.run_id = c.run_id "
-    "WHERE r.host_message_id = m.id AND c.tool = 'forget'))"
+    "EXISTS (SELECT 1 FROM host_tool_effect e WHERE e.host_message_id = m.id "
+    f"AND e.tool IN ('forget', '{REFUSED_WISH}'))"
 )
 
 
@@ -80,12 +89,33 @@ class DayNotes:
         anew, and so does everybody after a restore."""
         with transaction(self.conn):
             for row in self.conn.execute("SELECT key FROM host_setting WHERE key LIKE ?", (f"{SINCE}%",)).fetchall():
-                if str(row["key"]).removeprefix(SINCE) not in self.people:
+                if not self._wanted(str(row["key"]).removeprefix(SINCE)):
                     self.conn.execute("DELETE FROM host_setting WHERE key = ?", (row["key"],))
-            for person in self.people:
+            for person in filter(self._wanted, self.people):
                 self.conn.execute(
                     "INSERT OR IGNORE INTO host_setting(key, value) VALUES (?, ?)", (SINCE + person, repr(self.clock()))
                 )
+
+    def _wanted(self, person: str) -> bool:
+        """Their days become notes: the config names them, and they did not say no."""
+        no = self.conn.execute("SELECT 1 FROM host_setting WHERE key = ?", (OFF + person,)).fetchone()
+        return person in self.people and no is None
+
+    def allow(self, person: str, on: bool) -> None:
+        """The person's own word on it. A no ends what waits or runs, and leaves the notes there are; a yes begins with
+        the next day, for what they said before it was not meant for one."""
+        with transaction(self.conn):
+            self.conn.execute("DELETE FROM host_setting WHERE key IN (?, ?)", (OFF + person, SINCE + person))
+            if not on:
+                self.conn.execute(
+                    "INSERT INTO host_setting(key, value) VALUES (?, ?)", (OFF + person, repr(self.clock()))
+                )
+                self.conn.execute(
+                    "UPDATE day_note SET state = 'cancelled', ended_at = ? WHERE person_id = ? AND lines IS NULL",
+                    (self.clock(), person),
+                )
+        self.begin()
+        self.events.log("day_notes_allowed" if on else "day_notes_refused", {})
 
     def _span(self, day: date) -> tuple[float, float]:
         """From four to four by the clock on the wall, also when it was changed in the night."""
@@ -135,18 +165,30 @@ class DayNotes:
         return found
 
     def _refused(self, person: str, day: date) -> bool:
-        """The person asked to forget something, that day or since, and the last call for it was not taken: nobody knows
-        what it was, so nothing of that day is written down. One that was refused and then put right is no such call."""
+        """The person asked to forget something, that day or since, and it was not taken: nobody knows for sure what it
+        was, so nothing of that day is written down. One that was put right after it, by the same item or by words that
+        have one in common, is a wish like any other."""
         chat, (first, _) = self.members[person], self._span(day)
-        row = self.conn.execute(
-            "SELECT 1 FROM host_message m JOIN host_run r ON r.host_message_id = m.id "
-            "JOIN host_tool_call c ON c.run_id = r.run_id AND c.tool = 'forget' "
-            "WHERE m.chat_id = ? AND m.sender_id = ? AND m.date >= ? GROUP BY m.id "
-            "HAVING MAX(c.used_at) > COALESCE((SELECT MAX(e.done_at) FROM host_tool_effect e "
-            "WHERE e.host_message_id = m.id AND e.tool = 'forget'), 0)",
+        rows = self.conn.execute(
+            "SELECT e.tool, e.result, e.done_at FROM host_tool_effect e "
+            "JOIN host_message m ON m.id = e.host_message_id "
+            f"WHERE m.chat_id = ? AND m.sender_id = ? AND m.date >= ? AND e.tool IN ('forget', '{REFUSED_WISH}')",
             (chat, chat, first),
-        ).fetchone()
-        return row is not None
+        ).fetchall()
+        taken = [(json.loads(row["result"]).get("item"), row["done_at"]) for row in rows if row["tool"] == "forget"]
+        for row in rows:
+            if row["tool"] == REFUSED_WISH:
+                wish = json.loads(row["result"])
+                if not any(at >= row["done_at"] and self._same(wish, str(item)) for item, at in taken):
+                    return True
+        return False
+
+    def _same(self, wish: Mapping[str, str], item: str) -> bool:
+        """Whether what was taken is what was refused."""
+        if "words" not in wish:
+            return wish.get("item") == item
+        rows = self.conn.execute("SELECT words FROM note_forget WHERE item = ? AND words IS NOT NULL", (item,))
+        return any(share_a_word(wish["words"], [str(row["words"])]) for row in rows)
 
     # ---- a day, as the reader's unit ---------------------------------------------------------------------------------
     def recover(self) -> None:
@@ -192,7 +234,7 @@ class DayNotes:
 
     def _theirs(self, row: sqlite3.Row) -> bool:
         """The day is still of somebody whose days become notes."""
-        return row["person_id"] in self.people and self._agent(row["person_id"]) is not None
+        return self._wanted(row["person_id"]) and self._agent(row["person_id"]) is not None
 
     def _offered(self, row: sqlite3.Row) -> tuple[list[Sentence], dict[str, int]]:
         person, day = str(row["person_id"]), date.fromisoformat(row["day"])
@@ -323,3 +365,41 @@ class DayNotes:
         lines = [f"# {row['day']}", *(f'- {self._line(one)} "{one.text}"' for one in keep), ""]
         replace_atomically(folder / f"{row['day']}-day.md", "\n".join(lines).encode())
         return len(keep)
+
+    # ---- the morning -------------------------------------------------------------------------------------------------
+    def morning(self, agent: str) -> str:
+        """What this agent's member said on their last day with a note, for their own turns; empty when it is more than
+        two days ago, when they want no notes, or while something they asked to forget since may still stand in it."""
+        row = self.conn.execute("SELECT person_id FROM member_mask WHERE 'm' || k = ?", (agent,)).fetchone()
+        if row is None or not self._wanted(row["person_id"]):
+            return ""
+        today = (datetime.fromtimestamp(self.clock(), self.zone) - timedelta(hours=BEGINS.hour)).date()
+        for back in range(1, MORNING_DAYS + 1):
+            day = today - timedelta(days=back)
+            if lines := self._noted(agent, day):
+                break
+        else:
+            return ""
+        open_ = self.conn.execute(
+            f"SELECT 1 FROM note_forget WHERE agent = ? AND created_at > ? AND state IN {IN_FORCE} LIMIT 1",
+            (agent, self._span(day)[0]),
+        ).fetchone()
+        if open_ is not None:
+            return ""
+        kept, size = list[str](), 0
+        for line in lines:
+            size += len(line) + 1
+            if size > MORNING_CHARS:
+                break
+            kept.append(line)
+        return "\n".join([f"## What this member said on {day:%A}, {day.day} {day:%B}", MORNING, *kept])
+
+    def _noted(self, agent: str, day: date) -> list[str]:
+        path = self.host_dir / f"workspace-{agent}" / "memory" / f"{day.isoformat()}-day.md"
+        try:
+            if not notes.is_folder(path.parent):
+                return []
+            text = notes.read(path).decode()
+        except (OSError, ValueError):  # no note, or no plain file of its own
+            return []
+        return [line for line in text.splitlines() if line.startswith("- ")]

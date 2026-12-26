@@ -620,7 +620,10 @@ secrets = [
     "кода", "пин",
     "lozinki", "lozinkama", "sifra", "sifre", "sifru", "sifrom", "sifri", "šifri", "kod za", "kod od", "kod je",
     "лозинки", "шифри",
+    "interfon", "interfona", "интерфон",
 ]
+# the words before an hour (#1031)
+at = ["u", "od", "do", "oko", "posle", "pre", "у", "од", "до", "око", "после", "пре"]
 # what a sum or a measure is counted in (#1031)
 units = [
     "evra", "evro", "din", "dinar", "dinara", "rsd", "евра", "евро", "дин", "динар", "динара",

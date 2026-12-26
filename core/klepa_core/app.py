@@ -692,7 +692,7 @@ def _host(
         alerts=alerts,
     )
     forgetting.busy = adapter.notes_busy
-    adapter.day_phase = days.phase
+    adapter.day_phase, adapter.morning = days.phase, days.morning
     adapter.notes_search_off = forgetting.search_off
     running = lambda: supervisor.state is GatewayState.RUNNING  # noqa: E731
     notes_search = ForgetSearch(forgetting, _notes_search(cfg), running, alerts.raise_, events)
