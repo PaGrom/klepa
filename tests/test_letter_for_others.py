@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -130,10 +131,11 @@ def test_a_long_page_is_cut_before_it_is_shortened(mem, nora):  # noqa: F811
     assert "I have" not in reads(mem, run="again")["text"]
 
 
-def test_its_name_caption_and_label_say_it_neither(mem, nora):  # noqa: F811
+@pytest.mark.parametrize(("label", "shown"), [("The clinic", "The clinic"), ("Clinic, my operation", NOT_TOLD)])
+def test_its_name_caption_and_label_say_it_neither(mem, nora, label, shown):  # noqa: F811
     conn = mem[0].conn
-    conn.execute("UPDATE evidence SET original_name = 'operation.pdf', caption = 'My operation', label = 'The clinic' "
-                 "WHERE id = 'letter'")  # fmt: skip
+    conn.execute("UPDATE evidence SET original_name = 'operation.pdf', caption = 'My operation', label = ? "
+                 "WHERE id = 'letter'", (label,))  # fmt: skip
     arrives(mem, "owner", "2026-10-05T10:00:00Z")
     conn.execute("UPDATE arrival SET caption = 'about the operation'")
     conn.execute("INSERT INTO arrival(ingest_key, evidence_id, received_at, authenticated_subject) "
@@ -141,10 +143,10 @@ def test_its_name_caption_and_label_say_it_neither(mem, nora):  # noqa: F811
     reindex(conn, "letter")
     nora.do("keep letter")
     page = reads(mem)
-    assert (page["name"], page["caption"], page["label"]) == (NOT_TOLD, NOT_TOLD, "The clinic")
+    assert (page["name"], page["caption"], page["label"]) == (NOT_TOLD, NOT_TOLD, shown)
     assert [one["caption"] for one in page["arrivals"]] == [NOT_TOLD, None]
     [hit] = asked(mem, MEMBER, "search", {"query": "clinic"}, run="s", message=71)["results"]
-    assert (hit["name"], hit["caption"], hit["label"]) == (NOT_TOLD, NOT_TOLD, "The clinic")
+    assert (hit["name"], hit["caption"], hit["label"]) == (NOT_TOLD, NOT_TOLD, shown)
 
 
 @pytest.mark.parametrize(("who", "query", "told"), [
@@ -178,10 +180,10 @@ class Pictures:
         pass
 
 
-def looks(stand, who=MEMBER, run="looks", message=72):
+def looks(stand, who=MEMBER, run="looks", message=72, **params):
     stand[0].pictures = Pictures()
     turn(stand, who, run, "show me", message)
-    done = call(stand, "view_page", {"id": "letter"}, run)
+    done = call(stand, "view_page", {"id": "letter"} | params, run)
     return asyncio.run(done) if asyncio.iscoroutine(done) else done
 
 
@@ -337,3 +339,82 @@ def test_the_file_is_sent_and_its_name_is_not_said(mem, nora, tmp_path, who, nam
     box.outbox = SimpleNamespace(enqueue_document=lambda key, chat, document, **_: sent.append(document["name"]))
     assert asked(mem, who, "send_original", {"id": "letter"}, run="sends", message=84) == {"sent": True, "name": name}
     assert sent == ["operation.pdf"]
+
+
+def test_pages_cut_out_of_a_pdf_made_of_it_tell_it_neither(mem, nora):  # noqa: F811
+    conn = mem[0].conn
+    for name, source in (("pdf", "letter"), ("cut", "pdf")):
+        store(conn, name, "owner", f"{name}.pdf", path=f"{name}.pdf")
+        conn.execute("UPDATE evidence SET derived_from = ? WHERE id = ?", (json.dumps([source]), name))
+    read_as(conn, "cut", TEXT)
+    nora.do("keep letter")
+    assert reads(mem, "cut")["text"] == LEFT
+
+
+def test_who_has_the_whole_sentence_in_a_note_of_their_own_reads_it(mem, nora):  # noqa: F811
+    nora.do("keep letter")
+    turn(mem, MEMBER, "his", KEPT["quote"], 60)
+    note = {"statement": "Felix wrote this down", "quote": KEPT["quote"], "private": True, "message": 60}
+    assert call(mem, "remember", note, "his")["space"] == "personal"
+    assert reads(mem)["text"] == TEXT
+
+
+def test_what_the_family_knows_of_the_letter_gives_nothing_away(mem, nora):  # noqa: F811
+    """The room is kept, and the family knows of the visit: "dentist" alone tells nothing new."""
+    visit, room, card = (
+        "Your visit to the dentist is on 3 May.",
+        "In room 12 the dentist sees you.",
+        "Bring your card to the dentist.",
+    )
+    mem[0].conn.execute("UPDATE evidence_text SET text = ? WHERE evidence_id = 'letter'", (f"{visit} {room} {card}",))
+    known = {"statement": "The visit to the dentist is on 3 May", "quote": visit}
+    assert takes(mem, known, who=OWNER)["space"] == "shared"
+    kept = {"statement": "The dentist is in room 12", "quote": room, "record": "letter", "private": True}
+    nora.says("the room is only for me", "remember", kept)
+    assert reads(mem)["text"] == f"{visit} {NOT_TOLD} {card}"
+
+
+def second_page(conn, text):
+    conn.execute("UPDATE job SET pages = 2 WHERE evidence_id = 'letter'")
+    if text:
+        conn.execute(
+            "INSERT INTO evidence_text(evidence_id, page, text, extractor, created_at) "
+            "VALUES ('letter', 2, ?, 'test', 'now')",
+            (text,),
+        )
+
+
+def test_another_page_of_the_letter_is_told(mem, nora):  # noqa: F811
+    second_page(mem[0].conn, "Parking is behind the house. Your operation takes an hour.")
+    nora.do("keep letter")
+    assert reads(mem, page=2)["text"] == f"Parking is behind the house. {NOT_TOLD}"
+
+
+@pytest.mark.parametrize(("text", "seen"), [("Parking is behind the house.", True), ("", False)])
+def test_the_picture_of_another_page_is_looked_at_once_it_is_read(mem, nora, text, seen):  # noqa: F811
+    second_page(mem[0].conn, text)
+    nora.do("keep letter")
+    if seen:
+        assert looks(mem, page=2).data == b"picture"
+    else:
+        with pytest.raises(Exception, match="not looked at here"):
+            looks(mem, page=2)
+
+
+def test_kept_in_the_message_the_letter_came_with_it_is_not_told_either(mem, nora):  # noqa: F811
+    mem[0].conn.execute("UPDATE evidence SET chat_id = ?, message_id = 12 WHERE id = 'letter'", (OWNER,))
+    nora.do("keep message")
+    assert reads(mem)["text"] == LEFT
+
+
+def test_kept_once_more_it_counts_from_the_first_time(mem, nora):  # noqa: F811
+    """Olga sent the letter in too, after Nora had kept it and before she did so again."""
+    conn = mem[0].conn
+    for day, others in ((10, {}), (20, IN_OTHER_WORDS)):
+        nora.fact |= others
+        nora.do("keep letter")
+        at = datetime(2027, 1, day, tzinfo=UTC).timestamp()
+        conn.execute("UPDATE keeping_said SET at = ? WHERE statement = ?", (at, nora.fact["statement"]))
+    assert conn.execute("SELECT COUNT(*) FROM keeping_said").fetchone()[0] == 2
+    arrives(mem, "olga", "2027-01-15T10:00:00Z")
+    assert reads(mem)["text"] == LEFT
