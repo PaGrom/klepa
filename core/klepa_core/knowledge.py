@@ -1040,6 +1040,8 @@ class Knowledge:
         if row["space_id"] != "shared":
             return False
         its = Said("", row["quote"])
+        if keeping.wordless(self.conn, [str(row["source_evidence_id"])], but=viewer):  # #1120: what it was is lost
+            return True
         own = keeping.by_others(self.conn, viewer, str(row["source_evidence_id"]))
         return any(Said(*one).told_by(its, at_a_guess=False) for one in own)
 

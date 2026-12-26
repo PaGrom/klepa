@@ -1437,3 +1437,23 @@ def test_and_past_a_break_of_the_journal(scene):
     (scene.cfg.documents_dir / MIRROR_SUBDIR / mirror_name(2)).write_text("{}")
     conn, _ = restore(scene, folder, rollback=True)
     assert not_told(conn, "ev-s") == [("owner", None, None, None)]
+
+
+@pytest.mark.parametrize("survivor_in_the_snapshot", [True, False])
+def test_kept_of_a_record_that_was_merged_since_it_is_of_the_one_that_stayed(scene, survivor_in_the_snapshot):
+    from helpers import record
+    from klepa_core import merge
+
+    if survivor_in_the_snapshot:
+        record(scene.conn, "ev-a", chat_id=OWNER, message_id=70)
+    folder = snapshot(scene)
+    if not survivor_in_the_snapshot:
+        record(scene.conn, "ev-a", chat_id=OWNER, message_id=70)
+        voice_card(scene.cfg, "ev-a", texts=("a ring",))
+    record(scene.conn, "ev-b", chat_id=OWNER, message_id=71)
+    kept_of(scene, "ev-b")
+    with transaction(scene.conn):
+        assert merge.merge_records(scene.conn, ["ev-a", "ev-b"]) == "ev-a"
+        keeping.journalled(scene.conn, PrivacyJournal(scene.conn, KEY))  # as the store does after a merge
+    conn, _ = restore(scene, folder)
+    assert not_told(conn, "ev-a") == [("owner", None, None, None)]

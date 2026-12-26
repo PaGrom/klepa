@@ -963,6 +963,9 @@ def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             }
             for arrival in arrivals
         ]
+    reader, its = _in_own_chat(box, caller), str(row["id"])
+    if reader is not None and keeping.lost_of(box.conn, reader, relatives(box.conn, its)):  # #1120
+        record["closed_to_others"] = {"item": f"keep:{its}", "note": LOST}
     job = box.conn.execute("SELECT kind, state, pages, note FROM job WHERE evidence_id=?", (row["id"],)).fetchone()
     record["text_status"] = _text_status(box, job)
     if record["text_status"] == "read":  # stage 2c-2: what the model reads in the background
@@ -988,9 +991,6 @@ def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     record["pages"] = pages
     if job["note"]:
         record["partial"] = clean(job["note"])  # what a limit left out of the text (finding I6)
-    reader, its = _in_own_chat(box, caller), str(row["id"])
-    if reader is not None and keeping.lost_of(box.conn, reader, relatives(box.conn, its)):  # #1120
-        record["closed_to_others"] = {"item": f"keep:{its}", "note": LOST}
     page = params.get("page", 1)
     if pages == 0 and "page" not in params:
         return record  # read, and nothing was found in it: a silent recording, a blank scan
