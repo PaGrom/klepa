@@ -2207,13 +2207,43 @@ def _changed(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     item = _ident(params["id"], "i")
     names = "SELECT text, matter_id FROM item WHERE id = ?"
     before, named = stands(box.conn, item), box.conn.execute(names, (item,)).fetchone()
+    days = _days_of(box, item) if _read_mail(box, caller) else None
     try:
-        return _change(box, caller, params)
+        answer = _change(box, caller, params)
+        return answer if days is None else answer | _days_moved(days, _days_of(box, item), answer)
     finally:
         if stands(box.conn, item) != before:
             matters.by_person(box.conn, item, box.clock())
         if box.conn.execute(names, (item,)).fetchone() != named:
             matters.named_by_person(box.conn, item, box.clock())
+
+
+def _days_of(box: ToolBox, item: int) -> dict[str, Any]:
+    """The days an item stands on, its repeat, and the days on which each person hears of it next."""
+    reminders = _reminders(box)
+    row = box.conn.execute("SELECT on_date, end_date, rule FROM item WHERE id = ?", (item,)).fetchone()
+    rule = Rule.from_json(row["rule"]) if row["rule"] else Rule("once")
+    heard: dict[str, set[str]] = {}
+    for reminder in reminders.on_item(item):
+        again = reminders.goes_on(int(reminder["id"]))
+        moment = reminders.to_come(reminder) or (None if again is None else again[0])
+        if moment is None:
+            continue
+        for who in json.loads(reminder["recipients"]):
+            heard.setdefault(who, set()).add(str(reminders.moment(moment)["date"]))
+    days: dict[str, Any] = {"date": row["on_date"], "until": row["end_date"]}
+    days["repeat"] = None if rule.kind == "once" else _as_given(rule)
+    return days | {f"reminders of {reminders.names([who])[0]}": sorted(its) for who, its in heard.items()}
+
+
+def _days_moved(was: Mapping[str, Any], now: Mapping[str, Any], answer: Mapping[str, Any]) -> dict[str, Any]:
+    """#1054: a letter could move an item so far that it is as good as silenced, and an honest move looks the same. So
+    in the turn that read one the person is to hear the old day and the new one, and can object."""
+    moved = {
+        name: {"was": was.get(name), "now": now.get(name)}
+        for name in dict.fromkeys([*was, *now]) if was.get(name) != now.get(name)
+    }  # fmt: skip
+    return {"days_moved": moved, "say": f"{answer.get('say', '')}{SAY_BOTH_DAYS}".strip()} if moved else {}
 
 
 def _by_an_old_paper(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -3135,6 +3165,10 @@ def _not_by_a_mail(box: ToolBox, caller: Caller) -> None:
         )
 
 
+SAY_BOTH_DAYS = (
+    ". This turn has read their mail, a page or the like, and days were changed (days_moved): name the old day and the "
+    "new one of each, so that they can object"
+)
 NO_ROOM = "no line may be left out in this turn, so put the new one there as an item: plan with matter, without a date"
 _EDGES = " \t-*\u2022\u2013\u2014.,:;!()[]~\u2610\u2611\u2612\u2705\u2714\u2713\u274c\ufe0f"
 _TICKED = re.compile(r"[\u2611\u2612\u2705\u2714\u2713\u274c]|\[\w\]|~~")
