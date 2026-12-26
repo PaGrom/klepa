@@ -15,7 +15,7 @@ from klepa_core.host.queue import HostQueue
 from klepa_core.knowledge import Knowledge
 from klepa_core.locale import load_locale
 from klepa_core.processing import archives
-from test_filing_turn import fb  # noqa: F401  (fixture)
+from test_filing_turn import fb, fcall  # noqa: F401  (fixture)
 from test_plan_tools import box, mem  # noqa: F401  (fixtures)
 from test_receipt_pays_bill import a_receipt, december_paid
 from test_tools import issue, signed, store
@@ -68,14 +68,19 @@ def test_a_document_sent_again_is_kept_since_the_familys_day(core_db):
     assert "kept since 2027-01-15" in queue.message_of(row)["text"]
 
 
-def test_a_filing_is_told_the_familys_day_of_a_payment(fb):  # noqa: F811
-    """In the bill's own line and in the one of the same sum."""
+@pytest.mark.parametrize("matter", [False, True])
+def test_a_filing_is_told_the_familys_day_of_a_payment(fb, matter):  # noqa: F811
+    """In the bill's own line, loose or in a thing, and in the one of the same sum."""
     conn = fb[0].conn
-    _, _, december = december_paid(fb)
+    item, _, december = december_paid(fb)
+    if matter:
+        thing = fcall(fb, "matter", {"title": "Heating"}, run_id="fil-bill1")["id"]
+        conn.execute("UPDATE item SET matter_id = ? WHERE id = ?", (int(thing[1:]), int(item[1:])))
     conn.execute("UPDATE item_done SET done_at = ?", (datetime(2027, 1, 14, 15, 30, tzinfo=UTC).timestamp(),))
     text = filing.filing_text(conn, a_receipt(fb), {"owner": "Owner", "member": "Member"}, date(2027, 1, 15), FAR)
     assert f"marked paid already: {december} (3202) on 2027-01-15" in text
     assert "paid by klepa:owner on 2027-01-15" in text
+    assert ("Open things:\n- none" not in text) is matter
     assert "2027-01-14" not in text
 
 

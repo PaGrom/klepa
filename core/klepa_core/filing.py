@@ -269,7 +269,7 @@ def _words_sent(conn: sqlite3.Connection, record: sqlite3.Row, names: Mapping[st
 
 
 def filing_text(
-    conn: sqlite3.Connection, extraction_id: int, names: Mapping[str, str], today: date, zone: tzinfo = UTC
+    conn: sqlite3.Connection, extraction_id: int, names: Mapping[str, str], today: date, zone: tzinfo
 ) -> str:
     """The message of a record's filing turn: the record, the words sent with it (#727) and all its current facts with
     their quotes; the open things its sender sees in the record's space (and the family's, whose bills a personal

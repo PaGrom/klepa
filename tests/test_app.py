@@ -247,6 +247,7 @@ def test_the_tools_learn_what_core_reads_now(make_config, short_dir, tmp_path):
         readable = lambda: frozenset({"pdf"})  # noqa: E731
         host = app._host(cfg, conn, journal, None, outbox, alerts, events, "123:abc", None, readable)
         assert host is not None
+        assert host.tools.zone.key == host.queue.knowledge.zone.key == cfg.timezone  # #1040: the days they give
         assert host.tools.readable() == frozenset({"pdf"})
         assert isinstance(host.supervisor.upgrading, app.upgrade_job.UnderWay)  # #840
         assert host.queue.replies is not None  # a reply is served with its chain (the owner, 2026-12-02)

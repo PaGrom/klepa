@@ -58,7 +58,9 @@ def filed(tools, record, lines, caption=None):
     conn.execute("UPDATE extraction SET state = 'done', host_message_id = NULL WHERE id = ?", (extraction,))
     assert filing.queue_for(conn, extraction, NOW)  # only a record with a day among its facts is filed
     conn.execute("UPDATE filing SET state = 'running', host_message_id = ? WHERE evidence_id = ?", (message, record))
-    return play(tools, "# Klepa filing", filing.filing_text(conn, extraction, NAMES, BEGUN.date()), f"fil-{record}")
+    return play(
+        tools, "# Klepa filing", filing.filing_text(conn, extraction, NAMES, BEGUN.date(), UTC), f"fil-{record}"
+    )
 
 
 def lines_of(name, paper):
