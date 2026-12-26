@@ -763,6 +763,8 @@ def test_what_only_the_caution_kept_goes_to_the_family_from_there(mem):  # noqa:
     voice(mem, KEPT_WORDS)
     kept = call(mem, "remember", KEPT | {"private": True})["fact"][5:]
     mem[0].conn.execute("UPDATE fact SET by_core = 1 WHERE key = ?", (kept,))
+    for table in ("keeping_said", "keeping"):  # so nobody asked to keep it
+        mem[0].conn.execute(f"DELETE FROM {table}")
     asks_what_it_said(mem)
     call(mem, "remember", KEPT | {"record": "voice12"}, run_id="run-2")
     assert [row[0] for row in familys(mem)] == [KEPT["statement"]]

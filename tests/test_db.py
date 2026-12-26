@@ -534,6 +534,7 @@ def test_schema_53_a_second_bill_from_before_gives_the_next_month_its_place_back
     monkeypatch.setattr(db, "_v60", lambda conn: None)
     monkeypatch.setattr(db, "_v61", lambda conn: None)
     monkeypatch.setattr(db, "_v62", lambda conn: None)
+    monkeypatch.setattr(db, "_v63", lambda conn: None)
     db.migrate(conn)
     monkeypatch.undo()
     assert conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0] == 52
@@ -586,6 +587,7 @@ def _at_v42(tmp_path, monkeypatch, make_config):
     monkeypatch.setattr(db, "_v60", lambda conn: None)
     monkeypatch.setattr(db, "_v61", lambda conn: None)
     monkeypatch.setattr(db, "_v62", lambda conn: None)
+    monkeypatch.setattr(db, "_v63", lambda conn: None)
     db.migrate(conn)
     monkeypatch.undo()
     db.seed(conn, make_config())
@@ -678,6 +680,7 @@ def test_v57_keeps_the_effects_and_never_gives_an_id_again(tmp_path, monkeypatch
         older.setattr(db, "_v60", lambda conn: None)
         older.setattr(db, "_v61", lambda conn: None)
         older.setattr(db, "_v62", lambda conn: None)
+        older.setattr(db, "_v63", lambda conn: None)
         db.migrate(conn)
     db.seed(conn, make_config())
     item_before(conn, "t", date(2027, 1, 10), Rule("once"), 1.0)
@@ -714,6 +717,7 @@ def test_v57_starts_with_a_row_that_points_at_nothing(tmp_path, monkeypatch, mak
         older.setattr(db, "_v60", lambda conn: None)
         older.setattr(db, "_v61", lambda conn: None)
         older.setattr(db, "_v62", lambda conn: None)
+        older.setattr(db, "_v63", lambda conn: None)
         db.migrate(conn)
     db.seed(conn, make_config())
     item = item_before(conn, "t", date(2027, 1, 10), Rule("once"), 1.0)
@@ -797,6 +801,7 @@ def test_v58_leaves_every_mark_of_a_day(tmp_path, monkeypatch, make_config):
         older.setattr(db, "_v60", lambda conn: None)
         older.setattr(db, "_v61", lambda conn: None)
         older.setattr(db, "_v62", lambda conn: None)
+        older.setattr(db, "_v63", lambda conn: None)
         assert db.migrate(conn) == 63
     db.seed(conn, make_config())
     with pytest.raises(sqlite3.OperationalError):
@@ -821,6 +826,7 @@ def test_v59_joins_nothing_from_before(tmp_path, monkeypatch, make_config):
         older.setattr(db, "_v60", lambda conn: None)
         older.setattr(db, "_v61", lambda conn: None)
         older.setattr(db, "_v62", lambda conn: None)
+        older.setattr(db, "_v63", lambda conn: None)
         db.migrate(conn)
     db.seed(conn, make_config())
     conn.execute(
@@ -848,6 +854,7 @@ def test_v60_brings_the_tables_of_links_and_one_look_a_message_and_link(tmp_path
         older.setattr(db, "_v60", lambda conn: None)
         older.setattr(db, "_v61", lambda conn: None)
         older.setattr(db, "_v62", lambda conn: None)
+        older.setattr(db, "_v63", lambda conn: None)
         db.migrate(conn)
     db.seed(conn, make_config())
     conn.execute(
@@ -868,6 +875,7 @@ def test_v62_counts_a_fact_from_before_as_asked_for(tmp_path, make_config):
     conn = db.connect(tmp_path / "core.db")
     with pytest.MonkeyPatch.context() as older:
         older.setattr(db, "_v62", lambda conn: None)
+        older.setattr(db, "_v63", lambda conn: None)
         db.migrate(conn)
     db.seed(conn, make_config())
     conn.execute(

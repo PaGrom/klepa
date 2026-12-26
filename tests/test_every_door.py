@@ -6,6 +6,7 @@ says."""
 import pytest
 
 from helpers import OWNER, SPACES, reader_of
+from klepa_core import db, restore
 from test_memory_tools import call, mem, read_as, store, turn  # noqa: F401  (mem is a fixture)
 from test_reader import extraction_run
 from test_spoken_secret import familys, voice
@@ -113,3 +114,116 @@ def test_every_door(mem, state, door, again, field):  # noqa: F811
     of_that_day = door.startswith("reading") and door.partition(" ")[2] in held_by  # a reading holds all of it back
     if not of_that_day and "caution" not in steps[0]:  # Core's caution keeps the guests too (#1034)
         assert GUESTS["statement"] in the_family_knows(mem)
+
+
+def room(paper, number):
+    words = f"The dentist sees you in room {number}"
+    fact = {"statement": f"The dentist is in room {number}", "quote": words, "about": "dentist", "field": "room"}
+    return words, fact | {"value": str(number), "record": paper}
+
+
+@pytest.mark.parametrize("forget", [False, True])
+@pytest.mark.parametrize("papers", [("letter", "card"), ("card", "letter")])
+def test_asked_of_a_paper_with_another_value_it_is_kept_of_that_one_too(mem, papers, forget):  # noqa: F811
+    """`remember` answers `older` for the older letter's room, and nothing of it is a fact: they asked all the same."""
+    nora = Person(mem, KEPT)
+    said = {}
+    for number, paper in enumerate(papers, 12):
+        words, said[paper] = room(paper, number)
+        mem[0].conn.execute("UPDATE evidence_text SET text = ? WHERE evidence_id = ?", (words, paper))
+        nora.key = nora.says("the room is only for me", "remember", said[paper] | {"private": True})["fact"]
+    if forget:
+        nora.do("forget")
+    for paper in papers:
+        for how in ("turn", "reading"):
+            nora.tells_again(f"{how} {paper}", said[paper])
+            assert the_family_knows(mem) == set()
+
+
+def test_of_a_paper_another_member_sent_it_holds_in_their_own_turn(mem):  # noqa: F811
+    nora = Person(mem, KEPT)
+    mem[0].conn.execute("UPDATE evidence SET authenticated_subject = 'member' WHERE id = 'letter'")
+    nora.do("keep letter")
+    nora.tells_again("turn letter", KEPT)
+    assert the_family_knows(mem) == set()
+
+
+def test_core_kept_it_they_forgot_it_and_took_that_back(mem):  # noqa: F811
+    """Then it is only Core's caution again, which holds nothing back."""
+    nora = Person(mem, KEPT)
+    for step in ("caution message", "forget", "undo"):
+        nora.do(step)
+    assert mem[0].conn.execute("SELECT COUNT(*) FROM keeping").fetchone()[0] == 0
+    assert mem[0].conn.execute("SELECT COUNT(*) FROM keeping_said").fetchone()[0] == 0
+
+
+def test_told_to_everyone_with_the_same_day_in_other_words_it_is_open(mem):  # noqa: F811
+    nora = Person(mem, KEPT | DAY)
+    nora.do("keep letter")
+    other = {"statement": "Everybody may know of the operation on 14 March", "for_everyone": True}
+    nora.says(f"tell everyone: {KEPT['quote']}", "remember", KEPT | DAY | other)
+    assert mem[0].conn.execute("SELECT until IS NOT NULL FROM keeping").fetchone()[0] == 1
+
+
+def test_what_their_word_only_touches_is_named_and_stays_theirs(mem):  # noqa: F811
+    nora = Person(mem, KEPT)
+    kept = "Nora has an operation on 14 March and is afraid of it"
+    nora.says("only for me", "remember", KEPT | {"statement": kept, "record": "letter", "private": True})
+    done = nora.says(f"tell everyone: {KEPT['quote']}", "remember", KEPT | {"for_everyone": True})
+    assert done["space"] == "shared"
+    assert kept in done["say"]
+    assert mem[0].conn.execute("SELECT until FROM keeping").fetchone()[0] is None
+
+
+def before_the_table(conn):
+    """The database as schema 62 left it: the facts, and the versions of #1090 for each message."""
+    for table in ("keeping_said", "keeping"):
+        conn.execute(f"DROP TABLE {table}")
+    conn.execute("DELETE FROM schema_version WHERE version = 63")
+
+
+@pytest.mark.parametrize("door", ["turn message", "turn letter", "reading letter"])
+@pytest.mark.parametrize("state", ["kept of a paper, then of a message", "of two sources, forgotten", "forgotten"])
+def test_what_stood_in_the_facts_is_held_after_the_migration(mem, state, door):  # noqa: F811
+    steps = {"of two sources, forgotten": ["keep letter", "keep message", "forget"]}.get(state, STATES[state][0])
+    nora = Person(mem, KEPT | DAY)
+    for step in steps:
+        nora.do(step)
+    before_the_table(mem[0].conn)
+    assert db.migrate(mem[0].conn) == 63
+    nora.tells_again(door, KEPT | DAY | IN_OTHER_WORDS)
+    assert the_family_knows(mem) == (
+        set() if door.partition(" ")[2] in STATES[state][1] else {"Something awaits her in March"}
+    )
+
+
+def test_the_migration_makes_a_secret_only_of_what_somebody_asked_for(mem):  # noqa: F811
+    nora = Person(mem, KEPT)
+    conn = mem[0].conn
+    nora.do("keep message")
+    asked = nora.key
+    nora.do("open")  # their own copy goes without a "forget"
+    nora.says("the guests are only for me", "remember", GUESTS | NAMED["message"] | {"private": True})
+    row = dict(conn.execute("SELECT * FROM fact WHERE statement = ?", (GUESTS["statement"],)).fetchone())
+    extraction = extraction_run(conn, "card", "shared")
+    for key, change in {
+        "read": {"source_kind": "record", "source_evidence_id": "card"},  # from before schema 62, by a reading
+        "brought": {"migrated_from": "old notes"},
+        "cautious": {"by_core": 1},
+    }.items():
+        new = row | {"key": key, "id": None} | change
+        conn.execute(f"INSERT INTO fact({', '.join(new)}) VALUES ({', '.join('?' * len(new))})", tuple(new.values()))
+    conn.execute("INSERT INTO extraction_fact(extraction_id, fact_key) VALUES (?, 'read')", (extraction,))
+    before_the_table(conn)
+    db.migrate(conn)
+    found = {row[0]: row[1] for row in conn.execute("SELECT fact_key, until IS NOT NULL FROM keeping")}
+    assert found == {asked.removeprefix("fact:"): 1, row["key"]: 0}
+
+
+def test_a_restore_sets_both_records(mem):  # noqa: F811
+    nora = Person(mem, KEPT)
+    nora.do("keep letter")
+    entry = {"item": nora.key, "action": "hide", "person_id": "owner"}
+    for action, gone in (("hide", 1), ("unhide", 0)):
+        assert restore._apply(mem[0].conn, entry | {"action": action}) == "applied"
+        assert mem[0].conn.execute("SELECT forgotten_at IS NOT NULL FROM keeping").fetchone()[0] == gone

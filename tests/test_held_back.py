@@ -477,8 +477,8 @@ def test_an_older_paper_holds_nothing(fb):  # noqa: F811
     assert "12 photos" in heard(fb, "member")
 
 
-def test_kept_from_another_letter_before_it_hides_no_sentence_of_this_one(fb):  # noqa: F811
-    """The review of PR 1063: the others read this one's sentence with the room, so nothing else is said of it."""
+def test_kept_from_another_letter_before_it_hides_the_sentence_of_this_one_too(fb):  # noqa: F811
+    """They asked it of both (#1104). Until then nobody knew that it was asked of this one."""
     text = "Please go to room 12 and bring your insurance card."
     letter(fb, FACT)
     call(fb, "remember", MINE)
@@ -491,5 +491,5 @@ def test_kept_from_another_letter_before_it_hides_no_sentence_of_this_one(fb):  
     assert answer["status"] == "same"
     assert "room 12" in heard(fb, "owner", "card")
     assert CARD["statement"] in answer["say"]
-    assert "without its sentence" not in answer["say"]
-    assert CARD["statement"] not in heard(fb, "member", "card")  # held
+    assert "without its sentence" in answer["say"]
+    assert "room 12" not in heard(fb, "member", "card")

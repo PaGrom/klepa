@@ -467,11 +467,12 @@ class Knowledge:
                 "the statement holds a number the quote does not: quote the words with it, or leave it out"
             )
         status = "extracted" if isinstance(source, RecordSource) else "confirmed"  # moved: as the person said it
+        as_said = Said(statement, quote, field_kind, field_value, repeat)  # a year it gains below is not of this place
 
         def told(result: Status, key: str, version: int) -> Remembered:
             """#1104: who asks to keep it is written down with this source, whatever was known of it before."""
             if space != "shared" and not by_core and not isinstance(source, MigratedSource):
-                self._keep(person, key, Said(statement, quote, field_kind, field_value, repeat), source)
+                self._keep(person, key, as_said, source)
             return Remembered(result, key, version)
 
         with transaction(self.conn):
@@ -813,8 +814,10 @@ class Knowledge:
         """What this space holds from the record now, each by its key (#739); of one person's also as the record had it
         before they said it themselves (#1090)."""
         rows = self.conn.execute(
-            "SELECT key, statement, quote, field_kind, field_value, repeat FROM fact WHERE source_kind = 'record' "
-            "AND source_evidence_id = ? AND space_id = ? AND superseded_by IS NULL AND status != 'hidden' ORDER BY id",
+            "SELECT fact.key, fact.statement, fact.quote, fact.field_kind, fact.field_value, fact.repeat FROM fact "
+            "JOIN fact now ON now.key = fact.key AND now.space_id = fact.space_id AND now.superseded_by IS NULL "
+            "WHERE fact.source_kind = 'record' AND fact.source_evidence_id = ? AND fact.space_id = ? "
+            "AND now.status != 'hidden' AND (fact.superseded_by IS NULL OR fact.space_id != 'shared') ORDER BY fact.id",
             (record, space),
         ).fetchall()
         found = [(str(row[0]), Said(*row[1:])) for row in rows]
