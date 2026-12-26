@@ -134,3 +134,15 @@ def test_a_statement_in_another_language_leaves_none_of_the_quote():
 
 def test_a_page_with_nothing_to_leave_out_stays_as_it_is_written():
     assert told("The hea-\nting is ser\u00adviced", OPERATION) == "The hea-\nting is ser\u00adviced"
+
+
+@pytest.mark.parametrize(("quote", "text", "left"), [
+    ("4.3.", "The guests come on 14.3. at noon. You come in on 4.3. at nine.",
+     f"The guests come on 14.3. at noon. {NOT_TOLD}"),
+    ("9:00", "Open from 19:00 daily. Be here 9:00 sharp.", f"Open from 19:00 daily. {NOT_TOLD}"),
+    ("on 4.3.", "The bill came on 4.3. by post. Lunch is at noon. Please be here on 4.3. at nine.",
+     f"{NOT_TOLD} Lunch is at noon. {NOT_TOLD}"),
+    ("pera", "Lunch is at noon. The operation is near.", f"Lunch is at noon. {NOT_TOLD}"),  # `quoted_in` takes it
+])  # fmt: skip
+def test_the_quote_goes_wherever_it_stands_and_not_inside_another_number(quote, text, left):
+    assert told(text, Said("Nora wird operiert", quote), its_page=True) == left

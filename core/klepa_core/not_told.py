@@ -29,11 +29,11 @@ def without(text: str, kept: Sequence[Said], known: str, names: Collection[str],
     pieces, out = _pieces(text), set()
     for fact in kept:
         found = {at for at, (start, end) in enumerate(pieces) if _tells(text[start:end], fact, known, names)}
-        place = _place(fact.quote, text)
-        if place is None and its_page:
+        places = _places(fact.quote, text)
+        if not places and its_page:
             return None
-        if place is not None:
-            its = [at for at, (start, end) in enumerate(pieces) if start < place[1] and end > place[0]]
+        for first, last in places:
+            its = [at for at, (start, end) in enumerate(pieces) if start < last and end > first]
             found |= _whole_sentences(text, pieces, its, found) if found & set(its) else set(its)
         out |= found
     if not out:
@@ -87,10 +87,11 @@ def _pieces(text: str) -> list[tuple[int, int]]:
     return [(one, other) for one, other in found if text[one:other].strip()]
 
 
-def _place(quote: str, text: str) -> tuple[int, int] | None:
-    """Where the quote stands on the page, whatever its line breaks, marks and ligatures, as `quoted_in` takes it."""
+def _places(quote: str, text: str) -> list[tuple[int, int]]:
+    """Where the quote stands on the page, whatever its line breaks, marks and ligatures, as `quoted_in` takes it:
+    "4.3." not in "14.3.", and inside a word only where it stands nowhere else."""
     words = _WORD.findall(fold(quote.replace("\u00ad", "")).casefold())
     letters = [(at, one) for at, char in enumerate(text) for one in fold(char).casefold()]
-    page = "".join(one for _, one in letters)
-    found = re.search(r"[\W_]+".join(map(re.escape, words)), page) if words else None
-    return None if found is None else (letters[found.start()][0], letters[found.end() - 1][0] + 1)
+    page, its = "".join(one for _, one in letters), r"[\W_]+".join(map(re.escape, words))
+    found = list(re.finditer(rf"(?<!\w){its}(?!\w)", page)) or list(re.finditer(its, page)) if words else []
+    return [(letters[one.start()][0], letters[one.end() - 1][0] + 1) for one in found]
