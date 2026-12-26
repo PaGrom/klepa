@@ -2107,6 +2107,7 @@ def _module(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Awaitable[O
         said=said,
         chosen=chosen,
         row_id=caller.row_id,
+        attempt=caller.attempt,
     )
 
 

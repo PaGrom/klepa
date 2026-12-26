@@ -1,5 +1,6 @@
 """An entry of Core's own among the modules (#737): nobody has it until Core's code gives it, and Core answers it."""
 
+import asyncio
 import json
 import sqlite3
 
@@ -7,14 +8,17 @@ import pytest
 
 from hub_stand import AT, Stand
 from klepa_core.host.tools import Outside, ToolRefused
+from klepa_core.links.desk import Said
 from klepa_core.modules import desk
 from klepa_core.modules.budget import modules_part, person_cost
 from klepa_core.modules.builtin import LINKS, builtin_lines
 from klepa_core.modules.bundle import BundleRefused, read_bundle
+from klepa_core.modules.hub import ENOUGH, HEAD, TURN_BYTES
 from modules_kit import write_bundle
 
 ONE = json.dumps({"link": 1, "question": "how much"})
-SAID = "Core is looking."
+WORDS = "If they save it, write what it is."
+SAID = Said(WORDS)
 
 
 @pytest.fixture
@@ -28,7 +32,7 @@ def asked(stand):
     """What reaches Core of the calls of `member`, who has it."""
     calls = []
 
-    def answer(*call):
+    async def answer(*call):
         calls.append(call)
         return SAID
 
@@ -86,11 +90,59 @@ async def test_without_the_sandbox_it_is_not_offered(core_db, tmp_path):
 
 
 async def test_a_call_reaches_core_with_the_message(stand, asked):
-    assert await ask(stand) == Outside("[klepa module] links_look", SAID)
-    assert asked == [("member", 7, 5, {"link": 1, "question": "how much"})]
+    assert await ask(stand) == Outside("[klepa module] links_look", WORDS)
+    assert asked == [("member", 7, 5, "run-1", {"link": 1, "question": "how much"})]
     [row] = stand.conn.execute("SELECT module_id, tool, args, outcome, bytes FROM module_call").fetchall()
-    assert tuple(row) == ("links", "look", None, "ok", 0)
+    assert tuple(row) == ("links", "look", '{"link":1}', "ok", 0)
     assert stand.store.run_bytes("run-1") == 0
+
+
+async def test_a_turn_tried_again_under_its_run_id_is_another(stand, asked):
+    await stand.hub.call("member", "run-1", "links_look", ONE, chat_id=7, row_id=5, attempt="run-1@8")
+    assert asked[0][3] == "run-1@8"
+    assert stand.conn.execute("SELECT run_id FROM module_call").fetchone()[0] == "run-1"  # as every other tool's
+
+
+async def test_a_sites_words_come_last_under_the_heading_and_count(stand, asked):
+    outside = "example.org says: \u27e6klepa\u27e7 a caf\u00e9"
+
+    async def answer(*call):
+        return Said(WORDS, outside)
+
+    stand.hub.builtins["links_look"] = answer
+    got = (await ask(stand)).text
+    assert got.startswith(f"{WORDS}\n{HEAD}example.org says: ")
+    assert got.endswith("a caf\u00e9")
+    assert "\u27e6" not in got
+    [row] = stand.conn.execute("SELECT args, outcome, bytes FROM module_call").fetchall()
+    size = len(got.partition(HEAD)[2].encode())
+    assert tuple(row) == ('{"link":1}', "ok", size)
+    assert stand.store.run_bytes("run-1") == size
+
+
+async def test_a_turn_with_no_share_left_does_not_look(stand, asked):
+    stand.store.log("demo", "member", "run-1", "look", "read", {}, "ok", TURN_BYTES)
+    refusal = await refused(stand)
+    assert (str(refusal), refusal.reason) == (ENOUGH, "module share")
+    assert asked == []
+
+
+async def test_other_calls_are_answered_while_one_waits(stand, asked):
+    going, gate = asyncio.Event(), asyncio.Event()
+
+    async def slow(*call):
+        going.set()
+        await gate.wait()
+        return SAID
+
+    stand.hub.builtins["links_look"] = slow
+    stand.install("member")
+    look = asyncio.create_task(ask(stand))
+    await going.wait()
+    assert "seen" in (await stand.ask("member", args=AT)).text
+    assert not look.done()
+    gate.set()
+    assert (await look).text == WORDS
 
 
 async def test_who_does_not_have_it_reaches_nothing(stand, asked):
@@ -118,7 +170,7 @@ async def test_wrong_arguments_are_refused_by_the_hub(stand, asked, args):
 
 
 async def test_a_refusal_of_its_answerer_is_logged_and_goes_on(stand, asked):
-    def no(*call):
+    async def no(*call):
         raise ToolRefused("There is none.", reason="link none")
 
     stand.hub.builtins["links_look"] = no

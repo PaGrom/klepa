@@ -38,7 +38,6 @@ class JobLauncher:
         events: EventLog,
         *,
         key: Callable[[int], str] = job_key,  # the session: a reminder's words have their own (turns.say_key)
-        seconds: int = RUN_SECONDS,
     ) -> None:
         self.turns = turns
         self.queue = queue
@@ -46,9 +45,8 @@ class JobLauncher:
         self.boot = boot
         self.events = events
         self.key = key
-        self.seconds = seconds
 
-    async def __call__(self, host_message_id: int) -> bool | None:
+    async def __call__(self, host_message_id: int, seconds: int = RUN_SECONDS) -> bool | None:
         boot = self.boot()
         text = self.queue.background_text(host_message_id)
         if boot is None or not text:  # no gateway boot to register it on, or no unit: never started
@@ -59,7 +57,7 @@ class JobLauncher:
             "message": text,
             "sessionKey": self.key(host_message_id),
             "deliver": False,
-            "timeout": self.seconds,
+            "timeout": seconds,
             "idempotencyKey": run_id,
         }
         try:

@@ -1,5 +1,7 @@
-"""`links_look` and the lane of its looks (#737). The turn that asks waits for nothing: Core takes the link by its
-number, and one look at a time runs beside it. No refusal, log or event here holds an address or a question."""
+"""`links_look` (#737): the turn that asks waits here until the page was looked at and read, and gets what it is.
+
+All looks of a turn share one time, and one page is opened at a time. What comes back is Core's own words and, apart
+from them, the site's. No refusal, log or event here holds an address or a question, and a question is not kept."""
 
 from __future__ import annotations
 
@@ -8,34 +10,60 @@ import logging
 import sqlite3
 import time
 from collections.abc import Awaitable, Callable, Collection, Mapping
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
-from ..aio import until_stopped, wake_or_stop
+from ..aio import sleep_or_stop
 from ..db import transaction
 from ..events import EventLog
 from ..host.tools import ToolRefused
 from .look import Look, look
-from .rule import one_time, read
+from .rule import Address, one_time, read
 from .sent import MAX_LINKS
 
 log = logging.getLogger(__name__)
 DAY = 86_400.0
 DAY_LIMIT = 30  # looks for one person
 QUESTION_CHARS = 200
-WAIT_SECONDS = 60.0  # a look that did not begin by then is not begun: the person waits for it
+LOOK_SECONDS = 15.0  # for all looks of a turn, from its first; the plugin gives a tool up after 30 (mcp.ts)
+RUNS_KEPT = 100  # attempts of turns whose looks are remembered: far more than can be on at a time
 FORGET_EVERY = 3600.0
 KEEP_DAYS = 30
 
-SAID = (
-    "Core is looking, and will tell the person itself. Say in one plain sentence what you did, nothing about the page."
+SAVING = "If they save the link, write in a few words what it is beside the address. Answer once, in your own words."
+ASK = (
+    "Say so in your one answer. If they save the link, save it, and ask in the same answer for two or three words on "
+    "what it is."
 )
-_ASK = "Ask the person in a few words what it is."
-_NEVER_WAS = ("stopped", "failed", "busy", "paused", "off")  # endings of a row that no look stands behind
+ONE_TIME = "This link looks as if it was made for one person or one use, so Klepa does not open it."
+_ENDED = {  # no site's name: of a forwarded link it is a stranger's words, and these count as none
+    "nothing": "Nothing can be seen there without a sign-in, or nothing that says what it is.",
+    "unreachable": "The page did not open.",
+    "refused": "The page did not open.",
+    "file": "There is a file at this address, not a page: Klepa does not open these.",
+    "one_time": ONE_TIME,
+    "busy": "There was no time to look at the page.",
+    "failed": "Klepa could not look at the page.",
+    "paused": "Klepa does not look at links now.",
+    "off": "Klepa does not look at links now.",
+}
 
 
 class Asked(Protocol):
     def of(self, person_id: str, telegram_id: int, chat_id: int, row_id: int) -> list[str]: ...
+
+
+@dataclass(frozen=True)
+class Said:
+    text: str  # Core's words
+    outside: str = field(default="", repr=False)  # the site's, which go under the heading of outside text, last
+
+
+@dataclass
+class _Run:
+    until: float
+    links: set[int] = field(default_factory=set)
 
 
 class LinkDesk:
@@ -49,7 +77,7 @@ class LinkDesk:
         has: Callable[[str], bool],
         paused: Callable[[], bool],
         forbidden: Collection[str],
-        read: Callable[[int, str, int, Look, str | None], None],
+        read: Callable[[int, str, Look, str | None, float], Awaitable[tuple[str, str]]],
         look: Callable[..., Awaitable[Look]] = look,
         clock: Callable[[], float] = time.time,
     ) -> None:
@@ -58,116 +86,115 @@ class LinkDesk:
         self.has = has  # may this person have links looked at now?
         self.paused = paused
         self.forbidden = forbidden
-        self.read = read  # LinkReader.take: the look, the person, the message that asked, the page, the question
+        self.read = read  # LinkReader.read: the look, the person, the page, the question, until when
         self.look = look
         self.clock = clock
-        self._wake = asyncio.Event()
+        self._runs: dict[str, _Run] = {}
+        self._opening = asyncio.Lock()  # one page at a time
         self._started = False
-        self._unwritten: tuple[int, str] | None = None  # an end that the database did not take
-        self._last = 0  # the last look begun: a row stays open while its page is read
 
-    def ask(self, person_id: str, chat_id: int, row_id: int, args: dict[str, Any]) -> str:
-        """Takes the link for a look, once for a message and link; ToolRefused when there will be none."""
-        link, question = int(args["link"]), str(args.get("question") or "").strip()
-        if len(question) > QUESTION_CHARS:
+    async def ask(self, person_id: str, chat_id: int, row_id: int, attempt: str, args: dict[str, Any]) -> Said:
+        """What the link is, or why that is not known; ToolRefused when there is no look at all."""
+        link, question = int(args["link"]), str(args.get("question") or "").strip() or None
+        if len(question or "") > QUESTION_CHARS:
             raise ToolRefused(f"question: at most {QUESTION_CHARS} characters.", reason="link question")
         if not 1 <= link <= MAX_LINKS:
             raise ToolRefused(f"link: a number from 1 to {MAX_LINKS}.", reason="link number")
-        before = self.conn.execute(
-            "SELECT ending FROM link_look WHERE host_message_id = ? AND link = ?", (row_id, link)
-        ).fetchone()
-        if before is not None:  # the turn runs again
-            if before["ending"] in _NEVER_WAS:
-                raise ToolRefused(f"Core could not look at it. {_ASK}", reason="link not looked")
-            return SAID
+        run = self._runs.get(attempt)
+        if run is not None and link in run.links:  # a turn tried again is another attempt: it was told nothing
+            raise ToolRefused(
+                "You have looked at this link in this turn. Answer from what you were told.", reason="link again"
+            )
+        address = self._address(person_id, chat_id, row_id, link)
+        look_id = self._open(person_id, chat_id, row_id, link, address)
+        if run is None:
+            run = self._runs[attempt] = _Run(self.clock() + LOOK_SECONDS)
+            for old in list(self._runs)[:-RUNS_KEPT]:
+                del self._runs[old]
+        run.links.add(link)
+        ending, said = "stopped", Said("")
+        try:
+            ending, outside = await self._looked(look_id, person_id, address, question, run.until)
+            said = Said(SAVING, outside) if ending == "ok" else Said(f"{_ENDED[ending]} {ASK}")
+        finally:  # also when the turn was cut
+            self._end(look_id, ending)
+        return said
+
+    def _address(self, person_id: str, chat_id: int, row_id: int, link: int) -> Address:
         links = self.asked.of(person_id, self.people[person_id], chat_id, row_id)
         if not links:
-            raise ToolRefused(f"Core knows no link in this message. {_ASK}", reason="link none")
+            raise ToolRefused(f"Core knows no link in this message. {ASK}", reason="link none")
         if link > len(links):
             raise ToolRefused(f"There is no link {link}: Core knows of {len(links)}.", reason="link number")
         address = read(links[link - 1])
         if address is None or address.host in {host.lower().removesuffix(".") for host in self.forbidden}:
-            raise ToolRefused(f"Klepa does not open this address. {_ASK}", reason="link refused")
+            raise ToolRefused(f"Klepa does not open this address. {ASK}", reason="link refused")
         if one_time(address):
-            raise ToolRefused(
-                "This link looks as if it was made for one person or one use, so Klepa does not open it. Say so, and "
-                "ask in a few words what it is.",
-                reason="link one time",
-            )
+            raise ToolRefused(f"{ONE_TIME} {ASK}", reason="link one time")
+        return address
+
+    def _open(self, person_id: str, chat_id: int, row_id: int, link: int, address: Address) -> int:
+        """The look's row: the message's own from before, when its turn runs again."""
         now = self.clock()
         day = self.conn.execute(
-            "SELECT COUNT(*) FROM link_look WHERE person_id = ? AND created_at > ?", (person_id, now - DAY)
+            "SELECT COUNT(*) FROM link_look WHERE person_id = ? AND created_at > ? "
+            "AND NOT (host_message_id = ? AND link = ?)",
+            (person_id, now - DAY, row_id, link),
         ).fetchone()[0]
         if day >= DAY_LIMIT:
             raise ToolRefused(
-                f"Klepa has looked at {DAY_LIMIT} links for them since yesterday. {_ASK}", reason="link day"
+                f"Klepa has looked at {DAY_LIMIT} links for them since yesterday. {ASK}", reason="link day"
             )
-        self.conn.execute(
-            "INSERT INTO link_look(person_id, chat_id, host_message_id, link, address, question, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (person_id, chat_id, row_id, link, address.url, question or None, now),
-        )
-        self._wake.set()
-        return SAID
+        row = self.conn.execute(
+            "INSERT INTO link_look(person_id, chat_id, host_message_id, link, address, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(host_message_id, link) DO UPDATE SET address = excluded.address, "
+            "created_at = excluded.created_at, ended_at = NULL, ending = NULL RETURNING id",
+            (person_id, chat_id, row_id, link, address.url, now),
+        ).fetchone()
+        return int(row["id"])
+
+    async def _looked(
+        self, look_id: int, person_id: str, address: Address, question: str | None, until: float
+    ) -> tuple[str, str]:
+        """How it ended, and what the page says, with whose it is, when that is "ok"."""
+        try:
+            async with asyncio.timeout(max(0.0, until - self.clock())), self._opening:
+                if self.paused():
+                    return "paused", ""
+                if not self.has(person_id):
+                    return "off", ""
+                seen = await self.look(
+                    address.url, question=question is not None, events=self.events, forbidden=self.forbidden
+                )
+            if seen.ending != "ok":
+                return seen.ending, ""
+            ending, text = await self.read(look_id, person_id, seen, question, until)
+            return ending, f"{seen.site} says: {text}" if ending == "ok" else ""
+        except TimeoutError:
+            return "busy", ""
+        except Exception as exc:  # the turn goes on; and never its words, which may hold the address
+            log.warning("a look at a link failed: %s", type(exc).__name__)
+            return "failed", ""
+
+    def _end(self, look_id: int, ending: str) -> None:
+        try:
+            self.conn.execute(
+                "UPDATE link_look SET ending = ?, ended_at = ? WHERE id = ?", (ending, self.clock(), look_id)
+            )
+        except sqlite3.Error as exc:  # what was read is told all the same; the next start ends the row
+            log.warning("the end of a look was not written: %s", type(exc).__name__)
 
     async def run(self, stop: asyncio.Event) -> None:
-        """One look at a time, the oldest first. What was open when Core stopped is not looked at again."""
-        if not self._started:  # not when an error starts the loop anew: a page may be with its reader
+        """The addresses go after a day, also when nobody asks for a look."""
+        if not self._started:  # not when an error starts the loop anew: a look may be on
             self.conn.execute(
                 "UPDATE link_look SET ending = 'stopped', ended_at = ?, question = NULL WHERE ended_at IS NULL",
                 (self.clock(),),
             )
             self._started = True
-        if self._unwritten is not None:
-            self._write(*self._unwritten)
         while not stop.is_set():
-            self._wake.clear()
             forget_addresses(self.conn, now=self.clock())
-            while not stop.is_set() and (row := self._next()) is not None:
-                self._last = int(row["id"])
-                seen = await until_stopped(stop, self._look(row))
-                if seen is None:  # Core stops: its next start ends the row
-                    return
-                if isinstance(seen, str):
-                    self._write(self._last, seen)
-                else:
-                    self.read(self._last, row["person_id"], row["host_message_id"], seen, row["question"])
-            await wake_or_stop(self._wake, stop, FORGET_EVERY)
-
-    def _next(self) -> sqlite3.Row | None:
-        row: sqlite3.Row | None = self.conn.execute(
-            "SELECT * FROM link_look WHERE ended_at IS NULL AND id > ? ORDER BY id LIMIT 1", (self._last,)
-        ).fetchone()
-        return row
-
-    def _write(self, look_id: int, ending: str) -> None:
-        self._unwritten = (look_id, ending)
-        self.ended(look_id, ending, "")
-        self._unwritten = None
-
-    def ended(self, look_id: int, ending: str, text: str) -> None:
-        """A look is over, once. `text`, what the page says, goes no further yet: that is the next part of #737."""
-        self.conn.execute(
-            "UPDATE link_look SET ending = ?, ended_at = ?, question = NULL WHERE id = ? AND ended_at IS NULL",
-            (ending, self.clock(), look_id),
-        )
-
-    async def _look(self, row: sqlite3.Row) -> str | Look:
-        """The page, or how it ended without one."""
-        if self.paused():
-            return "paused"
-        if not self.has(str(row["person_id"])):
-            return "off"
-        if self.clock() - float(row["created_at"]) > WAIT_SECONDS:
-            return "busy"
-        try:
-            seen = await self.look(
-                str(row["address"]), question=row["question"] is not None, events=self.events, forbidden=self.forbidden
-            )
-        except Exception as exc:  # one look must not end the lane; and never its words, which may hold the address
-            log.warning("a look at a link failed: %s", type(exc).__name__)
-            return "failed"
-        return seen if seen.ending == "ok" else seen.ending
+            await sleep_or_stop(stop, FORGET_EVERY)
 
 
 def forget_addresses(conn: sqlite3.Connection, *, now: float) -> None:
