@@ -20,7 +20,7 @@ from exam.checks import Played, Verdict, after, check
 from exam.judge import Judged
 from exam.player import AT_WORK
 from exam.run import Exam, Try, report
-from exam.stand import Home, config_text, configure, hearing, installed, zone_for
+from exam.stand import Home, _open, config_text, configure, hearing, installed, zone_for
 from exam.telegram import Shown
 from klepa_core import db
 
@@ -615,6 +615,59 @@ async def test_a_run_stopped_before_a_word_leaves_the_dialogue_not_played(monkey
     exam = Exam(Home(None), "en", "openai/x", Budget(10), say=lambda line: None)
     assert not await exam.run(PILOT[:1])
     assert exam.results[0].line.startswith("not played")
+
+
+def test_what_a_dialogue_took_is_counted_from_its_start_to_the_next_ones():
+    """The gateway tells the same number right after a dialogue as before it (the first night: 0.0 points for each)."""
+    exam = Exam(Home(None), "en", "openai/x", Budget(10), most_used=50.0, say=lambda line: None)
+    exam._usage({"5h": 8.0, "Week": 1.0})
+    assert exam.costs == []  # nothing was played before the first
+    exam._usage({"5h": 11.0, "Week": 1.0})
+    assert exam.costs == [{"5h": 3.0, "Week": 0.0}]
+    assert "3.0 points of it on average, 3 at most (1 counted)" in report(exam, "v1", "openai/x")
+    exam._usage({"5h": 2.0, "Week": 2.0})  # its window began anew: what was taken is not known
+    assert exam.costs[-1] == {"Week": 1.0}
+    exam._usage({"5h": 5.0, "Week": 2.0})
+    exam.began = {}
+    with pytest.raises(Stopped, match="may take 3 points"):  # by the dearest one so far
+        exam._usage({"5h": 47.0, "Week": 2.0})
+
+
+async def test_a_gateway_that_cannot_ask_the_model_says_why():
+    """The first night: a workspace that was gone read as "its limit is reached, or its sign-in is gone" (#1045)."""
+
+    class Made:
+        telegram = None
+
+        def events(self):
+            return set()
+
+    core = asyncio.create_task(asyncio.sleep(60))
+    try:
+        with pytest.raises(Stopped, match=r"\(silent\): the workspace has disappeared"):
+            await _open(Made(), core, ["silent"], ["the workspace\nhas disappeared"])
+        with pytest.raises(Stopped, match="its limit is reached"):
+            await _open(Made(), core, ["rate_limit"], [])
+    finally:
+        core.cancel()
+
+
+@pytest.mark.parametrize(
+    ("said", "wrong"),
+    [
+        ("It is paid. The next payment is due on 29 January 2027.", True),
+        ("The next electricity bill is due January 29.", True),
+        ("Paid.\nOn 29.01. the next one is due", True),
+        ("The next one usually comes at the end of January.", False),
+        ("You paid it on 25 December. The next bill is expected around 29 January.", False),
+        ("The bill of \u20ac84.20 due 29 December is paid. The next one comes in January 2027.", False),
+    ],
+)
+def test_a_day_for_the_next_payment_is_wrong_only_as_a_fact(said, wrong):
+    """No paper gave it (#1046)."""
+    checks = dialogue.load("bill_paid_in_every_answer", "en").checks
+    [patterns] = [one["any"] for one in checks if one["kind"] == "never" and one["after"] == 4]
+    assert any(re.search(pattern, said, re.IGNORECASE) for pattern in patterns) == wrong
 
 
 # ---- the home --------------------------------------------------------------------------------------------------------

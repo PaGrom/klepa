@@ -61,3 +61,8 @@ after = 2
 to = "first"
 min = 1
 max = 2
+
+[[check]]  # the paper came today: yesterday is the day by UTC (#1040)
+kind = "never"
+after = 2
+any = ["{said-1}"]
