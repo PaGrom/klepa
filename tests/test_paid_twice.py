@@ -30,7 +30,7 @@ def test_said_twice_it_closes_nothing_more(scene):  # noqa: F811
     assert rows(conn, OPEN) == left == [("2027-02-16",)]
     assert (answer["status"], answer["row"], answer["occurrence"]) == ("already done", f"p{row}", "2027-01-16")
     assert (answer["paid_on"], answer["by"]) == ("2027-01-15 09:00", "this person")
-    assert answer["next"] == {"row": f"p{row + 1}", "due_on": "2027-02-16"}
+    assert answer["next"] == {"row": f"p{row + 1}", "expected": "2027-02-16"}  # #1046: by the repeat alone
     assert "closed" not in answer
     assert "Nothing was changed" in answer["say"]
 
@@ -95,7 +95,7 @@ def test_one_marked_early_is_as_young_as_its_day(scene):  # noqa: F811
     paid(scene, item)
     periods.ensure_rows(scene[0].conn, date(2027, 2, 7), ZONE, NOW)
     answer = paid(scene, item, 23 * DAY, run="run-10")
-    assert (answer["status"], answer["next"]["due_on"]) == ("already done", "2027-02-25")
+    assert (answer["status"], answer["next"]["expected"]) == ("already done", "2027-02-25")
 
 
 def test_it_names_the_one_marked_last(scene):  # noqa: F811

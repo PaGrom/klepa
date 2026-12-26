@@ -18,32 +18,33 @@ import time
 import unicodedata
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta, tzinfo
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .. import held, own_voice, payments
-from ..called import bent, says_for_all, speaks_for
+from ..called import bent, called, says_for_all, speaks_for
 from ..db import transaction
 from ..events import EventLog
 from ..forgetting import Forgetting
 from ..gatekeeper.drafts import DraftRefused
 from ..gatekeeper.outbox import Outbox
 from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused, Remembered, Said, normalize
-from ..locale import common_words, day_parts, weekday_words
+from ..locale import birth_words, common_words, day_parts, weekday_words
 from ..matters import day_of, item_visible
 from ..merge import reindex, resolve
 from ..modules.schema import is_typed, wanted, yes_or_no
 from ..nudges import NudgeRefused, Nudges
 from ..originals import READABLE, SENDABLE, original_document, stems
-from ..periods import settled_between, settled_of_fact, settled_of_record
+from ..periods import expected, settled_between, settled_of_fact, settled_of_record
 from ..processing.jobs import KINDS, job_kind
 from ..recurrence import KINDS as REPEAT_KINDS
-from ..recurrence import WEEKDAY_NAMES
+from ..recurrence import WEEKDAY_NAMES, next_date
 from ..reminders import Reminders
 from ..search import find, reindex_page
 from ..signing import canonical_json
 from ..still_says import (
+    another_part,
     gives_away,
     is_asked,
     keeps_it_to_themselves,
@@ -53,12 +54,13 @@ from ..still_says import (
     still_says,
     tells,
     theirs_word_for_word,
+    where_it_is,
 )
 from ..week import Week, WeekRefused
 from ..workflows import STEP_KINDS
 from .answers import QuickAnswers
 from .messages import OwnMessages, session_start
-from .served import SAID_SETTLED, clean
+from .served import EXPECTED, SAID_SETTLED, clean
 
 if TYPE_CHECKING:
     from ..gatekeeper.drafts import Drafts
@@ -1088,8 +1090,7 @@ THE_REST = (  # #944: a fact often joins two things, and they asked for one
     "record at once, without private, its statement and its quote free of what they keep to themselves"
 )
 KEPT_BEFORE = (
-    "they keep this from the record to themselves ({said}): it stays so. If you meant another fact, quote only its own "
-    "words. "
+    "they keep this to themselves ({said}): it stays so. If you meant another fact, quote only its own words. "
 )
 UNDO_IT = "forget with undo, by its item"
 FORGOTTEN_BEFORE = (
@@ -1149,6 +1150,68 @@ def _only_their_words(box: ToolBox, caller: Caller, source: MessageSource, fact:
         return False
     # its quote: the statement says no more than that
     return not any(gives_away(fact.quote, "", own, names) for own in _memory(box).secrets(caller.person_id))
+
+
+A_PRESENT_IS_LATE_FOR = 14  # days
+A_PRESENT_IS_ONE_FOR = 60  # days a present is a surprise when no birthday says when it is given (#1073)
+
+
+def _of_what_they_give(box: ToolBox, caller: Caller, params: dict[str, Any]) -> bool:
+    """#1073: a fact tells of a thing this person has said they give another member, "the ring is in the cellar", and it
+    is not given yet: until the birthday it is for, or for a time."""
+    knowledge, speaker, names = _memory(box), box.names.get(caller.person_id, ""), box.names.values()
+    today = datetime.fromtimestamp(box.clock(), knowledge.zone).date()
+    for row in knowledge.kept_since(caller.person_id, box.clock() - timedelta(days=366).total_seconds()):
+        if not where_it_is(params["statement"], params["quote"], row["quote"], speaker, names):
+            continue
+        told, said = (
+            datetime.fromtimestamp(row["created_at"], knowledge.zone).date(),
+            f"{row['statement']} {row['quote']}",
+        )
+        telegram_id = _telegram_id(box, caller)
+        if box.messages is not None and telegram_id is not None and row["source_chat_id"] == caller.chat_id:
+            said += " " + (box.messages.text(caller.chat_id, row["source_message_id"], telegram_id) or "")
+        ends = [told + timedelta(days=A_PRESENT_IS_ONE_FOR)]
+        if any(normalize(word).startswith(tuple(birth_words())) for word in re.findall(r"\w+", said)):
+            days = [_next_after(told, day) for day in _birthdays(box, caller, said)]
+            whose = any(called(said, name) for person, name in box.names.items() if person != caller.person_id)
+            ends = [on for on in days if on is not None] + ([] if whose and any(days) else ends)
+        if today <= max(ends):
+            return True
+    return False
+
+
+def _next_after(told: date, birthday: str) -> date | None:
+    """The birthday a present told of on this day is for. None for one that is no day, or was just before: it is late,
+    and not a year early."""
+    on = next_date(birthday, "yearly", told - timedelta(days=A_PRESENT_IS_LATE_FOR + 1))
+    return None if on is None or on < told else on
+
+
+def _birthdays(box: ToolBox, caller: Caller, said: str) -> list[str]:
+    """The birthdays the family knows of the other members named in this, or of all others when none is: "for him"."""
+    others = {person: name for person, name in box.names.items() if person != caller.person_id}
+    named = {person: name for person, name in others.items() if called(said, name)} or others
+    chats = {telegram_id for telegram_id, person in box.members.items() if person in named}
+    found = []
+    for row in _memory(box).birthdays():
+        whose = [
+            person for person, name in box.names.items() if called(f"{row['about'] or ''} {row['statement']}", name)
+        ]
+        if set(whose) & named.keys() or (not whose and row["source_chat_id"] in chats):  # "my birthday"
+            found.append(str(row["field_value"]))
+    return found
+
+
+def _familys_own(box: ToolBox, params: dict[str, Any]) -> bool:
+    """The family's memory has this field of this thing: what is told now is its new value."""
+    kind, about = _field(params.get("field"), params.get("what")), normalize(params.get("about") or "")
+    rows = box.conn.execute(
+        "SELECT e.name FROM fact f JOIN entity e ON e.id = f.entity_id WHERE f.space_id = 'shared' "
+        "AND f.superseded_by IS NULL AND f.status != 'hidden' AND f.field_kind = ?",
+        (kind,),
+    )
+    return any(normalize(row["name"]) == about for row in rows)
 
 
 RECORDING_TOO = "; the voice message itself is theirs alone now too: say so in a few words"  # #1032
@@ -1253,22 +1316,34 @@ SAY_AGAIN = "remember it again with message {message}, and without the record"
 
 
 def _settled_of(
-    box: ToolBox, caller: Caller, params: dict[str, Any], record: str, message: int
+    box: ToolBox, caller: Caller, params: dict[str, Any], spoken: tuple[str, int] | None
 ) -> dict[str, Any] | None:
-    """The answer for what they keep of such a recording to themselves (#739, #1032), or the memory was to forget
-    (#1058). Who looks into it again asks for nothing anew, unless it is for just this."""
-    own, knowledge = caller.message_id, _memory(box)
+    """The answer for what they keep to themselves of their own message (#1032, #1089), or the memory was to forget of
+    their recording named by its record (#1058). Who looks into it again asks for nothing anew, unless it is for just
+    this."""
+    own, knowledge, telegram_id = caller.message_id, _memory(box), _telegram_id(box, caller)
+    record, message = spoken or (None, params.get("message", own))
+    if message is None or box.messages is None or telegram_id is None:
+        return None
     if params.get("private") or (
         params.get("for_everyone") and own is not None and _for_everyone(box, caller, own)
     ):  # fmt: skip
         return None
     kind = _field(params.get("field"), params.get("what"))
     said = Said(params["statement"], params["quote"], kind, params.get("value"), params.get("repeat"))
-    for theirs, one in knowledge.kept_of(caller.person_id, record, caller.chat_id, message):  # first: an undo tells all
-        if one.told_by(said, at_a_guess=False) or any(tells(text, one) for text in (said.statement, said.quote)):
-            more = NOT_THEIR_WORD if params.get("for_everyone") else SHARE_BY_WORD
-            say = KEPT_BEFORE.format(said=one.statement) + more
-            return {"status": "same", "fact": f"fact:{theirs}", "space": "personal", "say": say}
+    names, records = box.names.values(), box.messages.voices(caller.chat_id, message, telegram_id)
+    for kept in knowledge.kept_of(caller.person_id, records, caller.chat_id, message):  # first: an undo tells all
+        told = kept.said.told_by(said, at_a_guess=False)
+        if not told and not any(tells(text, kept.said) for text in (said.statement, said.quote)):
+            continue
+        if another_part(said, kept.said, names) or one_space.family_has(box, said, params.get("about")) is not None:
+            continue
+        more = NOT_THEIR_WORD if params.get("for_everyone") else SHARE_BY_WORD
+        say = (FORGOTTEN_BEFORE if kept.hidden else KEPT_BEFORE + more).format(said=kept.now)
+        status = "forgotten" if kept.hidden else "same"
+        return {"status": status, "fact": f"fact:{kept.key}", "space": "personal", "say": say}
+    if record is None:
+        return None
     key = knowledge.was_put_out(record, caller.chat_id, message, said, params.get("about"))
     if key is None:
         return None
@@ -1276,6 +1351,27 @@ def _settled_of(
     if not knowledge.may_come_back(key):
         say = say.replace(UNDO_IT, SAY_AGAIN.format(message=message))
     return {"status": "forgotten", "fact": f"fact:{key}", "space": "shared", "say": say}
+
+
+def _forgotten_of_paper(
+    box: ToolBox, caller: Caller, record: str, said: Said, params: dict[str, Any]
+) -> dict[str, Any] | None:
+    """#1101: the answer for what they kept to themselves from a paper of the family's and then had forgotten, by the
+    rule of `_settled_of` for their own message. Only their own "for everyone" gives it to the family."""
+    own, knowledge = caller.message_id, _memory(box)
+    if params.get("for_everyone") and own is not None and _for_everyone(box, caller, own):
+        return None
+    keeps = caller.person_id  # first the family's copy, if it had one: to put it back is to give it back
+    theirs = [one for one in knowledge.put_out_of(record, "shared") if knowledge.keeper(f"fact:{one[0]}") == keeps]
+    for space, facts in (("shared", theirs), ("personal", knowledge.put_out_of(record, f"personal:{keeps}"))):
+        for key, gone in facts:
+            told = gone.told_by(said, at_a_guess=False) or any(tells(one, gone) for one in (said.statement, said.quote))
+            if not told or another_part(said, gone, box.names.values()):
+                continue
+            if all(one_space.family_has(box, *one) is None for one in ((said, params.get("about")), (gone, None))):
+                say = FORGOTTEN_BEFORE.format(said=knowledge.said(key)[0].statement)
+                return {"status": "forgotten", "fact": f"fact:{key}", "space": space, "say": say}
+    return None
 
 
 def _still_known(box: ToolBox, caller: Caller, known: Sequence[tuple[str, Said]], said: Said) -> None:
@@ -1293,9 +1389,11 @@ def _still_known(box: ToolBox, caller: Caller, known: Sequence[tuple[str, Said]]
 
 def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     knowledge = _memory(box)
-    if (spoken := _named_as_record(box, caller, params)) is not None:
-        if (settled_before := _settled_of(box, caller, params, *spoken)) is not None:
-            return settled_before
+    spoken = _named_as_record(box, caller, params)
+    told_before = _settled_of(box, caller, params, spoken) if "record" not in params or spoken is not None else None
+    if told_before is not None:
+        return told_before
+    if spoken is not None:
         params = {name: one for name, one in params.items() if name not in ("record", "page")} | {"message": spoken[1]}
     source: RecordSource | MessageSource
     for_all = by_core = by_word = present = False
@@ -1323,8 +1421,12 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             kind = _field(params.get("field"), params.get("what"))
             said = Said(params["statement"], params["quote"], kind, params.get("value"), params.get("repeat"))
             shared, asked = knowledge.said_of(its, "shared"), bool(params.get("private")) and not caller.background
+            of_theirs = knowledge.said_of(its, theirs)
+            if caller.background:  # what they kept and then had forgotten is not for the others either (#1101)
+                gone_since = knowledge.put_out_of(its, theirs)
+                of_theirs += [one for one in gone_since if one_space.family_has(box, one[1], None) is None]
             kept = None if asked else next(
-                ((key, one) for key, one in knowledge.said_of(its, theirs)
+                ((key, one) for key, one in of_theirs
                  if one.told_by(said, at_a_guess=caller.background)
                  or any(tells(text, one) for text in (said.statement, said.quote))), None
             )  # fmt: skip
@@ -1340,8 +1442,10 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                 by_word = bool(params.get("for_everyone") and own is not None and _for_everyone(box, caller, own))
                 if not by_word:
                     return {"status": "same", "fact": f"fact:{kept[0]}", "space": "personal",
-                            "say": KEPT_BEFORE.format(said=kept[1].statement)
+                            "say": KEPT_BEFORE.format(said=knowledge.said(kept[0])[0].statement)
                             + (NOT_THEIR_WORD if params.get("for_everyone") else SHARE_BY_WORD)}  # fmt: skip
+            elif (gone := _forgotten_of_paper(box, caller, its, said, params)) is not None:
+                return gone
     else:
         source, external = _own_message(box, caller, params), False
         private = params.get("private", False)
@@ -1358,12 +1462,10 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         if by_core:  # #1034: words of their own came from nowhere else
             by_core = not _only_their_words(box, caller, source, now, params.get("about"))
             caution = by_core
-        present = not (private or for_all) and of_a_present(
-            params["statement"],
-            params.get("about"),
-            source.text,
-            box.names.get(caller.person_id, ""),
-            box.names.values(),
+        speaker, members = box.names.get(caller.person_id, ""), box.names.values()
+        present = not (private or for_all) and (
+            of_a_present(params["statement"], params.get("about"), source.text, speaker, members)
+            or (not _familys_own(box, params) and _of_what_they_give(box, caller, params))
         )
         by_core = by_core or present
         if not for_all and (private or by_core):
@@ -1714,7 +1816,8 @@ def _week(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         "summary": box.week.mode(caller.person_id),
         "say": "Answer from these in your own words, by day; never show ids. This is what awaits this week, never "
         "the reminders: asked which reminders are set, do not answer from this, call klepa__matters and list every one"
-        + (f". {SAID_SETTLED}" if settled else ""),
+        + (f". {SAID_SETTLED}" if settled else "")
+        + (f". {EXPECTED}" if any("expected" in item for item in items) else ""),
     }
 
 
@@ -1938,6 +2041,11 @@ def _also_paid(box: ToolBox, caller: Caller, match: payments.Match, zone: tzinfo
     ]
 
 
+def _day_key(box: ToolBox, period: int) -> str:
+    row = box.conn.execute("SELECT * FROM due_period WHERE id = ?", (period,)).fetchone()
+    return "expected" if row is not None and expected(box.conn, row) else "due_on"
+
+
 def _settle_record(box: ToolBox, caller: Caller, item: dict[str, Any]) -> None:
     """For a person's own turn only: a background reading takes the document as it is."""
     if box.knowledge is not None and caller.reading is None and caller.extraction is None:
@@ -1946,7 +2054,7 @@ def _settle_record(box: ToolBox, caller: Caller, item: dict[str, Any]) -> None:
         item |= settled_of_record(box.conn, caller.person_id, item["id"], today, zone)
         may = [
             {"id": f"i{one.row['id']}", "row": f"p{one.row['period']}", "text": clean(str(one.row["text"])),
-             "due_on": str(one.row["due_on"]), "record": one.record}
+             _day_key(box, one.row["period"]): str(one.row["due_on"]), "record": one.record}
             | ({"sum": " and ".join(one.sums)} if one.sums else {})
             | ({"also_paid": also} if (also := _also_paid(box, caller, one, zone)) else {})
             for one in payments.may_pay(box.conn, item["id"], caller.spaces)
@@ -1968,6 +2076,8 @@ SAID_MAY_BE_PAID = (
 def _say_settled(items: Sequence[dict[str, Any]]) -> dict[str, str]:
     said = [SAID_SETTLED] if any("paid" in item or "done" in item for item in items) else []
     said += [SAID_MAY_BE_PAID] if any("may_be_paid" in item for item in items) else []
+    guesses = (one for item in items for one in (*item.get("may_be_paid", ()), *item.get("open", ())))
+    said += [EXPECTED] if any("expected" in one for one in guesses) else []
     return {"say": ". ".join(said)} if said else {}
 
 

@@ -109,6 +109,9 @@ week_empty = "🗓 Nothing is planned for this week."
 week_left_head = "Still not done:"
 week_weekdays = "Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday"
 week_deadline = "📄 Due: {text}"
+week_expected = "📄 Usually due around now: {text}"
+week_expected_other = "📄 Usually due around now: {text}"
+about_day = "about {day}"
 summary_every_day = "Every day: {text}"
 summary_every_day_until = "Every day until {end}: {text}"
 summary_often = "Regularly: {text}"
@@ -587,6 +590,11 @@ service_mark = "🔧 System · "
 # Words that name no thing: glue, days, and what every request or item is about. A person who says only these named
 # none of their items, so a removal of several does not follow (#653).
 [common]
+# how a paper says that its day comes back (#1046)
+repeats = [
+    "every month", "each month", "every calendar month", "each calendar month", "every year", "each year",
+    "every quarter", "each quarter",
+]
 words = [
     "about", "above", "after", "again", "also", "always", "another", "anything", "appointment", "appointments",
     "around", "away", "back", "because", "been", "before", "being", "below", "between", "bill", "bills", "both",
@@ -666,6 +674,24 @@ kin = [
     "them",
 ]
 whom = []
+his = ["his", "her", "their"]
+hides = ["hid", "hidden", "bought", "ordered", "wrapped", "packed", "put", "left"]
+around = [
+    "the", "this", "that", "has", "have", "had", "will", "been", "being", "be", "should", "already", "now", "soon",
+    "finally", "still", "just", "also", "only", "today", "tomorrow", "yesterday", "new", "remember", "please", "not",
+    "was", "were",
+]
+places = ["in", "on", "under", "behind", "at", "inside", "beneath", "near", "beside", "above"]
+comes = [
+    "comes", "come", "coming", "came", "arrives", "arrive", "arriving", "arrived", "delivered", "lies", "lying",
+    "kept", "stored",
+]
+stands = []
+may_be_gift = ["present", "presents"]
+after_gift = [
+    "is", "are", "was", "were", "'s", "from", "in", "on", "under", "behind", "at", "inside", "for", "with", "to",
+    "yesterday", "today", "already", "now",
+]
 was = []
 were = []
 

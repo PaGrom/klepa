@@ -32,7 +32,7 @@ from .gatekeeper.outbox import Outbox
 from .host.turns import JOB_PREFIX
 from .kept import brief, day_word, days, names_day, nested, span, timeless, times
 from .locale import Locale, birth_words, month_words
-from .periods import end_day
+from .periods import end_day, expected
 from .recurrence import in_quiet_hours
 from .reminders import NO_ACTION, ReminderRefused, Reminders
 from .still_says import share_a_word
@@ -1501,6 +1501,8 @@ class Notices:
     def _period_named(self, name: object, period: sqlite3.Row) -> str:
         """A bill and its period, by the period's label or its day."""
         when = period["label"] or f"{date.fromisoformat(str(period['due_on'])):%d.%m}"
+        if not period["label"] and expected(self.conn, period):  # #1046
+            when = self.locale.text("about_day").format(day=when)
         return str(self.locale.text("catchup_period").format(text=self._short(name), period=when))
 
     def _named(self, names: list[str]) -> str:
