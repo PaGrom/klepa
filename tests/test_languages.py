@@ -1204,7 +1204,7 @@ def test_a_word_that_it_is_for_them_alone_in_any_language(said):
      "Я купила Феликсу подарок", "Купил Феликсу подарок", "Феликсу я купила подарок", "Купила мужу большой подарок",
      "Подарок моему любимому мужу в шкафу", "Купила Отто подарок", "Я купила Феліксу подарунок",
      "Феліксу я купила подарунок", "Kupila sam Feliksu poklon", "Feliksu sam kupila poklon",
-     "Купила сам Феликсу поклон"],
+     "Купила сам Феликсу поклон", "I have a surprise for my husband", "A surprise for my son is in the cellar"],
 )  # fmt: skip
 def test_a_present_in_any_language(said):
     assert of_a_present(said, None, said, "Нора", [*FAMILY, "Фелікс", "Feliks", "Отто"])
@@ -1239,7 +1239,10 @@ def test_a_present_in_any_language(said):
      "Mužu su na poslu dali poklon", "Сюрприз: Феликс сдал экзамен",
      "Феликсу пять лет в день рождения и тогда я получу подарок",
      "Я купила Феліксу черевики, розмір 43", "Kupila sam Feliksu cipele, broj 43", "Купила сам Феликсу ципеле, број 43",
-     "Felix bought a present", "Felix presents his work", "Felix gave me a present", "Феликс купил подарок"],
+     "Felix bought a present", "Felix presents his work", "Felix gave me a present", "Феликс купил подарок",
+     "The money for the present Felix has", "The present is in the drawer with the papers for Felix",
+     "My husband's visit to us was a surprise", "I told Felix a story about the king and his present",
+     "Felix's birthday is on 5 March, I'll give the key back", "I'll give the keys back and buy Felix a bus ticket"],
 )  # fmt: skip
 def test_no_present(said):
     assert not of_a_present(said, None, said, "Нора", [*FAMILY, "Фелікс", "Feliks", "Отто"])
