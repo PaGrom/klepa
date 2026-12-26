@@ -10,7 +10,7 @@ import unicodedata
 from collections.abc import Collection
 from datetime import date
 
-from .called import called
+from .called import called, is_name_of
 from .kept import names_day
 from .knowledge import (
     TELLING_DIGITS,
@@ -289,30 +289,66 @@ def keeps_it_to_themselves(said: str) -> bool:
 
 
 def of_a_present(fact: Said, about: str | None, said: str, speaker: str, names: Collection[str]) -> bool:
-    """#1034: whether a fact out of what somebody said tells of a present or a surprise for another member, named or
-    meant in the same sentence: what the family has been told of one cannot be taken back. A word for the present itself
-    ("a present for Felix") does not say what it is, so all that was said may; "I am giving Felix a ring" does, and what
-    shares no word with that is no part of it. Bought, or given long ago, is not enough."""
-    said, told = (text.replace("\u2019", "'") for text in (said, "\n".join((fact.statement, about or "", fact.quote))))
+    """#1034: whether a fact out of what somebody said tells of a present or a surprise they have for another member:
+    what the family has been told of one cannot be taken back. It does when it says so itself, or shares a telling word
+    with the words that do ("I am giving Felix a ring", "the ring is in the cellar"), or when these only point at it
+    ("The ring is in the cellar. It is a present for Felix"). What else was said is no part of it."""
     another = [name for name in names if not called(name, speaker)]
-    meant = own_words("others") | own_words("kin")
-    giving = {low for phrase in own_words("gives") for low, _ in _words(phrase)}
-    of_fact = {low for _, low in _telling(told, names)} - giving
-    for sentence in re.split(r"[.!?\u2026\n]+", f"{said}\n{told}"):
-        words = {low for low, _ in _words(sentence)}
-        if not (words & meant or any(called(sentence, name) for name in another)):
-            continue
-        if is_private_caption(sentence, tuple(own_words("gift"))):
-            return True
-        for part in re.split(r"[:;]", sentence):
-            if not is_private_caption(part, tuple(own_words("gives"))):
-                continue
-            of_it = {low for _, low in _telling(part, names) if not low.startswith(tuple(birth_words()))} - giving
-            if not of_it or {low for low, _ in _words(part)} & own_words("it"):  # "I am giving it to Felix"
-                return True
+    if any(_a_present(one, another) for text in (fact.statement, fact.quote) for one in _sentences(text)):
+        return True
+    phrases = own_words("gives") | own_words("it")
+    small = {low for one in phrases for low, _ in _words(one)}.union(
+        *map(own_words, ("gift", "surprise", "links", "me", "you", "others", "not"))
+    )
+
+    def telling(text: str) -> set[str]:
+        return {low for _, low in _telling(text, names) if not low.startswith(tuple(birth_words()))} - small
+
+    of_fact = telling(f"{fact.statement}\n{about or ''}\n{fact.quote}")
+    before = ""
+    for sentence in _sentences(said):
+        if (found := _a_present(sentence, another)) is not None:
+            start, end = found
+            start = sentence.rfind(",", 0, start) + 1
+            end = len(sentence) if (comma := sentence.find(",", end)) < 0 else comma
+            of_it = telling(sentence[start:end])
+            if not of_it and is_private_caption(sentence[start:end], tuple(own_words("it"))):
+                of_it = telling(sentence[:start] or before)
             if any(_one_word(one, other) for one in of_it for other in of_fact):
                 return True
+        before = sentence
     return False
+
+
+def _sentences(text: str) -> list[str]:
+    parts = re.split(r"[.!?:;\u2026\n]+", text.replace("\u2019", "'"))
+    return [part for part in parts if part.strip()]
+
+
+def _a_present(sentence: str, another: Collection[str]) -> tuple[int, int] | None:
+    """Where a sentence says that its speaker has a present or a surprise for one of these, or for their own husband:
+    a word for it and whom it is for ("for Felix", "Felix's", a dative), or "I give" and whom."""
+    for phrase in own_words("no_gift"):  # "a gift card", "I will give him a lift"
+        sentence = re.sub(rf"(?<!\w){re.escape(phrase)}(?!\w)", lambda found: " " * len(found[0]), sentence, flags=re.I)
+    words = list(re.finditer(r"(?<=\w)'\w+|\w+", sentence))
+    low = [normalize(word[0]) for word in words]
+    named = {at for at, word in enumerate(words) if any(called(word[0], name) for name in another)}
+    for_whom = {at for at in named | {at for at, word in enumerate(low) if word in own_words("kin")}
+                if own_words("to") & set(low[max(0, at - 3) : at])}  # fmt: skip
+    for_whom |= {at for at, word in enumerate(low) if word in own_words("whom")}
+    for_whom |= {at for at in named if low[at + 1 : at + 2] == ["'s"]
+                 or not any(is_name_of(words[at][0], name) for name in another)}  # fmt: skip
+    anybody = named | for_whom | {at for at, word in enumerate(low) if word in own_words("kin")}
+    for kind, whom in (("gift", for_whom), ("surprise", for_whom | named)):
+        for at, word in enumerate(low):
+            if word in own_words(kind) and whom:
+                near = min(whom, key=lambda one: abs(one - at))
+                return words[min(at, near)].start(), words[max(at, near)].end()
+    for phrase in own_words("gives") if anybody else ():
+        ends = r"(?!\w).*?(?<!\w)".join(re.escape(part.strip()) for part in phrase.split("\u2026"))
+        if (found := re.search(rf"(?<!\w){ends}(?!\w)", sentence, flags=re.I)) is not None:
+            return found.start(), found.end()
+    return None
 
 
 _DAY, _MONTH = r"(?:0?[1-9]|[12]\d|3[01])", r"(?:0?[1-9]|1[0-2])"

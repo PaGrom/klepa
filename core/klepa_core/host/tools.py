@@ -1238,6 +1238,8 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         keeper = knowledge.keeper(f"fact:{done.key}")
         if keeper is not None and keeper != caller.person_id:  # no id of it for anybody else
             return {"status": "forgotten", "space": "shared"}
+    if present and done.status != "same":  # #1034: how often it is one; no words
+        knowledge.events.log("memory_present", {"key": done.key, "version": done.version})
     if caution is not None:  # #1034: how often it keeps one, and how often their own words let one through
         knowledge.events.log("memory_caution", {"key": done.key, "version": done.version, "kept": caution})
     if for_all:

@@ -689,8 +689,12 @@ OWN_WORDS = (
     "i",
     "it",
     "gift",
+    "surprise",
     "gives",
+    "no_gift",
+    "to",
     "kin",
+    "whom",
     "was",
     "were",
 )  # #1034: the lists of a locale's own_words

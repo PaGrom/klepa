@@ -639,16 +639,26 @@ secret = [
 knows = ["know", "knows", "see", "sees", "hear", "hears", "learn", "learns", "find out", "finds out", "told"]
 others = ["he", "him", "his", "she", "her", "hers", "they", "them", "their", "theirs"]
 i = ["i"]
-it = ["it", "this", "that", "one"]
-gift = [
-    "gift", "gifts", "a present", "the present", "present for", "presents", "my present", "our present", "his present",
-    "her present", "their present", "birthday present", "christmas present", "s present", "surprise for",
-    "surprise party", "as a surprise", "to surprise",
-]
+it = ["it is", "it's", "its", "this is", "that is", "that's"]
+gift = ["present", "presents", "gift", "gifts"]
+surprise = ["surprise", "surprises"]
 gives = [
-    "am giving", "i'm giving", "im giving", "are giving", "we're giving", "giving him", "giving her", "giving them",
+    "i am giving … a", "i am giving … an", "i'm giving … a", "i'm giving … an", "im giving … a", "im giving … an",
+    "we are giving … a", "we are giving … an", "we're giving … a", "we're giving … an", "i will give … a",
+    "i will give … an", "i'll give … a", "i'll give … an", "we will give … a", "we will give … an", "we'll give … a",
+    "we'll give … an", "going to give … a", "going to give … an", "want to give … a", "want to give … an",
 ]
-kin = ["husband", "wife", "son", "daughter", "mum", "mom", "dad", "brother", "sister", "kids", "children"]
+no_gift = [
+    "gift card", "gift cards", "gift voucher", "gift vouchers", "gift shop", "gift shops", "at present", "a lift",
+    "a ride", "a call", "a hand", "a hug", "a kiss", "a bath", "a pill", "a tablet", "a dose", "an injection",
+    "an antibiotic", "a massage", "a break", "a chance", "a key",
+]
+to = ["for"]
+kin = [
+    "husband", "wife", "son", "daughter", "mum", "mom", "dad", "brother", "sister", "kids", "children", "him", "her",
+    "them",
+]
+whom = []
 was = []
 were = []
 
