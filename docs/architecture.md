@@ -3954,7 +3954,7 @@ flowchart TD
   L -->|"a sentence would go,<br/>or the page is not read yet"| R["not looked at here"]
 ```
 
-  - *What goes:* a sentence or line with a telling word of the kept fact that the family's memory does not have of this letter (`gives_away`), and a line with nothing but its day. Of a quote that nothing gives away, all. *The price:* a harmless half of such a sentence goes with it. In a language Klepa has no words of, a line with the same month in words goes too.
+  - *What goes:* a sentence or line with a telling word of the kept fact that the family's memory does not have of this letter (`gives_away`), and a line with nothing but its day. Of a quote of several sentences those that tell it, with the lines of the same sentence; of one that nothing gives away, all. *The price:* a harmless half of such a sentence goes with it. In a language Klepa has no words of, a line with the same month in words goes too.
   - *Who reads:* the person in their own chat; in a group, and in a filing, everybody. A PDF made of the photos and pages cut out of it are the same letter (`relatives`).
   - *Who reads all of it:* Core's own reading, extraction and arranging, whose facts go through `holds`; and whoever has just sent the file in. `tests/test_letter_for_others.py` has the list of every file that reads a record's text, with its reason.
   - *Another member's own turn* takes such a fact from the letter no more: `withheld`, with no word of it. Said in their own message it is their word.
