@@ -2,6 +2,7 @@
 both: the running Klepa signed its privacy journal with the wrong one, and no test saw it. Here the keys are the
 install's own, made by the code that makes them there, and the running host writes the journal."""
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -112,6 +113,20 @@ async def test_core_takes_a_snapshot_by_itself_when_a_restore_would_not_take_an_
     old_entry(running)
     await backups.at_start()
     assert taken(running) == 2
+
+
+async def test_the_running_core_looks_at_its_start(running):
+    old_entry(running)
+    snapshots = Snapshotter(running.cfg, load_key(running.cfg.signing_key_path), clock=lambda: T0)
+    stop = asyncio.Event()
+    loop = asyncio.create_task(backups_of(running, snapshots).copy_forever(stop))
+    for _ in range(500):
+        if taken(running):
+            break
+        await asyncio.sleep(0.01)
+    stop.set()
+    await loop
+    assert taken(running) == 1
 
 
 async def test_a_snapshot_that_failed_is_taken_again(running, monkeypatch):
