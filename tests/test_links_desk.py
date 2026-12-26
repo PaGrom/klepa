@@ -96,10 +96,10 @@ async def test_the_turn_gets_what_the_page_is(stand):
 @pytest.mark.parametrize(
     ("ending", "words"),
     [
-        ("nothing", "Nothing can be seen on example.org without a sign-in, or nothing that says what it is."),
-        ("unreachable", "example.org did not open."),
-        ("refused", "example.org did not open."),
-        ("file", "There is a file at example.org, not a page: Klepa does not open these."),
+        ("nothing", "Nothing can be seen there without a sign-in, or nothing that says what it is."),
+        ("unreachable", "The page did not open."),
+        ("refused", "The page did not open."),
+        ("file", "There is a file at this address, not a page: Klepa does not open these."),
         ("one_time", ONE_TIME),
     ],
 )
@@ -112,14 +112,14 @@ async def test_a_page_that_did_not_open_is_said_and_not_read(stand, ending, word
 @pytest.mark.parametrize(
     ("ending", "words"),
     [
-        ("nothing", "Nothing can be seen on example.com without a sign-in, or nothing that says what it is."),
-        ("busy", "There was no time to look at example.com."),
+        ("nothing", "Nothing can be seen there without a sign-in, or nothing that says what it is."),
+        ("busy", "There was no time to look at the page."),
         ("paused", "Klepa does not look at links now."),
         ("off", "Klepa does not look at links now."),
     ],
 )
 async def test_a_page_that_could_not_be_read(stand, ending, words):
-    """By the name in the person's own link, whatever site it led to."""
+    """Core's words name no site: a forwarded link's name is a stranger's words, and nothing would count them."""
     stand.gives = (ending, "")
     assert await stand.ask(2) == Said(f"{words} {ASK}")
     assert stand.rows("ending") == [ending]
@@ -132,7 +132,7 @@ async def test_what_breaks_is_said_without_its_words(stand, caplog, where):
         stand.ending = ValueError(f"no such {A}")
     else:
         stand.gives = ValueError(f"no such {A}")
-    assert await stand.ask() == Said(f"Klepa could not look at example.org. {ASK}")
+    assert await stand.ask() == Said(f"Klepa could not look at the page. {ASK}")
     assert stand.rows("ending") == ["failed"]
     assert "example" not in caplog.text
 
@@ -233,7 +233,7 @@ async def test_the_time_is_one_for_all_looks_of_a_turn(stand):
     assert [taken[-1] for taken in stand.taken] == [NOW + 15, NOW + 15]
     stand.now += 6
     stand.gate = asyncio.Event()
-    assert await stand.ask(3) == Said(f"There was no time to look at example.org. {ASK}")
+    assert await stand.ask(3) == Said(f"There was no time to look at the page. {ASK}")
     stand.gate.set()
     await stand.ask(3, run="run-2", message=2)
     assert stand.taken[-1][-1] == NOW + 30
@@ -249,7 +249,7 @@ async def test_the_time_ends_an_opening_and_the_waiting_for_anothers(stand, monk
     assert not first.done()
     assert len(stand.looked) == 1
     said.append(await asyncio.wait_for(first, 10))
-    assert [one.text.split(".")[0] for one in said] == ["There was no time to look at example"] * 2
+    assert [one.text.split(".")[0] for one in said] == ["There was no time to look at the page"] * 2
     assert stand.rows("ending") == ["busy", "busy"]
     stand.gate = None
     assert await stand.ask(run="run-3") == FOUND  # the door is free again

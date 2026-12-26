@@ -3,6 +3,7 @@ import contextlib
 import errno
 import json
 import socket
+import threading
 
 import pytest
 from aiohttp import web
@@ -382,6 +383,43 @@ async def test_refusals_of_ever_new_names_stop_being_logged_after_a_budget(proxy
 def test_what_is_an_address_at_home(monkeypatch, address, mine, home):
     monkeypatch.setattr(egress_module, "_source", lambda _: mine)
     assert at_home(address) is home
+
+
+@pytest.mark.parametrize(
+    ("address", "public"),
+    [
+        ("93.184.216.34", True),
+        ("2606:4700::1111", True),
+        ("::127.0.0.1", False),  # an IPv4 address in an IPv6 one, in the oldest way
+        ("fec0::1", False),
+        ("5f00::1", False),
+        ("ff0e::1", False),
+        ("224.0.1.1", False),
+        ("::ffff:127.0.0.1", False),
+        ("no address", False),
+    ],
+)
+def test_which_addresses_are_public(address, public):
+    assert egress_module._public(address) is public
+
+
+async def test_names_a_stranger_chose_are_looked_up_beside_klepas_own(monkeypatch):
+    """Two name servers that never answer must not hold up the gateway's way to Telegram and to the model."""
+    held = threading.Event()
+
+    def getaddrinfo(host, port, **_):
+        if host.startswith("slow"):
+            held.wait(10)
+        return [(0, 0, 0, "", ("93.184.216.34", port))]
+
+    monkeypatch.setattr(egress_module.socket, "getaddrinfo", getaddrinfo)
+    slow = [asyncio.create_task(egress_module.stranger_resolve(f"slow-{n}.example", 443)) for n in range(4)]
+    try:
+        await asyncio.sleep(0.05)
+        assert await asyncio.wait_for(egress_module.system_resolve("api.example", 443), 2) == ["93.184.216.34"]
+    finally:
+        held.set()
+        await asyncio.gather(*slow)
 
 
 def test_the_macs_own_address_is_at_home():
