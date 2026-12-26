@@ -1,0 +1,124 @@
+"""#1073: a present is a surprise until it is given, so what its giver tells later of the same thing, where it is hidden
+or when it comes, stays theirs too: until the birthday it is for, or for a time."""
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from helpers import MEMBER, OWNER
+from test_memory_tools import NOW, call, mem, turn  # noqa: F401  (mem is a fixture)
+from test_own_words import RING, remember
+
+CELLAR = {"statement": "The ring is in the cellar", "quote": "the ring is in the cellar"}
+DAY = 86400
+
+
+@pytest.fixture
+def home(mem):  # noqa: F811
+    mem[0].names.update({"owner": "Nora", "member": "Felix"})
+    return mem
+
+
+def given(stand, days=0, words="I am giving Felix a ring", fact=RING):
+    """Nora told of the present so many days ago."""
+    key = remember(stand, fact, words)["fact"][5:]
+    stand[0].conn.execute("UPDATE fact SET created_at = ? WHERE key = ?", (NOW - days * DAY, key))
+    return key
+
+
+def then(stand, fact=CELLAR, chat=OWNER, words=None, **more):
+    turn(stand, chat, "run-2", words or fact["quote"], 20)
+    return call(stand, "remember", fact | more, run_id="run-2")
+
+
+def birthday(stand, days, about="Felix", chat=OWNER, year="-"):
+    """The family knows a birthday, so many days from now."""
+    on = (datetime.fromtimestamp(NOW, UTC) + timedelta(days=days)).strftime(
+        "%d %B" + ("" if year == "-" else f" {year}")
+    )
+    value = (datetime.fromtimestamp(NOW, UTC) + timedelta(days=days)).strftime(f"{year}-%m-%d")
+    fact = {"statement": f"The birthday of {about} is on {on}", "quote": f"birthday is on {on}", "about": about,
+            "field": "date", "what": "birthday", "value": value, "repeat": "yearly"}  # fmt: skip
+    turn(stand, chat, "run-b", fact["quote"], 15)
+    assert call(stand, "remember", fact, run_id="run-b")["space"] == "shared"
+
+
+def test_where_it_is_hidden_is_kept_too(home):
+    given(home)
+    done = then(home)
+    assert done["space"] == "personal"
+    assert "as it tells of a present" in done["say"]  # said, with the way to share it
+
+
+@pytest.mark.parametrize(("days", "space"), [(59, "personal"), (61, "shared")])
+def test_with_no_birthday_known_it_ends_by_itself(home, days, space):
+    """A bicycle once given is no secret for years."""
+    given(home, days)
+    assert then(home)["space"] == space
+
+
+FOR_IT = "I am giving Felix a ring for his birthday"
+
+
+@pytest.mark.parametrize(
+    ("told", "ahead", "space"),
+    [(100, 5, "personal"), (100, 0, "personal"), (100, -1, "shared"), (10, -1, "shared"), (200, 100, "personal")],
+)
+@pytest.mark.parametrize("year", ["-", "1990"])
+def test_for_a_birthday_it_ends_when_that_is_over(home, told, ahead, space, year):
+    birthday(home, ahead, year=year)
+    given(home, told, FOR_IT)
+    assert then(home)["space"] == space
+
+
+def test_the_birthday_of_whom_it_is_for(home):
+    birthday(home, 90, about="Otto")
+    given(home, 61, FOR_IT)
+    assert then(home)["space"] == "shared"
+
+
+def test_a_birthday_they_told_of_themselves(home):
+    birthday(home, 5, about="me", chat=MEMBER)
+    given(home, 61, FOR_IT)
+    assert then(home)["space"] == "personal"
+
+
+def test_a_birthday_nobody_told_the_family_of(home):
+    given(home, 59, FOR_IT)
+    assert then(home)["space"] == "personal"
+
+
+def test_no_other_thing_is_held(home):
+    given(home)
+    tyres = {"statement": "The winter tyres are in the cellar", "quote": "the winter tyres are in the cellar"}
+    assert then(home, tyres)["space"] == "shared"
+
+
+def test_nor_what_somebody_else_tells(home):
+    given(home)
+    assert then(home, chat=MEMBER)["space"] == "shared"
+
+
+def test_nor_once_they_opened_or_forgot_the_present(home):
+    key = given(home)
+    call(home, "forget", {"item": f"fact:{key}"})
+    assert then(home)["space"] == "shared"
+
+
+def test_what_only_the_caution_kept_is_no_present(home):
+    key = given(home)
+    home[0].conn.execute("UPDATE fact SET by_core = 1 WHERE key = ?", (key,))
+    assert then(home)["space"] == "shared"
+
+
+def test_their_word_opens_the_place(home):
+    given(home)
+    done = then(home, words="For everyone: the ring is in the cellar", for_everyone=True)
+    assert done["space"] == "shared"
+
+
+def test_a_secret_that_is_no_present_holds_nothing_back(home):
+    """That is the caution's, and only after they were given something of their own (#1034)."""
+    turn(home, OWNER, "run-1", "Only for me: my ring cost 300", 10)
+    call(home, "remember", {"statement": "Nora's ring cost 300", "quote": "my ring cost 300", "private": True})
+    assert then(home)["space"] == "shared"

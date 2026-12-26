@@ -735,6 +735,15 @@ whom = [
     "zeni", "cerki", "мужу", "жени", "сину", "ћерки", "мами", "тати", "брату", "сестри", "деци", "му", "јој", "њему",
     "њој",
 ]
+his = [
+    "njegov", "njen", "njezin", "njihov", "njegove", "njene", "njihove", "његов", "њен", "њезин", "њихов", "његове",
+    "њене", "њихове",
+]
+hides = [
+    "sakrio", "sakrila", "sakrili", "kupio", "kupila", "kupili", "naručio", "naručila", "narucio", "narucila",
+    "spakovala", "spakovao", "сакрио", "сакрила", "сакрили", "купио", "купила", "купили", "наручио", "наручила",
+    "спаковала", "спаковао",
+]
 was = []
 were = []
 

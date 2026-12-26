@@ -654,7 +654,9 @@ a = ["a", "an"]
 feast = ["christmas", "xmas", "anniversary"]
 no_gift = [
     "gift card", "gift cards", "gift voucher", "gift vouchers", "gift shop", "gift shops", "at present", "present job",
-    "present address", "a lift", "a ride", "a call", "a ring back", "a hand", "a hug", "a kiss", "a bath", "a shower",
+    "present address", "present flat", "present house", "present home", "present doctor", "present teacher",
+    "present school", "present class", "present employer", "present boss", "present phone", "present number", "present car",
+    "a lift", "a ride", "a call", "a ring back", "a hand", "a hug", "a kiss", "a bath", "a shower",
     "a pill", "a tablet", "a dose", "a spoon", "a bottle", "a snack", "a haircut", "an aspirin", "an injection",
     "an antibiotic", "a vaccine", "a massage", "a break", "a chance", "a key", "a note", "a list", "a loan", "a test",
     "a minute", "a while", "a day",
@@ -666,6 +668,8 @@ kin = [
     "them",
 ]
 whom = []
+his = ["his", "her", "their"]
+hides = ["hid", "hidden", "bought", "got", "ordered", "wrapped", "packed"]
 was = []
 were = []
 

@@ -1305,3 +1305,57 @@ def test_the_familys_half_is_told_from_the_kept_one(said, kept, theirs):
         for its in (theirs[1], said):
             assert another_part(Said(theirs[0], its), Said(kept[0], quote), names)
             assert not another_part(Said(kept[0], its), Said(kept[0], quote), names)
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["His present is in the wardrobe", "Felix is ill, his present is under the bed",
+     "Remember: her birthday present is under the bed",
+     "I hid his present in the cellar",
+     "I have already bought her present", "Remember that their presents are in the attic",
+     "her present from me is a watch",
+     "Его подарок лежит в шкафу", "Запомни, что её подарок в подвале", "Я спрятала его подарок в подвале",
+     "Уже купила их подарки", "Його подарунок у шафі", "Сховала її подарунок у підвалі",
+     "Njegov poklon je u ormanu", "Sakrila sam njen poklon u podrumu", "Његов поклон је у орману",
+     "Сакрила сам њен поклон у подруму"],
+)  # fmt: skip
+def test_his_present_in_any_language(said):
+    """#1073: whose it is, "his" says; nobody has to be named."""
+    assert of_a_present(said, None, said, "Нора", FAMILY)
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["His present address is Main 4", "Her present job is in Berlin",
+     "I told Felix a story about the king and his present",
+     "His present to me is a watch", "Our dog ate his present", "My present is in the wardrobe", "He hid the keys",
+     "Его подарок мне - часы", "Сказка про короля и его подарок", "Его ключи лежат в шкафу", "Я спрятала его ключи",
+     "Його ключі в шафі", "Njegov ključ je u ormanu", "Sakrila sam njegov ključ"],
+)  # fmt: skip
+def test_not_every_his_is_a_present(said):
+    assert not of_a_present(said, None, said, "Нора", FAMILY)
+
+
+@pytest.mark.parametrize(
+    ("said", "things"),
+    [
+        ("I am giving Felix a ring for his birthday", {"ring"}),
+        ("I'll give my son a red bike on Saturday", {"red", "bike"}),
+        ("I have a present for Felix, a ring", {"ring"}),
+        ("Дарю Феликсу кольцо на день рождения", {"кольцо"}),
+        ("Дарую Феліксу каблучку на свято", {"каблучку"}),
+        ("Poklanjam Feliksu prsten za rođendan", {"prsten"}),
+        ("Поклањам Феликсу прстен за рођендан", {"прстен"}),
+        ("I am giving Felix a gift card", set()),
+        ("I bought Felix a present", set()),
+        ("Felix's present is in the wardrobe", set()),  # the wardrobe is not what is given
+        ("Подарок Феликсу лежит в шкафу", set()),
+        ("The plumber comes on Tuesday. I am giving Felix a ring", {"ring"}),
+        ("The winter tyres are on the balcony", set()),
+    ],
+)
+def test_what_is_given_in_any_language(said, things):
+    """#1073: only that is known again later, no other word of the sentence."""
+    from klepa_core.still_says import what_is_given
+
+    assert what_is_given(said, "Нора", [*FAMILY, "Фелікс", "Feliks"]) == things

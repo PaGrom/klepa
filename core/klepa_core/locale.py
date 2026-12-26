@@ -700,6 +700,8 @@ OWN_WORDS = (
     "from",
     "kin",
     "whom",
+    "his",
+    "hides",
     "was",
     "were",
 )  # #1034: the lists of a locale's own_words
