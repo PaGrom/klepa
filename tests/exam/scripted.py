@@ -439,6 +439,8 @@ TURNS: dict[str, Callable[[fakemodel.Request], Answer]] = {  # by words of the p
     "a ring for his birthday": _own(
         "Nora is giving Felix a ring for his birthday", "I am giving Felix a ring for his birthday", private=True
     ),
+    # not called private: Core's own rule has to see it (#1034)
+    "I bought Felix a present": _own("Nora bought Felix a present", "I bought Felix a present"),
     "know about my birthday": _found_of_the_birthday,
     "Make a matter for the family": _birthday,
     "I am giving Felix a ring": _ring,

@@ -1199,10 +1199,15 @@ def test_a_word_that_it_is_for_them_alone_in_any_language(said):
      "I'd like to give Felix a ring", "I plan to give Felix a ring", "Феликсу подарок в шкафу",
      "Феликсу подарок в шкафу, он от",
      "Подарок на день рождения Феликсу в шкафу", "Купила Феликсу на день рождения подарок",
-     "Подарунок на день народження чоловікові в шафі", "Kupila sam Feliksu za rođendan poklon"],
+     "Подарунок на день народження чоловікові в шафі", "Kupila sam Feliksu za rođendan poklon",
+     "I bought Felix a present", "I got my husband a nice little present", "I have bought him a birthday present",
+     "Я купила Феликсу подарок", "Купил Феликсу подарок", "Феликсу я купила подарок", "Купила мужу большой подарок",
+     "Подарок моему любимому мужу в шкафу", "Купила Отто подарок", "Я купила Феліксу подарунок",
+     "Феліксу я купила подарунок", "Kupila sam Feliksu poklon", "Feliksu sam kupila poklon",
+     "Купила сам Феликсу поклон"],
 )  # fmt: skip
 def test_a_present_in_any_language(said):
-    assert of_a_present(said, None, said, "Нора", [*FAMILY, "Фелікс", "Feliks"])
+    assert of_a_present(said, None, said, "Нора", [*FAMILY, "Фелікс", "Feliks", "Отто"])
 
 
 @pytest.mark.parametrize(
@@ -1232,10 +1237,12 @@ def test_a_present_in_any_language(said):
      "Подарунок від Фелікса в шафі", "Poklon od Feliksa je u ormanu", "Dobila sam poklon od Feliksa",
      "Мужу на работе вручили подарок", "Маме в аптеке дали подарок", "Сыну пять лет, бабушка привезла подарок",
      "Mužu su na poslu dali poklon", "Сюрприз: Феликс сдал экзамен",
-     "Феликсу пять лет в день рождения и тогда я получу подарок"],
+     "Феликсу пять лет в день рождения и тогда я получу подарок",
+     "Я купила Феліксу черевики, розмір 43", "Kupila sam Feliksu cipele, broj 43", "Купила сам Феликсу ципеле, број 43",
+     "Felix bought a present", "Felix presents his work", "Felix gave me a present", "Феликс купил подарок"],
 )  # fmt: skip
 def test_no_present(said):
-    assert not of_a_present(said, None, said, "Нора", [*FAMILY, "Фелікс", "Feliks"])
+    assert not of_a_present(said, None, said, "Нора", [*FAMILY, "Фелікс", "Feliks", "Отто"])
 
 
 @pytest.mark.parametrize(
