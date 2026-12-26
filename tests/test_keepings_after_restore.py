@@ -229,3 +229,41 @@ def test_a_photo_without_a_name_is_told_by_its_day_and_opening_one_tells_nothing
     undo(mem, record="card")
     keeping.tell_lost(conn, outbox, {"owner": 11}, load_locale("en"), UTC)
     assert len(sent) == 1
+
+
+def test_another_record_of_the_message_does_not_take_the_letters_place(mem, nora):  # noqa: F811
+    conn = mem[0].conn
+    conn.execute("UPDATE evidence SET chat_id = ?, message_id = 12 WHERE id = 'letter'", (OWNER,))
+    nora.do("keep message")
+    conn.execute("UPDATE evidence SET chat_id = ?, message_id = 12 WHERE id = 'card'", (OWNER,))
+    keeping.journalled(conn, mem[0].knowledge.journal)
+    assert told_by_the_journal(mem) == [("hide", "letter")]
+    restored(mem)
+    assert reads(mem)["text"] == ""
+
+
+def test_a_version_used_again_after_a_restore_takes_no_other_papers_place(mem, nora):  # noqa: F811
+    """The snapshot has version 1; the version 2 of before was of the letter, the one of after is of the card."""
+    conn = mem[0].conn
+    nora.do("keep card")
+    key = nora.key.removeprefix("fact:")
+    conn.execute("DELETE FROM keeping_said")
+    conn.execute("DELETE FROM keeping")
+    conn.execute("INSERT INTO keeping(id, person_id, since) VALUES (99, 'owner', 1)")
+    lost = "INSERT INTO keeping_said(id, keeping_id, evidence_id, at) VALUES (?, 99, 'letter', 1)"
+    conn.execute(lost, (f"{key}-1",))
+    with transaction(conn):
+        keeping.forgotten(conn, key, 2.0)
+    assert reads(mem)["text"] == ""
+    kept = conn.execute("SELECT evidence_id, statement IS NULL FROM keeping_said ORDER BY evidence_id").fetchall()
+    assert [tuple(row) for row in kept] == [("card", 0), ("letter", 1)]
+
+
+def test_a_paper_whose_day_is_no_time_does_not_stop_the_start(mem, nora):  # noqa: F811
+    nora.do("keep letter")
+    restored(mem)
+    sent = []
+    mem[0].conn.execute("UPDATE evidence SET received_at = 'once', original_name = NULL")
+    outbox = SimpleNamespace(enqueue_text=lambda key, chat, text, **_: sent.append(text))
+    keeping.tell_lost(mem[0].conn, outbox, {"owner": 11}, load_locale("en"), UTC)
+    assert ": file." in sent[0]

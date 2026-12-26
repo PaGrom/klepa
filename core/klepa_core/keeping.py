@@ -13,16 +13,19 @@ from typing import Any
 
 from .gatekeeper.outbox import Outbox
 from .locale import Locale
+from .matters import moment
 from .privacy import PrivacyJournal
 
 # The versions of a fact that say where it was said: a message, or a record. A recording is a message. Of a fact a
 # reading took from a paper only the messages, for nobody asked to keep that; `:all` once they had it forgotten. The id
 # follows from the version, so that a database restored and migrated again has the same (#1120); and a
-# keeping that lost its words has them again.
+# keeping that lost its words has them again. A version number comes again after a restore: then it is another paper's.
 _SAID = """
 INSERT OR REPLACE INTO keeping_said(id, keeping_id, statement, quote, field_kind, field_value, repeat, evidence_id,
     page, chat_id, message_id, at)
-SELECT f.key || '-' || f.version, k.id, f.statement, f.quote, f.field_kind, f.field_value, f.repeat,
+SELECT CASE WHEN EXISTS (SELECT 1 FROM keeping_said o WHERE o.id = f.key || '-' || f.version
+    AND o.evidence_id IS NOT f.source_evidence_id) THEN lower(hex(randomblob(8))) ELSE f.key || '-' || f.version END,
+    k.id, f.statement, f.quote, f.field_kind, f.field_value, f.repeat,
     f.source_evidence_id, f.source_page, f.source_chat_id, f.source_message_id, f.created_at
 FROM keeping k JOIN fact f ON f.key = k.fact_key AND f.space_id = 'personal:' || k.person_id
 WHERE f.migrated_from IS NULL AND (:key IS NULL OR f.key = :key) AND (:all OR f.source_kind = 'message'
@@ -133,8 +136,11 @@ def by_others(conn: sqlite3.Connection, viewer: str | None, record: str) -> list
 _NEWS = """
 WITH last AS (SELECT substr(item, 6) AS id, action, person_id, source, MAX(seq) FROM privacy_journal
     WHERE item LIKE 'keep:%' GROUP BY item),
-now AS (SELECT s.id, k.person_id, k.until IS NULL AS kept, COALESCE(s.evidence_id, (SELECT e.id FROM evidence e
-    WHERE e.chat_id = s.chat_id AND e.message_id = s.message_id AND e.space_id = 'shared' ORDER BY e.id LIMIT 1)
+now AS (SELECT s.id, k.person_id, k.until IS NULL AS kept, COALESCE(s.evidence_id,
+    (SELECT e.id FROM last l JOIN evidence e ON e.id = l.source WHERE l.id = s.id AND e.chat_id = s.chat_id
+        AND e.message_id = s.message_id AND e.space_id = 'shared'),
+    (SELECT e.id FROM evidence e WHERE e.chat_id = s.chat_id AND e.message_id = s.message_id
+        AND e.space_id = 'shared' ORDER BY e.channel = 'core', e.id LIMIT 1)
     ) AS source FROM keeping_said s JOIN keeping k ON k.id = s.keeping_id)
 SELECT now.id, now.person_id, now.source, CASE WHEN now.kept THEN 'hide' ELSE 'unhide' END AS action
 FROM now LEFT JOIN last ON last.id = now.id
@@ -220,9 +226,10 @@ def tell_lost(conn: sqlite3.Connection, outbox: Outbox, chats: Mapping[str, int]
     epoch = conn.execute("SELECT COALESCE(MAX(epoch), 0) FROM restore").fetchone()[0]
     lost: dict[str, list[str]] = {}
     for row in _lost(conn):
-        day = datetime.fromisoformat(row["received_at"]).astimezone(zone).strftime("%d.%m.%Y")
+        at = moment(row["received_at"])
+        day = "" if at is None else datetime.fromtimestamp(at, zone).strftime(" %d.%m.%Y")
         kind = row["kind"] if row["kind"] in ("photo", "voice", "video") else "file"
-        name = " ".join(str(row["name"] or "").split()) or f"{locale.text(f'label_{kind}')} {day}"
+        name = " ".join(str(row["name"] or "").split()) or f"{locale.text(f'label_{kind}')}{day}"
         lost.setdefault(str(row["person_id"]), []).append(name)
     for person, names in lost.items():
         if person in chats:
