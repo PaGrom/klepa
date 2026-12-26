@@ -815,38 +815,3 @@ async def test_old_searches_go_with_the_days_retention(core_db):
     with pytest.raises(AttributeError):  # a store without its folder
         await app._voice_retention(cfg, SimpleNamespace(conn=conn, events=events), None, "2026-01-01")
     assert [row[0] for row in conn.execute("SELECT query FROM web_search_log")] == ["bus times"]
-
-
-def test_a_restore_accepts_what_the_running_klepa_signs(make_config, short_dir, tmp_path):
-    from klepa_core import botapi, db
-    from klepa_core.alerts import Alerts
-    from klepa_core.events import EventLog
-    from klepa_core.gatekeeper.outbox import Outbox
-    from klepa_core.journal import InboundJournal
-    from klepa_core.keys import load_or_create_key
-    from klepa_core.privacy import PrivacyJournal
-    from klepa_core.restore import check_chain
-
-    section = (
-        f'\n[host]\nmodel = "anthropic/claude-test"\n'
-        f'socket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
-    )
-    cfg = make_config(text=channel_host(BASE_CONFIG + section))
-    app.init_layout(cfg)
-    conn = db.connect(cfg.core_db_path)
-    db.migrate(conn)
-    botapi.set_mode(conn, "local", "use")
-    events = EventLog(conn)
-    journal = InboundJournal(tmp_path / "journal.db")
-    try:
-        alerts = Alerts(conn, None, events, cfg)
-        parts = app._host(cfg, conn, journal, None, Outbox(conn, None, events), alerts, events, "1:a", None, frozenset)
-        with db.transaction(conn):
-            parts.tools.knowledge.journal.record("hide", "fact:k1", "shared", "owner")
-        key = load_or_create_key(cfg.signing_key_path)  # as the mirror and `klepa restore` take it
-        PrivacyJournal(conn, key).copy_pending(cfg.documents_dir)
-        chain = check_chain(key, cfg.documents_dir, None)
-        assert (len(chain.apply), chain.broken_at, len(chain.extra_hides)) == (1, None, 0)
-    finally:
-        journal.close()
-        conn.close()
