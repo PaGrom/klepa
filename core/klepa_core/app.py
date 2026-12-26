@@ -436,7 +436,9 @@ async def _restore_hold(
         bot.on_restore_done = leave
         bot.family = None if cfg.service_in_family else outbox
         names = {member.person_id: member.name for member in cfg.members}
-        sent = bot.send_restore_report(f"restore_report:{epoch}", restore.report_text(cfg.locale, report, names))
+        sent = bot.send_restore_report(
+            f"restore_report:{epoch}", restore.report_text(cfg.locale, report, names, ZoneInfo(cfg.timezone))
+        )
         side_loops += _service_loops(cfg, bot, service_outbox)
     if sent:
         conn.execute(
@@ -641,6 +643,7 @@ def _host(
     tools.readers = peers.reader_peers()
     tools.model = cfg.host.model or "model"  # named in what the model reads (extractor "model <id>")
     tools.blocked = supervisor.turns_blocked
+    tools.put_back = cfg.locale.text("fact_back_button")  # #1039
     knowledge = Knowledge(conn, events, zone=ZoneInfo(cfg.timezone))  # Klepa's memory (stage 3a)
     knowledge.journal = PrivacyJournal(conn, key)  # a person's hides are journalled (stage 4c part 4A)
     tools.knowledge, tools.messages, queue.knowledge = knowledge, OwnMessages(conn, journal), knowledge
@@ -919,6 +922,8 @@ def _turn_rpc(cfg: Config, adapter: AdapterServer) -> Callable[[dict[str, object
                 adapter.tab_gone(run_id, int(str(params["to"])), int(str(params["threadId"])))
             if frame.get("ok") is not True:
                 adapter.send_ended(run_id, refused=refused)
+            else:
+                adapter.answer_left(run_id)
 
         return await gatewaycall.call_followed(gateway, params, seconds=AGENT_CALL_SECONDS, ended=ended)
 
@@ -1760,7 +1765,7 @@ async def run_service(
                     host.queue.files_records = True
                     names = {member.person_id: member.name for member in cfg.members}
                     host.queue.filing_text = lambda unit: filing.filing_text(
-                        conn, unit, names, datetime.now(ZoneInfo(cfg.timezone)).date()
+                        conn, unit, names, datetime.now(ZoneInfo(cfg.timezone)).date(), ZoneInfo(cfg.timezone)
                     )
                 voice = None
                 if host is not None and host.reader is not None:

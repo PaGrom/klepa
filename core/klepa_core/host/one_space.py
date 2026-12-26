@@ -92,12 +92,14 @@ def _own_facts(box: ToolBox, caller: Caller) -> list[tuple[str, Said]]:
     return facts
 
 
-def family_has(box: ToolBox, fact: Said, about: str | None) -> sqlite3.Row | None:
+def family_has(box: ToolBox, fact: Said, about: str | None, but: Collection[str] = ()) -> sqlite3.Row | None:
     """The family's own fact that says all of this one. Another fact of the same thing's same day may say more: "on her
     birthday I am giving a ring"; and a statement that says no more may stand with a quote that does."""
     if box.knowledge is None:
         return None
     for row in box.knowledge.known_to_all(fact.statement, about, fact.kind, fact.value):
+        if row["key"] in but:
+            continue
         its = " ".join((row["statement"], row["quote"], row["field_value"] or "", about or ""))
         beside = Said(fact.quote, "", fact.kind, fact.value)
         if says_all(fact.statement, its) and not gives_away(fact.quote, its, beside, _names(box)):

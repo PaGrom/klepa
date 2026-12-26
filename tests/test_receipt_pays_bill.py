@@ -3,6 +3,7 @@ filing is kept and asked with the bill's first reminder; and a document read in 
 pay, so that Klepa closes it or asks."""
 
 import json
+from datetime import UTC
 from types import SimpleNamespace
 
 import pytest
@@ -55,7 +56,7 @@ def a_receipt(fb, value="3202 RSD", *, fresh=False, who="owner", private=False, 
 
 
 def told(fb, extraction):  # noqa: F811
-    return filing.filing_text(fb[0].conn, extraction, {"owner": "Owner", "member": "Member"}, TODAY)
+    return filing.filing_text(fb[0].conn, extraction, {"owner": "Owner", "member": "Member"}, TODAY, UTC)
 
 
 def questions(conn):
