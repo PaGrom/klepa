@@ -7,6 +7,7 @@ import pytest
 
 from helpers import OWNER, SPACES, reader_of
 from klepa_core import db, restore
+from klepa_core.knowledge import MessageSource
 from test_memory_tools import call, mem, read_as, store, turn  # noqa: F401  (mem is a fixture)
 from test_reader import extraction_run
 from test_spoken_secret import familys, voice
@@ -358,3 +359,69 @@ def test_told_to_everyone_and_then_forgotten_altogether_it_is_held_again(mem, da
         nora.says("forget my operation altogether", "forget", {"item": key})
     nora.tells_again(door, nora.fact | IN_OTHER_WORDS)
     assert the_family_knows(mem) == set()
+
+
+@pytest.mark.parametrize("migrated", [None, "before", "after"])
+def test_what_a_reading_took_from_their_own_paper_and_they_forgot_is_held(mem, migrated):  # noqa: F811
+    """The paper was theirs alone when it was read, and is the family's now."""
+    nora, conn = Person(mem, KEPT), mem[0].conn
+    conn.execute("UPDATE evidence SET space_id = 'personal:owner' WHERE id = 'letter'")
+    extraction_run(conn, "letter", "personal:owner", run_id="ext-l", text_hash="l")
+    nora.key = call(mem, "remember", KEPT | {"record": "letter"}, run_id="ext-l")["fact"]
+    conn.execute("UPDATE evidence SET space_id = 'shared' WHERE id = 'letter'")
+    for step in ("before", "forget", "after"):
+        if step == "forget":
+            nora.do(step)
+        elif step == migrated:
+            before_the_table(conn)
+            db.migrate(conn)
+    assert [row[0] for row in conn.execute("SELECT evidence_id FROM keeping_said")] == ["letter"]
+    nora.tells_again("turn letter", KEPT | IN_OTHER_WORDS)
+    assert the_family_knows(mem) == set()
+
+
+def test_what_only_core_kept_holds_no_other_paper(mem):  # noqa: F811
+    nora = Person(mem, KEPT)
+    nora.do("caution message")
+    assert mem[0].conn.execute("SELECT COUNT(*) FROM keeping").fetchone()[0] == 0
+
+
+def test_their_own_copy_that_goes_for_the_familys_holds_nothing_back(mem):  # noqa: F811
+    nora = Person(mem, KEPT)
+    nora.do("keep message")
+    knowledge = mem[0].knowledge
+    told = knowledge.remember(
+        person="owner", space="shared", statement=KEPT["statement"], source=MessageSource(OWNER, 12, TEXT),
+        quote=KEPT["quote"], external=False,
+    )  # fmt: skip
+    knowledge.drop_own_copies("owner", told.key)
+    assert mem[0].conn.execute("SELECT until IS NOT NULL FROM keeping").fetchone()[0] == 1
+
+
+def test_kept_once_more_it_is_open_no_longer(mem):  # noqa: F811
+    nora = Person(mem, KEPT)
+    nora.do("keep letter")
+    mem[0].knowledge.open_kept("owner", [nora.key.removeprefix("fact:")])
+    nora.do("keep letter")
+    assert [row[0] for row in mem[0].conn.execute("SELECT until FROM keeping")] == [None]
+    nora.tells_again("turn letter", KEPT | IN_OTHER_WORDS)
+    assert the_family_knows(mem) == set()
+
+
+@pytest.mark.parametrize("door", ["turn letter", "reading letter"])
+def test_what_the_family_has_already_is_held_back_by_nobody(mem, door):  # noqa: F811
+    nora = Person(mem, KEPT)
+    for step in ("keep letter", "open", "keep letter"):
+        nora.do(step)
+    assert the_family_knows(mem) == {KEPT["statement"]}
+    nora.tells_again(door, KEPT | IN_OTHER_WORDS)
+    assert the_family_knows(mem) == {KEPT["statement"], IN_OTHER_WORDS["statement"]}
+
+
+@pytest.mark.parametrize(("door", "told"), [("turn letter", True), ("reading letter", False)])
+def test_the_same_day_at_another_place_is_enough_for_a_reading_alone(mem, door, told):  # noqa: F811
+    """It has nobody to ask, and cannot know that the guests are something else."""
+    nora = Person(mem, KEPT | DAY)
+    nora.do("keep letter")
+    nora.tells_again(door, GUESTS | DAY | {"about": "guests"})
+    assert (GUESTS["statement"] in the_family_knows(mem)) is told
