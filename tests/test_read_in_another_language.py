@@ -24,6 +24,8 @@ SALA = {"statement": "La visita es en la sala 7", "quote": "Please go to room 7"
         "field": "number", "what": "sala", "value": "7"}  # fmt: skip
 TARJETA = {"statement": "Hay que traer la tarjeta del seguro", "quote": "bring your insurance card"}
 
+LA_FECHA = {"statement": "La visita", "what": "fecha"}
+
 
 @pytest.fixture
 def paper(box):  # noqa: F811
@@ -78,7 +80,7 @@ def told(box):  # noqa: F811
         # the same long number at another place of the paper
         (NUMBER, {"statement": "La referencia es 48213377", "quote": "Ref. 48213377"}),
         # a day told with its year where the forgotten one had none
-        (DAY | {"value": "--03-01", "statement": "The visit is on 01.03."}, DAY | {"statement": "La visita", "what": "x"}),
+        (DAY | {"value": "--03-01", "statement": "The visit is on 01.03."}, DAY | LA_FECHA),
         (NUMBER, {"statement": "El contrato es el 48213377", "quote": "48213377", "about": "el contrato",
                   "field": "other", "what": "contrato", "value": "48213377"}),
     ],
