@@ -114,6 +114,30 @@ def test_yes_forgets_it_and_put_back_it_is_everybodys(fb):  # noqa: F811
     assert "12 photos" in heard(fb, "member")
 
 
+@pytest.mark.parametrize("run", ["run-1", "run-2"])  # in the message that kept it, or as the answer to the question
+def test_a_held_fact_forgotten_is_kept_from_the_others(fb, tmp_path, run):  # noqa: F811
+    """A plain forget had no keeper: anyone could have it back, and the notes of who keeps it were to lose it."""
+    [photos] = letter(fb, PHOTOS)
+    concerned = looked_through(fb, tmp_path)
+    call(fb, "remember", MINE)
+    if run == "run-2":
+        turn(fb, OWNER, "run-2", "Yes, forget it", 30)
+        later(fb, 60)
+    assert call(fb, "forget", {"item": photos}, run_id=run)["status"] == "hidden"
+    assert familys(fb) == []
+    assert fb[0].knowledge.keeper(photos) == "owner"
+    assert concerned() == [("m2", "owner")]
+
+
+def test_what_was_never_held_is_forgotten_for_everybody(fb, tmp_path):  # noqa: F811
+    [_, card] = letter(fb, PHOTOS, CARD)
+    concerned = looked_through(fb, tmp_path)
+    call(fb, "remember", MINE)
+    call(fb, "forget", {"item": card})
+    assert fb[0].knowledge.keeper(card) is None
+    assert concerned() == [("m1", "owner"), ("m2", "owner")]
+
+
 def test_nobody_else_can_end_it(fb):  # noqa: F811
     [photos] = letter(fb, PHOTOS)
     call(fb, "remember", MINE)
@@ -415,8 +439,13 @@ def test_what_another_member_gave_is_forgotten_and_nobodys_secret(fb, theirs):  
     turn(fb, MEMBER, "run-m", "what is in it?", 501)
     room = call(fb, "remember", FACT | {"record": theirs}, run_id="run-m")["fact"]
     call(fb, "forget", {"item": room})
-    call(fb, "remember", MINE)
+    say = call(fb, "remember", MINE)["say"]
     assert fb[0].knowledge.keeper(room) is None
+    assert "you have just forgotten it for everybody" in say
+    assert room in say
+    assert "so it stays the family's" not in say  # it does not, till it is put back
+    assert call(fb, "forget", {"item": room, "undo": True})["status"] == "restored"
+    assert "room 12" in heard(fb, "member")
 
 
 def test_an_older_paper_holds_nothing(fb):  # noqa: F811

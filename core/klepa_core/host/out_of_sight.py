@@ -40,6 +40,11 @@ GIVEN = (
     "kept in this person's own memory too, but {who} gave the family this, so it stays the family's: say in the line "
     "who gave it and that it stays the family's, never that they alone know it, and ask nothing about it"
 )
+GIVEN_AND_GONE = (
+    "kept in this person's own memory too, but {who} gave the family this, and you have just forgotten it for "
+    "everybody. Unless they asked for that: forget with undo now ({items}), and say in the line who gave it and that "
+    "it stays the family's, never that they alone know it"
+)
 BACK = (
     "the family's memory has it again{own}. Write it again wherever you took it out when they kept it to themselves "
     "(plan with text, matter with title or notes), and say in the line that the family knows it again"
@@ -79,6 +84,7 @@ class Found:
     told: list[Known] = field(default_factory=list)  # what goes now
     again: list[Known] = field(default_factory=list)  # what this message has hidden before: said once more
     dropped: list[str] = field(default_factory=list)  # of these, by their keys: what this message only forgot
+    lost: list[str] = field(default_factory=list)  # by their keys: another member gave it, and this message forgot it
     left: list[Known] = field(default_factory=list)  # what may be the same, and stays till they say so
     held: list[str] = field(default_factory=list)  # of these, by their keys: what the others are not told till then
     aside: list[str] = field(default_factory=list)  # of these: what only stands on a sentence that tells it
@@ -110,8 +116,10 @@ def look(box: ToolBox, caller: Caller, record: str, said: Said, about: str | Non
             found.aside += [str(row["key"])] if _by_its_quote_alone(one, said) else []
     keys = [key for key, _ in found.told]
     found.givers = sorted(others & (gave | _said_it(box, keys) | _read_from(box, keys)))
-    if found.givers or found.typed is not None:
-        return Found(givers=found.givers, typed=found.typed)  # the family goes on knowing it: nothing is hidden
+    lost = [key for key, _ in _forgotten_first(box, caller, said, about, text, given=True)]
+    found.givers = sorted({*found.givers, *(others & _gave(box, lost))})
+    if found.givers or found.typed is not None:  # the family goes on knowing it: nothing is hidden
+        return Found(givers=found.givers, typed=found.typed, lost=lost)
     _one_a_message(box, caller, found)
     found.again = [
         (str(row["key"]), _said(row)) for row in _rows(box, _hidden(box, caller))
@@ -123,9 +131,17 @@ def look(box: ToolBox, caller: Caller, record: str, said: Said, about: str | Non
     return found
 
 
-def _forgotten_first(box: ToolBox, caller: Caller, said: Said, about: str | None, text: str) -> list[Known]:
+def _gave(box: ToolBox, keys: Sequence[str]) -> set[str]:
+    """Who gave these facts of records to the family: said them, had them read, or sent the record."""
+    records = {str(row["source_evidence_id"]) for row in _rows(box, keys) if row["source_evidence_id"]}
+    return _said_it(box, keys) | _read_from(box, keys) | {one for record in records for one in _senders(box, record)}
+
+
+def _forgotten_first(
+    box: ToolBox, caller: Caller, said: Said, about: str | None, text: str, *, given: bool = False
+) -> list[Known]:
     """The model forgets the family's fact itself, and then keeps the same for the person: kept from the others is what
-    they asked for, not forgotten. What another member gave has no keeper: that one is forgotten and no more."""
+    they asked for, not forgotten. What another member gave (`given`) has no keeper: that one is only forgotten."""
     known, others = [], set(box.members.values()) - {caller.person_id}
     answers = [answer for _, answer in one_space._effects(box, caller, "forget")]
     keys = [str(answer.get("item", "")).removeprefix("fact:") for answer in answers if answer["status"] == "hidden"]
@@ -134,8 +150,7 @@ def _forgotten_first(box: ToolBox, caller: Caller, said: Said, about: str | None
         if row["space_id"] != "shared" or row["status"] != "hidden" or row["source_kind"] != "record":
             continue
         same = _is_it(box, one, _called(row), said, about, text) or _comes_back(one, said, reading=False)
-        gave = _said_it(box, [key]) | _read_from(box, [key]) | _senders(box, str(row["source_evidence_id"]))
-        if same and not gave & others:
+        if same and bool(_gave(box, [key]) & others) is given:
             known.append((key, one))
     return known
 
@@ -508,8 +523,11 @@ def gone(box: ToolBox, found: Found, said: Said) -> str:
     return line + (LEFT.format(said=left) if left else "") + held_back(found, ".")
 
 
-def given(box: ToolBox, givers: Sequence[str]) -> str:
-    return GIVEN.format(who=" and ".join(box.names.get(one, one) for one in givers))
+def given(box: ToolBox, found: Found) -> str:
+    who = " and ".join(box.names.get(one, one) for one in found.givers)
+    if found.lost:
+        return GIVEN_AND_GONE.format(who=who, items=", ".join(f"fact:{key}" for key in found.lost))
+    return GIVEN.format(who=who)
 
 
 def button(box: ToolBox, caller: Caller, answer: Mapping[str, Any]) -> None:

@@ -1258,7 +1258,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             say = KEPT_BY_CORE.format(message=source.message_id) if by_core else answer["say"]
             answer["say"] = one_space.line(settled, say, box)
     if external and space != "shared" and found.givers:
-        answer["say"] = out_of_sight.given(box, found.givers)
+        answer["say"] = out_of_sight.given(box, found)
     elif external and space != "shared" and str(row["space_id"]) == "shared":
         answer["say"] = OF_A_SHARED_RECORD if done.status != "older" else out_of_sight.OLDER
         answer["say"] += out_of_sight.gone(box, found, said) if hid else ""
@@ -1816,7 +1816,10 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         elif undo:
             knowledge.restore(caller.spaces, caller.person_id, params["item"], own=own)
         else:
+            asked = kind == "fact" and key in held.back(box.conn, box.clock(), keeper=caller.person_id)
             knowledge.forget(caller.spaces, caller.person_id, params["item"])
+            if asked:  # it tells what they keep to themselves: kept from the others, not forgotten for them too
+                knowledge.keep_instead(caller.person_id, [key])
     except Refused as exc:
         other = kept_back and undo and str(exc) == "another value is current now"
         raise ToolRefused(out_of_sight.NEWER if other else str(exc)) from None
