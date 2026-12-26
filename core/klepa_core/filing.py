@@ -165,7 +165,7 @@ def paid_since(conn: sqlite3.Connection, effect: sqlite3.Row) -> str | None:
     item, row = effect["item_id"], effect["row_id"]
     if row is None:
         first = conn.execute(
-            "SELECT id FROM due_period WHERE item_id = ? AND state != 'dropped' ORDER BY cycle LIMIT 1", (item,)
+            "SELECT id FROM due_period WHERE item_id = ? AND state != 'dropped' ORDER BY id LIMIT 1", (item,)
         ).fetchone()
         row = None if first is None else first["id"]
     if conn.execute(

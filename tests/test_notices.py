@@ -396,6 +396,38 @@ def test_the_others_hear_that_a_bill_they_knew_of_is_paid(scene):
     assert OWNER in {chat for chat, _, _ in messages(scene)}
 
 
+@pytest.mark.parametrize("by", ["member", "klepa:member"])
+def test_who_was_reminded_of_a_period_hears_that_it_is_paid(scene, by):
+    """The bill was there before and a morning named this month's; its paper came after, and it was paid at once."""
+    item, row = bill(scene, "pay water")
+    nudge = scene.conn.execute(
+        "INSERT INTO bill_nudge(person_id, day, template, state, queued_at) "
+        "VALUES ('owner', '2027-01-15', '', 'sent', 0)"
+    ).lastrowid
+    scene.conn.execute(
+        "INSERT INTO bill_nudge_line(nudge_id, item_id, row_ids, text) VALUES (?, ?, ?, '')",
+        (nudge, item, json.dumps([row])),
+    )
+    effect(scene, filed(scene, "member", said="January: by the 20th."), "period", item, row)
+    matters.close(scene.conn, item, "2027-01-20", by, NOW - 10)
+    if by != "member":
+        effect(scene, filed(scene, "member", said="January is paid."), "closed", item, row)
+    scene.notices.send_due()
+    [text] = [text for chat, text, _ in messages(scene) if chat == OWNER]
+    assert text.startswith("Added, already paid: pay water")
+
+
+def test_an_older_paid_period_that_came_later_hides_no_open_bill(scene):
+    """January's bill filed with no period named, then December's receipt."""
+    item, _ = bill(scene, "pay water")
+    effect(scene, filed(scene, "member", said="By the 20th."), "added", item, None)
+    older = periods.add_row(scene.conn, item, date(2026, 12, 20), date(2026, 12, 20), None, "filing", NOW)
+    matters.close(scene.conn, item, "2026-12-20", "klepa:member", NOW - 240)
+    effect(scene, filed(scene, "member", said="December is paid."), "closed", item, older)
+    scene.notices.send_due()
+    assert [text for chat, text, _ in messages(scene) if chat == OWNER] == ["By the 20th.\nDecember is paid."]
+
+
 def test_a_paid_bill_whose_next_period_is_open_is_told_to_the_others(scene):
     """One paper: January is paid, February is not."""
     item, row = bill(scene, "pay water")

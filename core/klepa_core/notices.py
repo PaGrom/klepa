@@ -1163,7 +1163,8 @@ class Notices:
 
     def _came_done(self, person: str, effects: list[sqlite3.Row]) -> bool:
         """All that these filings would tell somebody else was done before they could hear of it (#1047): a bill or a
-        period paid by now, by whoever or by its own paper. That one they knew of is paid is news: nobody pays twice."""
+        period paid by now, by whoever or by its own paper. That one they knew of is paid is news, as one of a bill
+        that was there before and that a morning reminded them of: nobody pays twice."""
         made: set[tuple[str, int]] = set()
         closed: list[sqlite3.Row] = []
         for row in effects:
@@ -1175,10 +1176,20 @@ class Notices:
                 continue
             if (row["kind"] == "period" or item["state"] == "open") and not self._period_paid(row, item):
                 return False
+            if row["kind"] == "period" and self._reminded_of_period(person, int(row["row_id"])):
+                return False
             made.add(("item", int(item["id"])) if row["kind"] == "added" else ("period", int(row["row_id"])))
         return bool(made) and all(
             ("item", int(row["item_id"])) in made or ("period", int(row["row_id"] or 0)) in made for row in closed
         )
+
+    def _reminded_of_period(self, person: str, period: int) -> bool:
+        reminded = self.conn.execute(
+            "SELECT 1 FROM bill_nudge n JOIN bill_nudge_line l ON l.nudge_id = n.id, json_each(l.row_ids) j "
+            "WHERE n.person_id = ? AND n.state = 'sent' AND j.value = ? LIMIT 1",
+            (person, period),
+        )
+        return reminded.fetchone() is not None
 
     def _period_paid(self, effect: sqlite3.Row, item: sqlite3.Row) -> bool:
         """The period this filing gave a bill (a new bill's first one) is paid by now, the filing's own payment too."""
@@ -1186,7 +1197,7 @@ class Notices:
             return False
         period = self.conn.execute(
             "SELECT state FROM due_period WHERE id = COALESCE(?, (SELECT id FROM due_period WHERE item_id = ? "
-            "AND state != 'dropped' ORDER BY cycle LIMIT 1))",
+            "AND state != 'dropped' ORDER BY id LIMIT 1))",
             (effect["row_id"], item["id"]),
         ).fetchone()
         return period["state"] == "done" if period is not None else paid_since(self.conn, effect) is not None
