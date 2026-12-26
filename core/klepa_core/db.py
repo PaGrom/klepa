@@ -1607,7 +1607,7 @@ SCHEMA_V63: tuple[str, ...] = (
                     OR NOT EXISTS (SELECT 1 FROM extraction_fact n WHERE n.fact_key = f.key AND n.created = 1)))))""",
     """INSERT INTO keeping_said(id, keeping_id, statement, quote, field_kind, field_value, repeat, evidence_id, page,
         chat_id, message_id, at)
-    SELECT lower(hex(randomblob(8))), k.id, f.statement, f.quote, f.field_kind, f.field_value, f.repeat,
+    SELECT f.key || '-' || f.version, k.id, f.statement, f.quote, f.field_kind, f.field_value, f.repeat,
         f.source_evidence_id, f.source_page, f.source_chat_id, f.source_message_id, f.created_at
     FROM keeping k JOIN fact f ON f.key = k.fact_key AND f.space_id = 'personal:' || k.person_id
     WHERE f.migrated_from IS NULL AND (f.source_kind = 'message' OR k.forgotten_at IS NOT NULL
