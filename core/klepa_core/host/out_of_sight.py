@@ -1,21 +1,24 @@
 """#1039: a person keeps something of a family record to themselves, and the family's memory has it already. It leaves
 that memory at once, without a question, and "Put it back" stands under Klepa's answer. What another member gave stays
-the family's: they know it, and count on Klepa to know it too."""
+the family's: they know it, and count on Klepa to know it too. What only may be the same is named, and asked about."""
 
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..knowledge import Said, _same_day, _value_key, normalize
-from ..still_says import says_all, tells
+from ..called import called
+from ..knowledge import TELLING_DIGITS, Said, _backs, _same_day, _value_key, normalize
+from ..locale import common_words, little_words
+from ..still_says import _same_word, says_all, tells
 from . import one_space
 from .tools import NAMED_BY_A_WORD, Caller, ToolBox, ToolRefused, _own_message, names
 
-HID = "hid"  # in `one_space.WAS`: the family's facts this call has hidden, by their keys
+HID = "hid"  # in `one_space.WAS`: the family's facts this message has hidden, by their keys
 TYPED = "typed"  # there too: the fact was in the person's own words
 GONE = (
     ". It was in the family's memory too ({said}) and is out of the family's memory now: ask nothing about that. Core "
@@ -26,6 +29,11 @@ REST = (
     ". If that says anything besides what they keep, the rest is still the family's: remember it from the record at "
     "once, without private, its statement and its quote free of what they keep to themselves"
 )
+LEFT = (
+    ". The family's memory still has {said}. What of that tells the same as well is still known to all: then say so "
+    "and ask whether to forget it there. What is about something else you leave unsaid"
+)
+OLDER = "not kept: what they keep of it to themselves already is from a newer paper. Say so in the line"
 GIVEN = (
     "kept in this person's own memory too, but {who} gave the family this, so it stays the family's: say in the line "
     "who gave it and that it stays the family's, never that they alone know it, and ask nothing about it"
@@ -34,58 +42,159 @@ BACK = (
     "the family's memory has it again{own}. Write it again wherever you took it out when they kept it to themselves "
     "(plan with text, matter with title or notes), and say in the line that the family knows it again"
 )
+KNOWN = (
+    "nothing had to be put back: the family has been told the same since{own}. Say in the line that the family knows "
+    "it, and write it again wherever you took it out (plan with text, matter with title or notes)"
+)
+OWN = "; they keep it themselves too ({items}): if they want it gone for good, forget that as well"
 NEWER = (
     "another value is current now, so it is not put back: recall gives the family's value, tell them that one, and "
     "that theirs stays theirs alone"
 )
+
+Known = tuple[str, Said]  # a fact of the family's, by its key
 
 
 @dataclass
 class Found:
     """What the family has already of a fact somebody keeps to themselves."""
 
-    told: list[tuple[str, Said]] = field(default_factory=list)  # its facts that tell it, all from the person's records
-    givers: list[str] = field(default_factory=list)  # the other members who gave it
+    told: list[Known] = field(default_factory=list)  # what goes now
+    again: list[Known] = field(default_factory=list)  # what this message has hidden before: said once more
+    left: list[Known] = field(default_factory=list)  # what may be the same, and stays till they say so
+    givers: list[str] = field(default_factory=list)  # the other members who gave it: then all of it stays
     typed: sqlite3.Row | None = None  # its fact in the person's own words: that one stays, and is named
 
 
-def look(
-    box: ToolBox, caller: Caller, record: str, said: Said, about: str | None, shared: Sequence[tuple[str, Said]]
-) -> Found:
-    others = set(box.members.values()) - {caller.person_id}
-    found = Found([(key, one) for key, one in shared if _tells(one, said)])
-    gave = _senders(box, record)
-    while row := _elsewhere(box, said, about, [key for key, _ in found.told]):
-        if row["source_kind"] != "record":
+def look(box: ToolBox, caller: Caller, record: str, said: Said, about: str | None) -> Found:
+    if box.knowledge is None:
+        return Found()
+    asked = (about, said.kind, said.value), (None, None, None)  # by its field, and by the words alone
+    known = {str(row["key"]) for one in asked for row in box.knowledge.known_to_all(said.statement, *one)}
+    there = {key for key, _ in box.knowledge.said_of(record, "shared")}
+    others, gave = set(box.members.values()) - {caller.person_id}, _senders(box, record)
+    text, found = _text(box, record), Found()
+    for row in _rows(box, known | there):
+        one = _said(row)
+        same = _is_it(box, one, _called(row), said, about, text if row["source_evidence_id"] == record else "")
+        if same is None and row["source_kind"] != "record" and (about is None or row["about"] is None):
+            same = (
+                True  # said once in the same words, and not of what: the family may know it, so nobody says it does not
+            )
+        if same and row["source_kind"] != "record":
             gave |= _said_it(box, [str(row["key"])])
             found.typed = row
-            break
-        gave |= _senders(box, str(row["source_evidence_id"]))
-        its = Said(*(row[one] for one in ("statement", "quote", "field_kind", "field_value", "repeat")))
-        found.told.append((str(row["key"]), its))
+        elif same:
+            gave |= _senders(box, str(row["source_evidence_id"]))
+            found.told.append((str(row["key"]), one))
+        elif same is None:
+            found.left.append((str(row["key"]), one))
     keys = [key for key, _ in found.told]
     found.givers = sorted(others & (gave | _said_it(box, keys) | _read_from(box, keys)))
     if found.givers or found.typed is not None:
-        found.told = []  # the family goes on knowing it: nothing is hidden
+        return Found(givers=found.givers, typed=found.typed)  # the family goes on knowing it: nothing is hidden
+    _one_a_message(box, caller, found)
+    before = [key for key in _hidden(box, caller) if box.knowledge.keeper(f"fact:{key}") == caller.person_id]
+    found.again = [
+        (str(row["key"]), _said(row)) for row in _rows(box, before)
+        if row["status"] == "hidden" and _is_it(box, _said(row), _called(row), said, about, text)
+    ]  # fmt: skip
     return found
 
 
-def _elsewhere(box: ToolBox, said: Said, about: str | None, but: Sequence[str]) -> sqlite3.Row | None:
-    """The same in the family's memory from another source: of the same thing and value, or in the same words."""
-    words = Said(said.statement, said.quote)
-    return one_space.family_has(box, said, about, but) or one_space.family_has(box, words, about, but)
+def _rows(box: ToolBox, keys: Collection[str]) -> list[sqlite3.Row]:
+    return box.conn.execute(
+        "SELECT f.*, e.name AS about, e.aliases FROM fact f LEFT JOIN entity e ON e.id = f.entity_id "
+        "WHERE f.superseded_by IS NULL AND f.key IN (SELECT value FROM json_each(?)) ORDER BY f.id",
+        (json.dumps(sorted(keys)),),
+    ).fetchall()
 
 
-def _tells(one: Said, said: Said) -> bool:
-    """Whether a family's fact of the record tells what is kept. Not by its quote alone: one sentence of a letter gives
-    the day and the room, and to keep the room is no word on the day."""
-    if normalize(one.statement) == normalize(said.statement) or tells(f"{one.statement}\n{one.value or ''}", said):
-        return True
-    same = one.value is not None and said.value is not None and (
+def _said(row: sqlite3.Row) -> Said:
+    return Said(*(row[one] for one in ("statement", "quote", "field_kind", "field_value", "repeat")))
+
+
+def _called(row: sqlite3.Row) -> list[str]:
+    """What the thing of a fact is called."""
+    return [] if row["about"] is None else [str(row["about"]), *json.loads(row["aliases"] or "[]")]
+
+
+def _text(box: ToolBox, record: str) -> str:
+    pages = box.conn.execute("SELECT text FROM evidence_text WHERE evidence_id = ? ORDER BY page", (record,))
+    return normalize("\n".join(str(page[0]) for page in pages))
+
+
+def _is_it(box: ToolBox, one: Said, thing: Sequence[str], said: Said, about: str | None, text: str) -> bool | None:
+    """Whether a fact of the family's tells what is kept; None: it may, and they are asked. A wrong yes takes from the
+    family what nobody asked to hide, so it must be of the same place in the record, or of the same thing in the same
+    words or with the same value. `text`: the record's, when both are from it."""
+    same_words = normalize(one.statement) == normalize(said.statement)
+    dated = (said.kind or "").startswith("date")
+    told = f"{one.statement}\n{one.value or ''}"
+    same_value = one.value is not None and said.value is not None and (
         _value_key(one.value, one.kind) == _value_key(said.value, said.kind)
         or _same_day(one.value, said.value, one.repeat or said.repeat)
     )  # fmt: skip
-    return same and said.told_by(one, at_a_guess=False)
+    if not (
+        same_words or tells(told, said) or (same_value and one.kind == said.kind)
+        or (dated and said.value is not None and _backs(told, said.kind, said.value))
+    ):  # fmt: skip
+        return None if same_value and said.told_by(one, at_a_guess=True) else False
+    if _apart(one, said) or _of_others(box, one, said):
+        return None
+    named = ":" in (said.kind or "")  # "number" alone may be the rent and the deposit
+    same_field = same_value and one.kind == said.kind and (named or _alike(one, said))
+    if _same_thing(about, thing) and (same_words or same_field):
+        return True
+    another = about is not None and bool(thing) and not _same_thing(about, thing)
+    if same_words and not another:
+        return True
+    mine, its = normalize(said.quote), normalize(one.quote)
+    place = min((mine, its), key=len)
+    if not text or not place or not (mine in its or its in mine):
+        return None
+    if text.count(place) != 1 and not _same_thing(about, thing):
+        return None  # the words stand there twice: which of the two is meant is not known
+    value = normalize(said.value or "")
+    long = sum(ch.isdigit() for ch in value) >= TELLING_DIGITS  # such a number tells it wherever it stands
+    return True if dated or not long or text.count(value) == 1 or _alike(one, said) else None
+
+
+def _apart(one: Said, said: Said) -> bool:
+    """Each names its field, and the names have no word in common: "number:rent" and "number:deposit"."""
+    first, second = (_words((fact.kind or "").partition(":")[2]) for fact in (one, said))
+    return bool(first and second) and not any(_same_word(a, b) for a in first for b in second)
+
+
+def _of_others(box: ToolBox, one: Said, said: Said) -> bool:
+    """Each names a member, and not the same one."""
+    first, second = ({name for name in box.names.values() if called(fact.statement, name)} for fact in (one, said))
+    return bool(first and second) and not first & second
+
+
+def _alike(one: Said, said: Said) -> bool:
+    """One number may stand in two facts of a thing or a sentence: the two must share a word that is not only its unit
+    ("1500 euros")."""
+    first, second = (_words(re.sub(r"\d[\d.,: ]*\w*", " ", normalize(fact.statement))) for fact in (one, said))
+    return not second or any(_same_word(a, b) for a in first for b in second)
+
+
+def _words(text: str) -> list[str]:
+    small = common_words() | little_words()
+    return [word for word in re.findall(r"[^\W\d_]+", normalize(text)) if len(word) > 2 and word not in small]
+
+
+def _same_thing(about: str | None, thing: Sequence[str]) -> bool:
+    """Both say what they are about, and it is one: the same name, or one that says more ("the clinic", "Clinic am
+    Markt")."""
+    if about is None:
+        return False
+    mine = _words(about)
+    for name in thing:
+        short, long = sorted((mine, _words(name)), key=len)
+        if normalize(name) == normalize(about) or (short and all(any(_same_word(a, b) for b in long) for a in short)):
+            return True
+    return False
 
 
 def _read_from(box: ToolBox, keys: Sequence[str]) -> set[str]:
@@ -125,32 +234,46 @@ def _said_it(box: ToolBox, keys: Sequence[str]) -> set[str]:
     return {box.members.get(int(row[0]), "") for row in said} | {str(row[0]) for row in wrote}
 
 
-def may_go(box: ToolBox, caller: Caller, said: Said) -> bool:
-    """The owner's rule for what leaves a list (2026-12-04, 2026-12-22): one thing a message, and further ones only when
-    the person's own message names them, so no letter empties the family's memory."""
-    before = [answer for _, answer in one_space._effects(box, caller, "remember")]
-    if not any(answer.get(one_space.WAS, {}).get(HID) for answer in before) and not box._removed(caller.run_id):
-        return True
+def _hidden(box: ToolBox, caller: Caller) -> list[str]:
+    """What this message has hidden, by the stored answers of its calls."""
+    answers = [answer for _, answer in one_space._effects(box, caller, "remember")]
+    return list(dict.fromkeys(key for answer in answers for key in answer.get(one_space.WAS, {}).get(HID, ())))
+
+
+def _one_a_message(box: ToolBox, caller: Caller, found: Found) -> None:
+    """The owner's rule for what leaves a list (2026-12-04, 2026-12-22): one fact a message, and a further one only when
+    the person's own message names it, so no letter empties the family's memory. The others are asked about."""
     try:
         words = _own_message(box, caller, {}).text
     except ToolRefused:
-        return False
-    if box.knowledge is None:
-        return False
-    listed = [str(row["statement"]) for row in box.knowledge._current(["shared"])]
-    return any(
-        sum(bool(names(word, one)) for one in listed) <= NAMED_BY_A_WORD for word in names(words, said.statement)
-    )
+        words = ""
+    listed = [] if box.knowledge is None else [str(row["statement"]) for row in box.knowledge._current(["shared"])]
+    named = {
+        key for key, one in found.told
+        if any(sum(bool(names(word, each)) for each in listed) <= NAMED_BY_A_WORD
+               for word in names(words, one.statement))
+    }  # fmt: skip
+    free = 0 if box._removed(caller.run_id) or _hidden(box, caller) else 1
+    going = [one for one in found.told if one[0] in named]
+    going += [one for one in found.told if one[0] not in named][: max(0, free - len(going))]
+    found.left = [one for one in found.told if one not in going] + found.left
+    found.told = going
 
 
-def gone(box: ToolBox, told: Sequence[tuple[str, Said]], said: Said) -> str:
-    """What the answer says of the family's facts that were hidden."""
+def _quoted(facts: Sequence[Known]) -> str:
+    return ", ".join(f"“{one.statement}”" for _, one in facts)
+
+
+def gone(box: ToolBox, found: Found, said: Said) -> str:
+    """What the answer says of the family's facts that are hidden, and of those that may tell it still."""
+    facts = found.told + found.again
     line = GONE.format(
-        said=", ".join(f"“{one.statement}”" for _, one in told), button=box.put_back,
-        items=", then ".join(f"fact:{key}" for key, _ in told),
-    )  # fmt: skip
+        said=_quoted(facts), button=box.put_back, items=", then ".join(f"fact:{key}" for key, _ in facts)
+    )
     its = " ".join((said.statement, said.quote, said.value or ""))
-    return line if all(says_all(one.statement, its) for _, one in told) else line + REST
+    line += "" if all(says_all(one.statement, its) for _, one in facts) else REST
+    left = ", ".join(f"fact:{key} (“{one.statement}”)" for key, one in found.left)
+    return line + (LEFT.format(said=left) if left else "")
 
 
 def given(box: ToolBox, givers: Sequence[str]) -> str:
@@ -163,25 +286,29 @@ def button(box: ToolBox, caller: Caller, answer: Mapping[str, Any]) -> None:
         box.answers.offer_own(caller.chat_id, caller.message_id, box.put_back, caller.run_id)
 
 
-def hidden_now(box: ToolBox, caller: Caller, item: str) -> bool:
-    """This message has hidden it already."""
-    answers = [answer for _, answer in one_space._effects(box, caller, "remember")]
-    return any(item.removeprefix("fact:") in answer.get(one_space.WAS, {}).get(HID, ()) for answer in answers)
+def hidden_now(box: ToolBox, caller: Caller, params: Mapping[str, Any]) -> bool:
+    """This message has hidden it already: to forget it too is no second removal."""
+    return str(params.get("item", "")).removeprefix("fact:") in _hidden(box, caller)
 
 
 def own_copies(box: ToolBox, caller: Caller, item: str) -> list[str]:
     """The person's own facts of that record that say no more than this one of the family's: with it back, a second copy
     would be called a secret. One an item stands on stays."""
-    key = item.removeprefix("fact:")
-    row: sqlite3.Row | None = box.conn.execute(
-        "SELECT * FROM fact WHERE key = ? AND space_id = 'shared' AND superseded_by IS NULL", (key,)
-    ).fetchone()
-    if box.knowledge is None or row is None or box.knowledge.keeper(item) != caller.person_id:
+    rows = [row for row in _rows(box, [item.removeprefix("fact:")]) if row["space_id"] == "shared"]
+    if box.knowledge is None or not rows or box.knowledge.keeper(item) != caller.person_id:
         return []
-    its = Said(*(row[one] for one in ("statement", "quote", "field_kind", "field_value", "repeat")))
-    text = " ".join((its.statement, its.quote, its.value or ""))
+    row, record = rows[0], str(rows[0]["source_evidence_id"])
+    its, text = _said(row), _text(box, record)
+    known = " ".join((its.statement, its.quote, its.value or ""))
+    own = _rows(box, [key for key, _ in box.knowledge.said_of(record, f"personal:{caller.person_id}")])
     return [
-        own for own, one in box.knowledge.said_of(str(row["source_evidence_id"]), f"personal:{caller.person_id}")
-        if _tells(its, one) and says_all(one.statement, text)
-        and box.conn.execute("SELECT 1 FROM item WHERE fact_key = ?", (own,)).fetchone() is None
+        str(one["key"]) for one in own
+        if _is_it(box, its, _called(row), _said(one), one["about"], text) and says_all(one["statement"], known)
+        and box.conn.execute("SELECT 1 FROM item WHERE fact_key = ?", (one["key"],)).fetchone() is None
     ]  # fmt: skip
+
+
+def same_value(box: ToolBox, item: str, newer: sqlite3.Row) -> bool:
+    """Whether the family's value now is the one that was hidden."""
+    its = [_said(row) for row in _rows(box, [item.removeprefix("fact:")])]
+    return bool(its) and _value_key(its[0].value, its[0].kind) == _value_key(newer["field_value"], newer["field_kind"])

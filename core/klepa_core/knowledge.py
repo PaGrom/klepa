@@ -142,6 +142,7 @@ class Said:
         )
 
 
+KEPT_AND_FORGOTTEN = "kept, forgotten"  # by who kept it, later: out of their own notes too
 KEPT = "kept"  # a hide's detail in the privacy journal: kept from the others, not forgotten (#1039)
 TELLING_DIGITS = 4  # a number this long is seldom another one by chance
 Status = Literal["remembered", "updated", "same", "conflict", "older", "forgotten"]
@@ -833,12 +834,19 @@ class Knowledge:
         """`own`: the person's own copies of it, by their keys, which go when the family has it again (#1039)."""
         with transaction(self.conn):
             self._hide(spaces, person, item, hidden=False)
-            for key in own:
-                self.conn.execute(
-                    "UPDATE fact SET status = 'hidden' WHERE key = ? AND space_id = ? AND superseded_by IS NULL",
-                    (key, f"personal:{person}"),
-                )
-                self.events.log("memory_hidden", {"item": f"fact:{key}", "reason": "shared"})
+            self._drop_own(person, own)
+
+    def drop_own(self, person: str, own: Collection[str]) -> None:
+        with transaction(self.conn):
+            self._drop_own(person, own)
+
+    def _drop_own(self, person: str, own: Collection[str]) -> None:
+        for key in own:
+            self.conn.execute(
+                "UPDATE fact SET status = 'hidden' WHERE key = ? AND space_id = ? AND superseded_by IS NULL",
+                (key, f"personal:{person}"),
+            )
+            self.events.log("memory_hidden", {"item": f"fact:{key}", "reason": "shared"})
 
     def keep_from_others(self, person: str, keys: Collection[str]) -> None:
         """#1039: these facts of the family's leave its memory, for this person keeps what they tell to themselves. The
@@ -852,7 +860,8 @@ class Knowledge:
         row = self.conn.execute(
             "SELECT action, detail, person_id FROM privacy_journal WHERE item = ? ORDER BY seq DESC LIMIT 1", (item,)
         ).fetchone()
-        return str(row["person_id"]) if row is not None and (row["action"], row["detail"]) == ("hide", KEPT) else None
+        kept = row is not None and row["action"] == "hide" and row["detail"] in (KEPT, KEPT_AND_FORGOTTEN)
+        return str(row["person_id"]) if kept else None
 
     def shared_in(self, run_id: str, *, besides: str) -> int:
         """How many facts of people's messages a turn has shared, but for one that says the same as this."""
@@ -932,22 +941,28 @@ class Knowledge:
         ).fetchone()
         return row
 
+    def newer(self, row: sqlite3.Row) -> sqlite3.Row | None:
+        """The current value of the field of a hidden fact, when there is another one by now."""
+        found: sqlite3.Row | None = self.conn.execute(
+            "SELECT * FROM fact WHERE entity_id = ? AND field_kind = ? AND space_id = ? AND key != ? "
+            "AND superseded_by IS NULL AND status != 'hidden' AND conflict_with IS NULL",
+            (row["entity_id"], row["field_kind"], row["space_id"], row["key"]),
+        ).fetchone()
+        return found
+
     def _hide(self, spaces: Sequence[str], person: str, item: str, *, hidden: bool, detail: str | None = None) -> None:
         kind, _, ident = item.partition(":")
         if (keeper := self.keeper(item)) is not None and keeper != person:  # not theirs to know of, nor to bring back
             raise Refused("no such fact")
+        if hidden and keeper is not None and detail is None:
+            detail = KEPT_AND_FORGOTTEN  # it stays theirs alone to bring back
         if kind == "fact":
             row = self.current(spaces, ident)
             if row is None:
                 raise Refused("no such fact")
-            if not hidden and row["field_kind"] is not None and row["conflict_with"] is None:
-                newer = self.conn.execute(  # the final review's M6: never two current values of one field
-                    "SELECT 1 FROM fact WHERE entity_id = ? AND field_kind = ? AND space_id = ? AND key != ? "
-                    "AND superseded_by IS NULL AND status != 'hidden' AND conflict_with IS NULL",
-                    (row["entity_id"], row["field_kind"], row["space_id"], ident),
-                ).fetchone()
-                if newer is not None:
-                    raise Refused("another value is current now")
+            field = row["field_kind"] is not None and row["conflict_with"] is None
+            if not hidden and field and self.newer(row) is not None:  # the final review's M6: never two current values
+                raise Refused("another value is current now")
             restored = "confirmed" if row["source_kind"] == "message" else "extracted"
             self.conn.execute("UPDATE fact SET status = ? WHERE id = ?", ("hidden" if hidden else restored, row["id"]))
             space = str(row["space_id"])

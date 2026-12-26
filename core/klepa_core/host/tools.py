@@ -404,7 +404,9 @@ class ToolBox:
                 "run_id = excluded.run_id, done_at = excluded.done_at",
                 (*once, json.dumps(kept, ensure_ascii=False, default=str), caller.attempt, self.clock()),
             )
-        if removing and not along:  # done: the turn's one removal is used (a refused one, raised above, is not)
+        hid = isinstance(result, dict) and result.get(one_space.WAS, {}).get(out_of_sight.HID)  # #1039: one as well
+        # done: the turn's one removal is used (a refused one, raised above, is not)
+        if (removing and not along) or hid:
             self.conn.execute(
                 "UPDATE host_tool_call SET removed = 1 WHERE run_id = ? AND tool_call_id = ?",
                 (caller.run_id, caller.call_id),
@@ -1110,11 +1112,9 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                  or any(tells(text, one) for text in (said.statement, said.quote))), None
             )  # fmt: skip
             if asked:
-                space, found = theirs, out_of_sight.look(box, caller, its, said, params.get("about"), shared)
-                if found.told and not out_of_sight.may_go(box, caller, said):
-                    family_has, found = found.told[0], out_of_sight.Found()
-                elif not (found.told or found.givers or found.typed):
-                    family_has = next(((key, one) for key, one in shared if said.told_by(one, at_a_guess=True)), None)
+                space, found = theirs, out_of_sight.look(box, caller, its, said, params.get("about"))
+                if not (found.told or found.again):
+                    family_has = found.left[0] if found.left else None
             elif kept is not None and caller.background:
                 if caller.extraction is not None:  # what the family has of it already is not gone from the text
                     known = [
@@ -1151,7 +1151,9 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         if not for_all and (private or by_core):
             had = one_space.family_has(box, now, params.get("about"))
         if by_core and had is not None:  # #1009: nothing is left to keep, and a second copy would be called a secret
-            return {"status": "same", "fact": f"fact:{had['key']}", "version": had["version"], "space": "shared"}
+            was = {"statement": params["statement"], "quote": params["quote"], out_of_sight.TYPED: True}
+            same = {"status": "same", "fact": f"fact:{had['key']}", "version": had["version"], "space": "shared"}
+            return same if caller.background else same | {one_space.WAS: was}
         space = f"personal:{caller.person_id}" if private or by_core else "shared"
     try:
         done = knowledge.remember(
@@ -1176,9 +1178,15 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         except Refused as exc:
             raise ToolRefused(str(exc)) from None
         done = Remembered("remembered", done.key, done.version)
-    hid = [key for key, _ in found.told] if done.status != "older" else []
-    if hid:  # once theirs is kept, and before what the message wrote is looked at: now it is a secret
-        knowledge.keep_from_others(caller.person_id, hid)
+    if done.status == "older" and (found.told or found.again):  # nothing new is kept, so nothing goes for it
+        family_has, found = (found.told + found.again)[0], out_of_sight.Found()
+    if found.told:  # once theirs is kept, and before what the message wrote is looked at: now it is a secret
+        knowledge.keep_from_others(caller.person_id, [key for key, _ in found.told])
+    hid = [key for key, _ in found.told + found.again]
+    if done.status == "forgotten" and not caller.background and space == "shared":
+        keeper = knowledge.keeper(f"fact:{done.key}")
+        if keeper is not None and keeper != caller.person_id:  # no id of it for anybody else
+            return {"status": "forgotten", "space": "shared"}
     if for_all:
         knowledge.drop_own_copies(caller.person_id, done.key)
     answer: dict[str, Any] = {
@@ -1207,7 +1215,8 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if external and space != "shared" and found.givers:
         answer["say"] = out_of_sight.given(box, found.givers)
     elif external and space != "shared" and str(row["space_id"]) == "shared":
-        answer["say"] = OF_A_SHARED_RECORD + (out_of_sight.gone(box, found.told, said) if hid else "")
+        answer["say"] = OF_A_SHARED_RECORD if done.status != "older" else out_of_sight.OLDER
+        answer["say"] += out_of_sight.gone(box, found, said) if hid else ""
         if found.typed is not None:  # in their own words once, not from the record: the family still knows it
             answer["say"] += FAMILY_KNOWS.format(key=found.typed["key"], said=found.typed["statement"])
             settled = one_space.Settled()
@@ -1720,9 +1729,15 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     kept_back = kind == "fact" and knowledge.keeper(params["item"]) == caller.person_id
     read = knowledge.current if kept_back else knowledge.fact
     fact = read(["shared"], key) if kind == "fact" and not undo else None
-    if kept_back and not undo and out_of_sight.hidden_now(box, caller, params["item"]):
+    if kept_back and not undo and out_of_sight.hidden_now(box, caller, params):
         return {"status": "hidden", "item": params["item"], "note": "it was out of the family's memory already"}
-    own = out_of_sight.own_copies(box, caller, params["item"]) if kept_back and undo else []
+    own = out_of_sight.own_copies(box, caller, params["item"]) if kept_back else []
+    copies = ", and they keep no copy apart" if own else ""
+    if kept_back and undo and (row := knowledge.current(["shared"], key)) is not None:
+        newer = knowledge.newer(row) if row["conflict_with"] is None else None
+        if newer is not None and out_of_sight.same_value(box, params["item"], newer):
+            knowledge.drop_own(caller.person_id, own)
+            return {"status": "same", "item": params["item"], "say": out_of_sight.KNOWN.format(own=copies)}
     try:
         if "words" in params:
             params = params | {"item": _forget_words(box, caller, params["words"])}
@@ -1734,15 +1749,16 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         else:
             knowledge.forget(caller.spaces, caller.person_id, params["item"])
     except Refused as exc:
-        newer = kept_back and undo and str(exc) == "another value is current now"
-        raise ToolRefused(out_of_sight.NEWER if newer else str(exc)) from None
+        other = kept_back and undo and str(exc) == "another value is current now"
+        raise ToolRefused(out_of_sight.NEWER if other else str(exc)) from None
     if undo:
-        back = {"say": out_of_sight.BACK.format(own=", and they keep no copy apart" if own else "")}
+        back = {"say": out_of_sight.BACK.format(own=copies)}
         return {"status": "restored", "item": params["item"]} | (back if kept_back else {})
     done = {
         "status": "hidden",
         "item": params["item"],
-        "note": "out of use from now on; the notes are cleaned in the background",
+        "note": "out of use from now on; the notes are cleaned in the background"
+        + (out_of_sight.OWN.format(items=", ".join(f"fact:{each}" for each in own)) if own else ""),
     }
     if fact is not None and fact["source_kind"] == "record":
         said = Said(*(fact[one] for one in ("statement", "quote", "field_kind", "field_value", "repeat")))
@@ -2336,6 +2352,7 @@ TOOLS: tuple[Tool, ...] = (
         (),
         _forget,
         removes=lambda params: not params.get("undo", False),
+        along=lambda box, caller, params: out_of_sight.hidden_now(box, caller, params),
     ),
 )
 

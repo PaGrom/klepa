@@ -234,7 +234,7 @@ def test_the_tools_learn_what_core_reads_now(make_config, short_dir, tmp_path):
         f'\n[host]\nmodel = "anthropic/claude-test"\n'
         f'socket = "{short_dir / "run" / "adapter.sock"}"\nruntime_dir = "{tmp_path / "runtime"}"\n'
     )
-    cfg = make_config(text=channel_host(BASE_CONFIG + section))
+    cfg = make_config(text=channel_host(BASE_CONFIG + section).replace('locale = "en"', 'locale = "uk"'))
     app.init_layout(cfg)
     conn = db.connect(cfg.core_db_path)
     db.migrate(conn)
@@ -248,6 +248,7 @@ def test_the_tools_learn_what_core_reads_now(make_config, short_dir, tmp_path):
         host = app._host(cfg, conn, journal, None, outbox, alerts, events, "123:abc", None, readable)
         assert host is not None
         assert host.tools.readable() == frozenset({"pdf"})
+        assert host.tools.put_back == cfg.locale.text("fact_back_button")  # #1039: in the family's language
         assert isinstance(host.supervisor.upgrading, app.upgrade_job.UnderWay)  # #840
         assert host.queue.replies is not None  # a reply is served with its chain (the owner, 2026-12-02)
         assert host.queue.burst_seconds == 1.0  # a comment and its forwards are one message (the owner, 2026-12-09)

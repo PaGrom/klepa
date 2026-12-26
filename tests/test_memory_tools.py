@@ -274,7 +274,7 @@ def test_a_private_fact_the_family_holds_from_the_record_already_says_so(mem):
     assert "family" in kept["say"]
     again = call(mem, "remember", from_record | {"private": True})  # known to them already: the same is still true
     assert again["status"] == "same"
-    assert shared["fact"] not in again["say"]
+    assert shared["fact"] in again["say"]
 
 
 @pytest.mark.parametrize("again", [{}, {"statement": "It runs out on 07.11.2026", "quote": "until 07.11.2026"}])

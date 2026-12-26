@@ -28,16 +28,39 @@ CARD = {"record": "ev-doc", "page": 1, "statement": "Bring the insurance card", 
 MINE = FACT | {"private": True}
 
 
-def letter(fb, *facts, sender="owner"):  # noqa: F811
+def of(record, statement, quote=None, about=None, field=None, what=None, value=None):
+    """A fact of a record, as the model gives it."""
+    fact = {"record": record, "page": 1, "statement": statement, "quote": quote or statement, "about": about,
+            "field": field, "what": what, "value": value}  # fmt: skip
+    return {key: one for key, one in fact.items() if one is not None}
+
+
+def letter(fb, *facts, sender="owner", text=LETTER, words=ONLY_ME):  # noqa: F811
     """A letter to the family, read by itself, and then the owner's words about it."""
     tools = fb[0]
     tools.answers = QuickAnswers(tools.conn, tools.outbox, None)
     store(tools.conn, "ev-doc", sender, "letter.pdf")
-    read_as(tools.conn, "ev-doc", LETTER)
+    read_as(tools.conn, "ev-doc", text)
     filing_run(tools.conn, "ev-doc")
     keys = [call(fb, "remember", fact, run_id=early(fb, sender, number))["fact"] for number, fact in enumerate(facts)]
-    turn(fb, OWNER, "run-1", ONLY_ME, 10)
+    turn(fb, OWNER, "run-1", words, 10)
     return keys
+
+
+def run_again(fb, run="run-1b"):  # noqa: F811
+    """Another run of the message of run-1."""
+    fb[0].conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, host_message_id, registered_at, "
+        "expires_at) SELECT ?, boot_id, chat_id, sender_id, prompt_built_at, host_message_id, registered_at, "
+        "expires_at FROM host_run WHERE run_id = 'run-1'",
+        (run,),
+    )
+
+
+def familys(fb):  # noqa: F811
+    return [row[0] for row in rows(
+        fb[0].conn, "SELECT statement FROM fact WHERE space_id = 'shared' AND superseded_by IS NULL "
+        "AND status != 'hidden' ORDER BY id")]  # fmt: skip
 
 
 def early(fb, who, number):  # noqa: F811
@@ -63,6 +86,7 @@ def test_it_is_out_of_the_familys_memory_at_once_and_nothing_is_asked(fb):  # no
     assert "ask whether" not in answer["say"]
     assert "anyone may open it" in answer["say"]
     assert "out of the family's memory" in answer["say"]
+    assert "without private" not in answer["say"]  # there is no rest to tell the family again
     assert "room 12" not in heard(fb, "member").lower()
     assert "room 12" in heard(fb, "owner")
     assert rows(fb[0].conn, "SELECT status FROM fact WHERE key = ?", shared[5:]) == [("hidden",)]
@@ -162,6 +186,21 @@ def test_the_familys_own_word_for_it_is_not_called_a_secret(fb):  # noqa: F811
     assert "out of the family's memory" not in say
 
 
+def test_nor_with_a_fact_of_the_record_beside_it(fb):  # noqa: F811
+    """Hidden, that one would tell nobody less; and what the message wrote for the family stands."""
+    letter(fb, FACT | {"statement": "Go to room 12 on the day"})
+    thing = call(fb, "matter", {"title": "Teeth"}, run_id="fil-1")["id"]
+    turn(fb, OWNER, "run-0", "the dentist is in room 12", 21)
+    said = {key: one for key, one in FACT.items() if key not in ("record", "page")}
+    call(fb, "remember", said | {"about": "the dentist, Dr. Smith"}, run_id="run-0")
+    call(fb, "matter", {"id": thing, "notes": "Teeth: room 12"})
+    say = call(fb, "remember", MINE)["say"]
+    assert "the family's memory has this already" in say
+    assert "Go to room 12 on the day" in familys(fb)
+    assert "It said" not in say
+    assert rows(fb[0].conn, "SELECT notes FROM matter") == [("Teeth: room 12",)]
+
+
 def test_a_background_turn_hides_nothing(fb):  # noqa: F811
     letter(fb, FACT)
     with contextlib.suppress(ToolRefused):
@@ -186,6 +225,198 @@ def test_a_new_reading_does_not_bring_it_back(fb):  # noqa: F811
     turn(fb, MEMBER, "run-m", "what is in the letter?", 20)
     assert call(fb, "remember", FACT, run_id="run-m")["status"] == "forgotten"
     assert "room 12" not in heard(fb, "member")
+
+
+# ---- what is something else stays ------------------------------------------------------------------------------------
+RENT = of("ev-doc", "The monthly rent is 1500 euros", None, "flat", "number", "rent", "1500")
+DEPOSIT = of("ev-doc", "The deposit is 1500 euros", None, "flat", "number", "deposit", "1500")
+MONDAY = of("ev-doc", "Nora is seen at 14:30 on Monday", None, None, "other", "hour", "14:30")
+FRIDAY = of("ev-doc", "Felix is seen at 14:30 on Friday", None, None, "other", "hour", "14:30")
+
+
+@pytest.mark.parametrize(
+    ("theirs", "mine"),
+    [
+        (RENT, DEPOSIT),
+        (RENT, {key: one for key, one in DEPOSIT.items() if key not in ("field", "what", "about")}),
+        ({key: one for key, one in RENT.items() if key not in ("field", "what", "value")}, DEPOSIT),
+        (FRIDAY, MONDAY),
+        (FRIDAY | {"about": "Felix"}, MONDAY | {"about": "Nora"}),
+    ],
+)
+def test_the_same_long_number_at_another_place_is_another_one(fb, theirs, mine):  # noqa: F811
+    """The review: four digits were enough wherever they stood, and the rent went with the deposit."""
+    letter(fb, theirs, text=f"{RENT['quote']}. {DEPOSIT['quote']}. {MONDAY['quote']}. {FRIDAY['quote']}.")
+    say = call(fb, "remember", mine | {"private": True})["say"]
+    assert familys(fb) == [theirs["statement"]]
+    assert "out of the family's memory" not in say
+
+
+@pytest.mark.parametrize(
+    ("quote", "theirs", "mine", "gone"),
+    [
+        ("Rent 1500 euros, deposit 1500 euros", {"statement": "The rent is 1500 euros", "value": "1500"},
+         {"statement": "The deposit is 1500 euros", "value": "1500"}, False),
+        ("Door 12, room 12", {"statement": "The dentist: room 12, by door 12", "what": "door", "value": "12"},
+         {"statement": "The dentist is in room 12", "what": "room", "value": "12"}, False),
+        ("Owner is seen at 14:30, Member is seen at 14:30", {"statement": "Member is seen at 14:30", "value": "14:30"},
+         {"statement": "Owner is seen at 14:30", "value": "14:30"}, False),
+        ("Pay the rent, 1500 euros", {"statement": "1500 euros go to the landlord", "value": "1500"},
+         {"statement": "The rent is 1500 euros", "value": "1500"}, True),
+    ],
+)  # fmt: skip
+def test_two_facts_of_one_sentence(fb, quote, theirs, mine, gone):  # noqa: F811
+    """Which of the two numbers is meant is told by the field, by the name, or by a word they share."""
+    record = {"record": "ev-doc", "page": 1, "quote": quote, "field": "number"}
+    if "what" not in theirs:
+        record |= {"field": "other", "about": "Teeth"} if "14:30" in quote else {"about": "flat"}
+        theirs, mine = theirs | {"what": None}, mine | {"what": None}
+    theirs, mine = ({key: one for key, one in (record | fact).items() if one is not None} for fact in (theirs, mine))
+    letter(fb, theirs, text=f"{quote}.", words="only for me")
+    say = call(fb, "remember", mine | {"private": True})["say"]
+    assert (familys(fb) == []) is gone
+    assert ("out of the family's memory now" in say) is gone
+
+
+WARRANTY = "The warranty lasts 2 years"
+
+
+def test_the_same_words_of_another_thing_are_asked_about(fb):  # noqa: F811
+    letter(fb, text=f"Phone. {WARRANTY}.")
+    store(fb[0].conn, "ev-2", "owner", "washer.pdf")
+    read_as(fb[0].conn, "ev-2", f"Washing machine. {WARRANTY}.")
+    turn(fb, OWNER, "run-0", "what is in the other letter?", 31)
+    call(fb, "remember", of("ev-2", WARRANTY, about="washing machine"), run_id="run-0")
+    say = call(fb, "remember", of("ev-doc", WARRANTY, about="phone") | {"private": True})["say"]
+    assert familys(fb) == [WARRANTY]
+    assert "ask whether" in say
+
+
+def test_also_in_one_letter(fb):  # noqa: F811
+    text = f"Phone. {WARRANTY}. Washing machine. {WARRANTY}."
+    letter(fb, of("ev-doc", WARRANTY, about="washing machine"), text=text)
+    say = call(fb, "remember", of("ev-doc", WARRANTY, about="phone") | {"private": True})["say"]
+    assert familys(fb) == [WARRANTY]
+    assert "ask whether" in say
+
+
+SHOES, INSURED, FAST = "Wear warm shoes", "Bring the insurance card", "Eat no breakfast"
+
+
+def test_a_letter_cannot_empty_the_memory(fb):  # noqa: F811
+    """The model's own words named each of them; the person's named none."""
+    facts = [of("ev-doc", one) for one in (SHOES, INSURED, FAST)]
+    letter(fb, *facts, text=f"{SHOES}. {INSURED}. {FAST}.", words="what does the letter from the clinic say?")
+    for fact in facts:
+        call(fb, "remember", fact | {"private": True, "statement": f"Clinic: {fact['statement']}"})
+    assert familys(fb) == [INSURED, FAST]
+
+
+def test_one_call_takes_one_that_is_not_named(fb):  # noqa: F811
+    """Two facts tell the date; the message names neither, so one goes and the other is asked about."""
+    second = DAY | {"statement": "The visit is on 2027-01-20"}
+    letter(fb, DAY, {key: one for key, one in second.items() if key not in ("about", "field", "value")},
+           words="only for me")  # fmt: skip
+    say = call(fb, "remember", DAY | {"private": True, "statement": "I am seen on 2027-01-20"})["say"]
+    assert familys(fb) == ["The visit is on 2027-01-20"]
+    assert "The family's memory still has fact:" in say
+
+
+def test_a_word_that_many_facts_share_names_none(fb):  # noqa: F811
+    ends = "card is blue, is paid, office is near, runs on, ends soon, costs a lot, pays well, has a number"
+    many = [f"The insurance {what}" for what in ends.split(", ")]
+    letter(fb, *(of("ev-doc", one) for one in many), text=". ".join(many), words="keep the insurance for me alone")
+    for one in many[:2]:
+        call(fb, "remember", of("ev-doc", one) | {"private": True, "statement": f"{one}, I know"})
+    assert familys(fb) == many[1:]
+
+
+def test_what_may_tell_it_still_is_named(fb):  # noqa: F811
+    """One goes; the other says the day among other words, and it was said that the family's memory has it no more."""
+    come = of("ev-doc", "Come to the dentist on 2027-01-20 with the card",
+              "is on 20.01.2027 in room 12. Bring the insurance card")  # fmt: skip
+    letter(fb, DAY, come, words="only for me")
+    mine = DAY | {"private": True, "quote": "is on 20.01.2027", "statement": "I am seen then"}
+    say = call(fb, "remember", mine)["say"]
+    assert "out of the family's memory now" in say
+    assert familys(fb) == [come["statement"]]
+    assert f"(“{come['statement']}”)" in say
+
+
+def test_a_yearly_date_by_its_day(fb):  # noqa: F811
+    born = of("ev-doc", "Her birthday is on 2015-03-14", "born on 14.03.2015", "Nora", "date", None, "2015-03-14")
+    letter(fb, born | {"repeat": "yearly"}, text="Nora, born on 14.03.2015. We keep 14 March free for her.")
+    mine = {"statement": "Nora has her birthday on 14 March", "quote": "14 March", "value": "--03-14", "private": True,
+            "repeat": "yearly"}  # fmt: skip
+    call(fb, "remember", born | mine)
+    assert familys(fb) == []
+
+
+def test_two_runs_of_a_message_take_one_together(fb):  # noqa: F811
+    letter(fb, FACT, CARD, words="only for me")
+    call(fb, "remember", MINE)
+    run_again(fb)
+    call(fb, "remember", CARD | {"private": True}, run_id="run-1b")
+    assert familys(fb) == [CARD["statement"]]
+
+
+def test_a_hide_and_a_removal_are_one_together(fb):  # noqa: F811
+    """The owner's rule, whichever came first; what went already is no second one."""
+    [shared, card] = letter(fb, FACT, CARD)
+    call(fb, "remember", MINE)
+    with pytest.raises(ToolRefused, match="One removal per message"):
+        call(fb, "forget", {"item": card})
+    assert call(fb, "forget", {"item": shared})["status"] == "hidden"
+    turn(fb, OWNER, "run-2", "forget that, and keep the other one for me", 12)
+    call(fb, "forget", {"item": card}, run_id="run-2")
+    warm = of("ev-doc", "12 photos", None, "dentist")
+    call(fb, "remember", warm, run_id=early(fb, "owner", 9))
+    call(fb, "remember", warm | {"private": True, "statement": "It takes 12 photos"}, run_id="run-2")
+    assert "12 photos" in familys(fb)
+
+
+def test_what_another_member_said_when_klepa_kept_it_apart_by_itself(fb):  # noqa: F811
+    """Their conversation held things of their own, so nothing was written: the answer alone tells they said it."""
+    letter(fb, FACT)
+    turn(fb, MEMBER, "run-m", "remember, the dentist is in room 12", 20)
+    said = {key: one for key, one in FACT.items() if key not in ("record", "page")}
+    fb[0].knowledge.saw_own_personal = lambda *_: True
+    assert "_was" not in call(fb, "remember", said, run_id="run-m")
+    del fb[0].knowledge.saw_own_personal
+    assert "Member gave the family this" in call(fb, "remember", MINE)["say"]
+    assert "room 12" in heard(fb, "member")
+
+
+def test_and_a_fact_without_a_value(fb):  # noqa: F811
+    letter(fb, CARD)
+    turn(fb, MEMBER, "run-m", "remember: Bring the insurance card", 20)
+    said = {key: one for key, one in CARD.items() if key not in ("record", "page")}
+    call(fb, "remember", said, run_id="run-m")
+    assert "Member gave the family this" in call(fb, "remember", CARD | {"private": True})["say"]
+    assert familys(fb) == [CARD["statement"]]
+
+
+def test_an_older_paper_keeps_nothing_and_hides_nothing(fb):  # noqa: F811
+    letter(fb, FACT)
+    store(fb[0].conn, "ev-2", "owner", "new.pdf", received="2027-01-01T00:00:00Z")
+    read_as(fb[0].conn, "ev-2", "The dentist is in room 14 now.")
+    turn(fb, OWNER, "run-0", "only for me", 31)
+    newer = {"record": "ev-2", "statement": "The dentist is in room 14", "quote": "room 14", "value": "14"}
+    call(fb, "remember", MINE | newer, run_id="run-0")
+    answer = call(fb, "remember", MINE)
+    assert answer["status"] == "older"
+    assert "kept for this person alone" not in answer["say"]
+    assert "The dentist is in room 12" in answer["say"]
+    assert familys(fb) == ["The dentist is in room 12"]
+
+
+def test_who_keeps_it_sees_the_familys_quote_whole(fb):  # noqa: F811
+    letter(fb, FACT, DAY)
+    call(fb, "remember", MINE)
+    turn(fb, OWNER, "run-9", "when is it?", 40)
+    [day] = [one for one in call(fb, "recall", {"about": "dentist"}, run_id="run-9")["items"]
+             if one["statement"] == DAY["statement"]]  # fmt: skip
+    assert "in room 12" in day["quote"]
 
 
 # ---- put it back -------------------------------------------------------------------------------------------------
@@ -225,13 +456,7 @@ def test_a_turn_run_again_has_the_button_too(fb):  # noqa: F811
     letter(fb, FACT)
     call(fb, "remember", MINE)
     conn = fb[0].conn
-    message = conn.execute("SELECT host_message_id FROM host_run WHERE run_id = 'run-1'").fetchone()[0]
-    conn.execute(
-        "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, prompt_built_at, host_message_id, registered_at, "
-        "expires_at) SELECT 'run-1b', boot_id, chat_id, sender_id, prompt_built_at, ?, registered_at, expires_at "
-        "FROM host_run WHERE run_id = 'run-1'",
-        (message,),
-    )
+    run_again(fb)
     fb[0].answers = QuickAnswers(conn, fb[0].outbox, None)  # Core started anew
     again = call(fb, "remember", MINE, run_id="run-1b")
     assert "out of the family's memory" in again["say"]
@@ -298,6 +523,85 @@ def test_with_another_value_there_it_stays_theirs(fb):  # noqa: F811
     with pytest.raises(ToolRefused, match="so it is not put back: recall"):
         call(fb, "forget", {"item": shared, "undo": True}, run_id="run-2")
     assert "room 12" in heard(fb, "owner")
+
+
+def test_told_the_same_meanwhile_nothing_is_put_back(fb):  # noqa: F811
+    """The family knows it: that another value stands there would be untrue."""
+    [shared] = letter(fb, FACT)
+    call(fb, "remember", MINE)
+    turn(fb, MEMBER, "run-m", "the dentist is in room 12", 20)
+    call(fb, "remember", {key: one for key, one in FACT.items() if key not in ("record", "page")}, run_id="run-m")
+    turn(fb, OWNER, "run-2", "Put it back", 11)
+    back = call(fb, "forget", {"item": shared, "undo": True}, run_id="run-2")
+    assert "the family has been told the same since" in back["say"]
+    assert familys(fb) == ["The dentist is in room 12"]
+    assert rows(fb[0].conn, "SELECT status FROM fact WHERE space_id = 'personal:owner'") == [("hidden",)]
+
+
+def test_a_turn_run_again_in_other_words_says_it_too(fb):  # noqa: F811
+    letter(fb, FACT)
+    call(fb, "remember", MINE)
+    run_again(fb)
+    fb[0].answers = QuickAnswers(fb[0].conn, fb[0].outbox, None)
+    say = call(fb, "remember", MINE | {"statement": "Room 12 is where the dentist is"}, run_id="run-1b")["say"]
+    assert "out of the family's memory now" in say
+    assert fb[0].answers.answered_by(OWNER, 10, "run-1b", 900)
+
+
+def test_the_last_run_of_two_has_its_own_offer(fb):  # noqa: F811
+    """One asked something and was cut off; the next hid it."""
+    letter(fb, FACT)
+    clock = [1000.0]
+    answers = fb[0].answers = QuickAnswers(fb[0].conn, fb[0].outbox, None, clock=lambda: clock[0])
+    call(fb, "offer_answers", {"answers": ["Yes", "No"]})
+    clock[0] += 5
+    run_again(fb)
+    call(fb, "remember", MINE, run_id="run-1b")
+    assert not answers.answered_by(OWNER, 10, "run-1", 899)
+    assert answers.answered_by(OWNER, 10, "run-1b", 900)
+    assert [row[0] for row in rows(fb[0].conn, "SELECT action FROM button_action")] == ["answer:Put it back"]
+    assert not answers.answered_by(OWNER, 10, "run-1b", 901)  # used
+
+
+def test_an_answer_that_never_came_has_no_button_later(fb):  # noqa: F811
+    letter(fb, FACT)
+    clock = [1000.0]
+    fb[0].answers = QuickAnswers(fb[0].conn, fb[0].outbox, None, clock=lambda: clock[0])
+    call(fb, "remember", MINE)
+    clock[0] += 3600
+    assert not fb[0].answers.answered_by(OWNER, 10, "run-1", 900)
+
+
+def test_forgotten_altogether_it_is_still_theirs_alone_to_bring_back(fb):  # noqa: F811
+    [shared] = letter(fb, FACT)
+    mine = call(fb, "remember", MINE)["fact"]
+    turn(fb, OWNER, "run-2", "forget the room altogether", 11)
+    assert mine in call(fb, "forget", {"item": shared}, run_id="run-2")["note"]  # theirs stays till they say so
+    turn(fb, MEMBER, "run-m", "remember the room from the letter", 20)
+    answer = call(fb, "remember", FACT, run_id="run-m")
+    assert answer == {"status": "forgotten", "space": "shared"}  # and no id of it
+    with pytest.raises(ToolRefused, match="no such fact"):
+        call(fb, "forget", {"item": shared, "undo": True}, run_id="run-m")
+    assert familys(fb) == []
+
+
+def test_put_back_takes_no_more_of_theirs_than_that(fb):  # noqa: F811
+    """What an item of theirs stands on, and what they keep besides from the same letter."""
+    [shared] = letter(fb, FACT)
+    mine = call(fb, "remember", MINE)["fact"]
+    card = call(fb, "remember", CARD | {"private": True})["fact"]
+    dentist = of("ev-doc", "The dentist is in", "the dentist") | {"private": True}  # not a word more, and not that
+    seen = call(fb, "remember", dentist)["fact"]
+    fb[0].conn.execute(
+        "INSERT INTO item(space_id, created_by, text, todo, state, fact_key, source, created_at, updated_at) "
+        "VALUES ('personal:owner', 'owner', 'Go there', 1, 'open', ?, 'person', 0, 0)",
+        (mine[5:],),
+    )
+    turn(fb, OWNER, "run-2", "Put it back", 11)
+    assert "no copy apart" not in call(fb, "forget", {"item": shared, "undo": True}, run_id="run-2")["say"]
+    kept = {row[0] for row in rows(fb[0].conn, "SELECT key FROM fact WHERE space_id = 'personal:owner' "
+                                               "AND status != 'hidden'")}  # fmt: skip
+    assert kept == {mine[5:], card[5:], seen[5:]}
 
 
 # ---- the notes ------------------------------------------------------------------------------------------------------
