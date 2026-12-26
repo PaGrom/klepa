@@ -1451,6 +1451,47 @@ def test_one_that_was_wanted_back_is_there(scene, kept):
     assert paths[0].read_text() == text
 
 
+def test_one_that_stands_there_already_when_it_is_wanted_back_stays(scene, kept):
+    paths, text, forgetting = kept
+    folder = snapshot(scene)
+    item = forgotten(scene, forgetting, "green tiles")
+    paths[0].write_text(text)  # somebody wrote it down again
+    with db.transaction(scene.conn):
+        forgetting.undo(item)
+    restore(scene, folder)
+    assert paths[0].read_text() == text
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_a_line_whose_entry_a_crash_lost_has_it_at_the_next_start(scene, kept, again):
+    paths, text, forgetting = kept
+    folder = snapshot(scene)
+    forgetting.journal = None  # Core died after the note was written, or was older
+    forgotten(scene, forgetting, "green tiles")
+    forgetting.journal = scene.knowledge.journal
+    if again:  # it stands there anew: no entry against what was said since
+        paths[0].write_text(text)
+    forgetting.recover()
+    forgetting.recover()
+    entries = scene.knowledge.journal.entries_after(0)
+    assert [entry["action"] for entry in entries] == ([] if again else ["hide"])
+    lost(paths)
+    restore(scene, folder)
+    assert ("tiles" in paths[0].read_text()) == again
+
+
+def test_a_note_that_cannot_be_read_stops_no_other(scene, kept):
+    paths, _, forgetting = kept
+    folder = snapshot(scene)
+    forgotten(scene, forgetting, "green tiles")
+    lost(paths)
+    broken = written(scene, "x", name="memory/2026-01-01.md")
+    broken.write_bytes(b"\xff\xfe")
+    _, report = restore(scene, folder)
+    assert "tiles" not in paths[0].read_text()
+    assert (report.notes.failed, report.notes.why) == (1, "OSError")
+
+
 def test_the_journal_tells_neither_the_line_nor_whose_it_was(scene, kept):
     _, _, forgetting = kept
     forgotten(scene, forgetting, "green tiles")

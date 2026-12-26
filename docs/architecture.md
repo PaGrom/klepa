@@ -314,7 +314,7 @@ flowchart LR
 ```
 
 **The privacy journal (D24; stage 4c part 4A).** Code: `klepa_core/privacy.py`.
-- **Lines that left the notes** (#1031): a forget by words is known to core.db alone, so an older snapshot would bring its lines back, and no look would come for them. When a look has taken a line out, an entry `hide` of `line:<print>` is made, and an `unhide` when an undo puts it back. The print is an HMAC-SHA256 of the agent and the line together under the snapshot key: it tells neither the words nor whose they were. A restore puts the notes back and then takes out every line with such a print (`forgetting.take_out_again`), before anything is served.
+- **Lines that left the notes** (#1031): a forget by words is known to core.db alone, so an older snapshot would bring its lines back, and no look would come for them. When a look has taken a line out, an entry `hide` of `line:<print>` is made, and an `unhide` when an undo puts it back. The print is an HMAC-SHA256 of the agent and the line together under the snapshot key: it tells neither the words nor whose notes they stood in. The entry names who asked, as every entry does. Core's start writes the entry of a line that left while Core died, or before there were such entries. A restore puts the notes back and then takes out every line with such a print (`forgetting.take_out_again`), before anything is served.
 - **What goes in:** a person's hide of a fact or a habit (`forget`), and its undo. Each is one entry, written in the
   same transaction as the change, so a refused or rolled-back change leaves none.
   - Facts a newer extraction no longer finds are hidden too, but that is not a person's choice and is not journalled.
