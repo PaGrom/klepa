@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from helpers import record
-from test_filing_turn import box, fb  # noqa: F401  (fixtures)
+from test_filing_turn import box, fb, mem  # noqa: F401  (fixtures)
 from test_memory_tools import OWNER, SEQ, call
 from test_spoken_secret import RING, SAID, voice, whose
 
