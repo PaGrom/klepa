@@ -675,6 +675,7 @@ def _host(
         conn, tools.messages, layout.host_dir, ZoneInfo(cfg.timezone), chats, cfg.day_notes, forgetting, events
     )
     tools.days, queue.day_text = days, days.prompt
+    forgetting.journal = days.journal = knowledge.journal
     queue.forget_text = forgetting.prompt
     queue.replies = ReplyChain(conn, journal, cfg.members_by_telegram_id())  # a reply's chain (the owner, 2026-12-02)
     # send_original answers once Core has queued the file: a send that then fails is told to the person.

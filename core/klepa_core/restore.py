@@ -30,7 +30,8 @@ from .db import VOICE_SUFFIXES, connect, migrate, owner_service_chat, seed, tran
 from .durable import fsync_dir, sha256_of
 from .events import EventLog, utc_now_iso
 from .evidence import ingest_key
-from .forgetting import Forgetting, after_restore
+from .daynotes import OFF
+from .forgetting import Forgetting, after_restore, take_out_again
 from .gatekeeper.outbox import Outbox
 from .host import arrange
 from .host.agents import Agents
@@ -247,9 +248,14 @@ def _apply(conn: sqlite3.Connection, entry: dict[str, Any]) -> str:
     """One journal entry on the restored db: 'applied', 'unmatched' (no such item there), 'kept' (an unhide that would
     put two current values of one field side by side), or 'later' (`_make_private`)."""
     kind, _, ident = str(entry["item"]).partition(":")
-    if kind == "record":
+    if kind in ("record", "line"):  # a line of the notes, once they are back (`_take_out`)
         return "later"
     hide = entry["action"] == "hide"
+    if kind == "day_notes":  # #1031: somebody's word that they want no notes of their days
+        conn.execute("DELETE FROM host_setting WHERE key = ?", (f"{OFF}{ident}",))
+        if hide:
+            conn.execute("INSERT INTO host_setting(key, value) VALUES (?, ?)", (f"{OFF}{ident}", str(entry["at"])))
+        return "applied"
     if kind == "fact":
         row = conn.execute("SELECT * FROM fact WHERE key = ? AND superseded_by IS NULL", (ident,)).fetchone()
         if row is None:
@@ -550,7 +556,19 @@ def prepare(
     except (OSError, sqlite3.Error) as exc:
         report.notes = notes.Taken(failed=1, why=type(exc).__name__)
     _put_back(cfg, shown, report)
+    _take_out(cfg, key, [*chain.apply, *chain.extra_hides], report)
     return report
+
+
+def _take_out(cfg: Config, key: bytes, entries: Sequence[dict[str, Any]], report: Report) -> None:
+    """#1031: the notes' lines that were forgotten after the snapshot."""
+    try:
+        with contextlib.closing(connect(cfg.core_db_path)) as conn:
+            take_out_again(conn, cfg.host_dir, key, entries)
+    except (OSError, sqlite3.Error) as exc:
+        report.notes = replace(
+            report.notes, failed=report.notes.failed + 1, why=report.notes.why or type(exc).__name__
+        )
 
 
 def _put_back(cfg: Config, shown: Sequence[str], report: Report) -> None:
