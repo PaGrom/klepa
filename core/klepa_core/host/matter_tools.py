@@ -650,7 +650,7 @@ def _matter(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if title is not None and not 0 < len(title) <= matters.TITLE_CHARS:
         raise ToolRefused(f"title: one line of at most {matters.TITLE_CHARS} characters")
     if notes is not None and len(notes) > matters.NOTES_CHARS:
-        shorter = NO_ROOM if _read_mail(box, caller) else "keep them short and current"
+        shorter = NO_ROOM if "id" in params and _read_mail(box, caller) else "keep them short and current"
         raise ToolRefused(f"notes: at most {matters.NOTES_CHARS} characters; {shorter}")
     records = [str(item) for item in params.get("records", [])]
     now, own = box.clock(), None
@@ -3133,14 +3133,21 @@ def _not_by_a_mail(box: ToolBox, caller: Caller) -> None:
 
 
 NO_ROOM = "no line may be left out in this turn, so put the new one there as an item: plan with matter, without a date"
-_EDGES = " \t-*\u2022\u2013\u2014.,:;!()[]~\u2610\u2705\u2611\u2714\u2713\ufe0f"
-_TICKED = re.compile(r"[\u2705\u2611\u2714\u2713]|\[\w\]|~~")
+_EDGES = " \t-*\u2022\u2013\u2014.,:;!()[]~\u2610\u2611\u2612\u2705\u2714\u2713\u274c\ufe0f"
+_TICKED = re.compile(r"[\u2611\u2612\u2705\u2714\u2713\u274c]|\[\w\]|~~")
+_ADDRESS = re.compile(r"://|\.\w.*/")
+
+
+def _saved_word(word: str) -> str:
+    """A word without what stands around it. An address stays to the letter: one sign makes it another site."""
+    if _ADDRESS.search(word) is None:
+        return word.strip(_EDGES).casefold()
+    word = word.lstrip("(<[\"'\u00ab\u201c").rstrip(".,;:>\"'\u00bb\u201d")
+    return word[:-1] if word.endswith(")") and "(" not in word else word
 
 
 def _line_words(line: str) -> list[str]:
-    """The words of a line without its list marks. An address stays to the letter: one sign makes it another site."""
-    words = (word.strip(_EDGES) for word in unicodedata.normalize("NFC", line).split())
-    return [word if "://" in word else word.casefold() for word in words if word]
+    return [found for word in unicodedata.normalize("NFC", line).split() if (found := _saved_word(word))]
 
 
 def _stands_in(old: str, new: str) -> bool:
@@ -3151,18 +3158,32 @@ def _stands_in(old: str, new: str) -> bool:
     )
 
 
+def _left_out(old: str, new: str) -> str | None:
+    """A saved line the new text lacks. Each needs a line of its own ("bread" is not kept by "rye bread"): the longest
+    is looked for first, and takes the shortest that holds it."""
+    free = sorted(new.splitlines(), key=lambda line: len(_line_words(line)))
+    for line in sorted(old.splitlines(), key=lambda line: len(_line_words(line)), reverse=True):
+        if not _line_words(line):
+            continue
+        its = next((one for one in free if _stands_in(line, one)), None)
+        if its is None:
+            return line
+        free.remove(its)
+    return None
+
+
 def _saved_stays(box: ToolBox, caller: Caller, old: str, new: str | None) -> None:
     """#1051: these texts are written whole, so a letter could have a part left out or changed. In the turn that read
     one, words may only be added to what is saved (`_not_by_a_mail`)."""
     if new is None or new == old or not _read_mail(box, caller):
         return
-    for line in old.splitlines():
-        if _line_words(line) and not any(_stands_in(line, one) for one in new.splitlines()):
-            raise ToolRefused(
-                f"This turn has read their mail or the like, so what is saved stays as it is: {clean(line)!r} "
-                "is left out or changed. Words may only be added: call again with all that was there. If something is "
-                "to go or to change, say what, and that they can write so: their next message decides."
-            )
+    if (line := _left_out(old, new)) is not None:
+        raise ToolRefused(
+            f"This turn has read their mail or the like, so what is saved stays as it is: {clean(line)!r} is left out "
+            "or changed. Words may only be added: call again with all that was there, or without this text if only "
+            "something else changes. If words are to go or to change, say which, and that they can write so: their "
+            "next message decides."
+        )
 
 
 def _by_whom(box: ToolBox, caller: Caller, who: str) -> str:
