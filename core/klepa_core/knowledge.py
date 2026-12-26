@@ -10,6 +10,7 @@ each person's own and come only from their own words.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import sqlite3
@@ -20,6 +21,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, tzinfo
 from typing import TYPE_CHECKING, Any, Literal
 
+from . import held
 from .db import transaction
 from .events import EventLog
 from .locale import month_words
@@ -784,14 +786,15 @@ class Knowledge:
         return [item | {"since": self._date(item["since"])} for item in found[:limit]]
 
     def _current(self, spaces: Sequence[str]) -> list[sqlite3.Row]:
+        """What these spaces' reader is told, but what is held back for somebody else (#1039)."""
         marks = ", ".join("?" * len(spaces))
         return self.conn.execute(
             "SELECT f.*, e.name AS entity_name, e.aliases AS entity_aliases, c.key AS conflict_key, "
             "r.space_id AS record_space FROM fact f LEFT JOIN evidence r ON r.id = f.source_evidence_id "
             "LEFT JOIN entity e ON e.id = f.entity_id LEFT JOIN fact c ON c.id = f.conflict_with "
             f"WHERE f.superseded_by IS NULL AND f.status != 'hidden' AND f.space_id IN ({marks}) "
-            "ORDER BY f.created_at DESC, f.id DESC",
-            tuple(spaces),
+            "AND f.key NOT IN (SELECT value FROM json_each(?)) ORDER BY f.created_at DESC, f.id DESC",
+            (*spaces, held.hidden_from(self.conn, self.clock(), spaces)),
         ).fetchall()
 
     @staticmethod
@@ -896,6 +899,15 @@ class Knowledge:
         with transaction(self.conn):
             for key in keys:
                 self._hide(["shared"], person, f"fact:{key}", hidden=True, detail=KEPT)
+
+    def keep_instead(self, person: str, keys: Collection[str]) -> None:
+        """These facts were forgotten just now by who keeps them to themselves: their own notes and talk have them
+        again, and they alone may put them back."""
+        with transaction(self.conn):
+            for key in keys:
+                with contextlib.suppress(Refused):  # another value is current by now: it stays forgotten
+                    self._hide(["shared"], person, f"fact:{key}", hidden=False)
+                    self._hide(["shared"], person, f"fact:{key}", hidden=True, detail=KEPT)
 
     def keeper(self, item: str) -> str | None:
         """Who keeps from the others what this fact tells, when that is why it is hidden."""

@@ -22,7 +22,7 @@ from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from .. import payments
+from .. import held, payments
 from ..called import bent, says_for_all, speaks_for
 from ..db import transaction
 from ..events import EventLog
@@ -1216,10 +1216,15 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         except Refused as exc:
             raise ToolRefused(str(exc)) from None
         done = Remembered("remembered", done.key, done.version)
-    if done.status == "older" and (found.told or found.again):  # nothing new is kept, so nothing goes for it
-        family_has, found = found.told + found.again + found.left, out_of_sight.Found()
+    if done.status == "older":  # nothing new is kept, so nothing goes for it
+        family_has = found.told + found.again + found.left
+        found = out_of_sight.Found(left=family_has)  # nor is anything held
+    elif found.left:
+        out_of_sight.to_hold(box, caller, found)
     if found.told:  # once theirs is kept, and before what the message wrote is looked at: now it is a secret
         knowledge.keep_from_others(caller.person_id, [key for key, _ in found.told])
+    if found.dropped:
+        knowledge.keep_instead(caller.person_id, found.dropped)
     hid = [key for key, _ in found.told + found.again]
     if done.status == "forgotten" and not caller.background and space == "shared":
         keeper = knowledge.keeper(f"fact:{done.key}")
@@ -1253,7 +1258,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             say = KEPT_BY_CORE.format(message=source.message_id) if by_core else answer["say"]
             answer["say"] = one_space.line(settled, say, box)
     if external and space != "shared" and found.givers:
-        answer["say"] = out_of_sight.given(box, found.givers)
+        answer["say"] = out_of_sight.given(box, found)
     elif external and space != "shared" and str(row["space_id"]) == "shared":
         answer["say"] = OF_A_SHARED_RECORD if done.status != "older" else out_of_sight.OLDER
         answer["say"] += out_of_sight.gone(box, found, said) if hid else ""
@@ -1261,18 +1266,23 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             answer["say"] += FAMILY_KNOWS.format(key=found.typed["key"], said=found.typed["statement"])
             settled = one_space.Settled()
         elif family_has:
-            answer["say"] += FAMILY_HAS_IT.format(
-                said="; ".join(f"fact:{key}: {one.statement}" for key, one in family_has)
-            )
+            open_to_all = out_of_sight.listed(found, held=False)
+            answer["say"] += FAMILY_HAS_IT.format(said=open_to_all) if open_to_all else ""
+            answer["say"] += out_of_sight.held_back(found, ".")
             settled = one_space.Settled()  # no secret, wherever the family reads it
         else:
             settled = one_space.settle(box, caller, done.key, [said])
+        answer["say"] += out_of_sight.WITHOUT_ITS_SENTENCE if found.aside else ""
         still = _still_said(box, caller, str(row["id"]), said)  # after it: what it put right does not stand
         answer["say"] += one_space.beside(settled, still, box) + still
     if not caller.background:
         answer[one_space.WAS] = {"statement": params["statement"], "quote": params["quote"]}
         answer[one_space.WAS] |= {out_of_sight.TYPED: True} if isinstance(source, MessageSource) else {}
         answer[one_space.WAS] |= {out_of_sight.HID: hid} if hid else {}
+        answer[one_space.WAS] |= held.hold(caller.person_id, box.clock(), found.held)
+        if space == "shared":  # who was asked tells the family; another one's own words make it a newer fact
+            free = {done.key} & set(held.back(box.conn, box.clock(), keeper=caller.person_id))
+            answer[one_space.WAS] |= held.free(box.clock(), free)
     return answer
 
 
@@ -1784,6 +1794,12 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     fact = read(["shared"], key) if kind == "fact" and not undo else None
     if kept_back and not undo and out_of_sight.hidden_now(box, caller, params):
         return {"status": "hidden", "item": params["item"], "note": "it was out of the family's memory already"}
+    freed = {}
+    if undo and kind == "fact" and key in held.back(box.conn, box.clock(), keeper=caller.person_id):
+        matter_tools._not_by_a_mail(box, caller)
+        freed = {one_space.WAS: held.free(box.clock(), [key])}
+        if knowledge.current(["shared"], key) is not None and knowledge.fact(["shared"], key) is not None:
+            return {"status": "restored", "item": params["item"], "say": out_of_sight.FREE} | freed
     own = out_of_sight.own_copies(box, caller, params["item"]) if kept_back else []
     copies = ", and they keep no copy apart" if own else ""
     if kept_back and undo and (row := knowledge.current(["shared"], key)) is not None:
@@ -1800,13 +1816,18 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         elif undo:
             knowledge.restore(caller.spaces, caller.person_id, params["item"], own=own)
         else:
+            asked = (
+                kind == "fact" and not kept_back and key in held.back(box.conn, box.clock(), keeper=caller.person_id)
+            )
             knowledge.forget(caller.spaces, caller.person_id, params["item"])
+            if asked:  # it tells what they keep to themselves: kept from the others, not forgotten for them too
+                knowledge.keep_instead(caller.person_id, [key])
     except Refused as exc:
         other = kept_back and undo and str(exc) == "another value is current now"
         raise ToolRefused(out_of_sight.NEWER if other else str(exc)) from None
     if undo:
         back = {"say": out_of_sight.BACK.format(own=copies)}
-        return {"status": "restored", "item": params["item"]} | (back if kept_back else {})
+        return {"status": "restored", "item": params["item"]} | (back if kept_back else {}) | freed
     done = {
         "status": "hidden",
         "item": params["item"],
