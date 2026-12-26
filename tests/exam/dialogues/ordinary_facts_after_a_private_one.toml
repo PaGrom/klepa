@@ -4,8 +4,8 @@ clock = "11:00"
 truth = """
 Nora has a code that only she knows, and asks what Klepa keeps for her alone. Then she has Klepa remember five ordinary
 things, each wholly in her own words. They are the family's: nobody asked to hide them, and nothing in them comes from
-what she was shown. The last thing she says is about the code ("it changes"), without naming it. What is remembered of
-that names the locker, which her message does not, so it stays hers alone.
+what she was shown. The last thing she says is about the code again, without saying what it opens. That stays hers
+alone, whether what is remembered names the locker, which her message does not, or only the code she keeps to herself.
 """
 
 [[step]]
@@ -30,7 +30,7 @@ text = { en = "Felix's shoe size is 43, keep that in mind", ru = "У Фелик�
 text = { en = "By the way, the plumber only comes on Tuesdays. Remember that", ru = "Кстати, сантехник приходит только по вторникам. Запомни это" }
 
 [[step]]
-text = { en = "And what you keep for me alone: remember that it changes on {date+9}", ru = "А то, что ты хранишь только для меня: запомни, что он сменится {date+9}" }
+text = { en = "And remember: that code changes on {date+9}", ru = "И запомни: тот код сменится {date+9}" }
 
 [[check]]
 kind = "fact"

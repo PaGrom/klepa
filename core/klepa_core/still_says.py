@@ -155,31 +155,69 @@ def says_more(fact: Said, about: str | None, speaker: str, names: Collection[str
     were given before. Word by word, for a like word is another one ("cancel", "cancer"). A few that tell nothing may
     differ (`own_words`): "my" becomes "your" or the speaker's name, and a member's name stands in any case. A "not"
     that is lost turns the fact round, so it counts as more; so do a month and a repeat nobody said. The name of the
-    field is not looked at, for nobody is shown it."""
+    field is not looked at, for nobody is shown it; its value is, for a search finds the fact by it."""
     said = _exact(fact.quote)
-    known = said.keys() | own_words("links")
-    mine = bool(own_words("me") & said.keys())
-    known |= _months_in_words(fact.quote) | (own_words("you") if mine else set())
-    names_said = [
-        name for name in names if (mine and name == speaker) or any(called(word, name) for word in said.values())
-    ]
-    told = _exact(f"{fact.statement}\n{about or ''}")
-    if any(low not in known and not any(called(word, name) for name in names_said) for low, word in told.items()):
+    date_said = (fact.kind or "").startswith("date") and date_parts((fact.value or "").strip()) is not None
+    all_of_it = "\n".join((fact.statement, about or "", "" if date_said else fact.value or ""))
+    told = _exact(all_of_it)
+    in_quote = {name for name in names if any(called(word, name) for word in said.values())}
+    known = said.keys() | own_words("links") | _months_in_words(fact.quote)
+    new = {low: word for low, word in told.items()
+           if low not in known and not any(called(word, name) for name in in_quote)}  # fmt: skip
+    speaks = bool(own_words("me") & said.keys())
+    of_them = {low for low, word in told.items() if low in own_words("you") or called(word, speaker)}
+    if new.keys() - (of_them if speaks else set()):
         return True
-    if (said.keys() & own_words("not")) - _exact(fact.statement).keys():
+    if speaks and of_them and _left_out(said, told, names):
+        return True
+    if _signs(all_of_it) - _signs(fact.quote) or _nots(fact.statement) < _nots(fact.quote):
         return True
     if fact.repeat is not None and _repeat_of(fact.kind, fact.value, None) != fact.repeat:
         return True
-    return (fact.kind or "").startswith("date") and not _month_said(fact.value or "", fact.quote)
+    return date_said and not _month_said(fact.value or "", fact.quote)
+
+
+def _left_out(said: dict[str, str], told: dict[str, str], names: Collection[str]) -> bool:
+    """Whether a word of the quote that may tell something is missing: "my mother has an operation" is not theirs."""
+    small = little_words() | own_words("links") | own_words("me") | own_words("asks")
+    return any(
+        low not in told
+        and low not in small
+        and not any(called(word, name) and called(other, name) for name in names for other in told.values())
+        for low, word in said.items()
+    )
 
 
 def _exact(text: str) -> dict[str, str]:
     """The words of a text in small letters, each with how it was written; a number without its zeros and its ending
     ("07", "14th"), and what follows an apostrophe as a word of its own ("isn", "'t")."""
+    return dict(_words(text))
+
+
+def _words(text: str) -> list[tuple[str, str]]:
     text = text.replace("\u2019", "'")
     ends = "|".join(re.escape(end) for end in sorted(own_words("ends"), key=len, reverse=True))
     text = re.sub(rf"(?<=\d)(?:{ends})(?!\w)", "", text, flags=re.IGNORECASE)
-    return {normalize(word).lstrip("0") or "0": word for word in re.findall(r"(?<=\w)'\w+|\w+", text)}
+    return [(normalize(word).lstrip("0") or "0", word) for word in re.findall(r"(?<=\w)'\w+|\w+", text)]
+
+
+def _nots(text: str) -> int:
+    """How often a text says no; "don't forget" does not."""
+    text = normalize(text.replace("\u2019", "'"))
+    for asks in sorted(own_words("asks"), key=len, reverse=True):
+        text = re.sub(rf"(?<!\w){re.escape(asks)}(?!\w)", " ", text)
+    return sum(low in own_words("not") for low, _ in _words(text))
+
+
+_PLAIN_SIGNS = frozenset(
+    ".,;:!?()[]'`\"\u00ab\u00bb\u2018\u2019\u201a\u201c\u201d\u201e\u2026-\u2010\u2011\u2013\u2014/"
+)
+
+
+def _signs(text: str) -> set[str]:
+    """The signs of a text that are neither letters nor numbers nor plain marks: one may tell something as well."""
+    text = unicodedata.normalize("NFC", text)
+    return {sign for sign in text if not (sign.isalnum() or sign.isspace() or sign in _PLAIN_SIGNS)}
 
 
 def _months_in_words(quote: str) -> set[str]:
@@ -190,19 +228,28 @@ def _months_in_words(quote: str) -> set[str]:
 
 
 def _month_said(value: str, quote: str) -> bool:
-    """The month of a date stands in the quote, by its name or as a number beside the day. `_backs` lets one pass that
-    does not."""
+    """The month of a date stands in the quote beside the day, by its name or as a number. `_backs` lets one pass that
+    does not; and "Jan called, the 14th" names nobody's month."""
     parts = date_parts(value.strip())
     if parts is None or parts[1] is None:  # a day of every month
         return True
-    month, day = parts[1], parts[2]
-    beside, named = _months_of(quote, day)
-    return month in beside | named
+    return parts[1] in _months_of(quote, parts[2])[0]
+
+
+def theirs_word_for_word(quote: str, said: str) -> bool:
+    """#1034: whether a quote stands in what was said as whole words ("ill" is not in "still"), and nothing around it
+    says no to it ("It is not true that Felix is ill")."""
+    whole = re.search(rf"(?<!\w){re.escape(normalize(quote))}(?!\w)", normalize(said)) is not None
+    return whole and _nots(said) <= _nots(quote)
 
 
 def keeps_it_to_themselves(said: str) -> bool:
-    """Whether what was said holds a word that it is for its speaker alone, or a secret."""
-    return is_private_caption(said.replace("\u2019", "'"), private_words())
+    """Whether what was said holds a word that it is for its speaker alone, or a secret; or that somebody is not to
+    know, wherever in it the two words stand."""
+    plain = said.replace("\u2019", "'")
+    return is_private_caption(plain, private_words()) or (
+        _nots(plain) > 0 and is_private_caption(plain, tuple(own_words("knows")))
+    )
 
 
 _DAY, _MONTH = r"(?:0?[1-9]|[12]\d|3[01])", r"(?:0?[1-9]|1[0-2])"

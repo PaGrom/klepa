@@ -43,7 +43,7 @@ from ..recurrence import WEEKDAY_NAMES
 from ..reminders import Reminders
 from ..search import find, reindex_page
 from ..signing import canonical_json
-from ..still_says import gives_away, keeps_it_to_themselves, named, says_more, still_says, tells
+from ..still_says import gives_away, keeps_it_to_themselves, named, says_more, still_says, tells, theirs_word_for_word
 from ..week import Week, WeekRefused
 from ..workflows import STEP_KINDS
 from .answers import QuickAnswers
@@ -1092,7 +1092,7 @@ def _only_their_words(box: ToolBox, caller: Caller, source: MessageSource, fact:
     if caller.background or box.messages is None or telegram_id is None or source.message_id != caller.message_id:
         return False
     text = box.messages.text(caller.chat_id, source.message_id, telegram_id, strict=True)
-    if text is None or normalize(fact.quote) not in normalize(text) or keeps_it_to_themselves(text):
+    if text is None or not theirs_word_for_word(fact.quote, text) or keeps_it_to_themselves(text):
         return False
     names = box.names.values()
     if says_more(fact, about, box.names.get(caller.person_id, ""), names):

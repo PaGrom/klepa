@@ -680,10 +680,20 @@ not = [
     "никада", "нико", "никог", "никоме", "ништа",
 ]
 ends = ["-og", "-ti", "-i", "-oj", "-om", "-ог", "-ти", "-и", "-ој", "-ом"]
+asks = [
+    "zapamti", "zapamtite", "zapiši", "molim te", "ne zaboravi", "nemoj da zaboraviš", "nemoj zaboraviti", "запамти",
+    "запамтите", "запиши", "молим те", "не заборави", "немој да заборавиш", "немој заборавити",
+]
 secret = [
     "samo ja", "tajna", "tajno", "iznenađenje", "među nama", "između nas", "nikome", "nemoj reći", "ne govori",
     "nemoj da kažeš", "ne pokazuj", "само ја", "тајна", "тајно", "изненађење", "међу нама", "између нас", "никоме",
-    "немој рећи", "не говори", "не показуј",
+    "немој рећи", "не говори", "не показуј", "ni reč", "ni reči", "između tebe i mene", "zadrži za sebe", "ни реч",
+    "ни речи", "између тебе и мене", "задржи за себе",
+]
+knows = [
+    "zna", "znaju", "znao", "znala", "znati", "sazna", "saznaju", "saznao", "saznala", "saznati", "vidi", "vide",
+    "video", "videla", "čuje", "čuo", "čula", "зна", "знају", "знао", "знала", "знати", "сазна", "сазнају", "сазнао",
+    "сазнала", "сазнати", "види", "виде", "видео", "видела", "чује", "чуо", "чула",
 ]
 
 # #781: how a text names a time of the day; a phrase is one entry

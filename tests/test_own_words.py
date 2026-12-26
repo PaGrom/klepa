@@ -36,6 +36,8 @@ def more(statement, quote, about=None, kind=None, value=None, repeat=None, speak
         ("Room 7 is on the 14th", "room 07 is on the 14", None),
         ("The boiler was serviced on 4 January 2027", "the boiler was serviced on 04.01.2027", "Boiler"),
         ("Tyres: the balcony", "the tyres are on the balcony", None),  # less than was said
+        ("Your bike is in the cellar", "please remember, my bike is in the cellar", None),
+        ("Felix: \u201cthe balcony\u201d \u2014 tyres", "Felix, the tyres are on the balcony", None),
     ],
 )
 def test_words_of_their_own_say_no_more(statement, quote, about):
@@ -60,6 +62,13 @@ def test_words_of_their_own_say_no_more(statement, quote, about):
         ("You have the keys", "the keys", None),
         ("Felix is ill, the clinic on 7 March", "Felix is not ill, the clinic called on 7 March", None),
         ("Felix is ill", "Felix isn't ill", None),
+        ("Nora is not ill, Felix is ill", "Nora is not ill, Felix is not ill", None),  # one of two is lost
+        ("Nora has an operation on the 14th", "my mother has an operation on the 14th", None),  # somebody else's
+        ("You are ill", "my sister is ill, are you there", None),
+        ("You are ill", "my Felix is ill", None),
+        ("Your operation is on the 14th", "my family has the operation on the 14th", None),
+        ("You \U0001f930 on the 14th", "I am there on the 14th", None),  # a sign may tell it as well
+        ("Felix is HIV+", "Felix is HIV", None),
     ],
 )
 def test_any_word_more_is_more(statement, quote, about):
@@ -72,7 +81,8 @@ def test_any_word_more_is_more(statement, quote, about):
         ("2027-05-14", "the clinic, the 14th, 2027", True),  # the month came from elsewhere
         ("2027-05-14", "the clinic, room 5, on the 14th, 2027", True),  # and so did it here
         ("2027-05-14", "the clinic, 2027-05-14", False),
-        ("2027-05-14", "in May, the clinic on the 14th, 2027", False),
+        ("2027-05-14", "in May, the clinic on the 14th, 2027", True),  # not beside its day: in doubt
+        ("2027-01-14", "Jan called: the clinic, the 14th, 2027", True),  # a name
         ("2027-05-14", "the clinic, 14 May 2027", False),
         ("2027-05-14", "the clinic, 14.05.2027", False),
         ("2027-05-05", "the clinic, the 5th, 2027", True),  # one 5 is not a day and a month
@@ -83,6 +93,14 @@ def test_any_word_more_is_more(statement, quote, about):
 )
 def test_a_month_must_have_been_said(value, quote, found):
     assert more("The clinic", quote, kind="date", value=value) is found
+
+
+def test_what_the_value_says_counts_too():
+    """`recall` and `search` find a fact by its value, and `_backs` looks only at the numbers of one that has any."""
+    assert more("The dose is 400", "the dose is 400", kind="number", value="400 mg sertraline")
+    assert more("The dose is 400", "the dose is 400", kind="date", value="400 mg sertraline")  # no date at all
+    assert not more("The dose is 400", "the dose is 400", kind="number", value="400")
+    assert not more("The dose is 400 mg", "the dose is 400 mg", kind="number", value="400 mg")
 
 
 def test_a_repeat_must_have_been_said():
@@ -136,11 +154,33 @@ def test_the_name_of_the_field_is_shown_to_nobody(shown):
         "it is a secret: the winter tyres are on the balcony",
         "Don't tell Felix: the winter tyres are on the balcony",
         "Don\u2019t tell Felix: the winter tyres are on the balcony",
+        "the winter tyres are on the balcony, keep it to yourself",
+        "between you and me, the winter tyres are on the balcony",
     ],
 )
 def test_a_word_that_it_is_a_secret_keeps_the_caution(shown, words):
     """The model should have said `private`; where it forgets that, the caution still holds."""
     assert remember(shown, TYRES, words)["space"] == "personal"
+
+
+@pytest.mark.parametrize(
+    ("words", "quote", "statement"),
+    [
+        ("he is still at the clinic", "ill at the clinic", "Ill at the clinic"),
+        ("the school was unhappy with Felix", "happy with Felix", "Happy with Felix"),
+        ("Felix is illegally parked", "Felix is ill", "Felix is ill"),
+        ("It is not true that Felix is ill. Remember that", "Felix is ill", "Felix is ill"),
+        ("Felix sold the car? No, he has it", "Felix sold the car", "Felix sold the car"),
+        ("Felix must not know about the ring in the drawer",) * 3,
+        ("don't let Felix see the ring in the drawer",) * 3,
+    ],
+)
+def test_a_quote_out_of_its_place_is_not_what_they_said(shown, words, quote, statement):
+    assert remember(shown, {"statement": statement, "quote": quote}, words)["space"] == "personal"
+
+
+def test_do_not_forget_is_no_no(shown):
+    assert remember(shown, TYRES, "Don't forget: the winter tyres are on the balcony")["space"] == "shared"
 
 
 def test_what_tells_a_secret_of_theirs_stays_theirs(shown):

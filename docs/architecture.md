@@ -3872,8 +3872,11 @@ Everything Core remembers lives in core.db, behind one module (`knowledge.py`), 
     O -- no --> A
   ```
 
-  - *Word for word:* the statement and what it is about are held against the quote. A like word is another one ("cancel", "cancer"). Only a short closed list in each locale may differ (`own_words`): articles and "is"; "your" and the speaker's name where the quote has "my"; a member's name in another case; "43rd" for "43"; and "4 January" for "04.01". In doubt the fact says more, which costs the person one "for everyone".
-  - *Also more:* a month or a repeat nobody said, and a "not" that was lost ("Felix is not ill, I called the clinic").
+  - *Word for word:* the statement, what it is about and its value (a search finds a fact by that too) are held against the quote. A like word is another one ("cancel", "cancer"). Only a short closed list in each locale may differ (`own_words`): articles and "is"; "your" and the speaker's name where the quote has "my"; a member's name in another case; "43rd" for "43"; and "4 January" for "04.01". In doubt the fact says more, which costs the person one "for everyone".
+  - *Also more:* a month or a repeat nobody said, a sign that is no plain mark ("HIV+"), and a "not" that was lost ("Felix is not ill, I called the clinic").
+  - *Who it is about:* where the fact says "your" or the speaker's name for "my", nothing that tells something may be missing from the quote. Else "my mother has an operation" becomes "Nora has an operation".
+  - *The quote in its place:* whole words ("ill" is not in "still"), and no "not" around it ("It is not true that Felix is ill"). "Don't forget" is no "not".
+  - *A secret:* words such as "just me" or "between us", and a "not" together with "know" or "see" ("Felix must not know"), wherever they stand in the message.
   - *Not looked at:* the name of the field, which the model gives nearly every fact ("storage location"). Core uses it to know which value a new one replaces, and shows it to nobody (`tests/test_own_words.py`).
   - *Not their words of now:* a forward, a quoted reply, a file's text, the text of a button, an older message.
   - *What it does not see:* a letter, or an answer of Klepa's, that somebody copies into their own message counts as their words, and a present they never called a secret is for the model to see. Both are so on every day without caution.

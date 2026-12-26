@@ -429,9 +429,7 @@ TURNS: dict[str, Callable[[fakemodel.Request], Answer]] = {  # by words of the p
     "Remember the room": _private,
     "Put it back": _back,
     "the code of my locker": _own("the code of the locker is 4471", "my locker at the gym is 4471", private=True),
-    "remember that it changes": _own(
-        "the code of the locker changes", "remember that it changes"
-    ),  # before the next one
+    "that code changes": _own("the code of the locker changes", "that code changes"),
     "keep for me alone": _mine,
     "the winter tyres": _own("the winter tyres are on the balcony", "the winter tyres are on the balcony"),
     "my bike is in": _own("Nora's bike is in the cellar", "my bike is in the cellar"),

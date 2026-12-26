@@ -676,7 +676,7 @@ def _one_few(rest: str) -> Callable[[int], str]:
 
 
 # CLDR plural categories for whole numbers: rule id -> (categories, rule).
-OWN_WORDS = ("me", "you", "links", "not", "ends", "secret")  # #1034: the lists of a locale's own_words
+OWN_WORDS = ("me", "you", "links", "not", "ends", "asks", "secret", "knows")  # #1034: the lists of a locale's own_words
 PLURAL_RULES: dict[str, tuple[tuple[str, ...], Callable[[int], str]]] = {
     "one-other": (("one", "other"), _one_other),
     "one-few-many": (("one", "few", "many"), _one_few("many")),

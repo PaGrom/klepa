@@ -1142,6 +1142,8 @@ def test_a_fact_in_their_own_words_says_no_more_in_any_language(statement, quote
         ("Твій велосипед у підвалі", "велосипед у підвалі", None),
         ("Bicikl je u podrumu", "bicikl nije u podrumu", None),
         ("Бицикл је у подруму", "бицикл није у подруму", None),
+        ("У Норы операция 14-го", "у моей мамы операция 14-го", None),  # somebody else's
+        ("Нора има кључ", "Феликс и кључ има", None),  # the Serbian "and" is the English "I"
     ],
 )
 def test_a_word_more_or_a_lost_no_is_more_in_any_language(statement, quote, about):
@@ -1151,6 +1153,8 @@ def test_a_word_more_or_a_lost_no_is_more_in_any_language(statement, quote, abou
 @pytest.mark.parametrize(
     "said",
     ["Только для меня: код 4471", "Это секрет: код 4471", "Не говори Феликсу: код 4471", "Никому: код 4471",
+     "Феликс не должен знать: код 4471", "Феликсу ни слова: код 4471", "Код 4471, чтобы Феликс не узнал",
+     "Фелікс не повинен знати: код 4471", "Felix ne sme da zna: kod 4471", "Феликс не сме да зна: код 4471",
      "Це між нами: код 4471", "Samo za mene: kod 4471", "Немој рећи Феликсу: код 4471", "Don't tell Felix: 4471"],
 )  # fmt: skip
 def test_a_word_that_it_is_for_them_alone_in_any_language(said):

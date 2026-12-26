@@ -616,17 +616,21 @@ little = [
 
 # #1034: whether a fact says no more than the person's own words. A closed list: a word that is in none of these and not
 # in their words came from elsewhere. me, you: "my" becomes "your" in what Klepa keeps; links: words that tell nothing;
-# not: one that is lost turns the fact round; ends: what is written after a number; secret: it is no family fact then
+# not: one that is lost turns the fact round; ends: what is written after a number; secret: it is no family fact then;
+# asks: what asks to remember and says nothing itself; knows: with a "not" it is a secret too
 [own_words]
 me = ["i", "me", "my", "mine", "myself"]
 you = ["you", "your", "yours", "yourself"]
 links = ["a", "an", "the", "is", "are", "am", "'s", "'re", "'m"]
 not = ["not", "no", "never", "none", "nobody", "nothing", "neither", "nor", "without", "cannot", "'t"]
 ends = ["st", "nd", "rd", "th"]
+asks = ["remember", "please", "note", "don't forget", "do not forget"]
 secret = [
     "just me", "only me", "for me alone", "for myself", "to myself", "secret", "secretly", "surprise", "between us",
     "don't tell", "do not tell", "don't show", "do not show", "not for the others", "nobody else", "no one else",
+    "to yourself", "between you and me",
 ]
+knows = ["know", "knows", "see", "sees", "hear", "hears", "learn", "learns", "find out", "finds out", "told"]
 
 # #781: how a text names a time of the day; a phrase is one entry
 [day_parts]
