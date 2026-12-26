@@ -67,7 +67,7 @@ class Chain:
     broken_at: int | None = None  # the first seq that does not verify
     extra_hides: list[dict[str, Any]] = field(default_factory=list)  # signed hides after the break
     beyond: list[Path] = field(default_factory=list)  # mirror files past the verified chain
-    refused: list[dict[str, Any]] = field(default_factory=list)  # hides after the break whose signature does not hold
+    refused: list[dict[str, Any]] = field(default_factory=list)  # what may be back: hidden there, and not taken over
 
 
 def parse_typed(generation: str, head: str) -> Typed:
@@ -112,9 +112,10 @@ def check_chain(key: bytes, documents_dir: Path, start: dict[str, Any] | None) -
             chain.broken_at = expected
         if obj.get("action") == "hide" and _signed_alone(key, obj):
             chain.extra_hides.append(obj)
-        elif obj.get("action") == "hide":
-            chain.refused.append(obj)
     if chain.broken_at is not None:
+        last = {str(obj.get("item")): obj for obj in later}
+        taken = {str(obj["item"]): obj["action"] for obj in [*chain.apply, *chain.extra_hides]}
+        chain.refused = [obj for item, obj in last.items() if obj.get("action") == "hide" != taken.get(item)]
         chain.beyond = sorted(
             folder / mirror_name(obj["seq"]) for obj in later if obj["seq"] > chain.verified_to["seq"]
         )

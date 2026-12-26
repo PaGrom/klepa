@@ -171,3 +171,17 @@ def test_the_restore_says_what_it_does_not_take_over(running):
     [line] = [line for line in said if line.startswith("Not taken over")]
     assert "2 forgotten facts, 1 forgotten habit, 1 recording made private" in line
     assert "may be back" in line
+
+
+def test_it_warns_once_and_only_of_what_may_be_back(running):
+    """Shown again since, or hidden once more under the right key: that is nothing to warn of."""
+    snapshots = Snapshotter(running.cfg, load_key(running.cfg.signing_key_path), clock=lambda: T0)
+    folder = snapshots.root / snapshots.take().name
+    for item, action in (("fact:a", "hide"), ("fact:a", "unhide"), ("fact:b", "hide"), ("fact:c", "hide"),
+                         ("fact:c", "unhide"), ("fact:c", "hide")):  # fmt: skip
+        old_entry(running, item, action)
+    with db.transaction(running.conn):
+        running.knowledge.journal.record("hide", "fact:b", "shared", "owner")
+    _, said = restored(running, folder, [""])
+    [line] = [line for line in said if line.startswith("Not taken over")]
+    assert ": 1 forgotten fact. " in line
