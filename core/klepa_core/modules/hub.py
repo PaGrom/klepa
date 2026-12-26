@@ -28,7 +28,7 @@ from ..host.egress import EgressProxy
 from ..host.served import clean
 from ..host.tools import Outside, ToolRefused
 from ..host.websearch import MAX_QUERY, REASONS, problem, unhidden
-from ..processing.jobs import remove as remove_folder
+from ..processing.removal import remove as remove_folder
 from ..processing.sandbox import MODULE_FILE_BYTES, sandbox_available, usage
 from .budget import link_line, modules_part, tool_lines, unlink_line
 from .builtin import BUILTINS, Ask, Builtin, builtin_lines
