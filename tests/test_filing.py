@@ -61,7 +61,7 @@ def test_a_day_someone_kept_private_files_no_family_record(core_db):
     assert filing.catch_up(conn, TODAY, NOW) == 0
     fact(conn, "d1", "2027-02-20")
     assert filing.queue_for(conn, extraction, NOW) is True
-    text = filing.filing_text(conn, extraction, {"owner": "Owner", "member": "Member"}, TODAY)
+    text = filing.filing_text(conn, extraction, {"owner": "Owner", "member": "Member"}, TODAY, UTC)
     assert "2027-02-20" in text
     assert "2027-02-10" not in text
 
@@ -73,7 +73,7 @@ def test_a_fact_the_family_had_before_its_record_was_made_private_is_still_filed
     fact(conn, "d1", "2027-02-10")
     fact(conn, "d1", "2027-02-11", space="personal:owner")
     assert filing.queue_for(conn, extraction, NOW) is True
-    text = filing.filing_text(conn, extraction, {"owner": "Owner", "member": "Member"}, TODAY)
+    text = filing.filing_text(conn, extraction, {"owner": "Owner", "member": "Member"}, TODAY, UTC)
     assert "2027-02-10" in text
     assert "2027-02-11" in text
 

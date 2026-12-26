@@ -17,7 +17,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
-from datetime import datetime, tzinfo
+from datetime import UTC, datetime, tzinfo
 from typing import TYPE_CHECKING, Any
 
 from ..config import Member
@@ -25,6 +25,7 @@ from ..db import transaction
 from ..gatekeeper.outbox import Outbox
 from ..journal import InboundJournal
 from ..knowledge import Knowledge
+from ..matters import day_of
 from ..merge import resolve
 from ..periods import Settled, settled_of_record
 from ..processing.jobs import KINDS, job_kind
@@ -407,6 +408,7 @@ class HostQueue:
         how many there are up to the last with text (a blank back is not more to read); a 2,000-page PDF is not loaded
         for a beginning of 3,000 characters."""
         readable = self.readable()
+        zone = UTC if self.knowledge is None else self.knowledge.zone
         items = []
         for row in self.conn.execute(
             "SELECT e.id, e.kind, e.original_name, e.mime, j.kind AS reader, j.state, j.note, "
@@ -447,7 +449,7 @@ class HostQueue:
                     tuple(texts),
                     int(row["last_page"] or 0),
                     int(row["scans"]) if reader == "pdf" else int(reader == "image" and not any(texts)),
-                    kept_since=str(row["kept"])[:10] if row["kept"] else None,
+                    kept_since=day_of(row["kept"], zone) if row["kept"] else None,
                 )
             )
         return items

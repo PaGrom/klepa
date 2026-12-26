@@ -425,6 +425,8 @@ class Notices:
             ready, moves = self._moves(person, rows, now, at_once)
             if not ready:
                 return 0
+            if person != sender and not any(moves.values()) and self._came_done(person, ready):
+                return self._tell(person, sender, ready, now, moves, rehearse, silent=True)
             old = self._old_moves(person, now, but=moves)  # with a message that goes anyway (#895), when they are few
             old = old if len(old) <= MOVES_NAMED else []
             ready = sorted([*ready, *(row for move in old for row in move.rows)], key=lambda one: int(one["id"]))
@@ -1045,10 +1047,11 @@ class Notices:
 
     def _tell(
         self, person: str, sender: str, effects: list[sqlite3.Row], now: float,
-        moves: Mapping[int, _Move | None] | None = None, rehearse: bool = False,
+        moves: Mapping[int, _Move | None] | None = None, rehearse: bool = False, silent: bool = False,
     ) -> int:  # fmt: skip
+        """`silent`: not a word of what was filed, only a question if there is one; all of it counts as told."""
         chat = self.members[person].telegram_id
-        lines, added = self._lines(person, sender, effects, moves)
+        lines, added = ([], []) if silent else self._lines(person, sender, effects, moves)
         alone = sum(row["kind"] in TOLD for row in effects) == 1 and not any((moves or {}).values())
         key = f"filed:{person}:{effects[0]['id']}-{effects[-1]['id']}"
         sent = 0
@@ -1157,6 +1160,47 @@ class Notices:
                     added.append((item, None if own else len(lines) - 1))
             lines += [] if own else [self._move_line(person, move) for move in its_moves]
         return lines, added
+
+    def _came_done(self, person: str, effects: list[sqlite3.Row]) -> bool:
+        """All that these filings would tell somebody else was done before they could hear of it (#1047): a bill or a
+        period paid by now, by whoever or by its own paper. That one they knew of is paid is news, as one of a bill
+        that was there before and that a morning reminded them of: nobody pays twice."""
+        made: set[tuple[str, int]] = set()
+        closed: list[sqlite3.Row] = []
+        for row in effects:
+            item = self.conn.execute("SELECT * FROM item WHERE id = ?", (row["item_id"],)).fetchone()
+            if row["kind"] not in TOLD or not matters.item_visible(self.conn, person, item):
+                continue
+            if row["kind"] == "closed":
+                closed += [row] if still_closed(self.conn, row) else []
+                continue
+            if (row["kind"] == "period" or item["state"] == "open") and not self._period_paid(row, item):
+                return False
+            if row["kind"] == "period" and self._reminded_of_period(person, int(row["row_id"])):
+                return False
+            made.add(("item", int(item["id"])) if row["kind"] == "added" else ("period", int(row["row_id"])))
+        return bool(made) and all(
+            ("item", int(row["item_id"])) in made or ("period", int(row["row_id"] or 0)) in made for row in closed
+        )
+
+    def _reminded_of_period(self, person: str, period: int) -> bool:
+        reminded = self.conn.execute(
+            "SELECT 1 FROM bill_nudge n JOIN bill_nudge_line l ON l.nudge_id = n.id, json_each(l.row_ids) j "
+            "WHERE n.person_id = ? AND n.state = 'sent' AND j.value = ? LIMIT 1",
+            (person, period),
+        )
+        return reminded.fetchone() is not None
+
+    def _period_paid(self, effect: sqlite3.Row, item: sqlite3.Row) -> bool:
+        """The period this filing gave a bill (a new bill's first one) is paid by now, the filing's own payment too."""
+        if not item["nudge"] and effect["row_id"] is None:  # a thing done once is no bill: its next day still comes
+            return False
+        period = self.conn.execute(
+            "SELECT state FROM due_period WHERE id = COALESCE(?, (SELECT id FROM due_period WHERE item_id = ? "
+            "AND state != 'dropped' ORDER BY id LIMIT 1))",
+            (effect["row_id"], item["id"]),
+        ).fetchone()
+        return period["state"] == "done" if period is not None else paid_since(self.conn, effect) is not None
 
     def _waits(self, filing: int, effects: list[sqlite3.Row]) -> bool:
         """This filing moved a thing whose line is still to come: its own words may speak of it too soon."""

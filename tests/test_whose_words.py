@@ -119,6 +119,7 @@ READERS = {
     "knowledge.py": "shows it by `_words`, compares it",
     "still_says.py": "compares",
     "host/one_space.py": "compares",
+    "host/out_of_sight.py": "compares",
     "host/tools.py": "what the caller itself has just said, and a comparison when a fact is forgotten",
     "filing.py": "a record's own facts, for the filing of that record",
     "periods.py": "a record's own facts, compared",

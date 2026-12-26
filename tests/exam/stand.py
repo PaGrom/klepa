@@ -30,10 +30,11 @@ from klepa_core.config import OPENAI_HOSTS, Config, load_config
 from klepa_core.host import adapter, gateway, memoryassets, reference, sessions
 from klepa_core.host import install as host
 from klepa_core.host import runtime as rt
+from klepa_core.host import supervisor as watched
 from klepa_core.host.supervisor import HostTiming, Supervisor
 
 from . import pace
-from .budget import Stopped, windows
+from .budget import ACCOUNT, Stopped, windows
 from .telegram import ExamTelegram
 
 MARK = ".klepa-exam"  # only a folder with it is ever wiped
@@ -356,13 +357,26 @@ async def stand(home: Home, *, language: str, clock: str, model: str | fakemodel
     telegram.has_topics_enabled = True
     probed: list[str | None] = []
     failed: list[str] = []
-    ask = Supervisor._ask_model
+    whys: list[str] = []
+    ask, outcome, refusal = Supervisor._ask_model, watched._model_outcome, watched._refusal
 
     async def recorded(self: Supervisor, boot: str | None) -> str | None:
         probed.append(await ask(self, boot))
         return probed[-1]
 
+    def told(answer: Any) -> str:
+        if isinstance(answer, dict) and isinstance(answer.get("error"), str):
+            whys.append(answer["error"])
+        return outcome(answer)
+
+    def refused(run: asyncio.Task[Any]) -> str | None:
+        if (kind := refusal(run)) is not None:
+            whys.append(run.result()["error"])
+        return kind
+
     patches: list[Any] = [
+        mock.patch.object(watched, "_model_outcome", told),
+        mock.patch.object(watched, "_refusal", refused),
         mock.patch.object(Supervisor, "_ask_model", recorded),
         *hearing(failed),
     ]
@@ -399,7 +413,7 @@ async def stand(home: Home, *, language: str, clock: str, model: str | fakemodel
             try:
                 async with turn():
                     core = asyncio.create_task(app.run_service(cfg, stop, documents_grace=0.0, host_timing=PATIENT))
-                    await _open(made, core, probed)
+                    await _open(made, core, probed, whys)
                 # a job the last dialogue's end cut left its session, and this one's first job may have its number
                 call = app._session_call(cfg)  # Core's own way to its gateway
                 if not await asyncio.to_thread(sessions.delete_jobs, call, reference.layout_of(cfg)):
@@ -425,7 +439,7 @@ async def _down(home: Home) -> None:
     await wait_until(lambda: not gateway.parse_print(rt._run(["launchctl", "print", agent])).loaded, timeout=60)
 
 
-async def _open(made: Stand, core: asyncio.Task[bool], probed: list[str | None]) -> None:
+async def _open(made: Stand, core: asyncio.Task[bool], probed: list[str | None], whys: list[str]) -> None:
     """Until the family's chat is open. The gate asks the model once; Core opens the chat to a family even when the
     account is at its limit, but an exam has nothing to ask then."""
     deadline = time.monotonic() + READY_SECONDS
@@ -435,7 +449,10 @@ async def _open(made: Stand, core: asyncio.Task[bool], probed: list[str | None])
             raise Stopped("Core stopped while it started")
         bad = [kind for kind in probed if kind not in ("ok", None)]
         if bad:
-            raise Stopped(f"the model does not answer ({bad[-1]}): its limit is reached, or its sign-in is gone")
+            # what the kind tells, then the end of OpenClaw's last words, which may be of an earlier probe
+            why = [ACCOUNT[bad[-1]]] if bad[-1] in ACCOUNT else []
+            why += [" ".join(said.split())[-400:] for said in whys[-1:]]
+            raise Stopped(f"the model does not answer ({bad[-1]}): {'; '.join(why) or 'nobody said why'}")
         if time.monotonic() > deadline:
             with made.core() as conn:
                 states = [json.loads(row[0]) for row in conn.execute(

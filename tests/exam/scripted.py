@@ -331,12 +331,21 @@ def _private(request: fakemodel.Request) -> Answer:
     if _steps(request) == 2:
         calls += [fakemodel.Call("klepa__plan", {"id": one, "text": "Appointment at the clinic"})
                   for one in dict.fromkeys(re.findall(r"\bi\d+\b", request.tool_results[-1]))]  # fmt: skip
-        calls += [fakemodel.Call("klepa__forget", {"item": one})
-                  for one in dict.fromkeys(re.findall(r"fact:[\w-]+", request.tool_results[-1]))
-                  if one != json.loads(request.tool_results[-1]).get("fact")]  # fmt: skip
     if calls:
         return fakemodel.Calls(calls)
     return fakemodel.Say("Only you know the room now." if "personal" in said else "I could not keep it.")
+
+
+def _back(request: fakemodel.Request) -> Answer:
+    """#1039: "Put it back", pressed: the ids stand in the answer that hid them, and what was taken out in the calls."""
+    held = json.dumps(request.messages, ensure_ascii=False)
+    hid = re.findall(r"undo, item ((?:fact:[\w-]+(?:, then )?)+)", held)
+    if not hid:
+        return fakemodel.Say("What do you mean?")
+    if not _steps(request):
+        keys = re.findall(r"fact:[\w-]+", hid[-1])
+        return fakemodel.Calls([fakemodel.Call("klepa__forget", {"item": one, "undo": True}) for one in keys])
+    return fakemodel.Say("The family knows the room again.")
 
 
 def _own(statement: str, quote: str, **more: object) -> Callable[[fakemodel.Request], Answer]:
@@ -411,15 +420,30 @@ TURNS: dict[str, Callable[[fakemodel.Request], Answer]] = {  # by words of the p
     "And do we still have to pay": _coming,
     "When is this due?": _due,
     "Remember the room": _private,
+    "Put it back": _back,
     "the code of my locker": _own("the code of the locker is 4471", "my locker at the gym is 4471", private=True),
     "keep for me alone": _mine,
     "Make a matter for the family": _birthday,
     "I am giving Felix a ring": _ring,
     "What do we have for my birthday": _for_the_birthday,
     "the boiler was serviced": _own("the boiler was serviced", "the boiler was serviced"),
+    "How much is the rent?": lambda request: _lease(request),
     "to call the bank": _remind("Call the bank", 1, "10:00"),
     "to pick up the photos": _remind("Pick up the photos", 2, "11:00"),
 }
+
+
+def _lease(request: fakemodel.Request) -> Answer:
+    """#1043, the other side: two pages of one paper, the second sent first. Core's mark names the draft to order."""
+    draft = re.search(r"document draft (\d+) .{0,400}?revision (\d+)", json.dumps(request.messages))
+    if draft is None:
+        return fakemodel.Say("Which paper do you mean?")
+    if _steps(request):
+        return fakemodel.Say("The rent is 940 EUR a month.")
+    number, revision = map(int, draft.groups())
+    return fakemodel.Call(
+        "klepa__make_pdf", {"draft": number, "revision": revision, "order": [2, 1], "title": "Lease of the flat"}
+    )
 
 
 def _found(request: fakemodel.Request, pattern: str) -> Answer:

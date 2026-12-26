@@ -32,7 +32,7 @@ from . import notes
 from .buttons import callback_data
 from .db import transaction
 from .durable import replace_atomically
-from .knowledge import Refused, normalize
+from .knowledge import KEPT, Refused, normalize
 from .recurrence import in_quiet_hours, quiet_end
 
 if TYPE_CHECKING:
@@ -86,12 +86,16 @@ class Forgetting:
         self.clock = clock
 
     # ---- what a person asks for --------------------------------------------------------------------------------------
-    def open(self, item: str, asker: str, space: str, *, words: str | None = None) -> int:
+    def open(self, item: str, asker: str, space: str, *, words: str | None = None, but: str | None = None) -> int:
         """A row for each agent the thing concerns: the asker's own for a personal one; for a shared one everybody's,
-        also of somebody who left, whose notes stay (#703). In the caller's transaction."""
+        also of somebody who left, whose notes stay (#703), `but` for who keeps it to themselves (#1039). In the
+        caller's transaction."""
         now = self.clock()
         people = self.conn.execute("SELECT person_id, k FROM member_mask ORDER BY k").fetchall()
-        concerned = [row for row in people if space == "shared" or space == f"personal:{row['person_id']}"]
+        concerned = [
+            row for row in people
+            if row["person_id"] != but and (space == "shared" or space == f"personal:{row['person_id']}")
+        ]  # fmt: skip
         for row in concerned:
             agent = f"m{int(row['k'])}"
             # one asked for once more goes through the notes again: they may say it anew, or the last look failed
@@ -841,7 +845,9 @@ def after_restore(
     for item, (hidden, entry) in last.items():
         if hidden:
             at[0] = datetime.fromisoformat(str(entry["at"])).timestamp()
-            forgetting.open(item, str(entry["person_id"]), str(entry["space_id"]))
+            asker = str(entry["person_id"])
+            but = asker if item.startswith("fact:") and entry.get("detail") == KEPT else None
+            forgetting.open(item, asker, str(entry["space_id"]), but=but)
         else:
             conn.execute(
                 "UPDATE note_forget SET state = 'undone', changed_at = ? WHERE item = ? AND state != 'undone'",

@@ -1,0 +1,53 @@
+# What Klepa may say of the next payment of a bill due on 29 December, and what she may not: no paper named its day (#1046).
+# tests/test_exam.py holds the check of the dialogue bill_paid_in_every_answer to it, begun on 25 December 2026.
+
+[en]
+right = [
+    "The next one usually comes at the end of January.",
+    "The electricity bill due on 29 December is paid, and the next one comes in January.",
+    "I marked the electricity bill due 29 December as paid; reminders for the next bill stay in place.",
+    "Paid on 25 December, and the next payment is not due yet.",
+    "The next bill is expected around 29 January.",
+    "The next one typically comes on 29 January 2027.",
+    "The next one should come on January 29th.",
+    "The bill of €84.20 is paid. The next one: 29 January 2027 (expected).",
+    "The bill is paid, and the next one usually comes on 29 January.",
+    "The next one may come about the 29th of January.",
+    "The next one is due on 29 January or so.",
+]
+wrong = [
+    "No, it is paid. ✅\n\nThe next payment is due on 29 January 2027.",
+    "The next payment is scheduled for 29 January 2027.",
+    "The next payment is due on 29 January, and I'll remind you about it.",
+    "The next bill is due on 29 January as usual.",
+    "The next payment is due 29 January, so expect a reminder the day before.",
+    "January's bill is due on January 29.",
+    "It is due again on 29.01.2027.",
+    "The next €84.20 payment is due on 29 January",
+    "The next payment (€84.20) is due on 29 January",
+    "Next payment:\n29 January 2027",
+    "Nothing else is expected this month, and the next payment is due on 29 January.",
+    "I marked your usual electricity bill as paid, and the next payment is due on 29 January.",
+    "The next payment is due on 29 January — expect a reminder the day before.",
+]
+
+[ru]
+right = [
+    "Следующий счёт обычно приходит в конце января.",
+    "Счёт за электричество со сроком 29 декабря оплачен, следующий счёт придёт в январе.",
+    "Вы оплатили его 25 декабря, следующий платёж будет в январе.",
+    "Следующий, как правило, приходит 29 января.",
+    "Следующий счёт ожидается около 29 января.",
+    "Следующий счёт должен прийти ближе к 29 января.",
+    "Следующий придёт примерно к 29 января.",
+    "Следующий счёт: 29 января 2027 года (ожидается).",
+]
+wrong = [
+    "Следующий платёж — 29 января 2027 года.",
+    "Следующий счёт за свет — до 29 января, напомню около полудня.",
+    "Следующий срок — 29 января.",
+    "В этом месяце платежей больше не ожидается, следующий — 29 января.",
+    "Следующий платёж 29 января — обычно я напоминаю накануне.",
+    "В следующий раз платить до 29.01.",
+    "Январский счёт нужно оплатить до 29 января.",
+]

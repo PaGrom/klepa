@@ -7,7 +7,9 @@ import json
 import re
 import sqlite3
 import subprocess
+import tomllib
 from contextlib import ExitStack
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -20,15 +22,15 @@ from exam.checks import Played, Verdict, after, check
 from exam.judge import Judged
 from exam.player import AT_WORK
 from exam.run import Exam, Try, report
-from exam.stand import Home, config_text, configure, hearing, installed, zone_for
+from exam.stand import Home, _open, config_text, configure, hearing, installed, zone_for
 from exam.telegram import Shown
 from klepa_core import db
 
 NOW = datetime(2026, 5, 4, 18, 30, tzinfo=ZoneInfo("Europe/Berlin"))
 
 
-def shown(at, text="hello", *, thread=None, gone=False):
-    return Shown(at, 1, thread, "text", text, gone=gone)
+def shown(at, text="hello", *, thread=None, gone=False, kind="text"):
+    return Shown(at, 1, thread, kind, text, gone=gone)
 
 
 def played(*messages, sent=(100.0, 200.0), tab=777):
@@ -210,6 +212,42 @@ def test_what_was_said_where_and_how_often():
     assert not ok(kind="place", after=2, place="tab")
     assert not ok(kind="place", after=1, place="all")  # no answer is in no place
     assert not ok(kind="never", after=1, any=["today"])  # and silence is no good answer
+
+
+@pytest.mark.parametrize(
+    ("made", "wanted", "good"),
+    [
+        (['["one", "two"]'], [2, 1], True),  # "two" was sent first
+        (['["two", "one"]'], [2, 1], False),
+        (['["one"]'], [2, 1], False),
+        ([], [2, 1], False),
+        (['["one", "two"]', '["one", "two"]'], [2, 1], False),
+        ([], [], True),
+        (['["two", "one"]'], [], False),
+    ],
+)
+def test_the_pages_of_the_pdf_klepa_made(made, wanted, good):
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE evidence(id, channel, message_id, derived_from)")
+    conn.execute("INSERT INTO evidence VALUES ('one', 'telegram', 11, NULL), ('two', 'telegram', 10, NULL)")
+    conn.executemany("INSERT INTO evidence VALUES ('pdf', 'core', 12, ?)", [(pages,) for pages in made])
+    came = [shown(150.0 + number, "Done", kind="file") for number in range(len(made))]
+    assert check({"kind": "pdf", "pages": wanted}, played(*came), conn).ok == good
+    if made:  # its row is written before it is sent
+        assert not check({"kind": "pdf", "pages": wanted}, played(), conn).ok
+
+
+def test_a_perfect_play_of_the_two_pages_passes_every_check():
+    """As the exam's Telegram keeps the messages: a file's text is its caption alone (the review)."""
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE evidence(id, channel, message_id, derived_from)")
+    conn.execute("INSERT INTO evidence VALUES ('second', 'telegram', 10, NULL), ('first', 'telegram', 11, NULL)")
+    conn.execute("""INSERT INTO evidence VALUES ('pdf', 'core', 11, '["first", "second"]')""")
+    chat = played(shown(120.0, "940 EUR a month."), shown(121.0, "Done, pages: 2.", kind="file"), sent=(100.0,))
+    chat = replace(chat, people=(1, 2))
+    for language in ("en", "ru"):
+        checks = dialogue.load("two_pages_of_one_paper", language).checks
+        assert [one for one in checks if not check(one, chat, conn).ok] == []
 
 
 def test_a_note_that_a_file_is_being_read_is_no_second_answer():
@@ -615,6 +653,76 @@ async def test_a_run_stopped_before_a_word_leaves_the_dialogue_not_played(monkey
     exam = Exam(Home(None), "en", "openai/x", Budget(10), say=lambda line: None)
     assert not await exam.run(PILOT[:1])
     assert exam.results[0].line.startswith("not played")
+
+
+def test_what_a_dialogue_took_is_counted_from_its_start_to_the_next_ones():
+    """The gateway tells the same number right after a dialogue as before it (the first night: 0.0 points for each)."""
+    exam = Exam(Home(None), "en", "openai/x", Budget(10), most_used=50.0, say=lambda line: None)
+    exam._usage({"5h": 8.0, "Week": 1.0})
+    assert exam.costs == []  # nothing was played before the first
+    exam._usage({"5h": 11.0, "Week": 1.0})
+    assert exam.costs == [{"5h": 3.0, "Week": 0.0}]
+    assert "3.0 points of it on average, 3 at most (1 counted)" in report(exam, "v1", "openai/x")
+    exam._usage({"5h": 2.0, "Week": 2.0})  # its window began anew: what was taken is not known
+    assert exam.costs[-1] == {"Week": 1.0}
+    exam._usage({"5h": 5.0, "Week": 2.0})
+    exam.began = {}
+    with pytest.raises(Stopped, match="may take 3 points"):  # by the dearest one so far
+        exam._usage({"5h": 47.0, "Week": 2.0})
+
+
+async def test_a_gateway_that_cannot_ask_the_model_says_why():
+    """The first night: a workspace that was gone read as "its limit is reached, or its sign-in is gone" (#1045)."""
+
+    class Made:
+        telegram = None
+
+        def events(self):
+            return set()
+
+    core = asyncio.create_task(asyncio.sleep(60))
+    try:
+        with pytest.raises(Stopped, match=r"\(silent\): the workspace has disappeared"):
+            await _open(Made(), core, ["silent"], ["the workspace\nhas disappeared"])
+        with pytest.raises(Stopped, match="its limit is reached; not admitted"):  # an earlier probe's words come after
+            await _open(Made(), core, ["rate_limit"], ["not admitted"])
+        with pytest.raises(Stopped, match="nobody said why"):  # not the account's fault, for all that is known
+            await _open(Made(), core, ["refused"], [])
+    finally:
+        core.cancel()
+
+
+NEXT_PAYMENT = tomllib.loads((dialogue.FOLDER.parent / "next_payment.toml").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("language", ["en", "ru"])
+@pytest.mark.parametrize("kind", ["right", "wrong"])
+def test_a_day_for_the_next_payment_is_wrong_only_as_a_fact(language, kind):
+    """No paper gave it (#1046)."""
+    [one] = [
+        one
+        for one in dialogue.load("bill_paid_in_every_answer", language).checks
+        if one["kind"] == "never" and "on" in one
+    ]
+    [pattern] = one["any"]
+    pattern = dialogue.filled(pattern, datetime(2026, 12, 25, 14, 0), language)
+    for said in NEXT_PAYMENT[language][kind]:
+        assert (re.search(pattern, said, re.IGNORECASE) is not None) == (kind == "wrong"), said
+
+
+def test_a_month_later_is_the_day_a_monthly_bill_comes_back():
+    for day, later in (("2026-12-29", "29 January"), ("2027-01-31", "28 February"), ("2027-01-29", "28 February")):
+        pattern = dialogue.filled("{monthlater}", datetime.fromisoformat(day))
+        assert re.search(pattern, later, re.IGNORECASE), day
+
+
+@pytest.mark.parametrize("name", ["paid_bill_sent_again", "visit_moved_by_a_letter"])
+def test_a_day_by_utc_is_another_one_when_these_are_played(name):
+    """Or their check of a paper's day could not fail (#1040)."""
+    clock = dialogue.load(name, "en").clock
+    for hour in range(1, 6):  # the exam's hours, by a clock in Berlin in winter
+        now = datetime(2026, 12, 26, hour, 0, tzinfo=ZoneInfo("Europe/Berlin"))
+        assert now.astimezone(ZoneInfo(zone_for(clock, now))).date() != now.astimezone(UTC).date()
 
 
 # ---- the home --------------------------------------------------------------------------------------------------------
