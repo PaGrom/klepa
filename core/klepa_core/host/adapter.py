@@ -644,7 +644,7 @@ class AdapterServer:
             + recent
             + replayed
             + memory
-            + self._morning(run, message),
+            + (self._morning(message) if own is not None else ""),
             "tools_allow": [*TOOLS, *extra],
             "failure": self._failure_text(sender_id),  # what a person reads instead of OpenClaw's error
         }
@@ -1029,10 +1029,10 @@ class AdapterServer:
         part = self.memory_part(agent)
         return "\n\n" + part if part else ""
 
-    def _morning(self, run: RunKind, message: dict[str, Any]) -> str:
-        """#1031: the member's own words of the day before, on a turn that answers them; none for a reminder's words."""
+    def _morning(self, message: dict[str, Any]) -> str:
+        """#1031: the member's own words of the day before, for their own turn alone."""
         agent = agent_of(message.get("session_key"))
-        if run is not RunKind.MEMBER or self.morning is None or agent is None or self.notes_off(agent):
+        if self.morning is None or agent is None or self.notes_off(agent):
             return ""
         part = self.morning(agent)
         return "\n\n" + part if part else ""

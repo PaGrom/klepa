@@ -13,6 +13,7 @@ read from the journal each time, so one that may not be offered any more is not 
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
@@ -28,8 +29,9 @@ from .durable import replace_atomically
 from .events import EventLog
 from .forgetting import IN_FORCE, Forgetting
 from .host.messages import OwnMessages
-from .knowledge import Refused
-from .still_says import share_a_word
+from .knowledge import Refused, normalize
+from .locale import saying_words
+from .still_says import naming_words
 
 DAY_AT = clock_time(4, 10)  # after the talks began anew at four
 BEGINS = clock_time(4)
@@ -45,9 +47,9 @@ REFUSED_WISH = "forget:refused"  # host/tools.py's mark in `host_tool_effect`
 OFF = "day_notes_off:"  # host_setting, by person: they want none
 SINCE = "day_notes_from:"  # host_setting, by person: no day that began before it
 MORNING = (
-    "Their own words, for you to know and not to bring up: use one only when their message is about it. They are "
-    "theirs alone: write them nowhere the family reads unless they ask for it now. If Klepa's memory says otherwise, "
-    "it is right."
+    "Their own words, for you to know, not to bring up and not to act on: use one only when their message is about it. "
+    "They are theirs alone: write them nowhere the family reads unless they ask for it now. If Klepa's memory says "
+    "otherwise, it is right."
 )
 
 # whether a message `m` asked to forget: what was refused has its mark, and an undo of before counts too
@@ -55,6 +57,12 @@ WISH = (
     "EXISTS (SELECT 1 FROM host_tool_effect e WHERE e.host_message_id = m.id "
     f"AND e.tool IN ('forget', '{REFUSED_WISH}'))"
 )
+
+
+def _names(text: str) -> set[str]:
+    """The words of a wish that name what it is about."""
+    filler = {normalize(word) for word in saying_words()}
+    return naming_words(" ".join(word for word in re.findall(r"\w+", normalize(text)) if word not in filler))
 
 
 class DayNotes:
@@ -103,7 +111,9 @@ class DayNotes:
 
     def allow(self, person: str, on: bool) -> None:
         """The person's own word on it. A no ends what waits or runs, and leaves the notes there are; a yes begins with
-        the next day, for what they said before it was not meant for one."""
+        the next day, for what they said before it was not meant for one, and changes nothing when there was no no."""
+        if on and self.conn.execute("SELECT 1 FROM host_setting WHERE key = ?", (OFF + person,)).fetchone() is None:
+            return
         with transaction(self.conn):
             self.conn.execute("DELETE FROM host_setting WHERE key IN (?, ?)", (OFF + person, SINCE + person))
             if not on:
@@ -175,20 +185,28 @@ class DayNotes:
             f"WHERE m.chat_id = ? AND m.sender_id = ? AND m.date >= ? AND e.tool IN ('forget', '{REFUSED_WISH}')",
             (chat, chat, first),
         ).fetchall()
-        taken = [(json.loads(row["result"]).get("item"), row["done_at"]) for row in rows if row["tool"] == "forget"]
+        taken = []
+        for row in rows:
+            result = json.loads(row["result"])
+            if row["tool"] == "forget" and result.get("status") == "hidden":  # an undo is no wish
+                taken.append((str(result.get("item")), row["done_at"]))
         for row in rows:
             if row["tool"] == REFUSED_WISH:
                 wish = json.loads(row["result"])
-                if not any(at >= row["done_at"] and self._same(wish, str(item)) for item, at in taken):
+                if not any(at >= row["done_at"] and self._same(wish, item) for item, at in taken):
                     return True
         return False
 
     def _same(self, wish: Mapping[str, str], item: str) -> bool:
-        """Whether what was taken is what was refused."""
-        if "words" not in wish:
-            return wish.get("item") == item
-        rows = self.conn.execute("SELECT words FROM note_forget WHERE item = ? AND words IS NOT NULL", (item,))
-        return any(share_a_word(wish["words"], [str(row["words"])]) for row in rows)
+        """Whether what was taken is what was refused: the same item, or something its words name. Words of telling and
+        forgetting stand in every wish, and name nothing."""
+        if wish.get("item") == item:
+            return True
+        row = self.conn.execute("SELECT * FROM note_forget WHERE item = ? ORDER BY id DESC", (item,)).fetchone()
+        if "words" not in wish or row is None:
+            return False
+        named, said = (_names(text) for text in (wish["words"], self.forgetting.said(row)[0]))
+        return any(one.startswith(other) or other.startswith(one) for one in named for other in said)
 
     # ---- a day, as the reader's unit ---------------------------------------------------------------------------------
     def recover(self) -> None:
@@ -381,10 +399,11 @@ class DayNotes:
         else:
             return ""
         open_ = self.conn.execute(
-            f"SELECT 1 FROM note_forget WHERE agent = ? AND created_at > ? AND state IN {IN_FORCE} LIMIT 1",
+            f"SELECT 1 FROM note_forget WHERE agent = ? AND ((created_at > ? AND state IN {IN_FORCE}) "
+            "OR state IN ('waiting', 'asked')) LIMIT 1",  # a second wish leaves an open row as old as it is
             (agent, self._span(day)[0]),
         ).fetchone()
-        if open_ is not None:
+        if open_ is not None or self._refused(row["person_id"], day):
             return ""
         kept, size = list[str](), 0
         for line in lines:

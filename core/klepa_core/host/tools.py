@@ -353,7 +353,8 @@ class ToolBox:
     def _refused_wish(self, caller: Caller, params: dict[str, Any]) -> None:
         """#1031: what the person asked to forget and Core did not take: their note of the day must not hold it
         (daynotes.py). Kept as long as the answers of the calls."""
-        if caller.row_id is None or caller.background or params.get("undo"):
+        named = "item" in params or "words" in params  # a call with neither says nothing: it is made again
+        if caller.row_id is None or caller.background or params.get("undo") or not named:
             return
         wish = json.dumps({key: str(params[key])[:500] for key in ("item", "words") if key in params}, sort_keys=True)
         self.conn.execute(
@@ -2082,6 +2083,13 @@ def _learn_habit(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     return {"status": "learned", "habit": f"habit:{habit}"}
 
 
+def _own_words(box: ToolBox, caller: Caller, message: int) -> str | None:
+    telegram_id = _telegram_id(box, caller)
+    if telegram_id is None or box.messages is None:
+        return None
+    return box.messages.text(caller.chat_id, message, telegram_id, strict=True)
+
+
 def _notes_of_days(box: ToolBox, caller: Caller, params: dict[str, Any], source: MessageSource) -> Any:
     """#1031: whether Klepa may note what the person says, day by day: their own word alone decides."""
     matter_tools._not_by_a_mail(box, caller)
@@ -2092,6 +2100,8 @@ def _notes_of_days(box: ToolBox, caller: Caller, params: dict[str, Any], source:
     if not normalize(params["quote"]) or not quoted_in(params["quote"], source.text):
         raise ToolRefused("the quote is not in the person's message: copy one unbroken stretch of it, word for word")
     on = params["value"] == "on"
+    if on and _own_words(box, caller, source.message_id) is None:  # a pressed button's or a bot's text is not theirs
+        raise ToolRefused("ask them to say in their own words that notes may be kept again")
     box.days.allow(caller.person_id, on)
     return {"status": "learned", "notes": params["value"], "say": NOTES_ON if on else NOTES_OFF}
 

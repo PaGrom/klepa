@@ -380,6 +380,7 @@ def test_a_wish_asked_for_again_while_the_first_is_open_has_its_look(three, stat
 
 
 def wish(day, row, tool, at_, **result):
+    result |= {} if tool == "forget:refused" else {"status": "hidden"} | result
     day.conn.execute(
         "INSERT INTO host_tool_effect VALUES (?, ?, ?, ?, 'r', ?)", (row, tool, str(at_), json.dumps(result), at_)
     )
@@ -390,12 +391,13 @@ def wish(day, row, tool, at_, **result):
     (None, False),  # refused, and that was all
     ((1, "the lamp"), False),  # two wishes: the first taken, the second refused
     ((3, "the lamp"), False),  # or the other way round
+    ((3, "what I said about the lamp"), False),  # they have the words of any wish in common
     ((3, "my sister's baby"), True),  # refused, and put right
 ])  # fmt: skip
 def test_a_wish_that_was_refused_leaves_the_day_without_a_note(day, taken, note, when):
     day.say("2026-12-25 11:00", "My sister is expecting a baby.")
     row = day.say(when, "forget that about my sister please")
-    wish(day, row, "forget:refused", 2, words="the pregnancy of the sister")
+    wish(day, row, "forget:refused", 2, words="what I said about the pregnancy of the sister")
     if taken is not None:
         day.now[0] = at(when)
         day.forgetting.open("words:9", "owner", "personal:owner", words=taken[1])
@@ -405,6 +407,22 @@ def test_a_wish_that_was_refused_leaves_the_day_without_a_note(day, taken, note,
     assert (day.reader.current is not None) == note
     if not note:
         assert json.loads(day.one()["dropped"]) == {"refused": 1}
+
+
+def test_words_that_were_refused_are_settled_by_the_fact_they_name(day):
+    day.say("2026-12-25 11:00", "We take the green tiles.")
+    row = day.say("2026-12-25 11:30", "forget the bike lock")
+    day.conn.execute(
+        "INSERT INTO fact(key, version, space_id, statement, source_kind, quote, status, derived_under_external, "
+        "created_by, created_at) "
+        "VALUES ('k1', 1, 'shared', 'the bike lock is red', 'message', 'q', 'hidden', 0, 'o', 1)"
+    )
+    day.forgetting.open("fact:k1", "owner", "shared")
+    wish(day, row, "forget:refused", 2, words="the bike lock thing")
+    wish(day, row, "forget", 3, item="fact:k1", status="restored")
+    assert day.notes._refused("owner", date(2026, 12, 25))  # an undo settles nothing
+    wish(day, row, "forget", 4, item="fact:k1")
+    assert not day.notes._refused("owner", date(2026, 12, 25))
 
 
 def test_a_refused_item_is_settled_by_the_same_one_alone(day):
@@ -462,7 +480,15 @@ def test_while_something_is_to_be_forgotten_nothing_of_it_is_shown(noted, state,
 
 def test_a_wish_from_before_that_day_keeps_nothing_off(noted):
     forget(noted, "2026-12-24 10:00")
+    assert noted.notes.morning("m1") == ""  # while it is open: a second wish would leave the row as it is
+    noted.conn.execute("UPDATE note_forget SET state = 'cleaned'")
     assert noted.notes.morning("m1")
+
+
+def test_a_refused_wish_of_the_morning_takes_the_lines_away(noted):
+    row = noted.say("2026-12-26 08:00", "forget that from yesterday")
+    wish(noted, row, "forget:refused", 2, words="that from yesterday")
+    assert noted.notes.morning("m1") == ""
 
 
 # ---- "no notes of me" ------------------------------------------------------------------------------------------------
@@ -486,6 +512,14 @@ def test_a_no_while_the_turn_runs_writes_nothing(three):
     three.reader.on_reply(three.reader.current.message_id, ok=True, kind=None)
     three.step()
     assert (three.file(), three.reader.current) == (None, None)
+
+
+def test_a_yes_with_no_no_before_it_changes_nothing(day):
+    day.say("2026-12-25 14:10", "We take the green tiles.")
+    day.now[0] = at("2026-12-25 15:00")
+    day.notes.allow("owner", True)
+    day.run("2026-12-26 04:10")
+    assert [row[1] for row in day.rows()] == [DAY]
 
 
 def test_a_yes_begins_with_the_next_day(day):
@@ -607,8 +641,9 @@ def test_the_persons_own_word_turns_the_notes_off_and_on(dbox, said):
 def test_a_refused_forget_leaves_its_mark_and_an_undo_none(dbox, said):
     with pytest.raises(ToolRefused):
         said("forget", {"words": "the pregnancy"}, 1)
-    with pytest.raises(ToolRefused):
-        said("forget", {"item": "words:77", "undo": True}, 2)
+    for n, params in enumerate(({"item": "words:77", "undo": True}, {}), 2):
+        with pytest.raises(ToolRefused):
+            said("forget", params, n)
     rows = dbox.conn.execute("SELECT tool, result FROM host_tool_effect").fetchall()
     assert [tuple(row) for row in rows] == [("forget:refused", '{"words": "the pregnancy"}')]
 

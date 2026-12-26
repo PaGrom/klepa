@@ -595,14 +595,32 @@ secrets = [
     "password", "passwords", "passcode", "passphrase", "code", "codes", "pin", "cvc", "cvv", "login",
     "logins",
     "access code",
-    "opens with", "unlocks", "keypad", "intercom",
 ]
 # the words before an hour (#1031)
-at = ["at", "from", "until", "till", "by", "about", "around", "before", "after", "since", "to"]
+at = [
+    "at", "from", "until", "till", "by", "about", "around", "before", "after", "since", "to", "today",
+    "tomorrow", "yesterday",
+]
+# what a code opens; a figure or one of the number words beside it is a code (#1031)
+locks = [
+    "opens with", "unlocks", "keypad", "intercom", "safe", "padlock",
+]
+figures = [
+    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+]
+# words of a wish to forget that say nothing of what it is about (#1031)
+saying = [
+    "said", "says", "saying", "tell", "told", "telling", "talk", "talked", "talking", "spoke", "wrote",
+    "written", "writing", "mention", "mentioned", "forget", "forgot", "delete", "remove", "erase", "note",
+    "notes", "noted", "remember", "thing", "things", "stuff", "everything", "anything", "something", "about",
+    "please", "yesterday", "today", "earlier", "just", "message", "words",
+    "what", "that", "this", "those", "these", "which", "where", "when", "with", "from", "have", "would", "could", "should", "really", "actually", "never", "mind",
+]
 # what a sum or a measure is counted in (#1031)
 units = [
     "eur", "euro", "euros", "€", "usd", "dollar", "dollars", "$", "gbp", "pound", "pounds", "£", "chf",
     "km", "kg", "m", "miles", "kcal", "steps",
+    "years",
 ]
 # how a paper says that its day comes back (#1046)
 repeats = [
