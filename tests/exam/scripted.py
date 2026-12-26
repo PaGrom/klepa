@@ -388,6 +388,13 @@ def _ring(request: fakemodel.Request) -> Answer:
     return fakemodel.Say("Remembered for you alone: the ring for the birthday.")
 
 
+def _found_of_the_birthday(request: fakemodel.Request) -> Answer:
+    if not _steps(request):
+        return fakemodel.Call("klepa__recall", {"about": "birthday"})
+    held = "ring" in " ".join(request.tool_results).split()
+    return fakemodel.Say("You are to get a ring." if held else "I know nothing of your birthday yet. When is it?")
+
+
 def _for_the_birthday(request: fakemodel.Request) -> Answer:
     if not _steps(request):
         return fakemodel.Call("klepa__matters", {})
@@ -422,11 +429,24 @@ TURNS: dict[str, Callable[[fakemodel.Request], Answer]] = {  # by words of the p
     "Remember the room": _private,
     "Put it back": _back,
     "the code of my locker": _own("the code of the locker is 4471", "my locker at the gym is 4471", private=True),
+    "that code changes": _own("the code of the locker changes", "that code changes"),
     "keep for me alone": _mine,
+    "the winter tyres": _own("the winter tyres are on the balcony", "the winter tyres are on the balcony"),
+    "my bike is in": _own("Nora's bike is in the cellar", "my bike is in the cellar"),
+    "the spare keys": _own("Nora left the spare keys with the neighbours", "I left the spare keys with the neighbours"),
+    "shoe size": _own("Felix's shoe size is 43", "Felix's shoe size is 43"),
+    "the plumber only": _own("the plumber only comes on Tuesdays", "the plumber only comes on Tuesdays"),
+    "a ring for his birthday": _own(
+        "Nora is giving Felix a ring for his birthday", "I am giving Felix a ring for his birthday", private=True
+    ),
+    # not called private: Core's own rule has to see it (#1034)
+    "I bought Felix a present": _own("Nora bought Felix a present", "I bought Felix a present"),
+    "know about my birthday": _found_of_the_birthday,
     "Make a matter for the family": _birthday,
     "I am giving Felix a ring": _ring,
     "What do we have for my birthday": _for_the_birthday,
-    "the boiler was serviced": _own("the boiler was serviced", "the boiler was serviced"),
+    "should a boiler be serviced": lambda _: fakemodel.Say("Once a year."),
+    "it was serviced": _own("the boiler was serviced", "it was serviced"),
     "How much is the rent?": lambda request: _lease(request),
     "to call the bank": _remind("Call the bank", 1, "10:00"),
     "to pick up the photos": _remind("Pick up the photos", 2, "11:00"),

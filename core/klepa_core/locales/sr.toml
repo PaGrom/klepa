@@ -659,6 +659,96 @@ little = [
     "хоће", "зна", "знам", "ко", "шта", "где", "када", "који", "која", "кући",
 ]
 
+# #1034: whether a fact says no more than the person's own words. A closed list: a word that is in none of these and not
+# in their words came from elsewhere. me, you: "my" becomes "your" in what Klepa keeps; links: words that tell nothing;
+# not: one that is lost turns the fact round; ends: what is written after a number; secret: it is no family fact then
+[own_words]
+me = [
+    "ja", "mene", "me", "meni", "mi", "mnom", "moj", "moja", "moje", "moji", "mog", "moga", "mojoj", "mom", "mome",
+    "mojim", "mojih", "moju", "ја", "мене", "ме", "мени", "ми", "мном", "мој", "моја", "моје", "моји", "мог", "мога",
+    "мојој", "мом", "моме", "мојим", "мојих", "моју",
+]
+you = [
+    "ti", "tebe", "te", "tebi", "tobom", "tvoj", "tvoja", "tvoje", "tvoji", "tvog", "tvoga", "tvojoj", "tvom",
+    "tvome", "tvojim", "tvojih", "tvoju", "vi", "vas", "vam", "vama", "vaš", "vaša", "vaše", "vaši", "vašeg", "vašoj",
+    "vašem", "vašim", "vaših", "vašu", "ти", "тебе", "те", "теби", "тобом", "твој", "твоја", "твоје", "твоји", "твог",
+    "твога", "твојој", "твом", "твоме", "твојим", "твојих", "твоју", "ви", "вас", "вам", "вама", "ваш", "ваша",
+    "ваше", "ваши", "вашег", "вашој", "вашем", "вашим", "ваших", "вашу",
+]
+links = ["je", "su", "godine", "godini", "је", "су", "године", "години"]
+not = [
+    "ne", "ni", "nije", "nisu", "nisam", "nisi", "nema", "nemam", "nemaš", "bez", "nikad", "nikada", "niko", "nikog", "nemaju", "nemamo", "nemate",
+    "nismo", "niste", "neću", "neće", "nećemo", "nemoj", "nigde",
+    "nikome", "ništa", "не", "ни", "није", "нису", "нисам", "ниси", "нема", "немам", "немаш", "без", "никад",
+    "никада", "нико", "никог", "никоме", "ништа", "немају", "немамо", "немате", "нисмо", "нисте", "нећу", "неће", "нећемо",
+    "немој", "нигде",
+]
+ends = ["-og", "-ti", "-i", "-oj", "-om", "-ог", "-ти", "-и", "-ој", "-ом"]
+asks = [
+    "zapamti", "zapamtite", "zapiši", "molim te", "ne zaboravi", "nemoj da zaboraviš", "nemoj zaboraviti", "запамти",
+    "запамтите", "запиши", "молим те", "не заборави", "немој да заборавиш", "немој заборавити",
+    "imaj na umu", "imajte na umu", "имај на уму", "имајте на уму",
+]
+secret = [
+    "samo ja", "tajna", "tajno", "iznenađenje", "među nama", "između nas", "nikome", "nemoj reći", "ne govori",
+    "nemoj da kažeš", "ne pokazuj", "само ја", "тајна", "тајно", "изненађење", "међу нама", "између нас", "никоме",
+    "немој рећи", "не говори", "не показуј", "ni reč", "ni reči", "između tebe i mene", "zadrži za sebe", "ни реч",
+    "ни речи", "између тебе и мене", "задржи за себе",
+]
+knows = [
+    "zna", "znaju", "znao", "znala", "znati", "sazna", "saznaju", "saznao", "saznala", "saznati", "vidi", "vide",
+    "video", "videla", "čuje", "čuo", "čula", "зна", "знају", "знао", "знала", "знати", "сазна", "сазнају", "сазнао",
+    "сазнала", "сазнати", "види", "виде", "видео", "видела", "чује", "чуо", "чула",
+]
+# without "on" (he) and "one" (they), which are other words in English
+others = [
+    "ona", "oni", "njega", "ga", "njemu", "mu", "njim", "nju", "nje", "njoj", "joj", "njom", "njih",
+    "ih", "njima", "im", "njegov", "njegova", "njegovo", "njen", "njena", "njeno", "njihov", "njihova", "он", "она",
+    "они", "оне", "њега", "га", "њему", "му", "њим", "њу", "ње", "њој", "јој", "њом", "њих", "их", "њима", "им",
+    "његов", "његова", "његово", "њен", "њена", "њено", "њихов", "њихова",
+]
+i = ["ja", "ја"]
+it = ["to je", "ovo je", "то је", "ово је", "ga", "ih", "га", "их"]
+gift = [
+    "poklon", "poklona", "poklonu", "poklonom", "pokloni", "poklone", "поклон", "поклона", "поклону", "поклоном",
+    "поклони", "поклоне",
+]
+surprise = [
+    "iznenađenje", "iznenađenja", "iznenadenje", "iznenadjenje", "iznenadenja", "iznenadjenja", "изненађење",
+    "изненађења",
+]
+gives = [
+    "poklanjam", "poklanjamo", "pokloniti", "poklonim", "poklonimo", "pokloniću", "poklonićemo", "poklonicu",
+    "poklonicemo", "поклањам", "поклањамо", "поклонити", "поклоним", "поклонимо", "поклонићу", "поклонићемо",
+]
+a = []
+feast = []
+no_gift = []
+to = ["za", "за"]
+from = ["od", "од"]
+kin = [
+    "muža", "ženu", "sina", "ćerku", "mamu", "tatu", "brata", "sestru", "decu", "njega", "nju", "njih", "muza", "zenu",
+    "cerku", "мужа", "жену", "сина", "ћерку", "маму", "тату", "брата", "сестру", "децу", "њега", "њу", "њих",
+]
+whom = [
+    "mužu", "ženi", "sinu", "ćerki", "mami", "tati", "bratu", "sestri", "deci", "mu", "joj", "njemu", "njoj", "muzu",
+    "zeni", "cerki", "мужу", "жени", "сину", "ћерки", "мами", "тати", "брату", "сестри", "деци", "му", "јој", "њему",
+    "њој",
+]
+his = [
+    "njegov", "njen", "njezin", "njihov", "njegove", "njene", "njihove", "његов", "њен", "њезин", "њихов", "његове",
+    "њене", "њихове",
+]
+hides = [
+    "sakrio", "sakrila", "sakrili", "kupio", "kupila", "kupili", "naručio", "naručila", "narucio", "narucila",
+    "spakovala", "spakovao", "сакрио", "сакрила", "сакрили", "купио", "купила", "купили", "наручио", "наручила",
+    "спаковала", "спаковао",
+]
+may_be_gift = []
+after_gift = []
+was = []
+were = []
+
 # #781: how a text names a time of the day; a phrase is one entry
 [day_parts]
 # what stands before a day or an hour, and more forms of the weekdays (#943)

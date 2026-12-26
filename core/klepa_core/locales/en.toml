@@ -616,6 +616,66 @@ little = [
     "make", "made", "want", "wants", "need", "needs", "know", "knows", "who", "what", "when", "where", "which",
 ]
 
+# #1034: whether a fact says no more than the person's own words. A closed list: a word that is in none of these and not
+# in their words came from elsewhere. me, you: "my" becomes "your" in what Klepa keeps; links: words that tell nothing;
+# not: one that is lost turns the fact round; ends: what is written after a number; secret: it is no family fact then;
+# asks: what asks to remember and says nothing itself; knows: with a "not" it is a secret too;
+# others: who it is, a fact that names somebody must not say by itself
+[own_words]
+me = ["i", "me", "my", "mine", "myself"]
+you = ["you", "your", "yours", "yourself"]
+links = ["a", "an", "the", "is", "are", "am", "'s", "'re", "'m"]
+not = ["not", "no", "never", "none", "nobody", "nothing", "neither", "nor", "without", "cannot", "'t",
+    "nowhere", "isnt", "arent", "wasnt", "werent", "dont", "doesnt", "didnt", "cant", "wont", "havent", "hasnt",
+]
+ends = ["st", "nd", "rd", "th"]
+asks = [
+    "remember", "please", "note", "don't forget", "do not forget", "dont forget", "keep that in mind", "keep it in mind",
+    "keep in mind",
+]
+secret = [
+    "just me", "only me", "for me alone", "for myself", "to myself", "secret", "secretly", "surprise", "between us",
+    "don't tell", "do not tell", "dont tell", "dont show", "don't show", "do not show", "not for the others", "nobody else", "no one else",
+    "to yourself", "between you and me",
+]
+knows = ["know", "knows", "see", "sees", "hear", "hears", "learn", "learns", "find out", "finds out", "told"]
+others = ["he", "him", "his", "she", "her", "hers", "they", "them", "their", "theirs"]
+i = ["i"]
+it = ["it is", "it's", "its", "this is", "that is", "that's"]
+gift = ["present", "presents", "gift", "gifts"]
+surprise = ["surprise", "surprises"]
+gives = [
+    "i am giving …", "i'm giving …", "im giving …", "we are giving …", "we're giving …", "i will give …", "i'll give …",
+    "we will give …", "we'll give …", "i am going to give …", "i'm going to give …", "we are going to give …",
+    "we're going to give …", "i want to give …", "we want to give …", "i would like to give …", "i'd like to give …",
+    "we'd like to give …", "i plan to give …", "we plan to give …",
+]
+a = ["a", "an"]
+feast = ["christmas", "xmas", "anniversary"]
+no_gift = [
+    "gift card", "gift cards", "gift voucher", "gift vouchers", "gift shop", "gift shops", "at present", "present job",
+    "present address", "a lift", "a ride", "a call", "a ring back", "a hand", "a hug", "a kiss", "a bath", "a shower",
+    "a pill", "a tablet", "a dose", "a spoon", "a bottle", "a snack", "a haircut", "an aspirin", "an injection",
+    "an antibiotic", "a vaccine", "a massage", "a break", "a chance", "a key", "a note", "a list", "a loan", "a test",
+    "a minute", "a while", "a day",
+]
+to = ["for"]
+from = ["from"]
+kin = [
+    "husband", "wife", "son", "daughter", "mum", "mom", "dad", "brother", "sister", "kids", "children", "him", "her",
+    "them",
+]
+whom = []
+his = ["his", "her", "their"]
+hides = ["hid", "hidden", "bought", "ordered", "wrapped", "packed"]
+may_be_gift = ["present", "presents"]
+after_gift = [
+    "is", "are", "was", "were", "'s", "from", "in", "on", "under", "behind", "at", "inside", "for", "with", "to",
+    "yesterday", "today", "already", "now",
+]
+was = []
+were = []
+
 # #781: how a text names a time of the day; a phrase is one entry
 [day_parts]
 # what stands before a day or an hour, and more forms of the weekdays (#943)

@@ -678,6 +678,35 @@ def _one_few(rest: str) -> Callable[[int], str]:
 
 
 # CLDR plural categories for whole numbers: rule id -> (categories, rule).
+OWN_WORDS = (
+    "me",
+    "you",
+    "links",
+    "not",
+    "ends",
+    "asks",
+    "secret",
+    "knows",
+    "others",
+    "i",
+    "it",
+    "gift",
+    "surprise",
+    "gives",
+    "a",
+    "feast",
+    "no_gift",
+    "to",
+    "from",
+    "kin",
+    "whom",
+    "his",
+    "hides",
+    "may_be_gift",
+    "after_gift",
+    "was",
+    "were",
+)  # #1034: the lists of a locale's own_words
 PLURAL_RULES: dict[str, tuple[tuple[str, ...], Callable[[int], str]]] = {
     "one-other": (("one", "other"), _one_other),
     "one-few-many": (("one", "few", "many"), _one_few("many")),
@@ -714,6 +743,7 @@ class Locale:
     months: Mapping[int, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #429: words that back a date
     common: tuple[str, ...] = ()  # #653: words that name no thing
     little: tuple[str, ...] = ()  # #1009: and small ones two texts may share and tell nothing of the same
+    own_words: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #1034: see OWN_WORDS
     day_parts: tuple[str, ...] = ()  # #781: how a text names a time of the day
     day_glue: tuple[str, ...] = ()  # #943: small words that stand before a day or an hour
     weekdays: tuple[str, ...] = ()  # and more forms of the weekdays, the short ones too
@@ -803,6 +833,19 @@ def common_words() -> frozenset[str]:
 def little_words() -> frozenset[str]:
     """#1009: every locale's small words two texts may share and still tell nothing of the same."""
     return frozenset(word for code in available_locales() for word in load_locale(code).little)
+
+
+@functools.cache
+def own_words(key: str) -> frozenset[str]:
+    """#1034: every locale's words of one kind (`OWN_WORDS`), by which a fact may differ from what the person said."""
+    return frozenset(word for code in available_locales() for word in load_locale(code).own_words.get(key, ()))
+
+
+@functools.cache
+def private_words() -> tuple[str, ...]:
+    """#1034: what says in any language that something is for its speaker alone, or a secret."""
+    keywords = {word for code in available_locales() for word in load_locale(code).private_keywords}
+    return tuple(sorted(keywords | own_words("secret")))
 
 
 @functools.cache
@@ -899,6 +942,12 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     little = (raw.get("common") or {}).get("little") or []
     if not isinstance(little, list) or not all(is_text(word) and word == word.lower() for word in little):
         raise fail("common.little must be a list of lower-case words")
+    own = raw.get("own_words") or {}
+    if not isinstance(own, dict) or not own.keys() <= set(OWN_WORDS):
+        raise fail(f"own_words has lists named {', '.join(OWN_WORDS)}")
+    for key, words_of in own.items():
+        if not isinstance(words_of, list) or not all(is_text(word) and word == word.lower() for word in words_of):
+            raise fail(f"own_words.{key} must be a list of lower-case words")
     day_parts = (raw.get("day_parts") or {}).get("words") or []  # as common
     if not isinstance(day_parts, list) or not all(is_text(word) and word == word.lower() for word in day_parts):
         raise fail("day_parts.words must be a list of lower-case words")
@@ -983,6 +1032,7 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         months={int(number): tuple(names) for number, names in months.items()},
         common=tuple(common),
         little=tuple(little),
+        own_words={key: tuple(words_of) for key, words_of in own.items()},
         day_parts=tuple(day_parts),
         day_glue=tuple(day_glue),
         weekdays=tuple(weekdays),

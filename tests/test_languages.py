@@ -24,7 +24,7 @@ from klepa_core.modules.card import Card
 from klepa_core.modules.desk import SHIPPED, ships
 from klepa_core.search import find, index_names, index_pages
 from klepa_core.spaces import is_private_caption
-from klepa_core.still_says import gives_away
+from klepa_core.still_says import gives_away, keeps_it_to_themselves, of_a_present, says_more
 from test_moved_by_a_filing import filing, texts, there
 from test_notice_after_chat import chat  # noqa: F401  (fixture)
 from test_plan_tools import box, mem  # noqa: F401  (fixtures)
@@ -1108,6 +1108,154 @@ def test_the_words_that_give_a_kept_fact_away(statement, quote, text, before, fo
     assert gives_away(text, before, Said(statement, quote), ("Нора", "Феликс", "Nora")) == found
 
 
+# ---- #1034: a fact that says no more than the person's own words -----------------------------------------------------
+FAMILY = ("Нора", "Феликс")
+
+
+@pytest.mark.parametrize(
+    ("statement", "quote", "about"),
+    [
+        ("Зимняя резина лежит на балконе.", "зимняя резина лежит на балконе", "Зимняя резина"),
+        ("Твой велосипед стоит в подвале.", "мой велосипед стоит в подвале", "Твой велосипед"),
+        ("Ты оставила запасные ключи у соседей.", "я оставила запасные ключи у соседей", "Запасные ключи"),
+        ("Нора оставила запасные ключи у соседей.", "я оставила запасные ключи у соседей", "Нора"),
+        ("У Феликса 43-й размер обуви.", "У Феликса 43 размер обуви", "Феликс"),
+        ("У Феликса 43 размер обуви", "У Феликса 43 размер обуви, имей в виду", "Феликс"),
+        ("Феликс: 43 размер обуви", "у Феликса 43 размер обуви", None),  # his name in another case is not missing
+        ("У Фелікса ключ", "у Фелікса ключ, май на увазі", None),
+        ("Felix ima ključ", "Felix ima ključ, imaj na umu", None),
+        ("Котёл обслуживали 4 января 2027 года.", "котёл обслуживали 04.01.2027", "Котёл"),
+        ("Твій велосипед стоїть у підвалі", "мій велосипед стоїть у підвалі", "Твій велосипед"),
+        ("Tvoj bicikl je u podrumu", "moj bicikl je u podrumu", "Tvoj bicikl"),
+        ("Твој бицикл је у подруму", "мој бицикл је у подруму", None),
+        # who is told of themselves with "you" as of many has the verb so too
+        ("Вы оставили ключи у соседей", "я оставила ключи у соседей", None),
+        ("Вы оставили ключи у соседей", "я оставил ключи у соседей", None),
+        ("Вы вернулись в пять", "я вернулась в пять", None),
+        ("Вы были у врача", "я была у врача", None),
+        ("Ви залишили ключі в сусідів", "я залишив ключі в сусідів", None),
+    ],
+)
+def test_a_fact_in_their_own_words_says_no_more_in_any_language(statement, quote, about):
+    assert not says_more(Said(statement, quote), about, "Нора", FAMILY)
+
+
+@pytest.mark.parametrize(
+    ("statement", "quote", "about"),
+    [
+        ("Операция 14-го", "она 14-го", None),
+        ("Вы оставили ключи", "она оставила ключи", None),  # not "I"
+        ("Вы оставили ключи", "мне оставила ключи", None),
+        ("Ви залишили ключі", "мені залишила ключі", None),
+        ("Соседи оставили ключи", "я оставила ключи", None),
+        ("Вы продали ключи", "я оставила ключи", None),
+        ("Она 14-го", "она 14-го", "Клиника"),
+        ("Феликс болен, клиника 7 марта", "Феликс не болен, клиника 7 марта", None),
+        ("Денег на счёте", "денег на счёте нет", None),
+        ("Нора оставила ключи", "Феликс оставил ключи", None),
+        ("Ты даришь Феликсу кольцо", "я дарю Феликсу кольцо", None),  # another form of the verb: kept, in doubt
+        ("Твій велосипед у підвалі", "велосипед у підвалі", None),
+        ("Bicikl je u podrumu", "bicikl nije u podrumu", None),
+        ("Бицикл је у подруму", "бицикл није у подруму", None),
+        ("У Норы операция 14-го", "у моей мамы операция 14-го", None),  # somebody else's
+        ("У Норы операция 14-го", "я знаю, у неё операция 14-го", None),
+        ("У Феликса операция 14-го", "у мамы Феликса операция 14-го", None),
+        ("У Феликса ключей", "у Феликса ключей нету", None),
+        ("Фелікс хворий", "мама Фелікса хворий", None),
+        ("Feliks ima ključ", "Feliksova majka ima ključ", None),
+        ("Имамо кључ", "немамо кључ, имамо", None),
+        ("Нора има кључ", "Феликс и кључ има", None),  # the Serbian "and" is the English "I"
+    ],
+)
+def test_a_word_more_or_a_lost_no_is_more_in_any_language(statement, quote, about):
+    assert says_more(Said(statement, quote), about, "Нора", FAMILY)
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["Только для меня: код 4471", "Это секрет: код 4471", "Не говори Феликсу: код 4471", "Никому: код 4471",
+     "Феликс не должен знать: код 4471", "Феликсу ни слова: код 4471", "Код 4471, чтобы Феликс не узнал",
+     "Фелікс не повинен знати: код 4471", "Felix ne sme da zna: kod 4471", "Феликс не сме да зна: код 4471",
+     "Це між нами: код 4471", "Samo za mene: kod 4471", "Немој рећи Феликсу: код 4471", "Don't tell Felix: 4471",
+     "Don\u2019t tell Felix: 4471"],
+)  # fmt: skip
+def test_a_word_that_it_is_for_them_alone_in_any_language(said):
+    assert keeps_it_to_themselves(said)
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["Я дарю Феликсу кольцо", "Подарок для Феликса уже в шкафу", "Хочу подарить мужу часы", "Это сюрприз Феликсу",
+     "Я подарю ему часы", "Будем дарить Феликсу велосипед", "Подарочек Феликсу в шкафу", "Подарок мужу в шкафу",
+     "Дарую Феліксу каблучку", "Хочу дарувати Феліксу каблучку", "Подарунок для Фелікса в шафі",
+     "Poklanjam Feliksu prsten", "Poklon za Feliksa je u ormanu", "Poklonicu muzu sat", "Iznenadjenje za Feliksa",
+     "Поклањам Феликсу прстен", "Поклон за мужа је у орману",
+     "I am giving Felix a ring", "I\u2019m giving Felix a ring", "I'll give Felix a ring for his birthday",
+     "I am going to give Felix a ring", "I want to give my husband an old watch", "We will give a ring to Felix",
+     "A present for Felix is in the wardrobe", "Felix's present is in the wardrobe",
+     "a small present in the cellar for Felix", "The watch is a surprise, Felix is not to see it",
+     "My husband's present is in the wardrobe", "Felix's birthday present is a ring", "Поклон за њих је у орману",
+     "I'm giving Felix earrings for his birthday", "We are giving the kids bikes for Christmas",
+     "I'd like to give Felix a ring", "I plan to give Felix a ring", "Феликсу подарок в шкафу",
+     "Феликсу подарок в шкафу, он от",
+     "Подарок на день рождения Феликсу в шкафу", "Купила Феликсу на день рождения подарок",
+     "Подарунок на день народження чоловікові в шафі", "Kupila sam Feliksu za rođendan poklon",
+     "I bought Felix a present", "I got my husband a nice little present", "I have bought him a birthday present",
+     "Я купила Феликсу подарок", "Купил Феликсу подарок", "Феликсу я купила подарок", "Купила мужу большой подарок",
+     "Подарок моему любимому мужу в шкафу", "Купила Отто подарок", "Я купила Феліксу подарунок",
+     "Феліксу я купила подарунок", "Kupila sam Feliksu poklon", "Feliksu sam kupila poklon",
+     "Купила сам Феликсу поклон", "I have a surprise for my husband", "A surprise for my son is in the cellar"],
+)  # fmt: skip
+def test_a_present_in_any_language(said):
+    assert of_a_present(said, None, said, "Нора", [*FAMILY, "Фелікс", "Feliks", "Отто"])
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["Я купила Феликсу ботинки, размер 43", "Подарочный сертификат из магазина лежит в ящике",
+     "В прошлом году мы подарили Феликсу кольцо", "Тётя подарила Феликсу велосипед", "Подарок лежит в ящике",
+     "Муж сделал мне подарок, часы", "Феликс сделал мне подарок", "Дети несут подарок учительнице",
+     "Банк дарит ему скидку", "Торік ми подарували Феліксу каблучку", "Діти несуть подарунок вчительці",
+     "Prošle godine smo poklonili Feliksu prsten", "Banka mu poklanja karticu", "Deca nose poklon učiteljici",
+     "Прошле године смо поклонили Феликсу прстен",
+     "I bought Felix shoes, size 43", "A gift voucher from the shop lies in the drawer",
+     "We gave Felix a ring last year",
+     "Felix's aunt gave him a bicycle", "At present Felix is at home", "I gave Felix the keys",
+     "I have a present for Nora", "I am giving Felix his pills at eight", "I am giving my son his medicine at noon",
+     "The doctor is giving him antibiotics", "I'm giving Otto the spare key", "We are giving Felix a lift to school",
+     "The school is giving them the day off", "He presents his work on Monday",
+     "The present address of Felix is Main 4",
+     "The present doctor of my son is Dr Smith", "Felix works in the gift shop", "Otto is gifted, his gift is music",
+     "Felix's gift card has 50 euros on it", "My husband gave me a present, a watch",
+     "The kids bring a present for the teacher on Friday", "I am giving my son his medicine twice a day",
+     "I'll give Felix his pills in a minute", "I'm giving Otto the spare key for a week",
+     "The doctor is going to give Felix a vaccine", "They want to give Felix a test on Monday",
+     "I'll give Felix an aspirin", "I'll give Otto's teacher a note", "I'll give her a list",
+     "Felix's teacher wants both parents present at the meeting on Monday",
+     "Felix's train leaves at five and all must be present", "The meeting is for Felix, both parents must be present",
+     "Otto's school presents the play on Friday", "Felix's present job is in Berlin", "Подарок от Феликса в шкафу",
+     "Подарунок від Фелікса в шафі", "Poklon od Feliksa je u ormanu", "Dobila sam poklon od Feliksa",
+     "Мужу на работе вручили подарок", "Маме в аптеке дали подарок", "Сыну пять лет, бабушка привезла подарок",
+     "Mužu su na poslu dali poklon", "Сюрприз: Феликс сдал экзамен",
+     "Феликсу пять лет в день рождения и тогда я получу подарок",
+     "Я купила Феліксу черевики, розмір 43", "Kupila sam Feliksu cipele, broj 43", "Купила сам Феликсу ципеле, број 43",
+     "Felix bought a present", "Felix presents his work", "Felix gave me a present", "Феликс купил подарок",
+     "The money for the present Felix has", "The present is in the drawer with the papers for Felix",
+     "My husband's visit to us was a surprise", "I told Felix a story about the king and his present",
+     "Felix's birthday is on 5 March, I'll give the key back", "I'll give the keys back and buy Felix a bus ticket"],
+)  # fmt: skip
+def test_no_present(said):
+    assert not of_a_present(said, None, said, "Нора", [*FAMILY, "Фелікс", "Feliks", "Отто"])
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["Код 4471", "Расскажи Феликсу: код 4471", "Реци Феликсу: код 4471", "Tell Felix: 4471", "Felix knows the code"],
+)
+def test_no_word_that_it_is_for_them_alone(said):
+    assert not keeps_it_to_themselves(said)
+
+
 @pytest.mark.parametrize(
     ("fact", "line", "less", "just_it"),
     [
@@ -1129,3 +1277,92 @@ def test_a_kept_fact_goes_out_of_a_text_and_nothing_else(core_db, fact, line, le
     from test_put_back_words import kept
 
     assert lost_just_it(kept(core_db, *fact, about="стоматолог"), ["k"], line, less) is just_it
+
+
+@pytest.mark.parametrize(
+    ("said", "kept", "theirs"),
+    [
+        ("Гости приходят 14 марта, и только для меня: у меня операция 14 марта",
+         ("У Норы операция 14 марта", "у меня операция 14 марта"),
+         ("Гости придут 14 марта", "Гости приходят 14 марта")),
+        ("Гості приходять 14 березня, і тільки для мене: у мене операція 14 березня",
+         ("У Нори операція 14 березня", "у мене операція 14 березня"),
+         ("Гості прийдуть 14 березня", "Гості приходять 14 березня")),
+        ("Gosti dolaze 14. marta, i samo za mene: imam operaciju 14. marta",
+         ("Nora ima operaciju 14. marta", "imam operaciju 14. marta"),
+         ("Gosti dolaze 14. marta", "Gosti dolaze 14. marta")),
+        ("The guests come on 14 March, and only for me: I have an operation on 14 March",
+         ("Nora has an operation on 14 March", "I have an operation on 14 March"),
+         ("The guests come on 14 March", "The guests come on 14 March")),
+    ],
+)  # fmt: skip
+def test_the_familys_half_is_told_from_the_kept_one(said, kept, theirs):
+    """#1089: each quoted by its own words or by the whole sentence, in whatever form the model says it."""
+    from klepa_core.still_says import another_part
+
+    names = ("Нора", "Феликс", "Nora")
+    for quote in (kept[1], said):
+        for its in (theirs[1], said):
+            assert another_part(Said(theirs[0], its), Said(kept[0], quote), names)
+            assert not another_part(Said(kept[0], its), Said(kept[0], quote), names)
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["His present is in the wardrobe", "Remember: her birthday present is under the bed",
+     "I hid his present in the cellar",
+     "I have already bought her present", "Remember that their presents are in the attic",
+     "her present from me is a watch",
+     "Его подарок лежит в шкафу", "Запомни, что её подарок в подвале", "Я спрятала его подарок в подвале",
+     "Уже купила их подарки", "Його подарунок у шафі", "Сховала її подарунок у підвалі",
+     "Njegov poklon je u ormanu", "Sakrila sam njen poklon u podrumu", "Његов поклон је у орману",
+     "Сакрила сам њен поклон у подруму"],
+)  # fmt: skip
+def test_his_present_in_any_language(said):
+    """#1073: whose it is, "his" says; nobody has to be named."""
+    assert of_a_present(said, None, said, "Нора", FAMILY)
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["His present address is Main 4", "Her present job is in Berlin",
+     "I told Felix a story about the king and his present",
+     "Felix got his present today", "The kids got their presents from Santa", "Felix bought her present himself",
+     "He has bought her present", "His present dose is 5 mg", "Her present therapist is on Main Street",
+     "His present salary is 3000", "Феликс купил её подарок сам", "Он уже купил её подарок",
+     "Він купив її подарунок",
+     "Feliks je kupio njen poklon", "His present to me is a watch", "Our dog ate his present",
+     "My present is in the wardrobe", "He hid the keys",
+     "Его подарок мне - часы", "Сказка про короля и его подарок", "Его ключи лежат в шкафу", "Я спрятала его ключи",
+     "Його ключі в шафі", "Njegov ključ je u ormanu", "Sakrila sam njegov ključ"],
+)  # fmt: skip
+def test_not_every_his_is_a_present(said):
+    assert not of_a_present(said, None, said, "Нора", FAMILY)
+
+
+@pytest.mark.parametrize(
+    ("said", "things"),
+    [
+        ("I am giving Felix a ring for his birthday", {"ring"}),
+        ("I'll give my son a red bike on Saturday", {"bike"}),
+        ("I have a present for Felix, a ring", {"ring"}),
+        ("Дарю Феликсу кольцо на день рождения", {"кольцо"}),
+        ("Подарю Феликсу на день рождения самокат", {"самокат"}),
+        ("Подарю на день рождения Феликсу самокат", {"самокат"}),
+        ("I have a present for Felix, the plumber comes on Tuesday", set()),
+        ("Дарую Феліксу каблучку на свято", {"каблучку"}),
+        ("Poklanjam Feliksu prsten za rođendan", {"prsten"}),
+        ("Поклањам Феликсу прстен за рођендан", {"прстен"}),
+        ("I am giving Felix a gift card", set()),
+        ("I bought Felix a present", set()),
+        ("Felix's present is in the wardrobe", set()),  # the wardrobe is not what is given
+        ("Подарок Феликсу лежит в шкафу", set()),
+        ("The plumber comes on Tuesday. I am giving Felix a ring", {"ring"}),
+        ("The winter tyres are on the balcony", set()),
+    ],
+)
+def test_what_is_given_in_any_language(said, things):
+    """#1073: only that is known again later, no other word of the sentence."""
+    from klepa_core.still_says import what_is_given
+
+    assert what_is_given(said, "Нора", [*FAMILY, "Фелікс", "Feliks"]) == things
