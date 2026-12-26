@@ -50,9 +50,10 @@ HELD_BACK = (
     "forget; no: forget with undo, by its item). What is about something else: forget with undo now, so that the "
     "others have it again, and leave it unsaid"
 )
-WITHOUT_ITS_SENTENCE = (  # #1061
-    ", which the others are told without the sentence it stands on: so never say that they read it there, and it tells "
-    "the same only if these words themselves give it away"
+WITHOUT = ", told without its sentence"  # #1061
+WITHOUT_ITS_SENTENCE = (
+    ". “Told without its sentence”: the others do not get the sentence it stands on, so never say that they read it "
+    "there; it tells the same only if these words themselves give it away"
 )
 FREE = "the others have it again: nothing more to do"
 HOLD_MOST = 5  # facts a message may hold back: a letter that asks for more empties no memory, not even for a day
@@ -114,8 +115,6 @@ def look(box: ToolBox, caller: Caller, record: str, said: Said, about: str | Non
         (str(row["key"]), _said(row)) for row in _rows(box, _hidden(box, caller))
         if row["status"] == "hidden" and _is_it(box, _said(row), _called(row), said, about, text) is not False
     ]  # fmt: skip
-    plain = [(key, one) for key, one in found.left if key not in found.aside or not _has_a_number(one)]
-    found.held = _to_hold(box, caller, plain, others)
     return found
 
 
@@ -133,6 +132,18 @@ def _by_its_quote_alone(one: Said, said: Said) -> bool:
 def _has_a_number(one: Said) -> bool:
     """The day of the visit whose room is kept: named, but not held, for the family needs it."""
     return any(ch.isdigit() for ch in one.value or "")
+
+
+def to_hold(box: ToolBox, caller: Caller, found: Found) -> None:
+    """Once theirs is kept: only then is it known which facts the others are told without their sentence. A fact kept
+    from another letter before hides no sentence of this one."""
+    if box.knowledge is None:
+        return
+    found.aside = [
+        str(row["key"]) for row in _rows(box, found.aside) if box.knowledge._told_by_quote(row, None)
+    ]  # fmt: skip
+    plain = [(key, one) for key, one in found.left if key not in found.aside or not _has_a_number(one)]
+    found.held = _to_hold(box, caller, plain, set(box.members.values()) - {caller.person_id})
 
 
 def _to_hold(box: ToolBox, caller: Caller, left: Sequence[Known], others: Collection[str]) -> list[str]:
@@ -159,7 +170,7 @@ def held_back(found: Found, first: str) -> str:
 def listed(found: Found, *, held: bool) -> str:
     """The facts that may tell it, by their items: those held back, or those the family is still told."""
     return "; ".join(
-        f"fact:{key} (“{one.statement}”{WITHOUT_ITS_SENTENCE if key in found.aside else ''})"
+        f"fact:{key} (“{one.statement}”{WITHOUT if key in found.aside else ''})"
         for key, one in found.left if (key in found.held) is held
     )  # fmt: skip
 

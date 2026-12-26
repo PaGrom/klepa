@@ -13,6 +13,7 @@ from test_filing_turn import fb  # noqa: F401  (fb is a fixture)
 from test_kept_out_of_sight import CARD, DAY, FACT, LETTER, MINE, familys, heard, letter, of, run_again
 from test_memory_tools import call, mem, read_as, turn  # noqa: F401  (mem is a fixture box needs)
 from test_plan_tools import NOW, box, rows  # noqa: F401  (a fixture)
+from test_private_leaves_the_thing import ONLY_ME
 from test_reader import extraction_run
 from test_tools import store
 
@@ -233,7 +234,7 @@ def test_a_fact_that_stands_on_the_same_sentence_is_named_as_such(fb):  # noqa: 
     text = "Please go to room 12 and bring your insurance card."
     [_, card] = letter(fb, FACT | {"quote": text}, CARD | {"quote": text}, text=text)
     say = call(fb, "remember", MINE | {"quote": text})["say"]
-    assert f"{card} (“{CARD['statement']}”, which the others are told without the sentence" in say
+    assert f"{card} (“{CARD['statement']}”, told without its sentence)" in say
     assert "never say that they read it there" in say
     call(fb, "forget", {"item": card, "undo": True})
     told = heard(fb, "member", "card")
@@ -255,7 +256,7 @@ def test_a_day_said_in_part_is_asked_about(fb):  # noqa: F811
     day = of("ev-doc", "I am seen on 2027-01-20", text, "visit", "date", None, "2027-01-20")
     say = call(fb, "remember", day | {"private": True})["say"]
     assert "The dentist is in January" in say
-    assert "without the sentence" not in say
+    assert "without its sentence" not in say
 
 
 def test_the_same_call_once_more_holds_it_no_longer(fb):  # noqa: F811
@@ -339,7 +340,7 @@ def test_what_may_be_said_in_another_script_or_with_its_quote_is_asked_about(fb)
     for fact, own in ((veber, name), (gate, code)):
         say = call(fb, "remember", own | {"private": True})["say"]
         assert fact["statement"] in say
-        assert "without the sentence" not in say  # they are told it with its quote
+        assert "without its sentence" not in say  # they are told it with its quote
 
 
 def test_two_facts_of_one_message_hold_five_together(fb):  # noqa: F811
@@ -363,3 +364,21 @@ def test_an_older_paper_holds_nothing(fb):  # noqa: F811
     assert answer["status"] == "older"
     assert "12 photos are needed" in answer["say"]
     assert "12 photos" in heard(fb, "member")
+
+
+def test_kept_from_another_letter_before_it_hides_no_sentence_of_this_one(fb):  # noqa: F811
+    """The review of PR 1063: the others read this one's sentence with the room, so nothing else is said of it."""
+    text = "Please go to room 12 and bring your insurance card."
+    letter(fb, FACT)
+    call(fb, "remember", MINE)
+    store(fb[0].conn, "ev-2", "owner", "second.pdf")
+    read_as(fb[0].conn, "ev-2", text)
+    turn(fb, OWNER, "run-0", "what is in it?", 41)
+    call(fb, "remember", CARD | {"record": "ev-2", "quote": text}, run_id="run-0")
+    turn(fb, OWNER, "run-2", ONLY_ME, 42)
+    answer = call(fb, "remember", MINE | {"record": "ev-2", "quote": text}, run_id="run-2")
+    assert answer["status"] == "same"
+    assert "room 12" in heard(fb, "owner", "card")
+    assert CARD["statement"] in answer["say"]
+    assert "without its sentence" not in answer["say"]
+    assert CARD["statement"] not in heard(fb, "member", "card")  # held

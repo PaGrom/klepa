@@ -1185,7 +1185,9 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         done = Remembered("remembered", done.key, done.version)
     if done.status == "older":  # nothing new is kept, so nothing goes for it
         family_has = found.told + found.again + found.left
-        found = out_of_sight.Found(left=family_has, aside=found.aside)  # nor is anything held
+        found = out_of_sight.Found(left=family_has)  # nor is anything held
+    elif found.left:
+        out_of_sight.to_hold(box, caller, found)
     if found.told:  # once theirs is kept, and before what the message wrote is looked at: now it is a secret
         knowledge.keep_from_others(caller.person_id, [key for key, _ in found.told])
     hid = [key for key, _ in found.told + found.again]
@@ -1233,6 +1235,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             settled = one_space.Settled()  # no secret, wherever the family reads it
         else:
             settled = one_space.settle(box, caller, done.key, [said])
+        answer["say"] += out_of_sight.WITHOUT_ITS_SENTENCE if found.aside else ""
         still = _still_said(box, caller, str(row["id"]), said)  # after it: what it put right does not stand
         answer["say"] += one_space.beside(settled, still, box) + still
     if not caller.background:
