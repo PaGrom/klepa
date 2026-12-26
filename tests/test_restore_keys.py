@@ -40,7 +40,8 @@ def running(make_config, short_dir, tmp_path):
 
 
 def test_the_install_has_two_keys(running):
-    assert load_key(running.cfg.signing_key_path) != load_key(running.cfg.adapter_key_path)
+    same = load_key(running.cfg.signing_key_path) == load_key(running.cfg.adapter_key_path)
+    assert not same
 
 
 def test_what_was_forgotten_after_the_snapshot_stays_forgotten_after_a_restore(running):
@@ -56,8 +57,10 @@ def test_what_was_forgotten_after_the_snapshot_stays_forgotten_after_a_restore(r
     head = conn.execute("SELECT seq, hash FROM privacy_journal ORDER BY seq DESC LIMIT 1").fetchone()
     conn.close()
     ask, said = dialogue(["1", f"{head['seq']} {head['hash'][:8]}", "yes"])
-    key = load_key(cfg.signing_key_path)
-    assert run_cli(cfg, key, folder, ask=ask, say=said.append, agent_loaded=lambda: False, now=T0 + 3600) == 0, said
+    code = run_cli(
+        cfg, load_key(cfg.signing_key_path), folder, ask=ask, say=said.append, agent_loaded=lambda: False, now=T0 + 3600
+    )
+    assert code == 0, said  # apart: a failing line would print the key
     restored = db.connect(cfg.core_db_path)
     assert (status(restored, forgotten), status(restored, back)) == ("hidden", "extracted")
     restored.close()
