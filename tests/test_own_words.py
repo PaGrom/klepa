@@ -70,6 +70,9 @@ def test_any_word_more_is_more(statement, quote, about):
     ("value", "quote", "found"),
     [
         ("2027-05-14", "the clinic, the 14th, 2027", True),  # the month came from elsewhere
+        ("2027-05-14", "the clinic, room 5, on the 14th, 2027", True),  # and so did it here
+        ("2027-05-14", "the clinic, 2027-05-14", False),
+        ("2027-05-14", "in May, the clinic on the 14th, 2027", False),
         ("2027-05-14", "the clinic, 14 May 2027", False),
         ("2027-05-14", "the clinic, 14.05.2027", False),
         ("2027-05-05", "the clinic, the 5th, 2027", True),  # one 5 is not a day and a month

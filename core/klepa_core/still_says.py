@@ -158,12 +158,11 @@ def says_more(fact: Said, about: str | None, speaker: str, names: Collection[str
     field is not looked at, for nobody is shown it."""
     said = _exact(fact.quote)
     known = said.keys() | own_words("links")
-    if own_words("me") & said.keys():
-        known |= own_words("you")
-        names_said = [name for name in names if name == speaker or any(called(word, name) for word in said.values())]
-    else:
-        names_said = [name for name in names if any(called(word, name) for word in said.values())]
-    known |= _months_in_words(fact.quote)
+    mine = bool(own_words("me") & said.keys())
+    known |= _months_in_words(fact.quote) | (own_words("you") if mine else set())
+    names_said = [
+        name for name in names if (mine and name == speaker) or any(called(word, name) for word in said.values())
+    ]
     told = _exact(f"{fact.statement}\n{about or ''}")
     if any(low not in known and not any(called(word, name) for name in names_said) for low, word in told.items()):
         return True
@@ -191,15 +190,14 @@ def _months_in_words(quote: str) -> set[str]:
 
 
 def _month_said(value: str, quote: str) -> bool:
-    """The month of a date stands in the quote, by its name or in numbers. `_backs` lets one pass that is not there."""
+    """The month of a date stands in the quote, by its name or as a number beside the day. `_backs` lets one pass that
+    does not."""
     parts = date_parts(value.strip())
     if parts is None or parts[1] is None:  # a day of every month
         return True
     month, day = parts[1], parts[2]
     beside, named = _months_of(quote, day)
-    if month in beside | named:
-        return True
-    return str(month) in _numbers(quote) and month != day
+    return month in beside | named
 
 
 def keeps_it_to_themselves(said: str) -> bool:
