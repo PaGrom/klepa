@@ -351,7 +351,11 @@ def _a_present(sentence: str, another: Collection[str]) -> tuple[int, int] | Non
         to = [at for at in range(max(gift + 1, person - 3), person) if low[at] in own_words("to")]
         if to:
             return to[0] - gift <= 4
-        return person in whom and low[person - 1] not in own_words("from") and -1 <= person - gift <= 2
+        return (
+            person in whom
+            and not own_words("from") & set(low[max(0, person - 1) : person])
+            and -1 <= person - gift <= 2
+        )
 
     for at, word in enumerate(low):
         for person in sorted(persons):
@@ -363,7 +367,6 @@ def _a_present(sentence: str, another: Collection[str]) -> tuple[int, int] | Non
         start = re.escape(phrase.removesuffix("\u2026").strip())
         if (found := re.search(rf"(?<!\w){start}(?!\w)", sentence, flags=re.I)) is None:
             continue
-        after = [at for at in range(len(words)) if words[at].start() >= found.end()]
         after = [at for at in range(len(words)) if words[at].start() >= found.end()]
         thing = {at - 1 for at in after if low[at] in own_words("a")}  # where "a" thing follows
         if (
