@@ -2045,6 +2045,7 @@ flowchart TD
 | A member's chat with Klepa's tab, or another topic of it | `agent:m<k>:telegram:direct:<chat>`, `…:thread:<chat>:<topic>` |
 | A reminder's words | `agent:m<k>:klepa-say:<host message>`: the recipient's agent |
 | A reader's background job | `agent:main:klepa-job:<host message>` |
+| A run that reads a page behind a link | `agent:main:klepa-link:<host message>` |
 | The gate's probes | `agent:main:klepa-probe:<hex>`; the model probe `agent:m<k>:klepa-modelprobe:<hex>` |
 | A chat with no member's agent | `agent:main:telegram:direct:<chat>`, as before |
 
@@ -3476,6 +3477,7 @@ sequenceDiagram
   - The written summaries and the bill messages read open items alone and need none of it. Code: `settled_*` in `klepa_core/periods.py`.
 - `klepa__ask_payment` and `klepa__say_filed` (bills PR 2a): a record's filing turn alone, with `matters`, `matter`, `plan` and `done`: one question about a payment the record shows, and the turn's own line of what it filed. Below under Filing documents.
 - `klepa__write_nudge` (bills PR 2b): a morning's bill nudge's turn alone, and its only tool: the message, with every listed bill's id once. Below under Bill nudges.
+- `klepa__link_text` (#737): the only tool of a run that reads a page behind a link, and of nobody else. Below under Links.
 - `klepa__drop_note_lines` (#627): a look's turn alone, and its only tool: the lines of a member's notes that state a forgotten thing. Below under Forgetting a thing.
 - `klepa__workflows` (stage 5) proposes, lists, offers, runs and rolls back the procedures the family teaches; `klepa__offer_workflow` is an extraction's alone, to offer one for its record. Below under Workflows.
 - `klepa__remember`, `klepa__learn_habit`, `klepa__recall`, `klepa__forget` (stage 3a) are Klepa's memory, below under Memory; `klepa__search` also returns the remembered facts that match its words, before the records.
@@ -3552,7 +3554,7 @@ What this does not stop is in the [security model](#security-model).
 
 Code: `klepa_core/links/`, `_links` in `klepa_core/app.py`, `at_home` in `klepa_core/host/egress.py`, `_links` in `klepa_core/host/intake.py`, `klepa_core/modules/builtin.py` (#737).
 
-**Not in use yet: nobody can be given it.** These are the first parts of Klepa saying what is behind a link a person sent her: whose links are known, which one is meant, and one look at its page. What the page says goes nowhere yet: no model reads it, and the person is told nothing.
+**Not in use yet: nobody can be given it.** These are the first parts of Klepa saying what is behind a link a person sent her: whose links are known, which one is meant, one look at its page, and a run of the model that reads it. What it says of the page goes nowhere yet: Core checks it and drops it, and the person is told nothing.
 
 **Whose links Core knows.** For a person who has the entry `links` ([Modules](#modules)), the inbound journal keeps the addresses of their message with it: the first three, as Telegram marks them in the text or caption, also those behind words. They come from Telegram's own copy of the message, which OpenClaw has for a moment. That there is no link is written down too, and nothing at all when that copy could not be read, a file was too large, or OpenClaw made one message of several (forwards, a long text Telegram split): then Core says it knows none, and never takes another link for it. One case is left open: an album that OpenClaw hands over in two parts, with links in the captions of both, may count a link of the one with the other. Whether the message answers another is kept beside it. For everybody else the journal is as it was.
 
@@ -3583,13 +3585,15 @@ flowchart TD
     L --> N["the lane: one look at a time, begun at once"]
     N --> P{paused, the entry taken away,<br/>or a minute gone by?}
     P -->|yes| E[ended without a look]
-    P -->|no| O[one look, as below] --> E2[ended: how is written down]
+    P -->|no| O[one look, as below]
+    O -->|it did not open| E2[ended: how is written down]
+    O -->|a page| RD[read, as below] --> E2
 ```
 
 - **The numbers** follow the message as it was sent: a photo's caption and a text that came with it count together, a repeat counts again, and a bare name like `readme.md` does not count beside a full address. If the links of any part are not known, no number means anything.
 - **Whose links.** Of the person's own message, one they forwarded too. Of a message they answer, as it is now, if they changed it since. A reply to a message of Klepa's lends no link.
 - **The last look's link** is meant only while no newer message of theirs has a link, or has links Core does not know: after a link that was refused, "how much is it?" is not about the one before.
-- **After a restart** a look that was open is not begun again; the row ends as `stopped`.
+- **After a restart** a look that was open, or a page that was being read, is not begun again; the row ends as `stopped`.
 - **What is kept** (`link_look`, schema 60): who, the message, the number, when, how it ended, for 30 days. The question goes when the look has ended, the address after a day (the lane clears them every hour). A snapshot holds the addresses of its day for as long as it is kept, up to a year, those only asked about too.
 
 **One look:**
@@ -3622,7 +3626,44 @@ sequenceDiagram
 - **A link made for one person or one use** is refused: to open it may confirm, join, pay or unsubscribe. The rule looks for words (`reset`, `verify`, `invite`, `unsubscribe`), for known invitation hosts and for long random parts. It cannot know them all: the words are English but for a dozen, and a one-time link with a short plain address passes. It also refuses some ordinary pages, 34 of 1,441 public addresses it was measured on.
 - **What the site learns:** the address, the home's internet address and the time, as when somebody at home taps the link, and the name `Klepa`. It gets no cookie, no referrer and no language. The marks a share adds (`utm_source`, `igsh`, `fbclid`, the `s` and `t` of X) are taken off first.
 - **Limits:** 2 MB as sent and 4 MB unpacked, of which what came in time is read; HTML only. Posts on X, TikTok and Reddit are asked for at the site's own address for embedding, which answers in JSON. No script runs.
-- **What is kept of a page:** nothing. Its words are in memory. `event_log` gets how a look ended, how long it took, and a short hash of the host, against which a guess can be checked, for 30 days. Without a working sandbox nothing is opened.
+- **What is kept of a page:** nothing in Core. Its words are in memory until its reader is done. `event_log` gets how a look ended, how long it took, and a short hash of the host, against which a guess can be checked, for 30 days. Without a working sandbox nothing is opened.
+
+**The page is read** by a run of its own (`links/reader.py`, `links/sentence.py`), one page at a time, beside the background readings.
+
+```mermaid
+sequenceDiagram
+    participant D as Desk (links/desk.py)
+    participant R as Reader's lane (links/reader.py)
+    participant G as Gateway, agent main
+    participant M as Model
+    D->>R: the page and the question, in memory
+    Note over R: only the site's name on it: "nothing", no run
+    R->>R: waits until the turn that asked is over, 10 minutes at most
+    R->>R: paused? the entry taken away? the members' names known?
+    R->>G: a job on a session of its own, 60 seconds
+    G->>M: # Klepa link, and the page between Core's marks
+    M->>G: link_text(text)
+    G->>R: signed, and any other tool is refused
+    R->>R: checks the text, or refuses it as too long
+    R->>D: how it ended, and the text, which goes nowhere yet
+    G-->>R: the run is over
+    R->>G: purge the session, no copy kept
+```
+
+A page is written by a stranger, and the model may do whatever it says. So nothing rests on the model saying no:
+
+| What a page may try | What stops it |
+|---|---|
+| Have a tool called | The plugin lets the run call `klepa__link_text` alone, not OpenClaw's own tools either, and Core refuses every other tool to such a run before it looks at the parameters |
+| Learn something of the family | The run is on `main`: no notes, no history, no names. It sees the site's name, the title, the description, the first words, and the person's question, which may hold a name |
+| Pass for Klepa's words | It stands between marks in `⟦ ⟧`, which are taken out of the page and the question |
+| Put a link, a number to call, a @name or a command before the person | Core takes them out: every address, bare name of a site, tag, command and number of 7 or more digits becomes `…`, with up to three signs between its digits. Hours with a colon, sizes (`120×80×35`) and a row of numbers stay; a price with cents may be taken for such a number, so the run is told to leave the cents out |
+| Speak to the person by their name | The plugin puts real names in the place of stand-ins, so Core takes out every last name and username of the family that is neither in the page nor in the question |
+
+- **The text** is one paragraph of at most 200 characters, 600 with a question. A longer one is refused, and the run may say it shorter. An empty one means that the page says nothing of itself (a sign-in form, a check for robots).
+- **What is left of it.** The page is in nobody's table. The gateway has it in the run's session, which is purged once the run is over: no compressed copy stays, as one does of every other deleted session (#702). Bytes may stay in the free pages and the write-ahead log of its database until they are written over, and the page's single words in the index of its transcript search until OpenClaw merges that. After a restart of Core the sessions left over are purged, tried before the first new run; one that does not go is tried again, at last once an hour, and holds nothing up. While `link_look` has no row, the lane asks the gateway nothing.
+- **Without a text** after 60 seconds, or when the gateway does not take the job, the look ends as `busy`; caught by a pause as `paused`.
+- **What stays open:** a page can still get one wrong sentence through.
 
 ## Modules
 

@@ -67,7 +67,7 @@ from .host.runtime import OPENCLAW_VERSION, HostRuntimeError, Runtime, adapter_s
 from .host.skipped import Skipped
 from .host.supervisor import Expectations, GatewayControl, GatewayState, GatewayUnknown, HostTiming, Supervisor
 from .host.tools import ToolBox
-from .host.turns import TurnRegistry
+from .host.turns import TurnRegistry, link_key
 from .host.voice import ReminderVoice
 from .host.websearch import WebSearches
 from .host.workspaces import Workspaces
@@ -77,6 +77,8 @@ from .knowledge import Knowledge
 from .links.asked import AskedLinks
 from .links.desk import LinkDesk
 from .links.desk import forget_old as forget_old_looks
+from .links.reader import RUN_SECONDS as LINK_RUN_SECONDS
+from .links.reader import LinkReader
 from .modules import link, mailserver
 from .modules.builtin import LINKS
 from .modules.desk import ModuleDesk, forbidden_hosts
@@ -755,7 +757,8 @@ def _modules(
         host.adapter.intake.claim = hub.linking.claim
     loops: list[tuple[str, Loop]] = [("modules", hub.run)]
     if host.adapter.intake is not None:
-        loops.append(("links", _links(cfg, conn, host, store, hub, host.adapter.intake, events).run))
+        looks, reads = _links(cfg, conn, host, store, hub, host.adapter.intake, events)
+        loops += [("links", looks.run), ("link_reader", reads.run)]
     if bot is not None:
         desk = ModuleDesk(cfg, store, bot, events)
         desk.on_drop, bot.on_module = hub.drop, desk.pressed
@@ -771,25 +774,83 @@ def _links(
     hub: ModuleHub,
     intake: ChannelIntake,
     events: EventLog,
-) -> LinkDesk:
-    """#737: the links of who has the entry are kept with their messages, and looked at when a turn of theirs asks."""
+) -> tuple[LinkDesk, LinkReader]:
+    """#737: the links of who has the entry are kept with their messages, and looked at when a turn of theirs asks;
+    what a look brings is read by a run of its own."""
+    adapter = host.adapter
     people = {member.telegram_id: member.person_id for member in cfg.members}
 
     def has(person_id: str) -> bool:
         return LINKS.id in store.builtins_of(person_id)
 
+    def paused() -> bool:
+        return host.supervisor.paused
+
+    def names() -> set[str] | None:
+        """The members' last names and usernames, of who left and of before too: what the plugin puts in the place of
+        a stand-in. None until every member was read."""
+        table = adapter.masks.table()
+        if table is None:
+            return None
+        found = [name for row in table for name in (row["last_name"], row["username"])]
+        found += [name for row in table for name in (*row["last_names"], *row["usernames"])]
+        return {name for name in found if name}
+
+    async def delete_one(key: str) -> bool:
+        _, gone = await delete_links(lambda listed: listed == key)
+        return gone
+
+    async def delete_left(mine: Collection[str]) -> tuple[list[int], bool]:
+        return await delete_links(lambda listed: listed not in mine)
+
+    async def delete_links(takes: Callable[[str], bool]) -> tuple[list[int], bool]:
+        return await asyncio.to_thread(sessions.delete_links, _session_call(cfg), reference.layout_of(cfg), takes)
+
+    def boot() -> str | None:
+        return adapter.boots.boot_id
+
     intake.keeps_links = lambda sender: has(people.get(sender, ""))
+    reader = LinkReader(
+        conn,
+        host.queue,
+        JobLauncher(
+            adapter.turns, host.queue, _agent_rpc(cfg), boot, events, key=link_key, seconds=int(LINK_RUN_SECONDS)
+        ),
+        delete_one,
+        delete_left,
+        _open_to_jobs(host),
+        events,
+        has=has,
+        paused=paused,
+        boot=boot,
+        names=names,
+        ended=lambda look_id, ending, text: desk.ended(look_id, ending, text),
+    )
     desk = LinkDesk(
         conn,
         AskedLinks(conn, intake.journal, time.time),
         events,
         members=people,
         has=has,
-        paused=lambda: host.supervisor.paused,
+        paused=paused,
         forbidden=forbidden_hosts(cfg),
+        read=reader.take,
     )
     hub.builtins[f"{LINKS.id}_look"] = desk.ask
-    return desk
+    host.queue.link_text, adapter.turns.is_link = reader.text, reader.is_turn
+    adapter.links = host.tools.links = reader
+    return desk, reader
+
+
+def _open_to_jobs(host: HostParts) -> Callable[[], bool]:
+    """Whether a job of a lane of its own may start: beside the reader's, and beside people's turns."""
+
+    def ready() -> bool:
+        gate = host.supervisor.channel
+        open_ = host.supervisor.state is GatewayState.RUNNING and gate is not None and gate.is_open
+        return open_ and not host.queue.held(None)
+
+    return ready
 
 
 ZONE_CHECK_SECONDS = 300.0
@@ -1013,20 +1074,15 @@ def _voice(
     """2026-12-18: each reminder message in the model's words, written by a turn as it fires, beside the
     reader's units; while the gate is shut or Core holds the host, the template goes at once."""
     assert cfg.host is not None
-    supervisor, adapter = host.supervisor, host.adapter
+    adapter = host.adapter
     layout = reference.layout_of(cfg)
-
-    def ready() -> bool:
-        gate = supervisor.channel
-        open_ = supervisor.state is GatewayState.RUNNING and gate is not None and gate.is_open
-        return open_ and not host.queue.held(None)
 
     async def delete(key: str) -> bool:
         return await asyncio.to_thread(sessions.delete_one, _session_call(cfg), layout, key)
 
     key = adapter.turns.say_key  # #494: on the recipient's agent
     launch = JobLauncher(adapter.turns, host.queue, _agent_rpc(cfg), lambda: adapter.boots.boot_id, events, key=key)
-    voice = ReminderVoice(conn, host.queue, reminders, launch, delete, ready, events, key=key)
+    voice = ReminderVoice(conn, host.queue, reminders, launch, delete, _open_to_jobs(host), events, key=key)
     reminders.words, reminders.words_wake = True, voice.wake.set
     host.queue.reminder_text, adapter.voice = reminders.words_text, voice
     return voice

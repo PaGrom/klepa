@@ -49,6 +49,7 @@ class LinkDesk:
         has: Callable[[str], bool],
         paused: Callable[[], bool],
         forbidden: Collection[str],
+        read: Callable[[int, str, int, Look, str | None], None],
         look: Callable[..., Awaitable[Look]] = look,
         clock: Callable[[], float] = time.time,
     ) -> None:
@@ -57,9 +58,13 @@ class LinkDesk:
         self.has = has  # may this person have links looked at now?
         self.paused = paused
         self.forbidden = forbidden
+        self.read = read  # LinkReader.take: the look, the person, the message that asked, the page, the question
         self.look = look
         self.clock = clock
         self._wake = asyncio.Event()
+        self._started = False
+        self._unwritten: tuple[int, str] | None = None  # an end that the database did not take
+        self._last = 0  # the last look begun: a row stays open while its page is read
 
     def ask(self, person_id: str, chat_id: int, row_id: int, args: dict[str, Any]) -> str:
         """Takes the link for a look, once for a message and link; ToolRefused when there will be none."""
@@ -107,31 +112,48 @@ class LinkDesk:
 
     async def run(self, stop: asyncio.Event) -> None:
         """One look at a time, the oldest first. What was open when Core stopped is not looked at again."""
-        self.conn.execute(
-            "UPDATE link_look SET ending = 'stopped', ended_at = ?, question = NULL WHERE ended_at IS NULL",
-            (self.clock(),),
-        )
+        if not self._started:  # not when an error starts the loop anew: a page may be with its reader
+            self.conn.execute(
+                "UPDATE link_look SET ending = 'stopped', ended_at = ?, question = NULL WHERE ended_at IS NULL",
+                (self.clock(),),
+            )
+            self._started = True
+        if self._unwritten is not None:
+            self._write(*self._unwritten)
         while not stop.is_set():
             self._wake.clear()
             forget_addresses(self.conn, now=self.clock())
             while not stop.is_set() and (row := self._next()) is not None:
-                ending = await until_stopped(stop, self._look(row))
-                if ending is None:  # Core stops: its next start ends the row
+                self._last = int(row["id"])
+                seen = await until_stopped(stop, self._look(row))
+                if seen is None:  # Core stops: its next start ends the row
                     return
-                self.conn.execute(
-                    "UPDATE link_look SET ending = ?, ended_at = ?, question = NULL WHERE id = ?",
-                    (ending, self.clock(), row["id"]),
-                )
+                if isinstance(seen, str):
+                    self._write(self._last, seen)
+                else:
+                    self.read(self._last, row["person_id"], row["host_message_id"], seen, row["question"])
             await wake_or_stop(self._wake, stop, FORGET_EVERY)
 
     def _next(self) -> sqlite3.Row | None:
         row: sqlite3.Row | None = self.conn.execute(
-            "SELECT * FROM link_look WHERE ended_at IS NULL ORDER BY id LIMIT 1"
+            "SELECT * FROM link_look WHERE ended_at IS NULL AND id > ? ORDER BY id LIMIT 1", (self._last,)
         ).fetchone()
         return row
 
-    async def _look(self, row: sqlite3.Row) -> str:
-        """How it ended. What the page says goes no further yet: that is the next part of #737."""
+    def _write(self, look_id: int, ending: str) -> None:
+        self._unwritten = (look_id, ending)
+        self.ended(look_id, ending, "")
+        self._unwritten = None
+
+    def ended(self, look_id: int, ending: str, text: str) -> None:
+        """A look is over, once. `text`, what the page says, goes no further yet: that is the next part of #737."""
+        self.conn.execute(
+            "UPDATE link_look SET ending = ?, ended_at = ?, question = NULL WHERE id = ? AND ended_at IS NULL",
+            (ending, self.clock(), look_id),
+        )
+
+    async def _look(self, row: sqlite3.Row) -> str | Look:
+        """The page, or how it ended without one."""
         if self.paused():
             return "paused"
         if not self.has(str(row["person_id"])):
@@ -145,7 +167,7 @@ class LinkDesk:
         except Exception as exc:  # one look must not end the lane; and never its words, which may hold the address
             log.warning("a look at a link failed: %s", type(exc).__name__)
             return "failed"
-        return seen.ending
+        return seen if seen.ending == "ok" else seen.ending
 
 
 def forget_addresses(conn: sqlite3.Connection, *, now: float) -> None:
