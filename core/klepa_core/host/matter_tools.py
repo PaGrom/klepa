@@ -2224,6 +2224,9 @@ def _changed(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             matters.named_by_person(box.conn, item, box.clock())
 
 
+_HOW_AGAIN = "how it comes again for "
+
+
 def _days_of(box: ToolBox, item: int) -> dict[str, Any]:
     """The days an item stands on, its repeat, the days its open bills are due, and when each person hears of it next
     and how that comes again."""
@@ -2246,7 +2249,7 @@ def _days_of(box: ToolBox, item: int) -> dict[str, Any]:
             days.setdefault(f"reminders of {who}", []).append(str(reminders.moment(moment)["date"]))
             if reminder["until_done"]:
                 comes = _again_as_given(reminder["again_every"], reminder["again_times"])
-                days.setdefault(f"how it comes again for {who}", []).append(comes)
+                days.setdefault(f"{_HOW_AGAIN}{who}", []).append(comes)
     return days
 
 
@@ -2255,9 +2258,15 @@ def _days_moved(was: Mapping[str, Any], now: Mapping[str, Any], answer: Mapping[
     in the turn that read one the person is to hear the old day and the new one, and can object. What only came in
     addition moved nothing."""
     moved: dict[str, Any] = {}
-    for name in was:
-        old, new = was[name], now.get(name, [] if isinstance(was[name], list) else None)
-        if any(old.count(one) > new.count(one) for one in old) if isinstance(old, list) else old != new:
+    for name, old in was.items():
+        new = now.get(name, [] if isinstance(old, list) else None)
+        if isinstance(old, list):
+            changed = any(old.count(one) > new.count(one) for one in old)
+            if name.startswith(_HOW_AGAIN):  # one that is gone is among the days already
+                changed = changed and any(new.count(one) > old.count(one) for one in new)
+        else:
+            changed = old != new
+        if changed:
             moved[name] = {"was": old, "now": new}
     return {"days_moved": moved, "say": f"{answer.get('say', '')}{SAY_BOTH_DAYS}"} if moved else {}
 
