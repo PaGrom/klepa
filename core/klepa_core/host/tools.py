@@ -1816,7 +1816,9 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         elif undo:
             knowledge.restore(caller.spaces, caller.person_id, params["item"], own=own)
         else:
-            asked = kind == "fact" and key in held.back(box.conn, box.clock(), keeper=caller.person_id)
+            asked = (
+                kind == "fact" and not kept_back and key in held.back(box.conn, box.clock(), keeper=caller.person_id)
+            )
             knowledge.forget(caller.spaces, caller.person_id, params["item"])
             if asked:  # it tells what they keep to themselves: kept from the others, not forgotten for them too
                 knowledge.keep_instead(caller.person_id, [key])

@@ -129,6 +129,21 @@ def test_a_held_fact_forgotten_is_kept_from_the_others(fb, tmp_path, run):  # no
     assert concerned() == [("m2", "owner")]
 
 
+def test_after_the_yes_it_can_be_forgotten_for_them_too(fb, tmp_path):  # noqa: F811
+    """The hold still counts for a day: a second forget, meant for their own notes as well, was kept again."""
+    [photos] = letter(fb, PHOTOS)
+    concerned = looked_through(fb, tmp_path)
+    call(fb, "remember", MINE)
+    turn(fb, OWNER, "run-2", "Yes, forget it", 30)
+    later(fb, 60)
+    call(fb, "forget", {"item": photos}, run_id="run-2")
+    assert concerned() == [("m2", "owner")]
+    turn(fb, OWNER, "run-3", "forget the photos altogether, for me too", 31)
+    later(fb, 120)
+    call(fb, "forget", {"item": photos}, run_id="run-3")
+    assert concerned() == [("m1", "owner"), ("m2", "owner")]
+
+
 def test_what_was_never_held_is_forgotten_for_everybody(fb, tmp_path):  # noqa: F811
     [_, card] = letter(fb, PHOTOS, CARD)
     concerned = looked_through(fb, tmp_path)
