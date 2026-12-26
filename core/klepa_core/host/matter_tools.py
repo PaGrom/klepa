@@ -51,7 +51,7 @@ from ..reminders import (
     past_end,
     set_at_once,
 )
-from ..still_says import only_without_it, only_without_one_of
+from ..still_says import lost_just_it, only_without_it
 from ..week import taken_off
 from . import one_space, out_of_sight, tools
 from .messages import session_start
@@ -3224,7 +3224,7 @@ def _saved_stays(box: ToolBox, caller: Caller, old: str, new: str | None) -> Non
     hidden = out_of_sight.hidden_by_word(box, caller)
 
     def less(line: str, now: str) -> bool:
-        return bool(hidden) and _only_less(line, now) and only_without_one_of(box.conn, hidden, line, now)
+        return bool(hidden) and _only_less(line, now) and lost_just_it(box.conn, hidden, line, now)
 
     if (line := _left_out(old, new, less)) is not None:
         raise ToolRefused(

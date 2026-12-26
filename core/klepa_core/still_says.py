@@ -337,43 +337,72 @@ def only_without_it(conn: sqlite3.Connection, person: str, before: str, after: s
 
 
 def only_without_one_of(conn: sqlite3.Connection, keys: Collection[str], before: str, after: str) -> bool:
-    """The same of these facts of the family's, hidden now or not; and nothing may be left when all of it was one."""
+    """The same of these facts of the family's, hidden now or not."""
+    return _only_one_gone(_of(conn, keys), before, after)
+
+
+def _of(conn: sqlite3.Connection, keys: Collection[str]) -> list[sqlite3.Row]:
     marks = ", ".join("?" * len(keys))
-    theirs = conn.execute(f"{_FACT} WHERE f.key IN ({marks}) AND f.superseded_by IS NULL", tuple(keys))
-    return _only_one_gone(theirs.fetchall(), before, after, whole=True)
+    return conn.execute(f"{_FACT} WHERE f.key IN ({marks}) AND f.superseded_by IS NULL", tuple(keys)).fetchall()
 
 
-def _only_one_gone(facts: Sequence[sqlite3.Row], before: str, after: str, *, whole: bool = False) -> bool:
-    """No word is new or moved, and each stretch that is gone holds the value of one of the facts, or its quote when
-    there is none, and is that fact's words, but for the name of what it is about."""
+def lost_just_it(conn: sqlite3.Connection, keys: Collection[str], before: str, after: str) -> bool:
+    """Whether a line has lost one of these facts and nothing else, for a text a letter may want changed (#1071). A
+    short number may be anything's: "room 12" may go, and not "12 drops", "12 500 euro" or a bare "12". All of the line
+    may have been it."""
     old, new = (_WORD.findall(normalize(text)) for text in (before, after))
-    gone: list[list[str]] = []
-    rest, stood = iter(new), True
-    ahead = next(rest, None)
-    for word in old:
-        if word == ahead:
-            ahead, stood = next(rest, None), True
-            continue
-        if stood:
-            gone.append([])
-        gone[-1].append(word)
-        stood = False
-    if ahead is not None or not gone or not (new or whole):
+    stretches = _gone(old, new)
+    return bool(stretches) and any(
+        all(_is_the_fact(old, first, end, row) for first, end in stretches or ()) for row in _of(conn, keys)
+    )
+
+
+def _is_the_fact(line: Sequence[str], first: int, end: int, row: sqlite3.Row) -> bool:
+    """The words from `first` to before `end` hold the whole value beside a word that names it, and are made of what the
+    fact itself says; no number goes on outside them."""
+    fact, gone = Said(*row[:5]), line[first:end]
+    core = _WORD.findall(normalize(fact.quote if fact.value is None else fact.value))
+    if not core or not any(list(gone[at : at + len(core)]) == core for at in range(len(gone) - len(core) + 1)):
         return False
-    for row in facts:
-        fact = Said(*row[:5])
-        if not _says(before, fact, linked=True) or _says(after, fact, linked=True):
-            continue
-        its = {one for text in (fact.statement, fact.quote, fact.value or "") for one in _forms(text)}
-        its -= _forms(row["about"])
-        core = _forms(fact.value or fact.quote)
-        if all(
-            any(_forms(word) <= core for word in stretch)
-            and all(word in day_glue() or _forms(word) <= its for word in stretch)
-            for stretch in gone
-        ):
-            return True
-    return False
+    numbers = {word for word in core if any(ch.isdigit() for ch in word)}
+    outside = [line[at] for at in (first - 1, end) if 0 <= at < len(line)]
+    if numbers and any(ch.isdigit() for word in outside for ch in word):
+        return False  # "12" of "12 500", or of a telephone number
+    names = _beside(fact.quote, numbers) | _beside(fact.statement, numbers) if numbers else naming_words(fact.statement)
+    names |= set(_WORD.findall(normalize((fact.kind or "").partition(":")[2])))
+    rest = [word for word in gone if word not in core]
+    telling = sum(ch.isdigit() for word in core for ch in word) >= TELLING_DIGITS or len(core) > 1
+    if not telling and not any(_same_word(word, name) for word in rest for name in names):
+        return False
+    its = {form for text in (fact.statement, " ".join(names)) for form in _forms(text)} - _forms(row["about"])
+    return all(word in day_glue() or _forms(word) <= its for word in rest)
+
+
+def _gone(old: Sequence[str], new: Sequence[str]) -> list[tuple[int, int]] | None:
+    """The stretches of the old words that the new ones lack, from and to; None when a word is new or moved."""
+    found: list[tuple[int, int]] = []
+    rest = iter(new)
+    ahead = next(rest, None)
+    for at, word in enumerate(old):
+        if word == ahead:
+            ahead = next(rest, None)
+        elif found and found[-1][1] == at:
+            found[-1] = (found[-1][0], at + 1)
+        else:
+            found.append((at, at + 1))
+    return found if ahead is None else None
+
+
+def _only_one_gone(facts: Sequence[sqlite3.Row], before: str, after: str) -> bool:
+    """No word is new or moved, something is left, and all that is gone is one of the facts, which the new text does
+    not say any more."""
+    old, new = (_WORD.findall(normalize(text)) for text in (before, after))
+    gone = _gone(old, new)
+    return bool(gone and new) and any(
+        not _says(after, Said(*row[:5]), linked=True)
+        and all(_is_the_fact(old, first, end, row) for first, end in gone or ())
+        for row in facts
+    )
 
 
 def _forms(text: str) -> set[str]:

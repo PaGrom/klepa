@@ -119,8 +119,71 @@ def test_nor_once_the_answers_are_gone(fb, visit):  # noqa: F811
         call(fb, "plan", {"id": item, "text": VISIT["text"]}, run_id="run-2")
 
 
-def test_nor_by_another_member(fb, visit):  # noqa: F811
+def hide_again(fb, run, message):  # noqa: F811
+    turn(fb, OWNER, run, ONLY_ME, message)
+    call(fb, "remember", MINE, run_id=run)
+
+
+@pytest.mark.parametrize("text_back", [True, False])
+def test_nor_once_it_is_kept_from_them_again(fb, visit, text_back):  # noqa: F811
+    """An undo of before opens nothing: the family does not have it now."""
     item, shared = visit
+    back(fb, shared)
+    if text_back:
+        call(fb, "plan", {"id": item, "text": VISIT["text"]}, run_id="run-2")
+    hide_again(fb, "run-3", 12)
+    if text_back:
+        call(fb, "plan", {"id": item, "text": WITHOUT}, run_id="run-3")
+    turn(fb, OWNER, "run-4", "what does the letter say?", 13)
+    with pytest.raises(ToolRefused, match=SET_ANEW):
+        call(fb, "plan", {"id": item, "text": VISIT["text"]}, run_id="run-4")
+    assert said(fb)[0][0] == WITHOUT
+
+
+def test_nor_once_it_is_forgotten(fb, visit):  # noqa: F811
+    item, shared = visit
+    back(fb, shared)
+    turn(fb, OWNER, "run-3", "forget the room", 12)
+    call(fb, "forget", {"item": shared}, run_id="run-3")
+    turn(fb, OWNER, "run-4", "what does the letter say?", 13)
+    with pytest.raises(ToolRefused, match=SET_ANEW):
+        call(fb, "plan", {"id": item, "text": VISIT["text"]}, run_id="run-4")
+
+
+def test_nor_when_they_did_not_ask_for_it_back(fb, visit):  # noqa: F811
+    """A letter may have the model put it back; new words for Member then want the press, as ever."""
+    item, shared = visit
+    back(fb, shared, words="what does the letter say?")
+    with pytest.raises(ToolRefused, match=SET_ANEW):
+        call(fb, "plan", {"id": item, "text": VISIT["text"]}, run_id="run-2")
+
+
+@pytest.mark.parametrize("asked", [True, False])
+def test_a_bills_text_for_the_other_ones_mornings_too(fb, asked):  # noqa: F811
+    """A household bill reminds the owner each morning by its text; Member keeps the room from them."""
+    [shared] = letter(fb, FACT, sender="member")
+    monthly = {"kind": "due", "nudge": True, "repeat": {"kind": "monthly", "day": 20}, "date": "2027-01-20"}
+    turn(fb, OWNER, "made", "a bill", 8)
+    call(fb, "matter", {"title": "House bills"}, run_id="made")
+    item = call(fb, "plan", monthly | {"text": VISIT["text"], "matter": "m1"}, run_id="made")["id"]
+    turn(fb, MEMBER, "run-m", ONLY_ME, 20)
+    call(fb, "get", {"id": "ev-doc"}, run_id="run-m")
+    call(fb, "remember", MINE, run_id="run-m")
+    call(fb, "plan", {"id": item, "text": WITHOUT}, run_id="run-m")
+    turn(fb, MEMBER, "run-n", "Put it back" if asked else "what does the letter say?", 21)
+    call(fb, "forget", {"item": shared, "undo": True}, run_id="run-n")
+    text = {"id": item, "text": VISIT["text"]}
+    if asked:
+        assert call(fb, "plan", text, run_id="run-n")["status"] == "changed"
+    else:
+        with pytest.raises(ToolRefused, match="Owner is reminded of this bill"):
+            call(fb, "plan", text, run_id="run-n")
+
+
+def test_nor_by_another_member(fb, visit):  # noqa: F811
+    """Also when the reminder is theirs to change."""
+    item, shared = visit
+    fb[0].conn.execute("UPDATE reminder SET created_by = 'member'")
     back(fb, shared)
     turn(fb, MEMBER, "run-m", "what does the letter say?", 20)
     call(fb, "get", {"id": "ev-doc"}, run_id="run-m")
@@ -186,6 +249,55 @@ def test_and_nothing_else_may(fb, after):  # noqa: F811
     with pytest.raises(ToolRefused, match="is left out or changed"):
         call(fb, "matter", {"id": item, "notes": after})
     assert notes(fb) == NOTES
+
+
+@pytest.mark.parametrize(
+    ("line", "less"),
+    [
+        ("Pay the deposit 12 500 euro", "Pay the deposit 500 euro"),
+        ("Pay the deposit 12.500 euro", "Pay the deposit 500 euro"),
+        ("Take 12 drops a day", "Take drops a day"),
+        ("Call the clinic: +381 12 345", "Call the clinic: +381 345"),
+        ("Room 12, bring 12 photos", "Bring photos"),
+        ("Garage code 12", "Garage code"),
+        ("Dentist on 12 March at the mill", "Dentist on March at the mill"),
+        ("12", ""),
+        ("Room 12 500", "500"),
+    ],
+)
+def test_the_same_short_number_of_something_else_stays(fb, line, less):  # noqa: F811
+    """A letter could change a sum or a dose with it."""
+    item = thing(fb, f"Teeth\n{line}")
+    with pytest.raises(ToolRefused, match="is left out or changed"):
+        call(fb, "matter", {"id": item, "notes": f"Teeth\n{less}"})
+
+
+@pytest.mark.parametrize(
+    ("line", "less"),
+    [
+        ("Room 12, bring 12 photos", "Bring 12 photos"),
+        ("Dentist, in room 12", "Dentist"),
+        ("Dentist, 2 fillings, room 12", "Dentist, 2 fillings"),
+    ],
+)
+def test_and_its_own_goes(fb, line, less):  # noqa: F811
+    item = thing(fb, f"Teeth\n{line}")
+    call(fb, "matter", {"id": item, "notes": f"Teeth\n{less}"})
+    assert notes(fb) == f"Teeth\n{less}"
+
+
+def test_nor_what_the_message_has_put_back_again(fb):  # noqa: F811
+    item = thing(fb)
+    [(key,)] = rows(fb[0].conn, "SELECT key FROM fact WHERE space_id = 'shared'")
+    call(fb, "forget", {"item": f"fact:{key}", "undo": True})
+    with pytest.raises(ToolRefused, match="is left out or changed"):
+        call(fb, "matter", {"id": item, "notes": NOTES.replace("Room 12, bring", "Bring")})
+
+
+def test_a_word_that_may_mean_something_else_is_no_wish(fb):  # noqa: F811
+    item = thing(fb, words="what does the private clinic write?")
+    with pytest.raises(ToolRefused, match="is left out or changed"):
+        call(fb, "matter", {"id": item, "notes": NOTES.replace("Room 12, bring", "Bring")})
 
 
 def test_nor_what_the_message_has_not_hidden(fb):  # noqa: F811
