@@ -135,6 +135,24 @@ def test_an_entry_of_cores_own_is_turned_on_and_off_and_listed(run, cfg, install
     assert len(requests(cfg)) == 2
 
 
+def test_before_core_brought_the_database_up_only_its_own_entries_wait(run, cfg, installed, capsys):
+    """Between an update of Klepa and Core's next start; the installed modules answer as ever."""
+    conn = db.connect(cfg.core_db_path)
+    conn.execute("DROP TABLE module_builtin_person")
+    conn.close()
+    assert run("list") == 0
+    assert capsys.readouterr().out == "demo 0.1.0 (Demo): owner\n"
+    assert run("on", "demo", "--person", "member") == 0
+    assert run("on", "links", "--person", "member") == 2
+    assert "start Klepa first" in capsys.readouterr().err
+    assert len(requests(cfg)) == 1
+
+
+def test_an_entry_of_cores_own_waits_for_cores_first_start(run, cfg, capsys):
+    assert run("on", "links", "--person", "member") == 2
+    assert "start Klepa first" in capsys.readouterr().err
+
+
 def test_an_unknown_person_or_module_is_an_error(run, cfg, installed, capsys):
     assert run("on", "demo", "--person", "stranger") == 2
     assert "stranger" in capsys.readouterr().err

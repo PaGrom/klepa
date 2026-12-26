@@ -35,7 +35,10 @@ def run(cfg: Config, args: argparse.Namespace) -> int:
     with _store(cfg) as store:
         if args.action == "list":
             return _list(store)
-        if store is None or (args.module not in BUILTINS and store.get(args.module) is None):
+        if args.module in BUILTINS:
+            if store is None or _has(store, args.module) is None:
+                raise ConfigError(f"start Klepa first: Core has not made its database ready for {args.module} yet")
+        elif store is None or store.get(args.module) is None:
             raise ConfigError(f"no module {args.module!r} is installed: see `module list`")
     what = {"action": args.action, "module": args.module}
     if args.action != "remove":
@@ -83,13 +86,21 @@ def _list(store: ModuleStore | None) -> int:
     modules = [] if store is None else store.all()
     if not modules:
         print("klepa: no modules are installed")
-    if store is None:
-        return 0
     for entry in BUILTINS.values():
-        print(f"{entry.id} ({entry.title}, part of Klepa): {', '.join(store.builtin_people(entry.id)) or 'nobody'}")
+        if store is not None and (people := _has(store, entry.id)) is not None:
+            print(f"{entry.id} ({entry.title}, part of Klepa): {', '.join(people) or 'nobody'}")
     for module in modules:
+        assert store is not None
         print(f"{module.id} {module.version} ({module.title}): {', '.join(store.people(module.id)) or 'nobody'}")
     return 0
+
+
+def _has(store: ModuleStore, entry_id: str) -> list[str] | None:
+    """Who has an entry of Core's own; None in a database from before there were any."""
+    try:
+        return store.builtin_people(entry_id)
+    except sqlite3.OperationalError:
+        return None
 
 
 def _plan(cfg: Config, word: str) -> list[Bundle]:
@@ -127,8 +138,7 @@ def _store(cfg: Config) -> Iterator[ModuleStore | None]:
         store = ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir)
         try:
             store.all()
-            store.builtins_of("")
-        except sqlite3.OperationalError:  # a database from before modules, or before entries of Core's own
+        except sqlite3.OperationalError:  # a database from before modules
             yield None
             return
         yield store
