@@ -737,6 +737,10 @@ class Knowledge:
             (record, space),
         ).fetchall()
 
+    def put_out_of(self, record: str, space: str) -> list[tuple[str, Said]]:
+        """The same, each by its key, as `said_of` gives what is still held (#1101)."""
+        return [(str(row["key"]), Said(*row[2:])) for row in self._put_out(record, space)]
+
     def was_put_out(self, record: str, chat: int, message: int, said: Said, about: str | None) -> str | None:
         """The fact the family's memory was to forget of a person's own voice message, when this is the same: the
         reading took it from the record, their turns from the message it is (#1032, #1058)."""
