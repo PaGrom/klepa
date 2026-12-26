@@ -10,6 +10,7 @@ from helpers import OWNER, SPACES, issue_waiting, reader_of
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.host.tools import ToolBox, ToolRefused
+from klepa_core.privacy import PrivacyJournal
 from test_pictures import StubReaders, photo, shown, view
 from test_tools import KEY, NOW, signed, store
 
@@ -1181,12 +1182,34 @@ def test_another_members_private_copy_takes_nothing_from_the_family(box):
     assert remembered(box, "doc", **DATED)["status"] == "remembered"
 
 
-def test_a_private_fact_forgotten_since_holds_nothing_back(box):
+@pytest.mark.parametrize("read", [DATED, {"quote": "until 07.05.2027"}])
+def test_a_private_fact_forgotten_since_is_left_out_as_before(box, read):
+    """#1101: "only for me" and then "forget it" never means "tell the others". Until then it held nothing back."""
     read_document(box, "doc")
+    box.knowledge.journal = PrivacyJournal(box.conn, KEY)
     key = keep_private(box).key
     box.knowledge.forget(["personal:owner"], "owner", f"fact:{key}")
     extraction_run(box.conn, "doc", "shared")
-    assert remembered(box, "doc", **DATED)["status"] == "remembered"
+    assert remembered(box, "doc", **read)["status"] == "left out"
+    assert not box.conn.execute("SELECT 1 FROM fact WHERE space_id = 'shared'").fetchall()
+    number = {"statement": "The policy's number is 4512", "quote": "Policy 4512", "field": "number", "value": "4512"}
+    assert remembered(box, "doc", call="r2", about="policy", **number)["status"] == "remembered"
+
+
+def test_what_the_family_knows_counts_as_read_again_beside_a_forgotten_one(box):
+    """Else a new reading would hide it as gone from the text."""
+    read_document(box, "doc")
+    box.knowledge.journal = PrivacyJournal(box.conn, KEY)
+    extraction_run(box.conn, "doc", "shared")
+    known = remembered(box, "doc", statement="The premium is due on 7 May 2027", quote="until 07.05.2027",
+                       about="premium", field="date", what="due", value="2027-05-07")["fact"]  # fmt: skip
+    key = keep_private(box).key
+    box.knowledge.forget(["personal:owner"], "owner", f"fact:{key}")
+    second = extraction_run(box.conn, "doc", "shared", run_id="ext-2", text_hash="h2")
+    text = {"record": "doc", "statement": "the policy ends on 2027-05-07", "quote": "valid until 07.05.2027"}
+    assert box.call("remember", signed("remember", text | DATED, "ext-2", "c9"))["status"] == "left out"
+    seen = box.conn.execute("SELECT fact_key FROM extraction_fact WHERE extraction_id = ?", (second,)).fetchall()
+    assert [f"fact:{row[0]}" for row in seen] == [known]
 
 
 def test_the_same_day_from_another_place_of_the_record_is_left_out(box):

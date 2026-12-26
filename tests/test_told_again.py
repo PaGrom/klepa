@@ -4,7 +4,7 @@ and a value they corrected. The rest of the same sentence still goes to the fami
 
 import pytest
 
-from helpers import OWNER
+from helpers import MEMBER, OWNER
 from klepa_core.knowledge import MessageSource
 from klepa_core.still_says import only_without_it
 from test_memory_tools import call, mem, read_as, store, turn  # noqa: F401  (mem is a fixture)
@@ -519,3 +519,33 @@ def test_what_the_family_knows_is_not_called_forgotten(mem):  # noqa: F811
     call(mem, "remember", OPERATION | {"for_everyone": True}, run_id="run-3")
     done = call(mem, "remember", OPERATION | {"record": "letter"}, run_id="run-3")
     assert (done["status"], done["space"]) == ("same", "shared")
+
+
+def test_the_paper_itself_is_found_and_read_as_before(mem):  # noqa: F811
+    kept_and_forgotten(mem)
+    turn(mem, MEMBER, "run-m", "what does the letter say?", 50)
+    assert "operation" in str(call(mem, "get", {"id": "letter"}, run_id="run-m"))
+    assert "letter" in str(call(mem, "search", {"query": "operation"}, run_id="run-m"))
+
+
+@pytest.mark.parametrize("again", [{}, {"statement": "Something awaits her in March"}])
+def test_what_the_family_had_before_is_named_by_its_own_copy(mem, again):  # noqa: F811
+    """Kept from the others once they had it from the letter, then forgotten: to put it back is to give it back."""
+    store(mem[0].conn, "letter", "owner", "letter.pdf")
+    read_as(mem[0].conn, "letter", LETTER)
+    told(mem, "typed", "What does the letter say?")
+    shared = call(mem, "remember", OPERATION | {"record": "letter"})["fact"]
+    turn(mem, OWNER, "run-k", "The operation is only for me", 15)
+    mine = call(mem, "remember", OPERATION | {"record": "letter", "private": True}, run_id="run-k")["fact"]
+    turn(mem, OWNER, "run-f", "forget my operation", 20)
+    call(mem, "forget", {"item": mine}, run_id="run-f")
+    later(mem)
+    done = call(mem, "remember", OPERATION | again | {"record": "letter"}, run_id="run-2")
+    assert (done["status"], done["space"], done["fact"]) == ("forgotten", "shared", shared)
+    assert familys(mem) == []
+
+
+def test_what_another_member_keeps_and_forgot_is_not_named_to_them(mem):  # noqa: F811
+    kept_and_forgotten(mem)
+    turn(mem, MEMBER, "run-m", "what does the letter say?", 50)
+    assert call(mem, "remember", OPERATION | {"record": "letter"}, run_id="run-m")["space"] == "shared"
