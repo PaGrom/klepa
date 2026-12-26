@@ -39,6 +39,7 @@ def more(statement, quote, about=None, kind=None, value=None, repeat=None, speak
         ("Tyres: the balcony", "the tyres are on the balcony", None),  # less than was said
         ("Your bike is in the cellar", "please remember, my bike is in the cellar", None),
         ("Felix's bike is in the cellar", "remember, Felix's bike is in the cellar", "Felix"),
+        ("Felix's birthday: 5 May", "Felix's birthday is on 5 May", "Felix"),
         ("Felix: \u201cthe balcony\u201d \u2014 tyres", "Felix, the tyres are on the balcony", None),
     ],
 )

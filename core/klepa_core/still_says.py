@@ -181,7 +181,8 @@ def says_more(fact: Said, about: str | None, speaker: str, names: Collection[str
 def _left_out(said: dict[str, str], told: dict[str, str], names: Collection[str]) -> bool:
     """Whether a word of the quote that may tell something is missing: "my mother has an operation" is not theirs, and
     who "she" is nobody said."""
-    small = (little_words() | own_words("links") | own_words("me") | own_words("asks")) - own_words("others")
+    small = little_words() | day_glue() | own_words("links") | own_words("me") | own_words("asks")
+    small -= own_words("others")
     return any(
         low not in told
         and low not in small
