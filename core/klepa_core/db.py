@@ -1497,7 +1497,7 @@ def _v59(conn: sqlite3.Connection) -> None:
 
 
 # #737: who has an entry of Core's own among the modules, which has no folder, so no row in `module`; and the looks at
-# the links people sent. An address stays a day and a question until its look has ended (links/desk.py).
+# the links people sent. An address stays a day; the question is never kept (links/desk.py).
 SCHEMA_V60: tuple[str, ...] = (
     """CREATE TABLE module_builtin_person (
         entry_id TEXT NOT NULL,

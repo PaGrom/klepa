@@ -24,7 +24,7 @@ from typing import Any, Literal
 from urllib.parse import quote, urlsplit
 
 from ..events import EventLog
-from ..host.egress import Connect, EgressProxy, Resolve, at_home, open_tcp, system_resolve
+from ..host.egress import Connect, EgressProxy, Resolve, at_home, open_tcp, stranger_resolve
 from ..processing.sandbox import module_profile, sandbox_available, start_module, stop_module
 from .rule import Address, one_time, read
 
@@ -73,7 +73,7 @@ async def look(
     question: bool,
     events: EventLog,
     forbidden: Collection[str],
-    resolve: Resolve = system_resolve,
+    resolve: Resolve = stranger_resolve,
     connect: Connect = open_tcp,
 ) -> Look:
     """`question`: somebody wants to know something of the page, so more of its words are read."""

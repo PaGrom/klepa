@@ -215,14 +215,15 @@ class ModuleHub:
         said: Callable[[], str | None] = lambda: None,
         chosen: Callable[[], str | None] = lambda: None,
         row_id: int | None = None,
+        attempt: str = "",
     ) -> Outside:
         """Runs one tool of this person's modules. ToolRefused, always with a reason of Core's own, when it does not.
         `chat_id`: the person's private chat, which their turn is in; `said`: what they surely wrote themselves in the
         message it answers; `chosen`: the quick answer they pressed, when it is a press; `row_id`: that message's row
-        in the ledger."""
+        in the ledger; `attempt`: the run and when it began, as OpenClaw tries a turn again under the same run id."""
         own = {f"{one.id}_{name}": (one, name) for one in self._builtins(person_id) for name in one.tools}
         if tool in own:
-            return self._answer_own(*own[tool], person_id, run_id, args, chat_id, row_id)
+            return await self._answer_own(*own[tool], person_id, run_id, args, chat_id, row_id, attempt or run_id)
         modules = self._usable(person_id)
         waits = self._waits(person_id, modules)
         found = {f"{one.id}_{its}": (one, its) for one in modules for its in _names(one, waits.get(one.id, []))}
@@ -273,7 +274,7 @@ class ModuleHub:
         stub = f"[klepa module] {tool}" + (f": {' '.join(items)}" if items else "")
         return Outside(stub, HEAD + text + (CUT if short else ""), error=answer.error)
 
-    def _answer_own(
+    async def _answer_own(
         self,
         entry: Builtin,
         name: str,
@@ -282,24 +283,34 @@ class ModuleHub:
         args: str,
         chat_id: int | None,
         row_id: int | None,
+        attempt: str,
     ) -> Outside:
-        """A tool of an entry of Core's own: no module is asked, and its answer is no outside text."""
+        """A tool of an entry of Core's own: no module is asked. A stranger's words in its answer come last, under the
+        heading of outside text, and count as a `query`'s: they are not of an account of the person's."""
         tool, given = f"{entry.id}_{name}", dict[str, Any]()
 
-        def log(outcome: str) -> None:  # as a reading tool's: a digest, never what was asked
-            self.store.log(entry.id, person_id, run_id, name, "read", given, outcome, 0)
+        def log(outcome: str, size: int = 0) -> None:  # with what the entry lets be kept, never what was asked
+            self.store.log(entry.id, person_id, run_id, name, "query", given, outcome, size)
 
         try:
             if chat_id is None or row_id is None:
                 raise ToolRefused("That works only in answer to a message of the person's.", reason="module message")
             checked = self._checked(tool, entry.tools[name], args)
-            text = self.builtins[tool](person_id, chat_id, row_id, checked)
+            if self._left(run_id) <= 0:
+                raise ToolRefused(ENOUGH, reason="module share")
+            said = await self.builtins[tool](person_id, chat_id, row_id, attempt, checked)
         except ToolRefused:
             log("refused")
             raise
-        given = checked
-        log("ok")
-        return Outside(f"[klepa module] {tool}", clean(text))
+        given = {key: checked[key] for key in entry.tools[name]["logged"] if key in checked}
+        text = clean(said.text)
+        if said.outside:  # it is short, so it may go a little over the turn's share
+            outside = clean(said.outside)
+            text += "\n" + HEAD + outside
+            log("ok", len(outside.encode()))
+        else:
+            log("ok")
+        return Outside(f"[klepa module] {tool}", text)
 
     def _left(self, run_id: str) -> int:
         return TURN_BYTES - self.store.run_bytes(run_id)

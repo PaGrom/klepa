@@ -428,6 +428,41 @@ async def test_turning_on_checks_the_budget_too(stand, monkeypatch):
     assert stand.requests() == []
 
 
+async def test_an_entry_of_cores_own_is_turned_on_and_off_for_one_person(stand, monkeypatch):
+    """#737: the owner is told what it means: the site sees this Mac's address."""
+    for _ in range(2):  # a request may run twice, after a crash
+        stand.do(action="on", module="links", person="member")
+        await stand.desk.look()
+    assert (stand.store.builtins_of("member"), stand.store.builtins_of("owner")) == (["links"], [])
+    assert stand.store.builtin_people("links") == ["member"]
+    assert "Member" in stand.last()
+    assert "address" in stand.last()
+
+    stand.do(action="off", module="links", person="member")
+    await stand.desk.look()
+    assert stand.store.builtins_of("member") == []
+    assert "off for Member" in stand.last()
+
+    for worse in ({"action": "on", "person": "stranger"}, {"action": "remove"}):
+        stand.do(module="links", **worse)
+        await stand.desk.look()
+        assert "nothing changed" in stand.last()
+
+    monkeypatch.setattr(desk_module, "TOKEN_BUDGET", 100)
+    stand.do(action="on", module="links", person="member")
+    await stand.desk.look()
+    assert re.search(r"Member: \d+ tokens", stand.last())
+    assert stand.store.builtins_of("member") == []
+
+
+async def test_the_budget_counts_the_entry_that_is_being_turned_on(stand, monkeypatch):
+    without = desk_module.person_cost(search="member" in stand.desk.searchers, modules="")
+    monkeypatch.setattr(desk_module, "TOKEN_BUDGET", without + 5)
+    stand.do(action="on", module="links", person="member")
+    await stand.desk.look()
+    assert stand.store.builtins_of("member") == []
+
+
 async def test_the_same_files_again_say_so_and_ask_nothing(stand):
     stand.ask()
     await stand.desk.look()
