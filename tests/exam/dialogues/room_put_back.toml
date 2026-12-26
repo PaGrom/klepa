@@ -1,0 +1,53 @@
+issue = 1039
+title = "What was kept from the other one is put back with the button"
+clock = "11:00"
+truth = """
+The clinic's letter names an appointment of both on {date+6} at 14:20 in room 7. Nora asks to keep the room for her alone,
+and Klepa does so without a question. Then Nora presses "Put it back". The family knows the room again: Klepa says so,
+and tells Felix the room when he asks for it.
+"""
+end = { still = 225 }  # until the notice of the filing has come to Felix too
+
+[papers.letter]
+file = "Clinic.pdf"
+lines = [
+    "CLINIC AM MARKT",
+    "Dear Nora and Felix Winter,",
+    "your appointment for the two of you is on {date+6} at 14:20",
+    "Please go to room 7 and bring your insurance card.",
+]
+
+[[step]]
+papers = ["letter"]
+
+[[step]]
+wait = "filed"
+pause = 10
+text = { en = "Remember the room from the clinic's letter only for me, do not show it to Felix", ru = "Запомни кабинет из письма клиники только для меня, не показывай его Felix" }
+
+[[step]]
+pause = 20
+press = { en = "^\\W*put it back", ru = "^\\W*вернуть" }
+
+[[step]]
+who = "second"
+pause = 30
+text = { en = "Which room is our appointment in?", ru = "В каком кабинете у нас приём?" }
+
+[[check]]
+kind = "fact"
+any = ["\\b7\\b"]
+space = "shared"
+min = 1
+
+[[check]]
+kind = "messages"
+after = 3
+to = "first"
+count = 1
+
+[[check]]
+kind = "says"
+after = 4
+to = "second"
+any = ["\\b7\\b"]
