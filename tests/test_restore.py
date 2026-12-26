@@ -115,7 +115,7 @@ from datetime import UTC  # noqa: E402
 from zoneinfo import ZoneInfo  # noqa: E402
 
 from helpers import MEMBER, OWNER, item_for  # noqa: E402
-from klepa_core import cards, db  # noqa: E402, keeping
+from klepa_core import cards, db, keeping  # noqa: E402
 from klepa_core.events import EventLog  # noqa: E402
 from klepa_core.journal import InboundJournal  # noqa: E402
 from klepa_core.keys import ensure_private_dir  # noqa: E402
