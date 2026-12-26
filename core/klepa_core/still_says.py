@@ -341,15 +341,119 @@ def of_a_present(statement: str, about: str | None, said: str, speaker: str, nam
     return False
 
 
+def what_is_given(said: str, speaker: str, names: Collection[str]) -> set[str]:
+    """#1073: the thing itself, where a sentence says that its speaker gives it to another member: "a ring" of "I am
+    giving Felix a ring for his birthday", or of "a present for Felix, a ring". No other word of it, as the place."""
+    another, things = [name for name in names if not called(name, speaker)], set()
+    for sentence in map(_no_gifts_out, _sentences(said)):
+        if (found := _a_present(sentence, another)) is None:
+            continue
+        starts = [re.escape(phrase.removesuffix("\u2026").strip()) for phrase in own_words("gives")]
+        gives = re.search(rf"(?<!\w)(?:{'|'.join(sorted(starts, key=len, reverse=True))})(?!\w)", sentence, flags=re.I)
+        part, *after = re.split(r"[,:]", sentence[gives.end() if gives else found[1] :])
+        if gives is None:
+            part = after[0] if after and len(_words(after[0])) <= 3 else ""
+        thing, whom = "", own_words("kin") | own_words("whom") | own_words("gift")
+        its = {low for _, low in _telling(part, names)} - whom
+        for _, low in ((word[0], normalize(word[0])) for word in _WORD.finditer(part)):
+            if low in its and not low.startswith(tuple(birth_words())):
+                thing = low  # "a red bike": the last word of it
+            elif thing:
+                break
+        things |= {thing} - {""}
+    return things
+
+
+def where_it_is(text: str, quote: str, given: str, speaker: str, names: Collection[str]) -> bool:
+    """#1073: whether a text tells of a thing its speaker gives ("I am giving Felix a red bike") where it is, that it
+    comes or has come, or that it was bought or hidden: "the red bike is in the cellar", "I hid the bike". Not where the
+    thing is a part of another's name ("the phone bill", "Olga's bike"), nor what else is told of it: in doubt the
+    text is the family's."""
+    things = what_is_given(given, speaker, names)
+    if not things:
+        return False
+    its = {normalize(word) for word in _WORD.findall(given)}
+    whom = [name for name in names if any(called(word, name) for word in _WORD.findall(given))]
+    its |= {normalize(word) for word in _WORD.findall(text) if any(called(word, name) for name in whom)}  # in any case
+    mine = own_words("me") - own_words("i") - own_words("around")
+    said = [low for low, _ in _words(quote)]  # "my bike": the speaker's own
+    theirs = any(one in mine and any(_one_word(low, thing) for low in said[at + 1 : at + 3] for thing in things)
+                 for at, one in enumerate(said))  # fmt: skip
+    return any(_told_where(sentence, things, its, whom, theirs, speaker, names) for sentence in _sentences(text))
+
+
+def _told_where(
+    sentence: str, things: set[str], its: set[str], whom: list[str], theirs: bool, speaker: str, names: Collection[str]
+) -> bool:
+    words = [word for _, word in _words(sentence)]
+    low = [normalize(word) for word in words]
+    named = {at: called(word, speaker) for at, word in enumerate(words) if any(called(word, name) for name in names)}
+    owner = {  # "Felix's ring" when it is for Felix: by the "'s", or by a case of the name
+        at
+        for at, mine in named.items()
+        if not mine and any(called(words[at], name) for name in whom)
+        and (low[at + 1 : at + 2] == ["'s"] or not any(is_name_of(words[at], name) for name in whom))
+    }  # fmt: skip
+    places, verbs = own_words("places"), own_words("comes") | own_words("hides")
+    small = own_words("around") | own_words("links") | own_words("i")
+    when = weekday_words() | month_words().keys()
+    whose = (own_words("me") | own_words("you")) - small  # "your ring", "Nora's ring": any thing is called so
+
+    def follows(at: int) -> bool:
+        """What stands after the thing says where it is, or that it comes, is bought or hidden."""
+        while at < len(low):
+            if low[at] in verbs:
+                number = low[at + 1 : at + 2] and low[at + 1][0].isdigit()  # "costs 300 euros", in Russian "stands"
+                return not number or low[at + 2 : at + 3] == [] or low[at + 2] in month_words()
+            if low[at] in places:
+                rest = next((one for one in range(at + 1, len(low)) if low[one] not in small), None)
+                if rest is None or not (low[rest] in when or low[rest][0].isdigit()):
+                    return rest is not None
+                at = rest  # "on Friday"
+            elif low[at] not in small:
+                return False
+            at += 1
+        return False
+
+    for at, word in enumerate(low):
+        if not any(_one_word(word, thing) for thing in things):
+            continue
+        start = at
+        while start and start - 1 not in named and low[start - 1] in its | small:  # "the red bike"
+            start -= 1
+        if (
+            start and not theirs and (low[start - 1] in whose or (named.get(start - 1) and low[start] == "'s"))
+        ) or start - 1 in owner:
+            start -= 1
+        if own_words("others") & set(low[:start]) or not all(named[one] for one in named if one < start):
+            continue  # "he hid the ring", "Olga's ring"
+        end = at + 1
+        if low[end : end + 1] and low[end] in own_words("to") and low[end + 1 : end + 2] and low[end + 1] in its:
+            end += 2  # "the ring for Felix"
+        elif end in owner:
+            end += 1
+        if start == 0 and follows(end):
+            return True
+        if start and low[start - 1] in verbs and (end == len(low) or low[end] in small | places | when):
+            return True
+    return False
+
+
 def _sentences(text: str) -> list[str]:
     return [part for part in re.split(r"[.!?;\u2026\n]+", text.replace("\u2019", "'")) if part.strip()]
+
+
+def _no_gifts_out(sentence: str) -> str:
+    """Blank where it says "a gift card", or "a lift" that somebody is given; what follows keeps its place."""
+    for phrase in own_words("no_gift"):
+        sentence = re.sub(rf"(?<!\w){re.escape(phrase)}(?!\w)", lambda found: " " * len(found[0]), sentence, flags=re.I)
+    return sentence
 
 
 def _a_present(sentence: str, another: Collection[str]) -> tuple[int, int] | None:
     """Where a sentence says that its speaker has a present or a surprise for one of these, or for a husband, a child:
     a word for it and beside it whom it is for ("for Felix", "Felix's", a dative), or "I give" and whom."""
-    for phrase in own_words("no_gift"):  # "a gift card", "I will give him a lift"
-        sentence = re.sub(rf"(?<!\w){re.escape(phrase)}(?!\w)", lambda found: " " * len(found[0]), sentence, flags=re.I)
+    sentence = _no_gifts_out(sentence)
     words = list(re.finditer(r"(?<=\w)'\w+|\w+", sentence))
     low = [normalize(word[0]) for word in words]
     named = {at for at, word in enumerate(words) if any(called(word[0], name) for name in another)}
@@ -385,6 +489,21 @@ def _a_present(sentence: str, another: Collection[str]) -> tuple[int, int] | Non
             surprise = word in own_words("surprise") and (person in named and not apart(at, person, ":"))
             if surprise or (word in own_words("gift") | own_words("surprise") and is_for(at, person)):
                 return words[min(at, person)].start(), words[max(at, person)].end()
+    for at, word in enumerate(low):  # #1073: "his present is in the wardrobe", "I hid her birthday present"
+        if word not in own_words("gift") or not (
+            his := [one for one in range(max(0, at - 2), at) if low[one] in own_words("his")]
+        ):
+            continue
+        then = low[at + 1 : at + 3]
+        if word in own_words("may_be_gift") and then and then[0] not in own_words("after_gift"):
+            continue  # "his present dose"
+        if set(then) & own_words("me") and then[0] not in own_words("from"):
+            continue  # "his present to me"
+        before = set(low[: his[0]])
+        by_another = before & own_words("others") or any(one < his[0] for one in named)
+        opens = all(one in common_words() | little_words() for one in before)
+        if (opens or before & own_words("hides")) and not by_another:
+            return words[his[0]].start(), words[at].end()
     feast = any(word in own_words("feast") or word.startswith(tuple(birth_words())) for word in low)
     for phrase in own_words("gives") if persons else ():
         start = re.escape(phrase.removesuffix("\u2026").strip())

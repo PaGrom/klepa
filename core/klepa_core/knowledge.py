@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from . import held
 from .db import transaction
 from .events import EventLog
-from .locale import month_words
+from .locale import birth_words, month_words
 from .privacy import PrivacyJournal
 from .recurrence import REPEATS, date_parts, ends_short_month, next_date
 from .search import fold, plain
@@ -661,6 +661,29 @@ class Knowledge:
             (f"personal:{person}",),
         ).fetchall()
         return [Said(*row) for row in rows]
+
+    def kept_since(self, person: str, since: float) -> list[sqlite3.Row]:
+        """What this person asked to keep of their own messages since then, a present too (#1073)."""
+        return self.conn.execute(
+            "SELECT statement, quote, source_chat_id, source_message_id, created_at FROM fact WHERE space_id = ? "
+            "AND source_kind = 'message' AND by_core = 0 AND superseded_by IS NULL AND status != 'hidden' "
+            "AND created_at >= ? ORDER BY id",
+            (f"personal:{person}", since),
+        ).fetchall()
+
+    def birthdays(self) -> list[sqlite3.Row]:
+        """The birthdays the family's memory has, and of whom (#1073)."""
+        rows = self.conn.execute(
+            "SELECT f.statement, f.field_kind, f.field_value, f.source_chat_id, e.name AS about FROM fact f "
+            "LEFT JOIN entity e ON e.id = f.entity_id WHERE f.space_id = 'shared' AND f.superseded_by IS NULL "
+            "AND f.status != 'hidden' AND f.repeat = 'yearly' AND f.field_kind LIKE 'date%'"
+        ).fetchall()
+        births = tuple(birth_words())
+        return [
+            row for row in rows
+            if any(normalize(word).startswith(births)
+                   for word in re.findall(r"\w+", f"{row['field_kind']} {row['statement']}"))
+        ]  # fmt: skip
 
     def _put_out(self, record: str, space: str) -> list[sqlite3.Row]:
         """What a person forgot of this record, or keeps from the others."""
