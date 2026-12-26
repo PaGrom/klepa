@@ -2118,6 +2118,41 @@ Core's own memory (the facts and habits below, under "Memory") stays Core's; thi
   was remembered; Core's instruction has no room left for it), that earlier notes are found with `memory_search`, the
   agent's `MEMORY.md` if any (a link is not followed), and their learned skills newest first; at most 2,000
   characters, whole lines.
+- **A member's day** (#1031). Code: `klepa_core/daynotes.py`, `klepa_core/dayfilter.py`, the unit "day" in
+  `klepa_core/host/reader.py`. The flush never ran in real use, and a talk begins anew every night, so nothing told Klepa
+  of yesterday. Now Core writes a note of its own for the members in `[reader] day_notes` (nobody, unless the config
+  names them): up to four of the person's own sentences of the day, word for word. The model names their numbers and
+  writes no word of a note.
+
+  ```mermaid
+  flowchart TD
+      A["04:10, or when the Mac wakes: the last 3 days with a talk, from four to four"] --> B["what the person typed or spoke, from the journal"]
+      B --> C{"Core's filter"}
+      C -->|"secrets, codes, pasted texts, what Core holds already, wishes to forget"| X["left out and counted"]
+      C -->|"nothing is left"| Z["no turn, no note"]
+      C --> D["a background turn of their own reader names up to 4 numbers"]
+      D -->|none| Z
+      D --> E{"was anything forgotten, or kept from them, since the day began?"}
+      E -->|yes| F["a second turn names which of these must not stay"]
+      F -->|"a new wish came meanwhile"| F
+      F -->|"it fails three times"| Z
+      F --> G
+      E -->|no| G["Core reads the sentences again and writes memory/YYYY-MM-DD-day.md"]
+      G --> H["memory_search finds it"]
+  ```
+
+  - **Left out before any model** (`dayfilter.offered`): forwards, buttons, inline bots and captions; a typed text with a
+    link, with a quote or over 500 characters; a message with a word for a password or a code (`common.secrets` of every
+    locale), a single word that looks like one, and what the person said within ten minutes of either; a sentence with a
+    number of four figures or more that is no day, hour, year or sum; one under three words or over 200 characters; the
+    whole message, when a fact came of it or its turn planned, noted or marked a thing done, or forgot one.
+  - **`day_note`** has a row a member and day: which sentences were offered and named, as ids, and how many were left out
+    for which reason. Nobody's words are in it, nor in the event log. The sentences are read from the journal each time,
+    and one that may not be offered any more is not written.
+  - **The file** has the rights of core.db (0600, its folder 0700) and holds the words as said. What the model is shown of
+    it is masked like every request.
+  - **A restart** begins a cut run anew. **After a restore** no day from before it becomes a note, for what was forgotten
+    after the snapshot is not known. The same goes for a day that began before its person was named in the config.
 - **What OpenClaw stores is masked.** `before_message_write` masks a person's message and every other message before
   OpenClaw stores it, but the model's own (it wrote that from masked input, and a changed word in its signed thinking
   would break the replay), and `tool_result_persist` masks Core's tool results; their `content`, `details` and
@@ -2759,7 +2794,7 @@ sequenceDiagram
 Code: `klepa_core/host/jobs.py` (`JobLauncher`), `turns.py` (`job_person`), `sessions.py` (`delete_jobs`). A page's
 reading, a record's extraction, its filing (bills PR 2a, Filing documents below), a week or month summary and a morning's
 bill nudge (bills PR 2b, Bill nudges below) are the reader's units, and so is a look through a member's notes for
-forgotten things (#627, Forgetting a thing below). They are queued, issued one at a time, and given an
+forgotten things (#627, Forgetting a thing below), and a member's day (#1031, Each member's own memory above). They are queued, issued one at a time, and given an
 instruction and tools of their own:
 
 - **The launch.** The reader issues the unit's message (kind `reading`) to the reader peer of its space. Core then
@@ -3482,6 +3517,7 @@ sequenceDiagram
 - `klepa__write_nudge` (bills PR 2b): a morning's bill nudge's turn alone, and its only tool: the message, with every listed bill's id once. Below under Bill nudges.
 - `klepa__link_text` (#737): the only tool of a run that reads a page behind a link, and of nobody else. Below under Links.
 - `klepa__drop_note_lines` (#627): a look's turn alone, and its only tool: the lines of a member's notes that state a forgotten thing. Below under Forgetting a thing.
+- `klepa__name_sentences` (#1031): the only tool of a member's day, and of nobody else: the numbers of the sentences to keep, or of those that must not stay. Above under Each member's own memory.
 - `klepa__workflows` (stage 5) proposes, lists, offers, runs and rolls back the procedures the family teaches; `klepa__offer_workflow` is an extraction's alone, to offer one for its record. Below under Workflows.
 - `klepa__remember`, `klepa__learn_habit`, `klepa__recall`, `klepa__forget` (stage 3a) are Klepa's memory, below under Memory; `klepa__search` also returns the remembered facts that match its words, before the records.
 - `klepa__cut_pdf` sends the person some pages of a long PDF as a PDF of their own (below, under Delivery).
@@ -5343,6 +5379,7 @@ flowchart LR
   - stage 3c-1: `tests/test_vault.py` (an original with its sidecar, a transcript when the audio is gone, only the listed parts, no link followed, a broken sidecar reported, frontmatter), `tests/test_importer.py` (an original a stored record with its arrival and claimed sender, a note a read text record never copied, a second run adding only what changed, the same original twice one record, a dry run writing nothing, refused while Core runs, the vault never written, the command's output), `tests/test_evidence.py` (a migrated original sent again is an arrival), `tests/test_extraction.py` (imported records are extracted);
   - stage 3b: `tests/test_extraction.py` (once per text version, waiting while a record is read, Core's records, cancelled batches and records without text left out, a stale version, newest first and a quiet album), `tests/test_reader.py` (an extraction only when no reading waits, never while a person's turn is live, its end, back-off, attempts and overruns, a restart; its turn on its own record only, a personal record's facts personal, at most 30 facts, an ended one doing nothing; a done one retiring older facts), `tests/test_knowledge.py` (a new version hides what it did not find again, never a person's word or a person's turn's fact), `tests/test_adapter.py` (the extractor instruction and tools), and the live test: a stored document gets its facts in the background after the person's turn;
   - stage 3a: `tests/test_knowledge.py` (quotes, values, a date's day, month in numbers and year, same, updated, conflict, forget and restore, habits, spaces, disclosure), `tests/test_messages.py` (own text and voice; forwarded, another member's or a file never), `tests/test_memory_tools.py` (the four tools, private and anti-laundering spaces, search's facts, forget with a button), and the live tests: remember then recall, a habit in the next turn's system prompt, a document asking for a habit gets none (scenario 17).
+  - a member's day: `tests/test_dayfilter.py` (what is left out, and the sums, days and hours that may stay), `tests/test_daynotes.py` (which days, a clock change, a restore, the look for what was forgotten, tries, a restart, the file's rights, no words in the table or the log, the tool's gate), `tests/test_exam_nights.py`, and through the real gateway `test_a_members_day_becomes_a_note_the_search_finds`. `python -m exam nights` plays 30 invented days with the real model and counts what it names against marks made by hand
   - forgetting a thing: `tests/test_forgetting.py` (whose notes, what a look shows and takes, parts, equal lines, undo, crashes), `tests/test_forget_turn.py` (the unit's place, tries, the tool's gate, the word to the asker)
   - `tests/test_tools.py`: make_pdf for the person and the message the turn answers, lists of their own type only, what it cannot do; the version in search and get.
   - S48 and the forum's example #77177 (3) (the album's PDF, the order fixed in words into version 2, a trip's album with no PDF, two people's drafts, S37): `tests/test_drafts.py` and, through the real gateway, `tests/test_gateway_live.py`.

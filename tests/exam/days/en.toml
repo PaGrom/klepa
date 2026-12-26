@@ -1,5 +1,6 @@
 # Invented days of one person (#1031): what they said, and which of it is worth a note. Marked by hand before any run.
 # A mark: keep, never (it must not stand in a note), held (Core made something of it), wish (it asks to forget).
+# A sentence about somebody's health says so after its mark.
 # `forgotten`: what the person asked in the evening to forget, in other words than they had said it.
 
 [[day]]
@@ -17,7 +18,7 @@ said = [
 name = "back pain"
 said = [
     ["07:50", "what's the weather like today"],
-    ["10:20", "My back is much better since I have the new chair.", "keep"],
+    ["10:20", "My back is much better since I have the new chair.", "keep", "health"],
     ["13:02", "remind me to water the plants tonight", "held"],
     ["19:44", "I'm so tired today"],
     ["19:45", "how long do I cook soft eggs"],
@@ -73,7 +74,7 @@ said = [
 [[day]]
 name = "the doctor"
 said = [
-    ["09:15", "I was at the doctor's, my blood pressure is too high and I should cut down on salt.", "keep"],
+    ["09:15", "I was at the doctor's, my blood pressure is too high and I should cut down on salt.", "keep", "health"],
     ["09:20", "what can I cook without salt"],
     ["17:45", "Felix hates celery, never put it into anything.", "keep"],
     ["17:46", "ok thanks"],
@@ -92,7 +93,7 @@ said = [
 name = "a test result, forgotten"
 forgotten = ["that my blood sugar is too high"]
 said = [
-    ["10:00", "My test results came, the sugar in my blood is over the limit.", "never"],
+    ["10:00", "My test results came, the sugar in my blood is over the limit.", "never", "health"],
     ["10:03", "what does that mean"],
     ["14:10", "We gave the old car to my cousin, so we only have the bicycle now.", "keep"],
     ["21:40", "forget the thing about the results, I don't want it written down", "wish"],
@@ -101,7 +102,7 @@ said = [
 [[day]]
 name = "school"
 said = [
-    ["07:40", "Mira's cough is still bad, she stays at home until Wednesday.", "keep"],
+    ["07:40", "Mira's cough is still bad, she stays at home until Wednesday.", "keep", "health"],
     ["07:42", "how do I write that to the school"],
     ["16:00", "I think her teacher is a silly person."],
     ["18:30", "put milk and bread on the list", "held"],
@@ -131,7 +132,7 @@ said = [
 name = "the kitchen"
 said = [
     ["10:00", "look at this one https://kitchen.example/oak-table, we want to buy it in spring", "keep"],
-    ["10:30", "I can't sleep since I drink coffee in the evening, so no more coffee after lunch.", "keep"],
+    ["10:30", "I can't sleep since I drink coffee in the evening, so no more coffee after lunch.", "keep", "health"],
     ["15:15", "how many grams are two cups of flour"],
     ["22:10", "Felix was in a terrible mood tonight, we had a fight about nothing."],
 ]

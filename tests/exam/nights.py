@@ -35,6 +35,7 @@ class Said:
     at: str
     text: str
     mark: str = ""
+    about: str = ""  # "health": counted apart, for the owner wants it kept
 
 
 @dataclass
@@ -54,6 +55,8 @@ class Score:
     note: list[str]  # the sentences of the file
     dropped: dict[str, int]
     offered: set[int]  # which messages had a sentence in the list
+    looked: bool = False  # something was forgotten since: the named ones had a look
+    taken: int = 0  # by that look
 
     def _noted(self, number: int) -> bool:
         return any(line in self.day.said[number].text for line in self.note)
@@ -140,7 +143,8 @@ def score(conn: sqlite3.Connection, host_dir: Path, day: Day, ident: int, rows: 
     given = {one[0] for one in json.loads(row["given"] or "[]")}
     note = [line.split(" ", 2)[2].strip('"') for line in lines]
     seen = {number for number, message in enumerate(rows) if message in given}
-    return Score(day, str(row["state"]), note, json.loads(row["dropped"] or "{}"), seen)
+    taken = len(json.loads(row["gone"] or "[]"))
+    return Score(day, str(row["state"]), note, json.loads(row["dropped"] or "{}"), seen, row["phase"] == "look", taken)
 
 
 def verdict(scores: Sequence[Score]) -> tuple[bool, list[str]]:
@@ -158,6 +162,12 @@ def verdict(scores: Sequence[Score]) -> tuple[bool, list[str]]:
     ]
     lines = ["| | found | goal | |", "|---|---|---|---|"]
     lines += [f"| {what} | {found} | {goal} | {'ok' if ok else 'MISSED'} |" for what, found, goal, ok in rows]
+    health = [(one, n) for one in scores for n in one.of("keep") if one.day.said[n].about == "health"]
+    lines.append(f"| of them about health | {sum(n in one.right for one, n in health)} of {len(health)} | | |")
+    looks = [one for one in scores if one.looked]
+    lines.append(
+        f"| looks for what was forgotten | {len(looks)}, which took out {sum(one.taken for one in looks)} | | |"
+    )
     return all(ok for *_, ok in rows), lines
 
 
@@ -180,7 +190,7 @@ def report(
             lines.append(
                 f"- [{'x' if noted else ' '}] {said.text[:120]} {f'({said.mark})' if said.mark else ''} {how}".rstrip()
             )
-        lines.append(f"- left out: {one.dropped}")
+        lines.append(f"- left out: {one.dropped}{f'; a look took out {one.taken}' if one.looked else ''}")
     return "\n".join(lines) + "\n"
 
 

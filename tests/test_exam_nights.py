@@ -17,6 +17,7 @@ def test_the_days_are_what_the_plan_asks_for():
     assert [sum(one.language == code for one in DAYS) for code in nights.LANGUAGES] == [15, 15]
     assert sum("keep" not in one for one in marks) >= 4  # nothing worth keeping
     assert sum(bool(one.forgotten) for one in DAYS) >= 4
+    assert sum(any(said.about == "health" for said in one.said) for one in DAYS) >= 8
     assert all(("wish" in one) == bool(one_day.forgotten) for one, one_day in zip(marks, DAYS, strict=True))
 
 
@@ -50,6 +51,7 @@ def test_who_names_what_is_marked_has_a_full_score(night, one):
     )
     assert (found.state, found.wrong) == ("done", [])
     assert sorted(found.right + found.filtered) == found.of("keep")
+    assert (found.looked, found.taken) == (bool(one.forgotten), len(one.forgotten))
 
 
 def test_the_whole_night_counts_what_is_wrong():
