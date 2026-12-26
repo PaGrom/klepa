@@ -18,7 +18,7 @@ import time
 import unicodedata
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta, tzinfo
+from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -31,7 +31,7 @@ from ..gatekeeper.drafts import DraftRefused
 from ..gatekeeper.outbox import Outbox
 from ..knowledge import ENTITY_TYPES, HABIT_KINDS, MessageSource, RecordSource, Refused, Said, normalize
 from ..locale import common_words, day_parts, weekday_words
-from ..matters import item_visible
+from ..matters import day_of, item_visible
 from ..merge import reindex, resolve
 from ..modules.schema import is_typed, wanted, yes_or_no
 from ..nudges import NudgeRefused, Nudges
@@ -294,6 +294,11 @@ class ToolBox:
         self.workflow_buttons: WorkflowButtons | None = None  # their cards, offers and runs
         self.modules: ModuleHub | None = None  # #635: None where Core runs no modules
         self.tools = {tool.name: tool for tool in TOOLS}
+
+    @property
+    def zone(self) -> tzinfo:
+        """The family's, for a day of its own (#1040)."""
+        return UTC if self.knowledge is None else self.knowledge.zone
 
     def specs(self) -> list[dict[str, Any]]:
         return specs(self.tools.values())
@@ -741,7 +746,7 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             "name": _clean(row["original_name"]),
             "caption": _clean(row["caption"]),
             "label": _clean(row["label"]),
-            "date": row["received_at"][:10],
+            "date": day_of(row["received_at"], box.zone),
             "from": box.names.get(row["authenticated_subject"], row["authenticated_subject"]),
         }
         version = _version(box, record_id)
@@ -848,7 +853,7 @@ def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         "name": _clean(row["original_name"]),
         "caption": _clean(row["caption"]),
         "label": _clean(row["label"]),
-        "date": row["received_at"][:10],
+        "date": day_of(row["received_at"], box.zone),
         "from": box.names.get(row["authenticated_subject"], row["authenticated_subject"]),
         "mime": _clean(row["mime"]),  # as the sender's app gave it
         "size": row["size"],
@@ -867,7 +872,7 @@ def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if len(arrivals) > 1:  # #62: the document was sent more than once; each sending is the person's evidence
         record["arrivals"] = [
             {
-                "date": str(arrival["received_at"])[:10],
+                "date": day_of(arrival["received_at"], box.zone),
                 "from": box.names.get(arrival["authenticated_subject"], arrival["authenticated_subject"]),
                 "caption": _clean(arrival["caption"]),
             }

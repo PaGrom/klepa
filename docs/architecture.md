@@ -233,6 +233,8 @@ flowchart LR
 - a row never points to a missing file, except an `expired` voice record, whose audio went after its days (#392);
 - the code never modifies or deletes an original, except that removal of a voice note's audio (below);
 - month folders follow the installation's timezone.
+- `received_at` is in UTC. A day made of it, or of any other moment, for a person or the model is the family's day
+  (`matters.day_of`, #1040): a file sent at half past midnight is not dated the day before.
 
 **A record Core made from others** (stage 2c-1): the PDF of a document from photos. It is written and copied like an original, under the person whose photos it is, with channel `core`, the tag `derived` and its sources, in order, in `derived_from` and on its card. Its text is its pages' texts, page by page, so search finds it by what its photos say; it is in the most private of its pages' spaces. Its key names the draft and the revision it was built from, so a build a crash interrupted finds it. It needs no update to close: it is copied to the documents folder at once. When a late private caption moves an album, the records made from its items move with it until they are copied, and the owner's alert counts the copied ones too.
 

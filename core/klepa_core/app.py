@@ -436,7 +436,9 @@ async def _restore_hold(
         bot.on_restore_done = leave
         bot.family = None if cfg.service_in_family else outbox
         names = {member.person_id: member.name for member in cfg.members}
-        sent = bot.send_restore_report(f"restore_report:{epoch}", restore.report_text(cfg.locale, report, names))
+        sent = bot.send_restore_report(
+            f"restore_report:{epoch}", restore.report_text(cfg.locale, report, names, ZoneInfo(cfg.timezone))
+        )
         side_loops += _service_loops(cfg, bot, service_outbox)
     if sent:
         conn.execute(
@@ -1762,7 +1764,7 @@ async def run_service(
                     host.queue.files_records = True
                     names = {member.person_id: member.name for member in cfg.members}
                     host.queue.filing_text = lambda unit: filing.filing_text(
-                        conn, unit, names, datetime.now(ZoneInfo(cfg.timezone)).date()
+                        conn, unit, names, datetime.now(ZoneInfo(cfg.timezone)).date(), ZoneInfo(cfg.timezone)
                     )
                 voice = None
                 if host is not None and host.reader is not None:
