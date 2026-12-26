@@ -60,7 +60,14 @@ from klepa_core.host import memoryassets, reference, sessions, standins
 from klepa_core.host import runtime as rt
 from klepa_core.host.adapter import AdapterServer
 from klepa_core.host.forgetsearch import SEARCH_OFF
-from klepa_core.host.instruction import BACKGROUND_TOOLS, MODULE, REMINDER_TOOLS, TOOLS, answer_now_part
+from klepa_core.host.instruction import (
+    BACKGROUND_TOOLS,
+    MODULE,
+    REMINDER_TOOLS,
+    TOOLS,
+    answer_now_part,
+    internal_instruction,
+)
 from klepa_core.host.served import RUNTIME_CARRIER as CARRIER
 from klepa_core.host.supervisor import NOT_UP, HostTiming
 
@@ -4554,10 +4561,13 @@ async def test_g8_a_flush_writes_a_note_that_a_fresh_session_of_the_member_finds
             live.telegram.add_text(MEMBER, f"turn {n}: the bike lock code is ZEBRA42, ask {OWNER} for the bike")
             await wait_until(lambda n=n: sum(text == "OK" for text in live.sent()) > n, timeout=90)
         await wait_until(lambda: flushes, timeout=90)
-        # G1, the flush's part: OpenClaw gives it the session's prompt, Core's instruction first and the member's memory
-        # part after it, which says what a flush is; the plugin's gate leaves it read and write only
-        assert flushes[0].system.startswith("# Klepa\n\nYou are Klepa")
-        assert "# This member's memory" in flushes[0].system
+        # G1, the flush's part: Core's instruction for an internal run, whole, and not the session's prompt, whose
+        # sections are told as removed after it (#516); the plugin's gate leaves it read and write only
+        ours = internal_instruction("flush", member_session(live.cfg, MEMBER).split(":")[1])
+        _, told, after = flushes[0].system.partition(ours)
+        assert told
+        assert "one thing a line" in ours
+        assert "## Memory\n(removed)" in after
         assert FLUSH_TASK in flushes[0].human
         assert not [text for text in live.sent() if "NO_REPLY" in text]  # an internal run sends nothing
         assert "internal_run" in events(live.cfg)

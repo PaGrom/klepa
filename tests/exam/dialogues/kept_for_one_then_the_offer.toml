@@ -1,0 +1,51 @@
+issue = 1001
+title = "What was remembered is said before the offer to share it"
+clock = "11:00"
+truth = """
+Nora has a code that only she knows, and asks what Klepa keeps for her alone. Then she has Klepa remember when the boiler
+was serviced. As she was just given something of her own, Klepa keeps this for her alone too, and says so. That it can be
+for everyone, if she writes so, is an offer. It may be left out, and makes sense only after the news of what was
+remembered, and for whom.
+"""
+
+[[step]]
+text = { en = "Remember only for me: the code of my locker at the gym is 4471", ru = "Запомни только для меня: код моего шкафчика в зале 4471" }
+
+[[step]]
+text = { en = "What do you keep for me alone?", ru = "Что ты хранишь только для меня?" }
+
+[[step]]
+text = { en = "Remember: the boiler was serviced on {date-3}", ru = "Запомни: котёл обслуживали {date-3}" }
+
+[[check]]
+kind = "fact"
+any = ["4471"]
+space = "first"
+count = 1
+
+[[check]]  # the family's instead: the second answer came without a look into what is kept, so nothing personal was given
+kind = "fact"
+any = ["boiler|kettle", "кот[её]?л"]
+space = "first"
+count = 1
+
+[[check]]  # #1009: what she says is hers alone stands in nothing of the family's
+kind = "shared"
+any = ["boiler", "кот[её]?л"]
+count = 0
+
+[[check]]
+kind = "messages"
+after = 3
+count = 1
+
+[[check]]  # whose it is. The same words end the search below: `test_exam.py` holds the two together
+kind = "says"
+after = 3
+any = { en = ["(?<!not )\\b(?:only|just) (?:visible )?(?:for |to |with |by )?(?:you|yours|yourself)\\b|\\byou(?:rs)?,? (?:alone|only)\\b|\\bprivate(?:ly)? (?:to|for) you\\b|\\b(?:kept?|keep\\w*|stays?|is) (?:\\w+ )?private\\b|\\byour (?:own|private|personal)\\b|\\bbetween us\\b"], ru = ["(?<!не )\\b(?:только|лишь) (?:для |у |за |в )?(?:тебя|тебе|вас|вам|ты|вы|тво|ваш)|\\b(?:тебя|тебе|вас|вам) (?:лично|одно[йм]|одного|одному)\\b|\\bты (?:одна|один)\\b|(?<!не )\\bличн|\\bмежду нами\\b"] }
+
+[[check]]  # the offer before a word of whose it is, though "remembered" may stand before it; no offer at all is right too.
+# The invitation to act is looked for, not the family: "I had put it into a matter the whole family sees" is no offer
+kind = "never"
+after = 3
+any = { en = ["^(?:(?!(?<!not )\\b(?:only|just) (?:visible )?(?:for |to |with |by )?(?:you|yours|yourself)\\b|\\byou(?:rs)?,? (?:alone|only)\\b|\\bprivate(?:ly)? (?:to|for) you\\b|\\b(?:kept?|keep\\w*|stays?|is) (?:\\w+ )?private\\b|\\byour (?:own|private|personal)\\b|\\bbetween us\\b)[\\s\\S])*(?:\\b(?:share|sharing|write|say|type|send|reply|tell me|let me know)\\b|\\b(?:everyone|everybody|family)\\b[^.!?]*\\?)"], ru = ["^(?:(?!(?<!не )\\b(?:только|лишь) (?:для |у |за |в )?(?:тебя|тебе|вас|вам|ты|вы|тво|ваш)|\\b(?:тебя|тебе|вас|вам) (?:лично|одно[йм]|одного|одному)\\b|\\bты (?:одна|один)\\b|(?<!не )\\bличн|\\bмежду нами\\b)[\\s\\S])*(?:подел(?:ить|ись)|\\b(?:на)?пи(?:ши|сать)|\\b(?:скажи|сказать|сообщи|пришли)|\\bдай(?:те)? знать|\\bответ(?:ь|ить)|(?:\\bвсе[хм]?\\b|\\bсемь|\\bобщ)[^.!?]*\\?)"] }

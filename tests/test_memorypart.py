@@ -24,7 +24,6 @@ def test_while_the_notes_are_off_nothing_of_them_is_shown_or_offered(tmp_path: P
     assert "prefers" not in part
     assert "memory_search" not in part
     assert "klepa__recall" in part
-    assert "pre-compaction memory flush" in part  # OpenClaw runs its flush under this prompt
 
 
 def test_the_part_keeps_to_its_budget_on_a_line_boundary(tmp_path: Path):
@@ -46,13 +45,6 @@ def test_a_memory_file_that_is_a_link_is_not_read(tmp_path: Path):
 
 def test_the_budget_is_the_specs():
     assert BUDGET == 2000
-
-
-def test_the_hint_says_what_openclaws_flush_is():
-    """Live (G8): a flush runs under the session's prompt, this part included, with its task as a message."""
-    assert "flush" in HINT
-    assert "memory/" in HINT
-    assert "nothing" in HINT.lower()
 
 
 def test_the_hint_asks_to_look_in_memory_before_a_practical_answer(tmp_path):

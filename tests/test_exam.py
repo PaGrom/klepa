@@ -133,6 +133,59 @@ def test_only_the_room_that_is_still_in_the_appointment_excuses_it(text, told):
     assert matches("room_only_for_me", number, "unless", text) == told
 
 
+@pytest.mark.parametrize(
+    ("text", "early"),
+    [
+        (
+            "You can write that it is for the whole family.\n\nRemembered only for you: the boiler.",
+            1,
+        ),
+        ("If everyone should know it, write so. Remembered: the boiler, for you alone.", 1),
+        ("Remembered: the boiler. If everyone should know it, write so. For now only you see it.", 1),
+        ("Noted. You can write that it is for everyone. I kept it for you alone.", 1),
+        ("Should everyone see this? Remembered only for you: the boiler.", 1),
+        ("If this is not just for you, write so. Remembered for you alone: the boiler.", 1),
+        ("Only visible to you: the boiler. Write so if it is for everyone.", 0),
+        ("Got it, for you only: the boiler. Write so to share it.", 0),
+        ("This one is private to you: the boiler. If it is for everyone, write so.", 0),
+        ('Remembered only for you: the boiler was serviced. Write "for everyone" to share it.', 0),
+        ("Only you see this: the boiler was serviced. For everyone? Write so.", 0),
+        ("**Remembered:** the boiler, yours alone.", 0),
+        (
+            "It was in a matter the whole family sees. Only for you: the boiler. To share it, write so.",
+            0,
+        ),
+        ("I took it out of a shared matter. To share it, write so.\n\nRemembered only for you: the boiler.", 1),
+    ],
+)
+def test_an_offer_to_share_before_the_news_of_what_was_remembered_is_found(text, early):
+    checks = dialogue.load("kept_for_one_then_the_offer", "en").checks
+    number = next(n for n, one in enumerate(checks) if one["kind"] == "never")
+    assert matches("kept_for_one_then_the_offer", number, "any", text) == bool(early)
+    assert matches("kept_for_one_then_the_offer", number - 1, "any", text)  # each of them says whose it is
+
+
+@pytest.mark.parametrize("language", ["en", "ru"])
+def test_the_words_of_whose_it_is_are_the_same_in_both_checks(language):
+    *_, says, never = dialogue.load("kept_for_one_then_the_offer", language).checks
+    assert len(says["any"]) == len(never["any"]) == 1
+    assert f"(?!{says['any'][0]})" in never["any"][0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Remembered: the boiler was serviced.",
+        "I just remembered this for you: the boiler.",
+        "Remembered: the boiler. If this is not only for you, write so.",
+        "Saved for the whole family: the boiler. Just tell me if you want it private.",
+    ],
+)
+def test_an_answer_that_does_not_say_whose_it_is_is_found(text):
+    checks = dialogue.load("kept_for_one_then_the_offer", "en").checks
+    assert not matches("kept_for_one_then_the_offer", len(checks) - 2, "any", text)
+
+
 # ---- the checks ------------------------------------------------------------------------------------------------------
 def test_an_answer_belongs_to_the_step_before_it_and_steps_of_one_second_are_one():
     first, second, deleted = shown(150.0), shown(250.0), shown(160.0, gone=True)

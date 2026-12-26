@@ -98,6 +98,7 @@ from .schedule import DailyJob, Scheduler
 from .selfcheck import FullPath
 from .servicebot import ServiceBot, tell_dead, tell_unbound
 from .silence import Silence
+from .slowsends import SlowSends
 from .snapshot import SnapshotError, Snapshotter
 from .telegram.client import BotApi
 from .topics import CHAT, SERVICE, Topics, tab_of, threads_of
@@ -204,7 +205,7 @@ async def _final_flush(
     outbox: Outbox, service_outbox: Outbox | None, events: EventLog, *, seconds: float = FINAL_FLUSH_SECONDS
 ) -> None:
     """The last sends before a clean stop, bounded so that core_stopped is logged before launchd's kill (stage 1b's
-    deferred minor): a send cut off stays SENDING and is resolved at the next start."""
+    deferred minor): a send cut off is one whose answer never came."""
     try:
         async with asyncio.timeout(seconds):
             await outbox.send_due()
@@ -968,10 +969,15 @@ def _turn_rpc(cfg: Config, adapter: AdapterServer) -> Callable[[dict[str, object
     async def rpc(params: dict[str, object]) -> dict[str, object]:
         def ended(frame: dict[str, Any]) -> None:
             run_id = str(params["idempotencyKey"])
-            if gatewaycall.telegram_refused(frame):
+            refused = gatewaycall.telegram_refused(frame)
+            if refused:
                 adapter.turns.send_refused(run_id)
             elif gatewaycall.topic_gone(frame) and "threadId" in params:
                 adapter.tab_gone(run_id, int(str(params["to"])), int(str(params["threadId"])))
+            if frame.get("ok") is not True:
+                adapter.send_ended(run_id, refused=refused)
+            else:
+                adapter.answer_left(run_id)
 
         return await gatewaycall.call_followed(gateway, params, seconds=AGENT_CALL_SECONDS, ended=ended)
 
@@ -1091,6 +1097,20 @@ def _file_turns(
         lambda: adapter.boots.boot_id,
         holding=lambda: supervisor.paused, zone=ZoneInfo(cfg.timezone),
     )  # fmt: skip
+
+
+def _slow_sends(
+    cfg: Config, events: EventLog, health: Health, outbox: Outbox, service_outbox: Outbox | None, host: HostParts | None
+) -> SlowSends:
+    """#999: the family bot's sends, by whoever makes them. The service bot is another one, on Telegram's own server."""
+    slow = SlowSends(events)
+    health.telegram_slow = lambda: slow.shown
+    outbox.slow = slow
+    if service_outbox is not None and cfg.service_in_family:
+        service_outbox.slow = slow
+    if host is not None:
+        host.adapter.slow = slow
+    return slow
 
 
 def _workspaces(
@@ -1642,6 +1662,7 @@ async def run_service(
                     host = None
                 supervisor = None if host is None else host.supervisor
                 health = Health(cfg, conn, journal, host_state=None if supervisor is None else supervisor.describe)
+                slow = _slow_sends(cfg, events, health, outbox, service_outbox, host)
                 service_bot: ServiceBot | None = None
                 if service_api is not None and service_outbox is not None:
                     probe = functools.partial(check_documents, documents)
@@ -1839,6 +1860,7 @@ async def run_service(
                     ("scheduler", scheduler.run_forever),
                     ("snapshot_copy", backups.copy_forever),
                     ("reminders", reminders.run),
+                    ("slow_sends", slow.run),
                     *([("reminder_voice", voice.run)] if voice is not None else []),
                     ("week", week.run),
                     ("filing_notices", notices.run),

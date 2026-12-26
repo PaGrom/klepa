@@ -1874,6 +1874,11 @@ test("a failed send says whether the answer was one message (#797)", async () =>
       core.seen.filter((m) => m.type === "turn_sent").map((m) => [m.run_id, m.success, m.one_message, m.refused]),
       [["replay-1", false, true, undefined], ["replay-2", false, undefined, undefined], ["replay-3", false, undefined, undefined]],
     );
+    // #1018: and before that each reply says so, should OpenClaw never tell how its send ended
+    assert.deepEqual(
+      core.seen.filter((m) => m.type === "turn_reply").map((m) => [m.run_id, m.one_message]),
+      [["replay-1", true], ["replay-2", undefined], ["replay-3", true], ["replay-3", true]],
+    );
   } finally {
     cleanup();
   }

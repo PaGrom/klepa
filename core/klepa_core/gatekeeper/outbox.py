@@ -13,15 +13,17 @@ import json
 import sqlite3
 import time
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from .. import blocked
-from ..aio import wake_or_stop
+from ..aio import until_stopped, wake_or_stop
 from ..blocked import member_of_chat
 from ..buttons import button_id
 from ..db import transaction
 from ..events import EventLog, utc_now_iso
+from ..slowsends import SlowSends
 from ..telegram.client import (
     Ambiguous,
     BadRequest,
@@ -34,6 +36,7 @@ from ..telegram.client import (
 )
 
 MAX_ATTEMPTS = 20
+STOP_SECONDS = 5.0  # a send under way at Core's stop has so long: launchd kills Core after 20, and ten are the flush's
 
 
 def backoff_seconds(attempts: int) -> float:
@@ -82,6 +85,10 @@ class Outbox:
         self.bot = bot
         self.on_failed = on_failed  # an original that will not go out: the person who asked for it hears so
         self.on_blocked: Callable[[str], object] | None = None  # a member newly blocked the family bot
+        # asked before a send is tried again, with its key and since when it waits: None, it goes; a time to wait for;
+        # or why it never goes any more (its last_error)
+        self.before_retry: Callable[[str, float], float | str | None] = lambda key, since: None
+        self.slow: SlowSends | None = None  # #999: where a slow time of Telegram's is noticed
         self._wake = asyncio.Event()
         # one-bot mode (2026-12-13): the service part's sends go into the owner's System tab, or carry `mark`
         self.topic = topic
@@ -294,6 +301,14 @@ class Outbox:
             is not None
         )
 
+    def _goes_again(self, row: sqlite3.Row) -> bool:
+        answer = self.before_retry(row["idempotency_key"], datetime.fromisoformat(row["created_at"]).timestamp())
+        if isinstance(answer, str):
+            self._set(row["id"], "FAILED", last_error=answer)
+        elif answer is not None:
+            self._set(row["id"], "RETRY_WAIT", next_attempt_at=answer)
+        return answer is None
+
     def error(self, key: str) -> str | None:
         """Why the send or edit of this key failed, once it did."""
         row = self.conn.execute(
@@ -376,8 +391,11 @@ class Outbox:
             (state, utc_now_iso(), *fields.values(), row_id),
         )
 
-    async def send_due(self) -> int:
+    async def send_due(self, stop: asyncio.Event | None = None) -> int:
         assert self.api is not None
+        if self.slow is not None:
+            waiting = self.conn.execute("SELECT id FROM outbound WHERE bot=? AND state='RETRY_WAIT'", (self.bot,))
+            self.slow.only(f"{self.bot}:", {f"{self.bot}:{row['id']}" for row in waiting})
         rows = self.conn.execute(
             """SELECT * FROM outbound WHERE origin='core' AND bot=? AND state IN ('PENDING','RETRY_WAIT')
                AND (next_attempt_at IS NULL OR next_attempt_at <= ?) ORDER BY id LIMIT 20""",
@@ -385,6 +403,12 @@ class Outbox:
         ).fetchall()
         confirmed = 0
         for row in rows:
+            if stop is not None and stop.is_set():
+                break
+            if row["state"] == "RETRY_WAIT" and not self._goes_again(row):
+                if self.slow is not None:
+                    self.slow.ended(f"{self.bot}:{row['id']}", through=False)
+                continue
             with transaction(self.conn):
                 claimed = self.conn.execute(
                     "UPDATE outbound SET state='SENDING', attempts=attempts+1, updated_at=? "
@@ -398,6 +422,9 @@ class Outbox:
             if self._outdated(row, payload):
                 self._set(row["id"], "FAILED", last_error="withdrawn")
                 continue
+            key, through = f"{self.bot}:{row['id']}", False
+            if self.slow is not None:
+                self.slow.began(key, late=row["method"] not in ("sendDocument", "sendPhoto"))
             try:
                 if row["method"] == "sendDocument":
                     result = await self._send_document(row["chat_id"], payload)
@@ -439,9 +466,13 @@ class Outbox:
                 self._set(
                     row["id"],
                     "RETRY_WAIT",
+                    attempts=row["attempts"],  # Telegram's "not now" is none of the tries of a send that cannot leave
                     next_attempt_at=self.clock() + (exc.retry_after or 1.0),
                     last_error="TooManyRequests",
                 )
+                if self.slow is not None:
+                    self.slow.refused(key)
+                continue
             except (BadRequest, Conflict) as exc:
                 if exc.code == 403 and self._blocked(int(row["chat_id"])):
                     self._set(row["id"], "FAILED", last_error="blocked")
@@ -453,6 +484,10 @@ class Outbox:
             except Ambiguous as exc:
                 self._set(row["id"], "UNKNOWN", last_error=type(exc).__name__)
                 self.events.log("outbound_unknown", {"outbound_id": row["id"]})
+            except asyncio.CancelledError:  # Core stops, or a part of it failed: nobody waits for the answer
+                self._set(row["id"], "UNKNOWN", last_error="Ambiguous")
+                self.events.log("outbound_unknown", {"outbound_id": row["id"]})
+                raise
             except Exception as exc:  # a request that could not even be built: this send fails, Core goes on
                 self._set(row["id"], "FAILED", last_error=type(exc).__name__)
                 self.events.log("outbound_failed", {"outbound_id": row["id"], "error": type(exc).__name__})
@@ -464,6 +499,9 @@ class Outbox:
                 if self.bot == "service":  # every send of the service bot is an event of its own (spec §8)
                     self.events.log("service_sent", {"outbound_id": row["id"], "key": row["idempotency_key"]})
                 confirmed += 1
+                through = True
+            if self.slow is not None:
+                self.slow.ended(key, through=through)
         return confirmed
 
     async def _edit(self, chat_id: int, payload: dict[str, Any]) -> dict[str, Any]:
@@ -552,7 +590,7 @@ class Outbox:
         # service outbox after an error) is resolved as after a crash (stage 1b's deferred minor)
         self.recover()
         while not stop.is_set():
-            await self.send_due()
+            await until_stopped(stop, self.send_due(stop), grace=STOP_SECONDS)
             self._wake.clear()
             await wake_or_stop(self._wake, stop, 1.0)
 

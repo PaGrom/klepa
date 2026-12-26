@@ -30,12 +30,14 @@ async def wake_or_stop(wake: asyncio.Event, stop: asyncio.Event, seconds: float)
             waiter.cancel()
 
 
-async def until_stopped[T](stop: asyncio.Event, awaitable: Awaitable[T]) -> T | None:
-    """Await `awaitable` unless `stop` is set first; then cancel it and return None."""
+async def until_stopped[T](stop: asyncio.Event, awaitable: Awaitable[T], *, grace: float = 0.0) -> T | None:
+    """Await `awaitable` unless `stop` is set first; then give it `grace` seconds, cancel it and return None."""
     task = asyncio.ensure_future(awaitable)
     waiter = asyncio.ensure_future(stop.wait())
     try:
         done, _ = await asyncio.wait({task, waiter}, return_when=asyncio.FIRST_COMPLETED)
+        if task not in done and grace:
+            done, _ = await asyncio.wait({task}, timeout=grace)
     except asyncio.CancelledError:
         task.cancel()  # the caller was cancelled: nothing it awaited goes on alone (stage 1b's deferred minor)
         raise

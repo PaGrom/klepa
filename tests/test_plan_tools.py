@@ -805,6 +805,94 @@ def test_a_mail_silences_nothing(box, tmp_path):
     assert rows(conn, "SELECT nudge FROM item") == [(0,), (0,), (0,)]
 
 
+def notes_of(conn):
+    return rows(conn, "SELECT title, notes FROM matter")[0]
+
+
+def test_a_mail_takes_no_line_out_of_a_list(box, tmp_path):
+    """A letter may ask for a list without some of its lines: notes are written whole. More may be added."""
+    turn(box, OWNER, "run-1", "keep my ideas", 10)
+    old = "- oak shelf\n- https://shop.example/a?id=1-\n- milk\n- rye milk\n- maps.example/Ab shop.example?p=Q"
+    call(box, "matter", {"title": "Ideas", "notes": old})
+    turn(box, OWNER, "run-2", "what is new in my mail?", 20)
+    call(box, "matter", {"id": "m1", "notes": old + "\n- a lamp"}, run_id="run-2")
+    old += "\n- a lamp"
+    module_said(box, tmp_path, "read", run="run-2")
+    conn = box[0].conn
+    for worse in (
+        "",
+        "- oak shelf",
+        old.replace("oak shelf", "pine shelf"),
+        old.replace("milk", "milkshake"),
+        old.replace("id=1", "id=2"),
+        old.replace("shop.example", "shop-example"),
+        old.replace("- milk", "- \u2705 milk"),
+        old.replace("- milk", "- [x] milk"),
+        old.replace("- milk", "- \u2612 milk"),
+        old.replace("- milk", "- \u274c milk"),
+        old.replace("- milk\n", ""),  # "rye milk" is a line of its own
+        old.replace("id=1-", "id=1"),
+        old.replace("/Ab", "/ab"),
+        old.replace("?p=Q", "?p=q"),
+        old.replace("- milk", "- ~~milk~~"),
+    ):
+        with pytest.raises(ToolRefused, match="stays as it is"):
+            call(box, "matter", {"id": "m1", "notes": worse}, run_id="run-2")
+    with pytest.raises(ToolRefused, match="stays as it is"):
+        call(box, "matter", {"id": "m1", "title": "Junk"}, run_id="run-2")
+    assert notes_of(conn) == ("Ideas", old)
+    more = "Ideas:\n* Oak shelf\n* A white chair (https://shop.example/a?id=1-).\n"
+    more += "* Rye milk\n* milk\n* maps.example/Ab, shop.example?p=Q\n* a lamp\n* the hotel, 4 May"
+    call(box, "matter", {"id": "m1", "title": "Ideas for home", "notes": more}, run_id="run-2")
+    assert notes_of(conn) == ("Ideas for home", more)
+    turn(box, OWNER, "run-3", "take the milk out", 30)
+    call(box, "matter", {"id": "m1", "notes": "* Oak shelf"}, run_id="run-3")
+    assert notes_of(conn) == ("Ideas for home", "* Oak shelf")
+
+
+def test_a_full_list_after_a_mail_takes_an_item(box, tmp_path):
+    turn(box, OWNER, "run-1", "keep my ideas", 10)
+    call(box, "matter", {"title": "Ideas", "notes": "a " * 498 + "b"})
+    turn(box, OWNER, "run-2", "put the hotel of that mail there", 20)
+    module_said(box, tmp_path, "read", run="run-2")
+    with pytest.raises(ToolRefused, match="plan with matter"):
+        call(box, "matter", {"id": "m1", "notes": "a " * 498 + "b\nthe hotel"}, run_id="run-2")
+    call(box, "plan", {"text": "the hotel", "matter": "m1"}, run_id="run-2")
+    with pytest.raises(ToolRefused, match="keep them short"):  # a new one has no place for an item yet
+        call(box, "matter", {"title": "Hotels", "notes": "a " * 501}, run_id="run-2")
+    assert rows(box[0].conn, "SELECT text, matter_id FROM item") == [("the hotel", 1)]
+
+
+def test_a_mail_leaves_the_words_of_an_item(box, tmp_path):
+    turn(box, OWNER, "run-1", "remind me to pay for gas", 10)
+    remind(box, {"text": "pay for gas", "date": "2027-01-20", "time": "18:00"})
+    turn(box, OWNER, "run-2", "what is new in my mail?", 20)
+    module_said(box, tmp_path, "read", run="run-2")
+    conn = box[0].conn
+    with pytest.raises(ToolRefused, match="stays as it is"):
+        call(box, "plan", {"id": "i1", "text": "pay for water"}, run_id="run-2")
+    call(box, "plan", {"id": "i1", "text": "Pay for gas, contract 17", "date": "2027-01-22"}, run_id="run-2")
+    assert rows(conn, "SELECT text, on_date FROM item") == [("Pay for gas, contract 17", "2027-01-22")]
+    turn(box, OWNER, "run-3", "no, call it water", 30)
+    call(box, "plan", {"id": "i1", "text": "pay for water"}, run_id="run-3")
+    assert rows(conn, "SELECT text FROM item") == [("pay for water",)]
+
+
+def test_a_mail_forgets_nothing_and_turns_no_summary_off(box, tmp_path):
+    turn(box, OWNER, "run-1", "the gas contract is 17", 10)
+    fact = call(box, "remember", {"statement": "The gas contract is 17", "quote": "the gas contract is 17"})["fact"]
+    turn(box, OWNER, "run-2", "what is new in my mail?", 20)
+    module_said(box, tmp_path, "read", run="run-2")
+    for tool, params in (("forget", {"item": fact}), ("week_summary", {"mode": "off"})):
+        with pytest.raises(ToolRefused, match="read their mail or the like"):
+            call(box, tool, params, run_id="run-2")
+    turn(box, OWNER, "run-3", "forget it", 30)
+    call(box, "forget", {"item": fact}, run_id="run-3")
+    turn(box, OWNER, "run-4", "bring it back, and what is new in my mail?", 40)
+    module_said(box, tmp_path, "read", run="run-4")
+    assert call(box, "forget", {"item": fact, "undo": True}, run_id="run-4")["status"] == "restored"
+
+
 def test_the_weather_and_an_unread_mailbox_close_what_the_person_says(box, tmp_path):
     turn(box, OWNER, "run-1", "remind me to pay for gas", 10)
     remind(box, {"text": "pay for gas", "date": "2027-01-20", "time": "18:00"})

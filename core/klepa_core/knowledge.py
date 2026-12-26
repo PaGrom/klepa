@@ -600,6 +600,33 @@ class Knowledge:
                 return found
         return None
 
+    def known_to_all(self, statement: str, about: str | None, kind: str | None, value: str | None) -> list[sqlite3.Row]:
+        """#1009: what the whole family may have already of this: the same words, or the same field and value of the
+        same thing."""
+        found = []
+        wanted, name = normalize(statement), None if about is None else normalize(about)
+        for row in self.conn.execute(
+            "SELECT f.*, e.name AS about, e.aliases FROM fact f LEFT JOIN entity e ON e.id = f.entity_id "
+            "WHERE f.space_id = 'shared' AND f.superseded_by IS NULL AND f.status != 'hidden' "
+            "AND f.conflict_with IS NULL ORDER BY f.id"
+        ):
+            names = [] if row["about"] is None else [str(row["about"]), *json.loads(row["aliases"] or "[]")]
+            same = name is not None and kind is not None and kind == row["field_kind"]
+            same = same and name in [normalize(one) for one in names]
+            same = same and _value_key(value, kind) == _value_key(row["field_value"], kind)
+            if same or (normalize(row["statement"]) == wanted and value in (None, row["field_value"])):
+                found.append(row)
+        return found
+
+    def said(self, key: str) -> list[Said]:
+        """The fact as it stands."""
+        rows = self.conn.execute(
+            "SELECT statement, quote, field_kind, field_value, repeat FROM fact WHERE key = ? "
+            "AND superseded_by IS NULL",
+            (key,),
+        ).fetchall()
+        return [Said(*row) for row in rows]
+
     def _insert_fact(
         self,
         key: str,
@@ -686,31 +713,37 @@ class Knowledge:
 
     # ---- reading ----------------------------------------------------------------------------------------------------
     def recall(
-        self, spaces: Sequence[str], *, about: str | None = None, person: str | None = None, limit: int = 30
-    ) -> list[dict[str, Any]]:
+        self, spaces: Sequence[str], *, about: str | None = None, person: str | None = None, limit: int = 30,
+        viewer: str | None = None,
+    ) -> list[dict[str, Any]]:  # fmt: skip
+        """`viewer`: who reads it in their own chat; nobody else is shown their words (`_words`)."""
         rows = self._current(spaces)
         if about is not None:
             stems = [normalize(word) for word in _WORD.findall(about)]
             rows = [row for row in rows if self._matches(row, stems)]
-        items = [self._fact_item(row) for row in rows[:limit]]
+        items = [self._fact_item(row, viewer) for row in rows[:limit]]
         if person is not None:
-            items += [self._habit_item(row) for row in self.habits(person)]
+            items += [self._habit_item(row, viewer) for row in self.habits(person)]
         return [item | {"since": self._date(item["since"])} for item in items]
 
     def _date(self, at: float) -> str:
         return datetime.fromtimestamp(at, self.zone).date().isoformat()
 
-    def facts_matching(self, spaces: Sequence[str], stems: Sequence[str], limit: int) -> list[dict[str, Any]]:
+    def facts_matching(
+        self, spaces: Sequence[str], stems: Sequence[str], limit: int, *, viewer: str | None = None
+    ) -> list[dict[str, Any]]:
         wanted = [normalize(stem) for stem in stems if stem.strip()]
         if not wanted:
             return []
-        found = [self._fact_item(row) for row in self._current(spaces) if self._matches(row, wanted, prefix=True)]
+        rows = [row for row in self._current(spaces) if self._matches(row, wanted, prefix=True)]
+        found = [self._fact_item(row, viewer) for row in rows]
         return [item | {"since": self._date(item["since"])} for item in found[:limit]]
 
     def _current(self, spaces: Sequence[str]) -> list[sqlite3.Row]:
         marks = ", ".join("?" * len(spaces))
         return self.conn.execute(
-            "SELECT f.*, e.name AS entity_name, e.aliases AS entity_aliases, c.key AS conflict_key FROM fact f "
+            "SELECT f.*, e.name AS entity_name, e.aliases AS entity_aliases, c.key AS conflict_key, "
+            "r.space_id AS record_space FROM fact f LEFT JOIN evidence r ON r.id = f.source_evidence_id "
             "LEFT JOIN entity e ON e.id = f.entity_id LEFT JOIN fact c ON c.id = f.conflict_with "
             f"WHERE f.superseded_by IS NULL AND f.status != 'hidden' AND f.space_id IN ({marks}) "
             "ORDER BY f.created_at DESC, f.id DESC",
@@ -730,7 +763,12 @@ class Knowledge:
         return bool(forms) and all(each and any(form in text for form in each) for each in forms)
 
     @staticmethod
-    def _fact_item(row: sqlite3.Row) -> dict[str, Any]:
+    def _words(quote: str, may_read: bool) -> dict[str, str]:
+        """#1028: the one way a quote is shown: whole, or not at all. One sentence may hold a thing for the family and
+        one for its speaker, and a part of it may say what the whole does not ("Otto pays - no, Felix")."""
+        return {"quote": quote} if may_read else {}
+
+    def _fact_item(self, row: sqlite3.Row, viewer: str | None) -> dict[str, Any]:
         source: dict[str, Any]
         if row["migrated_from"] is not None:
             source = {"migrated": row["migrated_from"]}
@@ -739,20 +777,25 @@ class Knowledge:
         else:
             source = {"chat": row["source_chat_id"], "message": row["source_message_id"]}
         conflict = None if row["conflict_key"] is None else f"fact:{row['conflict_key']}"
+        if row["source_kind"] == "record":  # who may open the record may read of it
+            may_read = row["record_space"] == "shared" or (
+                viewer is not None and row["record_space"] == f"personal:{viewer}"
+            )
+        else:
+            may_read = viewer is not None and viewer == row["created_by"]
         return {
             "kind": "fact",
             "id": f"fact:{row['key']}",
             "statement": row["statement"],
             "about": row["entity_name"],
             "source": source,
-            "quote": row["quote"],
+            **self._words(row["quote"], may_read),
             "status": row["status"],
             "since": row["created_at"],
             "conflict": conflict,
         }
 
-    @staticmethod
-    def _habit_item(row: sqlite3.Row) -> dict[str, Any]:
+    def _habit_item(self, row: sqlite3.Row, viewer: str | None) -> dict[str, Any]:
         return {
             "kind": "habit",
             "id": f"habit:{row['id']}",
@@ -761,7 +804,7 @@ class Knowledge:
             "source": {"migrated": row["migrated_from"]}
             if row["migrated_from"] is not None
             else {"chat": row["source_chat_id"], "message": row["source_message_id"]},
-            "quote": row["quote"],
+            **self._words(row["quote"], viewer == row["person_id"]),
             "status": row["status"],
             "since": row["created_at"],
             "conflict": None,

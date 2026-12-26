@@ -168,6 +168,9 @@ filed_remind_none = "There are no more reminders of it."
 filed_remind_not_you = "I will not remind you of it any more."
 filed_yours_off = "Your reminder for {who} is off."
 filed_not_yours = "By a new document, you will get no more reminders: “{name}”."
+filed_moved_of = "Moved, by a document of {sent}: “{name}” is now {when}."
+filed_reminders_of = "Changed the reminders, by a document of {sent}: “{name}”."
+filed_not_yours_of = "By a document of {sent}, you will get no more reminders: “{name}”."
 filed_reminds = "Reminders: {times}."
 unfiled = "I couldn't get through what you sent here. If there is something to pay or a date there, tell me and I will remind you."
 unfiled_named = "I couldn't get through {files}. If there is something to pay or a date there, tell me and I will remind you."
@@ -420,6 +423,7 @@ trouble_host_starting = "Klepa is starting and does not answer yet. There is not
 trouble_host_hold = "Klepa does not answer now: she waits for her link to the model. Messages are not lost. If it takes long, restart her."
 trouble_host_paused = "Klepa is paused and answers nobody. To bring her back, press Resume."
 trouble_host_stopped = "Klepa has stopped and answers nobody. Press Resume; if that does not help, restart her."
+trouble_telegram_slow = "Telegram is slow to take Klepa's messages right now. Answers and reminders may come late. There is nothing you need to do."
 trouble_watchdog = "The Watchdog, which looks after Klepa, has been silent since {at}. Bring it back:\n{klepa} service install --config {config}"
 trouble_inbox = "Messages that have waited for more than an hour: {count}. Restart Klepa."
 trouble_stuck = "Files whose reading is stuck: {count}. Restart Klepa."
@@ -598,6 +602,16 @@ words = [
     "until", "very", "want", "wants", "was", "wednesday", "week", "weekend", "weekly", "weeks", "well", "were",
     "what", "when", "where", "which", "while", "who", "whole", "will", "with", "without", "work", "would", "year",
     "yearly", "years", "yes", "yesterday", "you", "your",
+]
+# #1009: small words two texts may share and still tell nothing of the same
+little = [
+    "and", "are", "but", "can", "did", "does", "get", "give", "gives", "giving", "given", "gave", "had", "has",
+    "her", "here", "him", "his", "how", "its", "just", "may", "might", "must", "nor", "not", "note", "now", "off",
+    "one", "our", "out", "put", "remember", "remind", "remembered", "she", "tell", "told", "take", "taken", "than",
+    "that", "them", "then", "there", "they", "this", "those", "two", "will", "with", "would", "new", "any", "all",
+    "also", "about", "into", "again", "please", "buy", "bought", "keep", "kept", "my", "your", "own", "add",
+    "added", "got", "gets", "visit", "visits", "visited", "home", "say", "says", "said", "soon", "today", "let",
+    "make", "made", "want", "wants", "need", "needs", "know", "knows", "who", "what", "when", "where", "which",
 ]
 
 # #781: how a text names a time of the day; a phrase is one entry

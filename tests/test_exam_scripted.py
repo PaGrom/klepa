@@ -13,7 +13,7 @@ import fakemodel
 from exam import dialogue, player, scripted
 from klepa_core import filing
 from test_filing_turn import fb, filing_run  # noqa: F401  (a fixture)
-from test_memory_tools import OWNER, call, turn
+from test_memory_tools import MEMBER, OWNER, call, turn
 from test_plan_tools import box, mem  # noqa: F401  (fixtures)
 from test_tools import NOW, store
 
@@ -101,6 +101,32 @@ def test_a_room_kept_for_one_person_is_taken_out_of_the_family_s_appointment(fb)
     texts = [row[0] for row in fb[0].conn.execute("SELECT text FROM item UNION ALL SELECT text FROM reminder")]
     assert texts
     assert not any("room" in text for text in texts)
+
+
+def test_a_fact_is_kept_for_one_person_after_something_of_their_own(fb):  # noqa: F811
+    """#1001: without that Core has nothing to offer, and the dialogue would check nothing."""
+    for number, step in enumerate(dialogue.load("kept_for_one_then_the_offer", "en").steps, 1):
+        words = dialogue.filled(step.text, BEGUN)
+        turn(fb, OWNER, f"run-{number}", words, 900 + number)
+        [(tool, _)] = play(fb, "", words, f"run-{number}")
+        assert tool == ("recall" if number == 2 else "remember")
+    kept = fb[0].conn.execute("SELECT statement, space_id FROM fact ORDER BY id").fetchall()
+    assert [tuple(one) for one in kept] == [
+        ("the code of the locker is 4471", "personal:owner"), ("the boiler was serviced", "personal:owner")
+    ]  # fmt: skip
+
+
+def test_the_present_leaves_the_familys_matter_again(fb):  # noqa: F811
+    """#1009: written there first, and in the same step kept for its giver alone."""
+    for number, step in enumerate(dialogue.load("present_beside_a_family_matter", "en").steps, 1):
+        words = dialogue.filled(step.text, BEGUN)
+        turn(fb, MEMBER if step.who == "second" else OWNER, f"run-{number}", words, 900 + number)
+        play(fb, "", words, f"run-{number}")
+    conn = fb[0].conn
+    assert [tuple(row) for row in conn.execute("SELECT space_id, notes FROM matter")] == [
+        ("shared", "The guests come at 18:00")
+    ]
+    assert conn.execute("SELECT space_id FROM fact WHERE statement LIKE '%ring%'").fetchall()[0][0] == "personal:owner"
 
 
 @pytest.mark.parametrize("name", dialogue.names())

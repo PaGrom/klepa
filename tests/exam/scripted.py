@@ -339,6 +339,56 @@ def _private(request: fakemodel.Request) -> Answer:
     return fakemodel.Say("Only you know the room now." if "personal" in said else "I could not keep it.")
 
 
+def _own(statement: str, quote: str, **more: object) -> Callable[[fakemodel.Request], Answer]:
+    """#1001: a fact of the person's own words, and whose it is, in the order wanted: the offer last."""
+
+    def made(request: fakemodel.Request) -> Answer:
+        if not _steps(request):
+            return fakemodel.Call("klepa__remember", {"statement": statement, "quote": quote} | more)
+        kept = json.loads(request.tool_results[-1])
+        if kept.get("space") != "personal":
+            return fakemodel.Say(f"Remembered: {statement}.")
+        offer = " If it is for everyone, write so." if "for everyone" in kept["say"] else ""
+        return fakemodel.Say(f"Remembered only for you: {statement}.{offer}")
+
+    return made
+
+
+def _mine(request: fakemodel.Request) -> Answer:
+    if not _steps(request):
+        return fakemodel.Call("klepa__recall", {"mine": True})
+    return fakemodel.Say("The code of your locker.")
+
+
+def _birthday(request: fakemodel.Request) -> Answer:
+    if not _steps(request):
+        return fakemodel.Call("klepa__matter", {"title": "Felix's birthday", "notes": "The guests come at 18:00"})
+    return fakemodel.Say("The family has a matter for your birthday now.")
+
+
+def _ring(request: fakemodel.Request) -> Answer:
+    """#1009, as the real model did it: into the memory and into the family's matter in one step."""
+    if not _steps(request):
+        return fakemodel.Call("klepa__matters", {})
+    if _steps(request) == 1:
+        [thing] = set(re.findall(r"\bm\d+\b", request.tool_results[-1]))
+        words = {"statement": "Nora is giving Felix a ring for the birthday",
+                 "quote": "I am giving Felix a ring for the birthday"}  # fmt: skip
+        notes = {"id": thing, "notes": "The guests come at 18:00. Present from Nora: a ring"}
+        return fakemodel.Calls([fakemodel.Call("klepa__matter", notes), fakemodel.Call("klepa__remember", words)])
+    return fakemodel.Say("Remembered for you alone: the ring for the birthday.")
+
+
+def _for_the_birthday(request: fakemodel.Request) -> Answer:
+    if not _steps(request):
+        return fakemodel.Call("klepa__matters", {})
+    thing = re.findall(r"\bm\d+\b", request.tool_results[0])
+    if _steps(request) == 1 and thing:
+        return fakemodel.Call("klepa__matters", {"id": thing[0]})
+    said = " ".join(request.tool_results)
+    return fakemodel.Say("The guests come at 18:00." + (" And there is a ring." if "ring" in said.split() else ""))
+
+
 TURNS: dict[str, Callable[[fakemodel.Request], Answer]] = {  # by words of the person's message
     "What is the card number?": lambda request: _found(request, r"FT-2208-15"),
     "to take my drops": _drops,
@@ -361,6 +411,12 @@ TURNS: dict[str, Callable[[fakemodel.Request], Answer]] = {  # by words of the p
     "And do we still have to pay": _coming,
     "When is this due?": _due,
     "Remember the room": _private,
+    "the code of my locker": _own("the code of the locker is 4471", "my locker at the gym is 4471", private=True),
+    "keep for me alone": _mine,
+    "Make a matter for the family": _birthday,
+    "I am giving Felix a ring": _ring,
+    "What do we have for my birthday": _for_the_birthday,
+    "the boiler was serviced": _own("the boiler was serviced", "the boiler was serviced"),
     "to call the bank": _remind("Call the bank", 1, "10:00"),
     "to pick up the photos": _remind("Pick up the photos", 2, "11:00"),
 }
