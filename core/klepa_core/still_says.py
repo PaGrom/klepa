@@ -159,6 +159,17 @@ def gives_away(
     return list(dict.fromkeys(found))
 
 
+def another_part(new: Said, kept: Said, names: Collection[str]) -> bool:
+    """#1089: whether a new fact plainly tells another part of the words a kept one is from: "the guests come on 14
+    March, and only for me: I have an operation on 14 March". The quote of either may be the whole sentence, so what
+    each says decides. That can be compared only where each speaks as its quote does; in doubt it is the kept one."""
+    if not all(gives_away(fact.quote, "", Said(fact.statement, ""), names) for fact in (new, kept)):
+        return False
+    secret = Said(kept.statement, "", kept.kind, kept.value)
+    whole = normalize(kept.quote) in normalize(new.quote)  # it holds the secret, whichever half is meant
+    return not any(gives_away(text, "", secret, names) for text in (new.statement, *(() if whole else (new.quote,))))
+
+
 def says_all(statement: str, known: str) -> bool:
     """#1009: whether what is known says every word and number of a statement, a "not", a name and an hour too: whoever
     calls news known loses it, and a wrong no costs a second copy."""

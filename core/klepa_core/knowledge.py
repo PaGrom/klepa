@@ -19,7 +19,7 @@ import uuid
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, tzinfo
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from . import held
 from .db import transaction
@@ -142,6 +142,15 @@ class Said:
                 or _same_day(self.value, other.value, self.repeat or other.repeat)
             )
         )
+
+
+class KeptOf(NamedTuple):
+    """What a person keeps to themselves of their own message (`Knowledge.kept_of`)."""
+
+    key: str
+    said: Said  # as it was said there
+    now: str  # its statement as it stands
+    hidden: bool  # they had it forgotten since
 
 
 def _comes_back(gone: Said, read: Said, *, reading: bool) -> bool:
@@ -683,17 +692,19 @@ class Knowledge:
                 return str(row["key"])
         return None
 
-    def kept_of(self, person: str, record: str, chat: int, message: int) -> list[tuple[str, Said]]:
-        """What this person asked to keep to themselves of their own voice message, taken from its record or from the
-        message it is, each by its key (#1032)."""
+    def kept_of(self, person: str, records: Collection[str], chat: int, message: int) -> list[KeptOf]:
+        """What this person asked to keep to themselves of their own message, taken from it or from its recording, and
+        what of theirs they had forgotten since; also as it was before they corrected it (#1032, #1089)."""
         rows = self.conn.execute(
-            "SELECT key, statement, quote, field_kind, field_value, repeat FROM fact WHERE space_id = ? "
-            "AND by_core = 0 AND superseded_by IS NULL AND status != 'hidden' "
-            "AND ((source_kind = 'record' AND source_evidence_id = ?) "
-            "OR (source_kind = 'message' AND source_chat_id = ? AND source_message_id = ?)) ORDER BY id",
-            (f"personal:{person}", record, chat, message),
+            "SELECT fact.key, now.statement AS now, now.status = 'hidden' AS hidden, fact.statement, fact.quote, "
+            "fact.field_kind, fact.field_value, fact.repeat FROM fact JOIN fact now ON now.key = fact.key "
+            "AND now.space_id = fact.space_id AND now.superseded_by IS NULL WHERE fact.space_id = ? "
+            "AND ((fact.source_kind = 'record' AND fact.source_evidence_id IN (SELECT value FROM json_each(?))) "
+            "OR (fact.source_kind = 'message' AND fact.source_chat_id = ? AND fact.source_message_id = ?)) "
+            f"AND CASE now.status WHEN 'hidden' THEN {_BY_A_PERSON} ELSE fact.by_core = 0 END ORDER BY fact.id",
+            (f"personal:{person}", json.dumps(list(records)), chat, message),
         ).fetchall()
-        return [(str(row[0]), Said(*row[1:])) for row in rows]
+        return [KeptOf(str(row["key"]), Said(*row[3:]), str(row["now"]), bool(row["hidden"])) for row in rows]
 
     def said_of(self, record: str, space: str) -> list[tuple[str, Said]]:
         """What this space holds from the record now, each by its key (#739)."""

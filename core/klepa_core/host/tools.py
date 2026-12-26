@@ -44,6 +44,7 @@ from ..reminders import Reminders
 from ..search import find, reindex_page
 from ..signing import canonical_json
 from ..still_says import (
+    another_part,
     gives_away,
     is_asked,
     keeps_it_to_themselves,
@@ -1088,8 +1089,7 @@ THE_REST = (  # #944: a fact often joins two things, and they asked for one
     "record at once, without private, its statement and its quote free of what they keep to themselves"
 )
 KEPT_BEFORE = (
-    "they keep this from the record to themselves ({said}): it stays so. If you meant another fact, quote only its own "
-    "words. "
+    "they keep this to themselves ({said}): it stays so. If you meant another fact, quote only its own words. "
 )
 UNDO_IT = "forget with undo, by its item"
 FORGOTTEN_BEFORE = (
@@ -1253,22 +1253,34 @@ SAY_AGAIN = "remember it again with message {message}, and without the record"
 
 
 def _settled_of(
-    box: ToolBox, caller: Caller, params: dict[str, Any], record: str, message: int
+    box: ToolBox, caller: Caller, params: dict[str, Any], spoken: tuple[str, int] | None
 ) -> dict[str, Any] | None:
-    """The answer for what they keep of such a recording to themselves (#739, #1032), or the memory was to forget
-    (#1058). Who looks into it again asks for nothing anew, unless it is for just this."""
-    own, knowledge = caller.message_id, _memory(box)
+    """The answer for what they keep to themselves of their own message (#1032, #1089), or the memory was to forget of
+    their recording named by its record (#1058). Who looks into it again asks for nothing anew, unless it is for just
+    this."""
+    own, knowledge, telegram_id = caller.message_id, _memory(box), _telegram_id(box, caller)
+    record, message = spoken or (None, params.get("message", own))
+    if caller.background or message is None or box.messages is None or telegram_id is None:
+        return None
     if params.get("private") or (
         params.get("for_everyone") and own is not None and _for_everyone(box, caller, own)
     ):  # fmt: skip
         return None
     kind = _field(params.get("field"), params.get("what"))
     said = Said(params["statement"], params["quote"], kind, params.get("value"), params.get("repeat"))
-    for theirs, one in knowledge.kept_of(caller.person_id, record, caller.chat_id, message):  # first: an undo tells all
-        if one.told_by(said, at_a_guess=False) or any(tells(text, one) for text in (said.statement, said.quote)):
-            more = NOT_THEIR_WORD if params.get("for_everyone") else SHARE_BY_WORD
-            say = KEPT_BEFORE.format(said=one.statement) + more
-            return {"status": "same", "fact": f"fact:{theirs}", "space": "personal", "say": say}
+    names, records = box.names.values(), box.messages.voices(caller.chat_id, message, telegram_id)
+    for kept in knowledge.kept_of(caller.person_id, records, caller.chat_id, message):  # first: an undo tells all
+        told = kept.said.told_by(said, at_a_guess=False)
+        if not told and not any(tells(text, kept.said) for text in (said.statement, said.quote)):
+            continue
+        if another_part(said, kept.said, names) or one_space.family_has(box, said, params.get("about")) is not None:
+            continue
+        more = NOT_THEIR_WORD if params.get("for_everyone") else SHARE_BY_WORD
+        say = (FORGOTTEN_BEFORE if kept.hidden else KEPT_BEFORE + more).format(said=kept.now)
+        status = "forgotten" if kept.hidden else "same"
+        return {"status": status, "fact": f"fact:{kept.key}", "space": "personal", "say": say}
+    if record is None:
+        return None
     key = knowledge.was_put_out(record, caller.chat_id, message, said, params.get("about"))
     if key is None:
         return None
@@ -1293,9 +1305,11 @@ def _still_known(box: ToolBox, caller: Caller, known: Sequence[tuple[str, Said]]
 
 def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     knowledge = _memory(box)
-    if (spoken := _named_as_record(box, caller, params)) is not None:
-        if (settled_before := _settled_of(box, caller, params, *spoken)) is not None:
-            return settled_before
+    spoken = _named_as_record(box, caller, params)
+    told_before = _settled_of(box, caller, params, spoken) if "record" not in params or spoken is not None else None
+    if told_before is not None:
+        return told_before
+    if spoken is not None:
         params = {name: one for name, one in params.items() if name not in ("record", "page")} | {"message": spoken[1]}
     source: RecordSource | MessageSource
     for_all = by_core = by_word = present = False
