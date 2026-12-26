@@ -22,7 +22,7 @@ from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from .. import payments
+from .. import own_voice, payments
 from ..called import bent, says_for_all, speaks_for
 from ..db import transaction
 from ..events import EventLog
@@ -43,7 +43,17 @@ from ..recurrence import WEEKDAY_NAMES
 from ..reminders import Reminders
 from ..search import find, reindex_page
 from ..signing import canonical_json
-from ..still_says import named, still_says, tells
+from ..still_says import (
+    gives_away,
+    is_asked,
+    keeps_it_to_themselves,
+    named,
+    of_a_present,
+    says_more,
+    still_says,
+    tells,
+    theirs_word_for_word,
+)
 from ..week import Week, WeekRefused
 from ..workflows import STEP_KINDS
 from .answers import QuickAnswers
@@ -1034,10 +1044,14 @@ def _memory(box: ToolBox) -> Knowledge:
     return box.knowledge
 
 
+def _telegram_id(box: ToolBox, caller: Caller) -> int | None:
+    return next((tid for tid, person in box.members.items() if person == caller.person_id), None)
+
+
 def _own_message(box: ToolBox, caller: Caller, params: dict[str, Any]) -> MessageSource:
     """The person's own words: the message the tool names, of this chat, or the one the turn answers."""
     message: int | None = params.get("message", caller.message_id)
-    telegram_id = next((tid for tid, person in box.members.items() if person == caller.person_id), None)
+    telegram_id = _telegram_id(box, caller)
     text = None
     if message is not None and telegram_id is not None and box.messages is not None:
         text = box.messages.text(caller.chat_id, message, telegram_id)
@@ -1047,10 +1061,12 @@ def _own_message(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Messag
 
 
 KEPT_BY_CORE = (
-    "kept for this person alone, as they were given things of their own before: in the line tell them first that "
+    "kept for this person alone, as {why}: in the line tell them first that "
     "it is theirs alone, only then that they can write that it is for everyone (a button does not count); "
     "if they do, remember it again with message {message} and for_everyone"
 )
+GIVEN_THEIRS = "they were given things of their own before"
+A_PRESENT = "it tells of a present or a surprise for somebody of the family"  # #1034
 
 
 OF_A_SHARED_RECORD = (  # #739
@@ -1075,9 +1091,10 @@ KEPT_BEFORE = (
     "they keep this from the record to themselves ({said}): it stays so. If you meant another fact, quote only its own "
     "words. "
 )
+UNDO_IT = "forget with undo, by its item"
 FORGOTTEN_BEFORE = (
-    "not remembered: the memory was to forget this ({said}). Only if their own words now ask for just that: forget "
-    "with undo, by its item. Else leave it"
+    "not remembered: the memory was to forget this ({said}). Only if their own words now ask for just that: "
+    f"{UNDO_IT}. Else leave it"
 )
 SHARE_BY_WORD = "Only if their own words now ask that everyone know it: once more with for_everyone"
 NOT_THEIR_WORD = (
@@ -1102,10 +1119,158 @@ def _for_everyone(box: ToolBox, caller: Caller, source: int) -> bool:
     return any(text is not None and says_for_all(text) for text in said)
 
 
+def _others(box: ToolBox, caller: Caller) -> set[str]:
+    return set(box.members.values()) - {caller.person_id}
+
+
 def _still_said(box: ToolBox, caller: Caller, record: str, fact: Said) -> str:
     """#944: which things the family sees tell a fact of a family record that is no longer to be theirs."""
-    found = still_says(box.conn, record, fact, caller.person_id, set(box.members.values()) - {caller.person_id})
+    found = still_says(box.conn, record, fact, caller.person_id, _others(box, caller))
     return STILL_SAID.format(things=named(found)) if found else ""
+
+
+def _only_their_words(box: ToolBox, caller: Caller, source: MessageSource, fact: Said, about: str | None) -> bool:
+    """#1034: the fact says no more than what the person typed or spoke in the message this turn answers
+    (`OwnMessages.text`, strict), and gives away nothing they asked to keep to themselves: so none of it came from what
+    they were given before."""
+    telegram_id = next((tid for tid, person in box.members.items() if person == caller.person_id), None)
+    if caller.background or box.messages is None or telegram_id is None or source.message_id != caller.message_id:
+        return False
+    text = box.messages.text(caller.chat_id, source.message_id, telegram_id, strict=True)
+    if (
+        text is None
+        or not theirs_word_for_word(fact.quote, text)
+        or is_asked(fact.quote, text)
+        or keeps_it_to_themselves(text)
+    ):
+        return False
+    names, speaker = box.names.values(), box.names.get(caller.person_id, "")
+    if says_more(fact, about, speaker, names):
+        return False
+    # its quote: the statement says no more than that
+    return not any(gives_away(fact.quote, "", own, names) for own in _memory(box).secrets(caller.person_id))
+
+
+RECORDING_TOO = "; the voice message itself is theirs alone now too: say so in a few words"  # #1032
+RECORDING_OPEN = (
+    "; the voice message itself is still open to the family: say that too, in a few words. If they want it kept too, "
+    "remember it again with message {message}, private, and with a quote from the voice message alone"
+)
+
+
+def _voice_of(box: ToolBox, caller: Caller, source: RecordSource | MessageSource, quote: str) -> str | None:
+    """#1032: the record of their own voice message these words come from, while the family may open it."""
+    telegram_id = _telegram_id(box, caller)
+    if not isinstance(source, MessageSource) or box.messages is None or telegram_id is None:
+        return None
+    record = box.messages.voice(source.chat_id, source.message_id, telegram_id, quote)
+    open_ = box.conn.execute("SELECT 1 FROM evidence WHERE id = ? AND space_id = 'shared'", (record,)).fetchone()
+    return record if open_ else None
+
+
+LEFT_WITH_IT = (
+    "; with it left the family's memory: {said}. What of that is no part of what they keep to themselves, remember "
+    "again now with message {message}, without private"
+)
+
+
+@dataclass(frozen=True)
+class Recording:
+    """What became of the voice message a private thing was made of: None left, it is still open to the family."""
+
+    about: Said
+    left: own_voice.Left | None = None
+    reads: tuple[tuple[str, str], ...] = ()  # what the family read of it, before its ties to their things went
+
+
+def _open_recording(box: ToolBox, caller: Caller, message: int) -> bool:
+    telegram_id = _telegram_id(box, caller)
+    if box.messages is None or telegram_id is None:
+        return False
+    found = json.dumps(box.messages.voices(caller.chat_id, message, telegram_id))
+    return box.conn.execute(
+        "SELECT 1 FROM evidence WHERE space_id = 'shared' AND id IN (SELECT value FROM json_each(?))", (found,)
+    ).fetchone() is not None  # fmt: skip
+
+
+def recording_too(box: ToolBox, caller: Caller, text: str) -> Recording | None:
+    """#1032: a private thing was made of what they said by voice, or changed by it: the recording becomes theirs alone,
+    in the caller's transaction; `of_recording` once that is committed."""
+    telegram_id = _telegram_id(box, caller)
+    if caller.background or box.messages is None or telegram_id is None or caller.message_id is None:
+        return None
+    if not _open_recording(box, caller, caller.message_id):
+        return None
+    about, knowledge = Said(text, text), _memory(box)
+    record = box.messages.voice_about(caller.chat_id, caller.message_id, telegram_id, text)
+    if record is None:
+        return Recording(about)
+    reads = still_says(box.conn, record, about, caller.person_id, _others(box, caller), box.names.values())
+    left = own_voice.make_theirs(box.conn, record, caller.person_id, knowledge.events, knowledge.journal)
+    return None if left is None else Recording(about, left, tuple(reads))
+
+
+def of_recording(box: ToolBox, recording: Recording | None, message: int | None, said: str = "") -> str:
+    """The words for the answer about it, and what hangs on a day that went back goes with it. `said`: what the answer
+    says already."""
+    if recording is None:
+        return ""
+    if recording.left is None:
+        return RECORDING_OPEN.format(message=message)
+    _memory(box).came_back(recording.left.back)
+    gone = [one for one in recording.left.gone if not gives_away(one, "", recording.about, box.names.values())]
+    words = RECORDING_TOO
+    if gone:
+        words += LEFT_WITH_IT.format(said=one_space.quoted(gone), message=message)
+    left = [  # but for what Core has put right, or has named already
+        one for one in recording.reads if one[1] in one_space.texts(box, one[0]) and f"{one[0]} (" not in said
+    ]
+    return words + (STILL_SAID.format(things=named(left)) if left else "")
+
+
+def own_recording(box: ToolBox, caller: Caller, record: str) -> bool:
+    """A voice message the person spoke themselves in this chat."""
+    telegram_id = _telegram_id(box, caller)
+    if box.messages is None or telegram_id is None:
+        return False
+    return box.messages.spoken_in(caller.chat_id, telegram_id, record) is not None
+
+
+def _named_as_record(box: ToolBox, caller: Caller, params: dict[str, Any]) -> tuple[str, int] | None:
+    """#1032: their own voice message named by its record: that, and the message it is. It is their own words: else what
+    they tell the family out of one that is theirs alone by now would go where the record is."""
+    telegram_id = _telegram_id(box, caller)
+    if "record" not in params or caller.background or box.messages is None or telegram_id is None:
+        return None
+    record = resolve(box.conn, params["record"])
+    message = box.messages.spoken_in(caller.chat_id, telegram_id, record)
+    if message is None or box.messages.text(caller.chat_id, message, telegram_id) is None:
+        return None
+    return record, message
+
+
+SAY_AGAIN = "remember it again with message {message}, and without the record"
+
+
+def _forgotten_of(
+    box: ToolBox, caller: Caller, params: dict[str, Any], record: str, message: int
+) -> dict[str, Any] | None:
+    """#1058: the answer for what the memory was to forget of such a recording. Who looks into it again asks for nothing
+    anew, unless it is for just this."""
+    own, knowledge = caller.message_id, _memory(box)
+    if params.get("private") or (
+        params.get("for_everyone") and own is not None and _for_everyone(box, caller, own)
+    ):  # fmt: skip
+        return None
+    kind = _field(params.get("field"), params.get("what"))
+    said = Said(params["statement"], params["quote"], kind, params.get("value"), params.get("repeat"))
+    key = knowledge.was_put_out(record, caller.chat_id, message, said, params.get("about"))
+    if key is None:
+        return None
+    say = FORGOTTEN_BEFORE.format(said=knowledge.said(key)[0].statement)
+    if not knowledge.may_come_back(key):
+        say = say.replace(UNDO_IT, SAY_AGAIN.format(message=message))
+    return {"status": "forgotten", "fact": f"fact:{key}", "space": "shared", "say": say}
 
 
 def _still_known(box: ToolBox, caller: Caller, known: Sequence[tuple[str, Said]], said: Said) -> None:
@@ -1123,8 +1288,13 @@ def _still_known(box: ToolBox, caller: Caller, known: Sequence[tuple[str, Said]]
 
 def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     knowledge = _memory(box)
+    if (spoken := _named_as_record(box, caller, params)) is not None:
+        if (forgotten := _forgotten_of(box, caller, params, *spoken)) is not None:
+            return forgotten
+        params = {name: one for name, one in params.items() if name not in ("record", "page")} | {"message": spoken[1]}
     source: RecordSource | MessageSource
-    for_all = by_core = by_word = False
+    for_all = by_core = by_word = present = False
+    caution: bool | None = None  # whether Core's caution kept the fact, where there was reason for it
     family_has: list[tuple[str, Said]] = []
     had: sqlite3.Row | None = None
     found = out_of_sight.Found()
@@ -1180,6 +1350,17 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         by_core = by_core and not for_all
         its_field = _field(params.get("field"), params.get("what"))
         now = Said(params["statement"], params["quote"], its_field, params.get("value"), params.get("repeat"))
+        if by_core:  # #1034: words of their own came from nowhere else
+            by_core = not _only_their_words(box, caller, source, now, params.get("about"))
+            caution = by_core
+        present = not (private or for_all) and of_a_present(
+            params["statement"],
+            params.get("about"),
+            source.text,
+            box.names.get(caller.person_id, ""),
+            box.names.values(),
+        )
+        by_core = by_core or present
         if not for_all and (private or by_core):
             had = one_space.family_has(box, now, params.get("about"))
         if by_core and had is not None:  # #1009: nothing is left to keep, and a second copy would be called a secret
@@ -1187,6 +1368,12 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             same = {"status": "same", "fact": f"fact:{had['key']}", "version": had["version"], "space": "shared"}
             return same if caller.background else same | {one_space.WAS: was}
         space = f"personal:{caller.person_id}" if private or by_core else "shared"
+    asked_for = bool(params.get("private")) and not (caller.background and external)  # a letter may ask for it
+    moved = _voice_of(box, caller, source, params["quote"]) if asked_for else None
+    lost: list[own_voice.Left | None] = []
+    # before its ties to the family's things go with it
+    names = box.names.values()
+    reads = [] if moved is None else still_says(box.conn, moved, now, caller.person_id, _others(box, caller), names)
     try:
         done = knowledge.remember(
             person=caller.person_id,
@@ -1201,8 +1388,14 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             external=external,
             run_id=caller.run_id,
             repeat=params.get("repeat"),
+            by_core=space != "shared" and not asked_for and not present,  # a present is a secret as if they had asked
             reading=caller.extraction is not None,
             asked=not caller.background and (by_word or bool(params.get("private"))),
+            first=None
+            if moved is None
+            else lambda: lost.append(
+                own_voice.make_theirs(box.conn, moved, caller.person_id, knowledge.events, knowledge.journal)
+            ),
         )
     except Refused as exc:
         raise ToolRefused(str(exc)) from None
@@ -1210,12 +1403,20 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         kind = _field(params.get("field"), params.get("what"))
         said = Said(params["statement"], params["quote"], kind, params.get("value"), params.get("repeat"))
         _still_known(box, caller, knowledge.said_of(source.evidence_id, space), said)
-    if done.status == "forgotten" and space != "shared" and params.get("private") and not caller.background:
+    if done.status == "forgotten" and space != "shared" and asked_for and not caller.background:
         try:  # #1039: they put it back, or forgot it, and now keep it to themselves again
             knowledge.restore([space], caller.person_id, f"fact:{done.key}")
         except Refused as exc:
             raise ToolRefused(str(exc)) from None
         done = Remembered("remembered", done.key, done.version)
+    recording = None
+    if moved is not None and lost[-1] is not None:
+        recording = Recording(now, lost[-1], tuple(reads))
+        had = one_space.family_has(box, now, params.get("about"))  # but for what went with the recording
+    elif isinstance(source, MessageSource) and (asked_for or by_core):
+        recording = Recording(now) if _open_recording(box, caller, source.message_id) else None
+    if space != "shared" and asked_for:
+        knowledge.asked_to_keep(caller.person_id, done.key)
     if done.status == "older" and (found.told or found.again):  # nothing new is kept, so nothing goes for it
         family_has, found = found.told + found.again + found.left, out_of_sight.Found()
     if found.told:  # once theirs is kept, and before what the message wrote is looked at: now it is a secret
@@ -1225,6 +1426,10 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         keeper = knowledge.keeper(f"fact:{done.key}")
         if keeper is not None and keeper != caller.person_id:  # no id of it for anybody else
             return {"status": "forgotten", "space": "shared"}
+    if present and done.status != "same":  # #1034: how often it is one; no words
+        knowledge.events.log("memory_present", {"key": done.key, "version": done.version})
+    if caution is not None:  # #1034: how often it keeps one, and how often their own words let one through
+        knowledge.events.log("memory_caution", {"key": done.key, "version": done.version, "kept": caution})
     if for_all:
         knowledge.drop_own_copies(caller.person_id, done.key)
     answer: dict[str, Any] = {
@@ -1250,8 +1455,16 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             answer["say"] += FAMILY_KNOWS.format(key=had["key"], said=had["statement"])
         elif isinstance(source, MessageSource):
             settled = one_space.settle(box, caller, done.key, [now, *knowledge.said(done.key)])
-            say = KEPT_BY_CORE.format(message=source.message_id) if by_core else answer["say"]
+            say = (
+                KEPT_BY_CORE.format(message=source.message_id, why=A_PRESENT if present else GIVEN_THEIRS)
+                if by_core
+                else answer["say"]
+            )
             answer["say"] = one_space.line(settled, say, box)
+    if isinstance(source, MessageSource) and recording is not None:
+        words = of_recording(box, recording, source.message_id, answer.get("say", ""))
+        if "say" in answer:
+            answer["say"] += words
     if external and space != "shared" and found.givers:
         answer["say"] = out_of_sight.given(box, found.givers)
     elif external and space != "shared" and str(row["space_id"]) == "shared":

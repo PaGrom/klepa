@@ -37,6 +37,8 @@ from .host.agents import Agents
 from .host.sessions import RESTORE_MARK
 from .locale import Locale
 from .matters import moment
+from .merge import resolve
+from .own_voice import make_theirs
 from .privacy import MIRROR_SUBDIR, ZERO, PrivacyJournal, entry_hash, mirror_name, read_mirror, verify_entry
 from .reminders import restart_repeats, skip_through
 from .search import index_names, index_pages
@@ -242,9 +244,11 @@ def _move_aside(path: Path, folder: Path) -> None:
 
 
 def _apply(conn: sqlite3.Connection, entry: dict[str, Any]) -> str:
-    """One journal entry on the restored db: 'applied', 'unmatched' (no such item there), or 'kept' (an unhide that
-    would put two current values of one field side by side)."""
+    """One journal entry on the restored db: 'applied', 'unmatched' (no such item there), 'kept' (an unhide that would
+    put two current values of one field side by side), or 'later' (`_make_private`)."""
     kind, _, ident = str(entry["item"]).partition(":")
+    if kind == "record":
+        return "later"
     hide = entry["action"] == "hide"
     if kind == "fact":
         row = conn.execute("SELECT * FROM fact WHERE key = ? AND superseded_by IS NULL", (ident,)).fetchone()
@@ -331,6 +335,20 @@ def _apply_journal(
             entry.get("source"),
             detail=entry.get("detail"),
         )
+
+
+def _make_private(conn: sqlite3.Connection, chain: Chain, report: Report) -> None:
+    """#1032: the voice messages that became their speaker's alone, once the records newer than the snapshot are back:
+    the card one came back from may still be the family's."""
+    for entry in [*chain.apply, *chain.extra_hides]:
+        kind, _, ident = str(entry["item"]).partition(":")
+        if kind != "record" or entry["action"] != "hide":
+            continue
+        record = resolve(conn, ident)
+        conn.execute("INSERT OR IGNORE INTO no_extract(evidence_id) VALUES (?)", (record,))
+        make_theirs(conn, record, str(entry["person_id"]), EventLog(conn), None)  # its entry is in the journal already
+        there = conn.execute("SELECT space_id FROM evidence WHERE id = ?", (record,)).fetchone()
+        _count(conn, report, entry, "applied" if there is not None and there[0] != "shared" else "unmatched")
 
 
 def _count(conn: sqlite3.Connection, report: Report, entry: dict[str, Any], outcome: str) -> None:
@@ -616,6 +634,7 @@ def _restore_db(
             entries = [*chain.apply, *chain.extra_hides]
             shown += after_restore(conn, cfg.host_dir, people, entries, now, _talks(cfg, conn))
             _recreate(conn, cfg, key, report, quarantine, moves, now)
+            _make_private(conn, chain, report)
             # C1: an extraction the snapshot queued would remember again a fact hidden since
             conn.execute(
                 "UPDATE extraction SET state = 'cancelled', ended_at = ?, error = 'restore' "

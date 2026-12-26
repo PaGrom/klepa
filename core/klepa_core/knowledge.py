@@ -437,9 +437,13 @@ class Knowledge:
         run_id: str | None = None,
         call_id: str | None = None,
         repeat: str | None = None,
+        by_core: bool = False,
         reading: bool = False,
         asked: bool = False,
+        first: Callable[[], object] | None = None,
     ) -> Remembered:
+        """`by_core`: it goes to one person's space though they did not ask for that (#1034). `first`: what is written
+        with the fact or not at all (#1032)."""
         self._check_quote(quote, source)
         repeat = _repeat_of(field_kind, field_value, repeat)
         if field_kind is not None and not (field_value or "").strip():
@@ -453,6 +457,8 @@ class Knowledge:
             )
         status = "extracted" if isinstance(source, RecordSource) else "confirmed"  # moved: as the person said it
         with transaction(self.conn):
+            if first is not None:
+                first()
             entity_id = None if entity is None else self._entity_id(entity, entity_type, space)
             if isinstance(source, RecordSource):
                 hidden = self._forgotten(source.evidence_id, entity_id, field_kind, field_value, space, statement)
@@ -460,6 +466,14 @@ class Knowledge:
                     return Remembered("forgotten", str(hidden["key"]), int(hidden["version"]))
             same = self._same_statement(entity_id, field_kind, space, statement)
             if same is not None:  # the final review's I4: a fact without a field, known already
+                if status == "confirmed" and same["of_a_voice"]:  # #1032: said by themselves, it outlives the recording
+                    version = int(same["version"]) + 1
+                    row = self._insert_fact(
+                        same["key"], version, space, entity_id, statement, None, field_value, source, quote, status,
+                        None, external, person, run_id, call_id, repeat, by_core,
+                    )  # fmt: skip
+                    self.conn.execute("UPDATE fact SET superseded_by = ? WHERE id = ?", (row, same["id"]))
+                    return Remembered("same", str(same["key"]), version)
                 return Remembered("same", str(same["key"]), int(same["version"]))
             current = None
             if entity_id is not None and field_kind is not None:
@@ -523,6 +537,7 @@ class Knowledge:
                     conflict, result = int(current["id"]), "conflict"
                 else:  # a person's word, also on the same value read before (I2), or a newer record
                     key, version, result = str(current["key"]), int(current["version"]) + 1, "updated"
+                    by_core = by_core and bool(current["by_core"])  # what they asked to keep stays asked for
             row = self._insert_fact(
                 key,
                 version,
@@ -540,6 +555,7 @@ class Knowledge:
                 run_id,
                 call_id,
                 repeat,
+                by_core,
             )
             if result == "updated":
                 assert current is not None
@@ -562,6 +578,16 @@ class Knowledge:
         ):
             self.date_changed(str(current["key"]), int(current["version"]), key, version, moved)
         return Remembered(result, key, version)
+
+    def came_back(self, facts: Collection[tuple[str, int]]) -> None:
+        """#1032: these facts have the value of before again: what hangs on their day goes back with them."""
+        for key, version in facts:
+            row = self.conn.execute(
+                "SELECT field_kind, field_value, repeat FROM fact WHERE key = ? AND version = ?", (key, version)
+            ).fetchone()
+            day = self._shown_date(str(row["field_value"] or ""), row["repeat"])
+            if self.date_changed is not None and str(row["field_kind"] or "").startswith("date") and day is not None:
+                self.date_changed(key, version - 1, key, version, day)
 
     def _shown_date(self, value: str, repeat: str | None) -> str | None:
         """The date a moved deadline asks about: a one-off's own; a repeat's next one after today (#429)."""
@@ -610,6 +636,21 @@ class Knowledge:
                 return found
         return None
 
+    def asked_to_keep(self, person: str, key: str) -> None:
+        """#1034: this person asks for what Core may have kept for them by itself before."""
+        with transaction(self.conn):
+            self.conn.execute("UPDATE fact SET by_core = 0 WHERE key = ? AND space_id = ?", (key, f"personal:{person}"))
+
+    def secrets(self, person: str) -> list[Said]:
+        """What this person asked to keep to themselves, as it stands now. Not what Core kept by itself, nor what a
+        paper of theirs says: there are many of those, and one word of them is in nearly every sentence (#1034)."""
+        rows = self.conn.execute(
+            "SELECT statement, quote, field_kind, field_value, repeat FROM fact WHERE space_id = ? "
+            "AND superseded_by IS NULL AND status != 'hidden' AND by_core = 0",
+            (f"personal:{person}",),
+        ).fetchall()
+        return [Said(*row) for row in rows]
+
     def _put_out(self, record: str, space: str) -> list[sqlite3.Row]:
         """What a person forgot of this record, or keeps from the others."""
         return self.conn.execute(
@@ -618,6 +659,27 @@ class Knowledge:
             f"AND superseded_by IS NULL AND {_BY_A_PERSON} ORDER BY id",
             (record, space),
         ).fetchall()
+
+    def was_put_out(self, record: str, chat: int, message: int, said: Said, about: str | None) -> str | None:
+        """The fact the family's memory was to forget of a person's own voice message, when this is the same: the
+        reading took it from the record, their turns from the message it is (#1032, #1058)."""
+        for row in self.conn.execute(
+            "SELECT f.statement, f.quote, f.field_kind, f.field_value, f.repeat, f.key, e.name, e.aliases "
+            "FROM (SELECT * FROM fact WHERE space_id = 'shared' AND status = 'hidden' AND superseded_by IS NULL "
+            "AND ((source_kind = 'record' AND source_evidence_id = ?) "
+            f"OR (source_kind = 'message' AND source_chat_id = ? AND source_message_id = ?)) AND {_BY_A_PERSON}) f "
+            "LEFT JOIN entity e ON e.id = f.entity_id ORDER BY f.id",
+            (record, chat, message),
+        ).fetchall():
+            gone = Said(*row[:5])
+            names = [normalize(name) for name in (row["name"] or "", *json.loads(row["aliases"] or "[]"))]
+            same_value = gone.kind is not None and gone.kind == said.kind and normalize(about or "") in names and (
+                _value_key(gone.value, gone.kind) == _value_key(said.value, said.kind)
+            )  # fmt: skip
+            same = same_value or normalize(gone.statement) == normalize(said.statement)
+            if same or _comes_back(gone, said, reading=False):
+                return str(row["key"])
+        return None
 
     def said_of(self, record: str, space: str) -> list[tuple[str, Said]]:
         """What this space holds from the record now, each by its key (#739)."""
@@ -628,6 +690,15 @@ class Knowledge:
         ).fetchall()
         return [(str(row[0]), Said(*row[1:])) for row in rows]
 
+    def may_come_back(self, key: str) -> bool:
+        """Whether an undo brings this fact of the family's back: not when its recording is one person's (`_hide`)."""
+        row = self.conn.execute("SELECT * FROM fact WHERE key = ? AND superseded_by IS NULL", (key,)).fetchone()
+        return not self._of_a_private_record(row)
+
+    def _of_a_private_record(self, fact: sqlite3.Row) -> bool:
+        row = self.conn.execute("SELECT space_id FROM evidence WHERE id = ?", (fact["source_evidence_id"],)).fetchone()
+        return row is not None and row["space_id"] != "shared"
+
     def _same_statement(
         self, entity_id: str | None, field_kind: str | None, space: str, statement: str
     ) -> sqlite3.Row | None:
@@ -635,8 +706,9 @@ class Knowledge:
             return None
         wanted = normalize(statement)
         for row in self.conn.execute(
-            "SELECT key, version, statement FROM fact WHERE field_kind IS NULL AND entity_id IS ? AND space_id = ? "
-            "AND superseded_by IS NULL AND status != 'hidden'",
+            "SELECT id, key, version, statement, status = 'extracted' AND EXISTS (SELECT 1 FROM evidence e "
+            "WHERE e.id = source_evidence_id AND e.kind = 'voice') AS of_a_voice FROM fact WHERE field_kind IS NULL "
+            "AND entity_id IS ? AND space_id = ? AND superseded_by IS NULL AND status != 'hidden'",
             (entity_id, space),
         ):
             if normalize(row["statement"]) == wanted:
@@ -689,6 +761,7 @@ class Knowledge:
         run_id: str | None,
         call_id: str | None,
         repeat: str | None = None,
+        by_core: bool = False,
     ) -> int:
         record = source if isinstance(source, RecordSource) else None
         message = source if isinstance(source, MessageSource) else None
@@ -696,8 +769,8 @@ class Knowledge:
         cursor = self.conn.execute(
             "INSERT INTO fact(key, version, space_id, entity_id, statement, field_kind, field_value, source_kind, "
             "source_evidence_id, source_page, source_chat_id, source_message_id, quote, status, conflict_with, "
-            "derived_under_external, created_by, run_id, call_id, created_at, migrated_from, repeat) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "derived_under_external, created_by, run_id, call_id, created_at, migrated_from, repeat, by_core) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 key,
                 version,
@@ -721,6 +794,7 @@ class Knowledge:
                 self.clock(),
                 moved,
                 repeat,
+                int(by_core),
             ),
         )
         return int(cursor.lastrowid or 0)
@@ -1005,6 +1079,10 @@ class Knowledge:
             field = row["field_kind"] is not None and row["conflict_with"] is None
             if not hidden and field and self.newer(row) is not None:  # the final review's M6: never two current values
                 raise Refused("another value is current now")
+            if (
+                not hidden and row["space_id"] == "shared" and self._of_a_private_record(row)
+            ):  # #1032: its recording is one person's
+                raise Refused("no such fact")
             restored = "confirmed" if row["source_kind"] == "message" else "extracted"
             self.conn.execute("UPDATE fact SET status = ? WHERE id = ?", ("hidden" if hidden else restored, row["id"]))
             space = str(row["space_id"])
@@ -1087,7 +1165,11 @@ class Knowledge:
         return (
             self.conn.execute(
                 # records and facts: a person's own habits are no personal record (the final review's I7)
-                "SELECT 1 FROM disclosure_log WHERE person_id = ? AND space_id = ? AND at >= ? AND kind != 'habit' "
+                "SELECT 1 FROM disclosure_log l WHERE person_id = ? AND space_id = ? AND at >= ? AND kind != 'habit' "
+                # nor is their own voice message (#1032): they said it, they were not given it
+                "AND NOT EXISTS (SELECT 1 FROM evidence e WHERE l.kind = 'record' AND e.id = l.item "
+                "AND e.kind = 'voice' AND e.authenticated_subject = l.person_id AND l.tool = 'served' "
+                "AND COALESCE(e.tags, '') NOT LIKE '%forwarded%') "
                 # and what a module read in the person's own account, a mailbox: only a query keeps its arguments
                 "UNION ALL SELECT 1 FROM module_call WHERE person_id = ? AND bytes > 0 AND args IS NULL AND at >= ? "
                 "LIMIT 1",

@@ -118,7 +118,8 @@ def test_remember_after_a_module_read_the_persons_own_account_is_personal(mem, t
     assert call(mem, "remember", PERMIT)["space"] == space
 
 
-WIFI = {"statement": "the wifi password is pine", "quote": "the wifi password is pine"}
+# "at home": a word they did not say, so Core's caution holds (#1034)
+WIFI = {"statement": "the wifi password at home is pine", "quote": "the wifi password is pine"}
 ALL = {"for_everyone": True}
 FOR_ALL = (
     "first that it is theirs alone, only then that they can write that it is for everyone (a button does not count)"
@@ -168,7 +169,7 @@ def test_sharing_one_fact_leaves_the_persons_other_facts_alone(mem, tmp_path):
     module_said(mem, tmp_path, "read")
     turn(mem, OWNER, "run-1", "the wifi password is pine and the gift is a bike", 10)
     call(mem, "remember", WIFI)
-    call(mem, "remember", {"statement": "the gift is a bike", "quote": "the gift is a bike"})
+    call(mem, "remember", {"statement": "the gift is a red bike", "quote": "the gift is a bike"})
     turn(mem, OWNER, "run-2", "for everyone", 11)
     call(mem, "remember", WIFI | ALL | {"message": 10}, run_id="run-2")
     assert spaces(mem) == ["personal:owner", "shared"]

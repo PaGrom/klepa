@@ -131,14 +131,16 @@ class EvidenceStore:
 
     def _known(self, f: IncomingFile, digest: str, settled: Callable[[sqlite3.Row], bool]) -> sqlite3.Row | None:
         """A settled document of the space with these bytes (#62): an open album's record may still turn personal,
-        so it takes no arrival from another sending, and nothing is ever looked for in another space. An album's item
+        so it takes no arrival from another sending, and nothing is ever looked for in another space, but for a voice
+        message the sender keeps to themselves (#1032): sent again, it makes no open copy. An album's item
         joins nothing for the same reason: its space is final only once its album is quiet, and the sweep merges it."""
         if f.media_group_id is not None:
             return None
         rows: list[sqlite3.Row] = self.conn.execute(
-            f"SELECT * FROM evidence WHERE channel IN ('telegram', 'vault') AND space_id = ? AND sha256 = ? "
-            f"AND state IN ({','.join('?' * len(merge.LIVE))}) ORDER BY received_at",
-            (f.space_id, digest, *merge.LIVE),
+            f"SELECT * FROM evidence WHERE channel IN ('telegram', 'vault') "
+            f"AND (space_id = ? OR (space_id = ? AND kind = 'voice' AND ? = 'voice')) AND sha256 = ? "
+            f"AND state IN ({','.join('?' * len(merge.LIVE))}) ORDER BY space_id = 'shared', received_at",
+            (f.space_id, f"personal:{f.person_id}", f.kind, digest, *merge.LIVE),
         ).fetchall()
         for row in rows:
             if settled(row):
@@ -574,13 +576,17 @@ class EvidenceStore:
         card = cards.card_for(self.conn, row)
         try:
             source = self.incoming_dir / row["incoming_path"]
-            if await asyncio.to_thread(sha256_of, source) != row["sha256"]:
+            gone = row["state"] == "expired"  # the audio of a voice message is kept for some days, its card for good
+            if not gone and await asyncio.to_thread(sha256_of, source) != row["sha256"]:
                 raise CopyConflict("incoming checksum mismatch")
             try:
-                if row["documents_path"] not in (None, str(relative)):
+                if gone:
+                    await self.documents.call(self._move_card, row["documents_path"], relative, card, row["sha256"])
+                elif row["documents_path"] not in (None, str(relative)):
                     await self.documents.call(self._take_back, str(row["documents_path"]), row["id"], row["sha256"])
                 self.conn.execute("UPDATE evidence SET documents_path=? WHERE id=?", (str(relative), row["id"]))
-                await self.documents.call(self._write_copy, relative.parent, row["disk_name"], source, card)
+                if not gone:
+                    await self.documents.call(self._write_copy, relative.parent, row["disk_name"], source, card)
             except OSError as exc:
                 self.last_copy_error = (type(exc).__name__, exc.errno)
                 raise
@@ -629,14 +635,24 @@ class EvidenceStore:
         except merge.CopyChanged:  # no longer the bytes Core wrote: never deleted
             raise CopyConflict("the copy in the other folder was changed") from None
 
-    def _write_copy(self, relative_dir: Path, name: str, source: Path, card: dict[str, Any]) -> None:
+    def _move_card(self, old: str | None, new: Path, card: dict[str, Any], sha256: str) -> None:
+        """#1032: the card is all there is of it, transcript and all: the old one goes once the new one is there."""
+        cards.rewrite_card(self._directory(new.parent), card, self.key)
+        if old not in (None, str(new)):
+            self._take_back(str(old), card["evidence_id"], sha256)
+
+    def _directory(self, relative: Path) -> Path:
         if not self.documents_dir.is_dir():
             # Never recreate a missing root: it may live on a volume that is not mounted yet.
             raise FileNotFoundError(errno.ENOENT, "documents folder is missing")
         directory = self.documents_dir
-        for part in relative_dir.parts:
+        for part in relative.parts:
             directory = directory / part
             directory.mkdir(exist_ok=True)
+        return directory
+
+    def _write_copy(self, relative_dir: Path, name: str, source: Path, card: dict[str, Any]) -> None:
+        directory = self._directory(relative_dir)
         with contextlib.suppress(FileExistsError):  # an earlier attempt got this far; the check below decides
             copy_new_atomically(directory, name, source)
         if sha256_of(directory / name) != card["sha256"]:
