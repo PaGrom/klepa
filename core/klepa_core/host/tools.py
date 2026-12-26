@@ -22,7 +22,7 @@ from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from .. import payments
+from .. import own_voice, payments
 from ..called import bent, says_for_all, speaks_for
 from ..db import transaction
 from ..events import EventLog
@@ -1115,6 +1115,20 @@ def _only_their_words(box: ToolBox, caller: Caller, source: MessageSource, fact:
     return not any(gives_away(fact.quote, "", own, names) for own in _memory(box).secrets(caller.person_id))
 
 
+def _with_its_recording(
+    box: ToolBox, caller: Caller, source: RecordSource | MessageSource, quote: str
+) -> Callable[[], object] | None:
+    """#1032: what makes the voice message these words come from its speaker's alone, when they are from one."""
+    telegram_id = next((tid for tid, person in box.members.items() if person == caller.person_id), None)
+    if not isinstance(source, MessageSource) or box.messages is None or telegram_id is None:
+        return None
+    record = box.messages.voice(source.chat_id, source.message_id, telegram_id, quote)
+    if record is None:
+        return None
+    knowledge = _memory(box)
+    return lambda: own_voice.make_theirs(box.conn, record, caller.person_id, knowledge.events, knowledge.journal)
+
+
 def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     knowledge = _memory(box)
     source: RecordSource | MessageSource
@@ -1211,6 +1225,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             run_id=caller.run_id,
             repeat=params.get("repeat"),
             by_core=space != "shared" and not asked_for,
+            first=_with_its_recording(box, caller, source, params["quote"]) if asked_for else None,
         )
     except Refused as exc:
         raise ToolRefused(str(exc)) from None

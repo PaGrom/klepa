@@ -415,8 +415,10 @@ class Knowledge:
         call_id: str | None = None,
         repeat: str | None = None,
         by_core: bool = False,
+        first: Callable[[], object] | None = None,
     ) -> Remembered:
-        """`by_core`: it goes to one person's space though they did not ask for that (#1034)."""
+        """`by_core`: it goes to one person's space though they did not ask for that (#1034). `first`: what is written
+        with the fact or not at all (#1032)."""
         self._check_quote(quote, source)
         repeat = _repeat_of(field_kind, field_value, repeat)
         if field_kind is not None and not (field_value or "").strip():
@@ -430,6 +432,8 @@ class Knowledge:
             )
         status = "extracted" if isinstance(source, RecordSource) else "confirmed"  # moved: as the person said it
         with transaction(self.conn):
+            if first is not None:
+                first()
             entity_id = None if entity is None else self._entity_id(entity, entity_type, space)
             if isinstance(source, RecordSource):
                 hidden = self._forgotten(source.evidence_id, entity_id, field_kind, field_value, space, statement)

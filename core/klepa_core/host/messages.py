@@ -12,6 +12,7 @@ import sqlite3
 from typing import Any
 
 from ..journal import InboundJournal
+from ..knowledge import quoted_in
 
 
 def _read_there(message: dict[str, Any]) -> bool:
@@ -34,17 +35,7 @@ class OwnMessages:
         a forward.
         It takes the caption the person typed under their own file too (#795), which is no source of memory and
         removes nothing."""
-        carrier = self.conn.execute(
-            "SELECT id FROM host_message WHERE chat_id = ? AND message_id = ? AND sender_id = ?",
-            (chat_id, message_id, telegram_id),
-        ).fetchone()
-        if carrier is None:
-            return None
-        rows = self.conn.execute(
-            "SELECT id, kind, source_update_id, joined_to FROM host_message WHERE (id = ? OR joined_to = ?) "
-            "AND sender_id = ? AND forwarded = 0 ORDER BY id",
-            (carrier["id"], carrier["id"], telegram_id),
-        ).fetchall()
+        rows = self._parts(chat_id, message_id, telegram_id)
         # Each part of the message in its order: a typed text, or the person's own voice note; a file gives none.
         said: list[str] = []
         for row in rows:
@@ -55,6 +46,20 @@ class OwnMessages:
             )
             said += [part for part in words if part is not None]
         return "\n\n".join(said) if said else None
+
+    def _parts(self, chat_id: int, message_id: int, telegram_id: int) -> list[sqlite3.Row]:
+        """What was served as this message of the person's, but for what they forwarded, in its order."""
+        carrier = self.conn.execute(
+            "SELECT id FROM host_message WHERE chat_id = ? AND message_id = ? AND sender_id = ?",
+            (chat_id, message_id, telegram_id),
+        ).fetchone()
+        if carrier is None:
+            return []
+        return self.conn.execute(
+            "SELECT id, kind, source_update_id, joined_to FROM host_message WHERE (id = ? OR joined_to = ?) "
+            "AND sender_id = ? AND forwarded = 0 ORDER BY id",
+            (carrier["id"], carrier["id"], telegram_id),
+        ).fetchall()
 
     def chosen(self, chat_id: int, message_id: int, telegram_id: int) -> str | None:
         """The text of the quick answer they pressed, when that message is a press (#890). The model wrote it and they
@@ -87,7 +92,27 @@ class OwnMessages:
                 found.append(caption)
         return found
 
+    def voice(self, chat_id: int, message_id: int, telegram_id: int, quote: str) -> str | None:
+        """#1032: the record of the person's own voice message in that message of the chat whose words hold the quote.
+        Words typed beside it are no part of it."""
+        for row in self._parts(chat_id, message_id, telegram_id):
+            record = self._own_voice(row, strict=False)
+            if record is not None and quoted_in(quote, self._transcript(record) or ""):
+                return record
+        return None
+
     def _spoken(self, row: sqlite3.Row, strict: bool) -> str | None:
+        record = self._own_voice(row, strict)
+        return None if record is None else self._transcript(record)
+
+    def _transcript(self, record: str) -> str | None:
+        pages = self.conn.execute(
+            "SELECT text FROM evidence_text WHERE evidence_id = ? ORDER BY page", (record,)
+        ).fetchall()
+        return "\n".join(str(page[0]) for page in pages) if pages else None
+
+    def _own_voice(self, row: sqlite3.Row, strict: bool) -> str | None:
+        """The record of this part of a message when it is one voice message the person spoke themselves."""
         if row["kind"] != "attachment":
             return None
         items = self.conn.execute(
@@ -101,10 +126,7 @@ class OwnMessages:
         sending = None if items[0]["update_id"] is None else self.journal.get(int(items[0]["update_id"]))
         if strict and not _read_there((sending or {}).get("message") or {}):
             return None
-        pages = self.conn.execute(
-            "SELECT text FROM evidence_text WHERE evidence_id = ? ORDER BY page", (items[0]["id"],)
-        ).fetchall()
-        return "\n".join(str(page[0]) for page in pages) if pages else None
+        return str(items[0]["id"])
 
     def _typed(self, row: sqlite3.Row, strict: bool) -> str | None:
         if row["source_update_id"] is None:
