@@ -144,9 +144,7 @@ class Nudges:
 
     def _period(self, row: sqlite3.Row) -> str:
         day = date.fromisoformat(str(row["due_on"]))
-        if not row["label"] and expected(self.conn, row):  # #1046: its month, not a day nobody gave
-            return self.locale.text("month_names").split(",")[day.month - 1].strip()
-        return str(row["label"] or f"{day:%d.%m}")
+        return str(row["label"] or f"{'~' if expected(self.conn, row) else ''}{day:%d.%m}")  # about that day (#1046)
 
     def _fitted(self, bills: list[str]) -> str:
         """Core's own text: the header and a line per bill, as many as one message holds."""
@@ -182,11 +180,11 @@ class Nudges:
                 when = "due today" if due == today else (
                     f"due in {(due - today).days} days" if due > today else f"{(today - due).days} days late"
                 )  # fmt: skip
-                named, days = due.isoformat(), [f"due {due.isoformat()}", when]
-                if expected(self.conn, period):  # #1046
-                    named = f"{due:%B}"
-                    days = [f"usually comes about {due.isoformat()}, and no paper for it has come yet"]
-                parts = [f"n{line['id']}", str(line["text"]), str(period["label"] or named), *days]
+                day = f"due {due.isoformat()}"
+                if expected(self.conn, period):  # #1046: as firm as any, but for the day
+                    day = f"usually due about {due.isoformat()}: no paper names the day"
+                    when = f"{when}, by the usual day, and not marked paid"
+                parts = [f"n{line['id']}", str(line["text"]), str(period["label"] or due.isoformat()), day, when]
                 if doubt is not None and int(doubt["row_id"]) == int(ident):
                     parts.append(f"maybe paid: {doubt['question']}")
                 lines.append("- " + " | ".join(" ".join(clean(part).split()) for part in parts))

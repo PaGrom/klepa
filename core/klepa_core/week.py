@@ -30,7 +30,7 @@ from .gatekeeper.outbox import Outbox
 from .host.served import clean
 from .locale import Locale
 from .nudges import KEPT
-from .periods import expected
+from .periods import expected, guessed
 from .recurrence import OFTEN_DAYS, Rule, in_quiet_hours, occurrences, often, place
 
 MODES = ("on", "off", "skip_empty")
@@ -227,7 +227,14 @@ class Week:
             return [WeekItem(f"{mark}{ident}@{day.isoformat()}", "event" if event else "due", day,
                              at if day == first else None, text, last)]  # fmt: skip
         found = [
-            WeekItem(f"{'e' if event else 'd'}{ident}@{day.isoformat()}", "event" if event else "due", day, at, text)
+            WeekItem(
+                f"{'e' if event else 'd'}{ident}@{day.isoformat()}",
+                "event" if event else "due",
+                day,
+                at,
+                text,
+                expected=guessed(self.conn, row, day),
+            )
             for day in self._days(rule, first, start, end, last)
             if not self._done(ident, day)
         ]
@@ -254,11 +261,11 @@ class Week:
         ).fetchall():
             day = date.fromisoformat(str(row["due_on"]))
             named = f"{text} ({clean(str(row['label']))})" if row["label"] else text
-            guessed = expected(self.conn, row)
+            guess = expected(self.conn, row)
             if day >= start:
-                found.append(WeekItem(f"p{row['id']}", "due", day, None, named, expected=guessed))
+                found.append(WeekItem(f"p{row['id']}", "due", day, None, named, expected=guess))
             elif left:
-                found.append(WeekItem(f"lp{row['id']}", "left", day, None, named, expected=guessed))
+                found.append(WeekItem(f"lp{row['id']}", "left", day, None, named, expected=guess))
         return found
 
     def _days(self, rule: Rule | None, first: date, start: date, end: date, last: date | None) -> list[date]:
@@ -478,9 +485,7 @@ class Week:
                 if item.until is not None:
                     parts.append(f"until {item.until.isoformat()}")
                 if item.expected:
-                    parts.append(
-                        "usually comes about that day, and no paper for it has come yet: say it so, not as due"
-                    )
+                    parts.append("usually due about that day, which no paper names: say it so")
             parts.append(item.text)
             lines.append("- " + " | ".join(" ".join(clean(part).split()) for part in parts))
         head = (

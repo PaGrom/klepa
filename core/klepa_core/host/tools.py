@@ -1974,6 +1974,8 @@ SAID_MAY_BE_PAID = (
 def _say_settled(items: Sequence[dict[str, Any]]) -> dict[str, str]:
     said = [SAID_SETTLED] if any("paid" in item or "done" in item for item in items) else []
     said += [SAID_MAY_BE_PAID] if any("may_be_paid" in item for item in items) else []
+    guesses = (one for item in items for one in (*item.get("may_be_paid", ()), *item.get("open", ())))
+    said += [EXPECTED] if any("expected" in one for one in guesses) else []
     return {"say": ". ".join(said)} if said else {}
 
 

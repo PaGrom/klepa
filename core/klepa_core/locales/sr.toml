@@ -109,7 +109,7 @@ week_empty = "🗓 Ove nedelje ništa nije zakazano."
 week_left_head = "Još nije urađeno:"
 week_weekdays = "Ponedeljak, Utorak, Sreda, Četvrtak, Petak, Subota, Nedelja"
 week_deadline = "📄 Rok: {text}"
-week_expected = "📄 Obično stiže oko ovog dana: {text}"
+week_expected = "📄 Rok je obično oko ovog dana: {text}"
 summary_every_day = "Svaki dan: {text}"
 summary_every_day_until = "Svaki dan do {end}: {text}"
 summary_often = "Redovno: {text}"
@@ -613,8 +613,8 @@ service_mark = "🔧 Sistem · "
 [common]
 # how a paper says that its day comes back (#1046)
 repeats = [
-    "svaki mesec", "svakog meseca", "mesečno", "svake godine", "godišnje", "svakog kvartala", "kvartalno",
-    "сваки месец", "сваког месеца", "месечно", "сваке године", "годишње", "сваког квартала", "квартално",
+    "svaki mesec", "svakog meseca", "svake godine", "svakog kvartala", "сваки месец", "сваког месеца",
+    "сваке године", "сваког квартала",
 ]
 words = [
     "ali", "bez", "bila", "bili", "bilo", "bio", "biti", "cele", "celi", "ceo", "daj", "dan", "dana", "danas", "dani",

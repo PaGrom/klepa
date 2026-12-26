@@ -433,14 +433,15 @@ def item_view(box: ToolBox, caller: Caller, item: sqlite3.Row) -> dict[str, Any]
         "ORDER BY cycle",
         (item["id"], item["id"]),
     ).fetchall()
+    ahead = following is not None and rule.kind != "once" and periods.guessed(box.conn, item, following)
+    if ahead:  # #1046: its next day is Core's own guess
+        view["next"] = None
     if rows:
         guessed = {int(r["id"]) for r in rows if r["state"] == "open" and periods.expected(box.conn, r)}
         view["rows"] = [
             {"row": f"p{r['id']}", "expected" if int(r["id"]) in guessed else "due_on": r["due_on"],
              "label": r["label"], "state": r["state"]} for r in rows
         ]  # fmt: skip
-        if following is not None and following.isoformat() in {r["cycle"] for r in rows if int(r["id"]) in guessed}:
-            view["next"] = None  # it stands in rows, as what it is
         for doubt in payments.doubts(box.conn, [int(r["id"]) for r in rows]):  # #851
             if doubt["record_space"] not in caller.spaces:
                 continue
@@ -448,6 +449,8 @@ def item_view(box: ToolBox, caller: Caller, item: sqlite3.Row) -> dict[str, Any]
                 if shown_row["row"] == f"p{doubt['row_id']}":
                     shown_row["maybe_paid_by"] = {
                         "record": doubt["record"], "question": clean(doubt["question"]), "say": MAYBE_PAID}  # fmt: skip
+    if ahead and following is not None and not any("expected" in one for one in view.get("rows", ())):
+        view["expected"] = following.isoformat()
     if item["nudge"]:
         view["nudged"] = NUDGED
     if not item["in_summary"]:  # bills PR 3 (#598)
@@ -491,9 +494,13 @@ def _matters(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     answer = _looked_up(box, caller, params)
     shown = [answer["matter"]] if "matter" in answer else answer.get("matters", answer.get("from_documents", []))
     items = [item for each in shown for item in each["items"]] + answer.get("loose", [])
-    if any("expected" in row for item in items for row in item.get("rows", ())):
+    if any(map(_has_a_guess, items)):
         answer["say"] = EXPECTED  # once, however many bills (#1046)
     return answer
+
+
+def _has_a_guess(view: Mapping[str, Any]) -> bool:
+    return any("expected" in one for one in (view, *view.get("rows", ())))
 
 
 def _looked_up(box: ToolBox, caller: Caller, params: dict[str, Any]) -> dict[str, Any]:
@@ -1742,6 +1749,8 @@ def _no_day_in_text(caller: Caller, text: str, days: Collection[date | None], cl
 def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     before = one_space.item_there(box, caller, params.get("id"))
     answer = _planned(box, caller, params)
+    if _has_a_guess(answer.get("item", {})):
+        answer = answer | {"say": f"{answer.get('say', '')}. {EXPECTED}".removeprefix(". ")}
     if caller.filing is not None or answer.get("status") not in ("planned", "changed") or "id" not in answer:
         return answer
     answer = one_space.of_a_loose_one(box, caller, answer)

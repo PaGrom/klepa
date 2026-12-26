@@ -109,7 +109,7 @@ week_empty = "🗓 Nothing is planned for this week."
 week_left_head = "Still not done:"
 week_weekdays = "Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday"
 week_deadline = "📄 Due: {text}"
-week_expected = "📄 Usually comes about now: {text}"
+week_expected = "📄 Usually due about now: {text}"
 summary_every_day = "Every day: {text}"
 summary_every_day_until = "Every day until {end}: {text}"
 summary_often = "Regularly: {text}"
@@ -590,8 +590,8 @@ service_mark = "🔧 System · "
 [common]
 # how a paper says that its day comes back (#1046)
 repeats = [
-    "every month", "each month", "monthly", "every year", "each year", "yearly", "annually", "every quarter",
-    "each quarter", "quarterly",
+    "every month", "each month", "every calendar month", "each calendar month", "every year", "each year",
+    "every quarter", "each quarter",
 ]
 words = [
     "about", "above", "after", "again", "also", "always", "another", "anything", "appointment", "appointments",
