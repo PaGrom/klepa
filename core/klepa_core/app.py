@@ -237,6 +237,11 @@ class Backups:
         self._takes = 0  # of today's snapshot, while it fails
         self._failed = False
 
+    async def at_start(self) -> None:
+        """#1131: one more than the daily one, when a restore would lose what somebody had forgotten."""
+        if await asyncio.to_thread(self.snapshots.owed):
+            await self._take()
+
     async def daily(self, day: str) -> None:
         self._takes = 0
         await self._take()
@@ -290,6 +295,7 @@ class Backups:
 
     async def copy_forever(self, stop: asyncio.Event) -> None:
         """A copy that failed while the folder was unavailable is retried every few minutes."""
+        await until_stopped(stop, self.at_start())
         while not stop.is_set():
             await until_stopped(stop, self.retry())
             await until_stopped(stop, self.copy())
@@ -648,7 +654,8 @@ def _host(
     tools.blocked = supervisor.turns_blocked
     tools.put_back = cfg.locale.text("fact_back_button")  # #1039
     knowledge = Knowledge(conn, events, zone=ZoneInfo(cfg.timezone))  # Klepa's memory (stage 3a)
-    knowledge.journal = PrivacyJournal(conn, key)  # a person's hides are journalled (stage 4c part 4A)
+    # a person's hides are journalled (stage 4c part 4A), signed with the key a restore checks them by (#1131)
+    knowledge.journal = PrivacyJournal(conn, load_or_create_key(cfg.signing_key_path))
     tools.knowledge, tools.messages, queue.knowledge = knowledge, OwnMessages(conn, journal), knowledge
     chats = {member.person_id: member.telegram_id for member in cfg.members}
     forgetting = Forgetting(  # #627: a forgotten thing leaves the notes of every member it concerns

@@ -17,6 +17,7 @@ import secrets
 import shutil
 import sqlite3
 import time
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, tzinfo
@@ -66,6 +67,7 @@ class Chain:
     broken_at: int | None = None  # the first seq that does not verify
     extra_hides: list[dict[str, Any]] = field(default_factory=list)  # signed hides after the break
     beyond: list[Path] = field(default_factory=list)  # mirror files past the verified chain
+    refused: list[dict[str, Any]] = field(default_factory=list)  # what may be back: hidden there, and not taken over
 
 
 def parse_typed(generation: str, head: str) -> Typed:
@@ -111,6 +113,9 @@ def check_chain(key: bytes, documents_dir: Path, start: dict[str, Any] | None) -
         if obj.get("action") == "hide" and _signed_alone(key, obj):
             chain.extra_hides.append(obj)
     if chain.broken_at is not None:
+        last = {str(obj.get("item")): obj for obj in later}
+        taken = {str(obj["item"]): obj["action"] for obj in [*chain.apply, *chain.extra_hides]}
+        chain.refused = [obj for item, obj in last.items() if obj.get("action") == "hide" != taken.get(item)]
         chain.beyond = sorted(
             folder / mirror_name(obj["seq"]) for obj in later if obj["seq"] > chain.verified_to["seq"]
         )
@@ -672,6 +677,23 @@ _PROBLEMS = {
 }
 
 
+_REFUSED = {"fact": "forgotten fact", "habit": "forgotten habit", "record": "recording made private"}
+
+
+def _not_taken(refused: Sequence[dict[str, Any]]) -> str:
+    """#1131: which kinds, never what: the entry does not say it."""
+    kinds = Counter(_REFUSED.get(str(entry.get("item")).partition(":")[0], "other hidden thing") for entry in refused)
+    told = ", ".join(f"{count} {_many(kind) if count > 1 else kind}" for kind, count in kinds.items())
+    return (
+        f"Not taken over, for their signature does not hold: {told}. If you go on, these may be back and shown again "
+        "to everyone who saw them before: forget or hide them once more. A newer snapshot may already have them."
+    )
+
+
+def _many(kind: str) -> str:
+    return kind.replace("recording", "recordings") if kind.startswith("recording") else f"{kind}s"
+
+
 def run_cli(
     cfg: Config,
     key: bytes,
@@ -713,6 +735,8 @@ def run_cli(
         found = problems(manifest, typed, chain, start)
         for problem in found:
             say(_PROBLEMS[problem])
+        if chain.refused:
+            say(_not_taken(chain.refused))
         if found:
             if (
                 ask("This can bring back what was changed since. To go on anyway, type ROLLBACK: ").strip()
