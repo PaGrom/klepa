@@ -151,6 +151,26 @@ def is_name_of(given: str, name: str) -> bool:
     return any(sound in names for sound in sounds) and all(sound in names or sound in rest for sound in sounds)
 
 
+def sounds(text: str) -> list[str]:
+    """The words of a text by their sound, so that one written in either script is the same."""
+    return [_sound(word) for word in _words(text)]
+
+
+def same_across(one: str, other: str) -> bool:
+    """Whether two names of anything are the same one in two scripts. In one script a letter more is another name."""
+    if has_cyrillic(one) == has_cyrillic(other) or re.findall(r"\d+", one) != re.findall(r"\d+", other):
+        return False
+    heard = sounds(one)
+    return heard == sounds(other) and len("".join(heard)) >= SHORTEST_ACROSS
+
+
+@functools.lru_cache(maxsize=4096)
+def member_of(given: str, names: tuple[str, ...]) -> str | None:
+    """The one of these names a name given alone is; None when it is nobody's, or could be two people's."""
+    found = [name for name in names if is_name_of(given, name)]
+    return found[0] if len(found) == 1 else None
+
+
 def called_all(said: str) -> bool:
     """Whether what was said asks for everyone of the family ("remind us"): by a phrase, for "us" alone says less."""
     spoken = f" {' '.join(_words(said))} "

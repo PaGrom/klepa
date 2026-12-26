@@ -1205,13 +1205,13 @@ def _birthdays(box: ToolBox, caller: Caller, said: str) -> list[str]:
 
 def _familys_own(box: ToolBox, params: dict[str, Any]) -> bool:
     """The family's memory has this field of this thing: what is told now is its new value."""
-    kind, about = _field(params.get("field"), params.get("what")), normalize(params.get("about") or "")
+    kind, about, knowledge = _field(params.get("field"), params.get("what")), params.get("about") or "", _memory(box)
     rows = box.conn.execute(
         "SELECT e.name FROM fact f JOIN entity e ON e.id = f.entity_id WHERE f.space_id = 'shared' "
         "AND f.superseded_by IS NULL AND f.status != 'hidden' AND f.field_kind = ?",
         (kind,),
     )
-    return any(normalize(row["name"]) == about for row in rows)
+    return any(knowledge.same_name(about, str(row["name"])) for row in rows)
 
 
 RECORDING_TOO = "; the voice message itself is theirs alone now too: say so in a few words"  # #1032

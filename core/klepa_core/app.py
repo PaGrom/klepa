@@ -646,6 +646,7 @@ def _host(
     tools.blocked = supervisor.turns_blocked
     tools.put_back = cfg.locale.text("fact_back_button")  # #1039
     knowledge = Knowledge(conn, events, zone=ZoneInfo(cfg.timezone))  # Klepa's memory (stage 3a)
+    knowledge.members = list(names.values())
     knowledge.journal = PrivacyJournal(conn, key)  # a person's hides are journalled (stage 4c part 4A)
     tools.knowledge, tools.messages, queue.knowledge = knowledge, OwnMessages(conn, journal), knowledge
     chats = {member.person_id: member.telegram_id for member in cfg.members}

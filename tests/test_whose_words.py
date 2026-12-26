@@ -120,6 +120,7 @@ READERS = {
     "still_says.py": "compares",
     "host/one_space.py": "compares",
     "host/out_of_sight.py": "compares",
+    "host/known.py": "compares it with a new record of the same space",
     "host/messages.py": "compares it with the voice message it is from",
     "host/tools.py": "what the caller itself has just said, and a comparison when a fact is forgotten",
     "filing.py": "a record's own facts, for the filing of that record",

@@ -22,6 +22,7 @@ from datetime import UTC, date, datetime, tzinfo
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from . import held
+from .called import member_of, same_across
 from .db import transaction
 from .events import EventLog
 from .locale import birth_words, month_words
@@ -426,6 +427,7 @@ class Knowledge:
         self.journal: PrivacyJournal | None = None  # set by the app: a person's hides go into the privacy journal
         self.forgetting: Forgetting | None = None  # #627: what the members' notes say of a forgotten thing
         self.events = events
+        self.members: Sequence[str] = ()  # the names the family's members have in Klepa (#1058)
         self.clock = clock
         self.zone = zone  # the family's: `since` is a date there (the final review's M8)
         # stage 4b part 2: (old key, old version, new key, new version, new date) of a deadline that moved
@@ -470,7 +472,7 @@ class Knowledge:
         with transaction(self.conn):
             if first is not None:
                 first()
-            entity_id = None if entity is None else self._entity_id(entity, entity_type, space)
+            entity_id = None if entity is None else self._entity_id(entity, entity_type, space, field_kind)
             if isinstance(source, RecordSource):
                 hidden = self._forgotten(source.evidence_id, entity_id, field_kind, field_value, space, statement)
                 if hidden is not None:  # the person said forget: reading the record again brings nothing back
@@ -818,15 +820,15 @@ class Knowledge:
         """#1009: what the whole family may have already of this: the same words, or the same field and value of the
         same thing."""
         found = []
-        wanted, name = normalize(statement), None if about is None else normalize(about)
+        wanted = normalize(statement)
         for row in self.conn.execute(
             "SELECT f.*, e.name AS about, e.aliases FROM fact f LEFT JOIN entity e ON e.id = f.entity_id "
             "WHERE f.space_id = 'shared' AND f.superseded_by IS NULL AND f.status != 'hidden' "
             "AND f.conflict_with IS NULL ORDER BY f.id"
         ):
             names = [] if row["about"] is None else [str(row["about"]), *json.loads(row["aliases"] or "[]")]
-            same = name is not None and kind is not None and kind == row["field_kind"]
-            same = same and name in [normalize(one) for one in names]
+            same = about is not None and kind is not None and kind == row["field_kind"]
+            same = same and any(self.same_name(str(about), one) for one in names)
             same = same and _value_key(value, kind) == _value_key(row["field_value"], kind)
             if same or (normalize(row["statement"]) == wanted and value in (None, row["field_value"])):
                 found.append(row)
@@ -909,15 +911,33 @@ class Knowledge:
         with transaction(self.conn):
             return self._entity_id(name, type, space)
 
-    def _entity_id(self, name: str, type: str, space: str) -> str:
-        wanted = normalize(name)
+    def member_called(self, name: str) -> str | None:
+        """The member of this name, as Klepa has them; None when it is nobody's, or could be two of them."""
+        return member_of(name, tuple(self.members))
+
+    def same_name(self, one: str, other: str) -> bool:
+        """#1058: whether two names are of one thing: written the same, in the other script, or a member's both."""
+        if normalize(one) == normalize(other) or same_across(one, other):
+            return True
+        member = self.member_called(one)
+        return member is not None and member == self.member_called(other)
+
+    def _entity_id(self, name: str, type: str, space: str, field_kind: str | None = None) -> str:
+        """The thing of this name; of several, the one that has this field, then the one written so."""
+        wanted, found = normalize(name), []
         for row in self.conn.execute(
-            "SELECT id, name, aliases FROM entity WHERE status = 'active' AND space_id IN (?, 'shared') ORDER BY id",
-            (space,),
+            "SELECT id, name, aliases, EXISTS (SELECT 1 FROM fact WHERE entity_id = entity.id AND space_id = ? "
+            "AND field_kind = ? AND superseded_by IS NULL AND status != 'hidden') AS has FROM entity "
+            "WHERE status = 'active' AND space_id IN (?, 'shared') ORDER BY id",
+            (space, field_kind, space),
         ):
             names = [str(row["name"]), *json.loads(row["aliases"] or "[]")]
-            if any(normalize(candidate) == wanted for candidate in names):
-                return str(row["id"])
+            if any(self.same_name(name, candidate) for candidate in names):
+                written = any(normalize(candidate) == wanted for candidate in names)
+                found.append((not row["has"], not written, str(row["id"])))
+        if found:
+            return min(found)[2]
+        name = self.member_called(name) or name  # a member of the household has one name here
         kind = type if type in ENTITY_TYPES else "other"
         entity_id = f"{kind}:{uuid.uuid4().hex[:12]}"
         now = self.clock()

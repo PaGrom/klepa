@@ -29,6 +29,7 @@ from ..matters import day_of
 from ..merge import resolve
 from ..periods import Settled, settled_of_record
 from ..processing.jobs import KINDS, job_kind
+from . import known
 from .peers import Peers
 from .served import (
     BEGINNING_CHARS,
@@ -65,13 +66,13 @@ def reading_text(evidence_id: str, page: int) -> str:
     )
 
 
-def extraction_text(evidence_id: str, workflows: str | None = None) -> str:
+def extraction_text(evidence_id: str, workflows: str | None = None, known: str = "") -> str:
     """The extractor's task: the facts of one record, each remembered with a quote (stage 3b), and, when its sender
-    taught workflows, the offer of the one it is (stage 5)."""
+    taught workflows, the offer of the one it is (stage 5). `known`: what the family has that it may renew (#1058)."""
     text = (
         f"Find the facts of record {evidence_id} that matter to the family and remember each with klepa__remember, "
         "quoting the record."
-    )
+    ) + known
     if workflows:
         text += (
             f" Its sender's workflows: {workflows}. If the record is clearly one of them, offer it once with "
@@ -617,6 +618,15 @@ class HostQueue:
         last = self.conn.execute("SELECT COALESCE(MAX(update_id), 0) FROM host_update").fetchone()[0]
         return max(int(last) + 1, int(now))
 
+    def _known(self, record: str) -> str:
+        """#1058: the family's names, and the facts this record may give a new value of."""
+        row = self.conn.execute("SELECT space_id FROM evidence WHERE id = ?", (record,)).fetchone()
+        if self.knowledge is None or row is None:
+            return ""
+        pages = self.conn.execute("SELECT text FROM evidence_text WHERE evidence_id = ? ORDER BY page", (record,))
+        text = "\n".join(str(page["text"]) for page in pages)
+        return known.for_the_reader(self.knowledge, record, str(row["space_id"]), text, self.knowledge.members)
+
     def background_text(self, host_message_id: int) -> str | None:
         """A background unit's text (a reading, an extraction, an imported group, a reminder or a Monday summary), as
         Core hands it to the gateway's agent RPC (1b-4); None otherwise."""
@@ -637,7 +647,7 @@ class HostQueue:
                     "SELECT authenticated_subject FROM evidence WHERE id = ?", (extraction["evidence_id"],)
                 ).fetchone()
                 listing = None if sender is None else self.workflows_listing(str(sender[0]))
-            return extraction_text(str(extraction["evidence_id"]), listing)
+            return extraction_text(str(extraction["evidence_id"]), listing, self._known(str(extraction["evidence_id"])))
         group = self.conn.execute(  # #412: or an imported group's photos
             "SELECT id FROM import_group WHERE host_message_id=?", (host_message_id,)
         ).fetchone()
