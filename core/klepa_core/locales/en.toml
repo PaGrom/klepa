@@ -678,6 +678,7 @@ comes = [
     "comes", "come", "coming", "came", "arrives", "arrive", "arriving", "arrived", "delivered", "lies", "lying",
     "kept", "stored",
 ]
+stands = []
 may_be_gift = ["present", "presents"]
 after_gift = [
     "is", "are", "was", "were", "'s", "from", "in", "on", "under", "behind", "at", "inside", "for", "with", "to",

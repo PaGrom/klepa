@@ -5,7 +5,9 @@ and a value they corrected. The rest of the same sentence still goes to the fami
 import pytest
 
 from helpers import OWNER
-from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture)
+from klepa_core.knowledge import MessageSource
+from klepa_core.still_says import only_without_it
+from test_memory_tools import call, mem, read_as, store, turn  # noqa: F401  (mem is a fixture)
 from test_spoken_secret import familys, voice
 
 OPERATION = {"statement": "Nora has an operation on 14 March", "quote": "I have an operation on 14 March"}
@@ -178,3 +180,267 @@ def test_said_anew_in_another_message_it_is_what_they_say_now(mem):  # noqa: F81
     call(mem, "remember", OPERATION | {"private": True})
     turn(mem, OWNER, "run-2", "I have an operation on 14 March", 30)
     assert call(mem, "remember", OPERATION, run_id="run-2")["space"] == "shared"
+
+
+def twice(
+    stand, how, fact=OPERATION, first=BOTH, second="Only for me, I say it again: I have an operation on 14 March"
+):
+    """Kept from one message and once more from another, 15. The model names the second in a later turn."""
+    told(stand, how, first)
+    key = call(stand, "remember", fact | {"private": True})["fact"]
+    if how == "typed":
+        turn(stand, OWNER, "run-t", second, 15)
+    else:
+        voice(stand, second, 15, run="run-t")
+    again = call(stand, "remember", fact | {"private": True}, run_id="run-t")
+    assert (again["status"], again["space"], again["fact"]) == ("same", "personal", key)
+    later(stand)
+    return key, {"record": "voice15"} if how == "record" else {"message": 15}
+
+
+@WAYS
+@pytest.mark.parametrize("day", [{}, HER_DAY])
+@pytest.mark.parametrize("message", ["first", "second"])
+def test_kept_twice_it_stays_theirs_from_either_message(mem, how, day, message):  # noqa: F811
+    """#1090"""
+    key, named = twice(mem, how, OPERATION | day)
+    if message == "first":
+        named = {"record": "voice12"} if how == "record" else {"message": 12}
+    for fact in (OPERATION | day, OPERATION):
+        again = call(mem, "remember", fact | named, run_id="run-2")
+        assert (again["status"], again["space"], again["fact"]) == ("same", "personal", key)
+    assert familys(mem) == []
+
+
+@WAYS
+def test_kept_twice_and_forgotten_it_does_not_come_back(mem, how):  # noqa: F811
+    key, named = twice(mem, how)
+    call(mem, "forget", {"item": key}, run_id="run-2")
+    assert call(mem, "remember", OPERATION | named, run_id="run-2")["status"] == "forgotten"
+    assert familys(mem) == []
+
+
+@WAYS
+def test_kept_twice_the_rest_of_the_second_message_is_the_familys(mem, how):  # noqa: F811
+    _, named = twice(mem, how, second=BOTH)
+    assert call(mem, "remember", GUESTS | named, run_id="run-2")["space"] == "shared"
+
+
+def versions(stand, key):
+    return (
+        stand[0]
+        .conn.execute(
+            "SELECT version, statement, field_value, source_message_id FROM fact WHERE key = ? ORDER BY version",
+            (key[5:],),
+        )
+        .fetchall()
+    )
+
+
+def test_only_another_message_is_written_down(mem):  # noqa: F811
+    """Not the same one again, and what the fact says stays."""
+    words = "I have an operation on 14 March 2027"
+    fact = OPERATION | HER_DAY | {"value": "2027-03-14", "quote": words}
+    key, _ = twice(mem, "typed", fact, words, f"again: {words}")
+    turn(mem, OWNER, "run-3", "only for me, my operation is on 14 March", 31)
+    other = {"statement": "Nora's operation is on 14 March", "quote": "my operation is on 14 March"} | HER_DAY
+    for _ in range(2):
+        assert call(mem, "remember", other | {"private": True}, run_id="run-3")["status"] == "same"
+    said = (OPERATION["statement"], "2027-03-14")
+    assert [tuple(row) for row in versions(mem, key)] == [(1, *said, 12), (2, *said, 15), (3, *said, 31)]
+
+
+def test_what_the_family_says_twice_is_written_once(mem):  # noqa: F811
+    turn(mem, OWNER, "run-1", GUESTS["quote"], 12)
+    key = call(mem, "remember", GUESTS)["fact"]
+    turn(mem, OWNER, "run-2", GUESTS["quote"], 15)
+    assert call(mem, "remember", GUESTS, run_id="run-2")["status"] == "same"
+    assert len(versions(mem, key)) == 1
+
+
+def test_a_paper_that_says_otherwise_still_does_when_they_say_it_again(mem):  # noqa: F811
+    """What a paper says against the fact stands beside its row, and so beside the new one."""
+    told(mem, "typed")
+    key = call(mem, "remember", OPERATION | HER_DAY | {"private": True})["fact"][5:]
+    conn = mem[0].conn
+    row = dict(conn.execute("SELECT * FROM fact WHERE key = ?", (key,)).fetchone())
+    row |= {"key": "paper", "conflict_with": row.pop("id"), "status": "extracted", "field_value": "--03-15"}
+    conn.execute(f"INSERT INTO fact({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values()))
+    turn(mem, OWNER, "run-2", "only for me: I have an operation on 14 March", 15)
+    call(mem, "remember", OPERATION | HER_DAY | {"private": True}, run_id="run-2")
+    beside = conn.execute(
+        "SELECT now.version FROM fact JOIN fact now ON now.id = fact.conflict_with WHERE fact.key = 'paper'"
+    ).fetchone()
+    assert beside[0] == 2
+
+
+def test_a_yearly_day_kept_twice_stays_yearly(mem):  # noqa: F811
+    words = "I have an operation on 14 March every year"
+    fact = OPERATION | HER_DAY | {"quote": words, "repeat": "yearly"}
+    key, _ = twice(mem, "typed", fact, words, f"again: {words}")
+    repeats = mem[0].conn.execute("SELECT repeat FROM fact WHERE key = ?", (key[5:],)).fetchall()
+    assert [row[0] for row in repeats] == ["yearly", "yearly"]
+
+
+def test_opened_to_everyone_twice_it_is_written_once(mem):  # noqa: F811
+    """`asked` is also their word that it is for everyone, and that needs no second row."""
+    for message in (12, 15):
+        source = MessageSource(OWNER, message, OPERATION["quote"])
+        done = mem[0].knowledge.remember(person="owner", space="shared", source=source, external=False, asked=True,
+                                         **OPERATION)  # fmt: skip
+    assert (done.status, done.version) == ("same", 1)
+
+
+@pytest.mark.parametrize("day", [{}, HER_DAY])
+def test_kept_after_their_own_paper_said_it(mem, day):  # noqa: F811
+    """Their word takes the place of the paper's, with a field or without, and holds from the message."""
+    box = mem[0]
+    store(box.conn, "letter", "owner", "letter.pdf")
+    box.conn.execute("UPDATE evidence SET space_id = 'personal:owner' WHERE id = 'letter'")
+    read_as(box.conn, "letter", OPERATION["quote"])
+    told(mem, "typed")
+    key = call(mem, "remember", OPERATION | day | {"record": "letter"})["fact"]
+    assert call(mem, "remember", OPERATION | day | {"private": True})["fact"] == key
+    later(mem)
+    again = call(mem, "remember", OPERATION | day | {"message": 12}, run_id="run-2")
+    assert (again["status"], again["space"], again["fact"]) == ("same", "personal", key)
+    assert familys(mem) == []
+    assert box.conn.execute("SELECT status FROM fact WHERE superseded_by IS NULL").fetchone()[0] == "confirmed"
+
+
+@pytest.mark.parametrize("day", [{}, HER_DAY])
+def test_kept_from_a_family_paper_and_then_said_it_stays_theirs_from_the_paper(mem, day):  # noqa: F811
+    store(mem[0].conn, "letter", "owner", "letter.pdf")
+    read_as(mem[0].conn, "letter", OPERATION["quote"])
+    told(mem, "typed", "Only for me, what the letter says")
+    call(mem, "remember", OPERATION | day | {"record": "letter", "private": True})
+    turn(mem, OWNER, "run-b", "Only for me: I have an operation on 14 March", 15)
+    call(mem, "remember", OPERATION | day | {"private": True}, run_id="run-b")
+    later(mem)
+    assert call(mem, "remember", OPERATION | day | {"record": "letter"}, run_id="run-2")["space"] == "personal"
+    assert familys(mem) == []
+
+
+def test_kept_twice_and_opened_from_the_first_message_leaves_no_own_copy(mem):  # noqa: F811
+    mine = OPERATION | HER_DAY | {"statement": "Nora has her operation on 14 March", "private": True}
+    told(mem, "typed")
+    call(mem, "remember", mine)
+    turn(mem, OWNER, "run-b", BOTH, 15)
+    call(mem, "remember", mine, run_id="run-b")
+    later(mem, "Tell everyone about my operation")
+    call(mem, "remember", OPERATION | HER_DAY | {"message": 12, "for_everyone": True}, run_id="run-2")
+    own = (
+        mem[0]
+        .conn.execute("SELECT status FROM fact WHERE space_id = 'personal:owner' AND superseded_by IS NULL")
+        .fetchall()
+    )
+    assert [row[0] for row in own] == ["hidden"]
+
+
+@pytest.mark.parametrize("day", [{}, HER_DAY])
+def test_forgotten_after_they_said_what_their_own_paper_says_the_paper_does_not_bring_it_back(mem, day):  # noqa: F811
+    store(mem[0].conn, "letter", "owner", "letter.pdf", private=True)
+    read_as(mem[0].conn, "letter", OPERATION["quote"])
+    told(mem, "typed")
+    key = call(mem, "remember", OPERATION | day | {"record": "letter"})["fact"]
+    assert call(mem, "remember", OPERATION | day | {"private": True})["fact"] == key
+    turn(mem, OWNER, "run-f", "forget my operation", 20)
+    call(mem, "forget", {"item": key}, run_id="run-f")
+    turn(mem, OWNER, "run-r", "read the letter once more", 25)
+    assert call(mem, "remember", OPERATION | day | {"record": "letter"}, run_id="run-r")["status"] == "forgotten"
+
+
+def test_a_value_of_a_family_paper_they_corrected_is_held_and_not_named(mem):  # noqa: F811
+    store(mem[0].conn, "letter", "owner", "letter.pdf")
+    read_as(mem[0].conn, "letter", "the code of the safe is 1234")
+    old = CODE | {"statement": "The code of the safe is 1234", "quote": "the code of the safe is 1234", "value": "1234"}
+    new = CODE | {"statement": "The code of the safe is 5678", "quote": "the code of the safe is 5678", "value": "5678"}
+    told(mem, "typed", "Only for me, what the letter says")
+    call(mem, "remember", old | {"record": "letter", "private": True})
+    turn(mem, OWNER, "run-c", "Only for me: the code of the safe is 5678", 20)
+    call(mem, "remember", new | {"private": True}, run_id="run-c")
+    later(mem)
+    again = call(mem, "remember", old | {"record": "letter"}, run_id="run-2")
+    assert again["space"] == "personal"
+    assert "5678" in again["say"]
+    assert "1234" not in again["say"]
+
+
+def test_what_their_word_took_from_a_family_paper_is_still_of_that_paper(mem):  # noqa: F811
+    """The paper's own words are not shown to the others, and the giver may take the kept part out of a family text."""
+    box, letter = mem[0], "The guests come on 14 March. I have an operation on 14 March."
+    store(box.conn, "letter", "owner", "letter.pdf")
+    read_as(box.conn, "letter", letter)
+    told(mem, "typed", "What the letter says of me is only for me")
+    guests = call(mem, "remember", GUESTS | {"quote": letter, "record": "letter"})["fact"][5:]
+    key = call(mem, "remember", OPERATION | {"record": "letter", "private": True})["fact"][5:]
+    row = box.conn.execute("SELECT * FROM fact WHERE key = ?", (guests,)).fetchone()
+    before, after = "Bring the papers. I have an operation on 14 March.", "Bring the papers."
+    assert row["space_id"] == "shared"
+    for said_too in (False, True):
+        if said_too:
+            turn(mem, OWNER, "run-b", "Only for me: I have an operation on 14 March", 15)
+            call(mem, "remember", OPERATION | {"private": True}, run_id="run-b")
+            assert len(versions(mem, "fact:" + key)) == 2
+        assert box.knowledge._told_by_quote(row, "member")
+        assert only_without_it(box.conn, "owner", before, after)
+    box.conn.execute("UPDATE fact SET status = 'hidden' WHERE key = ? AND superseded_by IS NULL", (key,))
+    assert not box.knowledge._told_by_quote(row, "member")
+    assert not only_without_it(box.conn, "owner", before, after)
+
+
+@pytest.mark.parametrize("day", [{}, HER_DAY])
+@pytest.mark.parametrize("said_too", [False, True])
+def test_forgotten_after_they_said_it_the_journal_still_names_their_paper(mem, day, said_too):  # noqa: F811
+    """A restore from an older backup sets that paper aside, or reading it again would bring the fact back."""
+    store(mem[0].conn, "letter", "owner", "letter.pdf", private=True)
+    read_as(mem[0].conn, "letter", OPERATION["quote"])
+    turn(mem, OWNER, "run-1", "Only for me: I have an operation on 14 March", 12)
+    key = call(mem, "remember", OPERATION | day | {"record": "letter"})["fact"]
+    if said_too:
+        call(mem, "remember", OPERATION | day | {"private": True})
+    call(mem, "forget", {"item": key})
+    named = mem[0].conn.execute("SELECT source FROM privacy_journal WHERE item = ?", (key,)).fetchone()
+    assert named[0] == "letter"
+
+
+def test_what_the_family_corrected_and_forgot_sets_no_paper_aside(mem):  # noqa: F811
+    store(mem[0].conn, "letter", "owner", "letter.pdf")
+    read_as(mem[0].conn, "letter", GUESTS["quote"])
+    turn(mem, OWNER, "run-1", GUESTS["quote"], 12)
+    key = call(mem, "remember", GUESTS | THEIR_DAY | {"record": "letter"})["fact"]
+    assert call(mem, "remember", GUESTS | THEIR_DAY)["fact"] == key
+    call(mem, "forget", {"item": key})
+    assert mem[0].conn.execute("SELECT source FROM privacy_journal WHERE item = ?", (key,)).fetchone()[0] is None
+
+
+def test_forgotten_after_they_said_it_their_paper_brings_it_back_in_no_other_words(mem):  # noqa: F811
+    store(mem[0].conn, "letter", "owner", "letter.pdf", private=True)
+    read_as(mem[0].conn, "letter", OPERATION["quote"])
+    turn(mem, OWNER, "run-1", "Only for me, my operation: it is on 14 March", 12)
+    key = call(mem, "remember", OPERATION | HER_DAY | {"record": "letter"})["fact"]
+    said = {"statement": OPERATION["statement"], "quote": "my operation: it is on 14 March", "private": True}
+    assert call(mem, "remember", said | HER_DAY)["fact"] == key
+    knowledge = mem[0].knowledge
+    assert [one[0] for one in knowledge.said_of("letter", "personal:owner")] == [key[5:]]
+    call(mem, "forget", {"item": key})
+    assert knowledge.said_of("letter", "personal:owner") == []  # not what they keep any more
+    later(mem)
+    again = OPERATION | HER_DAY | {"statement": "An operation awaits Nora on 14 March", "about": "clinic"}
+    assert call(mem, "remember", again | {"record": "letter"}, run_id="run-2")["status"] == "forgotten"
+
+
+def test_for_the_family_a_paper_counts_while_the_fact_stands_on_it(mem):  # noqa: F811
+    """The family's facts get no version for being said again, so what they corrected is no longer the paper's."""
+    store(mem[0].conn, "letter", "owner", "letter.pdf")
+    read_as(mem[0].conn, "letter", GUESTS["quote"])
+    turn(mem, OWNER, "run-1", "The guests come on 15 March", 12)
+    key = call(mem, "remember", GUESTS | THEIR_DAY | {"record": "letter"})["fact"]
+    new = {"statement": "The guests come on 15 March", "quote": "The guests come on 15 March", "value": "--03-15"}
+    assert call(mem, "remember", GUESTS | THEIR_DAY | new)["fact"] == key
+    knowledge = mem[0].knowledge
+    assert knowledge.said_of("letter", "shared") == []
+    call(mem, "forget", {"item": key})
+    assert knowledge._put_out("letter", "shared") == []
+    entity = mem[0].conn.execute("SELECT entity_id FROM fact WHERE key = ?", (key[5:],)).fetchone()[0]
+    assert knowledge._forgotten("letter", entity, "date:visit", "--03-15", "shared", new["statement"]) is None

@@ -1417,7 +1417,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                 by_word = bool(params.get("for_everyone") and own is not None and _for_everyone(box, caller, own))
                 if not by_word:
                     return {"status": "same", "fact": f"fact:{kept[0]}", "space": "personal",
-                            "say": KEPT_BEFORE.format(said=kept[1].statement)
+                            "say": KEPT_BEFORE.format(said=knowledge.said(kept[0])[0].statement)
                             + (NOT_THEIR_WORD if params.get("for_everyone") else SHARE_BY_WORD)}  # fmt: skip
     else:
         source, external = _own_message(box, caller, params), False

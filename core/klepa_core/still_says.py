@@ -395,6 +395,7 @@ def _told_where(
         and (low[at + 1 : at + 2] == ["'s"] or not any(is_name_of(words[at], name) for name in whom))
     }  # fmt: skip
     places, verbs = own_words("places"), own_words("comes") | own_words("hides")
+    stands = own_words("stands")  # and "costs" in some languages: only a place tells which
     small = own_words("around") | own_words("links") | own_words("i")
     when = weekday_words() | month_words().keys()
     whose = (own_words("me") | own_words("you")) - small  # "your ring", "Nora's ring": any thing is called so
@@ -402,15 +403,14 @@ def _told_where(
     def follows(at: int) -> bool:
         """What stands after the thing says where it is, or that it comes, is bought or hidden."""
         while at < len(low):
-            if low[at] in verbs:
-                number = low[at + 1 : at + 2] and low[at + 1][0].isdigit()  # "costs 300 euros", in Russian "stands"
-                return not number or low[at + 2 : at + 3] == [] or low[at + 2] in month_words()
+            if low[at] in verbs - stands:
+                return True
             if low[at] in places:
                 rest = next((one for one in range(at + 1, len(low)) if low[one] not in small), None)
                 if rest is None or not (low[rest] in when or low[rest][0].isdigit()):
                     return rest is not None
                 at = rest  # "on Friday"
-            elif low[at] not in small:
+            elif low[at] not in small | stands:
                 return False
             at += 1
         return False
@@ -434,7 +434,8 @@ def _told_where(
             end += 1
         if start == 0 and follows(end):
             return True
-        if start and low[start - 1] in verbs and (end == len(low) or low[end] in small | places | when):
+        told = start and low[start - 1] in (verbs if places & set(low) else verbs - stands)
+        if told and (end == len(low) or low[end] in small | places | when):
             return True
     return False
 
@@ -721,7 +722,8 @@ def only_without_it(conn: sqlite3.Connection, person: str, before: str, after: s
     family record."""
     kept = conn.execute(
         f"{_FACT} JOIN evidence v ON v.id = f.source_evidence_id AND v.space_id = 'shared' "
-        "WHERE f.space_id = ? AND f.source_kind = 'record' AND f.superseded_by IS NULL AND f.status != 'hidden'",
+        "JOIN fact now ON now.key = f.key AND now.space_id = f.space_id AND now.superseded_by IS NULL "
+        "AND now.status != 'hidden' WHERE f.space_id = ? AND f.source_kind = 'record'",
         (f"personal:{person}",),
     )
     return _only_one_gone(kept.fetchall(), before, after)

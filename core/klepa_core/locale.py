@@ -705,6 +705,7 @@ OWN_WORDS = (
     "around",
     "places",
     "comes",
+    "stands",
     "may_be_gift",
     "after_gift",
     "was",

@@ -485,7 +485,8 @@ class Knowledge:
                     )  # fmt: skip
                     self.conn.execute("UPDATE fact SET superseded_by = ? WHERE id = ?", (row, same["id"]))
                     return Remembered("same", str(same["key"]), version)
-                return Remembered("same", str(same["key"]), int(same["version"]))
+                version = self._kept_again(str(same["key"]), space, source, quote, person, run_id, call_id, asked)
+                return Remembered("same", str(same["key"]), version)
             current = None
             if entity_id is not None and field_kind is not None:
                 current = self.conn.execute(
@@ -518,7 +519,10 @@ class Knowledge:
                 if not gains_year and not (status == "confirmed" and current["status"] == "extracted"):
                     if repeat is not None and current["repeat"] is None:
                         self.conn.execute("UPDATE fact SET repeat = ? WHERE id = ?", (repeat, current["id"]))
-                    return Remembered("same", str(current["key"]), int(current["version"]))
+                    version = self._kept_again(
+                        str(current["key"]), space, source, quote, person, run_id, call_id, asked
+                    )
+                    return Remembered("same", str(current["key"]), version)
             if current is not None and status == "extracted" and current["status"] == "confirmed":
                 known = self.conn.execute(  # the final review's I6: the same conflict once
                     "SELECT key, version, field_value FROM fact WHERE conflict_with = ? AND superseded_by IS NULL "
@@ -590,6 +594,41 @@ class Knowledge:
             self.date_changed(str(current["key"]), int(current["version"]), key, version, moved)
         return Remembered(result, key, version)
 
+    def _kept_again(
+        self,
+        key: str,
+        space: str,
+        source: Source,
+        quote: str,
+        person: str,
+        run_id: str | None,
+        call_id: str | None,
+        asked: bool,
+    ) -> int:
+        """#1090: who asks in another message to keep what they keep already has that message written down, as a
+        version that says the same: `kept_of` finds the fact from either. So has who asks for what a paper of theirs
+        says. The version that holds now."""
+        now = self.conn.execute("SELECT * FROM fact WHERE key = ? AND superseded_by IS NULL", (key,)).fetchone()
+        version = int(now["version"])
+        if not asked or space == "shared" or not isinstance(source, MessageSource):
+            return version
+        if self.conn.execute(
+            "SELECT 1 FROM fact WHERE key = ? AND source_kind = 'message' AND source_chat_id = ? "
+            "AND source_message_id = ?",
+            (key, source.chat_id, source.message_id),
+        ).fetchone():
+            return version
+        row = self._insert_fact(
+            key, version + 1, space, now["entity_id"], now["statement"], now["field_kind"], now["field_value"], source,
+            quote, "confirmed", now["conflict_with"], False, person, run_id, call_id,
+            now["repeat"],
+        )  # fmt: skip
+        self.conn.execute("UPDATE fact SET superseded_by = ? WHERE id = ?", (row, now["id"]))
+        self.conn.execute(  # what a paper says against it stands beside the row that holds
+            "UPDATE fact SET conflict_with = ? WHERE conflict_with = ? AND superseded_by IS NULL", (row, now["id"])
+        )
+        return version + 1
+
     def came_back(self, facts: Collection[tuple[str, int]]) -> None:
         """#1032: these facts have the value of before again: what hangs on their day goes back with them."""
         for key, version in facts:
@@ -630,8 +669,9 @@ class Knowledge:
         """A fact the person hid that this record already gave: the same field and value, or the same statement. One
         that only a later reading had no more of is not among them."""
         for row in self.conn.execute(
-            "SELECT key, version, entity_id, field_kind, field_value, statement FROM fact WHERE source_kind = 'record' "
-            "AND source_evidence_id = ? AND space_id = ? AND status = 'hidden' AND superseded_by IS NULL "
+            "SELECT key, version, entity_id, field_kind, field_value, statement FROM fact WHERE key IN (SELECT key "
+            "FROM fact WHERE source_kind = 'record' AND source_evidence_id = ?) AND space_id = ? "
+            "AND (source_kind = 'record' OR space_id != 'shared') AND status = 'hidden' AND superseded_by IS NULL "
             f"AND ({_BY_A_PERSON} OR NOT EXISTS (SELECT 1 FROM extraction_fact n WHERE n.fact_key = fact.key "
             "AND n.created = 1))",
             (record, space),
@@ -663,11 +703,13 @@ class Knowledge:
         return [Said(*row) for row in rows]
 
     def kept_since(self, person: str, since: float) -> list[sqlite3.Row]:
-        """What this person asked to keep of their own messages since then, a present too (#1073)."""
+        """What this person asked to keep of their own messages since then, a present too (#1073); by each message that
+        says what holds now, for the last may name less of it (#1090)."""
         return self.conn.execute(
-            "SELECT statement, quote, source_chat_id, source_message_id, created_at FROM fact WHERE space_id = ? "
-            "AND source_kind = 'message' AND by_core = 0 AND superseded_by IS NULL AND status != 'hidden' "
-            "AND created_at >= ? ORDER BY id",
+            "SELECT fact.statement, fact.quote, fact.source_chat_id, fact.source_message_id, fact.created_at FROM fact "
+            "JOIN fact now ON now.key = fact.key AND now.superseded_by IS NULL AND now.statement = fact.statement "
+            "AND now.space_id = fact.space_id AND now.status != 'hidden' WHERE fact.space_id = ? "
+            "AND fact.source_kind = 'message' AND fact.by_core = 0 AND fact.created_at >= ? ORDER BY fact.id",
             (f"personal:{person}", since),
         ).fetchall()
 
@@ -688,9 +730,10 @@ class Knowledge:
     def _put_out(self, record: str, space: str) -> list[sqlite3.Row]:
         """What a person forgot of this record, or keeps from the others."""
         return self.conn.execute(
-            "SELECT key, version, statement, quote, field_kind, field_value, repeat FROM fact "
-            "WHERE source_kind = 'record' AND source_evidence_id = ? AND space_id = ? AND status = 'hidden' "
-            f"AND superseded_by IS NULL AND {_BY_A_PERSON} ORDER BY id",
+            "SELECT fact.key, now.version, fact.statement, fact.quote, fact.field_kind, fact.field_value, fact.repeat "
+            "FROM fact JOIN fact now ON now.key = fact.key AND now.superseded_by IS NULL AND now.status = 'hidden' "
+            "WHERE fact.source_kind = 'record' AND fact.source_evidence_id = ? AND fact.space_id = ? "
+            f"AND (fact.superseded_by IS NULL OR fact.space_id != 'shared') AND {_BY_A_PERSON} ORDER BY fact.id",
             (record, space),
         ).fetchall()
 
@@ -730,10 +773,13 @@ class Knowledge:
         return [KeptOf(str(row["key"]), Said(*row[3:]), str(row["now"]), bool(row["hidden"])) for row in rows]
 
     def said_of(self, record: str, space: str) -> list[tuple[str, Said]]:
-        """What this space holds from the record now, each by its key (#739)."""
+        """What this space holds from the record now, each by its key (#739); of one person's also as the record had it
+        before they said it themselves (#1090)."""
         rows = self.conn.execute(
-            "SELECT key, statement, quote, field_kind, field_value, repeat FROM fact WHERE source_kind = 'record' "
-            "AND source_evidence_id = ? AND space_id = ? AND superseded_by IS NULL AND status != 'hidden' ORDER BY id",
+            "SELECT fact.key, fact.statement, fact.quote, fact.field_kind, fact.field_value, fact.repeat FROM fact "
+            "JOIN fact now ON now.key = fact.key AND now.space_id = fact.space_id AND now.superseded_by IS NULL "
+            "WHERE fact.source_kind = 'record' AND fact.source_evidence_id = ? AND fact.space_id = ? "
+            "AND now.status != 'hidden' AND (fact.superseded_by IS NULL OR fact.space_id != 'shared') ORDER BY fact.id",
             (record, space),
         ).fetchall()
         return [(str(row[0]), Said(*row[1:])) for row in rows]
@@ -942,9 +988,10 @@ class Knowledge:
             return False
         its = Said("", row["quote"])
         own = self.conn.execute(
-            "SELECT statement, quote, field_kind, field_value, repeat FROM fact WHERE source_kind = 'record' "
-            "AND source_evidence_id = ? AND space_id NOT IN ('shared', ?) AND superseded_by IS NULL "
-            "AND status != 'hidden'",
+            "SELECT fact.statement, fact.quote, fact.field_kind, fact.field_value, fact.repeat FROM fact "
+            "JOIN fact now ON now.key = fact.key AND now.space_id = fact.space_id AND now.superseded_by IS NULL "
+            "AND now.status != 'hidden' WHERE fact.source_kind = 'record' AND fact.source_evidence_id = ? "
+            "AND fact.space_id NOT IN ('shared', ?)",
             (row["source_evidence_id"], f"personal:{viewer}"),
         ).fetchall()
         return any(Said(*one).told_by(its, at_a_guess=False) for one in own)
@@ -1062,8 +1109,11 @@ class Knowledge:
             for row in own:
                 same_field = (
                     row["field_kind"] is not None
-                    and row["source_chat_id"] == shared["source_chat_id"]
-                    and row["source_message_id"] == shared["source_message_id"]
+                    and self.conn.execute(  # any of the messages they said it in (#1090)
+                        "SELECT 1 FROM fact WHERE key = ? AND source_kind = 'message' AND source_chat_id = ? "
+                        "AND source_message_id = ?",
+                        (row["key"], shared["source_chat_id"], shared["source_message_id"]),
+                    ).fetchone()
                     and row["field_kind"] == shared["field_kind"]
                     and _value_key(row["field_value"], row["field_kind"])
                     == _value_key(shared["field_value"], shared["field_kind"])
@@ -1145,6 +1195,13 @@ class Knowledge:
             self.conn.execute("UPDATE fact SET status = ? WHERE id = ?", ("hidden" if hidden else restored, row["id"]))
             space = str(row["space_id"])
             source = row["source_evidence_id"] if row["source_kind"] == "record" else None
+            if source is None and space != "shared":  # the paper it was read from, before they said it too (#1090)
+                paper = self.conn.execute(
+                    "SELECT source_evidence_id FROM fact WHERE key = ? AND source_kind = 'record' "
+                    "ORDER BY version DESC LIMIT 1",
+                    (ident,),
+                ).fetchone()
+                source = None if paper is None else paper[0]
         elif kind == "habit" and ident.isdigit():
             found = self.conn.execute("SELECT kind FROM habit WHERE id = ?", (int(ident),)).fetchone()
             changed = self.conn.execute(
