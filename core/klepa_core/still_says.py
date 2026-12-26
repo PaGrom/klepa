@@ -22,7 +22,16 @@ from .knowledge import (
     normalize,
     of_its_record,
 )
-from .locale import common_words, day_glue, little_words, month_words, own_words, private_words, weekday_words
+from .locale import (
+    birth_words,
+    common_words,
+    day_glue,
+    little_words,
+    month_words,
+    own_words,
+    private_words,
+    weekday_words,
+)
 from .matters import household_bill, item_visible
 from .originals import stems
 from .recurrence import date_parts
@@ -172,7 +181,7 @@ def says_more(fact: Said, about: str | None, speaker: str, names: Collection[str
     in_quote = {name for name in names if any(called(word, name) for word in said.values())}
     known = said.keys() | own_words("links") | _months_in_words(fact.quote)
     speaks = bool(own_words("me") & said.keys())
-    if speaks and own_words("you") & told.keys():
+    if own_words("i") & said.keys() and own_words("you") & told.keys():  # not "she left me the keys"
         told = {_as_one_says(low, said.keys()): word for low, word in told.items()}
     new = {low: word for low, word in told.items()
            if low not in known and not any(called(word, name) for name in in_quote)}  # fmt: skip
@@ -288,17 +297,31 @@ def keeps_it_to_themselves(said: str) -> bool:
     )
 
 
-def is_a_present(said: str, speaker: str, names: Collection[str]) -> bool:
-    """#1034: whether what was said tells of a present: by a word for one, or by giving, buying or ordering something
-    beside another person. What the family has been told of it cannot be taken back, so in doubt it is one."""
-    if is_private_caption(said, tuple(own_words("gift"))):
-        return True
-    words = {low for low, _ in _words(said)}
-    gives, others = (
-        {normalize(word) for key in keys for word in own_words(key)} for keys in (["gives"], ["others", "kin"])
-    )
+def of_a_present(fact: Said, about: str | None, said: str, speaker: str, names: Collection[str]) -> bool:
+    """#1034: whether a fact out of what somebody said tells of a present or a surprise for another member, named or
+    meant in the same sentence: what the family has been told of one cannot be taken back. A word for the present itself
+    ("a present for Felix") does not say what it is, so all that was said may; "I am giving Felix a ring" does, and what
+    shares no word with that is no part of it. Bought, or given long ago, is not enough."""
+    said, told = (text.replace("\u2019", "'") for text in (said, "\n".join((fact.statement, about or "", fact.quote))))
     another = [name for name in names if not called(name, speaker)]
-    return bool(words & gives) and (bool(words & others) or any(called(said, name) for name in another))
+    meant = own_words("others") | own_words("kin")
+    giving = {low for phrase in own_words("gives") for low, _ in _words(phrase)}
+    of_fact = {low for _, low in _telling(told, names)} - giving
+    for sentence in re.split(r"[.!?\u2026\n]+", f"{said}\n{told}"):
+        words = {low for low, _ in _words(sentence)}
+        if not (words & meant or any(called(sentence, name) for name in another)):
+            continue
+        if is_private_caption(sentence, tuple(own_words("gift"))):
+            return True
+        for part in re.split(r"[:;]", sentence):
+            if not is_private_caption(part, tuple(own_words("gives"))):
+                continue
+            of_it = {low for _, low in _telling(part, names) if not low.startswith(tuple(birth_words()))} - giving
+            if not of_it or {low for low, _ in _words(part)} & own_words("it"):  # "I am giving it to Felix"
+                return True
+            if any(_one_word(one, other) for one in of_it for other in of_fact):
+                return True
+    return False
 
 
 _DAY, _MONTH = r"(?:0?[1-9]|[12]\d|3[01])", r"(?:0?[1-9]|1[0-2])"

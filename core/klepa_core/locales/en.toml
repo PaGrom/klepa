@@ -638,20 +638,17 @@ secret = [
 ]
 knows = ["know", "knows", "see", "sees", "hear", "hears", "learn", "learns", "find out", "finds out", "told"]
 others = ["he", "him", "his", "she", "her", "hers", "they", "them", "their", "theirs"]
+i = ["i"]
+it = ["it", "this", "that", "one"]
 gift = [
-    "gift", "gifts", "gifting", "gifted", "a present", "the present", "presents", "my present", "your present",
-    "his present", "her present", "their present", "birthday present", "christmas present", "wedding present",
-    "as present", "present for", "surprises",
+    "gift", "gifts", "a present", "the present", "present for", "presents", "my present", "our present", "his present",
+    "her present", "their present", "birthday present", "christmas present", "s present", "surprise for",
+    "surprise party", "as a surprise", "to surprise",
 ]
 gives = [
-    "give", "gives", "giving", "gave", "given", "buy", "buys", "buying", "bought", "getting", "order", "ordering",
-    "ordered",
+    "am giving", "i'm giving", "im giving", "are giving", "we're giving", "giving him", "giving her", "giving them",
 ]
-kin = [
-    "husband", "wife", "son", "daughter", "mum", "mom", "mother", "dad", "father", "brother", "sister", "grandma",
-    "grandmother", "grandpa", "grandfather", "partner", "boyfriend", "girlfriend", "aunt", "uncle", "kids", "children",
-    "parents",
-]
+kin = ["husband", "wife", "son", "daughter", "mum", "mom", "dad", "brother", "sister", "kids", "children"]
 was = []
 were = []
 

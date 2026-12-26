@@ -315,3 +315,85 @@ def test_a_day_the_recording_had_moved_goes_back(mem):  # noqa: F811
     call(mem, "remember", {"statement": said, "quote": said, "about": "party", "field": "date", "what": "party",
                            "value": "2027-03-09", "private": True})  # fmt: skip
     assert told == [(key, 2, key, 3, "2027-03-05")]
+
+
+def test_another_fact_of_the_same_key_does_not_give_the_secret_back(mem):  # noqa: F811
+    """What the turn once told of the ring was another value: the reading's new one is no word of theirs."""
+    said = "Felix's ring size is {}"
+    size = {"entity": "Felix", "field_kind": "number:ring size"}
+    asked = {"about": "Felix", "field": "number", "what": "ring size"}
+    record(mem[0].conn, "note", chat_id=OWNER, message_id=5)
+    read_as(mem[0].conn, "note", said.format(60))
+    voice(mem, "Felix's ring size is 62, only for me")
+    old, new = ({"statement": said.format(n), "quote": said.format(n)} for n in (60, 62))
+    call(mem, "remember", asked | old | {"value": "60", "record": "note"})
+    read_before(mem, size | new | {"field_value": "62"})
+    call(mem, "remember", asked | new | {"value": "62", "private": True})
+    assert [row[0] for row in familys(mem)] == [said.format(60)]
+
+
+def test_the_value_that_comes_back_is_not_from_another_secret_recording(mem):  # noqa: F811
+    said = "Felix's ring size is {}"
+    size = {"entity": "Felix", "field_kind": "number:ring size"}
+    asked = {"about": "Felix", "field": "number", "what": "ring size"}
+    values = {"note": 58, "voice11": 60, "voice12": 62}
+    record(mem[0].conn, "note", chat_id=OWNER, message_id=5)
+    read_as(mem[0].conn, "note", said.format(58))
+    voice(mem, "Felix's ring size is 60, only for me", 11, run="run-0")
+    voice(mem, "Felix's ring size is 62, only for me", 12)
+    facts = {name: {"statement": said.format(n), "quote": said.format(n)} for name, n in values.items()}
+    for name, n in values.items():
+        read_before(mem, size | facts[name] | {"field_value": str(n)}, name=name)
+    for name, run in (("voice11", "run-0"), ("voice12", "run-1")):
+        call(mem, "remember", asked | facts[name] | {"value": str(values[name]), "private": True}, run_id=run)
+    assert [row[0] for row in familys(mem)] == [said.format(58)]
+
+
+def test_what_felix_said_himself_stays_the_familys(mem):  # noqa: F811
+    from test_memory_tools import turn
+
+    voice(mem, SAID)
+    read_before(mem, OF_RING, GUESTS)
+    turn(mem, MEMBER, "run-felix2", GUESTS["quote"], 21)
+    assert call(mem, "remember", GUESTS, run_id="run-felix2")["status"] == "same"
+    call(mem, "remember", RING)
+    assert [row[0] for row in familys(mem)] == [GUESTS["statement"]]
+
+
+def test_what_the_turn_told_stays_after_the_weekly_tidying_too(mem):  # noqa: F811
+    voice(mem, SAID)
+    read_before(mem, OF_RING, GUESTS)
+    call(mem, "remember", GUESTS)
+    mem[0].conn.execute("DELETE FROM host_tool_effect")
+    call(mem, "remember", RING)
+    assert [row[0] for row in familys(mem)] == [GUESTS["statement"]]
+
+
+def test_nobody_else_brings_the_hidden_fact_back(mem):  # noqa: F811
+    from klepa_core.host.tools import ToolRefused
+
+    voice(mem, SAID)
+    [key] = read_before(mem, OF_RING)
+    call(mem, "remember", RING)
+    voice(mem, "bring it back", 95, run="run-felix3", chat=MEMBER)
+    with pytest.raises(ToolRefused):
+        call(mem, "forget", {"item": f"fact:{key}", "undo": True}, run_id="run-felix3")
+    assert familys(mem) == []
+
+
+def test_felixs_own_matter_names_the_recording_no_more(mem):  # noqa: F811
+    voice(mem, SAID)
+    conn = mem[0].conn
+    for space in ("personal:member", "personal:owner"):
+        matter = conn.execute(
+            "INSERT INTO matter(space_id, state, title, created_by, created_at, updated_at) "
+            "VALUES (?, 'open', 'Party', 'klepa', 0, 0)",
+            (space,),
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO matter_record(matter_id, evidence_id, added_by, added_at) VALUES (?, 'voice12', 'klepa', 0)",
+            (matter,),
+        )
+    call(mem, "remember", RING)
+    left = conn.execute("SELECT m.space_id FROM matter_record r JOIN matter m ON m.id = r.matter_id").fetchall()
+    assert [row[0] for row in left] == ["personal:owner"]
