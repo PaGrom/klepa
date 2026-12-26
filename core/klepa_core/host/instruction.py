@@ -326,8 +326,8 @@ def arrange_instruction() -> str:
 
 
 def extractor_instruction(language: str) -> str:
-    """The instruction of an extraction's turn (stage 3b): one record's facts, each with its quote, in the family's
-    language (#1058)."""
+    """The instruction of an extraction's turn (stage 3b): one record's facts, worded in the family's language
+    (#1058), each with its quote."""
     return _EXTRACTOR.format(
         get=GET, view_page=VIEW_PAGE, remember=REMEMBER, offer_workflow=OFFER_WORKFLOW,
         language=LANGUAGES.get(language, "English"),

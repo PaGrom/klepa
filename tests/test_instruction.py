@@ -343,7 +343,7 @@ def test_the_extractor_keeps_both_ends_of_a_leg():
 
 def test_the_extractor_words_its_facts_in_the_familys_language():
     """#1058: the facts of a letter were in the letter's language, or in English, so nothing asked in the family's own
-    words found them. What tells one fact from another stays as it was: a new passport takes the old one's place."""
+    words found them. The thing's name and the field were in any language; now a reading writes them in English."""
     from klepa_core.host.instruction import extractor_instruction
 
     text = extractor_instruction("ru")
