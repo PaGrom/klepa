@@ -667,10 +667,11 @@ kin = [
 ]
 whom = []
 his = ["his", "her", "their"]
-hides = ["hid", "hidden", "bought", "ordered", "wrapped", "packed"]
+hides = ["hid", "hidden", "bought", "ordered", "wrapped", "packed", "put", "left"]
 around = [
     "the", "this", "that", "has", "have", "had", "will", "been", "being", "be", "should", "already", "now", "soon",
     "finally", "still", "just", "also", "only", "today", "tomorrow", "yesterday", "new", "remember", "please", "not",
+    "was", "were",
 ]
 places = ["in", "on", "under", "behind", "at", "inside", "beneath", "near", "beside", "above"]
 comes = [

@@ -373,6 +373,8 @@ def where_it_is(text: str, quote: str, given: str, speaker: str, names: Collecti
     if not things:
         return False
     its = {normalize(word) for word in _WORD.findall(given)}
+    whom = [name for name in names if any(called(word, name) for word in _WORD.findall(given))]
+    its |= {normalize(word) for word in _WORD.findall(text) if any(called(word, name) for name in whom)}  # in any case
     mine = own_words("me") - own_words("i") - own_words("around")
     said = [low for low, _ in _words(quote)]  # "my bike": the speaker's own
     theirs = any(one in mine and any(_one_word(low, thing) for low in said[at + 1 : at + 3] for thing in things)
@@ -395,7 +397,8 @@ def _told_where(
         """What stands after the thing says where it is, or that it comes, is bought or hidden."""
         while at < len(low):
             if low[at] in verbs:
-                return True
+                number = low[at + 1 : at + 2] and low[at + 1][0].isdigit()  # "costs 300 euros", in Russian "stands"
+                return not number or low[at + 2 : at + 3] == [] or low[at + 2] in month_words()
             if low[at] in places:
                 rest = next((one for one in range(at + 1, len(low)) if low[one] not in small), None)
                 if rest is None or not (low[rest] in when or low[rest][0].isdigit()):

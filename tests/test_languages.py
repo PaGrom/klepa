@@ -1460,3 +1460,52 @@ def test_the_statement_tells_it_and_the_quote_whose_it_is(statement, quote, held
     if "кольцо" in quote:
         said = GIVEN["кольцо"]
     assert where_it_is(statement, quote, said, "Nora", ["Nora", "Felix", "Феликс"]) is held
+
+
+FAMILY = ["Нора", "Nora", "Феликс", "Felix", "Olga", "Ольга", "Фелікс", "Feliks"]
+
+
+@pytest.mark.parametrize(
+    ("thing", "said"),
+    [
+        ("ring", "I put the ring in the drawer"), ("ring", "Nora put the ring in the drawer"),
+        ("ring", "The ring was hidden in the cellar"), ("bike", "The bike was delivered today"),
+        ("bike", "I left the bike at work"), ("кольцо", "Я положила кольцо в ящик"),
+        ("кольцо", "Убрала кольцо в шкаф"), ("велосипед", "Я поставила велосипед в гараж"),
+        ("кольцо", "Кольцо для Феликса лежит в шкафу"), ("каблучка", "Я поклала каблучку в шухляду"),
+        ("prsten", "Stavila sam prsten u fioku"), ("прстен", "Ставила сам прстен у фиоку"),
+        ("телефон", "Телефон привезут 5 мая"), ("телефон", "Телефон привезут 15"),
+    ],
+)  # fmt: skip
+def test_where_they_put_it(thing, said):
+    from klepa_core.still_says import where_it_is
+
+    assert where_it_is(said, said, GIVEN[thing], "Nora" if thing == "ring" else "Нора", FAMILY)
+
+
+@pytest.mark.parametrize(
+    ("thing", "said"),
+    [
+        ("велосипед", "Велосипед стоит 300 евро"), ("telefon", "Telefon stoji 300 evra"),
+        ("ring", "Felix put the ring in the drawer"), ("ring", "The ring for Olga is in the drawer"),
+        ("кольцо", "Кольцо для Ольги лежит в шкафу"), ("phone", "I put the phone bill in the drawer"),
+        ("phone", "I left my phone at work"),
+    ],
+)  # fmt: skip
+def test_a_price_and_what_is_another_thing_stay_the_familys(thing, said):
+    from klepa_core.still_says import where_it_is
+
+    assert not where_it_is(said, said, GIVEN[thing], "Nora" if thing in ("ring", "phone") else "Нора", FAMILY)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "I put his present in the wardrobe", "Я положила его подарок в шкаф",
+        "Я поклала його подарунок у шафу", "Stavila sam njegov poklon u orman",
+    ],
+)  # fmt: skip
+def test_where_they_put_his_present(said):
+    from klepa_core.still_says import of_a_present
+
+    assert of_a_present(said, None, said, "Нора", FAMILY)
