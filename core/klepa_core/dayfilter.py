@@ -108,7 +108,7 @@ def _code(sentence: str) -> bool:
     said = _WORD.findall(normalize(sentence))
     figure = any(
         (word.isdigit() or word in figure_words())
-        and not (at and said[at - 1] in at_words())  # "it opens at 9"
+        and not (at and said[at - 1] in at_words() and (not word.isdigit() or int(word) <= 24))  # "it opens at 9"
         and not (said[at + 1 : at + 2] and said[at + 1] in unit_words())
         for at, word in enumerate(said)
     )
