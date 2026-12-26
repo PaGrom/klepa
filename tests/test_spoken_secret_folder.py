@@ -19,7 +19,7 @@ def store(place):  # noqa: F811
 def move(place, record="v1"):  # noqa: F811
     conn, _ = place
     with transaction(conn):
-        assert make_theirs(conn, record, "owner", EventLog(conn), PrivacyJournal(conn, KEY))
+        assert make_theirs(conn, record, "owner", EventLog(conn), PrivacyJournal(conn, KEY)) is not None
 
 
 def files(place):  # noqa: F811

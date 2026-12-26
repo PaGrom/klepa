@@ -39,6 +39,8 @@ def _says(text: str, fact: Said, *, linked: bool) -> bool:
     if re.search(r"[^\W\d_]{3}", fact.quote) and _within(fact.quote, text):  # not a bare "7"
         return True
     value = fact.value
+    if value is None and linked and _in_other_words(text, fact.quote):
+        return True
     if value is None:
         return linked and any(ch.isdigit() for ch in fact.quote) and _backs(text, None, _figures(fact.quote))
     if not linked and sum(ch.isdigit() for ch in value) < TELLING_DIGITS:
@@ -46,6 +48,13 @@ def _says(text: str, fact: Said, *, linked: bool) -> bool:
     if any(ch.isdigit() for ch in value):
         return _backs(text, fact.kind, value)
     return _within(value, text)
+
+
+def _in_other_words(text: str, quote: str) -> bool:
+    """Every word of the quote that names something stands in the text, two at least: "I am giving Felix a ring" is
+    written down as "Nora is giving Felix a ring" (#1032)."""
+    words, there = ([{*_forms(w)} for w in _WORD.findall(normalize(one)) if naming_words(w)] for one in (quote, text))
+    return len(words) > 1 and all(any(one & other for other in there) for one in words)
 
 
 def _called_so(text: str, fact: Said) -> bool:

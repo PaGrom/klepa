@@ -1091,9 +1091,13 @@ def _for_everyone(box: ToolBox, caller: Caller, source: int) -> bool:
     return any(text is not None and says_for_all(text) for text in said)
 
 
+def _others(box: ToolBox, caller: Caller) -> set[str]:
+    return set(box.members.values()) - {caller.person_id}
+
+
 def _still_said(box: ToolBox, caller: Caller, record: str, fact: Said) -> str:
     """#944: which things the family sees tell a fact of a family record that is no longer to be theirs."""
-    found = still_says(box.conn, record, fact, caller.person_id, set(box.members.values()) - {caller.person_id})
+    found = still_says(box.conn, record, fact, caller.person_id, _others(box, caller))
     return STILL_SAID.format(things=named(found)) if found else ""
 
 
@@ -1232,6 +1236,9 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     asked_for = bool(params.get("private")) and not (caller.background and external)  # a letter may ask for it
     voice = _voice_of(box, caller, source, params["quote"]) if asked_for or by_core else None
     moved = voice if asked_for else None
+    back: list[tuple[str, int]] = []
+    # before its ties to the family's things go with it
+    reads = [] if moved is None else still_says(box.conn, moved, now, caller.person_id, _others(box, caller))
     try:
         done = knowledge.remember(
             person=caller.person_id,
@@ -1249,7 +1256,9 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             by_core=space != "shared" and not asked_for,
             first=None
             if moved is None
-            else lambda: own_voice.make_theirs(box.conn, moved, caller.person_id, knowledge.events, knowledge.journal),
+            else lambda: back.extend(
+                own_voice.make_theirs(box.conn, moved, caller.person_id, knowledge.events, knowledge.journal) or ()
+            ),
         )
     except Refused as exc:
         raise ToolRefused(str(exc)) from None
@@ -1259,6 +1268,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         except Refused as exc:
             raise ToolRefused(str(exc)) from None
         done = Remembered("remembered", done.key, done.version)
+    knowledge.came_back(back)
     if space != "shared" and asked_for:
         knowledge.asked_to_keep(caller.person_id, done.key)
     if done.status == "older" and (found.told or found.again):  # nothing new is kept, so nothing goes for it
@@ -1299,6 +1309,10 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             answer["say"] = one_space.line(settled, say, box)
     if isinstance(source, MessageSource) and voice is not None and "say" in answer:
         answer["say"] += RECORDING_OPEN.format(message=source.message_id) if moved is None else RECORDING_TOO
+        left = [  # but for what Core has put right, or has named already
+            one for one in reads if one[1] in one_space.texts(box, one[0]) and f"{one[0]} (" not in answer["say"]
+        ]
+        answer["say"] += STILL_SAID.format(things=named(left)) if left and had is None else ""
     if external and space != "shared" and found.givers:
         answer["say"] = out_of_sight.given(box, found.givers)
     elif external and space != "shared" and str(row["space_id"]) == "shared":

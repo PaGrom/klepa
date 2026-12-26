@@ -281,3 +281,37 @@ def test_a_forwarded_voice_message_kept_private_still_is_one(mem):  # noqa: F811
         person="owner", run_id="r", tool="get", kind="record", item="theirs", space="personal:owner"
     )
     assert mem[0].knowledge.saw_own_personal("owner", 0)
+
+
+# ---- asked for later: what was made of it meanwhile ------------------------------------------------------------------
+def test_what_the_family_still_reads_of_it_is_named(mem):  # noqa: F811
+    voice(mem, SAID)
+    conn = mem[0].conn
+    thing = conn.execute(
+        "INSERT INTO matter(space_id, state, title, notes, created_by, created_at, updated_at) "
+        "VALUES ('shared', 'open', 'Birthday', 'Nora is giving Felix a ring', 'klepa', 0, 0)"
+    ).lastrowid
+    conn.execute(
+        "INSERT INTO matter_record(matter_id, evidence_id, added_by, added_at) VALUES (?, 'voice12', 'klepa', 0)",
+        (thing,),
+    )
+    voice(mem, "keep the ring for me", 13, run="run-2")
+    said = call(mem, "remember", RING | {"message": 12}, run_id="run-2")["say"]
+    assert f"the family still reads it in m{thing}" in said
+    assert conn.execute("SELECT COUNT(*) FROM matter_record").fetchone()[0] == 0
+
+
+def test_a_day_the_recording_had_moved_goes_back(mem):  # noqa: F811
+    day = {"entity": "party", "field_kind": "date:party"}
+    record(mem[0].conn, "note", chat_id=OWNER, message_id=5)
+    read_as(mem[0].conn, "note", "the party is on 2027-03-05")
+    [key] = read_before(mem, day | {"statement": "the party is on 2027-03-05", "quote": "the party is on 2027-03-05",
+                                    "field_value": "2027-03-05"}, name="note")  # fmt: skip
+    voice(mem, "the party is on 2027-03-09, only for me")
+    said = "the party is on 2027-03-09"
+    read_before(mem, day | {"statement": said, "quote": said, "field_value": "2027-03-09"})
+    told = []
+    mem[0].knowledge.date_changed = lambda *change: told.append(change)
+    call(mem, "remember", {"statement": said, "quote": said, "about": "party", "field": "date", "what": "party",
+                           "value": "2027-03-09", "private": True})  # fmt: skip
+    assert told == [(key, 2, key, 3, "2027-03-05")]

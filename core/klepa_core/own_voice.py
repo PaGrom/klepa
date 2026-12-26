@@ -15,9 +15,10 @@ _WAITING = "state IN ('queued', 'running')"
 
 def make_theirs(
     conn: sqlite3.Connection, record: str, person: str, events: EventLog, journal: PrivacyJournal | None
-) -> bool:
-    """Give the record of a voice message to its speaker alone, in the caller's transaction; False when it is no open
-    voice message of theirs."""
+) -> list[tuple[str, int]] | None:
+    """Give the record of a voice message to its speaker alone, in the caller's transaction; None when it is no open
+    voice message of theirs. Told are the family's facts that have their value of before again, each by its key and new
+    version, for `Knowledge.came_back`."""
     space = f"personal:{person}"
     changed = conn.execute(
         # a copy that is written, or was refused, goes to the other folder; `copy_one` takes the old one back first
@@ -26,7 +27,7 @@ def make_theirs(
         (space, record, person),
     ).rowcount
     if not changed:
-        return False
+        return None
     conn.execute("INSERT OR IGNORE INTO no_extract(evidence_id) VALUES (?)", (record,))
     for table in ("reading", "extraction", "filing"):
         conn.execute(f"UPDATE {table} SET state = 'cancelled' WHERE evidence_id = ? AND {_WAITING}", (record,))
@@ -35,17 +36,20 @@ def make_theirs(
         "AND matter_id IN (SELECT id FROM matter WHERE space_id = 'shared')",
         (record,),
     )
-    _leave_the_familys_memory(conn, record, person, events)
+    back = _leave_the_familys_memory(conn, record, person, events)
     if journal is not None:  # a restore does the same again
         journal.record("hide", f"record:{record}", space, person)
     events.log("record_made_private", {"evidence_id": record})
-    return True
+    return back
 
 
-def _leave_the_familys_memory(conn: sqlite3.Connection, record: str, person: str, events: EventLog) -> None:
+def _leave_the_familys_memory(
+    conn: sqlite3.Connection, record: str, person: str, events: EventLog
+) -> list[tuple[str, int]]:
     """What the background reading took from it for the family goes. What their own turn told the family stays, as
     said in their message: it names no record the others cannot open. A value the family had before comes back as a new
     version, for the next change counts on from the last one."""
+    back: list[tuple[str, int]] = []
     told = {
         str(row[0]).removeprefix("fact:")
         for row in conn.execute(
@@ -82,4 +86,6 @@ def _leave_the_familys_memory(conn: sqlite3.Connection, record: str, person: str
                 f"INSERT INTO fact({', '.join(again)}) VALUES ({', '.join('?' * len(again))})", tuple(again.values())
             ).lastrowid
             conn.execute("UPDATE fact SET superseded_by = ? WHERE id = ?", (row, fact["id"]))
+            back.append((str(fact["key"]), int(again["version"])))
         events.log("memory_hidden", {"item": f"fact:{fact['key']}", "reason": "record_made_private"})
+    return back

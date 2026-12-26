@@ -541,6 +541,16 @@ class Knowledge:
             self.date_changed(str(current["key"]), int(current["version"]), key, version, moved)
         return Remembered(result, key, version)
 
+    def came_back(self, facts: Collection[tuple[str, int]]) -> None:
+        """#1032: these facts have the value of before again: what hangs on their day goes back with them."""
+        for key, version in facts:
+            row = self.conn.execute(
+                "SELECT field_kind, field_value, repeat FROM fact WHERE key = ? AND version = ?", (key, version)
+            ).fetchone()
+            day = self._shown_date(str(row["field_value"] or ""), row["repeat"])
+            if self.date_changed is not None and str(row["field_kind"] or "").startswith("date") and day is not None:
+                self.date_changed(key, version - 1, key, version, day)
+
     def _shown_date(self, value: str, repeat: str | None) -> str | None:
         """The date a moved deadline asks about: a one-off's own; a repeat's next one after today (#429)."""
         if repeat is None:

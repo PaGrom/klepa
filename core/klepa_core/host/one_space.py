@@ -347,6 +347,21 @@ def _family_reads(box: ToolBox, item: sqlite3.Row) -> bool:
     return bool(where["space_id"] == "shared")
 
 
+def texts(box: ToolBox, thing: str) -> list[str]:
+    """What an item ("i7") or a matter ("m3") says now."""
+    if thing[0] == "m":
+        rows = box.conn.execute("SELECT title, notes FROM matter WHERE id = ? AND state != 'removed'", (thing[1:],))
+        return [str(text) for row in rows for text in row]
+    return [
+        str(row[0])
+        for row in box.conn.execute(
+            "SELECT text FROM item WHERE id = :item AND state != 'cancelled' UNION ALL "
+            "SELECT text FROM reminder WHERE item_id = :item AND state = 'active'",
+            {"item": thing[1:]},
+        )
+    ]
+
+
 def _day(item: sqlite3.Row) -> date | None:
     return None if item["on_date"] is None else date.fromisoformat(str(item["on_date"]))
 
