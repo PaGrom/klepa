@@ -118,7 +118,13 @@ def test_every_door(mem, state, door, again, field):  # noqa: F811
 
 def room(paper, number):
     words = f"The dentist sees you in room {number}"
-    fact = {"statement": f"The dentist is in room {number}", "quote": words, "about": "dentist", "field": "room"}
+    fact = {
+        "statement": f"The dentist is in room {number}",
+        "quote": words,
+        "about": "dentist",
+        "field": "other",
+        "what": "room",
+    }
     return words, fact | {"value": str(number), "record": paper}
 
 
