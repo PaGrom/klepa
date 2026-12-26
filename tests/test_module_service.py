@@ -148,11 +148,12 @@ def test_the_parts_of_modules_know_each_other(core_db, monkeypatch):
     assert looks.forbidden == forbidden_hosts(cfg)
     reads = loops["link_reader"].__self__
     assert loops["link_reader"] == reads.run
-    assert looks.read == reads.take
+    assert looks.read == reads.read
+    assert loops["link_sessions"] == reads.run_cleaning
     assert (host.adapter.links, host.tools.links) == (reads, reads)
     assert (host.queue.link_text, host.adapter.turns.is_link) == (reads.text, reads.is_turn)
     assert (reads.has("member"), reads.has("owner"), reads.paused(), reads.boot()) == (True, False, True, "boot-1")
-    assert (reads.launch.key(7), reads.launch.seconds) == ("agent:main:klepa-link:7", 60)
+    assert reads.launch.key(7) == "agent:main:klepa-link:7"
     assert reads.running() is True
     host.supervisor.channel.is_open = False
     assert reads.running() is False
@@ -162,13 +163,6 @@ def test_the_parts_of_modules_know_each_other(core_db, monkeypatch):
         dict(zip(("last_name", "username", "last_names", "usernames"), row, strict=True)) for row in rows
     ]
     assert reads.names() == {"Quaxley", "Oldname", "old_99", "Gone"}
-    row = "INSERT INTO host_message(id, kind, chat_id, message_id, sender_id, date, created_at) VALUES (5, 'text'"
-    conn.execute(f"{row}, 1, 1, 1, 1, 1)")
-    conn.execute(
-        "INSERT INTO link_look(person_id, chat_id, host_message_id, link, created_at) VALUES ('member',1,5,1,1)"
-    )
-    reads.ended(1, "nothing", "")
-    assert conn.execute("SELECT ending FROM link_look").fetchone()[0] == "nothing"
     assert hub.linking.attempt == hub.try_link
     assert loops["modules"] == hub.run
     desk = loops["module_desk"].__self__
@@ -181,6 +175,7 @@ def test_the_parts_of_modules_know_each_other(core_db, monkeypatch):
         "modules",
         "links",
         "link_reader",
+        "link_sessions",
     ]
 
 

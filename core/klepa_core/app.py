@@ -77,7 +77,6 @@ from .knowledge import Knowledge
 from .links.asked import AskedLinks
 from .links.desk import LinkDesk
 from .links.desk import forget_old as forget_old_looks
-from .links.reader import RUN_SECONDS as LINK_RUN_SECONDS
 from .links.reader import LinkReader
 from .modules import link, mailserver
 from .modules.builtin import LINKS
@@ -754,7 +753,7 @@ def _modules(
     loops: list[tuple[str, Loop]] = [("modules", hub.run)]
     if host.adapter.intake is not None:
         looks, reads = _links(cfg, conn, host, store, hub, host.adapter.intake, events)
-        loops += [("links", looks.run), ("link_reader", reads.run)]
+        loops += [("links", looks.run), ("link_reader", reads.run), ("link_sessions", reads.run_cleaning)]
     if bot is not None:
         desk = ModuleDesk(cfg, store, bot, events)
         desk.on_drop, bot.on_module = hub.drop, desk.pressed
@@ -809,9 +808,7 @@ def _links(
     reader = LinkReader(
         conn,
         host.queue,
-        JobLauncher(
-            adapter.turns, host.queue, _agent_rpc(cfg), boot, events, key=link_key, seconds=int(LINK_RUN_SECONDS)
-        ),
+        JobLauncher(adapter.turns, host.queue, _agent_rpc(cfg), boot, events, key=link_key),
         delete_one,
         delete_left,
         _open_to_jobs(host),
@@ -820,7 +817,6 @@ def _links(
         paused=paused,
         boot=boot,
         names=names,
-        ended=lambda look_id, ending, text: desk.ended(look_id, ending, text),
     )
     desk = LinkDesk(
         conn,
@@ -830,7 +826,7 @@ def _links(
         has=has,
         paused=paused,
         forbidden=forbidden_hosts(cfg),
-        read=reader.take,
+        read=reader.read,
     )
     hub.builtins[f"{LINKS.id}_look"] = desk.ask
     host.queue.link_text, adapter.turns.is_link = reader.text, reader.is_turn

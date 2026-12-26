@@ -1,8 +1,7 @@
-"""links_look and its lane (#737): what is taken and what is refused, one look at a time, and what is kept of it."""
+"""links_look (#737): the turn waits for what the page is; what is refused, how long it may take, and what is kept."""
 
 import asyncio
 import logging
-import sqlite3
 
 import pytest
 
@@ -10,7 +9,7 @@ from helpers import MEMBER, wait_until
 from klepa_core.events import EventLog
 from klepa_core.host.tools import ToolRefused
 from klepa_core.links import desk as module
-from klepa_core.links.desk import SAID, LinkDesk, forget_old
+from klepa_core.links.desk import ASK, ONE_TIME, SAVING, LinkDesk, Said, forget_old
 from klepa_core.links.look import Look
 
 A, B = "https://example.org/a", "https://example.com/b"
@@ -22,7 +21,7 @@ class Stand:
         self.conn, self.now = conn, NOW
         self.links, self.paused, self.having = [A, B], False, {"member"}
         self.looked, self.gate, self.ending = [], None, "ok"
-        self.taken, self.reads = [], True  # what the reader got, and does it answer at once?
+        self.taken, self.gives = [], ("ok", "words of the reader")  # what the reader got, and what it answers
         self.desk = LinkDesk(
             conn,
             self,
@@ -48,10 +47,12 @@ class Stand:
             raise self.ending
         return Look(self.ending, "example.org", "A title", "words of the page", "")
 
-    def read(self, look_id, person_id, asked_row, seen, question):  # LinkReader.take
-        self.taken.append((look_id, person_id, asked_row, seen.title, question))
-        if self.reads:
-            self.desk.ended(look_id, "ok", "words of the reader")
+    async def read(self, look_id, person_id, seen, question, until):  # LinkReader.read
+        self.taken.append((look_id, person_id, seen.title, question, until))
+        assert dict(self.rows("id", "ending"))[look_id] is None
+        if isinstance(self.gives, Exception):
+            raise self.gives
+        return self.gives
 
     def message(self, number=1):
         self.conn.execute(
@@ -61,13 +62,13 @@ class Stand:
         )
         return number
 
-    def ask(self, link=1, question=None, message=1):
+    async def ask(self, link=1, question=None, message=1, run="run-1"):
         args = {"link": link} | ({} if question is None else {"question": question})
-        return self.desk.ask("member", MEMBER, self.message(message), args)
+        return await self.desk.ask("member", MEMBER, self.message(message), run, args)
 
-    def refused(self, *args, **more):
+    async def refused(self, *args, **more):
         with pytest.raises(ToolRefused) as refusal:
-            self.ask(*args, **more)
+            await self.ask(*args, **more)
         assert "example" not in str(refusal.value)
         return refusal.value.reason
 
@@ -81,39 +82,65 @@ def stand(core_db):
     return Stand(core_db[1])
 
 
-@pytest.fixture
-async def lane(stand):
-    """The desk's loop, on."""
-    stop = asyncio.Event()
-    task = asyncio.create_task(stand.desk.run(stop))
-    await asyncio.sleep(0)
-    yield stop
-    stop.set()
-    await asyncio.wait_for(task, 1)
+FOUND = Said(SAVING, "example.org says: words of the reader")
 
 
-async def ended(stand, *endings):
-    await wait_until(lambda: stand.rows("ending") == list(endings))
+async def test_the_turn_gets_what_the_page_is(stand):
+    assert await stand.ask(2, "how much") == FOUND
+    assert stand.looked == [(B, True)]
+    assert stand.taken == [(1, "member", "A title", "how much", NOW + 15)]
+    columns = ("person_id", "chat_id", "host_message_id", "link", "address", "question", "ended_at", "ending")
+    assert stand.rows(*columns) == [("member", MEMBER, 1, 2, B, None, NOW, "ok")]
 
 
-# --- what is taken ---
+@pytest.mark.parametrize(
+    ("ending", "words"),
+    [
+        ("nothing", "Nothing can be seen on example.org without a sign-in, or nothing that says what it is."),
+        ("unreachable", "example.org did not open."),
+        ("refused", "example.org did not open."),
+        ("file", "There is a file at example.org, not a page: Klepa does not open these."),
+        ("one_time", ONE_TIME),
+    ],
+)
+async def test_a_page_that_did_not_open_is_said_and_not_read(stand, ending, words):
+    stand.links, stand.ending = ["https://www.example.org/a"], ending
+    assert await stand.ask() == Said(f"{words} {ASK}")
+    assert (stand.taken, stand.rows("ending")) == ([], [ending])
 
 
-def test_a_link_is_taken_and_core_says_so_at_once(stand):
-    assert stand.ask(2, "how much") == SAID
-    assert SAID == (
-        "Core is looking, and will tell the person itself. "
-        "Say in one plain sentence what you did, nothing about the page."
-    )
-    assert stand.rows("person_id", "chat_id", "host_message_id", "link", "address", "question", "ended_at") == [
-        ("member", MEMBER, 1, 2, B, "how much", None)
-    ]
+@pytest.mark.parametrize(
+    ("ending", "words"),
+    [
+        ("nothing", "Nothing can be seen on example.com without a sign-in, or nothing that says what it is."),
+        ("busy", "There was no time to look at example.com."),
+        ("paused", "Klepa does not look at links now."),
+        ("off", "Klepa does not look at links now."),
+    ],
+)
+async def test_a_page_that_could_not_be_read(stand, ending, words):
+    """By the name in the person's own link, whatever site it led to."""
+    stand.gives = (ending, "")
+    assert await stand.ask(2) == Said(f"{words} {ASK}")
+    assert stand.rows("ending") == [ending]
 
 
-def test_an_address_is_kept_without_the_marks_of_a_share(stand):
+@pytest.mark.parametrize("where", ["look", "read"])
+async def test_what_breaks_is_said_without_its_words(stand, caplog, where):
+    caplog.set_level(logging.DEBUG)
+    if where == "look":
+        stand.ending = ValueError(f"no such {A}")
+    else:
+        stand.gives = ValueError(f"no such {A}")
+    assert await stand.ask() == Said(f"Klepa could not look at example.org. {ASK}")
+    assert stand.rows("ending") == ["failed"]
+    assert "example" not in caplog.text
+
+
+async def test_an_address_is_kept_without_the_marks_of_a_share(stand):
     stand.links = [A + "?utm_source=x"]
-    stand.ask()
-    assert stand.rows("address", "question") == [(A, None)]
+    await stand.ask()
+    assert stand.rows("address") == [A]
 
 
 @pytest.mark.parametrize(
@@ -132,212 +159,170 @@ def test_an_address_is_kept_without_the_marks_of_a_share(stand):
         (["https://example.org/reset-password?x=1"], 1, None, "link one time"),
     ],
 )
-def test_what_is_refused_leaves_nothing_behind(stand, caplog, links, link, question, reason):
+async def test_what_is_refused_leaves_nothing_behind(stand, caplog, links, link, question, reason):
     caplog.set_level(logging.DEBUG)
     stand.links = links
-    assert stand.refused(link, question) == reason
-    assert stand.rows("id") == []
+    assert await stand.refused(link, question) == reason
+    assert (stand.rows("id"), stand.looked) == ([], [])
     assert "example" not in caplog.text
     assert not stand.conn.execute("SELECT 1 FROM event_log WHERE data LIKE '%example%'").fetchall()
 
 
-def test_a_question_of_200_characters_is_taken(stand):
-    assert stand.ask(1, "x" * 200) == SAID
+async def test_a_question_of_200_characters_is_taken(stand):
+    assert await stand.ask(1, "x" * 200) == FOUND
 
 
-def test_thirty_in_a_day(stand):
+async def test_thirty_in_a_day(stand):
     stand.now = NOW - 3 * 86_400
-    stand.ask(message=100)
+    await stand.ask(message=100, run="old")
     stand.now = NOW - 86_399
     for number in range(1, 31):
-        assert stand.ask(message=number) == SAID
-    stand.now = NOW
-    assert stand.refused(message=31) == "link day"
-    assert stand.ask(message=5) == SAID  # asked before: no new look
-    stand.now = NOW + 2
-    assert stand.ask(message=31) == SAID
+        assert await stand.ask(message=number, run=f"run-{number}") == FOUND
+    assert await stand.refused(message=31, run="run-31") == "link day"
+    assert await stand.ask(message=5, run="again") == FOUND  # its row counts once
+    stand.now = NOW + 86_400
+    assert await stand.ask(message=31, run="run-31") == FOUND
 
 
-@pytest.mark.parametrize("ending", ["ok", "nothing", "file", "refused", "one_time", "unreachable"])
-async def test_the_same_link_of_a_message_is_looked_at_once(stand, lane, ending):
-    stand.ending = ending
-    assert stand.ask() == stand.ask() == SAID
-    await ended(stand, ending)
-    stand.links = []  # a repeat does not need the message
-    assert stand.ask() == SAID
-    await asyncio.sleep(0.05)
-    assert stand.looked == [(A, False)]
+async def test_a_link_is_looked_at_once_in_a_turn_and_again_when_the_turn_runs_anew(stand):
+    await stand.ask()
+    assert await stand.refused(question="and how much?") == "link again"
+    assert len(stand.looked) == 1
+    stand.now += 5
+    stand.ending = "unreachable"
+    await stand.ask(run="run-2")
+    assert len(stand.looked) == 2
+    assert stand.rows("id", "created_at", "ended_at", "ending") == [(1, NOW + 5, NOW + 5, "unreachable")]
 
 
-@pytest.mark.parametrize("ending", ["stopped", "failed", "busy", "paused", "off"])
-def test_a_look_that_never_was_promises_nothing(stand, ending):
-    stand.ask()
-    stand.conn.execute("UPDATE link_look SET ending = ?, ended_at = 1", (ending,))
-    assert stand.refused() == "link not looked"
-    assert len(stand.rows("id")) == 1
-
-
-# --- the lane ---
-
-
-async def test_one_at_a_time_in_the_order_asked(stand, lane):
+async def test_two_calls_for_one_link_at_the_same_time(stand):
     stand.gate = asyncio.Event()
-    stand.ask(1, "how much")
-    stand.ask(2)
+    first = asyncio.create_task(stand.ask())
     await wait_until(lambda: stand.looked)
-    await asyncio.sleep(0.05)
-    assert stand.looked == [(A, True)]
+    assert await stand.refused() == "link again"
     stand.gate.set()
-    await ended(stand, "ok", "ok")
-    assert stand.looked == [(A, True), (B, False)]
-    assert stand.rows("question", "ended_at") == [(None, NOW), (None, NOW)]
+    assert await first == FOUND
 
 
-async def test_what_was_open_when_core_stopped_is_not_looked_at_again(stand):
-    stand.ask(1, "how much")
-    stop = asyncio.Event()
-    task = asyncio.create_task(stand.desk.run(stop))
-    await ended(stand, "stopped")
-    stop.set()
-    await task
-    assert stand.looked == []
-    assert stand.rows("question") == [None]
+async def test_the_looks_of_a_turn_are_remembered_not_for_ever(stand, monkeypatch):
+    monkeypatch.setattr(module, "RUNS_KEPT", 2)
+    for number in (1, 2, 3):
+        await stand.ask(run=f"run-{number}", message=number)
+    assert list(stand.desk._runs) == ["run-2", "run-3"]
 
 
-@pytest.mark.parametrize("why", ["paused", "off", "busy"])
-async def test_what_changed_meanwhile_is_not_opened(stand, lane, why):
+# --- the time ---
+
+
+async def test_one_page_is_opened_at_a_time(stand):
     stand.gate = asyncio.Event()
-    stand.ask(1)
-    stand.ask(2)
+    asks = [asyncio.create_task(stand.ask(1)), asyncio.create_task(stand.ask(2))]
+    await wait_until(lambda: stand.looked)
+    await asyncio.sleep(0.02)
+    assert stand.looked == [(A, False)]
+    stand.gate.set()
+    assert await asyncio.gather(*asks) == [FOUND, FOUND]
+    assert stand.looked == [(A, False), (B, False)]
+
+
+async def test_the_time_is_one_for_all_looks_of_a_turn(stand):
+    stand.links = [A, B, A + "/c"]
+    await stand.ask(1)
+    stand.now += 9
+    await stand.ask(2)
+    assert [taken[-1] for taken in stand.taken] == [NOW + 15, NOW + 15]
+    stand.now += 6
+    stand.gate = asyncio.Event()
+    assert await stand.ask(3) == Said(f"There was no time to look at example.org. {ASK}")
+    stand.gate.set()
+    await stand.ask(3, run="run-2", message=2)
+    assert stand.taken[-1][-1] == NOW + 30
+
+
+async def test_the_time_ends_an_opening_and_the_waiting_for_anothers(stand, monkeypatch):
+    monkeypatch.setattr(module, "LOOK_SECONDS", 0.05)
+    stand.gate = asyncio.Event()
+    asks = [asyncio.create_task(stand.ask(link, run=f"run-{link}", message=link)) for link in (1, 2)]
+    said = await asyncio.wait_for(asyncio.gather(*asks), 1)
+    assert [one.text.split(".")[0] for one in said] == ["There was no time to look at example"] * 2
+    assert len(stand.looked) == 1
+    assert stand.rows("ending") == ["busy", "busy"]
+    stand.gate = None
+    assert await stand.ask(run="run-3") == FOUND  # the door is free again
+
+
+@pytest.mark.parametrize("why", ["paused", "off"])
+async def test_what_changed_while_it_waited_is_not_opened(stand, why):
+    stand.gate = asyncio.Event()
+    asks = [asyncio.create_task(stand.ask(link)) for link in (1, 2)]
     await wait_until(lambda: stand.looked)
     if why == "paused":
         stand.paused = True
-    elif why == "off":
-        stand.having.clear()
     else:
-        stand.now += 61
+        stand.having.clear()
     stand.gate.set()
-    await ended(stand, "ok", why)
-    assert len(stand.looked) == 1
+    assert await asyncio.gather(*asks) == [FOUND, Said(f"Klepa does not look at links now. {ASK}")]
+    assert (len(stand.looked), stand.rows("ending")) == (1, ["ok", why])
 
 
-async def test_a_look_that_breaks_does_not_stop_the_next(stand, lane, caplog):
-    caplog.set_level(logging.DEBUG)
-    stand.ending = ValueError(f"no such {A}")
-    stand.ask(1)
-    await ended(stand, "failed")
-    stand.ending = "ok"
-    stand.ask(2)
-    await ended(stand, "failed", "ok")
-    assert "example" not in caplog.text
-
-
-async def test_a_stop_does_not_wait_for_a_look(stand):
-    stop = asyncio.Event()
+async def test_a_turn_that_was_cut_ends_its_look(stand):
     stand.gate = asyncio.Event()
-    task = asyncio.create_task(stand.desk.run(stop))
-    await asyncio.sleep(0)
-    stand.ask()
+    ask = asyncio.create_task(stand.ask())
     await wait_until(lambda: stand.looked)
-    stop.set()
-    await asyncio.wait_for(task, 1)
-    assert stand.rows("ending") == [None]  # the next start ends it
+    ask.cancel()
+    await asyncio.wait({ask})
+    assert ask.cancelled()
+    assert stand.rows("ending") == ["stopped"]
 
 
-async def test_a_page_that_opened_is_read_and_its_row_stays_open(stand, lane):
-    stand.reads = False
-    stand.ask(1, "how much", message=5)
-    stand.ask(2, message=5)
-    await wait_until(lambda: len(stand.taken) == 2)  # the lane goes on meanwhile, and opens none twice
-    assert stand.looked == [(A, True), (B, False)]
-    assert stand.taken == [(1, "member", 5, "A title", "how much"), (2, "member", 5, "A title", None)]
-    assert stand.rows("ending", "question") == [(None, "how much"), (None, None)]
-    assert stand.ask(1, message=5) == SAID
-    stand.desk.ended(1, "nothing", "")
-    assert stand.rows("ending", "ended_at", "question") == [("nothing", NOW, None), (None, None, None)]
-    stand.now += 5
-    stand.desk.ended(1, "ok", "late")
-    assert stand.rows("ending", "ended_at")[0] == ("nothing", NOW)
-
-
-async def test_an_end_that_cannot_be_written_is_written_when_the_loop_starts_again(stand, monkeypatch):
-    stand.ending, ended_, broken = "nothing", stand.desk.ended, [True]
-
-    def ended(*end):
-        if broken[0]:
-            raise sqlite3.OperationalError("locked")
-        ended_(*end)
-
-    monkeypatch.setattr(stand.desk, "ended", ended)
-    stop = asyncio.Event()
-    task = asyncio.create_task(stand.desk.run(stop))
-    await asyncio.sleep(0)
-    stand.ask()
-    with pytest.raises(sqlite3.OperationalError):
-        await asyncio.wait_for(task, 2)
-    broken[0] = False
-    task = asyncio.create_task(stand.desk.run(stop))
-    await wait_until(lambda: stand.rows("ending") == ["nothing"])
-    assert len(stand.looked) == 1
-    stop.set()
-    await task
-
-
-@pytest.mark.parametrize("ending", ["nothing", "file", "refused", "one_time", "unreachable"])
-async def test_a_page_that_did_not_open_is_not_read(stand, lane, ending):
-    stand.ending = ending
-    stand.ask()
-    await ended(stand, ending)
-    assert stand.taken == []
-
-
-async def test_a_lane_started_again_ends_and_opens_nothing_that_is_being_read(stand):
-    """An error of the database starts the loop anew, with the same desk."""
-    stand.reads = False
-    for _ in range(2):
-        stop = asyncio.Event()
-        task = asyncio.create_task(stand.desk.run(stop))
-        await asyncio.sleep(0)
-        if not stand.taken:
-            stand.ask()
-        await wait_until(lambda: stand.taken)
-        await asyncio.sleep(0.05)
-        stop.set()
-        await task
-    assert len(stand.looked) == 1
+async def test_an_end_that_cannot_be_written_takes_nothing_from_the_answer(stand, caplog):
+    stand.conn.execute(
+        "CREATE TEMP TRIGGER locked BEFORE UPDATE OF ended_at ON link_look WHEN new.ended_at IS NOT NULL "
+        "BEGIN SELECT RAISE(ABORT, 'locked'); END"
+    )
+    assert await stand.ask() == FOUND
     assert stand.rows("ending") == [None]
-
-
-async def test_the_page_goes_nowhere_yet(stand, lane):
-    stand.ask()
-    await ended(stand, "ok")
-    everything = [tuple(row) for row in stand.conn.execute("SELECT * FROM link_look")]
-    everything += [tuple(row) for row in stand.conn.execute("SELECT * FROM event_log")]
-    assert "words of the" not in repr(everything)
+    assert "not written" in caplog.text
 
 
 # --- how long it is kept ---
 
 
-async def test_the_lane_forgets_addresses_by_itself(stand, monkeypatch):
+async def test_core_keeps_nothing_of_the_page_or_the_question(stand):
+    await stand.ask(1, "MARKER question")
+    everything = "\n".join(stand.conn.iterdump())
+    assert "words of the" not in everything
+    assert "MARKER" not in everything
+    assert "words of" not in repr(FOUND)
+
+
+async def test_the_start_ends_what_was_open_and_addresses_go_by_themselves(stand, monkeypatch):
     monkeypatch.setattr(module, "FORGET_EVERY", 0.02)
-    stand.ask(1)
+    await stand.ask()
+    stand.conn.execute("UPDATE link_look SET ended_at = NULL, ending = NULL")  # Core was killed
     stand.now += 86_399
+    for _ in range(2):  # the loop, started again after an error, ends no look that is on
+        stop = asyncio.Event()
+        task = asyncio.create_task(stand.desk.run(stop))
+        await wait_until(lambda: stand.rows("ending") == ["stopped"])
+        assert stand.rows("address") == [A]
+        stop.set()
+        await task
+        stand.conn.execute("UPDATE link_look SET ending = 'stopped', ended_at = NULL")
+    stand.now += 2
     stop = asyncio.Event()
     task = asyncio.create_task(stand.desk.run(stop))
-    await ended(stand, "stopped")
-    assert stand.rows("address") == [A]
-    stand.now += 2
     await wait_until(lambda: stand.rows("address") == [None])
+    assert stand.rows("ended_at") == [None]
     stop.set()
     await task
 
 
-def test_after_a_month_the_rows_and_the_log_go(stand):
+async def test_after_a_month_the_rows_and_the_log_go(stand):
     day = 86_400
     for number, days in ((1, 31), (2, 29), (3, 0)):
         stand.now = NOW - days * day
-        stand.ask(message=number)
+        await stand.ask(message=number, run=str(number))
     log = "INSERT INTO event_log(at, kind, data) VALUES (?, ?, '{}')"
     for at in ("2026-12-15T08:00:00.000+00:00", "2026-12-17T08:00:00.000+00:00"):  # NOW is 2027-01-15, 08:00
         stand.conn.execute(log, (at, "link_look"))
@@ -348,5 +333,5 @@ def test_after_a_month_the_rows_and_the_log_go(stand):
     assert left == [("2026-12-15", "job_launched"), ("2026-12-17", "link_look"), ("2026-12-17", "job_launched")]
 
 
-def test_the_limits_are_the_designs(stand):
-    assert (module.DAY_LIMIT, module.QUESTION_CHARS, module.WAIT_SECONDS) == (30, 200, 60)
+def test_the_limits_are_the_designs():
+    assert (module.DAY_LIMIT, module.QUESTION_CHARS, module.LOOK_SECONDS) == (30, 200, 15)

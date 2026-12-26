@@ -1,12 +1,11 @@
-"""The lane of the runs that read a page (#737): one at a time, after the turn that asked, in memory alone."""
+"""The runs that read a page (#737): one at a time, beside the turn that waits for the text, in memory alone."""
 
 import asyncio
 import logging
-import sqlite3
 
 import pytest
 
-from helpers import MEMBER, host_peers, reader_of, wait_until
+from helpers import host_peers, reader_of, wait_until
 from klepa_core.events import EventLog
 from klepa_core.host.queue import HostQueue
 from klepa_core.host.tools import ToolRefused
@@ -25,7 +24,7 @@ class Stand:
         cfg, self.conn, journal = core_db
         self.now, self.boot, self.paused, self.up = NOW, "boot-2", False, True
         self.having, self.names = {"member"}, ["Quaxley"]
-        self.launched, self.ends, self.deleted, self.tidied = [], [], [], 0
+        self.launched, self.asked, self.deleted, self.tidied, self.seconds = [], [], [], 0, []
         self.launch_gives, self.delete_gives, self.left, self.all_gone = True, True, [], True
         self.queue = HostQueue(self.conn, journal, cfg.members_by_telegram_id(), host_peers(), clock=lambda: self.now)
         self.reader = LinkReader(
@@ -40,7 +39,6 @@ class Stand:
             paused=lambda: self.paused,
             boot=lambda: self.boot,
             names=lambda: self.names,
-            ended=lambda *end: self.ends.append(end),
             clock=lambda: self.now,
         )
         self.queue.link_text = self.reader.text
@@ -55,9 +53,12 @@ class Stand:
         row = "INSERT INTO link_look(person_id, chat_id, host_message_id, link, created_at, ended_at)"
         self.conn.execute(f"{row} VALUES ('member', 1, 999, 1, 1, 1)")
 
-    async def launch(self, message):
+    async def launch(self, message, seconds):
         # the job's hooks may come before the gateway's answer
         self.launched.append((message, self.queue.background_text(message), self.reader.is_turn(message)))
+        self.seconds.append(seconds)
+        if self.launch_gives == "hangs":
+            await asyncio.sleep(3600)
         if isinstance(self.launch_gives, Exception):
             raise self.launch_gives
         return self.launch_gives
@@ -71,28 +72,23 @@ class Stand:
         self.mine = mine
         return self.left, self.all_gone
 
-    def turn(self, row, *, boot="boot-2", expires=600.0):
-        """A person's message, and the run that answers it."""
-        self.conn.execute(
-            "INSERT INTO host_message(id, kind, chat_id, message_id, sender_id, date, created_at) "
-            "VALUES (?, 'text', ?, ?, ?, 1, 1)",
-            (row, MEMBER, row, MEMBER),
-        )
-        self.conn.execute(
-            "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, host_message_id, registered_at, expires_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (f"run-{row}", boot, MEMBER, MEMBER, row, self.now, self.now + expires),
-        )
-
-    def over(self, row):
-        self.conn.execute("UPDATE host_run SET ended_at = ? WHERE run_id = ?", (self.now, f"run-{row}"))
-
-    def take(self, look=1, row=1, question=None, seen=SEEN):
-        self.reader.take(look, "member", row, seen, question)
+    def take(self, look=1, question=None, seen=SEEN, seconds=15.0):
+        """A turn asks, and waits so long at most (real seconds; the clock itself stands)."""
+        read = asyncio.ensure_future(self.reader.read(look, "member", seen, question, self.now + seconds))
+        self.asked.append((look, read))
+        return read
 
     async def steps(self, count=1):
         for _ in range(count):
+            await asyncio.sleep(0)
+            await self.reader.clean()
             await self.reader.step()
+            await asyncio.sleep(0)
+
+    async def ends(self):
+        for _ in range(5):  # an end reaches who waits in a few turns of the loop
+            await asyncio.sleep(0)
+        return [(look, *read.result()) for look, read in self.asked if read.done()]
 
     @property
     def job(self):
@@ -105,12 +101,16 @@ class Stand:
 
 
 @pytest.fixture
-def stand(core_db):
-    return Stand(core_db)
+async def stand(core_db):
+    stand = Stand(core_db)
+    yield stand
+    for _, read in stand.asked:
+        read.cancel()
+    stand.reader.drop_launches()
 
 
 async def test_with_no_look_ever_the_gateway_is_asked_nothing(stand):
-    """An install where nobody has links: the lane runs there too."""
+    """An install where nobody has links: the loops run there too."""
     stand.conn.execute("DELETE FROM link_look")
     stand.conn.execute("DELETE FROM host_message")
     await stand.steps(2)
@@ -124,127 +124,129 @@ async def test_with_no_look_ever_the_gateway_is_asked_nothing(stand):
 # --- when it starts ---
 
 
-async def test_it_starts_once_the_turn_that_asked_is_over(stand):
-    stand.turn(1)
-    stand.take()
-    await stand.steps(2)
-    assert stand.launched == []
-    stand.over(1)
+async def test_it_starts_at_once_beside_the_turn_that_waits(stand):
+    stand.conn.execute(
+        "INSERT INTO host_run(run_id, boot_id, chat_id, sender_id, host_message_id, registered_at, expires_at) "
+        "VALUES ('run-1', 'boot-2', 1, 1, 999, ?, ?)",
+        (NOW, NOW + 600),
+    )
+    stand.take(seconds=11.7)
     await stand.steps()
     [(message, text, known)] = stand.launched
-    assert text == page_text(SEEN, None)
-    assert known is True
+    assert (text, known, stand.seconds) == (page_text(SEEN, None), True, [11])
     row = stand.conn.execute("SELECT kind, chat_id, sender_id FROM host_message WHERE id = ?", (message,)).fetchone()
     assert tuple(row) == ("reading", reader_of("personal:member"), reader_of("personal:member"))
+    stand.reader.say(message, "A bookcase.")
+    assert await stand.ends() == [(1, "ok", "A bookcase.")]
 
 
-async def test_a_run_of_an_earlier_boot_holds_nothing_up(stand):
-    stand.turn(1, boot="boot-1")
-    stand.take()
-    await stand.steps()
-    assert len(stand.launched) == 1
-
-
-async def test_a_turn_that_is_run_again_is_waited_for_again(stand):
-    stand.turn(1, boot="boot-1")
-    stand.boot = None  # the gateway starts anew
-    stand.take()
-    await stand.steps()
-    stand.boot = "boot-2"
-    stand.conn.execute("UPDATE host_run SET boot_id = 'boot-2'")
-    stand.now += 100
-    await stand.steps()
-    assert (stand.launched, stand.ends) == ([], [])
-    stand.over(1)
-    await stand.steps()
-    assert len(stand.launched) == 1
-
-
-async def test_one_long_turn_holds_nobody_elses_page(stand):
-    stand.turn(1)
-    stand.turn(2)
-    stand.over(2)
-    stand.take(1, 1)
-    stand.take(2, 2, "is it white?")
+async def test_the_question_goes_with_the_page(stand):
+    stand.take(question="is it white?")
     await stand.steps()
     assert [text for _, text, _ in stand.launched] == [page_text(SEEN, "is it white?")]
-
-
-async def test_a_turn_that_never_ends_lets_its_page_go(stand):
-    """Its registration runs out before the ten minutes are over: that is no end."""
-    stand.turn(1, expires=540)
-    stand.take()
-    stand.now += 570
-    await stand.steps()
-    assert (stand.launched, stand.ends) == ([], [])
-    stand.now += 31
-    await stand.steps()
-    assert (stand.launched, stand.ends) == ([], [(1, "busy", "")])
 
 
 async def test_a_page_with_its_sites_name_alone_is_not_read(stand):
     stand.take(seen=Look("ok", "vk.com", "VK"))
     await stand.steps()
-    assert (stand.launched, stand.ends) == ([], [(1, "nothing", "")])
+    assert (stand.launched, await stand.ends()) == ([], [(1, "nothing", "")])
 
 
+@pytest.mark.parametrize("waits", [False, True])
 @pytest.mark.parametrize(("what", "ending"), [("paused", "paused"), ("off", "off")])
-async def test_what_is_looked_at_right_before(stand, what, ending):
-    stand.turn(1)
-    stand.take()
-    await stand.steps()
-    stand.over(1)
+async def test_what_is_looked_at_right_before(stand, what, ending, waits):
+    stand.up = not waits
+    if waits:
+        stand.take()
+        await stand.steps()
+        assert await stand.ends() == []
     if what == "paused":
         stand.paused = True
     else:
         stand.having.clear()
+    if not waits:
+        stand.take()
+    stand.up = True
     await stand.steps()
-    assert (stand.launched, stand.ends) == ([], [(1, ending, "")])
+    assert (stand.launched, await stand.ends()) == ([], [(1, ending, "")])
 
 
-@pytest.mark.parametrize("missing", ["host", "boot", "names", "peer"])
-async def test_what_is_missing_is_waited_for_a_minute(stand, missing):
+@pytest.mark.parametrize("comes", [True, False])
+@pytest.mark.parametrize("missing", ["host", "boot", "names", "peer", "tidy"])
+async def test_what_is_missing_is_waited_for(stand, missing, comes):
+    peers = stand.queue.peers
     if missing == "host":
         stand.up = False
     elif missing == "boot":
         stand.boot = None
     elif missing == "names":  # not read yet, while the plugin may still put one in
         stand.names = None
+    elif missing == "peer":
+        stand.queue.peers = type(peers)(b"key")
+    read = stand.take(seconds=0.1)
+    await asyncio.sleep(0)
+    if missing != "tidy":
+        await stand.reader.clean()
+    await stand.reader.step()
+    assert (stand.launched, await stand.ends()) == ([], [])
+    if comes:
+        stand.up, stand.boot, stand.names, stand.queue.peers = True, "boot-2", [], peers
+        await stand.steps()
+        assert len(stand.launched) == 1
     else:
-        stand.queue.peers = type(stand.queue.peers)(b"key")
-    stand.take()
-    await stand.steps()
-    stand.now += 59
-    await stand.steps()
-    assert (stand.launched, stand.ends) == ([], [])
-    stand.now += 2
-    await stand.steps()
-    assert (stand.launched, stand.ends) == ([], [(1, "busy", "")])
+        assert await read == ("busy", "")
+        await stand.steps()
+        assert stand.launched == []
 
 
 @pytest.mark.parametrize("gives", [False, None, RuntimeError("MARKER")])
 async def test_a_job_the_gateway_does_not_take(stand, gives):
     stand.launch_gives = gives
     stand.take(1)
-    stand.take(2)
     await stand.steps()
-    assert stand.ends == [(1, "busy", "")]
+    assert await stand.ends() == [(1, "busy", "")]
     stand.launch_gives = True
+    stand.take(2)
     await stand.steps()
     assert len(stand.launched) == 2
 
 
+async def test_a_launch_without_an_answer_holds_nobody_longer_than_the_time(stand):
+    stand.launch_gives = "hangs"
+    first = stand.take(1, seconds=0.05)
+    await asyncio.wait_for(stand.steps(), 1)
+    assert await first == ("busy", "")
+    stand.launch_gives = True
+    stand.take(2)
+    await stand.steps()
+    assert len(stand.launched) == 2
+
+
+async def test_its_text_may_come_before_the_answer_to_the_launch(stand):
+    stand.launch_gives = "hangs"
+    read = stand.take()
+    step = asyncio.create_task(stand.steps())
+    await wait_until(lambda: stand.launched, timeout=1)
+    stand.reader.say(stand.job, "A bookcase.")
+    assert await read == ("ok", "A bookcase.")
+    await asyncio.wait_for(step, 1)
+
+
 async def test_one_at_a_time(stand):
     stand.take(1)
-    stand.take(2)
+    second = stand.take(2, seconds=0.1)
+    stand.take(3)
     await stand.steps(2)
     first = stand.job
     stand.reader.say(first, "A bookcase.")
     await stand.steps()
     assert len(stand.launched) == 1
+    assert await second == ("busy", "")  # each within its own time
     stand.reader.on_end(first, True)
     await stand.steps()
     assert len(stand.launched) == 2
+    stand.reader.say(stand.job, "A lamp.")
+    assert await stand.ends() == [(1, "ok", "A bookcase."), (2, "busy", ""), (3, "ok", "A lamp.")]
 
 
 # --- its text ---
@@ -254,17 +256,17 @@ async def test_its_text_is_checked_and_taken_once(stand):
     stand.take()
     await stand.steps()
     stand.reader.say(stand.job, "A white bookcase, dear Quaxley: https://a.example")
-    assert stand.ends == [(1, "ok", "A white bookcase, dear \u2026: \u2026")]
+    assert await stand.ends() == [(1, "ok", "A white bookcase, dear \u2026: \u2026")]
     assert stand.refused("Another").reason == "link over"
     stand.reader.on_end(stand.job, True)
-    assert len(stand.ends) == 1
+    assert len(await stand.ends()) == 1
 
 
 async def test_a_name_that_the_page_has_stays(stand):
     stand.take(seen=Look("ok", "example.org", "A book by Quaxley"))
     await stand.steps()
     stand.reader.say(stand.job, "A book by Quaxley.")
-    assert stand.ends == [(1, "ok", "A book by Quaxley.")]
+    assert await stand.ends() == [(1, "ok", "A book by Quaxley.")]
 
 
 @pytest.mark.parametrize("empty", ["", "  ", "https://a.example"])
@@ -272,7 +274,7 @@ async def test_an_empty_text_says_nothing(stand, empty):
     stand.take()
     await stand.steps()
     stand.reader.say(stand.job, empty)
-    assert stand.ends == [(1, "nothing", "")]
+    assert await stand.ends() == [(1, "nothing", "")]
 
 
 @pytest.mark.parametrize(("question", "limit"), [(None, 200), ("is it white?", 600)])
@@ -284,7 +286,7 @@ async def test_a_text_too_long_may_be_given_again(stand, question, limit):
         assert refusal.reason == "link long"
         assert f"at most {limit} characters" in str(refusal)
     stand.reader.say(stand.job, "a" * limit)
-    assert stand.ends == [(1, "ok", "a" * limit)]
+    assert await stand.ends() == [(1, "ok", "a" * limit)]
 
 
 # --- how it ends without one ---
@@ -296,7 +298,7 @@ async def test_an_end_without_a_text(stand, ok, ending):
     stand.take(2)
     await stand.steps()
     stand.reader.on_end(stand.job, ok)
-    assert stand.ends == [(1, ending, "")]
+    assert await stand.ends() == [(1, ending, "")]
     await stand.steps()
     assert len(stand.launched) == 2
 
@@ -304,7 +306,7 @@ async def test_an_end_without_a_text(stand, ok, ending):
 @pytest.mark.parametrize("end", ["heard", "late", "text"])
 @pytest.mark.parametrize("what", ["paused", "off"])
 async def test_a_pause_and_an_entry_taken_away_during_the_run(stand, what, end):
-    stand.take()
+    read = stand.take(seconds=0.1 if end == "late" else 15.0)
     await stand.steps()
     if what == "paused":
         stand.paused = True
@@ -312,34 +314,55 @@ async def test_a_pause_and_an_entry_taken_away_during_the_run(stand, what, end):
         stand.having.clear()
     if end == "heard":
         stand.reader.on_end(stand.job, True)
-    elif end == "late":
-        stand.now += 61
-        await stand.steps()
-    else:
+    elif end == "text":
         assert stand.refused("A bookcase.").reason == "link over"
-    assert stand.ends == [(1, what, "")]
+    assert await read == (what, "")
 
 
-async def test_a_minute_without_a_text(stand):
-    stand.take(1)
-    stand.take(2)
+@pytest.mark.parametrize("how", ["late", "cancelled"])
+async def test_a_text_nobody_waits_for_any_more(stand, how):
+    """The time is over, or the turn was cut: the run's text goes nowhere, and the next page is read at once."""
+    read = stand.take(1, seconds=0.05 if how == "late" else 15.0)
     await stand.steps()
     first = stand.job
-    stand.now += 61
-    assert stand.refused("Late.").reason == "link over"
-    assert stand.ends == [(1, "busy", "")]
+    if how == "late":
+        assert await read == ("busy", "")
+    else:
+        read.cancel()
+        await asyncio.wait({read})
+    assert stand.queue.background_text(first) is None
+    stand.take(2)
     await stand.steps()
     assert len(stand.launched) == 2  # its end never came
-    assert stand.refused("Later yet.", first).reason == "link over"
+    assert stand.refused("Late.", first).reason == "link over"
     stand.reader.on_end(first, False)
     assert stand.reader.current == stand.job
+    stand.reader.say(stand.job, "A lamp.")
+    assert await stand.asked[1][1] == ("ok", "A lamp.")
+
+
+async def test_a_caller_gone_before_its_run_leaves_no_page(stand):
+    stand.up = False
+    read = stand.take()
+    await stand.steps()
+    read.cancel()
+    await asyncio.wait({read})
+    stand.up = True
+    await stand.steps()
+    assert stand.launched == []
+
+
+async def test_a_run_gets_one_second_at_least(stand):
+    stand.take(seconds=0.4)
+    await stand.steps()
+    assert stand.seconds == [1]
 
 
 async def test_a_job_nobody_knows(stand):
     assert stand.reader.is_turn(77) is False
     assert stand.refused("A bookcase.", 77).reason == "link over"
     stand.reader.on_end(77, True)
-    assert stand.ends == []
+    assert await stand.ends() == []
 
 
 # --- what is left of it ---
@@ -379,9 +402,12 @@ async def test_a_failed_delete_is_tried_again(stand):
 
 
 async def test_a_session_whose_end_never_came_goes_too(stand):
-    stand.take()
+    stand.take(seconds=0.05)
     await stand.steps()
-    stand.now += 61
+    await stand.asked[0][1]
+    await stand.steps()
+    assert stand.deleted == []  # the gateway ends the run by itself about now
+    stand.now += 3
     await stand.steps()
     assert stand.deleted == [link_key(stand.job)]
 
@@ -419,53 +445,44 @@ async def test_a_job_the_gateway_may_have_taken_after_all_is_looked_for_later(st
     stand.launch_gives = None
     stand.take()
     await stand.steps(2)
-    assert (stand.ends, stand.deleted) == ([(1, "busy", "")], [])
+    assert (await stand.ends(), stand.deleted) == ([(1, "busy", "")], [])
     stand.now += 61
     await stand.steps()
     assert stand.deleted == [link_key(stand.job)]
 
 
-async def test_an_end_that_cannot_be_written_is_told_again(stand, monkeypatch):
-    """The database was locked: else the row would stay open until Core starts anew."""
-    broken = [True]
-
-    def ended(*end):
-        if broken[0]:
-            raise sqlite3.OperationalError("locked")
-        stand.ends.append(end)
-
-    monkeypatch.setattr(stand.reader, "ended", ended)
-    stand.take(1, seen=Look("ok", "vk.com", "VK"))
-    with pytest.raises(sqlite3.OperationalError):
-        await stand.steps()
-    broken[0] = False
-    await stand.steps()
-    assert stand.ends == [(1, "nothing", "")]
-    stand.take(2)
-    await stand.steps()
-    broken[0] = True
-    with pytest.raises(sqlite3.OperationalError):
-        stand.reader.on_end(stand.job, True)
-    broken[0] = False
-    stand.now += 61
-    await stand.steps()
-    assert stand.ends[1:] == [(2, "busy", "")]
-
-
-async def test_the_loop_and_its_stop(stand):
+async def test_the_loops_and_their_stop(stand):
     stop = asyncio.Event()
-    run = asyncio.create_task(stand.reader.run(stop))
-    await asyncio.sleep(0)
-    stand.take()
-    await wait_until(lambda: stand.launched, timeout=2)
-    stop.set()
-    await asyncio.wait_for(run, 1)
-    assert stand.ends == []  # the next start of Core ends the row
-    again = asyncio.create_task(stand.reader.run(stop := asyncio.Event()))
+    runs = [asyncio.create_task(one(stop)) for one in (stand.reader.run, stand.reader.run_cleaning)]
     await asyncio.sleep(0.05)
-    assert (stand.tidied, stand.deleted) == (1, [])  # a loop started again deletes nothing of its own
+    read = stand.take()
+    await wait_until(lambda: stand.launched, timeout=0.5)  # no tick is waited for
+    stand.reader.say(stand.job, "A bookcase.")
+    assert await read == ("ok", "A bookcase.")
+    stand.reader.on_end(stand.job, True)
+    await wait_until(lambda: stand.deleted, timeout=0.5)
     stop.set()
-    await asyncio.wait_for(again, 1)
+    await asyncio.wait_for(asyncio.gather(*runs), 1)
+
+
+async def test_a_slow_delete_holds_no_page_up(stand):
+    stand.take(1)
+    await stand.steps()
+    stand.reader.on_end(stand.job, True)
+    going = asyncio.Event()
+
+    async def slow(key):
+        going.set()
+        await asyncio.sleep(3600)
+
+    stand.reader.delete_one = slow
+    stop = asyncio.Event()
+    runs = [asyncio.create_task(one(stop)) for one in (stand.reader.run, stand.reader.run_cleaning)]
+    await asyncio.wait_for(going.wait(), 1)
+    stand.take(2)
+    await wait_until(lambda: len(stand.launched) == 2, timeout=0.5)
+    stop.set()
+    await asyncio.wait_for(asyncio.gather(*runs), 1)
 
 
 async def test_nothing_of_the_page_is_told(stand, caplog):
@@ -481,10 +498,10 @@ async def test_nothing_of_the_page_is_told(stand, caplog):
     told += [record.getMessage() for record in caplog.records]
     told += [str(row[0]) for row in stand.conn.execute("SELECT data FROM event_log")]
     told += ["\n".join(stand.conn.iterdump()), repr(stand.reader.__dict__)]
-    assert stand.ends[-1] == (2, "busy", "")
+    assert (await stand.ends())[-1] == (2, "busy", "")
     for word in ("MARKER", "example.org"):
         assert not [line for line in told if word in line]
 
 
 def test_how_long():
-    assert (module.RUN_SECONDS, module.TURN_SECONDS) == (60.0, 600.0)
+    assert module.LAUNCH_SECONDS == 60.0
