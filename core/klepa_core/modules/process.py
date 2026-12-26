@@ -70,6 +70,7 @@ class Answer:
     error: bool
     link_refused: bool = False  # the service no longer takes what the person linked
     items: tuple[str, ...] = ()  # what it says its text is of, for a later call to name
+    file: Mapping[str, str] | None = None  # what it says of a file it wrote for Core (`files.py`)
 
 
 class ModuleProcess:
@@ -123,10 +124,10 @@ class ModuleProcess:
             await asyncio.shield(self.stop())
             raise
 
-    async def call(self, tool: str, args: dict[str, Any]) -> Answer:
+    async def call(self, tool: str, args: dict[str, Any], *, seconds: float | None = None) -> Answer:
         """One call at a time: the hub sees to that."""
         try:
-            async with asyncio.timeout(CALL_SECONDS):
+            async with asyncio.timeout(CALL_SECONDS if seconds is None else seconds):
                 message = await self._request("tools/call", {"name": tool, "arguments": args})
         except TimeoutError:
             await asyncio.shield(self.stop())
@@ -143,12 +144,13 @@ class ModuleProcess:
         text = "\n".join(part for part in parts if part is not None)
         more = message["result"].get("structuredContent")
         more = more if isinstance(more, dict) else {}
-        items = more.get("items")
+        items, file = more.get("items"), more.get("file")
         return Answer(
             text,
             error=message["result"].get("isError") is True,
             link_refused=more.get("link") == "refused",
             items=tuple(one for one in items if isinstance(one, str)) if isinstance(items, list) else (),
+            file={key: one for key, one in file.items() if isinstance(one, str)} if isinstance(file, dict) else None,
         )
 
     async def stop(self) -> None:

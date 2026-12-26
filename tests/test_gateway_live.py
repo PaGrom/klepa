@@ -4986,7 +4986,7 @@ async def test_a_members_day_becomes_a_note_the_search_finds(stand_args, fake_mo
         if "# Klepa's day" in request.system:
             if request.tool_results:
                 return fakemodel.Say("done")
-            named = [int(line.split(".")[0]) for line in request.human.splitlines() if "ZEBRA42" in line]
+            named = [int(line.split(".")[0]) for line in request.human.splitlines() if "ZEBRASTONE" in line]
             return fakemodel.Call("klepa__name_sentences", {"numbers": named})
         if "WHERE-IS-IT" in request.human and not request.tool_results:
             return fakemodel.Call("memory_search", {"query": "tiles for the bathroom"})
@@ -5001,7 +5001,7 @@ async def test_a_members_day_becomes_a_note_the_search_finds(stand_args, fake_mo
     async with channel_readers_stand(stand_args, fake_model, tmp_path, more=more, kept=True) as live:
         await channel_open(live)
         asked = len(fake_model.raw)
-        said = "Quaxley and I take the tiles ZEBRA42 for the bathroom."
+        said = "Quaxley and I take the tiles ZEBRASTONE for the bathroom."
         live.telegram.add_text(MEMBER, f"{said} What a day!", **{"from": who})
         await wait_until(lambda: "OK" in live.sent(), timeout=60)
         zone = ZoneInfo(live.cfg.timezone)
@@ -5020,16 +5020,16 @@ async def test_a_members_day_becomes_a_note_the_search_finds(stand_args, fake_mo
         found = lambda: [text for text in live.sent() if "FOUND:" in text]  # noqa: E731
         live.telegram.add_text(MEMBER, "WHERE-IS-IT?", **{"from": who})
         await wait_until(lambda: len(found()) == 1, timeout=90)
-        assert "ZEBRA42" in found()[0]
+        assert "ZEBRASTONE" in found()[0]
         live.telegram.add_text(OWNER, "WHERE-IS-IT?")
         await wait_until(lambda: len(found()) == 2, timeout=90)
-        assert "ZEBRA42" not in found()[1]
+        assert "ZEBRASTONE" not in found()[1]
         bodies = [raw.decode("utf-8", "replace") for raw in fake_model.raw[asked:]]
         mornings = [body for body in bodies if "What this member said on" in body]  # their own turns alone
         assert mornings
-        assert all("ZEBRA42" in body and "WHERE-IS-IT" in body for body in mornings)
+        assert all("ZEBRASTONE" in body and "WHERE-IS-IT" in body for body in mornings)
         assert len([body for body in bodies if "WHERE-IS-IT" in body]) > len(mornings)  # the other one's have none
-        assert any("# Klepa's day" in body and "ZEBRA42" in body for body in bodies)
+        assert any("# Klepa's day" in body and "ZEBRASTONE" in body for body in bodies)
         for secret in (str(MEMBER), str(OWNER), "Quaxley", "wombatuser"):
             assert not [body for body in bodies if secret in body], secret
 
