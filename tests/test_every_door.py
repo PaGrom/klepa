@@ -204,6 +204,22 @@ def test_what_stood_in_the_facts_is_held_after_the_migration(mem, state, door): 
     )
 
 
+@pytest.mark.parametrize("steps", [["keep letter"], ["keep letter", "keep message", "forget"]])
+def test_a_migration_made_twice_gives_the_same_ids(mem, steps):  # noqa: F811
+    """A restore of a snapshot from before the table migrates again: the signed journal names these ids (#1120)."""
+    nora, found = Person(mem, KEPT), []
+    for step in steps:
+        nora.do(step)
+    for _ in range(2):
+        before_the_table(mem[0].conn)
+        db.migrate(mem[0].conn)
+        found.append(
+            [tuple(row) for row in mem[0].conn.execute("SELECT id, evidence_id FROM keeping_said ORDER BY id")]
+        )
+    assert found[0] == found[1]
+    assert found[0] != []
+
+
 def test_the_migration_makes_a_secret_only_of_what_somebody_asked_for(mem):  # noqa: F811
     nora = Person(mem, KEPT)
     conn = mem[0].conn

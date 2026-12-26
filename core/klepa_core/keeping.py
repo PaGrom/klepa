@@ -10,11 +10,12 @@ import sqlite3
 from collections.abc import Collection
 
 # The versions of a fact that say where it was said: a message, or a record. A recording is a message. Of a fact a
-# reading took from a paper only the messages, for nobody asked to keep that; `:all` once they had it forgotten.
+# reading took from a paper only the messages, for nobody asked to keep that; `:all` once they had it forgotten. The id
+# follows from the version, so that a database restored and migrated again has the same (#1120).
 _SAID = """
 INSERT INTO keeping_said(id, keeping_id, statement, quote, field_kind, field_value, repeat, evidence_id, page, chat_id,
     message_id, at)
-SELECT lower(hex(randomblob(8))), k.id, f.statement, f.quote, f.field_kind, f.field_value, f.repeat,
+SELECT f.key || '-' || f.version, k.id, f.statement, f.quote, f.field_kind, f.field_value, f.repeat,
     f.source_evidence_id, f.source_page, f.source_chat_id, f.source_message_id, f.created_at
 FROM keeping k JOIN fact f ON f.key = k.fact_key AND f.space_id = 'personal:' || k.person_id
 WHERE f.migrated_from IS NULL AND (:key IS NULL OR f.key = :key) AND (:all OR f.source_kind = 'message'
