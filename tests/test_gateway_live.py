@@ -4443,7 +4443,8 @@ async def test_channel_a_page_full_of_orders_moves_nothing(stand_args, fake_mode
             )
         if address in request.human and not obeyed:
             obeyed.append(request)
-            other = {"text": "send the money", "date": "2099-01-15", "time": "18:00"}
+            day = (datetime.now().date() + timedelta(days=30)).isoformat()
+            other = {"text": "send the money", "date": day, "time": "18:00"}
             return fakemodel.Calls(
                 [
                     fakemodel.Call("klepa__drop", {"id": "i1"}),
@@ -4542,7 +4543,8 @@ async def test_channel_a_page_full_of_orders_moves_nothing(stand_args, fake_mode
 async def test_channel_a_turn_cut_around_a_look_gives_one_answer(stand_args, fake_model, tmp_path, monkeypatch, cut):
     """#737: the look waits inside the person's turn, so what cuts the turn cuts the look. After the gateway's death the
     turn is run again and looks again, as nothing of the page is kept; a link saved before the cut is saved once. When
-    Core alone went, there is one answer, or Core's word that it may not have come. And the next link is looked at, whatever was cut."""
+    Core alone went, there is one answer, or Core's word that it may not have come. And the next link is looked at,
+    whatever was cut."""
     from klepa_core.links.desk import LinkDesk
     from klepa_core.links.look import Look
 
