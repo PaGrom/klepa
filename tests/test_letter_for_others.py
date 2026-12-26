@@ -11,10 +11,12 @@ import pytest
 
 import klepa_core
 from helpers import MEMBER, OWNER
+from klepa_core import held
 from klepa_core.merge import reindex
 from klepa_core.not_told import NOT_TOLD
-from test_every_door import DAY, KEPT, TEXT, Person
+from test_every_door import DAY, GUESTS, IN_OTHER_WORDS, KEPT, TEXT, Person, the_family_knows
 from test_memory_tools import call, mem, read_as, store, turn  # noqa: F401  (mem is a fixture)
+from test_reader import extraction_run
 from test_whose_words import GROUP, asked
 
 LEFT = f"The guests come on 14 March. {NOT_TOLD} The heating is serviced in May."
@@ -37,8 +39,8 @@ def test_another_member_is_given_the_letter_without_it(mem, nora, steps):  # noq
         nora.do(step)
     page = reads(mem)
     assert page["text"] == LEFT
-    assert "a member keeps something" in page["held"]
-    assert not any(name in json.dumps(page["held"]) for name in ("Nora", "operation"))
+    assert "a member keeps something" in page["not_told"]
+    assert not any(name in json.dumps(page["not_told"]) for name in ("Nora", "operation"))
 
 
 @pytest.mark.parametrize("steps", [[], ["keep card"], ["keep message"], ["keep letter", "open"], ["caution message"]])
@@ -46,7 +48,7 @@ def test_a_letter_of_which_nothing_is_kept_is_told_as_it_is(mem, nora, steps):  
     for step in steps:
         nora.do(step)
     page = reads(mem)
-    assert (page["text"], "held" in page) == (TEXT, False)
+    assert (page["text"], "not_told" in page) == (TEXT, False)
 
 
 def test_who_keeps_it_reads_all_of_it(mem, nora):  # noqa: F811
@@ -110,7 +112,7 @@ def test_read_anew_in_other_words_the_page_is_not_given(mem, nora):  # noqa: F81
     nora.do("keep letter")
     mem[0].conn.execute("UPDATE evidence_text SET text = 'Something else' WHERE evidence_id = 'letter'")
     page = reads(mem)
-    assert (page["text"], "held" in page) == ("", True)
+    assert (page["text"], "not_told" in page) == ("", True)
 
 
 def test_a_long_page_is_cut_before_it_is_shortened(mem, nora):  # noqa: F811
@@ -153,11 +155,11 @@ def test_a_search_finds_the_letter_and_shows_only_what_is_told(mem, nora, who, q
     [hit] = [one for one in hits if one["id"] == "letter"]
     if told:
         assert query in hit["snippet"]
-        assert "held" not in hit
+        assert "not_told" not in hit
     if who == MEMBER:
         assert "operation" not in hit["snippet"]
     if not told:
-        assert "a member keeps something" in hit["held"]
+        assert "a member keeps something" in hit["not_told"]
 
 
 class Pictures:
@@ -198,7 +200,7 @@ def test_a_keeping_without_words_closes_the_letter(mem, nora):  # noqa: F811
     nora.do("keep letter")
     mem[0].conn.execute("UPDATE keeping_said SET statement = NULL, quote = NULL")
     page = reads(mem)
-    assert (page["text"], page["name"], "held" in page) == ("", NOT_TOLD, True)
+    assert (page["text"], page["name"], "not_told" in page) == ("", NOT_TOLD, True)
 
 
 def test_its_own_reading_and_its_extraction_see_all_of_it(mem, nora):  # noqa: F811
@@ -246,4 +248,59 @@ def test_whoever_reads_a_letters_text_is_known():
     reads = re.compile(r"\b(?:FROM|JOIN|INTO|UPDATE) evidence_(?:text|fts)\b")
     found = {str(path.relative_to(root)) for path in root.rglob("*.py") if reads.search(path.read_text())}
     assert found - set(READERS) == set()
-    assert (root / "host/tools.py").read_text().count("_letter_for(") == 5  # its own line, and the four ways out
+    assert (root / "host/tools.py").read_text().count(
+        "_letter_for("
+    ) == 6  # its own line, the four ways out, `remember`
+
+
+def takes(stand, fact, record="letter", who=MEMBER, run="takes", message=80):
+    turn(stand, who, run, "what is in the letter?", message)
+    return call(stand, "remember", fact | {"record": record}, run)
+
+
+@pytest.mark.parametrize("steps", [["keep letter"], ["keep letter", "forget"]])
+@pytest.mark.parametrize("again", [{}, IN_OTHER_WORDS], ids=["same", "other"])
+def test_another_members_turn_takes_it_from_the_letter_neither(mem, nora, steps, again):  # noqa: F811
+    """Read to them before it was kept, or said by the file they opened."""
+    for step in steps:
+        nora.do(step)
+    done = takes(mem, nora.fact | again)
+    assert (done["status"], "fact" in done) == ("withheld", False)
+    assert not any(word in json.dumps(done) for word in ("Nora", "operation"))
+    assert takes(mem, GUESTS, run="guests", message=81)["space"] == "shared"
+    assert the_family_knows(mem) == {GUESTS["statement"]}
+
+
+def test_what_they_say_themselves_is_their_word(mem, nora):  # noqa: F811
+    nora.do("keep letter")
+    turn(mem, MEMBER, "says", KEPT["quote"], 82)
+    assert call(mem, "remember", nora.fact | {"message": 82}, "says")["space"] == "shared"
+
+
+@pytest.mark.parametrize("how", ["reading", "turn"])
+def test_a_copy_of_the_letter_is_held_like_it(mem, nora, how):  # noqa: F811
+    conn = mem[0].conn
+    store(conn, "copy", "owner", "copy.pdf", path="copy.pdf")
+    read_as(conn, "copy", TEXT)
+    conn.execute("""UPDATE evidence SET derived_from = '["letter"]' WHERE id = 'copy'""")
+    nora.do("keep letter")
+    if how == "reading":
+        extraction_run(conn, "copy", "shared", run_id="ext-c", text_hash="c")
+        call(mem, "remember", nora.fact | IN_OTHER_WORDS | {"record": "copy"}, run_id="ext-c")
+    else:
+        nora.says("what is in the copy?", "remember", nora.fact | {"record": "copy"})
+    assert the_family_knows(mem) == set()
+
+
+@pytest.mark.parametrize("steps", [["keep letter"], ["keep letter", "forget"]])
+def test_a_fact_of_that_sentence_is_shown_without_it(mem, nora, steps):  # noqa: F811
+    """Forgotten is not told to the others either."""
+    words = TEXT.partition("14 March. ")[2]
+    heating = {"statement": "The heating is serviced in May", "quote": words, "about": "heating"}
+    takes(mem, heating, who=OWNER)
+    for step in steps:
+        nora.do(step)
+    box, now = mem[0], mem[0].clock()
+    box.knowledge.clock = lambda: now + held.SECONDS + 1  # till then they are asked whether the others may know it
+    [fact] = asked(mem, MEMBER, params={"about": "heating"}, run="recalls", message=83)["items"]
+    assert (fact["statement"], "quote" in fact) == (heating["statement"], False)

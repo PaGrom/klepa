@@ -804,7 +804,7 @@ def _search(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         if record_id in pages:  # found by its text: which page, and the words around
             result |= {"page": pages[record_id].page, "snippet": _clean(pages[record_id].snippet)}
             if not _snippet_told(box, told, record_id, pages[record_id]):
-                result |= {"snippet": NOT_TOLD, "held": HELD}
+                result |= {"snippet": NOT_TOLD, "not_told": HELD}
         _settle_record(box, caller, result)
         found.append(result)
         _disclose(box, caller, "search", "record", record_id, str(row["space_id"]))
@@ -829,6 +829,12 @@ def _letter_for(box: ToolBox, caller: Caller, record: str) -> Letter:
     if caller.reading is not None or caller.extraction is not None or caller.arrange is not None:
         return Letter([], "", ())
     return letter(box, _in_own_chat(box, caller), record)
+
+
+def _somebody_elses(box: ToolBox, caller: Caller, record: str, said: Said, about: str | None) -> bool:
+    """#1108: whether this fact of the letter is what another member keeps out of it."""
+    kept = [KeptOf("", fact, fact.statement, False) for fact, _, _ in _letter_for(box, caller, record).kept]
+    return holds(box, said, about, kept, reading=False) is not None
 
 
 def _snippet_told(box: ToolBox, told: Letter, record: str, hit: Hit) -> bool:
@@ -991,7 +997,7 @@ def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     text = told.page(str(row["id"]), page, whole) or ""  # the whole page first, for the end may cut a sentence
     record |= {"page": page, "text": clean(text[:GET_CHARS])}
     if text != whole:  # #1108
-        record["held"] = HELD
+        record["not_told"] = HELD
     if len(text) > GET_CHARS:
         record["cut"] = True
     return record
@@ -1003,7 +1009,7 @@ def _send_original(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         texts = box.conn.execute("SELECT text FROM evidence_text WHERE evidence_id = ? ORDER BY page", (row["id"],))
         whole = "\n".join(str(text[0]) for text in texts)
         left = _letter_for(box, caller, str(row["id"])).page(str(row["id"]), 1, whole)
-        held = {} if left == whole else {"held": HELD_SAID}
+        held = {} if left == whole else {"not_told": HELD_SAID}
         return {
             "sent": False,
             "audio_removed_after_days": box.voice_days,
@@ -1472,7 +1478,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             kind = _field(params.get("field"), params.get("what"))
             said = Said(params["statement"], params["quote"], kind, params.get("value"), params.get("repeat"))
             shared, asked = knowledge.said_of(its, "shared"), bool(params.get("private")) and not caller.background
-            of_theirs = knowledge.kept_of(caller.person_id, [its])
+            of_theirs = knowledge.kept_of(caller.person_id, relatives(box.conn, its))
             kept = None if asked else holds(box, said, params.get("about"), of_theirs, reading=caller.background)
             if asked:
                 space, found = theirs, out_of_sight.look(box, caller, its, said, params.get("about"))
@@ -1489,6 +1495,8 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
                     return back
                 if kept is not None and not by_word:
                     return _it_stays_theirs(params, kept)
+                if kept is None and _somebody_elses(box, caller, its, said, params.get("about")):
+                    return {"status": "withheld", "say": HELD}
                 by_word = by_word and kept is not None
     else:
         source, external = _own_message(box, caller, params), False
@@ -2840,4 +2848,4 @@ def specs(tools: Iterable[Tool] | None = None) -> list[dict[str, Any]]:
 
 from . import matter_tools, one_space, out_of_sight  # noqa: E402  (they build on the names above, and `matter_tools` adds its tools to TOOLS, #286)
 from .holds import holds, open_what_it_says  # noqa: E402
-from .letter import HELD, HELD_SAID, Letter, letter  # noqa: E402
+from .letter import HELD, HELD_SAID, Letter, letter, relatives  # noqa: E402
