@@ -334,7 +334,7 @@ wheels = [
 
 [[package]]
 name = "klepa-engine"
-version = "0.3.99"
+version = "0.3.100"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },

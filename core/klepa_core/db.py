@@ -1556,6 +1556,18 @@ def _v61(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT INTO schema_version(version) VALUES (61)")
 
 
+# #1034: which facts Core put into one person's space by itself; the others there they asked to keep. Of one from before
+# nothing says it, so it counts as asked for.
+SCHEMA_V62: tuple[str, ...] = ("ALTER TABLE fact ADD COLUMN by_core INTEGER NOT NULL DEFAULT 0",)
+
+
+def _v62(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V62:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (62)")
+
+
 def _v57(conn: sqlite3.Connection) -> None:
     with transaction(conn):
         for statement in SCHEMA_V57:
@@ -1919,6 +1931,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 61:
         _v61(conn)
         current = 61
+    if current < 62:
+        _v62(conn)
+        current = 62
     return current
 
 
