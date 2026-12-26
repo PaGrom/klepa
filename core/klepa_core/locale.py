@@ -686,6 +686,8 @@ OWN_WORDS = (
     "secret",
     "knows",
     "others",
+    "i",
+    "it",
     "gift",
     "gives",
     "kin",

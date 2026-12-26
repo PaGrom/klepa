@@ -45,10 +45,10 @@ from ..search import find, reindex_page
 from ..signing import canonical_json
 from ..still_says import (
     gives_away,
-    is_a_present,
     is_asked,
     keeps_it_to_themselves,
     named,
+    of_a_present,
     says_more,
     still_says,
     tells,
@@ -1037,10 +1037,12 @@ def _own_message(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Messag
 
 
 KEPT_BY_CORE = (
-    "kept for this person alone, as they were given things of their own before: in the line tell them first that "
+    "kept for this person alone, as {why}: in the line tell them first that "
     "it is theirs alone, only then that they can write that it is for everyone (a button does not count); "
     "if they do, remember it again with message {message} and for_everyone"
 )
+GIVEN_THEIRS = "they were given things of their own before"
+A_PRESENT = "it tells of a present or a surprise for somebody of the family"  # #1034
 
 
 OF_A_SHARED_RECORD = (  # #739
@@ -1110,7 +1112,7 @@ def _only_their_words(box: ToolBox, caller: Caller, source: MessageSource, fact:
     ):
         return False
     names, speaker = box.names.values(), box.names.get(caller.person_id, "")
-    if is_a_present(text, speaker, names) or says_more(fact, about, speaker, names):
+    if says_more(fact, about, speaker, names):
         return False
     # its quote: the statement says no more than that
     return not any(gives_away(fact.quote, "", own, names) for own in _memory(box).secrets(caller.person_id))
@@ -1119,7 +1121,7 @@ def _only_their_words(box: ToolBox, caller: Caller, source: MessageSource, fact:
 def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     knowledge = _memory(box)
     source: RecordSource | MessageSource
-    for_all = by_core = by_word = False
+    for_all = by_core = by_word = present = False
     caution: bool | None = None  # whether Core's caution kept the fact, where there was reason for it
     family_has: list[tuple[str, Said]] = []
     had: sqlite3.Row | None = None
@@ -1189,6 +1191,10 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         if by_core:  # #1034: words of their own came from nowhere else
             by_core = not _only_their_words(box, caller, source, now, params.get("about"))
             caution = by_core
+        present = not private and not for_all and of_a_present(
+            now, params.get("about"), source.text, box.names.get(caller.person_id, ""), box.names.values()
+        )  # fmt: skip
+        by_core = by_core or present
         if not for_all and (private or by_core):
             had = one_space.family_has(box, now, params.get("about"))
         if by_core and had is not None:  # #1009: nothing is left to keep, and a second copy would be called a secret
@@ -1211,7 +1217,7 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             external=external,
             run_id=caller.run_id,
             repeat=params.get("repeat"),
-            by_core=space != "shared" and not asked_for,
+            by_core=space != "shared" and not asked_for and not present,  # a present is a secret as if they had asked
         )
     except Refused as exc:
         raise ToolRefused(str(exc)) from None
@@ -1257,7 +1263,11 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             answer["say"] += FAMILY_KNOWS.format(key=had["key"], said=had["statement"])
         elif isinstance(source, MessageSource):
             settled = one_space.settle(box, caller, done.key, [now, *knowledge.said(done.key)])
-            say = KEPT_BY_CORE.format(message=source.message_id) if by_core else answer["say"]
+            say = (
+                KEPT_BY_CORE.format(message=source.message_id, why=A_PRESENT if present else GIVEN_THEIRS)
+                if by_core
+                else answer["say"]
+            )
             answer["say"] = one_space.line(settled, say, box)
     if external and space != "shared" and found.givers:
         answer["say"] = out_of_sight.given(box, found.givers)

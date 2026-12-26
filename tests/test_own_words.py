@@ -139,21 +139,65 @@ def test_what_they_said_themselves_is_the_familys_after_something_of_their_own(s
 
 
 RING = {"statement": "Nora is giving Felix a ring", "quote": "I am giving Felix a ring"}
+IN_CELLAR = {"statement": "The ring is in the cellar", "quote": "the ring is in the cellar"}
 
 
-def test_a_present_is_kept_though_the_model_does_not_call_it_private(shown):
+@pytest.fixture(params=["an ordinary day", "after something of their own"])
+def any_day(request, mem, tmp_path):  # noqa: F811
+    mem[0].names.update({"owner": "Nora", "member": "Felix"})
+    if request.param != "an ordinary day":
+        module_said(mem, tmp_path, "read")
+    return mem
+
+
+def test_a_present_is_kept_though_the_model_does_not_call_it_private(any_day):
     """What the family has been told cannot be taken back; a word more from the person can share it."""
-    done = remember(shown, RING, "Remember: I am giving Felix a ring for his birthday")
+    done = remember(any_day, RING, "Remember: I am giving Felix a ring for his birthday")
     assert done["space"] == "personal"
+    assert "as it tells of a present" in done["say"]
     assert "theirs alone" in done["say"]
     assert "for_everyone" in done["say"]
+    kept = any_day[0].conn.execute("SELECT by_core FROM fact").fetchall()
+    assert [row[0] for row in kept] == [0]  # a secret, as if they had asked
 
 
-def test_a_present_named_in_another_sentence_counts_too(shown):
-    fact = {"statement": "the ring is in the cellar", "quote": "the ring is in the cellar"}
-    assert (
-        remember(shown, fact, "I have a present for Felix. Remember: the ring is in the cellar")["space"] == "personal"
-    )
+@pytest.mark.parametrize(
+    "words",
+    ["I have a present for Felix. Remember: the ring is in the cellar",
+     "Remember: the ring is in the cellar. I am giving it to Felix",
+     "I am giving Felix a ring. Remember: the ring is in the cellar"],
+)  # fmt: skip
+def test_what_else_is_said_of_a_present_is_kept_too(any_day, words):
+    assert remember(any_day, IN_CELLAR, words)["space"] == "personal"
+
+
+@pytest.mark.parametrize(
+    ("statement", "words"),
+    [("The guests come on 5 March", "The guests come on 5 March; I am giving Felix a ring"),
+     ("Felix has his birthday on 5 March", "Felix has his birthday on 5 March. I am giving Felix a birthday ring"),
+     ("Felix wears size 43", "Felix wears size 43. I am giving Felix a ring")],
+)  # fmt: skip
+def test_what_is_no_part_of_the_present_is_the_familys(any_day, statement, words):
+    assert remember(any_day, {"statement": statement, "quote": statement}, words)["space"] == "shared"
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "I bought Felix shoes, size 43",
+        "A gift voucher from the shop lies in the drawer",
+        "We gave Felix a ring last year",
+    ],
+)
+def test_no_present_is_the_familys(any_day, said):
+    told = said.replace("I bought", "You bought")
+    assert remember(any_day, {"statement": told, "quote": said}, said)["space"] == "shared"
+
+
+def test_a_present_for_everyone_by_their_word(any_day):
+    remember(any_day, RING, "I am giving Felix a ring")
+    words = "I am giving Felix a ring, that is for everyone"
+    assert remember(any_day, RING | {"for_everyone": True}, words, run="run-2", message=11)["space"] == "shared"
 
 
 def test_a_word_more_is_theirs_alone_as_before(shown):
