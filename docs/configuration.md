@@ -212,7 +212,7 @@ klepa web-search on --person ID --config PATH    # web search for a member (off:
 klepa web-search status --config PATH            # who has it, their searches today, whether there is a key
 klepa module check MODULE --config PATH          # start a module once with no network and print the card you would get, with its details; MODULE is its folder, or `weather` or `mail`, which come with Klepa
 klepa module install MODULE --config PATH        # ask for it: Core sends the card to your service chat, and your press there installs it; again for an update (for one that came with Klepa she sends that card herself)
-klepa module on ID --person WHO --config PATH    # turn it on for a member, with what it needs (off: no longer); nothing restarts
+klepa module on ID --person WHO --config PATH    # turn it on for a member, with what it needs (off: no longer); nothing restarts. `links`, a part of Klepa, is turned on so too: she looks at the links that member sends her
 klepa module remove ID --config PATH             # remove it, with all it kept
 klepa module list --config PATH                  # what is installed, and who has it
 klepa botapi keys --config PATH                  # type the own Bot API server's api_id and api_hash (no echo)

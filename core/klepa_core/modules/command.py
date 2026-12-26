@@ -12,6 +12,7 @@ from pathlib import Path
 
 from ..config import Config, ConfigError
 from . import desk
+from .builtin import BUILTINS
 from .bundle import ID, Bundle, BundleRefused, pinned
 from .card import Card
 from .needs import NeedsRefused
@@ -20,6 +21,10 @@ from .store import ModuleStore
 
 
 def run(cfg: Config, args: argparse.Namespace) -> int:
+    if args.action in ("check", "install", "remove") and args.module in BUILTINS:
+        raise ConfigError(
+            f"{args.module} is a part of Klepa: `module on {args.module}` and `module off {args.module}`, with --person"
+        )
     try:
         if args.action == "check":
             return _check(cfg, args.module)
@@ -30,7 +35,10 @@ def run(cfg: Config, args: argparse.Namespace) -> int:
     with _store(cfg) as store:
         if args.action == "list":
             return _list(store)
-        if store is None or store.get(args.module) is None:
+        if args.module in BUILTINS:
+            if store is None or _has(store, args.module) is None:
+                raise ConfigError(f"start Klepa first: Core has not made its database ready for {args.module} yet")
+        elif store is None or store.get(args.module) is None:
             raise ConfigError(f"no module {args.module!r} is installed: see `module list`")
     what = {"action": args.action, "module": args.module}
     if args.action != "remove":
@@ -76,12 +84,23 @@ def _install(cfg: Config, word: str) -> int:
 
 def _list(store: ModuleStore | None) -> int:
     modules = [] if store is None else store.all()
-    if store is None or not modules:
+    if not modules:
         print("klepa: no modules are installed")
-        return 0
+    for entry in BUILTINS.values():
+        if store is not None and (people := _has(store, entry.id)) is not None:
+            print(f"{entry.id} ({entry.title}, part of Klepa): {', '.join(people) or 'nobody'}")
     for module in modules:
+        assert store is not None
         print(f"{module.id} {module.version} ({module.title}): {', '.join(store.people(module.id)) or 'nobody'}")
     return 0
+
+
+def _has(store: ModuleStore, entry_id: str) -> list[str] | None:
+    """Who has an entry of Core's own; None in a database from before there were any."""
+    try:
+        return store.builtin_people(entry_id)
+    except sqlite3.OperationalError:
+        return None
 
 
 def _plan(cfg: Config, word: str) -> list[Bundle]:
