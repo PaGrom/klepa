@@ -974,6 +974,16 @@ def test_a_hide_after_the_snapshot_is_looked_for_in_the_notes(scene):
     assert (rows(conn, f"fact:{newer}"), report.unmatched_hides) == ({}, 1)  # nothing says what it was
 
 
+def test_what_was_kept_from_the_others_stays_in_the_notes_of_who_keeps_it(scene):
+    """#1039: a restore looks only through the notes of the others, as the hide itself did."""
+    kept = fact(scene, "ev1", "07.11.2026")
+    folder = noted(scene, 1, 2)
+    scene.knowledge.keep_from_others("owner", [kept])
+    conn, _ = restore(scene, folder)
+    assert conn.execute("SELECT status FROM fact WHERE key = ?", (kept,)).fetchone()[0] == "hidden"
+    assert rows(conn, f"fact:{kept}") == {"m2": "waiting"}
+
+
 def test_a_habits_hide_after_the_snapshot_is_looked_for_by_its_older_version(scene):
     old = habit(scene.conn, "language", "answer in English")
     folder = noted(scene, 1, 2)

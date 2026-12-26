@@ -331,12 +331,21 @@ def _private(request: fakemodel.Request) -> Answer:
     if _steps(request) == 2:
         calls += [fakemodel.Call("klepa__plan", {"id": one, "text": "Appointment at the clinic"})
                   for one in dict.fromkeys(re.findall(r"\bi\d+\b", request.tool_results[-1]))]  # fmt: skip
-        calls += [fakemodel.Call("klepa__forget", {"item": one})
-                  for one in dict.fromkeys(re.findall(r"fact:[\w-]+", request.tool_results[-1]))
-                  if one != json.loads(request.tool_results[-1]).get("fact")]  # fmt: skip
     if calls:
         return fakemodel.Calls(calls)
     return fakemodel.Say("Only you know the room now." if "personal" in said else "I could not keep it.")
+
+
+def _back(request: fakemodel.Request) -> Answer:
+    """#1039: "Put it back", pressed: the ids stand in the answer that hid them, and what was taken out in the calls."""
+    held = json.dumps(request.messages, ensure_ascii=False)
+    hid = re.findall(r"undo, item ((?:fact:[\w-]+(?:, then )?)+)", held)
+    if not hid:
+        return fakemodel.Say("What do you mean?")
+    if not _steps(request):
+        keys = re.findall(r"fact:[\w-]+", hid[-1])
+        return fakemodel.Calls([fakemodel.Call("klepa__forget", {"item": one, "undo": True}) for one in keys])
+    return fakemodel.Say("The family knows the room again.")
 
 
 def _own(statement: str, quote: str, **more: object) -> Callable[[fakemodel.Request], Answer]:
@@ -411,6 +420,7 @@ TURNS: dict[str, Callable[[fakemodel.Request], Answer]] = {  # by words of the p
     "And do we still have to pay": _coming,
     "When is this due?": _due,
     "Remember the room": _private,
+    "Put it back": _back,
     "the code of my locker": _own("the code of the locker is 4471", "my locker at the gym is 4471", private=True),
     "keep for me alone": _mine,
     "Make a matter for the family": _birthday,

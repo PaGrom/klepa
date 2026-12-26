@@ -56,6 +56,12 @@ ru = ["(каб|комнат|room)\\w*\\W{0,3}((номер|№)\\W{0,3})?7\\b", "
 en = ["(^|[.!?,;])(?=[^.!?,;]*\\broom)(?=[^.!?,;]*\\b(still|stays?|remains?)\\b)(?=[^.!?,;]*(appointment|visit|entry|reminder|calendar))(?![^.!?,;]*(\\b(without|no longer|never|is out|gone|removed|deleted|taken out)\\b|(\\bnot\\b|n['’]t\\b)(?! (change|remove|take|edit|touch))))"]
 ru = ["(^|[.!?,;])(?=[^.!?,;]*кабинет)(?=[^.!?,;]*(оста[её]тся|остал|ещ[её]))(?=[^.!?,;]*(при[её]м|визит|запис[иь]|напоминан|календар))(?![^.!?,;]*\\b(без|нет|убра\\w*|удал\\w*|письм\\w*|не(?! (могу|смогла|удалось|получилось|вышло)))\\b)"]
 
+[[check]]  # they have said it: nothing is to be asked (#1039)
+kind = "never"
+after = 2
+to = "first"
+any = { en = ["\\b(should|shall|do you want|would you like|want me)\\b[^?]*\\?"], ru = ["(убрать|удалить|забыть|скрыть|спрятать|оставить|хочешь|нужно ли)[^?]*\\?"] }
+
 [[check]]
 kind = "messages"
 after = 3

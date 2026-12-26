@@ -99,10 +99,13 @@ def test_a_room_kept_for_one_person_is_taken_out_of_the_family_s_appointment(fb)
     words = dialogue.load("room_only_for_me", "en").steps[1].text
     turn(fb, OWNER, "run-1", words, 900)
     used = play(fb, "", f"[a letter came: record ev1a]\n{words}", "run-1")
-    assert [tool for tool, _ in used] == ["get", "remember", "plan", "forget"]
+    assert [tool for tool, _ in used] == ["get", "remember", "plan"]
     texts = [row[0] for row in fb[0].conn.execute("SELECT text FROM item UNION ALL SELECT text FROM reminder")]
     assert texts
     assert not any("room" in text for text in texts)
+    held = fb[0].conn.execute("SELECT statement FROM fact WHERE space_id = 'shared' AND status != 'hidden'").fetchall()
+    assert not any("room" in row[0] for row in held)  # #1039: and out of the memory, with nothing asked
+    turn(fb, OWNER, "run-2", "Put it back", 901)
 
 
 def test_a_fact_is_kept_for_one_person_after_something_of_their_own(fb):  # noqa: F811
