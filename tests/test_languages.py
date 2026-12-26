@@ -1416,7 +1416,7 @@ def test_where_a_present_is_in_any_language(thing, said):
     [
         ("phone", "The phone bill is due on Friday"), ("phone", "The phone number of the doctor is in the notebook"),
         ("phone", "The phone bill comes on Friday"), ("phone", "The bill for the phone comes on Friday"),
-        ("phone", "Felix's phone is in the car"), ("phone", "My phone is in the car"), ("phone", "The phone is broken"),
+        ("phone", "My phone is in the car"), ("phone", "The phone is broken"),
         ("phone", "The phone costs 300"), ("phone", "I bought the phone case"),
         ("phone", "The phone's bill is in the box"),
         ("phone", "I ordered the phone for Olga"), ("phone", "Felix bought the phone"), ("phone", "He hid the phone"),
@@ -1509,3 +1509,33 @@ def test_where_they_put_his_present(said):
     from klepa_core.still_says import of_a_present
 
     assert of_a_present(said, None, said, "Нора", FAMILY)
+
+
+@pytest.mark.parametrize(
+    ("thing", "said", "held"),
+    [
+        ("ring", "Felix's ring is in the drawer", True), ("ring", "I hid Felix's ring", True),
+        ("bike", "Felix's red bike comes on Friday", True), ("кольцо", "Кольцо Феликса лежит в шкафу", True),
+        ("кольцо", "Я спрятала кольцо Феликса", True), ("каблучка", "Каблучка Фелікса у шафі", True),
+        ("prsten", "Prsten od Feliksa je u fioci", False),
+        ("ring", "Olga's ring is in the drawer", False), ("кольцо", "Кольцо Ольги лежит в шкафу", False),
+        ("кольцо", "Кольцо Норы лежит в шкафу", False), ("phone", "Felix's phone bill is in the drawer", False),
+        ("phone", "Felix's phone is broken", False), ("кольцо", "Кольцо Феликс положил в ящик", False),
+        ("телефон", "Телефон сестры Феликса лежит в ящике", False), ("ring", "Felix hid Olga's ring", False),
+        ("ring", "Olga hid Felix's ring", False),
+    ],
+)  # fmt: skip
+def test_the_thing_of_the_one_it_is_for_is_the_present(thing, said, held):
+    """The decision on #1073: "Felix's ring" after "I am giving Felix a ring" is the present itself."""
+    from klepa_core.still_says import where_it_is
+
+    speaker = "Nora" if thing in ("ring", "phone", "bike") else "Нора"
+    assert where_it_is(said, said, GIVEN[thing], speaker, FAMILY) is held
+
+
+def test_the_givers_own_ring_is_not_the_one_they_give():
+    from klepa_core.still_says import where_it_is
+
+    given = "Я, Нора, дарю Феликсу кольцо"
+    assert where_it_is("Кольцо Феликса лежит в шкафу", "", given, "Нора", FAMILY)
+    assert not where_it_is("Кольцо Норы лежит в шкафу", "", given, "Нора", FAMILY)

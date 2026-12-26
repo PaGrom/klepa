@@ -379,15 +379,21 @@ def where_it_is(text: str, quote: str, given: str, speaker: str, names: Collecti
     said = [low for low, _ in _words(quote)]  # "my bike": the speaker's own
     theirs = any(one in mine and any(_one_word(low, thing) for low in said[at + 1 : at + 3] for thing in things)
                  for at, one in enumerate(said))  # fmt: skip
-    return any(_told_where(sentence, things, its, theirs, speaker, names) for sentence in _sentences(text))
+    return any(_told_where(sentence, things, its, whom, theirs, speaker, names) for sentence in _sentences(text))
 
 
 def _told_where(
-    sentence: str, things: set[str], its: set[str], theirs: bool, speaker: str, names: Collection[str]
+    sentence: str, things: set[str], its: set[str], whom: list[str], theirs: bool, speaker: str, names: Collection[str]
 ) -> bool:
     words = [word for _, word in _words(sentence)]
     low = [normalize(word) for word in words]
     named = {at: called(word, speaker) for at, word in enumerate(words) if any(called(word, name) for name in names)}
+    owner = {  # "Felix's ring" when it is for Felix: by the "'s", or by a case of the name
+        at
+        for at, mine in named.items()
+        if not mine and any(called(words[at], name) for name in whom)
+        and (low[at + 1 : at + 2] == ["'s"] or not any(is_name_of(words[at], name) for name in whom))
+    }  # fmt: skip
     places, verbs = own_words("places"), own_words("comes") | own_words("hides")
     small = own_words("around") | own_words("links") | own_words("i")
     when = weekday_words() | month_words().keys()
@@ -415,13 +421,17 @@ def _told_where(
         start = at
         while start and start - 1 not in named and low[start - 1] in its | small:  # "the red bike"
             start -= 1
-        if start and not theirs and (low[start - 1] in whose or (named.get(start - 1) and low[start] == "'s")):
+        if (
+            start and not theirs and (low[start - 1] in whose or (named.get(start - 1) and low[start] == "'s"))
+        ) or start - 1 in owner:
             start -= 1
-        if own_words("others") & set(low[:start]) or not all(named[one] for one in named if one < at):
+        if own_words("others") & set(low[:start]) or not all(named[one] for one in named if one < start):
             continue  # "he hid the ring", "Olga's ring"
         end = at + 1
         if low[end : end + 1] and low[end] in own_words("to") and low[end + 1 : end + 2] and low[end + 1] in its:
             end += 2  # "the ring for Felix"
+        elif end in owner:
+            end += 1
         if start == 0 and follows(end):
             return True
         if start and low[start - 1] in verbs and (end == len(low) or low[end] in small | places | when):
