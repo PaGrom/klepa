@@ -1,0 +1,325 @@
+"""A member's day as a note of theirs (#1031; docs/architecture.md: Each member's own memory).
+
+Each night Core takes what a member wrote or said the day before from its journal, leaves out what may not be kept
+(`dayfilter.py`), and a background turn of their own reader names up to four sentences worth knowing tomorrow. Core
+writes those, word for word, into `memory/<day>-day.md` of their agent, where `memory_search` finds them. No word of a
+note is the model's. If something was forgotten since the day began, or kept from this member, the named sentences go
+through a look of their own first, and nothing is written when that look fails.
+
+A day is from four to four, as the talks are. `day_note` holds ids and counts and nobody's words: the sentences are
+read from the journal each time, so one that may not be offered any more is not written either.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from collections.abc import Callable, Collection, Mapping, Sequence
+from datetime import date, datetime, timedelta
+from datetime import time as clock_time
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from . import notes
+from .dayfilter import NEAR_SECONDS, Message, Sentence, offered
+from .db import transaction
+from .durable import replace_atomically
+from .events import EventLog
+from .forgetting import Forgetting
+from .host.messages import OwnMessages
+from .knowledge import Refused
+
+DAY_AT = clock_time(4, 10)  # after the talks began anew at four
+BEGINS = clock_time(4)
+MOST = 4  # sentences of a day
+DAYS = 3  # the last ones with a talk, after the Mac was off
+OLDEST = 6  # days back: `host_tool_effect` tells for seven what Core made of a message
+GIVEN_CHARS = 40_000  # in one prompt, as a look through the notes; the latest stay
+MADE = ("plan", "matter", "remember", "learn_habit", "drop", "done")  # Core holds what their message said
+WAIT_AT_MOST = 1800.0  # after a restart, whatever pause the run had
+SINCE = "day_notes_from:"  # host_setting, by person: no day that began before it
+
+# whether a message `m` asked to forget: a call that was refused left no effect
+WISH = (
+    "(EXISTS (SELECT 1 FROM host_tool_effect e WHERE e.host_message_id = m.id AND e.tool = 'forget') "
+    "OR EXISTS (SELECT 1 FROM host_tool_call c JOIN host_run r ON r.run_id = c.run_id "
+    "WHERE r.host_message_id = m.id AND c.tool = 'forget'))"
+)
+
+
+class DayNotes:
+    """`members`: each member's Telegram id; `people`: whose days become notes, from the config."""
+
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        own: OwnMessages,
+        host_dir: Path,
+        zone: ZoneInfo,
+        members: Mapping[str, int],
+        people: Collection[str],
+        forgetting: Forgetting,
+        events: EventLog,
+        *,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self.conn = conn
+        self.own = own
+        self.host_dir = host_dir
+        self.zone = zone
+        self.members = members
+        self.people = people
+        self.forgetting = forgetting
+        self.events = events
+        self.clock = clock
+
+    # ---- the days ----------------------------------------------------------------------------------------------------
+    def begin(self) -> None:
+        """At Core's start: from when each person's days count. Somebody taken out of the config and put back begins
+        anew, and so does everybody after a restore."""
+        with transaction(self.conn):
+            for row in self.conn.execute("SELECT key FROM host_setting WHERE key LIKE ?", (f"{SINCE}%",)).fetchall():
+                if str(row["key"]).removeprefix(SINCE) not in self.people:
+                    self.conn.execute("DELETE FROM host_setting WHERE key = ?", (row["key"],))
+            for person in self.people:
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO host_setting(key, value) VALUES (?, ?)", (SINCE + person, repr(self.clock()))
+                )
+
+    def _span(self, day: date) -> tuple[float, float]:
+        """From four to four by the clock on the wall, also when it was changed in the night."""
+        first, last = (datetime.combine(one, BEGINS, self.zone) for one in (day, day + timedelta(days=1)))
+        return first.timestamp(), last.timestamp()
+
+    async def on_day(self, day: str) -> None:
+        """The daily job: the last days with a talk that have no row yet are queued."""
+        today = date.fromisoformat(day)
+        for person in self.people:
+            row = self.conn.execute("SELECT value FROM host_setting WHERE key = ?", (SINCE + person,)).fetchone()
+            if row is None or self._agent(person) is None:
+                continue
+            past = (today - timedelta(days=back) for back in range(1, OLDEST + 1))
+            talked = [one for one in past if self._span(one)[0] >= float(row[0]) and self._talked(person, one)]
+            for one in sorted(talked[:DAYS]):
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO day_note(person_id, day, state, queued_at) VALUES (?, ?, 'queued', ?)",
+                    (person, one.isoformat(), self.clock()),
+                )
+
+    def _talked(self, person: str, day: date) -> bool:
+        return any(not message.outside for message in self.messages(person, day))
+
+    def _agent(self, person: str) -> str | None:
+        row = self.conn.execute("SELECT k FROM member_mask WHERE person_id = ?", (person,)).fetchone()
+        return None if row is None or person not in self.members else f"m{int(row['k'])}"
+
+    def messages(self, person: str, day: date) -> list[Message]:
+        """What the person wrote or said themselves on that day, in its order. A burst is one message for what Core made
+        of it and for a wish to forget, and its parts are told apart by their rows. What stands close before and after
+        the day comes too, as `outside`."""
+        chat, (first, last) = self.members[person], self._span(day)
+        found = []
+        for row in self.conn.execute(
+            "SELECT id, message_id, date, EXISTS (SELECT 1 FROM fact f WHERE f.source_kind = 'message' "
+            "AND f.source_chat_id = m.chat_id AND f.source_message_id = m.message_id) OR EXISTS (SELECT 1 FROM "
+            f"host_tool_effect e WHERE e.host_message_id = m.id AND e.tool IN ({', '.join('?' * len(MADE))})) AS held, "
+            f"{WISH} AS wish "
+            "FROM host_message m WHERE chat_id = ? AND sender_id = ? AND joined_to IS NULL AND forwarded = 0 "
+            "AND cancelled_at IS NULL AND kind IN ('text', 'attachment') AND date >= ? AND date < ? ORDER BY id",
+            (*MADE, chat, chat, first - NEAR_SECONDS, last + NEAR_SECONDS),
+        ).fetchall():
+            for part, text, spoken in self.own.own_parts(chat, int(row["message_id"]), chat):
+                at, outside = float(row["date"]), not first <= row["date"] < last
+                found.append(Message(part, at, text, spoken, bool(row["held"]), bool(row["wish"]), outside))
+        return found
+
+    def _refused(self, person: str, day: date) -> bool:
+        """The person asked to forget something, that day or since, and the last call for it was not taken: nobody knows
+        what it was, so nothing of that day is written down. One that was refused and then put right is no such call."""
+        chat, (first, _) = self.members[person], self._span(day)
+        row = self.conn.execute(
+            "SELECT 1 FROM host_message m JOIN host_run r ON r.host_message_id = m.id "
+            "JOIN host_tool_call c ON c.run_id = r.run_id AND c.tool = 'forget' "
+            "WHERE m.chat_id = ? AND m.sender_id = ? AND m.date >= ? GROUP BY m.id "
+            "HAVING MAX(c.used_at) > COALESCE((SELECT MAX(e.done_at) FROM host_tool_effect e "
+            "WHERE e.host_message_id = m.id AND e.tool = 'forget'), 0)",
+            (chat, chat, first),
+        ).fetchone()
+        return row is not None
+
+    # ---- a day, as the reader's unit ---------------------------------------------------------------------------------
+    def recover(self) -> None:
+        """At Core's start: a run cut short begins anew, and a day whose end was not reached is ended now."""
+        self.conn.execute(
+            "UPDATE day_note SET state = 'queued', phase = 'pick', given = NULL, named = NULL, gone = NULL, "
+            "host_message_id = NULL, not_before = MIN(not_before, ?) WHERE state IN ('queued', 'running')",
+            (self.clock() + WAIT_AT_MOST,),
+        )
+        for row in self.conn.execute("SELECT id FROM day_note WHERE state = 'done' AND lines IS NULL").fetchall():
+            self.ended(int(row["id"]))
+
+    def next(self) -> tuple[int, str] | None:
+        """The next day to show the model, and whose it is. One with nothing to offer needs no model."""
+        while True:
+            row = self.conn.execute(
+                "SELECT * FROM day_note WHERE state = 'queued' AND not_before <= ? ORDER BY day, id", (self.clock(),)
+            ).fetchone()
+            if row is None:
+                return None
+            now = datetime.fromtimestamp(self.clock(), self.zone).date()
+            old = date.fromisoformat(row["day"]) < now - timedelta(days=OLDEST)  # what Core made of it is forgotten
+            if old or not self._theirs(row):
+                self._close(row, "cancelled", None)
+                continue
+            if row["phase"] == "look":
+                return int(row["id"]), str(row["person_id"])
+            given, left = self._offered(row)
+            size, shown = 0, list[Sentence]()
+            for one in reversed(given):
+                size += len(one.text)
+                if size > GIVEN_CHARS:
+                    left["much"] = len(given) - len(shown)
+                    break
+                shown.insert(0, one)
+            self.conn.execute(
+                "UPDATE day_note SET given = ?, dropped = ?, named = NULL WHERE id = ?",
+                (json.dumps([[one.row, one.nth] for one in shown]), json.dumps(left), row["id"]),
+            )
+            if shown:
+                return int(row["id"]), str(row["person_id"])
+            self._close(row, "done", 0)
+
+    def _theirs(self, row: sqlite3.Row) -> bool:
+        """The day is still of somebody whose days become notes."""
+        return row["person_id"] in self.people and self._agent(row["person_id"]) is not None
+
+    def _offered(self, row: sqlite3.Row) -> tuple[list[Sentence], dict[str, int]]:
+        person, day = str(row["person_id"]), date.fromisoformat(row["day"])
+        kept, left = offered(self.messages(person, day))
+        return ([], {"refused": len(kept)}) if kept and self._refused(person, day) else (kept, left)
+
+    def _row(self, ident: int) -> sqlite3.Row | None:
+        row: sqlite3.Row | None = self.conn.execute("SELECT * FROM day_note WHERE id = ?", (ident,)).fetchone()
+        return row
+
+    def _shown(self, row: sqlite3.Row) -> dict[int, Sentence]:
+        """The sentences of the list by their numbers: those of the day, or in a look those named. One that may not be
+        offered any more is missing."""
+        now = {(one.row, one.nth): one for one in self._offered(row)[0]}
+        given = [tuple(one) for one in json.loads(row["given"] or "[]")]
+        named = json.loads(row["named"] or "[]")
+        wanted = [given[number - 1] for number in named] if row["phase"] == "look" else given
+        return {number: now[one] for number, one in enumerate(wanted, start=1) if one in now}
+
+    def phase(self, message: int | None) -> str:
+        """The phase of the day whose turn this message is."""
+        row = self.conn.execute("SELECT phase FROM day_note WHERE host_message_id = ?", (message,)).fetchone()
+        return "pick" if row is None else str(row["phase"])
+
+    def _line(self, one: Sentence) -> str:
+        return f"{datetime.fromtimestamp(one.at, self.zone):%H:%M}"
+
+    def prompt(self, ident: int) -> str:
+        row = self._row(ident)
+        if row is None:
+            return ""
+        text = []
+        if row["phase"] == "look":
+            wishes = self._wishes(row)
+            text = ["Things to forget:"]
+            text += [f"{number}. {self.forgetting.said(wish)[0]}" for number, wish in enumerate(wishes, start=1)]
+            text.append("")
+        text.append("The sentences:")
+        text += [f"{number}. {self._line(one)} {one.text}" for number, one in self._shown(row).items()]
+        return "\n".join(text)
+
+    def name(self, ident: int, numbers: Sequence[int]) -> int:
+        """The model's answer; a second call of the same turn takes the first one's place."""
+        row = self._row(ident)
+        if row is None or row["state"] != "running":
+            raise Refused("this day is over")
+        look = row["phase"] == "look"
+        chosen = sorted(set(numbers))
+        most = len(json.loads(row["named" if look else "given"] or "[]"))
+        if (not look and len(chosen) > MOST) or any(not 1 <= number <= most for number in chosen):
+            raise Refused(
+                "name only numbers in the list" if look else f"name at most {MOST} of the numbers in the list"
+            )
+        self.conn.execute(
+            f"UPDATE day_note SET {'gone' if look else 'named'} = ? WHERE id = ?", (json.dumps(chosen), ident)
+        )
+        return len(chosen)
+
+    def named(self, ident: int) -> bool:
+        """The turn gave its answer, however it ends."""
+        row = self._row(ident)
+        return row is not None and row["gone" if row["phase"] == "look" else "named"] is not None
+
+    def _wishes(self, row: sqlite3.Row, since: float | None = None) -> list[sqlite3.Row]:
+        """What this member's notes are to lose, asked for since the day began: one of its sentences may say it. One
+        that is not at its end counts from any time, for a second wish for it leaves its row as it is. `since`: the
+        newer ones alone."""
+        begin = self._span(date.fromisoformat(row["day"]))[0] if since is None else since
+        return self.conn.execute(
+            "SELECT * FROM note_forget WHERE agent = ? AND state != 'undone' AND (created_at > ? "
+            "OR (? AND state IN ('waiting', 'asked'))) ORDER BY id",
+            (self._agent(row["person_id"]), begin, since is None),
+        ).fetchall()
+
+    def ended(self, ident: int) -> None:
+        """The reader settled the turn: its state says how. A look, or the note, or nothing. It never waits, so no wish
+        comes between asking for one and writing the note."""
+        row = self._row(ident)
+        if row is None or row["state"] == "running":
+            return
+        look = row["phase"] == "look"
+        if row["state"] == "queued":  # another try, with the sentences as they are then
+            self.conn.execute("UPDATE day_note SET gone = NULL WHERE id = ?", (ident,))
+            return
+        if row["state"] != "done":
+            self._close(row, str(row["state"]), 0)
+            return
+        if not self._theirs(row):  # they left while Core was down
+            self._close(row, "cancelled", None)
+            return
+        named = json.loads(row["named"] or "[]")
+        if look:
+            gone = json.loads(row["gone"] or "[]")
+            named = [number for place, number in enumerate(named, start=1) if place not in gone]
+        if named and self._wishes(row, float(row["started_at"]) if look else None):
+            self.conn.execute(
+                "UPDATE day_note SET state = 'queued', phase = 'look', named = ?, gone = NULL, attempts = 0, "
+                "uncounted = 0, not_before = 0, ended_at = NULL WHERE id = ?",
+                (json.dumps(named), ident),
+            )
+            return
+        now = {(one.row, one.nth): one for one in self._offered(row)[0]}
+        given = [tuple(one) for one in json.loads(row["given"] or "[]")]
+        keep = [now[given[number - 1]] for number in named if given[number - 1] in now]
+        try:
+            lines = self._write(row, keep) if keep else 0
+        except OSError as exc:  # a full disk: that day has no note
+            self.events.log("day_unwritten", {"why": type(exc).__name__})
+            self._close(row, "failed", 0)
+            return
+        self._close(row, "done", lines, named)
+        self.events.log("day_noted", {"lines": lines})
+
+    def _close(self, row: sqlite3.Row, state: str, lines: int | None, named: Sequence[int] | None = None) -> None:
+        self.conn.execute(
+            "UPDATE day_note SET state = ?, lines = ?, named = COALESCE(?, named), ended_at = ? WHERE id = ?",
+            (state, lines, None if named is None else json.dumps(list(named)), self.clock(), row["id"]),
+        )
+
+    def _write(self, row: sqlite3.Row, keep: Sequence[Sentence]) -> int:
+        workspace = self.host_dir / f"workspace-{self._agent(row['person_id'])}"
+        folder = workspace / "memory"
+        if not notes.is_folder(workspace):
+            raise OSError("no workspace")
+        folder.mkdir(mode=0o700, exist_ok=True)
+        if not notes.is_folder(folder):
+            raise OSError("no folder of its own")
+        lines = [f"# {row['day']}", *(f'- {self._line(one)} "{one.text}"' for one in keep), ""]
+        replace_atomically(folder / f"{row['day']}-day.md", "\n".join(lines).encode())
+        return len(keep)

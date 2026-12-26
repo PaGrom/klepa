@@ -132,7 +132,7 @@ def gives_away(
         word for word in now
         if any(_one_word(word, one) for one in its) and not any(_one_word(word, one) for one in old)
     ]  # fmt: skip
-    (kept, years), (had, years_had), (long, years_now) = (_long_numbers(one) for one in (own, before, text))
+    (kept, years), (had, years_had), (long, years_now) = (long_numbers(one) for one in (own, before, text))
     kept, years = ([one for one in some if not (dated and len(one) == 4)] for some in (kept, years))
     numbers = [
         one for one in long
@@ -534,7 +534,7 @@ _A_RUN = re.compile(
 _A_YEAR = re.compile(r"20[2-4]\d")  # "Taxes 2027"; one long gone may as well be a code, or tell when somebody was born
 
 
-def _long_numbers(text: str) -> tuple[list[str], list[str]]:
+def long_numbers(text: str) -> tuple[list[str], list[str]]:
     """The numbers of four digits or more, each group of them and all that stand together, without the days and the
     hours; and those that may be a year of now, which are many things'."""
     months, long, years = month_words().keys(), list[str](), list[str]()

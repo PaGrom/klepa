@@ -906,11 +906,11 @@ def card_of(module, language, provider="openai"):
 
 
 def test_the_mail_card_is_the_one_the_owner_agreed_to():
-    """#879, 2026-12-24; the provider's name is the install's own."""
+    """#879, 2026-12-24; the files in a mail, 2026-12-26 (#986); the provider's name is the install's own."""
     assert card_of("mail", "ru").text().split("\n") == [
         "📬 Почта: разрешить Клепе её читать?",
         "",
-        "Она сможет найти письмо и прочитать его, когда её об этом попросят.",
+        "Она сможет найти письмо, прочитать его и открыть файлы из него, когда её об этом попросят.",
         "Отправлять, удалять и помечать прочитанным она не будет.",
         "",
         "Подойдёт почти любой ящик. Каждый подключает свой сам: Клепа спросит, прежде чем войти на его сервер, "
@@ -918,6 +918,33 @@ def test_the_mail_card_is_the_one_the_owner_agreed_to():
         "То, что она так узнает, получит и OpenAI: Клепа работает на их модели. Так со всем, что она читает.",
     ]
     assert "Anthropic" in card_of("mail", "ru", "anthropic").text()
+
+
+def test_the_links_card_is_the_one_the_owner_agreed_to():
+    """#1112, 2026-12-26; the names and the provider's are the install's own."""
+    ru = load_locale("ru").service_text
+    people = "\n".join([ru("module_own_has_not", person="Анна"), ru("module_own_has", person="Пётр")])
+    card = ru("module_links_card", people=people) + "\n" + ru("module_links_provider", provider="OpenAI")
+    assert card.split("\n") == [
+        "🔗 Ссылки: кому Клепе их открывать?",
+        "",
+        "• Анна: выключено",
+        "• Пётр: включено",
+        "",
+        "Когда человек пришлёт ссылку, она посмотрит, что там, и расскажет. Или сохранит ссылку с описанием.",
+        "Входить на сайты, нажимать и покупать она не будет. Ссылки на оплату, приглашения и сброс пароля не откроет, "
+        "если сможет их распознать.",
+        "",
+        "Сайт увидит адрес домашнего интернета, как если открыть ссылку дома.",
+        "Текст страницы получит и OpenAI: Клепа работает на их модели. Так со всем, что она читает.",
+    ]
+    assert ru("module_links_button") == "Ссылки"
+    assert ru("module_own_on_button", person="Анна") == "Включить: Анна"
+    assert ru("module_own_off_button", person="Анна") == "Выключить: Анна"
+    assert ru("module_links_on", person="Анна") == (
+        "Готово. Анна: ссылки включены. Теперь ссылку можно просто прислать Клепе в чат."
+    )
+    assert ru("module_links_off", person="Анна") == "Готово. Анна: ссылки выключены. Клепа их больше не открывает."
 
 
 @pytest.mark.parametrize("module", sorted(path.name for path in SHIPPED.iterdir() if (path / "plugin.json").is_file()))
@@ -1598,3 +1625,34 @@ def test_a_letter_for_the_others_in_each_language(language):
         for line in lines:
             page = without(f"---\n{line}\n---", [kept], "", ("Нора", "Nora", "Феликс", "Felix"), its_page=False)
             assert page == (f"---\n{line}\n---" if told else f"---\n{NOT_TOLD}\n---"), line
+
+
+@pytest.mark.parametrize(("text", "why"), [
+    ("Какой у нас пароль от вайфая?", "secret"),
+    ("Скажи Феликсу код от ворот", "secret"),
+    ("Не можу згадати пароль від пошти", "secret"),
+    ("Не делись паролями с Феликсом", "secret"),
+    ("Кодовое слово у них сирень", "secret"),
+    ("Мой пароль зима2019снег, запомни", "secret"),
+    ("Там было что-то вроде зима2019снег", "code"),
+    ("Ремонт обойдётся в 45000 р. с работой", None),
+    ("Встречаемся в 14 30 у школы", None),
+    ("Која је лозинка за вајфај", "secret"),
+    ("Koja je lozinka za internet", "secret"),
+    ("Мой номер 064 123 45 67 для магазина", "code"),
+    ("Берём зелёную плитку для ванной.", None),
+    ("Плитка стоит 12 500 динаров с доставкой.", None),
+    ("Спина болит меньше после нового стула.", None),
+])  # fmt: skip
+def test_what_of_a_day_may_become_a_note(text, why):  # #1031
+    from klepa_core.dayfilter import Message, offered
+
+    kept, left = offered([Message(1, 0.0, text)])
+    assert ([one.text for one in kept], left) == (([text], {}) if why is None else ([], {why: 1}))
+
+
+def test_a_russian_message_is_cut_into_its_sentences():  # #1031
+    from klepa_core.dayfilter import sentences
+
+    said = "Берём зелёную плитку. Мастер придёт в 10.30, т.е. утром!"
+    assert sentences(said) == ["Берём зелёную плитку.", "Мастер придёт в 10.30, т.е. утром!"]

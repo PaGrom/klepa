@@ -1564,7 +1564,7 @@ SCHEMA_V62: tuple[str, ...] = ("ALTER TABLE fact ADD COLUMN by_core INTEGER NOT 
 # #1104: what a person keeps from the others, and each way it was said (keeping.py). `fact_key` and the words may be
 # missing: of what a restore lost, and of a message only a matter was made of. What stands is read from the facts: what
 # a person asked to keep, and what they had forgotten; one hidden without their word is open if the family has it.
-SCHEMA_V63: tuple[str, ...] = (
+SCHEMA_V64: tuple[str, ...] = (
     """CREATE TABLE keeping (
         id INTEGER PRIMARY KEY,
         person_id TEXT NOT NULL,
@@ -1617,11 +1617,11 @@ SCHEMA_V63: tuple[str, ...] = (
 )
 
 
-def _v63(conn: sqlite3.Connection) -> None:
+def _v64(conn: sqlite3.Connection) -> None:
     with transaction(conn):
-        for statement in SCHEMA_V63:
+        for statement in SCHEMA_V64:
             conn.execute(statement)
-        conn.execute("INSERT INTO schema_version(version) VALUES (63)")
+        conn.execute("INSERT INTO schema_version(version) VALUES (64)")
 
 
 def _v62(conn: sqlite3.Connection) -> None:
@@ -1629,6 +1629,40 @@ def _v62(conn: sqlite3.Connection) -> None:
         for statement in SCHEMA_V62:
             conn.execute(statement)
         conn.execute("INSERT INTO schema_version(version) VALUES (62)")
+
+
+# #1031: a member's day that becomes a note: which of their own sentences were offered, as [the message's row, the
+# sentence's number in it], which were named, and which of those a look took back (`gone`). Ids and counts, no words.
+SCHEMA_V63: tuple[str, ...] = (
+    """CREATE TABLE day_note (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        person_id TEXT NOT NULL,
+        day TEXT NOT NULL,
+        phase TEXT NOT NULL DEFAULT 'pick' CHECK (phase IN ('pick', 'look')),
+        state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'done', 'failed', 'cancelled')),
+        given TEXT,
+        named TEXT,
+        gone TEXT,
+        dropped TEXT,
+        lines INTEGER,
+        host_message_id INTEGER,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        uncounted INTEGER NOT NULL DEFAULT 0,
+        not_before REAL NOT NULL DEFAULT 0,
+        queued_at REAL NOT NULL,
+        started_at REAL,
+        ended_at REAL,
+        error TEXT,
+        UNIQUE (person_id, day))""",
+    "CREATE INDEX day_note_message ON day_note(host_message_id)",
+)
+
+
+def _v63(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V63:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (63)")
 
 
 def _v57(conn: sqlite3.Connection) -> None:
@@ -2000,6 +2034,9 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 63:
         _v63(conn)
         current = 63
+    if current < 64:
+        _v64(conn)
+        current = 64
     return current
 
 

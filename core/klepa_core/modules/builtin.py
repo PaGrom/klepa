@@ -48,8 +48,24 @@ LINKS = Builtin(
 )
 BUILTINS: Mapping[str, Builtin] = {LINKS.id: LINKS}
 
+# Of the owner alone, whether they have the links or not (#1112): it changes nothing, the press on the card does.
+LINKS_CARD = Builtin(
+    ENTRY,
+    "Links",
+    "",
+    {
+        "card": {
+            "class": "builtin",
+            "description": "When they want you to look at links for a member, or no longer: puts a card with buttons "
+            "in their service chat. Only their press there changes it.",
+            "logged": (),
+            "schema": {"type": "object", "properties": {}},
+        }
+    },
+)
+
 
 def builtin_lines(entry: Builtin) -> list[str]:
     """What the model is told of it."""
     lines = [one_line(f"{entry.id}_{name}", tool["schema"], tool["description"]) for name, tool in entry.tools.items()]
-    return [clean(line) for line in (*lines, entry.hint)]
+    return [clean(line) for line in (*lines, entry.hint) if line]
