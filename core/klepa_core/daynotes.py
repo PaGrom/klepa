@@ -135,13 +135,16 @@ class DayNotes:
         return found
 
     def _refused(self, person: str, day: date) -> bool:
-        """The person asked to forget something and no call for it was taken: nobody knows what it was, so nothing of
-        that day is written down."""
-        chat, (first, last) = self.members[person], self._span(day)
+        """The person asked to forget something, that day or since, and the last call for it was not taken: nobody knows
+        what it was, so nothing of that day is written down. One that was refused and then put right is no such call."""
+        chat, (first, _) = self.members[person], self._span(day)
         row = self.conn.execute(
-            f"SELECT 1 FROM host_message m WHERE chat_id = ? AND sender_id = ? AND date >= ? AND date < ? AND {WISH} "
-            "AND NOT EXISTS (SELECT 1 FROM host_tool_effect e WHERE e.host_message_id = m.id AND e.tool = 'forget')",
-            (chat, chat, first, last + NEAR_SECONDS),
+            "SELECT 1 FROM host_message m JOIN host_run r ON r.host_message_id = m.id "
+            "JOIN host_tool_call c ON c.run_id = r.run_id AND c.tool = 'forget' "
+            "WHERE m.chat_id = ? AND m.sender_id = ? AND m.date >= ? GROUP BY m.id "
+            "HAVING MAX(c.used_at) > COALESCE((SELECT MAX(e.done_at) FROM host_tool_effect e "
+            "WHERE e.host_message_id = m.id AND e.tool = 'forget'), 0)",
+            (chat, chat, first),
         ).fetchone()
         return row is not None
 

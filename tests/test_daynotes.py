@@ -379,22 +379,38 @@ def test_a_wish_asked_for_again_while_the_first_is_open_has_its_look(three, stat
     assert "offer" in three.file()  # and there is one look, not one after another
 
 
-def test_a_wish_whose_call_was_refused_leaves_the_day_without_a_note(day):
-    day.say("2026-12-25 11:00", "My sister is expecting a baby.")
-    row = day.say("2026-12-25 11:30", "forget that please")
+def calls(day, row, *times):
+    """The turn of that message asked to forget, at these moments, whatever came of it."""
     day.conn.execute(
         "INSERT INTO host_run(run_id, boot_id, prompt_built_at, host_message_id, registered_at) "
-        "VALUES ('r', 'b', 1, ?, 1)",
-        (row,),
+        "VALUES (?, 'b', 1, ?, 1)",
+        (f"r{row}", row),
     )
-    day.conn.execute("INSERT INTO host_tool_call(run_id, tool_call_id, tool, used_at) VALUES ('r', 'c', 'forget', 1)")
-    day.run("2026-12-26 04:10")
+    for used in times:
+        day.conn.execute(
+            "INSERT INTO host_tool_call(run_id, tool_call_id, tool, used_at) VALUES (?, ?, 'forget', ?)",
+            (f"r{row}", f"c{used}", used),
+        )
+
+
+@pytest.mark.parametrize(("used", "taken", "note"), [
+    ([1], None, False),  # refused, and that was all
+    ([1, 3], 1, False),  # two wishes, the second refused
+    ([1, 3], 3, True),  # refused, and put right
+])  # fmt: skip
+@pytest.mark.parametrize("when", ["2026-12-25 23:30", "2026-12-26 08:50"])
+def test_a_wish_that_was_refused_leaves_the_day_without_a_note(day, used, taken, note, when):
+    day.say("2026-12-25 11:00", "My sister is expecting a baby.")
+    row = day.say(when, "forget that please")
+    calls(day, row, *used)
+    if taken is not None:
+        day.effect(row, "forget")
+        day.conn.execute("UPDATE host_tool_effect SET done_at = ?", (taken,))
+    day.run("2026-12-26 09:00")
     day.step()
-    assert (day.reader.current, json.loads(day.one()["dropped"])) == (None, {"refused": 1})
-    day.effect(row, "forget")  # one that was taken after all, in the same turn
-    day.conn.execute("UPDATE day_note SET state = 'queued', lines = NULL")
-    day.step()
-    assert day.reader.current is not None
+    assert (day.reader.current is not None) == note
+    if not note:
+        assert json.loads(day.one()["dropped"]) == {"refused": 1}
 
 
 def test_a_text_that_may_be_a_forward_is_not_theirs(day):

@@ -618,7 +618,7 @@ secrets = [
     "lozinka", "lozinke", "lozinku", "lozinkom", "šifra", "šifre", "šifru", "šifrom", "koda", "kodom",
     "kodovi", "pin", "лозинка", "лозинке", "лозинку", "лозинком", "шифра", "шифре", "шифру", "шифром",
     "кода", "пин",
-    "lozinki", "lozinkama", "sifra", "sifre", "sifru", "sifrom", "sifri", "šifri", "kod za", "kod je",
+    "lozinki", "lozinkama", "sifra", "sifre", "sifru", "sifrom", "sifri", "šifri", "kod za", "kod od", "kod je",
     "лозинки", "шифри",
 ]
 # what a sum or a measure is counted in (#1031)

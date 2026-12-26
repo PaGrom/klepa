@@ -24,8 +24,10 @@ _WORD = re.compile(r"\w+")
 _END = re.compile(r"[.!?\u2026]+[\"'\u00bb\u201c\u201d)]*\s+")
 _SHORT = re.compile(r"(?<!\w)\w{1,3}\.\s+$")  # "Dr. ", "ca. "
 _MIXED = re.compile(r"(?<![\w-])(?=[\w-]*\d)(?=[\w-]*[^\W\d_])[\w-]{6,}")  # letters with figures: "zima2019sneg"
-_PLAIN = re.compile(r"\d{1,4}-?[^\W\d_]+|[^\W\d_]{1,6}-?\d{1,2}")  # "12-year", "2027th", "covid-19"
-_PAIRS = re.compile(r"(?<!\d)(\d\d) (\d\d)(?![\d.,:]*\d)")  # "44 17"
+# "3-year-old", "10-14-year", "2027th", "4K-screen"; "covid-19", "Windows11"; "vitamin-d3"
+_PLAIN = re.compile(r"\d{1,4}(?:-\d{1,2})?(?:-?[^\W\d_]+)+|[^\W\d_]{1,8}-?\d{1,2}|[^\W\d_]+-[^\W\d_]\d{1,2}")
+_PAIRS = re.compile(r"(?<![\d.,:-])(\d\d)[ -](\d\d)(?![\d.,:-]*\d)")  # "44 17"
+FROM_TO = 20  # "30 40 people", "size 38-40"
 LAST_YEAR = 2035  # a later one is a code as likely as a year
 _NUMBER = r"\d+(?:[ \u00a0\u202f.,]\d+)*"
 
@@ -89,10 +91,13 @@ def _code(sentence: str) -> bool:
     mixes letters and figures."""
     if any(not _PLAIN.fullmatch(one[0]) for one in _MIXED.finditer(sentence)):
         return True
-    if any(int(pair[1]) > 23 or int(pair[2]) > 59 for pair in _PAIRS.finditer(sentence)):  # "at 14 30" is an hour
-        return True
+    for pair in _PAIRS.finditer(sentence):
+        first, second = int(pair[1]), int(pair[2])
+        if not (first < 24 and second < 60) and not first < second <= first + FROM_TO:  # no "14 30", no "30 40 people"
+            return True
     words = "|".join(sorted(map(re.escape, unit_words()), key=len, reverse=True))
-    sum_ = rf"{_NUMBER}\s*(?:{words})(?!\w)|(?<!\w)(?:{words})\s*{_NUMBER}"
+    signs = "|".join(re.escape(word) for word in unit_words() if len(word) > 2 or not word.isalnum())  # not "I'm 4417"
+    sum_ = rf"{_NUMBER}\s*(?:{words})(?!\w)|(?<!\w)(?:{signs})\s*{_NUMBER}"
     long, years = long_numbers(re.sub(sum_, "|", sentence, flags=re.IGNORECASE))
     return bool(long) or any(int(year) > LAST_YEAR for year in years)
 
