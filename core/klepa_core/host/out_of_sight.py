@@ -143,9 +143,10 @@ def _is_it(box: ToolBox, one: Said, thing: Sequence[str], said: Said, about: str
     mine, its = normalize(said.quote), normalize(one.quote)
     short, long = sorted((mine, its), key=len)
     here = bool(short) and short in long and text.count(short) == 1  # one place, and it is known which
-    if here and _labelled(one, said):  # before the names: a reading and a person's turn seldom call a thing alike
+    two = same_thing is not True and _names_two(long, [one.statement, *thing], [said.statement, about or ""])
+    if here and not two and _labelled(one, said):  # a reading and a person's turn seldom call a thing alike
         return True
-    if _apart(one, said):
+    if two or _apart(one, said):
         return None
     if not here:
         return True if same_thing and (same_words or same_field) else None
@@ -169,6 +170,16 @@ def _of_others(box: ToolBox, one: Said, said: Said) -> bool:
     return bool(first and second) and not first & second
 
 
+def _names_two(place: str, one: Sequence[str], other: Sequence[str]) -> bool:
+    """That place holds a word that only the one says, and a word that only the other says: "Nora and Pavel go to room
+    12"."""
+    first, second = ([word for text in texts for word in _words(text)] for texts in (one, other))
+    there = _words(place)
+    return any(_share([word], first) and not _share([word], second) for word in there) and any(
+        _share([word], second) and not _share([word], first) for word in there
+    )
+
+
 def _labelled(one: Said, said: Said) -> bool:
     """The number stands once in that place, and both facts call it by the same word, which is the name of the field in
     one of them: "room 12". Any other word may stand before two numbers: "costs 1500"."""
@@ -182,9 +193,9 @@ def _labelled(one: Said, said: Said) -> bool:
         return [word for found in before.findall(normalize(text)) for word in _words(found)]
 
     place = max(one.quote, said.quote, key=len)
-    both = [word for word in label(one.statement) if _share([word], label(said.statement))]
+    both = [word for word in label(one.statement) if any(_bent(word, its) for its in label(said.statement))]
     fields = [word for fact in (one, said) for word in _words((fact.kind or "").partition(":")[2])]
-    return len(re.findall(here, normalize(place))) == 1 and _share(both, fields)
+    return len(re.findall(here, normalize(place))) == 1 and any(_bent(word, field) for word in both for field in fields)
 
 
 def _alike(one: Said, said: Said, things: Sequence[str]) -> bool:
@@ -204,15 +215,14 @@ def _alike(one: Said, said: Said, things: Sequence[str]) -> bool:
 
 def _share(first: Sequence[str], second: Sequence[str]) -> bool:
     """A word in common, a longer one in any of its forms ("car" is no form of "card")."""
-    return any(_one_word(a, b) for a in first for b in second)
+    return any(a == b or (min(len(a), len(b)) >= 5 and bool(_forms(a) & _forms(b))) for a in first for b in second)
 
 
-def _one_word(one: str, other: str) -> bool:
+def _bent(one: str, other: str) -> bool:
+    """The same, or with an ending the stems of the two do not tell ("kabinet", "kabinetu"). Only for the name of a
+    number: a person's name with an ending is another person's."""
     short, long = sorted((one, other), key=len)
-    if one == other or len(short) < 5:
-        return one == other
-    ending = long.startswith(short) and len(long) - len(short) <= 2  # "deposits": the stems of the two may differ
-    return ending or bool(_forms(one) & _forms(other))
+    return _share([one], [other]) or (len(short) >= 5 and long.startswith(short) and len(long) - len(short) <= 2)
 
 
 def _words(text: str) -> list[str]:

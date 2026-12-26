@@ -26,6 +26,7 @@ DAY = {"record": "ev-doc", "page": 1, "statement": "The appointment is on 2027-0
        "value": "2027-01-20"}  # fmt: skip
 CARD = {"record": "ev-doc", "page": 1, "statement": "Bring the insurance card", "quote": "Bring the insurance card"}
 MINE = FACT | {"private": True}
+WARRANTY = "The warranty lasts 2 years"
 
 
 def of(record, statement, quote=None, about=None, field=None, what=None, value=None):
@@ -418,6 +419,72 @@ def test_a_room_of_two_people_or_of_two_things(fb, quotes, theirs, mine):  # noq
     assert theirs in say
 
 
+@pytest.mark.parametrize("pair", [("Daniel", "Daniela"), ("Jovan", "Jovana"), ("Trainer", "Train")])
+@pytest.mark.parametrize("day", [False, True])
+def test_a_name_and_two_letters_more_is_another_ones(fb, pair, day):  # noqa: F811
+    """Children and relatives are no members, so nothing else tells them apart."""
+    value, field, shown = ("2027-03-01", "date", "01.03.2027") if day else ("1500", "number", "1500 euros")
+    quotes = [f"{name}: fee {shown}" for name in pair]
+    first, second = (of("ev-doc", f"The fee: {value}", quote, name, field, "fee", value)
+                     for quote, name in zip(quotes, pair, strict=True))  # fmt: skip
+    letter(fb, first, text=". ".join(quotes) + ".", words="only for me")
+    say = call(fb, "remember", second | {"private": True})["say"]
+    assert familys(fb) == [first["statement"]]
+    assert first["statement"] in say
+
+
+@pytest.mark.parametrize("about", [True, False])
+@pytest.mark.parametrize(
+    ("quote", "field", "value", "theirs", "mine"),
+    [
+        ("Phone and case, price 1500 each", "price", "1500", ("The phone has the price 1500", "phone"),
+         ("The case has the price 1500", "case")),
+        ("Take aspirin and ibuprofen, dose 200 each", "dose", "200", ("Aspirin: dose 200", "aspirin"),
+         ("Ibuprofen: dose 200", "ibuprofen")),
+        ("Nora and Pavel go to room 12", "room", "12", ("Pavel goes to room 12", "Pavel"),
+         ("Nora goes to room 12", "Nora")),
+    ],
+)  # fmt: skip
+def test_one_named_number_of_two(fb, quote, field, value, theirs, mine, about):  # noqa: F811
+    """The sentence itself names both."""
+    first, second = (of("ev-doc", said, quote, thing if about else None, "number", field, value)
+                     for said, thing in (theirs, mine))  # fmt: skip
+    letter(fb, first, text=f"{quote}.", words="only for me")
+    say = call(fb, "remember", second | {"private": True})["say"]
+    assert familys(fb) == [theirs[0]]
+    assert theirs[0] in say
+
+
+@pytest.mark.parametrize(
+    ("quote", "fact", "theirs", "mine"),
+    [
+        ("You both go to room 12", ("number", "room", "12"), ("Member goes to room 12", None),
+         ("Owner goes to room 12", None)),
+        ("A warranty of 2 years on each", (None, None, None), (WARRANTY, "washing machine"), (WARRANTY, "phone")),
+        ("We come twice on 20.01.2027", ("date", None, "2027-01-20"), ("The gas inspection is on 2027-01-20", None),
+         ("The chimney sweep comes on 2027-01-20", None)),
+        ("The fee: 1500", ("number", None, "1500"), ("Daniel pays 1500", None), ("Daniela pays 1500", None)),
+        ("Pay 1500", ("number", "account", "1500"), ("Accountant 1500", None), ("Account 1500", "bank")),
+    ],
+)  # fmt: skip
+def test_two_that_the_place_does_not_name(fb, quote, fact, theirs, mine):  # noqa: F811
+    first, second = (of("ev-doc", said, quote, about, *fact) for said, about in (theirs, mine))
+    if fact[1] == "account":
+        first = of("ev-doc", theirs[0], quote, None, "number", None, "1500")
+    letter(fb, first, text=f"{quote}.", words="only for me")
+    say = call(fb, "remember", second | {"private": True})["say"]
+    assert familys(fb) == [theirs[0]]
+    assert theirs[0] in say
+
+
+def test_one_thing_of_which_the_letter_says_two_words(fb):  # noqa: F811
+    """Both say that it is about the dentist, so the two words are no two things."""
+    quote = "Your check-up appointment is in room 12"
+    letter(fb, FACT | {"statement": "The appointment: room 12", "quote": quote}, text=f"{quote}.", words="only for me")
+    call(fb, "remember", MINE | {"statement": "The check-up: room 12"})
+    assert familys(fb) == []
+
+
 def test_one_sentence_about_two_things(fb):  # noqa: F811
     quote = f"Phone and washing machine: {WARRANTY}"
     letter(fb, of("ev-doc", WARRANTY, quote, "washing machine"), text=f"{quote}.", words="only for me")
@@ -464,9 +531,6 @@ def test_all_that_may_tell_it_are_named(fb):  # noqa: F811
     say = call(fb, "remember", door | {"private": True})["say"]
     assert familys(fb) == [one["statement"] for one in codes]
     assert all(one["statement"] in say for one in codes)
-
-
-WARRANTY = "The warranty lasts 2 years"
 
 
 def test_the_same_words_of_another_thing_are_asked_about(fb):  # noqa: F811
