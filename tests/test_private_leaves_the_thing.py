@@ -101,6 +101,17 @@ def test_any_other_text_still_does(fb, text):  # noqa: F811
         call(fb, "plan", {"id": visit, "text": text})
 
 
+@pytest.mark.parametrize(
+    ("text", "less"), [("Take 12 drops a day", "Take drops a day"), ("Pay 12 500 euro", "Pay 500 euro")]
+)
+def test_the_same_short_number_of_something_else_is_no_reason(fb, text, less):  # noqa: F811
+    """#1071's review: the room is 12, and so are the drops."""
+    [other] = paper(fb, {"text": text, "date": "2027-01-20"} | BOTH)
+    call(fb, "remember", ROOM | {"private": True})
+    with pytest.raises(ToolRefused, match="Name every reminder of it with remind"):
+        call(fb, "plan", {"id": other, "text": less})
+
+
 def test_nor_may_it_be_taken_out_before_it_is_kept(fb):  # noqa: F811
     [visit] = paper(fb, VISIT | BOTH)
     with pytest.raises(ToolRefused, match="Name every reminder of it with remind"):

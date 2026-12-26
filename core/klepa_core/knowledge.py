@@ -142,8 +142,31 @@ class Said:
         )
 
 
+def _comes_back(gone: Said, read: Said, *, reading: bool) -> bool:
+    """#1058: whether a fact taken from a record is one a person put out of the memory, in other words or in another
+    language: the quote and the value stay as the paper has them. A reading has nobody to ask, so the quote alone is
+    enough, but not where both have numbers that differ. In a person's own turn only the same number at the same place
+    is: they may mean the other thing of that sentence."""
+    its, theirs = (value if value and any(ch.isdigit() for ch in value) else None for value in (gone.value, read.value))
+    repeat = gone.repeat or read.repeat
+    alike = its is not None and theirs is not None and (
+        _value_key(its, gone.kind) == _value_key(theirs, read.kind) or _same_day(its, theirs, repeat)
+    )  # fmt: skip
+    if not reading:
+        return alike and gone.told_by(read, at_a_guess=False)
+    if theirs is not None and not alike:
+        told = _backs(gone.statement, read.kind, theirs) if its is None else _backs(read.statement, gone.kind, its)
+        if not told:
+            return False
+    return gone.told_by(read, at_a_guess=True)
+
+
 KEPT_AND_FORGOTTEN = "kept, forgotten"  # by who kept it, later: out of their own notes too
 KEPT = "kept"  # a hide's detail in the privacy journal: kept from the others, not forgotten (#1039)
+_BY_A_PERSON = (  # why a fact is hidden: the signed journal has every hide a person asked for, and no other
+    "COALESCE((SELECT action FROM privacy_journal WHERE item = 'fact:' || fact.key ORDER BY seq DESC LIMIT 1), '') "
+    "= 'hide'"
+)
 TELLING_DIGITS = 4  # a number this long is seldom another one by chance
 Status = Literal["remembered", "updated", "same", "conflict", "older", "forgotten"]
 
@@ -414,6 +437,8 @@ class Knowledge:
         run_id: str | None = None,
         call_id: str | None = None,
         repeat: str | None = None,
+        reading: bool = False,
+        asked: bool = False,
     ) -> Remembered:
         self._check_quote(quote, source)
         repeat = _repeat_of(field_kind, field_value, repeat)
@@ -478,6 +503,11 @@ class Knowledge:
                 for row in known:
                     if _value_key(row["field_value"], field_kind) == _value_key(field_value, field_kind):
                         return Remembered("same", str(row["key"]), int(row["version"]))
+            if isinstance(source, RecordSource) and not asked:  # who asks for just this has it, whatever was forgotten
+                read = Said(statement, quote, field_kind, field_value, repeat)
+                for gone in self._put_out(source.evidence_id, space):
+                    if _comes_back(Said(*gone[2:]), read, reading=reading):
+                        return Remembered("forgotten", str(gone["key"]), int(gone["version"]))
             # rule 13: an older document never replaces a newer one's value (the final review's C2)
             if (
                 current is not None
@@ -560,10 +590,13 @@ class Knowledge:
         space: str,
         statement: str,
     ) -> sqlite3.Row | None:
-        """A fact the person hid that this record already gave: the same field and value, or the same statement."""
+        """A fact the person hid that this record already gave: the same field and value, or the same statement. One
+        that only a later reading had no more of is not among them."""
         for row in self.conn.execute(
             "SELECT key, version, entity_id, field_kind, field_value, statement FROM fact WHERE source_kind = 'record' "
-            "AND source_evidence_id = ? AND space_id = ? AND status = 'hidden' AND superseded_by IS NULL",
+            "AND source_evidence_id = ? AND space_id = ? AND status = 'hidden' AND superseded_by IS NULL "
+            f"AND ({_BY_A_PERSON} OR NOT EXISTS (SELECT 1 FROM extraction_fact n WHERE n.fact_key = fact.key "
+            "AND n.created = 1))",
             (record, space),
         ):
             same_field = (
@@ -576,6 +609,15 @@ class Knowledge:
                 found: sqlite3.Row = row
                 return found
         return None
+
+    def _put_out(self, record: str, space: str) -> list[sqlite3.Row]:
+        """What a person forgot of this record, or keeps from the others."""
+        return self.conn.execute(
+            "SELECT key, version, statement, quote, field_kind, field_value, repeat FROM fact "
+            "WHERE source_kind = 'record' AND source_evidence_id = ? AND space_id = ? AND status = 'hidden' "
+            f"AND superseded_by IS NULL AND {_BY_A_PERSON} ORDER BY id",
+            (record, space),
+        ).fetchall()
 
     def said_of(self, record: str, space: str) -> list[tuple[str, Said]]:
         """What this space holds from the record now, each by its key (#739)."""

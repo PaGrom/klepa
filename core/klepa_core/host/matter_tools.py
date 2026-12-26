@@ -52,9 +52,9 @@ from ..reminders import (
     past_end,
     set_at_once,
 )
-from ..still_says import only_without_it
+from ..still_says import lost_just_it, only_without_it
 from ..week import taken_off
-from . import one_space, tools
+from . import one_space, out_of_sight, tools
 from .messages import session_start
 from .served import clean
 from .tools import REPEAT_SCHEMA, Caller, Tool, ToolBox, ToolRefused, _record
@@ -1167,6 +1167,8 @@ def _bills_words(box: ToolBox, caller: Caller, item: sqlite3.Row, text: str) -> 
         return
     if any(only_says(one, old_text, text) for one in _own_words(box, caller, ())):
         return
+    if out_of_sight.puts_back(box, caller, int(item["id"]), "text", old_text, text, [person]):
+        return
     if not only_without_it(box.conn, caller.person_id, old_text, text):
         raise ToolRefused(BILLS_WORDS.format(who=_reminders(box).names([person])[0]))
 
@@ -1186,6 +1188,7 @@ class _Unasked:
     who: list[str] = field(default_factory=list)  # whom of them something is still to come to
     how: str = "sooner"
     theirs: bool = False  # a new text is of the person's own words
+    back: bool = False  # or of what they had taken out (#1062)
 
 
 def _unasked(
@@ -1215,14 +1218,19 @@ def _unasked(
         entry = moved.get(int(old["id"]))
         was = str(old["text"])
         takes = (renamed or int(old["id"]) in anew) and not _same_text(text, was)
-        less = str(old["created_by"]) == caller.person_id and only_without_it(box.conn, caller.person_id, was, text)
-        if takes and not less and not any(only_says(one, was, text) for one in said):
+        own = str(old["created_by"]) == caller.person_id
+        less = own and only_without_it(box.conn, caller.person_id, was, text)
+        back = takes and own and not less and out_of_sight.puts_back(
+            box, caller, int(item["id"]), f"r{old['id']}", was, text, json.loads(old["recipients"])
+        )  # fmt: skip
+        found.back = found.back or back
+        if takes and not (less or back) and not any(only_says(one, was, text) for one in said):
             found.words.add(int(old["id"]))
             if entry is not None or old["next_due"] is not None or reminders.still_again(int(old["id"])):
                 found.who += others
         if entry is not None and _comes_sooner(reminders, old, entry):
-            own = bool(_theirs(caller, [old], old_text))
-            if not own and not (named and not _is_now(reminders, entry)):
+            theirs = bool(_theirs(caller, [old], old_text))
+            if not theirs and not (named and not _is_now(reminders, entry)):
                 found.sooner.add(int(old["id"]))
                 found.who += others
         oftener = int(old["id"]) in again and _comes_oftener(old, again[int(old["id"])])
@@ -1231,10 +1239,31 @@ def _unasked(
             found.who += others
             found.how = "more often"
     found.theirs = not found.words and (
-        any(only_says(one, old_text, text) for one in said)
+        found.back
+        or any(only_says(one, old_text, text) for one in said)
         or only_without_it(box.conn, caller.person_id, old_text, text)
     )
     return found
+
+
+def _taken_out(
+    box: ToolBox, caller: Caller, item: sqlite3.Row, text: str, bill: bool, left: Collection[int]
+) -> dict[str, tuple[str, list[str]]]:
+    """What the item of a bill, and each reminder of the person's own for others, said before this text took a fact out
+    that they keep to themselves, and to whom: they may put it back (#1062). `left`: those that keep their words."""
+    if caller.filing is not None or _same_text(text, str(item["text"])):
+        return {}
+    said: dict[str, tuple[str, list[str]]] = {}
+    if bill:
+        owner = next(person for person, member in _reminders(box).members.items() if member.role == "owner")
+        said["text"] = (str(item["text"]), [matters.bill_person(item, owner)])
+    for old in _reminders(box).on_item(int(item["id"])):
+        if str(old["created_by"]) == caller.person_id and int(old["id"]) not in left:
+            said[f"r{old['id']}"] = (str(old["text"]), json.loads(old["recipients"]))
+    return {
+        key: one for key, one in said.items()
+        if set(one[1]) - {caller.person_id} and only_without_it(box.conn, caller.person_id, one[0], text)
+    }  # fmt: skip
 
 
 def _comes_sooner(reminders: Reminders, old: sqlite3.Row, entry: _Entry) -> bool:
@@ -2527,6 +2556,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     }  # fmt: skip
     asked_in = [message for entry in (*(entry for _, entry in moves), *plan["new"]) for message in entry.asked_in]
     not_theirs = not same_text and not unasked.theirs and _text_not_theirs(box, caller, item, asked_in)
+    taken_out = _taken_out(box, caller, row, text, becomes_bill, unasked.words)
     now = box.clock()
     fields: dict[str, object] = {"text": text, "todo": int(todo), "rule": None if day is None else rule.to_json()}
     fields |= {"on_date": None if day is None else day.isoformat(),
@@ -2760,7 +2790,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
         changed |= {"course": others} if (others := _course(box, caller, now_there)) else {}
     if replaced:
         changed["cancelled_reminders"] = f"cancelled {len(replaced)}: the bill reminds every morning until paid"
-    return changed | _period_filed(box, caller, item, params)
+    return changed | out_of_sight.took_out(taken_out) | _period_filed(box, caller, item, params)
 
 
 def _for_same_moment(old: sqlite3.Row, lead: int, at: time | str, people: list[str]) -> bool:
@@ -3220,26 +3250,45 @@ def _stands_in(old: str, new: str) -> bool:
     )
 
 
-def _left_out(old: str, new: str) -> str | None:
+def _only_less(old: str, new: str) -> bool:
+    """A saved line with words gone, and nothing else done to it: no word is new or moved, no tick is there anew."""
+    there = iter(_line_words(old))
+    return all(word in there for word in _line_words(new)) and len(_TICKED.findall(new)) <= len(_TICKED.findall(old))
+
+
+def _left_out(old: str, new: str, less: Callable[[str, str], bool] = lambda *_: False) -> str | None:
     """A saved line the new text lacks. Each needs a line of its own ("bread" is not kept by "rye bread"): the longest
-    is looked for first, and takes the shortest that holds it."""
-    free = sorted(new.splitlines(), key=lambda line: len(_line_words(line)))
+    is looked for first, and takes the shortest that holds it. `less`: whether a line may have become another one."""
+    free, lacking = sorted(new.splitlines(), key=lambda line: len(_line_words(line))), []
     for line in sorted(old.splitlines(), key=lambda line: len(_line_words(line)), reverse=True):
         if not _line_words(line):
             continue
         its = next((one for one in free if _stands_in(line, one)), None)
         if its is None:
+            lacking.append(line)
+        else:
+            free.remove(its)
+    for line in lacking:
+        its = next((one for one in free if less(line, one)), None)
+        if its is not None:
+            free.remove(its)
+        elif not less(line, ""):  # nor may all of it have gone
             return line
-        free.remove(its)
     return None
 
 
 def _saved_stays(box: ToolBox, caller: Caller, old: str, new: str | None) -> None:
     """#1051: these texts are written whole, so a letter could have a part left out or changed. In the turn that read
-    one, words may only be added to what is saved (`_not_by_a_mail`)."""
+    one, words may only be added to what is saved (`_not_by_a_mail`). But what this very message has hidden from the
+    family by the person's own word may leave a line, just that and nothing else (#1071): Core knows what it is."""
     if new is None or new == old or not _read_mail(box, caller):
         return
-    if (line := _left_out(old, new)) is not None:
+    hidden = out_of_sight.hidden_by_word(box, caller)
+
+    def less(line: str, now: str) -> bool:
+        return bool(hidden) and _only_less(line, now) and lost_just_it(box.conn, hidden, line, now)
+
+    if (line := _left_out(old, new, less)) is not None:
         raise ToolRefused(
             f"This turn has read their mail, a page or the like, so what is saved stays as it is: {clean(line)!r} is "
             "left out or changed. Words may only be added: call again with all that was there, or without this text if "
