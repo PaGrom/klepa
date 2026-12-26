@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from . import botapi, db, filing, periods, restore, retention, upgrade_job
+from . import botapi, db, filing, keeping, periods, restore, retention, upgrade_job
 from .aio import keep_running, sleep_or_stop, until_stopped
 from .alerts import DOCUMENTS_GRACE_SECONDS, Alerts
 from .beacon import Beacon
@@ -647,6 +647,8 @@ def _host(
     tools.put_back = cfg.locale.text("fact_back_button")  # #1039
     knowledge = Knowledge(conn, events, zone=ZoneInfo(cfg.timezone))  # Klepa's memory (stage 3a)
     knowledge.journal = PrivacyJournal(conn, key)  # a person's hides are journalled (stage 4c part 4A)
+    with db.transaction(conn):
+        keeping.journalled(conn, knowledge.journal)  # #1120: what a migration found kept
     tools.knowledge, tools.messages, queue.knowledge = knowledge, OwnMessages(conn, journal), knowledge
     chats = {member.person_id: member.telegram_id for member in cfg.members}
     forgetting = Forgetting(  # #627: a forgotten thing leaves the notes of every member it concerns

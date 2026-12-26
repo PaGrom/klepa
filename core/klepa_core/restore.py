@@ -270,6 +270,9 @@ def _apply(conn: sqlite3.Connection, entry: dict[str, Any]) -> str:
         conn.execute("UPDATE fact SET status = ? WHERE id = ?", (shown, row["id"]))
         keeping.back(conn, ident)
         return "applied"
+    if kind == "keep":  # #1120
+        source = entry.get("source")
+        return keeping.after_restore(conn, entry, source and resolve(conn, str(source)), time.time())
     if kind == "habit" and ident.isdigit():
         changed = conn.execute(
             "UPDATE habit SET status = ? WHERE id = ?", ("hidden" if hide else "active", int(ident))

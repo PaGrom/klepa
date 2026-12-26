@@ -22,7 +22,7 @@ from datetime import UTC, date, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from .. import held, own_voice, payments
+from .. import held, keeping, own_voice, payments
 from ..called import bent, called, says_for_all, speaks_for
 from ..db import transaction
 from ..events import EventLog
@@ -1479,6 +1479,11 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             its, theirs = source.evidence_id, f"personal:{caller.person_id}"
             kind = _field(params.get("field"), params.get("what"))
             said = Said(params["statement"], params["quote"], kind, params.get("value"), params.get("repeat"))
+            if keeping.wordless(box.conn, relatives(box.conn, its)):  # #1120: what is kept is lost: nothing is taken
+                if caller.background:
+                    return LEFT_OUT
+                if _letter_for(box, caller, its).wordless:
+                    return {"status": "withheld", "say": HELD}
             shared, asked = knowledge.said_of(its, "shared"), bool(params.get("private")) and not caller.background
             of_theirs = knowledge.kept_of(caller.person_id, relatives(box.conn, its))
             kept = None if asked else holds(box, said, params.get("about"), of_theirs, reading=caller.background)

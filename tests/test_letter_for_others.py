@@ -251,7 +251,7 @@ def test_whoever_reads_a_letters_text_is_known():
     found = {str(path.relative_to(root)) for path in root.rglob("*.py") if reads.search(path.read_text())}
     assert found - set(READERS) == set()
     ways = (root / "host/tools.py").read_text().count("_letter_for(")
-    assert ways == 8  # its own line, the six ways out, and `remember`
+    assert ways == 9  # its own line, the six ways out, and `remember` twice (#1120)
 
 
 def takes(stand, fact, record="letter", who=MEMBER, run="takes", message=80):

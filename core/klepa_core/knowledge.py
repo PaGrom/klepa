@@ -639,6 +639,7 @@ class Knowledge:
             keeping.said(self.conn, kept, words, now, record=source.evidence_id, page=source.page)
         else:
             keeping.said(self.conn, kept, words, now, chat=source.chat_id, message=source.message_id)
+        keeping.journalled(self.conn, self.journal)
 
     def came_back(self, facts: Collection[tuple[str, int]]) -> None:
         """#1032: these facts have the value of before again: what hangs on their day goes back with them."""
@@ -818,6 +819,7 @@ class Knowledge:
     def open_kept(self, person: str, keys: Collection[str]) -> None:
         with transaction(self.conn):
             keeping.opened(self.conn, person, keys, self.clock())
+            keeping.journalled(self.conn, self.journal)
 
     def said_of(self, record: str, space: str) -> list[tuple[str, Said]]:
         """What this space holds from the record now, each by its key (#739); of one person's also as the record had it
@@ -1099,6 +1101,7 @@ class Knowledge:
 
     def _drop_own(self, person: str, own: Collection[str]) -> None:
         keeping.opened(self.conn, person, own, self.clock())
+        keeping.journalled(self.conn, self.journal)
         for key in own:
             self.conn.execute(
                 "UPDATE fact SET status = 'hidden' WHERE key = ? AND space_id = ? AND superseded_by IS NULL",
@@ -1170,6 +1173,7 @@ class Knowledge:
                 if same_field or normalize(row["statement"]) == normalize(shared["statement"]):
                     self.conn.execute("UPDATE fact SET status = 'hidden' WHERE id = ?", (row["id"],))
                     keeping.opened(self.conn, person, [str(row["key"])], self.clock())
+                    keeping.journalled(self.conn, self.journal)
                     self.events.log("memory_hidden", {"item": f"fact:{row['key']}", "reason": "shared"})
 
     def retire_extracted(self, record: str, keep: Collection[str], extraction_id: int) -> int:
@@ -1268,6 +1272,7 @@ class Knowledge:
             raise Refused("name a fact or a habit by its id")
         if self.journal is not None:  # the signed privacy journal (stage 4c part 4A): a restore re-applies it
             self.journal.record("hide" if hidden else "unhide", item, space, person, source, detail=detail)
+            keeping.journalled(self.conn, self.journal)
         if self.forgetting is not None:  # #627: out of the notes too, or back into them
             if hidden:
                 self.forgetting.open(item, person, space, but=person if detail == KEPT else None)
