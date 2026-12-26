@@ -122,3 +122,78 @@ def test_nothing_moves_when_the_fact_is_not_kept(mem, monkeypatch):  # noqa: F81
         call(mem, "remember", RING)
     assert whose(mem) == "shared"
     assert mem[0].conn.execute("SELECT COUNT(*) FROM fact").fetchone()[0] == 0
+
+
+# ---- what the background reading had told the family already ---------------------------------------------------------
+def read_before(stand, *facts, name="voice12"):
+    """The background reading was quicker than the turn: these facts are the family's, from the record."""
+    from klepa_core.knowledge import RecordSource
+
+    box = stand[0]
+    text = box.conn.execute("SELECT text FROM evidence_text WHERE evidence_id = ?", (name,)).fetchone()[0]
+    run = box.conn.execute(
+        "INSERT INTO extraction(evidence_id, text_hash, space_id, state, queued_at) "
+        "VALUES (?, 'h', 'shared', 'done', 0)",
+        (name,),
+    ).lastrowid
+    keys = []
+    for fact in facts:
+        done = box.knowledge.remember(
+            person="owner", space="shared", source=RecordSource(name, 1, text), external=True, **fact
+        )
+        box.conn.execute("INSERT INTO extraction_fact(extraction_id, fact_key) VALUES (?, ?)", (run, done.key))
+        keys.append(done.key)
+    return keys
+
+
+def familys(stand):
+    return [
+        tuple(row)
+        for row in stand[0].conn.execute(
+            "SELECT statement, version FROM fact WHERE space_id = 'shared' AND superseded_by IS NULL "
+            "AND status != 'hidden' ORDER BY statement"
+        )
+    ]
+
+
+OF_RING = {"statement": "Nora gives Felix a ring", "quote": "I am giving Felix a ring"}
+
+
+def test_what_the_reading_told_the_family_leaves_its_memory(mem):  # noqa: F811
+    voice(mem, SAID)
+    read_before(mem, OF_RING, GUESTS)
+    call(mem, "remember", RING)
+    assert familys(mem) == []  # the guests too, until the turn says them itself
+    call(mem, "remember", GUESTS)
+    assert [row[0] for row in familys(mem)] == [GUESTS["statement"]]
+    assert "ring" not in seen_by_felix(mem, "guests")
+
+
+def test_what_the_turn_told_the_family_stays(mem):  # noqa: F811
+    """Also when the answer was only that it is known already."""
+    voice(mem, SAID)
+    read_before(mem, OF_RING, GUESTS)
+    assert call(mem, "remember", GUESTS)["status"] == "same"
+    call(mem, "remember", RING)
+    assert [row[0] for row in familys(mem)] == [GUESTS["statement"]]
+
+
+def test_an_older_value_of_the_familys_comes_back_as_a_new_version(mem):  # noqa: F811
+    """Never the old version itself: the next change would fail on its number."""
+    from test_memory_tools import turn
+
+    size = {"entity": "Felix", "field_kind": "number:ring size", "statement": "Felix's ring size is {}"}
+    asked = {"about": "Felix", "field": "number", "what": "ring size"}
+    store_said = "Felix's ring size is 60"
+    record(mem[0].conn, "note", chat_id=OWNER, message_id=5)
+    read_as(mem[0].conn, "note", store_said)
+    [key] = read_before(mem, size | {"statement": store_said, "quote": store_said, "field_value": "60"}, name="note")
+    voice(mem, "Felix's ring size is 62, only for me")
+    said = "Felix's ring size is 62"
+    assert read_before(mem, size | {"statement": said, "quote": said, "field_value": "62"}) == [key]
+    call(mem, "remember", asked | {"statement": said, "quote": said, "value": "62", "private": True})
+    assert familys(mem) == [(store_said, 3)]
+    turn(mem, OWNER, "run-3", "Felix's ring size is 61", 20)
+    now = asked | {"statement": "Felix's ring size is 61", "quote": "Felix's ring size is 61", "value": "61"}
+    assert call(mem, "remember", now, run_id="run-3")["status"] == "updated"
+    assert familys(mem) == [("Felix's ring size is 61", 4)]
