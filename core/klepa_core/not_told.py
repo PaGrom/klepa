@@ -23,13 +23,13 @@ _END = re.compile(r"\n+|(?<!\d)[.!?;\u2026]+\s+")
 def without(text: str, kept: Sequence[Said], known: str, names: Collection[str], *, its_page: bool) -> str | None:
     """A page of a letter without what gives a kept fact away, measured against what the family knows of the letter
     (`known`). Of a quote that nothing gives away all goes. None where the quote is to be on this page and is not: it
-    was read anew since, and what to leave out is not known."""
+    was read anew since, and what to leave out is not known. A quote of several sentences counts with all its words, but
+    those the family knows: which of them is the kept one, a statement in another language does not say."""
     as_it_is, text = text, _BROKEN.sub("", text).replace("\u00ad", "")  # a word broken at a line's end is one
     pieces, out = _pieces(text), set()
-    for one in kept:
-        fact = _narrowed(one, names)
+    for fact in kept:
         found = {at for at, (start, end) in enumerate(pieces) if _tells(text[start:end], fact, known, names)}
-        place = _place(one.quote, text)
+        place = _place(fact.quote, text)
         if place is None and its_page:
             return None
         if place is not None:
@@ -45,22 +45,6 @@ def without(text: str, kept: Sequence[Said], known: str, names: Collection[str],
             left += NOT_TOLD if at - 1 not in out else ""
             last = end
     return left + text[last:]
-
-
-def _narrowed(fact: Said, names: Collection[str]) -> Said:
-    """Of a quote of several sentences those that tell what is kept: "The guests come. You have an operation". All of
-    it where none does, as when the statement is in another language than the letter."""
-    pieces = _pieces(fact.quote)
-    if len(pieces) < 2:
-        return fact
-    alone = Said(fact.statement, "", fact.kind, fact.value)
-    found = {at for at, (start, end) in enumerate(pieces) if gives_away(fact.quote[start:end], "", alone, names)}
-    if not found:
-        return fact
-    told = sorted(_whole_sentences(fact.quote, pieces, range(len(pieces)), found))
-    return Said(
-        fact.statement, " ".join(fact.quote[slice(*pieces[at])] for at in told), fact.kind, fact.value, fact.repeat
-    )
 
 
 def _whole_sentences(text: str, pieces: Sequence[tuple[int, int]], its: Sequence[int], found: set[int]) -> set[int]:

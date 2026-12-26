@@ -112,10 +112,17 @@ def test_what_is_left_of_the_quote_goes_with_it():
     assert told("Hello.\nYour operation is on\n14 March\nBye.", fact, its_page=True) == f"Hello.\n{NOT_TOLD}\nBye."
 
 
-def test_another_sentence_of_the_quote_stays():
+def test_another_sentence_of_the_quote_stays_when_the_family_knows_it():
     fact = Said("Nora has an operation", "The guests come on 14 March. Your operation is\non 14 March")
     page = "The guests come on 14 March. Your operation is\non 14 March\nBye."
-    assert told(page, fact, its_page=True) == f"The guests come on 14 March. {NOT_TOLD}\nBye."
+    known = "The guests come on 14 March"
+    assert told(page, fact, known=known, its_page=True) == f"The guests come on 14 March. {NOT_TOLD}\nBye."
+    assert told(page, fact, its_page=True) == f"{NOT_TOLD}\nBye."
+
+
+def test_the_kept_sentence_goes_though_its_statement_names_only_the_other_one():
+    fact = Said("Nora wird im Euromedic operiert", "Euromedic is open till five. Your surgery is near")
+    assert "surgery" not in told("Euromedic is open till five. Your surgery is near. Bye", fact, its_page=True)
 
 
 def test_a_statement_in_another_language_leaves_none_of_the_quote():
