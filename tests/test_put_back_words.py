@@ -7,12 +7,13 @@ import pytest
 
 from helpers import MEMBER, OWNER
 from klepa_core.host.tools import ToolRefused
+from klepa_core.still_says import lost_just_it
 from test_filing_turn import fb, filing_run  # noqa: F401  (fb is a fixture)
 from test_kept_out_of_sight import FACT, MINE, letter, of
 from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture box needs)
 from test_plan_tools import box, rows  # noqa: F401  (a fixture)
 from test_private_leaves_the_thing import BOTH, ONLY_ME, VISIT
-from test_tools import NOW
+from test_tools import NOW, store
 
 WITHOUT = "Dentist, bring the card"
 SET_ANEW = "Name every reminder of it with remind"
@@ -138,6 +139,19 @@ def test_nor_once_it_is_kept_from_them_again(fb, visit, text_back):  # noqa: F81
     with pytest.raises(ToolRefused, match=SET_ANEW):
         call(fb, "plan", {"id": item, "text": VISIT["text"]}, run_id="run-4")
     assert said(fb)[0][0] == WITHOUT
+
+
+def test_an_old_press_does_not_serve_again(fb, visit):  # noqa: F811
+    """They kept it once more since; then a letter has the model put it back."""
+    item, shared = visit
+    back(fb, shared)
+    call(fb, "plan", {"id": item, "text": VISIT["text"]}, run_id="run-2")
+    hide_again(fb, "run-3", 12)
+    fb[0].clock = lambda: NOW + 60
+    call(fb, "plan", {"id": item, "text": WITHOUT}, run_id="run-3")
+    back(fb, shared, "run-4", 13, words="what does the letter say?")
+    with pytest.raises(ToolRefused, match=SET_ANEW):
+        call(fb, "plan", {"id": item, "text": VISIT["text"]}, run_id="run-4")
 
 
 def test_nor_once_it_is_forgotten(fb, visit):  # noqa: F811
@@ -284,6 +298,48 @@ def test_and_its_own_goes(fb, line, less):  # noqa: F811
     item = thing(fb, f"Teeth\n{line}")
     call(fb, "matter", {"id": item, "notes": f"Teeth\n{less}"})
     assert notes(fb) == f"Teeth\n{less}"
+
+
+def kept(core_db, statement, quote, field, value, about="garage"):
+    """The family's fact, hidden or not, by its key."""
+    conn = core_db[1]
+    store(conn, "ev-1", "owner", "letter.pdf")
+    conn.execute(
+        "INSERT INTO entity(id, space_id, type, name, created_at, updated_at) VALUES ('e', 'shared', 'other', ?, 0, 0)",
+        (about,),
+    )
+    conn.execute(
+        "INSERT INTO fact(key, version, space_id, entity_id, statement, field_kind, field_value, source_kind, "
+        "source_evidence_id, source_page, quote, status, derived_under_external, created_by, created_at) "
+        "VALUES ('k', 1, 'shared', 'e', ?, ?, ?, 'record', 'ev-1', 1, ?, 'hidden', 0, 'owner', 0)",
+        (statement, field, value, quote),
+    )
+    return conn
+
+
+PRICE = ("The repair costs 1980 EUR", "Total 1.980,00 EUR", "amount:price", "1980 EUR")
+DAY = ("The appointment is on 2027-01-20", "on 20.01.2027", "date", "2027-01-20")
+VISIT_COSTS = ("The visit costs 50 EUR", "50 EUR", "amount", "50 EUR")
+
+
+@pytest.mark.parametrize(
+    ("fact", "line", "less", "just_it"),
+    [
+        (PRICE, "Garage: repair 1 980 EUR, tyres", "Garage: repair, tyres", True),
+        (PRICE, "Garage: 1.980,00 EUR, tyres", "Garage: tyres", True),
+        (PRICE, "Garage 1980, tyres", "Garage, tyres", True),
+        (PRICE, "Pay 21 980 EUR", "Pay", False),
+        (PRICE, "Pay 11 980 EUR", "Pay 11", False),
+        (DAY, "Dentist on 20.01.2027, card", "Dentist, card", True),
+        (DAY, "Dentist, 20 January 2027", "Dentist", True),
+        (DAY, "Dentist on 20 March", "Dentist on March", False),
+        (DAY, "Pay 20 euro", "Pay euro", False),
+        (VISIT_COSTS, "Give Nora 50 EUR for school", "Give Nora for school", False),
+        (("Tooth: caries", "caries", "diagnosis", "caries"), "Tooth: caries, call", "Tooth, call", True),
+    ],
+)
+def test_however_a_sum_or_a_day_is_written(core_db, fact, line, less, just_it):
+    assert lost_just_it(kept(core_db, *fact), ["k"], line, less) is just_it
 
 
 def test_nor_what_the_message_has_put_back_again(fb):  # noqa: F811

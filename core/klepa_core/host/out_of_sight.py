@@ -330,13 +330,15 @@ def puts_back(box: ToolBox, caller: Caller, item: int, one: str, was: str, text:
     )
     took = box.conn.execute(
         f"{answers} AND e.tool = 'plan' AND json_extract(e.result, '$.id') = ? "
-        "AND json_extract(e.result, ?) IS NOT NULL",
+        "AND json_extract(e.result, ?) IS NOT NULL ORDER BY e.done_at DESC, e.rowid DESC",
         (sender, f"i{item}", f"$.{one_space.WAS}.{TOOK}.{one}"),
     ).fetchall()
     for each in took:
         before, whom = json.loads(each["result"])[one_space.WAS][TOOK][one]
-        if sorted(whom) != sorted(people) or normalize(before) != normalize(text):
+        if normalize(before) != normalize(text):
             continue
+        if sorted(whom) != sorted(people):
+            return False
         back = box.conn.execute(
             f"{answers} AND e.tool = 'forget' AND e.done_at >= ? "
             "AND json_extract(e.result, '$.status') IN ('restored', 'same')",
@@ -347,8 +349,7 @@ def puts_back(box: ToolBox, caller: Caller, item: int, one: str, was: str, text:
             if _asked_back(box, int(row["chat_id"]), int(row["message_id"]), sender)
         ]  # fmt: skip
         known = [str(row["key"]) for row in _rows(box, keys) if _family_has_now(box, row)]
-        if only_without_one_of(box.conn, known, before, was):
-            return True
+        return only_without_one_of(box.conn, known, before, was)  # what was asked for before it last went is over
     return False
 
 

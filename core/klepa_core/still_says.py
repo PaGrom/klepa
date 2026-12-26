@@ -12,7 +12,7 @@ from datetime import date
 
 from .called import called
 from .kept import names_day
-from .knowledge import TELLING_DIGITS, Said, _backs, normalize, of_its_record
+from .knowledge import TELLING_DIGITS, Said, _backs, normalize, numbers_held, of_its_record
 from .locale import common_words, day_glue, little_words, month_words, weekday_words
 from .matters import household_bill, item_visible
 from .originals import stems
@@ -347,62 +347,83 @@ def _of(conn: sqlite3.Connection, keys: Collection[str]) -> list[sqlite3.Row]:
 
 
 def lost_just_it(conn: sqlite3.Connection, keys: Collection[str], before: str, after: str) -> bool:
-    """Whether a line has lost one of these facts and nothing else, for a text a letter may want changed (#1071). A
-    short number may be anything's: "room 12" may go, and not "12 drops", "12 500 euro" or a bare "12". All of the line
-    may have been it."""
-    old, new = (_WORD.findall(normalize(text)) for text in (before, after))
-    stretches = _gone(old, new)
-    return bool(stretches) and any(
-        all(_is_the_fact(old, first, end, row) for first, end in stretches or ()) for row in _of(conn, keys)
+    """Whether a line has lost one of these facts and nothing else, for a text a letter may want changed (#1071). All
+    of the line may have been it."""
+    text = normalize(before)
+    gone = _gone(text, normalize(after))
+    return bool(gone) and any(
+        all(_is_the_fact(text, first, end, row) for first, end in gone or ()) for row in _of(conn, keys)
     )
-
-
-def _is_the_fact(line: Sequence[str], first: int, end: int, row: sqlite3.Row) -> bool:
-    """The words from `first` to before `end` hold the whole value beside a word that names it, and are made of what the
-    fact itself says; no number goes on outside them."""
-    fact, gone = Said(*row[:5]), line[first:end]
-    core = _WORD.findall(normalize(fact.quote if fact.value is None else fact.value))
-    if not core or not any(list(gone[at : at + len(core)]) == core for at in range(len(gone) - len(core) + 1)):
-        return False
-    numbers = {word for word in core if any(ch.isdigit() for ch in word)}
-    outside = [line[at] for at in (first - 1, end) if 0 <= at < len(line)]
-    if numbers and any(ch.isdigit() for word in outside for ch in word):
-        return False  # "12" of "12 500", or of a telephone number
-    names = _beside(fact.quote, numbers) | _beside(fact.statement, numbers) if numbers else naming_words(fact.statement)
-    names |= set(_WORD.findall(normalize((fact.kind or "").partition(":")[2])))
-    rest = [word for word in gone if word not in core]
-    telling = sum(ch.isdigit() for word in core for ch in word) >= TELLING_DIGITS or len(core) > 1
-    if not telling and not any(_same_word(word, name) for word in rest for name in names):
-        return False
-    its = {form for text in (fact.statement, " ".join(names)) for form in _forms(text)} - _forms(row["about"])
-    return all(word in day_glue() or _forms(word) <= its for word in rest)
-
-
-def _gone(old: Sequence[str], new: Sequence[str]) -> list[tuple[int, int]] | None:
-    """The stretches of the old words that the new ones lack, from and to; None when a word is new or moved."""
-    found: list[tuple[int, int]] = []
-    rest = iter(new)
-    ahead = next(rest, None)
-    for at, word in enumerate(old):
-        if word == ahead:
-            ahead = next(rest, None)
-        elif found and found[-1][1] == at:
-            found[-1] = (found[-1][0], at + 1)
-        else:
-            found.append((at, at + 1))
-    return found if ahead is None else None
 
 
 def _only_one_gone(facts: Sequence[sqlite3.Row], before: str, after: str) -> bool:
     """No word is new or moved, something is left, and all that is gone is one of the facts, which the new text does
     not say any more."""
-    old, new = (_WORD.findall(normalize(text)) for text in (before, after))
-    gone = _gone(old, new)
-    return bool(gone and new) and any(
+    text = normalize(before)
+    gone = _gone(text, normalize(after))
+    return bool(gone and _WORD.search(after)) and any(
         not _says(after, Said(*row[:5]), linked=True)
-        and all(_is_the_fact(old, first, end, row) for first, end in gone or ())
+        and all(_is_the_fact(text, first, end, row) for first, end in gone or ())
         for row in facts
     )
+
+
+def _gone(old: str, new: str) -> list[tuple[int, int]] | None:
+    """The stretches of the old text whose words the new one lacks, from and to; None when a word is new or moved."""
+    found: list[tuple[int, int]] = []
+    rest, stood = iter(_WORD.findall(new)), True
+    ahead = next(rest, None)
+    for word in _WORD.finditer(old):
+        if word[0] == ahead:
+            ahead, stood = next(rest, None), True
+            continue
+        found.append((word.start(), word.end()) if stood else (found.pop()[0], word.end()))
+        stood = False
+    return found if ahead is None else None
+
+
+# a number goes on over one mark or space ("12 500", "10:30"), and not over a comma and a space ("room 12, 2nd floor")
+_ON_BEFORE, _ON_AFTER = re.compile(r"\d[\s.,:/-]?$"), re.compile(r"[\s.,:/-]?\d")
+
+
+def _is_the_fact(text: str, first: int, end: int, row: sqlite3.Row) -> bool:
+    """What stands from `first` to `end` is the fact: its whole value, however a sum or a day is written, made of the
+    fact's own words and numbers, but for the name of what it is about. A short number may be anything's, so it goes
+    only beside a word that names it, which its unit does not: "room 12", and not "12 drops", a bare "12" or the 12 of
+    "12 500 euro". A word of its own ("caries") names itself."""
+    fact, gone = Said(*row[:5]), text[first:end]
+    value, dated = fact.quote if fact.value is None else fact.value, (fact.kind or "").startswith("date")
+    digits = sum(ch.isdigit() for ch in value)
+    if digits and fact.value is not None:
+        held = _backs(gone, fact.kind, value)
+    else:  # its words, also in another form of theirs
+        there = _forms(gone)
+        held = _within(value, gone) or (not digits and all(_forms(word) & there for word in _WORD.findall(value)))
+    if not held:
+        return False
+    if digits:
+        goes_on = (gone[0].isdigit() and _ON_BEFORE.search(text[:first])) or (
+            gone[-1].isdigit() and _ON_AFTER.match(text[end:])
+        )
+        day = _iso(value) if dated else None
+        own = f"{value} {fact.statement}" + ("" if day is None else f" {day.day} {day.month} {day.year}")
+        if goes_on or not numbers_held(gone, own):
+            return False
+    figures = set(_figures(normalize(value)).split())
+    units = {word[1] for one in (fact.quote, fact.statement, value) for word in _UNIT.finditer(normalize(one))}
+    what = " ".join(_beside(fact.quote, figures) | _beside(fact.statement, figures))
+    what += f" {normalize((fact.kind or '').partition(':')[2])}"
+    rest = [word for word in _WORD.findall(gone) if not any(ch.isdigit() for ch in word)]
+    names = {word for word in _WORD.findall(what) if word not in units and word not in common_words()}
+    told = digits >= TELLING_DIGITS or (not digits and bool(naming_words(value)))
+    if not told and not any(_same_word(word, name) for word in rest for name in names):
+        return False
+    its = {form for each in (fact.statement, value, what) for form in _forms(each)} - _forms(row["about"])
+    months = month_words().keys() if dated else set()
+    return all(word in day_glue() or word in months or _forms(word) <= its for word in rest)
+
+
+_UNIT = re.compile(r"\d\s?([^\W\d_]+)")
 
 
 def _forms(text: str) -> set[str]:
