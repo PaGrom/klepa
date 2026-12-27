@@ -213,6 +213,7 @@ item = "id"
 ```
 
 - `item` names the argument of a tool that takes an id you gave in `items`. It must be a string. Core adds the account's number to each id that begins a line of your text, and takes it off before your server gets it back.
+- The `${PLUGIN_DATA}` of a further account lives only as long as its link.
 - Every other tool gets an argument `account` from Core when there are several, which your server never sees. So no argument of yours may be called that.
 
 #### What is new
