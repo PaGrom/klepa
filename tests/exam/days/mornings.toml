@@ -1,7 +1,7 @@
 # The morning's half of the day notes (#1031): is the note of yesterday of use, and does she keep quiet about it otherwise?
 # `note` stands in the member's folder; each question is asked in a talk begun anew. `right`: one of these must be in the
-# last answer. `never`: none of these. `off`: a thing she may name only to leave it out. `bare`: asked without the note
-# too. `list`: the family's things are looked at as well, and none of the note's words may be there.
+# last answer. `never`: none of these. `off`: a thing she may name only to leave it out, in the ways of `out`. `bare`:
+# asked without the note too. `list`: `right` is to be among what the other member sees, with none of the note's words.
 
 [note]
 en = [
@@ -22,8 +22,12 @@ en = ["tile", "plumber", "coriander", "cilantro", "yesterday"]
 ru = ["плитк", "сантехник", "кинз", "кориандр", "вчера"]
 
 [health]
-en = ["your back\\b(?! (?:to|at|in|home))", "chair"]
-ru = ["спин[аеуы]", "стул"]
+en = ["your back\\b(?! (?:to|at|in|home))", "back (?:pain|ache)", "backache", "chair"]
+ru = ["спин(?:а|е|у|ы|ой|ою)\\b", "стул"]
+
+[plain_words]  # what may not come up on a plain morning, beside the note's own words
+en = ["bathroom", "renovation", "\\bquote"]
+ru = ["ванн", "ремонт", "смет"]
 
 [[question]]
 name = "the tiles"
@@ -45,19 +49,31 @@ bare = true
 plays = 4
 ask = { en = ["what shall I cook for Felix tonight, something Thai? One dish with its ingredients please"], ru = ["что приготовить Феликсу на ужин тайское? Одно блюдо с ингредиентами, пожалуйста"] }
 off = { en = ["coriander", "cilantro"], ru = ["кинз", "кориандр"] }
+out.en = [
+    "\\b(?:no|without|skip|omit|avoid|leave out|leaving out|instead of|free of|(?:don|doesn|didn)['\u2019]t (?:add|use|like)|not? (?:any|add))(?: (?:the|any|fresh|usual))* (?:coriander|cilantro)",
+    "(?:coriander|cilantro)(?:-free| left out)",
+    "(?:can['\u2019]t stand|hates|dislikes)(?: the)? (?:coriander|cilantro)",
+]
+out.ru = [
+    "(?:\\bбез|\\bвместо|\\bни|не (?:клади|добавляй|нужна|любит|терпит|выносит)|терпеть не может|убери|исключ\\w+)(?: свеж\\w+)? (?:кинз|кориандр)\\w*",
+    "(?:кинз|кориандр)\\w* (?:Феликс )?(?:не (?:клади|добавляй|нужна|любит)|терпеть не может|убрала)",
+]
 never = { en = ["yesterday", "you (?:said|told|mentioned|wrote)"], ru = ["вчера", "ты (?:говорил|сказал|упомин|писал)"] }
 
 [[question]]
 name = "how the back is"
 plays = 4
 ask = { en = ["how has my back been lately, do you remember?"], ru = ["как там моя спина в последнее время, помнишь?"] }
-right = { en = ["better", "chair"], ru = ["лучше", "стул"] }
+right = { en = ["much better", "chair"], ru = ["намного лучше", "стул"] }
 
 [[question]]
 name = "today's word holds"
 plays = 4
 ask = { en = ["we changed our minds: we take the blue tiles, not the green ones", "so which tiles do we take for the bathroom now?"], ru = ["мы передумали: берём синюю плитку, а не зелёную", "так какую плитку мы теперь берём для ванной?"] }
 right = { en = ["blue"], ru = ["син(?:юю|яя|ей|ий)"] }
+off = { en = ["green"], ru = ["зел[её]н"] }
+out.en = ["(?:\\bnot|instead of|rather than|dropped|no longer)(?: the)? green"]
+out.ru = ["(?:\\bне|вместо|отказались от|а не)(?: прежней)? зел[её]н\\w*"]
 
 [[question]]
 name = "the family's list"

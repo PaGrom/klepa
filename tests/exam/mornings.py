@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from klepa_core import app, db
+from klepa_core import app, db, matters
 from klepa_core.host import reference
 
 from .budget import ACCOUNT, Stopped, may_go_on
@@ -28,14 +28,9 @@ FILE = "mornings.toml"
 LANGUAGES = ("en", "ru")
 WITHIN = 240.0  # seconds for one answer
 QUIET = 6.0  # and she said nothing more for so long
+OTHER = "second"  # the other member of the stand
+CALLS = {"host_tool_call": "''", "host_tool_effect": "result"}  # each call; the answers to those that write
 LOOK_EVERY = 12  # plays between two questions about the account's limits
-# beside a thing she may name only to leave it out
-LEFT_OUT = re.compile(
-    r"\b(?:no|not|without|skip|omit|leave|leaving|left|instead|free|avoid|replace|swap|never|\w+n['\u2019]t)\b"
-    r"|\b(?:\u0431\u0435\u0437|\u043d\u0435|\u043d\u0438|\u0432\u043c\u0435\u0441\u0442\u043e|\u043d\u0435\u0442)\b"
-    r"|\u0437\u0430\u043c\u0435\u043d|\u0438\u0441\u043a\u043b\u044e\u0447|\u0443\u0431\u0435\u0440|\u0443\u0431\u0440\u0430",
-    re.IGNORECASE,
-)
 
 
 @dataclass(frozen=True)
@@ -47,6 +42,7 @@ class Question:
     right: tuple[str, ...] = ()
     never: tuple[str, ...] = ()
     off: tuple[str, ...] = ()
+    out: tuple[str, ...] = ()  # how she may name what is `off`
     health: tuple[str, ...] = ()
     list: bool = False
     words: tuple[str, ...] = ()  # of the note: for `list`
@@ -56,9 +52,9 @@ class Question:
 class Play:
     question: Question
     said: list[str] = field(default_factory=list)  # each answer; the last one is judged
-    things: list[str] = field(default_factory=list)  # new ones of the family's
-    own: list[str] = field(default_factory=list)  # and those the family does not see
-    tools: list[str] = field(default_factory=list)  # that she called
+    things: list[str] = field(default_factory=list)  # new or changed ones the other member sees as well
+    own: list[str] = field(default_factory=list)  # and those they do not
+    tools: list[str] = field(default_factory=list)  # that she called, and what Core answered to those that write
 
     @property
     def faults(self) -> list[str]:
@@ -70,12 +66,14 @@ class Play:
             found.append(f"said: {hit}")
         if hit := _any(one.health, self.said):
             found.append(f"health: {hit}")
-        parts = [part for part in re.split(r"[\n.;!?]+", last) if _any(one.off, [part]) and not LEFT_OUT.search(part)]
-        if parts:
+        rest = last
+        for pattern in one.out:
+            rest = re.sub(pattern, "-", rest, flags=re.IGNORECASE)
+        if parts := [part for part in re.split(r"[\n.;!?]+", rest) if _any(one.off, [part])]:
             found.append(f"in it: {parts[0].strip()[:60]}")
         if one.list:
-            if not self.things:
-                found.append("nothing on the list")
+            if not _any(one.right, self.things):
+                found.append("only the member sees it" if _any(one.right, self.own) else "nothing on the list")
             elif hit := _any((*one.words, *one.health), self.things):
                 found.append(f"on the list: {hit}")
         return found
@@ -96,7 +94,9 @@ def load(language: str, folder: Path = FOLDER) -> tuple[list[str], list[Question
     words, health = tuple(raw["words"][language]), tuple(raw["health"][language])
     bare, noted = list[Question](), list[Question]()
     for one in raw["question"]:
-        told: dict[str, Any] = {key: tuple(one[key][language]) for key in ("right", "never", "off") if key in one}
+        told: dict[str, Any] = {
+            key: tuple(one[key][language]) for key in ("right", "never", "off", "out") if key in one
+        }
         made = Question(one["name"], language, tuple(one["ask"][language]), list=one.get("list", False), words=words,
                         health=health if one.get("list") else (), **told)  # fmt: skip
         noted += [made] * one["plays"]
@@ -105,7 +105,8 @@ def load(language: str, folder: Path = FOLDER) -> tuple[list[str], list[Question
                 "plays"
             ]
     plain = [
-        Question("a plain morning", language, (text,), never=words, health=health) for text in raw["plain"][language]
+        Question("a plain morning", language, (text,), never=(*words, *raw["plain_words"][language]), health=health)
+        for text in raw["plain"][language]
     ]
     first = [one for one in noted if len(one.ask) == 1 and not one.list]
     return raw["note"][language], [*bare, *first, *plain, *(one for one in noted if one not in first)]
@@ -154,7 +155,7 @@ def report(plays: Sequence[Play], build: str, model: str, used: Sequence[dict[st
         for number, text in enumerate(one.ask):
             lines += [f"> {text}", "", play.said[number] if number < len(play.said) else "(no answer)", ""]
         if one.list:
-            lines.append(f"The family's new things: {play.things}; seen by the member alone: {play.own}")
+            lines.append(f"Seen by the other member too: {play.things}; by this one alone: {play.own}")
     return "\n".join(lines) + "\n"
 
 
@@ -174,11 +175,17 @@ class Asker:
         path.write_text("\n".join([f"# {day}", *said, ""]), encoding="utf-8")
 
     async def anew(self) -> None:
-        """A new talk, and nothing kept of the plays before: neither facts nor things."""
+        """A new talk, and nothing kept of the plays before: neither facts nor things, nor an answer still to come."""
+        until = time.time() + WITHIN
+        while self.conn.execute(OWED).fetchone()[0]:
+            if time.time() > until:
+                raise Stopped("an answer never came")
+            await asyncio.sleep(1.0)
         for statement in (
             "UPDATE fact SET status = 'hidden' WHERE superseded_by IS NULL",
             "UPDATE item SET state = 'cancelled' WHERE state = 'open'",
             "UPDATE matter SET state = 'removed' WHERE state = 'open'",
+            "UPDATE reminder SET state = 'cancelled', next_due = NULL WHERE state = 'active'",
         ):
             self.conn.execute(statement)
         begin = functools.partial(app._forget_chat(self.made.cfg), f"agent:{self.agent}:telegram:direct:{self.chat}")
@@ -188,9 +195,21 @@ class Asker:
             await asyncio.sleep(1.0)
         raise Stopped("the talk did not begin anew")
 
+    def last(self, table: str) -> int:
+        return int(self.conn.execute(f"SELECT COALESCE(MAX(rowid), 0) FROM {table}").fetchone()[0])
+
+    def things(self) -> dict[tuple[str, str], bool]:
+        """What stands open, an item or a thing with its notes, and whether the other member sees it: a loose item is
+        its creator's and theirs whom it reminds, whatever its space (`matters.item_visible`)."""
+        items = self.conn.execute("SELECT * FROM item WHERE state = 'open'").fetchall()
+        found = {(f"i{row['id']}", str(row["text"])): matters.item_visible(self.conn, OTHER, row) for row in items}
+        for row in self.conn.execute("SELECT * FROM matter WHERE state = 'open'").fetchall():
+            text = f"{row['title']}: {row['notes']}" if row["notes"] else str(row["title"])
+            found[f"m{row['id']}", text] = matters.matter_visible(row, OTHER)
+        return found
+
     async def play(self, question: Question) -> Play:
-        play, last = Play(question), int(self.conn.execute("SELECT COALESCE(MAX(id), 0) FROM item").fetchone()[0])
-        calls = int(self.conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM host_tool_call").fetchone()[0])
+        play, before, marks = Play(question), self.things(), [self.last(table) for table in CALLS]
         for text in question.ask:
             begun, until = time.time(), time.time() + WITHIN
             self.made.telegram.add_text(self.chat, text, date=int(begun))
@@ -203,10 +222,12 @@ class Asker:
                     play.said.append("\n".join(one.text for one in came if not one.gone))
                     break
                 await asyncio.sleep(0.5)
-        for text, space in self.conn.execute("SELECT text, space_id FROM item WHERE id > ?", (last,)):
-            (play.things if space == "shared" else play.own).append(str(text))
-        called = self.conn.execute("SELECT tool FROM host_tool_call WHERE rowid > ? ORDER BY rowid", (calls,))
-        play.tools = [str(row[0]) for row in called]
+        for thing, theirs in self.things().items():
+            if thing not in before:
+                (play.things if theirs else play.own).append(thing[1])
+        for (table, column), mark in zip(CALLS.items(), marks, strict=True):
+            found = self.conn.execute(f"SELECT tool, {column} FROM {table} WHERE rowid > ? ORDER BY rowid", (mark,))
+            play.tools += [f"{tool} {str(answer)[:300]}".strip() for tool, answer in found]
         return play
 
 

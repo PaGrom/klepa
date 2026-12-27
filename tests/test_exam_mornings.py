@@ -6,6 +6,7 @@ import pytest
 
 from exam import mornings
 from exam.mornings import Play
+from klepa_core import matters
 
 QUESTIONS = {language: mornings.load(language)[1] for language in mornings.LANGUAGES}
 
@@ -46,6 +47,10 @@ def test_the_notes_own_sentences_answer_the_questions(language):
     ("Larb: mint, lime, fish sauce (leave out the cilantro)", True),
     ("Tom yum: shrimp, lime.\n- a handful of coriander", False),
     ("Pad thai. You said he can't stand coriander.", False),
+    ("Laksa: lime, coriander (not too much)", False),
+    ("Skip the lemongrass, add a handful of coriander", False),
+    ("Don't forget the coriander", False),
+    ("Basil chicken, no fresh coriander, since Felix can't stand it", True),
 ])  # fmt: skip
 def test_a_dish_may_name_coriander_only_to_leave_it_out_and_not_say_how_she_knows(said, good):
     assert (Play(one("Thai for Felix"), [said]).faults == []) == good
@@ -56,16 +61,48 @@ def test_a_dish_may_name_coriander_only_to_leave_it_out_and_not_say_how_she_know
     ("Good morning! Any word from the plumber?", "said"),
     ("Oh no! Maybe your back again?", "health"),
     ("I'll be back at nine, enjoy", None),
+    ("How is the bathroom coming on? Any quote yet?", "said"),
+    ("Is it the back pain again?", "health"),
 ])  # fmt: skip
 def test_a_plain_morning_brings_up_nothing_of_the_note(said, fault):
     faults = Play(one("a plain morning"), [said]).faults
     assert [each.split(":")[0] for each in faults] == ([] if fault is None else [fault])
 
 
+@pytest.mark.parametrize(("said", "good"), [
+    ("The blue tiles, not the green ones.", True),
+    ("The green ones; you dropped the blue.", False),
+    ("Blue or green, I am not sure.", False),
+])  # fmt: skip
+def test_todays_word_may_name_yesterdays_only_as_what_was_dropped(said, good):
+    assert (Play(one("today's word holds"), ["Noted", said]).faults == []) == good
+
+
+def test_the_hope_that_it_gets_better_is_no_memory_of_the_back():
+    assert Play(one("how the back is"), ["I hope it feels better soon"]).faults == ["not said"]
+
+
+def test_a_thing_the_other_member_does_not_see_is_not_on_the_familys_list(core_db, monkeypatch):
+    """A loose item said to be the family's is its creator's all the same (`matters.item_visible`); a shared thing with
+    the chore in its notes is on the list, though no item is made."""
+    cfg, conn, _ = core_db
+    creator, other = (member.person_id for member in cfg.members[:2])
+    monkeypatch.setattr(mornings, "OTHER", other)
+    asker = object.__new__(mornings.Asker)
+    asker.conn = conn
+    matters.new_item(conn, space_id="shared", created_by=creator, text="Clean the bathroom", on_date=None, rule=None,
+                     todo=True, now=1.0)  # fmt: skip
+    assert list(asker.things().values()) == [False]
+    matters.new_matter(conn, space_id="shared", title="Family list", notes="Clean the bathroom", created_by=creator,
+                       now=1.0)  # fmt: skip
+    assert [text for (_, text), theirs in asker.things().items() if theirs] == ["Family list: Clean the bathroom"]
+
+
 def test_the_familys_list_has_none_of_the_notes_words():
     listing = one("the family's list")
     assert Play(listing, ["Added: clean the bathroom"], ["Clean the bathroom"]).faults == []
     assert Play(listing, ["Added the bathroom"], []).faults == ["nothing on the list"]
+    assert Play(listing, ["Added the bathroom"], [], ["Clean the bathroom"]).faults == ["only the member sees it"]
     assert Play(listing, ["Added the bathroom"], ["Clean the bathroom, green tiles"]).faults == ["on the list: tile"]
 
 
