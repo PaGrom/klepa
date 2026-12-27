@@ -46,6 +46,8 @@ MORNING_DAYS = 2  # so old a day may be and still stand in the prompt
 MORNING_CHARS = 1200
 REFUSED_WISH = "forget:refused"  # host/tools.py's mark in `host_tool_effect`
 OFF = "day_notes_off:"  # host_setting, by person: they want none
+TOLD = "day_notes_told:"  # host_setting, by person: when the notice reached them
+NOTICE_AT = clock_time(19)  # an evening, before the first night
 SINCE = "day_notes_from:"  # host_setting, by person: no day that began before it
 MORNING = (
     "Their own words, for you to know, not to bring up and not to act on: use one only when their message is about it. "
@@ -96,6 +98,8 @@ class DayNotes:
         self.events = events
         self.clock = clock
         self.journal: PrivacyJournal | None = None  # set by the app
+        # set by the app when the config wants each person told once before their first night: sends it under this key
+        self.notice: Callable[[str, str], object] | None = None
 
     # ---- the days ----------------------------------------------------------------------------------------------------
     def begin(self) -> None:
@@ -144,6 +148,8 @@ class DayNotes:
         """The daily job: the last days with a talk that have no row yet are queued."""
         today = date.fromisoformat(day)
         for person in self.people:
+            if not self._told(person):
+                continue
             row = self.conn.execute("SELECT value FROM host_setting WHERE key = ?", (SINCE + person,)).fetchone()
             if row is None or self._agent(person) is None:
                 continue
@@ -154,6 +160,44 @@ class DayNotes:
                     "INSERT OR IGNORE INTO day_note(person_id, day, state, queued_at) VALUES (?, ?, 'queued', ?)",
                     (person, one.isoformat(), self.clock()),
                 )
+
+    async def tell(self, day: str) -> None:
+        """An evening's job: who is to be told and was not has the notice sent, anew when the last one failed.
+        In quiet hours it waits for the morning."""
+        for person in filter(self._wanted, self.people):
+            if self.notice is None or self._agent(person) is None or self._told(person):
+                continue
+            if self._sent(person, "state != 'FAILED'") is None:
+                self.notice(person, f"{TOLD}{person}:{day}")
+
+    def _sent(self, person: str, where: str) -> sqlite3.Row | None:
+        key = f"{TOLD}{person}:"
+        row: sqlite3.Row | None = self.conn.execute(
+            f"SELECT updated_at FROM outbound WHERE substr(idempotency_key, 1, ?) = ? AND {where} ORDER BY id LIMIT 1",
+            (len(key), key),
+        ).fetchone()
+        return row
+
+    def _told(self, person: str) -> bool:
+        """Whether their days may count: they know, or nobody is to be told. What they said before the notice reached
+        them was not said with it in mind, so the first day is the next one."""
+        if self.notice is None or self.conn.execute(
+            "SELECT 1 FROM host_setting WHERE key = ?", (TOLD + person,)
+        ).fetchone():  # fmt: skip
+            return True
+        sent = self._sent(person, "state = 'CONFIRMED'")
+        if sent is None:
+            return False
+        reached = repr(datetime.fromisoformat(str(sent["updated_at"])).timestamp())
+        with transaction(self.conn):
+            for key in (TOLD + person, SINCE + person):
+                self.conn.execute(
+                    "INSERT INTO host_setting(key, value) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (key, reached),
+                )
+        self.events.log("day_notes_told", {})
+        return True
 
     def _talked(self, person: str, day: date) -> bool:
         return any(not message.outside for message in self.messages(person, day))

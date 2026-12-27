@@ -985,7 +985,7 @@ def _unchanged(path: Path, before: tuple[int, int, int] | None) -> bool:
     return _state(path) == before
 
 
-def _morning(at: float, quiet: tuple[clock_time, clock_time], zone: ZoneInfo) -> float | None:
+def after_quiet(at: float, quiet: tuple[clock_time, clock_time], zone: ZoneInfo) -> float | None:
     """The end of quiet hours, when it is in them."""
     now = datetime.fromtimestamp(at, zone)
     return quiet_end(now, quiet, zone).timestamp() if in_quiet_hours(now, quiet, zone) else None
@@ -1013,7 +1013,7 @@ class Question:
         chat = self.chats.get(str(thing["asker"]))
         if chat is None:
             return False
-        later = _morning(now, self.quiet, self.zone)
+        later = after_quiet(now, self.quiet, self.zone)
         when = datetime.fromtimestamp(float(thing["created_at"]), self.zone).strftime("%d.%m %H:%M")
         key, token = f"{FORGET_ACTION}{thing['id']}:{int(now)}", secrets.token_hex(16)
         button = {"text": self.label.format(lines=lines), "callback_data": callback_data(token)}
@@ -1061,6 +1061,6 @@ def unsure(
         if chat is None:
             return
         now = clock()
-        outbox.enqueue_text(f"forget_unsure:{item}:{int(now)}", chat, text, not_before=_morning(now, quiet, zone))
+        outbox.enqueue_text(f"forget_unsure:{item}:{int(now)}", chat, text, not_before=after_quiet(now, quiet, zone))
 
     return tell

@@ -71,6 +71,8 @@ conversation_reset = "Nisam stigla da odgovorim na ovu poruku, pa sam naš razgo
 skipped = "Nije me bilo duže od jednog dana, pa na tvoje starije poruke nisam odgovorila. Ako je nešto još važno, piši mi, molim te, ponovo."
 original_failed = "Nisam uspela da pošaljem fajl {name}. Zamoli me ponovo malo kasnije, molim te."
 forget_unsure = "O tvojoj molbi da nešto zaboravim: možda nisam sve uklonila iz svojih beleški, pa se to još može pojaviti."
+# told once, before the first night, only with reader.day_notes_notice on (#1031); the owner has the last word on it
+day_notes_notice = "Od noćas ću zapisivati do četiri rečenice dnevno od onoga što mi kažeš, od reči do reči, da ih znam i sutradan. Koristi ih samo tvoja Klepa, a čuvaju se na porodičnom Macu. Kao i sve što mi pišeš, vidi ih model na kojem radim. Ako kažeš „zaboravi to“, izbrisaću. Ako kažeš „ne vodi beleške o meni“, prestajem."
 forget_many = "Tvoja molba od {when} da nešto zaboravim: u mojim beleškama o tome ima mnogo redova: {lines}. Da ih sve uklonim? Ako ne pritisneš u roku od jednog dana, ostaju, pa se to još može pojaviti."
 forget_many_button = "Ukloni sve ({lines})"
 interim_listening = "🎧 slušam…"
