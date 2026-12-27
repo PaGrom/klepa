@@ -501,9 +501,9 @@ def _same_number(part: str, number: _Number, one: _Unsaid, about_it: bool, *, on
 def _leads(word: re.Match[str]) -> bool:
     """A small word of one or two letters that leads to a number, not a name ("Dr Li") nor a thing ("bring ID to"); the
     "no" of "no. 7" is not a "not"."""
-    low = word[0]
-    small = low.isalpha() and low.islower() and len(low) < 3
-    return small and (low not in own_words("not") or word.string[word.end() :][:1] == ".")
+    low, short = normalize(word[0]), word.string[word.end() :][:1] == "."
+    small = low.isalpha() and (word[0].islower() or short) and len(low) < 3
+    return small and (low not in own_words("not") or short)
 
 
 def _with_its_names(words: Sequence[re.Match[str]], start: int, end: int, one: _Unsaid) -> tuple[int, int]:
@@ -614,7 +614,9 @@ def _hangs_on(part: str, denied: bool) -> bool:
     if first is None or _says_something(part[first.end() :]):
         return False
     low = normalize(first[0])
-    return low in own_words("or") or (denied and low not in day_glue() and not kinds_of(low))
+    return low in own_words("or") or (
+        denied and low not in day_glue() and not kinds_of(low) and not _says_something(part)
+    )
 
 
 def _says_something(text: str) -> bool:
