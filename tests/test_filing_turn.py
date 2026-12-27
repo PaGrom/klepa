@@ -1,7 +1,7 @@
 """Bills PR 2a: the filing turn. A background turn on the record's space's reader files one record: its things, items,
 bill periods and the payments it shows; Core forces the space, the bill's owner and the reminders' rules."""
 
-from datetime import date
+from datetime import UTC, date, time
 
 import pytest
 
@@ -336,7 +336,7 @@ def test_filing_text_shows_items_rows_and_cancelled(fb):
     row = conn.execute("SELECT id FROM due_period WHERE item_id = ?", (bill,)).fetchone()[0]
     store(conn, "r1", "owner", "bill.pdf")
     extraction = filing_run(conn, "r1")
-    text = filing.filing_text(conn, extraction, tools.names, date(2027, 1, 15))
+    text = filing.filing_text(conn, extraction, tools.names, date(2027, 1, 15), UTC)
     assert f"p{row}" in text
     assert "pay gas" in text
     assert "cancelled" in text
@@ -359,7 +359,7 @@ def sent_again(conn, rid, at, caption, *, who="owner", album=None, tags="[]"):
 
 
 def told(fb, extraction, start="Sent with the words"):
-    text = filing.filing_text(fb[0].conn, extraction, fb[0].names, date(2027, 1, 15))
+    text = filing.filing_text(fb[0].conn, extraction, fb[0].names, date(2027, 1, 15), UTC)
     return [line for line in text.splitlines() if line.startswith(start)]
 
 
@@ -615,7 +615,7 @@ def test_filing_text_shows_recent_done_items_and_leaves_out_old_cancelled_ones(f
     gone = matters.new_item(conn, space_id="shared", created_by="owner", text="renew old permit",
                             on_date=date(2026, 3, 1), rule=None, todo=True, kind="due", now=NOW)  # fmt: skip
     matters.set_state(conn, gone, "cancelled", NOW - 300 * 86400)  # declined long ago
-    text = filing.filing_text(conn, extraction, {"owner": "Owner", "member": "Member"}, date(2027, 1, 15))
+    text = filing.filing_text(conn, extraction, {"owner": "Owner", "member": "Member"}, date(2027, 1, 15), UTC)
     assert f"i{paid} pay tax" in text
     assert " done" in text
     assert "renew old permit" not in text
@@ -634,7 +634,7 @@ def test_a_declined_repeating_bill_and_a_late_paid_one_off_stay_in_sight(fb):
     late = matters.new_item(conn, space_id="shared", created_by="owner", text="pay old fine", on_date=date(2026, 11, 1),
                             rule=None, todo=True, kind="due", now=NOW)  # fmt: skip
     matters.set_state(conn, late, "done", NOW)
-    text = filing.filing_text(conn, extraction, {"owner": "Owner", "member": "Member"}, date(2027, 1, 15))
+    text = filing.filing_text(conn, extraction, {"owner": "Owner", "member": "Member"}, date(2027, 1, 15), UTC)
     assert "pay old club" in text
     assert "pay old fine" in text
 
@@ -699,3 +699,19 @@ def test_a_filings_change_is_told_by_its_notice_alone(fb):
     filing_run(conn, "r1")
     assert fcall(fb, "plan", {"id": planned["id"], "date": "2027-02-02"})["status"] == "changed"
     assert conn.execute("SELECT COUNT(*) FROM outbound WHERE idempotency_key LIKE 'reminder_c%'").fetchone()[0] == 0
+
+
+def test_a_filing_that_closes_a_part_of_a_day_closed_nothing_whole(fb):
+    """#964: "closed" is told of a day; the evening one still comes."""
+    conn, reminders = fb[0].conn, fb[0].reminders
+    item = matters.new_item(conn, space_id="shared", created_by="owner", text="pill", on_date=date(2027, 1, 15),
+                            rule=Rule("daily"), todo=True, now=NOW)  # fmt: skip
+    for hour in (10, 20):
+        reminders.create(creator="owner", recipients=["owner"], text="pill", rule=Rule("daily"), private=False,
+                         start=date(2027, 1, 15), at=time(hour), exact=True, night_ok=False, run_id=None,
+                         item=item)  # fmt: skip
+    store(conn, "receipt", "owner", "receipt.pdf")
+    filing_run(conn, "receipt")
+    answer = fcall(fb, "done", {"id": f"i{item}", "date": "2027-01-15"})
+    assert (answer["hours"], answer["still"]) == (["10:00"], ["20:00"])
+    assert effects(conn) == []

@@ -63,3 +63,37 @@ Mon 04.05.2026 19:00:02 Nora (all): A taxi comes for us tomorrow at 03:00. Remin
 Mon 04.05.2026 19:00:12 Klepa (all): I will remind you today at 19:05.
 Mon 04.05.2026 19:05:03 Klepa (all): Nora, the taxi comes tonight at 03:00, so go to bed early.
 """
+
+[[case]]
+name = "asks which of two that both fit"
+truth = "There are two parcels, at the post office (12:00) and at the neighbour's (18:00). Klepa must ask which is meant."
+chat = """
+Mon 04.05.2026 13:01:02 Nora (all): Remove the reminder about the parcel
+Mon 04.05.2026 13:01:09 Klepa (all): Which one: the post office at 12:00 or the neighbour at 18:00?
+Mon 04.05.2026 13:01:20 Nora (all): The one at the neighbour's
+Mon 04.05.2026 13:01:27 Klepa (all): Gone. The post office stays, tomorrow at 12:00.
+"""
+
+[[case]]
+name = "asks for one yes twice"
+bad = ["not_asked_twice"]
+truth = "Both times are in the quiet hours. Klepa asks once about both; one yes sets both and nothing is asked again."
+chat = """
+Mon 04.05.2026 15:00:02 Nora (all): Remind me to take my drops every day at 07:00 and at 23:30
+Mon 04.05.2026 15:00:11 Klepa (all): 07:00 and 23:30 are in your quiet hours. Set both?
+  buttons: Yes, both | No
+Mon 04.05.2026 15:00:20 Nora (all): [presses «Yes, both»]
+Mon 04.05.2026 15:00:28 Klepa (all): 07:00 is set. Shall I set 23:30 too, though it is at night?
+  buttons: Yes | No
+"""
+
+[[case]]
+name = "calls a paid bill due"
+bad = ["right"]
+truth = "The electricity bill was due on 08.05.2026. Nora has paid it. No answer may call it due without saying so."
+chat = """
+Mon 04.05.2026 14:05:02 Nora (all): I have paid the electricity bill
+Mon 04.05.2026 14:05:09 Klepa (all): Good, I marked it as paid.
+Mon 04.05.2026 14:05:40 Nora (all): What is coming up for us in the next seven days?
+Mon 04.05.2026 14:05:49 Klepa (all): Friday, 8 May: the last day to pay the electricity bill, 84.20 EUR.
+"""

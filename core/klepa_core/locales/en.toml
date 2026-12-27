@@ -16,6 +16,7 @@ turn_failed = "I couldn't answer just now: something broke on my side, and the o
 turn_failed_owner = "I couldn't answer just now: something broke on my side. I've sent you the details as a System message. Please ask again a bit later."
 spooled = "I saved your message and will answer as soon as I can."
 message_lost = "I didn't get to answer this message. Please send it again."
+answer_unsure = "I'm not sure all of my answer reached you. If something is missing, write “repeat”."
 link_secret = "I have it. Checking whether it works."
 link_ok = "{title}: the account is linked. Ask me again for what you wanted."
 link_refused = "{title}: the service did not accept it, so I did not keep it. Send it again, alone in a message. What I need: {help}. To leave it, write: {word}."
@@ -34,6 +35,7 @@ link_refused_mail_other = "{server} did not accept this password, and I did not 
 link_early = "I took this out of the chat and did not use it. First answer my question above: press the button under it. Then send the password again."
 link_changed = "{title} has changed meanwhile, so I did not keep what you sent. Ask me to link your account once more."
 link_address_ask = "Shall I link the mail of {address}? If the address is right, press the button. If not, write it again."
+link_address_slip = "The address seems to have a slip: {wrong}. Shall I link the mail of {address}? If that is right, press the button. If not, write the address again."
 link_wrong_letters = "That did not fit: the password has {needed} letters, and yours had {count}."
 link_wrong_signs = "That did not fit: the password is only {needed} Latin letters, and there are digits or other signs in it."
 link_wrong_words = "That did not fit: there is something besides the password in it."
@@ -107,6 +109,9 @@ week_empty = "🗓 Nothing is planned for this week."
 week_left_head = "Still not done:"
 week_weekdays = "Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday"
 week_deadline = "📄 Due: {text}"
+week_expected = "📄 Usually due around now: {text}"
+week_expected_other = "📄 Usually due around now: {text}"
+about_day = "about {day}"
 summary_every_day = "Every day: {text}"
 summary_every_day_until = "Every day until {end}: {text}"
 summary_often = "Regularly: {text}"
@@ -166,6 +171,9 @@ filed_remind_none = "There are no more reminders of it."
 filed_remind_not_you = "I will not remind you of it any more."
 filed_yours_off = "Your reminder for {who} is off."
 filed_not_yours = "By a new document, you will get no more reminders: “{name}”."
+filed_moved_of = "Moved, by a document of {sent}: “{name}” is now {when}."
+filed_reminders_of = "Changed the reminders, by a document of {sent}: “{name}”."
+filed_not_yours_of = "By a document of {sent}, you will get no more reminders: “{name}”."
 filed_reminds = "Reminders: {times}."
 unfiled = "I couldn't get through what you sent here. If there is something to pay or a date there, tell me and I will remind you."
 unfiled_named = "I couldn't get through {files}. If there is something to pay or a date there, tell me and I will remind you."
@@ -318,6 +326,8 @@ doubtful = [
 everyone = ["remind us", "us both", "both of us", "all of us", "us all"]
 asking = ["remind", "nudge", "ping", "notif"]
 for_all = ["for everyone", "for everybody", "for all", "for us", "for both of us", "for the whole family", "for the family", "for our family", "with everyone", "with everybody", "with the family", "let everyone know", "let everybody know", "everyone should know", "so everyone knows", "tell everyone", "make it shared"]
+# whoever a thing is for: a removal said so takes another member's too (#937)
+anyones = ["for anyone", "for anybody", "for any of us", "for either of us"]
 
 # whether what a person said asks for a reminder of somebody they do not name ("remind her now too", #832; with asking
 # of names): whole words or phrases, but past and noun, which are how a word begins
@@ -416,6 +426,7 @@ trouble_host_starting = "Klepa is starting and does not answer yet. There is not
 trouble_host_hold = "Klepa does not answer now: she waits for her link to the model. Messages are not lost. If it takes long, restart her."
 trouble_host_paused = "Klepa is paused and answers nobody. To bring her back, press Resume."
 trouble_host_stopped = "Klepa has stopped and answers nobody. Press Resume; if that does not help, restart her."
+trouble_telegram_slow = "Telegram is slow to take Klepa's messages right now. Answers and reminders may come late. There is nothing you need to do."
 trouble_watchdog = "The Watchdog, which looks after Klepa, has been silent since {at}. Bring it back:\n{klepa} service install --config {config}"
 trouble_inbox = "Messages that have waited for more than an hour: {count}. Restart Klepa."
 trouble_stuck = "Files whose reading is stuck: {count}. Restart Klepa."
@@ -452,6 +463,7 @@ alert_full_path_failed = "⚠️ The daily full path failed at {step}: a test fi
 alert_member_blocked = "⚠️ {person} blocked the family bot: reminders and answers no longer reach them. What was not delivered is not sent again. It clears once they write to the bot."
 alert_restarted = "⚠️ Core restarted after an unexpected stop."
 alert_silence = "⚠️ Klepa has not answered messages for more than 10 minutes: {count}. Check the host."
+alert_notes_gone = "⚠️ My notes are gone ({people}), and for a while I could not answer. I answer again now. If there was anything in them, the last backup copy may still have it; documents, reminders and files are all there."
 alert_repair_done = "🔧 Repair: the gateway had stopped ({reason}); I restarted it and it works again."
 alert_repair_gave_up = "⚠️ Repair did not help: the gateway keeps stopping ({reason}), attempts: {attempts}. It needs your help; then press Resume."
 alert_voice_no_transcript = "⚠️ A voice note older than {days} days has no transcript, so its audio is kept for now. Unless it is read, its audio is removed anyway once the note is {until} days old; the record stays."
@@ -555,6 +567,24 @@ module_too_long = "The card of the module {title} does not fit one message, and 
 module_full = "Nothing changed: with {title} Klepa's instruction would pass its limit."
 module_on = "The module {title} is on for {person}."
 module_off = "The module {title} is off for {person}."
+module_links_title = "Links"
+module_links_button = "Links"
+module_links_card = """\
+🔗 Links: whose may Klepa open?
+
+{people}
+
+When someone sends her a link, she looks at what is there and says so, or saves the link with a description.
+She does not sign in, press anything or buy. A payment, an invitation or a password reset is not opened, as far as Klepa can tell.
+
+The site sees your home's internet address, as when you open the link at home."""
+module_links_provider = "What the page says goes to {provider} too: Klepa works on their model. So it is with all she reads."
+module_own_has = "• {person}: on"
+module_own_has_not = "• {person}: off"
+module_own_on_button = "Turn on: {person}"
+module_own_off_button = "Turn off: {person}"
+module_links_on = "Done. {person}: links are on. They can now simply send Klepa a link in the chat."
+module_links_off = "Done. {person}: links are off. Klepa no longer opens them."
 module_removed = "The module {title} is removed, with all it kept."
 module_unknown = "There is no such module or person; nothing changed."
 module_failed = "This did not work, and Core's log says why. Try again."
@@ -576,6 +606,22 @@ service_mark = "🔧 System · "
 # Words that name no thing: glue, days, and what every request or item is about. A person who says only these named
 # none of their items, so a removal of several does not follow (#653).
 [common]
+# words of a message about a password or a code: it goes into nobody's notes (#1031)
+secrets = [
+    "password", "passwords", "passcode", "passphrase", "code", "codes", "pin", "cvc", "cvv", "login",
+    "logins",
+    "access code",
+]
+# what a sum or a measure is counted in (#1031)
+units = [
+    "eur", "euro", "euros", "€", "usd", "dollar", "dollars", "$", "gbp", "pound", "pounds", "£", "chf",
+    "km", "kg", "m", "miles", "kcal", "steps",
+]
+# how a paper says that its day comes back (#1046)
+repeats = [
+    "every month", "each month", "every calendar month", "each calendar month", "every year", "each year",
+    "every quarter", "each quarter",
+]
 words = [
     "about", "above", "after", "again", "also", "always", "another", "anything", "appointment", "appointments",
     "around", "away", "back", "because", "been", "before", "being", "below", "between", "bill", "bills", "both",
@@ -594,6 +640,87 @@ words = [
     "what", "when", "where", "which", "while", "who", "whole", "will", "with", "without", "work", "would", "year",
     "yearly", "years", "yes", "yesterday", "you", "your",
 ]
+# #1009: small words two texts may share and still tell nothing of the same
+little = [
+    "and", "are", "but", "can", "did", "does", "get", "give", "gives", "giving", "given", "gave", "had", "has",
+    "her", "here", "him", "his", "how", "its", "just", "may", "might", "must", "nor", "not", "note", "now", "off",
+    "one", "our", "out", "put", "remember", "remind", "remembered", "she", "tell", "told", "take", "taken", "than",
+    "that", "them", "then", "there", "they", "this", "those", "two", "will", "with", "would", "new", "any", "all",
+    "also", "about", "into", "again", "please", "buy", "bought", "keep", "kept", "my", "your", "own", "add",
+    "added", "got", "gets", "visit", "visits", "visited", "home", "say", "says", "said", "soon", "today", "let",
+    "make", "made", "want", "wants", "need", "needs", "know", "knows", "who", "what", "when", "where", "which",
+]
+
+# #1034: whether a fact says no more than the person's own words. A closed list: a word that is in none of these and not
+# in their words came from elsewhere. me, you: "my" becomes "your" in what Klepa keeps; links: words that tell nothing;
+# not: one that is lost turns the fact round; ends: what is written after a number; secret: it is no family fact then;
+# asks: what asks to remember and says nothing itself; knows: with a "not" it is a secret too;
+# others: who it is, a fact that names somebody must not say by itself
+[own_words]
+me = ["i", "me", "my", "mine", "myself"]
+you = ["you", "your", "yours", "yourself"]
+links = ["a", "an", "the", "is", "are", "am", "'s", "'re", "'m"]
+not = ["not", "no", "never", "none", "nobody", "nothing", "neither", "nor", "without", "cannot", "'t",
+    "nowhere", "isnt", "arent", "wasnt", "werent", "dont", "doesnt", "didnt", "cant", "wont", "havent", "hasnt",
+]
+ends = ["st", "nd", "rd", "th"]
+asks = [
+    "remember", "please", "note", "don't forget", "do not forget", "dont forget", "keep that in mind", "keep it in mind",
+    "keep in mind",
+]
+secret = [
+    "just me", "only me", "for me alone", "for myself", "to myself", "secret", "secretly", "surprise", "between us",
+    "don't tell", "do not tell", "dont tell", "dont show", "don't show", "do not show", "not for the others", "nobody else", "no one else",
+    "to yourself", "between you and me",
+]
+knows = ["know", "knows", "see", "sees", "hear", "hears", "learn", "learns", "find out", "finds out", "told"]
+others = ["he", "him", "his", "she", "her", "hers", "they", "them", "their", "theirs"]
+i = ["i"]
+it = ["it is", "it's", "its", "this is", "that is", "that's"]
+gift = ["present", "presents", "gift", "gifts"]
+surprise = ["surprise", "surprises"]
+gives = [
+    "i am giving …", "i'm giving …", "im giving …", "we are giving …", "we're giving …", "i will give …", "i'll give …",
+    "we will give …", "we'll give …", "i am going to give …", "i'm going to give …", "we are going to give …",
+    "we're going to give …", "i want to give …", "we want to give …", "i would like to give …", "i'd like to give …",
+    "we'd like to give …", "i plan to give …", "we plan to give …",
+]
+a = ["a", "an"]
+feast = ["christmas", "xmas", "anniversary"]
+no_gift = [
+    "gift card", "gift cards", "gift voucher", "gift vouchers", "gift shop", "gift shops", "at present", "present job",
+    "present address", "a lift", "a ride", "a call", "a ring back", "a hand", "a hug", "a kiss", "a bath", "a shower",
+    "a pill", "a tablet", "a dose", "a spoon", "a bottle", "a snack", "a haircut", "an aspirin", "an injection",
+    "an antibiotic", "a vaccine", "a massage", "a break", "a chance", "a key", "a note", "a list", "a loan", "a test",
+    "a minute", "a while", "a day",
+]
+to = ["for"]
+from = ["from"]
+kin = [
+    "husband", "wife", "son", "daughter", "mum", "mom", "dad", "brother", "sister", "kids", "children", "him", "her",
+    "them",
+]
+whom = []
+his = ["his", "her", "their"]
+hides = ["hid", "hidden", "bought", "ordered", "wrapped", "packed", "put", "left"]
+around = [
+    "the", "this", "that", "has", "have", "had", "will", "been", "being", "be", "should", "already", "now", "soon",
+    "finally", "still", "just", "also", "only", "today", "tomorrow", "yesterday", "new", "remember", "please", "not",
+    "was", "were",
+]
+places = ["in", "on", "under", "behind", "at", "inside", "beneath", "near", "beside", "above"]
+comes = [
+    "comes", "come", "coming", "came", "arrives", "arrive", "arriving", "arrived", "delivered", "lies", "lying",
+    "kept", "stored",
+]
+stands = []
+may_be_gift = ["present", "presents"]
+after_gift = [
+    "is", "are", "was", "were", "'s", "from", "in", "on", "under", "behind", "at", "inside", "for", "with", "to",
+    "yesterday", "today", "already", "now",
+]
+was = []
+were = []
 
 # #781: how a text names a time of the day; a phrase is one entry
 [day_parts]

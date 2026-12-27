@@ -58,9 +58,10 @@ _TRAMPOLINE = re.compile(rb"#!/bin/sh\n'''exec' (['\"])([^'\"\n]+)\1 \"\$0\" \"\
 class ReaderFailed(Exception):
     """A reader could not read the original. The text names the program and its exit code, nothing it printed."""
 
-    def __init__(self, message: str, code: int | None = None) -> None:
+    def __init__(self, message: str, code: int | None = None, reason: str | None = None) -> None:
         super().__init__(message)
         self.code = code  # the program's exit code, when it ended with one
+        self.reason = reason  # a word of Core's own for what is wrong with the file, when it is known: "password"
 
 
 class OutputTooLarge(ReaderFailed):
@@ -298,7 +299,9 @@ class Readers:
         command = [*_launcher(program), *(str(arg) for arg in argv[1:])]
         result = await self.runner.run(command, job, timeout=timeout, env=env, gpu=gpu)
         if result.returncode != 0:
-            raise ReaderFailed(f"{name or program.name} exited with {result.returncode}", result.returncode)
+            # poppler ends with 1 for a password and for a damaged file alike
+            reason = "password" if "Incorrect password" in result.stderr else None
+            raise ReaderFailed(f"{name or program.name} exited with {result.returncode}", result.returncode, reason)
         return result
 
     async def _voice(self, source: Path, job: Path) -> Pages:
@@ -519,8 +522,16 @@ class Readers:
         return data
 
     async def _document(self, source: Path, job: Path) -> Pages:
-        """Word, RTF, OpenDocument and HTML documents through macOS's textutil."""
+        """Word, RTF, OpenDocument and HTML documents through macOS's textutil. It goes by the content, not by the
+        name, and unpacks a zip (docx, odt) without a limit: of such a file it gets one made anew, of its text alone."""
         target = job / "document.txt"
+        with open(source, "rb") as file:
+            zipped = file.read(2) == b"PK"
+        if zipped:
+            made = job / f"made{source.suffix}"
+            remake = [sys.executable, "-I", "-m", "klepa_core.processing.documents", source, made]
+            await self._step(remake, job, 120, name="documents")
+            source = made
         convert = ["-convert", "txt", "-encoding", "UTF-8", "-output", target, source]
         await self._step([self.processing.textutil, *convert], job, 120)
         text, cut = _read(target)

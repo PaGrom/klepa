@@ -7,8 +7,10 @@
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 import time
+from calendar import monthrange
 from collections import Counter
 from collections.abc import Callable, Collection, Sequence
 from datetime import date, datetime, timedelta, tzinfo
@@ -18,8 +20,10 @@ from zoneinfo import ZoneInfo
 from .db import transaction
 from .host.served import clean
 from .knowledge import of_its_record
-from .matters import close_past, done_row, item_visible
-from .recurrence import Rule, next_occurrence, occurrences, place
+from .locale import repeat_words
+from .matters import came_at, close_past, done_row, item_visible
+from .recurrence import Rule, date_parts, next_occurrence, occurrences, place
+from .still_says import of_another_paper
 
 _log = logging.getLogger(__name__)
 Settled = dict[str, list[dict[str, str]]]  # what is paid and what is done, each named with its day (#729)
@@ -344,11 +348,14 @@ def reanchored_in(conn: sqlite3.Connection, item: int, today: date, zone: ZoneIn
 
 
 def place_period(
-    conn: sqlite3.Connection, item: int, due_on: date, label: str | None, zone: ZoneInfo, now: float, *, new: bool
-) -> tuple[str, int]:
+    conn: sqlite3.Connection, item: int, due_on: date, label: str | None, zone: ZoneInfo, now: float, *, new: bool,
+    came: float | None = None, filing: int | None = None,
+) -> tuple[str, int]:  # fmt: skip
     """A bill's period, as a document gives it (bills PR 2a): the item's row within half a gap of `due_on` takes its
     day and label ("adopted"), unless it is paid already ("paid", nothing changes) and `new` is not given; otherwise a
-    row of its own comes at the rule's cycle nearest `due_on`, or beside it when that is taken ("added")."""
+    row of its own comes at the rule's cycle nearest `due_on`, or beside it when that is taken ("added"). `came`: when
+    the document came, for one filed by itself: a due day a person or a newer document gave since stays ("kept",
+    #1010), and `new` makes no second row beside the one that another `filing` of the same record gave."""
     row = conn.execute("SELECT rule, on_date FROM item WHERE id = ?", (item,)).fetchone()
     found = None if row is None else _item_rule(row)
     if found is None:
@@ -365,17 +372,95 @@ def place_period(
             if near["state"] == "done" or done_row(conn, item, str(near["cycle"])) is not None:
                 conn.execute("UPDATE due_period SET state = 'done' WHERE id = ?", (near["id"],))
                 return "paid", int(near["id"])
+            other = near["due_on"] != due_on.isoformat() or near["state"] == "dropped"
+            if came is not None and other and said_since(conn, near, came) is not None:
+                return "kept", int(near["id"])
             conn.execute(
                 "UPDATE due_period SET due_on = ?, label = COALESCE(?, label), made_by = 'filing', "
                 "state = 'open', updated_at = ? WHERE id = ?",
                 (due_on.isoformat(), label, now, near["id"]),
             )
             return "adopted", int(near["id"])
+        if came is not None and near is not None and _gave_before(conn, near, filing) and said_since(conn, near, came):
+            return "kept", int(near["id"])
         taken = _row_days(conn, item)
         if new:  # another bill than one done with no row: on its day it would be born paid
             taken |= _done_days(conn, item)
         cycle, extra = _place(rule, anchor, due_on, taken, new, zone)
         return "added", add_row(conn, item, cycle, due_on, label, "filing", now, extra=extra)
+
+
+def _gave_before(conn: sqlite3.Connection, period: sqlite3.Row, filing: int | None) -> bool:
+    """The record of this filing gave the period when it was filed before: two bills of one paper come in one filing,
+    which may run again."""
+    gave = conn.execute(
+        "SELECT 1 FROM filing_effect x JOIN filing f ON f.extraction_id = x.filing_id "
+        "WHERE x.row_id = ? AND x.kind IN ('added', 'period') "
+        "AND (f.extraction_id <> ? OR x.created_at < f.started_at) "
+        "AND f.evidence_id = (SELECT evidence_id FROM filing WHERE extraction_id = ?)",
+        (period["id"], filing, filing),
+    )
+    return gave.fetchone() is not None
+
+
+def said_since(conn: sqlite3.Connection, period: sqlite3.Row, came: float) -> str | None:
+    """Who gave the period after a document that came then: a person, who changed its thing since, or a paper that
+    came later; None when nobody did (#1010)."""
+    person_at = conn.execute("SELECT person_at FROM item WHERE id = ?", (period["item_id"],)).fetchone()[0]
+    if person_at is not None and came < person_at:
+        return "person"
+    gave = conn.execute(
+        "SELECT DISTINCT f.evidence_id FROM filing_effect x JOIN filing f ON f.extraction_id = x.filing_id "
+        "WHERE x.row_id = ? AND x.kind IN ('added', 'period')",
+        (period["id"],),
+    ).fetchall()
+    return "paper" if any(came < came_at(conn, str(record)) for (record,) in gave) else None
+
+
+def expected(conn: sqlite3.Connection, period: sqlite3.Row) -> bool:
+    """#1046: whether the day of this period of a bill is Core's own guess from the repeat."""
+    item = conn.execute("SELECT * FROM item WHERE id = ?", (period["item_id"],)).fetchone()
+    return item is not None and guessed(conn, item, date.fromisoformat(str(period["due_on"])))
+
+
+def guessed(conn: sqlite3.Connection, item: sqlite3.Row, day: date) -> bool:
+    """#1046: whether only the repeat gives this day of a thing from a document: it is not the day the thing was made
+    with, no paper of it names it or gave a period on it, none says that its day comes back, and no person set or
+    changed when the thing is. That it comes back a fact's value says ("---05"), or its quote ("by the same day of
+    every month"); that the fact is marked as repeating tells nothing, for a reading marks any bill's day so. In doubt
+    it is a guess, which is never untrue."""
+    if item["source"] != "document" or item["person_at"] is not None or item["kind"] != "due":
+        return False
+    if item["rule"] is None or Rule.from_json(str(item["rule"])).kind == "once" or item["on_date"] == day.isoformat():
+        return False
+    given = conn.execute(
+        "SELECT 1 FROM due_period r WHERE r.item_id = ? AND r.due_on = ? AND (r.made_by = 'filing' OR EXISTS (SELECT 1 "
+        "FROM filing_effect e WHERE e.row_id = r.id AND e.kind IN ('added', 'period'))) LIMIT 1",
+        (item["id"], day.isoformat()),
+    ).fetchone()
+    facts = conn.execute(
+        "SELECT field_value, quote FROM fact WHERE source_evidence_id IN (SELECT f.evidence_id FROM filing_effect e "
+        "JOIN filing f ON f.extraction_id = e.filing_id WHERE e.item_id = ?) AND field_kind LIKE 'date%' "
+        "AND field_value IS NOT NULL AND superseded_by IS NULL",
+        (item["id"],),
+    ).fetchall()
+    return given is None and not any(_gives(str(fact["field_value"]), str(fact["quote"]), day) for fact in facts)
+
+
+def _gives(value: str, quote: str, day: date) -> bool:
+    """A date of a paper is this day, or says that it comes back on it."""
+    parts = date_parts(value.strip())
+    if parts is None:
+        return False
+    year, month, number = parts
+    last = monthrange(day.year, day.month)[1]
+    same = min(number, last) == day.day  # the 31st, in a month of 30 days
+    if year is None:
+        return same and month in (None, day.month)
+    if (year, month, number) == (day.year, day.month, day.day):
+        return True
+    said = " ".join(quote.casefold().split())
+    return same and any(re.search(rf"(?<!\w){re.escape(words)}(?!\w)", said) for words in repeat_words())
 
 
 def _place(
@@ -440,9 +525,14 @@ _OF_RECORD = (  # the items its filing touched, and those of the things it is li
 )
 
 
-def _named(row: sqlite3.Row) -> dict[str, str]:
+def _named(row: sqlite3.Row, *, guess: bool = False) -> dict[str, str]:
     text = clean(str(row["text"]))
-    return {"text": f"{text} ({clean(str(row['label']))})" if row["label"] else text, "due_on": str(row["due_on"])}
+    named = f"{text} ({clean(str(row['label']))})" if row["label"] else text
+    return {"text": named, "expected" if guess else "due_on": str(row["due_on"])}
+
+
+def _row_guessed(conn: sqlite3.Connection, period: int) -> bool:
+    return expected(conn, conn.execute("SELECT * FROM due_period WHERE id = ?", (period,)).fetchone())
 
 
 def _settled(conn: sqlite3.Connection, person: str, rows: Sequence[sqlite3.Row], zone: tzinfo) -> Settled:
@@ -475,7 +565,7 @@ def _all_settled(
     if found:
         items = sorted({int(row["id"]) for row in rows})
         late = [
-            _named(row)
+            _named(row, guess=row["period"] is not None and _row_guessed(conn, int(row["period"])))
             for row in conn.execute(
                 _DEADLINES + f"WHERE d.id IN ({', '.join('?' * len(items))}) AND d.settled = 'open' AND d.due_on <= ? "
                 "ORDER BY d.due_on, d.id",
@@ -506,6 +596,21 @@ def settled_between(conn: sqlite3.Connection, person: str, start: date, end: dat
     return {word: told for word, told in here.items() if told}
 
 
+def _its_own(conn: sqlite3.Connection, record: str, rows: Sequence[sqlite3.Row], key: str = "") -> list[sqlite3.Row]:
+    """Two bills of one day may lie in one thing with both their papers (#983): once one is surely this paper's, those
+    that are surely another's say nothing of it. With none that is, all count: nothing tells which it is about."""
+    sure = {row[0] for row in conn.execute(f"SELECT e.item_id {_FILED}", {"record": record})}
+    if not any(row["id"] in sure or (key and row["fact_key"] == key) for row in rows):
+        return list(rows)
+    said = conn.execute(
+        "SELECT statement || ' ' || quote FROM fact WHERE source_evidence_id = :record AND superseded_by IS NULL "
+        f"AND {of_its_record()} UNION ALL SELECT text FROM evidence_text WHERE evidence_id = :record",
+        {"record": record},
+    )
+    others = of_another_paper(conn, record, [str(row[0]) for row in said])
+    return [row for row in rows if row["id"] not in others]
+
+
 def settled_of_record(conn: sqlite3.Connection, person: str, record: str, today: date, zone: tzinfo) -> Settled:
     """What a document asks for, once all of it is met: the periods and one-offs its filing touched, and, for an
     item it named no period of, what is due on a day the document itself gives."""
@@ -518,7 +623,7 @@ def settled_of_record(conn: sqlite3.Connection, person: str, record: str, today:
         "ORDER BY d.due_on, d.id",
         {"record": record},
     ).fetchall()
-    return _all_settled(conn, person, rows, today, zone)
+    return _all_settled(conn, person, _its_own(conn, record, rows), today, zone)
 
 
 def settled_of_fact(conn: sqlite3.Connection, person: str, key: str, today: date, zone: tzinfo) -> Settled:
@@ -540,4 +645,4 @@ def settled_of_fact(conn: sqlite3.Connection, person: str, key: str, today: date
         "ORDER BY d.due_on, d.id",
         {"day": fact["field_value"], "key": key, "record": record},
     ).fetchall()
-    return _all_settled(conn, person, rows, today, zone)
+    return _all_settled(conn, person, _its_own(conn, str(record), rows, key), today, zone)

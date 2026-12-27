@@ -4,6 +4,7 @@ delivery on, on the person's own session, and v2's served text of the batch is t
 
 import asyncio
 import functools
+import json
 import sqlite3
 from datetime import time
 from types import SimpleNamespace
@@ -77,6 +78,7 @@ class Stand:
         self.ledger = Ledger(
             self.conn, self.journal, outbox, cfg.locale, self.events, lambda: True,
             clock=self.clock, mono=self.mono, boot=lambda: self.boot, waits=self.intake.waits_for_files,
+            quiet=cfg.quiet_hours, zone=ZoneInfo("Europe/Berlin"),
         )  # fmt: skip
 
     def later(self, seconds):
@@ -268,6 +270,56 @@ async def test_a_file_turn_with_no_answer_the_person_got_is_started_again_once(s
     stand.later(60)
     await stand.files.tick()
     assert len(stand.calls) == 2
+
+
+async def test_a_deleted_tab_costs_the_files_no_try(stand):
+    """#719: one more start after the two, and never another."""
+    row_id = await stand.photo()
+    runs = [f"replay-{row_id}", f"replay-{row_id}-again", f"replay-{row_id}-tab-again"]
+    for number, run_id in enumerate(runs, 1):
+        stand.later(ENDED_GRACE_SECONDS + 1)
+        await stand.files.tick()
+        assert [call["idempotencyKey"] for call in stand.calls] == runs[:number]
+        stand.turns.close(run_id)
+        assert stand.turns.tab_gone(run_id) if number == 2 else stand.turns.reopen(run_id, refused=True)
+        stand.turns._tab_cost.clear()  # as after a restart of Core
+    stand.later(60)
+    await stand.files.tick()
+    assert len(stand.calls) == 3
+
+
+async def test_a_file_turn_whose_answer_may_have_arrived_is_not_started_again(stand):
+    row_id = await stand.photo()
+    await stand.files.tick()
+    assert stand.turns.leave(f"replay-{row_id}")
+    stand.later(ENDED_GRACE_SECONDS + 60)
+    await stand.files.tick()
+    assert len(stand.calls) == 1
+    assert stand.ledger.unsure() == 1
+
+
+async def test_a_files_answer_goes_where_its_place_is_now(stand):
+    """#719: the tab it was sent in may be gone."""
+
+    async def place(chat, thread):
+        return {77: 88}[thread]
+
+    topic_table(stand.journal.conn, (MEMBER, "chat", 77))
+    stand.files.place = place
+    await stand.photo(thread_id="77")
+    await stand.files.tick()
+    assert stand.calls[0]["threadId"] == "88"
+
+
+async def test_the_line_for_a_later_file_of_an_album_names_a_message_telegram_knows(stand):
+    row_id = await stand.photo()
+    stand.conn.execute("UPDATE host_message SET message_id = ? WHERE id = ?", (2 * PART_STRIDE + 10, row_id))
+    await stand.files.tick()
+    assert stand.turns.leave(f"replay-{row_id}")
+    stand.later(30)
+    assert stand.ledger.unsure() == 1
+    row = stand.conn.execute("SELECT payload FROM outbound WHERE idempotency_key = ?", (f"unsure:{MEMBER}:10",))
+    assert json.loads(row.fetchone()[0])["reply_to"] == 10
 
 
 async def test_a_file_turn_that_died_with_the_gateway_is_started_again_after_the_resume_window(stand):

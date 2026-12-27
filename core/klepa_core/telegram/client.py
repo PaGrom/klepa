@@ -31,6 +31,10 @@ THREADED = frozenset(
     }
 )
 
+# How long a message may take, as OpenClaw has it (#999). While Telegram has trouble the own Bot API server holds a call
+# for half a minute and then refuses it for now; whoever hangs up earlier does not learn whether the message left.
+SEND_SECONDS = 60.0
+
 
 class TelegramError(Exception):
     def __init__(self, method: str, code: int, description: str, retry_after: float | None = None) -> None:
@@ -104,14 +108,18 @@ class BotApi:
 
     async def _in_topic(self, chat_id: object, explicit: object, send: Callable[[int | None], Awaitable[Any]]) -> Any:
         """Send into the chat's topic: an explicit one as it is; otherwise the chat's own, made again once when
-        Telegram says it is gone. Without topics, or when none can be made, the send goes without one."""
-        if self.topics is None or explicit is not None or not isinstance(chat_id, int):
+        Telegram says it is gone. So is an explicit one that is, or was, Klepa's own tab (#719); only then is it looked
+        up, for a send must not be lost to the looking. Without topics, or when none can be made, the send goes without
+        one."""
+        if self.topics is None or not isinstance(chat_id, int):
             return await send(explicit if isinstance(explicit, int) else None)
-        thread = await self.topics.thread(chat_id)
+        thread = explicit if isinstance(explicit, int) else await self.topics.thread(chat_id)
         try:
             return await send(thread)
         except BadRequest as exc:
             if thread is None or "thread not found" not in exc.description.lower():
+                raise
+            if explicit is not None and not self.topics.own_tab(chat_id, thread):
                 raise
             self.topics.forget(chat_id, thread)
             return await send(await self.topics.thread(chat_id))
@@ -218,7 +226,7 @@ class BotApi:
             params["reply_parameters"] = {"message_id": reply_to_message_id, "allow_sending_without_reply": True}
         if reply_markup is not None:
             params["reply_markup"] = reply_markup
-        return await self._call_for_object("sendMessage", params, timeout=30)
+        return await self._call_for_object("sendMessage", params, timeout=SEND_SECONDS)
 
     async def send_by_id(
         self, method: str, field: str, chat_id: int, file_id: str, reply_to_message_id: int | None = None
@@ -227,7 +235,7 @@ class BotApi:
         params: dict[str, Any] = {"chat_id": chat_id, field: file_id}
         if reply_to_message_id is not None:  # the message it came in, if the person has not deleted it
             params["reply_parameters"] = {"message_id": reply_to_message_id, "allow_sending_without_reply": True}
-        return await self._call_for_object(method, params, timeout=30)
+        return await self._call_for_object(method, params, timeout=SEND_SECONDS)
 
     async def send_document(
         self,
@@ -299,7 +307,7 @@ class BotApi:
         params: dict[str, Any] = {"chat_id": chat_id, "message_id": message_id}
         if reply_markup is not None:
             params["reply_markup"] = reply_markup
-        await self.call("editMessageReplyMarkup", params, timeout=30)
+        await self.call("editMessageReplyMarkup", params, timeout=SEND_SECONDS)
 
     async def edit_message_text(
         self, chat_id: int, message_id: int, text: str, *, reply_markup: dict[str, Any] | None = None
@@ -313,7 +321,7 @@ class BotApi:
         }
         if reply_markup is not None:
             params["reply_markup"] = reply_markup
-        await self.call("editMessageText", params, timeout=30)
+        await self.call("editMessageText", params, timeout=SEND_SECONDS)
 
     async def delete_message(self, chat_id: int, message_id: int) -> None:
         """In a private chat a bot may delete the person's messages too, for two days after they were sent."""

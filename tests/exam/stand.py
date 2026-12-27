@@ -30,9 +30,11 @@ from klepa_core.config import OPENAI_HOSTS, Config, load_config
 from klepa_core.host import adapter, gateway, memoryassets, reference, sessions
 from klepa_core.host import install as host
 from klepa_core.host import runtime as rt
+from klepa_core.host import supervisor as watched
 from klepa_core.host.supervisor import HostTiming, Supervisor
 
-from .budget import Stopped, windows
+from . import pace
+from .budget import ACCOUNT, Stopped, windows
 from .telegram import ExamTelegram
 
 MARK = ".klepa-exam"  # only a folder with it is ever wiped
@@ -163,6 +165,8 @@ class Home:
         gone = [*self.data.glob("host/workspace-m*"), *self.data.glob("host/state/agents/m[0-9]*")]
         for path in [*gone, self.data / "host" / "state" / "media"]:
             shutil.rmtree(path, ignore_errors=True)
+        for mark in self.data.glob("host/seen-m*"):  # Core's, of notes it saw: the next owner would read of a loss
+            mark.unlink()
 
 
 def config_text(home: Home, *, language: str, zone: str, model: str, telegram: int, service: str, ids: tuple[int, int],
@@ -272,6 +276,15 @@ class Stand:
             await asyncio.sleep(3.0)
         return {}
 
+    async def steps(self) -> list[pace.Step]:
+        """The model's steps in the people's conversations. A run is worth its checks without them."""
+        assert self.cfg.host is not None
+        state, node = reference.layout_of(self.cfg).state_dir, rt.Runtime(self.cfg.host.runtime_dir).node
+        try:
+            return await asyncio.to_thread(pace.steps, state, node)
+        except (OSError, sqlite3.Error, subprocess.SubprocessError, ValueError):
+            return []
+
 
 def hearing(failed: list[str]) -> list[Any]:
     """Every turn the gateway tells Core it failed, with the reason: a person's by its reply, and by its end alone a
@@ -330,9 +343,9 @@ Turn = Callable[[], contextlib.AbstractAsyncContextManager[object]]
 
 @contextlib.asynccontextmanager
 async def stand(home: Home, *, language: str, clock: str, model: str | fakemodel.FakeModel,
-                turn: Turn = contextlib.nullcontext) -> AsyncIterator[Stand]:  # fmt: skip
+                turn: Turn = contextlib.nullcontext, extra: str = "") -> AsyncIterator[Stand]:  # fmt: skip
     """`model`: the account's (`openai/<id>`), with the home's sign-in, or a scripted one. `turn`: held while the
-    gateway starts, for a run beside the live suite's."""
+    gateway starts, for a run beside the live suite's. `extra`: what the config has besides."""
     scripted = isinstance(model, fakemodel.FakeModel)
     await _down(home)  # one that a killed run left
     home.wipe()
@@ -344,13 +357,26 @@ async def stand(home: Home, *, language: str, clock: str, model: str | fakemodel
     telegram.has_topics_enabled = True
     probed: list[str | None] = []
     failed: list[str] = []
-    ask = Supervisor._ask_model
+    whys: list[str] = []
+    ask, outcome, refusal = Supervisor._ask_model, watched._model_outcome, watched._refusal
 
     async def recorded(self: Supervisor, boot: str | None) -> str | None:
         probed.append(await ask(self, boot))
         return probed[-1]
 
+    def told(answer: Any) -> str:
+        if isinstance(answer, dict) and isinstance(answer.get("error"), str):
+            whys.append(answer["error"])
+        return outcome(answer)
+
+    def refused(run: asyncio.Task[Any]) -> str | None:
+        if (kind := refusal(run)) is not None:
+            whys.append(run.result()["error"])
+        return kind
+
     patches: list[Any] = [
+        mock.patch.object(watched, "_model_outcome", told),
+        mock.patch.object(watched, "_refusal", refused),
         mock.patch.object(Supervisor, "_ask_model", recorded),
         *hearing(failed),
     ]
@@ -361,7 +387,7 @@ async def stand(home: Home, *, language: str, clock: str, model: str | fakemodel
             home, language=language, zone=zone, model="anthropic/claude-test" if scripted else str(model),
             telegram=int(telegram.url.rsplit(":", 1)[1]), service=service.url, ids=ids, scripted=scripted,
         )  # fmt: skip
-        cfg = configure(home, text)
+        cfg = configure(home, text + extra)
         if isinstance(model, fakemodel.FakeModel):
             cfg, more = _scripted(cfg, model)
             patches += more
@@ -387,7 +413,7 @@ async def stand(home: Home, *, language: str, clock: str, model: str | fakemodel
             try:
                 async with turn():
                     core = asyncio.create_task(app.run_service(cfg, stop, documents_grace=0.0, host_timing=PATIENT))
-                    await _open(made, core, probed)
+                    await _open(made, core, probed, whys)
                 # a job the last dialogue's end cut left its session, and this one's first job may have its number
                 call = app._session_call(cfg)  # Core's own way to its gateway
                 if not await asyncio.to_thread(sessions.delete_jobs, call, reference.layout_of(cfg)):
@@ -413,7 +439,7 @@ async def _down(home: Home) -> None:
     await wait_until(lambda: not gateway.parse_print(rt._run(["launchctl", "print", agent])).loaded, timeout=60)
 
 
-async def _open(made: Stand, core: asyncio.Task[bool], probed: list[str | None]) -> None:
+async def _open(made: Stand, core: asyncio.Task[bool], probed: list[str | None], whys: list[str]) -> None:
     """Until the family's chat is open. The gate asks the model once; Core opens the chat to a family even when the
     account is at its limit, but an exam has nothing to ask then."""
     deadline = time.monotonic() + READY_SECONDS
@@ -423,7 +449,10 @@ async def _open(made: Stand, core: asyncio.Task[bool], probed: list[str | None])
             raise Stopped("Core stopped while it started")
         bad = [kind for kind in probed if kind not in ("ok", None)]
         if bad:
-            raise Stopped(f"the model does not answer ({bad[-1]}): its limit is reached, or its sign-in is gone")
+            # what the kind tells, then the end of OpenClaw's last words, which may be of an earlier probe
+            why = [ACCOUNT[bad[-1]]] if bad[-1] in ACCOUNT else []
+            why += [" ".join(said.split())[-400:] for said in whys[-1:]]
+            raise Stopped(f"the model does not answer ({bad[-1]}): {'; '.join(why) or 'nobody said why'}")
         if time.monotonic() > deadline:
             with made.core() as conn:
                 states = [json.loads(row[0]) for row in conn.execute(

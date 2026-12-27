@@ -17,7 +17,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
-from datetime import datetime, tzinfo
+from datetime import UTC, datetime, tzinfo
 from typing import TYPE_CHECKING, Any
 
 from ..config import Member
@@ -25,6 +25,7 @@ from ..db import transaction
 from ..gatekeeper.outbox import Outbox
 from ..journal import InboundJournal
 from ..knowledge import Knowledge
+from ..matters import day_of
 from ..merge import resolve
 from ..periods import Settled, settled_of_record
 from ..processing.jobs import KINDS, job_kind
@@ -150,7 +151,9 @@ class HostQueue:
         self.week_text: Callable[[int], str] | None = None  # stage 4b part 3: a Monday summary's message
         self.nudge_text: Callable[[int], str] | None = None  # bills PR 2b: a morning's bill nudge's message
         self.forget_text: Callable[[int], str] | None = None  # #627: a look through a member's notes
+        self.day_text: Callable[[int], str] | None = None  # #1031: a member's own sentences of a day
         self.filing_text: Callable[[int], str] | None = None  # bills PR 2a: a record's filing's message
+        self.link_text: Callable[[int], str | None] | None = None  # a page's reader's (#737)
         self.reminder_text: Callable[[int], str | None] | None = None  # a reminder message's turn (2026-12-18)
         self.files_records = False  # bills PR 2a: a reader files what comes, and the served text says so (#641)
         self.workflows_mark: Callable[[str], str | None] | None = None  # stage 5: a person's document workflows
@@ -283,6 +286,12 @@ class HostQueue:
         self.conn.execute("UPDATE note_look SET host_message_id=? WHERE id=?", (message, look_id))
         return message
 
+    def add_day(self, day_id: int, peer: int) -> int:
+        """The message of a member's day (#1031): a background turn of their own reader peer."""
+        message = self._background(peer)
+        self.conn.execute("UPDATE day_note SET host_message_id=? WHERE id=?", (message, day_id))
+        return message
+
     def add_reminder(self, words_id: int, peer: int) -> int:
         """A reminder message's turn (2026-12-18): a background turn of the recipient's reader peer, beside its unit."""
 
@@ -293,6 +302,10 @@ class HostQueue:
             )
 
         return self._background(peer, bind)
+
+    def add_link(self, peer: int) -> int:
+        """The message of a run that reads a page (#737): the page itself is in nobody's table (links/reader.py)."""
+        return self._background(peer)
 
     def _background(self, peer: int, bind: Callable[[int], None] | None = None) -> int:
         now = self.clock()
@@ -402,6 +415,7 @@ class HostQueue:
         how many there are up to the last with text (a blank back is not more to read); a 2,000-page PDF is not loaded
         for a beginning of 3,000 characters."""
         readable = self.readable()
+        zone = UTC if self.knowledge is None else self.knowledge.zone
         items = []
         for row in self.conn.execute(
             "SELECT e.id, e.kind, e.original_name, e.mime, j.kind AS reader, j.state, j.note, "
@@ -442,7 +456,7 @@ class HostQueue:
                     tuple(texts),
                     int(row["last_page"] or 0),
                     int(row["scans"]) if reader == "pdf" else int(reader == "image" and not any(texts)),
-                    kept_since=str(row["kept"])[:10] if row["kept"] else None,
+                    kept_since=day_of(row["kept"], zone) if row["kept"] else None,
                 )
             )
         return items
@@ -613,6 +627,8 @@ class HostQueue:
     def background_text(self, host_message_id: int) -> str | None:
         """A background unit's text (a reading, an extraction, an imported group, a reminder or a Monday summary), as
         Core hands it to the gateway's agent RPC (1b-4); None otherwise."""
+        if self.link_text is not None and (page := self.link_text(host_message_id)) is not None:  # #737
+            return page
         reading = self.conn.execute(
             "SELECT evidence_id, page FROM reading WHERE host_message_id=?", (host_message_id,)
         ).fetchone()
@@ -663,6 +679,11 @@ class HostQueue:
         ).fetchone()
         if look is not None and self.forget_text is not None:
             return self.forget_text(int(look["id"]))
+        day = self.conn.execute(  # #1031: or a member's own sentences of a day
+            "SELECT id FROM day_note WHERE host_message_id=?", (host_message_id,)
+        ).fetchone()
+        if day is not None and self.day_text is not None:
+            return self.day_text(int(day["id"]))
         return None
 
     def _message(self, row: sqlite3.Row) -> dict[str, Any] | None:

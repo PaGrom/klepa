@@ -13,18 +13,13 @@ _BEFORE = (
     "Before a practical answer that may touch what this member told Klepa earlier (where a thing is, a code, a plan, "
     "who someone is), look first: klepa__recall for what Klepa knows"
 )  # #525: a locked-out question got no look at memory
-_FLUSH = (
-    "A message that asks for a "
-    "pre-compaction memory flush is OpenClaw's, not the person's: write what is worth keeping to the memory/ file it "
-    "names, in stand-ins only, one thing a line; nothing of that run is sent."
-)  # live (G8): OpenClaw runs its flush under the session's prompt, this part included
 HINT = (
     f"{_BEFORE}, memory_search for the notes, and answer from what they return. "
-    f"Earlier notes of this member are found with memory_search; read one with memory_get. {_FLUSH}"
+    f"Earlier notes of this member are found with memory_search; read one with memory_get."
 )
 HINT_OFF = (  # #627: after a restore, until what was to be forgotten is out of the notes
     f"{_BEFORE}, and answer from what it returns. The notes of earlier talks cannot be looked at for the moment: when "
-    f"it matters, say that you cannot look there now, not that nothing was noted. {_FLUSH}"
+    f"it matters, say that you cannot look there now, not that nothing was noted."
 )
 _READ_AT_MOST = BUDGET * 4  # bytes of MEMORY.md read: what could fit, with room for multi-byte letters
 

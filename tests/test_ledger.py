@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -22,7 +23,8 @@ def ledger(core_db):
     events = EventLog(conn)
     running = {"on": True}
     book = Ledger(conn, journal, Outbox(conn, None, events), cfg.locale, events, lambda: running["on"],
-                  clock=clock, mono=mono, boot=lambda: "boot-now-1")  # fmt: skip
+                  clock=clock, mono=mono, boot=lambda: "boot-now-1",
+                  quiet=cfg.quiet_hours, zone=ZoneInfo("Europe/Berlin"))  # fmt: skip
     return book, queue, journal, conn, (clock, mono), running, cfg
 
 
@@ -205,7 +207,8 @@ async def test_a_reset_the_person_was_told_of_outlives_a_restart_of_core(ledger)
     later(clocks, MISS_SECONDS)
     book.sweep()
     again = Ledger(conn, journal, book.outbox, cfg.locale, book.events, lambda: running["on"], clock=clocks[0],
-                   mono=clocks[1], boot=lambda: "boot-now-1", reset=reset)  # fmt: skip
+                   mono=clocks[1], boot=lambda: "boot-now-1", reset=reset,
+                   quiet=cfg.quiet_hours, zone=ZoneInfo("Europe/Berlin"))  # fmt: skip
     running["on"] = False
     await again.reset_sessions()
     assert resets == []  # no gateway to ask
@@ -275,3 +278,34 @@ async def test_a_died_run_resets_the_members_own_session(ledger):
     assert book.sweep() == 1
     await book.reset_sessions()
     assert resets == [f"agent:m1:telegram:direct:{MEMBER}"]
+
+
+async def test_the_workspaces_are_looked_after_before_anybody_is_told_lost_and_only_while_the_gateway_runs(ledger):
+    """#969: before the gateway runs a new member's workspace is not made yet."""
+    import asyncio
+
+    book, queue, journal, conn, clocks, running, _ = ledger
+    row_id = row(queue, journal)
+    book.sweep()
+    later(clocks, MISS_SECONDS)
+    looks = []
+
+    def mend():
+        looks.append(told(conn))
+        conn.execute("UPDATE host_message SET answered_at = 1 WHERE id = ?", (row_id,))
+
+    async def once():
+        stop = asyncio.Event()
+        loop = asyncio.create_task(book.run(stop))
+        await asyncio.sleep(0)
+        stop.set()
+        await loop
+
+    book.mend = mend
+    running["on"] = False
+    await once()
+    assert looks == []
+    running["on"] = True
+    book._first_seen[row_id] = clocks[1]() - MISS_SECONDS
+    await once()
+    assert (looks, told(conn)) == ([[]], [])

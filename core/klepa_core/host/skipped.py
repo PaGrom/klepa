@@ -33,6 +33,7 @@ from ..gatekeeper.outbox import Outbox
 from ..journal import InboundJournal, message_of, thread_of
 from ..locale import Locale
 from ..recurrence import in_quiet_hours, quiet_end
+from ..topics import kept_thread
 from .agents import Agents
 from .ledger import LOOKBACK_SECONDS, RESET
 
@@ -208,8 +209,8 @@ class Skipped:
         ).fetchone()
         if cut is None or row["source_update_id"] is None:
             return
-        thread = thread_of(message_of(self.journal.get(int(row["source_update_id"]))))
+        chat, thread = int(row["chat_id"]), thread_of(message_of(self.journal.get(int(row["source_update_id"]))))
         self.conn.execute(
             "INSERT INTO host_setting(key, value) VALUES (?, '1') ON CONFLICT(key) DO NOTHING",
-            (RESET + self.agents.person_key(int(row["chat_id"]), thread),),
+            (RESET + self.agents.person_key(chat, kept_thread(self.journal.conn, chat, thread)),),
         )

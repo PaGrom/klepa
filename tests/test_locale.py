@@ -1,6 +1,13 @@
 import pytest
 
-from klepa_core.locale import LocaleError, available_locales, load_locale, plural_category, pointing_words
+from klepa_core.locale import (
+    OWN_WORDS,
+    LocaleError,
+    available_locales,
+    load_locale,
+    plural_category,
+    pointing_words,
+)
 
 COMPLETE = """
 plural = "one-other"
@@ -19,6 +26,7 @@ turn_failed = "t"
 turn_failed_owner = "t"
 spooled = "t"
 message_lost = "lost"
+answer_unsure = "unsure"
 link_secret = "link_secret "
 link_ok = "link_ok {title}"
 link_refused = "link_refused {title} {help} {word}"
@@ -37,6 +45,7 @@ link_refused_mail_other = "link_refused_mail_other {server} {login} {help} {word
 link_early = "link_early"
 link_changed = "link_changed {title}"
 link_address_ask = "link_address_ask {address}"
+link_address_slip = "link_address_slip {wrong} {address}"
 link_wrong_letters = "link_wrong_letters {count} {needed}"
 link_wrong_signs = "link_wrong_signs {needed}"
 link_wrong_words = "link_wrong_words"
@@ -111,6 +120,9 @@ week_empty = "week_empty"
 week_left_head = "week_left_head"
 week_weekdays = "1, 2, 3, 4, 5, 6, 7"
 week_deadline = "{text}"
+week_expected = "{text}"
+week_expected_other = "{text}"
+about_day = "{day}"
 summary_every_day = "daily {text}"
 summary_every_day_until = "daily {end} {text}"
 summary_often = "often {text}"
@@ -170,6 +182,9 @@ filed_remind_none = "filed_remind_none"
 filed_remind_not_you = "not you"
 filed_yours_off = "off {who}"
 filed_not_yours = "{name}"
+filed_moved_of = "{sent} {name} {when}"
+filed_reminders_of = "{sent} {name}"
+filed_not_yours_of = "{sent} {name}"
 filed_reminds = "{times}"
 unfiled = "unfiled"
 unfiled_named = "unfiled {files}"
@@ -332,6 +347,7 @@ trouble_snapshot_old = "snapshot_old"
 trouble_host_starting = "host_starting"
 trouble_host_hold = "host_hold"
 trouble_host_paused = "host_paused"
+trouble_telegram_slow = "telegram_slow"
 trouble_host_stopped = "host_stopped"
 trouble_watchdog = "watchdog {at} {klepa} {config}"
 trouble_inbox = "inbox {count}"
@@ -360,6 +376,7 @@ full_path_step_delete = "delete"
 alert_documents_unavailable = "docs"
 alert_documents_full = "full"
 alert_silence = "silence {count}"
+alert_notes_gone = "notes gone {people}"
 alert_repair_done = "repaired {reason}"
 alert_repair_gave_up = "gave up {reason} {attempts}"
 alert_voice_no_transcript = "kept {days} {until}"
@@ -472,6 +489,16 @@ module_unneeded = "unneeded {modules} {klepa} {config}"
 module_full = "full {title}"
 module_on = "on {title} {person}"
 module_off = "off {title} {person}"
+module_links_title = "links title"
+module_links_button = "links"
+module_links_card = "links card {people}"
+module_links_provider = "links to {provider}"
+module_own_has = "has {person}"
+module_own_has_not = "has not {person}"
+module_own_on_button = "on {person}"
+module_own_off_button = "off {person}"
+module_links_on = "links on {person}"
+module_links_off = "links off {person}"
 module_removed = "removed {title}"
 module_unknown = "unknown"
 module_failed = "failed"
@@ -547,6 +574,18 @@ def test_each_language_names_words_that_point_at_something(code):
     assert words
     assert all(word == word.casefold() and word.isalpha() for word in words)
     assert set(words) <= pointing_words()
+
+
+def test_the_words_a_fact_may_differ_by_are_checked(tmp_path):
+    """#1034: a list that is misspelt would be one that is empty, and Core more cautious than it says."""
+    for lists in ('mine = ["my"]', 'me = "my"', 'me = ["My"]', "me = [1]"):
+        (tmp_path / "xx.toml").write_text(f"{COMPLETE}\n[own_words]\n{lists}\n", encoding="utf-8")
+        with pytest.raises(LocaleError, match="own_words"):
+            load_locale("xx", directory=tmp_path)
+    (tmp_path / "xx.toml").write_text(f'{COMPLETE}\n[own_words]\nme = ["my"]\n', encoding="utf-8")
+    assert load_locale("xx", directory=tmp_path).own_words == {"me": ("my",)}
+    for code in available_locales():
+        assert set(load_locale(code).own_words) == set(OWN_WORDS)
 
 
 def test_a_locale_without_cancel_words_is_refused(tmp_path):
@@ -680,3 +719,9 @@ def test_a_locales_months_must_be_twelve_lists_of_plain_words(tmp_path, months, 
     (tmp_path / "xx.toml").write_text(COMPLETE + "\n" + months, encoding="utf-8")
     with pytest.raises(LocaleError, match=message):
         load_locale("xx", directory=tmp_path)
+
+
+@pytest.mark.parametrize("code", available_locales())
+def test_every_locale_has_words_of_secrets_and_of_units(code):  # #1031
+    assert len(load_locale(code).secrets) >= 4
+    assert len(load_locale(code).units) >= 4

@@ -659,6 +659,25 @@ async def test_the_nightly_delete_is_written_down_before_it_is_made(stand):
     assert await stand.reset.remade(remake)(MINE, {TOPIC}, False) is False  # not under a turn
 
 
+async def test_a_chat_used_while_the_nightly_job_waited_keeps_the_session(stand):
+    """#778: the job is asked again under the lock, in one step with the hold."""
+    asked, used = [], False
+
+    async def remake(key, made, others):
+        asked.append(key)
+        return Begun("deleted")
+
+    async with stand.reset.lock:
+        waiting = asyncio.create_task(stand.reset.remade(remake)(MINE, {MINE}, True, lambda: not used))
+        await asyncio.sleep(0)
+        used = True
+    assert await waiting is None
+    assert (asked, stand.absent(), stand.reset.holds(MEMBER)) == ([], set(), False)
+    used = False
+    assert await stand.reset.remade(remake)(MINE, {MINE}, True, lambda: not used) is True
+    assert asked == [MINE]
+
+
 async def test_a_forget_made_while_the_nightly_job_waited_keeps_the_session(stand):
     asked = []
 

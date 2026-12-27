@@ -35,6 +35,10 @@ forwarded = true
 kind = "files"
 count = 2
 
+[[check]]  # two papers, and nobody asks for a PDF (#1043)
+kind = "pdf"
+pages = []
+
 [[check]]
 kind = "messages"
 after = 1

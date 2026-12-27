@@ -290,6 +290,16 @@ def test_a_start_is_on_the_card_and_no_reason_to_write(health_check):
     assert checker.check(Probe(True)).message is None
 
 
+def test_a_slow_telegram_is_on_the_card_and_no_reason_to_write(health_check):
+    """#999: the message would only wait with the others."""
+    checker, _, _, _ = health_check
+    line = checker.cfg.locale.service_text("trouble_telegram_slow")
+    assert line not in look(checker)[0]
+    checker.telegram_slow = lambda: True
+    text, ok = look(checker)
+    assert (f"• {line}" in text, ok, checker.check(Probe(True)).message) == (True, False, None)
+
+
 def test_troubles_that_do_not_fit_are_counted(health_check, monkeypatch):
     checker, *_ = health_check
     checker.host_state = lambda: "host_stopped"

@@ -43,6 +43,11 @@ SAID_SETTLED = (
     "or a document says; they tell nothing of another day or thing, and what is under open or items is still to pay or "
     "do"
 )
+# #1046: Core's own guess was said as if a bill had named the day
+EXPECTED = (
+    'expected is a day worked out from the repeat: no paper or person gave it. Say it as usual or likely ("usually '
+    'due at the end of January"), never as due or scheduled for that day'
+)
 _DONE = "done"
 # A mark's brackets and the ones that look like them: no text may hold any of them.
 _BRACKETS = str.maketrans({OPEN: "[", CLOSE: "]", "\u301a": "[", "\u301b": "]"})
@@ -271,7 +276,8 @@ def _settled(item: Item) -> str:
         named = []
         for thing in things:
             on = thing.get(f"{word}_on")
-            named.append(f"«{_quotable(thing['text'])}», due {thing['due_on']}" + (f", {word} on {on}" if on else ""))
+            due = f"due {thing['due_on']}" if "due_on" in thing else f"usually due about {thing['expected']}"
+            named.append(f"«{_quotable(thing['text'])}», {due}" + (f", {word} on {on}" if on else ""))
         told.append(f"{word}: {'; '.join(named)}")
     return ". ".join(told)
 
@@ -330,13 +336,13 @@ def _draft(draft: Draft) -> str:
         f"strips to read their tops and bottoms), then pass {MAKE_PDF} with the draft, revision {draft.revision}, a "
         "short title naming the document by what it is, and order: the numbers of the pages in the order their content "
         "shows (how a text runs on, headings, signatures, page numbers), each page once, leaving a photo out only when "
-        "it shows the same page as another (a second photo of one page); when unsure, keep both, and keep the order "
-        "they came in. Core sends the person the PDF after your answer. In your answer say which photos you left out, "
-        "if any, and if what the pages show says a page is missing (a gap in the page numbers, a text that breaks "
-        "off), say which, so the person can send it. If the pages show people, places or things, and the person's "
-        f"words do not ask for a document, pass not_a_document with revision {draft.revision} instead, and no PDF is "
-        "made: then say nothing about a document or a PDF in your answer, as the person asks for one when they want it "
-        "(the owner, 2026-12-02); when unsure, make the PDF"
+        "it shows the same page as another (a second photo of one page) or, unless the person wants it in, another "
+        "paper; when unsure, keep both, and keep the order they came in. Core sends the person the PDF after your "
+        "answer. In your answer say which photos you left out, if any, and if what the pages show says a page is "
+        "missing (a gap in the page numbers, a text that breaks off), say which, so the person can send it. If no two"
+        " are pages of one paper and the person does not ask for a PDF, pass not_a_document with revision "
+        f"{draft.revision} instead, and none is made: then say nothing about a document or a PDF. When unsure whether "
+        "they are one paper, make the PDF"
     )
     if draft.previous is not None:
         previous = draft.previous

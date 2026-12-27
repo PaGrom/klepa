@@ -39,6 +39,7 @@ from ..keys import KeyFileError, ensure_private_dir
 from . import runtime as rt
 from .reference import PLUGIN_ID, HostLayout, provider_of, render
 from .supervisor import GatewayUnknown
+from .workspaces import make_notes_folder
 
 LOGIN_SECONDS = 120.0  # how long host login's mark explains a stopped gateway
 BOOTSTRAP_ATTEMPTS = 5
@@ -139,6 +140,12 @@ def prepare_host(
     # system prompt tells the model to follow it before it answers. OpenClaw's own way out is to delete it.
     with contextlib.suppress(FileNotFoundError):
         (layout.workspace / "BOOTSTRAP.md").unlink()
+    for agent, entry in reference.get("agents.entries", {}).items():
+        problem = make_notes_folder(Path(entry["workspace"]))
+        if problem is not None:  # the gateway starts for everybody else
+            warn(
+                f"the workspace of the agent {agent} has no notes folder, OpenClaw may answer nothing there: {problem}"
+            )
     config = (json.dumps(render(reference), indent=2, ensure_ascii=False) + "\n").encode()
     config_changed = not layout.config_path.exists() or layout.config_path.read_bytes() != config
     if config_changed:

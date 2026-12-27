@@ -1,0 +1,71 @@
+"""An entry of Core's own among the modules (#737): it has no folder and no process. Core answers for it, in its own
+words or with a stranger's, which are outside text as a module's are. A person has it only when it was given to them,
+and it is there only where Core answers for it."""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from ..host.served import clean
+from ..links.desk import Said
+from ..links.sent import ENTRY
+from .schema import one_line
+
+# person, chat, the ledger row of the message the turn answers, the turn's attempt, the checked arguments -> what the
+# model is told. It raises ToolRefused when it does not do it.
+Ask = Callable[[str, int, int, str, dict[str, Any]], Awaitable[Said]]
+
+
+@dataclass(frozen=True)
+class Builtin:
+    id: str
+    title: str
+    hint: str
+    tools: Mapping[str, Mapping[str, Any]]  # as Installed.tools
+
+
+LINKS = Builtin(
+    ENTRY,
+    "Links",
+    "links_look: when the message is only a link, when a link is saved without words about it, or when they ask about "
+    "it. Not for a link inside another request. Look before you save it, but do all else they ask first, or in "
+    "the same step. A bare name without https:// does not count beside a full one.",
+    {
+        "look": {
+            "class": "builtin",
+            "description": "Looks at a link of the person's message, by its number in it, from 1, and tells you what "
+            "is there. All they ask goes into one question.",
+            "logged": ("link",),
+            "schema": {
+                "type": "object",
+                "properties": {"link": {"type": "integer"}, "question": {"type": "string"}},
+                "required": ["link"],
+            },
+        }
+    },
+)
+BUILTINS: Mapping[str, Builtin] = {LINKS.id: LINKS}
+
+# Of the owner alone, whether they have the links or not (#1112): it changes nothing, the press on the card does.
+LINKS_CARD = Builtin(
+    ENTRY,
+    "Links",
+    "",
+    {
+        "card": {
+            "class": "builtin",
+            "description": "When they want you to look at links for a member, or no longer: puts a card with buttons "
+            "in their service chat. Only their press there changes it.",
+            "logged": (),
+            "schema": {"type": "object", "properties": {}},
+        }
+    },
+)
+
+
+def builtin_lines(entry: Builtin) -> list[str]:
+    """What the model is told of it."""
+    lines = [one_line(f"{entry.id}_{name}", tool["schema"], tool["description"]) for name, tool in entry.tools.items()]
+    return [clean(line) for line in (*lines, entry.hint) if line]

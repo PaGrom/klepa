@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from helpers import Clock
+from helpers import OWNER, Clock, record
 from klepa_core.events import EventLog
 from klepa_core.knowledge import Knowledge, MessageSource, MigratedSource, RecordSource, Refused, numbers_held
 
@@ -40,6 +40,7 @@ def permit(memory, source, quote, value, *, space="shared", external=None):
 
 def test_a_fact_with_its_quote_in_the_source_is_remembered_and_recalled(memory):
     knowledge, conn, _ = memory
+    record(conn, "ev1", chat_id=OWNER, message_id=1)
     done = permit(memory, DOC, "Valid until 07.11.2026", "2026-11-07")
     assert (done.status, done.version) == ("remembered", 1)
     [item] = knowledge.recall(["shared"], about="residence permit")
@@ -311,6 +312,14 @@ def test_a_habit_value_is_one_plain_line(memory, value):
     own = MessageSource(42, 14, f"answer short {value}")
     with pytest.raises(Refused):
         knowledge.learn_habit(person="owner", kind="length", value=value, quote=f"answer short {value}", source=own)
+
+
+def test_a_habit_too_long_is_refused_with_its_limit(memory):
+    """The tool's text does not say it (tests/test_tool_texts.py)."""
+    long = "short " * 21
+    own = MessageSource(42, 14, f"answer {long}")
+    with pytest.raises(Refused, match=r"^a habit is at most 120 characters$"):
+        memory[0].learn_habit(person="owner", kind="length", value=long, quote=f"answer {long}", source=own)
 
 
 def test_a_dates_month_written_in_numbers_must_match(memory):

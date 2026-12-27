@@ -4,6 +4,7 @@ PYTHONPATH=tests .venv/bin/python -m exam signin     once: the owner signs the e
 PYTHONPATH=tests .venv/bin/python -m exam dry        with a scripted model: costs nothing
 PYTHONPATH=tests .venv/bin/python -m exam run        with the real model
     PYTHONPATH=tests .venv/bin/python -m exam judge      the judge itself, on chats with a known verdict
+    PYTHONPATH=tests .venv/bin/python -m exam nights     which sentences of invented days become notes (#1031)
 """
 
 from __future__ import annotations
@@ -22,19 +23,19 @@ from klepa_core import app
 from klepa_core.host import install as host
 from klepa_core.host import runtime as rt
 
-from . import dialogue, judge, scripted
+from . import dialogue, judge, nights, scripted
 from .budget import Budget, Stopped
-from .run import Exam, report, write
+from .run import Exam, place, report
 from .stand import Home, config_text, configure, installed
 
-MODEL = "openai/gpt-5.6-sol"  # the family's
+MODEL = "openai/gpt-6.3-astra"  # the family's, since 0.3.80
 HOME = Path.home() / "KlepaData-exam"
 RUNTIME = Path.home() / "Library" / "Application Support" / "Klepa" / "openclaw"
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m exam", description=__doc__)
-    parser.add_argument("command", choices=("signin", "dry", "run", "judge"))
+    parser.add_argument("command", choices=("signin", "dry", "run", "judge", "nights"))
     parser.add_argument("dialogues", nargs="*", help="their names; none: all of them")
     parser.add_argument("--home", type=Path, default=HOME, help="the exam's own folder, with its sign-in")
     parser.add_argument("--runtime", type=Path, default=Path(os.environ.get("KLEPA_TEST_RUNTIME", RUNTIME)))
@@ -54,6 +55,10 @@ def _build() -> str:
         ["git", "-C", str(root), "describe", "--tags", "--always", "--dirty"], capture_output=True, text=True
     )
     return done.stdout.strip() or "an unknown build"
+
+
+def _kept(path: Path, text: str) -> None:
+    path.write_text(text, encoding="utf-8")
 
 
 def _signin(args: argparse.Namespace) -> int:
@@ -88,17 +93,27 @@ async def _played(args: argparse.Namespace, home: Home) -> int:
         most_used=None if args.most_used == "any" else float(args.most_used),
         again=0 if dry else args.again,
     )
+    build = _build()  # as it is now: the checkout may move while it plays
+    path = None if dry else place(home.root / "reports")
+
+    def keep() -> None:
+        text = report(exam, build, "scripted (a dry run)" if dry else args.model)
+        if path is not None:
+            path.write_text(text, encoding="utf-8")
+
+    if not dry:
+        exam.keep = keep
     try:
         with home.held():
             passed = await exam.run(wanted)
-    finally:
+    finally:  # Ctrl-C too: what was played is in the report
         if dry:
             await fake.stop()
-    text = report(exam, _build(), "scripted (a dry run)" if dry else args.model)
+        keep()
+        if path is not None:
+            print(f"The report: {path}")
     if dry:
-        print(text)
-    else:
-        print(f"The report: {write(text, home.root / 'reports')}")
+        print(report(exam, build, "scripted (a dry run)"))
     return 2 if exam.stopped else 0 if passed else 1
 
 
@@ -112,6 +127,15 @@ def main() -> int:
             for name, right, said in found:
                 print(f"{'ok' if right else 'WRONG'}: {name}: {said}")
             return 0 if all(right for _, right, _ in found) else 1
+        if args.command == "nights":
+            home = Home(args.home)
+            home.make(args.runtime)
+            days = [day for day in nights.load() if not args.dialogues or day.name in args.dialogues]
+            path, most = place(home.root / "reports"), None if args.most_used == "any" else float(args.most_used)
+            with home.held():
+                good = asyncio.run(nights.run(home, days, args.model, most, lambda text: _kept(path, text), _build()))
+            print(f"The report: {path}")
+            return 0 if good else 1
         if args.command == "run":
             home = Home(args.home)
             home.make(args.runtime)

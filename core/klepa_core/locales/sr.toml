@@ -16,6 +16,7 @@ turn_failed = "Nisam uspela da odgovorim: nešto se pokvarilo kod mene, i vlasni
 turn_failed_owner = "Nisam uspela da odgovorim: nešto se pokvarilo kod mene, detalje sam poslala kao sistemsku poruku. Pitaj ponovo malo kasnije, molim te."
 spooled = "Sačuvala sam tvoju poruku i odgovoriću čim budem mogla."
 message_lost = "Nisam stigla da odgovorim na ovu poruku. Pošalji je, molim te, ponovo."
+answer_unsure = "Nisam sigurna da je moj odgovor stigao ceo. Ako nešto nedostaje, napiši „ponovi“."
 link_secret = "Primila sam. Proveravam da li radi."
 link_ok = "{title}: nalog je povezan. Ponovi šta ti je trebalo."
 link_refused = "{title}: servis to nije prihvatio, pa ništa nisam sačuvala. Pošalji ponovo, u zasebnoj poruci. Treba mi: {help}. Da odustaneš, napiši: {word}."
@@ -34,6 +35,7 @@ link_refused_mail_other = "{server} nije prihvatio ovu lozinku, i nisam je saču
 link_early = "Ovo sam uklonila iz ćaskanja i nisam koristila. Prvo odgovori na moje pitanje iznad: pritisni dugme ispod njega. Onda pošalji lozinku ponovo."
 link_changed = "{title} se u međuvremenu promenio, pa nisam sačuvala ono što je stiglo. Zamoli me ponovo da povežem nalog."
 link_address_ask = "Da povežem poštu {address}? Ako je adresa tačna, pritisni dugme. Ako nije, napiši je ponovo."
+link_address_slip = "Izgleda da je u adresi greška: {wrong}. Da povežem poštu {address}? Ako je tako, pritisni dugme. Ako nije, napiši adresu ponovo."
 link_wrong_letters = "Ne odgovara: lozinka ima {needed} slova, a broj slova koji je stigao je {count}."
 link_wrong_signs = "Ne odgovara: lozinka ima samo latinična slova, njih {needed}, a ovde ima cifara ili drugih znakova."
 link_wrong_words = "Ne odgovara: osim lozinke, tu ima još nečega."
@@ -107,6 +109,9 @@ week_empty = "🗓 Ove nedelje ništa nije zakazano."
 week_left_head = "Još nije urađeno:"
 week_weekdays = "Ponedeljak, Utorak, Sreda, Četvrtak, Petak, Subota, Nedelja"
 week_deadline = "📄 Rok: {text}"
+week_expected = "📄 Rok za plaćanje je obično ovih dana: {text}"
+week_expected_other = "📄 Rok je obično ovih dana: {text}"
+about_day = "oko {day}"
 summary_every_day = "Svaki dan: {text}"
 summary_every_day_until = "Svaki dan do {end}: {text}"
 summary_often = "Redovno: {text}"
@@ -166,6 +171,9 @@ filed_remind_none = "Podsetnika više neće biti."
 filed_remind_not_you = "Tebe na to više neću podsećati."
 filed_yours_off = "Tvoj podsetnik koji dobija {who} je uklonjen."
 filed_not_yours = "Po novom dokumentu podsetnika više neće biti: „{name}“."
+filed_moved_of = "Pomerila sam po dokumentu od {sent}: „{name}“, sada {when}."
+filed_reminders_of = "Promenila sam podsetnike po dokumentu od {sent}: „{name}“."
+filed_not_yours_of = "Po dokumentu od {sent} podsetnika više neće biti: „{name}“."
 filed_reminds = "Podsetnici: {times}."
 unfiled = "Nisam uspela do kraja da obradim ovo što si poslao/la. Ako tu ima nešto da se plati ili važan datum, napiši mi i podsetiću te."
 unfiled_named = "Nisam uspela do kraja da obradim {files}. Ako tu ima nešto da se plati ili važan datum, napiši mi i podsetiću te."
@@ -330,6 +338,8 @@ doubtful = [
 everyone = ["podseti nas", "podsećaj nas", "podsjeti nas", "podsetite nas", "nas oboje", "nas dvoje", "sve nas", "подсети нас", "подсећај нас", "нас обоје", "нас двоје"]
 asking = ["podset", "podseć", "podsjet", "podsjeć", "подсет", "подсећ", "подсјет", "подсјећ"]
 for_all = ["za sve", "za nas", "za celu porodicu", "za cijelu porodicu", "za porodicu", "za našu porodicu", "sa svima", "neka svi znaju", "da svi znaju", "svima nama", "celoj porodici", "за све", "за нас", "за целу породицу", "за цијелу породицу", "за породицу", "за нашу породицу", "са свима", "нека сви знају", "да сви знају", "свима нама", "целој породици"]
+# whoever a thing is for: a removal said so takes another member's too (#937)
+anyones = ["nikome", "nikom", "ni za koga", "никоме", "ником", "ни за кога"]
 
 [names.endings]
 "a" = "e i u om"
@@ -439,6 +449,7 @@ trouble_host_starting = "Klepa se pokreće i još ne odgovara. Ne treba ništa d
 trouble_host_hold = "Klepa sada ne odgovara: čeka da se vrati veza sa modelom. Poruke se neće izgubiti. Ako potraje, ponovo je pokreni."
 trouble_host_paused = "Klepa je na pauzi i nikome ne odgovara. Da je vratiš, pritisni „Nastavi“."
 trouble_host_stopped = "Klepa je stala i nikome ne odgovara. Pritisni „Nastavi“; ako ne pomogne, ponovo je pokreni."
+trouble_telegram_slow = "Telegram sada sporo prima Klepine poruke. Odgovori i podsetnici mogu da kasne. Ne treba ništa da radiš."
 trouble_watchdog = "Stražar, koji pazi na Klepu, ćuti od {at}. Vrati ga:\n{klepa} service install --config {config}"
 trouble_inbox = "Poruke koje duže od sat vremena čekaju obradu: {count}. Ponovo pokreni Klepu."
 trouble_stuck = "Fajlovi čije je čitanje zaglavljeno: {count}. Ponovo pokreni Klepu."
@@ -475,6 +486,7 @@ alert_full_path_failed = "⚠️ Dnevni pun put nije prošao, korak: {step}. Pro
 alert_member_blocked = "⚠️ {person} je blokirao/la porodičnog bota: podsetnici i odgovori više ne stižu. Ono što nije isporučeno ne šalje se ponovo. Oznaka nestaje kada osoba piše botu."
 alert_restarted = "⚠️ Jezgro se ponovo pokrenulo posle neočekivanog zaustavljanja."
 alert_silence = "⚠️ Klepa duže od 10 minuta ne odgovara na poruke: {count}. Proveri šta je sa hostom."
+alert_notes_gone = "⚠️ Moje beleške su nestale ({people}) i neko vreme nisam mogla da odgovaram. Sada opet odgovaram. Ako je u njima nešto bilo, možda je još u poslednjoj kopiji; dokumenti, podsetnici i fajlovi su tu."
 alert_repair_done = "🔧 Popravka: gateway se zaustavio ({reason}), ponovo sam ga pokrenula — opet radi."
 alert_repair_gave_up = "⚠️ Popravka nije pomogla: gateway se stalno zaustavlja ({reason}), pokušaja: {attempts}. Treba tvoja pomoć; posle nje pritisni „Nastavi”."
 alert_voice_no_transcript = "⚠️ Glasovna poruka starija od {days} dana nema transkript, pa je njen zvuk za sada sačuvan. Ako ne bude pročitana, zvuk se ipak briše kada poruka bude stara {until} dana; zapis ostaje."
@@ -578,6 +590,24 @@ module_too_long = "Kartica modula {title} ne staje u jednu poruku, a ono što od
 module_full = "Ništa nije promenjeno: sa modulom {title} Klepino uputstvo bi prešlo granicu."
 module_on = "Modul {title} je uključen. Za koga: {person}."
 module_off = "Modul {title} je isključen. Za koga: {person}."
+module_links_title = "„Linkovi“"
+module_links_button = "Linkovi"
+module_links_card = """\
+🔗 Linkovi: kome Klepa sme da ih otvara?
+
+{people}
+
+Kad neko pošalje link, ona pogleda šta je tamo i ispriča. Ili sačuva link sa opisom.
+Neće se prijavljivati na sajtove, pritiskati dugmad ni kupovati. Linkove za plaćanje, pozivnice i promenu lozinke neće otvoriti, ako može da ih prepozna.
+
+Sajt vidi adresu kućnog interneta, kao kad link otvoriš kod kuće."""
+module_links_provider = "Tekst stranice dobija i {provider}: Klepa radi na njihovom modelu. Tako je sa svim što čita."
+module_own_has = "• {person}: uključeno"
+module_own_has_not = "• {person}: isključeno"
+module_own_on_button = "Uključi: {person}"
+module_own_off_button = "Isključi: {person}"
+module_links_on = "Gotovo. {person}: linkovi su uključeni. Sada je dovoljno poslati Klepi link u čet."
+module_links_off = "Gotovo. {person}: linkovi su isključeni. Klepa ih više ne otvara."
 module_removed = "Modul {title} je uklonjen, sa svime što je čuvao."
 module_unknown = "Nema takvog modula ili osobe; ništa nije promenjeno."
 module_failed = "Nije uspelo, razlog je u Klepinom dnevniku. Pokušajte ponovo."
@@ -599,6 +629,24 @@ service_mark = "🔧 Sistem · "
 # Words that name no thing: glue, days, and what every request or item is about. A person who says only these named
 # none of their items, so a removal of several does not follow (#653).
 [common]
+# words of a message about a password or a code: it goes into nobody's notes (#1031)
+secrets = [
+    "lozinka", "lozinke", "lozinku", "lozinkom", "šifra", "šifre", "šifru", "šifrom", "koda", "kodom",
+    "kodovi", "pin", "лозинка", "лозинке", "лозинку", "лозинком", "шифра", "шифре", "шифру", "шифром",
+    "кода", "пин",
+    "lozinki", "lozinkama", "sifra", "sifre", "sifru", "sifrom", "sifri", "šifri", "kod za", "kod od", "kod je",
+    "лозинки", "шифри",
+]
+# what a sum or a measure is counted in (#1031)
+units = [
+    "evra", "evro", "din", "dinar", "dinara", "rsd", "евра", "евро", "дин", "динар", "динара",
+    "km", "kg", "m", "metara", "koraka", "км", "кг", "метара",
+]
+# how a paper says that its day comes back (#1046)
+repeats = [
+    "svaki mesec", "svakog meseca", "svake godine", "svakog kvartala", "сваки месец", "сваког месеца",
+    "сваке године", "сваког квартала",
+]
 words = [
     "ali", "bez", "bila", "bili", "bilo", "bio", "biti", "cele", "celi", "ceo", "daj", "dan", "dana", "danas", "dani",
     "datum", "dodaj", "doći", "drugi", "dva", "gde", "godina", "godine", "hoću", "hvala", "ili", "ima", "imam",
@@ -627,6 +675,136 @@ words = [
     "три", "увече", "уклони", "уплата", "уторак", "уторка", "ујутру", "хвала", "хоћу", "целе", "цели", "цео",
     "четвртак", "четвртка", "један", "једна", "једно", "још", "јуче", "њих",
 ]
+# #1009: small words two texts may share and still tell nothing of the same
+little = [
+    "mene", "mnom", "tebe", "tobom", "sebe", "sobom", "njega", "nje", "njemu", "njoj", "njim", "njima", "samo",
+    "bilo", "bila", "bili", "biće", "će", "ću", "smo", "ste", "nije", "nisu", "zapamti", "zapamtite", "zapiši",
+    "podseti", "poklanjam", "poklanja", "pokloniću", "dajem", "daje", "dati", "dao", "dala", "uzeti", "uzeo",
+    "uzela", "uzmem", "kupiti", "kupujem", "kupio", "kupila", "kupi", "novi", "nova", "novo", "još", "jedan",
+    "jedna", "jedno", "sada", "posle", "onda", "vrlo", "može", "treba", "мене", "мном", "тебе", "тобом", "себе",
+    "собом", "њега", "ње", "њему", "њој", "њим", "њима", "само", "било", "била", "били", "биће", "ће", "ћу", "смо",
+    "сте", "није", "нису", "запамти", "запамтите", "запиши", "подсети", "поклањам", "поклања", "поклонићу",
+    "дајем", "даје", "дати", "дао", "дала", "узети", "узео", "узела", "узмем", "купити", "купујем", "купио",
+    "купила", "купи", "нови", "нова", "ново", "још", "један", "једна", "једно", "сада", "после", "онда", "врло",
+    "може", "треба", "moj", "moja", "moje", "moji", "mog", "moju", "mom", "mojim", "mojih", "svoj", "svoja",
+    "svoje", "svoji", "svog", "svoju", "svom", "svojim", "svojih", "tvoj", "tvoja", "naš", "naša", "naše", "naši",
+    "uradi", "uraditi", "uradio", "uradila", "dodaj", "dodati", "dodao", "dodala", "uskoro", "reci", "rekao",
+    "rekla", "reći", "hoću", "hoće", "zna", "znam", "ko", "šta", "gde", "kada", "koji", "koja", "kući", "мој",
+    "моја", "моје", "моји", "мог", "моју", "мом", "мојим", "мојих", "свој", "своја", "своје", "своји", "свог",
+    "своју", "свом", "својим", "својих", "твој", "твоја", "наш", "наша", "наше", "наши", "уради", "урадити",
+    "урадио", "урадила", "додај", "додати", "додао", "додала", "ускоро", "реци", "рекао", "рекла", "рећи", "хоћу",
+    "хоће", "зна", "знам", "ко", "шта", "где", "када", "који", "која", "кући",
+]
+
+# #1034: whether a fact says no more than the person's own words. A closed list: a word that is in none of these and not
+# in their words came from elsewhere. me, you: "my" becomes "your" in what Klepa keeps; links: words that tell nothing;
+# not: one that is lost turns the fact round; ends: what is written after a number; secret: it is no family fact then
+[own_words]
+me = [
+    "ja", "mene", "me", "meni", "mi", "mnom", "moj", "moja", "moje", "moji", "mog", "moga", "mojoj", "mom", "mome",
+    "mojim", "mojih", "moju", "ја", "мене", "ме", "мени", "ми", "мном", "мој", "моја", "моје", "моји", "мог", "мога",
+    "мојој", "мом", "моме", "мојим", "мојих", "моју",
+]
+you = [
+    "ti", "tebe", "te", "tebi", "tobom", "tvoj", "tvoja", "tvoje", "tvoji", "tvog", "tvoga", "tvojoj", "tvom",
+    "tvome", "tvojim", "tvojih", "tvoju", "vi", "vas", "vam", "vama", "vaš", "vaša", "vaše", "vaši", "vašeg", "vašoj",
+    "vašem", "vašim", "vaših", "vašu", "ти", "тебе", "те", "теби", "тобом", "твој", "твоја", "твоје", "твоји", "твог",
+    "твога", "твојој", "твом", "твоме", "твојим", "твојих", "твоју", "ви", "вас", "вам", "вама", "ваш", "ваша",
+    "ваше", "ваши", "вашег", "вашој", "вашем", "вашим", "ваших", "вашу",
+]
+links = ["je", "su", "godine", "godini", "је", "су", "године", "години"]
+not = [
+    "ne", "ni", "nije", "nisu", "nisam", "nisi", "nema", "nemam", "nemaš", "bez", "nikad", "nikada", "niko", "nikog", "nemaju", "nemamo", "nemate",
+    "nismo", "niste", "neću", "neće", "nećemo", "nemoj", "nigde",
+    "nikome", "ništa", "не", "ни", "није", "нису", "нисам", "ниси", "нема", "немам", "немаш", "без", "никад",
+    "никада", "нико", "никог", "никоме", "ништа", "немају", "немамо", "немате", "нисмо", "нисте", "нећу", "неће", "нећемо",
+    "немој", "нигде",
+]
+ends = ["-og", "-ti", "-i", "-oj", "-om", "-ог", "-ти", "-и", "-ој", "-ом"]
+asks = [
+    "zapamti", "zapamtite", "zapiši", "molim te", "ne zaboravi", "nemoj da zaboraviš", "nemoj zaboraviti", "запамти",
+    "запамтите", "запиши", "молим те", "не заборави", "немој да заборавиш", "немој заборавити",
+    "imaj na umu", "imajte na umu", "имај на уму", "имајте на уму",
+]
+secret = [
+    "samo ja", "tajna", "tajno", "iznenađenje", "među nama", "između nas", "nikome", "nemoj reći", "ne govori",
+    "nemoj da kažeš", "ne pokazuj", "само ја", "тајна", "тајно", "изненађење", "међу нама", "између нас", "никоме",
+    "немој рећи", "не говори", "не показуј", "ni reč", "ni reči", "između tebe i mene", "zadrži za sebe", "ни реч",
+    "ни речи", "између тебе и мене", "задржи за себе",
+]
+knows = [
+    "zna", "znaju", "znao", "znala", "znati", "sazna", "saznaju", "saznao", "saznala", "saznati", "vidi", "vide",
+    "video", "videla", "čuje", "čuo", "čula", "зна", "знају", "знао", "знала", "знати", "сазна", "сазнају", "сазнао",
+    "сазнала", "сазнати", "види", "виде", "видео", "видела", "чује", "чуо", "чула",
+]
+# without "on" (he) and "one" (they), which are other words in English
+others = [
+    "ona", "oni", "njega", "ga", "njemu", "mu", "njim", "nju", "nje", "njoj", "joj", "njom", "njih",
+    "ih", "njima", "im", "njegov", "njegova", "njegovo", "njen", "njena", "njeno", "njihov", "njihova", "он", "она",
+    "они", "оне", "њега", "га", "њему", "му", "њим", "њу", "ње", "њој", "јој", "њом", "њих", "их", "њима", "им",
+    "његов", "његова", "његово", "њен", "њена", "њено", "њихов", "њихова",
+]
+i = ["ja", "ја"]
+it = ["to je", "ovo je", "то је", "ово је", "ga", "ih", "га", "их"]
+gift = [
+    "poklon", "poklona", "poklonu", "poklonom", "pokloni", "poklone", "поклон", "поклона", "поклону", "поклоном",
+    "поклони", "поклоне",
+]
+surprise = [
+    "iznenađenje", "iznenađenja", "iznenadenje", "iznenadjenje", "iznenadenja", "iznenadjenja", "изненађење",
+    "изненађења",
+]
+gives = [
+    "poklanjam", "poklanjamo", "pokloniti", "poklonim", "poklonimo", "pokloniću", "poklonićemo", "poklonicu",
+    "poklonicemo", "поклањам", "поклањамо", "поклонити", "поклоним", "поклонимо", "поклонићу", "поклонићемо",
+]
+a = []
+feast = []
+no_gift = []
+to = ["za", "за"]
+from = ["od", "од"]
+kin = [
+    "muža", "ženu", "sina", "ćerku", "mamu", "tatu", "brata", "sestru", "decu", "njega", "nju", "njih", "muza", "zenu",
+    "cerku", "мужа", "жену", "сина", "ћерку", "маму", "тату", "брата", "сестру", "децу", "њега", "њу", "њих",
+]
+whom = [
+    "mužu", "ženi", "sinu", "ćerki", "mami", "tati", "bratu", "sestri", "deci", "mu", "joj", "njemu", "njoj", "muzu",
+    "zeni", "cerki", "мужу", "жени", "сину", "ћерки", "мами", "тати", "брату", "сестри", "деци", "му", "јој", "њему",
+    "њој",
+]
+his = [
+    "njegov", "njen", "njezin", "njihov", "njegove", "njene", "njihove", "његов", "њен", "њезин", "њихов", "његове",
+    "њене", "њихове",
+]
+hides = [
+    "sakrio", "sakrila", "sakrili", "kupio", "kupila", "kupili", "naručio", "naručila", "narucio", "narucila",
+    "spakovala", "spakovao", "сакрио", "сакрила", "сакрили", "купио", "купила", "купили", "наручио", "наручила",
+    "спаковала", "спаковао", "sakriven", "sakrivena", "sakriveno", "sakriveni", "kupljen", "kupljena", "kupljeno",
+    "kupljeni", "naručen", "naručena", "naručeno", "сакривен", "сакривена", "сакривено", "сакривени", "купљен",
+    "купљена", "купљено", "купљени", "наручен", "наручена", "наручено", "stavio", "stavila", "stavili", "ostavio",
+    "ostavila", "ставио", "ставила", "ставили", "оставио", "оставила",
+]
+around = [
+    "već", "vec", "još", "sada", "uskoro", "sutra", "danas", "juče", "juce", "će", "ce", "biće", "sam", "smo", "je",
+    "su", "se", "da", "zapamti", "taj", "ta", "to", "ovaj", "nov", "nova", "novi", "mi", "nam", "nije", "већ", "још",
+    "сада", "ускоро", "сутра", "данас", "јуче", "ће", "биће", "сам", "смо", "је", "су", "се", "да", "запамти", "тај",
+    "та", "то", "овај", "нов", "нова", "нови", "ми", "нам", "није",
+]
+places = [
+    "u", "na", "pod", "iza", "kod", "blizu", "ispod", "iznad", "у", "на", "под", "иза", "код", "близу", "испод",
+    "изнад",
+]
+comes = [
+    "leži", "lezi", "leže", "stoji", "stoje", "stiže", "stize", "stigao", "stigla", "stiglo", "stigli", "dolazi",
+    "dolaze", "došao", "dosao", "došla", "dosla", "došlo", "doslo", "donose", "doneli", "isporučuju", "isporučen",
+    "isporučena", "лежи", "леже", "стоји", "стоје", "стиже", "стигао", "стигла", "стигло", "стигли", "долази",
+    "долазе", "дошао", "дошла", "дошло", "доносе", "донели",
+]
+stands = ["stoji", "stoje", "стоји", "стоје"]
+may_be_gift = []
+after_gift = []
+was = []
+were = []
 
 # #781: how a text names a time of the day; a phrase is one entry
 [day_parts]

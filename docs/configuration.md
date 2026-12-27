@@ -89,6 +89,7 @@ While the bot is on the own server, Core checks the server every 30 seconds and 
 | Key | Default | Meaning |
 |---|---|---|
 | `archive_per_hour` | `12` | Background turns an hour for the archive: readings of the old Klepa's records, groups of its photos, and the extractions of facts from its files and migrated notes (#419). It keeps a share of the model account for people, since they talk through the same account. A person's own file is read, and its facts found, whatever the pace. After a move the old archive is read at this pace: count turns, not records: a photo takes a reading and an extraction, so 500 photos take some 1,000 turns, three to four days at 12 an hour. |
+| `day_notes` | `[]` | The members, by `person_id`, whose days become a note (#1031): each night up to four of their own sentences, word for word, go into their own agent's notes on this Mac. Nobody else's Klepa reads them. Nobody is told by Klepa itself. |
 
 ## `[retention]`
 
@@ -212,7 +213,7 @@ klepa web-search on --person ID --config PATH    # web search for a member (off:
 klepa web-search status --config PATH            # who has it, their searches today, whether there is a key
 klepa module check MODULE --config PATH          # start a module once with no network and print the card you would get, with its details; MODULE is its folder, or `weather` or `mail`, which come with Klepa
 klepa module install MODULE --config PATH        # ask for it: Core sends the card to your service chat, and your press there installs it; again for an update (for one that came with Klepa she sends that card herself)
-klepa module on ID --person WHO --config PATH    # turn it on for a member, with what it needs (off: no longer); nothing restarts
+klepa module on ID --person WHO --config PATH    # turn it on for a member, with what it needs (off: no longer); nothing restarts. `links`, a part of Klepa, is turned on so too: she looks at the links that member sends her. The button Links in the service chat does the same without a command
 klepa module remove ID --config PATH             # remove it, with all it kept
 klepa module list --config PATH                  # what is installed, and who has it
 klepa botapi keys --config PATH                  # type the own Bot API server's api_id and api_hash (no echo)

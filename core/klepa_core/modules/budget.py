@@ -65,11 +65,16 @@ def module_lines(module: Installed) -> list[str]:
     return [link_line(module), *tool_lines(module), unlink_line(module), hint]
 
 
-def modules_part(modules: Sequence[Installed], lines: Callable[[Installed], Sequence[str]] = module_lines) -> str:
-    """What a person's turn is told of their modules, after Core's instruction."""
-    if not modules:
+def modules_part(
+    modules: Sequence[Installed],
+    lines: Callable[[Installed], Sequence[str]] = module_lines,
+    own: Sequence[str] = (),
+) -> str:
+    """What a person's turn is told of their modules, after Core's instruction; `own`: the lines of Core's own
+    entries."""
+    if not modules and not own:
         return ""
-    return "\n".join([_PART, *(line for module in modules for line in lines(module))])
+    return "\n".join([_PART, *(line for module in modules for line in lines(module)), *own])
 
 
 def person_cost(*, search: bool, modules: str) -> int:

@@ -14,7 +14,7 @@ from klepa_core.events import EventLog
 from klepa_core.fact_moves import FactMoves
 from klepa_core.recurrence import Rule, occurrences
 from klepa_core.reminders import Reminders
-from test_tools import NOW
+from test_tools import NOW, store
 
 ZONE = ZoneInfo("Europe/Berlin")  # NOW is 2027-01-15 09:00 there
 QUIET = (time(23), time(8))
@@ -51,6 +51,16 @@ def reminder(conn, start, rule=None, created_by="owner"):
     ).lastrowid
 
 
+def word(scene, version, day, record=None):
+    """The deadline's fact, from a record or from the person's own words."""
+    scene.conn.execute(
+        "INSERT INTO fact(key, version, space_id, statement, field_kind, field_value, source_kind, "
+        "source_evidence_id, quote, status, derived_under_external, created_by, created_at) VALUES "
+        "('fact:x', ?, 'shared', 's', 'date:expiry', ?, ?, ?, 'q', 'extracted', 0, 'owner', 1)",
+        (version, day, "message" if record is None else "record", record),
+    )
+
+
 def item(scene):
     return scene.conn.execute("SELECT * FROM item WHERE id = ?", (scene.item,)).fetchone()
 
@@ -81,6 +91,34 @@ def test_a_changed_deadline_moves_its_item_and_reminders_and_tells_the_creator(s
     text = scene.locale.text("fact_moved").format(text="pay tax", date="20.02.2027")
     assert [line for _, line in sent(scene)] == [text]
     assert actions(scene) == [f"fact_back:{scene.item}:2027-02-10"]
+
+
+def test_whose_word_a_moved_day_is(scene):
+    """#1010: of the paper the new date came from, of the person who gave it, and of the one who put it back."""
+    at = "SELECT person_at, paper_at FROM item WHERE id = ?"
+    store(scene.conn, "letter", "owner", "letter.pdf", received="2027-01-10T10:00:00Z")
+    scene.conn.execute("UPDATE item SET person_at = NULL WHERE id = ?", (scene.item,))
+    word(scene, 2, "2027-02-20", record="letter")
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")
+    assert tuple(scene.conn.execute(at, (scene.item,)).fetchone()) == (None, 1799575200)
+    button = scene.conn.execute("SELECT * FROM button_action WHERE action LIKE 'fact_back:%'").fetchone()
+    assert scene.moves.back_pressed(button, "owner")
+    assert scene.conn.execute(at, (scene.item,)).fetchone()[0] == NOW
+    scene.conn.execute("UPDATE item SET person_at = NULL WHERE id = ?", (scene.item,))
+    word(scene, 3, "2027-02-22")
+    scene.moves.changed("fact:x", 2, "fact:x", 3, "2027-02-22")
+    assert scene.conn.execute(at, (scene.item,)).fetchone()[0] == NOW
+
+
+def test_a_deadline_follows_a_paper_that_came_before_the_thing_was_made(scene):
+    """#1010 holds back what nobody hears of. This is told, with "Put back": a paper read better must not leave a thing
+    a person has just made on the wrong day."""
+    store(scene.conn, "letter", "owner", "letter.pdf", received="2027-01-10T10:00:00Z")
+    scene.conn.execute("UPDATE item SET person_at = ? WHERE id = ?", (NOW, scene.item))
+    word(scene, 2, "2027-02-02", record="letter")
+    assert scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-02") == 1
+    assert item(scene)["on_date"] == "2027-02-02"
+    assert len(sent(scene)) == 1
 
 
 def test_the_move_is_told_once(scene):
@@ -458,5 +496,201 @@ def test_put_back_that_failed_can_be_pressed_again(scene, monkeypatch):
         with pytest.raises(ZeroDivisionError):
             press(scene)
     assert back_buttons(scene)[0]["used_at"] is None
+    assert press(scene)
+    assert item(scene)["on_date"] == "2027-02-10"
+
+
+# ---- whom else it reminds (#896) -------------------------------------------------------------------------------------
+MOVED, BACK = "pay tax: moved to 20.02.2027.", "Put back on 10.02.2027."
+
+
+def remind(scene, *people, state="active", which=-1):
+    ids = [row[0] for row in scene.conn.execute("SELECT id FROM reminder ORDER BY id")]
+    scene.conn.execute(
+        "UPDATE reminder SET recipients = ?, state = ? WHERE id = ?", (json.dumps(people), state, ids[which])
+    )
+
+
+def at(scene, *when):
+    now = datetime(*when, tzinfo=ZONE).timestamp()
+    scene.moves.clock = scene.moves.reminders.clock = lambda: now
+
+
+def to(scene, chat=222222):
+    """What went or waits to go to the member: the text, and until when it waits."""
+    rows = scene.conn.execute(
+        "SELECT payload, next_attempt_at FROM outbound WHERE chat_id = ? AND method = 'sendMessage' "
+        "AND state != 'FAILED' ORDER BY id", (chat,),
+    )  # fmt: skip
+    return [(json.loads(row[0]), row[1]) for row in rows]
+
+
+@pytest.mark.parametrize("state", ["active", "done"])  # done: it came already, and named the old day
+def test_whoever_it_reminds_is_told_too_with_no_button(scene, state):
+    remind(scene, "owner", "member", state=state)
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")
+    [(told, waits)] = to(scene)
+    assert (told["text"], "reply_markup" in told, waits) == (MOVED, False, None)
+    assert len(to(scene, 111111)) == 1
+
+
+def test_one_it_reminds_no_more_is_not_told(scene):
+    remind(scene, "member", state="cancelled")
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")
+    assert to(scene) == []
+
+
+def test_nor_is_one_who_may_not_see_it(scene):
+    matter = scene.conn.execute(
+        "INSERT INTO matter(space_id, title, notes, state, created_by, created_at, updated_at) "
+        "VALUES ('personal:owner', 'Taxes', '', 'open', 'owner', 1, 1)"
+    ).lastrowid
+    scene.conn.execute("UPDATE item SET matter_id = ?", (matter,))
+    remind(scene, "member", "stranger")
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")
+    assert to(scene) == []
+
+
+def test_who_pays_a_bill_another_made_is_told(scene):
+    """A bill has no reminders of its own; its morning line goes to one person."""
+    monthly_item(scene, 10, "2027-01-10", "2027-01-09")
+    scene.conn.execute("DELETE FROM reminder")
+    scene.conn.execute("UPDATE item SET created_by = 'member', nudge = 1, source = 'document', space_id = 'shared'")
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-15")
+    [(told, _)] = to(scene, 111111)
+    assert (told["text"], "reply_markup" in told) == ("pay tax: moved to 15.02.2027.", False)
+
+
+def test_a_members_own_bill_is_not_the_owners(scene):
+    """Though the owner sees it, in a thing of the family's."""
+    matter = scene.conn.execute(
+        "INSERT INTO matter(space_id, title, notes, state, created_by, created_at, updated_at) "
+        "VALUES ('shared', 'Bills', '', 'open', 'member', 1, 1)"
+    ).lastrowid
+    scene.conn.execute("DELETE FROM reminder")
+    scene.conn.execute("UPDATE item SET created_by = 'member', nudge = 1, source = 'person', matter_id = ?", (matter,))
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")
+    assert (len(to(scene)), to(scene, 111111)) == (1, [])
+
+
+def test_they_hear_the_first_day_that_is_new(scene):
+    """As the creator does: the 28th and the 31st are one date in February."""
+    at(scene, 2027, 2, 4, 9)
+    monthly_item(scene, 28, "2027-01-28", "2027-01-27")
+    remind(scene, "member")
+    fact(scene, "---31", "monthly")
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-28")
+    assert [told["text"] for told, _ in to(scene)] == ["pay tax: moved to 31.03.2027."]
+
+
+def test_a_day_that_moved_nothing_is_told_to_nobody(scene):
+    remind(scene, "member")
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-10")
+    assert to(scene) == []
+
+
+def test_at_night_they_are_told_in_the_morning(scene):
+    remind(scene, "member")
+    at(scene, 2027, 1, 15, 23, 30)
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")
+    [(_, waits)] = to(scene)
+    assert waits == datetime(2027, 1, 16, 8, tzinfo=ZONE).timestamp()
+
+
+@pytest.mark.parametrize("whose", ["member", "owner"])
+def test_they_hear_that_their_own_reminder_went(scene, whose):
+    remind(scene, "member", which=0)
+    late = ("2027-02-09", "2027-01-15") if whose == "member" else ("2027-01-15", "2027-02-09")
+    ids = [row[0] for row in scene.conn.execute("SELECT id FROM reminder ORDER BY id")]
+    for one, start in zip(ids, late, strict=True):
+        scene.conn.execute("UPDATE reminder SET start_date = ? WHERE id = ?", (start, one))
+    real = scene.moves.reminders.move
+
+    def move(person, reminder, start, *rest, **more):
+        if reminder == ids[0 if whose == "member" else 1]:
+            from klepa_core.reminders import ReminderRefused
+
+            raise ReminderRefused("that time has passed")
+        return real(person, reminder, start, *rest, **more)
+
+    scene.moves.reminders.move = move
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-08")
+    [(told, _)] = to(scene)
+    assert (scene.locale.text("fact_reminder_dropped") in told["text"]) is (whose == "member")
+
+
+def test_put_back_tells_them_in_answer_to_what_they_were_told(scene):
+    remind(scene, "member")
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")
+    confirmed(scene)
+    at(scene, 2027, 1, 15, 23, 30)
+    assert press(scene)
+    (_, _), (told, waits) = to(scene)
+    theirs = scene.conn.execute("SELECT id FROM outbound WHERE chat_id = 222222 ORDER BY id").fetchone()[0]
+    assert (told["text"], told["reply_to"]) == (BACK, theirs)
+    assert waits == datetime(2027, 1, 16, 8, tzinfo=ZONE).timestamp()
+
+
+def test_put_back_before_they_were_told_says_nothing(scene):
+    """In the night the button is pressed at once: in the morning nothing has changed for them."""
+    remind(scene, "member")
+    at(scene, 2027, 1, 15, 23, 30)
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")
+    assert press(scene)
+    assert to(scene) == []
+
+
+def test_put_back_says_nothing_to_one_whose_message_never_arrived(scene):
+    remind(scene, "member")
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")
+    confirmed(scene)
+    scene.conn.execute("UPDATE outbound SET state = 'FAILED', telegram_message_id = NULL WHERE chat_id = 222222")
+    assert press(scene)
+    assert to(scene) == []
+
+
+def test_but_not_when_it_took_their_reminder_away(scene, monkeypatch):
+    """Of that they hear, with the day the thing has now."""
+    remind(scene, "member")
+    at(scene, 2027, 1, 15, 23, 30)
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")
+    shift = scene.moves._shift
+
+    def cancels(*args, **more):
+        remind(scene, "member", state="cancelled")
+        return shift(*args, **more)
+
+    monkeypatch.setattr(scene.moves, "_shift", cancels)
+    assert press(scene)
+    [(told, _)] = to(scene)
+    assert told["text"] == f"pay tax: moved to 10.02.2027.\n{scene.locale.text('fact_reminder_dropped')}"
+
+
+def test_put_back_tells_one_reminded_since_what_it_is(scene):
+    """They were told of no move, so the thing has its name."""
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")
+    remind(scene, "member")
+    assert press(scene)
+    [(told, _)] = to(scene)
+    assert told["text"] == "pay tax: moved to 10.02.2027."
+
+
+def test_put_back_tells_one_whose_reminder_went(scene):
+    remind(scene, "member")
+    scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20")
+    confirmed(scene)
+    remind(scene, "member", state="cancelled")
+    assert press(scene)
+    assert [told["text"] for told, _ in to(scene)] == [MOVED, BACK]
+
+
+def test_one_message_that_fails_holds_nothing_back(scene, monkeypatch):
+    """The thing has moved and its maker is told: the fact is bound to its new version all the same."""
+    remind(scene, "member")
+    monkeypatch.setattr(scene.moves, "_others", lambda *_: 1 / 0)
+    assert scene.moves.changed("fact:x", 1, "fact:x", 2, "2027-02-20") == 1
+    assert (item(scene)["on_date"], item(scene)["fact_version"]) == ("2027-02-20", 2)
+    assert len(to(scene, 111111)) == 1
     assert press(scene)
     assert item(scene)["on_date"] == "2027-02-10"

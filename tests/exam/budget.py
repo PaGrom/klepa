@@ -67,15 +67,18 @@ def windows(answer: Mapping[str, Any]) -> dict[str, float]:
     return found
 
 
-def may_go_on(used: Mapping[str, float], most: float | None) -> None:
-    """`most`: the share a run may use the plan up to, in percent; None: the owner lets it run without knowing."""
+def may_go_on(used: Mapping[str, float], most: float | None, next_one: Mapping[str, float] | None = None) -> None:
+    """`most`: the share a run may use the plan up to, in percent; None: the owner lets it run without knowing.
+    `next_one`: what the dearest dialogue so far took, for the next one shall not go past that share either."""
     if most is None:
         return
     if not used:
         raise Stopped("the gateway cannot say how much of the account's limits is used; --most-used any goes on")
     for label, percent in used.items():
-        if percent >= most:
-            raise Stopped(f"{percent:.0f} % of the account's {label} limit is used: this run goes to {most:.0f} %")
+        more = (next_one or {}).get(label, 0.0)
+        if percent + more >= most:
+            why = f", and a dialogue may take {more:.0f} points" if more else ""
+            raise Stopped(f"{percent:.0f} % of the account's {label} limit is used{why}: this run goes to {most:.0f} %")
 
 
 def in_hours(hours: str | None, now: datetime) -> bool:

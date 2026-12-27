@@ -12,18 +12,22 @@ import subprocess
 import sys
 import time
 from dataclasses import replace
+from email import message_from_bytes
 from pathlib import Path
 
 import pytest
 
+import fakeimap
 from fakeimap import FOLDER, PASSWORD, FakeImap, certificate
 from klepa_core.events import EventLog
 from klepa_core.host.egress import EgressProxy, open_tcp
 from klepa_core.modules import desk
 from klepa_core.modules.budget import TOKEN_BUDGET, modules_part, person_cost, tokens
+from klepa_core.modules.builtin import LINKS, builtin_lines
 from klepa_core.modules.bundle import pinned, read_bundle
 from klepa_core.modules.process import ModuleProcess
 from klepa_core.modules.store import described
+from klepa_core.processing.checked import kind_of
 from klepa_core.processing.sandbox import sandbox_available
 
 SHIPPED = desk.SHIPPED / "mail"
@@ -299,6 +303,166 @@ def test_attachments_are_named_and_never_fetched(server, imap):
 # --- a hostile mail ---
 
 
+# --- a file ---
+
+BYTES = bytes(range(256)) * 5000  # 1.28 MB: more than one piece
+
+
+@pytest.fixture
+def out(tmp_path, monkeypatch):
+    """Where Klepa takes the file from: she makes the folder, empty, before the call."""
+    monkeypatch.setenv("PLUGIN_DATA", str(tmp_path))
+    (tmp_path / "out").mkdir()
+    return tmp_path / "out" / "file"
+
+
+def attached(data, name="offer.pdf", kind="application/pdf", encoding="base64"):
+    if encoding == "base64":
+        data = base64.encodebytes(data).replace(b"\n", b"\r\n")
+    elif encoding == "quoted-printable":
+        data = quopri.encodestring(data)
+    head = f"Content-Type: {kind}\r\nContent-Transfer-Encoding: {encoding}\r\n"
+    head += f'Content-Disposition: attachment; filename="{name}"'
+    return head, data
+
+
+@pytest.mark.parametrize(
+    ("data", "encoding"),
+    [
+        (BYTES, "base64"),
+        (b"a = b\r\nc\r\n" * 9, "quoted-printable"),
+        (b"one;two\r\n" * 200_000, "8bit"),
+        (b"", "base64"),
+    ],
+)
+def test_a_file_is_written_whole(server, imap, out, data, encoding):
+    imap.add(9, parts((PLAIN, b"See the offer."), attached(data, encoding=encoding)))
+    text, result = call(server, "file", id="77.9", number=1)
+    assert out.read_bytes() == data
+    assert out.stat().st_mode & 0o777 == 0o600
+    told = result["structuredContent"]["file"]
+    assert (text, told["path"], told["name"], told["kind"]) == ("Fetched.", "file", "offer.pdf", "application/pdf")
+    assert "From: Ann <ann@example.org>" in told["headers"]
+    assert "To: " not in told["headers"]
+    assert not [one for one in imap.asked if " BODY[" in one]  # PEEK alone leaves a mail unread
+
+
+def test_its_number_is_the_one_read_shows(server, imap, out):
+    imap.add(9, parts((PLAIN, b"Two."), attached(b"first", "a.csv"), attached(b"second", "a.csv")))
+    assert "Attachments, by number: 1. a.csv (application/pdf, 1 KB); 2. a.csv (" in said(server, "read", id="77.9")
+    call(server, "file", id="77.9", number=2)
+    assert out.read_bytes() == b"second"
+
+
+@pytest.mark.parametrize(
+    ("args", "why"),
+    [
+        ({"number": 3}, "has 2 attachments"),
+        ({"number": 0}, "number"),
+        ({"number": True}, "number"),
+        ({"number": "1"}, "number"),
+        ({"number": 2}, "a mail inside a mail"),
+        ({"number": 1, "id": "77.8"}, "no such mail"),
+        ({"number": 1, "id": "78.9"}, "no such mail"),
+    ],
+)
+def test_a_file_that_cannot_be_had(server, imap, out, args, why):
+    inner = ("Content-Type: message/rfc822\r\nContent-Disposition: attachment", mail("inner"))
+    imap.add(9, parts((PLAIN, b"Two."), attached(b"first"), inner))
+    text, result = call(server, "file", **({"id": "77.9"} | args))
+    assert result["isError"]
+    assert why in text
+    assert not out.exists()
+
+
+def test_a_mail_without_a_file(server, imap, out):
+    imap.add(9, mail("hello"))
+    assert "no attachments" in refused(server, "file", id="77.9", number=1)
+
+
+def test_a_file_too_large_is_not_fetched(server, imap, out, monkeypatch):
+    monkeypatch.setattr(server, "MOST_FILE", 100_000)
+    imap.add(9, parts((PLAIN, b"Big."), attached(b"x" * 110_000)))
+    assert "too large" in refused(server, "file", id="77.9", number=1)
+    assert "2" not in imap.fetched
+    assert not out.exists()
+
+
+def test_a_file_that_is_larger_than_the_server_said_is_stopped(server, imap, out, monkeypatch):
+    monkeypatch.setattr(server, "MOST_FILE", 100_000)
+    monkeypatch.setattr(server, "PIECE", 10_000)
+    size = len(attached(b"x" * 900_000)[1])
+    one = imap.add(9, parts((PLAIN, b"Big."), attached(b"x" * 900_000)))
+    one.structure = fakeimap._structure(message_from_bytes(one.raw)).replace(str(size), "900")
+    assert "too large" in refused(server, "file", id="77.9", number=1)
+    assert imap.fetched.count("2") < 20
+    assert not out.exists()
+
+
+def test_a_long_name_keeps_its_ending(server, imap, out, tmp_path):
+    """What a file is goes by its ending too."""
+    long = "Contract for the letting of the flat in the example street number 12, second floor"
+    imap.add(9, parts((PLAIN, b"Two."), attached(b"PK\x03\x04.", f"{long}.docx"), attached(b"x", "y" * 90)))
+    told = call(server, "file", id="77.9", number=1)[1]["structuredContent"]["file"]
+    assert told["name"].startswith("Contract for the letting")
+    assert told["name"].endswith("\u2026.docx")
+    assert len(told["name"]) == 60
+    assert kind_of(out, told["name"]) == ("document", ".docx")
+    assert "\u2026.docx (" in said(server, "read", id="77.9")
+    out.unlink()
+    assert call(server, "file", id="77.9", number=2)[1]["structuredContent"]["file"]["name"] == "y" * 59 + "\u2026"
+
+
+@pytest.mark.parametrize("most", [700, 0])
+def test_a_file_that_comes_in_part_is_not_taken(server, imap, out, monkeypatch, most):
+    true = server.Box.fetch
+
+    def fetch(self, uids, items):
+        found = true(self, uids, items)
+        if "BODY.PEEK[2]" in items:
+            start = int(items.split("<")[1].split(".")[0])
+            found[uids[0]]["BODY[2]"] = found[uids[0]]["BODY[2]"][: max(0, most - start)]
+        return found
+
+    imap.add(9, parts((PLAIN, b"One."), attached(b"x" * 5000)))
+    monkeypatch.setattr(server.Box, "fetch", fetch)
+    assert "only a part of it" in refused(server, "file", id="77.9", number=1)
+    assert not out.exists()
+
+
+def test_a_server_that_gives_short_pieces(server, imap, out, monkeypatch):
+    true = server.Box.fetch
+
+    def fetch(self, uids, items):
+        found = true(self, uids, items)
+        if "BODY.PEEK[2]" in items:
+            found[uids[0]]["BODY[2]"] = found[uids[0]]["BODY[2]"][:900]
+        return found
+
+    imap.add(9, parts((PLAIN, b"One."), attached(b"x" * 5000)))
+    monkeypatch.setattr(server.Box, "fetch", fetch)
+    call(server, "file", id="77.9", number=1)
+    assert out.read_bytes() == b"x" * 5000
+
+
+def test_a_file_never_follows_what_lies_there(server, imap, out, tmp_path):
+    imap.add(9, parts((PLAIN, b"One."), attached(b"first")))
+    (tmp_path / "secret").write_text("as it was")
+    out.symlink_to(tmp_path / "secret")
+    text, result = call(server, "file", id="77.9", number=1)
+    assert result["isError"]
+    assert "could not be stored" in text
+    assert (tmp_path / "secret").read_text() == "as it was"
+
+
+def test_a_file_that_does_not_come_in_time(server, imap, out, monkeypatch):
+    assert server.FILE_SECONDS == 36
+    monkeypatch.setattr(server, "FILE_SECONDS", 1)
+    imap.add(9, parts((PLAIN, b"One."), attached(b"first")))
+    imap.stall_on = "UID FETCH"
+    assert refused(server, "file", id="77.9", number=1) == "It did not come in time. It is still in the mail."
+
+
 def test_what_a_reader_never_sees_is_left_out(server, imap):
     html = (
         "<html><head><title>t1</title><style>p { x: y1 }</style></head><body><!-- note1 --><script>run1()</script>"
@@ -482,7 +646,7 @@ def cfg_hosts(make_config):
 def test_it_is_a_module_klepa_takes(cfg_hosts):
     bundle = read_bundle(SHIPPED, forbidden_hosts=cfg_hosts)
     tools = pinned(bundle, asyncio.run(desk.list_tools(bundle)))
-    assert {name: tool["class"] for name, tool in tools.items()} == {"search": "read", "read": "read"}
+    assert {name: tool["class"] for name, tool in tools.items()} == {"search": "read", "read": "read", "file": "read"}
     assert (bundle.hosts, bundle.connect.server) == ((), "imap")
     assert described(bundle, tools).connect.check == "check"
     assert tokens(modules_part([described(bundle, tools)])) < 700  # with the lines that all modules share
@@ -535,7 +699,8 @@ def test_a_person_with_search_and_the_shipped_modules_stays_in_the_budget(cfg_ho
         bundle = read_bundle(folder, forbidden_hosts=cfg_hosts)
         modules.append(described(bundle, pinned(bundle, asyncio.run(desk.list_tools(bundle)))))
     assert len(modules) == 2
-    assert person_cost(search=True, modules=modules_part(modules)) <= TOKEN_BUDGET
+    part = modules_part(modules, own=builtin_lines(LINKS))
+    assert person_cost(search=True, modules=part) <= TOKEN_BUDGET
 
 
 def test_what_reads_as_an_address(cfg_hosts):

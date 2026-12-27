@@ -59,6 +59,22 @@ def topic_purpose(conn: sqlite3.Connection, chat_id: int, thread_id: int) -> str
     return str(row[0]) if row is not None else None
 
 
+def kept_thread(conn: sqlite3.Connection, chat_id: int, thread_id: int | None) -> int | None:
+    """The topic a message was written in; None for Klepa's own tab when it was deleted since: its conversation is the
+    chat's, and goes on there or in the tab Klepa has now (#719)."""
+    if thread_id is None:
+        return None
+    try:
+        gone = conn.execute("SELECT 1 FROM topic_state WHERE key = ?", (_gone_key(chat_id, thread_id),)).fetchone()
+    except sqlite3.OperationalError:
+        return thread_id
+    return thread_id if gone is None else None
+
+
+def _gone_key(chat_id: int, thread_id: int) -> str:
+    return f"gone:{chat_id}:{thread_id}"
+
+
 def _no_chat(exc: BadRequest) -> bool:
     """The bot has no chat with the person yet: nothing is wrong with the tabs."""
     description = exc.description.lower()
@@ -295,9 +311,20 @@ class Topics:
         return None if row is None else int(row[0])
 
     def forget(self, chat_id: int, thread_id: int) -> None:
-        """The topic is gone (deleted in Telegram): the next send makes it again."""
-        self.conn.execute("DELETE FROM topic WHERE chat_id = ? AND thread_id = ?", (chat_id, thread_id))
-        self.events.log("topic_lost")
+        """The topic is gone (deleted in Telegram): the next send makes it again. Of the conversation's tab it is kept
+        that it was one, for a message written there may still wait for its answer (`kept_thread`)."""
+        self.conn.execute(
+            "INSERT OR IGNORE INTO topic_state(key, value) SELECT ?, '1' FROM topic WHERE chat_id = ? "
+            "AND thread_id = ? AND purpose = ?",
+            (_gone_key(chat_id, thread_id), chat_id, thread_id, CHAT),
+        )
+        known = self.conn.execute("DELETE FROM topic WHERE chat_id = ? AND thread_id = ?", (chat_id, thread_id))
+        if known.rowcount:
+            self.events.log("topic_lost")
+
+    def own_tab(self, chat_id: int, thread_id: int) -> bool:
+        """The conversation's tab, or one that was and is gone."""
+        return self.purpose_of(chat_id, thread_id) == CHAT or kept_thread(self.conn, chat_id, thread_id) is None
 
     def purpose_of(self, chat_id: int, thread_id: int) -> str | None:
         row = self.conn.execute(

@@ -35,6 +35,7 @@ TEXT_KEYS = (
     "turn_failed_owner",
     "spooled",
     "message_lost",
+    "answer_unsure",
     "link_secret",
     "link_ok",
     "link_refused",
@@ -53,6 +54,7 @@ TEXT_KEYS = (
     "link_early",
     "link_changed",
     "link_address_ask",
+    "link_address_slip",
     "link_wrong_letters",
     "link_wrong_signs",
     "link_wrong_words",
@@ -118,6 +120,9 @@ TEXT_KEYS = (
     "week_left_head",
     "week_weekdays",
     "week_deadline",
+    "week_expected",
+    "week_expected_other",
+    "about_day",
     "summary_every_day",  # bills PR 3: the month and week summaries over items
     "summary_every_day_until",
     "summary_often",
@@ -177,6 +182,9 @@ TEXT_KEYS = (
     "filed_remind_not_you",
     "filed_yours_off",  # #921
     "filed_not_yours",
+    "filed_moved_of",
+    "filed_reminders_of",
+    "filed_not_yours_of",
     "filed_reminds",
     "unfiled",  # #646: what Klepa could not finish filing
     "unfiled_named",
@@ -312,6 +320,9 @@ TEXT_FIELDS: dict[str, tuple[str, ...]] = {
     ),
     "filed_yours_off": ("who",),
     "filed_not_yours": ("name",),
+    "filed_moved_of": ("sent", "name", "when"),
+    "filed_reminders_of": ("sent", "name"),
+    "filed_not_yours_of": ("sent", "name"),
     "filed_reminds": ("times",),
     "unfiled_named": ("files",),
     "cancelled_named": ("what",),
@@ -324,6 +335,7 @@ TEXT_FIELDS: dict[str, tuple[str, ...]] = {
     "link_refused_mail_other": ("server", "login", "help", "word"),
     "link_changed": ("title",),
     "link_address_ask": ("address",),
+    "link_address_slip": ("wrong", "address"),
     "link_wrong_letters": ("count", "needed"),
     "link_wrong_signs": ("needed",),
     "link_wrong_again": ("word",),
@@ -479,6 +491,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "trouble_host_hold": (),
     "trouble_host_paused": (),
     "trouble_host_stopped": (),
+    "trouble_telegram_slow": (),
     "trouble_watchdog": ("at", "klepa", "config"),
     "trouble_inbox": ("count",),
     "trouble_stuck": ("count",),
@@ -515,6 +528,7 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "alert_member_blocked": ("person",),
     "alert_restarted": (),
     "alert_silence": ("count",),
+    "alert_notes_gone": ("people",),
     "alert_repair_done": ("reason",),
     "alert_repair_gave_up": ("reason", "attempts"),
     "alert_voice_no_transcript": ("days", "until"),  # #392
@@ -618,6 +632,16 @@ SERVICE_FIELDS: dict[str, tuple[str, ...]] = {
     "module_full": ("title",),
     "module_on": ("title", "person"),
     "module_off": ("title", "person"),
+    "module_links_title": (),
+    "module_links_button": (),
+    "module_links_card": ("people",),
+    "module_links_provider": ("provider",),
+    "module_own_has": ("person",),
+    "module_own_has_not": ("person",),
+    "module_own_on_button": ("person",),
+    "module_own_off_button": ("person",),
+    "module_links_on": ("person",),
+    "module_links_off": ("person",),
     "module_removed": ("title",),
     "module_unknown": (),
     "module_failed": (),
@@ -665,6 +689,39 @@ def _one_few(rest: str) -> Callable[[int], str]:
 
 
 # CLDR plural categories for whole numbers: rule id -> (categories, rule).
+OWN_WORDS = (
+    "me",
+    "you",
+    "links",
+    "not",
+    "ends",
+    "asks",
+    "secret",
+    "knows",
+    "others",
+    "i",
+    "it",
+    "gift",
+    "surprise",
+    "gives",
+    "a",
+    "feast",
+    "no_gift",
+    "to",
+    "from",
+    "kin",
+    "whom",
+    "his",
+    "hides",
+    "around",
+    "places",
+    "comes",
+    "stands",
+    "may_be_gift",
+    "after_gift",
+    "was",
+    "were",
+)  # #1034: the lists of a locale's own_words
 PLURAL_RULES: dict[str, tuple[tuple[str, ...], Callable[[int], str]]] = {
     "one-other": (("one", "other"), _one_other),
     "one-few-many": (("one", "few", "many"), _one_few("many")),
@@ -700,7 +757,12 @@ class Locale:
     config_path: str = "<config>"  # its config, quoted
     months: Mapping[int, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #429: words that back a date
     common: tuple[str, ...] = ()  # #653: words that name no thing
+    little: tuple[str, ...] = ()  # #1009: and small ones two texts may share and tell nothing of the same
+    own_words: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #1034: see OWN_WORDS
     day_parts: tuple[str, ...] = ()  # #781: how a text names a time of the day
+    repeats: tuple[str, ...] = ()  # #1046: how a paper says that a day comes back
+    secrets: tuple[str, ...] = ()  # #1031: words a message about a secret has: password, code
+    units: tuple[str, ...] = ()  # #1031: what a sum or a measure is counted in
     day_glue: tuple[str, ...] = ()  # #943: small words that stand before a day or an hour
     weekdays: tuple[str, ...] = ()  # and more forms of the weekdays, the short ones too
     pointing: tuple[str, ...] = ()  # #728: words that point at something
@@ -711,6 +773,7 @@ class Locale:
     everyone: tuple[str, ...] = ()  # #786: phrases that ask for the whole family
     asking: tuple[str, ...] = ()  # #786: how the words that ask for a reminder begin
     for_all: tuple[str, ...] = ()  # #802: phrases that say a fact is for everyone
+    anyones: tuple[str, ...] = ()  # #937: phrases that end a thing for whoever it is
     asks: Mapping[str, tuple[str, ...]] = dataclasses.field(default_factory=dict)  # #832: by `ASKS`
     counts: Mapping[str, Mapping[str, str]] = dataclasses.field(default_factory=dict)  # #680
 
@@ -782,6 +845,43 @@ def month_words() -> dict[str, int]:
 def common_words() -> frozenset[str]:
     """#653: every locale's words that name no thing (as `month_words`: a family speaks more than one language)."""
     return frozenset(word for code in available_locales() for word in load_locale(code).common)
+
+
+@functools.cache
+def little_words() -> frozenset[str]:
+    """#1009: every locale's small words two texts may share and still tell nothing of the same."""
+    return frozenset(word for code in available_locales() for word in load_locale(code).little)
+
+
+@functools.cache
+def own_words(key: str) -> frozenset[str]:
+    """#1034: every locale's words of one kind (`OWN_WORDS`), by which a fact may differ from what the person said."""
+    return frozenset(word for code in available_locales() for word in load_locale(code).own_words.get(key, ()))
+
+
+@functools.cache
+def private_words() -> tuple[str, ...]:
+    """#1034: what says in any language that something is for its speaker alone, or a secret."""
+    keywords = {word for code in available_locales() for word in load_locale(code).private_keywords}
+    return tuple(sorted(keywords | own_words("secret")))
+
+
+@functools.cache
+def repeat_words() -> frozenset[str]:
+    """#1046: every locale's words for a day that comes back, a phrase as one."""
+    return frozenset(words for code in available_locales() for words in load_locale(code).repeats)
+
+
+@functools.cache
+def secret_words() -> frozenset[str]:
+    """#1031: every locale's words a message about a password or a code has, a phrase as one."""
+    return frozenset(word for code in available_locales() for word in load_locale(code).secrets)
+
+
+@functools.cache
+def unit_words() -> frozenset[str]:
+    """#1031: every locale's names and signs of what a number counts."""
+    return frozenset(word for code in available_locales() for word in load_locale(code).units)
 
 
 @functools.cache
@@ -875,6 +975,22 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     common = (raw.get("common") or {}).get("words") or []  # a locale without them leaves it to the others'
     if not isinstance(common, list) or not all(is_text(word) and word == word.lower() for word in common):
         raise fail("common.words must be a list of lower-case words")
+    little = (raw.get("common") or {}).get("little") or []
+    if not isinstance(little, list) or not all(is_text(word) and word == word.lower() for word in little):
+        raise fail("common.little must be a list of lower-case words")
+    own = raw.get("own_words") or {}
+    if not isinstance(own, dict) or not own.keys() <= set(OWN_WORDS):
+        raise fail(f"own_words has lists named {', '.join(OWN_WORDS)}")
+    for key, words_of in own.items():
+        if not isinstance(words_of, list) or not all(is_text(word) and word == word.lower() for word in words_of):
+            raise fail(f"own_words.{key} must be a list of lower-case words")
+    repeats = (raw.get("common") or {}).get("repeats") or []
+    if not isinstance(repeats, list) or not all(is_text(word) and word == word.lower() for word in repeats):
+        raise fail("common.repeats must be a list of lower-case words")
+    secrets, units = ((raw.get("common") or {}).get(key) or [] for key in ("secrets", "units"))
+    for key, some in (("secrets", secrets), ("units", units)):
+        if not isinstance(some, list) or not all(is_text(word) and word == word.lower() for word in some):
+            raise fail(f"common.{key} must be a list of lower-case words")
     day_parts = (raw.get("day_parts") or {}).get("words") or []  # as common
     if not isinstance(day_parts, list) or not all(is_text(word) and word == word.lower() for word in day_parts):
         raise fail("day_parts.words must be a list of lower-case words")
@@ -907,7 +1023,7 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
     if not isinstance(birth, list) or not all(is_text(word) and word == word.lower() for word in birth):
         raise fail("birthday.words must be a list of lower-case words")
     names = raw.get("names") or {}  # as common: a locale without them leaves it to the others'
-    for key in ("short", "doubtful", "everyone", "asking", "for_all"):
+    for key in ("short", "doubtful", "everyone", "asking", "for_all", "anyones"):
         lines = names.get(key) or []
         if not isinstance(lines, list) or not all(is_text(line) for line in lines):
             raise fail(f"names.{key} must be a list of texts")
@@ -958,6 +1074,11 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         progress_units={unit: {c: progress[unit][c] for c in PLURAL_RULES[rule][0]} for unit in PROGRESS_UNITS},
         months={int(number): tuple(names) for number, names in months.items()},
         common=tuple(common),
+        little=tuple(little),
+        repeats=tuple(repeats),
+        secrets=tuple(secrets),
+        units=tuple(units),
+        own_words={key: tuple(words_of) for key, words_of in own.items()},
         day_parts=tuple(day_parts),
         day_glue=tuple(day_glue),
         weekdays=tuple(weekdays),
@@ -968,6 +1089,7 @@ def _checked(code: str, raw: dict[str, Any]) -> Locale:
         everyone=tuple(names.get("everyone") or []),
         asking=tuple(names.get("asking") or []),
         for_all=tuple(names.get("for_all") or []),
+        anyones=tuple(names.get("anyones") or []),
         asks={key: tuple(asks.get(key) or []) for key in ASKS},
         counts={key: {c: counts[key][c] for c in PLURAL_RULES[rule][0]} for key in COUNT_FIELDS},
     )

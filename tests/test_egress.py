@@ -3,6 +3,7 @@ import contextlib
 import errno
 import json
 import socket
+import threading
 
 import pytest
 from aiohttp import web
@@ -10,7 +11,7 @@ from aiohttp import web
 from helpers import free_port
 from klepa_core.events import EventLog
 from klepa_core.host import egress as egress_module
-from klepa_core.host.egress import EgressProxy, open_tcp
+from klepa_core.host.egress import EgressProxy, Refused, Target, at_home, open_tcp
 
 ALLOW = [("model.test", 443)]
 
@@ -365,3 +366,80 @@ async def test_refusals_of_ever_new_names_stop_being_logged_after_a_budget(proxy
     for i in range(4):
         await tunnel_get(egress.port, f"leak-{i}.example:443")
     assert conn.execute("SELECT COUNT(*) FROM event_log WHERE kind='egress_denied'").fetchone()[0] == 2
+
+
+@pytest.mark.parametrize(
+    ("address", "mine", "home"),
+    [
+        ("2001:db8:1:2::9", "2001:db8:1:2::5", True),
+        ("2001:db8:1:3::9", "2001:db8:1:2::5", True),  # the guests' network of the same home
+        ("2001:db8:1:102::9", "2001:db8:1:2::5", False),  # another customer
+        ("203.0.113.9", "203.0.113.200", True),
+        ("203.0.114.9", "203.0.113.200", False),
+        ("64:ff9b::c0a8:101", None, True),  # an IPv4 address in an IPv6 one: 192.168.1.1
+        ("2001:db8:1:2::9", None, False),  # no way there, so no connection either
+    ],
+)
+def test_what_is_an_address_at_home(monkeypatch, address, mine, home):
+    monkeypatch.setattr(egress_module, "_source", lambda _: mine)
+    assert at_home(address) is home
+
+
+@pytest.mark.parametrize(
+    ("address", "public"),
+    [
+        ("93.184.216.34", True),
+        ("2606:4700::1111", True),
+        ("::127.0.0.1", False),  # an IPv4 address in an IPv6 one, in the oldest way
+        ("fec0::1", False),
+        ("5f00::1", False),
+        ("ff0e::1", False),
+        ("224.0.1.1", False),
+        ("::ffff:127.0.0.1", False),
+        ("no address", False),
+    ],
+)
+def test_which_addresses_are_public(address, public):
+    assert egress_module._public(address) is public
+
+
+async def test_names_a_stranger_chose_are_looked_up_beside_klepas_own(monkeypatch):
+    """Two name servers that never answer must not hold up the gateway's way to Telegram and to the model."""
+    held = threading.Event()
+
+    def getaddrinfo(host, port, **_):
+        if host.startswith("slow"):
+            held.wait(10)
+        return [(0, 0, 0, "", ("93.184.216.34", port))]
+
+    monkeypatch.setattr(egress_module.socket, "getaddrinfo", getaddrinfo)
+    slow = [asyncio.create_task(egress_module.stranger_resolve(f"slow-{n}.example", 443)) for n in range(4)]
+    try:
+        await asyncio.sleep(0.05)
+        assert await asyncio.wait_for(egress_module.system_resolve("api.example", 443), 2) == ["93.184.216.34"]
+    finally:
+        held.set()
+        await asyncio.gather(*slow)
+
+
+def test_the_macs_own_address_is_at_home():
+    assert at_home("127.0.0.1")
+
+
+async def test_a_name_at_the_homes_own_address_is_refused(core_db):
+    _, conn, _ = core_db
+    dials = []
+
+    async def resolve(host, port):
+        return ["93.184.216.34", "93.184.216.35"]
+
+    async def connect(address, port):
+        dials.append(address)
+        raise OSError
+
+    egress = EgressProxy(
+        0, ALLOW, EventLog(conn), resolve=resolve, connect=connect, own=lambda address: address == "93.184.216.35"
+    )
+    with pytest.raises(Refused, match="not_public"):
+        await egress.open(Target("model.test", 443))
+    assert dials == []

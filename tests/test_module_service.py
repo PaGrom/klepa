@@ -8,10 +8,12 @@ from types import SimpleNamespace
 import pytest
 
 from channelcore import ChannelCore
-from helpers import MEMBER, wait_until
+from helpers import MEMBER, OWNER, STRANGER, wait_until
 from klepa_core import app, db
 from klepa_core.events import EventLog
+from klepa_core.host.supervisor import GatewayState
 from klepa_core.modules.bundle import pinned, read_bundle
+from klepa_core.modules.desk import forbidden_hosts
 from klepa_core.modules.store import CALL_LOG_SECONDS, RUNNING, ModuleStore
 from klepa_core.processing.sandbox import sandbox_available
 from modules_kit import CONNECT, serving, write_bundle
@@ -112,18 +114,60 @@ async def test_a_person_links_an_account_with_core_running(fake_tg, channel_conf
     assert "ijkl" not in caplog.text
 
 
-def test_the_parts_of_modules_know_each_other(core_db):
-    cfg, conn, _ = core_db
-    intake = SimpleNamespace(claim=None)
+def test_the_parts_of_modules_know_each_other(core_db, monkeypatch):
+    monkeypatch.setattr(app, "_agent_rpc", lambda cfg: None)  # of a host, which this configuration has not
+    cfg, conn, journal = core_db
+    intake = SimpleNamespace(claim=None, journal=journal)
     host = SimpleNamespace(
-        tools=SimpleNamespace(), adapter=SimpleNamespace(masks=SimpleNamespace(table=lambda: None), intake=intake)
+        tools=SimpleNamespace(),
+        adapter=SimpleNamespace(
+            masks=SimpleNamespace(table=lambda: None),
+            intake=intake,
+            turns=SimpleNamespace(),
+            boots=SimpleNamespace(boot_id="boot-1"),
+        ),
+        supervisor=SimpleNamespace(paused=False, state=GatewayState.RUNNING, channel=SimpleNamespace(is_open=True)),
+        queue=SimpleNamespace(held=lambda chat: False),
     )
     family = SimpleNamespace(api=SimpleNamespace(delete_message=None), enqueue_text=None)
-    bot = SimpleNamespace(on_module=None, conn=conn)
+    bot = SimpleNamespace(on_module=None, conn=conn, owner=SimpleNamespace(person_id="owner"))
     loops = dict(app._modules(cfg, conn, host, family, bot, None, EventLog(conn)))
     hub = host.tools.modules
     assert host.adapter.modules is hub
     assert intake.claim == hub.linking.claim
+    assert not intake.keeps_links(MEMBER)
+    hub.store.give_builtin("links", "member")
+    assert [one for one in (MEMBER, OWNER, STRANGER) if intake.keeps_links(one)] == [MEMBER]
+    looks = loops["links"].__self__
+    assert loops["links"] == looks.run
+    desk = loops["module_desk"].__self__
+    assert hub.builtins == {"links_look": looks.ask, "links_card": desk._asked}
+    assert bot.on_own == desk.own_pressed  # the button beside the status (#1112)
+    hub.sandboxed = True  # Linux has no sandbox, and so no modules
+    assert "links_card" in hub.part("owner")
+    assert "links_card" not in hub.part("member")
+    assert [looks.has(person) for person in ("member", "owner")] == [True, False]
+    assert looks.paused() is False
+    host.supervisor.paused = True
+    assert looks.paused() is True
+    assert looks.forbidden == forbidden_hosts(cfg)
+    reads = loops["link_reader"].__self__
+    assert loops["link_reader"] == reads.run
+    assert looks.read == reads.read
+    assert loops["link_sessions"] == reads.run_cleaning
+    assert (host.adapter.links, host.tools.links) == (reads, reads)
+    assert (host.queue.link_text, host.adapter.turns.is_link) == (reads.text, reads.is_turn)
+    assert (reads.has("member"), reads.has("owner"), reads.paused(), reads.boot()) == (True, False, True, "boot-1")
+    assert reads.launch.key(7) == "agent:main:klepa-link:7"
+    assert reads.running() is True
+    host.supervisor.channel.is_open = False
+    assert reads.running() is False
+    assert reads.names() is None  # not read yet
+    rows = [("Quaxley", "", ["Oldname"], ["old_99"]), ("", "", ["Gone"], [])]
+    host.adapter.masks.table = lambda: [
+        dict(zip(("last_name", "username", "last_names", "usernames"), row, strict=True)) for row in rows
+    ]
+    assert reads.names() == {"Quaxley", "Oldname", "old_99", "Gone"}
     assert hub.linking.attempt == hub.try_link
     assert loops["modules"] == hub.run
     desk = loops["module_desk"].__self__
@@ -132,7 +176,12 @@ def test_the_parts_of_modules_know_each_other(core_db):
     assert desk.on_drop == hub.drop
     assert desk.store is hub.store
     # with no service bot there is nobody to ask, and what is installed runs
-    assert [name for name, _ in app._modules(cfg, conn, host, family, None, None, EventLog(conn))] == ["modules"]
+    assert [name for name, _ in app._modules(cfg, conn, host, family, None, None, EventLog(conn))] == [
+        "modules",
+        "links",
+        "link_reader",
+        "link_sessions",
+    ]
 
 
 async def test_old_calls_go_with_the_days_retention(core_db):
@@ -144,7 +193,9 @@ async def test_old_calls_go_with_the_days_retention(core_db):
         store.log("demo", "member", f"run-{days_ago}", "look", "read", {}, "ok", 1)
     assert CALL_LOG_SECONDS == 30 * 86_400
     conn.execute("INSERT INTO module_secret_message(chat_id, message_id, at) VALUES (1, 1, 5)")
+    conn.execute("INSERT INTO event_log(at, kind, data) VALUES ('2001-01-01', 'link_look', '{}')")
     with pytest.raises(AttributeError):  # a store without its folder
         await app._voice_retention(cfg, SimpleNamespace(conn=conn, events=EventLog(conn)), None, "2026-01-01")
     assert [row[0] for row in conn.execute("SELECT run_id FROM module_call")] == ["run-1"]
     assert conn.execute("SELECT COUNT(*) FROM module_secret_message").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM event_log WHERE kind = 'link_look'").fetchone()[0] == 0

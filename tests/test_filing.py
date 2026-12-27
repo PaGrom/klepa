@@ -5,7 +5,7 @@ already holds are filed silently by a daily catch-up (from the current month on)
 import asyncio
 from datetime import UTC, date, datetime
 
-from helpers import OWNER, reader_of, record
+from helpers import OWNER, job_of, reader_of, record
 from klepa_core import filing, matters
 from test_reader import Alerts, Gate, Resets, photo, states, waiting_file, worker  # noqa: F401 (the worker fixture)
 
@@ -61,7 +61,7 @@ def test_a_day_someone_kept_private_files_no_family_record(core_db):
     assert filing.catch_up(conn, TODAY, NOW) == 0
     fact(conn, "d1", "2027-02-20")
     assert filing.queue_for(conn, extraction, NOW) is True
-    text = filing.filing_text(conn, extraction, {"owner": "Owner", "member": "Member"}, TODAY)
+    text = filing.filing_text(conn, extraction, {"owner": "Owner", "member": "Member"}, TODAY, UTC)
     assert "2027-02-20" in text
     assert "2027-02-10" not in text
 
@@ -73,7 +73,7 @@ def test_a_fact_the_family_had_before_its_record_was_made_private_is_still_filed
     fact(conn, "d1", "2027-02-10")
     fact(conn, "d1", "2027-02-11", space="personal:owner")
     assert filing.queue_for(conn, extraction, NOW) is True
-    text = filing.filing_text(conn, extraction, {"owner": "Owner", "member": "Member"}, TODAY)
+    text = filing.filing_text(conn, extraction, {"owner": "Owner", "member": "Member"}, TODAY, UTC)
     assert "2027-02-10" in text
     assert "2027-02-11" in text
 
@@ -237,6 +237,19 @@ def test_catchup_waits_for_quiet_hours_and_fresh_work(worker):  # noqa: F811
     asyncio.run(reader.step())
     assert filings(conn) == [("s1", 0, "queued")]
     reader.quiet = lambda: False
+    asyncio.run(reader.step())
+    assert filings(conn) == [("s1", 0, "running")]
+
+
+def test_a_file_whose_program_is_missing_holds_up_no_silent_filing(worker):  # noqa: F811
+    """#715, as for facts."""
+    reader, conn, clock, _, _, _, queue = worker
+    queued_filing(conn, "s1", fresh=False, message_id=50, received=clock() - 30 * 86400)
+    record(conn, "v1", chat_id=OWNER, message_id=51, kind="voice")
+    job_of(conn, "v1", "voice", "queued")
+    asyncio.run(reader.step())
+    assert filings(conn) == [("s1", 0, "queued")]
+    queue.readable = lambda: frozenset({"pdf", "image"})
     asyncio.run(reader.step())
     assert filings(conn) == [("s1", 0, "running")]
 

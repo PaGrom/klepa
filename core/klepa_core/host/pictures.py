@@ -1,5 +1,5 @@
 """Pages shown to the model as pictures (stage 2c-2, spec 4.6 rev): drawn in the readers' sandbox, two at a time,
-each within a deadline the MCP shim's 30 seconds allow, and a turn's pictures within a count and bytes that keep any
+each within a deadline the MCP shim's 55 seconds allow, and a turn's pictures within a count and bytes that keep any
 request under the API's 32 MB and 100 images however many turns the history window holds (`DM_HISTORY_TURNS`).
 
 What is shown is recorded: which run saw which records and pages, so `not_a_document` can require that the model saw
@@ -31,7 +31,7 @@ STRIP_SIDE = 1568  # what each page is drawn at for strips: its full width
 TURN_PICTURES = 10
 TURN_PICTURE_BYTES = 3_000_000
 DM_HISTORY_TURNS = 3  # channels.telegram.dmHistoryLimit: OpenClaw keeps up to ceil(1.5 * 3) earlier turns + the current
-VIEW_SECONDS = 20.0  # from the call's arrival, waiting for a slot included: under the shim's 30 s
+VIEW_SECONDS = 20.0  # from the call's arrival, waiting for a slot included: under the shim's 55 s
 VIEWERS = 2
 
 

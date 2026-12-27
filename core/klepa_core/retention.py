@@ -57,7 +57,10 @@ async def remove_expired(
         f"AND state IN ({','.join('?' * len(_STATES))}) ORDER BY received_at",
         _STATES,
     ).fetchall()
-    for row in rows:
+    for listed in rows:
+        row = conn.execute("SELECT * FROM evidence WHERE id = ? AND copy_state = 'copied'", (listed["id"],)).fetchone()
+        if row is None:  # it became its speaker's alone meanwhile (#1032), and its copy is on the way
+            continue
         if row["channel"] == "vault" and not str(row["original_name"] or "").lower().endswith(VOICE_SUFFIXES):
             continue  # a recording brought from the old Klepa, kept for good
         age = now - _since(row)

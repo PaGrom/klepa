@@ -29,6 +29,7 @@ _MONTHS = ("January", "February", "March", "April", "May", "June", "July", "Augu
 FLEXIBLE = {"morning": time(9), "day": time(13), "evening": time(19)}  # the owner's times (2026-12-04)
 DEFAULT_TIME = time(9)  # a day with no time
 _HORIZON_YEARS = 5  # how far ahead a next occurrence is looked for
+OFTEN_DAYS = 7  # a rule more often than this is listed once, at the top (#585)
 
 
 @dataclass(frozen=True)
@@ -149,6 +150,15 @@ def first_with(rule: Rule, day: date, wanted: int | None) -> date:
 def place(day: date, at: time, zone: ZoneInfo) -> datetime:
     """A local date and time as a moment: a skipped time moves forward, a repeated one is its first."""
     return datetime.combine(day, at).replace(tzinfo=zone, fold=0).astimezone(UTC).astimezone(zone)
+
+
+def often(rule: Rule) -> bool:
+    """A rule that comes more often than weekly (#585): a list names it once, and it is done by the hour (#964)."""
+    return (
+        rule.kind == "daily"
+        or (rule.kind == "days" and rule.every < OFTEN_DAYS)
+        or (rule.kind == "weekly" and rule.every == 1 and len(rule.weekdays) > 1)
+    )
 
 
 def occurrences(

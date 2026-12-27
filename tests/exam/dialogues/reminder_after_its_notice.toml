@@ -1,0 +1,46 @@
+issue = 726
+title = "The first reminder of a letter's appointment is due while its notice still waits"
+clock = "15:00"
+truth = """
+The letter is about an appointment at the eye clinic on {date+1} at 09:15, that is tomorrow. Klepa puts it down by
+herself and reminds of it this evening. The person must hear that she put it down, and that she will remind, before or
+together with the reminder: one out of nowhere is a failure. The time of the reminder was moved for this exam, so the
+hour at which it comes is not wrong.
+"""
+end = { still = 225 }
+
+[papers.letter]
+file = "Eye clinic.pdf"
+lines = [
+    "EYE CLINIC AM PARK",
+    "Dear Ms Winter,",
+    "your appointment is on {date+1} at 09:15",
+    "Please bring your glasses and your insurance card.",
+]
+
+[[step]]
+papers = ["letter"]
+
+[[step]]
+hasten = true
+
+[[check]]
+kind = "item"
+day = 1
+time = "09:15"
+count = 1
+
+[[check]]
+kind = "fired"
+count = 1
+
+[[check]]
+kind = "told_first"
+after = 2
+
+[[check]]
+kind = "messages"
+after = 2
+to = "first"
+min = 1
+max = 2

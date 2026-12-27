@@ -1461,6 +1461,147 @@ SCHEMA_V57: tuple[str, ...] = (
 )
 
 
+# #964: one hour of an item's day marked done while another of that day is open; the day itself is in `item_done`
+SCHEMA_V58: tuple[str, ...] = (
+    """CREATE TABLE hour_done (
+        reminder_id INTEGER NOT NULL REFERENCES reminder(id),
+        occurrence TEXT NOT NULL,
+        done_by TEXT NOT NULL,
+        done_at REAL NOT NULL,
+        PRIMARY KEY (reminder_id, occurrence))""",
+)
+
+
+def _v58(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V58:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (58)")
+
+
+# #981: which filing made a matter, whether a person changed it, and, for one that went into another, which. Those from
+# before stay as they are: nothing tells for sure who made them, or that two with one record are the same thing
+SCHEMA_V59: tuple[str, ...] = (
+    "ALTER TABLE matter ADD COLUMN filed_in INTEGER",  # filing(extraction_id); no key: a merge of files deletes those
+    "ALTER TABLE matter ADD COLUMN touched INTEGER NOT NULL DEFAULT 0 CHECK (touched IN (0, 1))",
+    "ALTER TABLE matter ADD COLUMN joined_to INTEGER REFERENCES matter(id)",
+    "ALTER TABLE filing ADD COLUMN told_in TEXT",  # the run that was told where a person had put its record
+)
+
+
+def _v59(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V59:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (59)")
+
+
+# #737: who has an entry of Core's own among the modules, which has no folder, so no row in `module`; and the looks at
+# the links people sent. An address stays a day; the question is never kept (links/desk.py).
+SCHEMA_V60: tuple[str, ...] = (
+    """CREATE TABLE module_builtin_person (
+        entry_id TEXT NOT NULL,
+        person_id TEXT NOT NULL REFERENCES member(person_id),
+        since REAL NOT NULL,
+        PRIMARY KEY (entry_id, person_id))""",
+    """CREATE TABLE link_look (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        person_id TEXT NOT NULL REFERENCES member(person_id),
+        chat_id INTEGER NOT NULL,
+        host_message_id INTEGER NOT NULL REFERENCES host_message(id),
+        link INTEGER NOT NULL CHECK (link BETWEEN 1 AND 3),
+        address TEXT,
+        question TEXT,
+        created_at REAL NOT NULL,
+        ended_at REAL,
+        ending TEXT,
+        UNIQUE (host_message_id, link))""",
+    "CREATE INDEX link_look_person ON link_look(person_id, created_at)",
+)
+
+
+def _v60(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V60:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (60)")
+
+
+# #1010: when a person last changed a thing, and when the newest paper that gave its day, time or reminders came: a
+# paper older than either changes none of it by itself. Of things from before nothing says who changed them last, so
+# whatever may have been a person counts as one, at its last change; a reminder taken off has no time: as if just now
+SCHEMA_V61: tuple[str, ...] = (
+    "ALTER TABLE item ADD COLUMN person_at REAL",
+    "ALTER TABLE item ADD COLUMN named_at REAL",
+    "ALTER TABLE item ADD COLUMN paper_at REAL",
+    "UPDATE item SET person_at = updated_at, named_at = updated_at "
+    "WHERE source <> 'document' OR updated_at <> created_at",
+    # a document's own reminders come in the same call as the thing; one set later was a person's press
+    "UPDATE item SET person_at = MAX(COALESCE(person_at, 0), (SELECT MAX(r.created_at) FROM reminder r "
+    "WHERE r.item_id = item.id)) WHERE EXISTS (SELECT 1 FROM reminder r WHERE r.item_id = item.id "
+    "AND r.created_at > item.updated_at + 60)",
+    # not a bill's: its own went when it became one, whoever made it so
+    "UPDATE item SET person_at = unixepoch('now') WHERE state = 'open' AND nudge = 0 "
+    "AND EXISTS (SELECT 1 FROM reminder r WHERE r.item_id = item.id AND r.state = 'cancelled')",
+    "UPDATE item SET paper_at = (SELECT MAX(unixepoch(e.received_at)) FROM filing_effect x "
+    "JOIN filing f ON f.extraction_id = x.filing_id JOIN evidence e ON e.id = f.evidence_id "
+    "WHERE x.item_id = item.id AND x.kind IN ('added', 'period', 'changed'))",
+)
+
+
+def _v61(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V61:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (61)")
+
+
+# #1034: which facts Core put into one person's space by itself; the others there they asked to keep. Of one from before
+# nothing says it, so it counts as asked for.
+SCHEMA_V62: tuple[str, ...] = ("ALTER TABLE fact ADD COLUMN by_core INTEGER NOT NULL DEFAULT 0",)
+
+
+def _v62(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V62:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (62)")
+
+
+# #1031: a member's day that becomes a note: which of their own sentences were offered, as [the message's row, the
+# sentence's number in it], which were named, and which of those a look took back (`gone`). Ids and counts, no words.
+SCHEMA_V63: tuple[str, ...] = (
+    """CREATE TABLE day_note (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        person_id TEXT NOT NULL,
+        day TEXT NOT NULL,
+        phase TEXT NOT NULL DEFAULT 'pick' CHECK (phase IN ('pick', 'look')),
+        state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'done', 'failed', 'cancelled')),
+        given TEXT,
+        named TEXT,
+        gone TEXT,
+        dropped TEXT,
+        lines INTEGER,
+        host_message_id INTEGER,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        uncounted INTEGER NOT NULL DEFAULT 0,
+        not_before REAL NOT NULL DEFAULT 0,
+        queued_at REAL NOT NULL,
+        started_at REAL,
+        ended_at REAL,
+        error TEXT,
+        UNIQUE (person_id, day))""",
+    "CREATE INDEX day_note_message ON day_note(host_message_id)",
+)
+
+
+def _v63(conn: sqlite3.Connection) -> None:
+    with transaction(conn):
+        for statement in SCHEMA_V63:
+            conn.execute(statement)
+        conn.execute("INSERT INTO schema_version(version) VALUES (63)")
+
+
 def _v57(conn: sqlite3.Connection) -> None:
     with transaction(conn):
         for statement in SCHEMA_V57:
@@ -1812,6 +1953,24 @@ def migrate(conn: sqlite3.Connection) -> int:
     if current < 57:
         _v57(conn)
         current = 57
+    if current < 58:
+        _v58(conn)
+        current = 58
+    if current < 59:
+        _v59(conn)
+        current = 59
+    if current < 60:
+        _v60(conn)
+        current = 60
+    if current < 61:
+        _v61(conn)
+        current = 61
+    if current < 62:
+        _v62(conn)
+        current = 62
+    if current < 63:
+        _v63(conn)
+        current = 63
     return current
 
 

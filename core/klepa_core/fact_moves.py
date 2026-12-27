@@ -1,13 +1,15 @@
 """Bills PR 2a: a deadline's fact got another date. Core moves each open item bound to it, and the item's reminders with
 it, by the same number of days, and tells the item's creator once, with "Put back" to put it back (design
-2026-12-21-klepa-bills-and-summaries-design.md; the question it replaces asked first, stage 4b part 2)."""
+2026-12-21-klepa-bills-and-summaries-design.md; the question it replaces asked first, stage 4b part 2), and whoever else
+the item reminds, with no button (#896)."""
 
 from __future__ import annotations
 
+import json
 import secrets
 import sqlite3
 import time as _time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date, datetime, time, timedelta
 
 from . import matters, periods
@@ -23,9 +25,11 @@ from .recurrence import (
     date_parts,
     ends_short_month,
     first_with,
+    in_quiet_hours,
     month_day,
     next_occurrence,
     occurrence_for,
+    quiet_end,
 )
 from .reminders import ReminderRefused, Reminders, for_right_now
 
@@ -50,9 +54,12 @@ class FactMoves:
 
     def changed(self, old_key: str, old_version: int, new_key: str, new_version: int, new_date: str) -> int:
         """The fact's new date: each open item bound to an older version moves by the gap and binds to the new one; its
-        creator is told once. A date standing in conflict with a person's word moves nothing. The items moved."""
+        creator is told once. A date standing in conflict with a person's word moves nothing. An old
+        paper's date does, also when a person changed the thing since: it is told, with "Put back" (#1010). The items
+        moved."""
         fact = self.conn.execute(
-            "SELECT conflict_with, field_value, repeat FROM fact WHERE key = ? AND version = ?", (new_key, new_version)
+            "SELECT conflict_with, field_value, repeat, source_evidence_id FROM fact WHERE key = ? AND version = ?",
+            (new_key, new_version),
         ).fetchone()
         if fact is not None and fact["conflict_with"] is not None:
             return 0
@@ -78,7 +85,13 @@ class FactMoves:
         ).fetchall()
         for row in items:
             try:  # the fact is kept already: one item's failure is no failure of the model's call (#599)
-                moved += self._follow(row, new, day, written, same, new_key, new_version)
+                if not self._follow(row, new, day, written, same, new_key, new_version):
+                    continue
+                moved += 1
+                if fact is not None and fact["source_evidence_id"] is not None:  # whose word the day is now (#1010)
+                    matters.by_paper(self.conn, int(row["id"]), str(fact["source_evidence_id"]))
+                else:
+                    matters.by_person(self.conn, int(row["id"]), self.clock())
             except Exception as exc:
                 self.events.log("fact_move_failed", {"item": int(row["id"]), "error": type(exc).__name__})
         return moved
@@ -93,12 +106,13 @@ class FactMoves:
         # February's invoice of a bill due on the 31st says the 28th: its own day, whenever it is read
         own = written is not None and self._own_day(row, written)
         own = own or (same is not None and not self._own_day(row, same))  # it stands on a day the person chose
+        there = self.reminders.on_item(int(row["id"]))
         lines = None if own else self._shift(row, old, new, day)
         matters.update_item(self.conn, int(row["id"]), self.clock(), fact_key=new_key, fact_version=new_version)
         if lines is not None:
-            self._tell(
-                row, old, self._first_new(row, old, new), f"fact_moved:{row['id']}:{new_key}:{new_version}", lines
-            )
+            key, first = f"fact_moved:{row['id']}:{new_key}:{new_version}", self._first_new(row, old, new)
+            self._tell(row, old, first, key, lines)
+            self._tell_others(row, there, first, key)
         self.events.log("fact_moved", {"item": int(row["id"]), "days": (new - old).days})
         return 1
 
@@ -122,8 +136,10 @@ class FactMoves:
             return False
         if not self._spent(key):
             return False
+        there = self.reminders.on_item(int(row["id"]))
         try:
             lines = self._shift(row, now, back, int(parts[2]) if len(parts) == 3 else None)
+            matters.by_person(self.conn, int(row["id"]), self.clock())
         except Exception:
             self.conn.execute("UPDATE button_action SET used_at = NULL WHERE outbound_key = ?", (key,))
             raise
@@ -133,6 +149,7 @@ class FactMoves:
             "\n".join([self.locale.text("fact_moved_back").format(date=back.strftime("%d.%m.%Y")), *(lines or [])]),
             reply_to=self.outbox.message_id(key),
         )  # fmt: skip
+        self._tell_others(row, there, back, key, put_back=True)
         self.events.log("fact_moved_back", {"item": int(row["id"])})
         return True
 
@@ -241,6 +258,42 @@ class FactMoves:
         if self.reminders.forget_asked(None, item):  # #614: a press would set a reminder on the old day
             lines.append("fact_button_off")
         return [self.locale.text(line) for line in lines]
+
+    def _tell_others(
+        self, row: sqlite3.Row, there: Sequence[sqlite3.Row], day: date, key: str, *, put_back: bool = False
+    ) -> None:
+        """#896: whoever else the item reminds hears of its new day too, and of "Put back": once, after the quiet hours,
+        with no button. `there`: its reminders before. The move is made by now, so nothing here may fail it."""
+        try:
+            left = {int(one["id"]) for one in self.reminders.on_item(int(row["id"]))}
+            went = {who for one in there if int(one["id"]) not in left for who in json.loads(one["recipients"])}
+            now = datetime.fromtimestamp(self.clock(), self.reminders.zone)
+            quiet, zone = self.reminders.quiet, self.reminders.zone
+            morning = quiet_end(now, quiet, zone).timestamp() if in_quiet_hours(now, quiet, zone) else None
+            for person in self._others(row, there, key):
+                theirs = f"{key}:{person}"
+                untold = put_back and (self.outbox.withdraw(theirs) or self.outbox.state(theirs) == "FAILED")
+                if untold and person not in went:  # nothing has changed for them
+                    continue
+                answers = self.outbox.message_id(theirs) if put_back else None
+                text = self.locale.text("fact_moved" if answers is None else "fact_moved_back")
+                lines = [text.format(text=row["text"], date=day.strftime("%d.%m.%Y"))]
+                lines += [self.locale.text("fact_reminder_dropped")] if person in went else []
+                self.outbox.enqueue_text(
+                    f"fact_moved_back:{theirs}" if put_back else theirs, self.members[person].telegram_id,
+                    "\n".join(lines), reply_to=answers, not_before=morning,
+                )  # fmt: skip
+        except Exception as exc:
+            self.events.log("fact_move_untold", {"item": int(row["id"]), "error": type(exc).__name__})
+
+    def _others(self, row: sqlite3.Row, there: Sequence[sqlite3.Row], key: str) -> list[str]:
+        """Whom the item reminds beside its creator, or was told of this move, if they may see it."""
+        people = {who for one in there for who in json.loads(one["recipients"])}
+        owner = next(person for person, member in self.members.items() if member.role == "owner")
+        people.add(matters.bill_person(row, owner))  # whose morning line a bill is; of anything else its creator
+        people |= {person for person in self.members if self.outbox.state(f"{key}:{person}") is not None}
+        people &= self.members.keys() - {str(row["created_by"])}
+        return sorted(person for person in people if matters.item_visible(self.conn, person, row))
 
     def _tell(self, row: sqlite3.Row, old: date, new: date, key: str, lines: list[str]) -> None:
         creator = self.members.get(str(row["created_by"]))

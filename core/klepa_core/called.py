@@ -184,6 +184,25 @@ def says_for_all(said: str) -> bool:
 
 
 @functools.cache
+def _anyones() -> tuple[str, ...]:
+    return tuple(f" {' '.join(_words(said))} " for code in available_locales() for said in load_locale(code).anyones)
+
+
+def speaks_for(said: str, names: Sequence[str]) -> bool:
+    """Whether what a person said ends a thing for all of these members: it names them, or whoever it is for (#937)."""
+    asked = _asked(said)
+    spoken = f" {' '.join(_words(asked))} "
+    return bool(names) and (
+        asks_for(said, names) or says_for_all(asked) or any(phrase in spoken for phrase in _anyones())
+    )
+
+
+def bent(word: str) -> frozenset[str]:
+    """A word in the cases a name of its ending has, in every language of its script."""
+    return frozenset().union(*(_forms(word, code) for code in available_locales()))
+
+
+@functools.cache
 def _table(key: str) -> frozenset[tuple[str, ...]]:
     """Every locale's phrases of this kind (`locale.ASKS`), each as its words."""
     return frozenset(

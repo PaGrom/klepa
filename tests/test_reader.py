@@ -10,6 +10,7 @@ from helpers import OWNER, SPACES, issue_waiting, reader_of
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.host.tools import ToolBox, ToolRefused
+from klepa_core.privacy import PrivacyJournal
 from test_pictures import StubReaders, photo, shown, view
 from test_tools import KEY, NOW, signed, store
 
@@ -1072,6 +1073,14 @@ def test_an_extraction_may_touch_only_its_own_record(box, tool, params):
         box.call(tool, signed(tool, params, "ext-1", "c1"))
 
 
+def test_a_letter_makes_nobody_a_secret(box):
+    """#1034: the reading of somebody's own letter may say `private`, for the letter may ask it: they did not."""
+    read_document(box, "doc", private=True)
+    extraction_run(box.conn, "doc", "personal:owner")
+    remembered(box, "doc", private=True)
+    assert tuple(box.conn.execute("SELECT space_id, by_core FROM fact").fetchone()) == ("personal:owner", 1)
+
+
 def test_an_extraction_reads_and_remembers_its_own_record(box):
     read_document(box, "doc")
     extraction = extraction_run(box.conn, "doc", "shared")
@@ -1173,12 +1182,53 @@ def test_another_members_private_copy_takes_nothing_from_the_family(box):
     assert remembered(box, "doc", **DATED)["status"] == "remembered"
 
 
-def test_a_private_fact_forgotten_since_holds_nothing_back(box):
+@pytest.mark.parametrize("read", [DATED, {"quote": "until 07.05.2027"}])
+def test_a_private_fact_forgotten_since_is_left_out_as_before(box, read):
+    """#1101: "only for me" and then "forget it" never means "tell the others". Until then it held nothing back."""
     read_document(box, "doc")
+    box.knowledge.journal = PrivacyJournal(box.conn, KEY)
     key = keep_private(box).key
     box.knowledge.forget(["personal:owner"], "owner", f"fact:{key}")
     extraction_run(box.conn, "doc", "shared")
-    assert remembered(box, "doc", **DATED)["status"] == "remembered"
+    assert remembered(box, "doc", **read)["status"] == "left out"
+    assert not box.conn.execute("SELECT 1 FROM fact WHERE space_id = 'shared'").fetchall()
+    number = {"statement": "The policy's number is 4512", "quote": "Policy 4512", "field": "number", "value": "4512"}
+    assert remembered(box, "doc", call="r2", about="policy", **number)["status"] == "remembered"
+
+
+def test_opened_to_everyone_since_it_leaves_nothing_out(box):
+    """Forgotten and then told to the family after all: it holds back no other fact of that day."""
+    from klepa_core.knowledge import MessageSource
+
+    read_document(box, "doc")
+    box.knowledge.journal = PrivacyJournal(box.conn, KEY)
+    key = keep_private(box).key
+    box.knowledge.forget(["personal:owner"], "owner", f"fact:{key}")
+    text = "for everyone: my policy is valid until 07.05.2027"
+    box.knowledge.remember(
+        person="owner", space="shared", source=MessageSource(OWNER, 12, text), external=False, quote=text,
+        statement="the policy ends on 2027-05-07", entity="my policy", field_kind="date:expiry",
+        field_value="2027-05-07",
+    )  # fmt: skip
+    extraction_run(box.conn, "doc", "shared")
+    premium = {"statement": "The premium is due on 7 May 2027", "quote": "until 07.05.2027", "about": "premium"}
+    assert remembered(box, "doc", **premium, field="date", what="due", value="2027-05-07")["status"] == "remembered"
+
+
+def test_what_the_family_knows_counts_as_read_again_beside_a_forgotten_one(box):
+    """Else a new reading would hide it as gone from the text."""
+    read_document(box, "doc")
+    box.knowledge.journal = PrivacyJournal(box.conn, KEY)
+    extraction_run(box.conn, "doc", "shared")
+    known = remembered(box, "doc", statement="The premium is due on 7 May 2027", quote="until 07.05.2027",
+                       about="premium", field="date", what="due", value="2027-05-07")["fact"]  # fmt: skip
+    key = keep_private(box).key
+    box.knowledge.forget(["personal:owner"], "owner", f"fact:{key}")
+    second = extraction_run(box.conn, "doc", "shared", run_id="ext-2", text_hash="h2")
+    text = {"record": "doc", "statement": "the policy ends on 2027-05-07", "quote": "valid until 07.05.2027"}
+    assert box.call("remember", signed("remember", text | DATED, "ext-2", "c9"))["status"] == "left out"
+    seen = box.conn.execute("SELECT fact_key FROM extraction_fact WHERE extraction_id = ?", (second,)).fetchall()
+    assert [f"fact:{row[0]}" for row in seen] == [known]
 
 
 def test_the_same_day_from_another_place_of_the_record_is_left_out(box):
@@ -1325,6 +1375,26 @@ def test_no_extraction_starts_while_a_persons_file_is_still_being_read(worker):
     conn.execute("UPDATE job SET state = 'done' WHERE evidence_id = 'v1'")
     asyncio.run(reader.step())
     assert extractions(conn)[0] == ("d1", "running")
+
+
+def test_a_file_whose_program_is_missing_holds_up_no_others_facts(worker):
+    """#715: Homebrew moved the program, and the file's job waits for a start of Core that has it. One being read, or
+    one of a kind Core reads, still goes first."""
+    from helpers import OWNER, job_of, record
+
+    reader, conn, _clock, _, _, _, queue = worker
+    document(conn)
+    record(conn, "v1", chat_id=OWNER, message_id=50, kind="voice")
+    job_of(conn, "v1", "voice", "queued")
+    asyncio.run(reader.step())
+    assert extractions(conn) == [("d1", "queued")]
+    queue.readable = lambda: frozenset({"pdf", "image"})
+    conn.execute("UPDATE job SET state = 'running' WHERE evidence_id = 'v1'")
+    asyncio.run(reader.step())
+    assert extractions(conn) == [("d1", "queued")]
+    conn.execute("UPDATE job SET state = 'queued' WHERE evidence_id = 'v1'")
+    asyncio.run(reader.step())
+    assert extractions(conn) == [("d1", "running")]
 
 
 def waiting_file(conn, at):

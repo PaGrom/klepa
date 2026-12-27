@@ -13,10 +13,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
-import shutil
 import sqlite3
-import stat
 import time
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
@@ -28,11 +27,17 @@ from ..events import EventLog
 from ..merge import reindex
 from ..search import index_pages
 from .readers import Pages, ReaderFailed, ReaderMissing, Readers
+from .removal import remove
 from .sandbox import ProcessingStopped
 
 MAX_ATTEMPTS = 3  # starts of one job; a crash in the middle of each is the original's fault
 KINDS = frozenset({"voice", "video", "pdf", "image", "document", "sheet", "text", "archive"})
 RECORDING_KINDS = frozenset({"voice", "video"})  # read by a worker of their own: a voice note never waits for a scan
+# A file is read, or waits its turn. One of a kind Core cannot read now is not among them: its program is missing, and
+# it waits for a start that has it, however long (#715). Its parameter: `being_read` of the kinds read now
+BEING_READ = (
+    "SELECT 1 FROM job WHERE state = 'running' OR (state = 'queued' AND kind IN (SELECT value FROM json_each(?)))"
+)
 IDLE_SECONDS = 60.0  # the worker looks at the queue at least this often, even without a wake-up
 _TEXT_SUFFIXES = frozenset({".txt", ".md", ".csv"})
 _TEXT_TYPES = frozenset({"text/plain", "text/markdown", "text/csv"})
@@ -65,6 +70,10 @@ _SHEET_TYPES = frozenset(
 )
 
 
+def being_read(kinds: Collection[str]) -> str:
+    return json.dumps(sorted(kinds))
+
+
 def job_kind(kind: str, mime: str | None, name: str | None) -> str | None:
     """Which reader reads an original, by what Telegram said it is; None: none of them."""
     mime = (mime or "").lower()
@@ -87,41 +96,6 @@ def job_kind(kind: str, mime: str | None, name: str | None) -> str | None:
     if kind == "text" or mime in _TEXT_TYPES or suffix in _TEXT_SUFFIXES:
         return "text"
     return None
-
-
-def remove(folder: Path) -> None:
-    """Remove a job's folder with all its reader left there, even what the reader made hard to remove (finding I4): a
-    folder it took the owner's rights from, a file or folder it marked unchangeable. Those are given back and the
-    removal tried once more; OSError when that is not enough."""
-    tried: set[str] = set()
-    top = os.path.abspath(folder)
-
-    def give_back(function: Callable[..., object], path: str, error: BaseException) -> None:
-        if not isinstance(error, PermissionError) or path in tried:
-            raise error
-        tried.add(path)
-        parent = os.path.dirname(os.path.abspath(path))
-        # only inside the folder removed: its parent is Core's own, never the reader's (stage 2b-1's deferred minor)
-        inside = parent == top or parent.startswith(top + os.sep)
-        for target in (parent, path) if inside else (path,):
-            _unlock(target)
-        if function in (os.lstat, os.open, os.scandir):  # a folder it could not enter: removed on its own
-            shutil.rmtree(path, onexc=give_back)
-        else:
-            function(path)
-
-    if os.path.lexists(folder):
-        shutil.rmtree(folder, onexc=give_back)
-
-
-def _unlock(path: str) -> None:
-    """No unchangeable flag, and the owner's rights on a folder."""
-    if hasattr(os, "lchflags"):  # macOS's flags: a reader may set them on what it wrote
-        with contextlib.suppress(OSError):
-            os.lchflags(path, 0)
-    with contextlib.suppress(OSError):
-        if stat.S_ISDIR(os.lstat(path).st_mode):
-            os.chmod(path, stat.S_IRWXU)
 
 
 @dataclass(frozen=True)

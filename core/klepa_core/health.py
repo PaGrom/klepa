@@ -202,6 +202,7 @@ class Health:
         self.conn = conn
         self.journal = journal
         self.clock = clock
+        self.telegram_slow: Callable[[], bool] = lambda: False  # #999 (slowsends.py)
         self.host_state = host_state  # the gateway's state, by its name in the texts, when a host is set up
         self.tz = ZoneInfo(cfg.timezone)
 
@@ -255,6 +256,8 @@ class Health:
         good, snapshot = self._snapshot(now)
         troubles = [
             *self._host(),
+            # the card alone says it: a message would only wait with the others
+            *([self._trouble("telegram_slow", told=False)] if self.telegram_slow() else []),
             *([] if probe.ok else [self._documents(probe)]),
             *([] if snapshot is None else [snapshot]),
             *self._machine(now, env),

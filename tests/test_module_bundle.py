@@ -96,6 +96,11 @@ def test_a_connect_method_of_none_is_taken(tmp_path):
     assert read(write_bundle(tmp_path / "b", add='[connect]\nmethod = "none"\n')).connect is None
 
 
+def test_a_module_names_its_file_first(tmp_path):
+    with pytest.raises(BundleRefused, match="args must begin"):
+        read(write_bundle(tmp_path / "b", server={"args": ["-u", "${PLUGIN_ROOT}/server.py"]}))
+
+
 def test_connect_reads_whole(tmp_path):
     connect = read(write_bundle(tmp_path / "b", add=CONNECT)).connect
 

@@ -13,6 +13,7 @@ from klepa_core.host.queue import HostQueue
 from klepa_core.host.tools import ToolBox, ToolRefused
 from klepa_core.knowledge import Knowledge
 from klepa_core.modules.store import ModuleStore
+from klepa_core.privacy import PrivacyJournal
 from test_tools import KEY, NOW, read_as, signed, store
 
 
@@ -25,6 +26,7 @@ def mem(core_db, tmp_path):
         conn, KEY, persons, names, Outbox(conn, None, EventLog(conn), bot="family"), tmp_path, clock=lambda: NOW
     )
     box.knowledge = Knowledge(conn, EventLog(conn), clock=lambda: NOW)
+    box.knowledge.journal = PrivacyJournal(conn, KEY)
     box.messages = OwnMessages(conn, journal)
     queue = HostQueue(conn, journal, cfg.members_by_telegram_id(), host_peers())
     return box, queue, journal
@@ -93,9 +95,11 @@ def test_remember_after_seeing_own_personal_records_is_personal(mem):
 
 
 def module_said(mem, tmp_path, cls, *, person="owner", at=NOW, outcome="ok", size=100, run="run-1"):
-    """A module's answer, as the hub logs it: "read" is the person's own account, "query" a service of anyone's."""
+    """A module's answer, as the hub logs it: "read" is the person's own account, "query" a service of anyone's, and
+    "page" what a look at a link brought."""
+    module, cls = ("links", "query") if cls == "page" else ("demo", cls)
     log = ModuleStore(mem[0].conn, tmp_path / "modules", tmp_path / "keys", clock=lambda: at).log
-    log("demo", person, run, "look", cls, {"words": "permit"}, outcome, size)
+    log(module, person, run, "look", cls, {"words": "permit"}, outcome, size)
 
 
 @pytest.mark.parametrize(
@@ -103,6 +107,7 @@ def module_said(mem, tmp_path, cls, *, person="owner", at=NOW, outcome="ok", siz
     [
         ("read", {}, "personal"),
         ("query", {}, "shared"),  # the weather is nobody's secret
+        ("page", {}, "shared"),
         ("read", {"person": "member"}, "shared"),
         ("read", {"outcome": "refused", "size": 0}, "shared"),  # nothing was read
     ],
@@ -113,9 +118,12 @@ def test_remember_after_a_module_read_the_persons_own_account_is_personal(mem, t
     assert call(mem, "remember", PERMIT)["space"] == space
 
 
-WIFI = {"statement": "the wifi password is pine", "quote": "the wifi password is pine"}
+# "at home": a word they did not say, so Core's caution holds (#1034)
+WIFI = {"statement": "the wifi password at home is pine", "quote": "the wifi password is pine"}
 ALL = {"for_everyone": True}
-FOR_ALL = "theirs alone, and that they can write that it is for everyone (a button does not count)"
+FOR_ALL = (
+    "first that it is theirs alone, only then that they can write that it is for everyone (a button does not count)"
+)
 
 
 def spaces(mem):
@@ -161,7 +169,7 @@ def test_sharing_one_fact_leaves_the_persons_other_facts_alone(mem, tmp_path):
     module_said(mem, tmp_path, "read")
     turn(mem, OWNER, "run-1", "the wifi password is pine and the gift is a bike", 10)
     call(mem, "remember", WIFI)
-    call(mem, "remember", {"statement": "the gift is a bike", "quote": "the gift is a bike"})
+    call(mem, "remember", {"statement": "the gift is a red bike", "quote": "the gift is a bike"})
     turn(mem, OWNER, "run-2", "for everyone", 11)
     call(mem, "remember", WIFI | ALL | {"message": 10}, run_id="run-2")
     assert spaces(mem) == ["personal:owner", "shared"]
@@ -260,7 +268,7 @@ def test_a_fact_asked_to_be_private_is_the_persons_also_from_a_shared_record(mem
 
 
 def test_a_private_fact_the_family_holds_from_the_record_already_says_so(mem):
-    """Another member may have seen it: it is not taken from them in silence, the person is asked."""
+    """#1039: they are told what was there, and by which id it comes back; it is not asked about."""
     from_record = shared_permit(mem)
     shared = call(mem, "remember", from_record)
     kept = call(mem, "remember", from_record | {"private": True, "statement": "my permit runs out on 2026-11-07"})
@@ -271,8 +279,6 @@ def test_a_private_fact_the_family_holds_from_the_record_already_says_so(mem):
     again = call(mem, "remember", from_record | {"private": True})  # known to them already: the same is still true
     assert again["status"] == "same"
     assert shared["fact"] in again["say"]
-    call(mem, "forget", {"item": shared["fact"]})
-    assert shared["fact"] not in call(mem, "remember", from_record | {"private": True}).get("say", "")
 
 
 @pytest.mark.parametrize("again", [{}, {"statement": "It runs out on 07.11.2026", "quote": "until 07.11.2026"}])

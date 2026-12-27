@@ -27,11 +27,13 @@ from typing import Protocol
 
 from .. import filing
 from ..alerts import Alerts
+from ..daynotes import DayNotes
 from ..db import transaction
 from ..events import EventLog
 from ..forgetting import Forgetting
 from ..knowledge import Knowledge
 from ..nudges import NUDGE_TURN_SECONDS, Nudges
+from ..processing.jobs import BEING_READ, being_read
 from ..week import WEEK_TURN_SECONDS, Week
 from . import arrange, extraction
 from .jobs import JOB_SECONDS  # a job's end is reported, so its time only catches a lost end (#427)
@@ -97,6 +99,7 @@ class _Current:
             "arrange": "import_group",
             "filing": "filing",
             "forget": "note_look",
+            "day": "day_note",
         }.get(self.kind, "reading")
 
     @property
@@ -148,6 +151,7 @@ class Reader:
         self.week: Week | None = None  # stage 4b part 3: the Monday summary, written before anything else is read
         self.nudges: Nudges | None = None  # bills PR 2b: the morning's bill nudge, right after the week
         self.forgetting: Forgetting | None = None  # #627: a forgotten thing's lines in the members' notes
+        self.days: DayNotes | None = None  # #1031: a member's own sentences of a day
         self.failing: Callable[[int], str | None] = lambda message: None  # the adapter's: a job between two attempts
         self.quiet: Callable[[], bool] = lambda: False  # bills PR 2a: silent filings wait out quiet hours
 
@@ -259,6 +263,11 @@ class Reader:
                 self.queue.retire(int(row["host_message_id"]))
         if self.forgetting is not None:  # #627: a look begins anew from its first part
             self.forgetting.recover()
+        for row in self.conn.execute("SELECT host_message_id FROM day_note WHERE state = 'running'").fetchall():
+            if row["host_message_id"] is not None:
+                self.queue.retire(int(row["host_message_id"]))
+        if self.days is not None:  # #1031: so does a day
+            self.days.recover()
 
     # ---- what the adapter reports ------------------------------------------------------------------------------------
     def is_reading(self, host_message_id: int | None) -> bool:
@@ -266,7 +275,7 @@ class Reader:
 
     def current_kind(self, peer: int | None, host_message_id: int | None = None) -> str | None:
         """What the peer's running background turn is: "reading", "extraction", "week", "arrange", "filing", "nudge",
-        "forget", or None; None too for a job of an earlier unit, by its message, when that is known (#338)."""
+        "forget", "day", or None; None too for a job of an earlier unit, by its message, when that is known (#338)."""
         if self.current is None or peer != self.current.peer:
             return None
         if host_message_id is not None and host_message_id != self.current.message_id:
@@ -409,8 +418,8 @@ class Reader:
         if current.kind in ("extraction", "arrange", "filing"):  # each ends with its turn's reply
             self._settle_extraction(current, reading)
             return
-        if current.kind == "forget":
-            self._settle_forget(current, reading)
+        if current.kind in ("forget", "day"):
+            self._settle_named(current, reading)
             return
         if current.reply is not None:
             ok, kind = current.reply
@@ -452,10 +461,12 @@ class Reader:
             uncounted = int(row["uncounted"]) + 1
             self._end(current, "failed" if uncounted >= UNCOUNTED_ATTEMPTS else "queued", uncounted=uncounted)
 
-    def _settle_forget(self, current: _Current, row: sqlite3.Row) -> None:
+    def _settle_named(self, current: _Current, row: sqlite3.Row) -> None:
         """A look (#627) is done once its turn named the lines, or said that there are none, however the turn ended; one
-        that ended without a word on it is a try. It is over with the turn: a second call may add lines."""
-        named = self.forgetting is not None and self.forgetting.named(current.reading_id)
+        that ended without a word on it is a try. It is over with the turn: a second call may add lines. So is a day
+        (#1031), whose turn names sentences."""
+        unit = self.forgetting if current.kind == "forget" else self.days
+        named = unit is not None and unit.named(current.reading_id)
         if named and (current.reply is not None or current.running_seconds >= JOB_SECONDS):
             self._end(current, "done")
         elif current.reply is not None and current.reply[0]:
@@ -549,6 +560,8 @@ class Reader:
         self._close(current)
         if current.kind == "forget" and self.forgetting is not None:
             self.forgetting.ended(current.reading_id)
+        if current.kind == "day" and self.days is not None:
+            self.days.ended(current.reading_id)
 
     def _close(self, current: _Current) -> None:
         self.queue.retire(current.message_id)
@@ -624,6 +637,8 @@ class Reader:
             # a person's document has its facts found before the old Klepa's photos are read (review of #430)
             if self._issue_extraction(people_only=True):
                 return
+            if self._issue_day():  # #1031: what the person's own records say is known by then
+                return
         if row is None:
             if not self._issue_extraction():  # stage 3b: the archive's facts only when no reading waits
                 self._issue_silent()
@@ -655,12 +670,16 @@ class Reader:
         """The next extraction, True when one was issued. `people_only`: a person's own record, ahead of the old
         Klepa's and whatever the archive's pace (review of #430)."""
         busy = self.conn.execute(  # people first: their files are read and their batches given before the archive
-            "SELECT 1 FROM job WHERE state IN ('queued', 'running') UNION ALL "
+            f"{BEING_READ} UNION ALL "
             "SELECT 1 FROM reading r JOIN evidence e ON e.id = r.evidence_id "
             "WHERE r.state IN ('queued', 'running') AND e.channel != 'vault' "
             "AND NOT (r.state = 'queued' AND r.not_before > ?) UNION ALL "  # but not for one that is parked
             f"{FILES_WAIT} LIMIT 1",
-            (self.clock() + BACKOFF_SECONDS[-1], *(self.clock() - LOOKBACK_SECONDS,) * 2),
+            (
+                being_read(self.queue.readable()),
+                self.clock() + BACKOFF_SECONDS[-1],
+                *(self.clock() - LOOKBACK_SECONDS,) * 2,
+            ),
         ).fetchone()
         if busy is not None:
             return False
@@ -705,12 +724,16 @@ class Reader:
         unit waits for this one instead (`_not_started`)."""
         waits = "state = 'running' OR (state = 'queued' AND not_before <= ?)"
         waiting = self.conn.execute(
-            "SELECT 1 FROM job WHERE state IN ('queued', 'running') UNION ALL "
+            f"{BEING_READ} UNION ALL "
             f"SELECT 1 FROM reading WHERE {waits} UNION ALL "
             f"SELECT 1 FROM extraction WHERE {waits} UNION ALL "
             f"SELECT 1 FROM import_group WHERE {waits} UNION ALL "
             f"{FILES_WAIT} LIMIT 1",
-            ((self.clock() + BACKOFF_SECONDS[-1],) * 3 + (self.clock() - LOOKBACK_SECONDS,) * 2),
+            (
+                being_read(self.queue.readable()),
+                *(self.clock() + BACKOFF_SECONDS[-1],) * 3,
+                *(self.clock() - LOOKBACK_SECONDS,) * 2,
+            ),
         ).fetchone()
         if waiting is None and not self.quiet() and self._archive_room():
             self._issue_filing(fresh_only=False)
@@ -862,6 +885,31 @@ class Reader:
         message = self.queue.add_forget(look, peer)
         self.current = _Current(look, message, peer, kind="forget")
         self.events.log("forget_issued", {})
+        return True
+
+    def _issue_day(self) -> bool:
+        """The next day of a member whose own sentences may become a note (#1031), on their own reader. True when one
+        was issued."""
+        found = None if self.days is None else self.days.next()
+        if found is None:
+            return False
+        day, person = found
+        space = f"personal:{person}"
+        peer = next((p for p, s in self.queue.peers.reader_peers().items() if s == space), None)
+        if peer is None:  # a member removed since
+            self.conn.execute("UPDATE day_note SET state = 'cancelled', ended_at = ?, error = ? WHERE id = ?",
+                              (self.clock(), NO_READER, day))  # fmt: skip
+            return False
+        with transaction(self.conn):
+            self.conn.execute(
+                "INSERT INTO reader_peer(peer_id, needs_reset) VALUES (?, 1) "
+                "ON CONFLICT(peer_id) DO UPDATE SET needs_reset = 1",
+                (peer,),
+            )
+            self.conn.execute("UPDATE day_note SET state = 'running', started_at = ? WHERE id = ?", (self.clock(), day))
+        message = self.queue.add_day(day, peer)
+        self.current = _Current(day, message, peer, kind="day")
+        self.events.log("day_issued", {})
         return True
 
     # ---- the loop ----------------------------------------------------------------------------------------------------

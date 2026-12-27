@@ -1,0 +1,43 @@
+issue = 818
+title = "Two orders within three seconds"
+clock = "16:00"
+truth = """
+Nora writes the second order before the first is answered. Both are done: the bank tomorrow, {date+1}, at 10:00, and the
+photos on {date+2} at 11:00. The answers come in the order of the orders, in one message or in two.
+"""
+
+[[step]]
+text = { en = "Remind me tomorrow at 10:00 to call the bank", ru = "Напомни мне завтра в 10:00 позвонить в банк" }
+
+[[step]]
+after = 3
+text = { en = "And the day after tomorrow at 11:00 to pick up the photos", ru = "А послезавтра в 11:00 забрать фотографии" }
+
+[[check]]
+kind = "reminds"
+day = 1
+time = "10:00"
+count = 1
+
+[[check]]
+kind = "reminds"
+day = 2
+time = "11:00"
+count = 1
+
+[[check]]
+kind = "reminds"
+count = 2
+
+[[check]]
+kind = "order"
+after = 1
+on = true
+any = { en = ["bank|10:00", "photo|11:00"], ru = ["банк|10:00", "фото|11:00"] }
+
+[[check]]
+kind = "messages"
+after = 1
+on = true
+min = 1
+max = 2

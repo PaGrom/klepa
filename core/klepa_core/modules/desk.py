@@ -28,14 +28,17 @@ from ..aio import sleep_or_stop
 from ..config import BRAVE_API, OPENAI_HOSTS, Config
 from ..db import owner_service_chat
 from ..events import EventLog
-from ..processing.jobs import remove as remove_folder
+from ..links.desk import Said
+from ..processing.removal import remove as remove_folder
 from ..recurrence import in_quiet_hours
-from ..servicebot import MODULE_ACTION, MODULE_DETAILS, ServiceBot
+from ..servicebot import MODULE_ACTION, MODULE_DETAILS, OWN_ACTION, Rows, ServiceBot
 from ..signing import canonical_json
 from ..upgrade_job import running as upgrade_running
 from .budget import TOKEN_BUDGET, module_lines, modules_part, person_cost
+from .builtin import BUILTINS, LINKS_CARD, builtin_lines
 from .bundle import ID, Bundle, BundleRefused, copy_bundle, digest, pinned, read_bundle
-from .card import Before, Card, fits
+from .card import PROVIDERS, Before, Card, fits
+from .hub import ModuleHub
 from .needs import MAX_PLAN, NeedsRefused, needed_by, needs_of, plan
 from .process import ModuleProcess
 from .released import RELEASED
@@ -172,6 +175,7 @@ class ModuleDesk:
         self.on_drop: Callable[[str, str | None], Awaitable[None]] | None = None
         self._one = asyncio.Lock()  # requests and presses, one at a time: each counts the budget and then writes
         self._pressed_now: set[str] = set()
+        self._by_word: str | None = None  # the owner, once their turn has the line for the card
         self._stuck: set[str] = set()  # what could not be deleted: said once, and passed over
         self._updates_at = float("-inf")
         self._no_update: set[str] = set()  # modules whose new version is unusable: not tried again by this Core
@@ -212,6 +216,49 @@ class ModuleDesk:
                 return text
         finally:
             self._pressed_now.discard(name)
+
+    # --- the card of what is a part of Klepa (#1112) ---
+
+    def offer_by_word(self, hub: ModuleHub) -> None:
+        """The owner's own turn may ask for the card. It changes nothing: that is their press alone."""
+        self._by_word = self.bot.owner.person_id
+        hub.of_owner = (self._by_word, LINKS_CARD)
+        hub.builtins[f"{LINKS_CARD.id}_card"] = self._asked
+
+    async def _asked(self, person_id: str, chat_id: int, row_id: int, attempt: str, args: dict[str, Any]) -> Said:
+        key = f"own_card:{LINKS_CARD.id}:{row_id}"  # one card for a message, however often the model tries
+        if not self.bot.queued(key) and not self.bot.ask(key, *self._own_card(LINKS_CARD.id)):
+            return Said("There is no service chat yet, so the card cannot be shown.")
+        return Said("The card is in their service chat now. Nothing has changed yet: they choose there with a button.")
+
+    async def own_pressed(self, action: str) -> tuple[str, Rows]:
+        """The button beside the status, or one of the card's: `own:<entry>`, `own:<entry>:<on or off>:<person>`."""
+        entry_id, _, change = action.removeprefix(OWN_ACTION).partition(":")
+        if entry_id not in BUILTINS:
+            return self._say("module_unknown"), []
+        if not change:
+            return self._own_card(entry_id)
+        does, _, person_id = change.partition(":")
+        async with self._one:
+            return self._own_changed(entry_id, does, person_id)
+
+    def _own_card(self, entry_id: str) -> tuple[str, Rows]:
+        """Who has it now, what it means, and a button for each person."""
+        have = self.store.builtin_people(entry_id)
+        people = [
+            self._say(f"module_own_{'has' if one in have else 'has_not'}", person=name)
+            for one, name in self.names.items()
+        ]
+        text = self._say(f"module_{entry_id}_card", people="\n".join(people))
+        if (provider := None if self.cfg.host is None else self.cfg.host.provider) is not None:
+            text += "\n" + self._say(f"module_{entry_id}_provider", provider=PROVIDERS.get(provider, provider))
+        return text, [row for one in self.names for row in self._own_button(entry_id, one)]
+
+    def _own_button(self, entry_id: str, person_id: str) -> Rows:
+        """What a press changes of what this person has now."""
+        does = "off" if person_id in self.store.builtin_people(entry_id) else "on"
+        label = self._say(f"module_own_{does}_button", person=self.names[person_id])
+        return [[(label, f"{OWN_ACTION}{entry_id}:{does}:{person_id}")]]
 
     # --- the updates of Klepa's own modules (#882) ---
 
@@ -296,6 +343,11 @@ class ModuleDesk:
         if owner_service_chat(self.bot.conn, self.bot.cfg) is None:
             return  # nobody to ask or tell yet
         text: str | None
+        if request.modules[0] in BUILTINS and request.action != "install":
+            if not self.bot.queued(f"module_done:{request.name}"):  # else done and told: a press since then stands
+                self._own_requested(request)
+            await self._forget(path)
+            return
         if request.action != "install":
             text = await self._change(request)
         else:
@@ -506,6 +558,43 @@ class ModuleDesk:
         text = self._say(f"module_{request.action}", title=module.title, person=self.names[request.person])
         return text + (self._too([there[one] for one in needs]) if request.action == "on" else "")
 
+    def _own_requested(self, request: Request) -> None:
+        """By the command. Who typed it saw no card, so what it means comes with the answer."""
+        key, entry_id = f"module_done:{request.name}", request.modules[0]
+        told, rows = self._own_changed(entry_id, request.action, request.person)
+        if rows:
+            try:
+                card, rows = self._own_card(entry_id)
+                told = f"{told}\n\n{card}"
+            except Exception as exc:
+                self.events.log("module_card_failed", {"error": type(exc).__name__})  # what is told is true without it
+        if rows and self.bot.on_own is not None:
+            self.bot.ask(key, told, rows)
+        else:  # nothing would take a press
+            self.bot.say(key, told)
+
+    def _own_changed(self, entry_id: str, does: str, person_id: str) -> tuple[str, Rows]:
+        """An entry of Core's own (builtin.py), by a press or by the command: there is nothing of it to stop or to
+        remove. What to tell the owner, with the button that changes it back."""
+        if does not in ("on", "off") or person_id not in self.names:
+            return self._say("module_unknown"), []
+        try:
+            text = self._own_change(entry_id, does, person_id)
+        except Exception as exc:
+            self.events.log("module_change_failed", {"error": type(exc).__name__})
+            text = self._say("module_failed")
+        return text, self._own_button(entry_id, person_id)
+
+    def _own_change(self, entry_id: str, does: str, person_id: str) -> str:
+        if does == "off":
+            self.store.take_builtin(entry_id, person_id)
+        elif over := self._over([], [person_id], entry_id):
+            return self._say("module_full", title=self._say(f"module_{entry_id}_title")) + "\n" + self._over_lines(over)
+        else:
+            self.store.give_builtin(entry_id, person_id)
+        self.events.log(f"module_turned_{does}", {"module": entry_id, "person": person_id})
+        return self._say(f"module_{entry_id}_{does}", person=self.names[person_id])
+
     # --- its parts ---
 
     def _installed(self, bundle: Bundle, choice: str, people: Sequence[str], own: bool) -> str:
@@ -534,12 +623,16 @@ class ModuleDesk:
             raise BundleRefused("the folder is of another module")
         return found
 
-    def _over(self, new: Sequence[Installed], people: Iterable[str]) -> dict[str, int]:
-        """Who would pass the budget with `new`, and by how many tokens."""
+    def _over(self, new: Sequence[Installed], people: Iterable[str], entry_id: str | None = None) -> dict[str, int]:
+        """Who would pass the budget with `new`, or with an entry of Core's own, and by how many tokens."""
         over = {}
         for person_id in people:
             modules = {module.id: module for module in (*self.store.of(person_id), *new)}
-            part = modules_part([modules[one] for one in sorted(modules)])
+            entries = {*self.store.builtins_of(person_id), *([] if entry_id is None else [entry_id])}
+            own = [line for one in sorted(entries) for line in builtin_lines(BUILTINS[one])]
+            if person_id == self._by_word:
+                own += builtin_lines(LINKS_CARD)
+            part = modules_part([modules[one] for one in sorted(modules)], own=own)
             more = person_cost(search=person_id in self.searchers, modules=part) - TOKEN_BUDGET
             if more > 0:
                 over[person_id] = more

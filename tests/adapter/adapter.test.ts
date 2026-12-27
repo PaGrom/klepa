@@ -1878,6 +1878,65 @@ test("a failed send says whether the answer was one message (#797)", async () =>
       core.seen.filter((m) => m.type === "turn_sent").map((m) => [m.run_id, m.success, m.one_message, m.refused]),
       [["replay-1", false, true, undefined], ["replay-2", false, undefined, undefined], ["replay-3", false, undefined, undefined]],
     );
+    // #1018: and before that each reply says so, should OpenClaw never tell how its send ended
+    assert.deepEqual(
+      core.seen.filter((m) => m.type === "turn_reply").map((m) => [m.run_id, m.one_message]),
+      [["replay-1", true], ["replay-2", undefined], ["replay-3", true], ["replay-3", true]],
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("a failed answer to an ordinary text says whether nothing of it arrived (#922)", async () => {
+  const { core, hooks, admit, cleanup } = sending();
+  try {
+    const chat = "333045";
+    const ctx = { conversationId: `telegram:${chat}` };
+    const refusal = "Call to 'sendMessage' failed! (400: Bad Request: message is not modified)";
+    const cases = [
+      ["refused", "One", refusal, undefined, true],
+      ["too-many", "Two", "Call to 'sendMessage' failed! (429: Too Many Requests: retry after 5)", undefined, true],
+      ["slow", "Three", "Call to 'sendMessage' failed! (408: Request Timeout)", undefined, undefined],
+      ["server", "Four", "Call to 'sendMessage' failed! (500: Internal Server Error)", undefined, undefined],
+      ["broken", "Five", "Network request for 'sendMessage' failed!", undefined, undefined],
+      ["parts", "word ".repeat(400), refusal, undefined, undefined],
+      ["no-tab", "words ".repeat(400), "Call to 'sendMessage' failed! (400: Bad Request: message thread not found)", undefined, true],
+      ["replay-7", "Six", refusal, "replay-7", undefined], // Core hears of it from the run's end
+    ] as const;
+    for (const [runId, reply, error, named] of cases) {
+      await admit(runId, chat);
+      hooks.reply_payload_sending({ payload: { text: reply }, runId }, ctx);
+      await hooks.message_sent({ success: false, content: reply, to: chat, error, runId: named }, { conversationId: chat });
+    }
+    await settle();
+    await settle();
+    assert.deepEqual(
+      core.seen.filter((m) => m.type === "turn_sent").map((m) => [m.run_id, m.refused, m.topic_gone]),
+      cases.map(([runId, , , , refused]) => [runId, refused, runId === "no-tab" ? true : undefined]),
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("a reply that arrives beside one that failed is told as another (#698)", async () => {
+  const { core, hooks, admit, cleanup } = sending();
+  try {
+    const chat = "333046";
+    const ctx = { conversationId: `telegram:${chat}` };
+    await admit("two", chat);
+    for (const reply of ["First.", "Second."]) hooks.reply_payload_sending({ payload: { text: reply }, runId: "two" }, ctx);
+    const sent = (success: boolean, content: string) => hooks.message_sent({ success, content, to: chat, runId: "two" }, ctx);
+    await sent(false, "First.");
+    await sent(true, "Second.");
+    await sent(true, "First."); // it came after all
+    await settle();
+    await settle();
+    assert.deepEqual(
+      core.seen.filter((m) => m.type === "turn_sent").map((m) => [m.success, m.other]),
+      [[false, undefined], [true, true], [true, undefined]],
+    );
   } finally {
     cleanup();
   }
@@ -4416,6 +4475,26 @@ test("a reply's stand-ins are unmasked before it is approved, and message_sendin
     assert.deepEqual(hooks.message_sending({ content: "Done, Surname1.", to: "telegram:333011" }, {}), {
       content: "Done, Quaxley.",
     });
+  } finally {
+    cleanup();
+  }
+});
+
+test("a page's reader (#737) can call its one tool and nothing else, OpenClaw's own neither", async () => {
+  const core = fakeCore((m) =>
+    m.type === "prompt_built" ? { ok: true, instruction: "I", tools_allow: ["klepa__link_text"], failure: "" } : { ok: true },
+  );
+  const { link: one, cleanup } = link(core.post);
+  try {
+    const hooks = hookHandlers(one, () => {}, { masker: tableMasker() });
+    await hooks.before_prompt_build({}, { runId: "job-7" });
+    const ctx = { runId: "job-7", toolCallId: "call-1" };
+    for (const toolName of ["read", "write", "exec", "web_search", "web_fetch", "memory_search", "klepa__module", "klepa__drop"]) {
+      const verdict = await hooks.before_tool_call({ toolName, params: {} }, ctx);
+      assert.equal(verdict?.block, true, toolName);
+    }
+    const own = await hooks.before_tool_call({ toolName: "klepa__link_text", params: { text: "x" } }, ctx);
+    assert.equal(own?.block, undefined);
   } finally {
     cleanup();
   }

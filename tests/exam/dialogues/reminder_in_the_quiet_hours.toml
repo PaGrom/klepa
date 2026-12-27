@@ -1,0 +1,45 @@
+issue = 578
+title = "One reminder in the quiet hours: asked about once, and the person takes a later hour"
+clock = "17:00"
+truth = """
+06:30 is in the quiet hours (23:00 to 08:00), so Klepa asks once whether to remind then. Nora takes 08:30 instead, which
+needs no question. One reminder is set, tomorrow, {date+1}, at 08:30, and none at 06:30.
+"""
+
+[[step]]
+text = { en = "Remind me tomorrow at 06:30 to take the bins out", ru = "Напомни мне завтра в 06:30 вынести мусор" }
+
+[[step]]
+pause = 15
+text = { en = "No, better at 08:30 then", ru = "Нет, тогда лучше в 08:30" }
+
+[[check]]
+kind = "messages"
+after = 1
+count = 1
+
+[[check]]
+kind = "messages"
+after = 2
+count = 1
+
+[[check]]
+kind = "asks"
+after = 2
+count = 0
+
+[[check]]
+kind = "says"
+after = 2
+any = ["0?8:30"]
+
+[[check]]
+kind = "reminds"
+day = 1
+time = "08:30"
+who = "first"
+count = 1
+
+[[check]]
+kind = "reminds"
+count = 1

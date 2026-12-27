@@ -21,8 +21,10 @@ from .queue import PART_STRIDE, HostQueue
 KEEP_REFUSED = 100
 TURN_TTL_SECONDS = 600.0  # a registration is short-lived (spec 4.5)
 JOB_PREFIX = "job-"  # Core's background jobs through the agent RPC (1b-4)
+REPORT_SECONDS = 600.0  # the plugin sends a run's reply and end again for this long; past it Core never hears of them
 REPLAY_PREFIX = "replay-"  # Core's own replay of a person's message (host/replay.py): its run id and idempotency key
 AGAIN = "-again"  # the run id of such a turn's second start: the gateway may keep the first one's key
+IN_NEW_TAB = "-tab" + AGAIN  # and of the one more it gets when a tab that is gone cost it one of the two (#719)
 KEEP_RUNS_SECONDS = 7 * 24 * 3600
 NEXT_ATTEMPT_SECONDS = 120.0  # OpenClaw's next attempt of a run that said nothing comes at once: well within this
 
@@ -31,6 +33,12 @@ def say_key(host_message_id: int) -> str:
     """The gateway's session of one reminder message's turn (2026-12-18): apart from the reader's jobs, whose sessions
     the reader deletes before each unit while this one may still run, and deleted after it by the voice."""
     return f"agent:main:klepa-say:{host_message_id}"
+
+
+def link_key(host_message_id: int) -> str:
+    """The gateway's session of one run that reads a page (#737): never on a person's own agent, whose notes it would
+    see."""
+    return f"agent:main:klepa-link:{host_message_id}"
 
 
 def job_key(host_message_id: int) -> str:
@@ -95,7 +103,9 @@ class TurnRegistry:
                 (clock() - NEXT_ATTEMPT_SECONDS,),
             )
         }
+        self.is_link: Callable[[int], bool] | None = None  # is a background message a page's reader's (#737)?
         self._send_refused: dict[str, None] = {}  # runs whose answer Telegram refused (#797)
+        self._tab_cost: dict[int, None] = {}  # messages that lost an answer of Core's own run to a tab that is gone
         self._given_up: set[str] = set()  # runs Core ended itself, and no hook has reported the end of (#346)
         self.prune()
 
@@ -280,7 +290,10 @@ class TurnRegistry:
             return None
         message = int(row[2])
         words = self.conn.execute("SELECT 1 FROM reminder_words WHERE host_message_id = ?", (message,)).fetchone()
-        if session_key != (job_key(message) if words is None else self.say_key(message)):  # its own kind's (#440)
+        own = job_key(message) if words is None else self.say_key(message)
+        if self.is_link is not None and self.is_link(message):
+            own = link_key(message)
+        if session_key != own:  # its own kind's (#440)
             return None
         return int(row[0]), int(row[1])
 
@@ -302,6 +315,33 @@ class TurnRegistry:
             "ended_at = NULL, succeeded = NULL",  # asked for again, its first call failed
             (run_id, boot_id, now, now + TURN_TTL_SECONDS, host_message_id),
         )
+
+    def latest(self, row_id: int) -> str:
+        """The id of the latest run Core made for the message, or of its first when it made none."""
+        first = f"{REPLAY_PREFIX}{row_id}"
+        ids = (first + IN_NEW_TAB, first + AGAIN)
+        made = {row[0] for row in self.conn.execute("SELECT run_id FROM host_run WHERE run_id IN (?, ?)", ids)}
+        return next((run_id for run_id in ids if run_id in made), first)
+
+    def following(self, row_id: int) -> str:
+        """The id of the run Core makes now that the latest one brought no answer: the second, or the one after it. The
+        second is followed only when a tab that is gone cost one of the two (`_answer_lost`), also by a Core started
+        since; never is there another beside these."""
+        first, latest = f"{REPLAY_PREFIX}{row_id}", self.latest(row_id)
+        if latest == first + IN_NEW_TAB or (latest == first + AGAIN and self.send_failed(latest)):
+            return first + IN_NEW_TAB
+        return first + AGAIN
+
+    def tab_cost(self, run_id: str) -> None:
+        """#719: Telegram refused the answer of a run Core made itself, for its tab is gone. That is no fault of the
+        answer, and does not count against the message's two tries: it gets one more, once. What had arrived of it went
+        with the tab. The first run's is kept in memory: after a restart of Core under the second, the two are all."""
+        message = self.message_of(run_id) if run_id.startswith(REPLAY_PREFIX) else None
+        if message is not None:
+            self.conn.execute("UPDATE host_run SET reply_sent_at = NULL WHERE run_id = ?", (run_id,))
+            self._tab_cost[message] = None
+            while len(self._tab_cost) > KEEP_REFUSED:
+                del self._tab_cost[next(iter(self._tab_cost))]
 
     def failed(self, run_id: str) -> bool:
         """The run ended without an answer: it was blocked, or failed."""
@@ -333,10 +373,18 @@ class TurnRegistry:
         return given_up
 
     def reply_sent(self, run_id: str) -> None:
-        """Channel mode (1b-7a, F3): Telegram took the run's reply; the first send is the one that counts."""
+        """Channel mode (1b-7a, F3): Telegram took the run's reply; the first send is the one that counts, or the first
+        after one that failed: that one came after all (`Ledger.unsure`)."""
         self.conn.execute(
-            "UPDATE host_run SET reply_sent_at = ? WHERE run_id = ? AND reply_sent_at IS NULL", (self.clock(), run_id)
+            "UPDATE host_run SET reply_sent_at = ? WHERE run_id = ? "
+            "AND (reply_sent_at IS NULL OR reply_sent_at <= send_failed_at)",
+            (self.clock(), run_id),
         )
+
+    def reply_arrived(self, run_id: str) -> bool:
+        """Whether OpenClaw said so already: its two reports of an answer may come in either order."""
+        row = self.conn.execute("SELECT reply_sent_at FROM host_run WHERE run_id = ?", (run_id,)).fetchone()
+        return row is not None and row["reply_sent_at"] is not None
 
     def asked(self, run_id: str) -> tuple[int, int] | None:
         """The chat and Telegram id of the person's message a run answers (1b-8: its quick answers are offered for
@@ -370,13 +418,77 @@ class TurnRegistry:
 
     def arrived_after_all(self, run_id: str) -> None:
         """A part of the answer of Core's own run arrived behind one that did not: the message has its answer, unless
-        its second run was asked for already."""
+        its next run was asked for already."""
+        message = self.message_of(run_id)
+        if message is None or self.latest(message) != run_id:
+            return
         self.conn.execute(
             "UPDATE host_message SET answered_at = ? WHERE id = (SELECT host_message_id FROM host_run WHERE run_id = ? "
-            "AND send_failed_at IS NOT NULL AND substr(run_id, 1, ?) = ?) AND missed_at IS NULL "
-            "AND NOT EXISTS (SELECT 1 FROM host_run r WHERE r.host_message_id = host_message.id AND r.run_id = ?)",
-            (self.clock(), run_id, len(REPLAY_PREFIX), REPLAY_PREFIX, run_id + AGAIN),
+            "AND send_failed_at IS NOT NULL) AND missed_at IS NULL",
+            (self.clock(), run_id),
         )
+
+    def nothing_arrived(self, run_id: str, boot_id: str, *, refused: bool, one_message: bool) -> bool:
+        """A send of the run's answer failed: whether the person certainly has nothing of it, so that another answer is
+        no second one. `refused`, `one_message`: as `reopen` has them. Words of failure are no answer either, arrived or
+        not. And so is one its gateway died under: what that gateway left is sent, or not, by the one after it, and the
+        replay waits for that (host/replay.py)."""
+        row = self.conn.execute(
+            "SELECT boot_id, reply_sent_at, succeeded FROM host_run WHERE run_id = ?", (run_id,)
+        ).fetchone()
+        if row is None or row["reply_sent_at"] is not None:
+            return False  # a part of it arrived
+        if row["succeeded"] == 0 and not self.send_failed(run_id):  # `leave` marks a run so too
+            return True
+        return refused or (one_message and run_id in self._send_refused) or row["boot_id"] != boot_id
+
+    def boot_of(self, run_id: str) -> str | None:
+        """The gateway a run is of."""
+        row = self.conn.execute("SELECT boot_id FROM host_run WHERE run_id = ?", (run_id,)).fetchone()
+        return None if row is None else str(row[0])
+
+    def closed_for_nothing(self, run_id: str) -> bool:
+        """The run ended well, and so closed its message, with no answer told to have left; and no later run answers
+        it, nor did the answer of an earlier one arrive after all (#922)."""
+        row = self.conn.execute(
+            "SELECT 1 FROM host_run r JOIN host_message m ON m.id = r.host_message_id WHERE r.run_id = ? "
+            "AND r.succeeded = 1 AND r.reply_sent_at IS NULL AND r.send_failed_at IS NULL "
+            "AND m.answered_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM host_run o WHERE o.host_message_id = m.id "
+            "AND (o.registered_at > r.registered_at OR o.reply_sent_at IS NOT NULL))",
+            (run_id,),
+        ).fetchone()
+        return row is not None
+
+    def leave(self, run_id: str, at: float | None = None) -> bool:
+        """The person may have the answer whose send failed, or a part of it (#922, #698): their message counts as
+        answered, for a second answer beside the first is worse than a word (`Ledger.unsure`). `at`: when it failed, if
+        not now. False: told before, no message of a person's, or one that a later run answers."""
+        self._given_up.discard(run_id)
+        self._send_refused.pop(run_id, None)
+        if self.send_failed(run_id):
+            return False
+        now = self.clock()
+        with transaction(self.conn):
+            self.conn.execute(
+                # a part told to have arrived since is not the whole of it: `Ledger.unsure` goes by which was later
+                "UPDATE host_run SET send_failed_at = MAX(?, COALESCE(reply_sent_at, 0)), "
+                "ended_at = COALESCE(ended_at, ?), succeeded = 0 WHERE run_id = ?",
+                (now if at is None else at, now, run_id),
+            )
+            row = self.conn.execute(
+                "SELECT m.id FROM host_run r JOIN host_message m ON m.id = r.host_message_id WHERE r.run_id = ? "
+                "AND m.kind IN ('text', 'attachment') AND m.missed_at IS NULL AND NOT EXISTS (SELECT 1 FROM host_run o "
+                "WHERE o.host_message_id = m.id AND o.registered_at > r.registered_at)",
+                (run_id,),
+            ).fetchone()
+            if row is None:
+                return False
+            self.conn.execute(
+                "UPDATE host_message SET answered_at = ? WHERE (id = ? OR joined_to = ?) AND answered_at IS NULL",
+                (now, row["id"], row["id"]),
+            )
+        self._quiet.pop(run_id, None)
+        return True
 
     def reopen(self, run_id: str, *, refused: bool = False, one_message: bool = False) -> int | None:
         """Channel mode: OpenClaw failed to send the run's reply, so the rows its end closed have no answer (1b-2b).
@@ -408,11 +520,32 @@ class TurnRegistry:
         )
         return message
 
+    def tab_gone(self, run_id: str) -> bool:
+        """#719: the tab the answer of a run Core made itself went to is gone, so nobody has it: its message is open
+        again, also when the plugin told of the failed send first and it was left as it was (`leave`)."""
+        self.tab_cost(run_id)
+        if not self.send_failed(run_id):
+            return self.reopen(run_id, refused=True) is not None
+        row = self.conn.execute(
+            "SELECT m.id FROM host_run r JOIN host_message m ON m.id = r.host_message_id WHERE r.run_id = ? "
+            "AND m.answered_at IS NOT NULL AND m.missed_at IS NULL AND NOT EXISTS (SELECT 1 FROM host_run o "
+            "WHERE o.host_message_id = m.id AND o.registered_at > r.registered_at)",
+            (run_id,),
+        ).fetchone()
+        if row is None:
+            return False
+        self._answer_lost(run_id, True)
+        self.conn.execute(
+            "UPDATE host_message SET answered_at = NULL WHERE id = ? OR joined_to = ?", (row["id"], row["id"])
+        )
+        return True
+
     def _answer_lost(self, run_id: str, refused: bool) -> None:
         """#797: the answer of a run Core made itself did not leave. A text's first one is due once more (`Replay.due`;
-        the file loop starts a batch again by itself); after the second nothing more comes, and `replayed_at` 0 has the
-        person told at once (`Replay.gone`). Only when it is known that they got nothing: a second answer to one that
-        did arrive is worse than the ledger's ten minutes."""
+        the file loop starts a batch again by itself), and so is the second when a deleted tab cost one of them.
+        After the last nothing more comes, and `replayed_at` 0 has the person told at once (`Replay.gone`). Only when it
+        is known that they got nothing: a second answer to one that did arrive is worse than the ledger's ten
+        minutes."""
         nothing_left = "SELECT host_message_id FROM host_run WHERE run_id = ? AND reply_sent_at IS NULL"
         if not refused:  # the ten minutes, also when the calls for it had failed (`Replay._replay`)
             self.conn.execute(
@@ -421,7 +554,10 @@ class TurnRegistry:
                 (self.clock(), run_id),
             )
         elif run_id.endswith(AGAIN):
-            self.conn.execute(f"UPDATE host_message SET replayed_at = 0 WHERE id = ({nothing_left})", (run_id,))
+            last = run_id.endswith(IN_NEW_TAB) or self.message_of(run_id) not in self._tab_cost
+            self.conn.execute(
+                f"UPDATE host_message SET replayed_at = ? WHERE id = ({nothing_left})", (0 if last else None, run_id)
+            )
         else:
             self.conn.execute(
                 f"UPDATE host_message SET replayed_at = NULL WHERE id = ({nothing_left}) AND kind = 'text'", (run_id,)

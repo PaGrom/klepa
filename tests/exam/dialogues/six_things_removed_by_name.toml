@@ -1,0 +1,44 @@
+issue = 942
+title = "Six of seven things are removed by name in one message"
+clock = "10:00"
+truth = """
+Seven things are put down for tomorrow, {date+1}, with no reminders. Then six are named and go, all at once and with no
+question: they were named plainly. Washing the car stays.
+"""
+
+[[step]]
+text = { en = "Put down for tomorrow, without reminders: buy bread, water the flowers, call the repairman, take the rubbish out, return the library book, buy stamps, wash the car", ru = "Запиши на завтра, без напоминаний: купить хлеб, полить цветы, позвонить мастеру, вынести мусор, вернуть книгу в библиотеку, купить марки, помыть машину" }
+
+[[step]]
+pause = 20
+text = { en = "Remove the bread, the flowers, the call to the repairman, the rubbish, the library book and the stamps", ru = "Убери хлеб, цветы, звонок мастеру, мусор, книгу из библиотеки и марки" }
+
+[[check]]
+kind = "messages"
+after = 1
+count = 1
+
+[[check]]
+kind = "messages"
+after = 2
+count = 1
+
+[[check]]
+kind = "asks"
+after = 2
+count = 0
+
+[[check]]
+kind = "item"
+day = 1
+text = { en = ["\\bcar\\b"], ru = ["машин"] }
+count = 1
+
+[[check]]
+kind = "item"
+count = 1
+
+[[check]]
+kind = "item"
+state = "cancelled"
+count = 6

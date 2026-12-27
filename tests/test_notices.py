@@ -11,7 +11,7 @@ import pytest
 
 from klepa_core import matters, periods
 from klepa_core.events import EventLog
-from klepa_core.notices import NO_ACTION, PAY_ACTION, Notices
+from klepa_core.notices import NO_ACTION, PAY_ACTION, WAIT_SECONDS, Notices
 from klepa_core.recurrence import Rule
 from klepa_core.reminders import Reminders
 from test_tools import NOW, store
@@ -104,6 +104,7 @@ def confirm(scene):
 
 
 def test_notices_wait_three_minutes_after_the_last_fresh_filing(scene):
+    assert WAIT_SECONDS == 180  # a live test sets less
     item, row = bill(scene)
     effect(scene, filed(scene, "owner", ended=NOW - 100), "added", item, row)
     assert scene.notices.send_due() == 0
@@ -344,10 +345,110 @@ def test_a_new_bill_paid_meanwhile_is_not_asked_for(scene, named):
         scene, filed(scene, "member", said="Water is to be paid by the 25th."), "added", item, row if named else None
     )
     pay(scene, item, row)
-    assert scene.notices.send_due() == 2
+    assert scene.notices.send_due() == 1
     no = scene.locale.text("filed_no_button").format(text="pay water")
-    for _, text, buttons in messages(scene):
-        assert (text, buttons) == ("Added, already paid: pay water", [no])
+    assert messages(scene) == [(MEMBER, "Added, already paid: pay water", [no])]
+
+
+def test_nobody_else_hears_of_a_bill_its_own_paper_says_is_paid(scene):
+    """#1047: a receipt. The bill repeats, or it was for once and is over; the sender's copy is as before."""
+    for name in ("pay water", "pay gas"):
+        item, row = bill(scene, name)
+        record = filed(scene, "member", said=f"{name}: paid on the 5th.")
+        effect(scene, record, "added", item, row if name == "pay gas" else None)
+        matters.close(scene.conn, item, "2027-01-20", "klepa:member", NOW - 240)
+        effect(scene, record, "closed", item, row)
+    scene.conn.execute("UPDATE item SET state = 'done' WHERE id = ?", (item,))
+    scene.notices.send_due()
+    assert {chat for chat, _, _ in messages(scene)} == {MEMBER}
+    scene.notices.send_due()
+    assert len(messages(scene)) == 1  # told once, and never told to the others after
+
+
+def test_nobody_else_hears_of_a_new_period_that_is_paid(scene):
+    """By the sender, and by a second paper of theirs."""
+    for by in ("member", "klepa:member"):
+        item, row = bill(scene, f"pay by {by[:5]}")
+        effect(scene, filed(scene, "member", said="January: by the 20th."), "period", item, row)
+        matters.close(scene.conn, item, "2027-01-20", by, NOW - 10)
+        if by != "member":
+            effect(scene, filed(scene, "member", said="January is paid."), "closed", item, row)
+    scene.notices.send_due()
+    assert OWNER not in {chat for chat, _, _ in messages(scene)}
+
+
+def test_the_others_hear_of_a_paid_bill_beside_one_still_open(scene):
+    water, water_row = bill(scene, "pay water")
+    gas, gas_row = bill(scene, "pay gas")
+    effect(scene, filed(scene, "member"), "added", water, water_row)
+    effect(scene, filed(scene, "member"), "added", gas, gas_row)
+    pay(scene, water, water_row)
+    scene.notices.send_due()
+    [text] = [text for chat, text, _ in messages(scene) if chat == OWNER]
+    assert text.splitlines() == ["Added, already paid: pay water", "Added: pay gas"]
+
+
+def test_the_others_hear_that_a_bill_they_knew_of_is_paid(scene):
+    """Else the person it reminds may pay it once more."""
+    item, row = bill(scene, "pay water")
+    effect(scene, filed(scene, "member"), "closed", item, row)
+    scene.notices.send_due()
+    assert OWNER in {chat for chat, _, _ in messages(scene)}
+
+
+@pytest.mark.parametrize("by", ["member", "klepa:member"])
+def test_who_was_reminded_of_a_period_hears_that_it_is_paid(scene, by):
+    """The bill was there before and a morning named this month's; its paper came after, and it was paid at once."""
+    item, row = bill(scene, "pay water")
+    nudge = scene.conn.execute(
+        "INSERT INTO bill_nudge(person_id, day, template, state, queued_at) "
+        "VALUES ('owner', '2027-01-15', '', 'sent', 0)"
+    ).lastrowid
+    scene.conn.execute(
+        "INSERT INTO bill_nudge_line(nudge_id, item_id, row_ids, text) VALUES (?, ?, ?, '')",
+        (nudge, item, json.dumps([row])),
+    )
+    effect(scene, filed(scene, "member", said="January: by the 20th."), "period", item, row)
+    matters.close(scene.conn, item, "2027-01-20", by, NOW - 10)
+    if by != "member":
+        effect(scene, filed(scene, "member", said="January is paid."), "closed", item, row)
+    scene.notices.send_due()
+    [text] = [text for chat, text, _ in messages(scene) if chat == OWNER]
+    assert text.startswith("Added, already paid: pay water")
+
+
+def test_an_older_paid_period_that_came_later_hides_no_open_bill(scene):
+    """January's bill filed with no period named, then December's receipt."""
+    item, _ = bill(scene, "pay water")
+    effect(scene, filed(scene, "member", said="By the 20th."), "added", item, None)
+    older = periods.add_row(scene.conn, item, date(2026, 12, 20), date(2026, 12, 20), None, "filing", NOW)
+    matters.close(scene.conn, item, "2026-12-20", "klepa:member", NOW - 240)
+    effect(scene, filed(scene, "member", said="December is paid."), "closed", item, older)
+    scene.notices.send_due()
+    assert [text for chat, text, _ in messages(scene) if chat == OWNER] == ["By the 20th.\nDecember is paid."]
+
+
+def test_a_paid_bill_whose_next_period_is_open_is_told_to_the_others(scene):
+    """One paper: January is paid, February is not."""
+    item, row = bill(scene, "pay water")
+    later = periods.add_row(scene.conn, item, date(2027, 2, 20), date(2027, 2, 20), None, "filing", NOW)
+    record = filed(scene, "member", said="January is paid, February by the 20th.")
+    effect(scene, record, "added", item, row)
+    matters.close(scene.conn, item, "2027-01-20", "klepa:member", NOW - 240)
+    effect(scene, record, "closed", item, row)
+    effect(scene, record, "period", item, later)
+    scene.notices.send_due()
+    assert OWNER in {chat for chat, _, _ in messages(scene)}
+
+
+def test_a_question_about_another_bill_still_goes_beside_a_paid_one(scene):
+    water, water_row = bill(scene, "pay water")
+    gas, gas_row = bill(scene, "pay gas")
+    effect(scene, filed(scene, "member"), "added", water, water_row)
+    pay(scene, water, water_row)
+    question(scene, filed(scene, "member"), gas, gas_row)
+    scene.notices.send_due()
+    assert [text for chat, text, _ in messages(scene) if chat == OWNER] == ["Paid 3 202: is it January?"]
 
 
 def test_the_paid_ones_line_takes_the_number(scene):
@@ -1345,7 +1446,7 @@ def test_a_document_the_person_made_an_item_for_is_not_told(scene, link):
     if link == "thing":
         thing = scene.conn.execute(
             "INSERT INTO matter(space_id, title, state, created_by, created_at, updated_at) "
-            "VALUES ('shared', 'flat', 'open', 'owner', 1, 1)").lastrowid  # fmt: skip
+            "VALUES ('shared', 'flat', 'open', 'owner', ?, 1)", (NOW - 150,)).lastrowid  # fmt: skip
         scene.conn.execute("INSERT INTO matter_record VALUES (?, ?, 'owner', ?)", (thing, record, NOW))
     item = matters.new_item(scene.conn, space_id="shared", created_by="owner", text="pay", on_date=date(2027, 1, 20),
                             rule=Rule("once"), todo=True, kind="due", now=NOW - 100,
@@ -1880,3 +1981,90 @@ def test_a_thing_of_two_effects_and_one_of_them_broken(scene, monkeypatch):
     assert "play" in text
     assert "heating" not in text
     assert [row["which"] for row in logged(scene, "notice_set_aside")] == [[1, 2]]
+
+
+# ---- #983: in the same thing is not about the same paper -------------------------------------------------------------
+def thing_with(scene, *records, made=NOW - 150, title="flat"):
+    thing = matters.new_matter(scene.conn, space_id="shared", title=title, notes="", created_by="owner", now=made)
+    for record in records:
+        matters.link_record(scene.conn, thing, record, "owner", NOW - 150)
+    return thing
+
+
+def item_in(scene, thing, text="call the plumber", day=date(2027, 1, 20), made=NOW - 100, **more):
+    item = matters.new_item(scene.conn, space_id="shared", created_by="member", text=text, on_date=day,
+                            rule=Rule("once"), todo=True, kind="task", now=made, source="person")  # fmt: skip
+    matters.update_item(scene.conn, item, made, matter_id=thing, **more)
+    return item
+
+
+@pytest.mark.parametrize("old", ["an older thing", "one that holds another paper"])
+@pytest.mark.parametrize("day", [date(2027, 1, 20), None])
+def test_an_item_of_another_matter_in_the_same_thing_hides_no_failure(scene, old, day):
+    """The paper was put with the flat's others; then somebody planned the plumber there."""
+    record = failed(scene)
+    if old == "an older thing":
+        thing = thing_with(scene, record, made=NOW - 90000)
+    else:
+        store(scene.conn, "lease", "owner", "lease.pdf")
+        thing = thing_with(scene, "lease", record)
+    item_in(scene, thing, day=day)
+    assert scene.notices.unfiled() == 1
+
+
+def test_an_item_in_a_new_thing_of_what_came_in_one_message_is_the_papers(scene):
+    """Two pages of an album, neither read: the person named the day themselves."""
+    first, second = failed(scene, at="reading"), failed(scene, at="reading")
+    answered(scene, first, at=NOW - 3000)
+    scene.conn.execute("INSERT INTO host_message_item(host_message_id, position, evidence_id) "
+                       "SELECT host_message_id, 2, ? FROM host_message_item", (second,))  # fmt: skip
+    item_in(scene, thing_with(scene, first, second), "pay heating")
+    assert scene.notices.unfiled() == 0
+
+
+@pytest.mark.parametrize("by", ["fact", "text", "end"])
+def test_an_item_there_on_a_day_the_paper_names_is_the_papers(scene, by):
+    record = failed(scene)
+    thing = thing_with(scene, record, made=NOW - 90000)
+    item = item_in(scene, thing, "pay heating", date(2027, 1, 10) if by == "end" else date(2027, 1, 20))
+    if by == "end":
+        scene.conn.execute("UPDATE item SET end_date = '2027-01-20' WHERE id = ?", (item,))
+    if by == "text":
+        scene.conn.execute(
+            "INSERT INTO evidence_text VALUES (?, 1, 'Heating: 20.01.2027', 'model', 1, NULL)", (record,)
+        )
+    else:
+        names_the_20th(scene, record)
+    scene.clock.now += 1800  # past the wait for a text nobody looked at
+    assert scene.notices.unfiled() == 0
+
+
+def names_the_20th(scene, record):
+    scene.conn.execute(
+        "INSERT INTO fact(key, version, space_id, statement, field_kind, field_value, status, source_kind, "
+        "source_evidence_id, quote, derived_under_external, created_by, created_at) VALUES "
+        "('fact:x', 1, 'shared', 'Heating is due', 'date.due', '2027-01-20', 'extracted', 'record', ?, 'q', 0, "
+        "'owner', 1)",
+        (record,),
+    )
+
+
+@pytest.mark.parametrize(
+    "why",
+    ["it was there before", "the date was put right", "another matter", "its day is no day"],
+)
+def test_that_day_silences_nothing_when(scene, why):
+    record = failed(scene)
+    thing = thing_with(scene, record, made=NOW - 90000)
+    names_the_20th(scene, record)
+    if why == "it was there before":
+        item_in(scene, thing, "heating", made=NOW - 80000)
+    elif why == "another matter":
+        item_in(scene, thing, "call the plumber")
+    elif why == "its day is no day":
+        item = item_in(scene, thing, "heating")
+        scene.conn.execute("UPDATE item SET on_date = 'soon' WHERE id = ?", (item,))
+    else:
+        item_in(scene, thing, "heating")
+        scene.conn.execute("UPDATE fact SET superseded_by = id")
+    assert scene.notices.unfiled() == 1

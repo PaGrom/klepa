@@ -119,6 +119,12 @@ def telegram_refused(frame: Mapping[str, Any]) -> bool:
     return _REFUSED.search(message) is not None and _SENT_AGAIN not in message
 
 
+def topic_gone(frame: Mapping[str, Any]) -> bool:
+    """The last frame of a run says that the topic its answer goes to is gone (#719). OpenClaw sends the answer there
+    again and again by itself, in vain."""
+    return "message thread not found" in str(_object(frame.get("error")).get("message"))
+
+
 def call_blocking(gateway: Gateway, method: str, params: Mapping[str, Any], *, seconds: float) -> dict[str, Any]:
     """`call` from a worker thread, which has no event loop (host/sessions.py)."""
     return asyncio.run(call(gateway, method, params, seconds=seconds))

@@ -25,6 +25,7 @@ from .aio import keep_running, sleep_or_stop, until_stopped
 from .alerts import DOCUMENTS_GRACE_SECONDS, Alerts
 from .beacon import Beacon
 from .config import NO_HOST, Config, ConfigError, SameBot, read_service_token, read_token, set_model
+from .daynotes import DAY_AT, DayNotes
 from .documents import DocumentsFolder
 from .events import EventLog, utc_now_iso
 from .evidence import EvidenceStore
@@ -67,24 +68,31 @@ from .host.runtime import OPENCLAW_VERSION, HostRuntimeError, Runtime, adapter_s
 from .host.skipped import Skipped
 from .host.supervisor import Expectations, GatewayControl, GatewayState, GatewayUnknown, HostTiming, Supervisor
 from .host.tools import ToolBox
-from .host.turns import TurnRegistry
+from .host.turns import TurnRegistry, link_key
 from .host.voice import ReminderVoice
 from .host.websearch import WebSearches
+from .host.workspaces import Workspaces
 from .journal import InboundJournal
 from .keys import KeyFileError, ensure_private_dir, load_or_create_key
 from .knowledge import Knowledge
+from .links.asked import AskedLinks
+from .links.desk import LinkDesk
+from .links.desk import forget_old as forget_old_looks
+from .links.reader import LinkReader
 from .modules import link, mailserver
+from .modules.builtin import LINKS
 from .modules.desk import ModuleDesk, forbidden_hosts
 from .modules.hub import ModuleHub
 from .modules.link import Linking
+from .modules.opener import Opener
 from .modules.process import end_leftovers
 from .modules.store import RUNNING, ModuleStore
 from .notices import Notices
 from .nudges import NUDGE_AT, Nudges
 from .privacy import PrivacyJournal, PrivacyJournalError, mirror_pending
 from .processing.jobs import KINDS, RECORDING_KINDS, Jobs, Worker
-from .processing.jobs import remove as remove_folder
 from .processing.readers import PAGES, Readers
+from .processing.removal import remove as remove_folder
 from .processing.sandbox import sandbox_available, sandbox_for
 from .recurrence import in_quiet_hours
 from .reminders import Reminders
@@ -92,6 +100,7 @@ from .schedule import DailyJob, Scheduler
 from .selfcheck import FullPath
 from .servicebot import ServiceBot, tell_dead, tell_unbound
 from .silence import Silence
+from .slowsends import SlowSends
 from .snapshot import SnapshotError, Snapshotter
 from .telegram.client import BotApi
 from .topics import CHAT, SERVICE, Topics, tab_of, threads_of
@@ -198,7 +207,7 @@ async def _final_flush(
     outbox: Outbox, service_outbox: Outbox | None, events: EventLog, *, seconds: float = FINAL_FLUSH_SECONDS
 ) -> None:
     """The last sends before a clean stop, bounded so that core_stopped is logged before launchd's kill (stage 1b's
-    deferred minor): a send cut off stays SENDING and is resolved at the next start."""
+    deferred minor): a send cut off is one whose answer never came."""
     try:
         async with asyncio.timeout(seconds):
             await outbox.send_due()
@@ -430,7 +439,9 @@ async def _restore_hold(
         bot.on_restore_done = leave
         bot.family = None if cfg.service_in_family else outbox
         names = {member.person_id: member.name for member in cfg.members}
-        sent = bot.send_restore_report(f"restore_report:{epoch}", restore.report_text(cfg.locale, report, names))
+        sent = bot.send_restore_report(
+            f"restore_report:{epoch}", restore.report_text(cfg.locale, report, names, ZoneInfo(cfg.timezone))
+        )
         side_loops += _service_loops(cfg, bot, service_outbox)
     if sent:
         conn.execute(
@@ -635,6 +646,7 @@ def _host(
     tools.readers = peers.reader_peers()
     tools.model = cfg.host.model or "model"  # named in what the model reads (extractor "model <id>")
     tools.blocked = supervisor.turns_blocked
+    tools.put_back = cfg.locale.text("fact_back_button")  # #1039
     knowledge = Knowledge(conn, events, zone=ZoneInfo(cfg.timezone))  # Klepa's memory (stage 3a)
     knowledge.journal = PrivacyJournal(conn, key)  # a person's hides are journalled (stage 4c part 4A)
     tools.knowledge, tools.messages, queue.knowledge = knowledge, OwnMessages(conn, journal), knowledge
@@ -660,6 +672,10 @@ def _host(
         ),
     )
     knowledge.forgetting = tools.forgetting = forgetting
+    days = DayNotes(  # #1031: a member's own sentences of a day become their note
+        conn, tools.messages, layout.host_dir, ZoneInfo(cfg.timezone), chats, cfg.day_notes, forgetting, events
+    )
+    tools.days, queue.day_text = days, days.prompt
     queue.forget_text = forgetting.prompt
     queue.replies = ReplyChain(conn, journal, cfg.members_by_telegram_id())  # a reply's chain (the owner, 2026-12-02)
     # send_original answers once Core has queued the file: a send that then fails is told to the person.
@@ -677,6 +693,7 @@ def _host(
         alerts=alerts,
     )
     forgetting.busy = adapter.notes_busy
+    adapter.day_phase = days.phase
     adapter.notes_search_off = forgetting.search_off
     running = lambda: supervisor.state is GatewayState.RUNNING  # noqa: E731
     notes_search = ForgetSearch(forgetting, _notes_search(cfg), running, alerts.raise_, events)
@@ -712,6 +729,7 @@ def _modules(
     *,
     attachments: Attachments | None = None,
     session: aiohttp.ClientSession | None = None,
+    readers: Readers | None = None,
 ) -> list[tuple[str, Loop]]:
     """#635: the modules the owner installed, for the people who have them; and the desk where the owner allows one."""
     store = ModuleStore(conn, cfg.modules_dir, cfg.module_keys_dir)
@@ -723,6 +741,7 @@ def _modules(
         masks=lambda: None if masks is None else masks.table(),
         forbidden_hosts=forbidden_hosts(cfg),
     )
+    hub.opener = None if readers is None else Opener(readers, cfg.jobs_dir)  # #986
     host.tools.modules = host.adapter.modules = hub
     if outbox.api is not None and host.adapter.intake is not None:
         hub.linking = Linking(
@@ -745,11 +764,101 @@ def _modules(
             attachments.server_pressed = hub.linking.pressed
         host.adapter.intake.claim = hub.linking.claim
     loops: list[tuple[str, Loop]] = [("modules", hub.run)]
+    if host.adapter.intake is not None:
+        looks, reads = _links(cfg, conn, host, store, hub, host.adapter.intake, events)
+        loops += [("links", looks.run), ("link_reader", reads.run), ("link_sessions", reads.run_cleaning)]
     if bot is not None:
         desk = ModuleDesk(cfg, store, bot, events)
         desk.on_drop, bot.on_module = hub.drop, desk.pressed
+        if f"{LINKS.id}_look" in hub.builtins:  # Core reads links here: there is something to give (#1112)
+            bot.on_own = desk.own_pressed
+            desk.offer_by_word(hub)
         loops.append(("module_desk", desk.run))
     return loops
+
+
+def _links(
+    cfg: Config,
+    conn: sqlite3.Connection,
+    host: HostParts,
+    store: ModuleStore,
+    hub: ModuleHub,
+    intake: ChannelIntake,
+    events: EventLog,
+) -> tuple[LinkDesk, LinkReader]:
+    """#737: the links of who has the entry are kept with their messages, and looked at when a turn of theirs asks;
+    what a look brings is read by a run of its own."""
+    adapter = host.adapter
+    people = {member.telegram_id: member.person_id for member in cfg.members}
+
+    def has(person_id: str) -> bool:
+        return LINKS.id in store.builtins_of(person_id)
+
+    def paused() -> bool:
+        return host.supervisor.paused
+
+    def names() -> set[str] | None:
+        """The members' last names and usernames, of who left and of before too: what the plugin puts in the place of
+        a stand-in. None until every member was read."""
+        table = adapter.masks.table()
+        if table is None:
+            return None
+        found = [name for row in table for name in (row["last_name"], row["username"])]
+        found += [name for row in table for name in (*row["last_names"], *row["usernames"])]
+        return {name for name in found if name}
+
+    async def delete_one(key: str) -> bool:
+        _, gone = await delete_links(lambda listed: listed == key)
+        return gone
+
+    async def delete_left(is_own: Callable[[str], bool]) -> tuple[list[int], bool]:
+        return await delete_links(lambda listed: not is_own(listed))
+
+    async def delete_links(takes: Callable[[str], bool]) -> tuple[list[int], bool]:
+        return await asyncio.to_thread(sessions.delete_links, _session_call(cfg), reference.layout_of(cfg), takes)
+
+    def boot() -> str | None:
+        return adapter.boots.boot_id
+
+    intake.keeps_links = lambda sender: has(people.get(sender, ""))
+    reader = LinkReader(
+        conn,
+        host.queue,
+        JobLauncher(adapter.turns, host.queue, _agent_rpc(cfg), boot, events, key=link_key),
+        delete_one,
+        delete_left,
+        _open_to_jobs(host),
+        events,
+        has=has,
+        paused=paused,
+        boot=boot,
+        names=names,
+    )
+    desk = LinkDesk(
+        conn,
+        AskedLinks(conn, intake.journal, time.time),
+        events,
+        members=people,
+        has=has,
+        paused=paused,
+        forbidden=forbidden_hosts(cfg),
+        read=reader.read,
+    )
+    hub.builtins[f"{LINKS.id}_look"] = desk.ask
+    host.queue.link_text, adapter.turns.is_link = reader.text, reader.is_turn
+    adapter.links = host.tools.links = reader
+    return desk, reader
+
+
+def _open_to_jobs(host: HostParts) -> Callable[[], bool]:
+    """Whether a job of a lane of its own may start: beside the reader's, and beside people's turns."""
+
+    def ready() -> bool:
+        gate = host.supervisor.channel
+        open_ = host.supervisor.state is GatewayState.RUNNING and gate is not None and gate.is_open
+        return open_ and not host.queue.held(None)
+
+    return ready
 
 
 ZONE_CHECK_SECONDS = 300.0
@@ -867,15 +976,23 @@ def _agent_rpc(cfg: Config) -> Callable[[dict[str, object]], Awaitable[dict[str,
     return rpc
 
 
-def _turn_rpc(cfg: Config, turns: TurnRegistry) -> Callable[[dict[str, object]], Awaitable[dict[str, object]]]:
+def _turn_rpc(cfg: Config, adapter: AdapterServer) -> Callable[[dict[str, object]], Awaitable[dict[str, object]]]:
     """The same for a person's turn that Core starts, whose answer OpenClaw sends: Core also hears whether Telegram
-    refused it, which the plugin is not told (#797)."""
+    refused it, or that its topic is gone, which the plugin is not told (#797, #719)."""
     gateway = _own_gateway(cfg)
 
     async def rpc(params: dict[str, object]) -> dict[str, object]:
         def ended(frame: dict[str, Any]) -> None:
-            if gatewaycall.telegram_refused(frame):
-                turns.send_refused(str(params["idempotencyKey"]))
+            run_id = str(params["idempotencyKey"])
+            refused = gatewaycall.telegram_refused(frame)
+            if refused:
+                adapter.turns.send_refused(run_id)
+            elif gatewaycall.topic_gone(frame) and "threadId" in params:
+                adapter.tab_gone(run_id, int(str(params["to"])), int(str(params["threadId"])))
+            if frame.get("ok") is not True:
+                adapter.send_ended(run_id, refused=refused)
+            else:
+                adapter.answer_left(run_id)
 
         return await gatewaycall.call_followed(gateway, params, seconds=AGENT_CALL_SECONDS, ended=ended)
 
@@ -932,7 +1049,7 @@ def _replay(
     cfg.spool_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     cfg.spool_dir.chmod(0o700)
     supervisor, adapter = host.supervisor, host.adapter
-    rpc = _turn_rpc(cfg, adapter.turns)
+    rpc = _turn_rpc(cfg, adapter)
 
     def ready() -> bool:  # and not while a restore's forget waits (1b-7a, F5)
         gate = supervisor.channel
@@ -965,20 +1082,15 @@ def _voice(
     """2026-12-18: each reminder message in the model's words, written by a turn as it fires, beside the
     reader's units; while the gate is shut or Core holds the host, the template goes at once."""
     assert cfg.host is not None
-    supervisor, adapter = host.supervisor, host.adapter
+    adapter = host.adapter
     layout = reference.layout_of(cfg)
-
-    def ready() -> bool:
-        gate = supervisor.channel
-        open_ = supervisor.state is GatewayState.RUNNING and gate is not None and gate.is_open
-        return open_ and not host.queue.held(None)
 
     async def delete(key: str) -> bool:
         return await asyncio.to_thread(sessions.delete_one, _session_call(cfg), layout, key)
 
     key = adapter.turns.say_key  # #494: on the recipient's agent
     launch = JobLauncher(adapter.turns, host.queue, _agent_rpc(cfg), lambda: adapter.boots.boot_id, events, key=key)
-    voice = ReminderVoice(conn, host.queue, reminders, launch, delete, ready, events, key=key)
+    voice = ReminderVoice(conn, host.queue, reminders, launch, delete, _open_to_jobs(host), events, key=key)
     reminders.words, reminders.words_wake = True, voice.wake.set
     host.queue.reminder_text, adapter.voice = reminders.words_text, voice
     return voice
@@ -996,10 +1108,34 @@ def _file_turns(
         return supervisor.state is GatewayState.RUNNING and gate is not None and gate.is_open
 
     return FileTurns(
-        conn, host.queue, adapter.turns, journal, _turn_rpc(cfg, adapter.turns), events, ready,
+        conn, host.queue, adapter.turns, journal, _turn_rpc(cfg, adapter), events, ready,
         lambda: adapter.boots.boot_id,
         holding=lambda: supervisor.paused, zone=ZoneInfo(cfg.timezone),
     )  # fmt: skip
+
+
+def _slow_sends(
+    cfg: Config, events: EventLog, health: Health, outbox: Outbox, service_outbox: Outbox | None, host: HostParts | None
+) -> SlowSends:
+    """#999: the family bot's sends, by whoever makes them. The service bot is another one, on Telegram's own server."""
+    slow = SlowSends(events)
+    health.telegram_slow = lambda: slow.shown
+    outbox.slow = slow
+    if service_outbox is not None and cfg.service_in_family:
+        service_outbox.slow = slow
+    if host is not None:
+        host.adapter.slow = slow
+    return slow
+
+
+def _workspaces(
+    cfg: Config, conn: sqlite3.Connection, turns: TurnRegistry, alerts: Alerts, events: EventLog
+) -> Workspaces:
+    """#969: every agent's workspace, looked after while the gateway runs."""
+    layout, by_chat = reference.layout_of(cfg), turns.agents.by_chat
+    folders = {agent: reference.agent_workspace(layout, agent) for agent in (MAIN, *by_chat.values())}
+    people = {by_chat[m.telegram_id]: m.name for m in cfg.members if m.telegram_id in by_chat}
+    return Workspaces(conn, turns, folders, people, alerts, events)
 
 
 def _ledger_parts(
@@ -1253,7 +1389,7 @@ def _drafts(
         archive_per_hour=cfg.archive_per_hour,  # #419
     )
     host.reader.failing = adapter.failing
-    host.reader.forgetting = host.tools.forgetting
+    host.reader.forgetting, host.reader.days = host.tools.forgetting, host.tools.days
     host.reader.knowledge = host.tools.knowledge  # stage 3b: a new text version retires older extracted facts
     drafts = Drafts(
         conn,
@@ -1401,6 +1537,7 @@ async def _voice_retention(cfg: Config, store: EvidenceStore, alerts: Alerts, da
     events = store.events
     ModuleStore(store.conn, cfg.modules_dir, cfg.module_keys_dir).forget_old()
     link.forget_old(store.conn, now=time.time())
+    forget_old_looks(store.conn, now=time.time())
     WebSearches(store.conn, events, zone=ZoneInfo(cfg.timezone)).forget_old()
     removed = await retention.remove_expired(
         store.conn, incoming_dir=store.incoming_dir, documents=store.documents, key=store.key,
@@ -1452,7 +1589,7 @@ def _daily_jobs(
         pruner = sessions.SessionPruner(
             conn, _member_sessions(cfg, host), forget_reset.put_away(_forget_chat(cfg)), cfg.timezone, EventLog(conn),
             ready=host.supervisor.may_release, made=_gateway_made(cfg), remake=forget_reset.remade(_remake_chat(cfg)),
-            keeps=lambda person: keeps(agents.by_person.get(person, MAIN)),
+            keeps=lambda person: keeps(agents.by_person.get(person, MAIN)), readable=host.queue.readable,
         )  # fmt: skip
         jobs.append(DailyJob("forget_sessions", sessions.PRUNE_AT, pruner.run))
     # stage 4c: a test file through the live queue, reader and search, then deleted. Last: a catch-up run waits for
@@ -1540,6 +1677,7 @@ async def run_service(
                     host = None
                 supervisor = None if host is None else host.supervisor
                 health = Health(cfg, conn, journal, host_state=None if supervisor is None else supervisor.describe)
+                slow = _slow_sends(cfg, events, health, outbox, service_outbox, host)
                 service_bot: ServiceBot | None = None
                 if service_api is not None and service_outbox is not None:
                     probe = functools.partial(check_documents, documents)
@@ -1593,6 +1731,7 @@ async def run_service(
                     )
                     host.adapter.replay = _replay(cfg, conn, host, journal, events)  # v3 1b-2b: and what it lost
                     host.adapter.replay.held = functools.partial(_spool_held, cfg, outbox, alerts)  # #307, #371
+                    host.adapter.replay.topics = topics  # #719: an answer to a message of a deleted tab
                     host.adapter.intake.pressed = host.adapter.replay.press  # 1b-8 (#350): a quick answer at once
                     host.adapter.intake.running_time = host.adapter.replay.running_time
                     host.adapter.intake.before = host.adapter.replay.before  # #818: behind what waits already
@@ -1603,6 +1742,7 @@ async def run_service(
                     host.adapter.intake.later = _raw_later(cfg)  # #728: a file on its way behind its comment
                     files = _file_turns(cfg, conn, host, journal, events)  # 1b-5: and its files' turns
                     host.adapter.files = files  # by its own name here, so that the type check sees what is set
+                    files.place = host.adapter.replay.place
                     files.release = host.adapter.replay.press  # #718: a question asked in the other place
                     files.waits = functools.partial(host.adapter.intake.waits_for_files, started=True)
                     files.is_comment = host.adapter.intake.is_comment  # #728: not with a file before it
@@ -1679,6 +1819,9 @@ async def run_service(
                 scheduler.jobs.append(DailyJob("periods", periods.ENSURE_AT, keeper.daily))
                 scheduler.jobs.append(DailyJob("bill_nudges", NUDGE_AT, nudges.on_day))  # after the week's, at 09:00
                 if host is not None:
+                    if host.reader is not None and host.tools.days is not None:  # #1031: a reader names the sentences
+                        host.tools.days.begin()
+                        scheduler.jobs.append(DailyJob("day_notes", DAY_AT, host.tools.days.on_day))
                     host.queue.week_text, host.tools.week = week.turn_text, week
                     host.queue.nudge_text, host.tools.nudges = nudges.turn_text, nudges
                     if host.reader is not None:  # a reader writes it; without one Core's template goes at once
@@ -1689,7 +1832,7 @@ async def run_service(
                     host.queue.files_records = True
                     names = {member.person_id: member.name for member in cfg.members}
                     host.queue.filing_text = lambda unit: filing.filing_text(
-                        conn, unit, names, datetime.now(ZoneInfo(cfg.timezone)).date()
+                        conn, unit, names, datetime.now(ZoneInfo(cfg.timezone)).date(), ZoneInfo(cfg.timezone)
                     )
                 voice = None
                 if host is not None and host.reader is not None:
@@ -1735,6 +1878,7 @@ async def run_service(
                     ("scheduler", scheduler.run_forever),
                     ("snapshot_copy", backups.copy_forever),
                     ("reminders", reminders.run),
+                    ("slow_sends", slow.run),
                     *([("reminder_voice", voice.run)] if voice is not None else []),
                     ("week", week.run),
                     ("filing_notices", notices.run),
@@ -1765,7 +1909,16 @@ async def run_service(
                 if host is not None:
                     side_loops += host.loops + loops_of_workflows
                     side_loops += _modules(
-                        cfg, conn, host, outbox, service_bot, alerts, events, attachments=attachments, session=session
+                        cfg,
+                        conn,
+                        host,
+                        outbox,
+                        service_bot,
+                        alerts,
+                        events,
+                        attachments=attachments,
+                        session=session,
+                        readers=None if processing is None else processing.readers,
                     )
                     assert forget_reset is not None
                     restore_forget = _restore_forget(cfg, host, conn, events, forget_reset)
@@ -1787,11 +1940,15 @@ async def run_service(
                     host.queue.wrote = skipped.wrote
                     skipped.settled = adapter.replay.window_over
                     adapter.replay.sweep_old = adapter.files.sweep_old = skipped.sweep
+                    workspaces = _workspaces(cfg, conn, adapter.turns, alerts, events)
+                    workspaces.at_start()
                     ledger = Ledger(conn, journal, outbox, cfg.locale, events, silence.running,
                                     boot=boot, reset=alone, waits=adapter.intake.waits_for_files,
                                     owes=adapter.replay.owes, gone=adapter.replay.gone,
                                     agents=adapter.turns.agents,
-                                    ran=adapter.replay.running_time)  # fmt: skip
+                                    ran=adapter.replay.running_time,
+                                    mend=workspaces.mend,
+                                    quiet=cfg.quiet_hours, zone=ZoneInfo(cfg.timezone))  # fmt: skip
                     side_loops += [
                         ("silence", silence.run),
                         ("ledger", ledger.run),
