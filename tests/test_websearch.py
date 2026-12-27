@@ -203,6 +203,13 @@ def test_what_was_used_comes_back_day_by_day(scene):
     assert "from 2027-02-16 09:00." in searches.reason("month_limit")
 
 
+def test_the_minute_it_names_is_never_too_early(scene):
+    searches = month_of(scene, 1)
+    scene.clock.now = NOW + 30
+    assert searches.ask("member", "run-0", "call", "weather") is None
+    assert "from 2027-02-15 09:01." in searches.reason("month_limit")
+
+
 def test_a_smaller_month_names_the_day_it_has_room_again(scene):
     """The owner lowered the number: more were made than it allows now."""
     for day in range(4):
