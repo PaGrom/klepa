@@ -507,6 +507,8 @@ def test_only_what_is_said_of_the_same_thing_goes_and_no_half_is_left(home, fact
         ("dentist not in room 7, but at 9", "dentist"),
         ("dentist room 7 with 2 passports", "dentist with 2 passports"),
         ("CT, room 7", "CT"),
+        ("Room No. 7, dentist", "dentist"),
+        ("dentist is not in room 7, swimming", "dentist, swimming"),
         ("ct in room 7", "ct"),
         ("dentist, bring ID to room 7", "dentist, bring ID"),
         ("dentist Dr Li room 7", "dentist Dr Li"),
