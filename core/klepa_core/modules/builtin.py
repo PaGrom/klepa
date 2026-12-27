@@ -59,8 +59,8 @@ MAIL_KEEP = Builtin(
     {
         "keep": {
             "class": "builtin",
-            "description": "Keeps an attachment as their paper: any they ask for; unasked, a paper of the mail you "
-            "talk about. everyone: they say so now. household: it is about the home.",
+            "description": "Keeps an attachment: any they ask for; unasked, a paper of the mail you talk about. "
+            "mine, everyone: they say so now. household: about the home. Else unsure.",
             "logged": ("whose",),
             "schema": {
                 "type": "object",
