@@ -2,6 +2,7 @@
 paper again in a person's turn, in other words or in another language."""
 
 from helpers import MEMBER, OWNER
+from klepa_core.host.letter import HELD
 from test_filing_turn import fb  # noqa: F401  (a fixture)
 from test_kept_out_of_sight import FACT, MINE, familys, heard, letter
 from test_memory_tools import call, mem, turn  # noqa: F401  (mem is a fixture box needs)
@@ -30,7 +31,8 @@ def test_kept_by_another_it_is_no_news_for_who_reads_the_letter(fb):  # noqa: F8
     letter(fb, FACT)
     call(fb, "remember", MINE)
     turn(fb, MEMBER, "run-2", "what does the letter say?", 30)
-    assert call(fb, "remember", SALA, run_id="run-2") == {"status": "forgotten", "space": "shared"}
+    answer = call(fb, "remember", SALA, run_id="run-2")
+    assert answer == {"status": "withheld", "say": HELD}  # #1108: neither what nor whose
     assert "12" not in heard(fb, "member", "sala")
 
 

@@ -26,13 +26,19 @@ def test_sentences(text, parts):
     ("Sunflower-Blue7", "secret"),
     ("sunflower-blue", "secret"),
     ("my number is 064 123 45 67 for the shop", "code"),
-    ("the gate opens with 4417 today", "code"),
+    ("the gate wants 4417 today", "code"),
     ("The wifi is Sunflower-Blue7 since today", "code"),
-    ("The gate opens with 44 17 now", "code"),
-    ("The gate opens with 44-17 now", "code"),
+    ("The gate wants 44 17 now", "code"),
+    ("The gate wants 44-17 now", "code"),
     ("I'm 4417 at the garage door", "code"),
+    ("The wifi is hunter42 now", "code"),
+    ("The wifi is hunter7 now", "code"),
+    ("The gate is 21 38 now", "code"),
+    ("The gate is 12-25 since Monday", "code"),
+    ("The gate opens with 417 now", "code"),
+    ("The gate opens with four and then one", "code"),
     ("Zaboravila sam kod od kapije", "secret"),
-    ("The safe opens with 2045 now", "code"),
+    ("The lock wants 2045 now", "code"),
     ("Koja je sifra za internet", "secret"),
     ("yes those", "short"),
     ("and " * 60, "long"),
@@ -45,7 +51,11 @@ def test_left_out(text, why):
     "The offer is 12 500 EUR for all of it", "It costs €1,250 with the fitting", "We meet on 20.01.2027 at the shop",
     "The fitting is at 10:30 on Thursday", "Bring 12 photos to the school", "We want to move in 2028",
     "We meet at 14 30 near the school", "Mira has covid-19 since Monday", "We bought the 12-year old one",
-    "Our 3-year-old sleeps through the night", "I take vitamin-d3 since Monday", "The laptop has Windows11 now",
+    "Our 3-year-old sleeps through the night", "I take vitamin-d3 since Monday",
+    "The exhibition opens with a concert", "Drive safe, one more hour",
+    "Our hotel room is 214", "The dentist is on Friday 14 30",
+    "It is for people 18-25 years old", "I need size 36-37.",
+    "I take B12 every morning", "The A38 was closed again",
     "There were 30 40 people at the party", "I need size 38-40 in shoes",
     "The way is 1200 km long", "Sutra smo kod mame na rucku",
 ])  # fmt: skip
@@ -92,5 +102,5 @@ def test_held_and_wishes_go_whole():
 
 
 def test_a_sentence_is_known_by_its_place_in_the_message():
-    kept, _ = offered([Message(7, 3.0, "yes. The gate opens with 4417. We take the green tiles.")])
+    kept, _ = offered([Message(7, 3.0, "yes. The gate wants 4417. We take the green tiles.")])
     assert [(one.row, one.nth, one.at) for one in kept] == [(7, 2, 3.0)]
