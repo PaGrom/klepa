@@ -74,6 +74,17 @@ def privacy_head(conn: sqlite3.Connection) -> dict[str, Any]:
     return {"seq": 0, "hash": ZERO} if last is None else {"seq": int(last["seq"]), "hash": str(last["hash"])}
 
 
+def holds(key: bytes, entry: dict[str, Any]) -> bool:
+    """Whether its signature is of this key, wherever it stands in the chain."""
+    return verify(key, {k: v for k, v in entry.items() if k != "signature"}, str(entry["signature"]))
+
+
+def refused_after(conn: sqlite3.Connection, key: bytes, seq: int) -> int:
+    """How many entries after this one a restore would not take."""
+    rows = conn.execute("SELECT * FROM privacy_journal WHERE seq > ?", (seq,))
+    return sum(not holds(key, _row_entry(row)) for row in rows)
+
+
 def mirror_pending(db_path: Path, key: bytes, documents_dir: Path) -> int:
     """`PrivacyJournal.copy_pending` on a connection of its own, for a worker thread (as the snapshot copies)."""
     with contextlib.closing(connect(db_path)) as conn:

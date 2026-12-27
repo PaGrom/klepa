@@ -106,7 +106,8 @@ class Stand:
     def buttons(self):
         """Of the last message that has any: label to action."""
         keyboards = [item["reply_markup"]["inline_keyboard"] for _, item in self.sent() if "reply_markup" in item]
-        labels = {button["callback_data"]: button["text"] for row in keyboards[-1] for button in row}
+        live = [one for one in keyboards if all("callback_data" in button for row in one for button in row)]
+        labels = {button["callback_data"]: button["text"] for row in live[-1] for button in row}
         return {
             labels[f"klepa:{row['id']}"]: row["action"]
             for row in self.conn.execute("SELECT id, action FROM button_action")
