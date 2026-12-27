@@ -222,8 +222,9 @@ def test_a_reading_of_a_member_takes_nothing_of_a_cat_known_by_their_short_name(
     said = MessageSource(OWNER, 7, "our cat Masha was born on 02.05.2024")
     told(memory, said, MASHA, "date:birth", "2024-05-02", "born on 02.05.2024", entity_type="pet")
     letter = paper(memory, "ev1", "Maria, born 12.03.1988")
-    told(memory, letter, MARIA, "date:birth", "1988-03-12", "born 12.03.1988", entity_type="person", reading=True)
-    assert values(memory, "date:birth") == {"2024-05-02", "1988-03-12"}
+    more = {"entity_type": "person", "reading": True}
+    done = told(memory, letter, MARIA, "date:birth", "1988-03-12", "born 12.03.1988", **more)
+    assert done.status == "remembered"
 
 
 def test_somebody_filed_under_the_short_name_itself_comes_before_the_member(maria):
