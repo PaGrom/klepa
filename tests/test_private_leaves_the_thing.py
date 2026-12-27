@@ -121,8 +121,10 @@ def test_nor_may_it_be_taken_out_before_it_is_kept(fb):  # noqa: F811
 def test_another_members_private_fact_is_no_reason(fb):  # noqa: F811
     [visit] = paper(fb, VISIT | BOTH)
     turn(fb, MEMBER, "run-m", "keep the room to me", 20)
-    call(fb, "remember", ROOM | {"private": True}, run_id="run-m")
+    kept = call(fb, "remember", ROOM | {"private": True}, run_id="run-m")
+    assert "comes without it now" not in kept["say"]  # Owner sent the letter: nobody is kept from it (#1153)
     turn(fb, OWNER, "run-2", "what does the letter say?", 11)
+    assert "room 12" in str(call(fb, "matters", {}, run_id="run-2"))
     with pytest.raises(ToolRefused, match="Name every reminder of it with remind"):
         call(fb, "plan", {"id": visit, "text": "Dentist, bring the card"}, run_id="run-2")
 
@@ -301,9 +303,12 @@ def test_a_thing_the_letter_only_gave_a_name(fb):  # noqa: F811
 
 
 def test_a_short_number_on_a_day_the_letter_does_not_name_is_another_one(fb):  # noqa: F811
+    """It is not asked to be changed; but it says the dentist's room, so it comes without it (#1153)."""
     visit = loose(fb, "2027-01-21")
     _, kept = the_walk(fb, renamed(fb, visit))
-    assert f"{visit} (" not in kept["say"]
+    still, _, without = kept["say"].partition("; what was set with it is due as before")
+    assert f"{visit} (" not in still
+    assert f"{visit} (“{RENAMED}”, from now on “Appointment at the dentist. Bring the insurance card.”)" in without
 
 
 def test_the_other_half_of_a_joined_fact_stays_the_familys(fb):  # noqa: F811

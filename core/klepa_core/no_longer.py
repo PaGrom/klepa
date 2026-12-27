@@ -148,13 +148,27 @@ def gone(conn: sqlite3.Connection, person: str, now: float) -> list[One]:
     kept = conn.execute(
         f"SELECT {keeping.WORDS}, EXISTS (SELECT 1 FROM evidence e WHERE e.id = s.evidence_id "
         "AND e.space_id = 'shared') AS familys, MAX(k.since, COALESCE(k.forgotten_at, 0)) AS since, "
-        "(SELECT f.entity_id FROM fact f WHERE f.key = k.fact_key ORDER BY f.id DESC LIMIT 1) AS thing "
+        "(SELECT f.entity_id FROM fact f WHERE f.key = k.fact_key ORDER BY f.id DESC LIMIT 1) AS thing, "
+        "s.id, k.person_id "
         f"{keeping.FROM} WHERE s.statement IS NOT NULL AND s.quote IS NOT NULL AND k.person_id != ?",
         (person,),
     ).fetchall()
+    theirs = _given(conn, person)
     return found + [
-        One(float(row["since"]), Said(*row[:5]), row["thing"], KEEPS if row["familys"] else PRIVATE) for row in kept
-    ]
+        One(float(row["since"]), Said(*row[:5]), row["thing"], KEEPS if row["familys"] else PRIVATE)
+        for row in kept if row["id"] not in theirs
+    ]  # fmt: skip
+
+
+def _given(conn: sqlite3.Connection, person: str) -> set[str]:
+    """The ways said of a paper that this person sent in, or another than its keeper before it was kept (#1108)."""
+    rows = conn.execute(
+        "SELECT s.id, k.person_id, s.evidence_id AS record, (SELECT MIN(o.at) FROM keeping_said o "
+        f"WHERE o.keeping_id = s.keeping_id AND o.evidence_id = s.evidence_id) AS since {keeping.FROM} "
+        "WHERE s.evidence_id IS NOT NULL AND k.person_id != ?",
+        (person,),
+    ).fetchall()
+    return {str(row["id"]) for row in rows if keeping.given(conn, person, row)}
 
 
 def _goes_whole(conn: sqlite3.Connection, person: str, key: str, facts: Collection[str]) -> bool:

@@ -2413,7 +2413,7 @@ def _change(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if silenced or any(row[name] and params.get(name) is False for name in ("nudge", "todo", "in_summary")):
         _not_by_a_mail(box, caller)  # open and silent is as good as closed
     text, shown = str(params.get("text") or row["text"]).strip(), _told_text(box, caller, row)
-    if _same_text(text, shown):  # named as this person was told of it: that is no new text (#1153)
+    if shown != row["text"] and _same_text(text, shown):  # as this person was told of it: no new text (#1153)
         text = str(row["text"])
     _saved_stays(box, caller, str(row["text"]), text)
     rule = Rule.from_json(row["rule"]) if row["rule"] else Rule("once")
