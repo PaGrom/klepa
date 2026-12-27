@@ -1704,7 +1704,7 @@ SCHEMA_V31_DROP: tuple[str, ...] = (
 )
 
 
-# #638: the rounds: what each looked at, asked, found and sent, for whom and when, and what a person set; rounds/store.py
+# #638: the rounds: what each looked at, asked, found and sent, for whom, when, and what a person set; rounds/store.py
 # says how long it stays. `picture` goes when its round ends; `marked_*` is from when it had read a stranger's words
 SCHEMA_V65: tuple[str, ...] = (
     """CREATE TABLE round (
