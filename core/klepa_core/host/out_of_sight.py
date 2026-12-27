@@ -15,8 +15,9 @@ from .. import held
 from ..called import called
 from ..knowledge import Said, _backs, _comes_back, _same_day, _value_key, normalize
 from ..locale import available_locales, day_glue, load_locale
+from ..numbered import kinds
 from ..spaces import is_private_caption
-from ..still_says import _beside, _forms, _numbered, _within, only_without_one_of, says_all, tells
+from ..still_says import _forms, _within, only_without_one_of, says_all, tells
 from . import one_space
 from .tools import NAMED_BY_A_WORD, Caller, ToolBox, ToolRefused, _own_message, names
 
@@ -308,12 +309,7 @@ def _labelled(one: Said, said: Said) -> bool:
     place = max(one.quote, said.quote, key=len)
     if len(re.findall(here, normalize(place))) != 1:
         return False
-    after = re.compile(rf"{here}\.?\s+([^\W\d_]+)")  # "in 7. kabinetu"
-    kinds = [
-        {kind for word in (*_beside(text, {value}), *after.findall(normalize(text))) for kind in _numbered(word)}
-        for text in (one.statement, said.statement, place)
-    ]
-    if set.intersection(*kinds):
+    if set.intersection(*(kinds(text, value) for text in (one.statement, said.statement, place))):
         return True
     both = [word for word in label(one.statement) if any(_bent(word, its) for its in label(said.statement))]
     fields = [word for fact in (one, said) for word in _words((fact.kind or "").partition(":")[2])]

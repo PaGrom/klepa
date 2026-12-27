@@ -25,7 +25,6 @@ from .knowledge import (
     of_its_record,
 )
 from .locale import (
-    NUMBERED,
     birth_words,
     common_words,
     day_glue,
@@ -75,17 +74,7 @@ def _called_so(text: str, fact: Said) -> bool:
     names |= set(_WORD.findall(normalize((fact.kind or "").partition(":")[2])))
     if fact.value is not None and not _backs(text, fact.kind, fact.value):
         return False
-    return any(_one_label(one, other) for one in _beside(text, numbers) for other in names)
-
-
-def _one_label(one: str, other: str) -> bool:
-    """Two words call a number the same: one in another form, or both the same kind of thing, in whatever language."""
-    return _same_word(one, other) or bool(_numbered(one) & _numbered(other))
-
-
-def _numbered(word: str) -> set[str]:
-    """What kind of thing a number beside this word is the number of (`locale.NUMBERED`): "room", "office"."""
-    return {kind for kind in NUMBERED if any(_one_word(word, normalize(its)) for its in own_words(kind))}
+    return any(_same_word(one, other) for one in _beside(text, numbers) for other in names)
 
 
 def _beside(text: str, numbers: Collection[str]) -> set[str]:
@@ -96,8 +85,7 @@ def _beside(text: str, numbers: Collection[str]) -> set[str]:
         if word[0] not in numbers:
             continue
         telling = (one[0] for one in reversed(words[:at]) if len(one[0]) > 2 and one[0] not in day_glue())
-        before = next(telling, "")
-        found |= {before, next(telling, "") if before in own_words("number") else ""}  # "the room number is 7"
+        found.add(next(telling, ""))
         if at + 1 < len(words) and text[word.end() : words[at + 1].start()].isspace():
             found.add(words[at + 1][0])
     return {word for word in found if len(word) > 2 and not any(ch.isdigit() for ch in word)}

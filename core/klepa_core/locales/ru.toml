@@ -821,19 +821,24 @@ little = [
 # in their words came from elsewhere. me, you: "my" becomes "your" in what Klepa keeps; links: words that tell nothing;
 # not: one that is lost turns the fact round; ends: what is written after a number; secret: it is no family fact then
 [own_words]
-# what a number is the number of (#1039, #1153): the same kind in every language
-room = ["кабинет", "каб", "комната", "ком", "зал", "аудитория", "палата", "класс"]
-floor = ["этаж", "эт"]
-gate = ["выход", "гейт"]
-seat = ["место"]
-platform = ["платформа", "путь", "перрон"]
-carriage = ["вагон"]
-row = ["ряд"]
-door = ["дверь", "подъезд", "вход"]
-flat = ["квартира", "кв"]
-house = ["дом", "корпус"]
-shelf = ["полка", "ячейка", "ящик", "шкафчик"]
-number = ["номер"]
+# what a number is the number of (#1039, #1153), each form by itself: words that also mean something else beside a
+# number ("office 7 pm", "class 7") are left out
+room = [
+    "кабинет", "кабинета", "кабинету", "кабинете", "кабинетом", "каб", "комната", "комнаты", "комнате", "комнату",
+    "комнатой", "палата", "палаты", "палате", "палату", "аудитория", "аудитории", "аудиторию",
+]
+floor = ["этаж", "этажа", "этаже", "этажу", "этажом", "эт"]
+gate = ["гейт", "гейта", "гейту"]
+seat = ["место", "места"]
+platform = ["платформа", "платформы", "платформе", "платформу"]
+carriage = ["вагон", "вагона", "вагоне", "вагону"]
+row = ["ряд", "ряда", "ряду"]
+door = ["дверь", "двери"]
+flat = ["квартира", "квартиры", "квартире", "квартиру", "кв"]
+house = ["дом", "дома", "доме", "дому"]
+locker = ["ячейка", "ячейки", "ячейке", "ячейку", "шкафчик", "шкафчике"]
+number = ["номер", "номера", "номеру"]
+or = ["или", "либо"]
 me = [
     "я", "меня", "мне", "мной", "мною", "мой", "моя", "моё", "мое", "мои", "моего", "моей", "моему", "моим", "моих",
     "моими", "моём", "моем", "мою",

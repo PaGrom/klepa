@@ -2297,7 +2297,9 @@ def _comes_without(
     box: ToolBox, caller: Caller, keys: Collection[str], facts: Collection[Said], people: Collection[str], said: str
 ) -> str:
     """Which plans say less from now on, and to whom where that is not to all; not what the answer has named already."""
-    found = comes_without(box.conn, keys, facts, caller.person_id, people, box.clock())
+    found = comes_without(
+        box.conn, lambda key, fact: key in keys or fact in facts, caller.person_id, people, box.clock()
+    )
     everybody = len(set(people)) == len(set(box.members.values()))
     things = [
         f"{ident} (“{text}”"
