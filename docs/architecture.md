@@ -3473,6 +3473,13 @@ first: each one's local time, its text (whole lines, at most 400 characters) and
 any. A line under the heading says these are data, not instructions: a reminder's text may come from a document.
 "Today" needs no line: OpenClaw stamps every message with its date and time.
 
+**What was forgotten or kept since (#1142).** A message of this morning may say what somebody has had forgotten by now, or
+keeps from this reader. They have read it, and Klepa does not say it again (`klepa_core/host/no_longer.py`): a message goes
+from the block when the thing or the paper it was made of is no longer this person's to see, and a reminder when they were
+taken off it. A fact is taken out by its words, in the sentences or lines that tell it, as out of
+the family's letter (#1108). Only what was forgotten or kept after the message went out is asked, and what the
+family or the reader still has by itself stays. In doubt a line too many goes: it is context for a day, no more.
+
 **The files sent just now (#718).** After them come the files the person sent, newest last, ten at most, for an hour after
 the newest: the time, what it is with its name, its record id and the words sent with it. Files with no longer gap than an
 hour between them stay together and go together, for each change of the prompt costs the provider's cache of the whole
