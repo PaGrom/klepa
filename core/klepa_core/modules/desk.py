@@ -274,8 +274,9 @@ class ModuleDesk:
 
     def _purge_details(self) -> None:
         """They live as long as a button."""
-        with contextlib.suppress(OSError):
-            for old in (self.store.root / DETAILS).iterdir():
+        folder = self.store.root / DETAILS
+        for old in list(folder.iterdir()) if folder.is_dir() else []:
+            with contextlib.suppress(OSError):  # one that stays does not keep the others
                 if self.clock() - old.stat().st_mtime > BUTTON_TTL_SECONDS:
                     old.unlink()
 

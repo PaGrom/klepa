@@ -127,9 +127,11 @@ async def test_what_was_kept_for_details_goes_with_its_button(desk):
     kept = desk.store.root / "_details"
     await desk.desk.look()
     assert len(list(kept.iterdir())) == 1
+    for name in ("0", "z"):  # whichever comes first, a folder there keeps no other
+        (kept / name).mkdir()
     desk.now += 9 * 86_400
     await desk.desk.look()
-    assert list(kept.iterdir()) == []
+    assert {one.name for one in kept.iterdir()} == {"0", "z"}
 
 
 # ---- the answer after a press ----------------------------------------------------------------------------------------
