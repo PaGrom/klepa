@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from klepa_core import db, rounds
+from klepa_core import db
 from klepa_core.rounds import store
 
 NOW = 1_830_000_000.0
@@ -124,7 +124,3 @@ def test_a_restore_turns_the_mode_off_and_nothing_of_before_goes_out(core_db):
     assert conn.execute("SELECT text FROM find WHERE state = 'dropped'").fetchone()[0] is None
     assert tuple(conn.execute("SELECT state, questions FROM round_again").fetchone()) == ("dropped", "[]")
     assert conn.execute("SELECT state FROM when_run").fetchone()[0] == "failed"
-
-
-def test_the_mode_is_not_there_yet():
-    assert rounds.ROUNDS is False

@@ -7,13 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from klepa_core.daynotes import DayNotes
-from klepa_core.events import EventLog
-from klepa_core.forgetting import Forgetting
 from klepa_core.rounds.near import Near
 from klepa_core.rounds.old import Remark, candidates, not_again, plan_sha, remarks
 from klepa_core.rounds.own import Seen
-from rounds_home import CHATS, ZONE, Home
+from rounds_home import Home
 
 TODAY = date(2026, 12, 28)
 DATA = Path(__file__).parent / "rounds_remarks"
@@ -69,39 +66,6 @@ def test_a_plan_that_is_a_field_draws_nothing():
 
 # ---- whose remarks ---------------------------------------------------------------------------------------------------
 class Old(Home):
-    def __init__(self, core_db, tmp_path):
-        super().__init__(core_db, tmp_path)
-        for k, person in ((1, "owner"), (2, "member")):
-            self.conn.execute(
-                "INSERT OR IGNORE INTO member_mask(person_id, k, assigned_at) VALUES (?, ?, 0)", (person, k)
-            )
-            (self.host / f"workspace-m{k}" / "memory").mkdir(parents=True)
-        self.forgetting = Forgetting(self.conn, self.host, list(CHATS), clock=self.clock)
-        self.days = DayNotes(self.conn, self.messages, self.host, ZONE, CHATS, list(CHATS), self.forgetting,
-                             EventLog(self.conn), clock=self.clock)  # fmt: skip
-
-    def note(self, text, day, person="owner", *, written=True):
-        """A message of that day whose first sentence became the day's note."""
-        self.says(text, person, when=f"{day} 14:00")
-        row = self.conn.execute("SELECT MAX(id) FROM host_message").fetchone()[0]
-        first = text.split(". ")[0] + ("." if ". " in text else "")
-        self.conn.execute(
-            "INSERT INTO day_note(person_id, day, state, given, named, lines, queued_at) "
-            "VALUES (?, ?, 'done', ?, '[1]', 1, 1)", (person, day, json.dumps([[row, 0]])),
-        )  # fmt: skip
-        path = self.path(day, person)
-        path.write_text(f'# {day}\n- 14:00 "{first}"\n' if written else f"# {day}\n")
-        return f"note:{row}.0"
-
-    def path(self, day, person="owner"):
-        return self.host / f"workspace-m{1 if person == 'owner' else 2}" / "memory" / f"{day}-day.md"
-
-    def wish(self, state, words="the green tiles"):
-        self.conn.execute(
-            "INSERT INTO note_forget(item, words, asker, agent, state, created_at, changed_at) "
-            "VALUES ('words:1', ?, 'owner', 'm1', ?, 1, 1)", (words, state),
-        )  # fmt: skip
-
     def texts(self, person="owner"):
         return [one.text for one in remarks(self.own, self.days, person, TODAY)]
 

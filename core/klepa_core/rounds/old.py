@@ -36,6 +36,7 @@ class Remark:
     ref: str
     text: str
     said_on: date
+    by: str = ""  # the member who said it
 
     @property
     def key(self) -> str:
@@ -46,12 +47,12 @@ def remarks(own: Own, days: DayNotes, person: str, today: date) -> list[Remark]:
     """What of theirs may be laid into a picture in words: nothing kept or secret, for that would stand there without
     the mark. The oldest first."""
     last = today - timedelta(days=OLD_DAYS)
-    found = [Remark("note", one.ref, one.text, one.day) for one in days.standing(person) if one.day < last]
+    found = [Remark("note", one.ref, one.text, one.day, person) for one in days.standing(person) if one.day < last]
     found = [one for one in found if not own.kept(person, one.text)]
     for row in own.facts(person):
         day = datetime.fromtimestamp(float(row["created_at"]), days.zone).date()
         if day < last and (seen := own.fact(person, row)) is not None and seen.own:
-            found.append(Remark("fact", str(row["key"]), seen.text, day))
+            found.append(Remark("fact", str(row["key"]), seen.text, day, str(row["created_by"])))
     return sorted(found, key=lambda one: (one.said_on, one.key))
 
 

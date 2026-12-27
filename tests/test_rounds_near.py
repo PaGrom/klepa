@@ -5,24 +5,14 @@ from datetime import date
 import pytest
 
 from klepa_core import matters, periods
-from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.recurrence import Rule
 from klepa_core.rounds.near import hints, lately, near
-from klepa_core.week import Week
 from rounds_home import CHATS, NAMES, ZONE, Home, at
 
 DAY = date(2026, 12, 28)
 
 
 class Near(Home):
-    def __init__(self, core_db, tmp_path):
-        super().__init__(core_db, tmp_path)
-        events = self.knowledge.events
-        members = {member.person_id: member for member in self.cfg.members}
-        quiet = (at("2026-12-28 22:00"), at("2026-12-28 07:00"))
-        self.week = Week(self.conn, Outbox(self.conn, None, events, bot="family"), self.cfg.locale, members, ZONE,
-                         quiet, True, events, clock=self.clock)  # fmt: skip
-
     def near(self, person="owner"):
         return near(self.own, self.week, person, DAY)
 
@@ -35,15 +25,6 @@ class Near(Home):
     def text(self, key):
         kind, _, rest = key.partition(":")
         return self.item(int(rest))["text"] if kind == "item" else "memory"
-
-    def reminder(self, item, hour, person="owner", before=0):
-        self.conn.execute(
-            "INSERT INTO reminder(space_id, created_by, recipients, text, rule, start_date, at_time, exact, night_ok, "
-            "state, created_at, fired_until, item_id, days_before) "
-            "VALUES ('shared', ?, ?, 'x', '{\"kind\": \"once\"}', '2027-01-01', ?, 0, 0, 'active', 1, 1, ?, ?)",
-            (person, f'["{person}"]', hour, item, before),
-        )
-        return self.conn.execute("SELECT last_insert_rowid()").fetchone()[0]
 
 
 @pytest.fixture

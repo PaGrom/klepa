@@ -1,15 +1,20 @@
 """An invented family for the tests of the rounds (#638): what they said, planned and keep."""
 
+import json
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 from helpers import MEMBER, OWNER, record
 from klepa_core import matters
+from klepa_core.daynotes import DayNotes
 from klepa_core.events import EventLog
+from klepa_core.forgetting import Forgetting
+from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.host.messages import OwnMessages
 from klepa_core.knowledge import Knowledge, MessageSource, RecordSource
 from klepa_core.recurrence import Rule
 from klepa_core.rounds.own import Own
+from klepa_core.week import Week
 
 ZONE = ZoneInfo("Europe/Berlin")
 CHATS = {"owner": OWNER, "member": MEMBER}
@@ -31,6 +36,17 @@ class Home:
         self.own = Own(self.conn, self.messages, CHATS, NAMES, clock=self.clock)
         self.knowledge = Knowledge(self.conn, EventLog(self.conn), clock=self.clock, zone=ZONE)
         self.number = 100
+        events, members = self.knowledge.events, {member.person_id: member for member in self.cfg.members}
+        self.week = Week(self.conn, Outbox(self.conn, None, events), self.cfg.locale, members, ZONE,
+                         self.cfg.quiet_hours, True, events, clock=self.clock)  # fmt: skip
+        for k, person in ((1, "owner"), (2, "member")):
+            self.conn.execute(
+                "INSERT OR IGNORE INTO member_mask(person_id, k, assigned_at) VALUES (?, ?, 0)", (person, k)
+            )
+            (self.host / f"workspace-m{k}" / "memory").mkdir(parents=True)
+        self.forgetting = Forgetting(self.conn, self.host, list(CHATS), clock=self.clock)
+        self.days = DayNotes(self.conn, self.messages, self.host, ZONE, CHATS, list(CHATS), self.forgetting, events,
+                             clock=self.clock)  # fmt: skip
 
     def says(self, text, person="owner", *, when=None, forwarded=False):
         """A message of theirs, now or earlier; its number."""
@@ -94,3 +110,34 @@ class Home:
     def seen_fact(self, key, person="owner"):
         rows = self.own.facts(person, "f.key = ?", key)
         return self.own.fact(person, rows[0]) if rows else None
+
+    def note(self, text, day, person="owner", *, written=True):
+        """A message of that day whose first sentence became the day's note."""
+        self.says(text, person, when=f"{day} 14:00")
+        row = self.conn.execute("SELECT MAX(id) FROM host_message").fetchone()[0]
+        first = text.split(". ")[0] + ("." if ". " in text else "")
+        self.conn.execute(
+            "INSERT INTO day_note(person_id, day, state, given, named, lines, queued_at) "
+            "VALUES (?, ?, 'done', ?, '[1]', 1, 1)", (person, day, json.dumps([[row, 0]])),
+        )  # fmt: skip
+        path = self.path(day, person)
+        path.write_text(f'# {day}\n- 14:00 "{first}"\n' if written else f"# {day}\n")
+        return f"note:{row}.0"
+
+    def path(self, day, person="owner"):
+        return self.host / f"workspace-m{1 if person == 'owner' else 2}" / "memory" / f"{day}-day.md"
+
+    def wish(self, state, words="the green tiles"):
+        self.conn.execute(
+            "INSERT INTO note_forget(item, words, asker, agent, state, created_at, changed_at) "
+            "VALUES ('words:1', ?, 'owner', 'm1', ?, 1, 1)", (words, state),
+        )  # fmt: skip
+
+    def reminder(self, item, hour, person="owner", before=0):
+        self.conn.execute(
+            "INSERT INTO reminder(space_id, created_by, recipients, text, rule, start_date, at_time, exact, night_ok, "
+            "state, created_at, fired_until, item_id, days_before) "
+            "VALUES ('shared', ?, ?, 'x', '{\"kind\": \"once\"}', '2027-01-01', ?, 0, 0, 'active', 1, 1, ?, ?)",
+            (person, f'["{person}"]', hour, item, before),
+        )
+        return self.conn.execute("SELECT last_insert_rowid()").fetchone()[0]

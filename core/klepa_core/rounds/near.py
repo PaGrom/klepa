@@ -9,8 +9,8 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections.abc import Collection, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as time_of_day
 from zoneinfo import ZoneInfo
@@ -229,8 +229,3 @@ def _reminded(conn: sqlite3.Connection, firing: str) -> str | None:
         (firing.partition(":")[0],),
     ).fetchone()
     return None if row is None or row[0] is None else f"item:{row[0]}"
-
-
-def only(found: Sequence[Lately], keys: Collection[str]) -> list[Lately]:
-    """Without the key of what this person does not see (any more)."""
-    return [one if one.key is None or one.key in keys else replace(one, key=None) for one in found]
