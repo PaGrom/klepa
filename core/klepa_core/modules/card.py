@@ -18,6 +18,7 @@ CARD_UNITS = 4000  # Telegram takes 4096 UTF-16 units in one message
 # update, what is new for a person (#1138).
 OWN_TOOLS = {("mail", "search"), ("mail", "read"), ("mail", "file"), ("weather", "forecast")}
 NEW_TOOLS = {("mail", "file")}
+OWN_MODULES = {"mail", "weather"}  # of which she says in one line what they do (#1144)
 PROVIDERS = {"anthropic": "Anthropic", "openai": "OpenAI"}
 
 
@@ -34,7 +35,7 @@ class Card:
     locale: Locale
     bundle: Bundle
     tools: Mapping[str, Any]  # as the module lists them (`pinned`)
-    source: str  # the name of the folder it came from
+    source: str  # the name of the folder it came from; "" when nobody knows any more
     own: bool  # it comes with Klepa, by its files
     provider: str | None  # whose model reads what it brings
     old: str | None = None  # the version that is installed
@@ -52,7 +53,8 @@ class Card:
         """All a module asks for and all Klepa will be told of it. Nothing of it is ever cut."""
         bundle, say = self.bundle, self._say
         version = bundle.version if self.old is None else f"{self.old} \u2192 {bundle.version}"
-        source = say("details_own") if self.own else say("details_source", source=self.source)
+        source = say("details_source", source=self.source) if self.source else say("details_stranger")
+        source = say("details_own") if self.own else source
         hosts = ", ".join(f"{host}:{port}" for host, port in bundle.hosts)
         by_server = _by_server(bundle)
         way_out = [say("details_server" if by_server else "details_no_hosts")]
@@ -75,6 +77,10 @@ class Card:
         if bundle.has_skills:
             parts.append([say("details_skills")])
         return "\n\n".join("\n".join(lines) for lines in parts)
+
+    def now(self) -> list[str]:
+        """What is new, once it is there."""
+        return [] if self.before is None else self._news(done=True)
 
     def fits(self) -> bool:
         return fits(self.text()) and fits(self.details())
@@ -112,7 +118,7 @@ class Card:
             *(["", *read_by] if read_by else []),
         ]
 
-    def _news(self) -> list[str]:
+    def _news(self, *, done: bool = False) -> list[str]:
         assert self.before is not None
         old, new = self.before.bundle, self.bundle
         found = []
@@ -127,7 +133,7 @@ class Card:
         tools = [rule.name for rule in new.tools if rule not in old.tools]
         if self.own:  # in words: a tool's name tells a person nothing (#1138)
             said = [name for name in tools if (new.id, name) in NEW_TOOLS]
-            found += [self._say(f"new_{new.id}_{name}") for name in said]
+            found += [self._say(f"{'now' if done else 'new'}_{new.id}_{name}") for name in said]
             tools = [name for name in tools if name not in said]
         if tools:
             found.append(self._say("new_tools", tools=", ".join(tools)))

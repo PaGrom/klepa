@@ -3623,16 +3623,17 @@ Code: `klepa_core/links/`, `_links` in `klepa_core/app.py`, `at_home` in `klepa_
 
 ```mermaid
 flowchart LR
-    B["button «Links»,<br>beside Status, at any time"] --> C
-    W["the owner's words to Klepa:<br>«turn on links for Felix»"] -->|"tool links_card,<br>in the owner's turn alone"| C
+    B["button «Modules»,<br>beside Status, at any time"] --> M["the list of the modules"]
+    M -->|"button «Details: Links»"| C
+    W["the owner's words to Klepa:<br>«turn on links for Felix»"] -->|"tool modules_card,<br>in the owner's turn alone"| C
     C["the card: who has it,<br>a button for each member"] --> P{"the owner's press"}
     T["klepa module on links<br>--person WHO"] --> D
     P --> D["Core counts the prompt's budget<br>and turns it on or off"]
     D --> A["the answer, with the button back"]
 ```
 
-- **The model decides nothing.** `links_card` only sends the card, once for a message of the owner's. No other member has the tool, and a letter that made the model call it would bring a card and no change.
-- **The button «Links» is not spent by its own press.** On an ordinary status message it goes with the others when Status or Pause is pressed there, and the answer brings a new one. It stands only where Core reads links at all: with a host, and not in the HOLD of a restore. A pinned card without it gets it by itself. A press that Core was stopped at before it was done changes nothing and is not answered: the card shows how it stands. A button of an old card does what it says, on or off, whatever has changed since.
+- **The model decides nothing.** `modules_card` only sends the card, once for a message of the owner's. No other member has the tool, and a letter that made the model call it would bring a card and no change.
+- **The button «Modules» is not spent by its own press** ([the list](#the-rules)). On an ordinary status message it goes with the others when Status or Pause is pressed there, and the answer brings a new one. It stands wherever Core has a host, and not in the HOLD of a restore; the links are in its list only where Core reads links at all. A pinned card without it, or with the older button «Links», gets it by itself. A press that Core was stopped at before it was done changes nothing and is not answered: the card shows how it stands. A button of an old card does what it says, on or off, whatever has changed since.
 - **The command** `klepa module on links --person WHO` does the same, and its answer carries the card.
 
 After `off` no look begins, also none that waits for its turn. A page that is being opened just then is fetched to its end, ten seconds at most, and not read; a reader's text that comes later is refused.
@@ -4007,6 +4008,7 @@ sequenceDiagram
 ### The rules
 
 - **Installing.** `klepa module install` only leaves a request; Core reads it, starts the module once with no network, and sends the owner a card (#879): what the module can do and reach, in plain words. "Details" adds its hosts, its tools and every word the model will be told, and spends no button. A module that comes with Klepa, known by its files, speaks for itself on the card; of a stranger's Core says what it can reach, and the author's words are a quotation. The card names whose model reads what the module brings. The buttons carry a hash of all of this, so what is installed is what was seen; a changed file, or a tool described otherwise, is not run later either, and the owner is told (`module_changed`). An update is a new card.
+- **To read at any time (#1144).** The button «Modules» beside the status, or the owner asking Klepa what modules there are, brings the list: each module, what it does in one line, for whom it is on, and a button for its details. At its end stands what comes with Klepa and is not installed, each with a button that sends the same card as `klepa module install`; nothing is installed before the press there. Of Klepa's own modules she says that herself; of a stranger's the author's words stand as a quotation. "Details" on a card decides nothing, so it stays alive when another button there was pressed, and shows what was decided on: Core keeps that text in `modules/_details/` as long as a button lives, 7 days. The answer to an update says what is new, and has the button too.
 - **Updates of Klepa's own modules (#882).** A module is copied when it is installed, so an upgrade of Klepa does not change it. Core therefore looks every ten minutes for one that came with Klepa and whose shipped files are others now, and sends its update card by itself. The press is the permission, as ever; nothing is updated without it.
   - *Whose it is* is told by the hash of the installed files: `modules/released.py` lists every version that ever came with a released Klepa. A stranger's module is not looked at, even under the name of one of Klepa's.
   - *Once for each version.* `alert_state` keeps which one was on a card (`module_offer:<id>:<hash>`), whether the owner asked for that card or not. So a No stays until the next version. `klepa module install <id>` brings the card back at any time.
