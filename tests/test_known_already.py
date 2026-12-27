@@ -361,11 +361,11 @@ def test_what_was_forgotten_or_is_another_spaces_gives_a_thing_no_field(memory):
         )
     cyrillic = "\u041f\u0435\u0442\u0430\u0440"
     done = told(memory, source, cyrillic, "number:size", "38", "size 38")
-    assert memory._entity_id("Petar", "person", "shared", "number:size") == "person:b"
-    assert memory._entity_id("Petar", "person", "personal:owner", "number:size") == "person:a"
+    assert memory._things("Petar", "person", "shared", "number:size").meant[0] == "person:b"
+    assert memory._things("Petar", "person", "personal:owner", "number:size").meant[0] == "person:a"
     memory.forget(["shared"], "owner", f"fact:{done.key}")
-    assert memory._entity_id("Petar", "person", "shared", "number:size") == "person:a"
-    assert memory._entity_id(cyrillic, "person", "shared") == "person:b"
+    assert memory._things("Petar", "person", "shared", "number:size").meant[0] == "person:a"
+    assert memory._things(cyrillic, "person", "shared").meant[0] == "person:b"
 
 
 def test_what_the_family_has_is_found_in_the_other_script(memory):

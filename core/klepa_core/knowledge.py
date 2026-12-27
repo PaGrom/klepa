@@ -414,6 +414,93 @@ def _day_kept(one: str, other: str, repeat: str | None) -> bool:
     return first[1:] == second[1:] if repeat == "yearly" else first[2] == second[2]
 
 
+class Things(NamedTuple):
+    """The things a name means. A fact is written of the first, and replaces a value on any of `meant`; what was said
+    or forgotten before is looked for on `every`."""
+
+    meant: Sequence[str] = ()  # one of each space, its own before the family's (#1135)
+    every: Sequence[str] = ()  # also a second one of a space, as chance or two scripts made it
+
+
+def things_called(
+    conn: sqlite3.Connection, name: str, kind: str, space: str, field_kind: str | None = None, member: str | None = None
+) -> Things:
+    """The things of this name that this space may mean: its own before the family's (#1135), and of several in one
+    space the one that has this field, then the one written so (#1058). In the other script a thing of another kind is
+    none: the cat is not the member of its name. `member`: whose short name it is, for a reading; they are meant only
+    when nothing else is called so, and only as a person."""
+    wanted, found, by_short_name = normalize(name), [], []
+    for row in conn.execute(
+        "SELECT id, space_id, type, name, aliases, EXISTS (SELECT 1 FROM fact WHERE entity_id = entity.id "
+        "AND space_id = ? AND field_kind = ? AND superseded_by IS NULL AND status != 'hidden') AS has FROM entity "
+        "WHERE status = 'active' AND space_id IN (?, 'shared')",
+        (space, field_kind, space),
+    ):
+        names = _names(row)
+        written = any(normalize(one) == wanted for one in names)
+        place = (row["space_id"] == "shared", not row["has"], not written, str(row["id"]))
+        if written or (_alike(kind, row["type"]) and any(same_across(name, one) for one in names)):
+            found.append(place)
+        elif member and row["type"] == "person" and any(same_name(member, one) for one in names):
+            by_short_name.append(place)
+    found, by_short_name = sorted(found), sorted(by_short_name)
+    meant: dict[bool, str] = {}
+    for familys, *_, ident in found or by_short_name:
+        meant.setdefault(familys, ident)
+    return Things([*meant.values()], [place[-1] for place in found + by_short_name])
+
+
+def same_name(one: str, other: str) -> bool:
+    """#1058: whether two names are of one thing: written the same, or the same in the other script."""
+    return normalize(one) == normalize(other) or same_across(one, other)
+
+
+def _alike(one: str, other: str) -> bool:
+    """Whether things of these two kinds may be one."""
+    return one == other or "other" in (one, other)
+
+
+def _names(thing: sqlite3.Row) -> list[str]:
+    return [str(thing["name"]), *json.loads(thing["aliases"] or "[]")]
+
+
+def _one_thing(one: sqlite3.Row, other: sqlite3.Row) -> bool:
+    """Whether these two are one thing filed twice: in two spaces by any name of theirs, in one space by the main one
+    alone, for two things of one space that share an other name are two things."""
+    names = [_names(each) if one["space_id"] != other["space_id"] else [str(each["name"])] for each in (one, other)]
+    alike = _alike(one["type"], other["type"])
+    return any(
+        normalize(first) == normalize(second) or (alike and same_across(first, second))
+        for first in names[0] for second in names[1]
+    )  # fmt: skip
+
+
+def newer_value(conn: sqlite3.Connection, fact: sqlite3.Row) -> sqlite3.Row | None:
+    """The current value of the field of a hidden fact, when there is another one by now: of its own thing, or of the
+    same thing in the other space or the other script."""
+
+    def thing(ident: str) -> sqlite3.Row:
+        row: sqlite3.Row = conn.execute("SELECT * FROM entity WHERE id = ?", (ident,)).fetchone()
+        return row
+
+    row: sqlite3.Row
+    for row in conn.execute(
+        "SELECT * FROM fact WHERE entity_id IS NOT NULL AND field_kind = ? AND space_id = ? AND key != ? "
+        "AND superseded_by IS NULL AND status != 'hidden' AND conflict_with IS NULL ORDER BY id",
+        (fact["field_kind"], fact["space_id"], fact["key"]),
+    ).fetchall():
+        if row["entity_id"] == fact["entity_id"]:
+            return row
+        other = thing(row["entity_id"])
+        if (
+            fact["entity_id"] is not None
+            and other["status"] == "active"
+            and _one_thing(thing(fact["entity_id"]), other)
+        ):
+            return row
+    return None
+
+
 class Knowledge:
     def __init__(
         self,
@@ -480,12 +567,13 @@ class Knowledge:
         with transaction(self.conn):
             if first is not None:
                 first()
-            entity_id = None if entity is None else self._entity_id(entity, entity_type, space, field_kind, reading)
+            things = Things() if entity is None else self._things(entity, entity_type, space, field_kind, reading)
+            entity_id = things.meant[0] if things.meant else None
             if isinstance(source, RecordSource):
-                hidden = self._forgotten(source.evidence_id, entity_id, field_kind, field_value, space, statement)
+                hidden = self._forgotten(source.evidence_id, things.every, field_kind, field_value, space, statement)
                 if hidden is not None:  # the person said forget: reading the record again brings nothing back
                     return told("forgotten", str(hidden["key"]), int(hidden["version"]))
-            same = self._same_statement(entity_id, field_kind, space, statement)
+            same = self._same_statement(things.every, field_kind, space, statement)
             if same is not None:  # the final review's I4: a fact without a field, known already
                 if status == "confirmed" and same["of_a_voice"]:  # #1032: said by themselves, it outlives the recording
                     version = int(same["version"]) + 1
@@ -501,10 +589,10 @@ class Knowledge:
             if entity_id is not None and field_kind is not None:
                 current = self.conn.execute(
                     # in the same space only: a private word never replaces what the family shares (stage 3a)
-                    "SELECT * FROM fact WHERE entity_id = ? AND field_kind = ? AND space_id = ? "
-                    "AND superseded_by IS NULL AND status != 'hidden' AND conflict_with IS NULL "
+                    "SELECT * FROM fact WHERE entity_id IN (SELECT value FROM json_each(?)) AND field_kind = ? "
+                    "AND space_id = ? AND superseded_by IS NULL AND status != 'hidden' AND conflict_with IS NULL "
                     "ORDER BY id DESC LIMIT 1",
-                    (entity_id, field_kind, space),
+                    (json.dumps(things.meant), field_kind, space),
                 ).fetchone()
             equal = current is not None and (
                 _value_key(current["field_value"], field_kind) == _value_key(field_value, field_kind)
@@ -674,7 +762,7 @@ class Knowledge:
     def _forgotten(
         self,
         record: str,
-        entity_id: str | None,
+        things: Sequence[str],
         field_kind: str | None,
         field_value: str | None,
         space: str,
@@ -694,7 +782,7 @@ class Knowledge:
             same_field = (
                 field_kind is not None
                 and row["field_kind"] == field_kind
-                and row["entity_id"] == entity_id
+                and row["entity_id"] in things
                 and _value_key(row["field_value"], field_kind) == _value_key(field_value, field_kind)
             )
             if same_field or normalize(row["statement"]) == normalize(statement):
@@ -787,9 +875,10 @@ class Knowledge:
             (record, chat, message),
         ).fetchall():
             gone = Said(*row[:5])
-            names = [normalize(name) for name in (row["name"] or "", *json.loads(row["aliases"] or "[]"))]
-            same_value = gone.kind is not None and gone.kind == said.kind and normalize(about or "") in names and (
-                _value_key(gone.value, gone.kind) == _value_key(said.value, said.kind)
+            names = [str(name) for name in (row["name"] or "", *json.loads(row["aliases"] or "[]"))]
+            same_value = gone.kind is not None and gone.kind == said.kind and (
+                any(same_name(about or "", name) for name in names)
+                and _value_key(gone.value, gone.kind) == _value_key(said.value, said.kind)
             )  # fmt: skip
             same = same_value or normalize(gone.statement) == normalize(said.statement)
             if same or _comes_back(gone, said, reading=False):
@@ -849,7 +938,7 @@ class Knowledge:
         return row is not None and row["space_id"] != "shared"
 
     def _same_statement(
-        self, entity_id: str | None, field_kind: str | None, space: str, statement: str
+        self, things: Sequence[str], field_kind: str | None, space: str, statement: str
     ) -> sqlite3.Row | None:
         if field_kind is not None:
             return None
@@ -857,8 +946,9 @@ class Knowledge:
         for row in self.conn.execute(
             "SELECT id, key, version, statement, status = 'extracted' AND EXISTS (SELECT 1 FROM evidence e "
             "WHERE e.id = source_evidence_id AND e.kind = 'voice') AS of_a_voice FROM fact WHERE field_kind IS NULL "
-            "AND entity_id IS ? AND space_id = ? AND superseded_by IS NULL AND status != 'hidden'",
-            (entity_id, space),
+            "AND space_id = ? AND superseded_by IS NULL AND status != 'hidden' "
+            "AND (entity_id IN (SELECT value FROM json_each(?)) OR (entity_id IS NULL AND ?))",
+            (space, json.dumps(things), not things),
         ):
             if normalize(row["statement"]) == wanted:
                 found: sqlite3.Row = row
@@ -877,7 +967,7 @@ class Knowledge:
         ):
             names = [] if row["about"] is None else [str(row["about"]), *json.loads(row["aliases"] or "[]")]
             same = about is not None and kind is not None and kind == row["field_kind"]
-            same = same and any(self.same_name(str(about), one) for one in names)
+            same = same and any(same_name(str(about), one) for one in names)
             same = same and _value_key(value, kind) == _value_key(row["field_value"], kind)
             if same or (normalize(row["statement"]) == wanted and value in (None, row["field_value"])):
                 found.append(row)
@@ -958,48 +1048,29 @@ class Knowledge:
     # ---- entities ---------------------------------------------------------------------------------------------------
     def entity_id(self, name: str, type: str, space: str) -> str:
         with transaction(self.conn):
-            return self._entity_id(name, type, space)
+            return self._things(name, type, space).meant[0]
 
     def member_called(self, name: str) -> str | None:
         """The member of this name, as Klepa has them; None when it is nobody's, or could be two of them."""
         return member_of(name, tuple(self.members))
 
-    def same_name(self, one: str, other: str) -> bool:
-        """#1058: whether two names are of one thing: written the same, or the same in the other script."""
-        return normalize(one) == normalize(other) or same_across(one, other)
-
-    def _entity_id(self, name: str, type: str, space: str, field_kind: str | None = None, reading: bool = False) -> str:
-        """The thing of this name; of several, the one that has this field, then the one written so. In the other
-        script it is no thing of another kind: the cat is not the member of its name. By a short name a member is found
-        only by a reading, which is told to call them by their own, and only as a person: a plumber has one too."""
-        wanted, found, by_short_name = normalize(name), [], []
+    def _things(self, name: str, type: str, space: str, field_kind: str | None = None, reading: bool = False) -> Things:
+        """The things of this name, or a new one. By a short name a member is found only by a reading, which is told to
+        call them by their own, and only as a person: a plumber has one too."""
         kind = type if type in ENTITY_TYPES else "other"
         member = self.member_called(name) if reading and kind == "person" else None
-        for row in self.conn.execute(
-            "SELECT id, type, name, aliases, EXISTS (SELECT 1 FROM fact WHERE entity_id = entity.id AND space_id = ? "
-            "AND field_kind = ? AND superseded_by IS NULL AND status != 'hidden') AS has FROM entity "
-            "WHERE status = 'active' AND space_id IN (?, 'shared') ORDER BY id",
-            (space, field_kind, space),
-        ):
-            names = [str(row["name"]), *json.loads(row["aliases"] or "[]")]
-            written = any(normalize(candidate) == wanted for candidate in names)
-            place = (not row["has"], not written, str(row["id"]))
-            alike = row["type"] == kind or "other" in (row["type"], kind)
-            if written or (alike and any(same_across(name, candidate) for candidate in names)):
-                found.append(place)
-            elif member and row["type"] == "person" and any(self.same_name(member, one) for one in names):
-                by_short_name.append(place)
-        if found or by_short_name:
-            return min(found or by_short_name)[2]
+        things = things_called(self.conn, name, kind, space, field_kind, member)
+        if things.meant:
+            return things
         if kind in ("person", "other"):  # a member of the household has one name here
-            name = member or next((one for one in self.members if self.same_name(name, one)), name)
+            name = member or next((one for one in self.members if same_name(name, one)), name)
         entity_id = f"{kind}:{uuid.uuid4().hex[:12]}"
         now = self.clock()
         self.conn.execute(
             "INSERT INTO entity(id, space_id, type, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
             (entity_id, space, kind, name.strip(), now, now),
         )
-        return entity_id
+        return Things([entity_id], [entity_id])
 
     # ---- reading ----------------------------------------------------------------------------------------------------
     def recall(
@@ -1244,13 +1315,7 @@ class Knowledge:
         return row
 
     def newer(self, row: sqlite3.Row) -> sqlite3.Row | None:
-        """The current value of the field of a hidden fact, when there is another one by now."""
-        found: sqlite3.Row | None = self.conn.execute(
-            "SELECT * FROM fact WHERE entity_id = ? AND field_kind = ? AND space_id = ? AND key != ? "
-            "AND superseded_by IS NULL AND status != 'hidden' AND conflict_with IS NULL",
-            (row["entity_id"], row["field_kind"], row["space_id"], row["key"]),
-        ).fetchone()
-        return found
+        return newer_value(self.conn, row)
 
     def _hide(self, spaces: Sequence[str], person: str, item: str, *, hidden: bool, detail: str | None = None) -> None:
         kind, _, ident = item.partition(":")
