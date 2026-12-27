@@ -54,7 +54,7 @@ from ..reminders import (
 )
 from ..still_says import lost_just_it, only_without_it
 from ..week import taken_off
-from . import one_space, out_of_sight, tools
+from . import family_list, one_space, out_of_sight, tools
 from .messages import session_start
 from .served import EXPECTED, clean
 from .tools import REPEAT_SCHEMA, Caller, Tool, ToolBox, ToolRefused, _record
@@ -1748,7 +1748,21 @@ def _no_day_in_text(caller: Caller, text: str, days: Collection[date | None], cl
 
 def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     before = one_space.item_there(box, caller, params.get("id"))
-    answer = _planned(box, caller, params)
+    for_all = bool(params.get(family_list.FLAG)) and caller.filing is None
+    params = {name: value for name, value in params.items() if name != family_list.FLAG}
+    if for_all and params.keys() == {"id"} and not family_list.said_so(box, caller):
+        raise ToolRefused(tools.NOT_THEIR_WORD)
+    if for_all and family_list.wanted(box, params) and family_list.said_so(box, caller):
+        thing, made = family_list.the_list(box, caller)
+        try:
+            answer = _planned(box, caller, params | {"matter": f"m{thing}"})
+        finally:
+            if made:
+                family_list.drop_if_empty(box.conn, thing)
+    else:
+        answer = _planned(box, caller, params)
+    if caller.filing is None:
+        answer = _who_sees(box, caller, params, answer, for_all)
     if _has_a_guess(answer.get("item", {})):
         answer = answer | {"say": f"{answer.get('say', '')}. {EXPECTED}".removeprefix(". ")}
     if caller.filing is not None or answer.get("status") not in ("planned", "changed") or "id" not in answer:
@@ -1758,6 +1772,24 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     return answer | {
         one_space.WAS: was | {"before": before, "written": one_space.item_there(box, caller, answer["id"])}
     }
+
+
+def _who_sees(box: ToolBox, caller: Caller, params: dict[str, Any], answer: Any, for_all: bool) -> Any:
+    """#1169: every answer about an item says who sees it. When that is the person alone and they spoke of the family,
+    it says how the item gets there; when only the model did, that it did not."""
+    if "id" not in answer or not str(answer["id"]).startswith("i"):
+        return answer
+    seen = _item_seen_by(box, caller, int(str(answer["id"])[1:]))
+    answer = answer | {"seen_by": seen}
+    if seen != ALONE or params.get("private") or not family_list.wanted(box, {"id": answer["id"]}):
+        return answer
+    if answer["status"] == "already there":
+        more = family_list.THERE if for_all and family_list.said_so(box, caller) else ""
+    elif for_all:
+        more = family_list.UNSAID
+    else:
+        more = family_list.SPOKEN if family_list.said_so(box, caller, back=False) else ""
+    return answer | {"say": f"{answer.get('say', '')}{more}".removeprefix(". ")} if more else answer
 
 
 def _planned(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
@@ -3150,6 +3182,12 @@ PLAN_TOOL = Tool(
             "type": "boolean",
             "description": "true for a gift or a surprise for someone too, unless they say who may know",
         },
+        "for_everyone": {
+            "type": "boolean",
+            "description": "true when their words put it on the family's or our list, or say it is for us, for both or "
+            "for all: then the family sees it, on the list named by matter, else on the family's own. Else only they "
+            "and whom it reminds see it; seen_by tells, never say more",
+        },
         "again": {"type": "boolean"},
         "night": {"type": "boolean"},
         "remind": {"type": "array", "items": REMIND_ENTRY},
@@ -3753,7 +3791,7 @@ MATTER_TOOL = Tool(
     {
         "id": {"type": "string"},
         "title": {"type": "string", "description": "One line, in the person's language"},
-        "notes": {"type": "string"},
+        "notes": {"type": "string", "description": "What to know of it; a to-do is no note but an item (plan)"},
         "records": {"type": "array", "items": {"type": "string"}},
         "private": {
             "type": "boolean",

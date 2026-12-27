@@ -653,6 +653,7 @@ def _host(
     tools.model = cfg.host.model or "model"  # named in what the model reads (extractor "model <id>")
     tools.blocked = supervisor.turns_blocked
     tools.put_back = cfg.locale.text("fact_back_button")  # #1039
+    tools.family_list = cfg.locale.text("family_list")  # #1169
     knowledge = Knowledge(conn, events, zone=ZoneInfo(cfg.timezone))  # Klepa's memory (stage 3a)
     # a person's hides are journalled (stage 4c part 4A), signed with the key a restore checks them by (#1131)
     knowledge.journal = PrivacyJournal(conn, load_or_create_key(cfg.signing_key_path))

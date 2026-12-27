@@ -183,6 +183,42 @@ def says_for_all(said: str) -> bool:
     return any(phrase in spoken for phrase in _for_all())
 
 
+APART = 3  # words between "our" and "list": "our big shopping list", "a list for the family"
+
+
+def _listed(name: str) -> tuple[str, ...]:
+    """The words, or beginnings of words, of one of the lists every locale has."""
+    return tuple(_folded(word) for code in available_locales() for word in getattr(load_locale(code), name))
+
+
+_list_words = functools.cache(_listed)
+
+
+def says_family(said: str) -> bool:
+    """#1169: whether what a person said puts a thing before the whole family: "for everyone", "us both", "for both", or
+    a list that is called the family's. What they mean by it the model judges."""
+    spoken = f" {' '.join(_words(_unlinked(said)))} "
+    both = (f" {' '.join(_words(phrase))} " for code in available_locales() for phrase in load_locale(code).for_both)
+    if says_for_all(said) or called_all(said) or any(phrase in spoken for phrase in both):
+        return True
+    for clause in _CLAUSE_OF_TEXT.split(_unlinked(said)):
+        words = _words(clause)
+        ours = [nth for nth, word in enumerate(words) if word.startswith(_list_words("ours"))]
+        lists = [nth for nth, word in enumerate(words) if word.startswith(_list_words("lists"))]
+        if any(abs(one - other) <= APART for one in ours for other in lists):
+            return True
+    return False
+
+
+def is_plain_list(title: str) -> bool:
+    """Whether a title says "a list" of the family or the home, and of nothing in particular: no packing list."""
+    words = _words(title)
+    known = _list_words("ours") + _list_words("lists")
+    return any(word.startswith(_list_words("lists")) for word in words) and all(
+        word.startswith(known) or word in _list_words("list_words") for word in words
+    )
+
+
 @functools.cache
 def _anyones() -> tuple[str, ...]:
     return tuple(f" {' '.join(_words(said))} " for code in available_locales() for said in load_locale(code).anyones)
