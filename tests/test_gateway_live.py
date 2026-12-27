@@ -5077,7 +5077,7 @@ async def test_what_is_only_in_the_notes_is_forgotten_by_words_and_a_press(
     lines than go by themselves, so Core asks, and the person's press lets them go."""
     from klepa_core import forgetting
 
-    monkeypatch.setattr(forgetting, "_morning", lambda *args: None)  # the question is sent at any hour
+    monkeypatch.setattr(forgetting, "after_quiet", lambda *args: None)  # the question is sent at any hour
 
     def script(request):
         if "# Klepa forgets" in request.system:

@@ -134,6 +134,7 @@ class Config:
     quiet_hours: tuple[time_of_day, time_of_day] = (time_of_day(23), time_of_day(8))  # stage 4a, the owner's
     archive_per_hour: int = 12  # #419: the archive's background turns an hour (its readings, groups and extractions)
     day_notes: tuple[str, ...] = ()  # #1031: whose days become a note of their own sentences, by person id
+    day_notes_notice: bool = False  # each of them is told once, before the first night
     reminders_for_others: bool = True  # stage 4a: members may set reminders for each other (spec 6.3)
     # stage 4b part 3: an empty week's summary is not sent (the owner, 2026-12-14; on 2026-12-06 it was, "but I may
     # change my mind"); a person's own choice, by a message to Klepa, wins over it
@@ -597,6 +598,9 @@ def load_config(path: Path) -> Config:
     for person in day_notes:
         if person not in {member.person_id for member in members}:
             raise ConfigError(f"reader.day_notes: nobody is called {person}")
+    day_notes_notice = reader.get("day_notes_notice", False)
+    if not isinstance(day_notes_notice, bool):
+        raise ConfigError("reader.day_notes_notice must be true or false")
     web_search = _web_search(raw.get("web_search"), members)
     return Config(
         bot_api=bot_api,
@@ -618,6 +622,7 @@ def load_config(path: Path) -> Config:
         album_quiet_seconds=album_quiet_seconds,
         archive_per_hour=archive_per_hour,
         day_notes=tuple(day_notes),
+        day_notes_notice=day_notes_notice,
         retention=RetentionConfig(voice_days=voice_days),
         snapshot_at=snapshot_at,
         full_path_at=full_path_at,
