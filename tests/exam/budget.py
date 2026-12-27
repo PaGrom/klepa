@@ -14,7 +14,7 @@ class Stopped(Exception):
     """The run ends here, whatever dialogue is played: nothing after it is asked of the model."""
 
 
-# The gate's hook probe is blocked before the model; every other run costs. `internal_run`: OpenClaw's own memory turns.
+# The gate's hook probe is blocked before the model; every other run costs. `internal_run`: a run of OpenClaw's own.
 # Core keeps no row of the gate's model probe: one for each start of the gateway, and so one for each dialogue.
 TURNS = (
     "SELECT (SELECT COUNT(*) FROM host_run r LEFT JOIN host_message m ON m.id = r.host_message_id "

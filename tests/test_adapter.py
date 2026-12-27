@@ -2297,8 +2297,8 @@ async def test_a_members_turn_on_their_agent_may_use_their_memory_and_view_skill
 
 
 async def test_while_a_members_notes_are_off_their_turn_cannot_search_them(channel):
-    """#627: after a restore, until what was to be forgotten is out of them. A flush only adds to them."""
-    from klepa_core.host.instruction import FLUSH_TOOLS, TOOLS
+    """#627: after a restore, until what was to be forgotten is out of them."""
+    from klepa_core.host.instruction import TOOLS
 
     adapter_server, adapter, _, _ = channel
     adapter_server.turns.agents = Agents({MEMBER: "m1"})
@@ -2307,9 +2307,6 @@ async def test_while_a_members_notes_are_off_their_turn_cannot_search_them(chann
     built = (await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS))[1]
     assert built["tools_allow"] == [*TOOLS, "skill_workshop:list", "skill_workshop:view", ANSWER_NOW]
     assert asked == ["m1"]
-    flush = (await adapter.send("prompt_built", run_id="run-2", **FLUSH_IDS))[1]
-    assert FLUSH_TOOLS == ("read", "write")
-    assert flush["tools_allow"] == ["write"]
 
 
 async def test_a_turn_on_main_gets_no_memory_tool(channel):
@@ -2358,24 +2355,17 @@ def events_of(conn, kind):
     ]
 
 
-async def test_a_flush_gets_cores_internal_instruction_and_may_write_notes_only(channel):
-    """#494 part C (spec 5.3, 5.6; V7): OpenClaw's task is in the flush's user message, so its system prompt is Core's
-    short internal instruction alone; it is admitted, registers no person's turn, and its end is logged."""
-    from klepa_core.host.instruction import FLUSH_TOOLS, internal_instruction
-
+async def test_openclaws_own_run_for_notes_is_refused(channel):
+    """#1031: Core alone writes the notes. The flush is off in the config; one that came all the same gets no tool, and
+    nothing of it is sent."""
     adapter_server, adapter, conn, _ = channel
     adapter_server.turns.agents = Agents({MEMBER: "m1"})
     built = (await adapter.send("prompt_built", run_id="flush-1", **FLUSH_IDS))[1]
-    assert (built["instruction"], built["tools_allow"]) == (internal_instruction("flush", "m1"), list(FLUSH_TOOLS))
-    assert not any(tool.startswith("klepa__") for tool in built["tools_allow"])
+    assert built["tools_allow"] == []
     turn = (await adapter.send("turn_start", run_id="flush-1", **FLUSH_IDS))[1]
-    assert (turn["outcome"], turn.get("internal")) == ("pass", True)
-    assert conn.execute("SELECT COUNT(*) FROM host_run").fetchone()[0] == 0
-    assert (adapter_server.notes_busy("m1"), adapter_server.notes_busy("m2")) == (True, False)  # #627: a look waits
-    await adapter.send("turn_end", run_id="flush-1", session_key=FLUSH_IDS["session_key"], success=True)
+    assert (turn["outcome"], turn["message"], turn.get("internal")) == ("block", "", True)
+    assert events_of(conn, "internal_run_refused") == [{"kind": "other_internal", "agent": "m1"}]
     assert not adapter_server.notes_busy("m1")
-    assert events_of(conn, "internal_run") == [{"kind": "flush", "agent": "m1"}]
-    assert events_of(conn, "internal_run_ended") == [{"kind": "flush", "agent": "m1", "ok": True}]
 
 
 async def test_a_review_inherits_a_chat_but_is_no_persons_turn(channel):
@@ -2393,6 +2383,10 @@ async def test_a_review_inherits_a_chat_but_is_no_persons_turn(channel):
     assert (turn["outcome"], turn.get("internal")) == ("pass", True)
     assert conn.execute("SELECT COUNT(*) FROM host_run").fetchone()[0] == 0  # the person's row is not claimed
     assert events_of(conn, "internal_run") == [{"kind": "workshop_review", "agent": "m1"}]
+    assert (adapter_server.notes_busy("m1"), adapter_server.notes_busy("m2")) == (True, False)  # #627: a look waits
+    await adapter.send("turn_end", run_id=REVIEW_RUN, session_key=REVIEW_IDS["session_key"], success=True)
+    assert not adapter_server.notes_busy("m1")
+    assert events_of(conn, "internal_run_ended") == [{"kind": "workshop_review", "agent": "m1", "ok": True}]
 
 
 async def test_an_internal_run_on_main_is_refused_without_an_alert(channel):
@@ -2408,19 +2402,17 @@ async def test_an_internal_run_on_main_is_refused_without_an_alert(channel):
         "",
         True,
     )  # the plugin issues no text for it
-    assert events_of(conn, "internal_run_refused") == [{"kind": "flush", "agent": "main"}]
+    assert events_of(conn, "internal_run_refused") == [{"kind": "other_internal", "agent": "main"}]
     assert raised == []
 
 
 def test_the_internal_instruction_names_the_member_by_stand_in_and_is_short():
     from klepa_core.host.instruction import internal_instruction
 
-    for kind in ("flush", "workshop_review"):
-        text = internal_instruction(kind, "m3")
-        assert "member3" in text
-        assert len(text) < 600
-        assert "no person" in text.lower()
-        assert ("one thing a line" in text) is (kind == "flush")  # a flush reads it nowhere else (#977)
+    text = internal_instruction("workshop_review", "m3")
+    assert "member3" in text
+    assert len(text) < 600
+    assert "no person" in text.lower()
 
 
 async def test_a_members_turn_ends_with_their_memory_part_after_cores_instruction(channel):
@@ -2470,28 +2462,26 @@ async def test_an_internal_run_of_another_kind_gets_no_tool_and_is_refused_quiet
 
 
 async def test_an_internal_run_on_an_agent_core_does_not_know_is_refused_quietly(channel):
-    """The final review of PR C (#518): only a stored member's own agent runs a flush or a review; m7, of no member,
+    """The final review of PR C (#518): only a stored member's own agent runs a review; m7, of no member,
     gets no tool and is refused like one on main."""
     adapter_server, adapter, conn, _ = channel
     adapter_server.turns.agents = Agents({MEMBER: "m1"})
-    ids = {**FLUSH_IDS, "session_key": FLUSH_IDS["session_key"].replace("agent:m1:", "agent:m7:")}
-    built = (await adapter.send("prompt_built", run_id="flush-7", **ids))[1]
+    ids = {**REVIEW_IDS, "session_key": REVIEW_IDS["session_key"].replace("agent:m1:", "agent:m7:")}
+    built = (await adapter.send("prompt_built", run_id=REVIEW_RUN, **ids))[1]
     assert built["tools_allow"] == []
-    turn = (await adapter.send("turn_start", run_id="flush-7", **ids))[1]
+    turn = (await adapter.send("turn_start", run_id=REVIEW_RUN, **ids))[1]
     assert (turn["outcome"], turn["message"], turn.get("internal")) == ("block", "", True)
-    assert events_of(conn, "internal_run_refused") == [{"kind": "flush", "agent": "m7"}]
+    assert events_of(conn, "internal_run_refused") == [{"kind": "workshop_review", "agent": "m7"}]
 
 
-async def test_a_hold_does_not_stop_a_members_flush(channel):
-    """The final review of #529: OpenClaw runs the flush ahead of the member's turn and records a refused one as done
-    (or, after three, gives up), so the cycle's notes would be lost. A flush writes notes only and sends nothing: a
-    hold lets it run, and a restart that cuts it leaves it to OpenClaw's retry on the next turn (#530)."""
+async def test_a_hold_does_not_stop_a_members_review(channel):
+    """The final review of #529: a review proposes drafts only and sends nothing, so a hold lets it run (#530)."""
     adapter_server, adapter, conn, _ = channel
     adapter_server.turns.agents = Agents({MEMBER: "m1"})
     adapter_server.supervisor.turns_blocked = lambda: True
-    turn = (await adapter.send("turn_start", run_id="flush-8", **FLUSH_IDS))[1]
+    turn = (await adapter.send("turn_start", run_id=REVIEW_RUN, **REVIEW_IDS))[1]
     assert (turn["outcome"], turn.get("internal")) == ("pass", True)
-    assert events_of(conn, "internal_run") == [{"kind": "flush", "agent": "m1"}]
+    assert events_of(conn, "internal_run") == [{"kind": "workshop_review", "agent": "m1"}]
 
 
 # ---- #63: web search, for the people it is on for ----
@@ -2627,6 +2617,17 @@ async def test_core_answers_for_each_query(channel):
     refused = await search(adapter, "run-1", "who has 5550199", "call-2")
     assert (refused["ok"], refused["allow"], refused["reason"]) == (True, False, REASONS["digits"])
     assert logged(conn) == [("member", "run-1", "tide tables", None), ("member", "run-1", None, "digits")]
+
+
+async def test_a_used_up_month_is_told_with_its_end(channel):
+    adapter_server, adapter, conn, _ = channel
+    searching(adapter_server, conn, "member")
+    adapter_server.searches.month = 1
+    await adapter.send("prompt_built", run_id="run-1", **MEMBER_IDS)
+    assert (await search(adapter, "run-1"))["allow"] is True
+    refused = await search(adapter, "run-1", call="call-2")
+    assert (refused["allow"], refused["reason"]) == (False, adapter_server.searches.reason("month_limit"))
+    assert "{" not in refused["reason"]
 
 
 @pytest.mark.parametrize("call", [None, "", 7, "c" * 300])
