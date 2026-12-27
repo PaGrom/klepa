@@ -7,7 +7,7 @@ import contextlib
 
 import pytest
 
-from klepa_core.called import is_plain_list, says_family
+from klepa_core.called import chooses_family, is_plain_list, says_family
 from klepa_core.host.asked import MARK, marked
 from klepa_core.host.matter_tools import ALONE, FAMILY
 from klepa_core.host.tools import ToolRefused
@@ -48,7 +48,7 @@ def test_the_second_chore_goes_to_the_same_list(box):  # noqa: F811
     assert (done["matter"], len(things(box))) == ("m1", 1)
 
 
-@pytest.mark.parametrize("title", ["Our family list", "To-do list", "Household chores list", "Shared list"])
+@pytest.mark.parametrize("title", ["Our family list", "To-do list", "Household chores", "To-do", "Shared list"])
 def test_a_list_the_family_has_already_takes_it(box, title):  # noqa: F811
     turn(box, MEMBER, "other", "make a list", 1)
     call(box, "matter", {"title": "Trip to Rome"}, "other")
@@ -156,16 +156,46 @@ def test_a_word_about_another_thing_moves_no_private_one(box):  # noqa: F811
     done = plan(box, "put milk on our list, and the ring on 20 January", params)
     assert (done["status"], done["matter"], done["seen_by"]) == ("changed", "m1", ALONE)
     assert "It is private" in done["say"]
+    turn(box, MEMBER, "list", "our list", 2)
+    call(box, "matter", {"title": "Our list"}, "list")
+    done = call(box, "plan", params | {"matter": "m2", "date": "2027-01-21"})  # nor to one the call names
+    assert (done["matter"], done["seen_by"]) == ("m1", ALONE)
     assert seen_by_the_other(box) == []
 
 
-def test_a_word_moves_nothing_that_another_member_made(box):  # noqa: F811
+def cake_of_the_other(box, **more):  # noqa: F811
     turn(box, MEMBER, "other", "remind us both of the cake", 1)
     cake = {"text": "Fetch the cake", "date": "2027-01-20", "time": "10:00", "remind": [{"for": "both"}]}
-    item = call(box, "plan", cake, "other")["id"]
-    done = plan(box, "put the cake on our family list", {"id": item, "for_everyone": True})
-    assert (done["status"], things(box)) == ("not moved", [])
-    assert "Somebody else made it" in done["say"]
+    return call(box, "plan", cake | more, "other")["id"]
+
+
+def test_a_word_moves_no_private_thing_that_another_member_made(box):  # noqa: F811
+    params = {"id": cake_of_the_other(box, private=True), "date": "2027-01-21", "for_everyone": True}
+    done = plan(box, "put the cake on our family list, on the 21st", params)
+    assert (done["status"], done["matter"], things(box)) == ("changed", None, [])
+    assert "Somebody else made it" in done["say"]  # though both see it
+
+
+def test_one_of_the_other_member_that_all_see_goes_to_the_list(box):  # noqa: F811
+    done = plan(box, "put the cake on our family list", {"id": cake_of_the_other(box), "for_everyone": True})
+    assert (done["status"], done["seen_by"]) == ("changed", FAMILY)
+
+
+def test_there_already_and_no_flag_is_no_order_to_share(box):  # noqa: F811
+    plan(box, "add cleaning the bathroom", CHORE)
+    again = plan(box, ASKED, CHORE, "run-2", 11)
+    assert again["status"] == "already there"
+    assert "they want it for the family" not in again["say"]
+
+
+@pytest.mark.parametrize("label", ["For both of us", "Both of us", "Both", "The whole family"])
+def test_a_button_may_say_it_in_few_words(label):
+    assert chooses_family(label)
+
+
+@pytest.mark.parametrize("label", ["Only me", "Not both", "Tomorrow"])
+def test_another_button_does_not(label):
+    assert not chooses_family(label)
 
 
 def test_one_the_family_sees_already_is_left_there(box):  # noqa: F811
@@ -218,7 +248,14 @@ def test_words_written_ahead_wait_when_they_spoke_of_the_family(box):  # noqa: F
     assert MARK not in marked("plan", other, plan(box, said, other, "run-2", 11))
 
 
-SAYS = ["for both", "the shared to-do list", "our shopping list", "a list for the family", "do not forget our list"]
+SAYS = [
+    "for both",
+    "the shared to-do list",
+    "our shopping list",
+    "a list for the family",
+    "on our to-do",
+    "do not forget our list",
+]
 SAYS_NOT = [
     "",
     "add it to my list",
@@ -228,6 +265,9 @@ SAYS_NOT = [
     "put me on the waiting list of our clinic",
     "don't put it on our family list, it is just for me",
     "not for both of us",
+    "keep it off our list",
+    "you shouldn't put it on our list",
+    "What should our son do about his knee",
 ]
 
 

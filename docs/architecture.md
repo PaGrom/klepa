@@ -4434,15 +4434,15 @@ flowchart TD
     G -->|yes| AS["its place is as the call says"]
     G -->|no| W{"does this message say it is the family's?"}
     W -->|no| MINE["it stays theirs, and the answer has her say so<br>and ask: For both of us / Only me"]
-    W -->|yes| O{"an item that is there: is it private,<br>or made by somebody else?"}
+    W -->|yes| O{"an item that is there: is it private, or made<br>by somebody else and not seen by all?"}
     O -->|"somebody else's"| NOT["it stays: that is its maker's to say"]
-    O -->|"private, and no button was pressed"| MINE
+    O -->|"private, and no button pressed"| MINE
     O -->|"no, or a new item"| L{"an open plain list of the family's?"}
     L -->|yes| THERE["it goes there, and the answer names the list"]
     L -->|no| NEW["Core makes the Family list, it goes there,<br>and the answer names the family's other things"]
 ```
 
-- **Which list.** The model looks in `matters` first, and names a list that fits in `matter`. Without one Core takes the oldest whose title says no more than a list or the chores of the family or the home ("Our to-do list", not "Packing list for Rome"; `called.is_plain_list`). When it has to make one, the answer names up to 8 other things of the family's (`family_things`), so that milk "on our shopping list" can still go to "Shopping". A list made for a call that puts nothing there goes again.
+- **Which list.** The model looks in `matters` first, and names a list that fits in `matter`; for a new item it is then the model that judges, as with any thing of the family's, and Core asks for no word. An item that is there and private does not go there either without the button. Without one Core takes the oldest whose title says no more than a list or the chores of the family or the home ("Our to-do list", not "Packing list for Rome"; `called.is_plain_list`). When it has to make one, the answer names up to 8 other things of the family's (`family_things`), so that milk "on our shopping list" can still go to "Shopping". A list made for a call that puts nothing there goes again.
 - **Every answer of `plan` about an item says who sees it** (`seen_by`), a loose one's too, but for a filing's. When only the person does, though this message has words for the family, it says how to put that right: `plan` with the id and `for_everyone`. Then the words written ahead (`answer_now`) are not sent.
 
 **Gifts and surprises** (#736) are private to the person who sends them, unless they say who may know: the instruction and `private` of `matter`, `plan` and `remember` say so to the model. A thing made without a word on it is the family's, so the answer to a new one names who sees it, and `matters` shows it for each (`seen_by`); an item's answer also names whoever its reminders go to, and one moved into a family thing says that the family sees it now. What is asked to be private is refused in a family thing, never written there in silence; a filing of a personal record changes no title, notes or item's text there either. A family thing with the title of the person's private one is made only when `private: false` is said. `matters` finds a thing by another form of a word too (`stems`), the exact form first, so that a second list is not made beside the first.

@@ -190,6 +190,7 @@ class _Listing(NamedTuple):
     """How one language puts a thing before the family (#1169)."""
 
     phrases: tuple[str, ...]
+    both: tuple[str, ...]  # what a button may say for it, which says nothing else
     ours: frozenset[str]
     lists: frozenset[str]
     plain: frozenset[str]  # with `ours` and `lists`, all a title may say that tells no more than "a list"
@@ -202,8 +203,11 @@ def _listings() -> tuple[_Listing, ...]:
     def words(given: Sequence[str]) -> frozenset[str]:
         return frozenset(_folded(word) for word in given)
 
+    def phrases(given: Sequence[str]) -> tuple[str, ...]:
+        return tuple(f" {' '.join(_words(phrase))} " for phrase in given)
+
     return tuple(
-        _Listing(tuple(f" {' '.join(_words(phrase))} " for phrase in one.for_family),
+        _Listing(phrases(one.for_family), phrases(one.both),
                  *map(words, (one.ours, one.lists, one.list_words, one.nots, one.forgetting)))
         for one in map(load_locale, available_locales())
     )  # fmt: skip
@@ -220,7 +224,7 @@ def says_family(said: str) -> bool:
     """#1169: whether what a person said puts a thing before the whole family: "for us", "for both", or a list that is
     called the family's. Clause by clause, so a "not" is heard. What they mean by it the model judges."""
     for clause in _CLAUSE_OF_TEXT.split(_unlinked(said)):
-        words = _words(clause)
+        words = _joined(_words(clause))
         if _refuses(words):
             continue
         spoken = f" {' '.join(words)} "
@@ -233,9 +237,25 @@ def says_family(said: str) -> bool:
     return False
 
 
+def chooses_family(button: str) -> bool:
+    """The same of the button they pressed, where "both of us" is all that it says."""
+    words = _words(button)
+    spoken = f" {' '.join(words)} "
+    return not _refuses(words) and (
+        says_family(button) or any(phrase in spoken for one in _listings() for phrase in one.both)
+    )
+
+
+def _joined(words: Sequence[str]) -> list[str]:
+    """With a word for a list that is written in two made one: "to-do"."""
+    lists = frozenset().union(*(one.lists for one in _listings()))
+    pairs = {nth for nth, (one, other) in enumerate(itertools.pairwise(words)) if one + other in lists}
+    return [word + words[nth + 1] if nth in pairs else word for nth, word in enumerate(words) if nth - 1 not in pairs]
+
+
 def is_plain_list(title: str) -> bool:
     """Whether a title says "a list" of the family or the home, and of nothing in particular: no packing list."""
-    words = set(_words(title))
+    words = set(_joined(_words(title)))
     return any(words & one.lists and words <= one.ours | one.lists | one.plain for one in _listings())
 
 

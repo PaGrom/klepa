@@ -1752,15 +1752,22 @@ def _plan(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     params = {name: value for name, value in params.items() if name != family_list.FLAG}
     row = _item_row(box, caller, params["id"]) if for_all and "id" in params else None
     stays = _stays_put(box, caller, params, row) if for_all else None
+    if row is not None and stays in family_list.KEPT:
+        params.pop("matter", None)
     answer: Any
     if row is not None and stays is not None and params.keys() == {"id"}:  # nothing else is asked
-        answer = {"status": "not moved", "id": f"i{row['id']}", "say": stays.removeprefix(". ") or "The family sees it"}
+        answer = {
+            "status": "not moved",
+            "id": f"i{row['id']}",
+            "item": item_view(box, caller, row),
+            "say": stays.removeprefix(". ") or "The family sees it",
+        }
     elif stays is None and for_all:
         answer = _on_the_list(box, caller, params)
     else:
         answer = _planned(box, caller, params)
     if caller.filing is None:
-        answer = _who_sees(box, caller, params, answer, stays)
+        answer = _who_sees(box, caller, params, answer, for_all, stays)
     if _has_a_guess(answer.get("item", {})):
         answer = answer | {"say": f"{answer.get('say', '')}. {EXPECTED}".removeprefix(". ")}
     if caller.filing is not None or answer.get("status") not in ("planned", "changed") or "id" not in answer:
@@ -1780,8 +1787,9 @@ def _stays_put(box: ToolBox, caller: Caller, params: dict[str, Any], row: sqlite
     if params.get("private") or family_list.right_now(params):
         return ""
     if params.get("matter") is not None:
-        thing = _open_matter(box, caller, params["matter"])
-        return "" if thing["space_id"] == "shared" else family_list.PRIVATE
+        if _open_matter(box, caller, params["matter"])["space_id"] != "shared":
+            return family_list.PRIVATE
+        return "" if row is None else family_list.stays(box, caller, row) or ""
     if not family_list.said_so(box, caller):
         return family_list.UNSAID
     return None if row is None else family_list.stays(box, caller, row)
@@ -1797,21 +1805,23 @@ def _on_the_list(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             family_list.drop_if_empty(box.conn, thing)
 
 
-def _who_sees(box: ToolBox, caller: Caller, params: dict[str, Any], answer: Any, stays: str | None) -> Any:
-    """#1169: every answer about an item says who sees it. When that is the person alone, it says too why the family
-    does not (`stays`), or how the item gets there if their words ask for that."""
+def _who_sees(
+    box: ToolBox, caller: Caller, params: dict[str, Any], answer: Any, for_all: bool, stays: str | None
+) -> Any:  # fmt: skip
+    """#1169: every answer about an item says who sees it. It says too why one did not go to the family though the call
+    asked for that (`stays`), and, of one that the person alone sees, how it gets there if their words ask for it."""
     if not re.fullmatch(r"i\d+", str(answer.get("id"))):
         return answer
     row = box.conn.execute("SELECT * FROM item WHERE id = ?", (int(answer["id"][1:]),)).fetchone()
     answer = answer | {"seen_by": _item_seen_by(box, caller, int(row["id"]))}
-    if answer["seen_by"] != ALONE or params.get("private") or answer["status"] == "not moved":
+    alone, more = answer["seen_by"] == ALONE and not params.get("private"), ""
+    if answer["status"] == "not moved":
         return answer
-    more = stays or ""
-    if stays is None and answer["status"] == "already there":  # with or without `for_everyone`
-        said = family_list.said_so(box, caller)
-        more = (family_list.stays(box, caller, row) or family_list.THERE) if said else ""
-    elif stays is None and not family_list.right_now(params) and family_list.said_so(box, caller):
-        more = "" if family_list.stays(box, caller, row) else family_list.SPOKEN
+    if stays is not None:
+        more = stays if alone or stays in family_list.KEPT else ""
+    elif alone and not family_list.right_now(params) and family_list.said_so(box, caller):
+        kept = family_list.stays(box, caller, row)
+        more = (kept or family_list.THERE) if for_all else "" if kept else family_list.SPOKEN
     return answer | {"say": f"{answer.get('say', '')}{more}".removeprefix(". ")} if more else answer
 
 
@@ -3090,7 +3100,7 @@ def _in_chat(run: Run, kinds: Sequence[str]) -> Run:
         answer = run(box, caller, params)
         if caller.background or not isinstance(answer, dict) or answer.get("status") == "not_set" or "id" not in answer:
             return answer
-        if answer["status"] == "already there":
+        if answer["status"] in ("already there", "not moved"):
             _shown(box, caller, answer["item"])
         else:
             item, day = _ident(answer["id"], "i"), answer.get("occurrence")  # `done`: one of its days

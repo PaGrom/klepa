@@ -10,8 +10,9 @@ import sqlite3
 from typing import Any
 
 from .. import matters
-from ..called import is_plain_list, says_family
+from ..called import chooses_family, is_plain_list, says_family
 from ..db import transaction
+from . import one_space
 from .tools import Caller, ToolBox
 
 FLAG = "for_everyone"
@@ -21,8 +22,9 @@ _ASK = (
     "the first: plan with its id and for_everyone"
 )
 UNSAID = f". This message of theirs does not say plainly that it is for the family, so only they see it: {_ASK}"
-PRIVATE = f". It is private, so only they see it: {_ASK}"
-NOT_YOURS = ". Somebody else made it, so who sees it is theirs to say: tell them that"
+PRIVATE = f". It is private, so it did not go on the family's list: {_ASK}"
+NOT_YOURS = ". Somebody else made it, so it did not go on the family's list: that is theirs to say. Tell them so"
+KEPT = (PRIVATE, NOT_YOURS)
 SPOKEN = (
     ". Only they see it. If this message asks to have it on the family's list or for both, call plan again now, with "
     "its id and for_everyone"
@@ -52,7 +54,7 @@ def pressed(box: ToolBox, caller: Caller) -> bool:
     if box.messages is None or sender is None or caller.message_id is None:
         return False
     text = box.messages.chosen(caller.chat_id, caller.message_id, sender)
-    return text is not None and says_family(text)
+    return text is not None and chooses_family(text)
 
 
 def _sender(box: ToolBox, caller: Caller) -> int | None:
@@ -68,10 +70,11 @@ def right_now(params: dict[str, Any]) -> bool:
 
 
 def stays(box: ToolBox, caller: Caller, item: sqlite3.Row) -> str | None:
-    """Why an item that the family does not see is not moved to its list by a word in the message, which may be about
-    another thing of it: somebody else made it, or it is private and no button was pressed for it."""
+    """Why an item that is there is not moved to the family's list by a word in the message, which may be about another
+    thing of it: it is private and no button was pressed for it, or somebody else made it and not all see it yet."""
     if item["created_by"] != caller.person_id:
-        return NOT_YOURS
+        seeing = {caller.person_id, *one_space.others_reading(box, caller, item)}
+        return None if item["space_id"] == "shared" and seeing >= set(box.members.values()) else NOT_YOURS
     return PRIVATE if item["space_id"] != "shared" and not pressed(box, caller) else None
 
 

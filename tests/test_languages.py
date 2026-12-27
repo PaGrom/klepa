@@ -10,6 +10,7 @@ from klepa_core.called import (
     asks_for,
     called,
     called_all,
+    chooses_family,
     is_name_of,
     is_of_noting,
     is_plain_list,
@@ -947,6 +948,11 @@ def test_neither_the_family_nor_its_list_stands_in_what_was_said(said):
 )
 def test_a_plain_list_of_the_home_in_any_language(title):
     assert is_plain_list(title)
+
+
+@pytest.mark.parametrize("label", ["Обоим", "Всей семье", "Нам всем", "Обом", "Всій родині", "Celoj porodici", "Обоје"])
+def test_a_button_for_both_in_any_language(label):
+    assert chooses_family(label)
 
 
 @pytest.mark.parametrize("title", ["Список покупок", "Nastavna lista", "Список семь дел", "Lista lekova"])
