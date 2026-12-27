@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from helpers import OWNER
 from klepa_core.app import acquire_lock
 from klepa_core.modules import desk as desk_module
 from klepa_core.modules.bundle import digest, read_bundle
@@ -216,16 +217,6 @@ async def test_a_core_stopped_before_the_card_went_out_offers_it_again_by_the_sa
     assert own.stand.text_of_installed("demo") == "new"
 
 
-async def test_while_a_card_of_it_waits_there_is_no_second(own):
-    own.install()
-    own.ship()
-    await own.stand.desk.look()
-    (own.shipped / "demo" / "server.py").write_text("newer")
-    own.later(days=1)
-    await own.stand.desk.look()
-    assert len(own.cards()) == 1
-
-
 async def test_what_the_new_version_needs_comes_with_it(own):
     own.install("aa")
     folder = own.ship("aa")
@@ -247,3 +238,107 @@ async def test_the_looks_are_ten_minutes_apart(own, monkeypatch):
         await own.stand.desk.look()
         own.later(seconds=3)
     assert len(looks) == 1
+
+
+def leave_own(own, source=""):
+    """A request for the module as it ships now, as `module install` leaves it."""
+    bundle = read_bundle(own.shipped / "demo", forbidden_hosts=())
+    what = {"action": "install", "modules": ["demo"], "sources": [source]}
+    return desk_module.leave_request(own.stand.store.root, what, [bundle])
+
+
+async def test_a_newer_version_takes_the_place_of_a_card_nobody_answered(own, service_tg, service_api):
+    """#1138: an old install card kept the update back for a week."""
+    own.install()
+    own.ship()
+    old = leave_own(own)
+    await own.stand.desk.look()
+    await own.stand.outbox.send_due()
+    message = service_tg.sent[-1]
+    button = message["params"]["reply_markup"]["inline_keyboard"][0][0]
+    (own.shipped / "demo" / "server.py").write_text("newer")
+    own.later(days=1)
+    await own.stand.desk.look()
+    assert len(own.cards()) == 2
+    assert old not in own.stand.requests()
+    assert len(own.stand.requests()) == 1
+
+    own.stand.bot.on_module = own.stand.desk.pressed
+    service_tg.press(OWNER, message["message"], button["callback_data"])  # the old card is dead
+    for update in await service_api.get_updates(None, 0):
+        await own.stand.bot.handle(update)
+    assert own.stand.text_of_installed("demo") not in ("new", "newer")
+    await own.stand.press("Update")
+    assert own.stand.text_of_installed("demo") == "newer"
+
+
+async def test_a_waiting_card_of_these_very_files_or_from_a_folder_stays(own):
+    own.install()
+    own.ship()
+    same = leave_own(own)
+    await own.stand.desk.look()
+    own.later(days=1)
+    await own.stand.desk.look()
+    assert (len(own.cards()), own.stand.requests()) == (1, [same])
+
+    own.later(days=8)  # it is over
+    await own.stand.desk.look()
+    from_folder = leave_own(own, "my-folder")
+    await own.stand.desk.look()
+    (own.shipped / "demo" / "server.py").write_text("newer")
+    own.later(days=1)
+    await own.stand.desk.look()
+    assert own.stand.requests() == [from_folder]  # the owner chose that folder
+
+
+async def test_an_old_card_stays_when_the_new_version_cannot_be_offered(own):
+    own.install()
+    own.ship()
+    old = leave_own(own)
+    await own.stand.desk.look()
+    (own.shipped / "demo" / "server.py").write_text("newer")
+    own.stand.listed = ModuleFailed("start")
+    own.later(days=1)
+    await own.stand.desk.look()
+    assert own.stand.requests() == [old]
+
+
+async def test_a_press_on_its_way_is_not_overtaken_by_the_newer_card(own):
+    """The press waits for the desk, which looks for updates just now: the owner gets what they pressed."""
+    own.install()
+    own.ship()
+    old = leave_own(own)
+    await own.stand.desk.look()
+    (own.shipped / "demo" / "server.py").write_text("newer")
+    own.later(days=1)
+    own.stand.desk._pressed_now.add(old)
+    await own.stand.desk.look()
+    assert own.stand.requests() == [old]
+
+
+async def test_an_old_version_that_is_installed_leaves_the_card_of_the_newer_one(own):
+    own.install()
+    own.ship()
+    leave_own(own, "my-folder")
+    await own.stand.desk.look()
+    (own.shipped / "demo" / "server.py").write_text("newer")
+    newer = leave_own(own)
+    old_card = own.stand.buttons()
+    await own.stand.desk.look()
+    assert await own.stand.desk.pressed(old_card["Update"])
+    assert own.stand.text_of_installed("demo") == "new"
+    assert own.stand.requests() == [newer]
+
+
+async def test_a_module_that_was_installed_needs_its_other_cards_no_more(own):
+    own.ship()
+    leave_own(own)
+    await own.stand.desk.look()
+    from_folder = leave_own(own, "my-folder")
+    await own.stand.desk.look()
+    leave_own(own)
+    await own.stand.desk.look()
+    assert len(own.cards()) == 3
+    await own.stand.press("Only me")
+    assert own.stand.text_of_installed("demo") == "new"
+    assert own.stand.requests() == [from_folder]

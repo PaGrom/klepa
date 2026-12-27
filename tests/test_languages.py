@@ -1,5 +1,6 @@
 """Checks of the language data itself. The only test module with non-English text."""
 
+import dataclasses
 from datetime import date, datetime
 
 import pytest
@@ -19,6 +20,7 @@ from klepa_core.host.tools import _stems, names, same_but_for_the_time
 from klepa_core.kept import day_word, span, timeless, times
 from klepa_core.knowledge import Said
 from klepa_core.locale import available_locales, load_locale
+from klepa_core.modules import card as card_module
 from klepa_core.modules.bundle import read_bundle
 from klepa_core.modules.card import Card
 from klepa_core.modules.desk import SHIPPED, ships
@@ -944,6 +946,36 @@ def test_the_links_card_is_the_one_the_owner_agreed_to():
         "Готово. Анна: ссылки включены. Теперь ссылку можно просто прислать Клепе в чат."
     )
     assert ru("module_links_off", person="Анна") == "Готово. Анна: ссылки выключены. Клепа их больше не открывает."
+
+
+FIRST_TOOLS = {"mail": {"search", "read"}, "weather": {"forecast"}}  # of each module's first version: never news
+
+
+def test_every_tool_of_klepas_own_modules_has_words_for_a_person():
+    """#1138: "New: file." told the owner nothing. A new tool needs words in every locale, and a line of what is new."""
+    for folder in (path for path in SHIPPED.iterdir() if (path / "plugin.json").is_file()):
+        bundle = read_bundle(folder, forbidden_hosts=())
+        tools = {rule.name for rule in bundle.tools}
+        assert {(bundle.id, one) for one in tools} <= card_module.OWN_TOOLS
+        assert {(bundle.id, one) for one in tools - FIRST_TOOLS.get(bundle.id, set())} <= card_module.NEW_TOOLS
+
+
+def test_the_update_card_of_the_mail_says_what_is_new():
+    new = card_of("mail", "ru")
+    old = dataclasses.replace(new.bundle, tools=tuple(one for one in new.bundle.tools if one.name != "file"))
+    update = dataclasses.replace(new, old="0.2.0", before=card_module.Before(old, ()))
+    assert update.text().split("\n") == [
+        "🧩 Почта: обновить?",
+        "",
+        "Новое: Клепа сможет открыть файл из письма, когда ты о нём спросишь.",
+    ]
+    assert "Новое: file." in dataclasses.replace(update, own=False).text()  # a stranger's gets no words of Core's
+    lines = update.details().split("\n")
+    assert [line for line in lines if line.startswith("•")][:3] == [
+        "• ищет письма: по словам, отправителю, дню или только непрочитанные",
+        "• читает письмо и не помечает его прочитанным",
+        "• открывает файл из письма, когда о нём спросят",
+    ]
 
 
 @pytest.mark.parametrize("module", sorted(path.name for path in SHIPPED.iterdir() if (path / "plugin.json").is_file()))

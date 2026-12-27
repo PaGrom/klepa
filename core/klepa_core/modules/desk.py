@@ -27,7 +27,7 @@ from zoneinfo import ZoneInfo
 from ..aio import sleep_or_stop
 from ..config import BRAVE_API, OPENAI_HOSTS, Config
 from ..db import owner_service_chat
-from ..events import EventLog
+from ..events import EventLog, utc_now_iso
 from ..links.desk import Said
 from ..processing.removal import remove as remove_folder
 from ..recurrence import in_quiet_hours
@@ -278,13 +278,55 @@ class ModuleDesk:
             return
         if owner_service_chat(self.bot.conn, self.bot.cfg) is None:
             return
-        waiting = {path.name for path in self.requests.glob("*/*")}
         there = self._there()
         for module in there.values():
-            known = module.sha256 in RELEASED.get(module.id, ())
-            if known and module.id not in waiting | self._no_update and await self._offer_update(module, there):
+            if module.sha256 not in RELEASED.get(module.id, ()) or module.id in self._no_update:
+                continue
+            waiting = await asyncio.to_thread(self._waiting, module.id)
+            older = [one for one, own in waiting if own and not self._as_shipped(one)]
+            if len(older) == len(waiting) and await self._offer_update(module, there):  # else one of them is to stay
+                for request in older:
+                    await self._withdraw(request)
                 self._offered(UPDATE_OFFERED)
                 return
+
+    def _waiting(self, module_id: str) -> list[tuple[Request, bool]]:
+        """The requests for this module that wait for the owner, and whether Klepa may take each back (#1138): not one
+        that is pressed just now, that is for another module which needs this one, or from a folder the owner chose."""
+        found = []
+        for folder in {path.parent for path in self.requests.glob(f"*/{module_id}")}:
+            with contextlib.suppress(RequestRefused, OSError):  # the next look puts it away
+                request = _read_request(folder)
+                own = request.modules[-1] == module_id and not any(request.sources)
+                found.append((request, own and request.name not in self._pressed_now))
+        return found
+
+    @staticmethod
+    def _as_shipped(request: Request) -> bool:
+        """Whether it brings the very files that come with the Klepa that runs now."""
+        module_id = request.modules[-1]
+        try:
+            return digest(request.folder / module_id) == digest(SHIPPED / module_id)
+        except (BundleRefused, OSError):
+            return False
+
+    async def _withdraw_others(self, request: Request, bundle: Bundle) -> None:
+        """What was just installed needs no other card. One of a newer version stays: it is offered once only."""
+        for other, own in await asyncio.to_thread(self._waiting, bundle.id):
+            newer = self._as_shipped(other) and not self._as_shipped(request)
+            if own and other.name != request.name and not newer:
+                await self._withdraw(other)
+
+    async def _withdraw(self, request: Request) -> None:
+        """Its buttons go grey, and a press that comes all the same finds nothing."""
+        key, chat_id = f"module_card:{request.name}:{request.modules[-1]}", owner_service_chat(self.bot.conn, self.cfg)
+        self.bot.conn.execute(
+            "UPDATE button_action SET used_at = ? WHERE outbound_key = ? AND used_at IS NULL", (utc_now_iso(), key)
+        )
+        if chat_id is not None:
+            self.bot.outbox.retire_buttons(key, chat_id)
+        self.events.log("module_card_withdrawn", {"module": request.modules[-1]})
+        await self._forget(request.folder)
 
     async def _offer_update(self, module: Installed, there: Mapping[str, Installed]) -> bool:
         try:
@@ -513,6 +555,7 @@ class ModuleDesk:
         self.store.install(new, everyone, needed=[module.id for module in needed])
         for one in bundles:
             self.events.log("module_installed", {"module": one.id, "version": one.version, "people": everyone})
+        await self._withdraw_others(request, bundle)
         if choice == "update":
             text = self._say("module_updated", title=bundle.title, version=bundle.version)
         else:
