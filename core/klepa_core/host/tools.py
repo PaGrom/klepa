@@ -22,7 +22,7 @@ from datetime import UTC, date, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from .. import held, own_voice, payments
+from .. import held, keeping, own_voice, payments
 from ..called import bent, called, says_for_all, speaks_for
 from ..daynotes import REFUSED_WISH, DayNotes
 from ..db import transaction
@@ -1016,6 +1016,9 @@ def _get(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             }
             for arrival in arrivals
         ]
+    reader, its = _in_own_chat(box, caller), str(row["id"])
+    if reader is not None and keeping.lost_of(box.conn, reader, relatives(box.conn, its)):  # #1120
+        record["closed_to_others"] = {"item": f"keep:{its}", "note": LOST}
     job = box.conn.execute("SELECT kind, state, pages, note FROM job WHERE evidence_id=?", (row["id"],)).fetchone()
     record["text_status"] = _text_status(box, job)
     if record["text_status"] == "read":  # stage 2c-2: what the model reads in the background
@@ -1532,6 +1535,11 @@ def _remember(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
             its, theirs = source.evidence_id, f"personal:{caller.person_id}"
             kind = _field(params.get("field"), params.get("what"))
             said = Said(params["statement"], params["quote"], kind, params.get("value"), params.get("repeat"))
+            if keeping.wordless(box.conn, relatives(box.conn, its)):  # #1120: what is kept is lost: nothing is taken
+                if caller.background:
+                    return LEFT_OUT
+                if _letter_for(box, caller, its).wordless:
+                    return {"status": "withheld", "say": HELD}
             shared, asked = knowledge.said_of(its, "shared"), bool(params.get("private")) and not caller.background
             of_theirs = knowledge.kept_of(caller.person_id, relatives(box.conn, its))
             kept = None if asked else holds(box, said, params.get("about"), of_theirs, reading=caller.background)
@@ -2263,6 +2271,17 @@ def _forget_words(box: ToolBox, caller: Caller, words: str) -> str:
         return box.forgetting.open_words(words.strip(), caller.person_id)
 
 
+def _open_lost(box: ToolBox, caller: Caller, record: str, *, undo: bool) -> dict[str, Any]:
+    """What a restore lost the words of: its keeper lets the others hear the paper again, and nobody else does."""
+    matter_tools._not_by_a_mail(box, caller)
+    person = _in_own_chat(box, caller)
+    with transaction(box.conn):
+        if not undo or person is None or not keeping.open_lost(box.conn, person, relatives(box.conn, record)):
+            raise ToolRefused("this person keeps nothing of that record without its words")
+        keeping.journalled(box.conn, _memory(box).journal)
+    return {"status": "restored", "item": f"keep:{record}", "say": "the others may hear all of that record again"}
+
+
 def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     knowledge = _memory(box)
     undo = params.get("undo", False)
@@ -2271,6 +2290,8 @@ def _forget(box: ToolBox, caller: Caller, params: dict[str, Any]) -> Any:
     if not undo:
         matter_tools._not_by_a_mail(box, caller)  # #1051
     kind, _, key = str(params.get("item", "")).partition(":")
+    if kind == "keep":  # #1120
+        return _open_lost(box, caller, key, undo=undo)
     kept_back = kind == "fact" and knowledge.keeper(params["item"]) == caller.person_id
     read = knowledge.current if kept_back else knowledge.fact
     fact = read(["shared"], key) if kind == "fact" and not undo else None
@@ -2956,4 +2977,4 @@ def specs(tools: Iterable[Tool] | None = None) -> list[dict[str, Any]]:
 
 from . import matter_tools, one_space, out_of_sight  # noqa: E402  (they build on the names above, and `matter_tools` adds its tools to TOOLS, #286)
 from .holds import holds, open_what_it_says  # noqa: E402
-from .letter import HELD, HELD_SAID, Letter, letter, relatives  # noqa: E402
+from .letter import HELD, HELD_SAID, LOST, Letter, letter, relatives  # noqa: E402

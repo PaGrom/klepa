@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from . import botapi, db, filing, periods, restore, retention, upgrade_job
+from . import botapi, db, filing, keeping, periods, restore, retention, upgrade_job
 from .aio import keep_running, sleep_or_stop, until_stopped
 from .alerts import DOCUMENTS_GRACE_SECONDS, Alerts
 from .beacon import Beacon
@@ -656,6 +656,8 @@ def _host(
     knowledge = Knowledge(conn, events, zone=ZoneInfo(cfg.timezone))  # Klepa's memory (stage 3a)
     # a person's hides are journalled (stage 4c part 4A), signed with the key a restore checks them by (#1131)
     knowledge.journal = PrivacyJournal(conn, load_or_create_key(cfg.signing_key_path))
+    with db.transaction(conn):
+        keeping.journalled(conn, knowledge.journal)  # #1120: what a migration found kept
     tools.knowledge, tools.messages, queue.knowledge = knowledge, OwnMessages(conn, journal), knowledge
     chats = {member.person_id: member.telegram_id for member in cfg.members}
     forgetting = Forgetting(  # #627: a forgotten thing leaves the notes of every member it concerns
@@ -1673,6 +1675,13 @@ async def run_service(
                         cfg, conn, journal, store, api, outbox, service_api, service_outbox, documents, alerts, events,
                         held, stop, copy_interval=copy_interval, retry_seconds=retry_seconds,
                     )  # fmt: skip
+                keeping.tell_lost(  # #1120: once by the outbox's key; not in the hold
+                    conn,
+                    outbox,
+                    {member.person_id: member.telegram_id for member in cfg.members},
+                    cfg.locale,
+                    ZoneInfo(cfg.timezone),
+                )
                 processing = _processing(cfg, conn, alerts, events)  # first: the host's tools learn what is read
                 readable = frozenset if processing is None else processing.readable
                 try:

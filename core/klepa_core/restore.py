@@ -281,6 +281,9 @@ def _apply(conn: sqlite3.Connection, entry: dict[str, Any]) -> str:
         conn.execute("UPDATE fact SET status = ? WHERE id = ?", (shown, row["id"]))
         keeping.back(conn, ident)
         return "applied"
+    if kind == "keep":  # #1120
+        source, at = entry.get("source"), moment(str(entry["at"])) or time.time()
+        return keeping.after_restore(conn, entry, source and resolve(conn, str(source)), at)
     if kind == "habit" and ident.isdigit():
         changed = conn.execute(
             "UPDATE habit SET status = ? WHERE id = ?", ("hidden" if hide else "active", int(ident))
@@ -695,7 +698,12 @@ _PROBLEMS = {
 }
 
 
-_REFUSED = {"fact": "forgotten fact", "habit": "forgotten habit", "record": "recording made private"}
+_REFUSED = {
+    "fact": "forgotten fact",
+    "habit": "forgotten habit",
+    "record": "recording made private",
+    "keep": "thing kept from the others",  # #1120
+}
 
 
 def _not_taken(refused: Sequence[dict[str, Any]]) -> str:
@@ -709,7 +717,8 @@ def _not_taken(refused: Sequence[dict[str, Any]]) -> str:
 
 
 def _many(kind: str) -> str:
-    return kind.replace("recording", "recordings") if kind.startswith("recording") else f"{kind}s"
+    first, _, rest = kind.partition(" ")
+    return f"{first}s {rest}" if first in ("recording", "thing") else f"{kind}s"
 
 
 def run_cli(

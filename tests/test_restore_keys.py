@@ -7,13 +7,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from helpers import BASE_CONFIG, channel_host
-from klepa_core import app, botapi, db
+from channelcore import channel_run_until, model_turns
+from helpers import BASE_CONFIG, OWNER, channel_host, query, record, sent_texts
+from klepa_core import app, botapi, db, keeping
 from klepa_core.alerts import Alerts
 from klepa_core.events import EventLog
 from klepa_core.gatekeeper.outbox import Outbox
 from klepa_core.journal import InboundJournal
 from klepa_core.keys import load_key
+from klepa_core.knowledge import RecordSource, Said
 from klepa_core.privacy import PrivacyJournal, mirror_pending
 from klepa_core.restore import run_cli
 from klepa_core.snapshot import Snapshotter
@@ -185,3 +187,71 @@ def test_it_warns_once_and_only_of_what_may_be_back(running):
     _, said = restored(running, folder, [""])
     [line] = [line for line in said if line.startswith("Not taken over")]
     assert ": 1 forgotten fact. " in line
+
+
+def test_what_was_kept_of_a_letter_after_the_snapshot_is_kept_after_a_restore(running):
+    """#1120, as on an install: the host's journal, two keys, the whole dialogue."""
+    record(running.conn, "ev-letter", chat_id=OWNER, message_id=79, kind="file")
+    snapshots = Snapshotter(running.cfg, load_key(running.cfg.signing_key_path), clock=lambda: T0)
+    folder = snapshots.root / snapshots.take().name
+    with db.transaction(running.conn):
+        said = Said("Nora has an operation", "Your operation is near")
+        running.knowledge._keep("owner", "k1", said, RecordSource("ev-letter", 1, "Your operation is near"))
+    code, said = restored(running, folder, ["yes"])
+    assert code == 0, said
+    after = db.connect(running.cfg.core_db_path)
+    assert keeping.wordless(after, ["ev-letter"], but="member")
+    assert not keeping.wordless(after, ["ev-letter"], but="owner")
+    after.close()
+
+
+def test_a_kept_thing_not_taken_over_is_named_too(running):
+    snapshots = Snapshotter(running.cfg, load_key(running.cfg.signing_key_path), clock=lambda: T0)
+    folder = snapshots.root / snapshots.take().name
+    for item in ("keep:a", "keep:b"):
+        old_entry(running, item)
+    _, said = restored(running, folder, [""])
+    assert any("2 things kept from the others." in line for line in said)
+
+
+def test_the_newest_good_snapshot_is_asked_what_it_has(running):
+    """Not the oldest that is still there, and not one that failed its check."""
+    now = [T0]
+    snapshots = Snapshotter(running.cfg, load_key(running.cfg.signing_key_path), clock=lambda: now[0])
+    snapshots.take()
+    old_entry(running)
+    now[0] += 86400
+    snapshots.take()
+    assert not snapshots.owed()
+    running.conn.execute("UPDATE snapshot SET integrity = 'failed' WHERE generation = 2")
+    assert snapshots.owed()
+
+
+async def test_core_says_at_its_start_what_is_lost_and_writes_down_what_is_kept(fake_tg, channel_config, monkeypatch):
+    """The whole of Core: one keeping as a migration leaves it, not in the journal yet, and one as a restore does."""
+    cfg = channel_config()
+    app.init_layout(cfg)
+    conn = db.connect(cfg.core_db_path)
+    db.migrate(conn)
+    db.seed(conn, cfg)
+    for number, name in enumerate(("lease", "clinic"), 1):
+        record(conn, name, chat_id=OWNER, message_id=number, kind="file")
+        conn.execute("UPDATE evidence SET original_name = ? WHERE id = ?", (f"{name}.pdf", name))
+        conn.execute("INSERT INTO keeping(id, person_id, since) VALUES (?, 'owner', 1)", (number,))
+        words = "a word" if name == "lease" else None
+        conn.execute(
+            "INSERT INTO keeping_said(id, keeping_id, statement, quote, evidence_id, at) VALUES (?, ?, ?, ?, ?, 1)",
+            (name, number, words, words, name),
+        )
+    conn.close()
+
+    def told():
+        return [text for text in sent_texts(fake_tg) if "clinic.pdf" in text]
+
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: bool(told()))
+    fake_tg.add_text(OWNER, "hello")  # the next start says nothing again
+    await channel_run_until(cfg, monkeypatch, fake_tg, lambda: bool(model_turns(cfg)))
+    [text] = told()
+    assert "lease.pdf" not in text
+    found = query(cfg, "SELECT item, action FROM privacy_journal ORDER BY item")
+    assert [tuple(row) for row in found] == [("keep:clinic", "hide"), ("keep:lease", "hide")]

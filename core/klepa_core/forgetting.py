@@ -952,7 +952,7 @@ def _restored_items(conn: sqlite3.Connection, entry: Mapping[str, Any]) -> list[
     """The things of the restored db that a journal entry is about. None for one newer than the snapshot: nothing there
     says what it was."""
     kind, _, ident = str(entry["item"]).partition(":")
-    if kind not in ("fact", "habit"):
+    if kind not in ("fact", "habit"):  # a "keep" too (#1120): the notes of its keeper may know it
         return []
     if kind == "fact":
         rows = conn.execute("SELECT key FROM fact WHERE key = ? AND superseded_by IS NULL", (ident,)).fetchall()

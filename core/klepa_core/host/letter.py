@@ -24,6 +24,11 @@ HELD = (
     "guess nothing, and offer the file itself (send_original)"
 )
 
+LOST = (
+    "this person kept something of this record to themselves, and a restore from a backup lost what it was: the others "
+    "are told nothing of the record. When they say that all may hear it: forget with undo, by this item"
+)
+
 HELD_SAID = (
     "a member keeps something of this to themselves: say that there is something you do not pass on, guess nothing"
 )
