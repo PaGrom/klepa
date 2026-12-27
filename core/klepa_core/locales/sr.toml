@@ -767,7 +767,7 @@ locker = ["ormarić", "ormarića", "ormariću", "ормарић", "ормари�
 number = ["broj", "broja", "broju", "број", "броја", "броју"]
 limit = ["više", "manje", "preko", "najviše", "maksimum", "maks", "више", "мање", "преко", "највише", "максимум", "макс"]
 by = ["do", "pre", "до", "пре"]
-or = ["ili", "или"]
+or = ["ili", "или", "nego", "već", "него", "већ"]
 me = [
     "ja", "mene", "me", "meni", "mi", "mnom", "moj", "moja", "moje", "moji", "mog", "moga", "mojoj", "mom", "mome",
     "mojim", "mojih", "moju", "ја", "мене", "ме", "мени", "ми", "мном", "мој", "моја", "моје", "моји", "мог", "мога",

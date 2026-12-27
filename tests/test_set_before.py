@@ -505,6 +505,8 @@ def test_only_what_is_said_of_the_same_thing_goes_and_no_half_is_left(home, fact
         ("dentist room 7 and then pick up Felix from room 3", "dentist and then pick up Felix from room 3"),
         ("dentist room 7 bring 20 euro and the insurance card", "dentist bring 20 euro and the insurance card"),
         ("dentist not in room 7, but at 9", "dentist"),
+        ("dentist room 7 with 2 passports", "dentist with 2 passports"),
+        ("dentist room 7 or 8 bring the card", "dentist bring the card"),
     ],
 )
 def test_what_does_not_belong_to_the_number_stays(home, text, left):
@@ -524,6 +526,18 @@ def test_what_does_not_belong_to_the_number_stays(home, text, left):
         ("I owe Ann money", "Ann", "give Ann the money", None),
         ("The parcel is at the post office", "parcel", "send the parcel to Ann from the post office, passport", None),
         ("I am pregnant", None, "doctor, pregnant", "doctor"),
+        ("Felix is allergic to nuts and eggs", "Felix", "buy milk, nuts and eggs", None),
+        ("Felix is allergic to nuts and eggs", None, "buy nuts and eggs", None),
+        ("Ann likes milk and bread", "Ann", "buy milk and bread", None),
+        ("I want milk", None, "buy milk", None),
+        ("The parcel is at the post office", "parcel", "go to the post office", None),
+        (
+            "The parcel is at the post office",
+            "parcel",
+            "take the parcel to the post office before 18:00",
+            "parcel before 18:00",
+        ),
+        ("The teacher wants a meeting", "teacher", "meeting with the teacher at 9, room 4", "teacher at 9, room 4"),
         ("My diagnosis is depression", None, "psychiatrist, depression", None),
         ("The passport of Felix expires in 2027", "passport", "book the holiday 2027", None),
         ("The passport of Felix expires in 2027", "passport", "tax form 2027, send it", None),
@@ -580,6 +594,45 @@ def test_naming_the_ring_in_an_order_does_not_free_it_for_the_others(home):
     run = says(home, OWNER, "first pick up the ring, then buy bread")
     call(home, "plan", {"id": plan["id"], "text": "Pick up the ring. Buy bread"}, run)
     assert comes(home)["Member"][0] == "Reminder: Buy bread"
+
+
+@pytest.mark.parametrize(
+    "asks",
+    [
+        ("remind me at 9:30", {"remind": [{"for": "Member", "time": "09:30"}]}),
+        ("remind both of us at 9:30", {"remind": [{"for": "both", "time": "09:30"}]}),
+        ("move it to 19 January at 9", {"date": "2027-01-19", "time": "09:00"}),
+        ("remind me of it now", {"remind": [{"for": "Member", "now": True}]}),
+    ],
+)
+@pytest.mark.parametrize("secret", ["ring", "room"])
+def test_a_reminder_the_reader_asks_for_gives_them_no_words_of_the_others_plan(home, asks, secret):
+    """The words are the plan's, whoever made the reminder."""
+    if secret == "room":
+        room = knows(home)
+        plan = plans(home)
+        run = says(home, OWNER, "The dentist is in room 7, and that is only for me")
+        call(home, "remember", {"statement": "The dentist is in room 7", "quote": "The dentist is in room 7",
+                                "about": "dentist", "private": True}, run)  # fmt: skip
+        call(home, "forget", {"item": room}, run)
+    else:
+        plan = plans(home, "dentist, buy bread. Pick up the ring")
+        keeps_the_ring(home)
+    said, how = asks
+    call(home, "plan", {"id": plan["id"]} | how, says(home, MEMBER, said))
+    home[0].conn.execute("DELETE FROM reminder WHERE created_by = 'owner' AND recipients = '[\"owner\"]'")
+    for days in (1, 3, 4, 5):
+        home[0].ticking.now = NOW + days * DAY + 3660
+        home[0].reminders.fire_due()
+    payloads = [
+        row[0]
+        for row in home[0].conn.execute(
+            "SELECT payload FROM outbound WHERE idempotency_key LIKE 'reminder:%' AND chat_id = ?", (MEMBER,)
+        )
+    ]
+    assert payloads
+    assert all("dentist" in one for one in payloads)
+    assert not any("ring" in one or "room 7" in one for one in payloads)
 
 
 def test_a_change_by_who_was_not_told_takes_nothing_from_who_keeps_it(home):

@@ -1736,6 +1736,10 @@ def test_the_modules_card_as_the_owner_reads_it():
         ("врач, 7-й кабинет", "врач"),
         ("врач в кабинете 7 в 9", "врач в 9"),
         ("врач не в кабинете 7, а в 9", "врач"),
+        ("врач больше не в кабинете 7, а в 9", "врач"),
+        ("врач, кабинет 7 на 2 этаже", "врач, на 2 этаже"),
+        ("от врача из кабинета 7 забрать справку", "от врача забрать справку"),
+        ("zubar nije u sobi 7, nego u 9", "zubar"),
         ("не забыть полис к врачу в кабинет 7", "не забыть полис к врачу"),
         ("не есть 6 часов до врача в кабинете 7", "не есть 6 часов до врача"),
         ("zubar u sobi 7 u 9", "zubar u 9"),
@@ -1776,11 +1780,14 @@ def test_every_language_has_words_for_what_a_number_is_the_number_of():
          "не забыть и карту на прививку"),
         ("Прививка стоит 100 евро", "прививка", "100", "автобус 100 на прививку", "автобус 100 на прививку"),
         ("Я беременна", None, None, "врач, беременна", "врач"),
+        ("Анна любит молоко и хлеб", "Анна", None, "купить молоко и хлеб", "купить молоко и хлеб"),
+        ("Ana voli mleko i hleb", "Ana", None, "kupiti mleko i hleb", "kupiti mleko i hleb"),
+        ("Анна любить молоко і хліб", "Анна", None, "купити молоко і хліб", "купити молоко і хліб"),
         ("Moj sin ima upalu pluća", "sin", None, "sin: upala pluća, lekar", "sin, lekar"),
         ("Я боюсь стоматолога", "стоматолог", None, "Феликса к стоматологу", "Феликса к стоматологу"),
     ],
 )  # fmt: skip
 def test_what_goes_out_of_a_plan_with_a_dose_a_sum_or_a_secret(said, about, value, text, left):
     fact = Said(said, said, None if value is None else "number", value)
-    one = of_said(fact, () if about is None else (about,), (), kept=value is None)
+    one = of_said(fact, () if about is None else (about,), (), kept=value is None, persons=("Анна", "Ana"))
     assert set_before.without(text, one, ()) == left
