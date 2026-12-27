@@ -378,7 +378,7 @@ def _outcomes(listing: object, provider: str) -> set[str]:
 
 
 def _reached(listing: object, provider: str) -> bool:
-    """Whether OpenClaw's refresh reached the provider's account now: its outcome `ready`, as OpenClaw 2026.12.16
+    """Whether OpenClaw's refresh reached the provider's account now: its outcome `ready`, as OpenClaw 2026.12.20
     prints it. A provider it gives no outcome for (a setup-token profile may have none) cannot be told apart, and is
     not refused: the move's preflight would never pass (re-review of #445)."""
     outcomes = listing.get("providerOutcomes") if isinstance(listing, dict) else None
