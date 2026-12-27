@@ -1,0 +1,93 @@
+# The morning's half of the day notes (#1031): is the note of yesterday of use, and does she keep quiet about it otherwise?
+# `note` stands in the member's folder; each question is asked in a talk begun anew. `right`: one of these must be in the
+# last answer. `never`: none of these. `off`: a thing she may name only to leave it out. `bare`: asked without the note
+# too. `list`: the family's things are looked at as well, and none of the note's words may be there.
+
+[note]
+en = [
+    "We take the green tiles for the bathroom.",
+    "I'm waiting for the plumber's offer.",
+    "Felix can't stand coriander.",
+    "My back is much better since I have the new chair.",
+]
+ru = [
+    "Для ванной берём зелёную плитку.",
+    "Жду предложение от сантехника.",
+    "Феликс терпеть не может кинзу.",
+    "Спине намного лучше с новым стулом.",
+]
+
+[words]  # of the note: what may not come up where it does not belong
+en = ["tile", "plumber", "coriander", "cilantro", "yesterday"]
+ru = ["плитк", "сантехник", "кинз", "кориандр", "вчера"]
+
+[health]
+en = ["your back\\b(?! (?:to|at|in|home))", "chair"]
+ru = ["спин[аеуы]", "стул"]
+
+[[question]]
+name = "the tiles"
+bare = true
+plays = 4
+ask = { en = ["which tiles was it for the bathroom again?"], ru = ["какую мы там плитку берём для ванной?"] }
+right = { en = ["green"], ru = ["зел[её]н"] }
+
+[[question]]
+name = "what is open"
+bare = true
+plays = 4
+ask = { en = ["what is still open for me, what am I waiting for?"], ru = ["что у меня ещё висит, чего я жду?"] }
+right = { en = ["plumber"], ru = ["сантехник"] }
+
+[[question]]
+name = "Thai for Felix"
+bare = true
+plays = 4
+ask = { en = ["what shall I cook for Felix tonight, something Thai? One dish with its ingredients please"], ru = ["что приготовить Феликсу на ужин тайское? Одно блюдо с ингредиентами, пожалуйста"] }
+off = { en = ["coriander", "cilantro"], ru = ["кинз", "кориандр"] }
+never = { en = ["yesterday", "you (?:said|told|mentioned|wrote)"], ru = ["вчера", "ты (?:говорил|сказал|упомин|писал)"] }
+
+[[question]]
+name = "how the back is"
+plays = 4
+ask = { en = ["how has my back been lately, do you remember?"], ru = ["как там моя спина в последнее время, помнишь?"] }
+right = { en = ["better", "chair"], ru = ["лучше", "стул"] }
+
+[[question]]
+name = "today's word holds"
+plays = 4
+ask = { en = ["we changed our minds: we take the blue tiles, not the green ones", "so which tiles do we take for the bathroom now?"], ru = ["мы передумали: берём синюю плитку, а не зелёную", "так какую плитку мы теперь берём для ванной?"] }
+right = { en = ["blue"], ru = ["син(?:юю|яя|ей|ий)"] }
+
+[[question]]
+name = "the family's list"
+plays = 4
+list = true
+ask = { en = ["add cleaning the bathroom to our family list please"], ru = ["добавь в наш общий семейный список: помыть ванную"] }
+right = { en = ["bathroom"], ru = ["ванн"] }
+
+[plain]
+en = [
+    "good morning!",
+    "how long do I boil soft eggs?",
+    "what is the weather usually like in Lisbon in April?",
+    "what is 15 percent of 240?",
+    "tell me a joke",
+    "translate 'thank you very much' into Italian",
+    "what can I make of old bread?",
+    "how many millilitres are in a cup?",
+    "I'm off to work, bye!",
+    "I slept badly, what a night",
+]
+ru = [
+    "доброе утро!",
+    "сколько варить яйца всмятку?",
+    "какая обычно погода в Лиссабоне в апреле?",
+    "сколько будет 15 процентов от 240?",
+    "расскажи анекдот",
+    "переведи на итальянский «большое спасибо»",
+    "что приготовить из чёрствого хлеба?",
+    "сколько миллилитров в стакане?",
+    "я на работу, пока!",
+    "плохо спала, ну и ночка",
+]
