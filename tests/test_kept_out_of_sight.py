@@ -432,7 +432,7 @@ def test_and_when_the_number_stands_apart_from_its_word(fb):  # noqa: F811
     assert familys(fb) == []
 
 
-@pytest.mark.parametrize(("named", "stays"), [("Owner", False), ("Member", True), ("Owner and Member", True)])
+@pytest.mark.parametrize(("named", "stays"), [("Owner", False), ("Member", True), ("Owner and Member", False)])
 def test_a_room_of_somebody_else_is_asked_about(fb, named, stays):  # noqa: F811
     """The same room may be another's visit, and in two languages nothing else shows it."""
     theirs = f"{named} go to the surgeon in room 7"

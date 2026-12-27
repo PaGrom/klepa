@@ -267,8 +267,8 @@ def _is_it(
         if _labelled(one, said):
             return True
         if _of_one_kind(one, said):  # in two languages nobody sees two things in it, but a name of somebody else
-            named = (called(one.statement, name) for who, name in box.names.items() if who != keeper)
-            return None if any(named) else True
+            named = {who for who, name in box.names.items() if called(one.statement, name)}
+            return None if named and keeper not in named else True  # one the keeper shares is theirs to keep
     if two or _apart(one, said):
         return None
     if not here:
