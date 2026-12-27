@@ -635,6 +635,8 @@ def test_a_notice_nobody_knows_the_end_of_is_sent_again(day, telling):
 def test_the_nights_job_tells_too_when_the_mac_slept_through_the_evening(day, telling):
     day.run("2026-12-26 04:10")
     assert [tuple(row) for row in day.conn.execute("SELECT chat_id, state FROM outbound")] == [(OWNER, "PENDING")]
+    day.conn.execute("UPDATE outbound SET state = 'FAILED'")
+    assert telling("2026-12-26 19:00") == [(OWNER, "FAILED"), (OWNER, "CONFIRMED")]  # the same day still
 
 
 def test_what_was_told_before_a_restore_brings_no_day_from_before_it(day, telling):

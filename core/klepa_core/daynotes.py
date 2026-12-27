@@ -175,7 +175,7 @@ class DayNotes:
             if self.notice is None or self._agent(person) is None or self._told(person):
                 continue
             if self._sent(person, "state NOT IN ('FAILED', 'UNKNOWN')") is None:  # twice is milder than never
-                self.notice(person, f"{TOLD}{person}:{day}")
+                self.notice(person, f"{TOLD}{person}:{int(self.clock())}")  # each try is a message of its own
 
     def _sent(self, person: str, where: str) -> sqlite3.Row | None:
         key = f"{TOLD}{person}:"
