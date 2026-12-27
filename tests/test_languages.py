@@ -953,6 +953,10 @@ FIRST_TOOLS = {"mail": {"search", "read"}, "weather": {"forecast"}}  # of each m
 
 def test_every_tool_of_klepas_own_modules_has_words_for_a_person():
     """#1138: "New: file." told the owner nothing. A new tool needs words in every locale, and a line of what is new."""
+    for language in available_locales():
+        say = load_locale(language).service_text
+        assert all(say(f"module_tool_{module}_{tool}") for module, tool in card_module.OWN_TOOLS)
+        assert all(say(f"module_card_new_{module}_{tool}") for module, tool in card_module.NEW_TOOLS)
     for folder in (path for path in SHIPPED.iterdir() if (path / "plugin.json").is_file()):
         bundle = read_bundle(folder, forbidden_hosts=())
         tools = {rule.name for rule in bundle.tools}

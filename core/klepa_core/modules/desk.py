@@ -318,7 +318,12 @@ class ModuleDesk:
                 await self._withdraw(other)
 
     async def _withdraw(self, request: Request) -> None:
-        """Its buttons go grey, and a press that comes all the same finds nothing."""
+        """Its buttons go grey, and a press that comes all the same finds nothing. Not when it was pressed meanwhile, or
+        was typed just now and has no card yet: that one is answered. The request goes first: a stop after it leaves
+        a card that does nothing, where one before it would look like a press cut short."""
+        if request.name in self._pressed_now or self._card(request) != "waits":
+            return
+        await self._forget(request.folder)
         key, chat_id = f"module_card:{request.name}:{request.modules[-1]}", owner_service_chat(self.bot.conn, self.cfg)
         self.bot.conn.execute(
             "UPDATE button_action SET used_at = ? WHERE outbound_key = ? AND used_at IS NULL", (utc_now_iso(), key)
@@ -326,7 +331,6 @@ class ModuleDesk:
         if chat_id is not None:
             self.bot.outbox.retire_buttons(key, chat_id)
         self.events.log("module_card_withdrawn", {"module": request.modules[-1]})
-        await self._forget(request.folder)
 
     async def _offer_update(self, module: Installed, there: Mapping[str, Installed]) -> bool:
         try:

@@ -68,6 +68,9 @@ class Own:
     def _write(self, folder, change, files, **more):
         return write_bundle(self.tmp_path / folder, change=change, files=files, add=ABOUT, **more)
 
+    def cfg_text(self, key):
+        return self.stand.cfg.locale.service_text(key)
+
     def cards(self):
         return [item["text"] for key, item in self.stand.sent() if key.startswith("module_card:")]
 
@@ -342,3 +345,60 @@ async def test_a_module_that_was_installed_needs_its_other_cards_no_more(own):
     await own.stand.press("Only me")
     assert own.stand.text_of_installed("demo") == "new"
     assert own.stand.requests() == [from_folder]
+
+
+async def test_a_press_while_the_newer_version_is_tried_is_not_lost(own):
+    """The desk starts the new version, which takes seconds; the owner presses the old card meanwhile."""
+    own.install()
+    own.ship()
+    old = leave_own(own)
+    await own.stand.desk.look()
+    old_card = own.stand.buttons()
+    (own.shipped / "demo" / "server.py").write_text("newer")
+    own.later(days=1)
+    lister, presses = own.stand.desk.lister, []
+
+    async def slow(bundle):
+        presses.append(asyncio.create_task(own.stand.desk.pressed(old_card["Update"])))
+        await asyncio.sleep(0)
+        return await lister(bundle)
+
+    own.stand.desk.lister = slow
+    await own.stand.desk.look()
+    own.stand.desk.lister = lister
+    assert own.cfg_text("module_gone") not in [await one for one in presses]
+    assert own.stand.text_of_installed("demo") == "new"
+    assert old not in own.stand.requests()
+    assert len(own.stand.requests()) == 1  # the newer version's card
+
+
+async def test_a_request_that_has_no_card_yet_is_answered(own):
+    own.ship()
+    leave_own(own)
+    await own.stand.desk.look()
+    typed_again = leave_own(own)
+    await own.stand.press("Only me")
+    assert own.stand.requests() == [typed_again]
+
+
+async def test_a_kill_while_a_card_is_withdrawn_tells_the_owner_nothing(own, monkeypatch):
+    own.install()
+    own.ship()
+    old = leave_own(own)
+    await own.stand.desk.look()
+    (own.shipped / "demo" / "server.py").write_text("newer")
+    own.later(days=1)
+    forget = own.stand.desk._forget
+
+    async def killed(path):
+        if path.name == old:
+            raise asyncio.CancelledError
+        await forget(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(own.stand.desk, "_forget", killed)
+        with pytest.raises(asyncio.CancelledError):
+            await own.stand.desk.look()
+    own.stand.desk = own.stand.new_desk()
+    await own.stand.desk.look()
+    assert own.cfg_text("module_gone") not in [item["text"] for _, item in own.stand.sent()]
